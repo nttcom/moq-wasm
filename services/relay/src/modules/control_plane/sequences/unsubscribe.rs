@@ -1,6 +1,6 @@
 use crate::modules::{
     control_plane::relay_context::RelayContext,
-    domain::{publish_done_reason::PublishDoneReason, session_id::SessionId},
+    domain::{publish_done_reason::PublishDoneReason, request_key::DownstreamRequestKey},
 };
 
 pub(crate) struct Unsubscribe;
@@ -9,29 +9,28 @@ impl Unsubscribe {
     pub(crate) async fn handle(
         &self,
         ctx: &RelayContext,
-        session_id: SessionId,
-        subscribe_id: u64,
+        key: DownstreamRequestKey,
         end: Option<PublishDoneReason>,
     ) {
         let table = &ctx.directory;
         tracing::debug!(
-            session_id = %session_id,
-            request_id = %subscribe_id,
+            session_id = %key.session_id,
+            request_id = %key.request_id,
             "UNSUBSCRIBE received"
         );
 
-        let Some(removed) = table.end_downstream_subscription(session_id, subscribe_id, end) else {
+        let Some(removed) = table.end_downstream_subscription(key, end) else {
             tracing::warn!(
-                session_id = %session_id,
-                request_id = %subscribe_id,
+                session_id = %key.session_id,
+                request_id = %key.request_id,
                 "active downstream subscription not found"
             );
             return;
         };
 
         tracing::info!(
-            session_id = %session_id,
-            request_id = %subscribe_id,
+            session_id = %key.session_id,
+            request_id = %key.request_id,
             track_namespace = %removed.track_key.track_namespace,
             track_name = %removed.track_key.track_name,
             released_upstream_subscriptions = removed.released_upstream_subscriptions.len(),
@@ -51,6 +50,7 @@ mod tests {
     use tokio::sync::oneshot;
 
     use super::*;
+    use crate::modules::domain::session_id::SessionId;
     use crate::modules::{
         cascading::namespace_routes::NamespaceRoutes,
         directory::track::SubscriptionInitiator,
@@ -114,8 +114,7 @@ mod tests {
         Unsubscribe
             .handle(
                 &ctx.upstream.relay_context(ctx.namespace_routes.clone()),
-                session_id,
-                subscribe_id,
+                DownstreamRequestKey::new(session_id, subscribe_id),
                 end,
             )
             .await;

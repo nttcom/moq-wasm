@@ -30,6 +30,7 @@ use crate::modules::{
         ending_subscription::{EndingSubscriptionGuard, JoinableSubscription},
         publish_done_reason::PublishDoneReason,
         publisher_id::PublisherId,
+        request_key::{DownstreamRequestKey, UpstreamRequestKey},
         runner_signals::DownstreamRunnerSignals,
         session_id::SessionId,
         session_peer::SessionPeer,
@@ -132,7 +133,7 @@ impl Drop for TrackReservation {
 
 pub(crate) struct RendezvousWaiter {
     directory: Arc<InMemoryLocalPubSubDirectory>,
-    key: (SessionId, u64),
+    key: DownstreamRequestKey,
     publisher_appeared: Arc<Notify>,
 }
 
@@ -164,9 +165,9 @@ pub(crate) struct DownstreamSubscriptionState {
 pub(crate) struct InMemoryLocalPubSubDirectory {
     pub(crate) upstream_tracks: DashMap<TrackKey, Track>,
     next_track_generation: AtomicU64,
-    consumer_tracks: DashMap<(SessionId, u64), TrackKey>,
-    ending_subscriptions: Arc<DashMap<(SessionId, u64), Arc<JoinableSubscription>>>,
-    rendezvous_waiters: DashMap<(SessionId, u64), RendezvousWaiterEntry>,
+    consumer_tracks: DashMap<DownstreamRequestKey, TrackKey>,
+    ending_subscriptions: Arc<DashMap<DownstreamRequestKey, Arc<JoinableSubscription>>>,
+    rendezvous_waiters: DashMap<DownstreamRequestKey, RendezvousWaiterEntry>,
     draining_since_ms: OnceLock<u64>,
     lost_tracks: OnceLock<mpsc::UnboundedSender<LostTrack>>,
     #[cfg(test)]
@@ -261,14 +262,13 @@ impl InMemoryLocalPubSubDirectory {
 
     pub(crate) fn register_rendezvous_waiter(
         self: &Arc<Self>,
-        session_id: SessionId,
-        request_id: u64,
+        key: DownstreamRequestKey,
         track_key: TrackKey,
         requester: SessionPeer,
     ) -> RendezvousWaiter {
         let publisher_appeared = Arc::new(Notify::new());
         self.rendezvous_waiters.insert(
-            (session_id, request_id),
+            key,
             RendezvousWaiterEntry {
                 track_key,
                 requester,
@@ -277,7 +277,7 @@ impl InMemoryLocalPubSubDirectory {
         );
         RendezvousWaiter {
             directory: self.clone(),
-            key: (session_id, request_id),
+            key,
             publisher_appeared,
         }
     }
@@ -339,16 +339,16 @@ impl InMemoryLocalPubSubDirectory {
         let downstream_keys: Vec<_> = self
             .consumer_tracks
             .iter()
-            .filter_map(|entry| (entry.key().0 == session_id).then_some(*entry.key()))
+            .filter_map(|entry| (entry.key().session_id == session_id).then_some(*entry.key()))
             .collect();
         for key in downstream_keys {
-            if let Some(subscription) = self.remove_downstream_subscription(key.0, key.1) {
+            if let Some(subscription) = self.remove_downstream_subscription(key) {
                 removed.downstream_subscriptions.push(subscription);
             }
         }
 
         self.ending_subscriptions
-            .retain(|key, _| key.0 != session_id);
+            .retain(|key, _| key.session_id != session_id);
 
         for TrackEntry { track_key, .. } in self.tracks_fed_by(session_id) {
             if self.end_publisher_subscription(
@@ -501,13 +501,11 @@ impl InMemoryLocalPubSubDirectory {
                     .value()
                     .consumers
                     .iter()
-                    .map(|((subscriber_session_id, request_id), consumer)| {
-                        DownstreamSubscriptionState {
-                            subscriber_session_id: *subscriber_session_id,
-                            request_id: *request_id,
-                            track_key: entry.key().clone(),
-                            delivery: consumer.delivery_counters(),
-                        }
+                    .map(|(key, consumer)| DownstreamSubscriptionState {
+                        subscriber_session_id: key.session_id,
+                        request_id: key.request_id,
+                        track_key: entry.key().clone(),
+                        delivery: consumer.delivery_counters(),
                     })
                     .collect::<Vec<_>>()
             })
@@ -784,11 +782,9 @@ impl InMemoryLocalPubSubDirectory {
 
     fn with_consumer<T>(
         &self,
-        downstream_session_id: SessionId,
-        downstream_subscribe_id: u64,
+        key: DownstreamRequestKey,
         read: impl FnOnce(&Consumer) -> T,
     ) -> Option<T> {
-        let key = (downstream_session_id, downstream_subscribe_id);
         let track_key = self.consumer_tracks.get(&key)?.clone();
         self.upstream_tracks
             .get(&track_key)?
@@ -799,22 +795,18 @@ impl InMemoryLocalPubSubDirectory {
 
     pub(crate) fn get_downstream_subscription(
         &self,
-        downstream_session_id: SessionId,
-        downstream_subscribe_id: u64,
+        key: DownstreamRequestKey,
     ) -> Option<DownstreamSubscription> {
-        self.with_consumer(downstream_session_id, downstream_subscribe_id, |consumer| {
-            consumer.subscription.clone()
-        })
+        self.with_consumer(key, |consumer| consumer.subscription.clone())
     }
 
     pub(crate) fn joinable_subscription(
         &self,
-        downstream_session_id: SessionId,
-        downstream_subscribe_id: u64,
+        key: DownstreamRequestKey,
     ) -> Option<JoinableSubscription> {
         match (
-            self.get_downstream_subscription(downstream_session_id, downstream_subscribe_id),
-            self.downstream_delivery_control(downstream_session_id, downstream_subscribe_id),
+            self.get_downstream_subscription(key),
+            self.downstream_delivery_control(key),
         ) {
             (Some(subscription), Some(delivery_control)) => Some(JoinableSubscription {
                 subscription,
@@ -823,7 +815,7 @@ impl InMemoryLocalPubSubDirectory {
             }),
             _ => self
                 .ending_subscriptions
-                .get(&(downstream_session_id, downstream_subscribe_id))
+                .get(&key)
                 .map(|ending| ending.value().as_ref().clone()),
         }
     }
@@ -833,7 +825,12 @@ impl InMemoryLocalPubSubDirectory {
         self.ending_subscriptions.len()
     }
 
-    fn end_consumer(&self, key: (SessionId, u64), consumer: Consumer, reason: PublishDoneReason) {
+    fn end_consumer(
+        &self,
+        key: DownstreamRequestKey,
+        consumer: Consumer,
+        reason: PublishDoneReason,
+    ) {
         let ending = Arc::new(JoinableSubscription {
             subscription: consumer.subscription.clone(),
             forward: consumer.delivery_control().forward,
@@ -848,14 +845,9 @@ impl InMemoryLocalPubSubDirectory {
 
     pub(crate) fn downstream_delivery_control(
         &self,
-        downstream_session_id: SessionId,
-        downstream_subscribe_id: u64,
+        key: DownstreamRequestKey,
     ) -> Option<DeliveryControl> {
-        self.with_consumer(
-            downstream_session_id,
-            downstream_subscribe_id,
-            Consumer::delivery_control,
-        )
+        self.with_consumer(key, Consumer::delivery_control)
     }
 
     pub(crate) fn begin_forwarded_publish(
@@ -952,16 +944,13 @@ impl InMemoryLocalPubSubDirectory {
     pub(crate) fn has_upstream_subscription(
         &self,
         track_key: &TrackKey,
-        publisher_session_id: SessionId,
-        upstream_request_id: u64,
+        key: UpstreamRequestKey,
     ) -> bool {
         self.upstream_tracks.get(track_key).is_some_and(|track| {
             track
                 .producers
-                .get(&publisher_session_id)
-                .is_some_and(|producer| {
-                    producer.state.subscription.request_id() == upstream_request_id
-                })
+                .get(&key.session_id)
+                .is_some_and(|producer| producer.state.subscription.request_id() == key.request_id)
         })
     }
 
@@ -979,27 +968,24 @@ impl InMemoryLocalPubSubDirectory {
     /// to join; `Err` returns it when the caller must end the subscription.
     pub(crate) fn drain_upstream_subscription(
         &self,
-        publisher_session_id: SessionId,
-        upstream_request_id: u64,
+        key: UpstreamRequestKey,
         end: UpstreamEnd,
     ) -> Result<(), UpstreamEnd> {
         let mut kept = false;
         for mut track in self.upstream_tracks.iter_mut() {
-            if let Some(producer) = track.producers.get_mut(&publisher_session_id)
-                && producer.state.subscription.request_id() == upstream_request_id
+            if let Some(producer) = track.producers.get_mut(&key.session_id)
+                && producer.state.subscription.request_id() == key.request_id
             {
                 return producer.ingest.end_upstream(end);
             }
-            kept |=
-                track.upstream_subscription_ended(publisher_session_id, upstream_request_id, &end);
+            kept |= track.upstream_subscription_ended(key, &end);
         }
         if kept { Ok(()) } else { Err(end) }
     }
 
     pub(crate) fn end_upstream_subscription(
         &self,
-        publisher_session_id: SessionId,
-        upstream_request_id: u64,
+        key: UpstreamRequestKey,
         end: PublishDoneReason,
     ) -> Option<TrackKey> {
         let track_key = self
@@ -1009,13 +995,13 @@ impl InMemoryLocalPubSubDirectory {
                 entry
                     .value()
                     .producers
-                    .get(&publisher_session_id)
+                    .get(&key.session_id)
                     .is_some_and(|producer| {
-                        producer.state.subscription.request_id() == upstream_request_id
+                        producer.state.subscription.request_id() == key.request_id
                     })
             })
             .map(|entry| entry.key().clone())?;
-        self.end_publisher_subscription(&track_key, publisher_session_id, end)
+        self.end_publisher_subscription(&track_key, key.session_id, end)
             .then_some(track_key)
     }
 
@@ -1048,8 +1034,7 @@ impl InMemoryLocalPubSubDirectory {
     pub(crate) fn register_downstream_subscription(
         &self,
         entry: &TrackEntry,
-        downstream_session_id: SessionId,
-        downstream_subscribe_id: u64,
+        key: DownstreamRequestKey,
         subscriber_peer: SessionPeer,
         subscription: DownstreamSubscription,
         delivery_control: DeliveryControl,
@@ -1060,7 +1045,6 @@ impl InMemoryLocalPubSubDirectory {
             return None;
         }
         let (consumer, signals) = Consumer::new(subscription, subscriber_peer, delivery_control);
-        let key = (downstream_session_id, downstream_subscribe_id);
         track.consumers.insert(key, consumer);
         track.report_upstream_forward(&track_key);
         self.consumer_tracks.insert(key, track_key);
@@ -1069,12 +1053,10 @@ impl InMemoryLocalPubSubDirectory {
 
     pub(crate) fn update_downstream_delivery(
         &self,
-        downstream_session_id: SessionId,
-        downstream_subscribe_id: u64,
+        key: DownstreamRequestKey,
         requested: DeliveryControl,
         told_largest: Option<Option<Location>>,
     ) -> bool {
-        let key = (downstream_session_id, downstream_subscribe_id);
         let Some(track_key) = self.consumer_tracks.get(&key).map(|entry| entry.clone()) else {
             return false;
         };
@@ -1091,19 +1073,16 @@ impl InMemoryLocalPubSubDirectory {
 
     pub(crate) fn remove_downstream_subscription(
         &self,
-        downstream_session_id: SessionId,
-        downstream_subscribe_id: u64,
+        key: DownstreamRequestKey,
     ) -> Option<RemovedDownstreamSubscription> {
-        self.end_downstream_subscription(downstream_session_id, downstream_subscribe_id, None)
+        self.end_downstream_subscription(key, None)
     }
 
     pub(crate) fn end_downstream_subscription(
         &self,
-        downstream_session_id: SessionId,
-        downstream_subscribe_id: u64,
+        key: DownstreamRequestKey,
         end: Option<PublishDoneReason>,
     ) -> Option<RemovedDownstreamSubscription> {
-        let key = (downstream_session_id, downstream_subscribe_id);
         self.ending_subscriptions.remove(&key);
         let track_key = self.consumer_tracks.get(&key)?.clone();
         let Entry::Occupied(mut entry) = self.upstream_tracks.entry(track_key.clone()) else {
@@ -1389,7 +1368,7 @@ mod tests {
         // Assert
         assert!(runner_signals.is_some());
         assert_eq!(
-            table.get_downstream_subscription(SessionId::new(2), 100),
+            table.get_downstream_subscription(DownstreamRequestKey::new(SessionId::new(2), 100)),
             Some(downstream_subscription(track_key, Some(largest)))
         );
     }
@@ -1429,8 +1408,11 @@ mod tests {
         .unwrap();
 
         // Act
-        let registered =
-            table.update_downstream_delivery(SessionId::new(2), 100, delivery_control(false), None);
+        let registered = table.update_downstream_delivery(
+            DownstreamRequestKey::new(SessionId::new(2), 100),
+            delivery_control(false),
+            None,
+        );
 
         // Assert
         assert!(registered);
@@ -1532,8 +1514,11 @@ mod tests {
         );
 
         // Act
-        let registered =
-            table.update_downstream_delivery(SessionId::new(2), 101, delivery_control(false), None);
+        let registered = table.update_downstream_delivery(
+            DownstreamRequestKey::new(SessionId::new(2), 101),
+            delivery_control(false),
+            None,
+        );
 
         // Assert
         assert!(!registered);
@@ -1697,7 +1682,10 @@ mod tests {
                 let table = table.clone();
                 async move {
                     barrier.wait().await;
-                    table.remove_downstream_subscription(SessionId::new(2), 100)
+                    table.remove_downstream_subscription(DownstreamRequestKey::new(
+                        SessionId::new(2),
+                        100,
+                    ))
                 }
             });
             let registered = register.await.unwrap();
@@ -1800,8 +1788,7 @@ mod tests {
 
         // Act: the last producer ends its subscription
         let ended = table.end_upstream_subscription(
-            PUBLISHER_SESSION,
-            UPSTREAM_REQUEST_ID,
+            UpstreamRequestKey::new(PUBLISHER_SESSION, UPSTREAM_REQUEST_ID),
             PublishDoneReason::publisher_session_closed(),
         );
 
@@ -1941,8 +1928,7 @@ mod tests {
 
         // Act
         let ended = table.end_upstream_subscription(
-            SECOND_PUBLISHER_SESSION,
-            SECOND_UPSTREAM_REQUEST_ID,
+            UpstreamRequestKey::new(SECOND_PUBLISHER_SESSION, SECOND_UPSTREAM_REQUEST_ID),
             PublishDoneReason::publisher_session_closed(),
         );
 
@@ -1976,7 +1962,7 @@ mod tests {
 
         // Act
         let removed = table
-            .remove_downstream_subscription(SessionId::new(2), 100)
+            .remove_downstream_subscription(DownstreamRequestKey::new(SessionId::new(2), 100))
             .unwrap();
 
         // Assert
@@ -2037,7 +2023,7 @@ mod tests {
 
         // Act
         let removed = table
-            .remove_downstream_subscription(SessionId::new(2), 100)
+            .remove_downstream_subscription(DownstreamRequestKey::new(SessionId::new(2), 100))
             .unwrap();
 
         // Assert: the client publisher keeps serving the relay subscriber
@@ -2084,7 +2070,7 @@ mod tests {
         .stop_receiver;
 
         // Act
-        table.remove_downstream_subscription(SessionId::new(2), 100);
+        table.remove_downstream_subscription(DownstreamRequestKey::new(SessionId::new(2), 100));
 
         // Assert
         assert_eq!(
@@ -2148,8 +2134,7 @@ mod tests {
 
         // Act
         let ended = table.end_upstream_subscription(
-            PUBLISHER_SESSION,
-            UPSTREAM_REQUEST_ID,
+            UpstreamRequestKey::new(PUBLISHER_SESSION, UPSTREAM_REQUEST_ID),
             PublishDoneReason::publisher_session_closed(),
         );
 
@@ -2200,8 +2185,7 @@ mod tests {
         let entry = table.track_entry(&track_key).unwrap();
         let attempt = start_attempt(&table, &entry, Attempt::EXACT_CLIENT);
         table.end_upstream_subscription(
-            PUBLISHER_SESSION,
-            UPSTREAM_REQUEST_ID,
+            UpstreamRequestKey::new(PUBLISHER_SESSION, UPSTREAM_REQUEST_ID),
             PublishDoneReason::publisher_session_closed(),
         );
         assert_eq!(relay_consumer.try_recv(), Err(TryRecvError::Empty));
@@ -2233,8 +2217,7 @@ mod tests {
         let entry = table.track_entry(&track_key).unwrap();
         let attempt = start_attempt(&table, &entry, Attempt::EXACT_CLIENT);
         table.end_upstream_subscription(
-            PUBLISHER_SESSION,
-            UPSTREAM_REQUEST_ID,
+            UpstreamRequestKey::new(PUBLISHER_SESSION, UPSTREAM_REQUEST_ID),
             PublishDoneReason::publisher_session_closed(),
         );
 
@@ -2338,29 +2321,29 @@ mod tests {
 
         // Act: the old publisher leaves relay-1 and its PUBLISH_DONE reaches relay-0
         relay1.end_upstream_subscription(
-            PUBLISHER_SESSION,
-            UPSTREAM_REQUEST_ID,
+            UpstreamRequestKey::new(PUBLISHER_SESSION, UPSTREAM_REQUEST_ID),
             PublishDoneReason::publisher_session_closed(),
         );
         let ended = relay1_consumer
             .try_recv()
             .expect("relay-1 ends its relay consumer");
         relay0.end_upstream_subscription(
-            RELAY1_PUBLISHER,
-            RELAY_PRODUCER_REQUEST_ID + 1,
+            UpstreamRequestKey::new(RELAY1_PUBLISHER, RELAY_PRODUCER_REQUEST_ID + 1),
             ended.clone(),
         );
         let relay0_keeps_consumer = relay0_consumer.try_recv() == Err(TryRecvError::Empty);
         // Act: the new publisher leaves relay-0 and its PUBLISH_DONE reaches relay-1
         relay0.end_upstream_subscription(
-            SessionId::new(2),
-            UPSTREAM_REQUEST_ID,
+            UpstreamRequestKey::new(SessionId::new(2), UPSTREAM_REQUEST_ID),
             PublishDoneReason::publisher_session_closed(),
         );
         let ended = relay0_consumer
             .try_recv()
             .expect("relay-0 ends its relay consumer");
-        relay1.end_upstream_subscription(RELAY0_PUBLISHER, RELAY_PRODUCER_REQUEST_ID, ended);
+        relay1.end_upstream_subscription(
+            UpstreamRequestKey::new(RELAY0_PUBLISHER, RELAY_PRODUCER_REQUEST_ID),
+            ended,
+        );
 
         // Assert: neither relay keeps a track for the other
         assert!(relay0_keeps_consumer);
@@ -2675,8 +2658,7 @@ mod tests {
         // Act
         let registered = table.register_downstream_subscription(
             found.entry(),
-            SessionId::new(2),
-            100,
+            DownstreamRequestKey::new(SessionId::new(2), 100),
             SessionPeer::Client,
             downstream_subscription(track_key(), None),
             delivery_control(true),
@@ -2842,8 +2824,7 @@ mod tests {
 
         // Act
         let drained = table.drain_upstream_subscription(
-            SECOND_PUBLISHER_SESSION,
-            SECOND_UPSTREAM_REQUEST_ID,
+            UpstreamRequestKey::new(SECOND_PUBLISHER_SESSION, SECOND_UPSTREAM_REQUEST_ID),
             UpstreamEnd {
                 reason: PublishDoneReason::publisher_session_closed(),
                 stream_count: 0,
@@ -2877,7 +2858,7 @@ mod tests {
 
         // Act
         let removed = table
-            .remove_downstream_subscription(SessionId::new(2), 100)
+            .remove_downstream_subscription(DownstreamRequestKey::new(SessionId::new(2), 100))
             .unwrap();
 
         // Assert
@@ -2892,7 +2873,7 @@ mod tests {
 
         // Act
         let removed = table
-            .remove_downstream_subscription(SessionId::new(2), 100)
+            .remove_downstream_subscription(DownstreamRequestKey::new(SessionId::new(2), 100))
             .unwrap();
 
         // Assert
@@ -3008,17 +2989,17 @@ mod tests {
         // Assert: only the joining lookup still finds the subscription
         assert!(
             table
-                .get_downstream_subscription(SessionId::new(2), 100)
+                .get_downstream_subscription(DownstreamRequestKey::new(SessionId::new(2), 100))
                 .is_none()
         );
         assert!(
             table
-                .downstream_delivery_control(SessionId::new(2), 100)
+                .downstream_delivery_control(DownstreamRequestKey::new(SessionId::new(2), 100))
                 .is_none()
         );
         assert!(table.downstream_subscription_states().is_empty());
         assert_eq!(
-            table.joinable_subscription(SessionId::new(2), 100),
+            table.joinable_subscription(DownstreamRequestKey::new(SessionId::new(2), 100)),
             Some(JoinableSubscription {
                 subscription: downstream_subscription(track_key, Some(largest)),
                 forward: false,
@@ -3032,7 +3013,7 @@ mod tests {
         // Assert
         assert!(
             table
-                .joinable_subscription(SessionId::new(2), 100)
+                .joinable_subscription(DownstreamRequestKey::new(SessionId::new(2), 100))
                 .is_none()
         );
         assert_eq!(table.ending_subscription_count(), 0);
@@ -3054,18 +3035,19 @@ mod tests {
         table.remove_session(PUBLISHER_SESSION);
         assert!(
             table
-                .joinable_subscription(SessionId::new(2), 100)
+                .joinable_subscription(DownstreamRequestKey::new(SessionId::new(2), 100))
                 .is_some()
         );
 
         // Act
-        let removed = table.remove_downstream_subscription(SessionId::new(2), 100);
+        let removed =
+            table.remove_downstream_subscription(DownstreamRequestKey::new(SessionId::new(2), 100));
 
         // Assert
         assert!(removed.is_none());
         assert!(
             table
-                .joinable_subscription(SessionId::new(2), 100)
+                .joinable_subscription(DownstreamRequestKey::new(SessionId::new(2), 100))
                 .is_none()
         );
         drop(signals);
@@ -3087,7 +3069,7 @@ mod tests {
         table.remove_session(PUBLISHER_SESSION);
         assert!(
             table
-                .joinable_subscription(SessionId::new(2), 100)
+                .joinable_subscription(DownstreamRequestKey::new(SessionId::new(2), 100))
                 .is_some()
         );
 
@@ -3097,7 +3079,7 @@ mod tests {
         // Assert: nothing is left after both sessions leave
         assert!(
             table
-                .joinable_subscription(SessionId::new(2), 100)
+                .joinable_subscription(DownstreamRequestKey::new(SessionId::new(2), 100))
                 .is_none()
         );
         assert_eq!(table.ending_subscription_count(), 0);
@@ -3135,7 +3117,7 @@ mod tests {
         table.remove_session(PUBLISHER_SESSION);
         assert!(
             table
-                .joinable_subscription(SessionId::new(2), 100)
+                .joinable_subscription(DownstreamRequestKey::new(SessionId::new(2), 100))
                 .is_some()
         );
 
@@ -3145,13 +3127,13 @@ mod tests {
         // Assert: the reused request ID keeps its own join state
         assert!(
             table
-                .joinable_subscription(SessionId::new(2), 100)
+                .joinable_subscription(DownstreamRequestKey::new(SessionId::new(2), 100))
                 .is_some()
         );
         drop(new_signals);
         assert!(
             table
-                .joinable_subscription(SessionId::new(2), 100)
+                .joinable_subscription(DownstreamRequestKey::new(SessionId::new(2), 100))
                 .is_none()
         );
     }

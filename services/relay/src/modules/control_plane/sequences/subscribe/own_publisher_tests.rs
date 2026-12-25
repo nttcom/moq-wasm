@@ -19,6 +19,7 @@ use crate::modules::{
     },
     directory::track::{ProducerState, SubscriptionInitiator},
     domain::publisher_match::PublisherMatch,
+    domain::request_key::{DownstreamRequestKey, UpstreamRequestKey},
     session::{Session, session_repository::NewSession},
     test_support::{
         directory_fixtures::{
@@ -62,9 +63,11 @@ async fn relay_fed_track(publisher: Option<Box<dyn Session>>) -> RelayContext {
     )));
     if let Some(session) = publisher {
         add_client_session(&ctx, CLIENT_PUBLISHER, session).await;
-        ctx.namespaces
-            .state()
-            .publish(CLIENT_PUBLISHER, SessionPeer::Client, 0, &ns("ns"));
+        ctx.namespaces.state().publish(
+            UpstreamRequestKey::new(CLIENT_PUBLISHER, 0),
+            SessionPeer::Client,
+            &ns("ns"),
+        );
     }
     for session_id in [RELAY_SUBSCRIBER, OTHER_RELAY_SUBSCRIBER] {
         add_recorded_relay_session(&ctx.forwarder.repository, session_id).await;
@@ -185,7 +188,7 @@ async fn a_refused_relay_subscribe_unsubscribes_the_client_publisher_that_joined
         }),
     );
     ctx.directory
-        .remove_downstream_subscription(CLIENT_VIEWER, 0);
+        .remove_downstream_subscription(DownstreamRequestKey::new(CLIENT_VIEWER, 0));
     let handler = MockSubscribeHandler::default();
     let step = Subscribe
         .begin(&ctx, RELAY_SUBSCRIBER, Box::new(handler.clone()))
@@ -458,9 +461,11 @@ async fn a_waiting_relay_is_served_by_a_local_publisher_that_appeared_meanwhile(
     const SECOND_PUBLISHER: SessionId = SessionId::new(3);
     let (session, _) = answering_publisher();
     add_client_session(&ctx, SECOND_PUBLISHER, session).await;
-    ctx.namespaces
-        .state()
-        .publish(SECOND_PUBLISHER, SessionPeer::Client, 0, &ns("ns"));
+    ctx.namespaces.state().publish(
+        UpstreamRequestKey::new(SECOND_PUBLISHER, 0),
+        SessionPeer::Client,
+        &ns("ns"),
+    );
 
     // Act
     finish(&ctx, RELAY_SUBSCRIBER, step).await;

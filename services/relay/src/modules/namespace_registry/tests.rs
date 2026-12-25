@@ -6,6 +6,7 @@ use super::*;
 use crate::modules::test_support::ns;
 use crate::modules::{
     auth::verified_token::VerifiedToken,
+    domain::request_key::UpstreamRequestKey,
     domain::session_peer::SessionPeer,
     namespace_registry::{
         announcement::{AnnouncementKind, Delivery},
@@ -40,9 +41,11 @@ fn registry_with_session(
         verified_token: VerifiedToken::full_access(),
     });
     let registry = Arc::new(NamespaceRegistry::default());
-    registry
-        .state()
-        .publish(PUBLISHER, SessionPeer::Client, 0, &ns(NAMESPACE));
+    registry.state().publish(
+        UpstreamRequestKey::new(PUBLISHER, 0),
+        SessionPeer::Client,
+        &ns(NAMESPACE),
+    );
     (registry, Arc::new(tokio::sync::Mutex::new(repository)))
 }
 
@@ -193,9 +196,11 @@ async fn a_namespace_no_subscription_covers_is_neither_sent_nor_recorded() {
     repository.add(new_session);
     let sessions = tokio::sync::Mutex::new(repository);
     let registry = Arc::new(NamespaceRegistry::default());
-    registry
-        .state()
-        .publish(PUBLISHER, SessionPeer::Client, 0, &ns(NAMESPACE));
+    registry.state().publish(
+        UpstreamRequestKey::new(PUBLISHER, 0),
+        SessionPeer::Client,
+        &ns(NAMESPACE),
+    );
 
     // Act
     registry.deliver(&sessions, published_to_client()).await;

@@ -100,7 +100,9 @@ mod tests {
     use crate::modules::test_support::ns;
     use crate::modules::{
         auth::verified_token::VerifiedToken,
-        domain::{session_id::SessionId, session_peer::SessionPeer},
+        domain::{
+            request_key::UpstreamRequestKey, session_id::SessionId, session_peer::SessionPeer,
+        },
         namespace_registry::namespace_state::NamespaceSubscription,
         session::{
             handler::publish_namespace::PublishNamespaceHandler,
@@ -147,9 +149,8 @@ mod tests {
         ) -> RecordedControlMessages {
             let recorded = self.register_session(session_id).await;
             self.namespaces.state().publish(
-                session_id,
+                UpstreamRequestKey::new(session_id, 0),
                 SessionPeer::Client,
-                0,
                 &ns(track_namespace),
             );
             recorded
@@ -536,10 +537,11 @@ mod tests {
             peer: SessionPeer::Client,
             verified_token: VerifiedToken::full_access(),
         });
-        workers
-            .namespaces
-            .state()
-            .publish(SessionId::new(1), SessionPeer::Client, 0, &ns("ns"));
+        workers.namespaces.state().publish(
+            UpstreamRequestKey::new(SessionId::new(1), 0),
+            SessionPeer::Client,
+            &ns("ns"),
+        );
         let subscriber = workers.register_session(SessionId::new(2)).await;
         subscriber.send_event(MoqtSessionEvent::Fetch(Box::new(
             MockFetchHandler::default(),
@@ -582,10 +584,11 @@ mod tests {
             peer: SessionPeer::Client,
             verified_token: VerifiedToken::full_access(),
         });
-        workers
-            .namespaces
-            .state()
-            .publish(SessionId::new(1), SessionPeer::Client, 0, &ns("ns"));
+        workers.namespaces.state().publish(
+            UpstreamRequestKey::new(SessionId::new(1), 0),
+            SessionPeer::Client,
+            &ns("ns"),
+        );
         let subscriber = workers.register_session(SessionId::new(2)).await;
         subscriber.send_event(MoqtSessionEvent::Fetch(Box::new(
             MockFetchHandler::default(),
@@ -632,10 +635,11 @@ mod tests {
             peer: SessionPeer::Client,
             verified_token: VerifiedToken::full_access(),
         });
-        workers
-            .namespaces
-            .state()
-            .publish(SessionId::new(1), SessionPeer::Client, 0, &ns("ns"));
+        workers.namespaces.state().publish(
+            UpstreamRequestKey::new(SessionId::new(1), 0),
+            SessionPeer::Client,
+            &ns("ns"),
+        );
         let subscriber = workers.register_session(SessionId::new(2)).await;
         let is_cancelled = || {
             let cancelled = upstream.fetch_cancelled_request_ids.lock().unwrap();

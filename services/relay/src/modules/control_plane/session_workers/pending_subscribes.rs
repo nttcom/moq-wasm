@@ -157,6 +157,7 @@ mod tests {
             relay_context::RelayContext,
             sequences::subscribe::{Subscribe, SubscribeStep},
         },
+        domain::request_key::DownstreamRequestKey,
         domain::track_key::TrackKey,
         test_support::{
             in_memory_route_registry::InMemoryRouteRegistry,
@@ -443,7 +444,7 @@ mod tests {
         );
         let delivery = workers
             .local_pub_sub_directory
-            .downstream_delivery_control(SUBSCRIBER, subscribe_id)
+            .downstream_delivery_control(DownstreamRequestKey::new(SUBSCRIBER, subscribe_id))
             .unwrap();
         assert!(delivery.forward);
     }

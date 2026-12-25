@@ -193,7 +193,9 @@ mod tests {
     use crate::modules::test_support::ns;
     use crate::modules::{
         directory::{InMemoryLocalPubSubDirectory, track::SubscriptionInitiator},
-        domain::{session_id::SessionId, session_peer::SessionPeer},
+        domain::{
+            request_key::UpstreamRequestKey, session_id::SessionId, session_peer::SessionPeer,
+        },
         test_support::{
             mock_session::detached_session_repository,
             stub_route_registry::{PublisherLookup, StubRouteRegistry},
@@ -215,9 +217,21 @@ mod tests {
         let namespaces = NamespaceRegistry::default();
         {
             let mut state = namespaces.state();
-            state.publish(SessionId::new(3), SessionPeer::Client, 0, &ns("ns"));
-            state.publish(SessionId::new(5), SessionPeer::Client, 0, &ns("ns"));
-            state.publish(SessionId::new(7), SessionPeer::Relay, 0, &ns("ns"));
+            state.publish(
+                UpstreamRequestKey::new(SessionId::new(3), 0),
+                SessionPeer::Client,
+                &ns("ns"),
+            );
+            state.publish(
+                UpstreamRequestKey::new(SessionId::new(5), 0),
+                SessionPeer::Client,
+                &ns("ns"),
+            );
+            state.publish(
+                UpstreamRequestKey::new(SessionId::new(7), 0),
+                SessionPeer::Relay,
+                &ns("ns"),
+            );
         }
         namespaces
     }
@@ -391,9 +405,11 @@ mod tests {
         let table = InMemoryLocalPubSubDirectory::new();
         let namespaces = NamespaceRegistry::default();
         for session_id in [1, 2].map(SessionId::new) {
-            namespaces
-                .state()
-                .publish(session_id, SessionPeer::Client, 0, &ns("room/member"));
+            namespaces.state().publish(
+                UpstreamRequestKey::new(session_id, 0),
+                SessionPeer::Client,
+                &ns("room/member"),
+            );
             table.register_published_subscription(
                 TrackKey::new(ns("room/member"), "video"),
                 session_id,
@@ -423,11 +439,14 @@ mod tests {
         let namespaces = NamespaceRegistry::default();
         {
             let mut state = namespaces.state();
-            state.publish(SessionId::new(3), SessionPeer::Client, 0, &ns("room"));
             state.publish(
-                SessionId::new(5),
+                UpstreamRequestKey::new(SessionId::new(3), 0),
                 SessionPeer::Client,
-                0,
+                &ns("room"),
+            );
+            state.publish(
+                UpstreamRequestKey::new(SessionId::new(5), 0),
+                SessionPeer::Client,
                 &ns("room/member"),
             );
         }

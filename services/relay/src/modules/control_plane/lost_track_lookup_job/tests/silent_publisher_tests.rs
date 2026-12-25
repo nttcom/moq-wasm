@@ -1,6 +1,7 @@
 //! Publishers that do not answer, or answer late.
 
 use super::*;
+use crate::modules::domain::request_key::{DownstreamRequestKey, UpstreamRequestKey};
 
 #[tokio::test(start_paused = true)]
 async fn a_viewer_is_served_by_another_relay_while_a_publisher_stays_silent() {
@@ -51,9 +52,11 @@ async fn a_viewer_joining_a_relays_wait_on_a_silent_publisher_is_served_by_anoth
     relay
         .connect(CLIENT_PUBLISHER_SESSION, SessionPeer::Client, session)
         .await;
-    ctx.namespaces
-        .state()
-        .publish(CLIENT_PUBLISHER_SESSION, SessionPeer::Client, 0, &ns("ns"));
+    ctx.namespaces.state().publish(
+        UpstreamRequestKey::new(CLIENT_PUBLISHER_SESSION, 0),
+        SessionPeer::Client,
+        &ns("ns"),
+    );
     let (session, _) = recorded_session_answering_subscribe(|| ContentExists::False);
     relay.publish_on_relay_a(session).await;
     let SubscribeStep::Waiting(_relay_subscribe, _wait) = Subscribe
@@ -89,9 +92,11 @@ async fn late_publisher(
     relay
         .connect(CLIENT_PUBLISHER_SESSION, SessionPeer::Client, session)
         .await;
-    ctx.namespaces
-        .state()
-        .publish(CLIENT_PUBLISHER_SESSION, SessionPeer::Client, 0, &ns("ns"));
+    ctx.namespaces.state().publish(
+        UpstreamRequestKey::new(CLIENT_PUBLISHER_SESSION, 0),
+        SessionPeer::Client,
+        &ns("ns"),
+    );
     recorded
 }
 
@@ -319,7 +324,7 @@ async fn only_a_relay_left_with_a_silent_publisher() -> (
     relay
         .ctx
         .directory
-        .remove_downstream_subscription(VIEWER_SESSION, SUBSCRIBE_ID);
+        .remove_downstream_subscription(DownstreamRequestKey::new(VIEWER_SESSION, SUBSCRIBE_ID));
     relay.lose_publisher().await;
     (relay, consumer, answer, publisher)
 }
@@ -634,9 +639,8 @@ async fn a_subscribe_sent_before_the_loss_is_not_one_of_the_viewers_three() {
         .connect(CLIENT_PUBLISHER_SESSION, SessionPeer::Client, session)
         .await;
     relay.ctx.namespaces.state().publish(
-        CLIENT_PUBLISHER_SESSION,
+        UpstreamRequestKey::new(CLIENT_PUBLISHER_SESSION, 0),
         SessionPeer::Client,
-        0,
         &ns("ns"),
     );
     let entry = relay.ctx.directory.track_entry(&relay.track_key).unwrap();
@@ -726,9 +730,8 @@ async fn a_new_group_request_a_subscribe_carried_after_a_loss_is_not_sent_again(
         .connect(CLIENT_PUBLISHER_SESSION, SessionPeer::Client, session)
         .await;
     relay.ctx.namespaces.state().publish(
-        CLIENT_PUBLISHER_SESSION,
+        UpstreamRequestKey::new(CLIENT_PUBLISHER_SESSION, 0),
         SessionPeer::Client,
-        0,
         &ns("ns"),
     );
     relay.lose_publisher().await;

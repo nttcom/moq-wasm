@@ -11,7 +11,10 @@ use crate::modules::{
         egress::fetch_delivery::{EgressFetchRequest, FetchWait},
         ingress::fetch_ingest::{FetchIngest, FetchIngestStart, FillBudget},
     },
-    domain::session_id::SessionId,
+    domain::{
+        request_key::{DownstreamRequestKey, UpstreamRequestKey},
+        session_id::SessionId,
+    },
     session::{
         handler::fetch::FetchHandler, running_fetches::RunningFetch, session_event::SessionEvent,
     },
@@ -93,8 +96,10 @@ impl UpstreamFetchTask {
 
         record_upstream_relay(
             &start.ctx.forwarder,
-            prepared.upstream_publisher_session_id,
-            prepared.handle.request_id,
+            UpstreamRequestKey::new(
+                prepared.upstream_publisher_session_id,
+                prepared.handle.request_id,
+            ),
         )
         .await;
         if cancellation.is_cancelled() {
@@ -126,8 +131,7 @@ impl UpstreamFetchTask {
         }
 
         let egress_start = EgressFetchRequest {
-            subscriber_session_id: start.session_id,
-            request_id: start.handler.request_id(),
+            key: DownstreamRequestKey::new(start.session_id, start.handler.request_id()),
             cache: start.ctx.cache_store.get_or_create(&start.target.track_key),
             start_location: start.target.start_location,
             end_location: prepared.handle.end_location,
@@ -150,6 +154,7 @@ impl UpstreamFetchTask {
 
 #[cfg(test)]
 mod tests {
+    use crate::modules::domain::request_key::{DownstreamRequestKey, UpstreamRequestKey};
     use std::{sync::Arc, time::Duration};
 
     use moqt::RequestErrorCode;
@@ -215,9 +220,11 @@ mod tests {
         const ANSWERING_PUBLISHER: SessionId = SessionId::new(3);
         let namespaces = Arc::new(NamespaceRegistry::default());
         for publisher_session_id in [ANSWERING_PUBLISHER, MALFORMED_PUBLISHER] {
-            namespaces
-                .state()
-                .publish(publisher_session_id, SessionPeer::Client, 0, &ns("ns"));
+            namespaces.state().publish(
+                UpstreamRequestKey::new(publisher_session_id, 0),
+                SessionPeer::Client,
+                &ns("ns"),
+            );
         }
         let (repository, mut mailbox_receivers) = session_repository_with_sessions_and_mailboxes(
             vec![
@@ -240,8 +247,7 @@ mod tests {
         let cache_store = Arc::new(TrackCacheStore::new());
         let directory = Arc::new(InMemoryLocalPubSubDirectory::new());
         let held_subscribe = directory.register_rendezvous_waiter(
-            SessionId::new(9),
-            0,
+            DownstreamRequestKey::new(SessionId::new(9), 0),
             track_key.clone(),
             SessionPeer::Client,
         );
@@ -283,9 +289,11 @@ mod tests {
         // Arrange: the publisher never answers the upstream FETCH
         const PUBLISHER: SessionId = SessionId::new(5);
         let namespaces = Arc::new(NamespaceRegistry::default());
-        namespaces
-            .state()
-            .publish(PUBLISHER, SessionPeer::Client, 0, &ns("ns"));
+        namespaces.state().publish(
+            UpstreamRequestKey::new(PUBLISHER, 0),
+            SessionPeer::Client,
+            &ns("ns"),
+        );
         let (publisher, upstream) = recorded_session_answering_fetch(FetchAnswer::Never);
         let repository = session_repository_with_sessions(
             vec![(PUBLISHER, publisher)],
@@ -338,9 +346,11 @@ mod tests {
         // the session repository
         const PUBLISHER: SessionId = SessionId::new(5);
         let namespaces = Arc::new(NamespaceRegistry::default());
-        namespaces
-            .state()
-            .publish(PUBLISHER, SessionPeer::Client, 0, &ns("ns"));
+        namespaces.state().publish(
+            UpstreamRequestKey::new(PUBLISHER, 0),
+            SessionPeer::Client,
+            &ns("ns"),
+        );
         let fetch_ok = Arc::new(tokio::sync::Notify::new());
         let (publisher, upstream) =
             recorded_session_answering_fetch(FetchAnswer::FetchOkAfter(fetch_ok.clone()));
@@ -401,9 +411,11 @@ mod tests {
         // Arrange: the fetcher's draft cannot carry the track's properties
         const PUBLISHER: SessionId = SessionId::new(5);
         let namespaces = Arc::new(NamespaceRegistry::default());
-        namespaces
-            .state()
-            .publish(PUBLISHER, SessionPeer::Client, 0, &ns("ns"));
+        namespaces.state().publish(
+            UpstreamRequestKey::new(PUBLISHER, 0),
+            SessionPeer::Client,
+            &ns("ns"),
+        );
         let (publisher, upstream) = recorded_session_answering_fetch(FetchAnswer::FetchOk);
         let repository = session_repository_with_sessions(
             vec![(PUBLISHER, publisher)],

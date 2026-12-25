@@ -801,9 +801,8 @@ fn apply(state: &mut NamespaceState, operation: &Operation) -> Output {
             request_id,
             namespace,
         } => Output::Bool(state.publish(
-            *session,
+            UpstreamRequestKey::new(*session, *request_id),
             peer_of(*session),
-            *request_id,
             &ns(NAMESPACES[*namespace]),
         )),
         Operation::WithdrawPublication {
@@ -839,11 +838,10 @@ fn apply(state: &mut NamespaceState, operation: &Operation) -> Output {
             interest,
             request_id,
         } => Output::PrefixMove(state.add_moved_prefix(
-            *session,
+            DownstreamRequestKey::new(*session, *request_id),
             &ns(PREFIXES[*prefix]),
             &ns(PREFIXES[*new_prefix]),
             INTERESTS[*interest],
-            *request_id,
         )),
         Operation::Unsubscribe {
             session,
