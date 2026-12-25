@@ -180,7 +180,7 @@ impl Subscriber {
         option: &FetchOption,
         (track_namespace, track_name): (TrackNamespace, TrackName),
     ) -> Result<SentFetch, RequestFailure> {
-        let reservation = connection.reserve_request_id().await?;
+        let reservation = connection.reserve_request_id().await;
         let request_id = reservation.request_id();
         #[cfg(test)]
         self.session

@@ -120,15 +120,7 @@ impl Subscriber {
         let (connection, request_id, pending) = loop {
             let carried = self.session.read_carried().await;
             let connection = self.session.connection();
-            let reservation = match connection.reserve_request_id().await {
-                Ok(reservation) => reservation,
-                Err(error) => {
-                    self.session
-                        .resend_after(carried, &connection, error)
-                        .await?;
-                    continue;
-                }
-            };
+            let reservation = connection.reserve_request_id().await;
             let request_id = reservation.request_id();
             let logical_id = connection.logical_request_id(request_id);
             let namespace_writes = self.session.namespace_writes.lock().await;
@@ -340,7 +332,7 @@ pub(crate) async fn send_subscribe_namespace(
     interest: NamespaceInterest,
     option: &SubscribeTracksOption,
 ) -> Result<(), RequestFailure> {
-    let reservation = connection.reserve_request_id().await?;
+    let reservation = connection.reserve_request_id().await;
     let request_id = reservation.request_id();
     // Before the write: a PUBLISH naming the request can overtake its answer.
     connection.carry(logical_id, request_id);

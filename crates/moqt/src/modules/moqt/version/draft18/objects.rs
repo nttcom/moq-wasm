@@ -778,7 +778,7 @@ pub(crate) async fn accept_uni_stream(
         Some(StreamFrame::SubgroupHeader(header)) => {
             Ok(Some(IncomingStream::Subgroup(StreamDataReceiver::new(
                 header.track_alias,
-                version::SubgroupReader::Draft18(SubgroupReader {
+                version::SubgroupReader {
                     revision,
                     stream: DataStream {
                         track_alias: Some(header.track_alias),
@@ -786,19 +786,19 @@ pub(crate) async fn accept_uni_stream(
                     },
                     state: SubgroupState::new(header),
                     streaming_payload_len: 0,
-                }),
+                },
             ))))
         }
         Some(StreamFrame::FetchHeader { request_id }) => {
             Ok(Some(IncomingStream::Fetch(FetchDataReceiver::new(
                 request_id,
-                version::FetchReader::Draft18(FetchReader {
+                version::FetchReader {
                     stream: DataStream {
                         request_id: Some(request_id),
                         ..stream
                     },
                     state: FetchState::new(revision),
-                }),
+                },
             ))))
         }
         Some(
@@ -1591,15 +1591,13 @@ mod tests {
         }]);
         let mut end_of_group = object(3, 4, subgroup(2), b"");
         end_of_group.status = ObjectStatus::EndOfGroup;
-        let mut encoder = SubgroupEncoder::new(Version::Draft18, 9);
-        let mut stream = encoder
-            .header(SubgroupStart {
-                group_id: 3,
-                subgroup_id: 2,
-                publisher_priority: 128,
-                ends_group: true,
-            })
-            .unwrap();
+        let mut encoder = SubgroupEncoder::new(Revision::Draft18, 9);
+        let mut stream = encoder.header(SubgroupStart {
+            group_id: 3,
+            subgroup_id: 2,
+            publisher_priority: 128,
+            ends_group: true,
+        });
         stream.extend_from_slice(&encoder.object(&with_property).unwrap());
         stream.extend_from_slice(&encoder.object(&object(3, 1, subgroup(2), b"b")).unwrap());
         stream.extend_from_slice(&encoder.object(&empty_with_property).unwrap());
@@ -1648,15 +1646,13 @@ mod tests {
         // Arrange: a 300-byte payload takes a two-byte length, 0x81 0x2c
         let payload: &'static [u8] = &[7; 300];
         let sent = object(3, 0, subgroup(2), payload);
-        let mut subgroup_encoder = SubgroupEncoder::new(Version::Draft18, 9);
-        let subgroup_header = subgroup_encoder
-            .header(SubgroupStart {
-                group_id: 3,
-                subgroup_id: 2,
-                publisher_priority: 128,
-                ends_group: false,
-            })
-            .unwrap();
+        let mut subgroup_encoder = SubgroupEncoder::new(Revision::Draft18, 9);
+        let subgroup_header = subgroup_encoder.header(SubgroupStart {
+            group_id: 3,
+            subgroup_id: 2,
+            publisher_priority: 128,
+            ends_group: false,
+        });
         let subgroup_object = subgroup_encoder.object(&sent).unwrap();
         let fetch_object = FetchEncoder::new(Revision::Draft18)
             .object(&sent)
@@ -1690,15 +1686,13 @@ mod tests {
     #[test]
     fn an_object_split_across_reads_is_its_head_then_its_payload_as_it_arrives() {
         // Arrange: the header, the object's head and two payload bytes first
-        let mut encoder = SubgroupEncoder::new(Version::Draft18, 9);
-        let mut stream = encoder
-            .header(SubgroupStart {
-                group_id: 3,
-                subgroup_id: 0,
-                publisher_priority: 128,
-                ends_group: false,
-            })
-            .unwrap();
+        let mut encoder = SubgroupEncoder::new(Revision::Draft18, 9);
+        let mut stream = encoder.header(SubgroupStart {
+            group_id: 3,
+            subgroup_id: 0,
+            publisher_priority: 128,
+            ends_group: false,
+        });
         let object = encoder
             .object(&object(3, 0, subgroup(0), b"keyframe"))
             .unwrap();
@@ -1740,15 +1734,13 @@ mod tests {
     #[test]
     fn a_stream_ending_inside_a_payload_is_an_error() {
         // Arrange: the object's head announces 8 payload bytes, then FIN
-        let mut encoder = SubgroupEncoder::new(Version::Draft18, 9);
-        let mut stream = encoder
-            .header(SubgroupStart {
-                group_id: 3,
-                subgroup_id: 0,
-                publisher_priority: 128,
-                ends_group: false,
-            })
-            .unwrap();
+        let mut encoder = SubgroupEncoder::new(Revision::Draft18, 9);
+        let mut stream = encoder.header(SubgroupStart {
+            group_id: 3,
+            subgroup_id: 0,
+            publisher_priority: 128,
+            ends_group: false,
+        });
         stream.extend_from_slice(
             &encoder
                 .object_head(&object(3, 0, subgroup(0), b""), 8)
@@ -2304,8 +2296,8 @@ mod tests {
                 cuts in cuts(),
             ) {
                 // Arrange
-                let mut encoder = SubgroupEncoder::new(revision.version(), 9);
-                let mut stream = encoder.header(start).unwrap();
+                let mut encoder = SubgroupEncoder::new(revision, 9);
+                let mut stream = encoder.header(start);
                 for object in &objects {
                     stream.extend_from_slice(&encoder.object(object).unwrap());
                 }

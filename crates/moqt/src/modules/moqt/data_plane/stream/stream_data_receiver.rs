@@ -414,15 +414,15 @@ mod tests {
     }
 
     fn subgroup_head_bytes(version: Version, object: &Object, payload_len: usize) -> Vec<u8> {
-        let mut encoder = SubgroupEncoder::new(version, 1);
-        let mut bytes = encoder.header(subgroup_start(object)).unwrap();
+        let mut encoder = SubgroupEncoder::new(version.revision(), 1);
+        let mut bytes = encoder.header(subgroup_start(object));
         bytes.extend_from_slice(&encoder.object_head(object, payload_len).unwrap());
         bytes.to_vec()
     }
 
     fn subgroup_objects_bytes(version: Version, objects: &[Object]) -> Vec<u8> {
-        let mut encoder = SubgroupEncoder::new(version, 1);
-        let mut bytes = encoder.header(subgroup_start(&objects[0])).unwrap();
+        let mut encoder = SubgroupEncoder::new(version.revision(), 1);
+        let mut bytes = encoder.header(subgroup_start(&objects[0]));
         for object in objects {
             bytes.extend_from_slice(&encoder.object(object).unwrap());
         }

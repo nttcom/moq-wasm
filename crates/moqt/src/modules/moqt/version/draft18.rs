@@ -102,16 +102,12 @@ pub(crate) struct Scope {
 
 impl Scope {
     fn revision(&self) -> Revision {
-        ControlChannel::of(&self.connection).revision
+        self.connection.control.revision
     }
 
     pub(crate) fn of(connection: &Weak<Connection>) -> Option<Self> {
         let connection = connection.upgrade()?;
-        let session = ControlChannel::of(&connection)
-            .binding
-            .get()?
-            .session
-            .upgrade()?;
+        let session = connection.control.binding.get()?.session.upgrade()?;
         Some(Self {
             session,
             connection,
@@ -119,7 +115,7 @@ impl Scope {
     }
 
     fn channel(&self) -> &ControlChannel {
-        ControlChannel::of(&self.connection)
+        &self.connection.control
     }
 }
 
@@ -436,8 +432,7 @@ impl ControlChannel {
     }
 
     fn of(connection: &Connection) -> &Self {
-        let version::ControlChannel::Draft18(channel) = &connection.control;
-        channel
+        &connection.control
     }
 
     fn bind(
@@ -467,7 +462,7 @@ impl ControlChannel {
             .expect("draft-18 request registry poisoned")
     }
 
-    pub(super) async fn reserve_request_id(&self) -> RequestIdReservation<'_> {
+    pub(crate) async fn reserve_request_id(&self) -> RequestIdReservation<'_> {
         RequestIdReservation(tokio::sync::MutexGuard::map(
             self.next_request_id.lock().await,
             |next| next,
@@ -545,7 +540,7 @@ impl ControlChannel {
         self.synthetic_request_id.fetch_sub(2, Ordering::Relaxed)
     }
 
-    pub(super) fn default_publisher_priority(&self, request_id: RequestId) -> u8 {
+    pub(crate) fn default_publisher_priority(&self, request_id: RequestId) -> u8 {
         let requests = self.requests();
         requests
             .outgoing
@@ -581,7 +576,7 @@ impl ControlChannel {
         }
     }
 
-    pub(super) fn reserve_sent_track(
+    pub(crate) fn reserve_sent_track(
         &self,
         logical_id: RequestId,
         request: track_subscriptions::SubscriptionRequest,
@@ -592,13 +587,13 @@ impl ControlChannel {
             .reserve(logical_id, request, track);
     }
 
-    pub(super) fn release_sent_track(&self, logical_id: RequestId) {
+    pub(crate) fn release_sent_track(&self, logical_id: RequestId) {
         self.requests().subscriptions.release(logical_id);
     }
 
     /// The stream of an open request, for a test that holds its writes back.
     #[cfg(test)]
-    pub(super) fn request_stream_sender(&self, request_id: RequestId) -> Arc<StreamSender> {
+    pub(crate) fn request_stream_sender(&self, request_id: RequestId) -> Arc<StreamSender> {
         let requests = self.requests();
         let stream = requests
             .incoming
@@ -609,7 +604,7 @@ impl ControlChannel {
     }
 
     #[cfg(test)]
-    pub(super) fn forget_track_subscriptions(&self) {
+    pub(crate) fn forget_track_subscriptions(&self) {
         self.requests().subscriptions.clear();
     }
 
@@ -633,7 +628,7 @@ impl ControlChannel {
     // On wasm32 the browser transport is !Send, but the context is shared with
     // the native build, where the tasks run on a multi-threaded executor.
     #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
-    pub(super) async fn send_request(
+    pub(crate) async fn write_request(
         &self,
         connection: &Arc<Connection>,
         reservation: RequestIdReservation<'_>,
@@ -833,7 +828,7 @@ impl ControlChannel {
         Ok(())
     }
 
-    pub(super) async fn respond(
+    pub(crate) async fn respond(
         &self,
         response: OutgoingResponse,
     ) -> Result<(), TransportSendError> {
@@ -927,7 +922,7 @@ impl ControlChannel {
         }
     }
 
-    pub(super) async fn unsubscribe_namespace(
+    pub(crate) async fn unsubscribe_namespace(
         &self,
         track_namespace_prefix: TrackNamespace,
         interest: NamespaceInterest,
@@ -974,7 +969,7 @@ impl ControlChannel {
         })
     }
 
-    pub(super) async fn notify(
+    pub(crate) async fn notify(
         &self,
         notification: Notification,
     ) -> Result<(), TransportSendError> {
@@ -1494,10 +1489,7 @@ mod tests {
             RequestStreamKind::Subscribe,
             Arc::new(StreamSender::new(send_stream)),
         );
-        ControlChannel::of(&connection)
-            .requests()
-            .outgoing
-            .insert(0, stream);
+        connection.control.requests().outgoing.insert(0, stream);
         let cancel = RequestCancel(CallerState::AwaitingResponse(SentRequest {
             connection: Arc::downgrade(&connection),
             request_id: 0,
@@ -1506,10 +1498,7 @@ mod tests {
     }
 
     fn is_open(connection: &Connection) -> bool {
-        ControlChannel::of(connection)
-            .requests()
-            .outgoing
-            .contains_key(&0)
+        connection.control.requests().outgoing.contains_key(&0)
     }
 
     #[tokio::test]
@@ -2484,7 +2473,7 @@ mod tests {
         let (client, server) = draft23_sessions("draft23-publish-ok-unchanged").await;
         let (publishing, handler) = draft23_pending_publish(&client, &server).await;
         let connection = server.subscriber().session.connection();
-        let _held = connection.control.reserve_request_id().await.unwrap();
+        let _held = connection.control.reserve_request_id().await;
 
         // Act
         let accepted = within(handler.ok(
@@ -2506,7 +2495,7 @@ mod tests {
         let (client, server) = draft23_sessions("draft23-publish-ok-ended").await;
         let (publishing, handler) = draft23_pending_publish(&client, &server).await;
         let connection = server.subscriber().session.connection();
-        let held = connection.control.reserve_request_id().await.unwrap();
+        let held = connection.control.reserve_request_id().await;
         let ending = async {
             let published = publishing.await.unwrap().unwrap();
             client
@@ -5445,7 +5434,7 @@ mod tests {
         track_properties: &[KeyValuePair],
     ) -> (StreamSender, MessageReceiver) {
         let connection = publisher.publisher().session.connection();
-        let revision = ControlChannel::of(&connection).revision();
+        let revision = connection.control.revision();
         let (send_stream, receive_stream) = connection.transport.open_bi().await.unwrap();
         let mut payload = BytesMut::new();
         codec::put_vi64(&mut payload, connection.control.take_request_id().await);
@@ -7253,7 +7242,7 @@ mod tests {
             .await
             .unwrap();
         let connection = client.publisher().session.connection();
-        let steps = &ControlChannel::of(&connection).namespace_advertise_steps;
+        let steps = &connection.control.namespace_advertise_steps;
         steps.hold();
 
         // Act: the server ends the request after the NAMESPACE write but before the client records it
@@ -7300,7 +7289,7 @@ mod tests {
         let namespace = TrackNamespace::from(["live", "hall"]);
         let publisher = client.publisher();
         let connection = client.publisher().session.connection();
-        let steps = &ControlChannel::of(&connection).namespace_advertise_steps;
+        let steps = &connection.control.namespace_advertise_steps;
         steps.hold();
 
         // Act: the server ends the request after the NAMESPACE write but before the client records it

@@ -81,7 +81,7 @@ impl Subscriber {
         authorization_tokens: Vec<AuthorizationToken>,
     ) -> Result<TrackStatusOk, RequestFailure> {
         let connection = self.session.connection();
-        let reservation = connection.reserve_request_id().await?;
+        let reservation = connection.reserve_request_id().await;
         let request_id = reservation.request_id();
         let track_status = Subscribe {
             request_id,

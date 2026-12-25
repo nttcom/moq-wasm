@@ -1,3 +1,4 @@
+use crate::modules::moqt::version::ControlChannel;
 use std::sync::{
     Arc, Weak,
     atomic::{AtomicBool, Ordering},
@@ -87,7 +88,7 @@ impl FetchDataSender {
         Ok(Self {
             version,
             stream_sender,
-            encoder: tokio::sync::Mutex::new(FetchEncoder::new(version)),
+            encoder: tokio::sync::Mutex::new(FetchEncoder::new(version.revision())),
             session: Arc::downgrade(&session),
             connection: Arc::downgrade(connection),
             request_id,
@@ -184,10 +185,7 @@ impl FetchDataSender {
         if self.owner == ResponseOwner::Fetch
             && let Some(connection) = self.connection.upgrade()
         {
-            connection
-                .control
-                .fetch_response_stopped(&connection, self.request_id)
-                .await;
+            ControlChannel::fetch_response_stopped(&connection, self.request_id).await;
         }
     }
 
@@ -285,6 +283,7 @@ async fn response_ended(
 
 #[cfg(test)]
 mod tests {
+    use crate::modules::moqt::version::ControlChannel;
     use crate::{TrackName, TrackNamespace};
     use std::time::Duration;
 
@@ -403,10 +402,7 @@ mod tests {
             .session
             .connection_of(LogicalId::new(handler.request_id))
             .unwrap();
-        connection
-            .control
-            .fetch_response_stopped(&connection, wire_request_id)
-            .await;
+        ControlChannel::fetch_response_stopped(&connection, wire_request_id).await;
         assert_eq!(reset_receiver.try_recv(), Ok(0x1));
 
         // Act
