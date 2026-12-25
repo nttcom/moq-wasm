@@ -16,6 +16,8 @@ const POLL_MS = 1_000
 const PAST_RATE_WINDOW_MS = 2_000
 const SEEK_STEP_MS = 1_000
 const COARSE_STEP_MS = 10_000
+/** A moving scrubber reads only where it rests: the server caps the reads of all viewers together. */
+const SEEK_SETTLE_MS = 150
 const DEFAULT_DRAWER_SHARE = 0.45
 
 const byRelay = (snapshots: RelaySnapshot[]) => new Map(snapshots.map((snapshot) => [snapshot.relay_id, snapshot]))
@@ -122,19 +124,22 @@ export default function App() {
     if (atMs === null) return
     let stopped = false
     const target = atMs
-    fetchPastSnapshots(target, target - PAST_RATE_WINDOW_MS)
-      .then(({ snapshots: current, previous: before }) => {
-        if (stopped) return
-        setPrevious(byRelay(before))
-        latestRef.current = current
-        setSnapshots(current)
-        setError(null)
-      })
-      .catch((reason: unknown) => {
-        if (!stopped) setError(String(reason))
-      })
+    const timer = setTimeout(() => {
+      fetchPastSnapshots(target, target - PAST_RATE_WINDOW_MS)
+        .then(({ snapshots: current, previous: before }) => {
+          if (stopped) return
+          setPrevious(byRelay(before))
+          latestRef.current = current
+          setSnapshots(current)
+          setError(null)
+        })
+        .catch((reason: unknown) => {
+          if (!stopped) setError(String(reason))
+        })
+    }, SEEK_SETTLE_MS)
     return () => {
       stopped = true
+      clearTimeout(timer)
     }
   }, [atMs])
 

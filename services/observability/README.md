@@ -36,6 +36,8 @@ Relays export stats only when `OTEL_SDK_DISABLED=false`. Open [`examples/browser
 | `POST /api/client-telemetry` | Accepts `ClientReport` (`<= 64 KiB`, rate-limited per IP) and forwards OTLP/JSON (`404` if no OTLP endpoint is set) |
 | `GET /healthz` | Health check |
 
+The `GET /api/*` reads of all clients together are capped at 10 per second (burst 100); past that they get `429` `{"error":"rate_limited"}`.
+
 Requests without `Authorization` read `anon`. Requests with `Authorization: Bearer <JWT>` are verified via VTS and require an app-wide `subscribe: ""` claim; client IPs are masked in API responses.
 
 ## Configuration
