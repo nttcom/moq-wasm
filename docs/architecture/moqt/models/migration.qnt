@@ -100,6 +100,9 @@
 // - A peer close reconnects after a lost connection or NO_ERROR after GOAWAY;
 //   GOAWAY_TIMEOUT and an expired token are not replayed.
 //
+// Limits: draft-23 is not covered. The model assumes that a reservation never
+// crosses, while a draft-23 SUBSCRIBE is admitted over a PUBLISH reservation.
+//
 // Instances: `migration_current` (today's code, every FIX_* switch on),
 // `migration_replay` (the same, for the model-based test) and
 // `migration_without_fix_*` (one FIX_* switch off). Check (from

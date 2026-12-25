@@ -22,6 +22,9 @@
 // closes and the task stops, but the incoming entry and its subscription role
 // are not taken; session teardown discards them later.
 //
+// Limits: draft-23 is not covered, among others a SUBSCRIBE served beside a
+// PUBLISH of its track and a PUBLISH declined for a SUBSCRIBE (§3.1).
+//
 // Omitted: an application ending an incoming request with
 // `Notification::PublishDone` (sends PUBLISH_DONE and FIN); after
 // STOP_SENDING on a FETCH the task keeps reading its request stream; track
