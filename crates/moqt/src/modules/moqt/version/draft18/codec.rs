@@ -193,7 +193,8 @@ pub(crate) fn get_track_properties(buf: &mut Bytes) -> Result<TrackProperties, D
 fn next_key(previous: u64, delta_type: u64) -> Result<u64, DecodeError> {
     previous
         .checked_add(delta_type)
-        .ok_or(DecodeError::protocol_violation(
+        .ok_or(DecodeError::violation(
+            CloseCode::DeltaEncodingOverflow,
             "key-value pair type overflows",
         ))
 }

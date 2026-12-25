@@ -437,8 +437,9 @@ impl SubgroupState {
     }
 
     pub(crate) fn object(&mut self, field: SubgroupObjectField) -> Result<Object, DecodeError> {
-        let object_id = object_id_from_delta(field.object_id_delta, self.prev_object_id)
-            .ok_or(DecodeError::protocol_violation("object id overflows"))?;
+        let object_id = object_id_from_delta(field.object_id_delta, self.prev_object_id).ok_or(
+            DecodeError::violation(CloseCode::DeltaEncodingOverflow, "object id overflows"),
+        )?;
         self.prev_object_id = Some(object_id);
         let subgroup_id = *self.header.subgroup_id.get_or_insert(object_id);
         let status = match field.status {
@@ -617,7 +618,10 @@ impl FetchState {
                         0x01 => prior_subgroup()?,
                         0x02 => prior_subgroup()?
                             .checked_add(1)
-                            .ok_or(DecodeError::protocol_violation("subgroup id overflows"))?,
+                            .ok_or(DecodeError::violation(
+                                CloseCode::DeltaEncodingOverflow,
+                                "subgroup id overflows",
+                            ))?,
                         _ => subgroup_id.expect("the decoder reads the field for mode 0x03"),
                     };
                     ForwardingPreference::Subgroup { subgroup_id }

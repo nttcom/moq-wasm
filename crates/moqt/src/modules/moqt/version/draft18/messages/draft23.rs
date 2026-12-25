@@ -798,6 +798,23 @@ mod tests {
     }
 
     #[test]
+    fn a_setup_option_type_past_u64_max_is_a_delta_encoding_overflow() {
+        // Arrange: SETUP option 0x04 = 0, then a Delta Type of 2^64-1
+        let mut payload = bytes::Bytes::from_static(&[
+            0x04, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00,
+        ]);
+
+        // Act
+        let decoded = super::decode_payload(super::SETUP, &mut payload);
+
+        // Assert
+        assert_eq!(
+            decoded.err().and_then(|error| error.close_code()),
+            Some(crate::modules::moqt::version::draft18::codec::CloseCode::DeltaEncodingOverflow)
+        );
+    }
+
+    #[test]
     fn publish_state_notify_is_accepted() {
         // Arrange: PAUSED=1
         let bytes = [0x22, 0x03, 0x01, 0x11, 0x01];
