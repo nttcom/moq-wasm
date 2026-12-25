@@ -31,15 +31,14 @@ impl ConnectionTasks {
         session_span: &Span,
     ) -> Self {
         let (publish_done_sender, publish_done_receiver) = tokio::sync::mpsc::unbounded_channel();
+        let (control_task, early_streams) = control_receiver.spawn(
+            Arc::downgrade(session),
+            Arc::downgrade(connection),
+            publish_done_sender,
+            session_span.clone(),
+        );
         Self {
-            _control_message_receive_task: control_receiver
-                .spawn(
-                    Arc::downgrade(session),
-                    Arc::downgrade(connection),
-                    publish_done_sender,
-                    session_span.clone(),
-                )
-                .abort_on_drop(),
+            _control_message_receive_task: control_task.abort_on_drop(),
             _datagram_receive_task: DatagramReceiveTask::run(
                 connection.clone(),
                 session_span.clone(),
@@ -47,6 +46,7 @@ impl ConnectionTasks {
             .abort_on_drop(),
             _uni_stream_receive_task: UniStreamReceiveTask::run(
                 connection.clone(),
+                early_streams,
                 session_span.clone(),
             )
             .abort_on_drop(),

@@ -346,6 +346,12 @@ impl SubgroupDecoder {
     }
 }
 
+/// Whether a unidirectional stream of `stream_type` carries Objects (draft-18
+/// §3.4), as opposed to control messages.
+pub(super) fn is_data_stream_type(stream_type: u64) -> bool {
+    is_subgroup_type(stream_type) || matches!(stream_type, FETCH_HEADER | PADDING_STREAM)
+}
+
 #[derive(Debug)]
 pub(crate) struct StreamDecoder {
     revision: Revision,

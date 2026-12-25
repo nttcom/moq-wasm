@@ -21,7 +21,12 @@ use crate::{
 pub(crate) struct UniStreamReceiveTask;
 
 impl UniStreamReceiveTask {
-    pub(crate) fn run(connection: Arc<Connection>, session_span: Span) -> JoinHandle {
+    /// Reads `early_streams`, accepted during setup, and every stream after.
+    pub(crate) fn run(
+        connection: Arc<Connection>,
+        early_streams: Vec<BoxedReceiveStream>,
+        session_span: Span,
+    ) -> JoinHandle {
         executor::spawn(
             "Uni Stream Receiver",
             async move {
@@ -43,7 +48,8 @@ impl UniStreamReceiveTask {
                 // after it. accept_uni is not cancel-safe on the browser transport, so
                 // its future must never be dropped before it resolves, as a select!
                 // loop would do.
-                accepted_streams
+                stream::iter(early_streams)
+                    .chain(accepted_streams)
                     .for_each_concurrent(None, |stream| async {
                         Self::on_stream_received(&connection, stream).await;
                     })
