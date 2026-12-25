@@ -678,16 +678,18 @@ impl Track {
         }
     }
 
+    /// The update to send the publisher: it turns Forward State on when it
+    /// comes with what the held SUBSCRIBEs wait on, and off without.
     pub(crate) fn take_upstream_forward_update(
         &mut self,
         publisher_session_id: SessionId,
-    ) -> Option<(UpstreamSubscription, bool, Option<watch::Receiver<()>>)> {
+    ) -> Option<(UpstreamSubscription, Option<watch::Receiver<()>>)> {
         let forward = self.upstream_forward(&self.producers.get(&publisher_session_id)?.state);
         let producer = self.producers.get_mut(&publisher_session_id)?;
         let told = producer.forwarding.told();
         if !forward {
             producer.forwarding = Forwarding::Paused;
-            return told.then(|| (producer.state.subscription.clone(), false, None));
+            return told.then(|| (producer.state.subscription.clone(), None));
         }
         if told {
             return None;
@@ -700,7 +702,7 @@ impl Track {
         };
         *sent = true;
         let resume = answered.subscribe();
-        Some((producer.state.subscription.clone(), true, Some(resume)))
+        Some((producer.state.subscription.clone(), Some(resume)))
     }
 
     pub(crate) fn begin_forwarded_publish(&mut self, session_id: SessionId) -> bool {

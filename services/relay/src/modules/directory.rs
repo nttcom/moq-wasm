@@ -926,7 +926,7 @@ impl InMemoryLocalPubSubDirectory {
         &self,
         track_key: &TrackKey,
         publisher_session_id: SessionId,
-    ) -> Option<(UpstreamSubscription, bool, Option<watch::Receiver<()>>)> {
+    ) -> Option<(UpstreamSubscription, Option<watch::Receiver<()>>)> {
         self.upstream_tracks
             .get_mut(track_key)?
             .take_upstream_forward_update(publisher_session_id)
@@ -1368,7 +1368,7 @@ mod tests {
         let (demand, _) = table
             .demand_resume(&track_key(), SessionPeer::Client)
             .unwrap();
-        let (_, _, first) = take().unwrap();
+        let (_, first) = take().unwrap();
         drop(demand);
         take().unwrap();
         let (_demand, _) = table
@@ -1421,7 +1421,7 @@ mod tests {
         // Assert
         let update = table.take_upstream_forward_update(&track_key(), PUBLISHER_SESSION);
         assert!(
-            matches!(update, Some((_, true, _))),
+            matches!(update, Some((_, Some(_)))),
             "the new demand is lost"
         );
     }
@@ -1491,7 +1491,7 @@ mod tests {
         assert!(
             matches!(reported, Ok(SessionEvent::UpstreamForwardChanged(reported)) if reported == track_key())
         );
-        assert!(matches!(update, Some((_, true, _))));
+        assert!(matches!(update, Some((_, Some(_)))));
         assert!(repeated.is_none());
     }
 

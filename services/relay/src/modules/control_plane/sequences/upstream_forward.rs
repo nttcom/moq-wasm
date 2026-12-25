@@ -21,11 +21,12 @@ impl UpstreamForward {
         table: &Arc<InMemoryLocalPubSubDirectory>,
         forwarder: &ControlMessageForwarder,
     ) {
-        let Some((subscription, forward, resume)) =
+        let Some((subscription, resume)) =
             table.take_upstream_forward_update(track_key, publisher_session_id)
         else {
             return;
         };
+        let forward = resume.is_some();
         match forwarder
             .update_forward(publisher_session_id, &subscription, forward)
             .await
