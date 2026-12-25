@@ -151,6 +151,29 @@ impl RedisRelayRouteRegistry {
         Ok(())
     }
 
+    /// SCAN rather than KEYS, which blocks Redis for the whole keyspace. SCAN
+    /// may return a key twice, hence the set.
+    async fn scan_keys(&self, pattern: String) -> anyhow::Result<HashSet<String>> {
+        let mut connection = self.connection.clone();
+        let mut keys = HashSet::new();
+        let mut cursor = 0u64;
+        loop {
+            let (next, page): (u64, Vec<String>) = redis::cmd("SCAN")
+                .arg(cursor)
+                .arg("MATCH")
+                .arg(&pattern)
+                .arg("COUNT")
+                .arg(1000)
+                .query_async(&mut connection)
+                .await?;
+            keys.extend(page);
+            if next == 0 {
+                return Ok(keys);
+            }
+            cursor = next;
+        }
+    }
+
     async fn find_active_routes(&self, key: String) -> anyhow::Result<Vec<RelayInfo>> {
         let mut connection = self.connection.clone();
         let route_statuses: HashMap<String, String> = connection.hgetall(&key).await?;
@@ -285,8 +308,8 @@ impl RelayRouteRegistry for RedisRelayRouteRegistry {
 
     async fn find_migration_candidates(&self) -> anyhow::Result<Vec<MigrationCandidate>> {
         let mut connection = self.connection.clone();
-        let keys: Vec<String> = connection
-            .keys(format!("{}*", Self::RELAY_KEY_PREFIX))
+        let keys = self
+            .scan_keys(format!("{}*", Self::RELAY_KEY_PREFIX))
             .await?;
         let mut relays = Vec::with_capacity(keys.len());
         for key in keys {
@@ -327,9 +350,8 @@ impl RelayRouteRegistry for RedisRelayRouteRegistry {
         &self,
         track_namespace_prefix: &TrackNamespace,
     ) -> anyhow::Result<Vec<TrackNamespace>> {
-        let mut connection = self.connection.clone();
         let pattern = Self::publisher_namespace_pattern(track_namespace_prefix);
-        let keys: Vec<String> = connection.keys(pattern).await?;
+        let keys = self.scan_keys(pattern).await?;
         let mut track_namespaces = Vec::new();
 
         for key in keys {
@@ -400,7 +422,7 @@ mod tests {
         sync::{mpsc, watch},
     };
 
-    use super::{RedisRelayRouteRegistry, RelayInfo};
+    use super::{RedisRelayRouteRegistry, RelayInfo, RelayRouteRegistry};
     use crate::modules::{cascading::route_registry::MigrationCandidate, test_support::ns};
 
     /// Speaks enough RESP to hand each command to the test, which decides when
@@ -468,6 +490,70 @@ mod tests {
             ),
         });
         (registry, ScriptedRedis { commands, replies })
+    }
+
+    fn array(items: &[String]) -> String {
+        format!("*{}\r\n{}", items.len(), items.concat())
+    }
+
+    fn bulk(value: &str) -> String {
+        format!("${}\r\n{value}\r\n", value.len())
+    }
+
+    fn strings(values: &[&str]) -> String {
+        array(&values.iter().map(|value| bulk(value)).collect::<Vec<_>>())
+    }
+
+    /// Answers one SCAN over two pages that both return `key`.
+    async fn scan_returning_twice(redis: &mut ScriptedRedis, pattern: &str, key: &str) {
+        for (cursor, next) in [("0", "7"), ("7", "0")] {
+            assert_eq!(
+                redis.command().await,
+                ["SCAN", cursor, "MATCH", pattern, "COUNT", "1000"]
+            );
+            redis.reply(&array(&[bulk(next), strings(&[key])]));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_namespace_scanned_twice_is_listed_once() {
+        // Arrange
+        let (registry, mut redis) = registry_on_scripted_redis(&[]).await;
+        let find = tokio::spawn(async move {
+            registry
+                .find_namespace_publishers_by_prefix(&ns("APP"))
+                .await
+        });
+
+        // Act
+        scan_returning_twice(
+            &mut redis,
+            "route:publisher:namespace:APP*",
+            "route:publisher:namespace:APP-a",
+        )
+        .await;
+        assert_eq!(redis.command().await[0], "HGETALL");
+        redis.reply(&strings(&["relay-b", "active"]));
+        assert_eq!(redis.command().await, ["HGETALL", "relay:relay-b"]);
+        redis.reply(&strings(&["host", "b", "port", "4433", "status", "active"]));
+
+        // Assert
+        assert_eq!(find.await.unwrap().unwrap(), [ns("APP/a")]);
+    }
+
+    #[tokio::test]
+    async fn a_relay_scanned_twice_is_one_migration_candidate() {
+        // Arrange
+        let (registry, mut redis) = registry_on_scripted_redis(&[]).await;
+        let find = tokio::spawn(async move { registry.find_migration_candidates().await });
+
+        // Act
+        scan_returning_twice(&mut redis, "relay:*", "relay:relay-b").await;
+        assert_eq!(redis.command().await, ["HGETALL", "relay:relay-b"]);
+        redis.reply(&strings(&["public_host", "b:4433", "status", "active"]));
+
+        // Assert
+        assert_eq!(find.await.unwrap().unwrap().len(), 1);
     }
 
     async fn read_command(read: &mut (impl AsyncBufReadExt + Unpin)) -> Option<Vec<String>> {
