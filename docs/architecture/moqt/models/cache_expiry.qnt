@@ -4,7 +4,9 @@
 // (crates/moqt/src/modules/moqt/domains/original_publisher/object_cache.rs).
 //
 // One action is one lock hold of `store` (`write`), `ObjectCache::resolve`
-// (`fetch`) or the task's wake (`taskEvict`), or one tick of the clock. Time
+// (`fetch`) or the task's wake (`taskEvict`), or one tick of the clock.
+// `dropOldest` is the part of `store` that evicts beyond the `For` byte limit;
+// sizes are not modeled, so it may drop any oldest entry but the newest. Time
 // is integer ticks; retention is 2 ticks; `nextId` bounds writes to ids 0..3.
 // `ObjectCache::insert` clears old entries for `NewestOnly`; for `For` it
 // evicts before appending, and `next_expiry` is the front's `cached_at +
@@ -120,6 +122,14 @@ module cache_expiry {
     },
   }
 
+  // `ObjectCache::insert` over `MAX_CACHED_BYTES`: the oldest entry goes,
+  // never the newest, and the armed task keeps its deadline.
+  action dropOldest = all {
+    s.retention == For,
+    s.entries.length() > 1,
+    s' = { ...s, entries: s.entries.slice(1, s.entries.length()) },
+  }
+
   // `ObjectCache::resolve`: evict expired entries (the served objects are
   // recorded in `lastServed`; what `resolve` returns must be unexpired is
   // covered by the `object_cache.rs` proptest).
@@ -156,6 +166,7 @@ module cache_expiry {
   action step = any {
     tick,
     write,
+    dropOldest,
     fetch,
     taskEvict,
   }

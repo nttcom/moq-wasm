@@ -161,8 +161,13 @@ pub struct ClientConfig {
     pub versions: Vec<Version>,
     /// The bidirectional streams the server may keep open toward this client
     /// at once; draft-18 uses one per request in flight. quinn allocates state
-    /// for every allowed remote stream on each connection. Applies to QUIC
-    /// and WebTransport; WebSocket/QMux keeps the default.
+    /// for every allowed remote stream on each connection. This limit applies
+    /// to QUIC and WebTransport; WebSocket/QMux allows the default.
+    ///
+    /// It does not bound the requests a draft-14 server keeps open. On every
+    /// transport, above `DEFAULT_MAX_CONCURRENT_BIDI_STREAMS`, as for
+    /// inter-relay connections, the duplicate checkers of a connection record
+    /// 8 times as many objects (8,000,000).
     pub max_concurrent_bidi_streams: u32,
 }
 
@@ -192,8 +197,15 @@ pub struct ServerConfig {
     pub versions: Vec<Version>,
     /// The bidirectional streams a client may keep open toward this server at
     /// once; draft-18 uses one per request in flight. quinn allocates state
-    /// for every allowed remote stream on each connection. Applies to QUIC
-    /// and WebTransport; WebSocket/QMux keeps the default.
+    /// for every allowed remote stream on each connection. This limit applies
+    /// to QUIC and WebTransport; WebSocket/QMux allows the default.
+    ///
+    /// On every transport it also bounds the requests a draft-14 client keeps
+    /// open at once (at least 500). Above
+    /// `DEFAULT_MAX_CONCURRENT_BIDI_STREAMS`, as for inter-relay connections,
+    /// the duplicate checkers of a connection record 8 times as many objects
+    /// (8,000,000), and a QUIC or WebTransport connection's receive window is
+    /// 128 MiB instead of 16 MiB.
     pub max_concurrent_bidi_streams: u32,
 }
 
@@ -213,6 +225,7 @@ impl<T: TransportProtocol> Endpoint<T> {
             config.authorization_token.clone(),
             config.follow_go_away,
             config.versions.clone(),
+            config.max_concurrent_bidi_streams,
         );
         Ok(Self {
             session_creator: Arc::new(session_creator),
@@ -228,8 +241,13 @@ impl<T: TransportProtocol> Endpoint<T> {
             server_application_protocols(&server_config.versions)?,
             server_config.max_concurrent_bidi_streams,
         )?;
-        let session_creator =
-            SessionCreator::new(server, None, false, server_config.versions.clone());
+        let session_creator = SessionCreator::new(
+            server,
+            None,
+            false,
+            server_config.versions.clone(),
+            server_config.max_concurrent_bidi_streams,
+        );
         Ok(Self {
             session_creator: Arc::new(session_creator),
         })

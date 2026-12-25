@@ -1,3 +1,5 @@
+use std::sync::Weak;
+
 use bytes::BytesMut;
 
 use crate::{
@@ -5,6 +7,7 @@ use crate::{
         moqt::{
             control_plane::control_messages::control_message_type::ControlMessageType,
             data_plane::stream::stream_sender::{QueuedMessage, StreamSender},
+            domains::connection::Connection,
         },
         transport::{
             transport_connection::BoxedSendStream, transport_send_stream::TransportSendError,
@@ -23,6 +26,10 @@ impl BiStreamSender {
         Self {
             stream_sender: StreamSender::new(stream_sender),
         }
+    }
+
+    pub(crate) fn carry_control_messages_of(&self, connection: Weak<Connection>) {
+        self.stream_sender.carry_control_messages_of(connection);
     }
 
     pub(crate) async fn send(

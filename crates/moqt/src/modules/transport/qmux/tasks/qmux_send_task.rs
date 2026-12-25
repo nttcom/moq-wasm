@@ -1,6 +1,6 @@
 use std::{
     collections::{HashMap, VecDeque},
-    sync::{Arc, atomic::Ordering},
+    sync::{Arc, MutexGuard, atomic::Ordering},
     time::Duration,
 };
 
@@ -14,7 +14,7 @@ use crate::modules::{
             frame::{ConnectionClose, Frame, datagram_frame_overhead, stream_frame_overhead},
             message_transport::MessageSink,
             qmux_send_stream::SendQuota,
-            session_state::{Command, SessionState, TransportEnded},
+            session_state::{Command, DatagramSendBuffer, SessionState, TransportEnded},
             stats::Stats,
             stream_id::StreamKind,
             tasks::qmux_receive_task::IDLE_TIMEOUT,
@@ -28,9 +28,6 @@ use crate::modules::{
 /// instead of WebSocket Ping, which a browser cannot send.
 const PING_INTERVAL: Duration = Duration::from_secs(5);
 pub(crate) const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
-/// quinn's `datagram_send_buffer_size`: beyond it the oldest datagram is
-/// dropped (draft §9.1, RFC 9221 §5), so a slow peer costs a bounded amount.
-const DATAGRAM_SEND_BUFFER: usize = 1 << 20;
 
 pub(crate) struct QmuxSendTask {
     _handle: JoinHandle,
@@ -54,8 +51,6 @@ impl QmuxSendTask {
             sent_total: 0,
             streams: HashMap::new(),
             control: VecDeque::new(),
-            datagrams: VecDeque::new(),
-            datagram_bytes: 0,
             next_ping: 1,
             last_ping_at: executor::now(),
             served: 0,
@@ -82,8 +77,6 @@ struct Sender<K: MessageSink> {
     sent_total: u64,
     streams: HashMap<u64, SendStreamState>,
     control: VecDeque<Frame>,
-    datagrams: VecDeque<Bytes>,
-    datagram_bytes: usize,
     next_ping: u64,
     last_ping_at: Duration,
     served: u64,
@@ -156,7 +149,7 @@ impl<K: MessageSink> Sender<K> {
     }
 
     fn has_work(&self) -> bool {
-        if !self.control.is_empty() || !self.datagrams.is_empty() {
+        if !self.control.is_empty() || self.datagrams().front().is_some() {
             return true;
         }
         self.peer.is_some()
@@ -164,6 +157,10 @@ impl<K: MessageSink> Sender<K> {
                 .streams
                 .values()
                 .any(|stream| stream.sendable(self.sent_total, self.peer_max_data))
+    }
+
+    fn datagrams(&self) -> MutexGuard<'_, DatagramSendBuffer> {
+        self.session.datagrams.lock().expect("datagrams lock")
     }
 
     async fn handle(&mut self, command: Command) -> Flow {
@@ -209,17 +206,6 @@ impl<K: MessageSink> Sender<K> {
             } => {
                 if let Some(stream) = self.streams.get_mut(&stream_id) {
                     stream.priority = priority;
-                }
-            }
-            Command::Datagram(data) => {
-                self.datagram_bytes += data.len();
-                self.datagrams.push_back(data);
-                while self.datagram_bytes > DATAGRAM_SEND_BUFFER {
-                    let dropped = self
-                        .datagrams
-                        .pop_front()
-                        .expect("the buffer is over its size");
-                    self.datagram_bytes -= dropped.len();
                 }
             }
             Command::Frame(frame) => self.control.push_back(frame),
@@ -371,14 +357,15 @@ impl<K: MessageSink> Sender<K> {
             frame.encode(&mut record);
             self.control.pop_front();
         }
-        while let Some(data) = self.datagrams.front() {
+        let mut datagrams = self.datagrams();
+        while let Some(data) = datagrams.front() {
             if record.len() + data.len() + datagram_frame_overhead(data.len()) > max {
                 break;
             }
-            let data = self.datagrams.pop_front().expect("front exists");
-            self.datagram_bytes -= data.len();
+            let data = datagrams.pop().expect("front exists");
             Frame::Datagram { data }.encode(&mut record);
         }
+        drop(datagrams);
         if self.peer.is_some() {
             self.append_stream_data(&mut record, max);
         }

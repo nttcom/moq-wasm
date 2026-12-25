@@ -275,6 +275,7 @@ mod tests {
     use proptest::prelude::*;
     use tracing::Span;
 
+    use crate::DEFAULT_MAX_CONCURRENT_BIDI_STREAMS;
     use crate::modules::moqt::domains::handshake::Handshake;
     use crate::modules::moqt::names::{TrackName, TrackNamespace};
     use crate::modules::moqt::version::{
@@ -509,6 +510,7 @@ mod tests {
         let server = Handshake {
             transport_connection: server,
             setup,
+            max_open_peer_requests: DEFAULT_MAX_CONCURRENT_BIDI_STREAMS,
         };
         let server = server.accept(&Span::current()).await.unwrap();
         let mut payload = BytesMut::new();

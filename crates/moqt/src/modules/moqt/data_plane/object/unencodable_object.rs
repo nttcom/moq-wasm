@@ -1,5 +1,7 @@
 use thiserror::Error;
 
+use super::MAX_EXTENSIONS_LENGTH;
+
 /// The field of an object that the session's draft cannot carry: a draft-18
 /// value of 2^62 or more sent on draft-14, whose varints stop below it
 /// (draft-14 §1.4), or a draft-14 status that draft-18 does not define
@@ -20,6 +22,12 @@ pub enum UnencodableObject {
     /// fails; the next one of the same subgroup can still be sent.
     #[error("extension header {key} exceeds a draft-14 varint")]
     ExtensionHeaders { key: u64 },
+    /// The encoded extension headers exceed 128 KiB, which a peer refuses.
+    /// Encoding for the other draft can make them longer than they arrived.
+    /// Only this object fails; the next one of the same subgroup can still be
+    /// sent.
+    #[error("extension headers of {length} bytes exceed {MAX_EXTENSIONS_LENGTH}")]
+    ExtensionHeadersLength { length: usize },
     /// The status Object Does Not Exist. Only this object fails; the next one
     /// of the same subgroup can still be sent.
     #[error("draft-18 has no DoesNotExist status")]
@@ -27,6 +35,13 @@ pub enum UnencodableObject {
 }
 
 impl UnencodableObject {
+    pub(crate) fn check_extension_headers_length(length: usize) -> Result<(), Self> {
+        if length as u64 > MAX_EXTENSIONS_LENGTH {
+            return Err(Self::ExtensionHeadersLength { length });
+        }
+        Ok(())
+    }
+
     pub fn in_chain(error: &anyhow::Error) -> Option<Self> {
         error
             .chain()

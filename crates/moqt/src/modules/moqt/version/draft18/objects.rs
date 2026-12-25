@@ -6,7 +6,7 @@ use tokio_util::codec::Decoder;
 use super::{
     codec::{
         DecodeError, get_declared_length, get_key_value_pairs, get_length_prefixed, get_u8,
-        get_vi64, put_key_value_pairs, put_vi64,
+        get_vi64, put_key_value_pairs, put_vi64, take,
     },
     messages::DEFAULT_PUBLISHER_PRIORITY,
 };
@@ -18,6 +18,7 @@ use crate::modules::moqt::{
     data_plane::{
         codec::payload_splitter::{PayloadSplit, PayloadSplitter},
         object::{
+            MAX_EXTENSIONS_LENGTH,
             canonical_object::{ForwardingPreference, Object, SubgroupStart},
             extension_headers::ExtensionHeaders,
             object_status::ObjectStatus,
@@ -41,7 +42,19 @@ const PADDING_STREAM: u64 = 0x132B_3E28;
 const PADDING_DATAGRAM: u64 = 0x132B_3E29;
 
 fn get_properties(buf: &mut impl Buf) -> Result<ExtensionHeaders, DecodeError> {
-    let mut bytes = get_length_prefixed(buf)?;
+    let len = get_properties_length(buf)?;
+    parse_properties(take(buf, len)?)
+}
+
+fn get_properties_length(buf: &mut impl Buf) -> Result<usize, DecodeError> {
+    let len = get_vi64(buf)?;
+    if len > MAX_EXTENSIONS_LENGTH {
+        return Err(DecodeError::LengthOverLimit(len));
+    }
+    Ok(len as usize)
+}
+
+fn parse_properties(mut bytes: impl Buf) -> Result<ExtensionHeaders, DecodeError> {
     let pairs = get_key_value_pairs(&mut bytes).map_err(|error| match error {
         DecodeError::NeedMoreData => {
             DecodeError::protocol_violation("object properties overrun their length")
@@ -56,6 +69,7 @@ fn put_properties(buf: &mut BytesMut, properties: &ExtensionHeaders) -> anyhow::
     pairs.sort_by_key(|pair| pair.key);
     let mut encoded = BytesMut::new();
     put_key_value_pairs(&mut encoded, &pairs)?;
+    UnencodableObject::check_extension_headers_length(encoded.len())?;
     put_vi64(buf, encoded.len() as u64);
     buf.put_slice(&encoded);
     Ok(())
@@ -194,7 +208,7 @@ pub(crate) enum FetchField {
     },
 }
 
-fn get_fetch_field(buf: &mut impl Buf) -> Result<FetchField, DecodeError> {
+fn get_fetch_field(buf: &mut &[u8]) -> Result<FetchField, DecodeError> {
     let flags = get_vi64(buf)?;
     match flags {
         END_OF_NON_EXISTENT_RANGE | END_OF_UNKNOWN_RANGE => {
@@ -223,12 +237,20 @@ fn get_fetch_field(buf: &mut impl Buf) -> Result<FetchField, DecodeError> {
     let publisher_priority = (flags & FETCH_PRIORITY != 0)
         .then(|| get_u8(buf))
         .transpose()?;
-    let properties = if flags & FETCH_PROPERTIES != 0 {
-        get_properties(buf)?
+    let property_block = if flags & FETCH_PROPERTIES != 0 {
+        let len = get_properties_length(buf)?;
+        let (block, rest) = buf.split_at_checked(len).ok_or(DecodeError::NeedMoreData)?;
+        *buf = rest;
+        Some(block)
     } else {
-        ExtensionHeaders::default()
+        None
     };
     let payload = get_length_prefixed(buf)?;
+    // Parsed once the object is whole: each partial read starts over.
+    let properties = property_block
+        .map(parse_properties)
+        .transpose()?
+        .unwrap_or_default();
     Ok(FetchField::Object {
         flags,
         group_id_delta,
@@ -1067,7 +1089,7 @@ mod tests {
             },
         },
         data_plane::object::{
-            MAX_WIRE_DECLARED_LENGTH,
+            MAX_EXTENSIONS_LENGTH, MAX_WIRE_DECLARED_LENGTH,
             canonical_object::{ForwardingPreference, Object, SubgroupStart},
             extension_headers::ExtensionHeaders,
             object_status::ObjectStatus,
@@ -1380,13 +1402,31 @@ mod tests {
     }
 
     #[test]
+    fn a_fetch_property_block_is_parsed_only_once_the_object_is_complete() {
+        // Arrange: FETCH_HEADER, then Group ID, Object ID, priority and a block
+        // holding only the type of an odd pair, and 1 of 2 payload bytes
+        let mut buf = BytesMut::from(&[0x05, 0, 0x3C, 1, 0, 128, 1, 0x01, 2, b'a'][..]);
+        let mut decoder = StreamDecoder::default();
+        decoder.decode(&mut buf).unwrap();
+
+        // Act
+        let incomplete = decoder.decode(&mut buf);
+        buf.extend_from_slice(b"b");
+        let complete = decoder.decode(&mut buf);
+
+        // Assert
+        assert!(matches!(incomplete, Ok(None)), "{incomplete:?}");
+        assert!(complete.is_err(), "{complete:?}");
+    }
+
+    #[test]
     fn unknown_fetch_serialization_flags_are_rejected() {
         // Arrange
         let mut field = BytesMut::new();
         put_vi64(&mut field, 0x80);
 
         // Act
-        let result = get_fetch_field(&mut field.freeze());
+        let result = get_fetch_field(&mut &field[..]);
 
         // Assert
         assert!(
@@ -1421,6 +1461,55 @@ mod tests {
             // Assert
             assert!(result.is_err(), "{name}: {result:?}");
         }
+    }
+
+    #[test]
+    fn a_property_block_above_the_limit_ends_the_stream() {
+        // Arrange: subgroup header and Object ID delta; no property bytes follow
+        let mut buf = BytesMut::from(&[0x11, 1, 2, 128, 0][..]);
+        put_vi64(&mut buf, MAX_EXTENSIONS_LENGTH + 1);
+        let mut decoder = StreamDecoder::default();
+        decoder.decode(&mut buf).unwrap();
+
+        // Act
+        let result = decoder.decode(&mut buf);
+
+        // Assert
+        assert!(result.is_err(), "{result:?}");
+    }
+
+    #[test]
+    fn a_property_block_of_exactly_the_limit_is_waited_for() {
+        // Arrange: subgroup header and Object ID delta; no property bytes follow
+        let mut buf = BytesMut::from(&[0x11, 1, 2, 128, 0][..]);
+        put_vi64(&mut buf, MAX_EXTENSIONS_LENGTH);
+        let mut decoder = StreamDecoder::default();
+        decoder.decode(&mut buf).unwrap();
+
+        // Act
+        let result = decoder.decode(&mut buf);
+
+        // Assert
+        assert!(matches!(result, Ok(None)), "{result:?}");
+    }
+
+    #[test]
+    fn an_object_with_a_property_block_above_the_limit_is_not_encoded() {
+        // Arrange: two values of the longest length, together above the block limit
+        let mut sent = object(3, 0, subgroup(0), b"a");
+        for _ in 0..2 {
+            sent.extension_headers
+                .push_immutable_extension(Bytes::from(vec![0; u16::MAX as usize]));
+        }
+
+        // Act
+        let refused = SubgroupEncoder::new(Version::Draft18, 9).object(&sent);
+
+        // Assert
+        assert!(matches!(
+            UnencodableObject::in_chain(&refused.unwrap_err()),
+            Some(UnencodableObject::ExtensionHeadersLength { .. })
+        ));
     }
 
     #[test]
