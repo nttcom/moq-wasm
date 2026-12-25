@@ -1191,6 +1191,7 @@ mod tests {
         control_messages::messages::parameters::trace_context::TEST_TRACEPARENT,
     };
     use crate::modules::test_support::location;
+    use std::time::Duration;
 
     fn traceparent() -> Option<TraceContext> {
         TraceContext::parse(TEST_TRACEPARENT.as_bytes())
@@ -2095,7 +2096,10 @@ mod tests {
                 track_properties,
                 TrackProperties::from_pairs(properties.clone())
             );
-            assert_eq!(track_properties.delivery_timeout(), Some(200));
+            assert_eq!(
+                track_properties.delivery_timeout(),
+                Some(Duration::from_millis(200))
+            );
             assert_eq!(track_properties.max_cache_duration(), Some(5_000));
             assert_eq!(track_properties.group_order(), Some(GroupOrder::Descending));
         }

@@ -67,7 +67,9 @@ impl NamespacePublisher {
         loop {
             match session.receive_event().await? {
                 SessionEvent::Subscribe(handler) => {
-                    let track_alias = handler.ok(1_000_000, ContentExists::False).await?;
+                    let track_alias = handler
+                        .ok(Duration::from_millis(1_000_000), ContentExists::False)
+                        .await?;
                     let subscription = handler.into_subscription(track_alias);
                     tokio::spawn(send_clock_groups(session.clone(), subscription));
                 }

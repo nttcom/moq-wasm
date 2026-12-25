@@ -1012,7 +1012,7 @@ async fn first_subscription(session: &moqt::Session) -> Option<moqt::Subscriptio
     while let Ok(event) = session.receive_event().await {
         if let SessionEvent::Subscribe(handler) = event {
             let alias = handler
-                .ok(0, moqt::object::ContentExists::False)
+                .ok(Duration::ZERO, moqt::object::ContentExists::False)
                 .await
                 .unwrap();
             return Some(handler.into_subscription(alias));

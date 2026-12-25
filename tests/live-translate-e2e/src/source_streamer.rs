@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
 use bytes::Bytes;
@@ -113,7 +114,7 @@ fn spawn_catalog_writer(mut writer: TrackWriter, catalog: Bytes) -> JoinHandle<(
 }
 
 async fn accept(session: &Session, handler: &SubscribeHandler) -> Result<TrackWriter> {
-    let track_alias = handler.ok(0, ContentExists::False).await?;
+    let track_alias = handler.ok(Duration::ZERO, ContentExists::False).await?;
     let subscription = handler.into_subscription(track_alias);
     Ok(TrackWriter::new(
         session.publisher().create_stream(&subscription),

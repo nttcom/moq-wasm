@@ -4,6 +4,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
+    time::Duration,
 };
 
 use moqt::{
@@ -665,7 +666,7 @@ impl Subscriber for Arc<PeerState> {
                     track_namespace,
                     track_name,
                     track_alias: request_id,
-                    expires: 0,
+                    expires: Duration::ZERO,
                     group_order: GroupOrder::Ascending,
                     subscriber_priority: 128,
                     forward: true,
@@ -986,7 +987,7 @@ impl SubscribeHandler for ScriptedSubscribe {
         None
     }
 
-    fn delivery_timeout_ms(&self) -> Option<u64> {
+    fn delivery_timeout(&self) -> Option<Duration> {
         None
     }
 
@@ -1007,7 +1008,7 @@ impl SubscribeHandler for ScriptedSubscribe {
     async fn ok_with_track_alias(
         &self,
         _track_alias: u64,
-        _expires: u64,
+        _expires: Duration,
         _content_exists: ContentExists,
         _track_properties: TrackProperties,
     ) -> anyhow::Result<()> {
@@ -1040,7 +1041,7 @@ impl SubscribeHandler for ScriptedSubscribe {
                 track_namespace: self.track_key.track_namespace.clone(),
                 track_name: self.track_key.track_name.clone(),
                 track_alias,
-                expires: 0,
+                expires: Duration::ZERO,
                 group_order: GroupOrder::Ascending,
                 subscriber_priority: 128,
                 forward: true,
@@ -1148,7 +1149,7 @@ impl crate::modules::session::handler::track_status::TrackStatusHandler for Scri
 
     async fn ok(
         &self,
-        _expires: u64,
+        _expires: Duration,
         _content_exists: ContentExists,
         _track_properties: TrackProperties,
     ) -> Result<(), moqt::TransportSendError> {

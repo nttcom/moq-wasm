@@ -1453,7 +1453,10 @@ mod tests {
                 let SessionEvent::Subscribe(handler) = next_event(&client).await else {
                     panic!("expected SUBSCRIBE from the server");
                 };
-                let track_alias = handler.ok(0, ContentExists::False).await.unwrap();
+                let track_alias = handler
+                    .ok(Duration::ZERO, ContentExists::False)
+                    .await
+                    .unwrap();
                 handler.into_subscription(track_alias)
             }
         );

@@ -1,6 +1,7 @@
 mod track_receive_task;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use mediapack::{MediaEvent, StreamSet, Timestamp};
@@ -21,7 +22,7 @@ use crate::{
 const MEDIA_CHANNEL_CAPACITY: usize = 256;
 /// Objects the relay has not sent this long after receiving them would
 /// play late, so it drops them (draft-14 §9.2.1.2).
-const DELIVERY_TIMEOUT_MS: u64 = 2_000;
+const DELIVERY_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Subscribes to an MSF broadcast and yields its media events: the LOC video
 /// and audio tracks `TrackChoice` selects, demuxed from one shared capture
@@ -148,7 +149,7 @@ async fn subscribe(
         filter_type,
         // A track with long groups starts one when asked (draft-18 §5.1.3.1).
         new_group_request: (filter_type == FilterType::NextGroupStart).then_some(0),
-        delivery_timeout: Some(DELIVERY_TIMEOUT_MS),
+        delivery_timeout: Some(DELIVERY_TIMEOUT),
         ..SubscribeOption::default()
     };
     subscriber

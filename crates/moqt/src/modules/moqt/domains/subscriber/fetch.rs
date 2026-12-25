@@ -15,6 +15,7 @@ use crate::{
                 fetch_ok::FetchOk,
                 parameters::content_exists::ContentExists,
             },
+            control_messages::wire_millis,
             enums::ResponseMessage,
         },
         data_plane::stream::fetch_data_receiver::FetchDataReceiver,
@@ -204,9 +205,7 @@ impl Subscriber {
             group_order: option.group_order,
             fetch_params,
             authorization_tokens: vec![],
-            fill_timeout: option
-                .fill_timeout
-                .map(|timeout| u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX)),
+            fill_timeout: option.fill_timeout.map(wire_millis),
             trace_context: current_trace_context(&connection.control),
         };
         #[cfg(test)]

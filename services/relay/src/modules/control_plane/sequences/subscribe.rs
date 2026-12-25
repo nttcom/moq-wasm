@@ -564,7 +564,7 @@ impl Subscribe {
                 &filter_type,
                 largest_location,
             )
-            .with_delivery_timeout(handler.delivery_timeout_ms()),
+            .with_delivery_timeout(handler.delivery_timeout()),
         ) else {
             tracing::debug!(
                 request_id = handler.subscribe_id(),
@@ -605,7 +605,7 @@ impl Subscribe {
         if let Err(error) = handler
             .ok_with_track_alias(
                 subscriber_track_alias,
-                upstream_track.expires().unwrap_or(0),
+                upstream_track.expires().unwrap_or_default(),
                 content_exists,
                 track_properties,
             )
@@ -741,7 +741,9 @@ mod tests {
         NAMESPACE, TRACK, TrackPublisher, subscribe_track,
     };
     use crate::modules::test_support::relay_harness::fixtures::cached_object::insert_closed_group;
-    use crate::modules::test_support::relay_harness::fixtures::subscription::unknown_track_properties;
+    use crate::modules::test_support::relay_harness::fixtures::subscription::{
+        unknown_track_properties, upstream_subscription_with,
+    };
     use crate::modules::test_support::within;
     use crate::modules::{
         directory::{InMemoryLocalPubSubDirectory, track::SubscriptionInitiator},
@@ -1311,6 +1313,43 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn subscribe_ok_forwards_the_upstream_expires_unchanged() {
+        for expires in [1_234, u64::MAX].map(Duration::from_millis) {
+            // Arrange
+            let (table, _) = table_with_upstream(SubscriptionInitiator::Subscriber);
+            let table = Arc::new(table);
+            let entry = table.track_entry(&track_key()).unwrap();
+            let mut upstream = upstream_track(SubscriptionInitiator::Subscriber);
+            upstream
+                .producers
+                .get_mut(&PUBLISHER_SESSION)
+                .unwrap()
+                .subscription = upstream_subscription_with(UPSTREAM_REQUEST_ID, |subscription| {
+                subscription.expires = expires;
+            });
+            let (repository, _subscriber, _mailbox_receiver) =
+                session_repository_with_upstream_session_and_mailbox(SessionId::new(2));
+            let handler = MockSubscribeHandler::default();
+
+            // Act
+            Subscribe
+                .accept_downstream_subscription(
+                    &relay_context(&table, repository, &Arc::new(TrackCacheStore::new())),
+                    SessionId::new(2),
+                    SessionPeer::Client,
+                    &entry,
+                    upstream,
+                    None,
+                    &handler,
+                )
+                .await;
+
+            // Assert
+            assert_eq!(*handler.subscribe_ok_expires.lock().unwrap(), vec![expires]);
+        }
+    }
+
     async fn accept_downstream(
         table: &Arc<InMemoryLocalPubSubDirectory>,
         handler: &MockSubscribeHandler,
@@ -1856,7 +1895,7 @@ mod rendezvous_tests {
 
     fn awaiting_publisher(timeout: Duration) -> SubscribeOption {
         SubscribeOption {
-            rendezvous_timeout: Some(timeout.as_millis() as u64),
+            rendezvous_timeout: Some(timeout),
             ..SubscribeOption::default()
         }
     }

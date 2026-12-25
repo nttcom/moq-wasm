@@ -13,6 +13,7 @@ use crate::{
                 fetch::FetchParams, parameters::content_exists::ContentExists,
                 subscribe::Subscribe, subscribe_ok::SubscribeOk, unsubscribe::Unsubscribe,
             },
+            control_messages::wire_millis,
             enums::ResponseMessage,
         },
         domains::{
@@ -367,8 +368,8 @@ async fn send_subscribe_request(
         forward: option.forward,
         filter_type: option.filter_type,
         authorization_tokens: vec![],
-        delivery_timeout: option.delivery_timeout,
-        rendezvous_timeout: option.rendezvous_timeout,
+        delivery_timeout: option.delivery_timeout.map(wire_millis),
+        rendezvous_timeout: option.rendezvous_timeout.map(wire_millis),
         new_group_request: option.new_group_request,
         trace_context: current_trace_context(&connection.control),
     };

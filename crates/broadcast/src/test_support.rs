@@ -203,7 +203,7 @@ pub(crate) struct FakePublisher {
 pub(crate) struct ReceivedSubscribe {
     pub(crate) track_name: String,
     pub(crate) priority: u8,
-    pub(crate) delivery_timeout_ms: Option<u64>,
+    pub(crate) delivery_timeout: Option<Duration>,
 }
 
 impl FakePublisher {
@@ -232,7 +232,7 @@ impl FakePublisher {
                     SessionEvent::Subscribe(handler) => Some(ReceivedSubscribe {
                         track_name: utf8_name(&handler.track_name).to_string(),
                         priority: handler.subscriber_priority,
-                        delivery_timeout_ms: handler.delivery_timeout,
+                        delivery_timeout: handler.delivery_timeout,
                     }),
                     _ => None,
                 };

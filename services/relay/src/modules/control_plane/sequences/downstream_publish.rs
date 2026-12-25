@@ -173,7 +173,7 @@ impl DownstreamPublish {
                 &filter_type,
                 largest_location,
             )
-            .with_delivery_timeout(downstream_subscription.publish_ok_delivery_timeout_ms()),
+            .with_delivery_timeout(downstream_subscription.publish_ok_delivery_timeout()),
         ) else {
             // The relay no longer knows why the track went, and this reason
             // makes a downstream relay look publishers up again before it

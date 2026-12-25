@@ -73,12 +73,10 @@ impl DeliveryControl {
         }
     }
 
-    /// `millis` is the DELIVERY TIMEOUT value; 0 sets no timeout (draft-18 §8).
-    pub(crate) fn with_delivery_timeout(self, millis: Option<u64>) -> Self {
+    /// A zero DELIVERY TIMEOUT sets no timeout (draft-18 §8).
+    pub(crate) fn with_delivery_timeout(self, timeout: Option<Duration>) -> Self {
         Self {
-            delivery_timeout: millis
-                .filter(|&millis| millis > 0)
-                .map(Duration::from_millis),
+            delivery_timeout: timeout.filter(|timeout| !timeout.is_zero()),
             ..self
         }
     }

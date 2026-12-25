@@ -101,12 +101,8 @@ impl GroupStartOptions {
     pub(super) fn subscribe_option(self) -> SubscribeOption {
         SubscribeOption {
             subscriber_priority: self.priority,
-            delivery_timeout: self
-                .delivery_timeout
-                .map(|timeout| timeout.as_millis() as u64),
-            rendezvous_timeout: self
-                .rendezvous_timeout
-                .map(|timeout| timeout.as_millis() as u64),
+            delivery_timeout: self.delivery_timeout,
+            rendezvous_timeout: self.rendezvous_timeout,
             group_order: self.group_order,
             ..SubscribeOption::default()
         }
@@ -666,7 +662,7 @@ mod tests {
     fn assert_send<T: Send>(_: T) {}
 
     #[test]
-    fn group_start_options_send_the_rendezvous_timeout_in_milliseconds() {
+    fn group_start_options_send_the_rendezvous_timeout() {
         // Arrange
         let options = GroupStartOptions {
             rendezvous_timeout: Some(Duration::from_secs(5)),
@@ -677,7 +673,7 @@ mod tests {
         let option = options.subscribe_option();
 
         // Assert
-        assert_eq!(option.rendezvous_timeout, Some(5_000));
+        assert_eq!(option.rendezvous_timeout, Some(Duration::from_secs(5)));
     }
 
     #[tokio::test]

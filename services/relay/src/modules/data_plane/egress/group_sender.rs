@@ -1654,8 +1654,8 @@ mod tests {
         let _open = open_group(&cache, 0, &[0]);
         let (publisher, MockPublisherObservers { mut priorities, .. }) = MockPublisher::channel();
         let (end_sender, mut end_receiver) = mpsc::channel(1);
-        let long_timeout = delivery_control(true)
-            .with_delivery_timeout(Some(2 * STREAM_CREDIT_TIMEOUT.as_millis() as u64));
+        let long_timeout =
+            delivery_control(true).with_delivery_timeout(Some(2 * STREAM_CREDIT_TIMEOUT));
         let task_sender = run_group_sender_on(
             &cache,
             publisher.stalling_stream_opens(),
@@ -1684,7 +1684,8 @@ mod tests {
         let low_cache = Arc::new(TrackCache::new());
         let _low_group = open_group(&low_cache, 0, &[0, 1]);
         let (low_publisher, mut low_observers) = MockPublisher::channel();
-        let mut low_control = delivery_control(true).with_delivery_timeout(Some(60_000));
+        let mut low_control =
+            delivery_control(true).with_delivery_timeout(Some(Duration::from_millis(60_000)));
         low_control.subscriber_priority = 200;
         let low_tasks = run_group_sender_on(
             &low_cache,
@@ -1766,7 +1767,7 @@ mod tests {
     const DELIVERY_TIMEOUT: Duration = Duration::from_secs(2);
 
     fn delivery_control_with_timeout() -> DeliveryControl {
-        delivery_control(true).with_delivery_timeout(Some(DELIVERY_TIMEOUT.as_millis() as u64))
+        delivery_control(true).with_delivery_timeout(Some(DELIVERY_TIMEOUT))
     }
 
     async fn next_end(sent: &mut mpsc::UnboundedReceiver<Sent>) -> Sent {

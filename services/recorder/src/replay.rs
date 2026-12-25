@@ -216,7 +216,7 @@ async fn serve(
                     Some(track) if handler.filter_type == FilterType::LargestObject => {
                         handler
                             .ok(
-                                0,
+                                Duration::ZERO,
                                 ContentExists::True {
                                     location: track.last(),
                                 },
@@ -250,7 +250,7 @@ async fn serve(
                     Some(track) => {
                         handler
                             .ok(
-                                0,
+                                Duration::ZERO,
                                 ContentExists::True {
                                     location: track.last(),
                                 },

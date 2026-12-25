@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
+    time::Duration,
 };
 
 use async_trait::async_trait;
@@ -226,7 +227,10 @@ impl Peer {
     }
 
     async fn accept(&mut self, handler: SubscribeHandler) {
-        let track_alias = handler.ok(0, ContentExists::False).await.unwrap();
+        let track_alias = handler
+            .ok(Duration::ZERO, ContentExists::False)
+            .await
+            .unwrap();
         self.serves = Some(handler.into_subscription(track_alias));
     }
 }
@@ -371,7 +375,10 @@ impl Driver {
             "appClosesSession" => self.session.close().await,
             "appSendsSubscribeOk" => {
                 let (handler, subscription) = self.served.as_mut().unwrap();
-                let track_alias = handler.ok(0, ContentExists::False).await.unwrap();
+                let track_alias = handler
+                    .ok(Duration::ZERO, ContentExists::False)
+                    .await
+                    .unwrap();
                 *subscription = Some(handler.into_subscription(track_alias));
             }
             // The end of `ok`, with nothing to do for a SUBSCRIBE served on receipt.

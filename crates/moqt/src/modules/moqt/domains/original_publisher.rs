@@ -2,6 +2,7 @@ use std::{
     collections::HashMap,
     convert::Infallible,
     sync::{Arc, Weak},
+    time::Duration,
 };
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -58,7 +59,7 @@ use outlet_send_task::{OutletSendTask, Payload};
 /// An OriginalPublisher never ends a subscription on a timer (draft-ietf-moq-transport-14
 /// §9.8). Relays forward this value, and some subscribers (moq-ffi before
 /// 0.4.5) reject a non-zero one.
-const SUBSCRIBE_NEVER_EXPIRES: u64 = 0;
+const SUBSCRIBE_NEVER_EXPIRES: Duration = Duration::ZERO;
 
 type TrackKey = (TrackNamespace, TrackName);
 type SessionKey = u64;
@@ -1182,7 +1183,11 @@ impl OriginalPublisher {
         match largest {
             Some(largest) => {
                 handler
-                    .ok(0, content_exists(largest), TrackProperties::default())
+                    .ok(
+                        Duration::ZERO,
+                        content_exists(largest),
+                        TrackProperties::default(),
+                    )
                     .await?
             }
             None => {
@@ -1374,7 +1379,7 @@ fn starts_at_or_before(start: Option<Location>, location: Location) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::{pin::pin, sync::LazyLock, time::Duration};
+    use std::{pin::pin, sync::LazyLock};
 
     use bytes::Bytes;
 
@@ -2205,7 +2210,7 @@ mod tests {
             let subscription = subscribe(&peers, FilterType::NextGroupStart).await;
 
             // Assert
-            assert_eq!(subscription.expires(), Some(0));
+            assert_eq!(subscription.expires(), Some(Duration::ZERO));
         }
     }
 

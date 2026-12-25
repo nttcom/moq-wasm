@@ -65,16 +65,16 @@ pub struct SubscribeOption {
     /// plus 1, or 0 when it knows none. A track without dynamic groups
     /// ignores it. Draft-14 has no such parameter and sends none.
     pub new_group_request: Option<u64>,
-    /// DELIVERY TIMEOUT in milliseconds (draft-14 §9.2.1.2, draft-18 §10.2.4
+    /// DELIVERY TIMEOUT (draft-14 §9.2.1.2, draft-18 §10.2.4
     /// OBJECT_DELIVERY_TIMEOUT): how long after receiving an object the
     /// publisher keeps trying to deliver it. `None` sends no parameter, and
-    /// every object is delivered.
-    pub delivery_timeout: Option<u64>,
-    /// Sent as RENDEZVOUS_TIMEOUT (draft-18 §10.2.6) in milliseconds: how long
-    /// the subscriber is willing to wait for a publisher to appear; 0 asks
-    /// for an immediate answer. `None` sends no parameter, which also means 0.
-    /// Draft-14 has no such parameter and sends none.
-    pub rendezvous_timeout: Option<u64>,
+    /// every object is delivered. Millisecond precision.
+    pub delivery_timeout: Option<Duration>,
+    /// Sent as RENDEZVOUS_TIMEOUT (draft-18 §10.2.6): how long the subscriber
+    /// is willing to wait for a publisher to appear; `ZERO` asks for an
+    /// immediate answer. `None` sends no parameter, which also means `ZERO`.
+    /// Millisecond precision; draft-14 has no such parameter and sends none.
+    pub rendezvous_timeout: Option<Duration>,
 }
 
 impl Default for SubscribeOption {
