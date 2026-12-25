@@ -1150,6 +1150,9 @@ pub(crate) struct MockSubscribeHandler {
     pub(crate) cancelled: Arc<std::sync::atomic::AtomicBool>,
     pub(crate) rendezvous_timeout: Option<std::time::Duration>,
     pub(crate) new_group_request: Option<u64>,
+    pub(crate) fill: Option<moqt::fetch::Fill>,
+    /// Runs as the SUBSCRIBE_OK is sent.
+    pub(crate) on_subscribe_ok: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl Default for MockSubscribeHandler {
@@ -1165,6 +1168,8 @@ impl Default for MockSubscribeHandler {
             cancelled: Arc::default(),
             rendezvous_timeout: None,
             new_group_request: None,
+            fill: None,
+            on_subscribe_ok: None,
         }
     }
 }
@@ -1172,7 +1177,7 @@ impl Default for MockSubscribeHandler {
 #[async_trait::async_trait]
 impl SubscribeHandler for MockSubscribeHandler {
     fn fill(&self, _largest: Option<moqt::object::Location>) -> Option<moqt::fetch::Fill> {
-        None
+        self.fill.clone()
     }
 
     fn range_filters(&self) -> moqt::subscribe::RangeFilters {
@@ -1247,6 +1252,9 @@ impl SubscribeHandler for MockSubscribeHandler {
         _content_exists: ContentExists,
         track_properties: TrackProperties,
     ) -> anyhow::Result<()> {
+        if let Some(hook) = &self.on_subscribe_ok {
+            hook();
+        }
         if !self.understands_track_properties {
             self.subscribe_errors
                 .lock()
