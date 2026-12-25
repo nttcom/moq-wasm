@@ -8,7 +8,7 @@ import type {
   StreamResetCode
 } from '../../core/session'
 import { StreamResetError } from '../../core/session'
-import type { MediaCatalogTrack } from '../catalog'
+import { CATALOG_TRACK_NAME, type MediaCatalogTrack } from '../catalog'
 import { LivePlayer, type LivePlayerOptions } from './livePlayer'
 import { FakeMediaEnvironment } from './testing/fakeMediaEnvironment'
 import { FakePictureContainer, installFakePictureDocument } from './testing/fakePictureDocument'
@@ -78,6 +78,13 @@ class LiveSession {
     return {
       largest: undefined,
       done: new Promise(() => {}),
+      async *[Symbol.asyncIterator]() {
+        for await (const delivered of deliveries()) {
+          if ('object' in delivered) {
+            yield delivered.object
+          }
+        }
+      },
       async *events() {
         for await (const delivered of deliveries()) {
           yield 'reset' in delivered
@@ -104,6 +111,7 @@ class LiveSession {
         call.closed = true
         wake()
       },
+      setDecryptionOutcomeListener: () => {},
       setForward: async () => {},
       setPriority: async () => {},
       requestNewGroup: async () => {
@@ -327,6 +335,39 @@ test('keyframes only and CMAF refuse each other', async () => {
   expect(thumbnail.state.packaging).toBe('loc')
   await thumbnail.dispose()
   await cmaf.dispose()
+})
+
+test('CMAF is unavailable while the player receives keyframes only', async () => {
+  // Arrange
+  const session = new LiveSession()
+  const player = new LivePlayer({
+    container: new FakePictureContainer() as unknown as HTMLElement,
+    livePicture: 'canvas'
+  })
+  await player.start(session as never, ['room'])
+  const video = { role: 'video', isLive: true }
+  const objectPayload = new TextEncoder().encode(
+    JSON.stringify({
+      version: 'draft-02',
+      tracks: [
+        { ...video, name: 'video', packaging: 'loc' },
+        { ...video, name: 'video_cmaf', packaging: 'cmaf' }
+      ]
+    })
+  )
+  session.deliver(CATALOG_TRACK_NAME, { object: { ...receivedObject(1n, 0n), objectPayload } })
+  await flushMicrotasks()
+
+  // Act
+  const available = [player.state.cmafAvailable]
+  await player.setKeyframesOnly(true)
+  available.push(player.state.cmafAvailable)
+  await player.setKeyframesOnly(false)
+  available.push(player.state.cmafAvailable)
+
+  // Assert
+  expect(available).toEqual([true, false, true])
+  await player.dispose()
 })
 
 async function flushMicrotasks(): Promise<void> {

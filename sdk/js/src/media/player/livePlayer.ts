@@ -142,6 +142,7 @@ export type LivePlayerState = {
   selectedVideoTrack: string
   selectedAudioTrack: string
   adaptiveVideo: boolean
+  /// Whether `setPackaging('cmaf')` can play the video: never while the player receives keyframes only.
   cmafAvailable: boolean
   packaging: Packaging
   mode: 'live' | 'review'
@@ -365,7 +366,7 @@ export class LivePlayer {
       selectedVideoTrack: this.selected.video,
       selectedAudioTrack: this.selected.audio,
       adaptiveVideo: this.adaptiveVideo,
-      cmafAvailable: this.cmafTracks.length > 0,
+      cmafAvailable: this.cmafTracks.length > 0 && !this.subscriptions.keyframesOnly,
       packaging: this.packaging,
       mode: review ? 'review' : 'live',
       isLive: this.timeline.live,
@@ -724,6 +725,7 @@ export class LivePlayer {
         throw new Error('keyframes only plays live LOC, and the player plays CMAF')
       }
       this.subscriptions.keyframesOnly = enabled
+      this.changed()
       this.stallWatch.clear()
       this.abandonVideoSwitch()
       await this.subscriptions.unsubscribe('video')
