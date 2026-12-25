@@ -12,7 +12,7 @@ use crate::{
     Session, SessionEvent, Subscription, TrackName, TrackNamespace, Version,
     modules::{
         moqt::version::draft18::parameters::LocationFilter,
-        raw_draft23_peer::{RawDataStream, RawDraft23Peer, RawRequestStream},
+        raw_peer::{RawDataStream, RawPeer, RawRequestStream},
         test_support::{location, next_event, spawn_server, spawn_server_advertising},
     },
     object::ContentExists,
@@ -50,7 +50,7 @@ const FIRST_GROUP_ID: u64 = 7;
 
 struct Served {
     origin: OriginalPublisher,
-    peer: RawDraft23Peer,
+    peer: RawPeer,
 }
 
 async fn served(name: &str, retention: Retention) -> Served {
@@ -64,7 +64,7 @@ async fn served(name: &str, retention: Retention) -> Served {
     tokio::spawn(async move { serve(serving, session.await.unwrap()).await });
     Served {
         origin,
-        peer: RawDraft23Peer::connect(port, None).await,
+        peer: RawPeer::connect(port, Version::Draft23, None).await,
     }
 }
 
@@ -305,9 +305,9 @@ async fn publish_done_counts_the_fill_streams() {
 
 /// A draft-23 session whose application answers the SUBSCRIBE itself, and the
 /// peer's request.
-async fn subscribed(name: &str) -> (RawDraft23Peer, RawRequestStream, Session, SubscribeHandler) {
+async fn subscribed(name: &str) -> (RawPeer, RawRequestStream, Session, SubscribeHandler) {
     let (port, session) = spawn_server(name, Version::Draft23);
-    let peer = RawDraft23Peer::connect(port, None).await;
+    let peer = RawPeer::connect(port, Version::Draft23, None).await;
     let session = session.await.unwrap();
     let request = peer
         .request(
@@ -490,7 +490,7 @@ fn only_object(start: u8) -> (u8, Vec<u8>) {
 /// The Object ID ranges of the fill a SUBSCRIBE with these filters asks for.
 async fn filled_objects(subscribed: Option<u8>, filled: Option<u8>) -> Vec<(u64, u64)> {
     let (port, session) = spawn_server_advertising("fill-filters", Version::Draft23, 1);
-    let peer = RawDraft23Peer::connect(port, None).await;
+    let peer = RawPeer::connect(port, Version::Draft23, None).await;
     let session = session.await.unwrap();
     let mut inner = vec![(LOCATION_FILTER, CURRENT_GROUP.to_vec())];
     inner.extend(filled.map(only_object));

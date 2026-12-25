@@ -1,6 +1,6 @@
-//! A draft-23 client over raw QUIC that sends and reads wire bytes itself, so
+//! A draft-18 or draft-23 client over raw QUIC that sends and reads wire bytes itself, so
 //! that a test states what goes on the wire. It frames control messages and
-//! nothing else: the test writes each payload as the draft defines it.
+//! nothing else: the test writes each payload as its draft defines it.
 
 use std::{future::poll_fn, pin::Pin, time::Duration};
 
@@ -30,18 +30,20 @@ const USE_VALUE: u64 = 0x3;
 const CANCELLED: u64 = 0x1;
 
 /// Every method panics when the server does not do its part within 5 s.
-pub struct RawDraft23Peer {
+pub struct RawPeer {
+    version: Version,
     connection: BoxedConnection,
     _endpoint: NativeConnectionCreator,
     _control: (BoxedSendStream, BoxedReceiveStream),
 }
 
-impl RawDraft23Peer {
-    /// Connects to a server on this host and exchanges SETUP (draft-23 §6.2).
-    pub async fn connect(port: u16, authorization_token: Option<&str>) -> Self {
+impl RawPeer {
+    /// Connects to a server on this host with `version` (draft-18 or draft-23)
+    /// and exchanges SETUP (draft-23 §6.2).
+    pub async fn connect(port: u16, version: Version, authorization_token: Option<&str>) -> Self {
         let endpoint = NativeConnectionCreator::client(
             &CertificateVerification::Disabled,
-            application_protocols(&[Version::Draft23]).unwrap(),
+            application_protocols(&[version]).unwrap(),
             DEFAULT_MAX_CONCURRENT_BIDI_STREAMS,
         )
         .unwrap();
@@ -61,13 +63,14 @@ impl RawDraft23Peer {
             options.put_slice(token.as_bytes());
         }
         let mut control = within("SETUP stream", connection.open_uni()).await.unwrap();
-        within("SETUP", control.send(&frame(SETUP, &options)))
+        within("SETUP", control.send(&frame(version, SETUP, &options)))
             .await
             .unwrap();
         let server_control = within("server SETUP stream", connection.accept_uni())
             .await
             .unwrap();
         Self {
+            version,
             connection,
             _endpoint: endpoint,
             _control: (control, server_control),
@@ -82,9 +85,22 @@ impl RawDraft23Peer {
         let mut request = RawRequestStream {
             send,
             receive: RawReader::new(receive),
+            version: self.version,
         };
         request.send(message_type, payload).await;
         request
+    }
+
+    /// The next request stream the server opens; `response` reads its request.
+    pub async fn accept_request(&self) -> RawRequestStream {
+        let (send, receive) = within("server request stream", self.connection.accept_bi())
+            .await
+            .unwrap();
+        RawRequestStream {
+            send,
+            receive: RawReader::new(receive),
+            version: self.version,
+        }
     }
 
     /// The next unidirectional stream the server opens.
@@ -104,19 +120,26 @@ impl RawDraft23Peer {
 pub struct RawRequestStream {
     send: BoxedSendStream,
     receive: RawReader,
+    version: Version,
 }
 
 impl RawRequestStream {
     pub async fn send(&mut self, message_type: u64, payload: &[u8]) {
-        within("request", self.send.send(&frame(message_type, payload)))
-            .await
-            .unwrap();
+        within(
+            "request",
+            self.send.send(&frame(self.version, message_type, payload)),
+        )
+        .await
+        .unwrap();
     }
 
     /// The type and payload of the next message on the request stream.
     pub async fn response(&mut self) -> (u64, Bytes) {
         let message_type = self.receive.vi64().await;
-        let length = self.receive.vi64().await as usize;
+        let length = match self.version {
+            Version::Draft18 => self.receive.u16().await as usize,
+            _ => self.receive.vi64().await as usize,
+        };
         while self.receive.buffered.len() < length {
             assert!(self.receive.fill().await.unwrap(), "truncated response");
         }
@@ -185,6 +208,13 @@ impl RawReader {
         Ok(!read.filled().is_empty())
     }
 
+    async fn u16(&mut self) -> u16 {
+        while self.buffered.len() < 2 {
+            assert!(self.fill().await.unwrap(), "stream ended inside a length");
+        }
+        self.buffered.get_u16()
+    }
+
     async fn vi64(&mut self) -> u64 {
         loop {
             let mut unread = &self.buffered[..];
@@ -199,10 +229,13 @@ impl RawReader {
     }
 }
 
-fn frame(message_type: u64, payload: &[u8]) -> BytesMut {
+fn frame(version: Version, message_type: u64, payload: &[u8]) -> BytesMut {
     let mut message = BytesMut::new();
     codec::put_vi64(&mut message, message_type);
-    codec::put_vi64(&mut message, payload.len() as u64);
+    match version {
+        Version::Draft18 => message.put_u16(payload.len().try_into().unwrap()),
+        _ => codec::put_vi64(&mut message, payload.len() as u64),
+    }
     message.put_slice(payload);
     message
 }
