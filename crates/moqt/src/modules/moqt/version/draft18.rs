@@ -525,12 +525,6 @@ impl ControlChannel {
             tracing::error!(%error, "a request could not be encoded for draft-18");
             RequestFailure::ProtocolViolation("request could not be encoded")
         };
-        if self.revision == Revision::Draft23
-            && let OutgoingRequest::Fetch(fetch) = &request
-            && !matches!(fetch.fetch_params, FetchParams::Standalone { .. })
-        {
-            return Err(RequestFailure::JoiningFetchUnsupported);
-        }
         let terms = match &request {
             OutgoingRequest::Fetch(fetch) => RequestTerms::of_fetch(fetch),
             OutgoingRequest::Publish(publish) => RequestTerms::of_publish(publish),

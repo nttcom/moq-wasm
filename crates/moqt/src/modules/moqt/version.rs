@@ -820,6 +820,12 @@ pub(crate) enum ControlChannel {
 }
 
 impl ControlChannel {
+    /// draft-23 has no Joining FETCH: a subscription is joined with a
+    /// Standalone FETCH once SUBSCRIBE_OK has told the Largest Object.
+    pub(crate) fn has_joining_fetch(&self) -> bool {
+        self.version() != Version::Draft23
+    }
+
     pub(crate) fn version(&self) -> Version {
         match self {
             Self::Draft14(_) => Version::Draft14,

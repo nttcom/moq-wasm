@@ -2169,6 +2169,80 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_current_group_is_joined_without_a_gap_or_an_overlap() {
+        for version in DRAFTS {
+            // Arrange: group 0 is open with two objects, and the publisher
+            // writes a third between the SUBSCRIBE_OK and the FETCH it serves
+            let peers = origin_with_track(
+                "origin-current-group",
+                Retention::For(Duration::from_secs(60)),
+                version,
+            )
+            .await;
+            for (boundary, payload) in [(GroupBoundary::Next, b"0"), (GroupBoundary::Within, b"1")]
+            {
+                peers
+                    .origin
+                    .write(&NAMESPACE, &TRACK, plain(boundary, payload))
+                    .await
+                    .unwrap();
+            }
+            let mut subscriber = peers.server.subscriber();
+
+            // Act
+            let (joined, ()) = within(async {
+                tokio::join!(
+                    subscriber.subscribe_current_group(
+                        NAMESPACE.clone(),
+                        TRACK.clone(),
+                        SubscribeOption::default(),
+                    ),
+                    async {
+                        let SessionEvent::Subscribe(handler) = next_event(&peers.client).await
+                        else {
+                            panic!("expected SUBSCRIBE");
+                        };
+                        peers.origin.accept_subscribe(handler).await.unwrap();
+                        peers
+                            .origin
+                            .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Within, b"2"))
+                            .await
+                            .unwrap();
+                    }
+                )
+            })
+            .await;
+            let (_subscription, mut reader) = joined.unwrap();
+            let SessionEvent::Fetch(handler) = next_event(&peers.client).await else {
+                panic!("expected FETCH");
+            };
+            peers.origin.serve_fetch(handler).await.unwrap();
+            peers
+                .origin
+                .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"next"))
+                .await
+                .unwrap();
+            let mut read = Vec::new();
+            while read.last() != Some(&(FIRST_GROUP_ID + 1, 0)) {
+                let object = within(reader.next_object()).await.unwrap().unwrap();
+                read.push((object.group_id, object.object_id));
+            }
+
+            // Assert
+            assert_eq!(
+                read,
+                [
+                    (FIRST_GROUP_ID, 0),
+                    (FIRST_GROUP_ID, 1),
+                    (FIRST_GROUP_ID, 2),
+                    (FIRST_GROUP_ID + 1, 0)
+                ],
+                "{version:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn accepted_subscribe_never_expires() {
         for version in DRAFTS {
             // Arrange

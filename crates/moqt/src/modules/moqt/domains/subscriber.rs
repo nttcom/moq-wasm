@@ -1101,30 +1101,48 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_joining_fetch_on_draft23_fails_without_reaching_the_peer() {
-        // Arrange
+    async fn a_joining_fetch_on_draft23_is_a_standalone_fetch_of_the_same_objects() {
+        // Arrange: the subscription's Largest is {3, 1}
         let (client, server) =
             connected_sessions("subscriber-joining-draft23", Version::Draft23).await;
         let (subscription, _handler) = subscribed(&client, &server).await;
+        let joined = [
+            fetch_object(location(2, 0), b"joined-2"),
+            fetch_object(location(3, 0), b"joined-3"),
+        ];
 
         // Act
-        let failed = within(client.subscriber().fetch_relative_joining(
-            &subscription,
-            1,
-            FetchOption::default(),
-        ))
+        let mut subscriber = client.subscriber();
+        let (handle, fetch_params) = within(async {
+            tokio::join!(
+                subscriber.fetch_relative_joining(&subscription, 1, FetchOption::default()),
+                async {
+                    let SessionEvent::Fetch(handler) = next_event(&server).await else {
+                        panic!("expected FETCH from the client");
+                    };
+                    serve_fetch(&server, &handler, location(3, 2), &joined).await;
+                    handler.fetch.fetch_params.clone()
+                }
+            )
+        })
         .await;
-        let (_request, handler) = start_fetch(&client, &server, TRACK).await;
+        let mut receiver = subscriber
+            .accept_fetch_receiver(&handle.unwrap())
+            .await
+            .unwrap();
+        let fetched = within(read_fetch_objects(&mut receiver)).await;
 
-        // Assert: the next FETCH the peer reads is the standalone one
-        assert!(matches!(
-            failed,
-            Err(RequestFailure::JoiningFetchUnsupported)
-        ));
-        assert!(matches!(
-            handler.fetch.fetch_params,
-            FetchParams::Standalone { .. }
-        ));
+        // Assert: from object 0 of the joined group to the Largest Object, inclusive
+        assert_eq!(
+            fetch_params,
+            FetchParams::Standalone {
+                track_namespace: subscription.track_namespace().clone(),
+                track_name: subscription.track_name().clone(),
+                start_location: location(2, 0),
+                end_location: location(3, 2),
+            }
+        );
+        assert_eq!(fetched, joined);
     }
 
     #[tokio::test]
