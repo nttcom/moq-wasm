@@ -35,7 +35,7 @@ pub enum AuthorizeError {
 impl AuthorizeError {
     pub fn http_error(&self) -> (StatusCode, &'static str) {
         match self {
-            Self::MissingToken => (StatusCode::UNAUTHORIZED, "a bearer token is required"),
+            Self::MissingToken => (StatusCode::UNAUTHORIZED, "unauthorized"),
             Self::Verify(VtsVerifyError::Unauthorized(_)) => {
                 (StatusCode::UNAUTHORIZED, "invalid_token")
             }
@@ -211,7 +211,7 @@ mod tests {
             ]
             .map(|error| error.http_error()),
             [
-                (StatusCode::UNAUTHORIZED, "a bearer token is required"),
+                (StatusCode::UNAUTHORIZED, "unauthorized"),
                 (StatusCode::UNAUTHORIZED, "invalid_token"),
                 (StatusCode::SERVICE_UNAVAILABLE, "vts_unavailable"),
                 (StatusCode::UNAUTHORIZED, "invalid_token_lifetime"),

@@ -48,7 +48,7 @@ To prevent toll fraud, pages never dial directly. Like bots ([`bot-dispatcher/ar
 | Status | `error` | When |
 | --- | --- | --- |
 | `400` | `invalid_request`, `invalid_destination`, `invalid_peer` | Malformed body, non-E.164 `to`, or `peer` outside room |
-| `401` | `a bearer token is required`, `invalid_token`, `invalid_token_lifetime` | Missing token, VTS rejection, or lifetime > 5 min |
+| `401` | `unauthorized`, `invalid_token`, `invalid_token_lifetime` | Missing token, VTS rejection, or lifetime > 5 min |
 | `403` | `forbidden`, `destination_not_allowed` | Missing `calls` claim for room, relay token, or disallowed `to` |
 | `429` | `too_many_calls` | Per-app concurrent call limit reached or gateway shutting down |
 | `500` | `internal_error` | Call startup failed |

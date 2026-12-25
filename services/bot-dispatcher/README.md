@@ -106,7 +106,7 @@ While a bot's latest heartbeat reports a type-specific JSON object as `output`, 
 | `400` | `invalid_request` | Invalid JSON body (e.g. non-boolean `stay_when_empty`), missing `namespace_prefix`, or a `state` other than `running` |
 | `400` | `invalid_room` | `namespace_prefix` has fewer than 2 segments or an empty segment |
 | `400` | `invalid_options` | `options` is not an object, names an unlisted key, or uses a disallowed value for a type with an `options` table, or does not equal one of a type's `choices` (creates no bot) |
-| `401` | `a bearer token is required` | Missing `Authorization: Bearer` header |
+| `401` | `unauthorized` | Missing `Authorization: Bearer` header |
 | `401` | `invalid_token` | Signature verification failed |
 | `401` | `invalid_token_lifetime` | Expired, lifetime > 5 min, missing `iat`/`exp`, or empty segment in `bots` |
 | `403` | `forbidden` | `bots` claim missing or doesn't cover the room, or app is a relay |

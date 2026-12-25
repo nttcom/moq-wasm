@@ -592,7 +592,7 @@ mod tests {
         assert_eq!(last["state"], "failed");
         assert_eq!(
             last["error"],
-            r#"cannot create the recording: the recording API answered 400 Bad Request: {"error":"composite requires mp4 format"}"#
+            r#"cannot create the recording: the recording API answered 400 Bad Request: {"error":"composite_requires_mp4"}"#
         );
     }
 
