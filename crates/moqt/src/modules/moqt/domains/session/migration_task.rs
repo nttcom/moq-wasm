@@ -2314,6 +2314,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn unsubscribe_namespace_withdraws_each_draft23_subscribe_tracks_of_a_namespace() {
+        // Arrange: draft-23 lets two SUBSCRIBE_TRACKS of a prefix overlap
+        let Migration {
+            client, server_a, ..
+        } = Migration::connect(
+            "overlapping-tracks-withdrawn",
+            Hop::within(Version::Draft23),
+        )
+        .await;
+        let subscriber = client.subscriber();
+        for _ in 0..2 {
+            let (subscribed, ()) = within(async {
+                tokio::join!(
+                    subscriber.subscribe_tracks(
+                        TrackNamespace::from(["room"]),
+                        SubscribeTracksOption::default()
+                    ),
+                    async {
+                        let SessionEvent::SubscribeNameSpace(handler) = next_event(&server_a).await
+                        else {
+                            panic!("expected SUBSCRIBE_TRACKS");
+                        };
+                        handler.ok().await.unwrap();
+                    }
+                )
+            })
+            .await;
+            subscribed.unwrap();
+        }
+
+        // Act
+        within(subscriber.unsubscribe_namespace(TrackNamespace::from(["room"])))
+            .await
+            .unwrap();
+
+        // Assert
+        for _ in 0..2 {
+            let event = next_event(&server_a).await;
+            assert!(
+                matches!(event, SessionEvent::UnsubscribeNamespace(_)),
+                "{event:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn go_away_subscribes_each_namespace_interest_again() {
         // Arrange
         let (port_a, accept_a) = spawn_server("session-migration-interest-a", Version::Draft18);
