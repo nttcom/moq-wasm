@@ -419,3 +419,27 @@ test('a group reset other than with CANCELLED is reported for a subscription fro
   // Assert: the relay resets with CANCELLED what Forward 0, End Group or UNSUBSCRIBE leave undelivered
   expect(reported).toEqual(['video 3', 'video 5', 'video_low 3', 'video_low 5'])
 })
+
+test('keyframes only resumes Forward without asking for a new group', async () => {
+  // Arrange: a video subscribed while Forward is paused
+  const session = new FakeSession(undefined, [])
+  const subscriptions = new TrackSubscriptions(session.context(), () => {})
+  subscriptions.keyframesOnly = true
+  subscriptions.pauseForward()
+  await subscriptions.subscribe('video', 'video', VIDEO, () => {}, true)
+
+  // Act
+  subscriptions.resumeForward()
+
+  await settle()
+
+  // Assert
+  expect(session.updates).toEqual(['setForward video true'])
+  expect(session.calls).toEqual([
+    {
+      method: 'subscribe',
+      track: 'video',
+      options: { forward: false, priority: 128, rangeFilters: [{ on: 'objectId', ranges: [[0, 0]] }] }
+    }
+  ])
+})
