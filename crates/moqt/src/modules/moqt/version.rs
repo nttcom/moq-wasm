@@ -351,13 +351,18 @@ impl Version {
         }
     }
 
+    /// A draft-18 or draft-23 stream closes `connection` when it breaks a
+    /// rule, here or while its Objects are read.
     pub(crate) async fn accept_uni_stream(
         self,
         stream: BoxedReceiveStream,
+        connection: Weak<Connection>,
     ) -> Result<Option<IncomingStream>, StreamReceiveError> {
         match self.revision() {
             None => draft14::objects::accept_uni_stream(stream).await,
-            Some(revision) => draft18::objects::accept_uni_stream(revision, stream).await,
+            Some(revision) => {
+                draft18::objects::accept_uni_stream(revision, stream, connection).await
+            }
         }
     }
 }

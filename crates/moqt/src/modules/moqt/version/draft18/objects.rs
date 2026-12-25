@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{sync::Weak, time::Duration};
 
 use bytes::{Buf, BufMut, Bytes, BytesMut};
 use tokio_util::codec::Decoder;
@@ -30,6 +30,7 @@ use crate::modules::moqt::{
             stream_receiver::{StreamReceiveError, StreamReceiver},
         },
     },
+    domains::connection::Connection,
     runtime::dispatch::incoming_object::IncomingDatagram,
     version::{self, IncomingStream},
 };
@@ -662,16 +663,48 @@ impl FetchState {
 
 type UniStreamReceiver = StreamReceiver<{ 64 * 1024 }, StreamDecoder>;
 
-fn violation(error: DecodeError) -> StreamReceiveError {
-    StreamReceiveError::ProtocolViolation(error.to_string())
+/// A data stream and the session it came on, which a broken rule closes.
+#[derive(Debug)]
+struct DataStream {
+    frames: UniStreamReceiver,
+    connection: Weak<Connection>,
+}
+
+impl DataStream {
+    async fn receive(&mut self) -> Result<Option<StreamFrame>, StreamReceiveError> {
+        let frame = self.frames.receive().await;
+        if let Err(StreamReceiveError::Decode(reason)) = &frame {
+            match self.frames.close_code() {
+                // §11.3 only says SHOULD for a FIN inside an Object
+                Some(CloseCode::TruncatedObject) => {}
+                close_code => self.close_session(close_code, reason),
+            }
+        }
+        frame
+    }
+
+    fn violation(&self, error: DecodeError) -> StreamReceiveError {
+        let reason = error.to_string();
+        self.close_session(error.close_code(), &reason);
+        StreamReceiveError::ProtocolViolation(reason)
+    }
+
+    fn close_session(&self, close_code: Option<CloseCode>, reason: &str) {
+        if let Some(connection) = self.connection.upgrade() {
+            connection.close_for_violation(close_code, reason);
+        }
+    }
 }
 
 pub(crate) async fn accept_uni_stream(
     revision: Revision,
     stream: BoxedReceiveStream,
+    connection: Weak<Connection>,
 ) -> Result<Option<IncomingStream>, StreamReceiveError> {
-    let mut stream = UniStreamReceiver::new(stream, StreamDecoder::new(revision));
-    match stream.receive().await? {
+    let mut frames = UniStreamReceiver::new(stream, StreamDecoder::new(revision));
+    let header = frames.receive().await?;
+    let stream = DataStream { frames, connection };
+    match header {
         None | Some(StreamFrame::Padding) => Ok(None),
         Some(StreamFrame::SubgroupHeader(header)) => {
             Ok(Some(IncomingStream::Subgroup(StreamDataReceiver::new(
@@ -707,7 +740,7 @@ pub(crate) async fn accept_uni_stream(
 #[derive(Debug)]
 pub(crate) struct SubgroupReader {
     revision: Revision,
-    stream: UniStreamReceiver,
+    stream: DataStream,
     state: SubgroupState,
     streaming_payload_len: usize,
 }
@@ -735,7 +768,10 @@ impl SubgroupReader {
                 field,
                 receive_time,
             }) => {
-                let object = self.state.object(field).map_err(violation)?;
+                let object = self
+                    .state
+                    .object(field)
+                    .map_err(|error| self.stream.violation(error))?;
                 self.log_received(
                     object.location.object_id,
                     object.payload.len(),
@@ -744,7 +780,10 @@ impl SubgroupReader {
                 SubgroupPart::Object(object)
             }
             Some(StreamFrame::SubgroupObjectHead { field, payload_len }) => {
-                let object = self.state.object(field).map_err(violation)?;
+                let object = self
+                    .state
+                    .object(field)
+                    .map_err(|error| self.stream.violation(error))?;
                 self.streaming_payload_len = payload_len;
                 SubgroupPart::ObjectStart {
                     object,
@@ -782,7 +821,7 @@ impl SubgroupReader {
 
 #[derive(Debug)]
 pub(crate) struct FetchReader {
-    stream: UniStreamReceiver,
+    stream: DataStream,
     state: FetchState,
 }
 
@@ -792,7 +831,7 @@ impl FetchReader {
     }
 
     pub(crate) fn stop(&mut self, error_code: u64) {
-        self.stream.stop(error_code);
+        self.stream.frames.stop(error_code);
     }
 
     pub(crate) fn set_group_order(&mut self, group_order: GroupOrder) {
@@ -803,7 +842,11 @@ impl FetchReader {
         loop {
             match self.stream.receive().await? {
                 Some(StreamFrame::FetchField(field)) => {
-                    if let Some(fetched) = self.state.object(field).map_err(violation)? {
+                    if let Some(fetched) = self
+                        .state
+                        .object(field)
+                        .map_err(|error| self.stream.violation(error))?
+                    {
                         return Ok(fetched);
                     }
                 }

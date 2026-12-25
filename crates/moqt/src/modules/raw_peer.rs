@@ -111,6 +111,17 @@ impl RawPeer {
         RawDataStream(RawReader::new(stream))
     }
 
+    /// Opens a unidirectional stream, sends `bytes` and a FIN.
+    pub async fn send_data_stream(&self, bytes: &[u8]) {
+        let mut stream = within("data stream", self.connection.open_uni())
+            .await
+            .unwrap();
+        within("data", stream.send(&BytesMut::from(bytes)))
+            .await
+            .unwrap();
+        stream.close().unwrap();
+    }
+
     /// The code the server closes the connection with.
     pub async fn closed_code(&self) -> Option<u32> {
         within("close", self.connection.closed()).await.code
