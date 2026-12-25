@@ -8,7 +8,7 @@ use super::{
 use crate::modules::{
     moqt::{
         control_plane::enums::RequestId, data_plane::stream::stream_sender::StreamSender,
-        domains::connection::Connection,
+        domains::connection::Connection, version::ResponseOwner,
     },
     transport::transport_send_stream::TransportSendError,
 };
@@ -114,13 +114,17 @@ impl ControlChannel {
         &self,
         request_id: RequestId,
         response: &Arc<StreamSender>,
-    ) -> bool {
-        match self.requests().incoming.get_mut(&request_id) {
+    ) -> ResponseOwner {
+        let mut requests = self.requests();
+        if Self::attach_fill_response(&mut requests, request_id, response) {
+            return ResponseOwner::Fill;
+        }
+        match requests.incoming.get_mut(&request_id) {
             Some(stream) if stream.kind == RequestStreamKind::Fetch => {
                 stream.fetch = mem::take(&mut stream.fetch).attach(response.clone());
-                true
+                ResponseOwner::Fetch
             }
-            _ => false,
+            _ => ResponseOwner::Gone,
         }
     }
 

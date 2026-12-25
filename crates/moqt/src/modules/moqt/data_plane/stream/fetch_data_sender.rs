@@ -9,7 +9,7 @@ use crate::modules::moqt::{
     control_plane::control_messages::messages::parameters::location::Location,
     data_plane::{object::canonical_object::Object, stream::stream_sender::StreamSender},
     domains::{connection::Connection, session_context::SessionContext},
-    version::{FetchEncoder, Version},
+    version::{FetchEncoder, ResponseOwner, Version},
 };
 use crate::modules::transport::{
     transport_connection::BoxedSendStream, transport_send_stream::TransportSendError,
@@ -34,6 +34,7 @@ pub struct FetchDataSender {
     session: Weak<SessionContext>,
     connection: Weak<Connection>,
     request_id: u64,
+    owner: ResponseOwner,
     ended: AtomicBool,
 }
 
@@ -52,10 +53,10 @@ impl FetchDataSender {
             send_stream,
             &connection.unacknowledged_streams,
         ));
-        if !connection
+        let owner = connection
             .control
-            .attach_fetch_response(request_id, &stream_sender)
-        {
+            .attach_fetch_response(request_id, &stream_sender);
+        if owner == ResponseOwner::Gone {
             connection.stop_serving(connection.logical_request_id(request_id));
             session.note_served_changed();
             stream_sender
@@ -73,6 +74,7 @@ impl FetchDataSender {
             session: Arc::downgrade(&session),
             connection: Arc::downgrade(connection),
             request_id,
+            owner,
             ended: AtomicBool::new(false),
         })
     }
@@ -131,7 +133,7 @@ impl FetchDataSender {
             self.stop_serving();
             return Err(error.into());
         }
-        response_ended(&self.connection, &self.session, self.request_id).await
+        response_ended(&self.connection, &self.session, self.request_id, self.owner).await
     }
 
     #[cfg(test)]
@@ -140,11 +142,14 @@ impl FetchDataSender {
     }
 
     fn stop_serving(&self) {
-        stop_serving(&self.connection, &self.session, self.request_id);
+        stop_serving(&self.connection, &self.session, self.request_id, self.owner);
     }
 
+    /// Stopping a fill leaves its subscription alive (draft-23 §3.4.1).
     async fn stopped_by_peer(&self) {
-        if let Some(connection) = self.connection.upgrade() {
+        if self.owner == ResponseOwner::Fetch
+            && let Some(connection) = self.connection.upgrade()
+        {
             connection
                 .control
                 .fetch_response_stopped(&connection, self.request_id)
@@ -162,7 +167,7 @@ impl FetchDataSender {
             self.stop_serving();
             return Err(error.into());
         }
-        response_ended(&self.connection, &self.session, self.request_id).await
+        response_ended(&self.connection, &self.session, self.request_id, self.owner).await
     }
 }
 
@@ -178,11 +183,12 @@ impl Drop for FetchDataSender {
         let connection = self.connection.clone();
         let session = self.session.clone();
         let request_id = self.request_id;
+        let owner = self.owner;
         let spawned = executor::try_spawn("reset an unfinished FETCH response", async move {
             if let Err(error) = stream_sender.reset(code).await {
                 tracing::debug!(%error, "could not reset an unfinished FETCH response");
             }
-            if let Err(error) = response_ended(&connection, &session, request_id).await {
+            if let Err(error) = response_ended(&connection, &session, request_id, owner).await {
                 tracing::debug!(%error, "could not end the request of a FETCH response");
             }
         });
@@ -192,7 +198,20 @@ impl Drop for FetchDataSender {
     }
 }
 
-fn stop_serving(connection: &Weak<Connection>, session: &Weak<SessionContext>, request_id: u64) {
+/// A fill only frees its place: its Request ID is its subscription's, or an
+/// update's.
+fn stop_serving(
+    connection: &Weak<Connection>,
+    session: &Weak<SessionContext>,
+    request_id: u64,
+    owner: ResponseOwner,
+) {
+    if owner == ResponseOwner::Fill {
+        if let Some(connection) = connection.upgrade() {
+            connection.control.release_fill(request_id);
+        }
+        return;
+    }
     if let Some(connection) = connection.upgrade() {
         connection.stop_serving(connection.logical_request_id(request_id));
     }
@@ -205,12 +224,15 @@ async fn response_ended(
     connection: &Weak<Connection>,
     session: &Weak<SessionContext>,
     request_id: u64,
+    owner: ResponseOwner,
 ) -> anyhow::Result<()> {
     let result = match connection.upgrade() {
-        Some(connection) => connection.control.fetch_response_ended(request_id).await,
-        None => Ok(()),
+        Some(connection) if owner == ResponseOwner::Fetch => {
+            connection.control.fetch_response_ended(request_id).await
+        }
+        _ => Ok(()),
     };
-    stop_serving(connection, session, request_id);
+    stop_serving(connection, session, request_id, owner);
     result?;
     Ok(())
 }

@@ -5,9 +5,9 @@ use tracing::Instrument;
 
 use super::{
     super::{RequestTerms, Revision, codec::CloseCode},
-    accept_request_error, accept_request_go_away, accept_request_id, close_on_violation, emit,
-    incoming::TOO_MANY_FILTER_RANGES,
-    receive_unless_cancelled, refuse_update, refused_track, room_for_event,
+    TOO_MANY_FILTER_RANGES, accept_request_error, accept_request_go_away, accept_request_id,
+    close_on_violation, emit, receive_unless_cancelled, refuse_update, refused_track,
+    room_for_event,
     updates::{
         UpdateAnswers, apply_range_filters, apply_update, emit_update, send_update_answer,
         subscription_answer, update_baseline,
@@ -47,6 +47,7 @@ use crate::{
                 message_stream::MessageReceiver,
                 messages::{self, Message},
                 sent_requests::{abandon_track_alias, is_success},
+                served_fill::FillDefaults,
             },
         },
         transport::read_error::ReadError,
@@ -243,12 +244,18 @@ impl OutgoingRequestTask {
         let succeeded = is_success(&first_response);
         let subscribed = matches!(first_response, ResponseMessage::SubscribeOk(_));
         let mut baseline = match &first_response {
-            ResponseMessage::PublishOk(ok) => Some(update_baseline(
-                request_id,
-                ok.subscriber_priority,
-                ok.forward,
-                ok.filter_type,
-                ok.delivery_timeout,
+            ResponseMessage::PublishOk(ok) => Some((
+                update_baseline(
+                    request_id,
+                    ok.subscriber_priority,
+                    ok.forward,
+                    ok.filter_type,
+                    ok.delivery_timeout,
+                ),
+                FillDefaults {
+                    filter: ok.filter_type,
+                    group_order: ok.group_order,
+                },
             )),
             _ => None,
         };
@@ -324,7 +331,7 @@ impl OutgoingRequestTask {
                     if !accept_request_id(&context, update.request_id) {
                         return;
                     }
-                    let Some(baseline) = &mut baseline else {
+                    let Some((baseline, defaults)) = &mut baseline else {
                         unreachable!("an accepted PUBLISH keeps its baseline")
                     };
                     if update
@@ -358,9 +365,24 @@ impl OutgoingRequestTask {
                     let (mut applied, filter) =
                         apply_update(baseline, update.request_id, update.parameters);
                     applied.range_filters = update.range_filters;
-                    update_answers.push(Box::pin(subscription_answer(emit_update(
-                        &context, applied, filter,
-                    ))));
+                    let admitted = context.channel().admit_update_fill(
+                        defaults,
+                        &applied,
+                        filter,
+                        update.fill,
+                        &range_filters,
+                    );
+                    match admitted {
+                        Ok(fill) => update_answers.push(Box::pin(subscription_answer(
+                            emit_update(&context, applied, filter, fill),
+                        ))),
+                        Err((code, reason)) => {
+                            refuse_update(revision, &sender, true, code, reason).await;
+                            Self::peer_ended(&context, request_id, kind, PeerEnd::PublishDone)
+                                .await;
+                            return;
+                        }
+                    }
                 }
                 Ok(Some(Message::RefusedUpdate { code, reason, .. }))
                     if kind == RequestStreamKind::Publish =>

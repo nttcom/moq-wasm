@@ -10,8 +10,8 @@ use tracing::Instrument;
 
 use super::{
     super::{RequestTerms, Revision, codec::CloseCode},
-    accept_request_error, accept_request_go_away, accept_request_id, close_on_violation, emit,
-    refuse_update, refused_track, room_for_event,
+    TOO_MANY_FILTER_RANGES, accept_request_error, accept_request_go_away, accept_request_id,
+    close_on_violation, emit, refuse_update, refused_track, room_for_event,
     updates::{
         DueUpdate, UpdateAnswers, apply_range_filters, apply_update, emit_update,
         namespace_prefix_answer, send_update_answer, subscription_answer, update_baseline,
@@ -60,6 +60,7 @@ use crate::{
             },
             domains::connection::Connection,
             version::{
+                draft18::served_fill::FillDefaults,
                 draft18::{
                     RequestEnd, RequestStream, RequestStreamKind, Scope, cancelled,
                     message_stream::MessageReceiver,
@@ -78,12 +79,11 @@ use crate::{
 /// the old request stream. The limit bounds the wait when both stay open.
 const DUPLICATE_SUBSCRIPTION_WAIT: Duration = Duration::from_secs(1);
 
-pub(super) const TOO_MANY_FILTER_RANGES: &str = "more filter ranges than MAX_FILTER_RANGES";
-
 /// What a REQUEST_UPDATE of an incoming SUBSCRIBE changes.
 struct Subscribed {
     baseline: SubscribeUpdate,
     range_filters: RangeFilters,
+    fill_defaults: FillDefaults,
 }
 
 pub(super) struct IncomingRequestTask;
@@ -281,7 +281,7 @@ impl IncomingRequestTask {
     ) -> Option<(RequestId, RequestStream, Option<Subscribed>)> {
         let channel = scope.channel();
         let request_id = match &message {
-            Message::Subscribe(m) | Message::TrackStatus(m) => m.request_id,
+            Message::Subscribe(m, _) | Message::TrackStatus(m) => m.request_id,
             Message::Fetch(m) => m.request_id,
             Message::Publish { publish, .. } => publish.request_id,
             Message::PublishNamespace(m) => m.request_id,
@@ -305,7 +305,13 @@ impl IncomingRequestTask {
             return None;
         }
         let requested_ranges = match &message {
-            Message::Subscribe(subscribe) => subscribe.range_filters.range_count(),
+            Message::Subscribe(subscribe, fill) => {
+                let filters = &subscribe.range_filters;
+                let filled = fill.as_ref().map(|fill| fill.range_filters(filters));
+                filters
+                    .range_count()
+                    .max(filled.map_or(0, |filters| filters.range_count()))
+            }
             Message::Fetch(fetch) => fetch.range_filters.range_count(),
             Message::SubscribeTracks { range_filters, .. } => range_filters.range_count(),
             _ => 0,
@@ -321,7 +327,7 @@ impl IncomingRequestTask {
             return None;
         }
         let subscription = match &message {
-            Message::Subscribe(subscribe) => {
+            Message::Subscribe(subscribe, _) => {
                 Some((SubscriptionRequest::Subscribe, subscribe.full_track_name()))
             }
             Message::Publish { publish } => {
@@ -388,7 +394,11 @@ impl IncomingRequestTask {
         };
         let mut subscribed = None;
         let (kind, event) = match message {
-            Message::Subscribe(subscribe) => {
+            Message::Subscribe(subscribe, fill_request) => {
+                let defaults = FillDefaults {
+                    filter: subscribe.filter_type,
+                    group_order: subscribe.group_order,
+                };
                 subscribed = Some(Subscribed {
                     baseline: update_baseline(
                         subscribe.request_id,
@@ -398,14 +408,30 @@ impl IncomingRequestTask {
                         subscribe.delivery_timeout,
                     ),
                     range_filters: subscribe.range_filters.clone(),
+                    fill_defaults: defaults,
                 });
+                // §3.4.1: a paused subscription opens no fill. The first one
+                // of a subscription is always admitted.
+                let fill = fill_request
+                    .filter(|_| subscribe.forward)
+                    .filter(|_| channel.admit_fill(request_id, request_id))
+                    .map(|fill| {
+                        defaults.pending(
+                            fill,
+                            subscribe.subscriber_priority,
+                            &subscribe.range_filters,
+                        )
+                    });
                 (
                     RequestStreamKind::Subscribe,
-                    SessionEvent::Subscribe(SubscribeHandler::new(
-                        scope.session.clone(),
-                        scope.connection.clone(),
-                        subscribe,
-                    )),
+                    SessionEvent::Subscribe(
+                        SubscribeHandler::new(
+                            scope.session.clone(),
+                            scope.connection.clone(),
+                            subscribe,
+                        )
+                        .with_fill(fill),
+                    ),
                 )
             }
             Message::TrackStatus(track_status) => (
@@ -579,7 +605,16 @@ impl IncomingRequestTask {
                     update.parameters,
                 );
                 applied.range_filters = update.range_filters;
-                FollowUp::AnswerUpdate(emit_update(scope, applied, filter))
+                match scope.channel().admit_update_fill(
+                    &mut subscribed.fill_defaults,
+                    &applied,
+                    filter,
+                    update.fill,
+                    &subscribed.range_filters,
+                ) {
+                    Ok(fill) => FollowUp::AnswerUpdate(emit_update(scope, applied, filter, fill)),
+                    Err((code, reason)) => FollowUp::RefuseUpdate(code, reason),
+                }
             }
             (
                 RequestStreamKind::SubscribeNamespace(prefix)

@@ -12,6 +12,7 @@ pub(crate) mod request_streams;
 mod request_updates;
 pub(crate) mod sent_requests;
 mod served_fetch;
+pub(crate) mod served_fill;
 pub(crate) mod setup;
 
 use std::{
@@ -179,6 +180,8 @@ struct RequestStream {
     sender: Arc<StreamSender>,
     default_publisher_priority: u8,
     fetch: ServedFetch,
+    /// The fill fetch streams opened for this subscription.
+    fill_streams: u64,
     reader_stop: Arc<tokio::sync::Notify>,
     drain: watch::Sender<bool>,
     peer_ended: watch::Sender<bool>,
@@ -197,6 +200,7 @@ impl RequestStream {
             sender,
             default_publisher_priority: messages::DEFAULT_PUBLISHER_PRIORITY,
             fetch: ServedFetch::default(),
+            fill_streams: 0,
             reader_stop: Arc::default(),
             drain: watch::channel(false).0,
             peer_ended: watch::channel(false).0,
@@ -224,6 +228,8 @@ struct Requests {
     advertised: HashMap<TrackNamespace, RequestId>,
     withdrawn: HashSet<RequestId>,
     subscriptions: TrackSubscriptions,
+    /// By the Request ID of the message that asked for the fill.
+    fills: HashMap<RequestId, served_fill::ServedFill>,
 }
 
 pub(crate) struct ControlChannel {
@@ -447,6 +453,7 @@ impl ControlChannel {
         let mut requests = self.requests();
         let stream = requests.incoming.remove(&request_id)?;
         requests.subscriptions.ended(request_id);
+        Self::cancel_fills(Self::take_fills(&mut requests, request_id));
         if end == RequestEnd::PeerWithdrawal && stream.kind == RequestStreamKind::Subscribe {
             requests.withdrawn.insert(request_id);
         }
@@ -457,6 +464,7 @@ impl ControlChannel {
         let mut requests = self.requests();
         let stream = requests.outgoing.remove(&request_id)?;
         requests.subscriptions.ended(request_id);
+        Self::cancel_fills(Self::take_fills(&mut requests, request_id));
         if end == RequestEnd::PeerWithdrawal && stream.kind == RequestStreamKind::Publish {
             requests.withdrawn.insert(request_id);
         }
@@ -827,6 +835,10 @@ impl ControlChannel {
                 stream_count,
                 reason,
             } => {
+                // §3.1.2: every stream of the subscription is closed before
+                // PUBLISH_DONE.
+                let fills = Self::take_fills(&mut self.requests(), request_id);
+                Self::reset_fills(fills).await;
                 let stream = self
                     .take_incoming(request_id, RequestEnd::Closed)
                     .or_else(|| self.take_outgoing(request_id, RequestEnd::Closed));
@@ -836,6 +848,8 @@ impl ControlChannel {
                     }
                     return Err(TransportSendError::ClosedStream);
                 };
+                // §9.9: the Stream Count includes the fill fetch streams.
+                let stream_count = stream_count.saturating_add(stream.fill_streams);
                 let message =
                     messages::encode_publish_done(self.revision, code, stream_count, &reason)
                         .map_err(encode_error)?;

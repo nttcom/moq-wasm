@@ -30,7 +30,7 @@ use crate::{
             data_plane::stream::stream_sender::StreamSender,
             version::{
                 self,
-                draft18::{Scope, messages, parameters::Parameter},
+                draft18::{Scope, messages, parameters::Parameter, served_fill::PendingFill},
             },
         },
     },
@@ -40,10 +40,14 @@ pub(super) fn emit_update(
     scope: &Scope,
     update: SubscribeUpdate,
     filter: Option<FilterType>,
+    fill: Option<PendingFill>,
 ) -> UpdateAnswerReceiver {
     let (handler, answer_receiver) =
         SubscribeUpdateHandler::answered(scope.session.clone(), &scope.connection, update, filter);
-    emit(scope, SessionEvent::SubscribeUpdate(handler));
+    emit(
+        scope,
+        SessionEvent::SubscribeUpdate(handler.with_fill(fill)),
+    );
     answer_receiver
 }
 

@@ -13,3 +13,4 @@ pub use crate::modules::moqt::domains::fetch_range::{
     FetchRangeError, JoinPoint, JoiningFetchError, JoiningStart, resolve_fetch_range,
     resolve_joining_fetch,
 };
+pub use crate::modules::moqt::version::draft18::served_fill::Fill;

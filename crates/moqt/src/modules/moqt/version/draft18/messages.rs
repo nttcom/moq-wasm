@@ -1,6 +1,7 @@
 use bytes::{Buf, BufMut, Bytes, BytesMut};
 
 mod draft23;
+pub(super) use draft23::fetch_range;
 
 use super::{
     Revision,
@@ -250,6 +251,7 @@ pub(crate) struct RequestUpdateMessage {
     pub(crate) request_id: u64,
     pub(crate) parameters: Vec<Parameter>,
     pub(crate) range_filters: RangeFilterUpdate,
+    pub(crate) fill: Option<super::served_fill::FillRequest>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -262,7 +264,8 @@ pub(crate) struct PublishBlockedMessage {
 pub(crate) enum Message {
     Setup(SetupMessage),
     GoAway(GoAwayMessage),
-    Subscribe(Subscribe),
+    /// With the FILL_PARAMETERS a draft-23 SUBSCRIBE carried.
+    Subscribe(Subscribe, Option<super::served_fill::FillRequest>),
     SubscribeOk(SubscribeOkMessage),
     RequestUpdate(RequestUpdateMessage),
     Publish {
@@ -333,7 +336,9 @@ fn decode_payload(message_type: u64, buf: &mut Bytes) -> Result<Message, DecodeE
     Ok(match message_type {
         SETUP => Message::Setup(decode_setup(revision, buf)?),
         GOAWAY => Message::GoAway(decode_go_away(buf)?),
-        SUBSCRIBE => Message::Subscribe(decode_subscribe(revision, buf, SUBSCRIBE_PARAMETERS)?),
+        SUBSCRIBE => {
+            Message::Subscribe(decode_subscribe(revision, buf, SUBSCRIBE_PARAMETERS)?, None)
+        }
         TRACK_STATUS => {
             Message::TrackStatus(decode_subscribe(revision, buf, TRACK_STATUS_PARAMETERS)?)
         }
@@ -346,6 +351,7 @@ fn decode_payload(message_type: u64, buf: &mut Bytes) -> Result<Message, DecodeE
             request_id: get_vi64(buf)?,
             parameters: get_parameters(revision, buf, REQUEST_UPDATE_PARAMETERS)?,
             range_filters: RangeFilterUpdate::default(),
+            fill: None,
         }),
         PUBLISH => Message::Publish {
             publish: decode_publish(revision, buf, PUBLISH_PARAMETERS)?,
@@ -1694,7 +1700,7 @@ mod tests {
         // Act / Assert
         assert_eq!(
             decode(encode_subscribe(Revision::Draft18, &traced_subscribe).unwrap()),
-            Message::Subscribe(traced_subscribe)
+            Message::Subscribe(traced_subscribe, None)
         );
         let Message::Publish {
             publish: decoded_publish,
@@ -2643,7 +2649,7 @@ mod tests {
                 // Assert
                 prop_assert_eq!(encoded.is_err(), unsendable);
                 if let Ok(framed) = encoded {
-                    prop_assert_eq!(decode(revision, framed), Ok(Message::Subscribe(subscribe)));
+                    prop_assert_eq!(decode(revision, framed), Ok(Message::Subscribe(subscribe, None)));
                 }
             }
 
@@ -2716,6 +2722,7 @@ mod tests {
                         request_id,
                         parameters: vec![],
                         range_filters: update,
+                        fill: None,
                     }))
                 );
             }

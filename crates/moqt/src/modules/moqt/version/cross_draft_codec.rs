@@ -208,7 +208,7 @@ fn request_stream_subscribe<const DRAFT23: bool>() -> Draft<Subscribe> {
         name: name(DRAFT23),
         encode: |subscribe| Ok(encode_subscribe(revision(DRAFT23), subscribe)?.freeze()),
         decode: |bytes| match request_stream_decode::<DRAFT23>(bytes)? {
-            Message::Subscribe(subscribe) => Ok(subscribe),
+            Message::Subscribe(subscribe, _) => Ok(subscribe),
             message => anyhow::bail!("decoded {message:?}"),
         },
         expresses: |subscribe| {

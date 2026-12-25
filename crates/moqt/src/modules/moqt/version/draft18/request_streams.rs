@@ -40,6 +40,8 @@ use crate::{
     },
 };
 
+pub(super) const TOO_MANY_FILTER_RANGES: &str = "more filter ranges than MAX_FILTER_RANGES";
+
 fn emit(scope: &Scope, event: SessionEvent) {
     if let SessionEvent::PublishDone(handler) = &event {
         scope.connection.end_subscription(handler.request_id());
