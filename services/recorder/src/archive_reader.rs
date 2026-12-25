@@ -454,10 +454,14 @@ impl StoredRecording {
             .collect()
     }
 
-    pub(crate) async fn catalogs(&self, tracks: &[Arc<StoredTrack>]) -> Result<Vec<Catalog>> {
+    /// `None` when the catalog track is left out, as [`Self::documents`] does.
+    pub(crate) async fn catalogs(
+        &self,
+        tracks: &[Arc<StoredTrack>],
+    ) -> Result<Option<Vec<Catalog>>> {
         let Some(catalog_track) = tracks.iter().find(|track| track.name == CATALOG_TRACK_NAME)
         else {
-            return Ok(Vec::new());
+            return Ok(Some(Vec::new()));
         };
         self.documents(catalog_track, |payload| serde_json::from_slice(payload))
             .await
@@ -479,16 +483,9 @@ impl StoredRecording {
             .collect()
     }
 
-    pub(crate) async fn payloads(&self, track: &StoredTrack) -> Result<Vec<Bytes>> {
-        Ok(self
-            .track_objects(track)
-            .await?
-            .into_iter()
-            .map(|object| object.payload)
-            .collect())
-    }
-
-    pub(crate) async fn track_objects(&self, track: &StoredTrack) -> Result<Vec<Object>> {
+    /// `None`, before any payload is read, when the track holds more than
+    /// [`MAX_DOCUMENT_BYTES`].
+    pub(crate) async fn track_objects(&self, track: &StoredTrack) -> Result<Option<Vec<Object>>> {
         let mut objects = Vec::new();
         let mut cached_chunk = None;
         let mut data = Bytes::new();
@@ -499,10 +496,9 @@ impl StoredRecording {
         for entry in &entries {
             bytes = bytes.saturating_add(integer(&entry.value, "length")?);
         }
-        ensure!(
-            bytes <= MAX_DOCUMENT_BYTES,
-            "track holds more JSON than is read at once"
-        );
+        if bytes > MAX_DOCUMENT_BYTES {
+            return Ok(None);
+        }
         for entry in entries {
             if cached_chunk != Some(entry.chunk) {
                 data = self.data(&track.chunks[entry.chunk]).await?;
@@ -513,7 +509,7 @@ impl StoredRecording {
                 objects.push(object);
             }
         }
-        Ok(objects)
+        Ok(Some(objects))
     }
 
     /// Writes the track's chunk data and indexes under `dir`, one chunk at a
@@ -568,12 +564,18 @@ impl StoredRecording {
         &self,
         track: &StoredTrack,
         parse: impl Fn(&[u8]) -> serde_json::Result<T>,
-    ) -> Result<Vec<T>> {
-        Ok(self
-            .payloads(track)
-            .await?
+    ) -> Result<Option<Vec<T>>> {
+        let Some(objects) = self.track_objects(track).await? else {
+            tracing::warn!(
+                track_namespace = %track.namespace,
+                track_name = %track.name,
+                "stored track holds more JSON than is read at once; left out"
+            );
+            return Ok(None);
+        };
+        let documents = objects
             .iter()
-            .filter_map(|payload| match parse(payload) {
+            .filter_map(|object| match parse(&object.payload) {
                 Ok(document) => Some(document),
                 Err(error) => {
                     tracing::warn!(
@@ -585,7 +587,8 @@ impl StoredRecording {
                     None
                 }
             })
-            .collect())
+            .collect();
+        Ok(Some(documents))
     }
 
     pub(crate) async fn entries(
@@ -927,16 +930,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_catalog_track_with_too_much_json_is_refused() {
-        // Arrange: three valid catalogs of 4 MiB each
-        let mut catalog = serde_json::to_vec(&Catalog::new(Vec::new(), 0)).unwrap();
-        catalog.resize(4 * 1024 * 1024, b' ');
-        let objects = (0..3)
-            .map(|group| crate::test_support::stored_object(group, 0, catalog.clone()))
-            .collect();
+    async fn a_catalog_track_with_too_much_json_is_left_out() {
+        // Arrange
         let (_, recording) = crate::test_support::stored_room(vec![(
             "anon/room/alice",
-            vec![vec![(CATALOG_TRACK_NAME, objects)]],
+            vec![crate::test_support::oversized_catalog_archive()],
         )])
         .await;
 
@@ -944,8 +942,7 @@ mod tests {
         let catalogs = recording.catalogs(&recording.tracks).await;
 
         // Assert
-        let error = catalogs.map(|catalogs| catalogs.len()).unwrap_err();
-        assert!(error.to_string().contains("more JSON"), "{error}");
+        assert!(catalogs.unwrap().is_none());
     }
 
     #[tokio::test]
@@ -966,7 +963,7 @@ mod tests {
         // Act
         let chunks = recording.download_track_chunks(&track, &dir).await.unwrap();
         let streamed: Vec<Object> = chunks.objects().collect::<Result<_>>().unwrap();
-        let loaded = recording.track_objects(&track).await.unwrap();
+        let loaded = recording.track_objects(&track).await.unwrap().unwrap();
 
         // Assert
         assert_eq!(streamed, loaded);
@@ -993,7 +990,7 @@ mod tests {
         // Act
         let chunks = recording.download_track_chunks(&track, &dir).await.unwrap();
         let streamed: Vec<Object> = chunks.objects().collect::<Result<_>>().unwrap();
-        let loaded = recording.track_objects(&track).await.unwrap();
+        let loaded = recording.track_objects(&track).await.unwrap().unwrap();
 
         // Assert: the late group-5 object is yielded before group 6
         assert_eq!(streamed, loaded);

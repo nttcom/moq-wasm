@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use broadcast::selection;
 use bytes::Bytes;
 use moqt::object::{ExtensionHeaders, ForwardingPreference, Location, Object, ObjectStatus};
@@ -55,10 +55,18 @@ impl BuiltTrack {
 pub(crate) async fn build_tracks(recording: &StoredRecording) -> Result<Vec<BuiltTrack>> {
     let mut transcripts = transcripts(recording).await?;
     let mut built = Vec::new();
+    let mut left_out = false;
     for namespace in recording.namespaces() {
         let transcript = transcripts.remove(namespace).unwrap_or_default();
-        built.extend(namespace_tracks(recording, namespace, transcript).await?);
+        match namespace_tracks(recording, namespace, transcript).await? {
+            Some(tracks) => built.extend(tracks),
+            None => left_out = true,
+        }
     }
+    ensure!(
+        !built.is_empty() || !left_out,
+        "nothing can be replayed: a catalog track is too large to read"
+    );
     Ok(built)
 }
 
@@ -66,9 +74,11 @@ async fn namespace_tracks(
     recording: &StoredRecording,
     namespace: &str,
     transcript: Vec<Value>,
-) -> Result<Vec<BuiltTrack>> {
+) -> Result<Option<Vec<BuiltTrack>>> {
     let stored = recording.namespace_tracks(namespace);
-    let catalogs = recording.catalogs(&stored).await?;
+    let Some(catalogs) = recording.catalogs(&stored).await? else {
+        return Ok(None);
+    };
     let mut names: Vec<&str> = stored
         .iter()
         .map(|track| track.name.as_str())
@@ -92,7 +102,7 @@ async fn namespace_tracks(
             Packaging::Known(KnownPackaging::Loc | KnownPackaging::EventTimeline)
         )
     }) {
-        return Ok(Vec::new());
+        return Ok(Some(Vec::new()));
     }
     let stored_track = |name: &str| {
         stored
@@ -171,11 +181,12 @@ async fn namespace_tracks(
         tracks = built.len(),
         "replay catalog, media timelines and transcript built"
     );
-    Ok(built)
+    Ok(Some(built))
 }
 
 async fn transcripts(recording: &StoredRecording) -> Result<HashMap<&str, Vec<Value>>> {
-    let records = transcript::records(recording).await?;
+    // The replay is served without a transcript too large to read.
+    let records = transcript::records(recording).await?.unwrap_or_default();
     let sessions: Vec<(&str, String, (u64, u64))> = recording
         .namespaces()
         .into_iter()
@@ -339,8 +350,9 @@ mod tests {
     use super::*;
     use crate::{
         test_support::{
-            recorded_audio_archive, recorded_camera, recorded_meeting, recorded_meeting_with_store,
-            room_record_key, stored_object, stored_recording, stored_room, transcript_record,
+            oversized_catalog_archive, recorded_audio_archive, recorded_camera, recorded_meeting,
+            recorded_meeting_with_store, room_record_key, stored_object, stored_recording,
+            stored_room, transcript_record,
         },
         transcript::{Transcript, TranscriptSegment},
     };
@@ -498,6 +510,31 @@ mod tests {
                 MediaTimelineRecord::new(2_000, 6, 0, 0)
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn leaves_out_a_participant_whose_catalog_is_too_large() {
+        // Arrange
+        let (_, recording) = stored_room(vec![
+            ("anon/room/alice", vec![recorded_audio_archive(0)]),
+            ("anon/room/mallory", vec![oversized_catalog_archive()]),
+        ])
+        .await;
+        let (_, alone) = stored_room(vec![(
+            "anon/room/mallory",
+            vec![oversized_catalog_archive()],
+        )])
+        .await;
+
+        // Act
+        let built = build_tracks(&recording).await;
+        let nothing = build_tracks(&alone).await.map(|built| built.len());
+
+        // Assert: the others replay; a replay of nothing is an error
+        let built = built.unwrap();
+        assert!(!built.is_empty());
+        assert!(built.iter().all(|track| track.namespace.contains("alice")));
+        assert!(nothing.unwrap_err().to_string().contains("too large"));
     }
 
     #[tokio::test]

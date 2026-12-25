@@ -578,6 +578,16 @@ pub(crate) fn recorded_audio_archive(start_us: u64) -> StoredArchive<'static> {
     ]
 }
 
+/// A catalog track holding more JSON than is read at once.
+pub(crate) fn oversized_catalog_archive() -> StoredArchive<'static> {
+    let mut catalog = serde_json::to_vec(&msf::Catalog::new(Vec::new(), 0)).unwrap();
+    catalog.resize(4 * 1024 * 1024, b' ');
+    let objects = (0..3)
+        .map(|group| stored_object(group, 0, catalog.clone()))
+        .collect();
+    vec![("catalog", objects)]
+}
+
 /// The media fixture's H.264 video as LOC objects starting at `start_us` on the
 /// recording clock, with a catalog listing the video track.
 pub(crate) fn recorded_video_archive(start_us: u64) -> StoredArchive<'static> {

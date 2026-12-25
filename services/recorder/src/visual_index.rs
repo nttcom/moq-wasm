@@ -1,9 +1,9 @@
 use std::{path::Path as LocalPath, sync::Arc, time::Duration};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use broadcast::selection::{self, AudioChoice, SourceChoice, TrackChoice, VideoChoice};
 use mediapack::{Timestamp, loc};
-use msf::KnownTrackRole;
+use msf::{Catalog, KnownTrackRole};
 use transcode::{EventSource, SampledFrame};
 
 use crate::{
@@ -303,6 +303,7 @@ async fn mp4_sources(
 
 async fn moq_video_sources(recording: Arc<StoredRecording>) -> Result<Vec<VideoSource>> {
     let mut sources = Vec::new();
+    let mut left_out = false;
     for namespace in recording.namespaces() {
         let tracks = recording.namespace_tracks(namespace);
         let Some(first) = tracks.first() else {
@@ -311,7 +312,11 @@ async fn moq_video_sources(recording: Arc<StoredRecording>) -> Result<Vec<VideoS
         if is_under(&recording.room, &first.source_namespace, "bots") {
             continue;
         }
-        let Some((track, codec)) = video_track(&recording, &tracks).await? else {
+        let Some(catalogs) = recording.catalogs(&tracks).await? else {
+            left_out = true;
+            continue;
+        };
+        let Some((track, codec)) = video_track(&catalogs, &tracks)? else {
             continue;
         };
         let source = source_name(&first.source_namespace, first.content);
@@ -327,15 +332,19 @@ async fn moq_video_sources(recording: Arc<StoredRecording>) -> Result<Vec<VideoS
             },
         });
     }
+    // Indexing nothing would delete the points of an earlier run.
+    ensure!(
+        !sources.is_empty() || !left_out,
+        "no video can be indexed: a catalog track is too large to read"
+    );
     Ok(sources)
 }
 
-async fn video_track(
-    recording: &StoredRecording,
+fn video_track(
+    catalogs: &[Catalog],
     tracks: &[Arc<StoredTrack>],
 ) -> Result<Option<(Arc<StoredTrack>, loc::VideoCodec)>> {
-    let catalogs = recording.catalogs(tracks).await?;
-    latest_listed_track(&catalogs, tracks, KnownTrackRole::Video, |catalog, name| {
+    latest_listed_track(catalogs, tracks, KnownTrackRole::Video, |catalog, name| {
         selection::select_video(
             catalog,
             TrackChoice {
