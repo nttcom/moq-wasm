@@ -31,6 +31,7 @@ use crate::modules::moqt::{
         },
     },
     domains::connection::Connection,
+    domains::fetch_range::can_mark_unknown_range,
     runtime::dispatch::incoming_object::IncomingDatagram,
     version::{self, IncomingStream, Version},
 };
@@ -960,9 +961,11 @@ pub(crate) struct FetchEncoder {
 
 impl FetchEncoder {
     pub(crate) fn end_of_unknown_range(&mut self, last: Location) -> Option<BytesMut> {
+        if !can_mark_unknown_range(self.location, last) {
+            return None;
+        }
         let group_id_delta = match self.location {
             None => last.group_id,
-            Some(prior) if prior.group_id == last.group_id => return None,
             Some(prior) => last.group_id.abs_diff(prior.group_id) - 1,
         };
         let mut buf = BytesMut::new();

@@ -15,7 +15,7 @@ use crate::modules::{
     },
 };
 use moqt::{
-    fetch::UnknownRange,
+    fetch::{UnknownRange, can_mark_unknown_range},
     object::{DataStreamResetCode, UnencodableObject},
 };
 
@@ -99,19 +99,21 @@ pub(crate) fn marks_every_gap(
     end: moqt::object::Location,
     group_order: moqt::object::GroupOrder,
 ) -> bool {
-    let mut group_before = None;
+    // The location the response wrote last, object or marker.
+    let mut prior = None;
     for step in cache.plan_fetch(start, end, group_order) {
         match step {
             // A status object is not sent on a draft-18 FETCH.
             PlannedFetch::Object(object) => {
                 if object.object.status == moqt::object::ObjectStatus::Normal {
-                    group_before = Some(object.object.location.group_id);
+                    prior = Some(object.object.location);
                 }
             }
             PlannedFetch::Unknown { last } => {
-                if group_before.replace(last.group_id) == Some(last.group_id) {
+                if !can_mark_unknown_range(prior, last) {
                     return false;
                 }
+                prior = Some(last);
             }
         }
     }
