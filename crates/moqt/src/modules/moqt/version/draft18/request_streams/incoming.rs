@@ -673,6 +673,21 @@ impl IncomingRequestTask {
                         "changing the filters of a SUBSCRIBE_TRACKS is not supported",
                     );
                 }
+                // §9.19.18: PAUSED sets the state of later PUBLISHes. Draft-18
+                // takes no FORWARD here (§10.2.12).
+                if scope.revision() == Revision::Draft23
+                    && let Some(forward) =
+                        update
+                            .parameters
+                            .iter()
+                            .find_map(|parameter| match parameter {
+                                Parameter::Forward(forward) => Some(*forward),
+                                _ => None,
+                            })
+                    && let Some(stream) = scope.channel().requests().incoming.get_mut(&request_id)
+                {
+                    stream.forward_update = Some(forward);
+                }
                 let new_prefix = update
                     .parameters
                     .into_iter()
@@ -912,6 +927,7 @@ mod tests {
 
     use bytes::BytesMut;
 
+    use crate::modules::moqt::control_plane::control_messages::messages::publish_ok::PublishOk;
     use crate::{
         RequestErrorCode, RequestFailure, Session, SessionEvent, Subscription,
         fetch::FetchOption,
@@ -937,8 +953,8 @@ mod tests {
                         codec::CloseCode,
                         message_stream::{MessageDecoder, MessageReceiver},
                         messages::{
-                            Message, RequestErrorMessage, encode_range_filter_update,
-                            encode_subscribe, encode_subscribe_tracks,
+                            Message, RequestErrorMessage, encode_publish_ok_update,
+                            encode_range_filter_update, encode_subscribe, encode_subscribe_tracks,
                         },
                     },
                 },
@@ -1461,5 +1477,66 @@ mod tests {
             matches!(&event, SessionEvent::PublishDone(done) if done.status_code() == PublishDoneCode::UpdateFailed),
             "{event:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_paused_update_of_subscribe_tracks_sets_the_state_of_later_publishes() {
+        // Arrange: a paused SUBSCRIBE_TRACKS
+        let (client, server) =
+            connected_sessions_advertising("tracks-unpause", Version::Draft23, 0, 0).await;
+        let connection = client.context().connection();
+        let request_id = connection.control.take_request_id().await;
+        let (send_stream, receive_stream) = connection.transport.open_bi().await.unwrap();
+        let sender = StreamSender::new(send_stream);
+        let mut answers = MessageReceiver::new(receive_stream, MessageDecoder(Revision::Draft23));
+        let request = SubscribeNamespace::new(request_id, TrackNamespace::from(["ns"]), vec![]);
+        let paused = SubscribeTracksOption {
+            forward: false,
+            ..SubscribeTracksOption::default()
+        };
+        let message = encode_subscribe_tracks(Revision::Draft23, &request, &paused).unwrap();
+        sender.send(&message).await.unwrap();
+        let SessionEvent::SubscribeNameSpace(handler) = next_event(&server).await else {
+            panic!("expected SUBSCRIBE_TRACKS");
+        };
+        handler.ok().await.unwrap();
+        within(answers.receive()).await.unwrap();
+
+        // Act: PAUSED alone, then a PUBLISH whose sender still has the first state
+        let unpause = PublishOk {
+            request_id,
+            forward: true,
+            subscriber_priority: 128,
+            group_order: GroupOrder::Publisher,
+            filter_type: FilterType::AbsoluteStart {
+                location: location(0, 0),
+            },
+            delivery_timeout: None,
+            new_group_request: None,
+        };
+        let update_id = connection.control.take_request_id().await;
+        let message = encode_publish_ok_update(update_id, &unpause, false, Default::default())
+            .unwrap()
+            .expect("PAUSED differs");
+        sender.send(&message).await.unwrap();
+        within(answers.receive()).await.unwrap();
+        let stale = PublishOption {
+            forward: false,
+            ..PublishOption::default()
+        };
+        let (publish, published, _accepted) = publish_under_subscribe_tracks(
+            &client,
+            &server,
+            stale,
+            (128, FilterType::LargestObject, true),
+        )
+        .await;
+
+        // Assert: draft-23 §9.19.18
+        assert!(publish.forward);
+        assert!(matches!(
+            published,
+            Subscription::PublisherInitiated(published) if published.forward
+        ));
     }
 }

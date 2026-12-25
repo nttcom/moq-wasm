@@ -21,6 +21,7 @@ pub(super) struct CoveringSubscribeTracks {
     sender: Arc<StreamSender>,
     prefix_len: usize,
     pub(super) option: SubscribeTracksOption,
+    pub(super) forward_update: Option<bool>,
 }
 
 impl ControlChannel {
@@ -111,6 +112,7 @@ impl ControlChannel {
                 sender: stream.sender.clone(),
                 prefix_len,
                 option: stream.tracks.clone(),
+                forward_update: stream.forward_update,
             })
     }
 }

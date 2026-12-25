@@ -33,8 +33,9 @@ impl DownstreamPublish {
     /// moqt refuses a PUBLISH of a track the subscriber's SUBSCRIBE_TRACKS
     /// got PUBLISH_BLOCKED for (draft-18 §6.1). `forward` is the Forward
     /// State the PUBLISH asks for (draft-18 §10.19: its SUBSCRIBE_TRACKS's
-    /// FORWARD), and `range_filters` are those of that SUBSCRIBE_TRACKS, which
-    /// the subscription starts with (§3.6.2).
+    /// FORWARD; `moqt` applies a later draft-23 PAUSED over it), and
+    /// `range_filters` are those of that SUBSCRIBE_TRACKS, which the
+    /// subscription starts with (§3.6.2).
     #[tracing::instrument(
         level = "info",
         name = "relay.sequence.downstream_publish",

@@ -228,6 +228,9 @@ struct RequestStream {
     /// Of a SUBSCRIBE_TRACKS, the parameters its PUBLISHes start with, without
     /// its Track Property filters; of a PUBLISH, those it started with.
     tracks: SubscribeTracksOption,
+    /// The PAUSED of the last REQUEST_UPDATE of a SUBSCRIBE_TRACKS that had
+    /// one, as a Forward State.
+    forward_update: Option<bool>,
 }
 
 impl RequestStream {
@@ -248,6 +251,7 @@ impl RequestStream {
             announced: Arc::default(),
             accepted: false,
             tracks: SubscribeTracksOption::default(),
+            forward_update: None,
         }
     }
 }
@@ -625,7 +629,9 @@ impl ControlChannel {
             OutgoingRequest::Publish(mut publish) => {
                 tracks = self.covering_subscribe_tracks(&publish.track_namespace_tuple);
                 if let Some(covering) = &tracks {
-                    publish.forward &= covering.option.forward;
+                    publish.forward = covering
+                        .forward_update
+                        .unwrap_or(publish.forward && covering.option.forward);
                     // §3.6.2: the publisher's `publish()` reports these.
                     terms = RequestTerms::of_tracks(&publish, &covering.option)
                         .map_err(encoding_failed)?;
