@@ -1311,6 +1311,25 @@ mod tests {
         assert_eq!(*errors.lock().unwrap(), vec![RequestErrorCode::Timeout]);
     }
 
+    #[tokio::test]
+    async fn a_zero_fill_timeout_asks_upstream_when_nothing_of_the_range_is_cached() {
+        // Arrange: a publisher reported {2,0}; only group 0 is cached
+        let cache_store = Arc::new(TrackCacheStore::new());
+        let cache = cache_store.get_or_create(&TrackKey::new(ns("ns"), "track"));
+        insert_closed_group(&cache, 0, &[0]);
+        cache.note_largest(location(2, 0));
+        let handler = MockFetchHandler {
+            fill_timeout: Some(Duration::ZERO),
+            ..MockFetchHandler::fetching(standalone_fetch_params(location(1, 0), location(2, 1)))
+        };
+
+        // Act
+        let handled = handle_fetch(handler, cache_store, FetchAnswer::FetchOk).await;
+
+        // Assert
+        assert_eq!(handled.upstream.fetch_fill_timeouts().len(), 1);
+    }
+
     fn hold_group_0_open(cache: &TrackCache) -> OpenSubgroupGuard<'_> {
         cache.begin_live_ingest();
         let group0 = open_group(cache, 0, &[0, 1]);

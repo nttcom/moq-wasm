@@ -191,3 +191,52 @@ async fn a_busy_publisher_session_worker_holds_a_subscribe_for_one_second_at_mos
     assert!(is_accepted(&viewer, request_id));
     held.notify_one();
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_resuming_publisher_counts_as_sending_the_track_only_after_the_wait() {
+    // Arrange
+    let relay = RunningSessionWorkers::start();
+    let _publisher = paused_publisher(&relay).await;
+    let viewer = relay.connect(2).await;
+    viewer.subscribe(&track_key());
+    settle().await;
+    let receives = || {
+        relay
+            .local_pub_sub_directory
+            .track_state(&track_key())
+            .is_some_and(|track| track.receives_the_track)
+    };
+    let before = receives();
+
+    // Act
+    tokio::time::sleep(RESUME_ANSWER_WAIT + MOMENT).await;
+    settle().await;
+
+    // Assert: until then a FETCH past the cache is asked upstream
+    assert!(!before);
+    assert!(receives());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_resumed_publisher_stays_resumed_until_the_subscriber_is_registered() {
+    // Arrange: the SUBSCRIBE stops before it registers its consumer
+    let relay = RunningSessionWorkers::start();
+    let publisher = paused_publisher(&relay).await;
+    relay.local_pub_sub_directory.steps.hold();
+    let viewer = relay.connect(2).await;
+    viewer.subscribe(&track_key());
+    settle().await;
+
+    // Act
+    publisher.answer_updates(location(0, 9));
+    settle().await;
+
+    // Assert: the publisher is not paused again in between
+    assert_eq!(relay.local_pub_sub_directory.steps.held().len(), 1);
+    let forward: Vec<bool> = publisher
+        .forward_updates()
+        .into_iter()
+        .map(|(_, forward)| forward)
+        .collect();
+    assert_eq!(forward, [true]);
+}

@@ -1346,6 +1346,55 @@ mod tests {
         assert!(client_forward);
     }
 
+    fn paused_publisher_of_peer(peer: SessionPeer) -> Arc<InMemoryLocalPubSubDirectory> {
+        let table = Arc::new(InMemoryLocalPubSubDirectory::new());
+        table.register_upstream_subscription(
+            track_key(),
+            PUBLISHER_SESSION,
+            producer_with(ProducerState {
+                peer,
+                on_demand: true,
+                ..active_upstream(SubscriptionInitiator::Publisher)
+            }),
+        );
+        table
+    }
+
+    #[tokio::test]
+    async fn the_answer_to_an_earlier_resume_does_not_end_a_later_one() {
+        // Arrange: the publisher was resumed, paused and resumed again
+        let table = paused_publisher_of_peer(SessionPeer::Client);
+        let take = || table.take_upstream_forward_update(&track_key(), PUBLISHER_SESSION);
+        let (demand, _) = table
+            .demand_resume(&track_key(), SessionPeer::Client)
+            .unwrap();
+        let (_, _, first) = take().unwrap();
+        drop(demand);
+        take().unwrap();
+        let (_demand, _) = table
+            .demand_resume(&track_key(), SessionPeer::Client)
+            .unwrap();
+        take().unwrap();
+
+        // Act
+        table.resumed(&track_key(), PUBLISHER_SESSION, &first.unwrap());
+
+        // Assert
+        assert!(!table.track_state(&track_key()).unwrap().receives_the_track);
+    }
+
+    #[tokio::test]
+    async fn a_relay_subscriber_does_not_resume_a_relay_publisher() {
+        // Arrange
+        let table = paused_publisher_of_peer(SessionPeer::Relay);
+
+        // Act
+        let demand = table.demand_resume(&track_key(), SessionPeer::Relay);
+
+        // Assert: split horizon
+        assert!(demand.is_none());
+    }
+
     #[tokio::test]
     async fn dropping_the_demand_of_an_ended_track_leaves_its_successor_demanded() {
         // Arrange: a demand outlives its track, and the next one is demanded too
