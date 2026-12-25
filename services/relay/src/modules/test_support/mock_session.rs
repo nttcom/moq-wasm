@@ -81,6 +81,8 @@ pub(crate) struct RecordedControlMessages {
     fetch_fill_timeouts: Arc<Mutex<Vec<Option<std::time::Duration>>>>,
     fetch_senders_opened: Arc<Mutex<Vec<u64>>>,
     new_group_requests: Arc<std::sync::Mutex<Vec<u64>>>,
+    forward_updates: Arc<Mutex<Vec<bool>>>,
+    forward_update_gate: Arc<Mutex<Option<Arc<tokio::sync::Semaphore>>>>,
     subscribed_track_names: Arc<Mutex<Vec<String>>>,
     closes: Arc<Mutex<Vec<(TerminationErrorCode, String)>>>,
     go_aways: Arc<Mutex<Vec<String>>>,
@@ -121,6 +123,8 @@ impl Default for RecordedControlMessages {
             ended_by_namespace_unsubscribe: Arc::default(),
             publishes: Arc::default(),
             new_group_requests: Arc::default(),
+            forward_updates: Arc::default(),
+            forward_update_gate: Arc::default(),
             publish_dones: Arc::default(),
         }
     }
@@ -155,6 +159,18 @@ impl RecordedControlMessages {
         let gate = Arc::new(tokio::sync::Notify::new());
         *self.unsubscribe_gate.lock().unwrap() = Some(gate.clone());
         gate
+    }
+
+    /// Every later Forward State update waits for a permit.
+    pub(crate) fn hold_forward_updates(&self) -> Arc<tokio::sync::Semaphore> {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        *self.forward_update_gate.lock().unwrap() = Some(gate.clone());
+        gate
+    }
+
+    /// The Forward States sent, held ones included.
+    pub(crate) fn forward_updates(&self) -> Vec<bool> {
+        self.forward_updates.lock().unwrap().clone()
     }
 
     pub(crate) fn unsubscribed_request_ids(&self) -> Vec<u64> {
@@ -950,8 +966,13 @@ impl Subscriber for MockUpstreamSubscriber {
     async fn send_forward_update(
         &self,
         _subscription: &UpstreamSubscription,
-        _forward: bool,
+        forward: bool,
     ) -> anyhow::Result<()> {
+        self.recorded.forward_updates.lock().unwrap().push(forward);
+        let gate = self.recorded.forward_update_gate.lock().unwrap().clone();
+        if let Some(gate) = gate {
+            gate.acquire().await?.forget();
+        }
         Ok(())
     }
 

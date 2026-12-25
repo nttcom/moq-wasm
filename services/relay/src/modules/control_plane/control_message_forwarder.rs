@@ -5,9 +5,10 @@ use moqt::{
     object::{ContentExists, GroupOrder},
     subscribe::{FilterType, SubscribeOption},
 };
+use tracing::Instrument;
 
 use crate::modules::domain::track_key::{TrackName, TrackNamespace};
-use crate::modules::session::session_queues::SessionQueues;
+use crate::modules::session::session_queues::{LatestJob, SessionQueues};
 use crate::modules::{
     domain::{publish_done_reason::PublishDoneReason, session_id::SessionId},
     session::{
@@ -27,13 +28,20 @@ pub(crate) struct ControlMessageForwarder {
 }
 
 impl ControlMessageForwarder {
-    /// Queues `send` behind what is already waiting for the session.
-    pub(crate) async fn queue(
+    /// Queues what `send` does behind what is already waiting for the session.
+    /// Nothing is queued while a job named `latest` waits.
+    pub(crate) async fn queue<F>(
         &self,
         session_id: SessionId,
-        send: impl Future<Output = ()> + Send + 'static,
-    ) {
-        self.queues.push(&self.repository, session_id, send).await;
+        latest: Option<LatestJob>,
+        send: impl FnOnce(Self) -> F,
+    ) where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        let job = send(self.clone()).in_current_span();
+        self.queues
+            .push_latest(&self.repository, session_id, latest, job)
+            .await;
     }
 
     async fn publisher(&self, session_id: SessionId) -> Result<Box<dyn Publisher>, RequestFailure> {

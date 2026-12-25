@@ -35,6 +35,11 @@ impl NewGroupRequestGate {
         true
     }
 
+    /// The request sent upstream last.
+    pub(crate) fn last_sent(&self) -> Option<u64> {
+        self.last_sent.as_ref().map(|sent| sent.new_group_request)
+    }
+
     /// Records what an upstream SUBSCRIBE carried once its SUBSCRIBE_OK told the
     /// track's Largest Group. A request sent in a REQUEST_UPDATE is newer and
     /// stays.

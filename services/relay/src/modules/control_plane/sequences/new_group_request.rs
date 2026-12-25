@@ -1,9 +1,10 @@
-use tracing::Instrument;
-
 use super::subscribe::existing_track_largest;
 use crate::modules::{
-    control_plane::relay_context::RelayContext,
+    control_plane::{
+        control_message_forwarder::ControlMessageForwarder, relay_context::RelayContext,
+    },
     domain::{session_id::SessionId, track_key::TrackKey},
+    session::session_queues::LatestJob,
 };
 
 pub(crate) struct NewGroupRequest;
@@ -13,7 +14,8 @@ impl NewGroupRequest {
     /// established upstream subscription to its publishers, in a
     /// REQUEST_UPDATE (draft-18 §10.2.13). Nothing is sent for a track
     /// without dynamic groups, nor for a request the track's
-    /// `NewGroupRequestGate` does not admit.
+    /// `NewGroupRequestGate` does not admit. One job waits per publisher and
+    /// track, and it sends the last request admitted when its turn comes.
     pub(crate) async fn handle(
         &self,
         ctx: &RelayContext,
@@ -45,10 +47,16 @@ impl NewGroupRequest {
             );
             return;
         }
-        for (publisher_session_id, subscription) in subscriptions {
-            let sender = forwarder.clone();
+        for (publisher_session_id, _) in subscriptions {
+            let table = table.clone();
+            let latest = LatestJob::NewGroupRequest(track_key.clone());
             let track_key = track_key.clone();
-            let send = async move {
+            let send = |sender: ControlMessageForwarder| async move {
+                let Some((subscription, new_group_request)) =
+                    table.admitted_new_group_request(&track_key, publisher_session_id)
+                else {
+                    return;
+                };
                 match sender
                     .new_group_request(publisher_session_id, &subscription, new_group_request)
                     .await
@@ -76,7 +84,7 @@ impl NewGroupRequest {
                 }
             };
             forwarder
-                .queue(publisher_session_id, send.in_current_span())
+                .queue(publisher_session_id, Some(latest), send)
                 .await;
         }
     }
@@ -100,8 +108,13 @@ mod tests {
     };
     use tokio::{sync::Notify, task::JoinHandle};
 
+    use super::*;
     use crate::modules::domain::track_key::TrackName;
-    use crate::modules::test_support::ns;
+    use crate::modules::test_support::{
+        directory_fixtures::{PUBLISHER_SESSION, producer_with, track_key, upstream_carrying},
+        mock_session::session_repository_with_upstream_session,
+        ns,
+    };
     use crate::modules::{
         auth::test_support::{app_token, connect_draft18_client, spawn_draft18_relay},
         test_support::{
@@ -204,6 +217,41 @@ mod tests {
         fn drop(&mut self) {
             self.events.abort();
         }
+    }
+
+    #[tokio::test]
+    async fn requests_while_the_publisher_is_busy_leave_one_waiting() {
+        // Arrange: something else waits for the publisher's answer
+        let (repository, publisher) =
+            session_repository_with_upstream_session(PUBLISHER_SESSION).await;
+        let ctx = RelayContext::for_test(repository);
+        let mut dynamic_groups = moqt::TrackProperties::default();
+        dynamic_groups.set_dynamic_groups(true);
+        ctx.directory.register_upstream_subscription(
+            track_key(),
+            PUBLISHER_SESSION,
+            producer_with(upstream_carrying(dynamic_groups)),
+        );
+        let answered = Arc::new(Notify::new());
+        let busy = {
+            let answered = answered.clone();
+            async move { answered.notified().await }
+        };
+        ctx.forwarder.queue(PUBLISHER_SESSION, None, |_| busy).await;
+        tokio::task::yield_now().await;
+
+        // Act: each request names a later group than the one before
+        for group in 1..=20_000 {
+            NewGroupRequest.handle(&ctx, 100, &track_key(), group).await;
+        }
+        let waiting = ctx.forwarder.queues.waiting(PUBLISHER_SESSION);
+        answered.notify_one();
+        ctx.forwarder.queues.flushed(PUBLISHER_SESSION).await;
+
+        // Assert
+        assert_eq!(waiting, 1);
+        assert!(publisher.closes().is_empty());
+        assert_eq!(publisher.new_group_requests(), [20_000]);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

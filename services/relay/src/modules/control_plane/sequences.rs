@@ -53,7 +53,7 @@ use crate::modules::{
     },
 };
 use tokio::sync::oneshot;
-use tracing::{Instrument, Span};
+use tracing::Span;
 
 /// `tracing` ignores a field the current span did not declare.
 pub(crate) async fn record_upstream_relay(
@@ -216,8 +216,7 @@ pub(crate) async fn release_upstream(
     subscription: &UpstreamSubscription,
 ) {
     let subscription = subscription.clone();
-    let sender = forwarder.clone();
-    let send = async move {
+    let send = |sender: ControlMessageForwarder| async move {
         let upstream_request_id = subscription.request_id();
         match sender
             .unsubscribe(publisher_session_id, &subscription)
@@ -242,9 +241,7 @@ pub(crate) async fn release_upstream(
             ),
         }
     };
-    forwarder
-        .queue(publisher_session_id, send.in_current_span())
-        .await;
+    forwarder.queue(publisher_session_id, None, send).await;
 }
 
 pub(crate) async fn register_published_subscription(

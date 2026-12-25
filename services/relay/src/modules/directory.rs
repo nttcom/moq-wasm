@@ -769,6 +769,23 @@ impl InMemoryLocalPubSubDirectory {
         subscriptions
     }
 
+    /// The last NEW_GROUP_REQUEST admitted for the track, and the upstream
+    /// subscription of `publisher_session_id` to send it on.
+    pub(crate) fn admitted_new_group_request(
+        &self,
+        track_key: &TrackKey,
+        publisher_session_id: SessionId,
+    ) -> Option<(UpstreamSubscription, u64)> {
+        let track = self.upstream_tracks.get(track_key)?;
+        let new_group_request = track.new_group_requests.last_sent()?;
+        let (_, subscription) = track
+            .state()
+            .dynamic_group_subscriptions()
+            .into_iter()
+            .find(|(session_id, _)| *session_id == publisher_session_id)?;
+        Some((subscription, new_group_request))
+    }
+
     pub(crate) fn record_new_group_request(
         &self,
         entry: &TrackEntry,
