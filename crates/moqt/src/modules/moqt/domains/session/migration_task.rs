@@ -4706,6 +4706,123 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_joining_fetch_of_a_subscription_made_after_migration_names_its_wire_id() {
+        for version in DRAFTS {
+            // Arrange
+            let Migration {
+                client,
+                server_a,
+                server_b,
+            } = Migration::connect("session-migration-joining-later", Hop::within(version)).await;
+            let server_b = server_b.named_by(&server_a).await;
+            within(client.moved_past(0)).await;
+            let mut subscriber = client.subscriber();
+            let (subscription, (_, _, served)) = within(async {
+                tokio::join!(
+                    subscriber.subscribe(
+                        TrackNamespace::from(["ns"]),
+                        "track".into(),
+                        SubscribeOption::default()
+                    ),
+                    serve_subscribe_with_content(
+                        &server_b,
+                        ContentExists::True {
+                            location: location(3, 2)
+                        }
+                    )
+                )
+            })
+            .await;
+            let subscription = subscription.unwrap();
+
+            // Act
+            let (_, fetch_params) = within(async {
+                tokio::join!(
+                    subscriber.fetch_relative_joining(&subscription, 1, FetchOption::default()),
+                    async {
+                        let SessionEvent::Fetch(handler) = next_event(&server_b).await else {
+                            panic!("expected FETCH");
+                        };
+                        handler.ok(false, location(3, 3)).await.unwrap();
+                        handler.fetch.fetch_params
+                    }
+                )
+            })
+            .await;
+
+            // Assert
+            assert_ne!(
+                subscription.request_id(),
+                served.request_id(),
+                "{version:?}"
+            );
+            assert_eq!(
+                fetch_params,
+                FetchParams::RelativeJoining {
+                    joining_request_id: served.request_id(),
+                    joining_start: 1,
+                },
+                "{version:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_joining_fetch_from_the_new_server_names_the_logical_id_of_its_subscribe() {
+        for version in DRAFTS {
+            // Arrange
+            let Migration {
+                client,
+                server_a,
+                server_b,
+            } = Migration::connect("session-migration-joined-later", Hop::within(version)).await;
+            let server_b = server_b.named_by(&server_a).await;
+            within(client.moved_past(0)).await;
+            let mut subscriber = server_b.subscriber();
+            let (subscription, (_, _, served)) = within(async {
+                tokio::join!(
+                    subscriber.subscribe(
+                        TrackNamespace::from(["ns"]),
+                        "track".into(),
+                        SubscribeOption::default()
+                    ),
+                    serve_subscribe_with_content(
+                        &client,
+                        ContentExists::True {
+                            location: location(3, 2)
+                        }
+                    )
+                )
+            })
+            .await;
+            let subscription = subscription.unwrap();
+
+            // Act
+            let (_, joining) = within(async {
+                tokio::join!(
+                    subscriber.fetch_relative_joining(&subscription, 1, FetchOption::default()),
+                    async {
+                        let SessionEvent::Fetch(handler) = next_event(&client).await else {
+                            panic!("expected FETCH");
+                        };
+                        handler.ok(false, location(3, 3)).await.unwrap();
+                        handler.joining()
+                    }
+                )
+            })
+            .await;
+
+            // Assert
+            assert_ne!(
+                subscription.request_id(),
+                served.request_id(),
+                "{version:?}"
+            );
+            assert_eq!(joining.unwrap().0, served.request_id(), "{version:?}");
+        }
+    }
+
+    #[tokio::test]
     async fn a_joining_fetch_after_go_away_asks_the_new_server_for_the_joined_range() {
         // Arrange
         let (port_a, accept_a) = spawn_native_server("session-migration-joining-a");
