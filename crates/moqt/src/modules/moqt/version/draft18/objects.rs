@@ -1953,7 +1953,7 @@ mod tests {
         };
         use crate::modules::moqt::{
             data_plane::object::canonical_object::{Object, SubgroupStart},
-            version::{SubgroupEncoder, Version},
+            version::SubgroupEncoder,
         };
         use crate::modules::test_support::{cuts, decode_in_chunks, object_strategies};
 

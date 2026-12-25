@@ -1182,18 +1182,18 @@ pub(crate) async fn accept(
         Version::Draft14 => Ok(ServerHandshake::Draft14(Box::new(
             draft14::setup::accept(transport_connection).await?,
         ))),
-        Version::Draft18 => Ok(ServerHandshake::Draft18(
+        Version::Draft18 => Ok(ServerHandshake::Draft18(Box::new(
             draft18::setup::accept(Revision::Draft18, transport_connection).await?,
-        )),
-        Version::Draft23 => Ok(ServerHandshake::Draft18(
+        ))),
+        Version::Draft23 => Ok(ServerHandshake::Draft18(Box::new(
             draft18::setup::accept(Revision::Draft23, transport_connection).await?,
-        )),
+        ))),
     }
 }
 
 pub(crate) enum ServerHandshake {
     Draft14(Box<draft14::setup::ServerHandshake>),
-    Draft18(draft18::setup::ServerHandshake),
+    Draft18(Box<draft18::setup::ServerHandshake>),
 }
 
 impl ServerHandshake {
