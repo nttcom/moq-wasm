@@ -150,7 +150,7 @@ mod tests {
         SessionEvent, Version,
         object::Location,
         publish::{GroupBoundary, OriginalPublisher, OutgoingObject, Retention},
-        test_support::{RawDraft23Peer, RawRequestStream},
+        test_support::{RawPeer, RawRequestStream},
     };
 
     use crate::modules::{
@@ -185,14 +185,14 @@ mod tests {
     const FILL_FIRST_GROUP: &[u8] = &[1, 0x23, 1, 0x21, 0x04, 0, 0, 0, 0];
     const NO_PARAMETERS: &[u8] = &[0];
 
-    async fn published(groups: &[&'static [u8]]) -> (RunningRelay, TrackPublisher, RawDraft23Peer) {
+    async fn published(groups: &[&'static [u8]]) -> (RunningRelay, TrackPublisher, RawPeer) {
         published_retaining(Retention::NewestOnly, groups).await
     }
 
     async fn published_retaining(
         retention: Retention,
         groups: &[&'static [u8]],
-    ) -> (RunningRelay, TrackPublisher, RawDraft23Peer) {
+    ) -> (RunningRelay, TrackPublisher, RawPeer) {
         let relay = spawn_relay_offering(
             app_token(Some(""), Some("")),
             Arc::new(NoopRelayRouteRegistry),
@@ -211,11 +211,11 @@ mod tests {
                 .await
                 .unwrap();
         }
-        let peer = RawDraft23Peer::connect(relay.port, Some("jwt")).await;
+        let peer = RawPeer::connect(relay.port, Version::Draft23, Some("jwt")).await;
         (relay, publisher, peer)
     }
 
-    async fn subscribe(peer: &RawDraft23Peer, parameters: &[u8]) -> RawRequestStream {
+    async fn subscribe(peer: &RawPeer, parameters: &[u8]) -> RawRequestStream {
         let mut request = peer
             .request(SUBSCRIBE, &[SUBSCRIBE_HEAD, parameters].concat())
             .await;
@@ -310,7 +310,7 @@ mod tests {
         );
         let publisher = connect_draft23_client(&relay).await;
         publish_namespace(&publisher, NAMESPACE).await;
-        let peer = RawDraft23Peer::connect(relay.port, Some("jwt")).await;
+        let peer = RawPeer::connect(relay.port, Version::Draft23, Some("jwt")).await;
         let largest = Location {
             group_id: 0,
             object_id: 0,
