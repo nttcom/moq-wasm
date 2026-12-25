@@ -998,6 +998,7 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         let body: Value = serde_json::from_str(&body).unwrap();
         assert_eq!(body["results"][0]["recording_id"], "rec-1");
+        assert_eq!(body["results"][0]["recorded_at_ms"], 1_700_000_000_000_u64);
         let requests = fake.requests.lock().unwrap().clone();
         let embedding = requests
             .iter()

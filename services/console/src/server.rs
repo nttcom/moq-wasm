@@ -2243,7 +2243,7 @@ mod tests {
     #[tokio::test]
     async fn an_apps_recordings_can_be_searched_with_a_token_for_the_whole_app() {
         // Arrange
-        let results = r#"{"results":[{"recording_id":"rec-1","room":"app-1/room","recorded_at":1700000000000,"score":0.9,"passages":[{"speaker":"alice","start_ms":1000,"text":"hello","score":0.9}]}]}"#;
+        let results = r#"{"results":[{"recording_id":"rec-1","room":"app-1/room","recorded_at_ms":1700000000000,"score":0.9,"passages":[{"speaker":"alice","start_ms":1000,"text":"hello","score":0.9}]}]}"#;
         let recorder = StubServer::run(StatusCode::OK, results).await;
         let console = start_console_with_recorder(recorder.url()).await;
 
