@@ -847,3 +847,120 @@ async fn a_reset_object_is_freed_while_its_subscriber_blocks_the_send() {
         Sent::Reset(DataStreamResetCode::InternalError)
     ));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_subgroup_finished_by_a_stream_joining_it_midway_ends_with_fin_for_readers_it_covers() {
+    // (Largest Object at SUBSCRIBE, objects of the first stream and of the
+    // joining one, objects the reader gets, FIN downstream)
+    type Ids = &'static [u64];
+    let cases: [(_, Ids, Ids, Ids, bool); 6] = [
+        (None, &[0], &[2], &[0, 2], false),
+        (Some(location(0, 0)), &[0], &[2], &[2], false),
+        (Some(location(0, 1)), &[0], &[2], &[2], true),
+        (None, &[0], &[1], &[0, 1], true),
+        // The joining stream is behind: its objects 1 and 2 come too late.
+        (None, &[0, 3], &[1, 2, 3], &[0, 3], false),
+        (None, &[0, 1, 3], &[1, 2, 3], &[0, 1, 3], false),
+    ];
+    for (largest, first, joining, expected, finished) in cases {
+        // Arrange
+        let harness = RelayHarness::new();
+        let mut egress = harness.start_egress(largest).await;
+        let last = *first.last().unwrap();
+        let mut first_stream = harness.open_upstream_stream();
+        first_stream.header(0);
+        first_stream.objects(first);
+        harness.wait_largest_location(location(0, last)).await;
+        let mut received = Vec::new();
+        if largest.is_none() {
+            while received.last() != Some(&last) {
+                if let Sent::Object(part) = egress.expect_sent().await {
+                    received.extend(downstream_object_ids(&[part]));
+                }
+            }
+        }
+
+        // Act: the joining stream ends with a FIN, the first one with a reset
+        let mut joining_stream = harness.open_upstream_stream();
+        joining_stream.header(0);
+        joining_stream.objects(joining);
+        joining_stream.fin();
+        joining_stream.wait_reader_end().await;
+        first_stream.reset();
+        first_stream.wait_reader_end().await;
+
+        // Assert: only a reader that missed no object ends with FIN
+        let (rest, end) = receive_objects_until_end(&mut egress).await;
+        received.extend(downstream_object_ids(&rest));
+        assert_eq!(received, expected, "{largest:?} {first:?} {joining:?}");
+        assert_eq!(
+            matches!(end, Sent::Closed),
+            finished,
+            "{largest:?} {first:?} {joining:?}: {end:?}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fin_that_covered_one_run_of_a_subgroup_does_not_finish_the_next_run() {
+    // Arrange: the first run ended with a FIN for its reader
+    let harness = RelayHarness::new();
+    let mut egress = harness.start_egress(None).await;
+    let first_stream = harness.open_upstream_stream();
+    first_stream.header(0);
+    first_stream.objects(&[0]);
+    harness.wait_largest_location(location(0, 0)).await;
+    let mut joining_stream = harness.open_upstream_stream();
+    joining_stream.header(0);
+    joining_stream.objects(&[1]);
+    joining_stream.fin();
+    joining_stream.wait_reader_end().await;
+    first_stream.reset();
+    let first_run = receive_objects_until_close(&mut egress).await;
+    assert_eq!(downstream_object_ids(&first_run), vec![0, 1]);
+
+    // Act
+    let reopened = harness.open_upstream_stream();
+    reopened.header(0);
+    reopened.objects(&[2]);
+    reopened.reset();
+    let (second_run, end) = receive_objects_until_end(&mut egress).await;
+
+    // Assert
+    assert_eq!(downstream_object_ids(&second_run), vec![2]);
+    assert!(
+        matches!(end, Sent::Reset(DataStreamResetCode::InternalError)),
+        "{end:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_reader_resumed_where_a_joining_stream_starts_ends_with_its_fin() {
+    // Arrange: object 1 arrived while the reader was paused
+    let harness = RelayHarness::new();
+    let mut egress = harness.start_egress(None).await;
+    let first_stream = harness.open_upstream_stream();
+    first_stream.header(0);
+    first_stream.objects(&[0]);
+    egress.expect_stream_priority().await;
+    egress.expect_sent_object().await;
+    egress.expect_sent_object().await;
+    egress.pause();
+    let paused = egress.expect_sent().await;
+    assert!(matches!(paused, Sent::Reset(_)), "{paused:?}");
+    first_stream.objects(&[1]);
+    harness.wait_largest_location(location(0, 1)).await;
+    egress.resume(Some(location(0, 1)));
+
+    // Act
+    let mut joining_stream = harness.open_upstream_stream();
+    joining_stream.header(0);
+    joining_stream.objects(&[2]);
+    joining_stream.fin();
+    joining_stream.wait_reader_end().await;
+    first_stream.reset();
+
+    // Assert
+    let objects = receive_objects_until_close(&mut egress).await;
+    assert_eq!(downstream_object_ids(&objects), vec![2]);
+}

@@ -21,7 +21,8 @@
 //   `RegisteredSender` stays `Unsent` until the write is queued, and
 //   returns to it when the write fails: its `Drop` then removes the entry;
 //   otherwise it turns the entry `Abandoned` (`InflightRequests::abandon`)
-//   and closes the session past MAX_ABANDONED_REQUESTS.
+//   and closes the session past MAX_ABANDONED_REQUESTS. Not modelled: the
+//   SUBSCRIBEs a migration sends again are `uncounted`.
 // - `dropReceiver` / `dropRegistration`: the caller times out or drops
 //   `PendingResponse` (`response()`): the receiver goes first, then
 //   `RegisteredSender::drop` locks `inflight_requests`. Another thread may run

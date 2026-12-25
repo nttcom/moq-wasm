@@ -180,7 +180,7 @@ impl ControlMessageReceiveTask {
                                                 let _ = released.await;
                                             }
                                         }
-                                        Some(Entry::Abandoned(action)) => {
+                                        Some(Entry::Abandoned { on_late_response: action, .. }) => {
                                             handle_late_response(
                                                 &session, &connection, request_id, action,
                                                 message,

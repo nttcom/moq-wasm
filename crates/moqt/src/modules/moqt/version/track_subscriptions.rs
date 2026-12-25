@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap},
     sync::Arc,
 };
 
@@ -62,21 +62,29 @@ pub(crate) enum Admission {
 pub(crate) struct TrackSubscriptions {
     holders: HashMap<(Role, FullTrackName), Holders>,
     tracks: HashMap<RequestId, (Role, FullTrackName)>,
-    /// Tracks this side is about to send a request for on a migrating
-    /// connection; an incoming request of the same role is refused meanwhile.
-    reserved: HashSet<(Role, FullTrackName)>,
+    /// Tracks a migration is about to send a request for on this connection,
+    /// by the logical id of that request; an incoming request of the same role
+    /// is refused meanwhile.
+    reserved: HashMap<RequestId, (Role, FullTrackName)>,
     released: Arc<Notify>,
 }
 
 impl TrackSubscriptions {
-    /// Reserves `track` for the request `request` that a migration will send.
-    pub(crate) fn reserve(&mut self, request: SubscriptionRequest, track: FullTrackName) {
-        self.reserved.insert((Role::of(request), track));
+    /// Reserves `track` for the request `request` that a migration will send
+    /// for the request with the logical id `logical_id`.
+    pub(crate) fn reserve(
+        &mut self,
+        logical_id: RequestId,
+        request: SubscriptionRequest,
+        track: FullTrackName,
+    ) {
+        self.reserved.insert(logical_id, (Role::of(request), track));
     }
 
-    /// Releases the reservation made by `reserve`.
-    pub(crate) fn release(&mut self, request: SubscriptionRequest, track: &FullTrackName) {
-        self.reserved.remove(&(Role::of(request), track.clone()));
+    /// Releases the reservation made for `logical_id`, if any. A track stays
+    /// reserved while another request still reserves it.
+    pub(crate) fn release(&mut self, logical_id: RequestId) {
+        self.reserved.remove(&logical_id);
     }
 
     pub(crate) fn sent(
@@ -112,10 +120,10 @@ impl TrackSubscriptions {
             SubscriptionRequest::Subscribe => Role::Publisher,
             SubscriptionRequest::Publish => Role::Subscriber,
         };
-        if self.reserved.contains(&(role, track.clone())) {
+        let key = (role, track);
+        if self.reserved.values().any(|reserved| *reserved == key) {
             return Admission::Duplicate;
         }
-        let key = (role, track);
         let admission = match self.holders.get(&key) {
             Some(holders) if holders.request != request => {
                 if holders
@@ -272,6 +280,32 @@ mod tests {
         assert_eq!(while_pending, Admission::Replaces(vec![0, 2]));
         assert!(!pending.subscribe_answered(0, true));
         assert_eq!(once_answered, Admission::Duplicate);
+    }
+
+    #[test]
+    fn a_track_stays_reserved_until_its_last_reservation_is_released() {
+        // Arrange
+        let mut subscriptions = TrackSubscriptions::default();
+        subscriptions.reserve(0, SubscriptionRequest::Subscribe, track("a"));
+        subscriptions.reserve(2, SubscriptionRequest::Subscribe, track("a"));
+        let publish = |subscriptions: &mut TrackSubscriptions| {
+            subscriptions.received(
+                SubscriptionRequest::Publish,
+                1,
+                track("a"),
+                SameKind::Deferred,
+            )
+        };
+
+        // Act
+        subscriptions.release(0);
+        let with_one_left = publish(&mut subscriptions);
+        subscriptions.release(2);
+        let with_none_left = publish(&mut subscriptions);
+
+        // Assert
+        assert_eq!(with_one_left, Admission::Duplicate);
+        assert_eq!(with_none_left, Admission::Admitted);
     }
 
     #[test]
