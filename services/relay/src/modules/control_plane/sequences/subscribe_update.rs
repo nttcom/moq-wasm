@@ -1,6 +1,6 @@
 use moqt::subscribe::UpdateAnswer;
 
-use super::subscribe::{cached_largest, existing_track_largest};
+use super::subscribe::cached_largest;
 use crate::modules::{
     data_plane::cache::store::TrackCacheStore,
     directory::InMemoryLocalPubSubDirectory,
@@ -51,10 +51,7 @@ impl SubscribeUpdate {
             return UpdateVerdict::Done;
         };
         let track_key = &subscription.track_key;
-        let largest = match table.track_state(track_key) {
-            Some(track) => existing_track_largest(cache_store, track_key, &track),
-            None => cached_largest(cache_store, track_key),
-        };
+        let largest = cached_largest(cache_store, track_key);
         let requested = current.requested(
             handler.subscriber_priority(),
             handler.forward(),

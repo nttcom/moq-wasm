@@ -118,6 +118,15 @@ impl Producer {
         self.held_end.is_some() || self.ingest.upstream_ended()
     }
 
+    /// Records the Largest Object of the SUBSCRIBE_OK or PUBLISH, done while
+    /// the producer joins so that forgetting a departed publisher's cannot
+    /// wipe it.
+    fn note_reported_largest(&self) {
+        if let Some(largest) = self.state.subscription.as_moqt().content_exists().largest() {
+            self.ingest.note_largest(largest);
+        }
+    }
+
     fn pass_held_end(&mut self) {
         let Some(end) = self.held_end.take() else {
             return;
@@ -273,6 +282,7 @@ impl Track {
         if !forward {
             producer.forwarding = Forwarding::Paused;
         }
+        producer.note_reported_largest();
         let peer = producer.state.peer;
         let replaced = self.producers.insert(publisher_session_id, producer);
         self.search.producer_joined(peer);
@@ -333,6 +343,7 @@ impl Track {
         {
             producer.held_end = ended.remove(&producer.state.subscription.request_id());
         }
+        producer.note_reported_largest();
         let peer = producer.state.peer;
         self.producers.insert(publisher_session_id, producer);
         self.search.producer_joined(peer);

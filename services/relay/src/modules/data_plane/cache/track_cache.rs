@@ -455,7 +455,7 @@ impl TrackCache {
                 true
             }
         };
-        ledger.largest_known = ledger.largest_known.max(Some(at));
+        ledger.reported_largest = ledger.reported_largest.max(Some(at));
         if let Some(cached) = ledger.objects.get(&at).cloned() {
             ledger.record_forwarding(&cached.object);
         }
@@ -531,7 +531,7 @@ impl TrackCache {
     /// Records the Largest Object a publisher of the track reported.
     pub(crate) fn note_largest(&self, largest: moqt::object::Location) {
         let mut ledger = self.write();
-        ledger.largest_known = ledger.largest_known.max(Some(largest));
+        ledger.reported_largest = ledger.reported_largest.max(Some(largest));
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -722,7 +722,7 @@ impl TrackCache {
         let mut ledger = self.write();
         ledger.publisher_left_at = Some(Instant::now());
         // Another publisher may start the track over at lower Locations.
-        ledger.largest_known = None;
+        ledger.reported_largest = None;
     }
 
     pub(crate) fn end_live_ingest(&self) {
@@ -745,8 +745,8 @@ impl From<TrackMalformed> for FetchInterrupted {
 /// What the caller of a FETCH knows of the track besides its cache.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct ReportedLargest {
-    /// The largest Location the publishers reported, or, for a Joining FETCH,
-    /// the Largest Object the joined subscription was told (draft-14 §9.16.2).
+    /// For a Joining FETCH, the Largest Object the joined subscription was
+    /// told (draft-14 §9.16.2).
     pub(crate) largest: Option<moqt::object::Location>,
     /// No publisher sends the track to the relay now, so it may hold objects
     /// past every location known here (draft-14 §9.17).

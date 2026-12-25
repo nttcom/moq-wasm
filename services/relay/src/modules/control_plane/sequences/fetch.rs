@@ -528,13 +528,11 @@ impl Fetch {
         track_key: &TrackKey,
         told: Option<moqt::object::Location>,
     ) -> ReportedLargest {
-        let upstream = table.track_state(track_key);
         ReportedLargest {
-            largest: upstream
-                .as_ref()
-                .and_then(|track| track.largest_location())
-                .max(told),
-            may_be_behind: !upstream.is_some_and(|track| track.receives_the_track),
+            largest: told,
+            may_be_behind: !table
+                .track_state(track_key)
+                .is_some_and(|track| track.receives_the_track),
         }
     }
 
@@ -700,8 +698,9 @@ mod tests {
         test_support::{
             directory_fixtures::{
                 NAMESPACE_SUBSCRIBER_SESSION, PUBLISHER_SESSION, active_upstream,
-                downstream_publish_context, producer, producer_with, register_downstream,
-                standalone_fetch_params, table_with_upstream, track_key, upstream_carrying,
+                downstream_publish_context, producer, producer_caching, producer_with,
+                register_downstream, standalone_fetch_params, table_with_upstream, track_key,
+                upstream_carrying,
             },
             mock_session::{
                 FetchAnswer, MockFetchHandler, MockUpstreamSession, PUBLISH_REQUEST_ID,
@@ -1491,20 +1490,23 @@ mod tests {
         // Arrange: the upstream SUBSCRIBE_OK reported Largest {1, 3}; live
         // ingest runs, but the cache holds only group 0
         let table = InMemoryLocalPubSubDirectory::new();
+        let cache_store = Arc::new(TrackCacheStore::new());
+        let cache = cache_store.get_or_create(&track_key());
         table.register_upstream_subscription(
             track_key(),
             PUBLISHER_SESSION,
-            producer_with(ProducerState {
-                subscription: upstream_subscription_with(0, |subscription| {
-                    subscription.content_exists = moqt::object::ContentExists::True {
-                        location: location(1, 3),
-                    };
-                }),
-                ..active_upstream(SubscriptionInitiator::Subscriber)
-            }),
+            producer_caching(
+                ProducerState {
+                    subscription: upstream_subscription_with(0, |subscription| {
+                        subscription.content_exists = moqt::object::ContentExists::True {
+                            location: location(1, 3),
+                        };
+                    }),
+                    ..active_upstream(SubscriptionInitiator::Subscriber)
+                },
+                cache.clone(),
+            ),
         );
-        let cache_store = Arc::new(TrackCacheStore::new());
-        let cache = cache_store.get_or_create(&track_key());
         insert_closed_group(&cache, 0, &[0]);
         cache.begin_live_ingest();
 

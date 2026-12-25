@@ -163,6 +163,7 @@ impl Driver {
         ));
         let task = join_handle.abort_handle();
         let ingest = IngestTask {
+            cache: cache.clone(),
             publisher_mailbox_sender: mailbox_sender,
             end_sender: Some(directory_end_sender),
             _stop_sender: directory_stop_sender,

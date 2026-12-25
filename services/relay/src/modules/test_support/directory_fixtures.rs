@@ -157,6 +157,14 @@ pub(crate) fn producer_with(state: ProducerState) -> Producer {
     Producer::new(state, IngestTask::idle())
 }
 
+/// A producer whose ingest fills `cache`, so what it reports reaches it.
+pub(crate) fn producer_caching(
+    state: ProducerState,
+    cache: Arc<crate::modules::data_plane::cache::track_cache::TrackCache>,
+) -> Producer {
+    Producer::new(state, IngestTask::idle_caching(cache))
+}
+
 pub(crate) fn producer(initiator: SubscriptionInitiator) -> Producer {
     producer_with(active_upstream(initiator))
 }

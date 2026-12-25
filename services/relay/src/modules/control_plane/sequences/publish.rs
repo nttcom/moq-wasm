@@ -163,7 +163,7 @@ impl Publish {
             PublishDoneReason::publisher_session_closed(),
         );
         if !super::has_track_publisher(ctx, track_key) {
-            cache_store.publisher_left(track_key);
+            table.publisher_left(cache_store, track_key);
         }
         namespace_routes.withdraw_track(track_key, table).await;
         self.send_publish_error(session_id, handler, "failed to register the track route")

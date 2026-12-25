@@ -40,6 +40,8 @@ enum Acceptance {
     UpstreamGone,
 }
 
+/// The Largest Location of the track: what every publisher reported or the
+/// relay received, whether the cache still holds it or not.
 pub(super) fn cached_largest(
     cache_store: &TrackCacheStore,
     track_key: &TrackKey,
@@ -47,17 +49,6 @@ pub(super) fn cached_largest(
     cache_store
         .get(track_key)
         .and_then(|cache| cache.largest_known())
-}
-
-/// The upstream SUBSCRIBE uses the Largest Object filter, which starts after
-/// the Largest Location its SUBSCRIBE_OK reports (§9.7), so the cache lacks
-/// that object until the track's next one.
-pub(super) fn existing_track_largest(
-    cache_store: &TrackCacheStore,
-    track_key: &TrackKey,
-    upstream_track: &TrackState,
-) -> Option<Location> {
-    cached_largest(cache_store, track_key).max(upstream_track.largest_location())
 }
 
 /// draft-18 §2.4.2: once latched, the whole track is malformed.
@@ -226,7 +217,7 @@ fn look_up_track(
         .track_or_begin_creation(track_key, session_id, requester)
     {
         TrackLookup::Ready(upstream_track, reservation) => Lookup::Found(UpstreamTrackAccess {
-            largest_location: existing_track_largest(&ctx.cache_store, track_key, &upstream_track),
+            largest_location: cached_largest(&ctx.cache_store, track_key),
             upstream_track,
             reservation,
         }),
@@ -272,11 +263,7 @@ fn created_track(
         Some(cache_before_subscribe) => upstream_track
             .largest_location()
             .max(cache_before_subscribe),
-        None => existing_track_largest(
-            &ctx.cache_store,
-            &track.reservation.entry().track_key,
-            &upstream_track,
-        ),
+        None => cached_largest(&ctx.cache_store, &track.reservation.entry().track_key),
     };
     Ok(UpstreamTrackAccess {
         upstream_track,

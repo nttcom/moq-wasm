@@ -15,7 +15,7 @@ use moqt::{namespace::NamespaceInterest, object::Location};
 #[cfg(test)]
 use crate::modules::test_support::{steps::Steps, track_steps::TrackStep};
 use crate::modules::{
-    data_plane::ingress::ingest_task::UpstreamEnd,
+    data_plane::{cache::store::TrackCacheStore, ingress::ingest_task::UpstreamEnd},
     directory::{
         publisher_search::{Attempt, AttemptId, CreationFailure, CreationState, Decision},
         track::{
@@ -954,6 +954,33 @@ impl InMemoryLocalPubSubDirectory {
         Some((demand, resumes))
     }
 
+    /// Forgets what the departed publishers of the track left in its cache,
+    /// unless another one has joined meanwhile: the entry stays locked while
+    /// it is forgotten.
+    pub(crate) fn publisher_left(&self, cache_store: &TrackCacheStore, track_key: &TrackKey) {
+        match self.upstream_tracks.entry(track_key.clone()) {
+            Entry::Occupied(track) if !track.get().producers.is_empty() => {}
+            _locked => cache_store.publisher_left(track_key),
+        }
+    }
+
+    /// Records the Largest Object a publisher answered with, unless its
+    /// subscription ended meanwhile.
+    pub(crate) fn note_largest(
+        &self,
+        track_key: &TrackKey,
+        publisher_session_id: SessionId,
+        upstream_request_id: u64,
+        largest: Location,
+    ) {
+        if let Some(track) = self.upstream_tracks.get(track_key)
+            && let Some(producer) = track.producers.get(&publisher_session_id)
+            && producer.state.subscription.request_id() == upstream_request_id
+        {
+            producer.ingest.note_largest(largest);
+        }
+    }
+
     pub(crate) fn resumed(
         &self,
         track_key: &TrackKey,
@@ -1261,9 +1288,11 @@ mod tests {
     mod rendezvous;
 
     use super::*;
+    use crate::modules::data_plane::cache::track_cache::location;
     use crate::modules::data_plane::ingress::ingest_task::IngestTask;
     use crate::modules::directory::track::ProducerState;
     use crate::modules::session::session_event::SessionEvent;
+    use crate::modules::test_support::directory_fixtures::producer_caching;
     use crate::modules::test_support::directory_fixtures::{
         PREFIX_CLIENT, PUBLISHER_SESSION, UPSTREAM_REQUEST_ID, active_upstream, producer,
         producer_with, register_downstream, table_with_upstream, track_key, upstream_carrying,
@@ -1274,6 +1303,7 @@ mod tests {
     use crate::modules::test_support::mock_session::runner_stopped;
     use crate::modules::test_support::ns;
     use crate::modules::test_support::relay_harness::fixtures::subscription::upstream_subscription;
+    use crate::modules::test_support::relay_harness::fixtures::subscription::upstream_subscription_with;
     use tokio::sync::{
         mpsc,
         oneshot::{self, error::TryRecvError},
@@ -1345,6 +1375,40 @@ mod tests {
             matches!(update, Some((_, true, _))),
             "the new demand is lost"
         );
+    }
+
+    #[tokio::test]
+    async fn what_a_publisher_reported_outlives_only_the_publishers_that_left() {
+        // Arrange: a publisher left, and its successor reported a lower
+        // Largest Object before the departure was handled
+        let table = InMemoryLocalPubSubDirectory::new();
+        let cache_store = TrackCacheStore::new();
+        let cache = cache_store.get_or_create(&track_key());
+        cache.note_largest(location(0, 9));
+        table.publisher_left(&cache_store, &track_key());
+        let forgotten = cache.largest_known();
+        table.register_upstream_subscription(
+            track_key(),
+            PUBLISHER_SESSION,
+            producer_caching(
+                ProducerState {
+                    subscription: upstream_subscription_with(0, |subscription| {
+                        subscription.content_exists = moqt::object::ContentExists::True {
+                            location: location(0, 3),
+                        };
+                    }),
+                    ..active_upstream(SubscriptionInitiator::Subscriber)
+                },
+                cache.clone(),
+            ),
+        );
+
+        // Act
+        table.publisher_left(&cache_store, &track_key());
+
+        // Assert
+        assert_eq!(forgotten, None);
+        assert_eq!(cache.largest_known(), Some(location(0, 3)));
     }
 
     #[tokio::test]

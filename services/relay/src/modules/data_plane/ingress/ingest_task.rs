@@ -50,6 +50,9 @@ pub(crate) struct UpstreamEnd {
 }
 
 pub(crate) struct IngestTask {
+    /// Kept while the producer lives, so the store does not drop what the
+    /// publisher reported.
+    cache: Arc<TrackCache>,
     publisher_mailbox_sender: mpsc::UnboundedSender<SessionEvent>,
     end_sender: Option<oneshot::Sender<UpstreamEnd>>,
     _stop_sender: watch::Sender<bool>,
@@ -58,11 +61,7 @@ pub(crate) struct IngestTask {
 
 impl IngestTask {
     pub(crate) fn run(start: IngestStart, request_span: &Span) -> Self {
-        // SUBSCRIBE_OK and PUBLISH carry it; the cache keeps it past the
-        // producer.
-        if let Some(largest) = start.subscription.as_moqt().content_exists().largest() {
-            start.cache.note_largest(largest);
-        }
+        let cache = start.cache.clone();
         let (stop_sender, stop_receiver) = watch::channel(false);
         let (end_sender, end_receiver) = oneshot::channel();
         let span = tracing::info_span!(
@@ -80,11 +79,17 @@ impl IngestTask {
         let join_handle =
             tokio::spawn(Self::ingest(start, stop_receiver, end_receiver).instrument(span));
         Self {
+            cache,
             publisher_mailbox_sender,
             end_sender: Some(end_sender),
             _stop_sender: stop_sender,
             _join_handle: join_handle,
         }
+    }
+
+    /// Records a Largest Object the publisher of this subscription reported.
+    pub(crate) fn note_largest(&self, largest: moqt::object::Location) {
+        self.cache.note_largest(largest);
     }
 
     pub(crate) fn end_upstream(&mut self, end: UpstreamEnd) -> Result<(), UpstreamEnd> {
@@ -229,11 +234,20 @@ impl IngestTask {
         Self::idle_notifying(mpsc::unbounded_channel().0)
     }
 
+    /// An idle ingest of `cache`, as a producer of that track holds.
+    pub(crate) fn idle_caching(cache: Arc<TrackCache>) -> Self {
+        Self {
+            cache,
+            ..Self::idle()
+        }
+    }
+
     pub(crate) fn idle_notifying(
         publisher_mailbox_sender: mpsc::UnboundedSender<SessionEvent>,
     ) -> Self {
         let (stop_sender, _stop_receiver) = watch::channel(false);
         Self {
+            cache: Arc::new(TrackCache::new()),
             publisher_mailbox_sender,
             end_sender: Some(oneshot::channel().0),
             _stop_sender: stop_sender,

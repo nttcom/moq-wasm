@@ -98,7 +98,7 @@ pub(super) struct Ledger {
     /// The largest Location a publisher of the track reported or the relay
     /// received, kept when the object is evicted and forgotten when the track
     /// is left without a publisher.
-    pub(super) largest_known: Option<moqt::object::Location>,
+    pub(super) reported_largest: Option<moqt::object::Location>,
 }
 
 impl Ledger {
@@ -552,7 +552,7 @@ impl Ledger {
 
     /// draft-18 §10.2.11: what a relay reports as LARGEST_OBJECT.
     pub(super) fn largest_known(&self) -> Option<moqt::object::Location> {
-        self.largest_known.max(self.largest_location())
+        self.reported_largest.max(self.largest_location())
     }
 
     /// Whether the object at `at`, a position of a group older than the

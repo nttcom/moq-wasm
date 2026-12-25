@@ -6,7 +6,6 @@ use tracing::Instrument;
 
 use crate::modules::{
     control_plane::control_message_forwarder::ControlMessageForwarder,
-    data_plane::cache::store::TrackCacheStore,
     directory::InMemoryLocalPubSubDirectory,
     domain::{session_id::SessionId, track_key::TrackKey},
     session::{session_closed::is_session_closed, subscriber::UpdateAnswered},
@@ -21,7 +20,6 @@ impl UpstreamForward {
         track_key: &TrackKey,
         table: &Arc<InMemoryLocalPubSubDirectory>,
         forwarder: &ControlMessageForwarder,
-        cache_store: &Arc<TrackCacheStore>,
     ) {
         let Some((subscription, forward, resume)) =
             table.take_upstream_forward_update(track_key, publisher_session_id)
@@ -45,7 +43,7 @@ impl UpstreamForward {
                     publisher_session_id,
                     track_key: track_key.clone(),
                     table: table.clone(),
-                    cache_store: cache_store.clone(),
+                    request_id: subscription.request_id(),
                     resume,
                 };
                 // In a task: the publisher's answers come through the session
@@ -89,7 +87,7 @@ struct UpdateAnswer {
     publisher_session_id: SessionId,
     track_key: TrackKey,
     table: Arc<InMemoryLocalPubSubDirectory>,
-    cache_store: Arc<TrackCacheStore>,
+    request_id: u64,
     /// What the SUBSCRIBEs held for a resuming publisher wait on; `None` for
     /// an update that turns Forward State off.
     resume: Option<watch::Receiver<()>>,
@@ -99,10 +97,12 @@ impl UpdateAnswer {
     /// Ends within moqt's response timeout.
     async fn learn_largest(mut self, answered: UpdateAnswered) {
         match answered.await {
-            Ok(Some(largest)) => self
-                .cache_store
-                .get_or_create(&self.track_key)
-                .note_largest(largest),
+            Ok(Some(largest)) => self.table.note_largest(
+                &self.track_key,
+                self.publisher_session_id,
+                self.request_id,
+                largest,
+            ),
             Ok(None) => {}
             Err(error) => tracing::warn!(
                 %error,
