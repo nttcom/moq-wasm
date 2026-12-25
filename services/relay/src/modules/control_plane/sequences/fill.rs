@@ -165,7 +165,7 @@ mod tests {
     use moqt::{
         SessionEvent, Version,
         object::{ContentExists, Location},
-        publish::{GroupBoundary, OriginalPublisher, OutgoingObject, Retention},
+        publish::{GroupBoundary, OriginalPublisher, OutgoingObject, PublishDoneCode, Retention},
         test_support::{RawPeer, RawRequestStream},
     };
     use tokio::sync::mpsc;
@@ -502,5 +502,130 @@ mod tests {
 
         // Assert
         assert_eq!(next(&mut publisher.cancels).await, upstream);
+    }
+
+    const PUBLISH_DONE: u64 = 0xB;
+
+    /// A draft-23 publisher driven by the test, and a viewer whose SUBSCRIBE
+    /// with `parameters` the relay carried to it.
+    struct Subscribed {
+        _relay: RunningRelay,
+        publisher: moqt::Session,
+        subscription: moqt::Subscription,
+        _peer: RawPeer,
+        viewer: RawRequestStream,
+    }
+
+    async fn subscribed_through_the_relay(parameters: &[u8]) -> Subscribed {
+        let relay = spawn_relay_offering(
+            app_token(Some(""), Some("")),
+            Arc::new(NoopRelayRouteRegistry),
+            &[Version::Draft23],
+        );
+        let publisher = connect_draft23_client(&relay).await;
+        publish_namespace(&publisher, NAMESPACE).await;
+        let peer = RawPeer::connect(relay.port, Version::Draft23, Some("jwt")).await;
+        let mut viewer = peer
+            .request(SUBSCRIBE, &[SUBSCRIBE_HEAD, parameters].concat())
+            .await;
+        let SessionEvent::Subscribe(handler) = next_event(&publisher).await else {
+            panic!("expected SUBSCRIBE");
+        };
+        let location = Location {
+            group_id: 0,
+            object_id: 3,
+        };
+        let alias = handler
+            .ok(0, ContentExists::True { location })
+            .await
+            .unwrap();
+        assert_eq!(viewer.response().await.0, SUBSCRIBE_OK);
+        Subscribed {
+            _relay: relay,
+            publisher,
+            subscription: handler.into_subscription(alias),
+            _peer: peer,
+            viewer,
+        }
+    }
+
+    async fn end_track(publisher: &moqt::Session, subscription: &moqt::Subscription) {
+        publisher
+            .publisher()
+            .publish_done(subscription, PublishDoneCode::TrackEnded, 0, String::new())
+            .await
+            .unwrap();
+    }
+
+    /// PUBLISH_DONE's Stream Count, after its Status Code.
+    async fn stream_count(viewer: &mut RawRequestStream) -> u8 {
+        let (message_type, payload) = viewer.response().await;
+        assert_eq!(message_type, PUBLISH_DONE);
+        payload[1]
+    }
+
+    #[tokio::test]
+    async fn publish_done_waits_for_a_running_fill_and_counts_its_stream() {
+        // Arrange: the publisher holds the fill's FETCH
+        let mut track = subscribed_through_the_relay(FILL_CURRENT_GROUP).await;
+        let SessionEvent::Fetch(fetch) = next_event(&track.publisher).await else {
+            panic!("expected FETCH");
+        };
+
+        // Act: the publisher ends the track, then refuses the FETCH
+        end_track(&track.publisher, &track.subscription).await;
+        let early = tokio::time::timeout(Duration::from_secs(1), track.viewer.response()).await;
+        fetch
+            .error(moqt::RequestErrorCode::InternalError, "gone".to_string())
+            .await
+            .unwrap();
+
+        // Assert: draft-23 §9.9; the fill's reset stream is counted
+        assert!(early.is_err(), "PUBLISH_DONE did not wait: {early:?}");
+        assert_eq!(stream_count(&mut track.viewer).await, 1);
+    }
+
+    #[tokio::test]
+    async fn publish_done_counts_a_finished_fill() {
+        // Arrange
+        let (_relay, publisher, peer) = published(&[b"current"]).await;
+        let mut subscription = subscribe(&peer, FILL_CURRENT_GROUP).await;
+        let mut fill = peer.accept_data_stream().await;
+        fill.header().await;
+        fill.read_to_end().await.unwrap();
+
+        // Act
+        publisher
+            .origin
+            .end_track(&ns(NAMESPACE), &TrackName::from(TRACK))
+            .await
+            .unwrap();
+
+        // Assert
+        assert_eq!(stream_count(&mut subscription).await, 1);
+    }
+
+    #[tokio::test]
+    async fn publish_done_counts_a_fill_asked_with_an_update() {
+        // Arrange
+        let (_relay, publisher, peer) = published(&[b"current"]).await;
+        let mut subscription = subscribe(&peer, NO_PARAMETERS).await;
+        subscription
+            .send(REQUEST_UPDATE, &[&[2], FILL_CURRENT_GROUP].concat())
+            .await;
+        assert_eq!(subscription.response().await.0, REQUEST_OK);
+        let mut fill = peer.accept_data_stream().await;
+        fill.header().await;
+        fill.read_to_end().await.unwrap();
+
+        // Act
+        publisher
+            .origin
+            .end_track(&ns(NAMESPACE), &TrackName::from(TRACK))
+            .await
+            .unwrap();
+
+        // Assert
+        assert_eq!(stream_count(&mut subscription).await, 1);
     }
 }
