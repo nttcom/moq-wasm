@@ -111,7 +111,7 @@ export type PassageHit = {
 export type RecordingHits = {
   recording_id: string
   room: string
-  recorded_at: number
+  recorded_at_ms: number
   score: number
   passages: PassageHit[]
 }

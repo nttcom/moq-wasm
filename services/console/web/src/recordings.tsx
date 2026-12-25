@@ -247,7 +247,7 @@ export function RecordingsPage({ app, relayUrl }: { app: ConsoleApp; relayUrl: s
             <Card
               key={hit.recording_id}
               title={roomName(hit.room)}
-              aside={<span className="text-xs text-muted">{formatUnixTime(hit.recorded_at / 1000)}</span>}
+              aside={<span className="text-xs text-muted">{formatUnixTime(hit.recorded_at_ms / 1000)}</span>}
             >
               <ol className="flex flex-col gap-1 text-[13px]">
                 {hit.passages.map((passage, index) => (
@@ -808,7 +808,7 @@ function SearchTranscript({ appId, hit, startMs }: { appId: string; hit: Recordi
   return (
     <Card
       title={`${roomName(hit.room)} の文字起こし`}
-      aside={<span className="text-xs text-muted">{formatUnixTime(hit.recorded_at / 1000)}</span>}
+      aside={<span className="text-xs text-muted">{formatUnixTime(hit.recorded_at_ms / 1000)}</span>}
       className="mb-4.5"
     >
       <ErrorText message={failure && !missing ? describeError(failure) : null} />

@@ -305,7 +305,7 @@ pub(crate) struct SearchIndex {
 pub(crate) struct RecordingHits {
     pub(crate) recording_id: String,
     pub(crate) room: String,
-    pub(crate) recorded_at: u64,
+    pub(crate) recorded_at_ms: u64,
     pub(crate) score: f32,
     pub(crate) passages: Vec<PassageHit>,
 }
@@ -351,6 +351,8 @@ struct ScoredPoint {
 struct Payload {
     recording_id: String,
     room: String,
+    /// Unix time in milliseconds. The stored name has no unit: points already in
+    /// Qdrant would otherwise miss the retention filter and never be deleted.
     recorded_at: u64,
     #[serde(default)]
     kind: PointKind,
@@ -711,13 +713,13 @@ impl SearchIndex {
                         score: point.score,
                     });
                 }
-                let (recording_id, room, recorded_at) = metadata?;
+                let (recording_id, room, recorded_at_ms) = metadata?;
                 passages.sort_by(|a, b| b.score.total_cmp(&a.score));
                 let score = passages.first()?.score;
                 Some(RecordingHits {
                     recording_id,
                     room,
-                    recorded_at,
+                    recorded_at_ms,
                     score,
                     passages,
                 })
@@ -2127,7 +2129,7 @@ mod tests {
         assert_eq!(hits.len(), 2);
         assert_eq!(hits[0].recording_id, "rec-high");
         assert_eq!(hits[0].room, "app/rooms/r1");
-        assert_eq!(hits[0].recorded_at, 1_700_000_000_000);
+        assert_eq!(hits[0].recorded_at_ms, 1_700_000_000_000);
         assert_eq!(hits[0].score, 0.9);
         assert_eq!(
             hits[0].passages,
