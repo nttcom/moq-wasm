@@ -3,7 +3,7 @@ use std::sync::{Arc, Weak};
 use tracing::{Instrument, Span};
 
 use crate::{
-    SessionEvent,
+    RequestErrorCode, SessionEvent,
     modules::executor::{self, JoinHandle},
     modules::moqt::{
         control_plane::{
@@ -30,6 +30,7 @@ use crate::{
         domains::{connection::Connection, session_context::SessionContext},
         names::FullTrackName,
         version::{
+            OutgoingResponse,
             draft14::{
                 ControlChannel, Entry, PeerRequest, ReceivedResponse, RequestIdViolation,
                 control_message_decoder::BiStreamReceiver, error_codes, handle_late_response,
@@ -92,18 +93,24 @@ impl ControlMessageReceiveTask {
                                 }
                             };
 
-                            if let Some((request_id, opens)) = new_request(&received_message)
-                                && let Err(RequestIdViolation { code, reason }) =
-                                    ControlChannel::of(&connection)
-                                        .accept_peer_request_id(request_id, opens)
-                            {
-                                tracing::error!(
-                                    request_id,
-                                    error_reason = %reason,
-                                    "Protocol violation: invalid Request ID"
-                                );
-                                connection.close_with_error(code, reason);
-                                break;
+                            if let Some((request_id, opens)) = new_request(&received_message) {
+                                let channel = ControlChannel::of(&connection);
+                                match channel.accept_peer_request_id(request_id, opens) {
+                                    Ok(None) => {}
+                                    Ok(Some(kind)) => {
+                                        refuse_request(channel, kind, request_id).await;
+                                        continue;
+                                    }
+                                    Err(RequestIdViolation { code, reason }) => {
+                                        tracing::error!(
+                                            request_id,
+                                            error_reason = %reason,
+                                            "Protocol violation: invalid Request ID"
+                                        );
+                                        connection.close_with_error(code, reason);
+                                        break;
+                                    }
+                                }
                             }
                             let resolved =
                                 Self::resolve_message(&session, &connection, received_message);
@@ -476,6 +483,23 @@ async fn emit(
     connection.note_namespace_event(&event);
     if let Err(error) = connection.event_sender.send(event) {
         tracing::error!(?error, "failed to send a control message");
+    }
+}
+
+/// Answers a request past the open ones the peer may have with its error
+/// message. Its Request ID is below the Maximum Request ID, so
+/// TOO_MANY_REQUESTS (§9.5) does not apply.
+async fn refuse_request(channel: &ControlChannel, kind: RequestKind, request_id: RequestId) {
+    tracing::warn!(request_id, "request refused: too many open requests");
+    let refusal = OutgoingResponse::Error {
+        kind,
+        request_id,
+        code: RequestErrorCode::InternalError,
+        reason_phrase: "too many open requests".to_string(),
+        redirect: None,
+    };
+    if let Err(error) = channel.respond(refusal).await {
+        tracing::debug!(%error, "failed to refuse a request");
     }
 }
 

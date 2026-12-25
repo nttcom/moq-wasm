@@ -267,7 +267,7 @@ impl ControlChannel {
         &self,
         request_id: RequestId,
         opens: Option<PeerRequest>,
-    ) -> Result<(), RequestIdViolation> {
+    ) -> Result<Option<RequestKind>, RequestIdViolation> {
         self.peer_requests().accept(request_id, opens)
     }
 

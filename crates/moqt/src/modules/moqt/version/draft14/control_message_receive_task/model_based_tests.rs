@@ -19,7 +19,9 @@ use crate::{
             control_plane::{
                 control_messages::{
                     control_message_type::ControlMessageType,
-                    messages::{go_away::GoAway, subscribe::Subscribe},
+                    messages::{
+                        go_away::GoAway, subscribe::Subscribe, subscribe_update::SubscribeUpdate,
+                    },
                 },
                 enums::RequestId,
                 handler::track_status_handler::TrackStatusHandler,
@@ -50,7 +52,7 @@ use crate::{
             transport_send_stream::{TransportSendError, TransportSendStream},
         },
     },
-    object::GroupOrder,
+    object::{GroupOrder, Location},
     subscribe::FilterType,
 };
 
@@ -215,6 +217,23 @@ fn track_status(request_id: RequestId) -> Subscribe {
     }
 }
 
+fn subscribe_update(request_id: RequestId) -> SubscribeUpdate {
+    SubscribeUpdate {
+        request_id,
+        subscription_request_id: 0,
+        start_location: Location {
+            group_id: 0,
+            object_id: 0,
+        },
+        end_group: 0,
+        subscriber_priority: 128,
+        forward: false,
+        authorization_tokens: vec![],
+        delivery_timeout: None,
+        new_group_request: None,
+    }
+}
+
 mod inbound_request_id {
     use super::*;
 
@@ -231,6 +250,7 @@ mod inbound_request_id {
         next: i64,
         limit: i64,
         open: Vec<i64>,
+        refused: Vec<i64>,
         closed: bool,
         violation: Violation,
         raised_sent: Vec<i64>,
@@ -240,10 +260,12 @@ mod inbound_request_id {
     struct ModelState {
         action: String,
         id: Option<i64>,
+        opens: Option<bool>,
         ending: Option<i64>,
         next: i64,
         limit: i64,
         open: Vec<i64>,
+        refused: Vec<i64>,
         closed: bool,
         violation: Violation,
         raised_sent: Vec<i64>,
@@ -278,10 +300,12 @@ mod inbound_request_id {
         ModelState {
             action: action(state).to_owned(),
             id: nondet(state, "id").map(int),
+            opens: nondet(state, "opens").map(boolean),
             ending: nondet(state, "ending").map(int),
             next: int(&s["next"]),
             limit: int(&s["limit"]),
             open: sorted(list_of_ints(&s["open"]["#set"])),
+            refused: list_of_ints(&s["refused"]),
             closed: boolean(&s["closed"]),
             violation: violation_of(&s["violation"]),
             raised_sent: list_of_ints(&s["raisedSent"]),
@@ -297,6 +321,7 @@ mod inbound_request_id {
     struct Replay {
         driver: Driver,
         accepted: Vec<(i64, i64)>,
+        refused: Vec<i64>,
         /// Keep the delivered handlers alive, so a request ends only when the
         /// model ends it.
         handlers: Vec<TrackStatusHandler>,
@@ -310,6 +335,7 @@ mod inbound_request_id {
             Self {
                 driver,
                 accepted: Vec::new(),
+                refused: Vec::new(),
                 handlers: Vec::new(),
             }
         }
@@ -377,6 +403,7 @@ mod inbound_request_id {
                 next,
                 limit,
                 open,
+                refused: self.refused.clone(),
                 closed,
                 violation,
                 raised_sent,
@@ -400,10 +427,19 @@ mod inbound_request_id {
                 return;
             };
             let limit_before = self.driver.channel().peer_requests().limit() as i64;
-            let message = encode(
-                ControlMessageType::TrackStatus,
-                track_status(id as RequestId).encode().unwrap(),
-            );
+            let opens = after.opens.expect("a receive picks what it opens");
+            let message = if opens {
+                encode(
+                    ControlMessageType::TrackStatus,
+                    track_status(id as RequestId).encode().unwrap(),
+                )
+            } else {
+                encode(
+                    ControlMessageType::SubscribeUpdate,
+                    subscribe_update(id as RequestId).encode().unwrap(),
+                )
+            };
+            let accepted_before = self.accepted.len();
             self.driver.send(message);
             settle().await;
             for event in self.driver.drain_events() {
@@ -413,9 +449,17 @@ mod inbound_request_id {
                         self.accepted
                             .push((handler.request_id() as i64, limit_before));
                     }
+                    SessionEvent::SubscribeUpdate(_) => {
+                        self.accepted.push((id, limit_before));
+                    }
                     SessionEvent::ProtocolViolation() => {}
                     other => panic!("unexpected session event: {other:?}"),
                 }
+            }
+            // A refused request reaches no handler.
+            if self.driver.close().is_none() && self.accepted.len() == accepted_before {
+                self.accepted.push((id, limit_before));
+                self.refused.push(id);
             }
         }
     }
@@ -426,6 +470,7 @@ mod inbound_request_id {
                 next: self.next,
                 limit: self.limit,
                 open: self.open.clone(),
+                refused: self.refused.clone(),
                 closed: self.closed,
                 violation: self.violation,
                 raised_sent: self.raised_sent.clone(),

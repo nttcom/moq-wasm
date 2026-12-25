@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use crate::modules::moqt::{
-    control_plane::{constants::TerminationErrorCode, enums::RequestId},
+    control_plane::{constants::TerminationErrorCode, enums::RequestId, error_codes::RequestKind},
     names::TrackNamespace,
 };
 
@@ -18,6 +18,19 @@ pub(in crate::modules::moqt::version) enum PeerRequest {
     TrackStatus,
     PublishNamespace(TrackNamespace),
     SubscribeNamespace(TrackNamespace),
+}
+
+impl PeerRequest {
+    fn kind(&self) -> RequestKind {
+        match self {
+            Self::Subscribe => RequestKind::Subscribe,
+            Self::Publish => RequestKind::Publish,
+            Self::Fetch => RequestKind::Fetch,
+            Self::TrackStatus => RequestKind::TrackStatus,
+            Self::PublishNamespace(_) => RequestKind::PublishNamespace,
+            Self::SubscribeNamespace(_) => RequestKind::SubscribeNamespace,
+        }
+    }
 }
 
 pub(super) struct RequestIdViolation {
@@ -60,11 +73,16 @@ impl PeerRequests {
     }
 
     /// `opens` is `None` for SUBSCRIBE_UPDATE, which opens no request.
+    ///
+    /// Returns the kind of a request to refuse: its Request ID is used, but
+    /// it would open more requests than the peer may have. A peer with all of
+    /// them open still has a Request ID, for SUBSCRIBE_UPDATE, and may spend
+    /// it on a new request.
     pub(super) fn accept(
         &mut self,
         request_id: RequestId,
         opens: Option<PeerRequest>,
-    ) -> Result<(), RequestIdViolation> {
+    ) -> Result<Option<RequestKind>, RequestIdViolation> {
         let invalid = |reason| RequestIdViolation {
             code: TerminationErrorCode::InvalidRequestId,
             reason,
@@ -82,11 +100,18 @@ impl PeerRequests {
             return Err(invalid("Request ID is not the next expected one"));
         }
         self.next = request_id + 2;
+        // The window sent in SETUP is not bounded by `allowed`.
+        let bound = self.allowed.max(self.window / 2);
+        let mut refused = None;
         if let Some(opens) = opens {
-            self.open.insert(request_id, opens);
+            if (self.open.len() as u64) < bound {
+                self.open.insert(request_id, opens);
+            } else {
+                refused = Some(opens.kind());
+            }
         }
         self.raise_limit();
-        Ok(())
+        Ok(refused)
     }
 
     /// Ends the request `request_id` if it is open and of a kind the message
@@ -106,12 +131,13 @@ impl PeerRequests {
     }
 
     /// Offers the peer as many Request IDs as it may still open, at most a
-    /// window of them, once that raises the limit by half a window or the
-    /// peer has none left.
+    /// window of them but at least one (SUBSCRIBE_UPDATE takes one and opens
+    /// nothing), once that raises the limit by half a window or the peer has
+    /// none left.
     fn raise_limit(&mut self) {
         let window = self.window.min(self.allowed.saturating_mul(2));
         let free = self.allowed.saturating_sub(self.open.len() as u64);
-        let offered = self.next + free.saturating_mul(2).min(window);
+        let offered = self.next + free.saturating_mul(2).min(window).max(2);
         if offered > self.limit && (offered - self.limit >= window / 2 || self.next >= self.limit) {
             self.limit = offered;
         }

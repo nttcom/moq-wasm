@@ -21,7 +21,7 @@ use crate::{
         },
         test_support::{
             DISCONNECT_TIMEOUT, HANDSHAKE_TIMEOUT, connected_sessions, next_event,
-            object_with_extensions, wait_for_control_delivery, within,
+            object_with_extensions, within,
         },
         transport::transport_send_stream::{MockTransportSendStream, TransportSendError},
     },
@@ -68,10 +68,6 @@ async fn bounded_sessions(name: &str) -> (Session, Session) {
     (client, server)
 }
 
-fn client_limit(client: &Session) -> u64 {
-    with_channel(client, |channel| *channel.peer_request_id_limit.borrow())
-}
-
 /// Writes a message the client's session keeps no record of.
 async fn send(
     client: &Session,
@@ -92,26 +88,72 @@ async fn send_track_status(client: &Session, request_id: u64) {
 }
 
 #[tokio::test]
-async fn no_max_request_id_comes_while_the_allowed_requests_stay_open() {
+async fn a_request_beyond_the_allowed_open_ones_is_refused_and_leaves_a_spare_request_id() {
     // Arrange
-    let (client, server) = bounded_sessions("open-requests-at-bound").await;
+    let mut rounds = Rounds::new(End::SubscribeUnsubscribed).await;
+    let mut open = Vec::new();
+    for round in 0..ALLOWED {
+        open.push(rounds.subscribed(round).await);
+    }
+    let mut limit = with_channel(&rounds.client, |channel| {
+        channel.peer_request_id_limit.subscribe()
+    });
+
+    // Act: one more request, on the spare Request ID
+    let refused = within(rounds.client.subscriber().track_status(
+        namespace(ALLOWED),
+        track(ALLOWED),
+        vec![],
+    ))
+    .await;
+    let raised = within(limit.wait_for(|limit| *limit == WINDOW + 4))
+        .await
+        .map(|limit| *limit);
+
+    // Assert: the session stays, and another spare Request ID is offered
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(raised.ok(), Some(WINDOW + 4));
+    let open_requests = with_channel(&rounds.server, |channel| {
+        channel.peer_requests().open().len()
+    });
+    assert_eq!(open_requests, ALLOWED as usize);
+}
+
+#[tokio::test]
+async fn request_id_at_the_spare_one_past_the_maximum_closes_the_session() {
+    // Arrange
+    let (client, server) = bounded_sessions("open-requests-past-spare").await;
     let mut open = Vec::new();
     for request_id in (0..WINDOW).step_by(2) {
         send_track_status(&client, request_id).await;
         open.push(next_matching!(&server, SessionEvent::TrackStatus(handler) => handler));
     }
-    wait_for_control_delivery(&server, &client).await;
-    let limit = client_limit(&client);
 
     // Act
-    send_track_status(&client, WINDOW).await;
+    send_track_status(&client, WINDOW + 2).await;
     let close = tokio::time::timeout(DISCONNECT_TIMEOUT, client.closed())
         .await
         .unwrap();
 
     // Assert: 0x7 is TOO_MANY_REQUESTS
-    assert_eq!(limit, WINDOW);
     assert_eq!(close.code, Some(0x7));
+}
+
+#[tokio::test]
+async fn a_subscription_can_be_updated_while_the_allowed_requests_are_open() {
+    // Arrange
+    let mut rounds = Rounds::new(End::SubscribeUpdate).await;
+    let mut open = Vec::new();
+    for round in 1..ALLOWED {
+        open.push(rounds.subscribed(round).await);
+    }
+
+    // Act / Assert: each update uses the spare Request ID, and another is offered
+    for round in 0..3 {
+        tokio::time::timeout(HANDSHAKE_TIMEOUT, rounds.run(End::SubscribeUpdate, round))
+            .await
+            .expect("a SUBSCRIBE_UPDATE has a Request ID");
+    }
 }
 
 #[tokio::test]
@@ -708,11 +750,14 @@ mod properties {
                 match op {
                     Op::Open(opens) => {
                         let next = peer.next;
-                        if next < limit {
-                            prop_assert!(peer.accept(next, opens.clone()).is_ok());
-                            if let Some(opens) = opens {
-                                model.insert(next, opens);
-                            }
+                        let full = model.len() as u64 == allowed;
+                        let refused = peer.accept(next, opens.clone()).ok();
+                        prop_assert_eq!(
+                            refused.map(|refused| refused.is_some()),
+                            Some(full && opens.is_some())
+                        );
+                        if let Some(opens) = opens && !full {
+                            model.insert(next, opens);
                         }
                     }
                     Op::End(index) => {
@@ -733,15 +778,17 @@ mod properties {
                     }
                 }
 
-                // Assert: the peer can open `allowed` requests and no more
+                // Assert: the peer can open `allowed` requests and no more, and
+                // always has a Request ID
                 prop_assert_eq!(peer.open(), &model);
                 let next = peer.next;
                 let raised = peer.limit();
                 prop_assert!(raised >= limit);
                 limit = raised;
                 let open = model.len() as u64;
-                prop_assert!(open + (limit - next) / 2 <= allowed);
-                prop_assert!(next < limit || open == allowed, "no Request ID left");
+                prop_assert!(open <= allowed);
+                prop_assert!((limit - next) / 2 <= (allowed - open).max(1));
+                prop_assert!(next < limit, "no Request ID left");
             }
         }
     }
