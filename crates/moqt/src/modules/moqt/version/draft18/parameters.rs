@@ -452,7 +452,7 @@ pub(crate) fn decode_token(mut value: Bytes) -> Result<AuthorizationToken, Decod
         DecodeError::NeedMoreData => DecodeError::Violation {
             code: TerminationErrorCode::KeyValueFormattingError,
             reason: "truncated authorization token",
-            close_code: None,
+            close_code: Some(CloseCode::MalformedAuthToken),
         },
         violation => violation,
     };
@@ -477,7 +477,7 @@ pub(crate) fn decode_token(mut value: Bytes) -> Result<AuthorizationToken, Decod
             return Err(DecodeError::Violation {
                 code: TerminationErrorCode::KeyValueFormattingError,
                 reason: "unknown authorization token alias type",
-                close_code: None,
+                close_code: Some(CloseCode::MalformedAuthToken),
             });
         }
     })

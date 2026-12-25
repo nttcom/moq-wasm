@@ -26,6 +26,7 @@ use crate::modules::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CloseCode {
     MalformedKeyValue = 0x6,
+    MalformedAuthToken = 0x16,
     InvalidStreamHeader = 0x200,
     MalformedObject = 0x201,
     InvalidObjectStatus = 0x202,

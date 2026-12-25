@@ -42,14 +42,29 @@ async fn receive_setup(
             anyhow::anyhow!("Stream failed before receiving SETUP: {error}"),
         ),
     };
+    close_violation(
+        revision,
+        transport_connection,
+        close_code,
+        "malformed SETUP",
+    )
+    .await;
+    Err(error)
+}
+
+async fn close_violation(
+    revision: Revision,
+    transport_connection: &BoxedConnection,
+    close_code: Option<CloseCode>,
+    reason: &str,
+) {
     let code = match close_code {
         Some(close_code) if revision == Revision::Draft23 => close_code as u32,
         _ => revision
             .version()
             .termination_code(TerminationErrorCode::ProtocolViolation),
     };
-    close_setup(transport_connection, code, "malformed SETUP").await;
-    Err(error)
+    close_setup(transport_connection, code, reason).await;
 }
 
 fn client_setup(
@@ -122,6 +137,18 @@ pub(crate) async fn accept(
         return Err(violation
             .close(transport_connection, revision.version())
             .await);
+    }
+    // draft-18 §10.2.2, draft-23 §9.1.4
+    if client_setup.authorization_tokens.iter().any(|token| {
+        matches!(
+            token,
+            AuthorizationToken::Delete { .. } | AuthorizationToken::UseAlias { .. }
+        )
+    }) {
+        const REASON: &str = "SETUP token refers to an alias";
+        let role = Some(CloseCode::RoleViolation);
+        close_violation(revision, transport_connection, role, REASON).await;
+        anyhow::bail!(REASON);
     }
     Ok(ServerHandshake {
         revision,
@@ -232,6 +259,11 @@ mod tests {
         let small_size = frame(Revision::Draft23, SETUP, &[0x09, 0x01, 0x64]).unwrap();
         // SUBSCRIBE_NAMESPACE before any SETUP
         let not_setup = frame(Revision::Draft23, SUBSCRIBE_NAMESPACE, &[0, 1, 1, b'n', 0]).unwrap();
+        // AUTHORIZATION TOKEN (0x03)
+        let token = |token: &[u8]| {
+            let option = [&[0x03, token.len() as u8][..], token].concat();
+            frame(Revision::Draft23, SETUP, &option).unwrap()
+        };
         for (rule, first_message, code) in [
             (
                 "MAX_CONTROL_MESSAGE_SIZE below 65535, §9.1.8",
@@ -239,6 +271,21 @@ mod tests {
                 0x301,
             ),
             ("a first message other than SETUP, §9.1", not_setup, 0x303),
+            (
+                "a token of an unknown Alias Type, §8.9",
+                token(&[0x7]),
+                0x16,
+            ),
+            (
+                "a token that deletes an alias, §9.1.4",
+                token(&[0x0, 1]),
+                0x304,
+            ),
+            (
+                "a token that uses an alias, §9.1.4",
+                token(&[0x2, 1]),
+                0x304,
+            ),
         ] {
             // Arrange
             let (client, server) =
