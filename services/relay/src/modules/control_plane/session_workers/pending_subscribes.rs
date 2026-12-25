@@ -19,7 +19,7 @@ pub(super) enum FollowUp {
 }
 
 impl FollowUp {
-    fn subscribe_request_id(&self) -> Option<u64> {
+    pub(super) fn subscribe_request_id(&self) -> Option<u64> {
         match self {
             Self::JoiningFetch(handler, _) => match handler.fetch_params() {
                 FetchParams::RelativeJoining {
@@ -96,6 +96,22 @@ impl PendingSubscribes {
             .collect()
     }
 
+    /// Drops a held Joining FETCH `request_id`; returns whether one was
+    /// waiting for its subscription.
+    pub(super) fn cancel_joining_fetch(&mut self, request_id: u64) -> bool {
+        let mut cancelled = false;
+        for pending in self.by_request.values_mut() {
+            pending.follow_ups.retain(|follow_up| match follow_up {
+                FollowUp::JoiningFetch(handler, _) if handler.request_id() == request_id => {
+                    cancelled = true;
+                    false
+                }
+                _ => true,
+            });
+        }
+        cancelled
+    }
+
     pub(super) async fn next_wait_end(
         &mut self,
         session_id: SessionId,
@@ -164,17 +180,11 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 
-    async fn connect(workers: &RunningSessionWorkers, session_id: SessionId) -> ScriptedPeer {
-        let (new_session, peer) = ScriptedPeer::new_session(session_id);
-        workers.repo.lock().await.add(new_session);
-        peer
-    }
-
     async fn subscribe_waiting_for_its_publisher()
     -> (RunningSessionWorkers, ScriptedPeer, ScriptedPeer, u64) {
         let workers = RunningSessionWorkers::start();
-        let publisher = connect(&workers, PUBLISHER).await;
-        let subscriber = connect(&workers, SUBSCRIBER).await;
+        let publisher = workers.connect(PUBLISHER).await;
+        let subscriber = workers.connect(SUBSCRIBER).await;
         publisher.publish_namespace("ns");
         settle().await;
         let subscribe_id = subscriber.subscribe(&track());
@@ -198,9 +208,9 @@ mod tests {
         // worker is held on another route call while the first publisher leaves
         let route_registry = Arc::new(InMemoryRouteRegistry::default());
         let workers = RunningSessionWorkers::start_with_route_registry(route_registry.clone());
-        let first = connect(&workers, PUBLISHER).await;
-        let second = connect(&workers, 3).await;
-        let subscriber = connect(&workers, SUBSCRIBER).await;
+        let first = workers.connect(PUBLISHER).await;
+        let second = workers.connect(3).await;
+        let subscriber = workers.connect(SUBSCRIBER).await;
         first.publish_namespace("ns");
         second.publish_namespace("ns");
         settle().await;
@@ -261,7 +271,7 @@ mod tests {
         let workers = RunningSessionWorkers::start_with_route_registry(Arc::new(
             StubRouteRegistry::new(PublisherLookup::Panics),
         ));
-        let subscriber = connect(&workers, SUBSCRIBER).await;
+        let subscriber = workers.connect(SUBSCRIBER).await;
 
         // Act
         let request_id = if rendezvous {
@@ -355,7 +365,7 @@ mod tests {
         // Arrange: the second subscriber waits for the creation the first started
         let (workers, publisher, creator, creator_subscribe) =
             subscribe_waiting_for_its_publisher().await;
-        let joiner = connect(&workers, 3).await;
+        let joiner = workers.connect(3).await;
         let joiner_subscribe = joiner.subscribe(&track());
         settle().await;
 
@@ -376,6 +386,29 @@ mod tests {
         assert!(!publisher.sent().contains(&Sent::Unsubscribe {
             request_id: upstream_id
         }));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_fetch_cancel_drops_a_held_joining_fetch_without_an_answer() {
+        // Arrange
+        let (_workers, publisher, subscriber, subscribe_id) =
+            subscribe_waiting_for_its_publisher().await;
+        let fetch_id = subscriber.joining_fetch(subscribe_id);
+        settle().await;
+
+        // Act
+        subscriber.fetch_cancel(fetch_id);
+        settle().await;
+        accept_upstream(&publisher);
+        settle().await;
+
+        // Assert
+        assert_eq!(
+            subscriber.sent(),
+            vec![Sent::SubscribeOk {
+                request_id: subscribe_id
+            }]
+        );
     }
 
     #[tokio::test(start_paused = true)]

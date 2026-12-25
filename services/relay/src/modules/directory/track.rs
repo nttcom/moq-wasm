@@ -3,11 +3,7 @@ use std::{
     sync::Arc,
 };
 
-use moqt::{
-    TrackProperties,
-    object::{ContentExists, Location},
-    subscribe::FilterType,
-};
+use moqt::{TrackProperties, object::Location, subscribe::FilterType};
 use tokio::sync::{oneshot, watch};
 
 use crate::modules::{
@@ -18,6 +14,7 @@ use crate::modules::{
     domain::{
         delivery_control::DeliveryControl,
         delivery_stats::{DeliveryCounters, DeliveryStats},
+        ending_subscription::EndingSubscriptionGuard,
         new_group_request_gate::NewGroupRequestGate,
         publish_done_reason::PublishDoneReason,
         runner_signals::DownstreamRunnerSignals,
@@ -64,6 +61,11 @@ impl Producer {
         }
     }
 
+    /// Whether PUBLISH_DONE of the subscription arrived.
+    pub(crate) fn upstream_ended(&self) -> bool {
+        self.held_end.is_some() || self.ingest.upstream_ended()
+    }
+
     fn pass_held_end(&mut self) {
         let Some(end) = self.held_end.take() else {
             return;
@@ -84,6 +86,7 @@ pub(crate) struct Consumer {
     runner_stop_sender: oneshot::Sender<PublishDoneReason>,
     delivery_control_sender: watch::Sender<DeliveryControl>,
     delivery_stats: Arc<DeliveryStats>,
+    ending_subscription_sender: oneshot::Sender<EndingSubscriptionGuard>,
 }
 
 impl Consumer {
@@ -95,6 +98,7 @@ impl Consumer {
         let (runner_stop_sender, stop_receiver) = oneshot::channel();
         let (delivery_control_sender, delivery_control_receiver) = watch::channel(delivery_control);
         let delivery_stats = Arc::new(DeliveryStats::default());
+        let (ending_subscription_sender, ending_subscription) = oneshot::channel();
         (
             Self {
                 subscription,
@@ -102,16 +106,19 @@ impl Consumer {
                 runner_stop_sender,
                 delivery_control_sender,
                 delivery_stats: delivery_stats.clone(),
+                ending_subscription_sender,
             },
             DownstreamRunnerSignals {
                 stop_receiver,
                 delivery_control_receiver,
                 delivery_stats,
+                ending_subscription,
             },
         )
     }
 
-    pub(crate) fn end(self, reason: PublishDoneReason) {
+    pub(crate) fn end(self, reason: PublishDoneReason, guard: EndingSubscriptionGuard) {
+        let _ = self.ending_subscription_sender.send(guard);
         let _ = self.runner_stop_sender.send(reason);
     }
 
@@ -561,13 +568,6 @@ impl TrackState {
         self.producers
             .values()
             .any(|producer| producer.peer == SessionPeer::Client)
-    }
-
-    pub(crate) fn content_exists(&self) -> ContentExists {
-        self.largest_location()
-            .map_or(ContentExists::False, |location| ContentExists::True {
-                location,
-            })
     }
 
     pub(crate) fn largest_location(&self) -> Option<Location> {

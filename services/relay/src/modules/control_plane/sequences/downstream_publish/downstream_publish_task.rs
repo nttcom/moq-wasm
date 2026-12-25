@@ -1,7 +1,7 @@
 use tokio::task::JoinHandle;
 use tracing::Instrument;
 
-use super::DownstreamPublish;
+use super::{DownstreamPublish, PublishOffer};
 use crate::modules::{
     control_plane::relay_context::RelayContext,
     domain::{session_id::SessionId, track_key::TrackKey},
@@ -16,7 +16,7 @@ impl DownstreamPublishTask {
         ctx: RelayContext,
         subscriber_session_id: SessionId,
         track_key: TrackKey,
-        forward: bool,
+        offer: PublishOffer,
     ) -> Self {
         // Before the spawn, so that the offer counts as soon as the caller
         // goes on: a draining relay releases a track nobody is offered.
@@ -29,7 +29,7 @@ impl DownstreamPublishTask {
                     return;
                 };
                 match DownstreamPublish
-                    .send(&ctx, subscriber_session_id, forwarding, forward)
+                    .send(&ctx, subscriber_session_id, forwarding, offer)
                     .await
                 {
                     Ok(()) => tracing::debug!(

@@ -27,11 +27,20 @@ use crate::modules::{
 
 pub(crate) struct DownstreamPublish;
 
+/// Why a session is offered a track.
+pub(crate) enum PublishOffer {
+    /// Its namespace subscription covers the track's namespace; whether it
+    /// still does, and its Forward State, are resolved when the PUBLISH is
+    /// sent (draft-18 §6.1).
+    NamespaceSubscription,
+    /// A remote subscriber relay found behind a namespace route; the Forward
+    /// State is the publishing session's PUBLISH FORWARD (draft-18 §10.10).
+    RemoteRelay { forward: bool },
+}
+
 impl DownstreamPublish {
     /// moqt refuses a PUBLISH of a track the subscriber's SUBSCRIBE_TRACKS
-    /// got PUBLISH_BLOCKED for (draft-18 §6.1). `forward` is the Forward
-    /// State the PUBLISH asks for (draft-18 §10.19: its SUBSCRIBE_TRACKS's
-    /// FORWARD).
+    /// got PUBLISH_BLOCKED for (draft-18 §6.1).
     #[tracing::instrument(
         level = "info",
         name = "relay.sequence.downstream_publish",
@@ -43,7 +52,7 @@ impl DownstreamPublish {
         ctx: &RelayContext,
         subscriber_session_id: SessionId,
         forwarding: ForwardedPublish,
-        forward: bool,
+        offer: PublishOffer,
     ) -> anyhow::Result<()> {
         let track_key = forwarding.entry().track_key.clone();
         let sent = match ctx.directory.track_state(&track_key) {
@@ -53,7 +62,7 @@ impl DownstreamPublish {
                     subscriber_session_id,
                     forwarding.entry(),
                     &upstream_track,
-                    forward,
+                    offer,
                 )
                 .await
             }
@@ -84,7 +93,7 @@ impl DownstreamPublish {
         subscriber_session_id: SessionId,
         entry: &TrackEntry,
         upstream_track: &TrackState,
-        forward: bool,
+        offer: PublishOffer,
     ) -> anyhow::Result<()> {
         let track_key = &entry.track_key;
         let largest_location = existing_track_largest(&ctx.cache_store, track_key, upstream_track);
@@ -100,11 +109,31 @@ impl DownstreamPublish {
                 track_key.track_name.clone(),
                 content_exists,
                 upstream_track.track_properties(),
-                forward,
+                || match offer {
+                    PublishOffer::NamespaceSubscription => {
+                        let subscription = ctx.namespaces.state().track_subscription(
+                            subscriber_session_id,
+                            &track_key.track_namespace,
+                        )?;
+                        ctx.directory
+                            .offers_track(subscriber_session_id, &subscription, track_key)
+                            .then_some(subscription.forward)
+                    }
+                    PublishOffer::RemoteRelay { forward } => Some(forward),
+                },
             )
             .await;
         let downstream_subscription = match published {
-            Ok(downstream_subscription) => downstream_subscription,
+            Ok(Some(downstream_subscription)) => downstream_subscription,
+            Ok(None) => {
+                tracing::debug!(
+                    subscriber_session_id = %subscriber_session_id,
+                    track_namespace = %track_key.track_namespace,
+                    track_name = %track_key.track_name,
+                    "forwarded PUBLISH skipped: session no longer offers the track"
+                );
+                return Ok(());
+            }
             Err(moqt::RequestFailure::PublishBlocked) => {
                 tracing::debug!("PUBLISH_BLOCKED went to the subscriber instead of the PUBLISH");
                 return Ok(());
@@ -238,7 +267,7 @@ mod tests {
                 &ctx.relay_context(),
                 NAMESPACE_SUBSCRIBER_SESSION,
                 forwarding,
-                true,
+                PublishOffer::RemoteRelay { forward: true },
             )
             .await
     }
@@ -403,7 +432,12 @@ mod tests {
 
         // Act
         let sent = DownstreamPublish
-            .send(&ctx, NAMESPACE_SUBSCRIBER_SESSION, forwarding, true)
+            .send(
+                &ctx,
+                NAMESPACE_SUBSCRIBER_SESSION,
+                forwarding,
+                PublishOffer::RemoteRelay { forward: true },
+            )
             .await;
 
         // Assert: the worker takes up the requests it held for the PUBLISH

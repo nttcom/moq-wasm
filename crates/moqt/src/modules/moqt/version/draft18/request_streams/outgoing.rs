@@ -308,6 +308,7 @@ impl OutgoingRequestTask {
                     if !accept_request_id(&context, update.request_id) {
                         return;
                     }
+                    context.channel().mark_delivered(update.request_id);
                     let Some(baseline) = &mut baseline else {
                         unreachable!("an accepted PUBLISH keeps its baseline")
                     };

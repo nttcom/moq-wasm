@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use tokio::{sync::Notify, time::Instant};
 
-use super::WaitEnd;
+use super::{WaitEnd, is_served_now};
 use crate::modules::{
     control_plane::relay_context::RelayContext,
     domain::{session_peer::SessionPeer, track_key::TrackKey},
@@ -20,6 +20,9 @@ pub(super) async fn wait_for_publisher(
         ctx.namespace_routes.watch(&track_key.track_namespace).await;
     }
     loop {
+        if is_served_now(ctx, track_key, requester) {
+            return WaitEnd::PublisherAppeared;
+        }
         let publishers = ctx
             .upstream_publisher_resolver
             .resolve(&ctx.directory, &ctx.namespaces, track_key, requester)
