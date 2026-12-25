@@ -1,11 +1,14 @@
-use moqt::{fetch::UnknownRange, object::DataStreamResetCode};
+use moqt::{
+    fetch::{RangeStatus, UnknownRange},
+    object::DataStreamResetCode,
+};
 #[async_trait::async_trait]
 pub(crate) trait FetchSender: 'static + Send + Sync {
     async fn send(&self, object: moqt::object::Object) -> anyhow::Result<()>;
     async fn omit(&self);
-    async fn report_unknown_range(
+    async fn report_gap(
         &self,
-        last: moqt::object::Location,
+        ranges: &[(moqt::object::Location, RangeStatus)],
     ) -> anyhow::Result<UnknownRange>;
     async fn close(&self) -> anyhow::Result<()>;
     async fn reset(&self, error_code: DataStreamResetCode) -> anyhow::Result<()>;
@@ -21,11 +24,11 @@ impl FetchSender for moqt::fetch::FetchDataSender {
         self.omit_object().await;
     }
 
-    async fn report_unknown_range(
+    async fn report_gap(
         &self,
-        last: moqt::object::Location,
+        ranges: &[(moqt::object::Location, RangeStatus)],
     ) -> anyhow::Result<UnknownRange> {
-        moqt::fetch::FetchDataSender::report_unknown_range(self, last).await
+        moqt::fetch::FetchDataSender::report_gap(self, ranges).await
     }
 
     async fn close(&self) -> anyhow::Result<()> {

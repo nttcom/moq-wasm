@@ -96,7 +96,7 @@ impl FetchHandler {
     /// Whether the response can mark a range of objects unknown and go on
     /// (draft-18 §11.4.4.2 End of Unknown Range), except for a range ending
     /// in the group of the last object sent. Where it cannot,
-    /// `FetchDataSender::report_unknown_range` resets the response instead.
+    /// `FetchDataSender::report_gap` resets the response instead.
     pub fn marks_unknown_ranges(&self) -> bool {
         match self.guard.connection().control.version() {
             Version::Draft14 => false,

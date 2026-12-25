@@ -10,7 +10,7 @@ use tokio::task::JoinHandle;
 
 use super::*;
 use crate::modules::{
-    directory::track::{Consumer, DownstreamSubscription},
+    directory::track::{Consumer, DeliveryUpdate, DownstreamSubscription},
     domain::session_peer::SessionPeer,
     test_support::{
         directory_fixtures::track_key,
@@ -242,7 +242,12 @@ impl Driver {
             }),
             self.cache.largest_location(),
         );
-        self.consumer.update_delivery(requested, None);
+        self.consumer.update_delivery(|_| {
+            Some(DeliveryUpdate {
+                requested,
+                told_largest: None,
+            })
+        });
     }
 
     async fn wake(&mut self, wake: SchedulerWake) {

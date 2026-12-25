@@ -26,6 +26,7 @@ use crate::modules::moqt::{
         },
         stream::{
             fetch_data_receiver::{Fetch, FetchDataReceiver},
+            fetch_data_sender::RangeStatus,
             stream_data_receiver::{StreamDataReceiver, SubgroupPart},
             stream_receiver::{StreamReceiveError, StreamReceiver},
         },
@@ -189,7 +190,8 @@ pub(crate) enum FetchField {
         payload: Bytes,
     },
     EndOfRange {
-        unknown: bool,
+        /// `None` for a range of objects that do not exist.
+        status: Option<RangeStatus>,
         group_id_delta: u64,
         object_id_delta: u64,
     },
@@ -203,7 +205,11 @@ fn get_fetch_field(revision: Revision, buf: &mut impl Buf) -> Result<FetchField,
     match flags {
         END_OF_TIMED_OUT_RANGE | END_OF_GONE_RANGE if revision == Revision::Draft23 => {
             return Ok(FetchField::EndOfRange {
-                unknown: true,
+                status: Some(if flags == END_OF_GONE_RANGE {
+                    RangeStatus::Gone
+                } else {
+                    RangeStatus::TimedOut
+                }),
                 group_id_delta: get_vi64(buf)?,
                 object_id_delta: get_vi64(buf)?,
             });
@@ -213,7 +219,7 @@ fn get_fetch_field(revision: Revision, buf: &mut impl Buf) -> Result<FetchField,
         }
         END_OF_NON_EXISTENT_RANGE | END_OF_UNKNOWN_RANGE => {
             return Ok(FetchField::EndOfRange {
-                unknown: flags == END_OF_UNKNOWN_RANGE,
+                status: (flags == END_OF_UNKNOWN_RANGE).then_some(RangeStatus::Unknown),
                 group_id_delta: get_vi64(buf)?,
                 object_id_delta: get_vi64(buf)?,
             });
@@ -589,13 +595,13 @@ impl FetchState {
                 Ok(None)
             }
             FetchField::EndOfRange {
-                unknown,
+                status,
                 group_id_delta,
                 object_id_delta,
             } => {
                 let last = self.resolve_range_end(group_id_delta, object_id_delta)?;
                 self.location = Some(last);
-                Ok(unknown.then_some(Fetch::UnknownRange { last }))
+                Ok(status.map(|status| Fetch::UnknownRange { last, status }))
             }
             FetchField::Object {
                 flags,
@@ -1078,7 +1084,21 @@ impl FetchEncoder {
         }
     }
 
-    pub(crate) fn end_of_unknown_range(&mut self, last: Location) -> Option<BytesMut> {
+    /// The End of Range entries of one gap. draft-18 has no status but
+    /// Unknown, so it writes the gap as one entry.
+    pub(crate) fn gap(&mut self, ranges: &[(Location, RangeStatus)]) -> Option<BytesMut> {
+        let ranges = match self.revision {
+            Revision::Draft18 => &ranges[ranges.len().checked_sub(1)?..],
+            Revision::Draft23 => ranges,
+        };
+        let mut buf = BytesMut::new();
+        for &(last, status) in ranges {
+            buf.extend_from_slice(&self.end_of_range(last, status)?);
+        }
+        Some(buf)
+    }
+
+    fn end_of_range(&mut self, last: Location, status: RangeStatus) -> Option<BytesMut> {
         let (group_id_delta, object_id_delta) = match (self.revision, self.location) {
             (_, None) => (last.group_id, last.object_id),
             (Revision::Draft18, Some(prior)) if prior.group_id == last.group_id => return None,
@@ -1095,8 +1115,13 @@ impl FetchEncoder {
                 (last.group_id.abs_diff(prior.group_id), last.object_id)
             }
         };
+        let flags = match (self.revision, status) {
+            (Revision::Draft23, RangeStatus::TimedOut) => END_OF_TIMED_OUT_RANGE,
+            (Revision::Draft23, RangeStatus::Gone) => END_OF_GONE_RANGE,
+            _ => END_OF_UNKNOWN_RANGE,
+        };
         let mut buf = BytesMut::new();
-        put_vi64(&mut buf, END_OF_UNKNOWN_RANGE);
+        put_vi64(&mut buf, flags);
         put_vi64(&mut buf, group_id_delta);
         put_vi64(&mut buf, object_id_delta);
         self.location = Some(last);
@@ -1225,6 +1250,7 @@ mod tests {
         Fetch, FetchEncoder, FetchState, PADDING_STREAM, Revision, StreamDecoder, StreamFrame,
         SubgroupState, decode_datagram, encode_datagram, encode_fetch_header, get_fetch_field,
     };
+    use crate::modules::moqt::data_plane::stream::fetch_data_sender::RangeStatus;
     use crate::modules::moqt::{
         control_plane::{
             constants::TerminationErrorCode,
@@ -1334,7 +1360,7 @@ mod tests {
                         group_id: 1,
                         object_id: 2,
                     };
-                    encoder.end_of_unknown_range(last).unwrap();
+                    encoder.gap(&[(last, RangeStatus::Unknown)]).unwrap();
                 }
                 _ => {}
             }
@@ -1392,8 +1418,12 @@ mod tests {
         ForwardingPreference::Subgroup { subgroup_id }
     }
 
-    fn frames(mut buf: BytesMut) -> Vec<StreamFrame> {
-        let mut decoder = StreamDecoder::new(Revision::Draft18);
+    fn frames(buf: BytesMut) -> Vec<StreamFrame> {
+        frames_of(Revision::Draft18, buf)
+    }
+
+    fn frames_of(revision: Revision, mut buf: BytesMut) -> Vec<StreamFrame> {
+        let mut decoder = StreamDecoder::new(revision);
         let mut frames = Vec::new();
         while let Some(frame) = decoder.decode(&mut buf).unwrap() {
             frames.push(frame);
@@ -1830,6 +1860,57 @@ mod tests {
             .collect()
     }
 
+    fn unknown(last: Location) -> Fetch {
+        Fetch::UnknownRange {
+            last,
+            status: RangeStatus::Unknown,
+        }
+    }
+
+    #[test]
+    fn a_gap_keeps_its_statuses_on_draft23_and_is_one_unknown_range_on_draft18() {
+        // Arrange: one gap after an Object, in three statuses
+        let location = |group_id, object_id| Location {
+            group_id,
+            object_id,
+        };
+        let prior = object(1, 0, subgroup(0), b"a");
+        let gap = [
+            (location(1, 4), RangeStatus::Gone),
+            (location(2, 3), RangeStatus::TimedOut),
+            (location(2, 9), RangeStatus::Unknown),
+        ];
+
+        for (revision, expected) in [
+            (
+                Revision::Draft23,
+                gap.map(|(last, status)| Fetch::UnknownRange { last, status })
+                    .to_vec(),
+            ),
+            (Revision::Draft18, vec![unknown(location(2, 9))]),
+        ] {
+            let mut encoder = FetchEncoder::new(revision);
+            let mut stream = encode_fetch_header(6);
+            stream.extend_from_slice(&encoder.object(&prior).unwrap().unwrap());
+
+            // Act
+            stream.extend_from_slice(&encoder.gap(&gap).unwrap());
+
+            // Assert: draft-23 §11.4.2, draft-18 §11.4.4.2
+            let mut state = FetchState::new(revision);
+            let decoded: Vec<Fetch> = frames_of(revision, stream)
+                .into_iter()
+                .skip(1)
+                .filter_map(|frame| match frame {
+                    StreamFrame::FetchField(field) => state.object(field).unwrap(),
+                    other => panic!("unexpected {other:?}"),
+                })
+                .skip(1)
+                .collect();
+            assert_eq!(decoded, expected, "{revision:?}");
+        }
+    }
+
     #[test]
     fn an_end_of_unknown_range_round_trips_first_and_between_objects_in_either_order() {
         let location = |group_id, object_id| Location {
@@ -1840,13 +1921,9 @@ mod tests {
             (
                 GroupOrder::Ascending,
                 vec![
-                    Fetch::UnknownRange {
-                        last: location(0, 3),
-                    },
+                    unknown(location(0, 3)),
                     Fetch::Object(object(1, 0, subgroup(2), b"a")),
-                    Fetch::UnknownRange {
-                        last: location(3, u64::MAX),
-                    },
+                    unknown(location(3, u64::MAX)),
                     Fetch::Object(object(4, 0, subgroup(2), b"b")),
                     Fetch::Object(object(4, 1, subgroup(2), b"c")),
                 ],
@@ -1855,9 +1932,7 @@ mod tests {
                 GroupOrder::Descending,
                 vec![
                     Fetch::Object(object(9, 0, subgroup(0), b"x")),
-                    Fetch::UnknownRange {
-                        last: location(7, 4),
-                    },
+                    unknown(location(7, 4)),
                     Fetch::Object(object(7, 5, subgroup(0), b"y")),
                 ],
             ),
@@ -1868,7 +1943,7 @@ mod tests {
             for item in &items {
                 let bytes = match item {
                     Fetch::Object(object) => encoder.object(object).unwrap(),
-                    Fetch::UnknownRange { last } => encoder.end_of_unknown_range(*last),
+                    Fetch::UnknownRange { last, status } => encoder.gap(&[(*last, *status)]),
                     Fetch::End => unreachable!("not encoded"),
                 };
                 stream.extend_from_slice(&bytes.unwrap());
@@ -1914,7 +1989,7 @@ mod tests {
             encoder.object(&prior).unwrap();
 
             // Act
-            let marker = encoder.end_of_unknown_range(last).unwrap();
+            let marker = encoder.gap(&[(last, RangeStatus::Unknown)]).unwrap();
 
             // Assert: §11.4.4.2 type 0x10C (a 2-byte §1.4.1 integer), then
             // the §11.4.4.1 Group ID Delta 1 and the Object ID
@@ -1929,10 +2004,13 @@ mod tests {
         encoder.object(&object(1, 0, subgroup(0), b"a")).unwrap();
 
         // Act
-        let marker = encoder.end_of_unknown_range(Location {
-            group_id: 1,
-            object_id: 4,
-        });
+        let marker = encoder.gap(&[(
+            Location {
+                group_id: 1,
+                object_id: 4,
+            },
+            RangeStatus::Unknown,
+        )]);
 
         // Assert: §11.4.4.1, a Group ID Delta moves to another group
         assert!(marker.is_none());
@@ -2041,12 +2119,10 @@ mod tests {
             fetched,
             vec![
                 Fetch::Object(object(1, 0, subgroup(0), b"a")),
-                Fetch::UnknownRange {
-                    last: Location {
-                        group_id: 3,
-                        object_id: 4,
-                    },
-                },
+                unknown(Location {
+                    group_id: 3,
+                    object_id: 4,
+                }),
                 Fetch::Object(object(3, 5, subgroup(0), b"b")),
             ]
         );

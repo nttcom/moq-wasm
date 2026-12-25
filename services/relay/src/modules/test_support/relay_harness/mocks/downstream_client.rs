@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use moqt::fetch::UnknownRange;
+use moqt::fetch::{RangeStatus, UnknownRange};
 use moqt::object::{
     DataStreamResetCode, DatagramDelivery, ObjectStatus, SubgroupPart, UnencodableObject,
 };
@@ -421,7 +421,7 @@ impl Publisher for MockPublisher {
 #[derive(Debug)]
 pub(crate) enum FetchSent {
     Object(moqt::object::Object),
-    UnknownRange(moqt::object::Location),
+    UnknownRange(moqt::object::Location, RangeStatus),
     Closed,
     Reset(DataStreamResetCode),
 }
@@ -475,10 +475,11 @@ impl FetchSender for MockFetchSender {
 
     async fn omit(&self) {}
 
-    async fn report_unknown_range(
+    async fn report_gap(
         &self,
-        last: moqt::object::Location,
+        ranges: &[(moqt::object::Location, RangeStatus)],
     ) -> anyhow::Result<UnknownRange> {
+        let &(last, _) = ranges.last().expect("a gap has a stretch");
         let previous = self.previous.lock().unwrap().replace(last);
         let marks = match self.draft {
             UnknownRangeDraft::Draft14 => false,
@@ -491,7 +492,13 @@ impl FetchSender for MockFetchSender {
             self.record(FetchSent::Reset(DataStreamResetCode::UnknownObjectStatus))?;
             return Ok(UnknownRange::Reset);
         }
-        self.record(FetchSent::UnknownRange(last))?;
+        if let UnknownRangeDraft::Draft18 = self.draft {
+            self.record(FetchSent::UnknownRange(last, RangeStatus::Unknown))?;
+        } else {
+            for &(last, status) in ranges {
+                self.record(FetchSent::UnknownRange(last, status))?;
+            }
+        }
         Ok(UnknownRange::Marked)
     }
 
