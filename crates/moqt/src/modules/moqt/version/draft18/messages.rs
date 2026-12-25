@@ -1337,15 +1337,24 @@ impl RequestOkMessage {
 }
 
 /// draft-23 answers a FETCH with REQUEST_OK, which names the Largest Object
-/// only: it is given when the response ends before `requested_end`.
+/// when it is in the range up to `requested_end`, its end included (§3.2).
+/// Without `largest`, one is known only for a response cut short or for the
+/// end of the track.
 pub(crate) fn encode_fetch_ok(
     revision: Revision,
     fetch_ok: &FetchOk,
     requested_end: Option<Location>,
+    largest: Option<Location>,
 ) -> anyhow::Result<BytesMut> {
     if revision == Revision::Draft23 {
-        let largest = (requested_end != Some(fetch_ok.end_location))
-            .then(|| Parameter::LargestObject(last_object(fetch_ok.end_location)));
+        let largest = match largest {
+            Some(largest) => requested_end
+                .is_none_or(|end| largest <= last_object(end))
+                .then_some(largest),
+            None => (fetch_ok.end_of_track || requested_end != Some(fetch_ok.end_location))
+                .then(|| last_object(fetch_ok.end_location)),
+        }
+        .map(Parameter::LargestObject);
         return encode_request_ok(revision, largest.as_slice(), &fetch_ok.track_properties);
     }
     let mut payload = BytesMut::new();
@@ -1928,7 +1937,7 @@ mod tests {
             panic!("expected REQUEST_OK");
         };
         let Message::FetchOk(decoded_fetch_ok) =
-            decode(encode_fetch_ok(Revision::Draft18, &fetch_ok, None).unwrap())
+            decode(encode_fetch_ok(Revision::Draft18, &fetch_ok, None, None).unwrap())
         else {
             panic!("expected FETCH_OK");
         };
@@ -2451,6 +2460,7 @@ mod tests {
             Message::FetchOk(ok) => encode_fetch_ok(
                 Revision::Draft18,
                 &ok.into_fetch_ok(1, GroupOrder::Ascending),
+                None,
                 None,
             ),
             message => panic!("expected a message with Track Properties, got {message:?}"),

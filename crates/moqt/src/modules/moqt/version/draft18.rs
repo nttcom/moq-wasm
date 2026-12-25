@@ -752,13 +752,13 @@ impl ControlChannel {
                     Revision::Draft23 => self.update_after_publish_ok(&ok).await,
                 }
             }
-            OutgoingResponse::FetchOk(ok) => {
+            OutgoingResponse::FetchOk(ok, largest) => {
                 let requested_end = self
                     .requests()
                     .incoming
                     .get(&ok.request_id)
                     .and_then(|stream| stream.terms.fetch_end);
-                let message = messages::encode_fetch_ok(self.revision, &ok, requested_end);
+                let message = messages::encode_fetch_ok(self.revision, &ok, requested_end, largest);
                 self.send_on_incoming(ok.request_id, message, false).await?;
                 #[cfg(test)]
                 self.fetch_steps.before(FetchStep::OkAdvance).await;

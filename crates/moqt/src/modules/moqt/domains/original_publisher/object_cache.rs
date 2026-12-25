@@ -52,6 +52,7 @@ pub(super) enum FetchRange {
     Serve {
         objects: Vec<CachedObject>,
         end_location: Location,
+        largest_object: Location,
     },
     InvalidRange,
     NoObjects,
@@ -125,9 +126,13 @@ impl ObjectCache {
         if objects.is_empty() {
             return FetchRange::NoObjects;
         }
+        let Some(largest_object) = largest else {
+            return FetchRange::NoObjects;
+        };
         FetchRange::Serve {
             objects,
             end_location,
+            largest_object,
         }
     }
 }
@@ -190,6 +195,7 @@ mod tests {
             FetchRange::Serve {
                 objects,
                 end_location,
+                ..
             } => (
                 objects
                     .iter()

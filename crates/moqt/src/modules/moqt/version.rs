@@ -776,7 +776,8 @@ pub(crate) enum OutgoingResponse {
     SubscribeOk(SubscribeOk),
     TrackStatusOk(SubscribeOk),
     PublishOk(PublishOk),
-    FetchOk(FetchOk),
+    /// With the Largest Object draft-23 names in it.
+    FetchOk(FetchOk, Option<Location>),
     PublishNamespaceOk(NamespaceOk),
     SubscribeNamespaceOk(NamespaceOk),
     Error {

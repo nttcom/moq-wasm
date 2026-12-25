@@ -56,6 +56,9 @@ pub struct FetchHandler {
     pub fetch: Fetch,
     /// Sent in the FETCH_OK.
     pub track_properties: TrackProperties,
+    /// The track's Largest Object. Set it before `ok`, so that a draft-23
+    /// FETCH_OK names it when the requested range holds it (§3.2).
+    pub largest_object: Option<Location>,
     guard: ResponseGuard,
 }
 
@@ -78,6 +81,7 @@ impl FetchHandler {
             group_order,
             fetch,
             track_properties: TrackProperties::default(),
+            largest_object: None,
             guard,
         }
     }
@@ -145,7 +149,7 @@ impl FetchHandler {
             track_properties: self.track_properties.clone(),
         };
         self.guard
-            .accept(OutgoingResponse::FetchOk(fetch_ok))
+            .accept(OutgoingResponse::FetchOk(fetch_ok, self.largest_object))
             .await?;
         if self.session_context.follows_go_away() {
             self.guard

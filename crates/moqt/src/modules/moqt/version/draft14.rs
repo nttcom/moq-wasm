@@ -417,7 +417,7 @@ impl ControlChannel {
             OutgoingResponse::SubscribeOk(ok) => (ControlMessageType::SubscribeOk, ok.encode()),
             OutgoingResponse::TrackStatusOk(ok) => (ControlMessageType::TrackStatusOk, ok.encode()),
             OutgoingResponse::PublishOk(ok) => (ControlMessageType::PublishOk, ok.encode()),
-            OutgoingResponse::FetchOk(ok) => (ControlMessageType::FetchOk, ok.encode()),
+            OutgoingResponse::FetchOk(ok, _) => (ControlMessageType::FetchOk, ok.encode()),
             OutgoingResponse::PublishNamespaceOk(ok) => {
                 (ControlMessageType::PublishNamespaceOk, ok.encode())
             }

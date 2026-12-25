@@ -1124,7 +1124,10 @@ impl OriginalPublisher {
             Some(FetchRange::Serve {
                 objects,
                 end_location,
+                largest_object,
             }) => {
+                let mut handler = handler;
+                handler.largest_object = Some(largest_object);
                 tracing::info!(
                     request_id = handler.request_id,
                     track_namespace = %key.0,

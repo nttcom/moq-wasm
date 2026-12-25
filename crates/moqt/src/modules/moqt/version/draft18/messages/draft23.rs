@@ -957,10 +957,16 @@ mod tests {
             Revision::Draft23,
             &fetch_ok(location(3, 5)),
             Some(requested),
+            None,
         )
         .unwrap();
-        let encoded_whole =
-            encode_fetch_ok(Revision::Draft23, &fetch_ok(requested), Some(requested)).unwrap();
+        let encoded_whole = encode_fetch_ok(
+            Revision::Draft23,
+            &fetch_ok(requested),
+            Some(requested),
+            None,
+        )
+        .unwrap();
         let Message::RequestOk(received) = decode(&cut) else {
             panic!("expected REQUEST_OK");
         };
@@ -974,6 +980,30 @@ mod tests {
                 .end_location,
             location(3, 5)
         );
+    }
+
+    #[test]
+    fn a_fetch_answer_names_a_largest_object_at_the_end_of_the_requested_range() {
+        // Arrange: a request up to {8, 4}, so its last Object is {8, 4}
+        let requested = location(8, 5);
+        let fetch_ok = FetchOk {
+            request_id: 4,
+            group_order: GroupOrder::Ascending,
+            end_of_track: false,
+            end_location: requested,
+            track_properties: TrackProperties::default(),
+        };
+        let named = [0x07, 0x04, 0x01, 0x09, 0x08, 0x04];
+        let omitted = [0x07, 0x01, 0x00];
+
+        // Act
+        let encode = |largest| {
+            encode_fetch_ok(Revision::Draft23, &fetch_ok, Some(requested), Some(largest)).unwrap()
+        };
+
+        // Assert: §3.2
+        assert_eq!(&encode(location(8, 4))[..], named);
+        assert_eq!(&encode(location(8, 5))[..], omitted);
     }
 
     #[test]
