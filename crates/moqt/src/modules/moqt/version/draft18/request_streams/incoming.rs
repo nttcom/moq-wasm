@@ -816,7 +816,7 @@ impl IncomingRequestTask {
 fn takes_range_filter(kind: &RequestStreamKind, filter: FilterKind) -> bool {
     match kind {
         RequestStreamKind::Subscribe => filter != FilterKind::TrackProperty,
-        RequestStreamKind::SubscribeTracks(_) => true,
+        RequestStreamKind::SubscribeTracks(_) => filter == FilterKind::TrackProperty,
         _ => false,
     }
 }
@@ -1281,6 +1281,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_object_filter_in_an_update_of_subscribe_tracks_closes_the_session() {
+        // Arrange
+        let (client, server) =
+            connected_sessions_advertising("tracks-object-filter", Version::Draft23, 0, 8).await;
+        let (request_id, _interest) =
+            accepted_subscribe_tracks(&client, &server, SubscribeTracksOption::default()).await;
+        let connection = client.context().connection();
+        let update_id = connection.control.take_request_id().await;
+        let change = update(vec![subgroup_set()]);
+        let message = encode_range_filter_update(Revision::Draft23, update_id, &change).unwrap();
+        let stream = ControlChannel::of(&connection)
+            .requests()
+            .outgoing
+            .get(&request_id)
+            .cloned()
+            .unwrap();
+
+        // Act
+        stream.sender.send(&message).await.unwrap();
+        let closed = within(client.closed()).await;
+
+        // Assert: §9.5 allows only TRACK_PROPERTY_FILTER there
+        assert_eq!(closed.code, Some(CloseCode::InvalidParameter as u32));
+    }
+
+    #[tokio::test]
     async fn a_track_property_filter_on_a_subscription_fails_locally() {
         // Arrange
         let (client, server) =
@@ -1309,7 +1335,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_object_filter_update_of_subscribe_tracks_is_not_supported() {
+    async fn a_track_filter_update_of_subscribe_tracks_is_not_supported() {
         // Arrange
         let (client, server) =
             connected_sessions_advertising("filters-tracks-update", Version::Draft23, 0, 8).await;
@@ -1330,7 +1356,9 @@ mod tests {
 
         // Act
         let update_id = connection.control.take_request_id().await;
-        let change = update(vec![subgroup_set()]);
+        let change = update(vec![RangeFilterChange::Set(
+            RangeFilter::new(0, FilterTarget::TrackProperty(6), vec![0..=0]).unwrap(),
+        )]);
         let message = encode_range_filter_update(Revision::Draft23, update_id, &change).unwrap();
         sender.send(&message).await.unwrap();
         let answer = within(answers.receive()).await;
