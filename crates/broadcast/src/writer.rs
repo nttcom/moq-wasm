@@ -112,7 +112,7 @@ pub(crate) async fn remove_track_after(
 async fn publish_queued_events(mut consumer: QueueConsumer, mut tracks: TrackPublisher) {
     while let Some(queued) = consumer.event_receiver.recv().await {
         if let Err(err) = match queued {
-            Queued::Event(event) => tracks.push(&event).await,
+            Queued::Event(event, _permit) => tracks.push(&event).await,
             Queued::EndAudioGroup => tracks.end_audio_group().await,
             Queued::RemoveTrack {
                 track_name,
