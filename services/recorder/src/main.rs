@@ -14,6 +14,7 @@ mod follow_ups;
 mod index_job;
 mod manifest;
 mod pipeline;
+mod record_job;
 mod recorder;
 mod recording;
 mod recording_api;
@@ -513,7 +514,7 @@ async fn main() -> Result<()> {
         Some("index-visual") => {
             index_job::run_visual(VisualIndexArgs::parse_from(mode_args())).await
         }
-        _ => recorder::run(Args::parse()).await,
+        _ => record_job::run(Args::parse()).await,
     }
 }
 

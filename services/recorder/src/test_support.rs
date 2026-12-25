@@ -40,6 +40,7 @@ use crate::{
     bot_recordings::BotRecordings,
     follow_ups::FollowUps,
     pipeline::capture_timestamp,
+    recorder::{BroadcastOptions, Content, RefusedCatalog},
     recording::Layout,
     recordings::Recordings,
     room_state::{RecordingFormat, RoomRecord, RoomState},
@@ -292,6 +293,20 @@ pub(crate) async fn fake_bot_dispatcher_with(
         )),
         calls,
         _server: server,
+    }
+}
+
+pub(crate) fn camera_options() -> BroadcastOptions {
+    BroadcastOptions {
+        content: Content::Camera,
+        video_track: None,
+        max_video_height: 720,
+        audio_track: None,
+        layout: Layout::Combined,
+        from_cache: false,
+        segment_length: None,
+        upload: None,
+        refused_catalog: RefusedCatalog::Fail,
     }
 }
 

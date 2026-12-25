@@ -746,6 +746,7 @@ mod tests {
     use mediapack::Timestamp;
 
     use super::*;
+    use crate::test_support::camera_options;
 
     const ORIGIN: Timestamp = Timestamp::from_micros(1_700_000_000_000_000);
 
@@ -876,20 +877,6 @@ mod tests {
 
     async fn panicked_member() -> Result<MemberRecording, JoinError> {
         tokio::spawn(async { panic!("participant task panicked") }).await
-    }
-
-    fn camera_options() -> BroadcastOptions {
-        BroadcastOptions {
-            content: Content::Camera,
-            video_track: None,
-            max_video_height: 720,
-            audio_track: None,
-            layout: crate::recording::Layout::Combined,
-            from_cache: false,
-            segment_length: None,
-            upload: None,
-            refused_catalog: RefusedCatalog::Fail,
-        }
     }
 
     async fn assert_one_live_subscription_per_track(archive: bool) {

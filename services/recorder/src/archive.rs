@@ -1,8 +1,6 @@
 use std::{
     path::{Path, PathBuf},
-    sync::Arc,
     task::Poll,
-    time::SystemTime,
 };
 
 use anyhow::{Context, Result};
@@ -13,80 +11,15 @@ use serde_json::json;
 use tokio::{
     fs::OpenOptions,
     io::{AsyncWriteExt, BufWriter},
-    signal::unix::{SignalKind, signal},
 };
 
 use crate::{
-    Args,
     archive_chunks::ChunkWriter,
     archive_receiver::{ArchiveTrack, CatalogFeed, CurrentGroup, Event},
     file_writer::suffixed_path,
-    recorder::{BroadcastOptions, Content, RefusedCatalog, choice, default_output_path},
+    recorder::{BroadcastOptions, Content, choice},
     recording_clock::RecordingClock,
 };
-
-pub(crate) async fn record(session: &Session, args: &Args) -> Result<()> {
-    let mut interrupt = signal(SignalKind::interrupt())?;
-    record_until(session, args, async {
-        let _ = interrupt.recv().await;
-    })
-    .await
-}
-
-async fn record_until(
-    session: &Session,
-    args: &Args,
-    stop: impl Future<Output = ()>,
-) -> Result<()> {
-    let path = args.output.clone().unwrap_or_else(|| {
-        default_output_path(&args.namespace, SystemTime::now()).with_extension("jsonl")
-    });
-    let chunks = args
-        .upload
-        .as_ref()
-        .map(|url| {
-            let (store, mut prefix) = object_store::parse_url_opts(url, std::env::vars())
-                .with_context(|| format!("cannot use {url} as the upload location"))?;
-            prefix.extend(args.namespace.split('/'));
-            let name = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .context("archive output must have a UTF-8 file name")?;
-            Ok::<_, anyhow::Error>(ChunkWriter::new(
-                Arc::from(store),
-                prefix.join(name),
-                args.namespace.clone(),
-            ))
-        })
-        .transpose()?;
-    let options = BroadcastOptions {
-        content: Content::Camera,
-        video_track: args.video_track.clone(),
-        max_video_height: args.max_video_height,
-        audio_track: args.audio_track.clone(),
-        layout: args.layout,
-        from_cache: false,
-        segment_length: None,
-        upload: None,
-        refused_catalog: RefusedCatalog::Fail,
-    };
-    let catalog = CatalogFeed::subscribe(session, &args.namespace, CurrentGroup::Required).await?;
-    let source = ArchiveSource {
-        session,
-        namespace: &args.namespace,
-        catalog: &catalog,
-    };
-    record_broadcast(
-        &source,
-        Some(path),
-        &options,
-        chunks,
-        None,
-        stop,
-        &mut Vec::new(),
-    )
-    .await
-}
 
 fn part_path(path: &Path, index: usize) -> PathBuf {
     if index == 0 {
@@ -539,17 +472,50 @@ impl Archive {
 mod tests {
     use broadcast::parse_namespace_path;
     use bytes::Bytes;
-    use clap::Parser;
     use moqt::TrackName;
     use moqt::object::ExtensionHeaders;
     use moqt::publish::{GroupBoundary, OutgoingObject, Retention};
     use msf::{Catalog, KnownPackaging, KnownTrackRole};
     use object_store::{ObjectStore, ObjectStoreExt};
-    use std::time::Duration;
+    use std::{sync::Arc, time::Duration};
 
     use super::*;
-    use crate::test_support::{AudioParticipant, FakePublisher, scratch_dir, stored_object};
+    use crate::recorder::RefusedCatalog;
+    use crate::test_support::{
+        AudioParticipant, FakePublisher, camera_options, scratch_dir, stored_object,
+    };
     use mediapack::loc::VideoCodec;
+
+    /// Records `namespace` into `path` until `stop` is sent to or dropped.
+    fn spawn_recording(
+        session: Arc<Session>,
+        namespace: &'static str,
+        path: PathBuf,
+        stop: tokio::sync::oneshot::Receiver<()>,
+    ) -> tokio::task::JoinHandle<Result<()>> {
+        tokio::spawn(async move {
+            let catalog =
+                CatalogFeed::subscribe(&session, namespace, CurrentGroup::Required).await?;
+            let source = ArchiveSource {
+                session: &session,
+                namespace,
+                catalog: &catalog,
+            };
+            let stop = async {
+                let _ = stop.await;
+            };
+            record_broadcast(
+                &source,
+                Some(path),
+                &camera_options(),
+                None,
+                None,
+                stop,
+                &mut Vec::new(),
+            )
+            .await
+        })
+    }
 
     #[test]
     fn refuses_a_catalog_it_cannot_read() {
@@ -588,17 +554,7 @@ mod tests {
             namespace,
             catalog: &feed,
         };
-        let options = BroadcastOptions {
-            content: Content::Camera,
-            video_track: None,
-            max_video_height: 720,
-            audio_track: None,
-            layout: crate::recording::Layout::Combined,
-            from_cache: false,
-            segment_length: None,
-            upload: None,
-            refused_catalog: RefusedCatalog::Fail,
-        };
+        let options = camera_options();
         let store: Arc<dyn ObjectStore> = Arc::new(object_store::memory::InMemory::new());
         let chunks = ChunkWriter::new(Arc::clone(&store), "archive".into(), namespace.to_string());
         let mut keys = Vec::new();
@@ -756,17 +712,7 @@ mod tests {
             namespace,
             catalog: &feed,
         };
-        let options = BroadcastOptions {
-            content: Content::Camera,
-            video_track: None,
-            max_video_height: 720,
-            audio_track: None,
-            layout: crate::recording::Layout::Combined,
-            from_cache: false,
-            segment_length: None,
-            upload: None,
-            refused_catalog: RefusedCatalog::Fail,
-        };
+        let options = camera_options();
 
         // Act
         let error = tokio::time::timeout(
@@ -1023,24 +969,8 @@ mod tests {
         let connection = crate::relay::RelayConnection::connect(&publisher.url, false, None)
             .await
             .unwrap();
-        let args = Args::parse_from([
-            "recorder",
-            "--relay",
-            &publisher.url,
-            "--namespace",
-            namespace,
-            "--archive",
-            "--output",
-            path.to_str().unwrap(),
-        ]);
         let (stop_sender, stop) = tokio::sync::oneshot::channel();
-        let session = connection.session.clone();
-        let recording = tokio::spawn(async move {
-            record_until(&session, &args, async {
-                let _ = stop.await;
-            })
-            .await
-        });
+        let recording = spawn_recording(connection.session.clone(), namespace, path.clone(), stop);
         tokio::time::timeout(Duration::from_secs(5), async {
             while publisher.served.recv().await.as_deref() != Some("video") {}
         })
@@ -1229,28 +1159,17 @@ mod tests {
                     .await
                     .unwrap();
             }
-            let switch_args = Args::parse_from([
-                "recorder",
-                "--relay",
-                &publisher.url,
-                "--namespace",
-                SWITCH_NAMESPACE,
-                "--archive",
-                "--output",
-                dir.join("archive.jsonl").to_str().unwrap(),
-            ]);
             let connection = crate::relay::RelayConnection::connect(&publisher.url, false, None)
                 .await
                 .unwrap();
             publish_rendition_catalog(&publisher.origin, &[480]).await;
             let (stop_sender, stop) = tokio::sync::oneshot::channel();
-            let session = connection.session.clone();
-            let recording = tokio::spawn(async move {
-                record_until(&session, &switch_args, async {
-                    let _ = stop.await;
-                })
-                .await
-            });
+            let recording = spawn_recording(
+                connection.session.clone(),
+                SWITCH_NAMESPACE,
+                dir.join("archive.jsonl"),
+                stop,
+            );
             let mut switch = Self {
                 dir,
                 publisher,
