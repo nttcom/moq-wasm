@@ -1,8 +1,7 @@
 //! Replays `docs/architecture/moqt/models/object_ledger.qnt`.
 //!
-//! The driver maps each model copy and the session version to the real
-//! `ObjectLedger::check`, and compares the returned result and the recorded
-//! entry after every step.
+//! The driver maps each model copy to the real `ObjectLedger::check`, and
+//! compares the returned result and the recorded entry after every step.
 
 use bytes::Bytes;
 use serde_json::Value;
@@ -10,10 +9,7 @@ use serde_json::Value;
 use super::*;
 use crate::{
     modules::{
-        moqt::{
-            control_plane::control_messages::messages::parameters::location::Location,
-            version::Version,
-        },
+        moqt::control_plane::control_messages::messages::parameters::location::Location,
         test_support::quint_replay::{Trace, action, boolean, traces, uint, var},
     },
     object::{
@@ -29,7 +25,6 @@ const LOCATION: Location = Location {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ModelCopy {
-    source: String,
     forwarding: String,
     subgroup: u64,
     priority: u8,
@@ -41,7 +36,6 @@ struct ModelCopy {
 impl ModelCopy {
     fn of(value: &Value) -> Self {
         Self {
-            source: value["source"].as_str().unwrap().to_owned(),
             forwarding: value["forwarding"].as_str().unwrap().to_owned(),
             subgroup: uint(&value["subgroup"]),
             priority: u8::try_from(uint(&value["priority"])).unwrap(),
@@ -54,7 +48,6 @@ impl ModelCopy {
     fn status(&self) -> ObjectStatus {
         match self.status.as_str() {
             "normal" => ObjectStatus::Normal,
-            "missing" => ObjectStatus::DoesNotExist,
             "eog" => ObjectStatus::EndOfGroup,
             "eot" => ObjectStatus::EndOfTrack,
             other => panic!("unknown status {other}"),
@@ -95,23 +88,13 @@ impl ModelCopy {
             ends_group: false,
         }
     }
-
-    fn source(&self, version: Version) -> CopySource {
-        match self.source.as_str() {
-            "sub" => CopySource::Subscription(version),
-            "fetch" => CopySource::Fetch(version),
-            other => panic!("unknown source {other}"),
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ModelRecorded {
     subgroup: u64,
     datagram: bool,
-    inferred: bool,
     priority: u8,
-    status: ObjectStatus,
     payload: u64,
 }
 
@@ -124,7 +107,6 @@ enum ModelEntry {
 #[derive(Debug)]
 struct ModelState {
     action: String,
-    version: Option<Version>,
     entry: ModelEntry,
     log: Vec<(ModelCopy, bool)>,
 }
@@ -134,19 +116,10 @@ fn model_entry(value: &Value) -> ModelEntry {
         "Absent" => ModelEntry::Absent,
         "Present" => {
             let recorded = &value["value"];
-            let status = match recorded["status"].as_str().unwrap() {
-                "normal" => ObjectStatus::Normal,
-                "missing" => ObjectStatus::DoesNotExist,
-                "eog" => ObjectStatus::EndOfGroup,
-                "eot" => ObjectStatus::EndOfTrack,
-                other => panic!("unknown recorded status {other}"),
-            };
             ModelEntry::Present(ModelRecorded {
                 subgroup: uint(&recorded["subgroup"]),
                 datagram: boolean(&recorded["datagram"]),
-                inferred: boolean(&recorded["inferred"]),
                 priority: u8::try_from(uint(&recorded["priority"])).unwrap(),
-                status,
                 payload: uint(&recorded["payload"]),
             })
         }
@@ -155,12 +128,6 @@ fn model_entry(value: &Value) -> ModelEntry {
 }
 
 fn model_state(state: &Value) -> ModelState {
-    let version = match var(state, "version").as_str().unwrap() {
-        "unset" => None,
-        "d14" => Some(Version::Draft14),
-        "d18" => Some(Version::Draft18),
-        other => panic!("unknown version {other}"),
-    };
     let log = var(state, "log")
         .as_array()
         .expect("the model log")
@@ -169,7 +136,6 @@ fn model_state(state: &Value) -> ModelState {
         .collect();
     ModelState {
         action: action(state).to_owned(),
-        version,
         entry: model_entry(var(state, "entry")),
         log,
     }
@@ -177,7 +143,6 @@ fn model_state(state: &Value) -> ModelState {
 
 struct Driver {
     ledger: ObjectLedger,
-    version: Option<Version>,
     accepted_log: Vec<bool>,
 }
 
@@ -185,14 +150,12 @@ impl Driver {
     fn new() -> Self {
         Self {
             ledger: ObjectLedger::new(),
-            version: None,
             accepted_log: Vec::new(),
         }
     }
 
     fn check(&self, copy: &ModelCopy) -> bool {
-        let version = self.version.expect("a version before check");
-        match self.ledger.check(&copy.object(), copy.source(version)) {
+        match self.ledger.check(&copy.object()) {
             Ok(()) => true,
             Err(MalformedTrackError::ConflictingDuplicate { location }) => {
                 assert_eq!(location, LOCATION, "conflicting duplicate location");
@@ -214,7 +177,6 @@ impl Driver {
     }
 
     fn check_state(&self, model: &ModelState) {
-        assert_eq!(self.version, model.version, "the session version");
         let objects = self.ledger.objects.lock().expect("object ledger poisoned");
         match &model.entry {
             ModelEntry::Absent => {
@@ -225,13 +187,7 @@ impl Driver {
                 let recorded = objects.get(&LOCATION).expect("the recorded entry");
                 assert_eq!(recorded.subgroup, expected.subgroup, "the subgroup");
                 assert_eq!(recorded.datagram(), expected.datagram, "the datagram flag");
-                assert_eq!(
-                    recorded.forwarding_inferred(),
-                    expected.inferred,
-                    "the inferred flag"
-                );
                 assert_eq!(recorded.priority(), expected.priority, "the priority");
-                assert_eq!(recorded.status(), expected.status, "the status");
                 assert_eq!(
                     recorded.payload_hash(),
                     self.payload_hash(expected.payload),
@@ -247,11 +203,6 @@ impl Driver {
     fn step(&mut self, before: &ModelState, after: &ModelState) {
         match after.action.as_str() {
             "init" => {}
-            "setUp" => {
-                assert_eq!(before.version, None, "setUp leaves the version unset");
-                assert!(after.version.is_some(), "setUp sets the version");
-                self.version = after.version;
-            }
             "check" => {
                 assert_eq!(
                     after.log.len(),

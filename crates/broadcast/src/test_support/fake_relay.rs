@@ -68,7 +68,7 @@ impl FakeRelay {
     pub(crate) fn spawn_refusing_publish(name: &str, track_name: &'static str) -> Self {
         Self::spawn_with(
             name,
-            Version::Draft14,
+            Version::Draft18,
             None,
             None,
             Some((track_name, FirstPublish::Refused)),
@@ -82,7 +82,7 @@ impl FakeRelay {
         namespace_gate: Option<oneshot::Receiver<()>>,
         catalog_gate: Option<oneshot::Receiver<()>>,
     ) -> Self {
-        Self::spawn_with(name, Version::Draft14, namespace_gate, catalog_gate, None)
+        Self::spawn_with(name, Version::Draft18, namespace_gate, catalog_gate, None)
     }
 
     fn spawn_with(
@@ -264,7 +264,7 @@ impl FakeRelay {
     pub(crate) async fn connect(&self) -> Arc<client::Session> {
         let config = ClientConfig {
             certificate_verification: CertificateVerification::Disabled,
-            versions: vec![Version::Draft18, Version::Draft14, Version::Draft23],
+            versions: vec![Version::Draft18, Version::Draft23],
             ..ClientConfig::default()
         };
         Arc::new(client::Session::connect(&self.url, &config).await.unwrap())

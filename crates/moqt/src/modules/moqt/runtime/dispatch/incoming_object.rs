@@ -29,6 +29,7 @@ pub(crate) struct IncomingDatagram {
     pub(crate) version: Version,
 }
 
+#[cfg(test)]
 impl IncomingDatagram {
     pub(crate) fn new(object: Object, version: Version) -> Self {
         Self {

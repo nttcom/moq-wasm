@@ -1,9 +1,7 @@
 use std::sync::Arc;
 
 use moqt::fetch::{RangeStatus, UnknownRange};
-use moqt::object::{
-    DataStreamResetCode, DatagramDelivery, ObjectStatus, SubgroupPart, UnencodableObject,
-};
+use moqt::object::{DataStreamResetCode, DatagramDelivery, SubgroupPart};
 use moqt::publish::PublishDoneCode;
 use tokio::sync::mpsc;
 
@@ -23,64 +21,6 @@ pub(crate) enum Sent {
     Reprioritized(moqt::object::StreamPriority),
     Closed,
     Reset(DataStreamResetCode),
-}
-
-pub(crate) const DRAFT14_VARINT_LIMIT: u64 = 1 << 62;
-
-/// The draft whose encoding limits a mocked subscriber applies.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SubscriberDraft {
-    Draft14,
-    Draft18,
-}
-
-impl SubscriberDraft {
-    fn refuse_part(self, part: &SubgroupPart) -> anyhow::Result<()> {
-        match (self, part) {
-            (Self::Draft14, SubgroupPart::Header(start)) => {
-                refuse_location_as_draft14(start.group_id, 0)?;
-                refuse_subgroup_id_as_draft14(start.subgroup_id)
-            }
-            (Self::Draft18, SubgroupPart::Header(_)) | (_, SubgroupPart::Payload { .. }) => Ok(()),
-            (_, SubgroupPart::Object(object) | SubgroupPart::ObjectStart { object, .. }) => {
-                self.refuse_object(object)
-            }
-        }
-    }
-
-    fn refuse_object(self, object: &moqt::object::Object) -> anyhow::Result<()> {
-        match self {
-            Self::Draft14 => refuse_object_as_draft14(object),
-            Self::Draft18 if object.status == ObjectStatus::DoesNotExist => {
-                Err(UnencodableObject::DoesNotExistStatus.into())
-            }
-            Self::Draft18 => Ok(()),
-        }
-    }
-}
-
-fn refuse_object_as_draft14(object: &moqt::object::Object) -> anyhow::Result<()> {
-    refuse_location_as_draft14(object.location.group_id, object.location.object_id)?;
-    object.extension_headers.encode()?;
-    Ok(())
-}
-
-fn refuse_subgroup_id_as_draft14(subgroup_id: u64) -> anyhow::Result<()> {
-    if subgroup_id >= DRAFT14_VARINT_LIMIT {
-        return Err(UnencodableObject::SubgroupId { subgroup_id }.into());
-    }
-    Ok(())
-}
-
-fn refuse_location_as_draft14(group_id: u64, object_id: u64) -> anyhow::Result<()> {
-    if group_id >= DRAFT14_VARINT_LIMIT || object_id >= DRAFT14_VARINT_LIMIT {
-        return Err(UnencodableObject::Location {
-            group_id,
-            object_id,
-        }
-        .into());
-    }
-    Ok(())
 }
 
 struct WriteGate {
@@ -113,7 +53,6 @@ struct MockDataSender {
     sent: mpsc::UnboundedSender<Sent>,
     stall_writes: bool,
     withhold_acknowledgements: bool,
-    encodes_as: Option<SubscriberDraft>,
     write_gate: Option<Arc<WriteGate>>,
 }
 
@@ -133,9 +72,6 @@ impl DataSender for MockDataSender {
                 .await
                 .expect("the write gate stays alive")
                 .forget();
-        }
-        if let Some(draft) = self.encodes_as {
-            draft.refuse_part(&object)?;
         }
         self.sent
             .send(Sent::Object(object))
@@ -170,15 +106,11 @@ impl DataSender for MockDataSender {
 struct MockDatagramSender {
     sent: mpsc::UnboundedSender<Sent>,
     payload_limit: usize,
-    encodes_as: Option<SubscriberDraft>,
 }
 
 #[async_trait::async_trait]
 impl DatagramSender for MockDatagramSender {
     async fn send(&mut self, object: moqt::object::Object) -> anyhow::Result<DatagramDelivery> {
-        if let Some(draft) = self.encodes_as {
-            draft.refuse_object(&object)?;
-        }
         if object.payload.len() > self.payload_limit {
             return Ok(DatagramDelivery::TooLarge);
         }
@@ -195,7 +127,6 @@ struct MockStreamSenderFactory {
     stall_opens: bool,
     stall_writes: bool,
     withhold_acknowledgements: bool,
-    encodes_as: Option<SubscriberDraft>,
     write_gate: Option<Arc<WriteGate>>,
 }
 
@@ -215,7 +146,6 @@ impl StreamSenderFactory for MockStreamSenderFactory {
             sent: self.sent.clone(),
             stall_writes: self.stall_writes,
             withhold_acknowledgements: self.withhold_acknowledgements,
-            encodes_as: self.encodes_as,
             write_gate: self.write_gate.clone(),
         }))
     }
@@ -236,9 +166,7 @@ pub(crate) struct MockPublisher {
     stall_opens: bool,
     stall_writes: bool,
     withhold_acknowledgements: bool,
-    mixes_forwarding_preferences: bool,
     datagram_payload_limit: usize,
-    encodes_as: Option<SubscriberDraft>,
     write_gate: Option<Arc<WriteGate>>,
 }
 
@@ -250,12 +178,6 @@ pub(crate) struct MockPublisherObservers {
 
 impl MockPublisher {
     pub(crate) fn channel() -> (Self, MockPublisherObservers) {
-        Self::channel_mixing(true)
-    }
-
-    pub(crate) fn channel_mixing(
-        mixes_forwarding_preferences: bool,
-    ) -> (Self, MockPublisherObservers) {
         let (sender, receiver) = mpsc::unbounded_channel();
         let (priorities_sender, priorities_receiver) = mpsc::unbounded_channel();
         let (publish_done_sender, publish_done_receiver) = mpsc::unbounded_channel();
@@ -267,9 +189,7 @@ impl MockPublisher {
                 stall_opens: false,
                 stall_writes: false,
                 withhold_acknowledgements: false,
-                mixes_forwarding_preferences,
                 datagram_payload_limit: usize::MAX,
-                encodes_as: None,
                 write_gate: None,
             },
             MockPublisherObservers {
@@ -297,13 +217,6 @@ impl MockPublisher {
     pub(crate) fn withholding_acknowledgements(self) -> Self {
         Self {
             withhold_acknowledgements: true,
-            ..self
-        }
-    }
-
-    pub(crate) fn encoding_as(self, draft: SubscriberDraft) -> Self {
-        Self {
-            encodes_as: Some(draft),
             ..self
         }
     }
@@ -383,10 +296,6 @@ impl Publisher for MockPublisher {
             .map_err(|_| anyhow::anyhow!("test side dropped"))
     }
 
-    fn mixes_forwarding_preferences(&self) -> bool {
-        self.mixes_forwarding_preferences
-    }
-
     fn new_stream_factory(
         &self,
         _downstream_subscription: &DownstreamSubscription,
@@ -397,7 +306,6 @@ impl Publisher for MockPublisher {
             stall_opens: self.stall_opens,
             stall_writes: self.stall_writes,
             withhold_acknowledgements: self.withhold_acknowledgements,
-            encodes_as: self.encodes_as,
             write_gate: self.write_gate.clone(),
         })
     }
@@ -409,7 +317,6 @@ impl Publisher for MockPublisher {
         Box::new(MockDatagramSender {
             sent: self.sent.clone(),
             payload_limit: self.datagram_payload_limit,
-            encodes_as: self.encodes_as,
         })
     }
 
@@ -428,9 +335,6 @@ pub(crate) enum FetchSent {
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum UnknownRangeDraft {
-    /// No End of Unknown Range: every range resets the response. An object
-    /// with a value of 2^62 or more fails to send.
-    Draft14,
     /// A range is marked unless it ends in the group of the previous object
     /// or marker (§11.4.4.2), which resets the response.
     Draft18,
@@ -466,9 +370,6 @@ impl MockFetchSender {
 #[async_trait::async_trait]
 impl FetchSender for MockFetchSender {
     async fn send(&self, object: moqt::object::Object) -> anyhow::Result<()> {
-        if let UnknownRangeDraft::Draft14 = self.draft {
-            refuse_object_as_draft14(&object)?;
-        }
         *self.previous.lock().unwrap() = Some(object.location);
         self.record(FetchSent::Object(object))
     }
@@ -482,7 +383,6 @@ impl FetchSender for MockFetchSender {
         let &(last, _) = ranges.last().expect("a gap has a stretch");
         let previous = self.previous.lock().unwrap().replace(last);
         let marks = match self.draft {
-            UnknownRangeDraft::Draft14 => false,
             UnknownRangeDraft::Draft18 => {
                 previous.is_none_or(|previous| previous.group_id != last.group_id)
             }

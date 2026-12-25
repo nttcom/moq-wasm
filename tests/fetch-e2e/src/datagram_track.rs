@@ -22,11 +22,9 @@ async fn connect(version: Version) -> anyhow::Result<Session> {
 
 /// The relay caches datagram objects but no FETCH coverage for them, so a
 /// FETCH of a datagram track goes upstream to the publisher. The fetched copy
-/// must carry the same forwarding preference as the live datagram (on
-/// draft-14, its Subgroup ID is its Object ID).
+/// must carry the same forwarding preference as the live datagram.
 pub(crate) async fn run_datagram_track_fetch(version: Version) -> anyhow::Result<()> {
     // Arrange: a live subscriber has both objects, so the relay caches them.
-    // Object ID 1 differs from Subgroup ID 0 on draft-14.
     let namespace = unique_namespace("datagram-fetch");
     let namespace: Vec<&str> = namespace.split('/').collect();
     let track_name = "cursor";

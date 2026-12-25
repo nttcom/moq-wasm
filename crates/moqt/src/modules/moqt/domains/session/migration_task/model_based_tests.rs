@@ -177,17 +177,10 @@ impl Peer {
         lineage: Lineage,
         to_router: SessionEventSender,
     ) -> (Connection, ControlReceiver, Self) {
-        // The model serves the SUBSCRIBE on connection 0 as draft-14 does. Later
-        // connections need draft-18 to refuse one: `migrate` retries every
-        // refusal but REDIRECT.
-        let version = match lineage.generation {
-            0 => Version::Draft14,
-            _ => Version::Draft18,
-        };
         let cut = Arc::new(Notify::new());
         let (event_sender, from_connection) = session_events::channel();
         let (connection, control_receiver, server) = in_memory_connection(
-            version,
+            Version::Draft18,
             |inner| CuttableSource {
                 inner,
                 cut: cut.clone(),
@@ -245,6 +238,9 @@ struct Driver {
     unsubscribed: bool,
     served: Option<(SubscribeHandler, Option<Subscription>)>,
     publish_done: Option<PendingPublishDone>,
+    /// The peer cancelled the SUBSCRIBE's request stream, so nothing more can
+    /// be written to it.
+    peer_unsubscribed: bool,
     told: Told,
     timers_ran_out: bool,
     held: Option<u64>,
@@ -289,6 +285,7 @@ impl Driver {
             unsubscribed: false,
             served: None,
             publish_done: None,
+            peer_unsubscribed: false,
             told: Told::default(),
             timers_ran_out: false,
             held: None,
@@ -340,6 +337,7 @@ impl Driver {
                 });
             }
             "peerUnsubscribes" => {
+                self.peer_unsubscribed = true;
                 let request_id = self.served_id().unwrap().get();
                 self.peer(0)
                     .server
@@ -380,7 +378,11 @@ impl Driver {
             "appFinishesPublishDone" => {
                 let PendingPublishDone { write, sent } = self.publish_done.take().unwrap();
                 write.send(()).unwrap();
-                sent.await.unwrap().unwrap();
+                let sent = sent.await.unwrap();
+                if self.peer_unsubscribed {
+                    return;
+                }
+                sent.unwrap();
                 if before.observed.transports[0] == Transport::Open {
                     let done = self
                         .peer(0)
@@ -457,16 +459,26 @@ impl Driver {
     }
 
     async fn start_publish_done(&mut self) {
-        let connection = self.connections[0].clone();
+        let publisher = self.session.publisher();
+        let (handler, subscription) = self.served.as_ref().unwrap();
+        let subscription = subscription.clone().unwrap();
+        if self.peer_unsubscribed {
+            // The request stream is gone: nothing to hold, and the write fails.
+            let sent = publisher
+                .publish_done(&subscription, PublishDoneCode::TrackEnded, 0, String::new())
+                .await;
+            assert!(sent.is_err(), "PUBLISH_DONE on a cancelled request stream");
+            return;
+        }
+        let request_stream = self.connections[0]
+            .control
+            .request_stream_sender(handler.request_id());
         let (write, written) = oneshot::channel();
         tokio::spawn(async move {
-            let _held = connection.control.hold_draft14_send_stream().await;
+            let _held = request_stream.lock().await;
             let _ = written.await;
         });
         settle().await;
-        let publisher = self.session.publisher();
-        let (_, subscription) = self.served.as_ref().unwrap();
-        let subscription = subscription.clone().unwrap();
         let sent = tokio::spawn(async move {
             publisher
                 .publish_done(&subscription, PublishDoneCode::TrackEnded, 0, String::new())

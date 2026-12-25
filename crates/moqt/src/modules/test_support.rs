@@ -73,13 +73,9 @@ use crate::{
     CertificateVerification, ClientConfig, Endpoint, NATIVE, RequestFailure, Session, SessionEvent,
     Subscription, TrackReader, TransportProtocol,
     fetch::{Fetch, FetchDataReceiver, FetchDataSender, FetchOption},
-    modules::moqt::data_plane::object::subgroup::{SubgroupId, SubgroupObject},
+    modules::moqt::version::draft18::objects::{SubgroupId, SubgroupObject},
     modules::moqt::{
         control_plane::control_messages::messages::subscribe::Subscribe,
-        data_plane::object::{
-            datagram_field::{DatagramField, ObjectDatagramPayload},
-            object_datagram::ObjectDatagram,
-        },
         data_plane::stream::stream_sender::StreamSender,
         domains::{
             connection::{Connection, IncomingObjectNotification, Lineage, LogicalId},
@@ -94,7 +90,6 @@ use crate::{
                 self,
                 message_stream::{MessageDecoder, MessageReceiver},
             },
-            server_application_protocols,
         },
     },
     object::{
@@ -137,7 +132,7 @@ fn unique_cert_dir(name: &str) -> PathBuf {
     std::env::temp_dir().join(format!("moqt-test-{name}-{}-{id}", std::process::id()))
 }
 
-pub(crate) const TEST_VERSIONS: &[Version] = &[Version::Draft14];
+pub(crate) const TEST_VERSIONS: &[Version] = &[Version::Draft18];
 
 pub(crate) fn self_signed_server_config(name: &str) -> ServerConfig {
     init_test_tracing();
@@ -163,7 +158,7 @@ pub(crate) fn server_transport_creator<C: TransportConnectionCreator>(name: &str
         &config.key_path,
         0,
         config.keep_alive_interval_sec,
-        server_application_protocols(&config.versions).unwrap(),
+        application_protocols(&config.versions).unwrap(),
         config.max_concurrent_bidi_streams,
     )
     .unwrap()
@@ -219,7 +214,7 @@ pub(crate) async fn connect_transports_for(
         name,
         scheme,
         path,
-        server_application_protocols(&[version]).unwrap(),
+        application_protocols(&[version]).unwrap(),
         application_protocols(&[version]).unwrap(),
     )
     .await
@@ -314,11 +309,11 @@ pub(crate) struct Drafts;
 
 impl IntoIterator for Drafts {
     type Item = Version;
-    type IntoIter = std::iter::Inspect<std::array::IntoIter<Version, 3>, fn(&Version)>;
+    type IntoIter = std::iter::Inspect<std::array::IntoIter<Version, 2>, fn(&Version)>;
 
     fn into_iter(self) -> Self::IntoIter {
         let announce: fn(&Version) = |version| eprintln!("running over {version:?}");
-        [Version::Draft14, Version::Draft18, Version::Draft23]
+        [Version::Draft18, Version::Draft23]
             .into_iter()
             .inspect(announce)
     }
@@ -792,19 +787,6 @@ pub(crate) async fn send_without_waiting<F: Future + Unpin>(
     }
 }
 
-pub(crate) async fn wait_for_draft14_response(session: &SessionContext, request_id: u64) {
-    within(async {
-        while session
-            .connection()
-            .control
-            .awaits_draft14_response(request_id)
-        {
-            tokio::time::sleep(Duration::from_millis(1)).await;
-        }
-    })
-    .await;
-}
-
 pub(crate) async fn raw_draft18_subscribe(
     session: &Session,
     track_namespace: &TrackNamespace,
@@ -1062,7 +1044,7 @@ pub(crate) async fn subscribe_namespace_accepted(
 /// and any other than unfiltered reaches the publisher as a further update.
 pub(crate) fn live_filter(version: Version) -> FilterType {
     match version {
-        Version::Draft14 | Version::Draft18 => FilterType::LargestObject,
+        Version::Draft18 => FilterType::LargestObject,
         Version::Draft23 => FilterType::AbsoluteStart {
             location: Location {
                 group_id: 0,
@@ -1156,15 +1138,6 @@ pub(crate) async fn subscribed_track(name: &str, version: Version) -> Subscribed
         server,
         subscription: subscribed.unwrap(),
     }
-}
-
-pub(crate) async fn received_subscribe_update(track: &PublishedTrack) -> SubscribeUpdateHandler {
-    let subscriber = track.server.subscriber();
-    sent_update(
-        subscriber.update_forward(&track.accepted, true),
-        &track.client,
-    )
-    .await
 }
 
 pub(crate) async fn sent_update(
@@ -1417,21 +1390,15 @@ pub(crate) async fn read_fetch_objects(
 }
 
 pub(crate) fn datagram_object() -> crate::object::Object {
-    object_datagram(0).into_object()
-}
-
-pub(crate) fn object_datagram(track_alias: u64) -> ObjectDatagram {
-    ObjectDatagram::new(
-        track_alias,
-        0,
-        DatagramField {
-            object_id: Some(0),
-            publisher_priority: PUBLISHER_PRIORITY,
-            extension_headers: None,
-            end_of_group: false,
-            payload: ObjectDatagramPayload::Payload(Bytes::from_static(b"object")),
-        },
-    )
+    Object {
+        location: location(0, 0),
+        forwarding: ForwardingPreference::Datagram,
+        publisher_priority: PUBLISHER_PRIORITY,
+        status: ObjectStatus::Normal,
+        extension_headers: ExtensionHeaders::default(),
+        payload: Bytes::from_static(b"object"),
+        ends_group: false,
+    }
 }
 
 pub(crate) async fn notify_datagram(
@@ -1635,6 +1602,24 @@ fn named(captured: &Mutex<Vec<Captured>>, name: &str) -> Vec<Captured> {
         .filter(|captured| captured.name == name)
         .cloned()
         .collect()
+}
+
+/// The closed spans of `name`, once one closed. A request span closes only
+/// when its request stream is no longer read.
+pub(crate) async fn wait_for_closed_spans(
+    telemetry: &CapturedTelemetry,
+    name: &str,
+) -> Vec<Captured> {
+    within(async {
+        loop {
+            let spans = telemetry.closed_spans(name);
+            if !spans.is_empty() {
+                return spans;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
 }
 
 /// Keeps `tracing-core` out of its single-dispatcher mode so concurrent tests

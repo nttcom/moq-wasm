@@ -270,7 +270,7 @@ async fn handshake_quic(
         timing.enter(ConnectPhase::WebTransportRespond);
         let session = accept_session(request, &protocols).await?;
         Ok(Box::new(WtConnection::new(session)))
-    } else if protocols.quic_alpns.contains(&alpn.as_str()) {
+    } else if protocols.0.contains(&alpn.as_str()) {
         timing.set_transport("QUIC");
         Ok(Box::new(QUICConnection::new(connection)))
     } else {
@@ -311,14 +311,8 @@ mod tests {
             "native-alpn",
             "moqt",
             "",
-            ApplicationProtocols {
-                quic_alpns: vec!["moqt-b", "moqt-a"],
-                web_transport: vec![],
-            },
-            ApplicationProtocols {
-                quic_alpns: vec!["moqt-a"],
-                web_transport: vec![],
-            },
+            ApplicationProtocols(vec!["moqt-b", "moqt-a"]),
+            ApplicationProtocols(vec!["moqt-a"]),
         )
         .await;
 
@@ -337,14 +331,8 @@ mod tests {
             "native-wt-protocol",
             "https",
             "/moq",
-            ApplicationProtocols {
-                quic_alpns: vec![],
-                web_transport: vec!["moqt-b", "moqt-a"],
-            },
-            ApplicationProtocols {
-                quic_alpns: vec![],
-                web_transport: vec!["moqt-a", "moqt-b"],
-            },
+            ApplicationProtocols(vec!["moqt-b", "moqt-a"]),
+            ApplicationProtocols(vec!["moqt-a", "moqt-b"]),
         )
         .await;
 
@@ -380,14 +368,8 @@ mod tests {
             "native-wt-no-protocol",
             "https",
             "/moq",
-            ApplicationProtocols {
-                quic_alpns: vec![],
-                web_transport: vec!["moqt-a"],
-            },
-            ApplicationProtocols {
-                quic_alpns: vec![],
-                web_transport: vec!["moqt-b"],
-            },
+            ApplicationProtocols(vec!["moqt-a"]),
+            ApplicationProtocols(vec!["moqt-b"]),
         )
         .await;
 
@@ -428,20 +410,14 @@ mod tests {
             "native-ws-alpn",
             "wss",
             "/moq",
-            ApplicationProtocols {
-                quic_alpns: vec!["moq-00"],
-                web_transport: vec![],
-            },
-            ApplicationProtocols {
-                quic_alpns: vec!["moq-00"],
-                web_transport: vec![],
-            },
+            ApplicationProtocols(vec!["moqt-18"]),
+            ApplicationProtocols(vec!["moqt-18"]),
         )
         .await;
 
         // Assert
         let expected = NegotiatedProtocol::WebSocket {
-            alpn: Some("moq-00".to_string()),
+            alpn: Some("moqt-18".to_string()),
         };
         assert_eq!(client.negotiated_protocol(), expected);
         assert_eq!(server.negotiated_protocol(), expected);

@@ -595,18 +595,6 @@ impl Subscribe {
             return Acceptance::Answered;
         }
         let track_properties = upstream_track.track_properties();
-        if !handler.understands(&track_properties) {
-            let _ = self
-                .response_error(
-                    session_id,
-                    handler,
-                    RequestErrorCode::UnsupportedExtension,
-                    "mandatory track property not understood".to_string(),
-                )
-                .await;
-            return Acceptance::Answered;
-        }
-
         let subscriber_track_alias = handler.allocate_track_alias();
 
         let content_exists = largest_location.map_or(ContentExists::False, |location| {
@@ -1733,36 +1721,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_subscriber_that_cannot_carry_the_track_is_refused_before_it_is_registered() {
-        // Arrange
-        let table = Arc::new(InMemoryLocalPubSubDirectory::new());
-        table.register_upstream_subscription(
-            track_key(),
-            PUBLISHER_SESSION,
-            producer(SubscriptionInitiator::Subscriber),
-        );
-        let handler = MockSubscribeHandler {
-            understands_track_properties: false,
-            ..Default::default()
-        };
-
-        // Act
-        let acceptance = accept_downstream(&table, &handler).await;
-
-        // Assert: draft-18 §2.5.1; nothing is registered for it
-        assert!(matches!(acceptance, Acceptance::Answered));
-        assert_eq!(
-            *handler.subscribe_errors.lock().unwrap(),
-            vec![RequestErrorCode::UnsupportedExtension]
-        );
-        assert!(
-            table
-                .get_downstream_subscription(2, handler.subscribe_id())
-                .is_none()
-        );
-    }
-
-    #[tokio::test]
     async fn a_subscribe_whose_session_left_before_its_egress_started_keeps_no_subscription() {
         // Arrange
         let table = Arc::new(InMemoryLocalPubSubDirectory::new());
@@ -1877,76 +1835,6 @@ mod tests {
 }
 
 #[cfg(test)]
-mod cross_draft_tests {
-    use crate::modules::domain::track_key::TrackName;
-    use crate::modules::test_support::ns;
-    use std::sync::Arc;
-
-    use moqt::{
-        RequestErrorCode, RequestFailure, TrackProperties, publish::PublishOption,
-        subscribe::SubscribeOption,
-    };
-
-    use crate::modules::{
-        auth::test_support::{
-            app_token, connect_draft14_client, connect_draft18_client, spawn_relay_offering,
-        },
-        cascading::route_registry::NoopRelayRouteRegistry,
-        test_support::{
-            relay_clients::{NAMESPACE, TRACK, publish_namespace},
-            within,
-        },
-    };
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_track_property_draft14_cannot_carry_refuses_the_draft14_subscribe() {
-        // Arrange: a draft-18 publisher's track with a MAX_CACHE_DURATION of 2^62 ms
-        let relay = spawn_relay_offering(
-            app_token(Some(""), Some("")),
-            Arc::new(NoopRelayRouteRegistry),
-            &[moqt::Version::Draft18, moqt::Version::Draft14],
-        );
-        let publisher = connect_draft18_client(&relay).await;
-        let subscriber = connect_draft14_client(&relay).await;
-        let mut track_properties = TrackProperties::default();
-        track_properties.set_max_cache_duration(Some(1 << 62));
-        let option = PublishOption {
-            track_properties,
-            ..PublishOption::default()
-        };
-        within(
-            publisher
-                .publisher()
-                .publish(ns(NAMESPACE), TrackName::from(TRACK), option),
-        )
-        .await
-        .unwrap();
-
-        // Act
-        let subscribed = within(subscriber.subscriber().subscribe(
-            ns(NAMESPACE),
-            TrackName::from(TRACK),
-            SubscribeOption::default(),
-        ))
-        .await;
-
-        // Assert: the relay still answers the session after the refusal
-        assert!(
-            matches!(
-                subscribed,
-                Err(RequestFailure::Rejected {
-                    code: RequestErrorCode::InternalError,
-                    ..
-                })
-            ),
-            "{:?}",
-            subscribed.err()
-        );
-        publish_namespace(&subscriber, "APP/other").await;
-    }
-}
-
-#[cfg(test)]
 mod rendezvous_tests {
     use crate::modules::domain::track_key::TrackName;
     use crate::modules::test_support::ns;
@@ -1963,8 +1851,7 @@ mod rendezvous_tests {
 
     use crate::modules::{
         auth::test_support::{
-            RunningRelay, app_token, connect_draft14_client, connect_draft18_client,
-            spawn_relay_offering_with_rendezvous,
+            RunningRelay, app_token, connect_draft18_client, spawn_relay_offering_with_rendezvous,
         },
         cascading::route_registry::NoopRelayRouteRegistry,
         domain::{session_peer::SessionPeer, track_key::TrackKey},
@@ -2111,36 +1998,6 @@ mod rendezvous_tests {
             .await;
 
         // Assert: §10.2.6 a value of 0 MUST answer DOES_NOT_EXIST at once
-        assert!(rejected_as(
-            &subscribed.err(),
-            RequestErrorCode::TrackDoesNotExist
-        ));
-        assert!(started.elapsed() < Duration::from_secs(1));
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_draft14_subscriber_is_refused_immediately() {
-        // Arrange: draft-14 sends no RENDEZVOUS_TIMEOUT, so it asks for none
-        let relay = spawn_relay_offering_with_rendezvous(
-            app_token(Some(""), Some("")),
-            Arc::new(NoopRelayRouteRegistry),
-            &[moqt::Version::Draft18, moqt::Version::Draft14],
-            Duration::from_secs(5),
-        );
-        let subscriber = connect_draft14_client(&relay).await;
-        let started = Instant::now();
-
-        // Act
-        let subscribed = subscriber
-            .subscriber()
-            .subscribe(
-                ns(NAMESPACE),
-                TrackName::from(TRACK),
-                awaiting_publisher(Duration::from_secs(5)),
-            )
-            .await;
-
-        // Assert
         assert!(rejected_as(
             &subscribed.err(),
             RequestErrorCode::TrackDoesNotExist

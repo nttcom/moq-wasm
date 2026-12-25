@@ -183,7 +183,7 @@ impl Driver {
     async fn new() -> Self {
         let (first_events_sender, first_events) = session_events::channel();
         let (connection, control_receiver, first_server) = in_memory_connection(
-            Version::Draft14,
+            Version::Draft18,
             |source| source,
             Lineage::first(false),
             first_events_sender,
@@ -207,7 +207,7 @@ impl Driver {
 
         let (second_events_sender, second_events) = session_events::channel();
         let (connection, control_receiver, second_server) = in_memory_connection(
-            Version::Draft14,
+            Version::Draft18,
             |source| source,
             first.successor(),
             second_events_sender,
@@ -417,14 +417,12 @@ impl Driver {
             Requester::Running(requester) => match self.held_at(requester.id()) {
                 Some(PendingFetchStep::Register) => "reserved",
                 Some(PendingFetchStep::Write) => "guarded",
-                Some(PendingFetchStep::Answer) => {
-                    let awaits = slot.connection.control.awaits_draft14_response(WIRE_ID);
-                    match slot.peer.answered_ok {
-                        Some(true) if !awaits => "ok",
-                        Some(false) if !awaits => "error",
-                        _ => "sent",
-                    }
-                }
+                // The answer waits on the request stream until the requester reads it.
+                Some(PendingFetchStep::Answer) => match slot.peer.answered_ok {
+                    Some(true) => "ok",
+                    Some(false) => "error",
+                    None => "sent",
+                },
                 _ => "running",
             },
             Requester::Kept(_) => "handle",

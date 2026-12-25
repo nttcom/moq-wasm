@@ -171,14 +171,12 @@ impl StreamDataSender<Uninitialized> {
     pub(crate) async fn start_raw(
         mut self,
         group_id: u64,
-        subgroup_id: crate::modules::moqt::data_plane::object::subgroup::SubgroupId,
+        subgroup_id: crate::modules::moqt::version::draft18::objects::SubgroupId,
         publisher_priority: u8,
     ) -> anyhow::Result<StreamDataSender<HeaderSent>> {
         self.send_encoded(|encoder| {
-            let SubgroupEncoder::Draft14(encoder) = encoder else {
-                panic!("raw draft-14 fields need a draft-14 session");
-            };
-            encoder.raw_header(group_id, subgroup_id.clone(), publisher_priority)
+            let SubgroupEncoder::Draft18(encoder) = encoder;
+            Ok(encoder.raw_header(group_id, subgroup_id, publisher_priority))
         })
         .await?;
         Ok(self.into_header_sent())
@@ -247,13 +245,16 @@ impl StreamDataSender<HeaderSent> {
     pub(crate) async fn send_raw(
         &mut self,
         object_id_delta: u64,
-        subgroup_object: crate::modules::moqt::data_plane::object::subgroup::SubgroupObject,
+        subgroup_object: crate::modules::moqt::version::draft18::objects::SubgroupObject,
     ) -> anyhow::Result<()> {
-        self.send_encoded(|encoder| {
-            let SubgroupEncoder::Draft14(encoder) = encoder else {
-                panic!("raw draft-14 fields need a draft-14 session");
-            };
-            Ok(encoder.raw_object_field(object_id_delta, subgroup_object.clone()))
+        self.send_encoded(|_| {
+            Ok(
+                crate::modules::moqt::version::draft18::objects::SubgroupEncoder::raw_object(
+                    object_id_delta,
+                    &Default::default(),
+                    &subgroup_object,
+                ),
+            )
         })
         .await
     }
@@ -268,7 +269,7 @@ mod tests {
     use bytes::Bytes;
 
     use crate::{
-        modules::moqt::data_plane::object::subgroup::SubgroupId,
+        modules::moqt::version::draft18::objects::SubgroupId,
         modules::test_support::{
             PublishedTrack, first_subgroup_stream, object_with_extensions, published_track,
             published_track_between, spawn_connected_draft18_sessions, within,
@@ -298,6 +299,11 @@ mod tests {
             },
             publisher_priority: START.publisher_priority,
             status,
+            // draft-18 §11.2.1.1: only a Normal object has properties.
+            extension_headers: match status {
+                ObjectStatus::Normal => object_with_extensions().extension_headers,
+                _ => Default::default(),
+            },
             payload: Bytes::from_static(payload),
             ..object_with_extensions()
         }

@@ -23,7 +23,6 @@ pub(crate) enum UpdateVerdict {
     /// once the wait ends.
     AwaitResume(ResumingUpdate, Box<SubscribeWait>),
     EndSubscription(PublishDoneReason),
-    CloseSession(&'static str),
 }
 
 /// An update that waits for a paused publisher before it is applied.
@@ -40,8 +39,7 @@ impl SubscribeUpdate {
     /// Forward on while the publisher is paused. Then it is returned to be
     /// applied by [`Self::answer`] once the publisher resumed: an answer
     /// before that would name a Largest Object older than what the publisher
-    /// published meanwhile, which is never sent live. draft-14's update has no
-    /// answer to hold back.
+    /// published meanwhile, which is never sent live.
     pub(crate) fn handle(
         &self,
         session_id: SessionId,
@@ -64,8 +62,7 @@ impl SubscribeUpdate {
             return UpdateVerdict::Done;
         };
         let track_key = &subscription.track_key;
-        // Only draft-14 forbids widening, and only its update has no answer.
-        let resume = (handler.may_widen() && !current.forward && handler.forward())
+        let resume = (!current.forward && handler.forward())
             .then(|| table.demand_resume(track_key, requester))
             .flatten();
         let Some((demand, waits)) = resume else {
@@ -102,9 +99,7 @@ impl SubscribeUpdate {
     }
 
     /// Applies the Subscriber Priority, the Forward State and the range of
-    /// the update's filter. An update that widens the range is applied only
-    /// if the session's draft allows it (`may_widen`); otherwise the session
-    /// is closed with PROTOCOL_VIOLATION (draft-14 §9.10).
+    /// the update's filter.
     ///
     /// The update is accepted with the track's Largest Object (draft-18
     /// §10.2.11), which takes in what the publisher reported since the update
@@ -154,17 +149,6 @@ impl SubscribeUpdate {
                         largest,
                     )
                     .with_range_filter_update(handler.range_filter_update());
-                if current.widens_to(&requested) && !handler.may_widen() {
-                    tracing::warn!(
-                        session_id,
-                        subscription_request_id,
-                        current_delivery_control = ?current,
-                        requested_delivery_control = ?requested,
-                        "SUBSCRIBE_UPDATE widens the subscription"
-                    );
-                    verdict = UpdateVerdict::CloseSession("the update widens the subscription");
-                    return None;
-                }
                 let UpdateAnswer::Accepted { largest_told } = handler.ok(largest) else {
                     verdict = too_late(session_id, subscription_request_id);
                     return None;
@@ -244,10 +228,6 @@ mod tests {
     impl Updated {
         fn control(&self) -> DeliveryControl {
             self.signals.delivery_control_receiver.borrow().clone()
-        }
-
-        fn closed_the_session(&self) -> bool {
-            matches!(self.verdict, Some(UpdateVerdict::CloseSession(_)))
         }
     }
 
@@ -352,7 +332,7 @@ mod tests {
         // Arrange
         let mut updated = subscription_with(delivery_control(true));
         let handler = MockSubscribeUpdateHandler::new(
-            UpdateDraft::Draft14,
+            UpdateDraft::Draft18,
             SUBSCRIPTION,
             false,
             Some(FROM_START),
@@ -370,7 +350,7 @@ mod tests {
         // Arrange
         let mut updated = subscription_with(delivery_control(true));
         let handler = MockSubscribeUpdateHandler::new(
-            UpdateDraft::Draft14,
+            UpdateDraft::Draft18,
             SUBSCRIPTION,
             true,
             Some(FROM_START),
@@ -382,7 +362,6 @@ mod tests {
 
         // Assert
         assert_eq!(updated.control().subscriber_priority, 7);
-        assert!(!updated.closed_the_session());
     }
 
     #[tokio::test]
@@ -394,59 +373,13 @@ mod tests {
             end_group: 3,
         };
         let handler =
-            MockSubscribeUpdateHandler::new(UpdateDraft::Draft14, SUBSCRIPTION, true, Some(filter));
+            MockSubscribeUpdateHandler::new(UpdateDraft::Draft18, SUBSCRIPTION, true, Some(filter));
 
         // Act
         update(&mut updated, SUBSCRIBER_SESSION, &handler);
 
         // Assert
         assert_eq!(updated.control().end_group, Some(4));
-        assert!(!updated.closed_the_session());
-    }
-
-    #[tokio::test]
-    async fn a_draft14_update_moving_the_start_location_back_closes_the_session() {
-        // Arrange
-        let mut updated = subscription_with(starting_at(location(5, 0)));
-        let earlier_start = FilterType::AbsoluteStart {
-            location: location(4, 0),
-        };
-        let handler = MockSubscribeUpdateHandler::new(
-            UpdateDraft::Draft14,
-            SUBSCRIPTION,
-            true,
-            Some(earlier_start),
-        );
-
-        // Act
-        update(&mut updated, SUBSCRIBER_SESSION, &handler);
-
-        // Assert: draft-14 §9.10
-        assert!(updated.closed_the_session());
-        assert_eq!(updated.control().start, Some(location(5, 0)));
-    }
-
-    #[tokio::test]
-    async fn a_draft14_update_moving_the_end_group_out_closes_the_session() {
-        // Arrange
-        let range = FilterType::AbsoluteRange {
-            location: location(0, 0),
-            end_group: 4,
-        };
-        let mut updated = subscription_with(DeliveryControl::new(128, true, &range, None));
-        let handler = MockSubscribeUpdateHandler::new(
-            UpdateDraft::Draft14,
-            SUBSCRIPTION,
-            true,
-            Some(FROM_START),
-        );
-
-        // Act
-        update(&mut updated, SUBSCRIBER_SESSION, &handler);
-
-        // Assert: draft-14 §9.10
-        assert!(updated.closed_the_session());
-        assert_eq!(updated.control().end_group, Some(5));
     }
 
     #[tokio::test]
@@ -467,7 +400,6 @@ mod tests {
         update(&mut updated, SUBSCRIBER_SESSION, &handler);
 
         // Assert: draft-18 §10.9.1
-        assert!(!updated.closed_the_session());
         let control = updated.control();
         assert_eq!(
             (control.start, control.end_group),
@@ -539,7 +471,7 @@ mod tests {
         // Arrange
         let mut updated = subscription_with(delivery_control(true));
         let handler = MockSubscribeUpdateHandler::new(
-            UpdateDraft::Draft14,
+            UpdateDraft::Draft18,
             SUBSCRIPTION,
             false,
             Some(FROM_START),
@@ -572,7 +504,7 @@ mod tests {
         // Arrange
         let mut updated = subscription_with(delivery_control(false));
         let handler = MockSubscribeUpdateHandler::new(
-            UpdateDraft::Draft14,
+            UpdateDraft::Draft18Untold,
             SUBSCRIPTION,
             true,
             Some(FROM_START),
@@ -581,7 +513,7 @@ mod tests {
         // Act
         update(&mut updated, SUBSCRIBER_SESSION, &handler);
 
-        // Assert: draft-14 §9.16.2 joins at the SUBSCRIBE_OK's Largest Location
+        // Assert: draft-18 §5.1, only a Largest Object the subscriber was told moves it
         assert_eq!(*handler.answers.lock().unwrap(), vec![Some(location(3, 1))]);
         assert_eq!(joining_location(&updated), Some(location(1, 0)));
     }

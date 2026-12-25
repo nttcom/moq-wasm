@@ -436,9 +436,7 @@ impl ControlChannel {
     }
 
     fn of(connection: &Connection) -> &Self {
-        let version::ControlChannel::Draft18(channel) = &connection.control else {
-            unreachable!("draft-18 tasks run only on draft-18 connections")
-        };
+        let version::ControlChannel::Draft18(channel) = &connection.control;
         channel
     }
 
@@ -596,6 +594,18 @@ impl ControlChannel {
 
     pub(super) fn release_sent_track(&self, logical_id: RequestId) {
         self.requests().subscriptions.release(logical_id);
+    }
+
+    /// The stream of an open request, for a test that holds its writes back.
+    #[cfg(test)]
+    pub(super) fn request_stream_sender(&self, request_id: RequestId) -> Arc<StreamSender> {
+        let requests = self.requests();
+        let stream = requests
+            .incoming
+            .get(&request_id)
+            .or_else(|| requests.outgoing.get(&request_id))
+            .expect("an open request stream");
+        stream.sender.clone()
     }
 
     #[cfg(test)]
@@ -1039,7 +1049,7 @@ impl ControlChannel {
                 }
                 Ok(())
             }
-            Notification::PublishNamespaceCancel { namespace, .. } => {
+            Notification::PublishNamespaceCancel { namespace } => {
                 let kind = RequestStreamKind::PublishNamespace(namespace);
                 let stream = Self::take_by_kind(&mut self.requests().incoming, &kind);
                 cancel_incoming(self.revision, stream).await
@@ -1055,7 +1065,6 @@ impl ControlChannel {
                 .map_err(encode_error)?;
                 self.control.send(&message).await
             }
-            Notification::MaxRequestId(_) | Notification::RequestsBlocked(_) => Ok(()),
         }
     }
 }
@@ -2425,9 +2434,7 @@ mod tests {
         // Act
         send_raw_stream(
             &server,
-            &Version::Draft18
-                .encode_fetch_header(handler.request_id())
-                .unwrap(),
+            &super::objects::encode_fetch_header(handler.request_id()),
         )
         .await;
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
@@ -3105,11 +3112,7 @@ mod tests {
         // Act
         server
             .publisher()
-            .publish_namespace_cancel(
-                TrackNamespace::from(["ns"]),
-                RequestErrorCode::Unauthorized,
-                "no longer".to_string(),
-            )
+            .publish_namespace_cancel(TrackNamespace::from(["ns"]))
             .await
             .unwrap();
         let ended = within(receiver.receive()).await;
@@ -6825,7 +6828,6 @@ mod tests {
         // Act
         handler
             .ok(
-                0,
                 ContentExists::True { location: largest },
                 TrackProperties::default(),
             )
@@ -7022,11 +7024,7 @@ mod tests {
         // Act
         server
             .publisher()
-            .publish_namespace_cancel(
-                TrackNamespace::from(["live", "room"]),
-                RequestErrorCode::Uninterested,
-                "gone".into(),
-            )
+            .publish_namespace_cancel(TrackNamespace::from(["live", "room"]))
             .await
             .unwrap();
         let answer = within(pending.accepted()).await;

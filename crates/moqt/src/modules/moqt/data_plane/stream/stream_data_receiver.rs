@@ -7,7 +7,7 @@ use crate::modules::moqt::{
     data_plane::{
         immutable_properties,
         object::canonical_object::{Object, SubgroupStart},
-        object_ledger::{CopySource, ObjectLedger, PayloadHasher},
+        object_ledger::{ObjectLedger, PayloadHasher},
         stream::{
             open_subgroups::{OpenSubgroup, OpenSubgroups},
             stream_receiver::StreamReceiveError,
@@ -232,9 +232,8 @@ impl StreamDataReceiver {
         let Some(ledger) = &self.ledger else {
             return Ok(received);
         };
-        let source = CopySource::Subscription(version);
         let checked = match &received {
-            Some(SubgroupPart::Object(object)) => ledger.check(object, source),
+            Some(SubgroupPart::Object(object)) => ledger.check(object),
             Some(SubgroupPart::ObjectStart { object, .. }) => {
                 self.arriving = Some(Box::new((object.clone(), ledger.payload_hasher())));
                 Ok(())
@@ -249,7 +248,7 @@ impl StreamDataReceiver {
                 match self.arriving.take_if(|_| *last) {
                     Some(arrived) => {
                         let (object, hasher) = *arrived;
-                        ledger.check_hashed(&object, hasher, source)
+                        ledger.check_hashed(&object, hasher)
                     }
                     None => Ok(()),
                 }
@@ -322,11 +321,11 @@ mod tests {
         Version,
         modules::{
             moqt::{
-                data_plane::{
-                    object::subgroup::{SubgroupHeader, SubgroupId, SubgroupObject},
-                    object_ledger::ObjectLedger,
+                data_plane::object_ledger::ObjectLedger,
+                version::{
+                    IncomingStream, SubgroupEncoder,
+                    draft18::objects::{SubgroupId, SubgroupObject},
                 },
-                version::{IncomingStream, SubgroupEncoder},
             },
             test_support::{
                 first_subgroup_stream, object_with_extensions, open_raw_subgroup, published_track,
@@ -456,8 +455,8 @@ mod tests {
         };
         let ledger = Arc::new(ObjectLedger::new());
         let (mut receiver, writer) = scripted_receiver(
-            Version::Draft14,
-            vec![subgroup_head_bytes(Version::Draft14, &head, 11)],
+            Version::Draft18,
+            vec![subgroup_head_bytes(Version::Draft18, &head, 11)],
             Some(ledger.clone()),
         )
         .await;
@@ -497,8 +496,8 @@ mod tests {
         };
         assert_eq!(received, expected);
         let (mut duplicate, _) = scripted_receiver(
-            Version::Draft14,
-            vec![subgroup_object_bytes(Version::Draft14, &expected)],
+            Version::Draft18,
+            vec![subgroup_object_bytes(Version::Draft18, &expected)],
             Some(ledger),
         )
         .await;
@@ -647,7 +646,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_unknown_object_status_is_a_protocol_violation() {
-        // Arrange: draft-14 §10.2.1.1 defines no status 0x2
+        // Arrange: draft-18 §11.2.1.1 defines no status 0x2
         let track = published_track("receiver-unknown-status").await;
         let factory = track.client.publisher().create_stream(&track.published);
         let mut sender = open_raw_subgroup(&factory, 0, SubgroupId::None).await;
@@ -739,8 +738,8 @@ mod tests {
         head.extension_headers
             .push_immutable_extension(Bytes::from_static(&[0x0B, 0x00]));
         let (mut receiver, writer) = scripted_receiver(
-            Version::Draft14,
-            vec![subgroup_head_bytes(Version::Draft14, &head, 8)],
+            Version::Draft18,
+            vec![subgroup_head_bytes(Version::Draft18, &head, 8)],
             None,
         )
         .await;
@@ -762,7 +761,7 @@ mod tests {
     #[tokio::test]
     async fn a_malformed_inline_object_stays_failed_on_the_next_receive() {
         // Arrange: the whole object arrives with its head, so its malformed
-        // Immutable Properties are checked on an inline object (draft-14 §11.2)
+        // Immutable Properties are checked on an inline object
         let mut malformed = object_with_extensions();
         malformed.location = Location {
             group_id: 1,
@@ -783,9 +782,9 @@ mod tests {
             ..object_with_extensions()
         };
         let (mut receiver, _) = scripted_receiver(
-            Version::Draft14,
+            Version::Draft18,
             vec![subgroup_objects_bytes(
-                Version::Draft14,
+                Version::Draft18,
                 &[malformed.clone(), later],
             )],
             None,
@@ -833,8 +832,8 @@ mod tests {
             ..object_with_extensions()
         };
         let (mut earlier, _) = scripted_receiver(
-            Version::Draft14,
-            vec![subgroup_object_bytes(Version::Draft14, &first_object)],
+            Version::Draft18,
+            vec![subgroup_object_bytes(Version::Draft18, &first_object)],
             Some(ledger.clone()),
         )
         .await;
@@ -858,9 +857,9 @@ mod tests {
             ..conflict.clone()
         };
         let (mut receiver, _) = scripted_receiver(
-            Version::Draft14,
+            Version::Draft18,
             vec![subgroup_objects_bytes(
-                Version::Draft14,
+                Version::Draft18,
                 &[conflict.clone(), later],
             )],
             Some(ledger),
@@ -883,18 +882,13 @@ mod tests {
 
     #[tokio::test]
     async fn a_reader_error_after_an_object_head_stays_failed() {
-        for version in [Version::Draft14, Version::Draft18] {
+        for version in [Version::Draft18, Version::Draft23] {
             // Arrange: four objects reach Object ID u64::MAX; a fifth object
             // head overflows after the reader consumed it, with its payload
             // still to come on the stream
-            let header = SubgroupHeader::new(1, 0, SubgroupId::None, 0, false, false);
-            let mut head_and_objects = header.encode().unwrap().to_vec();
-            let largest_delta: &[u8] = match version {
-                Version::Draft14 => &[0xff; 8],
-                Version::Draft18 | Version::Draft23 => {
-                    &[0xff, 0x3f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]
-                }
-            };
+            // Type 0x10, Track Alias 1, Group ID 0, Publisher Priority 0
+            let mut head_and_objects = vec![0x10, 0x01, 0x00, 0x00];
+            let largest_delta: &[u8] = &[0xff, 0x3f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff];
             for _ in 0..4 {
                 head_and_objects.extend_from_slice(largest_delta);
                 head_and_objects.extend_from_slice(&[0x01, 0xaa]);

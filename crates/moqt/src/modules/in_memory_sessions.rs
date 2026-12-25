@@ -81,7 +81,7 @@ pub(crate) async fn in_memory_transports<S: MessageSource>(
     version: Version,
     wrap_client_source: impl FnOnce(InMemorySource) -> S,
 ) -> (BoxedConnection, BoxedConnection) {
-    let alpn = application_protocols(&[version]).unwrap().quic_alpns[0];
+    let alpn = application_protocols(&[version]).unwrap().0[0];
     let ((client_sink, client_source), (server_sink, server_source)) = in_memory::link();
     let (client, server) = tokio::join!(
         QmuxConnection::establish(

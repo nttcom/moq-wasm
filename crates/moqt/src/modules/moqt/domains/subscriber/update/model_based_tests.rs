@@ -258,9 +258,7 @@ fn mask_conns(mask: u8) -> BTreeSet<String> {
 }
 
 fn wire_option_from_handler(handler: &SubscribeUpdateHandler) -> Opt {
-    let filter = handler
-        .filter()
-        .expect("a draft-14 update states its range");
+    let filter = handler.filter().expect("the update states its range");
     Opt {
         forward: handler.forward(),
         priority: handler.subscriber_priority(),
@@ -274,7 +272,7 @@ impl Driver {
         let endpoint = Arc::new(ScriptedEndpoint::default());
         let (to_router, connection_events) = session_events::channel();
         let (connection, control_receiver, server_a) = in_memory_connection(
-            Version::Draft14,
+            Version::Draft18,
             |source| source,
             Lineage::first(true),
             to_router,
@@ -884,7 +882,7 @@ impl Driver {
             .unwrap();
         let attempt = self.endpoint.attempt().await;
         let (connection, control_receiver, server_b) = in_memory_connection(
-            Version::Draft14,
+            Version::Draft18,
             |source| source,
             attempt.lineage,
             attempt.to_router,

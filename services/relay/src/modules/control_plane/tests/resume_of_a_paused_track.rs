@@ -914,25 +914,6 @@ async fn a_publisher_leaving_ends_the_wait_of_an_update() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_draft14_update_resuming_a_paused_track_does_not_wait() {
-    // Arrange
-    let relay = RunningSessionWorkers::start();
-    let paused = paused_viewer(&relay).await;
-
-    // Act
-    let told = paused.viewer.update(MockSubscribeUpdateHandler::new(
-        UpdateDraft::Draft14,
-        paused.request_id,
-        true,
-        None,
-    ));
-    settle().await;
-
-    // Assert
-    assert_eq!(answered(&told).len(), 1);
-}
-
-#[tokio::test(start_paused = true)]
 async fn an_update_answered_too_late_after_the_wait_ends_the_subscription() {
     // Arrange
     let relay = RunningSessionWorkers::start();

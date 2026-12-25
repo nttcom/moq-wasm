@@ -105,6 +105,7 @@ impl TrackProperties {
         self.varint(OBJECT_DELIVERY_TIMEOUT)
     }
 
+    #[cfg(test)]
     pub(crate) fn set_delivery_timeout(&mut self, milliseconds: Option<u64>) {
         self.set_varint(OBJECT_DELIVERY_TIMEOUT, milliseconds);
     }
@@ -119,6 +120,7 @@ impl TrackProperties {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn set_group_order(&mut self, group_order: Option<GroupOrder>) {
         let value = group_order
             .filter(|order| *order != GroupOrder::Publisher)

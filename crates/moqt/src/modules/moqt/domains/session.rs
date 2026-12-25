@@ -491,7 +491,7 @@ mod tests {
                 .await
                 .unwrap();
             let code = match version {
-                Version::Draft14 | Version::Draft18 => 0x3,
+                Version::Draft18 => 0x3,
                 Version::Draft23 => 0x303,
             };
             assert_eq!(close.code, Some(code), "{version:?}");
@@ -516,7 +516,7 @@ mod tests {
                 .await
                 .unwrap();
             let code = match version {
-                Version::Draft14 | Version::Draft18 => 0x3,
+                Version::Draft18 => 0x3,
                 Version::Draft23 => 0x304,
             };
             assert_eq!(close.code, Some(code), "{version:?}");

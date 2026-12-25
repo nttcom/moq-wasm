@@ -732,13 +732,16 @@ mod tests {
                 .collect();
             let mut contents = BytesMut::new();
             put_key_value_pairs(&mut contents, &immutable).unwrap();
-            std::iter::once(KeyValuePair::odd(IMMUTABLE_PROPERTIES, contents.freeze()))
-                .chain(
-                    listed
-                        .iter()
-                        .map(|(key, value)| KeyValuePair::even(*key, *value)),
-                )
-                .collect()
+            std::iter::once(KeyValuePair {
+                key: IMMUTABLE_PROPERTIES,
+                value: VariantType::Odd(contents.freeze()),
+            })
+            .chain(
+                listed
+                    .iter()
+                    .map(|(key, value)| KeyValuePair::even(*key, *value)),
+            )
+            .collect()
         }
 
         /// §3.3.2 as written: SetID=0 OR ... OR SetID=255, each the AND of

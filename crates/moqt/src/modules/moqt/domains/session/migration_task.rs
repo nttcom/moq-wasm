@@ -512,11 +512,9 @@ fn forward_from(session: &SessionContext, connection: &Arc<Connection>, event: S
 }
 
 /// Whether an UNSUBSCRIBE of this side's PUBLISH waits for the move under way
-/// to end. Draft-14 holds none: the track stays reachable by SUBSCRIBE through
-/// its announced namespace.
+/// to end.
 fn holds_unsubscribe(connection: &Connection, handler: &UnsubscribeHandler) -> bool {
-    connection.control.version() != Version::Draft14
-        && connection.control.wrote_request_id(handler.subscribe_id())
+    connection.control.wrote_request_id(handler.subscribe_id())
 }
 
 fn unsubscribed(
@@ -756,13 +754,11 @@ async fn migrate(
         let carried = migrating.get_mut().expect("carried requests poisoned");
         let moved_from = session.connection();
         // A SUBSCRIBE_TRACKS whose Range Filters the new server does not take
-        // is not sent without them. Draft-14 sends none to begin with.
+        // is not sent without them.
         let dropped: Vec<LogicalId> = carried
             .namespaces
             .iter()
-            .filter(|(_, (_, _, option))| {
-                !option.range_filters.is_empty() && connection.control.version() != Version::Draft14
-            })
+            .filter(|(_, (_, _, option))| !option.range_filters.is_empty())
             .filter_map(|(request_id, (namespace, _, option))| {
                 let error = connection
                     .control
@@ -1357,10 +1353,9 @@ mod tests {
             },
             test_support::{
                 DISCONNECT_TIMEOUT, DRAFTS, HANDSHAKE_TIMEOUT, accept_namespace, accept_publish,
-                client_with_config, connect_in_memory, connected_sessions_following_go_away,
-                connection_wrapper::ConnectionWrapper, data_receiver, datagram_object,
+                client_with_config, connect_in_memory, connection_wrapper::ConnectionWrapper,
                 in_memory_connection, in_memory_transports, live_filter, location,
-                native_client_with_config, next_datagram, next_event, next_subgroup, open_subgroup,
+                native_client_with_config, next_event, open_subgroup,
                 scripted_endpoint::ScriptedEndpoint, self_signed_server_config, send_payload,
                 send_without_waiting, sent_update, slow_udp_path, spawn_native_server,
                 spawn_native_server_handshake, spawn_native_server_handshake_offering,
@@ -1368,10 +1363,10 @@ mod tests {
                 subscribed_track_reader, within,
             },
         },
-        namespace::{NamespaceInterest, PublishNamespaceHandler, SubscribeNamespaceHandler},
+        namespace::{NamespaceInterest, PublishNamespaceHandler},
         object::{
             ContentExists, ExtensionHeaders, ForwardingPreference, Location, MalformedTrackError,
-            Object, ObjectStatus, StreamDataSenderFactory, StreamReceiveError, TrackData,
+            Object, ObjectStatus, StreamDataSenderFactory, StreamReceiveError,
         },
         publish::{
             GroupBoundary, OriginalPublisher, OutgoingObject, PublishDoneCode, PublishHandler,
@@ -1474,12 +1469,12 @@ mod tests {
         }
     }
 
-    const DRAFT18_TO_DRAFT14: Hop = Hop {
+    const DRAFT18_TO_DRAFT23: Hop = Hop {
         from: Version::Draft18,
-        to: Version::Draft14,
+        to: Version::Draft23,
     };
-    const DRAFT14_TO_DRAFT18: Hop = Hop {
-        from: Version::Draft14,
+    const DRAFT23_TO_DRAFT18: Hop = Hop {
+        from: Version::Draft23,
         to: Version::Draft18,
     };
 
@@ -1667,16 +1662,6 @@ mod tests {
     const START_ON_B: FilterType = FilterType::AbsoluteStart {
         location: location(6, 0),
     };
-
-    #[tokio::test]
-    async fn a_draft14_update_after_go_away_repeats_the_start_the_new_server_resolved() {
-        // Act
-        let filter =
-            filter_of_an_update_after_go_away("migration-update-14", Version::Draft14).await;
-
-        // Assert: draft-14 §9.10 forbids moving the Start Location back
-        assert_eq!(filter, Some(START_ON_B));
-    }
 
     #[tokio::test]
     async fn a_draft18_update_after_go_away_repeats_the_start_the_new_server_resolved() {
@@ -2066,89 +2051,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn go_away_from_a_draft18_server_moves_a_subscription_to_a_draft14_server() {
+    async fn go_away_from_a_draft18_server_moves_a_subscription_to_a_draft23_server() {
         assert_moves_a_subscription_at_a_group_boundary(
-            "session-migration-18-14",
-            DRAFT18_TO_DRAFT14,
+            "session-migration-18-23",
+            DRAFT18_TO_DRAFT23,
         )
         .await;
     }
 
     #[tokio::test]
-    async fn go_away_from_a_draft14_server_moves_a_subscription_to_a_draft18_server() {
+    async fn go_away_from_a_draft23_server_moves_a_subscription_to_a_draft18_server() {
         assert_moves_a_subscription_at_a_group_boundary(
-            "session-migration-14-18",
-            DRAFT14_TO_DRAFT18,
+            "session-migration-23-18",
+            DRAFT23_TO_DRAFT18,
         )
         .await;
-    }
-
-    #[tokio::test]
-    async fn a_subscription_moved_to_a_draft18_server_takes_a_datagram_after_a_subgroup() {
-        // Arrange
-        let Migration {
-            client,
-            server_a,
-            server_b,
-        } = Migration::connect("migration-mixed-14-18", DRAFT14_TO_DRAFT18).await;
-        let (subscription, sender_a, _) = subscribe(&client, &server_a).await;
-        let mut group_1_a = open_subgroup(&sender_a, 1).await;
-        send_payload(&mut group_1_a, b"a1-0").await;
-        let mut receiver = data_receiver(&client, &subscription).await;
-        next_subgroup(&mut receiver).await;
-        let server_b = server_b.named_by(&server_a).await;
-        let (_, _, served_b) = serve_subscribe(&server_b).await;
-        let mut object = datagram_object();
-        object.location.group_id = 2;
-
-        // Act
-        server_b
-            .publisher()
-            .create_datagram(&served_b)
-            .send_object(&object)
-            .await
-            .unwrap();
-        let received = within(receiver.next()).await;
-
-        // Assert: draft-18 §11 lets a track mix subgroup streams and datagrams, which draft-14 §10 forbids
-        assert!(
-            matches!(&received, Ok(Some(TrackData::Datagram(datagram))) if datagram.location.group_id == 2),
-            "got {received:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_subscription_moved_to_a_draft14_server_takes_a_subgroup_after_a_datagram() {
-        // Arrange
-        let Migration {
-            client,
-            server_a,
-            server_b,
-        } = Migration::connect("migration-mixed-18-14", DRAFT18_TO_DRAFT14).await;
-        let (subscription, _, served_a) = subscribe(&client, &server_a).await;
-        let mut object = datagram_object();
-        object.location.group_id = 1;
-        server_a
-            .publisher()
-            .create_datagram(&served_a)
-            .send_object(&object)
-            .await
-            .unwrap();
-        let mut receiver = data_receiver(&client, &subscription).await;
-        next_datagram(&mut receiver).await;
-        let server_b = server_b.named_by(&server_a).await;
-        let (sender_b, _, _) = serve_subscribe(&server_b).await;
-
-        // Act
-        let mut group_2_b = open_subgroup(&sender_b, 2).await;
-        send_payload(&mut group_2_b, b"b2-0").await;
-        let received = within(receiver.next()).await;
-
-        // Assert: draft-14 §10 forbids the mix only within a draft-14 connection
-        assert!(
-            matches!(&received, Ok(Some(TrackData::Subgroup(stream))) if stream.group_id() == 2),
-            "got {received:?}"
-        );
     }
 
     #[tokio::test]
@@ -2156,7 +2073,7 @@ mod tests {
         // Arrange
         let (port_a, accept_a) = spawn_native_server("session-migration-range-a");
         let (port_b, accept_b) = spawn_native_server("session-migration-range-b");
-        let client = connect(port_a, Version::Draft14).await;
+        let client = connect(port_a, Version::Draft18).await;
         let server_a = accept_a.await.unwrap();
         let (subscription, sender_a, _) =
             subscribe_with(&client, &server_a, absolute_range(1, 3)).await;
@@ -2188,18 +2105,21 @@ mod tests {
         // Arrange
         let (port_a, accept_a) = spawn_native_server("session-migration-update-a");
         let (port_b, accept_b) = spawn_native_server("session-migration-update-b");
-        let client = connect(port_a, Version::Draft14).await;
+        let client = connect(port_a, Version::Draft18).await;
         let server_a = accept_a.await.unwrap();
         let (subscription, sender_a, _) = subscribe(&client, &server_a).await;
         let mut group_1_a = open_subgroup(&sender_a, 1).await;
         send_payload(&mut group_1_a, b"a1-0").await;
         let mut reader = subscribed_track_reader(&client, &subscription).await;
         assert_eq!(next_payload(&mut reader).await, payload(1, b"a1-0"));
-        client
-            .subscriber()
-            .end_before_group(&subscription, 4)
-            .await
-            .unwrap();
+        let subscriber = client.subscriber();
+        let (updated, ()) = tokio::join!(subscriber.end_before_group(&subscription, 4), async {
+            let SessionEvent::SubscribeUpdate(handler) = next_event(&server_a).await else {
+                panic!("expected REQUEST_UPDATE");
+            };
+            handler.ok(None);
+        });
+        updated.unwrap();
 
         // Act
         server_a
@@ -2224,7 +2144,7 @@ mod tests {
         // Arrange
         let (port_a, accept_a) = spawn_native_server("session-migration-range-end-a");
         let (port_b, accept_b) = spawn_native_server("session-migration-range-end-b");
-        let client = connect(port_a, Version::Draft14).await;
+        let client = connect(port_a, Version::Draft18).await;
         let server_a = accept_a.await.unwrap();
         let (subscription, sender_a, _) =
             subscribe_with(&client, &server_a, absolute_range(1, 1)).await;
@@ -2696,19 +2616,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn go_away_from_a_draft18_server_subscribes_the_namespaces_again_on_a_draft14_server() {
+    async fn go_away_from_a_draft18_server_subscribes_the_namespaces_again_on_a_draft23_server() {
         assert_subscribes_the_namespaces_again(
-            "session-migration-namespace-18-14",
-            DRAFT18_TO_DRAFT14,
+            "session-migration-namespace-18-23",
+            DRAFT18_TO_DRAFT23,
         )
         .await;
     }
 
     #[tokio::test]
-    async fn go_away_from_a_draft14_server_subscribes_the_namespaces_again_on_a_draft18_server() {
+    async fn go_away_from_a_draft23_server_subscribes_the_namespaces_again_on_a_draft18_server() {
         assert_subscribes_the_namespaces_again(
-            "session-migration-namespace-14-18",
-            DRAFT14_TO_DRAFT18,
+            "session-migration-namespace-23-18",
+            DRAFT23_TO_DRAFT18,
         )
         .await;
     }
@@ -2902,20 +2822,15 @@ mod tests {
         // Arrange: "room" is subscribed before "lobby", so a renewed "room" would reach server B first
         let (port_a, accept_a) = spawn_native_server("session-migration-unsubscribed-a");
         let (port_b, accept_b) = spawn_native_server("session-migration-unsubscribed-b");
-        let client = connect(port_a, Version::Draft14).await;
+        let client = connect(port_a, Version::Draft18).await;
         let server_a = accept_a.await.unwrap();
-        subscribe_namespace_accepted(
-            &client,
-            &server_a,
-            &["room"],
-            NamespaceInterest::NamespacesAndTracks,
-        )
-        .await;
+        subscribe_namespace_accepted(&client, &server_a, &["room"], NamespaceInterest::Namespaces)
+            .await;
         subscribe_namespace_accepted(
             &client,
             &server_a,
             &["lobby"],
-            NamespaceInterest::NamespacesAndTracks,
+            NamespaceInterest::Namespaces,
         )
         .await;
         client
@@ -3048,18 +2963,16 @@ mod tests {
                 TrackNamespace::from(["room"]),
                 "{version:?}"
             );
-            if version != Version::Draft14 {
-                let announced = server_b
-                    .publisher()
-                    .begin_publish_subscribed_namespace(TrackNamespace::from(["room", "alice"]))
-                    .await;
+            let announced = server_b
+                .publisher()
+                .begin_publish_subscribed_namespace(TrackNamespace::from(["room", "alice"]))
+                .await;
 
-                // Assert: B has no subscription left to announce to
-                assert!(
-                    matches!(announced, Err(RequestFailure::NoNamespaceSubscription)),
-                    "{version:?}: B still announced to a withdrawn subscription"
-                );
-            }
+            // Assert: B has no subscription left to announce to
+            assert!(
+                matches!(announced, Err(RequestFailure::NoNamespaceSubscription)),
+                "{version:?}: B still announced to a withdrawn subscription"
+            );
         }
     }
 
@@ -3213,18 +3126,16 @@ mod tests {
                 TrackNamespace::from(["room"]),
                 "{version:?}"
             );
-            if version != Version::Draft14 {
-                let announced = server_b
-                    .publisher()
-                    .begin_publish_subscribed_namespace(TrackNamespace::from(["room", "alice"]))
-                    .await;
+            let announced = server_b
+                .publisher()
+                .begin_publish_subscribed_namespace(TrackNamespace::from(["room", "alice"]))
+                .await;
 
-                // Assert: B has no migrated subscription left to announce to
-                assert!(
-                    matches!(announced, Err(RequestFailure::NoNamespaceSubscription)),
-                    "{version:?}: B still announced to a withdrawn subscription"
-                );
-            }
+            // Assert: B has no migrated subscription left to announce to
+            assert!(
+                matches!(announced, Err(RequestFailure::NoNamespaceSubscription)),
+                "{version:?}: B still announced to a withdrawn subscription"
+            );
         }
     }
 
@@ -3262,27 +3173,13 @@ mod tests {
             let result = within(subscribed).await.unwrap();
             let event = tokio::time::timeout(NO_EVENT_TIMEOUT, server_a.receive_event()).await;
 
-            // Assert: the caller sees refusal; draft-14 gets the withdrawal by prefix,
-            // draft-18 finds no stream left to withdraw
+            // Assert: the caller sees refusal, and A finds no stream left to
+            // withdraw
             assert!(
                 matches!(result, Err(RequestFailure::Rejected { .. })),
                 "{version:?}: {result:?}"
             );
-            match version {
-                Version::Draft14 => {
-                    let Ok(Ok(SessionEvent::UnsubscribeNamespace(withdrawn))) = event else {
-                        panic!("{version:?}: expected UNSUBSCRIBE_NAMESPACE on A, got {event:?}");
-                    };
-                    assert_eq!(
-                        withdrawn.track_namespace_prefix,
-                        TrackNamespace::from(["room"]),
-                        "{version:?}"
-                    );
-                }
-                Version::Draft18 | Version::Draft23 => {
-                    assert!(event.is_err(), "{version:?}: A got {event:?}")
-                }
-            }
+            assert!(event.is_err(), "{version:?}: A got {event:?}");
         }
     }
 
@@ -3395,131 +3292,6 @@ mod tests {
         );
         assert_eq!(resubscribed.interest, NamespaceInterest::Namespaces);
         assert!(after.is_err(), "B got {after:?}");
-    }
-
-    #[tokio::test]
-    async fn rejecting_tracks_of_a_draft18_namespace_subscription_keeps_its_namespaces_on_a_draft14_server()
-     {
-        // Arrange: S1 asks for namespaces and S2 for tracks on draft-18 A; one merged request runs on draft-14 B
-        let Migration {
-            client,
-            server_a,
-            server_b,
-        } = Migration::connect(
-            "session-migration-refused-merged-interest",
-            DRAFT18_TO_DRAFT14,
-        )
-        .await;
-        let subscriber = client.subscriber();
-        let (s1, ()) = tokio::join!(
-            subscriber.subscribe_namespace(
-                TrackNamespace::from(["room"]),
-                NamespaceInterest::Namespaces,
-            ),
-            async {
-                let SessionEvent::SubscribeNameSpace(handler) = next_event(&server_a).await else {
-                    panic!("expected S1 SUBSCRIBE_NAMESPACE on A");
-                };
-                handler.ok().await.unwrap();
-            }
-        );
-        s1.unwrap();
-        let s2 = tokio::spawn({
-            let subscriber = client.subscriber();
-            async move {
-                subscriber
-                    .subscribe_namespace(TrackNamespace::from(["room"]), NamespaceInterest::Tracks)
-                    .await
-            }
-        });
-        let SessionEvent::SubscribeNameSpace(s2_a) = next_event(&server_a).await else {
-            panic!("expected S2 SUBSCRIBE_TRACKS on A");
-        };
-        let _kept = keep_old_connection_live(&server_a, &client).await;
-        let server_b = server_b.named_by(&server_a).await;
-        let SessionEvent::SubscribeNameSpace(merged_b) = next_event(&server_b).await else {
-            panic!("expected merged SUBSCRIBE_NAMESPACE on B");
-        };
-        merged_b.ok().await.unwrap();
-        within(client.moved_past(0)).await;
-
-        // Act: A rejects S2's tracks while S1's namespaces record remains
-        s2_a.error(RequestErrorCode::Unauthorized, "not here".into())
-            .await
-            .unwrap();
-        let result = within(s2).await.unwrap();
-        let on_b = tokio::time::timeout(NO_EVENT_TIMEOUT, server_b.receive_event()).await;
-
-        // Assert: S2 fails, but B keeps S1's merged subscription and announces through it
-        assert!(
-            matches!(result, Err(RequestFailure::Rejected { .. })),
-            "{result:?}"
-        );
-        assert!(on_b.is_err(), "B got {on_b:?}");
-        let namespace = TrackNamespace::from(["room", "alice"]);
-        announce_namespace(&client, &server_b, &namespace).await;
-    }
-
-    #[tokio::test]
-    async fn rejecting_an_overlapping_draft14_namespace_subscription_keeps_the_older_one() {
-        // Arrange: S1 covers namespaces and tracks on A; S2 asks for namespaces and is pending
-        let Migration {
-            client,
-            server_a,
-            server_b,
-        } = Migration::connect(
-            "session-migration-refused-draft14-overlap",
-            Hop::within(Version::Draft14),
-        )
-        .await;
-        subscribe_namespace_accepted(
-            &client,
-            &server_a,
-            &["room"],
-            NamespaceInterest::NamespacesAndTracks,
-        )
-        .await;
-        let s2 = tokio::spawn({
-            let subscriber = client.subscriber();
-            async move {
-                subscriber
-                    .subscribe_namespace(
-                        TrackNamespace::from(["room"]),
-                        NamespaceInterest::Namespaces,
-                    )
-                    .await
-            }
-        });
-        let SessionEvent::SubscribeNameSpace(s2_a) = next_event(&server_a).await else {
-            panic!("expected S2 SUBSCRIBE_NAMESPACE on A");
-        };
-        let _kept = keep_old_connection_live(&server_a, &client).await;
-        let server_b = server_b.named_by(&server_a).await;
-        let SessionEvent::SubscribeNameSpace(merged_b) = next_event(&server_b).await else {
-            panic!("expected merged SUBSCRIBE_NAMESPACE on B");
-        };
-        merged_b.ok().await.unwrap();
-        within(client.moved_past(0)).await;
-
-        // Act: A rejects S2 with NAMESPACE_PREFIX_OVERLAP
-        s2_a.error(RequestErrorCode::NamespacePrefixOverlap, "overlap".into())
-            .await
-            .unwrap();
-        let result = within(s2).await.unwrap();
-        let (on_a, on_b) = tokio::join!(
-            tokio::time::timeout(NO_EVENT_TIMEOUT, server_a.receive_event()),
-            tokio::time::timeout(NO_EVENT_TIMEOUT, server_b.receive_event()),
-        );
-
-        // Assert: S2 fails and neither connection receives a prefix withdrawal
-        assert!(
-            matches!(result, Err(RequestFailure::Rejected { .. })),
-            "{result:?}"
-        );
-        assert!(on_a.is_err(), "A got {on_a:?}");
-        assert!(on_b.is_err(), "B got {on_b:?}");
-        let namespace = TrackNamespace::from(["room", "alice"]);
-        announce_namespace(&client, &server_b, &namespace).await;
     }
 
     /// A change to the server's namespace subscription, as a withdrawal race
@@ -3637,12 +3409,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_namespace_subscription_sent_while_its_prefix_is_unsubscribed_stays_subscribed() {
-        // Arrange: draft-14 withdraws by prefix; unsubscribing S0's "room" stops before its write
+        // Arrange: unsubscribing S0's "room" stops before its write
         let Migration {
             client, server_a, ..
         } = Migration::connect(
             "session-migration-unsubscribe-race",
-            Hop::within(Version::Draft14),
+            Hop::within(Version::Draft18),
         )
         .await;
         subscribe_namespace_accepted(&client, &server_a, &["room"], NamespaceInterest::Namespaces)
@@ -3670,78 +3442,14 @@ mod tests {
         );
     }
 
-    /// Subscribes "room" as S0 and lets it time out unanswered on `server`,
-    /// which then sees S0's withdrawal. Returns S0's handler, to answer late.
-    async fn time_out_room(client: &Session, server: &Session) -> SubscribeNamespaceHandler {
-        let s0 = spawn_subscribe_room(client);
-        let SessionEvent::SubscribeNameSpace(unanswered) = next_event(server).await else {
-            panic!("expected S0 SUBSCRIBE_NAMESPACE");
-        };
-        tokio::time::pause();
-        let s0_result = s0.await.unwrap();
-        tokio::time::resume();
-        assert!(
-            matches!(s0_result, Err(RequestFailure::Timeout)),
-            "S0 got {s0_result:?}"
-        );
-        let SessionEvent::UnsubscribeNamespace(_) = next_event(server).await else {
-            panic!("expected S0's UNSUBSCRIBE_NAMESPACE");
-        };
-        unanswered
-    }
-
-    #[tokio::test]
-    async fn a_draft14_late_namespace_ok_keeps_a_subscription_sent_after_its_timeout() {
-        // Arrange: S0 times out on the server and is withdrawn, then S1 subscribes "room" and is accepted
-        let (client, server) =
-            connected_sessions_following_go_away("late-namespace-ok", Version::Draft14).await;
-        let late = time_out_room(&client, &server).await;
-        subscribe_namespace_accepted(&client, &server, &["room"], NamespaceInterest::Namespaces)
-            .await;
-
-        // Act: the server answers S0 late
-        late.ok().await.unwrap();
-        let withdrawn = tokio::time::timeout(NO_EVENT_TIMEOUT, next_event(&server)).await;
-
-        // Assert: draft-14 withdraws by prefix, so no UNSUBSCRIBE_NAMESPACE may follow
-        assert!(
-            withdrawn.is_err(),
-            "S0's late OK ended S1's subscription on the server: {withdrawn:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_namespace_subscription_sent_while_a_late_namespace_ok_is_withdrawn_stays_subscribed()
-    {
-        // Arrange: S0 times out on the server; withdrawing its late OK stops before its write
-        let (client, server) =
-            connected_sessions_following_go_away("late-namespace-ok-race", Version::Draft14).await;
-        let late = time_out_room(&client, &server).await;
-        client.context().namespace_withdraw_steps.hold();
-        let answering = tokio::spawn(async move { late.ok().await });
-
-        // Act: S1 subscribes "room" while the withdrawal waits, then the withdrawal goes on
-        let (answered, s1_result, changes) =
-            subscribe_while_withdrawal_waits(&client, &server, answering).await;
-
-        // Assert: S1 succeeds, and the server keeps S1's subscription
-        assert!(answered.is_ok(), "{answered:?}");
-        assert!(s1_result.is_ok(), "S1 got {s1_result:?}");
-        assert!(
-            !withdrawn_after_subscribed(&changes),
-            "S0's late OK ended S1's subscription on the server: {changes:?}"
-        );
-    }
-
     #[tokio::test(start_paused = true)]
-    async fn a_draft14_namespace_unanswered_on_the_retired_connection_fails_at_once_and_stays_announced()
-     {
+    async fn a_namespace_unanswered_on_the_retired_connection_fails_at_once_and_stays_announced() {
         // Arrange: connection 0 leaves "room" unanswered, and GOAWAY moves it to connection 1, which accepts it
         const URL: &str = "moqt://localhost";
         let endpoint = Arc::new(ScriptedEndpoint::default());
         let (to_router, connection_events) = session_events::channel();
         let (connection, control_receiver, server_a) = in_memory_connection(
-            Version::Draft14,
+            Version::Draft18,
             |inner| inner,
             Lineage::first(true),
             to_router,
@@ -3774,7 +3482,7 @@ mod tests {
         server_a.go_away(URL.to_string()).await.unwrap();
         let attempt = endpoint.attempt().await;
         let (connection, control_receiver, server_b) = in_memory_connection(
-            Version::Draft14,
+            Version::Draft18,
             |inner| inner,
             attempt.lineage,
             attempt.to_router,
@@ -4138,11 +3846,11 @@ mod tests {
             within(client.moved_past(0)).await;
 
             // Act
-            within(server_b.publisher().publish_namespace_cancel(
-                TrackNamespace::from(["room"]),
-                RequestErrorCode::Uninterested,
-                "gone".into(),
-            ))
+            within(
+                server_b
+                    .publisher()
+                    .publish_namespace_cancel(TrackNamespace::from(["room"])),
+            )
             .await
             .unwrap();
             let event = next_event(&client).await;
@@ -4174,7 +3882,7 @@ mod tests {
 
     #[tokio::test]
     async fn ending_one_of_two_carried_announcements_of_a_namespace_keeps_the_other() {
-        // Arrange: draft-14 cancels by namespace, so only draft-18 ends one request
+        // Arrange
         let Migration {
             client,
             server_a,
@@ -4199,11 +3907,11 @@ mod tests {
         within(client.moved_past(0)).await;
 
         // Act: ends the request stream of one of the two
-        within(server_b.publisher().publish_namespace_cancel(
-            TrackNamespace::from(["room"]),
-            RequestErrorCode::Uninterested,
-            "gone".into(),
-        ))
+        within(
+            server_b
+                .publisher()
+                .publish_namespace_cancel(TrackNamespace::from(["room"])),
+        )
         .await
         .unwrap();
         let event = next_event(&client).await;
@@ -4308,13 +4016,11 @@ mod tests {
                 .unwrap();
             assert!(within(answered).await.unwrap().is_err());
 
-            // Assert: only request streams can withdraw the first from B
-            if version != Version::Draft14 {
-                let SessionEvent::PublishNamespaceDone(done) = next_event(&server_b).await else {
-                    panic!("expected PUBLISH_NAMESPACE_DONE on B");
-                };
-                assert_eq!(done.request_id, Some(first_on_b.request_id()));
-            }
+            // Assert: the first is withdrawn from B
+            let SessionEvent::PublishNamespaceDone(done) = next_event(&server_b).await else {
+                panic!("expected PUBLISH_NAMESPACE_DONE on B");
+            };
+            assert_eq!(done.request_id, Some(first_on_b.request_id()));
             let after = tokio::time::timeout(NO_EVENT_TIMEOUT, server_b.receive_event()).await;
             assert!(after.is_err(), "{version:?}: B got {after:?}");
             assert!(client.publishes_namespace(&TrackNamespace::from(["room"])));
@@ -4375,11 +4081,11 @@ mod tests {
             within(pending.accepted()).await.unwrap();
 
             // Act
-            within(server_b.publisher().publish_namespace_cancel(
-                TrackNamespace::from(["room"]),
-                RequestErrorCode::Uninterested,
-                "gone".into(),
-            ))
+            within(
+                server_b
+                    .publisher()
+                    .publish_namespace_cancel(TrackNamespace::from(["room"])),
+            )
             .await
             .unwrap();
             let event = next_event(&client).await;
@@ -4534,13 +4240,6 @@ mod tests {
         }
     }
 
-    /// The drafts whose peer answers an update.
-    fn answering_drafts() -> impl Iterator<Item = Version> {
-        DRAFTS
-            .into_iter()
-            .filter(|version| *version != Version::Draft14)
-    }
-
     /// Moves a subscription from `a` to `b` while `a` still sends a subgroup,
     /// which keeps the previous connection open.
     async fn moved_while_a_sends(
@@ -4568,7 +4267,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_update_does_not_wait_for_the_previous_server() {
-        for version in answering_drafts() {
+        for version in DRAFTS {
             // Arrange
             let name = format!("migration-update-previous-{version:?}");
             let (client, server_a, server_b, subscription, _kept) = moved_while_a_sends(
@@ -4628,7 +4327,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_pending_update_answer_keeps_no_dropped_session_open() {
-        for version in answering_drafts() {
+        for version in DRAFTS {
             // Arrange: the answer of an update is waited for elsewhere
             let (port, accept) =
                 spawn_server(&format!("migration-update-dropped-{version:?}"), version);
@@ -4654,7 +4353,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_update_to_a_server_that_closes_before_the_move_commits_succeeds() {
-        for version in answering_drafts() {
+        for version in DRAFTS {
             // Arrange
             let name = format!("migration-update-closed-{version:?}");
             let (port_a, accept_a) = spawn_server(&format!("{name}-a"), version);
@@ -4691,7 +4390,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_update_cut_off_by_a_lost_connection_succeeds_once_the_session_reconnects() {
-        for version in answering_drafts() {
+        for version in DRAFTS {
             // Arrange
             let (port, mut sessions, _accept) = spawn_reconnectable_server_for(
                 &format!("migration-update-lost-{version:?}"),
@@ -4748,7 +4447,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_update_cut_off_by_a_second_move_the_next_server_refuses_succeeds() {
-        for version in answering_drafts() {
+        for version in DRAFTS {
             // Arrange: A still sends a subgroup, so it outlives the first move,
             // and B sends one of another track, so it outlives the second
             let name = format!("migration-update-refused-{version:?}");
@@ -4841,7 +4540,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_new_group_request_the_previous_connection_takes_no_longer_succeeds() {
-        for version in answering_drafts() {
+        for version in DRAFTS {
             // Arrange: both servers publish a track with DYNAMIC_GROUPS
             let Migration {
                 client,
@@ -4902,7 +4601,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn an_update_cut_off_by_a_close_one_poll_does_not_see_waits_for_the_move() {
-        for version in answering_drafts() {
+        for version in DRAFTS {
             // Arrange
             let (client, server_a, endpoint) = in_memory_migration_over(version, |transport| {
                 Box::new(ClosedOnASecondPoll(transport))
@@ -4936,7 +4635,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_update_only_the_previous_server_got_fails_when_it_closes() {
-        for version in answering_drafts() {
+        for version in DRAFTS {
             // Arrange: B ends the subscription while A, still sending, is open
             let name = format!("migration-update-ended-{version:?}");
             let (port_a, accept_a) = spawn_server(&format!("{name}-a"), version);
@@ -5215,14 +4914,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn go_away_from_a_draft18_server_publishes_on_a_draft14_server() {
-        assert_publishes_on_the_new_server("session-migration-publish-18-14", DRAFT18_TO_DRAFT14)
+    async fn go_away_from_a_draft18_server_publishes_on_a_draft23_server() {
+        assert_publishes_on_the_new_server("session-migration-publish-18-23", DRAFT18_TO_DRAFT23)
             .await;
     }
 
     #[tokio::test]
-    async fn go_away_from_a_draft14_server_publishes_on_a_draft18_server() {
-        assert_publishes_on_the_new_server("session-migration-publish-14-18", DRAFT14_TO_DRAFT18)
+    async fn go_away_from_a_draft23_server_publishes_on_a_draft18_server() {
+        assert_publishes_on_the_new_server("session-migration-publish-23-18", DRAFT23_TO_DRAFT18)
             .await;
     }
 
@@ -5964,18 +5663,12 @@ mod tests {
                     false => y = Some(handler),
                 }
             }
+            let _x = x;
             end_on_old_server(&client, &server_a, &served_x, 0).await;
 
-            // Act: draft-18 and later reset the request; draft-14 has B answer it first
-            if version != Version::Draft14 {
-                let event = next_event(&server_b).await;
-                assert!(matches!(event, SessionEvent::Unsubscribe(_)), "{event:?}");
-            } else {
-                x.unwrap()
-                    .error(RequestErrorCode::TrackDoesNotExist, String::new())
-                    .await
-                    .unwrap();
-            }
+            // Act: the request is reset
+            let event = next_event(&server_b).await;
+            assert!(matches!(event, SessionEvent::Unsubscribe(_)), "{event:?}");
 
             // Assert: B may PUBLISH `x` while the move still waits for `y`
             publish_reaches_application(&server_b, &client, version, "x").await;
@@ -6392,7 +6085,7 @@ mod tests {
             server_b,
         } = Migration::connect(
             "migration-refused-then-served",
-            Hop::within(Version::Draft14),
+            Hop::within(Version::Draft18),
         )
         .await;
         let (subscription, sender_a, _) = subscribe(&client, &server_a).await;
@@ -6428,7 +6121,7 @@ mod tests {
             client,
             server_a,
             server_b,
-        } = Migration::connect("migration-refused-stays", Hop::within(Version::Draft14)).await;
+        } = Migration::connect("migration-refused-stays", Hop::within(Version::Draft18)).await;
         let (subscription, _, _) = subscribe(&client, &server_a).await;
         let mut reader = subscribed_track_reader(&client, &subscription).await;
         let server_b = server_b.named_by(&server_a).await;
@@ -6657,13 +6350,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_fetch_cut_off_by_a_draft18_server_continues_on_a_draft14_server() {
-        assert_continues_a_cut_off_fetch("session-migration-fetch-18-14", DRAFT18_TO_DRAFT14).await;
+    async fn a_fetch_cut_off_by_a_draft18_server_continues_on_a_draft23_server() {
+        assert_continues_a_cut_off_fetch("session-migration-fetch-18-23", DRAFT18_TO_DRAFT23).await;
     }
 
     #[tokio::test]
-    async fn a_fetch_cut_off_by_a_draft14_server_continues_on_a_draft18_server() {
-        assert_continues_a_cut_off_fetch("session-migration-fetch-14-18", DRAFT14_TO_DRAFT18).await;
+    async fn a_fetch_cut_off_by_a_draft23_server_continues_on_a_draft18_server() {
+        assert_continues_a_cut_off_fetch("session-migration-fetch-23-18", DRAFT23_TO_DRAFT18).await;
     }
 
     #[tokio::test]
@@ -6901,7 +6594,7 @@ mod tests {
         // Arrange
         let (port_a, accept_a) = spawn_native_server("session-migration-joining-a");
         let (port_b, accept_b) = spawn_native_server("session-migration-joining-b");
-        let client = connect(port_a, Version::Draft14).await;
+        let client = connect(port_a, Version::Draft18).await;
         let server_a = accept_a.await.unwrap();
         let largest = location(3, 2);
         let mut subscriber = client.subscriber();
@@ -6991,8 +6684,8 @@ mod tests {
     #[tokio::test]
     async fn a_go_away_target_that_refuses_is_tried_again_while_the_old_connection_lasts() {
         // Arrange
-        let (port_a, accept_a) = spawn_server("migration-target-refuses-a", Version::Draft14);
-        let client = connect(port_a, Version::Draft14).await;
+        let (port_a, accept_a) = spawn_server("migration-target-refuses-a", Version::Draft18);
+        let client = connect(port_a, Version::Draft18).await;
         let server_a = accept_a.await.unwrap();
         subscribe(&client, &server_a).await;
         let target =
@@ -7124,7 +6817,7 @@ mod tests {
     fn spawn_reconnectable_server(
         name: &str,
     ) -> (u16, AcceptedSessions, tokio::task::JoinHandle<()>) {
-        spawn_reconnectable_server_for(name, Version::Draft14)
+        spawn_reconnectable_server_for(name, Version::Draft18)
     }
 
     fn spawn_reconnectable_server_for(
@@ -7239,7 +6932,7 @@ mod tests {
     }
 
     async fn connect_with(port: u16, token: AuthorizationTokenSource) -> Session {
-        connect_with_version(port, token, Version::Draft14).await
+        connect_with_version(port, token, Version::Draft18).await
     }
 
     async fn connect_with_version(
@@ -7482,7 +7175,7 @@ mod tests {
         let token_refused = Some(TerminationErrorCode::Unauthorized);
         let (port, mut sessions, _accept, refused) = spawn_answering_server(
             "session-reconnect-token-refused",
-            Version::Draft14,
+            Version::Draft18,
             vec![None, token_refused, token_refused, token_refused],
         );
         let client = connect_with(port, numbered_tokens(Arc::new(AtomicU64::new(0)))).await;
@@ -7501,13 +7194,13 @@ mod tests {
     #[tokio::test]
     async fn a_go_away_target_that_refuses_the_setup_twice_is_tried_a_third_time() {
         // Arrange
-        let (port_a, accept_a) = spawn_server("migration-setup-refused-a", Version::Draft14);
-        let client = connect(port_a, Version::Draft14).await;
+        let (port_a, accept_a) = spawn_server("migration-setup-refused-a", Version::Draft18);
+        let client = connect(port_a, Version::Draft18).await;
         let server_a = accept_a.await.unwrap();
         let setup_refused = Some(TerminationErrorCode::InternalError);
         let (port_b, _sessions_b, _accept_b, refused) = spawn_answering_server(
             "migration-setup-refused-b",
-            Version::Draft14,
+            Version::Draft18,
             vec![setup_refused, setup_refused],
         );
 
@@ -7544,7 +7237,7 @@ mod tests {
             tokio::join!(
                 subscriber.subscribe_namespace(
                     TrackNamespace::from(["room"]),
-                    NamespaceInterest::NamespacesAndTracks
+                    NamespaceInterest::Namespaces
                 ),
                 async {
                     let second = lose_after_request(first, &mut sessions).await;
@@ -7674,7 +7367,7 @@ mod tests {
             tokio::join!(
                 subscriber.subscribe_namespace(
                     TrackNamespace::from(["room"]),
-                    NamespaceInterest::NamespacesAndTracks
+                    NamespaceInterest::Namespaces
                 ),
                 async {
                     let unanswered = next_event(&first).await;
@@ -8050,10 +7743,6 @@ mod tests {
             // the crossing SUBSCRIBE was refused as a duplicate; on draft-23
             // the SUBSCRIBE takes the track and its PUBLISH is not sent.
             match (version, &subscribed_b) {
-                (Version::Draft14, Err(RequestFailure::Rejected { code, reason, .. })) => {
-                    assert_eq!(*code, RequestErrorCode::InternalError, "{version:?}");
-                    assert_eq!(reason, "duplicate subscription", "{version:?}");
-                }
                 (Version::Draft18, Err(RequestFailure::Rejected { code, reason, .. })) => {
                     assert_eq!(
                         *code,
@@ -9668,29 +9357,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_draft14_publish_in_flight_at_go_away_ends_when_the_old_server_unsubscribes() {
-        // Arrange
-        let PublishInFlight {
-            client,
-            server_a,
-            held,
-            publishing,
-            dialing_b,
-        } = publish_in_flight_at_go_away("migration-late-draft14", Version::Draft14).await;
-
-        // Act
-        accept_and_unsubscribe(&server_a, &held).await;
-        let published = within(publishing).await.unwrap().unwrap();
-
-        // Assert
-        expect_unsubscribed(&client, published.request_id()).await;
-        let server_b = accept_dial(dialing_b).await;
-        accept_namespace(&server_b).await;
-        assert!(within(client.moved_past(0)).await);
-        assert_no_event(&server_b).await;
-    }
-
-    #[tokio::test]
     async fn an_accepted_publish_the_move_has_sent_again_outlives_the_old_servers_unsubscribe() {
         // Arrange
         let (port_a, accept_a) = spawn_server("migration-accepted-resent-a", Version::Draft18);
@@ -9733,7 +9399,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn only_request_streams_carry_a_publish_accepted_before_go_away_and_then_unsubscribed() {
+    async fn a_publish_accepted_before_go_away_and_then_unsubscribed_is_sent_again() {
         for version in DRAFTS {
             // Arrange
             let (port_a, accept_a) = spawn_server("migration-accepted-unsubscribed-a", version);
@@ -9743,7 +9409,7 @@ mod tests {
             );
             let client = connect(port_a, version).await;
             let server_a = accept_a.await.unwrap();
-            let (published, accepted_a) = publish(&client, &server_a).await;
+            let (_published, accepted_a) = publish(&client, &server_a).await;
             server_a
                 .go_away(format!("moqt://127.0.0.1:{port_b}"))
                 .await
@@ -9754,16 +9420,10 @@ mod tests {
             within(server_a.subscriber().unsubscribe(&accepted_a))
                 .await
                 .unwrap();
-            if version == Version::Draft14 {
-                expect_unsubscribed(&client, published.request_id()).await;
-            } else {
-                client_reads_from(&client, &server_a).await;
-            }
+            client_reads_from(&client, &server_a).await;
             let server_b = accept_dial(dialing_b).await;
             accept_namespace(&server_b).await;
-            if version != Version::Draft14 {
-                accept_publish(&server_b).await;
-            }
+            accept_publish(&server_b).await;
 
             // Assert
             assert!(within(client.moved_past(0)).await, "{version:?}");

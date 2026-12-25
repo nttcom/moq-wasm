@@ -169,7 +169,7 @@ mod tests {
             cert_path,
             key_path,
             keep_alive_interval_sec: 5,
-            versions: vec![Version::Draft14],
+            versions: vec![Version::Draft18],
             max_concurrent_bidi_streams: moqt::DEFAULT_MAX_CONCURRENT_BIDI_STREAMS,
             max_filter_ranges: 0,
         })

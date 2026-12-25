@@ -1882,9 +1882,9 @@ mod tests {
 
     #[tokio::test]
     async fn dropping_a_closed_namespace_watch_sends_nothing() {
-        // Arrange: draft-14 names only the prefix in UNSUBSCRIBE_NAMESPACE, so a second one would reach the peer
+        // Arrange
         let (client, server) =
-            connected_sessions("client-drop-closed-watch", Version::Draft14).await;
+            connected_sessions("client-drop-closed-watch", Version::Draft18).await;
         let (client, server) = (Session::new(client), Session::new(server));
         let watch = within(client.watch_namespaces(&["room"])).await.unwrap();
         let mut requests = record_requests(&server);
@@ -1902,8 +1902,8 @@ mod tests {
 
     #[tokio::test]
     async fn watching_a_prefix_right_after_dropping_its_watch_unsubscribes_first() {
-        // Arrange: draft-14 names only the prefix in UNSUBSCRIBE_NAMESPACE, so one sent after the new SUBSCRIBE_NAMESPACE would end the new watch at the peer
-        let (client, server) = connected_sessions("client-drop-rewatch", Version::Draft14).await;
+        // Arrange
+        let (client, server) = connected_sessions("client-drop-rewatch", Version::Draft18).await;
         let (client, server) = (Session::new(client), Session::new(server));
         let watch = within(client.watch_namespaces(&["room"])).await.unwrap();
         let mut requests = record_requests(&server);
@@ -1928,7 +1928,7 @@ mod tests {
     async fn watching_tracks_under_a_prefix_right_after_dropping_its_watch_unsubscribes_first() {
         // Arrange
         let (client, server) =
-            connected_sessions("client-watch-tracks-rewatch", Version::Draft14).await;
+            connected_sessions("client-watch-tracks-rewatch", Version::Draft18).await;
         let (client, server) = (Session::new(client), Session::new(server));
         let watch = within(client.watch_namespaces(&["room"])).await.unwrap();
         let mut requests = record_requests(&server);
@@ -1953,7 +1953,7 @@ mod tests {
     async fn following_a_track_right_after_dropping_its_watch_unsubscribes_first() {
         // Arrange
         let (client, server) =
-            connected_sessions("client-follow-track-rewatch", Version::Draft14).await;
+            connected_sessions("client-follow-track-rewatch", Version::Draft18).await;
         let (client, server) = (Session::new(client), Session::new(server));
         let watch = within(client.watch_namespaces(&["room"])).await.unwrap();
         let mut requests = record_requests(&server);

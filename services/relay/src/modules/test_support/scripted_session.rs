@@ -359,8 +359,7 @@ impl ScriptedPeer {
         self.state.told.lock().unwrap().clone()
     }
 
-    /// With `false`, the peer understands no track's properties and a
-    /// SUBSCRIBE_OK to it cannot be sent.
+    /// With `false`, a SUBSCRIBE_OK to the peer cannot be sent.
     pub(crate) fn take_subscriptions(&self, takes: bool) {
         self.state
             .takes_subscriptions
@@ -766,10 +765,6 @@ impl Publisher for Arc<PeerState> {
         Ok(())
     }
 
-    fn mixes_forwarding_preferences(&self) -> bool {
-        true
-    }
-
     fn new_stream_factory(
         &self,
         downstream_subscription: &DownstreamSubscription,
@@ -930,10 +925,6 @@ struct NoData;
 impl DataReceiver for NoData {
     async fn next(&mut self) -> Result<Option<UpstreamData>, moqt::object::MalformedTrackError> {
         std::future::pending().await
-    }
-
-    fn compares_duplicate_status(&self) -> bool {
-        true
     }
 }
 
@@ -1178,10 +1169,6 @@ impl SubscribeHandler for ScriptedSubscribe {
         self.request_id
     }
 
-    fn understands(&self, _track_properties: &TrackProperties) -> bool {
-        self.state.takes_subscriptions.load(Ordering::Relaxed)
-    }
-
     async fn ok_with_track_alias(
         &self,
         _track_alias: u64,
@@ -1272,18 +1259,9 @@ impl FetchHandler for ScriptedFetch {
         None
     }
 
-    fn marks_unknown_ranges(&self) -> bool {
-        true
-    }
-
     fn version(&self) -> moqt::Version {
         moqt::Version::Draft18
     }
-
-    fn understands(&self, _track_properties: &TrackProperties) -> bool {
-        true
-    }
-
     fn check_joining(&self, _subscription: JoinedSubscription) -> Result<(), JoiningFetchRefusal> {
         Ok(())
     }
@@ -1340,7 +1318,6 @@ impl crate::modules::session::handler::track_status::TrackStatusHandler for Scri
 
     async fn ok(
         &self,
-        _expires: u64,
         _content_exists: ContentExists,
         _track_properties: TrackProperties,
     ) -> Result<(), moqt::TransportSendError> {

@@ -308,14 +308,13 @@ async fn run_existing_scenarios(config: &Config, run_id: &str) -> anyhow::Result
     Ok(())
 }
 
-/// `draft-18,draft-14` style, most preferred first.
+/// `draft-23,draft-18` style, most preferred first.
 fn moqt_versions(text: &str) -> anyhow::Result<Vec<Version>> {
     text.split(',')
         .map(|name| match name.trim() {
-            "draft-14" => Ok(Version::Draft14),
             "draft-18" => Ok(Version::Draft18),
             "draft-23" => Ok(Version::Draft23),
-            other => bail!("--moqt-versions lists draft-14, draft-18 and draft-23, got {other:?}"),
+            other => bail!("--moqt-versions lists draft-18 and draft-23, got {other:?}"),
         })
         .collect()
 }
@@ -335,8 +334,7 @@ fn unknown_track_properties() -> TrackProperties {
 }
 
 /// A SUBSCRIBE on relay-b for a track below a namespace published on
-/// relay-a reaches that publisher (Namespace Prefix Matching, draft-18 §9.5,
-/// draft-14 §8.4).
+/// relay-a reaches that publisher (Namespace Prefix Matching, draft-18 §9.5).
 async fn run_prefix_scenario(
     name: &str,
     publisher_url: &str,

@@ -46,7 +46,7 @@ use crate::{
                 session_events::SessionEventSender,
             },
             runtime::dispatch::incoming_object::{IncomingObjectReceiver, incoming_object_channel},
-            version::{Notification, Version},
+            version::Notification,
         },
         transport::transport_stats::TransferredBytes,
     },
@@ -92,7 +92,6 @@ pub(crate) struct SessionContext {
 
 pub(crate) struct DataChannel {
     pub(crate) receiver: IncomingObjectReceiver,
-    pub(crate) version: Version,
 }
 
 pub(crate) struct FetchChannel {
@@ -415,22 +414,6 @@ impl SessionContext {
         });
     }
 
-    /// PUBLISH_NAMESPACE_CANCEL names a namespace, so every request of it ends.
-    pub(crate) fn forget_cancelled_namespace(
-        self: &Arc<Self>,
-        from: u64,
-        namespace: TrackNamespace,
-    ) {
-        lock_ignoring_poison(&self.published_namespaces)
-            .retain(|_, published| *published != namespace);
-        let session = self.clone();
-        executor::try_spawn("forget a cancelled PUBLISH_NAMESPACE", async move {
-            session
-                .forget_carried_namespaces(Some(from), |_, carried| *carried == namespace)
-                .await;
-        });
-    }
-
     async fn forget_carried_namespaces(
         &self,
         from: Option<u64>,
@@ -465,12 +448,10 @@ impl SessionContext {
                 }
                 // PUBLISH_NAMESPACE_DONE would withdraw the other requests of
                 // the namespace too, so only this one is cancelled (draft-18
-                // §6.2). Draft-14 cannot withdraw a single request.
+                // §6.2).
                 let withdrawal = if !still_published {
                     Notification::PublishNamespaceDone(PublishNamespaceDone::new(namespace.clone()))
-                } else if connection.control.version() != Version::Draft14
-                    && let Some(request_id) = connection.wire_request_id(request_id)
-                {
+                } else if let Some(request_id) = connection.wire_request_id(request_id) {
                     Notification::Unsubscribe(Unsubscribe { request_id })
                 } else {
                     continue;
@@ -856,13 +837,10 @@ impl SessionContext {
                 },
             )
             .await?;
-        self.receiver_map.lock().await.insert(
-            logical_alias,
-            DataChannel {
-                receiver,
-                version: connection.control.version(),
-            },
-        );
+        self.receiver_map
+            .lock()
+            .await
+            .insert(logical_alias, DataChannel { receiver });
         Ok(())
     }
 
@@ -1015,15 +993,16 @@ impl fmt::Debug for SessionContext {
 
 #[cfg(test)]
 mod tests {
-    use crate::SessionEvent;
+
     use crate::TrackNamespace;
     use crate::modules::moqt::domains::connection::{IncomingObjectNotification, LogicalId};
     use crate::modules::moqt::domains::session_context::{PublishDoneInfo, PublishSubscription};
+    use crate::modules::moqt::version::Version;
     use crate::modules::{
         moqt::runtime::dispatch::incoming_object::IncomingObject,
         test_support::{
-            DRAFTS, connected_sessions, datagram_object, next_event, notify_datagram,
-            register_and_take_data_receiver, spawn_connected_native_sessions, subscription,
+            DRAFTS, connected_sessions, datagram_object, notify_datagram,
+            register_and_take_data_receiver, subscription,
         },
     };
     use crate::publish::PublishOption;
@@ -1039,8 +1018,7 @@ mod tests {
         use std::collections::HashSet;
 
         // Arrange
-        let (client, _server) =
-            connected_sessions("fetch-ownership", super::Version::Draft14).await;
+        let (client, _server) = connected_sessions("fetch-ownership", Version::Draft18).await;
         let context = client.subscriber().session;
         let connection = context.connection();
         proptest!(|(operations in vec((0u64..8, any::<bool>()), 1..64))| {
@@ -1072,10 +1050,9 @@ mod tests {
     #[tokio::test]
     async fn clearing_a_cancelled_migration_frees_the_slot_and_forgets_ended_publishes() {
         // Arrange: a PUBLISH ends while an attempt prepares another connection
-        let (client, _server) =
-            connected_sessions("clear-migrating", super::Version::Draft18).await;
+        let (client, _server) = connected_sessions("clear-migrating", Version::Draft18).await;
         let (other, _other_server) =
-            connected_sessions("clear-migrating-other", super::Version::Draft18).await;
+            connected_sessions("clear-migrating-other", Version::Draft18).await;
         let context = client.subscriber().session;
         let attempt = other.subscriber().session.connection();
         let request_id = LogicalId::new(REQUEST_ID);
@@ -1126,37 +1103,6 @@ mod tests {
             let distinct: std::collections::HashSet<u64> = request_ids.iter().copied().collect();
             assert_eq!(distinct.len(), request_ids.len());
         }
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn concurrent_requests_reach_the_peer_in_increasing_request_id_order() {
-        // Arrange
-        const REQUESTS: u64 = 32;
-        let (client, server) = spawn_connected_native_sessions("request-id-concurrent").await;
-
-        // Act
-        let requests: Vec<_> = (0..REQUESTS)
-            .map(|_| {
-                let subscriber = client.subscriber();
-                tokio::spawn(async move {
-                    subscriber
-                        .track_status(TrackNamespace::from(["ns"]), "track".into(), vec![])
-                        .await
-                })
-            })
-            .collect();
-        let mut request_ids = Vec::new();
-        for _ in 0..REQUESTS {
-            let SessionEvent::TrackStatus(handler) = next_event(&server).await else {
-                panic!("expected TRACK_STATUS from the client");
-            };
-            request_ids.push(handler.request_id());
-        }
-
-        // Assert
-        let expected: Vec<u64> = (0..REQUESTS).map(|i| i * 2).collect();
-        assert_eq!(request_ids, expected);
-        requests.iter().for_each(|request| request.abort());
     }
 
     #[tokio::test]

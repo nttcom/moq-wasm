@@ -43,8 +43,7 @@ pub(crate) mod fixtures;
 pub(crate) mod mocks;
 
 pub(crate) use self::mocks::downstream_client::{
-    DRAFT14_VARINT_LIMIT, FetchSent, MockFetchSender, MockPublisher, MockPublisherObservers, Sent,
-    SubscriberDraft, UnknownRangeDraft,
+    FetchSent, MockFetchSender, MockPublisher, MockPublisherObservers, Sent, UnknownRangeDraft,
 };
 pub(crate) use self::mocks::upstream_client::{
     FailingUpstream, UpstreamSubgroupStream, UpstreamTrack,
@@ -299,7 +298,6 @@ impl RelayHarness {
             CacheStamp {
                 max_cache_duration,
                 persist: false,
-                ..CacheStamp::default()
             },
         )
     }
@@ -343,10 +341,6 @@ impl RelayHarness {
 
     pub(crate) fn start_track_ingest(&self) -> UpstreamTrack {
         self.start_ingest_of(UpstreamTrack::channel())
-    }
-
-    pub(crate) fn start_draft18_track_ingest(&self) -> UpstreamTrack {
-        self.start_ingest_of(UpstreamTrack::draft18_channel())
     }
 
     fn start_ingest_of(
@@ -495,43 +489,6 @@ impl RelayHarness {
         .await
     }
 
-    pub(crate) async fn start_single_preference_egress(&self) -> EgressRunnerHandle {
-        self.start_single_preference_egress_after(None).await
-    }
-
-    pub(crate) async fn start_single_preference_egress_after(
-        &self,
-        largest_location: Option<moqt::object::Location>,
-    ) -> EgressRunnerHandle {
-        self.start_egress_to(
-            MockPublisher::channel_mixing(false),
-            moqt::subscribe::FilterType::LargestObject,
-            largest_location,
-        )
-        .await
-    }
-
-    pub(crate) async fn start_draft14_egress(&self) -> EgressRunnerHandle {
-        self.start_egress_encoding_as(SubscriberDraft::Draft14)
-            .await
-    }
-
-    pub(crate) async fn start_draft18_egress(&self) -> EgressRunnerHandle {
-        self.start_egress_encoding_as(SubscriberDraft::Draft18)
-            .await
-    }
-
-    async fn start_egress_encoding_as(&self, draft: SubscriberDraft) -> EgressRunnerHandle {
-        let (publisher, observers) =
-            MockPublisher::channel_mixing(draft == SubscriberDraft::Draft18);
-        self.start_egress_to(
-            (publisher.encoding_as(draft), observers),
-            moqt::subscribe::FilterType::LargestObject,
-            None,
-        )
-        .await
-    }
-
     async fn start_egress_to(
         &self,
         (publisher, observers): (MockPublisher, MockPublisherObservers),
@@ -642,19 +599,6 @@ impl RelayHarness {
             FetchWait::Unlimited,
             UnknownRangeDraft::Draft18,
             range_filters,
-        )
-    }
-
-    pub(crate) fn start_draft14_fetch(
-        &self,
-        start_location: moqt::object::Location,
-        end_location: moqt::object::Location,
-    ) -> FetchDeliveryHandle {
-        self.spawn_fetch(
-            start_location..end_location,
-            moqt::object::GroupOrder::Ascending,
-            FetchWait::Unlimited,
-            UnknownRangeDraft::Draft14,
         )
     }
 

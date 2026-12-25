@@ -181,7 +181,7 @@ impl Driver {
         let endpoint = Arc::new(ScriptedEndpoint::default());
         let (to_router, connection_events) = session_events::channel();
         let (connection, control_receiver, server) = in_memory_connection(
-            Version::Draft14,
+            Version::Draft18,
             |source| source,
             Lineage::first(true),
             to_router,
@@ -280,11 +280,7 @@ impl Driver {
                 let peer = &mut self.peers[after.canceller.unwrap() as usize];
                 peer.server
                     .publisher()
-                    .publish_namespace_cancel(
-                        namespace(),
-                        RequestErrorCode::Uninterested,
-                        String::new(),
-                    )
+                    .publish_namespace_cancel(namespace())
                     .await
                     .unwrap();
                 peer.announces = false;
@@ -363,7 +359,7 @@ impl Driver {
         self.peers[0].server.go_away(URL.to_string()).await.unwrap();
         let attempt = self.endpoint.attempt().await;
         let (connection, control_receiver, server) = in_memory_connection(
-            Version::Draft14,
+            Version::Draft18,
             |source| source,
             attempt.lineage,
             attempt.to_router,

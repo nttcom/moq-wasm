@@ -22,8 +22,6 @@ use crate::modules::moqt::{
             canonical_object::{ForwardingPreference, Object, SubgroupStart},
             extension_headers::ExtensionHeaders,
             object_status::ObjectStatus,
-            subgroup::object_id_from_delta,
-            unencodable_object::UnencodableObject,
         },
         stream::{
             fetch_data_receiver::{Fetch, FetchDataReceiver},
@@ -88,12 +86,18 @@ fn status_with_properties(
     status_from_code(code)
 }
 
-fn status_code(status: ObjectStatus) -> Result<u64, UnencodableObject> {
+pub(crate) fn object_id_from_delta(object_id_delta: u64, prev: Option<u64>) -> Option<u64> {
+    match prev {
+        None => Some(object_id_delta),
+        Some(prev) => prev.checked_add(object_id_delta)?.checked_add(1),
+    }
+}
+
+fn status_code(status: ObjectStatus) -> u64 {
     match status {
-        ObjectStatus::Normal => Ok(0x0),
-        ObjectStatus::EndOfGroup => Ok(0x3),
-        ObjectStatus::EndOfTrack => Ok(0x4),
-        ObjectStatus::DoesNotExist => Err(UnencodableObject::DoesNotExistStatus),
+        ObjectStatus::Normal => 0x0,
+        ObjectStatus::EndOfGroup => 0x3,
+        ObjectStatus::EndOfTrack => 0x4,
     }
 }
 
@@ -982,10 +986,88 @@ impl SubgroupEncoder {
         }
         put_vi64(&mut buf, payload_len as u64);
         if payload_len == 0 {
-            put_vi64(&mut buf, status_code(object.status)?);
+            put_vi64(&mut buf, status_code(object.status));
         }
         self.prev_object_id = Some(object_id);
         Ok(buf)
+    }
+}
+
+/// How a test's subgroup header carries the Subgroup ID (draft-18 §11.4.2).
+#[cfg(test)]
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum SubgroupId {
+    /// The mode that means Subgroup ID zero.
+    None,
+    /// The first Object ID is the Subgroup ID.
+    FirstObjectIdDelta,
+    Value(u64),
+}
+
+/// What a test writes after an Object ID Delta.
+#[cfg(test)]
+#[derive(Debug, Clone)]
+pub(crate) enum SubgroupObject {
+    Payload(Bytes),
+    Status(u64),
+}
+
+#[cfg(test)]
+impl SubgroupEncoder {
+    /// A header in the Subgroup ID mode `subgroup_id` names, for the forms
+    /// `header` does not write.
+    pub(crate) fn raw_header(
+        &self,
+        group_id: u64,
+        subgroup_id: SubgroupId,
+        publisher_priority: u8,
+    ) -> BytesMut {
+        let mode = match subgroup_id {
+            SubgroupId::None => 0b00,
+            SubgroupId::FirstObjectIdDelta => 0b01,
+            SubgroupId::Value(_) => 0b10,
+        };
+        let mut buf = BytesMut::new();
+        put_vi64(&mut buf, 0x10 | PROPERTIES_BIT | (mode << 1));
+        put_vi64(&mut buf, self.track_alias);
+        put_vi64(&mut buf, group_id);
+        if let SubgroupId::Value(subgroup_id) = subgroup_id {
+            put_vi64(&mut buf, subgroup_id);
+        }
+        buf.put_u8(publisher_priority);
+        buf
+    }
+
+    /// An object up to its payload.
+    pub(crate) fn raw_object_head(
+        object_id_delta: u64,
+        properties: &ExtensionHeaders,
+        payload_len: usize,
+    ) -> BytesMut {
+        let mut buf = BytesMut::new();
+        put_vi64(&mut buf, object_id_delta);
+        put_properties(&mut buf, properties).expect("encodable test properties");
+        put_vi64(&mut buf, payload_len as u64);
+        buf
+    }
+
+    pub(crate) fn raw_object(
+        object_id_delta: u64,
+        properties: &ExtensionHeaders,
+        object: &SubgroupObject,
+    ) -> BytesMut {
+        match object {
+            SubgroupObject::Payload(payload) => {
+                let mut buf = Self::raw_object_head(object_id_delta, properties, payload.len());
+                buf.extend_from_slice(payload);
+                buf
+            }
+            SubgroupObject::Status(status) => {
+                let mut buf = Self::raw_object_head(object_id_delta, properties, 0);
+                put_vi64(&mut buf, *status);
+                buf
+            }
+        }
     }
 }
 
@@ -1024,7 +1106,7 @@ pub(crate) fn encode_datagram(track_alias: u64, object: &Object) -> anyhow::Resu
         put_properties(&mut buf, &object.extension_headers)?;
     }
     if status {
-        put_vi64(&mut buf, status_code(object.status)?);
+        put_vi64(&mut buf, status_code(object.status));
     } else {
         buf.put_slice(&object.payload);
     }
@@ -1197,7 +1279,7 @@ impl FetchEncoder {
         let indicator = match object.status {
             ObjectStatus::EndOfGroup => END_OF_GROUP_INDICATOR,
             ObjectStatus::EndOfTrack => END_OF_TRACK_INDICATOR,
-            ObjectStatus::Normal | ObjectStatus::DoesNotExist => return None,
+            ObjectStatus::Normal => return None,
         };
         let prior = self.location.as_mut()?;
         if self.revision != Revision::Draft23
@@ -1321,7 +1403,6 @@ mod tests {
             canonical_object::{ForwardingPreference, Object, SubgroupStart},
             extension_headers::ExtensionHeaders,
             object_status::ObjectStatus,
-            unencodable_object::UnencodableObject,
         },
         runtime::dispatch::incoming_object::IncomingDatagram,
         version::{
@@ -1835,42 +1916,6 @@ mod tests {
         assert_eq!(
             decode_datagram(Revision::Draft18, &mut padding.freeze()),
             Ok(None)
-        );
-    }
-
-    #[test]
-    fn a_does_not_exist_object_fails_and_the_next_object_takes_its_place() {
-        // Arrange
-        let mut encoder = SubgroupEncoder::new(Version::Draft18, 9);
-        encoder.object(&object(3, 0, subgroup(0), b"a")).unwrap();
-        let mut unencodable = object(3, 1, subgroup(0), b"");
-        unencodable.status = ObjectStatus::DoesNotExist;
-
-        // Act
-        let refused = encoder.object(&unencodable);
-        let sent = encoder.object(&object(3, 1, subgroup(0), b"b"));
-
-        // Assert: the next object still follows Object ID 0, at Object ID Delta 0
-        assert_eq!(
-            UnencodableObject::in_chain(&refused.unwrap_err()),
-            Some(UnencodableObject::DoesNotExistStatus)
-        );
-        assert_eq!(sent.unwrap()[0], 0);
-    }
-
-    #[test]
-    fn a_does_not_exist_datagram_fails_naming_the_status() {
-        // Arrange
-        let mut unencodable = object(4, 0, ForwardingPreference::Datagram, b"");
-        unencodable.status = ObjectStatus::DoesNotExist;
-
-        // Act
-        let refused = encode_datagram(11, &unencodable);
-
-        // Assert
-        assert_eq!(
-            UnencodableObject::in_chain(&refused.unwrap_err()),
-            Some(UnencodableObject::DoesNotExistStatus)
         );
     }
 

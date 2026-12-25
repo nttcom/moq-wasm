@@ -92,10 +92,7 @@ mod real_sessions {
     use super::Duration;
 
     use crate::modules::{
-        auth::test_support::{
-            RunningRelay, app_token, connect_client, connect_draft14_client,
-            spawn_relay_with_verifier,
-        },
+        auth::test_support::{RunningRelay, app_token, connect_client, spawn_relay_with_verifier},
         test_support::{
             relay_clients::{NAMESPACE, next_event, publish_namespace, subscribe_track},
             within,
@@ -187,18 +184,6 @@ mod real_sessions {
 
         // Act
         let seen = object_sent_just_before_publish_done(&relay, connect_client).await;
-
-        // Assert
-        assert_eq!(seen, (1, Some((0, 0))));
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn an_object_sent_just_before_publish_done_reaches_a_draft14_subscriber() {
-        // Arrange
-        let relay = spawn_relay_with_verifier(app_token(Some(""), Some(""))).await;
-
-        // Act
-        let seen = object_sent_just_before_publish_done(&relay, connect_draft14_client).await;
 
         // Assert
         assert_eq!(seen, (1, Some((0, 0))));

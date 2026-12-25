@@ -250,7 +250,6 @@ async fn serve(
                     Some(track) => {
                         handler
                             .ok(
-                                0,
                                 ContentExists::True {
                                     location: track.last(),
                                 },
@@ -589,11 +588,8 @@ mod tests {
         .await
         .unwrap();
 
-        // Assert
-        assert_eq!(
-            received,
-            [objects[1].clone(), objects[0].clone(), objects[2].clone()]
-        );
+        // Assert: a FETCH response carries no Object Status (draft-18 §11.4.4), so the End of Track object is not sent
+        assert_eq!(received, [objects[1].clone(), objects[0].clone()]);
         store
             .object_store()
             .put(&corrupt_key, PutPayload::from("damaged"))

@@ -116,13 +116,6 @@ pub(crate) fn rendition_config(keyframes: RenditionKeyframes) -> RenditionConfig
 }
 
 pub(crate) fn self_signed_server_config(name: &str) -> ServerConfig {
-    self_signed_server_config_with_versions(name, vec![moqt::Version::Draft14])
-}
-
-fn self_signed_server_config_with_versions(
-    name: &str,
-    versions: Vec<moqt::Version>,
-) -> ServerConfig {
     let dir: PathBuf =
         std::env::temp_dir().join(format!("broadcast-test-{name}-{}", std::process::id()));
     let CertificateFiles {
@@ -134,7 +127,7 @@ fn self_signed_server_config_with_versions(
         cert_path,
         key_path,
         keep_alive_interval_sec: 5,
-        versions,
+        versions: vec![moqt::Version::Draft18],
         max_concurrent_bidi_streams: moqt::DEFAULT_MAX_CONCURRENT_BIDI_STREAMS,
         max_filter_ranges: 0,
     }
@@ -209,18 +202,7 @@ pub(crate) struct ReceivedSubscribe {
 
 impl FakePublisher {
     pub(crate) fn spawn(name: &str) -> Self {
-        Self::spawn_with_versions(name, vec![moqt::Version::Draft14])
-    }
-
-    pub(crate) fn spawn_draft18(name: &str) -> Self {
-        Self::spawn_with_versions(name, vec![moqt::Version::Draft18])
-    }
-
-    fn spawn_with_versions(name: &str, versions: Vec<moqt::Version>) -> Self {
-        let endpoint = Endpoint::<NATIVE>::create_server(&self_signed_server_config_with_versions(
-            name, versions,
-        ))
-        .unwrap();
+        let endpoint = Endpoint::<NATIVE>::create_server(&self_signed_server_config(name)).unwrap();
         let url = format!("moqt://127.0.0.1:{}", endpoint.local_port().unwrap());
         let origin = OriginalPublisher::default();
         let (served_sender, served) = mpsc::unbounded_channel();

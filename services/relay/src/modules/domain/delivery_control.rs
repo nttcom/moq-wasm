@@ -151,15 +151,6 @@ impl DeliveryControl {
         }
     }
 
-    pub(crate) fn widens_to(&self, requested: &Self) -> bool {
-        let end_moves_out = match (self.end_group, requested.end_group) {
-            (Some(current), Some(requested)) => requested > current,
-            (Some(_), None) => true,
-            (None, _) => false,
-        };
-        starts_before(requested.start, self.start) || end_moves_out
-    }
-
     pub(crate) fn contains_group(&self, group_id: u64) -> bool {
         self.start.is_some_and(|start| group_id >= start.group_id) && !self.is_past_end(group_id)
     }
@@ -312,8 +303,7 @@ mod tests {
         let requested = empty.requested(128, true, Some(last), Some(Location::MAX));
 
         // Assert: a start at the last Location moves back, which restarts delivery from past the Largest Object
-        assert!(empty.widens_to(&requested));
-        assert!(!requested.widens_to(&empty));
+        assert!(starts_before(requested.start, empty.start));
     }
 
     #[test]
@@ -402,33 +392,10 @@ mod tests {
         let requested = control.requested(128, true, Some(filter), None);
 
         // Act
-        let widens = control.widens_to(&requested);
         control.apply_update(requested);
 
         // Assert
-        assert!(!widens);
         assert_eq!(control, bounded(location(3, 1), 8));
-    }
-
-    #[test]
-    fn moving_the_start_back_or_the_end_out_widens() {
-        // Arrange
-        let control = bounded(location(3, 0), 8);
-        let earlier_start = FilterType::AbsoluteRange {
-            location: location(2, 0),
-            end_group: 6,
-        };
-        let open_end = FilterType::AbsoluteStart {
-            location: location(3, 0),
-        };
-
-        // Act
-        let start_back = control.requested(128, true, Some(earlier_start), None);
-        let end_out = control.requested(128, true, Some(open_end), None);
-
-        // Assert
-        assert!(control.widens_to(&start_back));
-        assert!(control.widens_to(&end_out));
     }
 
     #[test]
@@ -569,7 +536,6 @@ mod tests {
         let requested = control.requested(128, false, None, Some(location(5, 2)));
 
         // Assert
-        assert!(!control.widens_to(&requested));
         assert_eq!(
             (requested.forward, requested.start, requested.end_group),
             (false, Some(location(3, 0)), Some(8))

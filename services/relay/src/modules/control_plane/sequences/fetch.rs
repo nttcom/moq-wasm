@@ -87,20 +87,8 @@ impl CachedFetch {
             || cache.track_properties(),
             |upstream_track| upstream_track.track_properties(),
         );
-        if !handler.understands(&track_properties) {
-            let _ = handler
-                .error(
-                    RequestErrorCode::UnsupportedExtension,
-                    "mandatory track property not understood".to_string(),
-                )
-                .await;
-            return;
-        }
-        let wait = self
-            .fill_budget
-            .delivery_wait(handler.marks_unknown_ranges());
+        let wait = self.fill_budget.delivery_wait();
         if wait == FetchWait::Never
-            && handler.marks_unknown_ranges()
             && !marks_every_gap(
                 handler.version(),
                 &cache,
@@ -249,7 +237,6 @@ enum FetchError {
     JoinedNotForwarding,
     JoiningRefused,
     InvalidRange,
-    NoObjects,
     MalformedTrack,
 }
 
@@ -261,7 +248,6 @@ impl FetchError {
             Self::JoinedNotForwarding => Some(RequestErrorCode::InvalidRange),
             Self::JoiningRefused => Some(RequestErrorCode::InternalError),
             Self::InvalidRange => Some(RequestErrorCode::InvalidRange),
-            Self::NoObjects => Some(RequestErrorCode::NoObjects),
             Self::MalformedTrack => Some(RequestErrorCode::MalformedTrack),
         }
     }
@@ -278,7 +264,6 @@ impl FetchError {
             Self::JoinedNotForwarding => "Joining FETCH of a subscription with Forward State 0",
             Self::JoiningRefused => "Joining FETCH refused",
             Self::InvalidRange => "Invalid fetch range",
-            Self::NoObjects => "No objects in fetch range",
             Self::MalformedTrack => "Malformed track",
         }
     }
@@ -307,9 +292,6 @@ fn has_nothing_to_give(code: RequestErrorCode) -> bool {
 impl From<JoiningFetchRefusal> for FetchError {
     fn from(refusal: JoiningFetchRefusal) -> Self {
         match refusal {
-            JoiningFetchRefusal::NotLargestObjectFilter => {
-                Self::Joining(JoiningFetchError::NotLargestObject)
-            }
             JoiningFetchRefusal::NotForwarding => Self::JoinedNotForwarding,
             _ => Self::JoiningRefused,
         }
@@ -583,11 +565,7 @@ impl Fetch {
         if super::subscribe::is_latched_malformed(cache_store, &target.track_key) {
             return Err(FetchError::MalformedTrack);
         }
-        // draft-23 §3.2.1, draft-18 §10.12.3 answer a range that holds no
-        // object with an empty response; draft-14 has NO_OBJECTS for it. Both
-        // arrived with draft-18, as unknown ranges did.
-        let answers_empty_range = handler.marks_unknown_ranges();
-        let source = self.resolve_fetch_source(&target, cache_store, answers_empty_range)?;
+        let source = self.resolve_fetch_source(&target, cache_store)?;
         Ok((target, source))
     }
 
@@ -665,7 +643,6 @@ impl Fetch {
         &self,
         target: &FetchTarget,
         cache_store: &TrackCacheStore,
-        answers_empty_range: bool,
     ) -> Result<FetchSource, FetchError> {
         let start_location = target.start_location;
         let end_location = target.end_location;
@@ -685,11 +662,12 @@ impl Fetch {
                 }));
             }
             FetchRangeResolution::InvalidRange => return Err(FetchError::InvalidRange),
-            FetchRangeResolution::NoObjects if answers_empty_range => {
+            // draft-23 §3.2.1, draft-18 §10.12.3 answer a range that holds no
+            // object with an empty response.
+            FetchRangeResolution::NoObjects => {
                 return Ok(Self::serve_at_hand(target, cache_store)
                     .map_or(FetchSource::Upstream, FetchSource::Cache));
             }
-            FetchRangeResolution::NoObjects => return Err(FetchError::NoObjects),
             FetchRangeResolution::NotCovered => {}
         };
         tracing::debug!(
@@ -866,7 +844,7 @@ mod tests {
             relay_harness::fixtures::{
                 cached_object::{
                     insert_aborted_group, insert_closed_group, open_group, status_object,
-                    stream_key, stream_object,
+                    stream_key,
                 },
                 location,
                 subscription::{unknown_track_properties, upstream_subscription_with},
@@ -1391,7 +1369,6 @@ mod tests {
         );
         let handler = MockFetchHandler {
             fill_timeout: Some(Duration::ZERO),
-            marks_unknown_ranges: true,
             ..MockFetchHandler::fetching(standalone_fetch_params(location(0, 0), location(0, 3)))
         };
         let errors = handler.errors.clone();
@@ -1419,7 +1396,7 @@ mod tests {
     #[tokio::test]
     async fn a_zero_fill_timeout_serves_a_gap_that_a_marker_can_report() {
         // Arrange: draft-18; group 1 is missing, and group 1 of the second
-        // track begins with a status object, which the response does not carry
+        // track holds only a status object, which the response does not carry
         let mut handled = Vec::new();
         for status_in_group_1 in [false, true] {
             let cache_store = Arc::new(TrackCacheStore::new());
@@ -1427,19 +1404,13 @@ mod tests {
             insert_closed_group(&cache, 0, &[0]);
             if status_in_group_1 {
                 let group = cache.open_subgroup(stream_key(1));
-                let _ = group.insert(status_object(
-                    1,
-                    0,
-                    moqt::object::ObjectStatus::DoesNotExist,
-                ));
-                let _ = group.insert(stream_object(1, 2));
+                let _ = group.insert(status_object(1, 2, moqt::object::ObjectStatus::EndOfGroup));
                 group.finish();
             } else {
                 insert_closed_group(&cache, 2, &[0]);
             }
             let handler = MockFetchHandler {
                 fill_timeout: Some(Duration::ZERO),
-                marks_unknown_ranges: true,
                 ..MockFetchHandler::fetching(standalone_fetch_params(
                     location(0, 0),
                     location(2, 3),
@@ -1537,15 +1508,8 @@ mod tests {
         assert!(handled.delivered);
     }
 
-    fn fetch_without_fill_timeout(marks_unknown_ranges: bool) -> MockFetchHandler {
-        MockFetchHandler {
-            marks_unknown_ranges,
-            ..MockFetchHandler::fetching(standalone_fetch_params(location(0, 0), location(2, 0)))
-        }
-    }
-
     #[tokio::test(start_paused = true)]
-    async fn a_draft18_fetch_without_fill_timeout_waits_for_the_cache_up_to_the_relay_limit() {
+    async fn a_fetch_without_fill_timeout_waits_for_the_cache_up_to_the_relay_limit() {
         // Arrange
         let cache_store = Arc::new(TrackCacheStore::new());
         let cache = cache_store.get_or_create(&TrackKey::new(ns("ns"), "track"));
@@ -1553,33 +1517,13 @@ mod tests {
 
         // Act
         let handled = handle_fetch(
-            fetch_without_fill_timeout(true),
+            MockFetchHandler::fetching(standalone_fetch_params(location(0, 0), location(2, 0))),
             cache_store,
             FetchAnswer::Never,
         )
         .await;
 
         // Assert: draft-18 §10.2.5, the relay waits an implementation specific duration, then reports unknown
-        assert_eq!(handled.oks, vec![location(1, 1)]);
-        assert!(handled.delivered);
-    }
-
-    #[tokio::test]
-    async fn a_draft14_fetch_waits_for_the_cache_until_its_objects_arrive() {
-        // Arrange
-        let cache_store = Arc::new(TrackCacheStore::new());
-        let cache = cache_store.get_or_create(&TrackKey::new(ns("ns"), "track"));
-        let _group0 = hold_group_0_open(&cache);
-
-        // Act
-        let handled = handle_fetch(
-            fetch_without_fill_timeout(false),
-            cache_store,
-            FetchAnswer::Never,
-        )
-        .await;
-
-        // Assert: draft-14 §9.16 cannot report objects unknown, so the delivery waits for them
         assert_eq!(handled.oks, vec![location(1, 1)]);
         assert!(handled.delivered);
     }
@@ -1795,28 +1739,6 @@ mod tests {
     }
 
     #[test]
-    fn fetch_source_rejects_standalone_covered_empty_range_as_no_objects() {
-        // Arrange
-        let cache_store = Arc::new(TrackCacheStore::new());
-        let track_key = TrackKey::new(ns("ns"), "track");
-        let cache = cache_store.get_or_create(&track_key);
-        let _open_g0 = open_group(&cache, 0, &[0]);
-        insert_closed_group(&cache, 1, &[]);
-        let _open_g2 = open_group(&cache, 2, &[0]);
-
-        // Act
-        let result = Fetch.resolve_target_and_source(
-            2,
-            &MockFetchHandler::fetching(standalone_fetch_params(location(1, 0), location(1, 0))),
-            &InMemoryLocalPubSubDirectory::new(),
-            &cache_store,
-        );
-
-        // Assert
-        assert!(matches!(result, Err(FetchError::NoObjects)));
-    }
-
-    #[test]
     fn a_draft18_fetch_of_a_covered_empty_range_is_served_from_cache() {
         // Arrange
         let cache_store = Arc::new(TrackCacheStore::new());
@@ -1825,7 +1747,6 @@ mod tests {
         insert_closed_group(&cache, 1, &[]);
         let _open_g2 = open_group(&cache, 2, &[0]);
         let handler = MockFetchHandler {
-            marks_unknown_ranges: true,
             ..MockFetchHandler::fetching(standalone_fetch_params(location(1, 0), location(1, 0)))
         };
 
@@ -1903,30 +1824,6 @@ mod tests {
             )
             .await;
         handler.fetch_oks.lock().unwrap().clone()
-    }
-
-    #[tokio::test]
-    async fn a_fetch_from_cache_the_fetcher_cannot_carry_is_refused_without_a_fetch_ok() {
-        // Arrange
-        let cache_store = Arc::new(TrackCacheStore::new());
-        let cache = cache_store.get_or_create(&TrackKey::new(ns("ns"), "track"));
-        insert_closed_group(&cache, 0, &[0]);
-        let handler = MockFetchHandler {
-            understands_track_properties: false,
-            ..MockFetchHandler::fetching(standalone_fetch_params(location(0, 0), location(1, 0)))
-        };
-        let errors = handler.errors.clone();
-
-        // Act
-        let handled = handle_fetch(handler, cache_store, FetchAnswer::Never).await;
-
-        // Assert: draft-18 §2.5.1; it is refused like a SUBSCRIBE, not by a failed FETCH_OK
-        assert!(handled.oks.is_empty(), "{:?}", handled.oks);
-        assert_eq!(
-            *errors.lock().unwrap(),
-            vec![RequestErrorCode::UnsupportedExtension]
-        );
-        assert!(!handled.delivered);
     }
 
     #[tokio::test]
@@ -2173,75 +2070,6 @@ mod tests {
             "{:?}",
             result.err()
         );
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn joining_fetch_of_a_next_group_start_subscription_closes_the_session() {
-        // Arrange: a publisher serves one object through the relay
-        let (relay, publisher) =
-            spawn_relay_and_connect_client(app_token(Some(""), Some(""))).await;
-        let origin = moqt::publish::OriginalPublisher::default();
-        origin
-            .ensure_track(
-                &ns("APP/ns"),
-                &TrackName::from("track"),
-                0,
-                moqt::publish::Retention::NewestOnly,
-            )
-            .await
-            .unwrap();
-        origin
-            .write(
-                &ns("APP/ns"),
-                &TrackName::from("track"),
-                moqt::publish::OutgoingObject::plain(
-                    moqt::publish::GroupBoundary::Next,
-                    bytes::Bytes::from_static(b"o0"),
-                ),
-            )
-            .await
-            .unwrap();
-        publisher
-            .publisher()
-            .publish_namespace(ns("APP/ns"))
-            .await
-            .unwrap();
-        let serving = origin.clone();
-        let publisher_events = tokio::spawn(async move {
-            while let Ok(event) = publisher.receive_event().await {
-                serving.handle(event).await;
-            }
-        });
-        let subscriber = connect_client(&relay).await;
-        let subscription = subscriber
-            .subscriber()
-            .subscribe(
-                ns("APP/ns"),
-                TrackName::from("track"),
-                moqt::subscribe::SubscribeOption {
-                    filter_type: moqt::subscribe::FilterType::NextGroupStart,
-                    ..Default::default()
-                },
-            )
-            .await
-            .unwrap();
-
-        // Act
-        let _ = subscriber
-            .subscriber()
-            .fetch_relative_joining(&subscription, 0, moqt::fetch::FetchOption::default())
-            .await;
-        let event = tokio::time::timeout(Duration::from_secs(5), subscriber.receive_event())
-            .await
-            .expect("the relay kept the session open")
-            .unwrap();
-
-        // Assert: the peer of a closed session sees the close as a disconnection
-        assert!(
-            matches!(event, moqt::SessionEvent::Disconnected()),
-            "{event:?}"
-        );
-        publisher_events.abort();
     }
 
     #[tokio::test]

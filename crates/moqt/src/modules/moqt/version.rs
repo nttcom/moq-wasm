@@ -19,7 +19,6 @@ macro_rules! wire_codes {
 
 #[cfg(test)]
 mod cross_draft_codec;
-pub(crate) mod draft14;
 pub(crate) mod draft18;
 pub(crate) mod setup_uri;
 pub(crate) mod track_subscriptions;
@@ -31,8 +30,7 @@ use crate::modules::moqt::control_plane::control_messages::messages::parameters:
 use crate::modules::moqt::control_plane::options::SubscribeTracksOption;
 pub(crate) use update_answer::UpdateAnswer;
 
-/// What one REQUEST_UPDATE holds before it takes its Request ID; `None` on
-/// draft-14, which limits no updates.
+/// What one REQUEST_UPDATE holds before it takes its Request ID.
 pub(crate) struct UpdateCredit(Option<draft18::UpdateCredit>);
 
 use crate::modules::moqt::data_plane::stream::fetch_data_sender::RangeStatus;
@@ -51,7 +49,7 @@ use crate::modules::moqt::control_plane::control_messages::messages::fetch::Fetc
 use crate::modules::moqt::names::{FullTrackName, TrackName, TrackNamespace};
 
 use crate::{
-    RequestFailure, TrackProperties,
+    RequestFailure,
     modules::{
         executor::{self, JoinHandle, now},
         moqt::{
@@ -62,14 +60,13 @@ use crate::{
                 constants::TerminationErrorCode,
                 control_messages::messages::{
                     fetch::Fetch, fetch_cancel::FetchCancel, fetch_ok::FetchOk, go_away::GoAway,
-                    max_request_id::MaxRequestId, namespace_ok::NamespaceOk,
-                    parameters::authorization_token::AuthorizationToken,
+                    namespace_ok::NamespaceOk, parameters::authorization_token::AuthorizationToken,
                     parameters::trace_context::TraceContext, publish::Publish,
                     publish_namespace::PublishNamespace,
                     publish_namespace_done::PublishNamespaceDone, publish_ok::PublishOk,
-                    requests_blocked::RequestsBlocked, subscribe::Subscribe,
-                    subscribe_namespace::SubscribeNamespace, subscribe_ok::SubscribeOk,
-                    subscribe_update::SubscribeUpdate, unsubscribe::Unsubscribe,
+                    subscribe::Subscribe, subscribe_namespace::SubscribeNamespace,
+                    subscribe_ok::SubscribeOk, subscribe_update::SubscribeUpdate,
+                    unsubscribe::Unsubscribe,
                 },
                 enums::{RequestId, ResponseMessage},
                 error_codes::{
@@ -93,13 +90,7 @@ use crate::{
             },
             domains::{connection::Connection, elapsed_ms, session_context::SessionContext},
             runtime::dispatch::incoming_object::IncomingDatagram,
-            version::{
-                draft14::{
-                    control_message_decoder::BiStreamReceiver,
-                    control_message_receive_task::ControlMessageReceiveTask,
-                },
-                track_subscriptions::SubscriptionRequest,
-            },
+            version::track_subscriptions::SubscriptionRequest,
         },
         transport::{
             application_protocol::{ApplicationProtocols, NegotiatedProtocol},
@@ -110,8 +101,6 @@ use crate::{
     },
 };
 
-const DRAFT14_ALPN: &str = "moq-00";
-
 const DRAFT18_PROTOCOL: &str = "moqt-18";
 const DRAFT23_PROTOCOL: &str = "moqt-23";
 
@@ -119,13 +108,11 @@ const IMPLEMENTATION: &str = "MOQ-WASM";
 
 pub(super) const CONTROL_MESSAGE_RESPONSE_TIMEOUT: Duration = Duration::from_secs(10);
 
-pub const DEFAULT_VERSIONS: &[Version] = &[Version::Draft18, Version::Draft14];
+pub const DEFAULT_VERSIONS: &[Version] = &[Version::Draft18];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Version {
-    /// draft-ietf-moq-transport-14.
-    Draft14,
     /// draft-ietf-moq-transport-18.
     Draft18,
     /// draft-ietf-moq-transport-23.
@@ -137,19 +124,16 @@ impl std::str::FromStr for Version {
 
     fn from_str(name: &str) -> anyhow::Result<Self> {
         match name {
-            "draft-14" => Ok(Self::Draft14),
             "draft-18" => Ok(Self::Draft18),
             "draft-23" => Ok(Self::Draft23),
-            _ => anyhow::bail!(
-                "unknown MoQT version {name:?}; expected draft-14, draft-18 or draft-23"
-            ),
+            _ => anyhow::bail!("unknown MoQT version {name:?}; expected draft-18 or draft-23"),
         }
     }
 }
 
 impl Version {
     /// The drafts `names` lists, in its order, or `DEFAULT_VERSIONS` without
-    /// it. Fails on a name other than `draft-14`, `draft-18` and `draft-23`.
+    /// it. Fails on a name other than `draft-18` and `draft-23`.
     pub fn offered(names: Option<&[String]>) -> anyhow::Result<Vec<Version>> {
         match names {
             Some(names) => names.iter().map(|name| name.parse()).collect(),
@@ -160,54 +144,23 @@ impl Version {
 
 pub(crate) fn application_protocols(versions: &[Version]) -> anyhow::Result<ApplicationProtocols> {
     anyhow::ensure!(!versions.is_empty(), "no MoQT version to offer");
-    Ok(ApplicationProtocols {
-        quic_alpns: versions.iter().map(|version| version.alpn()).collect(),
-        web_transport: versions
-            .iter()
-            .filter_map(|version| version.web_transport_protocol())
-            .collect(),
-    })
-}
-
-/// What a server accepting `versions` selects from. A WebTransport session
-/// without a subprotocol is draft-14, so the subprotocols listed after
-/// draft-14 are left out: the server's order decides there too.
-pub(crate) fn server_application_protocols(
-    versions: &[Version],
-) -> anyhow::Result<ApplicationProtocols> {
-    let mut protocols = application_protocols(versions)?;
-    protocols.web_transport = versions
-        .iter()
-        .take_while(|version| **version != Version::Draft14)
-        .filter_map(|version| version.web_transport_protocol())
-        .collect();
-    Ok(protocols)
+    Ok(ApplicationProtocols(
+        versions.iter().map(|version| version.alpn()).collect(),
+    ))
 }
 
 impl Version {
-    /// The request-stream revision, `None` for draft-14, which has one
-    /// control stream.
-    pub(crate) fn revision(self) -> Option<Revision> {
+    pub(crate) fn revision(self) -> Revision {
         match self {
-            Self::Draft14 => None,
-            Self::Draft18 => Some(Revision::Draft18),
-            Self::Draft23 => Some(Revision::Draft23),
+            Self::Draft18 => Revision::Draft18,
+            Self::Draft23 => Revision::Draft23,
         }
     }
 
     fn alpn(self) -> &'static str {
         match self {
-            Self::Draft14 => DRAFT14_ALPN,
             Self::Draft18 => DRAFT18_PROTOCOL,
             Self::Draft23 => DRAFT23_PROTOCOL,
-        }
-    }
-
-    fn web_transport_protocol(self) -> Option<&'static str> {
-        match self {
-            Self::Draft14 => None,
-            Self::Draft18 => Some(DRAFT18_PROTOCOL),
-            Self::Draft23 => Some(DRAFT23_PROTOCOL),
         }
     }
 
@@ -215,10 +168,8 @@ impl Version {
         match code {
             TerminationErrorCode::NoError => 0x0,
             TerminationErrorCode::InternalError => 0x1,
-            TerminationErrorCode::TooManyRequests => match self {
-                Self::Draft14 => 0x7,
-                Self::Draft18 | Self::Draft23 => 0x1,
-            },
+            // Neither draft defines it; it closes as INTERNAL_ERROR.
+            TerminationErrorCode::TooManyRequests => 0x1,
             TerminationErrorCode::Unauthorized => 0x2,
             TerminationErrorCode::ProtocolViolation => 0x3,
             TerminationErrorCode::InvalidRequestId => 0x4,
@@ -240,80 +191,31 @@ impl Version {
         }
     }
 
-    pub(crate) fn mixes_forwarding_preferences(self) -> bool {
-        match self {
-            Self::Draft14 => false,
-            Self::Draft18 | Self::Draft23 => true,
-        }
-    }
-
-    pub(crate) fn compares_duplicate_status(self) -> bool {
-        match self {
-            Self::Draft14 => true,
-            Self::Draft18 | Self::Draft23 => false,
-        }
-    }
-
     pub(crate) fn has_malformed_immutable_properties(self, properties: &ExtensionHeaders) -> bool {
-        match self {
-            Self::Draft14 => draft14::objects::has_malformed_immutable_extensions(properties),
-            Self::Draft18 | Self::Draft23 => {
-                draft18::messages::has_malformed_immutable_properties(&properties.key_value_pairs)
-            }
-        }
-    }
-
-    pub(crate) fn fetch_carries_forwarding_preference(self) -> bool {
-        match self {
-            Self::Draft14 => false,
-            Self::Draft18 | Self::Draft23 => true,
-        }
-    }
-
-    pub(crate) fn understands(self, properties: &TrackProperties) -> bool {
-        match self {
-            Self::Draft14 => !draft18::messages::has_mandatory_track_property(self, properties),
-            Self::Draft18 | Self::Draft23 => true,
-        }
+        draft18::messages::has_malformed_immutable_properties(&properties.key_value_pairs)
     }
 
     pub(crate) fn data_stream_reset_code(self, code: DataStreamResetCode) -> u64 {
-        match self.revision() {
-            None => draft14::error_codes::data_stream_reset_code_to_wire(code),
-            Some(revision) => draft18::error_codes::stream_reset_code_to_wire(revision, code),
-        }
+        draft18::error_codes::stream_reset_code_to_wire(self.revision(), code)
     }
 
     pub(crate) fn data_stream_reset_code_from_wire(self, value: u64) -> DataStreamResetCode {
-        match self.revision() {
-            None => draft14::error_codes::data_stream_reset_code_from_wire(value),
-            Some(revision) => draft18::error_codes::stream_reset_code_from_wire(revision, value),
-        }
+        draft18::error_codes::stream_reset_code_from_wire(self.revision(), value)
     }
 
     fn negotiated(protocol: &NegotiatedProtocol, accepted: &[Self]) -> anyhow::Result<Self> {
-        let version = match protocol {
-            NegotiatedProtocol::Quic { alpn } if alpn == DRAFT14_ALPN => Self::Draft14,
-            NegotiatedProtocol::WebTransport { protocol: None } => Self::Draft14,
-            NegotiatedProtocol::WebSocket { alpn: None } => Self::Draft14,
-            NegotiatedProtocol::WebSocket { alpn: Some(alpn) } if alpn == DRAFT14_ALPN => {
-                Self::Draft14
+        let name = match protocol {
+            NegotiatedProtocol::Quic { alpn } => Some(alpn),
+            NegotiatedProtocol::WebSocket { alpn } => alpn.as_ref(),
+            NegotiatedProtocol::WebTransport { protocol } => protocol.as_ref(),
+        };
+        let version = match name.map(String::as_str) {
+            Some(DRAFT18_PROTOCOL) => Self::Draft18,
+            Some(DRAFT23_PROTOCOL) => Self::Draft23,
+            Some(_) => anyhow::bail!("no supported MoQT version negotiated: {protocol:?}"),
+            None => {
+                anyhow::bail!("no MoQT version negotiated: {protocol:?} selected no subprotocol")
             }
-            NegotiatedProtocol::Quic { alpn } if alpn == DRAFT18_PROTOCOL => Self::Draft18,
-            NegotiatedProtocol::WebSocket { alpn: Some(alpn) } if alpn == DRAFT18_PROTOCOL => {
-                Self::Draft18
-            }
-            NegotiatedProtocol::WebTransport {
-                protocol: Some(protocol),
-            } if protocol == DRAFT18_PROTOCOL => Self::Draft18,
-            NegotiatedProtocol::Quic { alpn } if alpn == DRAFT23_PROTOCOL => Self::Draft23,
-            NegotiatedProtocol::WebSocket { alpn: Some(alpn) } if alpn == DRAFT23_PROTOCOL => {
-                Self::Draft23
-            }
-            NegotiatedProtocol::WebTransport {
-                protocol: Some(protocol),
-            } if protocol == DRAFT23_PROTOCOL => Self::Draft23,
-            other => anyhow::bail!("no supported MoQT version negotiated: {other:?}"),
         };
         anyhow::ensure!(
             accepted.contains(&version),
@@ -322,34 +224,19 @@ impl Version {
         Ok(version)
     }
 
-    pub(crate) fn encode_fetch_header(self, request_id: RequestId) -> anyhow::Result<BytesMut> {
-        match self {
-            Self::Draft14 => draft14::objects::encode_fetch_header(request_id),
-            Self::Draft18 | Self::Draft23 => Ok(draft18::objects::encode_fetch_header(request_id)),
-        }
-    }
-
     pub(crate) fn encode_datagram(
         self,
         track_alias: u64,
         object: &Object,
     ) -> anyhow::Result<BytesMut> {
-        match self {
-            Self::Draft14 => draft14::objects::encode_datagram(track_alias, object),
-            Self::Draft18 | Self::Draft23 => draft18::objects::encode_datagram(track_alias, object),
-        }
+        draft18::objects::encode_datagram(track_alias, object)
     }
 
     pub(crate) fn decode_datagram(
         self,
         data: &mut BytesMut,
     ) -> anyhow::Result<Option<(u64, IncomingDatagram)>> {
-        match self.revision() {
-            None => draft14::objects::decode_datagram(data).map(|(track_alias, object)| {
-                Some((track_alias, IncomingDatagram::new(object, Self::Draft14)))
-            }),
-            Some(revision) => Ok(draft18::objects::decode_datagram(revision, data)?),
-        }
+        Ok(draft18::objects::decode_datagram(self.revision(), data)?)
     }
 
     /// A draft-18 or draft-23 stream closes `connection` when it breaks a
@@ -359,12 +246,7 @@ impl Version {
         stream: BoxedReceiveStream,
         connection: Weak<Connection>,
     ) -> Result<Option<IncomingStream>, StreamReceiveError> {
-        match self.revision() {
-            None => draft14::objects::accept_uni_stream(stream).await,
-            Some(revision) => {
-                draft18::objects::accept_uni_stream(revision, stream, connection).await
-            }
-        }
+        draft18::objects::accept_uni_stream(self.revision(), stream, connection).await
     }
 }
 
@@ -386,42 +268,36 @@ pub(crate) enum IncomingStream {
 
 #[derive(Debug)]
 pub(crate) enum SubgroupReader {
-    Draft14(draft14::objects::SubgroupReader),
     Draft18(draft18::objects::SubgroupReader),
 }
 
 impl SubgroupReader {
     pub(crate) fn version(&self) -> Version {
         match self {
-            Self::Draft14(_) => Version::Draft14,
             Self::Draft18(reader) => reader.revision().version(),
         }
     }
 
     pub(crate) fn start(&self) -> Option<SubgroupStart> {
         match self {
-            Self::Draft14(reader) => reader.start(),
             Self::Draft18(reader) => reader.start(),
         }
     }
 
     pub(crate) fn group_id(&self) -> u64 {
         match self {
-            Self::Draft14(reader) => reader.group_id(),
             Self::Draft18(reader) => reader.group_id(),
         }
     }
 
     pub(crate) fn inherit_priority(&mut self, default_publisher_priority: u8) {
         match self {
-            Self::Draft14(_) => {}
             Self::Draft18(reader) => reader.inherit_priority(default_publisher_priority),
         }
     }
 
     pub(crate) async fn next_part(&mut self) -> Result<Option<SubgroupPart>, StreamReceiveError> {
         match self {
-            Self::Draft14(reader) => reader.next_part().await,
             Self::Draft18(reader) => reader.next_part().await,
         }
     }
@@ -429,52 +305,42 @@ impl SubgroupReader {
 
 #[derive(Debug)]
 pub(crate) enum FetchReader {
-    Draft14(draft14::objects::FetchReader),
     Draft18(draft18::objects::FetchReader),
 }
 
 impl FetchReader {
     pub(crate) fn version(&self) -> Version {
         match self {
-            Self::Draft14(_) => Version::Draft14,
             Self::Draft18(reader) => reader.revision().version(),
         }
     }
 
     pub(crate) fn stop(&mut self, error_code: u64) {
         match self {
-            Self::Draft14(reader) => reader.stop(error_code),
             Self::Draft18(reader) => reader.stop(error_code),
         }
     }
 
     pub(crate) fn set_group_order(&mut self, group_order: GroupOrder) {
         match self {
-            Self::Draft14(_) => {}
             Self::Draft18(reader) => reader.set_group_order(group_order),
         }
     }
 
     pub(crate) async fn next(&mut self) -> Result<fetch_data_receiver::Fetch, StreamReceiveError> {
         match self {
-            Self::Draft14(reader) => Ok(reader.next_object().await?.map_or(
-                fetch_data_receiver::Fetch::End,
-                fetch_data_receiver::Fetch::Object,
-            )),
             Self::Draft18(reader) => reader.next().await,
         }
     }
 }
 
 pub(crate) enum SubgroupEncoder {
-    Draft14(draft14::objects::SubgroupEncoder),
     Draft18(draft18::objects::SubgroupEncoder),
 }
 
 impl SubgroupEncoder {
     pub(crate) fn new(version: Version, track_alias: u64) -> Self {
         match version {
-            Version::Draft14 => Self::Draft14(draft14::objects::SubgroupEncoder::new(track_alias)),
             Version::Draft18 => Self::Draft18(draft18::objects::SubgroupEncoder::new(
                 Revision::Draft18,
                 track_alias,
@@ -488,14 +354,12 @@ impl SubgroupEncoder {
 
     pub(crate) fn version(&self) -> Version {
         match self {
-            Self::Draft14(_) => Version::Draft14,
             Self::Draft18(encoder) => encoder.revision().version(),
         }
     }
 
     pub(crate) fn header(&mut self, start: SubgroupStart) -> anyhow::Result<BytesMut> {
         match self {
-            Self::Draft14(encoder) => encoder.header(start),
             Self::Draft18(encoder) => Ok(encoder.header(start)),
         }
     }
@@ -512,7 +376,6 @@ impl SubgroupEncoder {
         payload_len: usize,
     ) -> anyhow::Result<BytesMut> {
         match self {
-            Self::Draft14(encoder) => encoder.object_head(object, payload_len),
             Self::Draft18(encoder) => encoder.object_head(object, payload_len),
         }
     }
@@ -533,14 +396,12 @@ fn object_id_delta(prev_object_id: Option<u64>, object_id: u64) -> anyhow::Resul
 }
 
 pub(crate) enum FetchEncoder {
-    Draft14,
     Draft18(draft18::objects::FetchEncoder),
 }
 
 impl FetchEncoder {
     pub(crate) fn new(version: Version) -> Self {
         match version {
-            Version::Draft14 => Self::Draft14,
             Version::Draft18 => {
                 Self::Draft18(draft18::objects::FetchEncoder::new(Revision::Draft18))
             }
@@ -552,21 +413,18 @@ impl FetchEncoder {
 
     pub(crate) fn object(&mut self, object: &Object) -> anyhow::Result<Option<BytesMut>> {
         match self {
-            Self::Draft14 => draft14::objects::encode_fetch_object(object).map(Some),
             Self::Draft18(encoder) => encoder.object(object),
         }
     }
 
     pub(crate) fn omit_object(&mut self) {
         match self {
-            Self::Draft14 => {}
             Self::Draft18(encoder) => encoder.omit_object(),
         }
     }
 
     pub(crate) fn gap(&mut self, ranges: &[(Location, RangeStatus)]) -> Option<BytesMut> {
         match self {
-            Self::Draft14 => None,
             Self::Draft18(encoder) => encoder.gap(ranges),
         }
     }
@@ -795,12 +653,10 @@ pub(crate) enum OutgoingResponse {
     PublishNamespaceOk(NamespaceOk),
     SubscribeNamespaceOk(NamespaceOk),
     Error {
-        kind: RequestKind,
         request_id: RequestId,
         code: RequestErrorCode,
         reason_phrase: String,
-        /// Set only with a REDIRECT `code`; draft-14 has no REDIRECT and
-        /// sends INTERNAL_ERROR without it.
+        /// Set only with a REDIRECT `code`.
         redirect: Option<Redirect>,
     },
 }
@@ -817,12 +673,8 @@ pub(crate) enum Notification {
     PublishNamespaceDone(PublishNamespaceDone),
     PublishNamespaceCancel {
         namespace: TrackNamespace,
-        code: RequestErrorCode,
-        reason: String,
     },
     GoAway(GoAway),
-    MaxRequestId(MaxRequestId),
-    RequestsBlocked(RequestsBlocked),
 }
 
 pub(crate) struct RequestIdReservation<'a>(tokio::sync::MappedMutexGuard<'a, RequestId>);
@@ -845,7 +697,6 @@ pub(crate) enum ResponseOwner {
 }
 
 pub(crate) enum ControlChannel {
-    Draft14(Box<draft14::ControlChannel>),
     Draft18(Box<draft18::ControlChannel>),
 }
 
@@ -858,21 +709,18 @@ impl ControlChannel {
 
     pub(crate) fn version(&self) -> Version {
         match self {
-            Self::Draft14(_) => Version::Draft14,
             Self::Draft18(channel) => channel.revision().version(),
         }
     }
 
     pub(crate) fn peer_reads_trace_context(&self) -> bool {
         match self {
-            Self::Draft14(channel) => channel.peer_reads_trace_context,
             Self::Draft18(channel) => channel.peer_reads_trace_context,
         }
     }
 
     fn peer_max_filter_ranges(&self) -> u64 {
         match self {
-            Self::Draft14(_) => 0,
             Self::Draft18(channel) => channel.peer_max_filter_ranges(),
         }
     }
@@ -913,7 +761,6 @@ impl ControlChannel {
         update: &RangeFilterUpdate,
     ) -> Result<UpdateAnswer, TransportSendError> {
         match self {
-            Self::Draft14(_) => unreachable!("draft-14 peers allow no Range Filter"),
             Self::Draft18(channel) => {
                 let credit = credit.expect("admit_update gives draft-18 its credit");
                 channel
@@ -925,24 +772,27 @@ impl ControlChannel {
 
     pub(crate) fn wrote_request_id(&self, request_id: RequestId) -> bool {
         let written_request_id_end = match self {
-            Self::Draft14(channel) => &channel.written_request_id_end,
             Self::Draft18(channel) => &channel.written_request_id_end,
         };
         let end = written_request_id_end.load(Ordering::Relaxed);
         request_id % 2 == end % 2 && request_id < end
     }
 
+    #[cfg(test)]
+    pub(crate) fn request_stream_sender(
+        &self,
+        request_id: RequestId,
+    ) -> Arc<crate::modules::moqt::data_plane::stream::stream_sender::StreamSender> {
+        match self {
+            Self::Draft18(channel) => channel.request_stream_sender(request_id),
+        }
+    }
+
     pub(crate) fn fetch_request_end(
         connection: &Arc<Connection>,
         request_id: RequestId,
-    ) -> Option<draft18::sent_requests::FetchRequestEnd> {
-        match connection.control {
-            Self::Draft14(_) => None,
-            Self::Draft18(_) => Some(draft18::sent_requests::FetchRequestEnd::new(
-                Arc::downgrade(connection),
-                request_id,
-            )),
-        }
+    ) -> draft18::sent_requests::FetchRequestEnd {
+        draft18::sent_requests::FetchRequestEnd::new(Arc::downgrade(connection), request_id)
     }
 
     pub(crate) fn attach_fetch_response(
@@ -951,14 +801,12 @@ impl ControlChannel {
         response: &Arc<StreamSender>,
     ) -> ResponseOwner {
         match self {
-            Self::Draft14(_) => ResponseOwner::Fetch,
             Self::Draft18(channel) => channel.attach_fetch_response(request_id, response),
         }
     }
 
     pub(crate) fn release_fill(&self, request_id: RequestId) {
         match self {
-            Self::Draft14(_) => {}
             Self::Draft18(channel) => channel.release_fill(request_id),
         }
     }
@@ -969,7 +817,6 @@ impl ControlChannel {
         request_id: RequestId,
     ) {
         match self {
-            Self::Draft14(_) => {}
             Self::Draft18(_) => {
                 draft18::ControlChannel::fetch_response_stopped(connection, request_id).await;
             }
@@ -981,14 +828,12 @@ impl ControlChannel {
         request_id: RequestId,
     ) -> Result<(), TransportSendError> {
         match self {
-            Self::Draft14(_) => Ok(()),
             Self::Draft18(channel) => channel.fetch_response_ended(request_id).await,
         }
     }
 
     pub(crate) fn default_publisher_priority(&self, request_id: RequestId) -> u8 {
         match self {
-            Self::Draft14(_) => draft18::messages::DEFAULT_PUBLISHER_PRIORITY,
             Self::Draft18(channel) => channel.default_publisher_priority(request_id),
         }
     }
@@ -998,8 +843,9 @@ impl ControlChannel {
             (Self::Draft18(_), NamespaceInterest::NamespacesAndTracks) => {
                 vec![NamespaceInterest::Namespaces, NamespaceInterest::Tracks]
             }
-            (Self::Draft18(_), NamespaceInterest::Namespaces | NamespaceInterest::Tracks)
-            | (Self::Draft14(_), _) => vec![interest],
+            (Self::Draft18(_), NamespaceInterest::Namespaces | NamespaceInterest::Tracks) => {
+                vec![interest]
+            }
         }
     }
 
@@ -1010,14 +856,12 @@ impl ControlChannel {
         track: FullTrackName,
     ) {
         match self {
-            Self::Draft14(channel) => channel.reserve_sent_track(logical_id, request, track),
             Self::Draft18(channel) => channel.reserve_sent_track(logical_id, request, track),
         }
     }
 
     pub(crate) fn release_sent_track(&self, logical_id: RequestId) {
         match self {
-            Self::Draft14(channel) => channel.release_sent_track(logical_id),
             Self::Draft18(channel) => channel.release_sent_track(logical_id),
         }
     }
@@ -1026,35 +870,14 @@ impl ControlChannel {
         &self,
     ) -> Result<RequestIdReservation<'_>, RequestFailure> {
         match self {
-            Self::Draft14(channel) => channel.reserve_request_id().await,
             Self::Draft18(channel) => Ok(channel.reserve_request_id().await),
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn awaits_draft14_response(&self, request_id: RequestId) -> bool {
-        match self {
-            Self::Draft14(channel) => channel.awaits_response(request_id),
-            Self::Draft18(_) => panic!("only a draft-14 test asks"),
         }
     }
 
     #[cfg(test)]
     pub(crate) fn forget_track_subscriptions(&self) {
         match self {
-            Self::Draft14(channel) => channel.forget_track_subscriptions(),
             Self::Draft18(channel) => channel.forget_track_subscriptions(),
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) async fn hold_draft14_send_stream(
-        &self,
-    ) -> tokio::sync::MutexGuard<'_, crate::modules::transport::transport_connection::BoxedSendStream>
-    {
-        match self {
-            Self::Draft14(channel) => channel.hold_send_stream().await,
-            Self::Draft18(_) => panic!("only a draft-14 test asks"),
         }
     }
 
@@ -1088,11 +911,6 @@ impl ControlChannel {
         }
         let sent = RequestSummary::of(&request);
         let draft = match self {
-            Self::Draft14(channel) => DraftPendingResponse::Draft14(
-                channel
-                    .send_request(connection, reservation, request)
-                    .await?,
-            ),
             Self::Draft18(channel) => DraftPendingResponse::Draft18(
                 channel
                     .send_request(connection, reservation, request)
@@ -1115,7 +933,6 @@ impl ControlChannel {
         subscription_request_id: u64,
     ) -> Result<UpdateCredit, TransportSendError> {
         match self {
-            Self::Draft14(_) => Ok(UpdateCredit(None)),
             Self::Draft18(channel) => Ok(UpdateCredit(Some(
                 channel.admit_update(subscription_request_id).await?,
             ))),
@@ -1129,12 +946,6 @@ impl ControlChannel {
         subscribe_update: SubscribeUpdate,
     ) -> Result<UpdateAnswer, TransportSendError> {
         match self {
-            Self::Draft14(channel) => {
-                channel
-                    .send_subscribe_update(reservation, subscribe_update)
-                    .await?;
-                Ok(UpdateAnswer(None))
-            }
             Self::Draft18(channel) => {
                 let credit = credit.expect("admit_update gives draft-18 its credit");
                 channel
@@ -1151,7 +962,6 @@ impl ControlChannel {
         new_group_request: u64,
     ) -> Result<bool, TransportSendError> {
         match self {
-            Self::Draft14(_) => Ok(false),
             Self::Draft18(channel) => {
                 let credit = credit.expect("admit_update gives draft-18 its credit");
                 channel
@@ -1167,7 +977,6 @@ impl ControlChannel {
         response: OutgoingResponse,
     ) -> Result<(), TransportSendError> {
         match self {
-            Self::Draft14(channel) => channel.respond(response).await,
             Self::Draft18(channel) => channel.respond(response).await,
         }
     }
@@ -1177,7 +986,6 @@ impl ControlChannel {
         notification: Notification,
     ) -> Result<(), TransportSendError> {
         match self {
-            Self::Draft14(channel) => channel.notify(notification).await,
             Self::Draft18(channel) => channel.notify(notification).await,
         }
     }
@@ -1200,10 +1008,6 @@ impl ControlChannel {
         interest: NamespaceInterest,
     ) -> Result<PendingUnsubscribeNamespace, TransportSendError> {
         match self {
-            Self::Draft14(channel) => channel
-                .unsubscribe_namespace(track_namespace_prefix)
-                .await
-                .map(|()| PendingUnsubscribeNamespace::Draft14),
             Self::Draft18(channel) => channel
                 .unsubscribe_namespace(track_namespace_prefix, interest)
                 .await
@@ -1212,28 +1016,24 @@ impl ControlChannel {
     }
 }
 
-/// A written UNSUBSCRIBE_NAMESPACE. On draft-18 the peer still ends the
-/// request streams it reset.
+/// A written UNSUBSCRIBE_NAMESPACE. The peer still ends the request streams
+/// it reset.
 pub(crate) enum PendingUnsubscribeNamespace {
-    Draft14,
     Draft18(draft18::PendingUnsubscribeNamespace),
 }
 
 impl PendingUnsubscribeNamespace {
-    /// The Request IDs of the PUBLISH_NAMESPACEs the withdrawal ended: on
-    /// draft-18 those the subscription still announced, once the peer ended
-    /// its streams or `CONTROL_MESSAGE_RESPONSE_TIMEOUT` passed; on draft-14
-    /// none.
+    /// The Request IDs of the PUBLISH_NAMESPACEs the withdrawal ended: those
+    /// the subscription still announced, once the peer ended its streams or
+    /// `CONTROL_MESSAGE_RESPONSE_TIMEOUT` passed.
     pub(crate) async fn ended(self) -> Vec<RequestId> {
         match self {
-            Self::Draft14 => Vec::new(),
             Self::Draft18(pending) => pending.ended().await,
         }
     }
 }
 
 pub(crate) enum ControlReceiver {
-    Draft14(BiStreamReceiver),
     Draft18(draft18::setup::PeerStreams),
 }
 
@@ -1248,16 +1048,6 @@ impl ControlReceiver {
         span: Span,
     ) -> (JoinHandle, Vec<BoxedReceiveStream>) {
         match self {
-            Self::Draft14(receive_stream) => {
-                let task = ControlMessageReceiveTask::run(
-                    receive_stream,
-                    session,
-                    connection,
-                    publish_done_sender,
-                    span,
-                );
-                (task, Vec::new())
-            }
             Self::Draft18(streams) => {
                 let task = draft18::request_streams::run_control_receiver(
                     streams.control,
@@ -1290,16 +1080,8 @@ pub(crate) async fn connect(
     max_filter_ranges: u64,
 ) -> anyhow::Result<(ControlChannel, ControlReceiver)> {
     match negotiated_version(transport_connection, offered)? {
-        Version::Draft14 => {
-            let (channel, receiver) =
-                draft14::setup::connect(transport_connection, authorization_token, target).await?;
-            Ok((
-                ControlChannel::Draft14(Box::new(channel)),
-                ControlReceiver::Draft14(receiver),
-            ))
-        }
         version @ (Version::Draft18 | Version::Draft23) => {
-            let revision = version.revision().expect("a request-stream version");
+            let revision = version.revision();
             let (channel, receiver) = draft18::setup::connect(
                 revision,
                 transport_connection,
@@ -1321,9 +1103,6 @@ pub(crate) async fn accept(
     accepted: &[Version],
 ) -> anyhow::Result<ServerHandshake> {
     match negotiated_version(transport_connection, accepted)? {
-        Version::Draft14 => Ok(ServerHandshake::Draft14(Box::new(
-            draft14::setup::accept(transport_connection).await?,
-        ))),
         Version::Draft18 => Ok(ServerHandshake::Draft18(Box::new(
             draft18::setup::accept(Revision::Draft18, transport_connection).await?,
         ))),
@@ -1334,32 +1113,24 @@ pub(crate) async fn accept(
 }
 
 pub(crate) enum ServerHandshake {
-    Draft14(Box<draft14::setup::ServerHandshake>),
     Draft18(Box<draft18::setup::ServerHandshake>),
 }
 
 impl ServerHandshake {
     pub(crate) fn version(&self) -> Version {
         match self {
-            Self::Draft14(_) => Version::Draft14,
             Self::Draft18(handshake) => handshake.revision().version(),
         }
     }
 
     pub(crate) fn authorization_tokens(&self) -> &[AuthorizationToken] {
         match self {
-            Self::Draft14(handshake) => {
-                &handshake.client_setup.setup_parameters.authorization_token
-            }
             Self::Draft18(handshake) => &handshake.client_setup.authorization_tokens,
         }
     }
 
     pub(crate) fn trace_context(&self) -> Option<&TraceContext> {
         match self {
-            Self::Draft14(handshake) => {
-                handshake.client_setup.setup_parameters.traceparent.as_ref()
-            }
             Self::Draft18(handshake) => handshake.client_setup.traceparent.as_ref(),
         }
     }
@@ -1370,13 +1141,6 @@ impl ServerHandshake {
         max_filter_ranges: u64,
     ) -> anyhow::Result<(ControlChannel, ControlReceiver)> {
         match self {
-            Self::Draft14(handshake) => {
-                let (channel, receiver) = handshake.accept().await?;
-                Ok((
-                    ControlChannel::Draft14(Box::new(channel)),
-                    ControlReceiver::Draft14(receiver),
-                ))
-            }
             Self::Draft18(handshake) => {
                 let (channel, receiver) = handshake
                     .accept(transport_connection, max_filter_ranges)
@@ -1399,7 +1163,6 @@ pub(crate) struct PendingResponse {
 }
 
 enum DraftPendingResponse {
-    Draft14(draft14::PendingResponse),
     Draft18(draft18::sent_requests::PendingResponse),
 }
 
@@ -1408,20 +1171,8 @@ impl PendingResponse {
         self.sent_at
     }
 
-    /// Abandoning this request does not count towards the unanswered requests
-    /// draft-14 closes the session over; the caller bounds their number.
-    pub(crate) fn uncounted(mut self) -> Self {
-        if let DraftPendingResponse::Draft14(pending) = self.draft {
-            self.draft = DraftPendingResponse::Draft14(pending.uncounted());
-        }
-        self
-    }
-
     pub(crate) async fn response(self) -> Result<ReceivedResponse, RequestFailure> {
         let mut result = match self.draft {
-            DraftPendingResponse::Draft14(pending) => {
-                pending.response().await.map(ReceivedResponse::Draft14)
-            }
             DraftPendingResponse::Draft18(pending) => {
                 pending.response().await.map(ReceivedResponse::Draft18)
             }
@@ -1440,21 +1191,18 @@ impl PendingResponse {
 
 #[must_use = "dropping this withdraws the request"]
 pub(crate) enum ReceivedResponse {
-    Draft14(draft14::ReceivedResponse),
     Draft18(draft18::sent_requests::ReceivedResponse),
 }
 
 impl ReceivedResponse {
     pub(crate) fn message(&self) -> &ResponseMessage {
         match self {
-            Self::Draft14(response) => response.message(),
             Self::Draft18(response) => response.message(),
         }
     }
 
     pub(crate) fn accept(self) -> ResponseMessage {
         match self {
-            Self::Draft14(response) => response.accept(),
             Self::Draft18(response) => response.accept(),
         }
     }
@@ -1470,7 +1218,7 @@ mod tests {
         transport::application_protocol::NegotiatedProtocol,
     };
 
-    const BOTH: &[Version] = &[Version::Draft14, Version::Draft18];
+    const BOTH: &[Version] = &[Version::Draft18, Version::Draft23];
 
     #[test]
     fn a_datagram_of_any_bytes_does_not_panic_the_decoder() {
@@ -1490,19 +1238,30 @@ mod tests {
     #[test]
     fn both_drafts_are_offered_in_the_order_given() {
         // Act
-        let protocols = application_protocols(&[Version::Draft18, Version::Draft14]).unwrap();
+        let protocols = application_protocols(&[Version::Draft23, Version::Draft18]).unwrap();
 
         // Assert
-        assert_eq!(protocols.quic_alpns, ["moqt-18", "moq-00"]);
-        assert_eq!(protocols.web_transport, ["moqt-18"]);
+        assert_eq!(protocols.0, ["moqt-23", "moqt-18"]);
     }
 
     #[test]
     fn a_draft_is_parsed_from_its_name() {
         // Act / Assert
-        assert_eq!("draft-14".parse::<Version>().unwrap(), Version::Draft14);
         assert_eq!("draft-18".parse::<Version>().unwrap(), Version::Draft18);
+        assert_eq!("draft-23".parse::<Version>().unwrap(), Version::Draft23);
         assert!("draft-99".parse::<Version>().is_err());
+    }
+
+    #[test]
+    fn draft_14_is_refused_as_a_name_that_lists_the_valid_ones() {
+        // Act
+        let error = "draft-14".parse::<Version>().unwrap_err();
+
+        // Assert
+        assert_eq!(
+            error.to_string(),
+            r#"unknown MoQT version "draft-14"; expected draft-18 or draft-23"#
+        );
     }
 
     #[test]
@@ -1510,8 +1269,8 @@ mod tests {
         // Act / Assert
         assert_eq!(Version::offered(None).unwrap(), super::DEFAULT_VERSIONS);
         assert_eq!(
-            Version::offered(Some(&["draft-18".to_string(), "draft-14".to_string()])).unwrap(),
-            [Version::Draft18, Version::Draft14]
+            Version::offered(Some(&["draft-23".to_string(), "draft-18".to_string()])).unwrap(),
+            [Version::Draft23, Version::Draft18]
         );
     }
 
@@ -1522,7 +1281,24 @@ mod tests {
     }
 
     #[test]
-    fn the_draft14_alpn_selects_draft14() {
+    fn a_session_without_a_subprotocol_is_refused() {
+        for protocol in [
+            NegotiatedProtocol::WebTransport { protocol: None },
+            NegotiatedProtocol::WebSocket { alpn: None },
+        ] {
+            // Act
+            let error = Version::negotiated(&protocol, BOTH).unwrap_err();
+
+            // Assert
+            assert!(
+                error.to_string().contains("selected no subprotocol"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_draft14_alpn_selects_no_version() {
         // Act
         let version = Version::negotiated(
             &NegotiatedProtocol::Quic {
@@ -1532,24 +1308,16 @@ mod tests {
         );
 
         // Assert
-        assert_eq!(version.unwrap(), Version::Draft14);
+        assert!(version.is_err());
     }
 
     #[test]
-    fn a_web_transport_session_without_a_subprotocol_selects_draft14() {
-        // Act
-        let version =
-            Version::negotiated(&NegotiatedProtocol::WebTransport { protocol: None }, BOTH);
-
-        // Assert
-        assert_eq!(version.unwrap(), Version::Draft14);
-    }
-
-    #[test]
-    fn an_endpoint_without_draft14_refuses_a_web_transport_session_without_a_subprotocol() {
+    fn an_endpoint_refuses_a_draft_it_does_not_accept() {
         // Act
         let version = Version::negotiated(
-            &NegotiatedProtocol::WebTransport { protocol: None },
+            &NegotiatedProtocol::Quic {
+                alpn: "moqt-23".to_string(),
+            },
             &[Version::Draft18],
         );
 

@@ -19,14 +19,19 @@ use crate::{
     modules::{
         executor,
         moqt::{
-            control_plane::control_messages::control_message_type::ControlMessageType,
             domains::{
                 connection::{Connection, Lineage, LogicalId, SinkState},
                 session_context::SessionContext,
                 session_events::{self, SessionEventReceiver},
             },
             runtime::tasks::publish_done_expiry_task::PUBLISH_DONE_GRACE_PERIOD,
-            version::Version,
+            version::{
+                Version,
+                draft18::{
+                    Revision,
+                    messages::{Message, decode_message, take_message},
+                },
+            },
         },
         test_support::{
             OpenSubgroup, SETTLED, connect_in_memory,
@@ -45,8 +50,7 @@ use crate::{
     },
     object::{ContentExists, DataReceiver},
     publish::PublishDoneCode,
-    subscribe::{SubscribeHandler, SubscribeOption},
-    wire::take_control_message,
+    subscribe::{SubscribeHandler, SubscribeOption, SubscribeUpdateHandler},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,7 +143,8 @@ struct ModelState {
 }
 
 /// What the client's transport holds back until the driver releases it:
-/// the peer's control messages and subgroup streams.
+/// the peer's messages on the SUBSCRIBE request stream and its subgroup
+/// streams.
 #[derive(Debug)]
 struct Gates {
     control: Mutex<ControlGate>,
@@ -153,7 +158,7 @@ struct ControlGate {
     held: VecDeque<BytesMut>,
     readable: BytesMut,
     finished: bool,
-    /// The control receive task waits for a message.
+    /// The request stream task waits for a message.
     parked: bool,
     waker: Option<Waker>,
 }
@@ -167,9 +172,9 @@ impl ControlGate {
         }
         loop {
             let mut rest = self.unsplit.clone();
-            let Ok(Some(_)) = take_control_message(&mut rest) else {
+            if take_message(Revision::Draft18, &mut rest).is_err() {
                 return;
-            };
+            }
             let length = self.unsplit.len() - rest.len();
             self.held.push_back(self.unsplit.split_to(length));
         }
@@ -184,15 +189,21 @@ impl Gates {
         }
     }
 
-    fn release_message(&self) -> ControlMessageType {
+    fn release_message(&self) -> Message {
         let mut gate = self.control.lock().unwrap();
         let message = gate.held.pop_front().expect("the peer wrote the message");
-        let (message_type, _) = take_control_message(&mut message.clone()).unwrap().unwrap();
+        let (message_type, payload) =
+            take_message(Revision::Draft18, &mut message.clone()).unwrap();
+        let decoded = decode_message(Revision::Draft18, message_type, payload).unwrap();
         gate.readable.extend_from_slice(&message);
         if let Some(waker) = gate.waker.take() {
             waker.wake();
         }
-        message_type
+        decoded
+    }
+
+    fn holding(&self) -> bool {
+        self.control.lock().unwrap().holding
     }
 }
 
@@ -208,7 +219,7 @@ impl ConnectionWrapper for GatedTransport {
         &self.inner
     }
 
-    /// The client opens one bidirectional stream, the control stream.
+    /// The client opens one bidirectional stream, the SUBSCRIBE's.
     async fn open_bi(&self) -> anyhow::Result<(BoxedSendStream, BoxedReceiveStream)> {
         let (send, receive) = self.inner.open_bi().await?;
         let receive = GatedControl {
@@ -219,7 +230,10 @@ impl ConnectionWrapper for GatedTransport {
     }
 
     async fn accept_uni(&self) -> anyhow::Result<BoxedReceiveStream> {
-        self.gates.streams.acquire().await?.forget();
+        // The peer's control stream arrives during the setup.
+        if self.gates.holding() {
+            self.gates.streams.acquire().await?.forget();
+        }
         self.inner.accept_uni().await
     }
 }
@@ -292,6 +306,12 @@ struct Driver {
     peer_streams: u64,
     in_flight: u64,
     control: VecDeque<Control>,
+    ok_released: bool,
+    done_released: bool,
+    unsubscribed: bool,
+    /// Updates sent and left unanswered.
+    updates: Vec<tokio::task::JoinHandle<()>>,
+    update_handlers: Vec<SubscribeUpdateHandler>,
     reader: Reader,
     data_receiver: Option<DataReceiver>,
     expiry_waits: Option<Wait>,
@@ -307,7 +327,7 @@ impl Driver {
     async fn new() -> Self {
         let gates = Arc::new(Gates::new());
         let (client_transport, server_transport) =
-            in_memory_transports(Version::Draft14, |source| source).await;
+            in_memory_transports(Version::Draft18, |source| source).await;
         let client_transport: BoxedConnection = Box::new(GatedTransport {
             inner: client_transport,
             gates: gates.clone(),
@@ -315,7 +335,7 @@ impl Driver {
         let ((control, control_receiver), server) = within(connect_in_memory(
             &client_transport,
             server_transport,
-            Version::Draft14,
+            Version::Draft18,
         ))
         .await;
         gates.control.lock().unwrap().holding = true;
@@ -372,6 +392,11 @@ impl Driver {
             peer_streams: 0,
             in_flight: 0,
             control: VecDeque::new(),
+            ok_released: false,
+            done_released: false,
+            unsubscribed: false,
+            updates: Vec::new(),
+            update_handlers: Vec::new(),
             reader: Reader::Idle,
             data_receiver: None,
             expiry_waits: None,
@@ -435,8 +460,11 @@ impl Driver {
                     )
                     .await
                     .unwrap();
-                self.control
-                    .push_back(Control::PublishDone(self.peer_streams));
+                // A cancelled request stream takes no PUBLISH_DONE.
+                if !self.unsubscribed {
+                    self.control
+                        .push_back(Control::PublishDone(self.peer_streams));
+                }
                 self.peer = Peer::Done;
             }
             "streamArrives" => {
@@ -445,11 +473,13 @@ impl Driver {
             }
             "controlTask" => {
                 let handed_on = self.gates.release_message();
-                let expected = match self.control.pop_front().unwrap() {
-                    Control::SubscribeOk => ControlMessageType::SubscribeOk,
-                    Control::PublishDone(_) => ControlMessageType::PublishDone,
-                };
-                assert_eq!(handed_on, expected, "the peer's next control message");
+                match (self.control.pop_front().unwrap(), handed_on) {
+                    (Control::SubscribeOk, Message::SubscribeOk(_)) => self.ok_released = true,
+                    (Control::PublishDone(_), Message::PublishDone(_)) => self.done_released = true,
+                    (expected, handed_on) => {
+                        panic!("expected {expected:?} from the peer, got {handed_on:?}")
+                    }
+                }
             }
             "callerGotOk" => self.run_call().await,
             "callerRegisters" => {
@@ -520,18 +550,23 @@ impl Driver {
                     Err(_) => self.reader = Reader::NoReceiver,
                 }
             }
-            "appUpdates" => self
-                .client
-                .subscriber()
-                .update_forward(self.subscription.as_ref().unwrap(), true)
-                .await
-                .unwrap(),
-            "appUnsubscribes" => self
-                .client
-                .subscriber()
-                .unsubscribe(self.subscription.as_ref().unwrap())
-                .await
-                .unwrap(),
+            "appUpdates" => {
+                let subscriber = self.client.subscriber();
+                let subscription = self.subscription.clone().unwrap();
+                self.updates.push(tokio::spawn(async move {
+                    // The peer never answers.
+                    let _unanswered = subscriber.update_forward(&subscription, true).await;
+                }));
+            }
+            "appUnsubscribes" => {
+                self.client
+                    .subscriber()
+                    .unsubscribe(self.subscription.as_ref().unwrap())
+                    .await
+                    .unwrap();
+                self.unsubscribed = true;
+                self.control.clear();
+            }
             other => panic!("unknown action {other}"),
         }
     }
@@ -586,9 +621,11 @@ impl Driver {
         }
         while let Some(event) = self.server.receive_event().now_or_never() {
             match event.unwrap() {
-                SessionEvent::SubscribeUpdate(_) | SessionEvent::Unsubscribe(_) => {
+                SessionEvent::SubscribeUpdate(update) => {
+                    self.update_handlers.push(update);
                     self.peer_received += 1;
                 }
+                SessionEvent::Unsubscribe(_) => self.peer_received += 1,
                 other => panic!("the peer got {other:?}"),
             }
         }
@@ -697,18 +734,17 @@ impl Driver {
     }
 
     async fn observed(&self) -> Observed {
-        let task_blocked = !self.gates.control.lock().unwrap().parked;
+        // The task ends with PUBLISH_DONE instead of reading on.
+        let task_blocked = !self.done_released && !self.gates.control.lock().unwrap().parked;
         let caller = self.caller();
         let expiry = self.expiry();
-        let connection = self.client.context().connection();
         Observed {
             peer: self.peer,
             peer_streams: self.peer_streams,
             in_flight: self.in_flight,
             control: self.control.iter().copied().collect(),
             task_blocked,
-            ok_in_channel: caller == Caller::Waiting
-                && !connection.control.awaits_draft14_response(self.request_id),
+            ok_in_channel: caller == Caller::Waiting && self.ok_released,
             caller,
             sink: self.sink().await,
             channel: self.channel(caller).await,

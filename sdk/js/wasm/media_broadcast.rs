@@ -13,7 +13,7 @@ use moqt::client;
 use wasm_bindgen::prelude::*;
 
 use crate::{
-    e2ee::{self, KeyRing},
+    e2ee::KeyRing,
     js_error,
     log_sink::SessionScope,
     session::{TrackWriter, publish_track_options, retention},
@@ -48,9 +48,7 @@ impl MediaBroadcast {
         keys: Option<&KeyRing>,
     ) -> Result<Self, JsValue> {
         let broadcast = match keys {
-            Some(keys) => {
-                Broadcast::with_keys(session, namespace, keys.keys()).map_err(e2ee::e2ee_error)?
-            }
+            Some(keys) => Broadcast::with_keys(session, namespace, keys.keys()),
             None => Broadcast::new(session, namespace),
         };
         Ok(Self { broadcast, scope })

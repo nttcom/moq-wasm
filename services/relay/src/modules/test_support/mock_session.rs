@@ -289,7 +289,6 @@ pub(crate) enum FetchAnswer {
     FetchOkEnding(moqt::object::Location),
     FetchOkAfter(Arc<tokio::sync::Notify>),
     Respond(Vec<moqt::fetch::Fetch>),
-    RespondWithPreference(Vec<moqt::fetch::Fetch>),
     Malformed(moqt::object::MalformedTrackError),
 }
 
@@ -639,10 +638,6 @@ impl DataReceiver for RecordingStreamFactory {
             None => std::future::pending().await,
         }
     }
-
-    fn compares_duplicate_status(&self) -> bool {
-        true
-    }
 }
 
 impl Drop for RecordingStreamFactory {
@@ -816,10 +811,6 @@ impl Publisher for MockUpstreamPublisher {
             },
         ));
         Ok(())
-    }
-
-    fn mixes_forwarding_preferences(&self) -> bool {
-        true
     }
 
     fn new_stream_factory(
@@ -1052,7 +1043,6 @@ impl Subscriber for MockUpstreamSubscriber {
             | FetchAnswer::FetchOkEnding(_)
             | FetchAnswer::FetchOkAfter(_)
             | FetchAnswer::Respond(_)
-            | FetchAnswer::RespondWithPreference(_)
             | FetchAnswer::Malformed(_) => Ok(moqt::fetch::FetchHandle {
                 request_id: 0,
                 group_order: GroupOrder::Ascending,
@@ -1072,11 +1062,6 @@ impl Subscriber for MockUpstreamSubscriber {
         match &self.answer_fetch {
             FetchAnswer::Respond(response) => Ok(Box::new(ScriptedFetchReceiver {
                 response: response.clone().into(),
-                carries_forwarding_preference: false,
-            })),
-            FetchAnswer::RespondWithPreference(response) => Ok(Box::new(ScriptedFetchReceiver {
-                response: response.clone().into(),
-                carries_forwarding_preference: true,
             })),
             FetchAnswer::Malformed(error) => Ok(Box::new(MalformedFetchReceiver(error.clone()))),
             _ => Ok(Box::new(PendingFetchReceiver)),
@@ -1104,19 +1089,10 @@ impl UpstreamFetchReceiver for MalformedFetchReceiver {
             self.0.clone(),
         ))
     }
-
-    fn carries_forwarding_preference(&self) -> bool {
-        false
-    }
-
-    fn compares_duplicate_status(&self) -> bool {
-        true
-    }
 }
 
 struct ScriptedFetchReceiver {
     response: std::collections::VecDeque<moqt::fetch::Fetch>,
-    carries_forwarding_preference: bool,
 }
 
 #[async_trait::async_trait]
@@ -1127,14 +1103,6 @@ impl UpstreamFetchReceiver for ScriptedFetchReceiver {
             None => std::future::pending().await,
         }
     }
-
-    fn carries_forwarding_preference(&self) -> bool {
-        self.carries_forwarding_preference
-    }
-
-    fn compares_duplicate_status(&self) -> bool {
-        !self.carries_forwarding_preference
-    }
 }
 
 #[async_trait::async_trait]
@@ -1142,20 +1110,11 @@ impl UpstreamFetchReceiver for PendingFetchReceiver {
     async fn receive(&mut self) -> Result<moqt::fetch::Fetch, moqt::object::StreamReceiveError> {
         std::future::pending().await
     }
-
-    fn carries_forwarding_preference(&self) -> bool {
-        false
-    }
-
-    fn compares_duplicate_status(&self) -> bool {
-        true
-    }
 }
 
 #[derive(Clone)]
 pub(crate) struct MockSubscribeHandler {
     pub(crate) forward: bool,
-    pub(crate) understands_track_properties: bool,
     pub(crate) subscribe_ok_unencodable: bool,
     pub(crate) subscribe_oks: Arc<Mutex<Vec<TrackProperties>>>,
     pub(crate) subscribe_errors: Arc<Mutex<Vec<RequestErrorCode>>>,
@@ -1173,7 +1132,6 @@ impl Default for MockSubscribeHandler {
     fn default() -> Self {
         Self {
             forward: true,
-            understands_track_properties: true,
             subscribe_ok_unencodable: false,
             subscribe_oks: Arc::default(),
             subscribe_errors: Arc::default(),
@@ -1255,10 +1213,6 @@ impl SubscribeHandler for MockSubscribeHandler {
         0
     }
 
-    fn understands(&self, _track_properties: &TrackProperties) -> bool {
-        self.understands_track_properties
-    }
-
     async fn ok_with_track_alias(
         &self,
         _track_alias: u64,
@@ -1268,13 +1222,6 @@ impl SubscribeHandler for MockSubscribeHandler {
     ) -> anyhow::Result<()> {
         if let Some(hook) = &self.on_subscribe_ok {
             hook();
-        }
-        if !self.understands_track_properties {
-            self.subscribe_errors
-                .lock()
-                .unwrap()
-                .push(RequestErrorCode::UnsupportedExtension);
-            anyhow::bail!("the subscriber's draft cannot carry the track's properties");
         }
         if self.subscribe_ok_unencodable {
             self.subscribe_errors
@@ -1305,8 +1252,7 @@ impl SubscribeHandler for MockSubscribeHandler {
 pub(crate) struct MockFetchHandler {
     pub(crate) fetch_params: moqt::fetch::FetchParams,
     pub(crate) fill_timeout: Option<std::time::Duration>,
-    pub(crate) marks_unknown_ranges: bool,
-    pub(crate) understands_track_properties: bool,
+    pub(crate) fetch_ok_fails: bool,
     pub(crate) joining_rule:
         fn(moqt::fetch::JoinedSubscription) -> Result<(), moqt::fetch::JoiningFetchRefusal>,
     pub(crate) fetch_oks: Arc<Mutex<Vec<TrackProperties>>>,
@@ -1320,8 +1266,7 @@ impl MockFetchHandler {
         Self {
             fetch_params,
             fill_timeout: None,
-            marks_unknown_ranges: false,
-            understands_track_properties: true,
+            fetch_ok_fails: false,
             joining_rule: |_| Ok(()),
             fetch_oks: Arc::default(),
             errors: Arc::default(),
@@ -1373,18 +1318,9 @@ impl FetchHandler for MockFetchHandler {
         self.fill_timeout
     }
 
-    fn marks_unknown_ranges(&self) -> bool {
-        self.marks_unknown_ranges
-    }
-
     fn version(&self) -> moqt::Version {
         moqt::Version::Draft18
     }
-
-    fn understands(&self, _track_properties: &TrackProperties) -> bool {
-        self.understands_track_properties
-    }
-
     fn check_joining(
         &self,
         subscription: moqt::fetch::JoinedSubscription,
@@ -1401,12 +1337,8 @@ impl FetchHandler for MockFetchHandler {
     ) -> anyhow::Result<()> {
         self.oks.lock().unwrap().push(end_location);
         self.largest_objects.lock().unwrap().push(largest_object);
-        if !self.understands_track_properties {
-            self.errors
-                .lock()
-                .unwrap()
-                .push(RequestErrorCode::UnsupportedExtension);
-            anyhow::bail!("the fetcher's draft cannot carry the track's properties");
+        if self.fetch_ok_fails {
+            anyhow::bail!("FETCH_OK cannot be sent");
         }
         self.fetch_oks.lock().unwrap().push(track_properties);
         Ok(())
@@ -1439,10 +1371,10 @@ pub(crate) struct MockSubscribeUpdateHandler {
 
 #[derive(Clone, Copy)]
 pub(crate) enum UpdateDraft {
-    /// No answer, no widening (draft-14 §9.10).
-    Draft14,
-    /// REQUEST_OK with LARGEST_OBJECT, widening allowed (draft-18 §10.9.1).
+    /// REQUEST_OK with LARGEST_OBJECT (draft-18 §10.9.1).
     Draft18,
+    /// Accepted without the peer being given the Largest Object.
+    Draft18Untold,
     Draft18TimedOut,
 }
 
@@ -1507,20 +1439,16 @@ impl SubscribeUpdateHandler for MockSubscribeUpdateHandler {
         None
     }
 
-    fn may_widen(&self) -> bool {
-        !matches!(self.draft, UpdateDraft::Draft14)
-    }
-
     fn ok(&self, largest: Option<moqt::object::Location>) -> moqt::subscribe::UpdateAnswer {
         self.answers.lock().unwrap().push(largest);
         if let Some(on_answer) = self.on_answer.lock().unwrap().take() {
             on_answer();
         }
         match self.draft {
-            UpdateDraft::Draft14 => moqt::subscribe::UpdateAnswer::Accepted {
+            UpdateDraft::Draft18 => moqt::subscribe::UpdateAnswer::Accepted { largest_told: true },
+            UpdateDraft::Draft18Untold => moqt::subscribe::UpdateAnswer::Accepted {
                 largest_told: false,
             },
-            UpdateDraft::Draft18 => moqt::subscribe::UpdateAnswer::Accepted { largest_told: true },
             UpdateDraft::Draft18TimedOut => moqt::subscribe::UpdateAnswer::Failed,
         }
     }

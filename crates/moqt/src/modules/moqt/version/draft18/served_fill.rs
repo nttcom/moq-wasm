@@ -393,12 +393,7 @@ impl ControlChannel {
         }
         let response = StreamSender::new(stream);
         response
-            .send(
-                &connection
-                    .control
-                    .version()
-                    .encode_fetch_header(request_id)?,
-            )
+            .send(&crate::modules::moqt::version::draft18::objects::encode_fetch_header(request_id))
             .await?;
         response.reset(cancelled()).await?;
         Ok(())

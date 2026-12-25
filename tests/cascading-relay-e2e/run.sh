@@ -50,10 +50,3 @@ run_goaway_suite() {
 
 run_suite
 run_goaway_suite
-
-# The run above puts every hop, the inter-relay one included, on draft-18,
-# so it also checks that Track Properties survive the cascade.
-export RELAY_MOQT_VERSIONS=draft-14
-docker compose up -d --wait --no-deps --force-recreate relay-a relay-b
-run_suite --moqt-versions draft-14
-run_goaway_suite --moqt-versions draft-14

@@ -93,7 +93,7 @@ pub(crate) async fn spawn_relay_with_verifier(token: VerifiedToken) -> RunningRe
     spawn_relay(token, Arc::new(NoopRelayRouteRegistry)).await
 }
 
-pub(crate) const TEST_VERSIONS: &[moqt::Version] = &[moqt::Version::Draft14];
+pub(crate) const TEST_VERSIONS: &[moqt::Version] = &[moqt::Version::Draft18];
 
 pub(crate) async fn spawn_relay(
     token: VerifiedToken,
@@ -221,11 +221,7 @@ fn relay_server_authenticating(
 pub(crate) fn client_endpoint(authorization_token: Option<String>) -> Endpoint<QUIC> {
     client_endpoint_offering(
         authorization_token,
-        &[
-            moqt::Version::Draft18,
-            moqt::Version::Draft14,
-            moqt::Version::Draft23,
-        ],
+        &[moqt::Version::Draft18, moqt::Version::Draft23],
     )
 }
 
@@ -263,11 +259,6 @@ pub(crate) async fn connect_draft18_client(relay: &RunningRelay) -> Session {
 
 pub(crate) async fn connect_draft23_client(relay: &RunningRelay) -> Session {
     let endpoint = client_endpoint_offering(Some("jwt".to_string()), &[moqt::Version::Draft23]);
-    connect(relay.port, endpoint).await
-}
-
-pub(crate) async fn connect_draft14_client(relay: &RunningRelay) -> Session {
-    let endpoint = client_endpoint_offering(Some("jwt".to_string()), &[moqt::Version::Draft14]);
     connect(relay.port, endpoint).await
 }
 

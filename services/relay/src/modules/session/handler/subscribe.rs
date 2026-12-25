@@ -26,7 +26,6 @@ pub(crate) trait SubscribeHandler: 'static + Send + Sync {
     fn rendezvous_timeout(&self) -> Option<Duration>;
     fn cancelled(&self);
     fn allocate_track_alias(&self) -> u64;
-    fn understands(&self, track_properties: &TrackProperties) -> bool;
     /// The fill the SUBSCRIBE asks for, given the Largest Object its
     /// response reports.
     fn fill(&self, largest: Option<Location>) -> Option<Fill>;
@@ -88,9 +87,6 @@ impl SubscribeHandler for moqt::subscribe::SubscribeHandler {
     }
     fn allocate_track_alias(&self) -> u64 {
         moqt::subscribe::SubscribeHandler::allocate_track_alias(self)
-    }
-    fn understands(&self, track_properties: &TrackProperties) -> bool {
-        moqt::subscribe::SubscribeHandler::understands(self, track_properties)
     }
     fn fill(&self, largest: Option<Location>) -> Option<Fill> {
         moqt::subscribe::SubscribeHandler::fill(self, largest)

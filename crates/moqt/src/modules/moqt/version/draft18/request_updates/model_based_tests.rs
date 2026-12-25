@@ -300,7 +300,6 @@ fn request_update(request_id: u64, subscription_request_id: u64) -> SubscribeUpd
 fn draft18(connection: &Connection) -> &ControlChannel {
     match &connection.control {
         version::ControlChannel::Draft18(channel) => channel,
-        version::ControlChannel::Draft14(_) => panic!("the sessions speak draft-18"),
     }
 }
 
@@ -629,11 +628,7 @@ impl Inbound {
         match self.handlers.get(&j) {
             None => Slot::NotArrived,
             Some(None) => Slot::Dropped,
-            Some(Some(handler)) => match handler
-                .answer_slot()
-                .expect("a draft-18 update has an answer slot")
-                .state()
-            {
+            Some(Some(handler)) => match handler.answer_slot().state() {
                 SlotState::Waiting => Slot::Waiting,
                 SlotState::Answered => Slot::Answered,
                 SlotState::TimedOut => Slot::TimedOut,

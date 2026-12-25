@@ -38,7 +38,6 @@ pub(crate) async fn read_track(
     mut end_receiver: oneshot::Receiver<UpstreamEnd>,
     mut ending: Option<(UpstreamEnd, Instant)>,
 ) -> TrackReadExit {
-    ingest.stamp.status_may_change = !receiver.compares_duplicate_status();
     let cache = ingest.cache.clone();
     let mut datagram_group = DatagramGroup::new(&cache);
     let mut readers = JoinSet::new();
@@ -265,7 +264,12 @@ mod tests {
         // Act
         harness
             .run_ingest(FailingUpstream(Some(
-                moqt::object::MalformedTrackError::MixedForwardingPreference,
+                moqt::object::MalformedTrackError::ConflictingDuplicate {
+                    location: moqt::object::Location {
+                        group_id: 0,
+                        object_id: 0,
+                    },
+                },
             )))
             .await;
         // Assert

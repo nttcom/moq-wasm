@@ -1,4 +1,4 @@
-// A model of one SUBSCRIBE on the subscriber side of a draft-14 session:
+// A model of one SUBSCRIBE on the subscriber side of a session:
 // from SUBSCRIBE_OK to the end of its sink after UNSUBSCRIBE or PUBLISH_DONE,
 // across the tasks that touch it. Paths are relative to
 // crates/moqt/src/modules/.
@@ -9,13 +9,11 @@
 //   Stream Count of the streams it opened. Control messages arrive in order;
 //   data streams arrive independently of them (`streamArrives`, which is
 //   `ObjectSinks::notify` under `Connection::object_sinks`).
-// - `controlTask`: one message handled by the control receive task
-//   (moqt/version/draft14/control_message_receive_task.rs): SUBSCRIBE_OK is
+// - `controlTask`: one message handled by the request stream's task
+//   (moqt/version/draft18/request_streams/outgoing.rs): SUBSCRIBE_OK is
 //   handed to the caller through a oneshot and the task reads the next
 //   message once the caller accepted or dropped it; PUBLISH_DONE is pushed
-//   to `PublishDoneExpiryTask` and to the session's events. draft-18's
-//   request stream task (version/draft18/request_streams/outgoing.rs) orders a
-//   PUBLISH_DONE behind its SUBSCRIBE_OK the same way.
+//   to `PublishDoneExpiryTask` and to the session's events.
 // - The caller of `Subscriber::subscribe_joining`
 //   (moqt/domains/subscriber/subscribe.rs): `callerGotOk` takes the response
 //   from the oneshot; `callerRegisters` is
@@ -41,10 +39,11 @@
 //   (moqt/domains/subscriber.rs, called lazily by `TrackReader`, after the
 //   Joining FETCH for `subscribe_current_group`); `appUpdates` is
 //   `update_forward`/`end_before_group`/`request_new_group`; `appUnsubscribes`
-//   is `Subscriber::unsubscribe` (subscriber/subscribe.rs).
+//   is `Subscriber::unsubscribe` (subscriber/subscribe.rs), which cancels the
+//   request stream: nothing more is read from it.
 //
 // Switches (`subscription_current` turns on the ones the code implements):
-// - ACCEPT_BEFORE_NEXT: the control receive task reads the next message only
+// - ACCEPT_BEFORE_NEXT: the request stream task reads the next message only
 //   once the caller accepted (or dropped) the SUBSCRIBE_OK it handed over.
 // - DONE_BEFORE_SUBSCRIBE: the `done` waiter (`SubscriptionEnds::register`)
 //   is registered before the SUBSCRIBE_OK is accepted, so, with
@@ -63,7 +62,7 @@
 //   (likewise for the other instances at the end of the file)
 //
 // Model-based test: mbt.sh replays traces of the instance marked `// mbt:`
-// on a draft-14 client session (subscriber/subscribe/model_based_tests.rs),
+// on a client session (subscriber/subscribe/model_based_tests.rs),
 // stopped at each action's start by `SubscriptionStep`. It exercises
 // `subscribe` and `update_forward` only.
 module subscription {
@@ -119,7 +118,7 @@ module subscription {
     peerStreams: int,
     inFlight: int,
     control: List[Control],
-    // The control receive task waits for the caller's accept.
+    // The request stream task waits for the caller's accept.
     taskBlocked: bool,
     okInChannel: bool,
     caller: Caller,
@@ -133,8 +132,11 @@ module subscription {
     pdRouted: bool,
     done: Done,
     routesEnded: bool,
-    // The control task handled PUBLISH_DONE, or UNSUBSCRIBE was sent.
+    // The request stream task handled PUBLISH_DONE, or the subscriber
+    // cancelled the stream.
     ended: bool,
+    // UNSUBSCRIBE cancelled the request stream.
+    unsubscribed: bool,
     // A control message for the request was sent after `ended`.
     msgAfterEnd: bool,
     // Streams that reached the sink were dropped unread with `receiver_map`.
@@ -162,6 +164,7 @@ module subscription {
     done: if (DONE_BEFORE_SUBSCRIBE) DWaiting else DUnregistered,
     routesEnded: false,
     ended: false,
+    unsubscribed: false,
     msgAfterEnd: false,
     lost: false,
   }
@@ -179,7 +182,12 @@ module subscription {
 
   action peerDone = all {
     s.peer == PServing,
-    s' = { ...s, peer: PDone, control: s.control.append(PublishDone(s.peerStreams)) },
+    s' = {
+      ...s,
+      peer: PDone,
+      control: if (s.unsubscribed) s.control
+        else s.control.append(PublishDone(s.peerStreams)),
+    },
   }
 
   // `ObjectSinks::notify` for a subgroup stream header (`deliver` counts it).
@@ -357,6 +365,8 @@ module subscription {
       carriedRecord: false,
       done: if (s.done == DWaiting) DClosed else s.done,
       ended: true,
+      control: [],
+      unsubscribed: true,
       msgAfterEnd: s.ended,
     },
   }
@@ -416,7 +426,7 @@ module subscription {
   // readable by the application, however late it starts reading.
   val noLostStreams: bool = not(s.lost)
 
-  // No SUBSCRIBE_UPDATE, REQUEST_UPDATE or UNSUBSCRIBE refers to a request
+  // No REQUEST_UPDATE or UNSUBSCRIBE refers to a request
   // after the subscriber learned it ended (PUBLISH_DONE or its own
   // UNSUBSCRIBE).
   val noMessageAfterEnd: bool = not(s.msgAfterEnd)

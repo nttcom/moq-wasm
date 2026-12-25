@@ -10,10 +10,6 @@ pub(crate) enum UpstreamData {
 #[async_trait::async_trait]
 pub(crate) trait DataReceiver: Send + 'static {
     async fn next(&mut self) -> Result<Option<UpstreamData>, MalformedTrackError>;
-
-    /// `false` for a draft-18 subscription, whose duplicates may differ in
-    /// status.
-    fn compares_duplicate_status(&self) -> bool;
 }
 
 #[async_trait::async_trait]
@@ -27,9 +23,5 @@ impl DataReceiver for moqt::object::DataReceiver {
                 }
                 TrackData::Datagram(object) => UpstreamData::Datagram(object),
             }))
-    }
-
-    fn compares_duplicate_status(&self) -> bool {
-        moqt::object::DataReceiver::compares_duplicate_status(self)
     }
 }

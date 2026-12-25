@@ -164,8 +164,7 @@ impl TestRobot {
             session: session.clone(),
         }));
         let broadcast =
-            Broadcast::with_keys(&session, elements(&format!("{}/robot", room.room)), keys)
-                .unwrap();
+            Broadcast::with_keys(&session, elements(&format!("{}/robot", room.room)), keys);
         Self::start(session, &broadcast, &room.room, config).await
     }
 
@@ -315,7 +314,7 @@ pub(super) struct KeyedTestDriver {
 
 impl KeyedTestDriver {
     pub(super) async fn join(room: &TestRoom, namespace: &str, keys: NamespaceKeys) -> Self {
-        let broadcast = Broadcast::with_keys(&room.peer, elements(namespace), keys).unwrap();
+        let broadcast = Broadcast::with_keys(&room.peer, elements(namespace), keys);
         let driver = within(crate::Driver::offer(&broadcast)).await.unwrap();
         Self {
             driver,

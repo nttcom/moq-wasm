@@ -63,12 +63,11 @@ impl FillBudget {
         self.requested == Some(Duration::ZERO)
     }
 
-    pub(crate) fn delivery_wait(&self, marks_unknown_ranges: bool) -> FetchWait {
-        match self.requested {
-            Some(Duration::ZERO) => FetchWait::Never,
-            Some(_) => FetchWait::Until(self.deadline),
-            None if marks_unknown_ranges => FetchWait::Until(self.deadline),
-            None => FetchWait::Unlimited,
+    pub(crate) fn delivery_wait(&self) -> FetchWait {
+        if self.forbids_waiting() {
+            FetchWait::Never
+        } else {
+            FetchWait::Until(self.deadline)
         }
     }
 
@@ -313,7 +312,6 @@ impl FetchIngest {
                 .max_cache_duration()
                 .map(Duration::from_millis),
             persist,
-            status_may_change: !receiver.compares_duplicate_status(),
         };
 
         loop {
@@ -330,8 +328,7 @@ impl FetchIngest {
             match received {
                 moqt::fetch::Fetch::Object(object) => {
                     progress.object(object.location);
-                    let mut object = stamp.apply(CachedObject::from_object(object));
-                    object.forwarding_inferred = !receiver.carries_forwarding_preference();
+                    let object = stamp.apply(CachedObject::from_object(object));
                     Self::append_fetch_object(cache, object)?;
                 }
                 moqt::fetch::Fetch::UnknownRange { last, status } => progress.unknown(last, status),
@@ -1073,17 +1070,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_draft14_copy_of_a_datagram_in_the_subgroup_of_its_object_id_matches_it() {
+    async fn a_copy_of_a_datagram_in_a_subgroup_latches_the_track() {
         // Act
         let cache = fill_over_a_datagram(FetchAnswer::Respond).await;
-        // Assert
-        assert!(!cache.is_malformed());
-    }
-
-    #[tokio::test]
-    async fn a_draft18_copy_of_a_datagram_in_a_subgroup_latches_the_track() {
-        // Act
-        let cache = fill_over_a_datagram(FetchAnswer::RespondWithPreference).await;
         // Assert
         assert!(cache.is_malformed());
     }
@@ -1106,19 +1095,12 @@ mod tests {
         assert!(holds_datagram_0(harness));
     }
 
-    /// A draft-14 copy is in the subgroup of its Object ID (§10.4.4); a
-    /// draft-18 copy is marked a datagram (§11.4.4).
-    fn copies_of_datagram_0() -> [FetchAnswer; 2] {
-        let response = |copy: CachedObject| {
-            vec![
-                moqt::fetch::Fetch::Object(copy.object),
-                moqt::fetch::Fetch::End,
-            ]
-        };
-        [
-            FetchAnswer::Respond(response(stream_object(0, 0))),
-            FetchAnswer::RespondWithPreference(response(datagram_object(0, 0))),
-        ]
+    /// A copy of datagram 0 as an upstream FETCH delivers it.
+    fn copy_of_datagram_0() -> FetchAnswer {
+        FetchAnswer::Respond(vec![
+            moqt::fetch::Fetch::Object(datagram_object(0, 0).object),
+            moqt::fetch::Fetch::End,
+        ])
     }
 
     async fn sent_datagram(egress: &mut EgressRunnerHandle) -> moqt::object::Location {
@@ -1130,45 +1112,41 @@ mod tests {
 
     #[tokio::test]
     async fn a_datagram_fetched_again_after_eviction_is_not_sent_to_live_subscribers_again() {
-        for answer in copies_of_datagram_0() {
-            // Arrange: the subscriber has datagram 0, which the relay evicted while the group is open
-            let harness = RelayHarness::new();
-            let mut egress = harness.start_draft18_egress().await;
-            let upstream = harness.start_draft18_track_ingest();
-            for object_id in [0, 1] {
-                upstream.datagram(datagram_object(0, object_id).object);
-                assert_eq!(sent_datagram(&mut egress).await, location(0, object_id));
-            }
-            harness.cache().evict_oldest_payload_for_memory_cap();
-            assert!(!holds_datagram_0(&harness));
-
-            // Act
-            fill_with_copy_of_datagram_0(&harness, answer).await;
-            upstream.datagram(datagram_object(0, 2).object);
-
-            // Assert
-            assert_eq!(sent_datagram(&mut egress).await, location(0, 2));
+        // Arrange: the subscriber has datagram 0, which the relay evicted while the group is open
+        let harness = RelayHarness::new();
+        let mut egress = harness.start_egress(None).await;
+        let upstream = harness.start_track_ingest();
+        for object_id in [0, 1] {
+            upstream.datagram(datagram_object(0, object_id).object);
+            assert_eq!(sent_datagram(&mut egress).await, location(0, object_id));
         }
+        harness.cache().evict_oldest_payload_for_memory_cap();
+        assert!(!holds_datagram_0(&harness));
+
+        // Act
+        fill_with_copy_of_datagram_0(&harness, copy_of_datagram_0()).await;
+        upstream.datagram(datagram_object(0, 2).object);
+
+        // Assert
+        assert_eq!(sent_datagram(&mut egress).await, location(0, 2));
     }
 
     #[tokio::test]
     async fn a_live_datagram_is_sent_once_when_a_fetched_copy_came_first() {
-        for answer in copies_of_datagram_0() {
-            // Arrange
-            let harness = RelayHarness::new();
-            let mut egress = harness.start_draft18_egress().await;
-            fill_with_copy_of_datagram_0(&harness, answer).await;
+        // Arrange
+        let harness = RelayHarness::new();
+        let mut egress = harness.start_egress(None).await;
+        fill_with_copy_of_datagram_0(&harness, copy_of_datagram_0()).await;
 
-            // Act
-            let upstream = harness.start_draft18_track_ingest();
-            for object_id in [0, 0, 1] {
-                upstream.datagram(datagram_object(0, object_id).object);
-            }
-
-            // Assert
-            assert_eq!(sent_datagram(&mut egress).await, location(0, 0));
-            assert_eq!(sent_datagram(&mut egress).await, location(0, 1));
+        // Act
+        let upstream = harness.start_track_ingest();
+        for object_id in [0, 0, 1] {
+            upstream.datagram(datagram_object(0, object_id).object);
         }
+
+        // Assert
+        assert_eq!(sent_datagram(&mut egress).await, location(0, 0));
+        assert_eq!(sent_datagram(&mut egress).await, location(0, 1));
     }
 
     async fn fill_with_a_status_only_duplicate(
@@ -1191,17 +1169,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_draft14_fetch_copy_that_changes_only_its_status_latches_the_track() {
+    async fn a_fetch_copy_that_changes_only_its_status_does_not_latch_the_track() {
         // Act
         let cache = fill_with_a_status_only_duplicate(FetchAnswer::Respond).await;
-        // Assert: draft-14 §8.1, a move between Normal and End of Group is malformed
-        assert!(cache.is_malformed());
-    }
-
-    #[tokio::test]
-    async fn a_draft18_fetch_copy_that_changes_only_its_status_does_not_latch_the_track() {
-        // Act
-        let cache = fill_with_a_status_only_duplicate(FetchAnswer::RespondWithPreference).await;
         // Assert: draft-18 §9.1 compares only the forwarding preference,
         // subgroup, priority and payload
         assert!(!cache.is_malformed());
@@ -1262,31 +1232,28 @@ mod tests {
 
         // Assert: the same limit a cache-served FETCH waits for (delivery_wait)
         assert_eq!(deadline, arrival + Duration::from_secs(20));
-        assert_eq!(budget.delivery_wait(true), FetchWait::Until(deadline));
+        assert_eq!(budget.delivery_wait(), FetchWait::Until(deadline));
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_cache_served_fetch_waits_as_its_fill_timeout_and_draft_allow() {
+    async fn a_cache_served_fetch_waits_as_its_fill_timeout_allows() {
         // Arrange
         let arrival = Instant::now();
         let relay_limit = Duration::from_secs(20);
 
         // Act
-        let zero = FillBudget::new(Some(Duration::ZERO), relay_limit).delivery_wait(true);
+        let zero = FillBudget::new(Some(Duration::ZERO), relay_limit).delivery_wait();
         let bounded =
-            FillBudget::new(Some(Duration::from_millis(500)), relay_limit).delivery_wait(false);
-        let draft18 = FillBudget::new(None, relay_limit).delivery_wait(true);
-        let draft14 = FillBudget::new(None, relay_limit).delivery_wait(false);
+            FillBudget::new(Some(Duration::from_millis(500)), relay_limit).delivery_wait();
+        let unbounded = FillBudget::new(None, relay_limit).delivery_wait();
 
-        // Assert: draft-18 §10.2.5; draft-14 §9.16 cannot report objects
-        // unknown, so its delivery waits for them
+        // Assert: draft-18 §10.2.5
         assert_eq!(zero, FetchWait::Never);
         assert_eq!(
             bounded,
             FetchWait::Until(arrival + Duration::from_millis(500))
         );
-        assert_eq!(draft18, FetchWait::Until(arrival + relay_limit));
-        assert_eq!(draft14, FetchWait::Unlimited);
+        assert_eq!(unbounded, FetchWait::Until(arrival + relay_limit));
     }
 
     #[tokio::test]

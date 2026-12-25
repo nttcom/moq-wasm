@@ -2,9 +2,6 @@ use tracing::Span;
 
 use crate::modules::transport::transport_connection::BoxedConnection;
 
-#[cfg(test)]
-use crate::modules::moqt::control_plane::control_messages::messages::client_setup::ClientSetup;
-
 use crate::{
     AuthorizationToken, Session, TerminationErrorCode, TraceContext,
     modules::moqt::{
@@ -30,14 +27,6 @@ impl Handshake {
 
     pub fn trace_context(&self) -> Option<&TraceContext> {
         self.setup.trace_context()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn client_setup(&self) -> &ClientSetup {
-        let ServerHandshake::Draft14(handshake) = &self.setup else {
-            panic!("the CLIENT_SETUP of a draft-14 handshake");
-        };
-        &handshake.client_setup
     }
 
     /// Sends SERVER_SETUP in the current span and starts the session's tasks
@@ -87,31 +76,8 @@ impl Handshake {
 mod tests {
     use crate::{
         TerminationErrorCode,
-        modules::{
-            moqt::control_plane::constants::MOQ_TRANSPORT_VERSION,
-            test_support::{native_client, spawn_native_server_handshake, within},
-        },
+        modules::test_support::{native_client, spawn_native_server_handshake, within},
     };
-
-    #[tokio::test]
-    async fn client_setup_is_exposed_before_server_setup() {
-        // Arrange
-        let (port, accept) = spawn_native_server_handshake("handshake-client-setup");
-        let url = format!("moqt://127.0.0.1:{port}");
-        let client = tokio::spawn(async move { native_client().connect(&url).await?.await });
-
-        // Act
-        let handshake = within(accept).await.unwrap();
-
-        // Assert
-        assert!(
-            handshake
-                .client_setup()
-                .supported_versions
-                .contains(&MOQ_TRANSPORT_VERSION)
-        );
-        client.abort();
-    }
 
     #[tokio::test]
     async fn accept_establishes_session() {
