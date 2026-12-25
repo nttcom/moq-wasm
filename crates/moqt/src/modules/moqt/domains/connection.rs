@@ -411,6 +411,19 @@ impl Connection {
         }
     }
 
+    /// The connection as the session holds it. Writes on its control streams
+    /// have their deadline from here on.
+    // On wasm32 the browser transport is !Send, but the connection is shared
+    // with the native build, where its tasks run on a multi-threaded executor.
+    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
+    pub(crate) fn shared(self) -> Arc<Self> {
+        let connection = Arc::new(self);
+        connection
+            .control
+            .carry_control_messages_of(Arc::downgrade(&connection));
+        connection
+    }
+
     pub(crate) fn open_uni(
         self: &Arc<Self>,
         transport_priority: i32,

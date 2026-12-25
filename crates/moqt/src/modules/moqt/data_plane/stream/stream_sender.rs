@@ -1,8 +1,16 @@
-use std::{sync::Arc, task::Poll};
+use std::{
+    sync::{Arc, OnceLock, Weak},
+    task::Poll,
+};
 
 use crate::modules::{
     executor,
-    moqt::data_plane::stream::unacknowledged_streams::{SharedSendStream, UnacknowledgedStreams},
+    moqt::{
+        control_plane::constants::TerminationErrorCode,
+        data_plane::stream::unacknowledged_streams::{SharedSendStream, UnacknowledgedStreams},
+        domains::connection::Connection,
+        version::CONTROL_MESSAGE_RESPONSE_TIMEOUT,
+    },
     transport::{transport_connection::BoxedSendStream, transport_send_stream::TransportSendError},
 };
 use bytes::BytesMut;
@@ -14,6 +22,9 @@ pub struct StreamSender {
     unacknowledged: Option<UnacknowledgedStreams>,
     /// Set by `reset`, which ends the send in progress to take the stream.
     reset_requested: watch::Sender<bool>,
+    /// Set on the streams that carry control messages, whose writes have a
+    /// deadline. Data streams wait for credit as long as it takes.
+    control_of: OnceLock<Weak<Connection>>,
 }
 
 impl StreamSender {
@@ -25,7 +36,14 @@ impl StreamSender {
             send_stream: Arc::new(tokio::sync::Mutex::new(send_stream)),
             unacknowledged: None,
             reset_requested: watch::Sender::new(false),
+            control_of: OnceLock::new(),
         }
+    }
+
+    /// Makes this a control message stream of `connection`: a write that does
+    /// not finish within `CONTROL_MESSAGE_RESPONSE_TIMEOUT` closes it.
+    pub(crate) fn carry_control_messages_of(&self, connection: Weak<Connection>) {
+        let _ = self.control_of.set(connection);
     }
 
     pub(crate) fn held_until_acknowledged(
@@ -53,12 +71,19 @@ impl StreamSender {
             stream: self.send_stream.clone().lock_owned().await,
             bytes,
             reset_requested: self.reset_requested.subscribe(),
+            control_of: self.control_of.get().cloned(),
         }
     }
 
     pub async fn send(&self, bytes: &BytesMut) -> Result<(), TransportSendError> {
         let mut stream = self.send_stream.lock().await;
-        send_unless_reset(&mut stream, bytes, self.reset_requested.subscribe()).await
+        write(
+            &mut stream,
+            bytes,
+            self.control_of.get(),
+            self.reset_requested.subscribe(),
+        )
+        .await
     }
 
     pub async fn set_priority(&self, priority: i32) -> Result<(), TransportSendError> {
@@ -110,6 +135,7 @@ pub(crate) struct QueuedMessage {
     stream: tokio::sync::OwnedMutexGuard<BoxedSendStream>,
     bytes: BytesMut,
     reset_requested: watch::Receiver<bool>,
+    control_of: Option<Weak<Connection>>,
 }
 
 async fn send_unless_reset(
@@ -127,16 +153,47 @@ async fn send_unless_reset(
     }
 }
 
+async fn write(
+    stream: &mut BoxedSendStream,
+    bytes: &BytesMut,
+    control_of: Option<&Weak<Connection>>,
+    reset_requested: watch::Receiver<bool>,
+) -> Result<(), TransportSendError> {
+    let sending = send_unless_reset(stream, bytes, reset_requested);
+    let Some(connection) = control_of.and_then(Weak::upgrade) else {
+        return sending.await;
+    };
+    let closed = |reason: &str| TransportSendError::ConnectionLost {
+        reason: reason.to_string(),
+    };
+    // A writer that waited for the stream behind one that timed out.
+    if connection.closed_locally() {
+        return Err(closed("the session is closed"));
+    }
+    match executor::timeout(CONTROL_MESSAGE_RESPONSE_TIMEOUT, sending).await {
+        Ok(sent) => sent,
+        Err(()) => {
+            tracing::warn!("a control message was not written in time; closing session");
+            connection.close(
+                TerminationErrorCode::ControlMessageTimeout,
+                "control message not written in time",
+            );
+            Err(closed("control message not written in time"))
+        }
+    }
+}
+
 impl QueuedMessage {
     pub(crate) fn write(self) -> impl Future<Output = Result<(), TransportSendError>> {
         let Self {
             mut stream,
             bytes,
             reset_requested,
+            control_of,
         } = self;
         let (result_sender, result_receiver) = tokio::sync::oneshot::channel();
         executor::spawn("Control Message Write", async move {
-            let sent = send_unless_reset(&mut stream, &bytes, reset_requested).await;
+            let sent = write(&mut stream, &bytes, control_of.as_ref(), reset_requested).await;
             let _ = result_sender.send(sent);
         });
         async move {
@@ -149,16 +206,76 @@ impl QueuedMessage {
 
 #[cfg(test)]
 mod tests {
+    use std::{sync::atomic::Ordering, time::Duration};
+
     use bytes::BytesMut;
 
     use super::StreamSender;
-    use crate::modules::{
-        test_support::{within, written_uni_stream},
-        transport::{
-            qmux::in_memory::read_to_end, read_error::ReadError,
-            transport_send_stream::TransportSendError,
+    use crate::{
+        TrackNamespace,
+        modules::{
+            moqt::version::Version,
+            test_support::{
+                DRAFTS, stalled_writes::in_memory_sessions_stalling_writes, within,
+                written_uni_stream,
+            },
+            transport::{
+                qmux::in_memory::read_to_end, read_error::ReadError,
+                transport_send_stream::TransportSendError,
+            },
         },
     };
+
+    const LONGER_THAN_THE_DEADLINE: Duration = Duration::from_secs(60);
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unwritable_control_stream_closes_the_session_and_fails_the_waiting_writer() {
+        for version in DRAFTS {
+            // Arrange
+            let (client, server, stalled) = in_memory_sessions_stalling_writes(version).await;
+            stalled.store(true, Ordering::SeqCst);
+
+            // Act: the second GOAWAY waits for the stream behind the first
+            let (first, second, close) = tokio::time::timeout(LONGER_THAN_THE_DEADLINE, async {
+                tokio::join!(
+                    client.go_away(String::new()),
+                    client.go_away(String::new()),
+                    server.closed(),
+                )
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{version:?}: the writes never ended"));
+
+            // Assert: the peer sees CONTROL_MESSAGE_TIMEOUT
+            assert!(first.is_err(), "{version:?}");
+            assert!(second.is_err(), "{version:?}");
+            assert_eq!(close.code, Some(0x11), "{version:?}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unwritable_request_closes_the_session() {
+        for version in [Version::Draft14, Version::Draft18] {
+            // Arrange
+            let (client, server, stalled) = in_memory_sessions_stalling_writes(version).await;
+            stalled.store(true, Ordering::SeqCst);
+            let publisher = client.publisher();
+
+            // Act: draft-18 writes it on a request stream of its own
+            let (published, close) = tokio::time::timeout(LONGER_THAN_THE_DEADLINE, async {
+                tokio::join!(
+                    publisher.publish_namespace(TrackNamespace::from(["ns"])),
+                    server.closed(),
+                )
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{version:?}: the write never ended"));
+
+            // Assert
+            assert!(published.is_err(), "{version:?}");
+            assert_eq!(close.code, Some(0x11), "{version:?}");
+        }
+    }
 
     #[tokio::test]
     async fn a_reset_ends_a_send_blocked_on_flow_control() {

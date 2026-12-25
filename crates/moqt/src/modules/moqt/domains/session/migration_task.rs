@@ -667,10 +667,7 @@ async fn migrate(
         .await
         .map_err(|()| anyhow::anyhow!("connecting to {url} timed out"))?
         .with_context(|| format!("cannot connect to {url}"))?;
-    // On wasm32 the browser transport is !Send, but the connection is shared
-    // with the native build, where its tasks run on a multi-threaded executor.
-    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
-    let connection = Arc::new(connection);
+    let connection = connection.shared();
     let mut attempt = Attempt::new(session.clone(), connection.clone());
     // The writer lock waits for in-flight outbound requests to be answered
     // and recorded before the snapshot, and keeps new ones from starting

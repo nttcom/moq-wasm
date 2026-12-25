@@ -784,6 +784,13 @@ pub(crate) enum ControlChannel {
 }
 
 impl ControlChannel {
+    pub(crate) fn carry_control_messages_of(&self, connection: std::sync::Weak<Connection>) {
+        match self {
+            Self::Draft14(channel) => channel.carry_control_messages_of(connection),
+            Self::Draft18(channel) => channel.carry_control_messages_of(connection),
+        }
+    }
+
     pub(crate) fn version(&self) -> Version {
         match self {
             Self::Draft14(_) => Version::Draft14,

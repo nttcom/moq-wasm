@@ -293,7 +293,7 @@ impl SessionContext {
         Self {
             id: NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed),
             connections: std::sync::Mutex::new(Connections {
-                current: Arc::new(connection),
+                current: connection.shared(),
                 previous: None,
                 migrating: None,
                 retired: TransferredBytes::default(),

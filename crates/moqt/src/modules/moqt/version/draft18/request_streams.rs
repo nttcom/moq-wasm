@@ -305,9 +305,11 @@ async fn accept_request_streams(connection: Weak<Connection>) {
         };
         match accepted {
             Ok((send_stream, receive_stream)) => {
+                let sender = Arc::new(StreamSender::new(send_stream));
+                sender.carry_control_messages_of(connection.clone());
                 IncomingRequestTask::run(
                     connection.clone(),
-                    Arc::new(StreamSender::new(send_stream)),
+                    sender,
                     MessageReceiver::new(receive_stream, MessageDecoder),
                 );
             }

@@ -178,6 +178,10 @@ impl ControlChannel {
         }
     }
 
+    pub(super) fn carry_control_messages_of(&self, connection: Weak<Connection>) {
+        self.send_stream.carry_control_messages_of(connection);
+    }
+
     fn of(connection: &Connection) -> &Self {
         let version::ControlChannel::Draft14(channel) = &connection.control else {
             unreachable!("draft-14 tasks run only on draft-14 connections")
