@@ -25,13 +25,16 @@ pub(crate) async fn api_server_with_read_budget(
 async fn api_server_parts() -> (TcpListener, String, ClickHouse) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
-    let clickhouse = ClickHouse::new(ClickHouseConfig {
-        url: "http://127.0.0.1:1".to_string(),
+    (listener, url, clickhouse("http://127.0.0.1:1"))
+}
+
+pub(crate) fn clickhouse(url: &str) -> ClickHouse {
+    ClickHouse::new(ClickHouseConfig {
+        url: url.to_string(),
         database: "observability".to_string(),
         user: None,
         password: None,
-    });
-    (listener, url, clickhouse)
+    })
 }
 
 pub(crate) fn snapshot(timestamp_ms: u64) -> RelaySnapshot {

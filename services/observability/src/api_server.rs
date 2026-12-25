@@ -5,6 +5,7 @@ use std::{
 };
 
 use anyhow::Context;
+use auth_token::{ANONYMOUS_APP_ID, TEMPORARY_APP_ID_PREFIX};
 use http_server::{
     HttpServer, JsonResponse, allow_any_origin, empty_response, error_response, healthz_response,
     json_response, query_params,
@@ -15,7 +16,7 @@ use hyper::{
     header::{ACCESS_CONTROL_MAX_AGE, HeaderValue},
 };
 use serde_json::json;
-use tokio::net::TcpListener;
+use tokio::{net::TcpListener, sync::Semaphore};
 use tracing::Instrument;
 
 use crate::{
@@ -41,11 +42,14 @@ const MAX_SPAN_MS: u64 = RETENTION_DAYS as u64 * 86_400_000;
 // series per track of the selected client at once.
 const READ_BURST: f64 = 100.0;
 const READS_PER_SECOND: f64 = 10.0;
+/// Statistics requests answered at once for viewers anyone can become.
+pub const MAX_OPEN_APP_REQUESTS: usize = 16;
 
 pub struct ApiState {
     pub clickhouse: ClickHouse,
     pub verifier: Option<Arc<AppVerifier>>,
     pub client_telemetry: Option<ClientTelemetry>,
+    pub open_app_permits: Semaphore,
 }
 
 pub struct ApiServer {
@@ -124,6 +128,15 @@ async fn route(
             return error_response(status, code);
         }
     };
+    let _permit = match &scope {
+        AppScope::App(app_id) if is_open_app(app_id) => {
+            match state.open_app_permits.try_acquire() {
+                Ok(permit) => Some(permit),
+                Err(_) => return error_response(StatusCode::SERVICE_UNAVAILABLE, "stats_busy"),
+            }
+        }
+        _ => None,
+    };
     // Taken only after authorization, so refused tokens cannot use up everyone's reads.
     // A refusal is not logged, so that a flood does not grow the logs.
     if !read_budget
@@ -144,6 +157,11 @@ async fn route(
         },
     };
     request_result(response)
+}
+
+/// Whether anyone can read as this app, so its requests are bounded.
+fn is_open_app(app_id: &str) -> bool {
+    app_id == ANONYMOUS_APP_ID || app_id.starts_with(TEMPORARY_APP_ID_PREFIX)
 }
 
 fn request_result(response: anyhow::Result<JsonResponse>) -> JsonResponse {
@@ -335,12 +353,15 @@ mod tests {
 
     use http_server::testing::StubServer;
     use hyper::StatusCode;
+    use tokio::sync::Semaphore;
 
-    use super::{ApiState, past_snapshot_times, series_query};
+    use super::{ApiState, MAX_OPEN_APP_REQUESTS, past_snapshot_times, series_query};
     use crate::{
         app_verifier::AppVerifier,
         series::{SeriesQuery, SeriesTarget},
-        test_support::{api_server, api_server_with_read_budget, vts_answer, vts_relay_answer},
+        test_support::{
+            api_server, api_server_with_read_budget, clickhouse, vts_answer, vts_relay_answer,
+        },
         token_bucket::TokenBucket,
     };
 
@@ -361,6 +382,7 @@ mod tests {
             clickhouse,
             verifier: Some(verifier),
             client_telemetry: None,
+            open_app_permits: Semaphore::new(MAX_OPEN_APP_REQUESTS),
         })
         .await;
 
@@ -386,6 +408,7 @@ mod tests {
             clickhouse,
             verifier: None,
             client_telemetry: None,
+            open_app_permits: Semaphore::new(MAX_OPEN_APP_REQUESTS),
         })
         .await;
 
@@ -405,6 +428,7 @@ mod tests {
             clickhouse,
             verifier: Some(verifier),
             client_telemetry: None,
+            open_app_permits: Semaphore::new(MAX_OPEN_APP_REQUESTS),
         })
         .await;
 
@@ -424,6 +448,7 @@ mod tests {
             clickhouse,
             verifier: Some(verifier),
             client_telemetry: None,
+            open_app_permits: Semaphore::new(MAX_OPEN_APP_REQUESTS),
         })
         .await;
 
@@ -442,6 +467,7 @@ mod tests {
                 clickhouse,
                 verifier: None,
                 client_telemetry: None,
+                open_app_permits: Semaphore::new(MAX_OPEN_APP_REQUESTS),
             })
             .await;
 
@@ -467,6 +493,7 @@ mod tests {
                 clickhouse,
                 verifier: None,
                 client_telemetry: None,
+                open_app_permits: Semaphore::new(MAX_OPEN_APP_REQUESTS),
             })
             .await;
 
@@ -488,12 +515,68 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn anonymous_and_temporary_apps_are_refused_while_their_permits_are_taken() {
+        // Arrange
+        let store = StubServer::run(StatusCode::OK, "").await;
+        let vts = StubServer::run(StatusCode::OK, vts_answer("temp-1", Some(""))).await;
+        let verifier = Arc::new(AppVerifier::new(format!("{}/verify", vts.url())));
+        let (url, _api) = api_server(|_| ApiState {
+            clickhouse: clickhouse(store.url()),
+            verifier: Some(verifier),
+            client_telemetry: None,
+            open_app_permits: Semaphore::new(0),
+        })
+        .await;
+        let url = format!("{url}/api/usage?from=0&to=1");
+
+        // Act / Assert: nothing reaches ClickHouse
+        for token in [None, Some("jwt")] {
+            let mut request = reqwest::Client::new().get(&url);
+            if let Some(token) = token {
+                request = request.bearer_auth(token);
+            }
+            let response = request.send().await.unwrap();
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert!(response.text().await.unwrap().contains("stats_busy"));
+        }
+        assert!(store.requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn registered_and_relay_apps_need_no_permit() {
+        // Arrange
+        let store = StubServer::run(StatusCode::OK, "").await;
+        let app_vts = StubServer::run(StatusCode::OK, vts_answer("app-1", Some(""))).await;
+        let relay_vts = StubServer::run(StatusCode::OK, vts_relay_answer("relay")).await;
+
+        // Act / Assert
+        for (vts, path) in [
+            (&app_vts, "snapshots"),
+            (&relay_vts, "demo-usage?from=0&to=1"),
+        ] {
+            let verifier = Arc::new(AppVerifier::new(format!("{}/verify", vts.url())));
+            let (url, _api) = api_server(|_| ApiState {
+                clickhouse: clickhouse(store.url()),
+                verifier: Some(verifier),
+                client_telemetry: None,
+                open_app_permits: Semaphore::new(0),
+            })
+            .await;
+            assert_eq!(
+                get(&format!("{url}/api/{path}"), Some("jwt")).await,
+                StatusCode::OK
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn a_page_may_send_its_token_from_any_origin() {
         // Arrange
         let (url, _api) = api_server(|clickhouse| ApiState {
             clickhouse,
             verifier: None,
             client_telemetry: None,
+            open_app_permits: Semaphore::new(MAX_OPEN_APP_REQUESTS),
         })
         .await;
 
