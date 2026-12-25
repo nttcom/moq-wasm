@@ -1,10 +1,7 @@
 use std::time::Duration;
 
 use bytes::Bytes;
-use moqt::object::{
-    ExtensionHeaders, ForwardingPreference, KeyValuePair, Object, ObjectStatus, SubgroupStart,
-    VariantType,
-};
+use moqt::object::{ExtensionHeaders, ForwardingPreference, Object, ObjectStatus, SubgroupStart};
 use tokio::time::Instant;
 
 use crate::modules::data_plane::cache::{disk_cache::StoredPayload, subgroup_key::SubgroupKey};
@@ -96,15 +93,7 @@ impl CachedObject {
     /// What the memory cap counts for this object: the payload memory holds,
     /// the extension headers as decoded, and the overhead.
     pub(crate) fn memory_len(&self) -> u64 {
-        let pairs = &self.object.extension_headers.key_value_pairs;
-        let values: usize = pairs
-            .iter()
-            .map(|pair| match &pair.value {
-                VariantType::Odd(value) => value.len(),
-                VariantType::Even(_) => 0,
-            })
-            .sum();
-        let held = self.object.payload.len() + pairs.len() * size_of::<KeyValuePair>() + values;
+        let held = self.object.payload.len() + self.object.extension_headers.memory_len();
         held as u64 + OBJECT_OVERHEAD_BYTES
     }
 
@@ -218,6 +207,8 @@ impl CachedObject {
 
 #[cfg(test)]
 mod tests {
+    use moqt::object::{KeyValuePair, VariantType};
+
     use super::*;
     use crate::modules::test_support::relay_harness::fixtures::cached_object::{
         datagram_object, fetched_copy_in_subgroup, status_object, stream_object,
