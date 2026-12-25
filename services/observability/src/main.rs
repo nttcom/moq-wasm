@@ -47,6 +47,6 @@ async fn main() -> anyhow::Result<()> {
 
     http_server::shutdown_signal().await?;
     tracing::info!("observability shutting down");
-    api.drain().await;
+    api.http.drain().await;
     Ok(())
 }

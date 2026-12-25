@@ -49,7 +49,7 @@ Optional Cargo feature: `testing` exposes `testing::{StubServer, RecordedRequest
 
 ## Behavior & caveats
 
-- **Shutdown**: After `shutdown_signal()`, call `drain()`: requests in progress are answered, idle connections close, and what still runs after 8 s is cut (Cloud Run kills the process 10 s after `SIGTERM`). Dropping `HttpServer` only aborts the accept task.
+- **Shutdown**: After `shutdown_signal()`, call `drain()`: requests in progress are answered, idle connections close, and what still runs after 8 s is cut. Dropping `HttpServer` only aborts the accept task.
 - **JSON limits**: `read_json` caps bodies at 16 KiB (`MAX_JSON_BODY_BYTES`) and returns `None` on overflow, I/O error, or malformed JSON. `json_response` falls back to `null` if serialization fails.
 - **Trusted proxy hops**: `client_ip(headers, peer, trusted_proxy_hops)` indexes `len - trusted_proxy_hops` in `X-Forwarded-For` and falls back to `peer` when `trusted_proxy_hops == 0`, too few entries exist, or the IP is invalid.
 - **Header parsing**: `bearer_token` only extracts a non-empty UTF-8 token after the exact `"Bearer "` prefix—callers must verify it (e.g. via [`auth-token`](../auth-token/README.md)). `query_params` keeps the last value per key; `allow_any_origin` panics if `methods` or `headers` is not a valid static header value.

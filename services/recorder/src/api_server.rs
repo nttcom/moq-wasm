@@ -33,7 +33,7 @@ const MAX_SEARCH_LIMIT: usize = 50;
 /// only hide the answer from that page, and a form or a `text/plain` fetch
 /// needs no preflight.
 pub(crate) struct ApiServer {
-    http: HttpServer,
+    pub(crate) http: HttpServer,
 }
 
 struct ApiState {
@@ -78,10 +78,6 @@ impl ApiServer {
                 )
             }),
         }
-    }
-
-    pub(crate) async fn drain(self) {
-        self.http.drain().await;
     }
 }
 

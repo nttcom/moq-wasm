@@ -57,6 +57,6 @@ async fn main() -> anyhow::Result<()> {
 
     http_server::shutdown_signal().await?;
     tracing::info!("temporary-apps shutting down");
-    server.drain().await;
+    server.http.drain().await;
     Ok(())
 }

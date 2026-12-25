@@ -39,7 +39,7 @@ pub struct ApiState {
 }
 
 pub struct ApiServer {
-    http: HttpServer,
+    pub http: HttpServer,
 }
 
 impl ApiServer {
@@ -50,10 +50,6 @@ impl ApiServer {
                 handle(request, peer.ip(), state.clone())
             }),
         }
-    }
-
-    pub async fn drain(self) {
-        self.http.drain().await;
     }
 }
 

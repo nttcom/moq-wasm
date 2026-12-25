@@ -92,6 +92,6 @@ async fn main() -> anyhow::Result<()> {
 
     http_server::shutdown_signal().await?;
     tracing::info!("bot-dispatcher shutting down");
-    server.drain().await;
+    server.http.drain().await;
     Ok(())
 }

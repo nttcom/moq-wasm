@@ -12,7 +12,7 @@ use tracing::Instrument;
 use crate::{registry::Registry, verify::verify_token};
 
 pub struct VtsServer {
-    http: HttpServer,
+    pub http: HttpServer,
 }
 
 pub struct Secrets {
@@ -27,10 +27,6 @@ impl VtsServer {
                 handle(request, secrets.clone())
             }),
         }
-    }
-
-    pub async fn drain(self) {
-        self.http.drain().await;
     }
 }
 

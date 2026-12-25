@@ -44,8 +44,7 @@ const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(620);
 const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
 
 /// How long a drain waits for the requests in progress. Cloud Run kills the
-/// process 10 s after `SIGTERM` and telemetry still has to flush in that time;
-/// Kubernetes gives 30 s by default.
+/// process 10 s after `SIGTERM` and telemetry still has to flush in that time.
 const DRAIN_LIMIT: Duration = Duration::from_secs(8);
 
 /// Accepts connections on a listener and serves each over HTTP/1 on its own
@@ -87,7 +86,8 @@ impl HttpServer {
 
     /// Stops accepting, closes idle connections, and waits up to `DRAIN_LIMIT`
     /// for the others to finish their current request. A request still running
-    /// then is cut, so no handler runs once this returns.
+    /// then is cut, so no handler runs once this returns. A connection still in
+    /// the listen backlog is reset unanswered.
     pub async fn drain(mut self) {
         self.accept_handle.abort();
         // Until it has ended, the accept loop may still spawn a connection.
@@ -143,19 +143,17 @@ async fn serve_connection<S, H, F, B>(
         .serve_connection(TokioIo::new(stream), service);
     tokio::pin!(connection);
     let closed = tokio::select! {
-        // First, so that a request that has already arrived is read and answered.
+        // First, so that a request this connection has already received is answered.
         biased;
         closed = connection.as_mut() => closed,
         // An error means `HttpServer` was dropped, which leaves connections alone.
         Ok(()) = drain_receiver.changed() => {
             connection.as_mut().graceful_shutdown();
-            match tokio::time::timeout(DRAIN_LIMIT, connection).await {
-                Ok(closed) => closed,
-                Err(_) => {
-                    tracing::warn!(remote_address = %peer, "request cut by the shutdown");
-                    return;
-                }
-            }
+            let Ok(closed) = tokio::time::timeout(DRAIN_LIMIT, connection).await else {
+                tracing::warn!(remote_address = %peer, "request cut by the shutdown");
+                return;
+            };
+            closed
         }
     };
     if let Err(error) = closed {

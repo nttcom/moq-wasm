@@ -64,7 +64,7 @@ async fn main() -> anyhow::Result<()> {
 
     http_server::shutdown_signal().await?;
     tracing::info!("console shutting down");
-    server.drain().await;
+    server.http.drain().await;
     Ok(())
 }
 

@@ -29,7 +29,7 @@ fn binding_key(headers: &HeaderMap) -> Option<&str> {
 }
 
 pub(crate) struct BotDispatcherServer {
-    http: HttpServer,
+    pub(crate) http: HttpServer,
 }
 
 struct ServerState {
@@ -45,10 +45,6 @@ impl BotDispatcherServer {
                 handle(request, Arc::clone(&state))
             }),
         }
-    }
-
-    pub(crate) async fn drain(self) {
-        self.http.drain().await;
     }
 }
 

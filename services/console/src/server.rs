@@ -167,7 +167,7 @@ impl ConsoleState {
 }
 
 pub struct ConsoleServer {
-    http: HttpServer,
+    pub http: HttpServer,
 }
 
 impl ConsoleServer {
@@ -177,10 +177,6 @@ impl ConsoleServer {
                 handle(request, state.clone())
             }),
         }
-    }
-
-    pub async fn drain(self) {
-        self.http.drain().await;
     }
 }
 

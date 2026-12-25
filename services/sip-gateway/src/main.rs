@@ -125,6 +125,6 @@ async fn main() -> anyhow::Result<()> {
     tracing::info!("sip-gateway shutting down");
     // At once, not one after the other: a call must not go on while a request
     // is drained, and a request answered meanwhile places no call.
-    tokio::join!(server.drain(), calls.hang_up_all());
+    tokio::join!(server.http.drain(), calls.hang_up_all());
     Ok(())
 }
