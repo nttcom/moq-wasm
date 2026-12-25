@@ -588,7 +588,7 @@ impl Fetch {
         told: Option<moqt::object::Location>,
     ) -> FetchContext {
         FetchContext {
-            told: told,
+            told,
             may_be_behind: !table
                 .track_state(track_key)
                 .is_some_and(|track| track.receives_the_track),
@@ -1541,7 +1541,7 @@ mod tests {
 
         // Assert
         match source {
-            FetchSource::Upstream { .. } => {
+            FetchSource::Upstream => {
                 assert_eq!(target.track_key, TrackKey::new(ns("ns"), "track"));
                 assert_eq!(target.start_location, start);
                 assert_eq!(target.end_location, end);
@@ -1569,7 +1569,7 @@ mod tests {
             .unwrap();
 
         // Assert
-        assert!(matches!(source, FetchSource::Upstream { .. }));
+        assert!(matches!(source, FetchSource::Upstream));
     }
 
     #[test]
@@ -1593,7 +1593,7 @@ mod tests {
             .unwrap();
 
         // Assert
-        assert!(matches!(source, FetchSource::Upstream { .. }));
+        assert!(matches!(source, FetchSource::Upstream));
     }
 
     #[test]
@@ -1618,7 +1618,7 @@ mod tests {
 
         // Assert
         match source {
-            FetchSource::Upstream { .. } => {
+            FetchSource::Upstream => {
                 assert_eq!(target.start_location, start);
                 assert_eq!(target.end_location, end);
             }
@@ -1653,7 +1653,7 @@ mod tests {
             FetchSource::Cache(resolved) => {
                 assert_eq!(resolved.end_location, location(0, 3));
             }
-            FetchSource::Upstream { .. } => {
+            FetchSource::Upstream => {
                 panic!("covered fetch range should be served locally with clamped end")
             }
         }
@@ -1714,7 +1714,7 @@ mod tests {
         );
 
         // Assert: the start is not after the Largest Object, so no INVALID_RANGE (draft-14 §9.16.3, draft-18 §10.12.3)
-        assert!(matches!(result, Ok((_, FetchSource::Upstream { .. }))));
+        assert!(matches!(result, Ok((_, FetchSource::Upstream))));
     }
 
     #[test]
@@ -1765,7 +1765,7 @@ mod tests {
                 assert_eq!(target.start_location, start);
                 assert_eq!(resolved.end_location, end);
             }
-            FetchSource::Upstream { .. } => {
+            FetchSource::Upstream => {
                 panic!("expected cache fetch readiness")
             }
         }
@@ -2132,7 +2132,7 @@ mod tests {
 
         // Assert
         match source {
-            FetchSource::Upstream { .. } => {
+            FetchSource::Upstream => {
                 assert_eq!(target.track_key, TrackKey::new(ns("ns"), "track"));
                 assert_eq!(target.start_location, location(0, 0));
                 assert_eq!(target.end_location, location(1, 2));
@@ -2172,7 +2172,7 @@ mod tests {
 
         // Assert: start = {joining_start, 0}, end = largest + 1 (Standalone encoding, §9.16.2.1)
         match source {
-            FetchSource::Upstream { .. } => {
+            FetchSource::Upstream => {
                 assert_eq!(target.start_location, location(1, 0));
                 assert_eq!(target.end_location, location(2, 4));
             }
@@ -2209,7 +2209,7 @@ mod tests {
 
         // Assert
         match source {
-            FetchSource::Upstream { .. } => {
+            FetchSource::Upstream => {
                 assert_eq!(target.start_location, location(0, 0));
                 assert_eq!(target.end_location, location(1, 2));
             }
