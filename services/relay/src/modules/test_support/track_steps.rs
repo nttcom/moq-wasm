@@ -1,4 +1,7 @@
-use crate::modules::control_plane::upstream_publisher_resolver::UpstreamPublisher;
+use crate::modules::{
+    control_plane::upstream_publisher_resolver::UpstreamPublisher,
+    directory::{TrackEntry, publisher_search::AttemptId},
+};
 
 /// Where a test stops a task of the relay (`Steps`), such as the model-based
 /// test of `docs/architecture/relay/models/track.qnt`.
@@ -6,7 +9,7 @@ use crate::modules::control_plane::upstream_publisher_resolver::UpstreamPublishe
 pub(crate) enum TrackStep {
     Resolve,
     Dispatch,
-    TaskBegin(UpstreamPublisher),
+    TaskBegin(UpstreamPublisher, TrackEntry, AttemptId),
     TaskAnswer,
     TaskIngest,
     TaskCheckGone,

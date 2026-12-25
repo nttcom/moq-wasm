@@ -12,7 +12,9 @@ use tokio::sync::{oneshot, watch};
 
 use crate::modules::{
     data_plane::ingress::ingest_task::{IngestTask, UpstreamEnd},
-    directory::publisher_search::{AttemptId, CreationState, PublisherSearch},
+    directory::publisher_search::{
+        AttemptId, CreationFailure, CreationState, Decision, PublisherSearch, Waiters,
+    },
     domain::{
         delivery_control::DeliveryControl,
         delivery_stats::{DeliveryCounters, DeliveryStats},
@@ -174,6 +176,8 @@ pub(crate) struct Track {
     /// The latest client to reserve the track, named in the logs of a retried
     /// creation; `reservations` says whether a client still waits.
     waiting_client: Option<SessionId>,
+    /// The latest relay to reserve the track, named in the logs of a lookup.
+    waiting_relay: Option<SessionId>,
     reservations: Reservations,
     pending_consumers: HashSet<SessionId>,
     pub(crate) new_group_requests: NewGroupRequestGate,
@@ -189,6 +193,7 @@ impl Track {
             subscribing: HashMap::new(),
             next_publish_wait: 0,
             waiting_client: None,
+            waiting_relay: None,
             reservations: Reservations::default(),
             pending_consumers: HashSet::new(),
             new_group_requests: NewGroupRequestGate::default(),
@@ -356,30 +361,61 @@ impl Track {
         )
     }
 
-    /// Keeps a watched track whose publisher was lost. Returns the viewer and
-    /// the attempt of the lookup the caller starts for it.
-    pub(crate) fn begin_lookup(
-        &mut self,
-        end: &PublishDoneReason,
-    ) -> Option<(SessionId, AttemptId)> {
-        let viewer_session_id = self
-            .consumers
-            .iter()
-            .find(|(_, consumer)| consumer.peer == SessionPeer::Client)
-            .map(|((session_id, _), _)| *session_id)?;
-        let lookup = self.search.begin_lookup(end)?;
-        Some((viewer_session_id, lookup))
+    fn waiters(&self, can_look_up: bool) -> Waiters {
+        Waiters {
+            has_producers: !self.producers.is_empty(),
+            client: self
+                .waiting(SessionPeer::Client)
+                .filter(|_| self.client_remains()),
+            relay: self
+                .waiting(SessionPeer::Relay)
+                .filter(|_| self.reservations.relay > 0),
+            can_look_up,
+        }
     }
 
-    /// Keeps a failed creation a client waits for. Returns that client and the
-    /// attempt of the lookup the caller starts for it.
-    pub(crate) fn begin_retry(&mut self) -> Option<(SessionId, AttemptId)> {
-        if self.reservations.client == 0 {
-            return None;
+    /// Whether a SUBSCRIBE or consumer of `peer` already waits for the track.
+    pub(crate) fn awaits(&self, peer: SessionPeer) -> bool {
+        self.search.waits(peer, self.waiters(false))
+    }
+
+    pub(crate) fn attempt_ended(
+        &mut self,
+        attempt: AttemptId,
+        failure: Option<CreationFailure>,
+        can_look_up: bool,
+    ) -> Decision {
+        let waiters = self.waiters(can_look_up);
+        self.search.attempt_ended(attempt, failure, waiters)
+    }
+
+    pub(crate) fn attempt_overdue(&mut self, attempt: AttemptId, can_look_up: bool) -> Decision {
+        let waiters = self.waiters(can_look_up);
+        self.search.attempt_overdue(attempt, waiters)
+    }
+
+    pub(crate) fn last_producer_left(
+        &mut self,
+        end: PublishDoneReason,
+        can_look_up: bool,
+    ) -> Decision {
+        // What the publishers that left were asked is outstanding nowhere.
+        self.new_group_requests = NewGroupRequestGate::default();
+        let waiters = self.waiters(can_look_up);
+        self.search.last_producer_left(end, waiters)
+    }
+
+    /// The subscriber a lookup for `requester` is named after in the logs.
+    fn waiting(&self, requester: SessionPeer) -> Option<SessionId> {
+        match requester {
+            SessionPeer::Client => self
+                .consumers
+                .iter()
+                .find(|(_, consumer)| consumer.peer == SessionPeer::Client)
+                .map(|((session_id, _), _)| *session_id)
+                .or(self.waiting_client),
+            SessionPeer::Relay => self.waiting_relay,
         }
-        let waiting_client = self.waiting_client?;
-        let lookup = self.search.begin_retry()?;
-        Some((waiting_client, lookup))
     }
 
     pub(crate) fn reserve(&mut self, session_id: SessionId, peer: SessionPeer) {
@@ -388,7 +424,10 @@ impl Track {
                 self.reservations.client += 1;
                 self.waiting_client = Some(session_id);
             }
-            SessionPeer::Relay => self.reservations.relay += 1,
+            SessionPeer::Relay => {
+                self.reservations.relay += 1;
+                self.waiting_relay = Some(session_id);
+            }
         }
     }
 
@@ -425,9 +464,9 @@ impl Track {
     }
 
     /// Whether a relay consumer may be served: a client producer feeds the
-    /// track or an upstream SUBSCRIBE is still pending (split horizon).
+    /// track or an attempt that is not overdue (split horizon).
     pub(crate) fn serves_relay_consumers(&self) -> bool {
-        self.has_client_producer() || self.search.has_attempts()
+        self.has_client_producer() || self.search.has_fresh_attempts()
     }
 
     pub(crate) fn downstream_remains(&self) -> bool {

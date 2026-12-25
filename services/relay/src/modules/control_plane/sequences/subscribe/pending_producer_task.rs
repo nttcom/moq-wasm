@@ -76,6 +76,11 @@ pub(crate) fn subscribe_initiated(
     }
 }
 
+/// How long an upstream SUBSCRIBE may be unanswered before publishers not
+/// asked yet are looked up: well below moqt's 10 s response timeout, so that
+/// another publisher can still answer whoever waits.
+pub(crate) const PATIENCE: Duration = Duration::from_secs(2);
+
 pub(crate) const PUBLISH_HANDOFF_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A refusal as malformed latches the track (draft-18 §2.4.2).
@@ -146,7 +151,11 @@ impl PendingProducerTask {
         #[cfg(test)]
         ctx.directory
             .steps
-            .before(TrackStep::TaskBegin(resolved.publisher.clone()))
+            .before(TrackStep::TaskBegin(
+                resolved.publisher.clone(),
+                entry.clone(),
+                attempt,
+            ))
             .await;
         let Some(publisher_session_id) = ctx
             .upstream_publisher_resolver
@@ -170,16 +179,48 @@ impl PendingProducerTask {
             );
             return Outcome::Ended(None);
         }
-        #[cfg(test)]
-        ctx.directory.steps.before(TrackStep::TaskAnswer).await;
-        let outcome = Self::answer(
+        let request = UpstreamRequest {
             ctx,
             entry,
             subscriber_session_id,
             publisher_session_id,
             new_group_request,
-        )
-        .await;
+        };
+        let answer = request.answer_or_hand_off();
+        tokio::pin!(answer);
+        tokio::select! {
+            outcome = &mut answer => outcome,
+            () = tokio::time::sleep(PATIENCE) => {
+                if ctx.directory.attempt_overdue(entry, attempt) {
+                    ctx.cache_store.publisher_left(track_key);
+                }
+                answer.await
+            }
+        }
+    }
+}
+
+/// The upstream SUBSCRIBE of a pending producer to one publisher session.
+struct UpstreamRequest<'a> {
+    ctx: &'a RelayContext,
+    entry: &'a TrackEntry,
+    subscriber_session_id: SessionId,
+    publisher_session_id: SessionId,
+    new_group_request: Option<u64>,
+}
+
+impl UpstreamRequest<'_> {
+    async fn answer_or_hand_off(&self) -> Outcome {
+        let Self {
+            ctx,
+            entry,
+            publisher_session_id,
+            ..
+        } = *self;
+        let track_key = &entry.track_key;
+        #[cfg(test)]
+        ctx.directory.steps.before(TrackStep::TaskAnswer).await;
+        let outcome = self.answer().await;
         if let Outcome::Ended(_) = outcome {
             ctx.directory
                 .end_upstream_subscribe(entry, publisher_session_id);
@@ -217,13 +258,14 @@ impl PendingProducerTask {
         Outcome::HandedToPublish
     }
 
-    async fn answer(
-        ctx: &RelayContext,
-        entry: &TrackEntry,
-        subscriber_session_id: SessionId,
-        publisher_session_id: SessionId,
-        new_group_request: Option<u64>,
-    ) -> Outcome {
+    async fn answer(&self) -> Outcome {
+        let Self {
+            ctx,
+            entry,
+            subscriber_session_id,
+            publisher_session_id,
+            new_group_request,
+        } = *self;
         let track_key = &entry.track_key;
         let publisher_peer = session_peer(publisher_session_id, &ctx.forwarder).await;
         let subscription = match ctx
@@ -271,13 +313,13 @@ impl PendingProducerTask {
             subscription_expires = subscription.expires().unwrap_or(0),
             "upstream SUBSCRIBE_OK received"
         );
-        if new_group_request.is_some() {
+        if let Some(new_group_request) = new_group_request {
             let largest_group = subscription
                 .content_exists()
                 .largest()
                 .map(|location| location.group_id);
             ctx.directory
-                .new_group_request_subscribe_answered(entry, largest_group);
+                .record_new_group_request(entry, new_group_request, largest_group);
         }
 
         let upstream_request_id = subscription.request_id();
