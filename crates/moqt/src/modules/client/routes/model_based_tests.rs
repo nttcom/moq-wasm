@@ -21,11 +21,18 @@ use crate::{
             track_writer::TrackWriter,
         },
         moqt::{
+            control_plane::{
+                control_messages::messages::publish_namespace_done::PublishNamespaceDone,
+                handler::{
+                    publish_namespace_cancel_handler::PublishNamespaceCancelHandler,
+                    publish_namespace_done_handler::PublishNamespaceDoneHandler,
+                },
+            },
             domains::{
                 connection::Lineage,
                 namespace_watchers::NamespaceEventReceiver,
                 session_context::SessionContext,
-                session_events::{self, SessionEventSender},
+                session_events::{self, SessionEventReceiver, SessionEventSender},
             },
             version::Version,
         },
@@ -201,6 +208,29 @@ struct Dispatch {
     consumed_at: Option<String>,
 }
 
+/// A client session over an in-memory connection, and the server session at
+/// its other end.
+async fn connected_pair(
+    (event_sender, event_receiver): (SessionEventSender, SessionEventReceiver),
+) -> (Session, Session) {
+    let (connection, control_receiver, peer) = in_memory_connection(
+        Version::Draft18,
+        |source| source,
+        Lineage::first(false),
+        event_sender.clone(),
+    )
+    .await;
+    let session = Session::new(
+        control_receiver,
+        SessionContext::new(connection, event_sender, false),
+        event_receiver,
+        None,
+        None,
+        Span::current(),
+    );
+    (session, peer)
+}
+
 struct Driver {
     routes: Arc<Routes>,
     client: Option<ClientSession>,
@@ -219,6 +249,8 @@ struct Driver {
     session_ended: bool,
     session_dropped: bool,
     announce_seq: u64,
+    publish_seq: u64,
+    subscriber_sessions: Vec<Session>,
 }
 
 impl Drop for Driver {
@@ -232,21 +264,7 @@ impl Drop for Driver {
 impl Driver {
     async fn new() -> Self {
         let (event_sender, event_receiver) = session_events::channel();
-        let (connection, control_receiver, peer) = in_memory_connection(
-            Version::Draft18,
-            |source| source,
-            Lineage::first(false),
-            event_sender.clone(),
-        )
-        .await;
-        let moqt = Session::new(
-            control_receiver,
-            SessionContext::new(connection, event_sender.clone(), false),
-            event_receiver,
-            None,
-            None,
-            Span::current(),
-        );
+        let (moqt, peer) = connected_pair((event_sender.clone(), event_receiver)).await;
         let client = ClientSession::new(moqt);
         let routes = client.routes().clone();
         routes.route_steps.hold();
@@ -283,6 +301,8 @@ impl Driver {
             session_ended: false,
             session_dropped: false,
             announce_seq: 0,
+            publish_seq: 0,
+            subscriber_sessions: Vec::new(),
         };
         driver.wait_route(|step| step == RouteStep::Waiting).await;
         driver
@@ -337,11 +357,19 @@ impl Driver {
             .expect("the handler was registered by this test")
     }
 
+    fn next_namespace(&mut self) -> TrackNamespace {
+        self.announce_seq += 1;
+        TrackNamespace::from(["announced".to_string(), format!("n{}", self.announce_seq)])
+    }
+
     async fn inject(&mut self, event: &Event) {
         self.answer = None;
         match event {
+            // A connection of its own: a second SUBSCRIBE of one track on one
+            // connection is refused as a duplicate (draft-18 §5.1) before it
+            // reaches the route.
             Event::Subscribe => {
-                let peer = self.peer.clone();
+                let (session, peer) = connected_pair(session_events::channel()).await;
                 let (sender, receiver) = oneshot::channel();
                 self.answer = Some(receiver);
                 let handle = tokio::spawn(async move {
@@ -356,15 +384,23 @@ impl Driver {
                     let _ = sender.send(answer);
                 });
                 self.tasks.push(handle.abort_handle());
+                self.event_sender
+                    .send(session.receive_event().await.unwrap())
+                    .unwrap();
+                self.subscriber_sessions.push(session);
             }
             Event::Publish => {
                 let peer = self.peer.clone();
                 let (sender, receiver) = oneshot::channel();
                 self.answer = Some(receiver);
+                // A track of its own, as a PUBLISH of a track still pending is
+                // refused as a duplicate before it reaches the route.
+                self.publish_seq += 1;
+                let published = TrackName::from(format!("published{}", self.publish_seq).as_str());
                 let handle = tokio::spawn(async move {
                     let result = peer
                         .publisher()
-                        .publish(track_namespace(), track_name(), PublishOption::default())
+                        .publish(track_namespace(), published, PublishOption::default())
                         .await;
                     let answer = match result {
                         Ok(_) => Answer::Unexpected("PUBLISH_OK".to_string()),
@@ -394,34 +430,33 @@ impl Driver {
                 });
                 self.tasks.push(handle.abort_handle());
             }
-            Event::NamespaceAnnounce(active) => {
-                let active = *active;
-                self.announce_seq += 1;
-                let namespace = TrackNamespace::from([
-                    "announced".to_string(),
-                    format!("n{}", self.announce_seq),
-                ]);
+            Event::NamespaceAnnounce(true) => {
+                let namespace = self.next_namespace();
                 let peer = self.peer.clone();
                 let handle = tokio::spawn(async move {
-                    if active {
-                        let _ = peer.publisher().publish_namespace(namespace).await;
-                    } else {
-                        let _ = peer.publisher().publish_namespace_done(namespace).await;
-                    }
+                    let _ = peer.publisher().publish_namespace(namespace).await;
                 });
                 self.tasks.push(handle.abort_handle());
             }
+            // A peer says nothing about a namespace it never announced, so the
+            // events that name one are handed to the route directly.
+            Event::NamespaceAnnounce(false) => {
+                let done = PublishNamespaceDone::new(self.next_namespace());
+                self.event_sender
+                    .send(SessionEvent::PublishNamespaceDone(
+                        PublishNamespaceDoneHandler::new(done, 0),
+                    ))
+                    .unwrap();
+            }
             Event::Other => {
-                self.announce_seq += 1;
-                let namespace = TrackNamespace::from([
-                    "announced".to_string(),
-                    format!("n{}", self.announce_seq),
-                ]);
-                let peer = self.peer.clone();
-                let handle = tokio::spawn(async move {
-                    let _ = peer.publisher().publish_namespace_cancel(namespace).await;
-                });
-                self.tasks.push(handle.abort_handle());
+                let cancel = PublishNamespaceCancelHandler::new(
+                    self.next_namespace(),
+                    RequestErrorCode::InternalError,
+                    String::new(),
+                );
+                self.event_sender
+                    .send(SessionEvent::PublishNamespaceCancel(cancel))
+                    .unwrap();
             }
             Event::Disconnected => {
                 self.event_sender

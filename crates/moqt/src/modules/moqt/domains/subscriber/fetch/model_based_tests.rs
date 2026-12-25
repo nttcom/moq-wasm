@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use bytes::BytesMut;
 use futures::FutureExt;
 use serde_json::Value;
 use tokio::task::{self, JoinHandle};
@@ -8,7 +9,7 @@ use tracing::Span;
 use crate::{
     RequestErrorCode, RequestFailure, Session, SessionEvent, TerminationErrorCode, TrackName,
     TrackNamespace,
-    fetch::{FetchDataReceiver, FetchDataSender, FetchHandle, FetchHandler, FetchOption},
+    fetch::{FetchDataReceiver, FetchHandle, FetchHandler, FetchOption},
     modules::{
         moqt::{
             domains::{
@@ -25,6 +26,7 @@ use crate::{
             quint_replay::{Trace, action, boolean, int, map, nondet, traces, var},
             settle, within,
         },
+        transport::transport_connection::BoxedSendStream,
     },
 };
 
@@ -109,11 +111,14 @@ enum Taker {
 }
 
 /// The server session at the other end of one connection.
+/// The draft-18 stream type of a FETCH response (§11.4.4).
+const FETCH_HEADER: u8 = 0x05;
+
 struct Peer {
     server: Session,
     handler: Option<FetchHandler>,
     answered_ok: Option<bool>,
-    streams: Vec<FetchDataSender>,
+    streams: Vec<BoxedSendStream>,
 }
 
 impl Peer {
@@ -302,11 +307,14 @@ impl Driver {
             "reply" => {
                 let ok = after.slots[c].phase == "ok";
                 let handler = self.slots[c].peer.handler();
+                // The reply fails once the requester has cancelled the request
+                // stream; the states compared after the step show whether it
+                // reached one that still waits.
                 if ok {
-                    within(handler.ok(false, location(1, 0))).await.unwrap();
+                    let _ = within(handler.ok(false, location(1, 0))).await;
                 } else {
                     let refused = handler.error(RequestErrorCode::InternalError, "refused".into());
-                    within(refused).await.unwrap();
+                    let _ = within(refused).await;
                 }
                 self.slots[c].peer.answered_ok = Some(ok);
             }
@@ -329,9 +337,14 @@ impl Driver {
             "route" if self.is_closed(c) => {}
             "route" => {
                 let request_id = self.slots[c].peer.handler().request_id;
-                let publisher = self.slots[c].peer.server.publisher();
-                let stream = within(publisher.create_fetch_stream(request_id)).await;
-                self.slots[c].peer.streams.push(stream.unwrap());
+                // FETCH_HEADER written by hand: the model lets a peer open the
+                // stream after the request was refused or cancelled, which
+                // `create_fetch_stream` does not.
+                let connection = self.slots[c].peer.server.context().connection();
+                let mut stream = within(connection.transport.open_uni()).await.unwrap();
+                let header = [FETCH_HEADER, u8::try_from(request_id).unwrap()];
+                stream.send(&BytesMut::from(&header[..])).await.unwrap();
+                self.slots[c].peer.streams.push(stream);
             }
             "notify" => {
                 let steps = &self.slots[c].connection.pending_fetch_steps;

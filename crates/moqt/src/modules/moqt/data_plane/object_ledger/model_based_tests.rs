@@ -203,7 +203,7 @@ impl Driver {
     fn step(&mut self, before: &ModelState, after: &ModelState) {
         match after.action.as_str() {
             "init" => {}
-            "check" => {
+            "check" | "traceStep" => {
                 assert_eq!(
                     after.log.len(),
                     before.log.len() + 1,

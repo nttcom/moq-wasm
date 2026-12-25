@@ -11,6 +11,9 @@ use bytes::{Bytes, BytesMut};
 use serde_json::Value;
 
 use super::*;
+use crate::modules::moqt::control_plane::control_messages::key_value_pair::{
+    KeyValuePair, VariantType,
+};
 use crate::modules::{
     moqt::data_plane::stream::unacknowledged_streams::UnacknowledgedStreams,
     test_support::quint_replay::{
@@ -194,13 +197,21 @@ fn failed(mask: u64, stream: u64) -> bool {
 fn object(id: u64, bad: bool) -> Object {
     Object {
         location: Location {
-            group_id: if bad { 1 << 62 } else { 0 },
+            group_id: 0,
             object_id: id,
         },
         forwarding: ForwardingPreference::Subgroup { subgroup_id: 0 },
         publisher_priority: 7,
         status: ObjectStatus::Normal,
-        extension_headers: ExtensionHeaders::default(),
+        // An even key takes an integer, so a byte string under it does not encode.
+        extension_headers: ExtensionHeaders::new(if bad {
+            vec![KeyValuePair {
+                key: 0x10,
+                value: VariantType::Odd(Bytes::new()),
+            }]
+        } else {
+            Vec::new()
+        }),
         payload: Bytes::new(),
         ends_group: false,
     }
