@@ -212,6 +212,7 @@ Each outbound request runs in an `INFO` span (`moqt.subscriber.{subscribe,subscr
 
 **Framing & request IDs**
 - **Dropped send stream resets (code 0), never FINs** (draft-14 §10.4.3): Prevents partial subgroups looking complete (`QUICSendStream`/`WtSendStream` reset in `Drop`, `BrowserSendStream` aborts).
+- **A reset ends a send blocked on flow control** (draft-18 §5.2): `StreamSender::reset` fails the send in progress with `ClosedStream` instead of waiting for it, so a cancelled `FETCH` is reset and raises `FetchCancel` even when the requester reads nothing.
 - **Strict Request IDs & `MAX_REQUEST_ID`** (§9.1, §9.5): `RequestIdReservation` serializes writes without gaps; peer gaps close with `INVALID_REQUEST_ID`. Outbound IDs block at peer limit (emitting `REQUESTS_BLOCKED`); inbound window replenishes by 1,000 IDs at 50% usage; violations close with `TOO_MANY_REQUESTS` / `PROTOCOL_VIOLATION`.
 - **Declared length cap**: Object payload or extension/properties length > 16 MiB (`MAX_WIRE_DECLARED_LENGTH`) fails stream decode (§12.1 / §13.5).
 - **A draft-18 control stream without a `SETUP` closes the session** (§3.3): another first message, one that does not decode (with the code the decoder names), or a stream closed before it.
