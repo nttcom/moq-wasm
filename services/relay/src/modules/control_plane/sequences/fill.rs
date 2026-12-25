@@ -88,6 +88,10 @@ impl FetchHandler for FillFetch {
         }
     }
 
+    fn range_filters(&self) -> moqt::subscribe::RangeFilters {
+        self.fill.range_filters.clone()
+    }
+
     fn fill_timeout(&self) -> Option<std::time::Duration> {
         self.fill.fill_timeout
     }

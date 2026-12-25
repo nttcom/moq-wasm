@@ -1162,6 +1162,10 @@ impl SubscribeHandler for MockSubscribeHandler {
         None
     }
 
+    fn range_filters(&self) -> moqt::subscribe::RangeFilters {
+        Default::default()
+    }
+
     fn trace_context(&self) -> Option<&moqt::TraceContext> {
         self.trace_context.as_ref()
     }
@@ -1309,6 +1313,10 @@ impl Default for MockFetchHandler {
 
 #[async_trait::async_trait]
 impl FetchHandler for MockFetchHandler {
+    fn range_filters(&self) -> moqt::subscribe::RangeFilters {
+        Default::default()
+    }
+
     fn trace_context(&self) -> Option<&moqt::TraceContext> {
         None
     }
@@ -1377,6 +1385,7 @@ pub(crate) struct MockSubscribeUpdateHandler {
     forward: bool,
     filter: Option<FilterType>,
     draft: UpdateDraft,
+    pub(crate) range_filter_update: moqt::subscribe::RangeFilterUpdate,
     pub(crate) answers: Mutex<Vec<Option<moqt::object::Location>>>,
 }
 
@@ -1401,6 +1410,7 @@ impl MockSubscribeUpdateHandler {
             subscriber_priority: 128,
             forward,
             filter,
+            range_filter_update: Default::default(),
             draft,
             answers: Mutex::new(Vec::new()),
         }
@@ -1417,6 +1427,10 @@ impl MockSubscribeUpdateHandler {
 impl SubscribeUpdateHandler for MockSubscribeUpdateHandler {
     fn fill(&self, _largest: Option<moqt::object::Location>) -> Option<moqt::fetch::Fill> {
         None
+    }
+
+    fn range_filter_update(&self) -> &moqt::subscribe::RangeFilterUpdate {
+        &self.range_filter_update
     }
 
     fn request_id(&self) -> u64 {
@@ -1649,6 +1663,7 @@ pub(crate) struct MockSubscribeNamespaceHandler {
     pub(crate) track_namespace_prefix: TrackNamespace,
     pub(crate) interest: NamespaceInterest,
     pub(crate) forward: bool,
+    pub(crate) range_filters: moqt::subscribe::RangeFilters,
     pub(crate) sent: SentMessages,
     pub(crate) error_codes: Arc<Mutex<Vec<RequestErrorCode>>>,
 }
@@ -1659,6 +1674,7 @@ impl MockSubscribeNamespaceHandler {
             track_namespace_prefix: ns(track_namespace_prefix),
             interest: NamespaceInterest::NamespacesAndTracks,
             forward: true,
+            range_filters: Default::default(),
             sent: SentMessages::default(),
             error_codes: Arc::default(),
         }
@@ -1667,6 +1683,10 @@ impl MockSubscribeNamespaceHandler {
 
 #[async_trait::async_trait]
 impl SubscribeNamespaceHandler for MockSubscribeNamespaceHandler {
+    fn range_filters(&self) -> moqt::subscribe::RangeFilters {
+        self.range_filters.clone()
+    }
+
     fn trace_context(&self) -> Option<&moqt::TraceContext> {
         None
     }

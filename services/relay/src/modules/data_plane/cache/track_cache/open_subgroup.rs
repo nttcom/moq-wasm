@@ -53,8 +53,9 @@ impl<'a> OpenSubgroupGuard<'a> {
         &self,
         object: moqt::object::Object,
         payload_len: usize,
+        status_may_change: bool,
     ) -> PartialObjectWriter<'a> {
-        let partial = Arc::new(PartialObject::new(object, payload_len));
+        let partial = Arc::new(PartialObject::new(object, payload_len, status_may_change));
         let published = self.cache.publish_partial(&partial);
         PartialObjectWriter {
             cache: self.cache,
@@ -1288,7 +1289,7 @@ mod tests {
         // Arrange
         let cache = TrackCache::new();
         let open = cache.open_subgroup(stream_key(0));
-        let _writer = open.begin_object(arriving_object(0, 0), 8);
+        let _writer = open.begin_object(arriving_object(0, 0), 8, false);
 
         // Act
         let next = next_at(&cache, 0).await;
@@ -1305,7 +1306,7 @@ mod tests {
         // Arrange
         let cache = TrackCache::new();
         let open = open_group(&cache, 0, &[0]);
-        let _writer = open.begin_object(arriving_object(0, 1), 8);
+        let _writer = open.begin_object(arriving_object(0, 1), 8, false);
 
         // Act
         let next = next_at(&cache, 0).await;
@@ -1323,7 +1324,7 @@ mod tests {
         let cache = TrackCache::new();
         let _first = open_group(&cache, 0, &[2]);
         let second = cache.open_subgroup(stream_key(0));
-        let _writer = second.begin_object(arriving_object(0, 1), 8);
+        let _writer = second.begin_object(arriving_object(0, 1), 8, false);
 
         // Act
         let next = next_at(&cache, 1).await;
@@ -1340,7 +1341,7 @@ mod tests {
         // Arrange: the first stream still receives object 0, the second cached it whole
         let cache = TrackCache::new();
         let first = cache.open_subgroup(stream_key(0));
-        let _writer = first.begin_object(arriving_object(0, 0), 8);
+        let _writer = first.begin_object(arriving_object(0, 0), 8, false);
         let _second = open_group(&cache, 0, &[0]);
 
         // Act
@@ -1358,7 +1359,7 @@ mod tests {
         // Arrange
         let cache = TrackCache::new();
         let open = cache.open_subgroup(stream_key(0));
-        let writer = open.begin_object(arriving_object(0, 0), 8);
+        let writer = open.begin_object(arriving_object(0, 0), 8, false);
         writer.append(bytes::Bytes::from_static(b"keyframe"));
         open.insert(CachedObject::from_object(writer.assemble()))
             .unwrap();
@@ -1378,7 +1379,7 @@ mod tests {
         let cache = TrackCache::new();
         let _first = open_group(&cache, 0, &[0]);
         let second = cache.open_subgroup(stream_key(0));
-        let _writer = second.begin_object(arriving_object(0, 0), 8);
+        let _writer = second.begin_object(arriving_object(0, 0), 8, false);
 
         // Act
         let next = next_at(&cache, 0).await;
@@ -1394,9 +1395,9 @@ mod tests {
         let cache = TrackCache::new();
         let first = cache.open_subgroup(stream_key(0));
         let second = cache.open_subgroup(stream_key(0));
-        let first_writer = first.begin_object(arriving_object(0, 0), 8);
+        let first_writer = first.begin_object(arriving_object(0, 0), 8, false);
         first_writer.append(bytes::Bytes::from_static(b"keyf"));
-        let second_writer = second.begin_object(arriving_object(0, 0), 8);
+        let second_writer = second.begin_object(arriving_object(0, 0), 8, false);
 
         // Act
         drop(second_writer);
@@ -1414,7 +1415,7 @@ mod tests {
         // Arrange
         let cache = TrackCache::new();
         let open = cache.open_subgroup(stream_key(0));
-        let writer = open.begin_object(arriving_object(0, 0), 8);
+        let writer = open.begin_object(arriving_object(0, 0), 8, false);
         let NextObject::Partial(partial) = next_at(&cache, 0).await else {
             panic!("expected the arriving object");
         };
@@ -1435,7 +1436,7 @@ mod tests {
         let open = open_group(&cache, 0, &[0]);
 
         // Act
-        let _writer = open.begin_object(arriving_object(0, 1), 8);
+        let _writer = open.begin_object(arriving_object(0, 1), 8, false);
 
         // Assert
         assert_eq!(cache.largest_location(), Some(location(0, 0)));

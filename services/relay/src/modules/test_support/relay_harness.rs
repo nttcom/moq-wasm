@@ -90,6 +90,12 @@ impl EgressRunnerHandle {
         });
     }
 
+    pub(crate) fn set_range_filters(&self, range_filters: moqt::subscribe::RangeFilters) {
+        self.delivery_control_sender.send_modify(|control| {
+            control.range_filters = Arc::new(range_filters);
+        });
+    }
+
     pub(crate) fn pause(&self) {
         self.delivery_control_sender.send_modify(|control| {
             control.apply_update(control.requested(control.subscriber_priority, false, None, None));
@@ -563,6 +569,20 @@ impl RelayHarness {
         )
     }
 
+    pub(crate) fn start_filtered_fetch(
+        &self,
+        range: std::ops::Range<moqt::object::Location>,
+        range_filters: moqt::subscribe::RangeFilters,
+    ) -> FetchDeliveryHandle {
+        self.spawn_fetch_filtering(
+            range,
+            moqt::object::GroupOrder::Ascending,
+            FetchWait::Unlimited,
+            UnknownRangeDraft::Draft18,
+            range_filters,
+        )
+    }
+
     pub(crate) fn start_draft14_fetch(
         &self,
         start_location: moqt::object::Location,
@@ -611,6 +631,17 @@ impl RelayHarness {
         wait: FetchWait,
         draft: UnknownRangeDraft,
     ) -> FetchDeliveryHandle {
+        self.spawn_fetch_filtering(range, group_order, wait, draft, Default::default())
+    }
+
+    fn spawn_fetch_filtering(
+        &self,
+        range: std::ops::Range<moqt::object::Location>,
+        group_order: moqt::object::GroupOrder,
+        wait: FetchWait,
+        draft: UnknownRangeDraft,
+        range_filters: moqt::subscribe::RangeFilters,
+    ) -> FetchDeliveryHandle {
         let (sender, sent) = MockFetchSender::new(draft);
         let request = EgressFetchRequest {
             subscriber_session_id: DOWNSTREAM_SESSION_ID,
@@ -620,6 +651,7 @@ impl RelayHarness {
             end_location: range.end,
             group_order,
             wait,
+            range_filters,
         };
         let join_handle = tokio::spawn(async move { deliver_fetch(&request, &sender).await });
         FetchDeliveryHandle { sent, join_handle }

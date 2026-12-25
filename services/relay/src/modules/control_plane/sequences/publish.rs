@@ -235,6 +235,7 @@ impl Publish {
                 subscriber_session_id,
                 track_key.clone(),
                 subscription.forward,
+                subscription.range_filters,
             );
         }
     }
@@ -330,6 +331,7 @@ impl Publish {
                 session_id,
                 track_key.clone(),
                 published_forward,
+                Default::default(),
             );
         }
     }

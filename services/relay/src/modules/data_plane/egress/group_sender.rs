@@ -16,7 +16,7 @@ use tracing::{Instrument, Span};
 
 use crate::modules::{
     data_plane::cache::{
-        cached_object::CachedObject,
+        cached_object::{CachedObject, passes_filters},
         subgroup_key::SubgroupKey,
         track_cache::{
             GroupRunsToken, NextDatagram, NextObject, PartialEnd, PartialObject, TrackCache,
@@ -54,6 +54,11 @@ const MAX_CONCURRENT_SEND_TASKS: usize = 256;
 ///   open streams returns their credit to the session's other subscriptions.
 /// - with a DELIVERY TIMEOUT, only the group drops.
 const STREAM_CREDIT_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long after its last object the stream of a subgroup with filtered
+/// objects stays open. Such a stream ends with a reset, which discards what the
+/// subscriber has not received yet, and only a FIN is acknowledged. A subgroup
+/// that ends later than this after its last passing object is not held up.
+const FILTERED_RESET_LINGER: Duration = Duration::from_secs(1);
 
 type SharedStreamSenderFactory = Arc<dyn StreamSenderFactory>;
 
@@ -201,6 +206,11 @@ async fn position_moved(
 }
 
 impl SubgroupSource {
+    fn passes(&self, object: &moqt::object::Object, status_may_change: bool) -> bool {
+        let control = self.delivery_control_receiver.borrow();
+        passes_filters(object, status_may_change, &control.range_filters)
+    }
+
     /// The instant after which an object received at `received_at` is not sent
     /// (draft-14 §9.2.1.2); `None` without a DELIVERY TIMEOUT.
     fn delivery_deadline(&self, received_at: Instant) -> Option<Instant> {
@@ -302,12 +312,12 @@ impl SubgroupSource {
         let released = self.delivery_control_receiver.wait_for(releases);
         let released = tokio::select! {
             biased;
-            released = released => Some(*released.ok()?),
+            released = released => Some(released.ok()?.clone()),
             () = ended => None,
             _ = schedule_over => None,
         };
-        let control =
-            released.or_else(|| Some(*self.delivery_control_receiver.borrow()).filter(releases))?;
+        let control = released
+            .or_else(|| Some(self.delivery_control_receiver.borrow().clone()).filter(releases))?;
         if control.is_past_end(group_id) {
             return None;
         }
@@ -375,7 +385,7 @@ impl ArrivingDatagrams {
     }
 
     fn admitted(&mut self, location: moqt::object::Location) -> bool {
-        let control = *self.source.delivery_control_receiver.borrow();
+        let control = self.source.delivery_control_receiver.borrow().clone();
         if control.restarts != self.source.restarts {
             self.source.restarts = control.restarts;
             let restarted = resolve_start_location(control.start, &control.largest_at_restart);
@@ -393,7 +403,9 @@ impl ArrivingDatagrams {
             match self.source.next_datagram(self.from_seq).await {
                 DatagramNext::Cache(NextDatagram::Object { seq, object }) => {
                     self.from_seq = seq.saturating_add(1);
-                    if self.admitted(object.object.location) {
+                    if self.admitted(object.object.location)
+                        && self.source.passes(&object.object, object.status_may_change)
+                    {
                         return Some(object);
                     }
                 }
@@ -616,8 +628,28 @@ impl GroupSender {
         let mut sender: Option<Box<dyn DataSender>> = None;
         let mut stream_priority: Option<moqt::object::StreamPriority> = None;
         let mut last_deadline: Option<Instant> = None;
+        // Whether a filter left out an object of the subgroup, and when the
+        // last object went out.
+        let mut filtered = false;
+        let mut last_sent_at: Option<Instant> = None;
         loop {
             let next = task.source.next(sent.unsent, stream_priority).await;
+            let filtered_out = match &next {
+                SubgroupNext::Cache(NextObject::Object(cached)) => {
+                    (!task.source.passes(&cached.object, cached.status_may_change))
+                        .then_some(cached.object.location.object_id)
+                }
+                SubgroupNext::Cache(NextObject::Partial(partial)) => (!task
+                    .source
+                    .passes(&partial.object, partial.status_may_change))
+                .then_some(partial.object.location.object_id),
+                _ => None,
+            };
+            if let Some(object_id) = filtered_out {
+                filtered = true;
+                sent.unsent = ObjectCursor::after(object_id);
+                continue;
+            }
             let (next, (object_id, publisher_priority), deadline) = match next {
                 SubgroupNext::Cache(NextObject::Object(object)) => {
                     let first = &object.object;
@@ -640,6 +672,14 @@ impl GroupSender {
                     continue;
                 }
                 SubgroupNext::Cache(NextObject::Finished) => {
+                    // draft-23 §11.3.2: a FIN claims every object was delivered.
+                    if filtered {
+                        if let Some(sender) = sender {
+                            sent.end_reason = "filtered";
+                            Self::reset_filtered(sender, &mut task, last_sent_at).await;
+                        }
+                        return sent;
+                    }
                     if let Some(mut sender) = sender {
                         if let Err(error) = sender.close().await {
                             tracing::warn!(?error, "failed to close egress stream sender");
@@ -777,6 +817,7 @@ impl GroupSender {
                     task.delivery_stats
                         .record_object_sent(payload_len, received_at);
                     sent.object_count += 1;
+                    last_sent_at = Some(Instant::now());
                 }
                 Some(Err(ObjectSendFailure::SendFailed(error))) => {
                     if let Some(end_reason) =
@@ -810,6 +851,25 @@ impl GroupSender {
             }
             last_deadline = deadline;
             sent.unsent = ObjectCursor::after(object_id);
+        }
+    }
+
+    /// Ends a stream that left objects out. CANCELLED, not an error code:
+    /// the subscriber asked for the omission and nothing was lost, so the
+    /// reset is not counted either.
+    async fn reset_filtered(
+        mut sender: Box<dyn DataSender>,
+        task: &mut StreamSendTask,
+        last_sent_at: Option<Instant>,
+    ) {
+        if let Some(last_sent_at) = last_sent_at {
+            tokio::select! {
+                () = tokio::time::sleep_until(last_sent_at + FILTERED_RESET_LINGER) => {}
+                () = preempted(task.preemptible.as_mut()) => {}
+            }
+        }
+        if let Err(error) = sender.reset(DataStreamResetCode::Cancelled).await {
+            tracing::debug!(?error, "failed to reset a filtered egress stream");
         }
     }
 
@@ -1169,6 +1229,9 @@ impl GroupSender {
             };
             let object_id = object.object.location.object_id;
             cursor = ObjectCursor::after(object_id);
+            if !source.passes(&object.object, object.status_may_change) {
+                continue;
+            }
             if !Self::send_datagram_object(
                 track_alias,
                 object,

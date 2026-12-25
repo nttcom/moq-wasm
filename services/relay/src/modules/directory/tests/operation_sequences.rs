@@ -505,6 +505,7 @@ impl Harness {
                     interest: INTERESTS[interest],
                     peer,
                     forward: true,
+                    range_filters: Default::default(),
                 };
                 if !self
                     .namespaces

@@ -57,12 +57,14 @@ impl SubscribeUpdate {
             Some(track) => existing_track_largest(cache_store, track_key, &track),
             None => cached_largest(cache_store, track_key),
         };
-        let requested = current.requested(
-            handler.subscriber_priority(),
-            handler.forward(),
-            handler.filter(),
-            largest,
-        );
+        let requested = current
+            .requested(
+                handler.subscriber_priority(),
+                handler.forward(),
+                handler.filter(),
+                largest,
+            )
+            .with_range_filter_update(handler.range_filter_update());
         if current.widens_to(&requested) && !handler.may_widen() {
             tracing::warn!(
                 session_id,
@@ -84,7 +86,7 @@ impl SubscribeUpdate {
         if table.update_downstream_delivery(
             session_id,
             subscription_request_id,
-            requested,
+            requested.clone(),
             largest_told.then_some(largest),
         ) {
             tracing::info!(
@@ -140,7 +142,7 @@ mod tests {
 
     impl Updated {
         fn control(&self) -> DeliveryControl {
-            *self.signals.delivery_control_receiver.borrow()
+            self.signals.delivery_control_receiver.borrow().clone()
         }
 
         fn closed_the_session(&self) -> bool {

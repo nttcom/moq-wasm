@@ -7,6 +7,7 @@ mod fetch;
 mod largest_object_id;
 mod malformed_track;
 mod mixed_forwarding;
+mod range_filters;
 mod subscription_range;
 mod unencodable_object;
 mod upstream_end;

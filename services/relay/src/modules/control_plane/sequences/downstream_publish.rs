@@ -1,7 +1,9 @@
 pub(crate) mod downstream_publish_task;
 
+use std::sync::Arc;
+
 use anyhow::{anyhow, bail};
-use moqt::object::ContentExists;
+use moqt::{object::ContentExists, subscribe::RangeFilters};
 use tokio::sync::oneshot;
 
 use crate::modules::directory::{
@@ -31,7 +33,8 @@ impl DownstreamPublish {
     /// moqt refuses a PUBLISH of a track the subscriber's SUBSCRIBE_TRACKS
     /// got PUBLISH_BLOCKED for (draft-18 §6.1). `forward` is the Forward
     /// State the PUBLISH asks for (draft-18 §10.19: its SUBSCRIBE_TRACKS's
-    /// FORWARD).
+    /// FORWARD), and `range_filters` are those of that SUBSCRIBE_TRACKS, which
+    /// the subscription starts with (§3.6.2).
     #[tracing::instrument(
         level = "info",
         name = "relay.sequence.downstream_publish",
@@ -44,6 +47,7 @@ impl DownstreamPublish {
         subscriber_session_id: SessionId,
         forwarding: ForwardedPublish,
         forward: bool,
+        range_filters: Arc<RangeFilters>,
     ) -> anyhow::Result<()> {
         let track_key = forwarding.entry().track_key.clone();
         let sent = match ctx.directory.track_state(&track_key) {
@@ -54,6 +58,7 @@ impl DownstreamPublish {
                     forwarding.entry(),
                     &upstream_track,
                     forward,
+                    range_filters,
                 )
                 .await
             }
@@ -85,6 +90,7 @@ impl DownstreamPublish {
         entry: &TrackEntry,
         upstream_track: &TrackState,
         forward: bool,
+        range_filters: Arc<RangeFilters>,
     ) -> anyhow::Result<()> {
         let track_key = &entry.track_key;
         let largest_location = existing_track_largest(&ctx.cache_store, track_key, upstream_track);
@@ -144,7 +150,8 @@ impl DownstreamPublish {
                 &filter_type,
                 largest_location,
             )
-            .with_delivery_timeout(downstream_subscription.publish_ok_delivery_timeout_ms()),
+            .with_delivery_timeout(downstream_subscription.publish_ok_delivery_timeout_ms())
+            .with_range_filters(Arc::unwrap_or_clone(range_filters)),
         ) else {
             // The relay no longer knows why the track went, and this reason
             // makes a downstream relay look publishers up again before it
@@ -239,6 +246,7 @@ mod tests {
                 NAMESPACE_SUBSCRIBER_SESSION,
                 forwarding,
                 true,
+                Arc::default(),
             )
             .await
     }
@@ -403,7 +411,13 @@ mod tests {
 
         // Act
         let sent = DownstreamPublish
-            .send(&ctx, NAMESPACE_SUBSCRIBER_SESSION, forwarding, true)
+            .send(
+                &ctx,
+                NAMESPACE_SUBSCRIBER_SESSION,
+                forwarding,
+                true,
+                Arc::default(),
+            )
             .await;
 
         // Assert: the worker takes up the requests it held for the PUBLISH

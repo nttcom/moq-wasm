@@ -734,6 +734,10 @@ struct ScriptedSubscribeNamespace {
 
 #[async_trait::async_trait]
 impl SubscribeNamespaceHandler for ScriptedSubscribeNamespace {
+    fn range_filters(&self) -> moqt::subscribe::RangeFilters {
+        Default::default()
+    }
+
     fn trace_context(&self) -> Option<&moqt::TraceContext> {
         None
     }
@@ -864,6 +868,10 @@ impl SubscribeHandler for ScriptedSubscribe {
         None
     }
 
+    fn range_filters(&self) -> moqt::subscribe::RangeFilters {
+        Default::default()
+    }
+
     fn trace_context(&self) -> Option<&moqt::TraceContext> {
         None
     }
@@ -976,6 +984,10 @@ struct ScriptedFetch {
 
 #[async_trait::async_trait]
 impl FetchHandler for ScriptedFetch {
+    fn range_filters(&self) -> moqt::subscribe::RangeFilters {
+        Default::default()
+    }
+
     fn trace_context(&self) -> Option<&moqt::TraceContext> {
         None
     }

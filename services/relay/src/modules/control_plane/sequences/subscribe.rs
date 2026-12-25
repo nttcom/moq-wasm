@@ -552,7 +552,8 @@ impl Subscribe {
                 &filter_type,
                 largest_location,
             )
-            .with_delivery_timeout(handler.delivery_timeout_ms()),
+            .with_delivery_timeout(handler.delivery_timeout_ms())
+            .with_range_filters(handler.range_filters()),
         ) else {
             tracing::debug!(
                 request_id = handler.subscribe_id(),

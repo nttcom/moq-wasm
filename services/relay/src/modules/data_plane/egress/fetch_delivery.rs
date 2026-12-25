@@ -24,6 +24,9 @@ pub(crate) struct EgressFetchRequest {
     pub(crate) end_location: moqt::object::Location,
     pub(crate) group_order: moqt::object::GroupOrder,
     pub(crate) wait: FetchWait,
+    /// Objects that do not pass are left out without a marker (draft-23
+    /// §3.2.2).
+    pub(crate) range_filters: moqt::subscribe::RangeFilters,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -186,6 +189,9 @@ async fn send_cached(
     sender: &dyn FetchSender,
     cached: &CachedObject,
 ) -> Option<moqt::object::Location> {
+    if !cached.passes(&request.range_filters) {
+        return Some(cached.object.location);
+    }
     let object = load(request, sender, cached).await?;
     let at = object.location;
     if let Err(error) = sender.send(object).await {

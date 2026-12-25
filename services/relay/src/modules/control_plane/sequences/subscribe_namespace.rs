@@ -18,7 +18,7 @@ use crate::modules::{
         subscribe_namespace_update::SubscribeNamespaceUpdateHandler,
     },
 };
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::Arc};
 
 use moqt::{
     RequestErrorCode,
@@ -54,6 +54,7 @@ impl SubscribeNameSpace {
             interest: handler.interest(),
             peer: super::session_peer(session_id, &ctx.forwarder).await,
             forward: handler.forward(),
+            range_filters: Arc::new(handler.range_filters()),
         };
         tracing::info!(
             session_id = %session_id,
@@ -61,11 +62,11 @@ impl SubscribeNameSpace {
             namespace_subscription = ?subscription,
             "SUBSCRIBE_NAMESPACE received"
         );
-        if !ctx
-            .namespaces
-            .state()
-            .subscribe(session_id, track_namespace_prefix, subscription)
-        {
+        if !ctx.namespaces.state().subscribe(
+            session_id,
+            track_namespace_prefix,
+            subscription.clone(),
+        ) {
             tracing::warn!(
                 session_id = %session_id,
                 track_namespace_prefix = %track_namespace_prefix,
@@ -83,7 +84,7 @@ impl SubscribeNameSpace {
             return;
         }
         if !self
-            .register_route(ctx, session_id, track_namespace_prefix, subscription)
+            .register_route(ctx, session_id, track_namespace_prefix, &subscription)
             .await
         {
             if let Err(error) = handler
@@ -166,7 +167,7 @@ impl SubscribeNameSpace {
             }
         };
         if !self
-            .register_route(ctx, session_id, new_track_namespace_prefix, subscription)
+            .register_route(ctx, session_id, new_track_namespace_prefix, &subscription)
             .await
         {
             handler
@@ -219,7 +220,7 @@ impl SubscribeNameSpace {
         subscription: NamespaceSubscription,
     ) {
         let local_namespaces = self
-            .forward_matching_publications(ctx, session_id, offer, subscription)
+            .forward_matching_publications(ctx, session_id, offer, &subscription)
             .await;
         self.subscribe_remote_namespaces(ctx, session_id, offer, subscription, &local_namespaces)
             .await;
@@ -236,7 +237,7 @@ impl SubscribeNameSpace {
         ctx: &RelayContext,
         session_id: SessionId,
         track_namespace_prefix: &TrackNamespace,
-        subscription: NamespaceSubscription,
+        subscription: &NamespaceSubscription,
     ) -> bool {
         if subscription.peer != SessionPeer::Client {
             return true;
@@ -277,13 +278,13 @@ impl SubscribeNameSpace {
         ctx: &RelayContext,
         session_id: SessionId,
         offer: Offer<'_>,
-        subscription: NamespaceSubscription,
+        subscription: &NamespaceSubscription,
     ) -> HashSet<TrackNamespace> {
         for track_key in ctx.directory.published_tracks_under(offer.prefix) {
             if offer.was_offered(&track_key.track_namespace)
                 || !ctx
                     .directory
-                    .offers_track(session_id, &subscription, &track_key)
+                    .offers_track(session_id, subscription, &track_key)
             {
                 continue;
             }
@@ -292,6 +293,7 @@ impl SubscribeNameSpace {
                 session_id,
                 track_key,
                 subscription.forward,
+                subscription.range_filters.clone(),
             );
         }
         let mut namespaces = HashSet::new();
@@ -559,6 +561,11 @@ mod tests {
             stub_route_registry::{PublisherLookup, StubRouteRegistry},
         },
     };
+    use moqt::{
+        TrackProperties,
+        object::{KeyValuePair, VariantType},
+        subscribe::{FilterTarget, RangeFilter, RangeFilters},
+    };
 
     struct AnnouncingWhileAnswered {
         ctx: DownstreamPublishContext,
@@ -566,6 +573,10 @@ mod tests {
 
     #[async_trait::async_trait]
     impl SubscribeNamespaceHandler for AnnouncingWhileAnswered {
+        fn range_filters(&self) -> moqt::subscribe::RangeFilters {
+            Default::default()
+        }
+
         fn trace_context(&self) -> Option<&moqt::TraceContext> {
             None
         }
@@ -721,6 +732,69 @@ mod tests {
         SubscribeNameSpace
             .handle(&relay_context, NAMESPACE_SUBSCRIBER_SESSION, handler)
             .await;
+    }
+
+    // A real draft-23 client of `moqt` cannot put filters on a
+    // SUBSCRIBE_TRACKS, so the handler is a mock.
+    #[tokio::test]
+    #[expect(
+        clippy::single_range_in_vec_init,
+        reason = "a filter takes its list of ranges"
+    )]
+    async fn subscribe_tracks_filters_pick_the_tracks_and_start_their_subscriptions() {
+        use crate::modules::directory::track::ProducerState;
+        use crate::modules::domain::track_key::TrackName;
+        use crate::modules::test_support::directory_fixtures::upstream_carrying;
+
+        // Arrange: of two published tracks, only one has property 0x40 = 1
+        const PROPERTY: u64 = 0x40;
+        let carrying = |value| {
+            let property = KeyValuePair {
+                key: PROPERTY,
+                value: VariantType::Even(value),
+            };
+            producer_with(ProducerState {
+                initiator: SubscriptionInitiator::Publisher,
+                ..upstream_carrying(TrackProperties::from_pairs(vec![property]))
+            })
+        };
+        let table = Arc::new(InMemoryLocalPubSubDirectory::new());
+        for (name, value) in [("wanted", 1), ("unwanted", 2)] {
+            table.register_upstream_subscription(
+                TrackKey::new(ns("ns"), name),
+                PUBLISHER_SESSION,
+                carrying(value),
+            );
+        }
+        let ctx = downstream_publish_context(table, || Ok(true)).await;
+        let filters = RangeFilters::new(vec![
+            RangeFilter::new(0, FilterTarget::TrackProperty(PROPERTY), vec![1..=1]).unwrap(),
+            RangeFilter::new(0, FilterTarget::ObjectId, vec![0..=0]).unwrap(),
+        ])
+        .unwrap();
+        let handler = MockSubscribeNamespaceHandler {
+            interest: NamespaceInterest::Tracks,
+            range_filters: filters.clone(),
+            ..MockSubscribeNamespaceHandler::new("ns")
+        };
+
+        // Act
+        subscribe_namespace(&ctx, &handler).await;
+        ctx.wait_registered(PUBLISH_REQUEST_ID).await;
+
+        // Assert
+        let published: Vec<_> = ctx
+            .subscriber
+            .publishes()
+            .into_iter()
+            .map(|publish| publish.track_name)
+            .collect();
+        assert_eq!(published, vec![TrackName::from("wanted")]);
+        let control = ctx
+            .table
+            .downstream_delivery_control(NAMESPACE_SUBSCRIBER_SESSION, PUBLISH_REQUEST_ID)
+            .unwrap();
+        assert_eq!(*control.range_filters, filters);
     }
 
     #[tokio::test]

@@ -254,6 +254,11 @@ pub(crate) async fn connect_draft18_client(relay: &RunningRelay) -> Session {
     connect(relay.port, endpoint).await
 }
 
+pub(crate) async fn connect_draft23_client(relay: &RunningRelay) -> Session {
+    let endpoint = client_endpoint_offering(Some("jwt".to_string()), &[moqt::Version::Draft23]);
+    connect(relay.port, endpoint).await
+}
+
 pub(crate) async fn connect_draft14_client(relay: &RunningRelay) -> Session {
     let endpoint = client_endpoint_offering(Some("jwt".to_string()), &[moqt::Version::Draft14]);
     connect(relay.port, endpoint).await

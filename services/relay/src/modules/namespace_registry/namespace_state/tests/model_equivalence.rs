@@ -305,6 +305,7 @@ impl Model {
                 interest: INTERESTS[interest],
                 peer: peer_of(session),
                 forward: *forward,
+                range_filters: Default::default(),
             })
     }
 
@@ -782,6 +783,7 @@ fn apply(state: &mut NamespaceState, operation: &Operation) -> Output {
                 interest: INTERESTS[*interest],
                 peer: peer_of(*session),
                 forward: *forward,
+                range_filters: Default::default(),
             },
         )),
         Operation::MovePrefix {

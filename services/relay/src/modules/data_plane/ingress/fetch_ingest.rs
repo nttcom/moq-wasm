@@ -405,6 +405,7 @@ mod tests {
                 end_location: location(0, 1),
                 group_order: moqt::object::GroupOrder::Ascending,
                 wait: FetchWait::Unlimited,
+                range_filters: Default::default(),
             },
             fill_budget: FillBudget::new(None, DEFAULT_FETCH_FILL_TIMEOUT),
         };
@@ -544,6 +545,7 @@ mod tests {
                 end_location: location(0, 3),
                 group_order: moqt::object::GroupOrder::Ascending,
                 wait: FetchWait::Unlimited,
+                range_filters: Default::default(),
             },
             fill_budget,
         };

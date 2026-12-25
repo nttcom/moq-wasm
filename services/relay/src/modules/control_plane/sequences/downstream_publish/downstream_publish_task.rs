@@ -1,3 +1,6 @@
+use std::sync::Arc;
+
+use moqt::subscribe::RangeFilters;
 use tokio::task::JoinHandle;
 use tracing::Instrument;
 
@@ -17,6 +20,7 @@ impl DownstreamPublishTask {
         subscriber_session_id: SessionId,
         track_key: TrackKey,
         forward: bool,
+        range_filters: Arc<RangeFilters>,
     ) -> Self {
         // Before the spawn, so that the offer counts as soon as the caller
         // goes on: a draining relay releases a track nobody is offered.
@@ -29,7 +33,13 @@ impl DownstreamPublishTask {
                     return;
                 };
                 match DownstreamPublish
-                    .send(&ctx, subscriber_session_id, forwarding, forward)
+                    .send(
+                        &ctx,
+                        subscriber_session_id,
+                        forwarding,
+                        forward,
+                        range_filters,
+                    )
                     .await
                 {
                     Ok(()) => tracing::debug!(

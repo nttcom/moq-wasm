@@ -165,7 +165,7 @@ impl EgressScheduler {
         let mut delivery_control_receiver = self.delivery_control_receiver.clone();
         let mut scheduled = ScheduledRuns::new();
 
-        let control = *delivery_control_receiver.borrow_and_update();
+        let control = delivery_control_receiver.borrow_and_update().clone();
         let mut position = SchedulePosition {
             start: resolve_start_location(control.start, &control.largest_at_restart),
             restarts: (control.restarts, control.resumes),
@@ -218,7 +218,7 @@ impl EgressScheduler {
                     Wake::Updated
                 }
             };
-            let control = *delivery_control_receiver.borrow();
+            let control = delivery_control_receiver.borrow().clone();
             let restarted = position.follow(&control);
             let rescan = match wake {
                 Wake::Opened(run) => {

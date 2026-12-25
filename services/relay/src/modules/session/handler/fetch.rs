@@ -2,6 +2,7 @@ use async_trait::async_trait;
 use moqt::{
     RequestErrorCode, TrackProperties,
     fetch::{JoinedSubscription, JoiningFetchRefusal},
+    subscribe::RangeFilters,
 };
 
 use crate::logging::mark_current_span_failed;
@@ -13,6 +14,7 @@ pub(crate) trait FetchHandler: 'static + Send + Sync {
     fn group_order(&self) -> moqt::object::GroupOrder;
     fn fetch_params(&self) -> moqt::fetch::FetchParams;
     fn fill_timeout(&self) -> Option<std::time::Duration>;
+    fn range_filters(&self) -> RangeFilters;
     fn marks_unknown_ranges(&self) -> bool;
     fn understands(&self, track_properties: &TrackProperties) -> bool;
     fn check_joining(&self, subscription: JoinedSubscription) -> Result<(), JoiningFetchRefusal>;
@@ -48,6 +50,10 @@ impl FetchHandler for moqt::fetch::FetchHandler {
 
     fn fill_timeout(&self) -> Option<std::time::Duration> {
         moqt::fetch::FetchHandler::fill_timeout(self)
+    }
+
+    fn range_filters(&self) -> RangeFilters {
+        self.fetch.range_filters.clone()
     }
 
     fn marks_unknown_ranges(&self) -> bool {

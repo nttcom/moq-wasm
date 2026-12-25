@@ -182,6 +182,7 @@ impl Fetch {
                     end_location,
                     group_order: handler.group_order(),
                     wait: fill_budget.delivery_wait(handler.marks_unknown_ranges()),
+                    range_filters: handler.range_filters(),
                 };
                 super::start_fetch_delivery(forwarder, fetch_request).await;
             }

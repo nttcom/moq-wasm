@@ -203,6 +203,16 @@ Client `GOAWAY` is logged only. Relay-peer `GOAWAY` re-runs `UpstreamPublisherRe
   - **Per-object `DELIVERY TIMEOUT`**: resets with `DELIVERY_TIMEOUT` before open, during write, or before FIN ACK.
 - **`FetchDeliveryTask`**: Streams `FetchCursor` objects immediately as groups become known; respects `FillBudget` (`FetchWait::{Never, Until, Unlimited}`), marking unknown gaps with draft-18 `End of Unknown Range` or resetting with `UNKNOWN_OBJECT_STATUS` / `INTERNAL_ERROR`. The cursor serves an object only once every position before it is decided, and resets (`INTERNAL_ERROR`) when eviction shrinks the decided range or a group closes over an undecided position instead of finishing, because a FIN claims every gap holds objects that do not exist (draft-18 §10.12.3).
 
+### Range Filters (draft-23 §3.3.2)
+The relay filters each downstream subscription and `FETCH` on its own, so one viewer's filters cost the others nothing.
+- **Limit**: the client endpoint advertises `MAX_FILTER_RANGES` = 64 (`CLIENT_MAX_FILTER_RANGES`); the inner endpoint and the relay's own sessions advertise 0. Upstream `SUBSCRIBE` and `FETCH` are unfiltered, so the cache holds whole tracks.
+- **State**: object filters sit in `DeliveryControl`, so a `REQUEST_UPDATE` changes them for objects not yet sent without restarting the schedule; a refused update leaves them.
+- **Judgement**: `GroupSender` judges each object once, from its header, before it loads a payload, takes a stream or datagram, or applies `DELIVERY TIMEOUT`. `FetchDeliveryTask` leaves a failing object out without a marker (§3.2.2).
+- **Subgroup streams**: the next passing object stays on the same stream, and a subgroup with none opens no stream. A stream that omitted an object ends with `RESET_STREAM` `CANCELLED` instead of a FIN (§11.3.2): the omission is deliberate, so it is neither an error nor counted as loss. The reset waits `FILTERED_RESET_LINGER` (1 s) after the last object, since it discards data still unsent. Preemption ends the wait early.
+- **Status objects** are filtered like any other: a viewer whose filters drop End of Group or End of Track sees the stream reset, then the next group or `PUBLISH_DONE`. Relay bookkeeping reads the cache, not what was sent.
+- **Draft-14 publishers**: their Immutable Properties are in the draft-14 encoding, which `cached_object::passes_filters` decodes for matching.
+- **`SUBSCRIBE_TRACKS`**: `TRACK_PROPERTY_FILTER` picks which tracks get a `PUBLISH`, and the object filters start those subscriptions. The `PUBLISH` itself does not repeat them (§3.6.2).
+
 ## Relaying across versions
 With `RELAY_MOQT_VERSIONS=draft-14,draft-18`, peers of both drafts share tracks transparently:
 - **Mandatory Track Properties**: Refused at receipt by `moqt` (`UNSUPPORTED_EXTENSION`, mapped to `NOT_SUPPORTED` for draft-14); cached checks use `SubscribeHandler::understands` / `FetchHandler::understands`.

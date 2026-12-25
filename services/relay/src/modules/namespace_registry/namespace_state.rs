@@ -1,6 +1,9 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    sync::Arc,
+};
 
-use moqt::namespace::NamespaceInterest;
+use moqt::{namespace::NamespaceInterest, subscribe::RangeFilters};
 
 use crate::modules::{
     domain::{
@@ -23,11 +26,15 @@ type NamespacePublishers = BTreeMap<NamespacePublication, SessionPeer>;
 /// session holds its SUBSCRIBE_NAMESPACE and SUBSCRIBE_TRACKS apart.
 type PrefixSubscriptions = HashMap<(SessionId, NamespaceInterest), NamespaceSubscription>;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct NamespaceSubscription {
     pub(crate) interest: NamespaceInterest,
     pub(crate) peer: SessionPeer,
     pub(crate) forward: bool,
+    /// The Range Filters of a draft-23 SUBSCRIBE_TRACKS (§3.6.1): the Track
+    /// Property filters pick the tracks to PUBLISH and the object filters are
+    /// those the subscriptions start with.
+    pub(crate) range_filters: Arc<RangeFilters>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,7 +52,7 @@ pub(crate) enum Withdrawal {
     Withdrawn(PeerRemoval),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PrefixMove {
     NotHeld,
     Unchanged,
@@ -377,7 +384,7 @@ impl NamespaceState {
         ) {
             return PrefixMove::Overlaps;
         }
-        self.add_subscription(session_id, new_track_namespace_prefix, subscription);
+        self.add_subscription(session_id, new_track_namespace_prefix, subscription.clone());
         PrefixMove::Added(subscription)
     }
 
@@ -412,7 +419,7 @@ impl NamespaceState {
         self.subscriptions
             .get(track_namespace_prefix)?
             .get(&(session_id, interest))
-            .copied()
+            .cloned()
     }
 
     pub(crate) fn has_client_subscriber(&self, track_namespace_prefix: &TrackNamespace) -> bool {
@@ -448,7 +455,7 @@ impl NamespaceState {
             .filter(|(prefix, _)| track_namespace.starts_with(prefix))
             .flat_map(|(_, subscriptions)| subscriptions.iter())
             .filter(|((_, interest), _)| covers(*interest, wanted))
-            .map(|((session_id, _), subscription)| (*session_id, *subscription))
+            .map(|((session_id, _), subscription)| (*session_id, subscription.clone()))
             .collect()
     }
 

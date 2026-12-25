@@ -122,7 +122,7 @@ impl Consumer {
     ) {
         let mut forward_turned_on = false;
         self.delivery_control_sender.send_if_modified(|control| {
-            let previous = *control;
+            let previous = control.clone();
             control.apply_update(requested);
             forward_turned_on = !previous.forward && control.forward;
             *control != previous
@@ -137,7 +137,7 @@ impl Consumer {
     }
 
     pub(crate) fn delivery_control(&self) -> DeliveryControl {
-        *self.delivery_control_sender.borrow()
+        self.delivery_control_sender.borrow().clone()
     }
 }
 

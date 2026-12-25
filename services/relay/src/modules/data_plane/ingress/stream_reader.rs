@@ -105,7 +105,7 @@ pub(crate) async fn read_stream(
                     return;
                 };
                 header.prev_object_id = Some(object.location.object_id);
-                partial = Some(current.begin_object(object, payload_len));
+                partial = Some(current.begin_object(object, payload_len, stamp.status_may_change));
             }
             Ok(Some(SubgroupPart::Payload { data, last })) => {
                 let (Some(writer), Some(current)) = (partial.as_ref(), ingest.as_ref()) else {
