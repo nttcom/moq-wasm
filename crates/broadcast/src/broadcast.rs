@@ -3,9 +3,10 @@ use std::{
     fmt,
     future::Future,
     sync::{Arc, Mutex, Weak},
+    time::Duration,
 };
 
-use anyhow::{Result, ensure};
+use anyhow::{Result, anyhow, ensure};
 use base64::{Engine, engine::general_purpose};
 use bytes::Bytes;
 use mediapack::{AudioConfig, VideoConfig, loc::VideoCodec, mp4::Fmp4TrackMuxer};
@@ -33,6 +34,11 @@ const CMAF_TRACK_SUFFIX: &str = "_cmaf";
 const TIMELINE_TRACK_SUFFIX: &str = "_timeline";
 const CHAT_TRACK_NAME: &str = "chat";
 const CHAT_EVENT_TYPE: &str = "io.skyway.research.moqt.chat.v1";
+/// `Broadcast::close` takes at most 10 s, as long as `moqt` waits for the
+/// answer to one request: this long for its steps,
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(9);
+/// then this long to end the broadcast without what is left of them.
+const ABANDON_TIMEOUT: Duration = Duration::from_secs(1);
 const NOMINAL_FRAMERATE: u32 = 30;
 const AAC_BITRATE_PER_CHANNEL: u64 = 128_000;
 const OPUS_BITRATE_PER_CHANNEL: u64 = 64_000;
@@ -188,6 +194,12 @@ impl Broadcast {
     /// adding or sending anything else. A failed step, as once the session
     /// ended, does not stop the others; the first failure is returned. A
     /// later call awaits the first close and returns its failure too.
+    ///
+    /// All of this takes 10 s at most. Steps not done after 9 s are dropped,
+    /// with the media not sent by then: `close` withdraws the PUBLISHes still
+    /// unanswered, stops answering for its tracks, sends
+    /// PUBLISH_NAMESPACE_DONE and PUBLISH_DONE as far as the last second
+    /// allows, and returns an error.
     pub fn close(&self) -> impl Future<Output = Result<()>> + use<> {
         let closing = !self.lifecycle.closed.send_replace(true);
         let sources = if closing {
@@ -213,11 +225,34 @@ impl Broadcast {
                     .expect("the close result is set");
                 return result.map_err(anyhow::Error::msg);
             };
-            let mut result = Ok(());
-            for ended in ends {
-                result = result.and(ended.await);
-            }
-            let result = result.and(relay.close().await);
+            let closing_relay = relay.clone();
+            let mut ending = Box::pin(async move {
+                let mut result = Ok(());
+                for ended in ends {
+                    result = result.and(ended.await);
+                }
+                result.and(closing_relay.close().await)
+            });
+            let result = tokio::select! {
+                biased;
+                result = &mut ending => result,
+                () = executor::sleep(CLOSE_TIMEOUT) => {
+                    // It may hold the locks `abandon` takes.
+                    drop(ending);
+                    tokio::select! {
+                        biased;
+                        abandoned = relay.abandon() => {
+                            if let Err(error) = abandoned {
+                                tracing::debug!(%error, "ending a timed out broadcast failed");
+                            }
+                        }
+                        () = executor::sleep(ABANDON_TIMEOUT) => {}
+                    }
+                    Err(anyhow!(
+                        "the broadcast did not close within 10 s; what was not sent was dropped"
+                    ))
+                }
+            };
             outcome.send(match &result {
                 Ok(()) => Ok(()),
                 Err(error) => Err(format!("{error:#}")),

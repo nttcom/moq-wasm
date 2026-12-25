@@ -320,6 +320,7 @@ pub(crate) struct ConnectedRelay {
     context: Arc<BroadcastContext>,
     handler: HandlerId,
     announcing: Mutex<()>,
+    abandoned: watch::Sender<bool>,
     catalog: Arc<CatalogTrack>,
     _catalog_refresh: CatalogRefreshTask,
 }
@@ -362,6 +363,7 @@ impl ConnectedRelay {
             context,
             handler,
             announcing: Mutex::new(()),
+            abandoned: watch::Sender::new(false),
             _catalog_refresh: catalog_refresh,
             catalog,
         }
@@ -410,15 +412,53 @@ impl ConnectedRelay {
             self.context.ledger.finish(track_name);
         }
         result = result.and(self.catalog.end().await);
-        {
-            let _announcing = self.announcing.lock().await;
-            if self.client.announces(&self.context.namespace) {
-                result = result.and(self.client.unannounce(&self.context.namespace).await);
-            }
-        }
+        result = result.and(self.withdraw_namespace().await);
         self.stop_answering();
         tracing::info!(track_namespace = %self.context.track_namespace, "broadcast closed");
         result
+    }
+
+    /// Ends the broadcast after the steps of `close` were dropped: withdraws
+    /// every PUBLISH still unanswered, the catalog's too, so that none holds
+    /// the session's publishing lock, then ends the namespace and the tracks.
+    /// The caller bounds the wait, as PUBLISH_DONE takes that lock, which the
+    /// application or another broadcast may hold.
+    pub(crate) async fn abandon(&self) -> Result<()> {
+        self.abandoned.send_replace(true);
+        let tracks = {
+            let mut state = self.context.state.lock().await;
+            state.close();
+            state.tracks()
+        };
+        let (tracks, mut result) = match tracks {
+            Ok(tracks) => (tracks, Ok(())),
+            Err(error) => (Vec::new(), Err(error)),
+        };
+        self.withdraw_publishes(&tracks).await;
+        self.withdraw_publishes(&[CATALOG_TRACK_NAME.to_string()])
+            .await;
+        self.stop_answering();
+        result = result.and(self.withdraw_namespace().await);
+        for track_name in &tracks {
+            result = result.and(
+                self.context
+                    .origin
+                    .end_track(&self.context.track_namespace, &TrackName::from(track_name))
+                    .await,
+            );
+            self.context.ledger.finish(track_name);
+        }
+        result.and(self.catalog.end().await)
+    }
+
+    /// Waits for an announce still running, then sends PUBLISH_NAMESPACE_DONE
+    /// if the session still announces the namespace.
+    async fn withdraw_namespace(&self) -> Result<()> {
+        let _announcing = self.announcing.lock().await;
+        if self.client.announces(&self.context.namespace) {
+            self.client.unannounce(&self.context.namespace).await?;
+        }
+        Ok(())
     }
 
     pub(crate) async fn withdraw_publishes(&self, track_names: &[String]) {
@@ -430,7 +470,23 @@ impl ConnectedRelay {
         }
     }
 
+    /// Drops `step` once the broadcast is abandoned.
+    async fn unless_abandoned<T>(&self, step: impl Future<Output = T>) -> Result<T> {
+        let mut abandoned = self.abandoned.subscribe();
+        tokio::select! {
+            biased;
+            _ = abandoned.wait_for(|abandoned| *abandoned) => bail!("the broadcast was closed"),
+            done = step => Ok(done),
+        }
+    }
+
     pub(crate) async fn announce(&self) -> Result<(), AnnounceError> {
+        self.unless_abandoned(self.announce_namespace())
+            .await
+            .map_err(AnnounceError::Other)?
+    }
+
+    async fn announce_namespace(&self) -> Result<(), AnnounceError> {
         let _announcing = self.announcing.lock().await;
         let announce_needed = {
             let mut guard = self.context.state.lock().await;
@@ -634,6 +690,11 @@ impl ConnectedRelay {
     }
 
     pub(crate) async fn remove_track(&self, track_name: &str) -> Result<()> {
+        self.unless_abandoned(self.end_removed_track(track_name))
+            .await?
+    }
+
+    async fn end_removed_track(&self, track_name: &str) -> Result<()> {
         let dropped = {
             let mut guard = self.context.state.lock().await;
             guard.ensure_open()?;
