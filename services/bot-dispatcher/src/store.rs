@@ -67,6 +67,14 @@ pub(crate) struct BotStore {
 }
 
 impl BotStore {
+    #[cfg(test)]
+    pub(crate) fn over(store: Arc<dyn ObjectStore>) -> Self {
+        Self {
+            store,
+            prefix: Path::default(),
+        }
+    }
+
     pub(crate) fn open(url: &Url) -> Result<Self> {
         let (store, prefix) = object_store::parse_url_opts(url, std::env::vars())
             .with_context(|| format!("cannot use {url} as the bot store"))?;

@@ -3,6 +3,7 @@ use auth_token::{key_digest, key_matches, random_hex};
 use google_cloud::IdTokenVerifier;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use tokio::sync::Mutex;
 
 use crate::{
     bot_types::{BotType, BotTypes},
@@ -78,6 +79,9 @@ pub(crate) struct Bots {
     signer: Option<BotTokenSigner>,
     id_tokens: Option<IdTokenVerifier>,
     public_url: String,
+    /// Held from counting the running bots until the new one is in the active
+    /// index, so that no other start counts in between.
+    counting: Mutex<()>,
 }
 
 impl Bots {
@@ -94,6 +98,7 @@ impl Bots {
             signer,
             id_tokens,
             public_url,
+            counting: Mutex::new(()),
         }
     }
 
@@ -134,6 +139,7 @@ impl Bots {
                 return Err(StartError::Conflict);
             }
         }
+        let counting = self.counting.lock().await;
         if self
             .running(bot_type, now_ms)
             .await
@@ -182,6 +188,7 @@ impl Bots {
             .add_active(&record)
             .await
             .map_err(StartError::Internal)?;
+        drop(counting);
         let args = self.bot_args(kind, &record, request);
         let env = vec![(key_env.to_string(), key)];
         if let Err(error) = kind.launcher.launch(&record.id, args, env).await {
@@ -501,10 +508,14 @@ fn launched_with(kind: &BotType, key: &str) -> (BotAuth, &'static str) {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::{sync::Arc, time::Duration};
 
     use auth_token::{decode_unverified_payload, verify_signature};
     use google_cloud::MetadataToken;
+    use object_store::{
+        memory::InMemory,
+        throttle::{ThrottleConfig, ThrottledStore},
+    };
     use serde_json::json;
 
     use super::*;
@@ -622,6 +633,47 @@ mod tests {
                 [winners[0].id.clone()],
                 "attempt {attempt}: {results:?}"
             );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn concurrent_starts_in_different_rooms_keep_the_type_to_its_maximum() {
+        for attempt in 0..50 {
+            // Arrange: every store access waits on the paused clock, so the two
+            // starts advance in step
+            let mut test = test_bots();
+            test.bots.types = BotTypes::parse(
+                r#"{"solo": {"launcher": {"kind": "local", "program": "/usr/bin/true"},
+                             "grace_seconds": 30, "max_seconds": 60, "max_running": 1}}"#,
+                &Arc::new(MetadataToken::new(reqwest::Client::new())),
+            )
+            .unwrap();
+            let wait = Duration::from_millis(1);
+            test.bots.store = BotStore::over(Arc::new(ThrottledStore::new(
+                InMemory::new(),
+                ThrottleConfig {
+                    wait_get_per_call: wait,
+                    wait_put_per_call: wait,
+                    wait_list_with_delimiter_per_call: wait,
+                    ..ThrottleConfig::default()
+                },
+            )));
+            let (first, second) = (launch("app/a"), launch("app/b"));
+
+            // Act
+            let (a, b) = tokio::join!(
+                test.bots.start("app", "solo", &first, NOW),
+                test.bots.start("app", "solo", &second, NOW),
+            );
+
+            // Assert
+            let results = [a, b];
+            let full = results
+                .iter()
+                .filter(|result| matches!(result, Err(StartError::Full)))
+                .count();
+            let started = results.iter().filter(|result| result.is_ok()).count();
+            assert_eq!((started, full), (1, 1), "attempt {attempt}: {results:?}");
         }
     }
 
