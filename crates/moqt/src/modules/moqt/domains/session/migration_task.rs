@@ -818,7 +818,7 @@ async fn migrate(
                     present: true,
                     forward: subscription.option.forward,
                     priority: subscription.option.subscriber_priority,
-                    filter_end: subscription.option.filter_type.update_end_group(),
+                    filter_end: subscription.option.filter_type.end_group_plus_one(),
                     filter_start: match subscription.option.filter_type {
                         FilterType::AbsoluteStart { location }
                         | FilterType::AbsoluteRange { location, .. } => location.group_id,
@@ -4044,7 +4044,7 @@ mod tests {
                 request_id: 1,
                 subscription_request_id: wire,
                 start_location: location(0, 0),
-                end_group: 0,
+                end_group_plus_one: 0,
                 subscriber_priority: 1,
                 forward: true,
                 authorization_tokens: vec![],

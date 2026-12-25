@@ -1138,13 +1138,13 @@ pub(crate) fn encode_request_update(
     request_id: u64,
     update: &SubscribeUpdate,
 ) -> anyhow::Result<BytesMut> {
-    let filter = match update.end_group {
+    let filter = match update.end_group_plus_one {
         0 => FilterType::AbsoluteStart {
             location: update.start_location,
         },
-        end_group => FilterType::AbsoluteRange {
+        end_group_plus_one => FilterType::AbsoluteRange {
             location: update.start_location,
-            end_group: end_group - 1,
+            end_group: end_group_plus_one - 1,
         },
     };
     let mut parameters = vec![
@@ -1655,7 +1655,7 @@ mod tests {
             request_id: 12,
             subscription_request_id: 4,
             start_location: location(5, 0),
-            end_group: 8,
+            end_group_plus_one: 8,
             subscriber_priority: 1,
             forward: true,
             authorization_tokens: vec![],
@@ -1666,7 +1666,7 @@ mod tests {
         // Act
         let decoded = decode(encode_request_update(12, &update).unwrap());
 
-        // Assert: end_group 8 (last + 1) is the inclusive end group 7
+        // Assert: end_group_plus_one 8 is the inclusive end group 7
         let Message::RequestUpdate(decoded) = decoded else {
             panic!("expected REQUEST_UPDATE");
         };

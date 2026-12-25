@@ -20,8 +20,8 @@ use crate::modules::{
 
 const NOTHING_SENT_WINDOW: Duration = Duration::from_millis(200);
 
-fn end_group_update(end_group: u64) -> DeliveryControl {
-    DeliveryControl::from_subscribe_update(true, location(0, 0), end_group)
+fn end_group_update(end_group_plus_one: u64) -> DeliveryControl {
+    DeliveryControl::from_subscribe_update(true, location(0, 0), end_group_plus_one)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

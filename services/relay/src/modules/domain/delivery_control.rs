@@ -32,7 +32,7 @@ pub(crate) struct DeliveryControl {
     pub(crate) forward: bool,
     pub(crate) start: Option<Location>,
     /// The first group past the subscription; `None` is open-ended.
-    pub(crate) end_group: Option<u64>,
+    pub(crate) end_group_exclusive: Option<u64>,
     /// The track's Largest Object when delivery started or last restarted.
     /// Delivery restarted by an update (a Start Location moved back,
     /// draft-18 §10.9.1, or Forward turned on) sends only the objects after
@@ -57,7 +57,7 @@ impl DeliveryControl {
         filter_type: &FilterType,
         largest: Option<Location>,
     ) -> Self {
-        let end_group = match filter_type {
+        let end_group_exclusive = match filter_type {
             FilterType::AbsoluteRange { end_group, .. } => end_group.checked_add(1),
             _ => None,
         };
@@ -65,7 +65,7 @@ impl DeliveryControl {
             subscriber_priority,
             forward,
             start: filter_type.start_location(largest),
-            end_group,
+            end_group_exclusive,
             largest_at_restart: largest,
             restarts: 0,
             resumes: Resumes::ZERO,
@@ -83,15 +83,19 @@ impl DeliveryControl {
         }
     }
 
-    /// `end_group` is the SUBSCRIBE_UPDATE field: the end group plus 1, with
-    /// 0 meaning open-ended (§9.10).
+    /// `end_group_plus_one` is the SUBSCRIBE_UPDATE field; 0 means open-ended
+    /// (§9.10).
     #[cfg(test)]
-    pub(crate) fn from_subscribe_update(forward: bool, start: Location, end_group: u64) -> Self {
+    pub(crate) fn from_subscribe_update(
+        forward: bool,
+        start: Location,
+        end_group_plus_one: u64,
+    ) -> Self {
         Self {
             subscriber_priority: 128,
             forward,
             start: Some(start),
-            end_group: (end_group != 0).then_some(end_group),
+            end_group_exclusive: (end_group_plus_one != 0).then_some(end_group_plus_one),
             largest_at_restart: None,
             restarts: 0,
             resumes: Resumes::ZERO,
@@ -122,7 +126,7 @@ impl DeliveryControl {
     }
 
     pub(crate) fn widens_to(&self, requested: &Self) -> bool {
-        let end_moves_out = match (self.end_group, requested.end_group) {
+        let end_moves_out = match (self.end_group_exclusive, requested.end_group_exclusive) {
             (Some(current), Some(requested)) => requested > current,
             (Some(_), None) => true,
             (None, _) => false,
@@ -135,7 +139,7 @@ impl DeliveryControl {
     }
 
     pub(crate) fn is_past_end(&self, group_id: u64) -> bool {
-        self.end_group.is_some_and(|end| group_id >= end)
+        self.end_group_exclusive.is_some_and(|end| group_id >= end)
     }
 
     /// Whether a task held for `group_id` may continue: the group passed End
@@ -202,8 +206,8 @@ mod tests {
             .prop_map(|(group_id, object_id)| location(group_id, object_id))
     }
 
-    fn bounded(start: Location, end_group: u64) -> DeliveryControl {
-        DeliveryControl::from_subscribe_update(true, start, end_group)
+    fn bounded(start: Location, end_group_plus_one: u64) -> DeliveryControl {
+        DeliveryControl::from_subscribe_update(true, start, end_group_plus_one)
     }
 
     fn restarted_at(mut control: DeliveryControl, largest: Option<Location>) -> DeliveryControl {
@@ -222,7 +226,7 @@ mod tests {
 
         // Assert
         assert_eq!(control.start, Some(location(6, 0)));
-        assert_eq!(control.end_group, None);
+        assert_eq!(control.end_group_exclusive, None);
     }
 
     #[test]
@@ -288,7 +292,7 @@ mod tests {
         let mut paused = inside;
         paused.forward = false;
         let mut past_end = inside;
-        past_end.end_group = Some(2);
+        past_end.end_group_exclusive = Some(2);
 
         // Act / Assert
         assert!(inside.releases_held(1));
@@ -319,7 +323,7 @@ mod tests {
         let control = DeliveryControl::from_subscribe_update(true, location(0, 0), 0);
 
         // Assert
-        assert_eq!(control.end_group, None);
+        assert_eq!(control.end_group_exclusive, None);
     }
 
     #[test]
@@ -515,7 +519,11 @@ mod tests {
         // Assert
         assert!(!control.widens_to(&requested));
         assert_eq!(
-            (requested.forward, requested.start, requested.end_group),
+            (
+                requested.forward,
+                requested.start,
+                requested.end_group_exclusive
+            ),
             (false, Some(location(3, 0)), Some(8))
         );
         assert_eq!(requested.largest_at_restart, Some(location(5, 2)));
@@ -550,7 +558,7 @@ mod tests {
         // Assert
         assert_eq!(control.subscriber_priority, 7);
         assert_eq!(
-            (control.start, control.end_group),
+            (control.start, control.end_group_exclusive),
             (Some(location(3, 0)), Some(8))
         );
         assert_eq!((control.restarts, control.resumes), (0, Resumes::ZERO));
