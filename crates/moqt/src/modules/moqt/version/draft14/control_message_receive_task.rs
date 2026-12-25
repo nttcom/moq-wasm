@@ -8,9 +8,7 @@ use crate::{
     modules::moqt::{
         control_plane::{
             constants::TerminationErrorCode,
-            control_messages::messages::{
-                max_request_id::MaxRequestId, request_error::RequestError,
-            },
+            control_messages::messages::request_error::RequestError,
             enums::{RequestId, RequestRejection, ResponseMessage},
             error_codes::{PublishDoneCode, RequestKind},
             handler::{
@@ -32,9 +30,8 @@ use crate::{
         domains::{connection::Connection, session_context::SessionContext},
         names::FullTrackName,
         version::{
-            Notification,
             draft14::{
-                ControlChannel, Entry, ReceivedResponse, RequestIdViolation,
+                ControlChannel, Entry, PeerRequest, ReceivedResponse, RequestIdViolation,
                 control_message_decoder::BiStreamReceiver, error_codes, handle_late_response,
                 received_message::ReceivedMessage,
             },
@@ -95,35 +92,26 @@ impl ControlMessageReceiveTask {
                                 }
                             };
 
-                            if let Some(request_id) = new_request_id(&received_message) {
-                                match ControlChannel::of(&connection)
-                                    .accept_peer_request_id(request_id)
-                                {
-                                    Ok(None) => {}
-                                    Ok(Some(limit)) => {
-                                        tracing::debug!(
-                                            maximum_request_id = limit,
-                                            "raising the peer's Maximum Request ID"
-                                        );
-                                        let raise = Notification::MaxRequestId(MaxRequestId::new(limit));
-                                        if let Err(error) =
-                                            ControlChannel::of(&connection).notify(raise).await
-                                        {
-                                            tracing::debug!(%error, "failed to send MAX_REQUEST_ID");
-                                        }
-                                    }
-                                    Err(RequestIdViolation { code, reason }) => {
-                                        tracing::error!(
-                                            request_id,
-                                            error_reason = %reason,
-                                            "Protocol violation: invalid Request ID"
-                                        );
-                                        connection.close_with_error(code, reason);
-                                        break;
-                                    }
-                                }
+                            if let Some((request_id, opens)) = new_request(&received_message)
+                                && let Err(RequestIdViolation { code, reason }) =
+                                    ControlChannel::of(&connection)
+                                        .accept_peer_request_id(request_id, opens)
+                            {
+                                tracing::error!(
+                                    request_id,
+                                    error_reason = %reason,
+                                    "Protocol violation: invalid Request ID"
+                                );
+                                connection.close_with_error(code, reason);
+                                break;
                             }
-                            match Self::resolve_message(&session, &connection, received_message) {
+                            let resolved =
+                                Self::resolve_message(&session, &connection, received_message);
+                            // After the message has ended what it ends, and
+                            // for REQUESTS_BLOCKED, which may follow an end
+                            // whose MAX_REQUEST_ID was not sent.
+                            ControlChannel::of(&connection).send_max_request_id().await;
+                            match resolved {
                                 DepacketizeResult::SessionEvent(event) => {
                                     emit(&session, &connection, &publish_done_sender, event).await;
                                 }
@@ -251,7 +239,11 @@ impl ControlMessageReceiveTask {
                 )
             }
             ReceivedMessage::Unsubscribe(unsubscribe) => {
-                ControlChannel::of(connection).subscription_ended(unsubscribe.request_id);
+                let channel = ControlChannel::of(connection);
+                channel.subscription_ended(unsubscribe.request_id);
+                channel.end_peer_request(unsubscribe.request_id, |request| {
+                    *request == PeerRequest::Subscribe
+                });
                 let unsubscribe_handler =
                     UnsubscribeHandler::new(session.clone(), unsubscribe.request_id);
                 DepacketizeResult::SessionEvent(SessionEvent::Unsubscribe(unsubscribe_handler))
@@ -298,6 +290,9 @@ impl ControlMessageReceiveTask {
                 ))
             }
             ReceivedMessage::PublishNamespaceDone(publish_namespace_done) => {
+                ControlChannel::of(connection).end_peer_requests(&PeerRequest::PublishNamespace(
+                    publish_namespace_done.track_namespace.clone(),
+                ));
                 let publish_namespace_done_handler =
                     PublishNamespaceDoneHandler::new(publish_namespace_done, None);
                 DepacketizeResult::SessionEvent(SessionEvent::PublishNamespaceDone(
@@ -334,6 +329,9 @@ impl ControlMessageReceiveTask {
                 ResponseMessage::SubscribeNameSpaceError,
             ),
             ReceivedMessage::UnsubscribeNamespace(unsubscribe_namespace) => {
+                ControlChannel::of(connection).end_peer_requests(&PeerRequest::SubscribeNamespace(
+                    unsubscribe_namespace.track_namespace_prefix.clone(),
+                ));
                 let unsubscribe_namespace_handler = UnsubscribeNamespaceHandler::new(
                     unsubscribe_namespace,
                     NamespaceInterest::NamespacesAndTracks,
@@ -363,7 +361,11 @@ impl ControlMessageReceiveTask {
                 ))
             }
             ReceivedMessage::PublishDone(publish_done) => {
-                ControlChannel::of(connection).subscription_ended(publish_done.request_id);
+                let channel = ControlChannel::of(connection);
+                channel.subscription_ended(publish_done.request_id);
+                channel.end_peer_request(publish_done.request_id, |request| {
+                    *request == PeerRequest::Publish
+                });
                 let publish_done_handler = PublishDoneHandler::new(
                     publish_done.request_id,
                     error_codes::publish_done_code_from_wire(publish_done.status_code)
@@ -374,6 +376,10 @@ impl ControlMessageReceiveTask {
                 DepacketizeResult::SessionEvent(SessionEvent::PublishDone(publish_done_handler))
             }
             ReceivedMessage::FetchCancel(fetch_cancel) => {
+                ControlChannel::of(connection)
+                    .end_peer_request(fetch_cancel.request_id, |request| {
+                        *request == PeerRequest::Fetch
+                    });
                 let fetch_cancel_handler =
                     FetchCancelHandler::new(session.clone(), connection, fetch_cancel);
                 DepacketizeResult::SessionEvent(SessionEvent::FetchCancel(fetch_cancel_handler))
@@ -473,15 +479,25 @@ async fn emit(
     }
 }
 
-/// The Request ID of a message that starts a new request (§9.1).
-fn new_request_id(message: &ReceivedMessage) -> Option<RequestId> {
+/// The Request ID of a message that starts a new request (§9.1), and the
+/// request it leaves open.
+fn new_request(message: &ReceivedMessage) -> Option<(RequestId, Option<PeerRequest>)> {
     match message {
-        ReceivedMessage::Subscribe(m) | ReceivedMessage::TrackStatus(m) => Some(m.request_id),
-        ReceivedMessage::SubscribeUpdate(m) => Some(m.request_id),
-        ReceivedMessage::Fetch(m) => Some(m.request_id),
-        ReceivedMessage::Publish(m) => Some(m.request_id),
-        ReceivedMessage::PublishNamespace(m) => Some(m.request_id),
-        ReceivedMessage::SubscribeNamespace(m) => Some(m.request_id),
+        ReceivedMessage::Subscribe(m) => Some((m.request_id, Some(PeerRequest::Subscribe))),
+        ReceivedMessage::TrackStatus(m) => Some((m.request_id, Some(PeerRequest::TrackStatus))),
+        ReceivedMessage::SubscribeUpdate(m) => Some((m.request_id, None)),
+        ReceivedMessage::Fetch(m) => Some((m.request_id, Some(PeerRequest::Fetch))),
+        ReceivedMessage::Publish(m) => Some((m.request_id, Some(PeerRequest::Publish))),
+        ReceivedMessage::PublishNamespace(m) => Some((
+            m.request_id,
+            Some(PeerRequest::PublishNamespace(m.track_namespace.clone())),
+        )),
+        ReceivedMessage::SubscribeNamespace(m) => Some((
+            m.request_id,
+            Some(PeerRequest::SubscribeNamespace(
+                m.track_namespace_prefix.clone(),
+            )),
+        )),
         ReceivedMessage::ClientSetup(_)
         | ReceivedMessage::ServerSetup(_)
         | ReceivedMessage::GoAway(_)

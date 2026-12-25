@@ -1,3 +1,4 @@
+use crate::modules::extensions::mutex::lock_ignoring_poison;
 use crate::modules::moqt::names::{FullTrackName, TrackNamespace};
 pub(crate) mod control_message_decoder;
 pub(crate) mod control_message_receive_task;
@@ -26,7 +27,8 @@ use crate::{
                 control_messages::{
                     control_message_type::ControlMessageType,
                     messages::{
-                        fetch_cancel::FetchCancel, publish_done::PublishDone,
+                        fetch_cancel::FetchCancel, max_request_id::MaxRequestId,
+                        publish_done::PublishDone,
                         publish_namespace_cancel::PublishNamespaceCancel,
                         publish_namespace_done::PublishNamespaceDone, request_error::RequestError,
                         requests_blocked::RequestsBlocked, subscribe_update::SubscribeUpdate,
@@ -50,6 +52,18 @@ use crate::{
 pub(super) const REQUEST_ID_WINDOW: RequestId = 1000;
 
 const MAX_ABANDONED_REQUESTS: usize = 100;
+
+/// A request of the peer's that is open: it holds one of the Request IDs the
+/// peer may have open at once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum PeerRequest {
+    Subscribe,
+    Publish,
+    Fetch,
+    TrackStatus,
+    PublishNamespace(TrackNamespace),
+    SubscribeNamespace(TrackNamespace),
+}
 
 #[derive(Debug)]
 enum LateResponseAction {
@@ -144,7 +158,13 @@ pub(crate) struct ControlChannel {
     request_ids: tokio::sync::Mutex<OutgoingRequestIds>,
     peer_request_id_limit: tokio::sync::watch::Sender<RequestId>,
     next_peer_request_id: AtomicU64,
+    /// The Maximum Request ID the peer may use, written under the
+    /// `open_peer_requests` lock.
     request_id_limit: AtomicU64,
+    open_peer_requests: std::sync::Mutex<HashMap<RequestId, PeerRequest>>,
+    allowed_open_peer_requests: AtomicU64,
+    /// Held while MAX_REQUEST_ID is queued, so the values go out increasing.
+    max_request_id_sent: tokio::sync::Mutex<RequestId>,
     #[cfg(test)]
     test_request_id_window: AtomicU64,
     pub(super) written_request_id_end: AtomicU64,
@@ -159,6 +179,7 @@ impl ControlChannel {
         first_request_id: RequestId,
         peer_request_id_limit: RequestId,
         peer_reads_trace_context: bool,
+        allowed_open_peer_requests: u64,
     ) -> Self {
         Self {
             send_stream,
@@ -169,6 +190,9 @@ impl ControlChannel {
             peer_request_id_limit: tokio::sync::watch::Sender::new(peer_request_id_limit),
             next_peer_request_id: AtomicU64::new(first_request_id ^ 1),
             request_id_limit: AtomicU64::new(REQUEST_ID_WINDOW),
+            open_peer_requests: std::sync::Mutex::default(),
+            allowed_open_peer_requests: AtomicU64::new(allowed_open_peer_requests),
+            max_request_id_sent: tokio::sync::Mutex::new(REQUEST_ID_WINDOW),
             #[cfg(test)]
             test_request_id_window: AtomicU64::new(REQUEST_ID_WINDOW),
             written_request_id_end: AtomicU64::new(first_request_id),
@@ -267,14 +291,17 @@ impl ControlChannel {
         }
     }
 
+    /// `opens` is `None` for SUBSCRIBE_UPDATE, which opens no request.
     fn accept_peer_request_id(
         &self,
         request_id: RequestId,
-    ) -> Result<Option<RequestId>, RequestIdViolation> {
+        opens: Option<PeerRequest>,
+    ) -> Result<(), RequestIdViolation> {
         let invalid = |reason| RequestIdViolation {
             code: TerminationErrorCode::InvalidRequestId,
             reason,
         };
+        let mut open = self.open_peer_requests();
         let next = self.next_peer_request_id.load(Ordering::Relaxed);
         if request_id % 2 != next % 2 {
             return Err(invalid("Request ID has the parity of the other endpoint"));
@@ -289,15 +316,93 @@ impl ControlChannel {
         if request_id != next {
             return Err(invalid("Request ID is not the next expected one"));
         }
-        let next = request_id + 2;
-        self.next_peer_request_id.store(next, Ordering::Relaxed);
-        let window = self.request_id_window();
-        if limit.saturating_sub(next) >= window / 2 {
-            return Ok(None);
+        self.next_peer_request_id
+            .store(request_id + 2, Ordering::Relaxed);
+        if let Some(opens) = opens {
+            open.insert(request_id, opens);
         }
-        let raised = next + window;
-        self.request_id_limit.store(raised, Ordering::Relaxed);
-        Ok(Some(raised))
+        self.raise_request_id_limit(&open);
+        Ok(())
+    }
+
+    fn open_peer_requests(&self) -> std::sync::MutexGuard<'_, HashMap<RequestId, PeerRequest>> {
+        lock_ignoring_poison(&self.open_peer_requests)
+    }
+
+    /// Offers the peer as many Request IDs as it may still open, at most a
+    /// window of them, once that raises the limit by half a window or the
+    /// peer has none left. The limit never goes down (§9.5).
+    fn raise_request_id_limit(&self, open: &HashMap<RequestId, PeerRequest>) {
+        let next = self.next_peer_request_id.load(Ordering::Relaxed);
+        let limit = self.request_id_limit.load(Ordering::Relaxed);
+        let allowed = self.allowed_open_peer_requests.load(Ordering::Relaxed);
+        let window = self.request_id_window().min(allowed.saturating_mul(2));
+        let free = allowed.saturating_sub(open.len() as u64);
+        let offered = next + free.saturating_mul(2).min(window);
+        if offered > limit && (offered - limit >= window / 2 || next >= limit) {
+            self.request_id_limit.store(offered, Ordering::Relaxed);
+        }
+    }
+
+    /// Ends the peer's request `request_id` if it is open and of a kind the
+    /// message can end.
+    pub(super) fn end_peer_request(
+        &self,
+        request_id: RequestId,
+        is: impl FnOnce(&PeerRequest) -> bool,
+    ) {
+        let mut open = self.open_peer_requests();
+        if open.get(&request_id).is_some_and(is) {
+            open.remove(&request_id);
+            self.raise_request_id_limit(&open);
+        }
+    }
+
+    /// Ends every request of the peer's equal to `ended`, for the messages
+    /// that name a namespace instead of a Request ID.
+    pub(super) fn end_peer_requests(&self, ended: &PeerRequest) {
+        let mut open = self.open_peer_requests();
+        open.retain(|_, request| request != ended);
+        self.raise_request_id_limit(&open);
+    }
+
+    pub(super) async fn end_peer_fetch(&self, request_id: RequestId) {
+        self.end_peer_request(request_id, |request| *request == PeerRequest::Fetch);
+        self.send_max_request_id().await;
+    }
+
+    /// Sends MAX_REQUEST_ID when the limit rose since the peer was last told.
+    pub(super) async fn send_max_request_id(&self) {
+        let mut sent = self.max_request_id_sent.lock().await;
+        let limit = self.request_id_limit.load(Ordering::Relaxed);
+        if limit <= *sent {
+            return;
+        }
+        tracing::debug!(
+            maximum_request_id = limit,
+            "raising the peer's Maximum Request ID"
+        );
+        let queued = match MaxRequestId::new(limit).encode() {
+            Ok(payload) => {
+                self.send_stream
+                    .queue(ControlMessageType::MaxRequestId, payload)
+                    .await
+            }
+            Err(error) => Err(encode_error(error)),
+        };
+        let written = match queued {
+            Ok(queued) => {
+                // `write` completes even if this future is dropped, so `sent`
+                // is updated before awaiting it.
+                let write = queued.write();
+                *sent = limit;
+                write.await
+            }
+            Err(error) => Err(error),
+        };
+        if let Err(error) = written {
+            tracing::debug!(%error, "failed to send MAX_REQUEST_ID");
+        }
     }
 
     fn raise_peer_request_id_limit(&self, limit: RequestId) -> Result<(), &'static str> {
@@ -419,7 +524,10 @@ impl ControlChannel {
     ) -> Result<(), TransportSendError> {
         let (message_type, payload) = match response {
             OutgoingResponse::SubscribeOk(ok) => (ControlMessageType::SubscribeOk, ok.encode()),
-            OutgoingResponse::TrackStatusOk(ok) => (ControlMessageType::TrackStatusOk, ok.encode()),
+            OutgoingResponse::TrackStatusOk(ok) => {
+                self.end_peer_request(ok.request_id, |_| true);
+                (ControlMessageType::TrackStatusOk, ok.encode())
+            }
             OutgoingResponse::PublishOk(ok) => (ControlMessageType::PublishOk, ok.encode()),
             OutgoingResponse::FetchOk(ok) => (ControlMessageType::FetchOk, ok.encode()),
             OutgoingResponse::PublishNamespaceOk(ok) => {
@@ -436,6 +544,7 @@ impl ControlChannel {
                 redirect: _,
             } => {
                 self.subscription_ended(request_id);
+                self.end_peer_request(request_id, |_| true);
                 let error = RequestError {
                     request_id,
                     error_code: error_codes::request_error_code_to_wire(code, kind),
@@ -444,7 +553,9 @@ impl ControlChannel {
                 (error_message_type(kind), error.encode())
             }
         };
-        self.send_answer(message_type, payload).await
+        let sent = self.send_answer(message_type, payload).await;
+        self.send_max_request_id().await;
+        sent
     }
 
     pub(super) async fn notify(
@@ -454,6 +565,7 @@ impl ControlChannel {
         let (message_type, payload) = match notification {
             Notification::Unsubscribe(m) => {
                 self.subscription_ended(m.request_id);
+                self.end_peer_request(m.request_id, |request| *request == PeerRequest::Publish);
                 (ControlMessageType::UnSubscribe, m.encode())
             }
             Notification::PublishDone {
@@ -463,6 +575,7 @@ impl ControlChannel {
                 reason,
             } => {
                 self.subscription_ended(request_id);
+                self.end_peer_request(request_id, |request| *request == PeerRequest::Subscribe);
                 let publish_done = PublishDone::new(
                     request_id,
                     error_codes::publish_done_code_to_wire(code),
@@ -480,6 +593,7 @@ impl ControlChannel {
                 code,
                 reason,
             } => {
+                self.end_peer_requests(&PeerRequest::PublishNamespace(namespace.clone()));
                 let cancel = PublishNamespaceCancel::new(
                     namespace,
                     error_codes::request_error_code_to_wire(code, RequestKind::PublishNamespace),
@@ -488,10 +602,11 @@ impl ControlChannel {
                 (ControlMessageType::PublishNamespaceCancel, cancel.encode())
             }
             Notification::GoAway(m) => (ControlMessageType::GoAway, m.encode()),
-            Notification::MaxRequestId(m) => (ControlMessageType::MaxRequestId, m.encode()),
             Notification::RequestsBlocked(m) => (ControlMessageType::RequestsBlocked, m.encode()),
         };
-        self.send_answer(message_type, payload).await
+        let sent = self.send_answer(message_type, payload).await;
+        self.send_max_request_id().await;
+        sent
     }
 
     pub(super) async fn unsubscribe_namespace(
@@ -944,6 +1059,8 @@ fn close_on_mismatched_late_response(
 
 #[cfg(test)]
 mod model_based_tests;
+#[cfg(test)]
+mod open_request_tests;
 
 #[cfg(test)]
 mod tests {
@@ -959,7 +1076,7 @@ mod tests {
     use futures::FutureExt;
 
     use super::{
-        ControlChannel, InflightRequests, LateResponseAction, MAX_ABANDONED_REQUESTS, Notification,
+        ControlChannel, InflightRequests, LateResponseAction, MAX_ABANDONED_REQUESTS,
         OutgoingRequest, OutgoingResponse, REQUEST_ID_WINDOW, RequestIdReservation,
         handle_late_response,
     };
@@ -1628,6 +1745,7 @@ mod tests {
             0,
             REQUEST_ID_WINDOW,
             false,
+            REQUEST_ID_WINDOW,
         );
         let reservation = channel.reserve_request_id().await.unwrap();
         let update = SubscribeUpdate {
@@ -1955,7 +2073,11 @@ mod tests {
 
         // Act
         ControlChannel::of(&connection_of(&server))
-            .notify(Notification::MaxRequestId(MaxRequestId::new(2)))
+            .send_stream
+            .send(
+                ControlMessageType::MaxRequestId,
+                MaxRequestId::new(2).encode().unwrap(),
+            )
             .await
             .unwrap();
 

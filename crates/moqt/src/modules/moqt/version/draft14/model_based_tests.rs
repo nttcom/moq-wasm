@@ -16,7 +16,7 @@ use tracing::Span;
 
 use super::{
     ControlChannel, Entry, InflightRequests, MAX_ABANDONED_REQUESTS, PendingResponse,
-    ReceivedResponse, RegisteredSender,
+    REQUEST_ID_WINDOW, ReceivedResponse, RegisteredSender,
     control_message_decoder::{BiStreamReceiver, ControlMessageDecoder},
     received_message::ReceivedMessage,
     tests::track_status,
@@ -378,6 +378,7 @@ impl Driver {
             0,
             wire_id(INITIAL_LIMIT),
             false,
+            REQUEST_ID_WINDOW,
         );
         let (to_receive_task, from_peer) = tokio::sync::mpsc::unbounded_channel();
         let receive_stream = BiStreamReceiver::new(

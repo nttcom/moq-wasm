@@ -811,7 +811,7 @@ impl ControlChannel {
                 .map_err(encode_error)?;
                 self.control.send(&message).await
             }
-            Notification::MaxRequestId(_) | Notification::RequestsBlocked(_) => Ok(()),
+            Notification::RequestsBlocked(_) => Ok(()),
         }
     }
 }

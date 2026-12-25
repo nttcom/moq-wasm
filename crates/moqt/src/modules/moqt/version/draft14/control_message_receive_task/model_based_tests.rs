@@ -13,7 +13,7 @@ use tracing::Span;
 
 use super::ControlMessageReceiveTask;
 use crate::{
-    SessionEvent, TerminationErrorCode,
+    RequestErrorCode, SessionEvent, TerminationErrorCode,
     modules::{
         moqt::{
             control_plane::{
@@ -56,6 +56,7 @@ use crate::{
 
 /// The constants of `draft14_inbound_request_id_current`.
 const WINDOW: u64 = 8;
+const ALLOWED: u64 = 5;
 
 #[derive(Clone, Default)]
 struct RecordingSendStream {
@@ -121,6 +122,7 @@ impl Driver {
             first_request_id,
             REQUEST_ID_WINDOW,
             false,
+            REQUEST_ID_WINDOW,
         );
         if let Some(window) = window {
             channel.request_id_limit.store(window, Ordering::Relaxed);
@@ -227,6 +229,7 @@ mod inbound_request_id {
     struct Observed {
         next: i64,
         limit: i64,
+        open: Vec<i64>,
         closed: bool,
         violation: Violation,
         raised_sent: Vec<i64>,
@@ -236,8 +239,10 @@ mod inbound_request_id {
     struct ModelState {
         action: String,
         id: Option<i64>,
+        ending: Option<i64>,
         next: i64,
         limit: i64,
+        open: Vec<i64>,
         closed: bool,
         violation: Violation,
         raised_sent: Vec<i64>,
@@ -272,8 +277,10 @@ mod inbound_request_id {
         ModelState {
             action: action(state).to_owned(),
             id: nondet(state, "id").map(int),
+            ending: nondet(state, "ending").map(int),
             next: int(&s["next"]),
             limit: int(&s["limit"]),
+            open: sorted(list_of_ints(&s["open"]["#set"])),
             closed: boolean(&s["closed"]),
             violation: violation_of(&s["violation"]),
             raised_sent: list_of_ints(&s["raisedSent"]),
@@ -281,19 +288,30 @@ mod inbound_request_id {
         }
     }
 
+    fn sorted(mut ids: Vec<i64>) -> Vec<i64> {
+        ids.sort_unstable();
+        ids
+    }
+
     struct Replay {
         driver: Driver,
         accepted: Vec<(i64, i64)>,
-        /// Keep the delivered handlers alive so their drop does not send a
-        /// TRACK_STATUS_ERROR through the recording stream.
+        /// Keep the delivered handlers alive, so a request ends only when the
+        /// model ends it.
         handlers: Vec<TrackStatusHandler>,
     }
 
     impl Replay {
         async fn new() -> Self {
             // The server side receives the client's requests, whose first ID is 0.
+            let driver = Driver::new(true, 1, Some(WINDOW)).await;
+            driver
+                .channel()
+                .allowed_open_peer_requests
+                .store(ALLOWED, Ordering::Relaxed);
+            *driver.channel().max_request_id_sent.lock().await = WINDOW;
             Self {
-                driver: Driver::new(true, 1, Some(WINDOW)).await,
+                driver,
                 accepted: Vec::new(),
                 handlers: Vec::new(),
             }
@@ -340,18 +358,27 @@ mod inbound_request_id {
                 .driver
                 .sent_messages()
                 .into_iter()
-                .map(
-                    |mut frame| match ControlMessageDecoder.decode(&mut frame).unwrap().unwrap() {
+                .filter_map(|mut frame| {
+                    match ControlMessageDecoder.decode(&mut frame).unwrap().unwrap() {
                         ReceivedMessage::MaxRequestId(max_request_id) => {
-                            i64::try_from(max_request_id.request_id).unwrap()
+                            Some(i64::try_from(max_request_id.request_id).unwrap())
                         }
+                        ReceivedMessage::TrackStatusError(_) => None,
                         other => panic!("unexpected control message sent: {other:?}"),
-                    },
-                )
+                    }
+                })
                 .collect();
+            let open = sorted(
+                channel
+                    .open_peer_requests()
+                    .keys()
+                    .map(|id| i64::try_from(*id).unwrap())
+                    .collect(),
+            );
             Observed {
                 next,
                 limit,
+                open,
                 closed,
                 violation,
                 raised_sent,
@@ -360,7 +387,20 @@ mod inbound_request_id {
         }
 
         async fn step(&mut self, after: &ModelState) {
-            let id = after.id.expect("each step receives a request id");
+            let Some(id) = after.id else {
+                let ending = after.ending.expect("a step receives or ends a request");
+                let handler = self
+                    .handlers
+                    .iter()
+                    .find(|handler| handler.request_id() as i64 == ending)
+                    .expect("the model ends an open request");
+                handler
+                    .error(RequestErrorCode::InternalError, "ended".to_string())
+                    .await
+                    .unwrap();
+                settle().await;
+                return;
+            };
             let limit_before = self
                 .driver
                 .channel()
@@ -391,6 +431,7 @@ mod inbound_request_id {
             Observed {
                 next: self.next,
                 limit: self.limit,
+                open: self.open.clone(),
                 closed: self.closed,
                 violation: self.violation,
                 raised_sent: self.raised_sent.clone(),
@@ -412,15 +453,21 @@ mod inbound_request_id {
             let [before, after] = pair else {
                 unreachable!("windows of two states")
             };
-            assert_eq!(after.action, "step");
+            let expected = if after.ending.is_some() {
+                "end"
+            } else {
+                "receive"
+            };
+            assert_eq!(after.action, expected);
             replay.step(after).await;
             assert_eq!(
                 replay.observe(),
                 after.observed(),
-                "{} step {}: receive {:?} (after {:?})",
+                "{} step {}: receive {:?} end {:?} (after {:?})",
                 trace.path.display(),
                 index + 1,
                 after.id,
+                after.ending,
                 before.action
             );
         }

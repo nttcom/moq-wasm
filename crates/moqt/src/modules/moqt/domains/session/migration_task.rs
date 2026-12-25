@@ -1277,6 +1277,8 @@ mod tests {
             }
             let client = native_client_with_config(ClientConfig {
                 versions,
+                // Some tests leave more requests open than the default allows.
+                max_concurrent_bidi_streams: 2 * MAX_DEFERRED_EVENTS as u32,
                 ..following_go_away()
             });
             let client = within(async {

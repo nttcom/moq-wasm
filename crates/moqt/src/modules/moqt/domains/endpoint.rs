@@ -213,6 +213,7 @@ impl<T: TransportProtocol> Endpoint<T> {
             config.authorization_token.clone(),
             config.follow_go_away,
             config.versions.clone(),
+            config.max_concurrent_bidi_streams,
         );
         Ok(Self {
             session_creator: Arc::new(session_creator),
@@ -228,8 +229,13 @@ impl<T: TransportProtocol> Endpoint<T> {
             server_application_protocols(&server_config.versions)?,
             server_config.max_concurrent_bidi_streams,
         )?;
-        let session_creator =
-            SessionCreator::new(server, None, false, server_config.versions.clone());
+        let session_creator = SessionCreator::new(
+            server,
+            None,
+            false,
+            server_config.versions.clone(),
+            server_config.max_concurrent_bidi_streams,
+        );
         Ok(Self {
             session_creator: Arc::new(session_creator),
         })
