@@ -49,6 +49,7 @@ use crate::{
                 session_events::{self, MAX_UNREAD_EVENTS, SessionEventReceiver},
                 subscriber::{namespace::send_subscribe_namespace, subscribe::send_subscribe},
             },
+            names::FullTrackName,
             runtime::tasks::connection_tasks::ConnectionTasks,
             version::{
                 ControlReceiver, Notification, OutgoingRequest, Version,
@@ -695,6 +696,23 @@ async fn migrate(
             (track_namespace.clone(), track_name.clone()),
         );
     }
+    let resubscribed: Vec<FullTrackName> = migrating
+        .get_mut()
+        .expect("carried requests poisoned")
+        .subscriptions
+        .values()
+        .map(|subscription| {
+            (
+                subscription.track_namespace.clone(),
+                subscription.track_name.clone(),
+            )
+        })
+        .collect();
+    for track in &resubscribed {
+        connection
+            .control
+            .reserve_sent_track(SubscriptionRequest::Subscribe, track.clone());
+    }
     let tasks = ConnectionTasks::run(&session, &connection, control_receiver, &session_span);
     let mut events = Events::new(events);
     let mut work = Box::pin(async {
@@ -798,6 +816,13 @@ async fn migrate(
                         }
                     }
                 }
+                // draft-23 §3.1: the peer's SUBSCRIBE of the track crossed
+                // the PUBLISH and delivers it.
+                Err(RequestFailure::DuplicateSubscription) => tracing::debug!(
+                    track_namespace = %track_namespace,
+                    track_name = %track_name,
+                    "carried PUBLISH crossed a SUBSCRIBE of its track"
+                ),
                 Err(error) => tracing::warn!(
                     track_namespace = %track_namespace,
                     track_name = %track_name,
@@ -842,6 +867,11 @@ async fn migrate(
             carry_subscription(&moved_from, &connection, request_id, subscription, deadline)
         }))
         .await;
+        for track in &resubscribed {
+            connection
+                .control
+                .release_sent_track(SubscriptionRequest::Subscribe, track);
+        }
         let mut staying = Vec::new();
         let mut moving_tracks = Vec::new();
         let mut ending_open_subgroups = Vec::new();
@@ -1167,7 +1197,8 @@ mod tests {
         modules::{
             moqt::{
                 control_plane::control_messages::messages::subscribe_update::SubscribeUpdate,
-                domains::session_creator::SetupRejected, version::Version,
+                domains::session_creator::SetupRejected,
+                version::{Version, track_subscriptions::refuse_duplicate},
             },
             test_support::{
                 DISCONNECT_TIMEOUT, DRAFTS, HANDSHAKE_TIMEOUT, accept_namespace, accept_publish,
@@ -4173,6 +4204,137 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_subscribe_crossing_a_carried_publish_is_served_on_draft23() {
+        for publish_sent in [false, true] {
+            // Arrange: the client publishes a track and moves to B.
+            let Migration {
+                client,
+                server_a,
+                server_b,
+            } = Migration::connect(
+                "migration-subscribe-crossing",
+                Hop::within(Version::Draft23),
+            )
+            .await;
+            let (_published, _accepted) = publish(&client, &server_a).await;
+            let server_b = server_b.named_by(&server_a).await;
+            let SessionEvent::PublishNamespace(announced_b) = next_event(&server_b).await else {
+                panic!("expected carried PUBLISH_NAMESPACE");
+            };
+            let mut announced_b = Some(announced_b);
+            let mut carried_publish = None;
+            if publish_sent {
+                within(announced_b.take().unwrap().ok()).await.unwrap();
+                let SessionEvent::Publish(handler) = next_event(&server_b).await else {
+                    panic!("expected carried PUBLISH");
+                };
+                // B SUBSCRIBEs as if it had not read the PUBLISH.
+                server_b
+                    .context()
+                    .connection()
+                    .control
+                    .forget_track_subscriptions();
+                carried_publish = Some(handler);
+            }
+
+            // Act
+            let mut subscriber_b = server_b.subscriber();
+            let (subscribed, served) = within(async {
+                tokio::join!(
+                    subscriber_b.subscribe(
+                        TrackNamespace::from(["ns"]),
+                        "track".into(),
+                        SubscribeOption::default(),
+                    ),
+                    async {
+                        match next_event(&client).await {
+                            SessionEvent::Subscribe(handler) => {
+                                let track_alias =
+                                    handler.ok(0, ContentExists::False).await.unwrap();
+                                Ok(handler.into_subscription(track_alias))
+                            }
+                            event => Err(format!("{event:?}")),
+                        }
+                    }
+                )
+            })
+            .await;
+            match carried_publish {
+                // B declines it as it does a PUBLISH that crossed its SUBSCRIBE.
+                Some(handler) => refuse_duplicate(SessionEvent::Publish(handler)).await,
+                None => within(announced_b.take().unwrap().ok()).await.unwrap(),
+            }
+            assert!(within(client.moved_past(0)).await);
+            within(server_a.close()).await;
+
+            // Assert: the SUBSCRIBE delivers the track
+            let subscribed = subscribed.unwrap_or_else(|error| panic!("{publish_sent}: {error:?}"));
+            let mut writer =
+                TrackWriter::new(client.publisher().create_stream(&served.unwrap()), 0);
+            writer
+                .write_group(Bytes::from_static(b"on b"))
+                .await
+                .unwrap();
+            assert_eq!(
+                next_group_payload(&server_b, &subscribed).await,
+                Bytes::from_static(b"on b"),
+                "{publish_sent}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_publish_crossing_a_carried_subscribe_is_declined_on_draft23() {
+        // Arrange: the client subscribes a track and announces a namespace,
+        // whose re-announcement holds the move before the carried SUBSCRIBE.
+        let Migration {
+            client,
+            server_a,
+            server_b,
+        } = Migration::connect("migration-publish-crossing", Hop::within(Version::Draft23)).await;
+        let publisher = client.publisher();
+        let (announced, ()) = within(async {
+            tokio::join!(
+                publisher.publish_namespace(TrackNamespace::from(["mine"])),
+                accept_namespace(&server_a)
+            )
+        })
+        .await;
+        announced.unwrap();
+        let (subscription, _serving_a, _served_a) = subscribe(&client, &server_a).await;
+        let server_b = server_b.named_by(&server_a).await;
+        let SessionEvent::PublishNamespace(announced_b) = next_event(&server_b).await else {
+            panic!("expected carried PUBLISH_NAMESPACE");
+        };
+
+        // Act: B PUBLISHes the track before the carried SUBSCRIBE reaches it
+        let published = within(server_b.publisher().publish(
+            TrackNamespace::from(["ns"]),
+            "track".into(),
+            PublishOption::default(),
+        ))
+        .await;
+        within(announced_b.ok()).await.unwrap();
+        let (serving_b, _, _served_b) = serve_subscribe(&server_b).await;
+
+        // Assert: the SUBSCRIBE delivers the track, and the client saw no PUBLISH
+        assert!(
+            matches!(published, Err(RequestFailure::DuplicateSubscription)),
+            "{published:?}"
+        );
+        assert!(within(client.moved_past(0)).await);
+        within(server_a.close()).await;
+        TrackWriter::new(serving_b, 0)
+            .write_group(Bytes::from_static(b"on b"))
+            .await
+            .unwrap();
+        assert_eq!(
+            next_group_payload(&client, &subscription).await,
+            Bytes::from_static(b"on b")
+        );
+    }
+
+    #[tokio::test]
     async fn a_publish_the_new_server_rejected_ends_when_the_old_server_closes() {
         for version in DRAFTS {
             // Arrange
@@ -5853,7 +6015,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_subscribed_track_does_not_refuse_its_carried_publish() {
-        for version in DRAFTS {
+        for version in [Version::Draft14, Version::Draft18] {
             // Arrange: the client publishes two tracks on the old server. The
             // new server subscribes to the other track while the first
             // carried PUBLISH waits for its answer.
@@ -5943,10 +6105,6 @@ mod tests {
                         RequestErrorCode::DuplicateSubscription,
                         "{version:?}"
                     );
-                    assert_eq!(reason, "duplicate subscription", "{version:?}");
-                }
-                (Version::Draft23, Err(RequestFailure::Rejected { code, reason, .. })) => {
-                    assert_eq!(*code, RequestErrorCode::NotSupported, "{version:?}");
                     assert_eq!(reason, "duplicate subscription", "{version:?}");
                 }
                 other => panic!("{version:?}: expected duplicate refusal, got {other:?}"),
