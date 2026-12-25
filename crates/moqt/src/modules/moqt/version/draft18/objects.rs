@@ -995,6 +995,9 @@ pub(crate) struct FetchEncoder {
     revision: Revision,
     location: Option<Location>,
     object: Option<PriorObject>,
+    /// The prior entry is an Object and nothing was left out after it, so an
+    /// End of Group or End of Track indicator may follow (§11.4.2.2).
+    may_end_group: bool,
 }
 
 impl FetchEncoder {
@@ -1003,6 +1006,7 @@ impl FetchEncoder {
             revision,
             location: None,
             object: None,
+            may_end_group: false,
         }
     }
 
@@ -1028,11 +1032,17 @@ impl FetchEncoder {
         put_vi64(&mut buf, group_id_delta);
         put_vi64(&mut buf, object_id_delta);
         self.location = Some(last);
+        self.may_end_group = false;
         Some(buf)
     }
 
+    pub(crate) fn omit_object(&mut self) {
+        self.may_end_group = false;
+    }
+
     /// The draft-23 indicator an End of Group or End of Track status writes,
-    /// when the prior entry is an Object of that Group.
+    /// when the prior entry is an Object of that Group and none was left out
+    /// or unknown since.
     fn end_of_group(&mut self, object: &Object) -> Option<BytesMut> {
         let indicator = match object.status {
             ObjectStatus::EndOfGroup => END_OF_GROUP_INDICATOR,
@@ -1041,12 +1051,14 @@ impl FetchEncoder {
         };
         let prior = self.location.as_mut()?;
         if self.revision != Revision::Draft23
+            || !self.may_end_group
             || prior.group_id != object.location.group_id
             || prior.object_id >= object.location.object_id
         {
             return None;
         }
         prior.object_id = u64::MAX;
+        self.may_end_group = false;
         let mut buf = BytesMut::new();
         put_vi64(&mut buf, indicator);
         Some(buf)
@@ -1124,6 +1136,7 @@ impl FetchEncoder {
         put_vi64(&mut fields, object.payload.len() as u64);
         fields.put_slice(&object.payload);
         self.location = Some(object.location);
+        self.may_end_group = true;
         self.object = Some(PriorObject {
             subgroup_id: subgroup_id.or(self.object.and_then(|prior| prior.subgroup_id)),
             publisher_priority: object.publisher_priority,
@@ -1226,6 +1239,51 @@ mod tests {
             ]
         );
         assert!(bytes.is_empty());
+    }
+
+    #[test]
+    fn draft23_ends_a_group_only_right_after_its_last_object() {
+        let status = |status, object_id| {
+            let mut object = object(1, object_id, subgroup(0), b"");
+            object.status = status;
+            object
+        };
+        for (before_status, end_status, indicator) in [
+            ("nothing", ObjectStatus::EndOfGroup, Some(0x80)),
+            ("nothing", ObjectStatus::EndOfTrack, Some(0x81)),
+            ("an Object left out", ObjectStatus::EndOfGroup, None),
+            ("an Object left out", ObjectStatus::EndOfTrack, None),
+            ("an unknown range", ObjectStatus::EndOfGroup, None),
+            ("an unknown range", ObjectStatus::EndOfTrack, None),
+        ] {
+            // Arrange
+            let mut encoder = FetchEncoder::new(Revision::Draft23);
+            encoder.object(&object(1, 0, subgroup(0), b"a")).unwrap();
+            match before_status {
+                "an Object left out" => encoder.omit_object(),
+                "an unknown range" => {
+                    let last = Location {
+                        group_id: 1,
+                        object_id: 2,
+                    };
+                    encoder.end_of_unknown_range(last).unwrap();
+                }
+                _ => {}
+            }
+
+            // Act
+            let written = encoder.object(&status(end_status, 3)).unwrap();
+
+            // Assert: §11.4.2.2, the indicator as a 2-byte §8.1 integer
+            assert_eq!(
+                written.as_deref(),
+                indicator
+                    .map(|code| [0x80, code])
+                    .as_ref()
+                    .map(|code| &code[..]),
+                "{before_status}, {end_status:?}"
+            );
+        }
     }
 
     #[test]

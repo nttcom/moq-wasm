@@ -551,6 +551,13 @@ impl FetchEncoder {
         }
     }
 
+    pub(crate) fn omit_object(&mut self) {
+        match self {
+            Self::Draft14 => {}
+            Self::Draft18(encoder) => encoder.omit_object(),
+        }
+    }
+
     pub(crate) fn end_of_unknown_range(&mut self, last: Location) -> Option<BytesMut> {
         match self {
             Self::Draft14 => None,

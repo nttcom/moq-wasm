@@ -190,6 +190,7 @@ async fn send_cached(
     cached: &CachedObject,
 ) -> Option<moqt::object::Location> {
     if !cached.passes(&request.range_filters) {
+        sender.omit().await;
         return Some(cached.object.location);
     }
     let object = load(request, sender, cached).await?;
