@@ -269,6 +269,17 @@ impl SessionWorker {
                     .instrument(event_span)
                     .await;
             }
+            SessionEvent::FillRequested { track_key, fill } => {
+                fill::serve(
+                    &self.ctx,
+                    session_id,
+                    &track_key,
+                    fill,
+                    &self.running_fetches,
+                )
+                .instrument(self.session_span.clone())
+                .await;
+            }
             SessionEvent::UpstreamForwardChanged(track_key) => {
                 UpstreamForward
                     .handle(
@@ -426,6 +437,8 @@ impl SessionWorker {
                 self.settle_subscribe(step, event_span, Vec::new()).await;
             }
             MoqtSessionEvent::Unsubscribe { request_id } => {
+                // A fill of the SUBSCRIBE runs under its Request ID.
+                self.running_fetches.cancel(request_id);
                 match self.pending_subscribes.take(request_id) {
                     Some(Pending {
                         subscribe,

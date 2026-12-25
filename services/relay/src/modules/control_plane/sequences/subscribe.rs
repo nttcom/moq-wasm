@@ -18,7 +18,7 @@ use crate::modules::{
         delivery_control::DeliveryControl, session_id::SessionId, session_peer::SessionPeer,
         track_key::TrackKey,
     },
-    session::handler::subscribe::SubscribeHandler,
+    session::{handler::subscribe::SubscribeHandler, session_event::SessionEvent},
 };
 
 use moqt::object::{ContentExists, Location};
@@ -688,9 +688,15 @@ impl Subscribe {
             "SUBSCRIBE accepted"
         );
         if let Some(fill) = handler.fill(largest_location) {
-            // ponytail: not cancelled when the session leaves; its delivery
-            // fails then, and the upstream FETCH ends with the fill budget.
-            super::fill::serve(ctx, session_id, &track_key, fill, &Default::default()).await;
+            let event = SessionEvent::FillRequested {
+                track_key: track_key.clone(),
+                fill,
+            };
+            ctx.forwarder
+                .repository
+                .lock()
+                .await
+                .send_event(session_id, event);
         }
         if let Some(new_group_request) = handler.new_group_request() {
             NewGroupRequest
