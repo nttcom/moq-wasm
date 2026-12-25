@@ -13,6 +13,21 @@ use crate::rate_limit::RateLimit;
 // Must exceed bot-dispatcher's Cloud Run service start timeout (30 s) plus its token and launch steps.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(40);
 
+/// A request path that [`BotProxy::forward`] can send without changing its
+/// route.
+pub(crate) struct BotPath<'a>(&'a [&'a str]);
+
+impl<'a> BotPath<'a> {
+    /// `None` when a segment is empty, `.` or `..`: building the URL drops dot
+    /// segments, which would reach another route.
+    pub(crate) fn new(segments: &'a [&'a str]) -> Option<Self> {
+        let changes_route = segments
+            .iter()
+            .any(|segment| matches!(*segment, "" | "." | ".."));
+        (!changes_route).then_some(Self(segments))
+    }
+}
+
 pub struct BotProxy {
     client: reqwest::Client,
     bot_dispatcher_url: String,
@@ -41,7 +56,7 @@ impl BotProxy {
     pub(crate) async fn forward(
         &self,
         method: Method,
-        segments: &[&str],
+        path: BotPath<'_>,
         query: Option<&str>,
         launch_token: &str,
         body: Option<Value>,
@@ -53,7 +68,7 @@ impl BotProxy {
         url.path_segments_mut()
             .map_err(|()| anyhow!("not an HTTP URL: {}", self.bot_dispatcher_url))?
             .pop_if_empty()
-            .extend(segments);
+            .extend(path.0);
         url.set_query(query);
         let mut request = self
             .client

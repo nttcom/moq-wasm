@@ -16,7 +16,7 @@ use tokio::net::TcpListener;
 use tracing::Instrument;
 
 use crate::{
-    bot_proxy::BotProxy,
+    bot_proxy::{BotPath, BotProxy},
     issuer::{RefreshError, TemporaryApps},
     rate_limit::RateLimit,
 };
@@ -144,13 +144,9 @@ async fn bots(state: &ServerState, head: &Parts, peer: SocketAddr, body: Incomin
         | (&Method::GET, ["bot-types", bot_type]) => (*bot_type, false),
         _ => return error_response(StatusCode::NOT_FOUND, "not_found"),
     };
-    // Forwarding drops `.` and `..` segments, which would reach another route.
-    let changes_route = segments
-        .iter()
-        .any(|segment| matches!(*segment, "" | "." | ".."));
-    if !proxy.allows(bot_type) || changes_route {
+    let Some(path) = BotPath::new(&segments).filter(|_| proxy.allows(bot_type)) else {
         return error_response(StatusCode::NOT_FOUND, "not_found");
-    }
+    };
     let page_token = bearer_token(&head.headers);
     let claims = match page_token.map(|token| state.issuer.verify(token, unix_now())) {
         Some(Ok(claims)) => claims,
@@ -194,7 +190,7 @@ async fn bots(state: &ServerState, head: &Parts, peer: SocketAddr, body: Incomin
     match proxy
         .forward(
             head.method.clone(),
-            &segments,
+            path,
             head.uri.query(),
             &launch_token,
             body,
