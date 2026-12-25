@@ -45,7 +45,7 @@ server.drain().await;
 | `bearer_token`, `query_params`, `client_ip`, `allow_any_origin` | Helpers for extracting `Authorization: Bearer <token>` (parsing only—verify separately), query strings, `X-Forwarded-For`, and CORS headers |
 | `shutdown_signal()` | Resolves on `SIGINT` or (on Unix) `SIGTERM` |
 
-Optional Cargo feature: `testing` exposes `testing::{StubServer, RecordedRequest}` for HTTP client tests (enable in `[dev-dependencies]` only).
+Optional Cargo feature: `testing` exposes `testing::{StubServer, RecordedRequest, REFUSED_URL}` for HTTP client tests (enable in `[dev-dependencies]` only).
 
 ## Behavior & caveats
 

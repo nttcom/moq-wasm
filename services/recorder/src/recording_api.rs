@@ -299,7 +299,7 @@ fn busy_or_failing(status: StatusCode) -> bool {
 mod tests {
     use std::sync::{Arc, Mutex};
 
-    use http_server::{HttpServer, empty_response, error_response};
+    use http_server::{HttpServer, empty_response, error_response, testing::REFUSED_URL};
     use tokio::{io::AsyncReadExt, net::TcpListener};
 
     use super::*;
@@ -399,10 +399,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_refused_connection_is_retried_until_the_budget_of_create_is_spent() {
-        // Arrange: a port nothing listens on
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        drop(listener);
+        // Arrange
         let budget = Duration::from_millis(200);
         let retry = RetryPolicy {
             initial_delay: Duration::from_millis(20),
@@ -412,7 +409,7 @@ mod tests {
         let started = std::time::Instant::now();
 
         // Act
-        let created = create(&url, retry).await;
+        let created = create(REFUSED_URL, retry).await;
 
         // Assert
         assert!(created.is_err());
