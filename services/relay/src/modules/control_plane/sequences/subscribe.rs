@@ -42,7 +42,7 @@ enum Acceptance {
 
 /// The Largest Location of the track: what every publisher reported or the
 /// relay received, whether the cache still holds it or not.
-pub(super) fn cached_largest(
+pub(super) fn largest_known(
     cache_store: &TrackCacheStore,
     track_key: &TrackKey,
 ) -> Option<Location> {
@@ -217,7 +217,7 @@ fn look_up_track(
         .track_or_begin_creation(track_key, session_id, requester)
     {
         TrackLookup::Ready(upstream_track, reservation) => Lookup::Found(UpstreamTrackAccess {
-            largest_location: cached_largest(&ctx.cache_store, track_key),
+            largest_location: largest_known(&ctx.cache_store, track_key),
             upstream_track,
             reservation,
         }),
@@ -232,7 +232,7 @@ fn look_up_track(
             )
         }
         TrackLookup::Started(creation, reservation, lookup) => {
-            let cache_before_subscribe = cached_largest(&ctx.cache_store, track_key);
+            let cache_before_subscribe = largest_known(&ctx.cache_store, track_key);
             let _task = TrackCreationTask::run(
                 ctx.clone(),
                 session_id,
@@ -263,7 +263,7 @@ fn created_track(
         Some(cache_before_subscribe) => upstream_track
             .largest_location()
             .max(cache_before_subscribe),
-        None => cached_largest(&ctx.cache_store, &track.reservation.entry().track_key),
+        None => largest_known(&ctx.cache_store, &track.reservation.entry().track_key),
     };
     Ok(UpstreamTrackAccess {
         upstream_track,

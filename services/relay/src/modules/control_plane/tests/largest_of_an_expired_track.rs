@@ -89,7 +89,7 @@ fn a_track_without_a_publisher_may_start_over_at_lower_locations() {
 }
 
 #[tokio::test]
-async fn a_fetch_of_expired_objects_past_the_reported_largest_goes_upstream() {
+async fn a_fetch_of_expired_objects_past_the_context_goes_upstream() {
     // Arrange
     const SUBSCRIBER: u64 = 2;
     let (table, cache_store) = expired_live_track();

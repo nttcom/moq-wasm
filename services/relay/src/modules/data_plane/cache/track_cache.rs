@@ -455,7 +455,7 @@ impl TrackCache {
                 true
             }
         };
-        ledger.reported_largest = ledger.reported_largest.max(Some(at));
+        ledger.largest_ever = ledger.largest_ever.max(Some(at));
         if let Some(cached) = ledger.objects.get(&at).cloned() {
             ledger.record_forwarding(&cached.object);
         }
@@ -531,7 +531,7 @@ impl TrackCache {
     /// Records the Largest Object a publisher of the track reported.
     pub(crate) fn note_largest(&self, largest: moqt::object::Location) {
         let mut ledger = self.write();
-        ledger.reported_largest = ledger.reported_largest.max(Some(largest));
+        ledger.largest_ever = ledger.largest_ever.max(Some(largest));
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -722,7 +722,7 @@ impl TrackCache {
         let mut ledger = self.write();
         ledger.publisher_left_at = Some(Instant::now());
         // Another publisher may start the track over at lower Locations.
-        ledger.reported_largest = None;
+        ledger.largest_ever = None;
     }
 
     pub(crate) fn end_live_ingest(&self) {
@@ -744,10 +744,10 @@ impl From<TrackMalformed> for FetchInterrupted {
 
 /// What the caller of a FETCH knows of the track besides its cache.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct ReportedLargest {
+pub(crate) struct FetchContext {
     /// For a Joining FETCH, the Largest Object the joined subscription was
     /// told (draft-14 §9.16.2).
-    pub(crate) largest: Option<moqt::object::Location>,
+    pub(crate) told: Option<moqt::object::Location>,
     /// No publisher sends the track to the relay now, so it may hold objects
     /// past every location known here (draft-14 §9.17).
     pub(crate) may_be_behind: bool,
@@ -774,14 +774,14 @@ impl TrackCache {
         &self,
         start: moqt::object::Location,
         end: moqt::object::Location,
-        reported: ReportedLargest,
+        context: FetchContext,
     ) -> FetchRangeResolution {
         let ledger = self.read();
-        let end_location = match Self::fetch_end_location(&ledger, start, end, reported) {
+        let end_location = match Self::fetch_end_location(&ledger, start, end, context) {
             Ok(end_location) => end_location,
             Err(FetchRangeError::EmptyRange) => return FetchRangeResolution::InvalidRange,
             Err(FetchRangeError::StartAfterLargest)
-                if !reported.may_be_behind
+                if !context.may_be_behind
                     && self.live_ingest_count.load(AtomicOrdering::Relaxed) > 0 =>
             {
                 return FetchRangeResolution::InvalidRange;
@@ -793,7 +793,7 @@ impl TrackCache {
         if ledger.has_expired_object_in(start, end_location, Instant::now()) {
             return FetchRangeResolution::NotCovered;
         }
-        if reported.may_be_behind && !ledger.known_ranges.contains_range(start, end) {
+        if context.may_be_behind && !ledger.known_ranges.contains_range(start, end) {
             return if ledger.known_ranges.contains_range(start, end_location)
                 && ledger.has_object_in(start, end_location)
             {
@@ -824,22 +824,22 @@ impl TrackCache {
         &self,
         start: moqt::object::Location,
         end: moqt::object::Location,
-        reported: ReportedLargest,
+        context: FetchContext,
     ) -> Option<moqt::object::Location> {
         let ledger = self.read();
         ledger
             .largest_location()
             .filter(|&largest| largest >= start)?;
-        Self::fetch_end_location(&ledger, start, end, reported).ok()
+        Self::fetch_end_location(&ledger, start, end, context).ok()
     }
 
     fn fetch_end_location(
         ledger: &Ledger,
         start: moqt::object::Location,
         end: moqt::object::Location,
-        reported: ReportedLargest,
+        context: FetchContext,
     ) -> Result<moqt::object::Location, FetchRangeError> {
-        let largest = ledger.largest_known().max(reported.largest);
+        let largest = ledger.largest_known().max(context.told);
         let end_location = resolve_fetch_range(start, end, largest)?;
         let whole_group = location(end.group_id, 0);
         if end == whole_group
@@ -1773,7 +1773,7 @@ mod tests {
         assert_eq!(cache.occupancy().objects, 2);
         assert_eq!(cache.largest_location(), Some(location(0, 1)));
         assert_eq!(
-            cache.resolve_fetch_range(location(0, 0), location(0, 2), ReportedLargest::default()),
+            cache.resolve_fetch_range(location(0, 0), location(0, 2), FetchContext::default()),
             FetchRangeResolution::Serve {
                 end_location: location(0, 2)
             }
@@ -1806,7 +1806,7 @@ mod tests {
 
         // Act
         let resolution =
-            cache.resolve_fetch_range(whole_group, whole_group, ReportedLargest::default());
+            cache.resolve_fetch_range(whole_group, whole_group, FetchContext::default());
 
         // Assert: a Joining FETCH at Joining Location {MAX, MAX} asks for
         // this range (draft-18 §10.12.2.1)
@@ -2150,7 +2150,7 @@ mod fetch_tests {
             TrackCache::new().resolve_fetch_range(
                 location(0, 0),
                 location(0, 1),
-                ReportedLargest::default()
+                FetchContext::default()
             ),
             FetchRangeResolution::NotCovered
         );
@@ -2162,9 +2162,9 @@ mod fetch_tests {
         let cache = TrackCache::new();
         insert_closed_group(&cache, 0, &[0, 1]);
         let _ = cache.insert(status_object(0, 2, ObjectStatus::EndOfTrack));
-        let reported = ReportedLargest {
+        let reported = FetchContext {
             may_be_behind: true,
-            ..ReportedLargest::default()
+            ..FetchContext::default()
         };
 
         // Act
@@ -2179,10 +2179,10 @@ mod fetch_tests {
         );
     }
 
-    fn reported_by_publishers(largest: moqt::object::Location) -> ReportedLargest {
-        ReportedLargest {
-            largest: Some(largest),
-            ..ReportedLargest::default()
+    fn reported_by_publishers(largest: moqt::object::Location) -> FetchContext {
+        FetchContext {
+            told: Some(largest),
+            ..FetchContext::default()
         }
     }
 
@@ -2204,7 +2204,7 @@ mod fetch_tests {
     }
 
     #[test]
-    fn resolve_fetch_range_does_not_wait_for_an_object_before_the_reported_largest() {
+    fn resolve_fetch_range_does_not_wait_for_an_object_before_the_context() {
         // Arrange: live delivery resumed after the Largest Object (0, 3)
         let cache = TrackCache::new();
         cache.begin_live_ingest();
@@ -2249,7 +2249,7 @@ mod fetch_tests {
 
         // Act
         let resolution =
-            cache.resolve_fetch_range(location(0, 0), location(1, 1), ReportedLargest::default());
+            cache.resolve_fetch_range(location(0, 0), location(1, 1), FetchContext::default());
 
         // Assert
         assert_eq!(
@@ -2282,8 +2282,8 @@ mod fetch_tests {
             if let Some(object_id) = noted {
                 cache.note_largest(location(0, object_id));
             }
-            let elsewhere = ReportedLargest {
-                largest: reported.map(|object_id| location(0, object_id)),
+            let elsewhere = FetchContext {
+                told: reported.map(|object_id| location(0, object_id)),
                 may_be_behind,
             };
 
@@ -2326,7 +2326,7 @@ mod fetch_tests {
         let _open = open_group(&cache, 0, &[0, 1, 2]);
         // Act / Assert
         assert_eq!(
-            cache.resolve_fetch_range(location(0, 0), location(0, 3), ReportedLargest::default()),
+            cache.resolve_fetch_range(location(0, 0), location(0, 3), FetchContext::default()),
             FetchRangeResolution::Serve {
                 end_location: location(0, 3)
             }
@@ -2341,11 +2341,11 @@ mod fetch_tests {
         let _open = open_group(&cache, 0, &[0, 2]);
         // Act / Assert
         assert_eq!(
-            cache.resolve_fetch_range(location(0, 0), location(0, 3), ReportedLargest::default()),
+            cache.resolve_fetch_range(location(0, 0), location(0, 3), FetchContext::default()),
             FetchRangeResolution::NotCovered
         );
         assert_eq!(
-            cache.resolve_fetch_range(location(0, 2), location(0, 3), ReportedLargest::default()),
+            cache.resolve_fetch_range(location(0, 2), location(0, 3), FetchContext::default()),
             FetchRangeResolution::Serve {
                 end_location: location(0, 3)
             }
@@ -2360,7 +2360,7 @@ mod fetch_tests {
         let _open = open_group(&cache, 2, &[0]);
         // Act / Assert: local FIN would imply group 1 has no objects
         assert_eq!(
-            cache.resolve_fetch_range(location(0, 0), location(2, 1), ReportedLargest::default()),
+            cache.resolve_fetch_range(location(0, 0), location(2, 1), FetchContext::default()),
             FetchRangeResolution::NotCovered
         );
     }
@@ -2372,7 +2372,7 @@ mod fetch_tests {
         let _open = open_group(&cache, 0, &[0, 1, 2]);
         // Act / Assert: unpublished tail objects are not fetched; End Location is largest + 1
         assert_eq!(
-            cache.resolve_fetch_range(location(0, 0), location(0, 0), ReportedLargest::default()),
+            cache.resolve_fetch_range(location(0, 0), location(0, 0), FetchContext::default()),
             FetchRangeResolution::Serve {
                 end_location: location(0, 3)
             }
@@ -2386,7 +2386,7 @@ mod fetch_tests {
         insert_closed_group(&cache, 0, &[0, 1, 2]);
         // Act / Assert
         assert_eq!(
-            cache.resolve_fetch_range(location(0, 0), location(0, 0), ReportedLargest::default()),
+            cache.resolve_fetch_range(location(0, 0), location(0, 0), FetchContext::default()),
             FetchRangeResolution::Serve {
                 end_location: location(0, 0)
             }
@@ -2400,7 +2400,7 @@ mod fetch_tests {
         insert_closed_group(&cache, 0, &[0, 1, 2]);
         // Act / Assert
         assert_eq!(
-            cache.resolve_fetch_range(location(0, 5), location(0, 0), ReportedLargest::default()),
+            cache.resolve_fetch_range(location(0, 5), location(0, 0), FetchContext::default()),
             FetchRangeResolution::NotCovered
         );
     }
@@ -2414,7 +2414,7 @@ mod fetch_tests {
         let _g2 = open_group(&cache, 2, &[0]);
         // Act / Assert
         assert_eq!(
-            cache.resolve_fetch_range(location(1, 0), location(1, 0), ReportedLargest::default()),
+            cache.resolve_fetch_range(location(1, 0), location(1, 0), FetchContext::default()),
             FetchRangeResolution::NoObjects
         );
     }
@@ -2429,7 +2429,7 @@ mod fetch_tests {
         let _g1 = open_group(&cache, 1, &[0, 1]);
         // Act / Assert: serve and let delivery wait for the pending closes
         assert_eq!(
-            cache.resolve_fetch_range(location(0, 0), location(1, 2), ReportedLargest::default()),
+            cache.resolve_fetch_range(location(0, 0), location(1, 2), FetchContext::default()),
             FetchRangeResolution::Serve {
                 end_location: location(1, 2)
             }
@@ -2451,7 +2451,7 @@ mod fetch_tests {
         let resolution = cache.resolve_fetch_range(
             location(0, 0),
             location(LIVE_GROUP, 2),
-            ReportedLargest::default(),
+            FetchContext::default(),
         );
 
         // Assert: the group ids between the fill and the live group are unknown, so the FETCH goes upstream
@@ -2468,7 +2468,7 @@ mod fetch_tests {
         let _g1 = open_group(&cache, 1, &[0]);
         // Act / Assert
         assert_eq!(
-            cache.resolve_fetch_range(location(0, 0), location(0, 2), ReportedLargest::default()),
+            cache.resolve_fetch_range(location(0, 0), location(0, 2), FetchContext::default()),
             FetchRangeResolution::NotCovered
         );
     }
@@ -2481,7 +2481,7 @@ mod fetch_tests {
         let _g1 = open_group(&cache, 1, &[0, 1]);
         // Act / Assert
         assert_eq!(
-            cache.resolve_fetch_range(location(0, 0), location(1, 2), ReportedLargest::default()),
+            cache.resolve_fetch_range(location(0, 0), location(1, 2), FetchContext::default()),
             FetchRangeResolution::NotCovered
         );
     }
@@ -2498,7 +2498,7 @@ mod fetch_tests {
         cache.evict(ttl);
         // Act / Assert: evicted knowledge must not be served as an in-flight wait
         assert_eq!(
-            cache.resolve_fetch_range(location(0, 0), location(1, 1), ReportedLargest::default()),
+            cache.resolve_fetch_range(location(0, 0), location(1, 1), FetchContext::default()),
             FetchRangeResolution::NotCovered
         );
     }
@@ -2510,7 +2510,7 @@ mod fetch_tests {
         let _open = open_group(&cache, 0, &[0]);
         // Act / Assert: without live ingest the relay forwards upstream instead of asserting invalidity
         assert_eq!(
-            cache.resolve_fetch_range(location(0, 1), location(0, 2), ReportedLargest::default()),
+            cache.resolve_fetch_range(location(0, 1), location(0, 2), FetchContext::default()),
             FetchRangeResolution::NotCovered
         );
         // Act / Assert: with live ingest Largest is trusted
@@ -2518,12 +2518,12 @@ mod fetch_tests {
         cache.begin_live_ingest();
         cache.end_live_ingest();
         assert_eq!(
-            cache.resolve_fetch_range(location(0, 1), location(0, 2), ReportedLargest::default()),
+            cache.resolve_fetch_range(location(0, 1), location(0, 2), FetchContext::default()),
             FetchRangeResolution::InvalidRange
         );
         cache.end_live_ingest();
         assert_eq!(
-            cache.resolve_fetch_range(location(0, 1), location(0, 2), ReportedLargest::default()),
+            cache.resolve_fetch_range(location(0, 1), location(0, 2), FetchContext::default()),
             FetchRangeResolution::NotCovered
         );
     }
@@ -2537,7 +2537,7 @@ mod fetch_tests {
         cache.insert_fetch_known_range(location(0, 0), location(3, 0));
         // Act / Assert
         assert_eq!(
-            cache.resolve_fetch_range(location(0, 0), location(3, 0), ReportedLargest::default()),
+            cache.resolve_fetch_range(location(0, 0), location(3, 0), FetchContext::default()),
             FetchRangeResolution::Serve {
                 end_location: location(3, 0)
             }
@@ -2552,7 +2552,7 @@ mod fetch_tests {
         let _open = open_group(&cache, 0, &[0, 1]);
         // Act / Assert
         assert_eq!(
-            cache.resolve_fetch_range(location(0, 1), location(0, 2), ReportedLargest::default()),
+            cache.resolve_fetch_range(location(0, 1), location(0, 2), FetchContext::default()),
             FetchRangeResolution::Serve {
                 end_location: location(0, 2)
             }
@@ -2568,7 +2568,7 @@ mod fetch_tests {
         insert_aborted_group(&cache, 1, &[0, 1]);
         // Act / Assert
         assert_eq!(
-            cache.resolve_fetch_range(location(0, 0), location(1, 2), ReportedLargest::default()),
+            cache.resolve_fetch_range(location(0, 0), location(1, 2), FetchContext::default()),
             FetchRangeResolution::Serve {
                 end_location: location(1, 2)
             }
@@ -2584,7 +2584,7 @@ mod fetch_tests {
         let _g1 = open_group(&cache, 1, &[1, 2]);
         // Act / Assert
         assert_eq!(
-            cache.resolve_fetch_range(location(0, 0), location(1, 3), ReportedLargest::default()),
+            cache.resolve_fetch_range(location(0, 0), location(1, 3), FetchContext::default()),
             FetchRangeResolution::NotCovered
         );
     }
@@ -2945,12 +2945,12 @@ mod max_cache_duration_tests {
         let cache = TrackCache::new();
         closed_expiring_group(&cache, MAX_CACHE_DURATION);
         let before_expiry =
-            cache.resolve_fetch_range(location(0, 0), location(0, 2), ReportedLargest::default());
+            cache.resolve_fetch_range(location(0, 0), location(0, 2), FetchContext::default());
         tokio::time::advance(MAX_CACHE_DURATION).await;
 
         // Act
         let after_expiry =
-            cache.resolve_fetch_range(location(0, 0), location(0, 2), ReportedLargest::default());
+            cache.resolve_fetch_range(location(0, 0), location(0, 2), FetchContext::default());
 
         // Assert
         assert_eq!(
@@ -2971,7 +2971,7 @@ mod max_cache_duration_tests {
 
         // Act
         let resolution =
-            cache.resolve_fetch_range(location(0, 0), location(0, 0), ReportedLargest::default());
+            cache.resolve_fetch_range(location(0, 0), location(0, 0), FetchContext::default());
 
         // Assert
         assert_eq!(resolution, FetchRangeResolution::NotCovered);

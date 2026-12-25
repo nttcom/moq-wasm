@@ -15,7 +15,7 @@ use crate::modules::{
         relay_context::RelayContext,
         sequences::{
             EgressRequest, new_group_request::NewGroupRequest, start_egress,
-            subscribe::cached_largest,
+            subscribe::largest_known,
         },
     },
     domain::{
@@ -96,7 +96,7 @@ impl DownstreamPublish {
         offer: PublishOffer,
     ) -> anyhow::Result<()> {
         let track_key = &entry.track_key;
-        let largest_location = cached_largest(&ctx.cache_store, track_key);
+        let largest_location = largest_known(&ctx.cache_store, track_key);
         let content_exists = largest_location.map_or(ContentExists::False, |location| {
             ContentExists::True { location }
         });

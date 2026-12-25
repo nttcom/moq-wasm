@@ -159,7 +159,7 @@ mod tests {
     use crate::modules::{
         data_plane::cache::{
             cached_object::{CacheStamp, RETENTION_LIMIT},
-            track_cache::{CacheOccupancy, FetchRangeResolution, ReportedLargest, location},
+            track_cache::{CacheOccupancy, FetchContext, FetchRangeResolution, location},
         },
         domain::single_preference::SinglePreference,
         test_support::relay_harness::fixtures::cached_object::{
@@ -322,7 +322,7 @@ mod tests {
         assert_eq!(cache.largest_location(), Some(location(1, 0)));
         assert!(!cache.covers(location(0, 0), location(0, 1)));
         assert_eq!(
-            cache.resolve_fetch_range(location(0, 0), location(0, 1), ReportedLargest::default()),
+            cache.resolve_fetch_range(location(0, 0), location(0, 1), FetchContext::default()),
             FetchRangeResolution::NotCovered
         );
         assert_eq!(cache.eviction_generation(), 1);

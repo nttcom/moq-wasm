@@ -2,7 +2,7 @@ use moqt::RequestErrorCode;
 use moqt::object::ContentExists;
 
 use crate::modules::{
-    control_plane::sequences::subscribe::{cached_largest, is_latched_malformed},
+    control_plane::sequences::subscribe::{is_latched_malformed, largest_known},
     data_plane::cache::store::TrackCacheStore,
     directory::InMemoryLocalPubSubDirectory,
     domain::track_key::TrackKey,
@@ -35,7 +35,7 @@ impl TrackStatus {
                     .await
             }
             Some(upstream_track) => {
-                let content_exists = cached_largest(cache_store, &track_key)
+                let content_exists = largest_known(cache_store, &track_key)
                     .map_or(ContentExists::False, |location| ContentExists::True {
                         location,
                     });

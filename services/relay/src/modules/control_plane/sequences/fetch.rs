@@ -18,7 +18,7 @@ use crate::modules::{
     data_plane::{
         cache::{
             store::TrackCacheStore,
-            track_cache::{FetchRangeResolution, ReportedLargest, TrackCache},
+            track_cache::{FetchContext, FetchRangeResolution, TrackCache},
         },
         egress::fetch_delivery::{EgressFetchRequest, FetchWait, marks_every_gap},
         ingress::fetch_ingest::{FetchIngest, FillBudget},
@@ -54,7 +54,7 @@ struct FetchTarget {
     track_key: TrackKey,
     start_location: moqt::object::Location,
     end_location: moqt::object::Location,
-    reported_largest: ReportedLargest,
+    context: FetchContext,
 }
 
 impl FetchTarget {
@@ -64,7 +64,7 @@ impl FetchTarget {
         let largest = cache_store
             .get(&self.track_key)
             .and_then(|cache| cache.largest_known())
-            .max(self.reported_largest.largest)?;
+            .max(self.context.told)?;
         let known_end =
             LocationCursor::after(largest).min(LocationCursor::fetch_end(self.end_location));
         (LocationCursor::At(self.start_location) < known_end).then_some(known_end)
@@ -545,12 +545,12 @@ impl Fetch {
                 end_location,
             } => {
                 let track_key = TrackKey::new(track_namespace, track_name);
-                let reported_largest = Self::reported_largest(table, &track_key, None);
+                let context = Self::fetch_context(table, &track_key, None);
                 Ok(FetchTarget {
                     track_key,
                     start_location,
                     end_location,
-                    reported_largest,
+                    context,
                 })
             }
             FetchParams::RelativeJoining {
@@ -576,13 +576,13 @@ impl Fetch {
         }
     }
 
-    fn reported_largest(
+    fn fetch_context(
         table: &InMemoryLocalPubSubDirectory,
         track_key: &TrackKey,
         told: Option<moqt::object::Location>,
-    ) -> ReportedLargest {
-        ReportedLargest {
-            largest: told,
+    ) -> FetchContext {
+        FetchContext {
+            told: told,
             may_be_behind: !table
                 .track_state(track_key)
                 .is_some_and(|track| track.receives_the_track),
@@ -604,11 +604,8 @@ impl Fetch {
             );
             return Ok(FetchSource::Upstream { fallback: None });
         };
-        let fallback = match cache.resolve_fetch_range(
-            start_location,
-            end_location,
-            target.reported_largest,
-        ) {
+        let fallback = match cache.resolve_fetch_range(start_location, end_location, target.context)
+        {
             FetchRangeResolution::Serve { end_location } => {
                 return Ok(FetchSource::Cache(CacheTarget {
                     cache,
@@ -642,11 +639,8 @@ impl Fetch {
     /// upstream FETCH_OK gives it and no object is waited for.
     fn serve_at_hand(target: &FetchTarget, cache_store: &TrackCacheStore) -> Option<CacheTarget> {
         let cache = cache_store.get(&target.track_key)?;
-        let end_location = cache.known_end_location(
-            target.start_location,
-            target.end_location,
-            target.reported_largest,
-        )?;
+        let end_location =
+            cache.known_end_location(target.start_location, target.end_location, target.context)?;
         Some(CacheTarget {
             cache,
             end_location,
@@ -705,7 +699,7 @@ impl Fetch {
             return Err(FetchError::TrackNotFound);
         }
 
-        let reported_largest = Self::reported_largest(
+        let context = Self::fetch_context(
             table,
             &downstream_sub.track_key,
             downstream_sub.joining_location,
@@ -714,7 +708,7 @@ impl Fetch {
             track_key: downstream_sub.track_key,
             start_location,
             end_location,
-            reported_largest,
+            context,
         })
     }
 }

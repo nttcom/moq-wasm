@@ -14,7 +14,7 @@ fn a_fetch_waits_for_an_arriving_object_that_later_ones_surround() {
 
     // Act
     let resolution =
-        cache.resolve_fetch_range(location(0, 0), location(0, 3), ReportedLargest::default());
+        cache.resolve_fetch_range(location(0, 0), location(0, 3), FetchContext::default());
 
     // Assert: no upstream FETCH for what is on its way
     assert_eq!(

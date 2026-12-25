@@ -403,7 +403,7 @@ mod tests {
         auth::verified_token::VerifiedToken,
         data_plane::cache::{
             subgroup_key::SubgroupKey,
-            track_cache::{FetchRangeResolution, ReportedLargest},
+            track_cache::{FetchContext, FetchRangeResolution},
         },
         session::{running_fetches::RunningFetches, session_event::SessionEvent},
         test_support::{
@@ -526,7 +526,7 @@ mod tests {
 
         // Act
         let resolution =
-            cache.resolve_fetch_range(location(0, 0), location(1, 1), ReportedLargest::default());
+            cache.resolve_fetch_range(location(0, 0), location(1, 1), FetchContext::default());
 
         // Assert: only a completed FETCH known range may cover this historical gap.
         assert_eq!(resolution, FetchRangeResolution::NotCovered);
@@ -699,9 +699,9 @@ mod tests {
             ingested.cache.resolve_fetch_range(
                 location(0, 0),
                 location(5, 0),
-                ReportedLargest {
+                FetchContext {
                     may_be_behind: true,
-                    ..ReportedLargest::default()
+                    ..FetchContext::default()
                 }
             ),
             FetchRangeResolution::Serve {
@@ -729,7 +729,7 @@ mod tests {
             ingested.cache.resolve_fetch_range(
                 location(0, 0),
                 location(0, 3),
-                ReportedLargest::default()
+                FetchContext::default()
             ),
             FetchRangeResolution::Serve {
                 end_location: location(0, 3)
@@ -769,7 +769,7 @@ mod tests {
             ingested.cache.resolve_fetch_range(
                 location(0, 0),
                 location(0, 3),
-                ReportedLargest::default()
+                FetchContext::default()
             ),
             FetchRangeResolution::NotCovered
         );
@@ -1234,7 +1234,7 @@ mod tests {
 
         // Act
         let resolution =
-            cache.resolve_fetch_range(location(0, 0), location(0, 1), ReportedLargest::default());
+            cache.resolve_fetch_range(location(0, 0), location(0, 1), FetchContext::default());
 
         // Assert: only Fetch::End may register the filled range as known.
         assert_eq!(resolution, FetchRangeResolution::NotCovered);
