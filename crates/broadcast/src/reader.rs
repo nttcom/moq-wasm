@@ -20,7 +20,7 @@ use crate::{
 
 const MEDIA_CHANNEL_CAPACITY: usize = 256;
 /// Objects the relay has not sent this long after receiving them would
-/// play late, so it drops them (draft-14 §9.2.1.2).
+/// play late, so it drops them (draft-18 §10.2.4).
 const DELIVERY_TIMEOUT_MS: u64 = 2_000;
 
 /// Subscribes to an MSF broadcast and yields its media events: the LOC video
@@ -95,7 +95,7 @@ impl BroadcastReader {
             // NextGroupStart begins the video at a keyframe. An audio object decodes
             // alone, and a publisher that sends its audio as one endless group never
             // starts another, so the audio continues after the newest object
-            // (draft-ietf-moq-transport-14 §9.7).
+            // (draft-ietf-moq-transport-18 §5.1.2).
             let filter_type = match kind {
                 TrackKind::Video(_) => FilterType::NextGroupStart,
                 TrackKind::Audio(_) => FilterType::LargestObject,

@@ -16,8 +16,6 @@ pub struct Publish {
     pub content_exists: ContentExists,
     pub forward: bool,
     pub authorization_tokens: Vec<AuthorizationToken>,
-    /// Holds the Group Order and the DELIVERY_TIMEOUT and MAX_CACHE_DURATION
-    /// parameters of a draft-14 PUBLISH.
     pub track_properties: TrackProperties,
     pub trace_context: Option<TraceContext>,
 }

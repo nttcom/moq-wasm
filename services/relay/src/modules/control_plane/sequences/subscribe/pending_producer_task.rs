@@ -28,7 +28,7 @@ use crate::modules::{
     session::subscription::UpstreamSubscription,
 };
 
-/// Sends the track's upstream SUBSCRIBE to every publisher (draft-14 §8.4).
+/// Sends the track's upstream SUBSCRIBE to every publisher (draft-18 §9.5).
 /// `new_group_request` is the NEW_GROUP_REQUEST of the SUBSCRIBE that creates
 /// the track, which the upstream SUBSCRIBEs carry too (draft-18 §10.2.13).
 pub(crate) fn subscribe_publishers(

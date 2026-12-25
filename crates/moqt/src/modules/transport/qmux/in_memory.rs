@@ -71,14 +71,14 @@ pub(crate) async fn connected() -> (QmuxConnection, QmuxConnection) {
         client_sink,
         client_source,
         Role::Client,
-        Some("moq-00".into()),
+        Some("moqt-18".into()),
         TransportAddresses::default(),
     );
     let server = QmuxConnection::establish(
         server_sink,
         server_source,
         Role::Server,
-        Some("moq-00".into()),
+        Some("moqt-18".into()),
         TransportAddresses::default(),
     );
     let (client, server) = tokio::join!(client, server);

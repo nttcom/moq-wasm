@@ -2,7 +2,7 @@ use crate::modules::moqt::names::{TrackName, TrackNamespace};
 
 /// Where a REDIRECT sends a request (draft-ietf-moq-transport-18 §10.6.1):
 /// the requester should connect to `connect_uri` and send the request again
-/// for the Full Track Name given. draft-14 has no REDIRECT.
+/// for the Full Track Name given.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Redirect {
     /// The URI to connect to; when empty the requester should use the

@@ -91,7 +91,7 @@ pub(crate) struct Track {
 pub(crate) async fn subscribe(session: &Session, namespace: &str, name: &str) -> Result<Track> {
     let option = SubscribeOption {
         // NextGroupStart would miss audio published as one endless group
-        // (draft-ietf-moq-transport-14 §9.7).
+        // (draft-ietf-moq-transport-18 §5.1.2).
         filter_type: FilterType::LargestObject,
         ..SubscribeOption::default()
     };
@@ -140,7 +140,7 @@ pub(crate) async fn unsubscribe(session: &Session, track: Track) {
     }
 }
 
-/// End Location is the last object plus one (draft-14 §9.16.1).
+/// End Location is the last object plus one (draft-18 §10.12.1).
 pub(crate) async fn fetch_cached(
     session: &Session,
     track: &Track,

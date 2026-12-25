@@ -482,7 +482,7 @@ impl TrackCache {
                 .is_none_or(|malformed_at| malformed_at.elapsed() >= ttl)
     }
 
-    /// A late subscriber joins at the largest location (draft-14 §9.8
+    /// A late subscriber joins at the largest location (draft-18 §10.8
     /// Content Exists) and fetches it, so a track whose publisher is still
     /// live keeps its newest object and newest payload object past the TTL.
     fn live_exemptions(ledger: &Ledger, live: bool) -> [Option<moqt::object::Location>; 2] {
@@ -573,7 +573,7 @@ impl TrackCache {
             } else if has_max_cache_duration {
                 // A publisher's MAX_CACHE_DURATION replaces the relay TTL,
                 // longer or shorter, and the newest-object exception does
-                // not apply to it (draft-14 §9.2.1.3).
+                // not apply to it (draft-18 §12.3).
             } else if Some(at) == newest_of_live_track || Some(at) == newest_payload_of_live_track {
                 ledger.eviction_queues.return_arrival((received_at, at));
             } else {
@@ -682,10 +682,10 @@ impl From<TrackMalformed> for FetchInterrupted {
 pub(crate) struct FetchContext {
     /// An object the relay knew to exist when the FETCH arrived: the Largest
     /// Object known then and, for a Joining FETCH, the one the joined
-    /// subscription was told (draft-14 §9.16.2).
+    /// subscription was told (draft-18 §10.12.2).
     pub(crate) known_largest: Option<moqt::object::Location>,
     /// No publisher sends the track to the relay now, so it may hold objects
-    /// past every location known here (draft-14 §9.17).
+    /// past every location known here (draft-18 §10.13).
     pub(crate) may_be_behind: bool,
 }
 
@@ -740,7 +740,7 @@ impl TrackCache {
             }
             Err(_) => return FetchRangeResolution::NotCovered,
         };
-        // draft-14 §9.2.1.3: an expired object's status is unknown again, so
+        // draft-18 §12.3: an expired object's status is unknown again, so
         // a range holding one is re-requested upstream.
         if ledger.has_expired_object_in(start, end_location, Instant::now()) {
             return FetchRangeResolution::NotCovered;

@@ -93,13 +93,13 @@ robot.end_episode(success).await?;
 while let Some(cmd) = robot.next_command().await { /* Apply { at_ms, values, driver } | Hold(reason) */ }
 ```
 
-- Uses `broadcast` (`<room>/robot`, `Broadcast::new` on the robot's session) to offer `state`, `control`, and `episode`, and watches `<room>` with one `SUBSCRIBE_NAMESPACE` (`Session::watch_tracks`, avoiding `NAMESPACE_PREFIX_OVERLAP` draft-14 §9.28).
+- Uses `broadcast` (`<room>/robot`, `Broadcast::new` on the robot's session) to offer `state`, `control`, and `episode`, and watches `<room>` with one `SUBSCRIBE_NAMESPACE` (`Session::watch_tracks`, avoiding `NAMESPACE_PREFIX_OVERLAP` draft-18 §10.18).
 - One task owns `Arbiter` and serializes namespace events, candidate records, episode calls, a periodic tick (`max(hold_timeout / 10, 50 ms)`), and session end. `publish_state` writes directly.
 - Accepts candidate `action` `PUBLISH`es (with priority + `DELIVERY TIMEOUT = max_action_age`, starting from Largest Location via Standalone FETCH) and rejects other tracks; re-`PUBLISH` replaces the reader task; `PUBLISH_NAMESPACE_DONE` drops it (`Arbiter::left`). With keys on the robot's broadcast (`Broadcast::with_keys`), each `action` object is decrypted with those keys (`Broadcast::track_decryption`); a plaintext or wrongly keyed object is dropped, so the robot's key set must hold every driver's key.
 - Episode IDs start at 1 per `Robot`; `start_episode` fails while open, `end_episode` fails while closed. Session end yields `Hold(Session)` then `None` (non-reusable).
 
 ### Priority, Delivery & Recording
-Lower numeric priority goes first (draft-14 §7) so control never queues behind video:
+Lower numeric priority goes first (draft-18 §7) so control never queues behind video:
 
 | Track | Publisher Priority | Subscriber Priority (driver) | `DELIVERY TIMEOUT` |
 | --- | --- | --- | --- |

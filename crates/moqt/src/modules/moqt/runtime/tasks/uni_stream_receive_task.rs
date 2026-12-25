@@ -79,8 +79,7 @@ impl UniStreamReceiveTask {
                 error @ (StreamReceiveError::Decode(_) | StreamReceiveError::ProtocolViolation(_)),
             ) => {
                 tracing::error!(%error, "Failed to decode the stream header");
-                // An unknown stream type is a protocol violation (draft-14 §10,
-                // draft-18 §3.4), as is any other header that does not decode.
+                // An unknown stream type is a protocol violation (draft-18 §3.4), as is any other header that does not decode.
                 connection.close_for_violation(
                     Some(CloseCode::InvalidStreamHeader),
                     TerminationErrorCode::ProtocolViolation,

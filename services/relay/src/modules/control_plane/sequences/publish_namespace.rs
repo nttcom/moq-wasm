@@ -106,7 +106,7 @@ impl PublishNamespace {
         );
     }
 
-    /// draft-14 §8.4: a publisher announcing a namespace whose tracks other
+    /// draft-18 §9.5: a publisher announcing a namespace whose tracks other
     /// publishers already feed is subscribed to each of them.
     fn join_tracks_wanting_publishers(
         announcing_session_id: SessionId,

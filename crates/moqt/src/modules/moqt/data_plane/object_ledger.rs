@@ -553,7 +553,7 @@ mod tests {
             .unwrap();
         let last_piece = within(second_stream.receive()).await;
 
-        // Assert: draft-14 §8.1 / draft-18 §9.1, checked once the payload is
+        // Assert: draft-18 §9.1 / draft-18 §9.1, checked once the payload is
         // complete
         assert!(
             matches!(start, Ok(Some(SubgroupPart::ObjectStart { .. }))),

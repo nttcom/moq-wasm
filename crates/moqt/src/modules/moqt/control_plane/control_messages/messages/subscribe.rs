@@ -18,12 +18,10 @@ pub struct Subscribe {
     pub authorization_tokens: Vec<AuthorizationToken>,
     pub delivery_timeout: Option<u64>,
     /// RENDEZVOUS_TIMEOUT (draft-18 §10.2.6) in milliseconds: how long the
-    /// subscriber is willing to wait for a publisher to appear. Draft-14 has
-    /// no such parameter and sends none.
+    /// subscriber is willing to wait for a publisher to appear.
     pub rendezvous_timeout: Option<u64>,
     /// NEW_GROUP_REQUEST (draft-18 §10.2.13): the largest Group ID the
-    /// subscriber knows plus 1, 0 when it knows none. Draft-14 has no such
-    /// parameter and sends none.
+    /// subscriber knows plus 1, 0 when it knows none.
     pub new_group_request: Option<u64>,
     pub trace_context: Option<TraceContext>,
     /// draft-23 §3.3.2; other drafts have none.

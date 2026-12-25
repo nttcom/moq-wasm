@@ -270,7 +270,7 @@ impl FetchError {
 }
 
 /// Whether a FETCH response with this End Location reaches `location`; Object
-/// ID 0 means the whole group (draft-14 §9.17).
+/// ID 0 means the whole group (draft-18 §10.13).
 fn holds(end_location: moqt::object::Location, location: moqt::object::Location) -> bool {
     location < end_location
         || (end_location.object_id == 0 && location.group_id == end_location.group_id)
@@ -392,7 +392,7 @@ impl Fetch {
         }
     }
 
-    /// draft-14 §8.4 lets the relay send an upstream FETCH to any matching
+    /// draft-18 §9.5 lets the relay send an upstream FETCH to any matching
     /// publisher.
     async fn create_upstream_fetch(
         ctx: &RelayContext,
@@ -450,7 +450,7 @@ impl Fetch {
     }
 
     /// One publisher's attempt at the FETCH. A FETCH_OK that ends before
-    /// `known_end` is cancelled: draft-14 §9.16.3 lets no response end before
+    /// `known_end` is cancelled: draft-18 §10.12.3 lets no response end before
     /// an object known to exist.
     async fn ask(
         forwarder: &ControlMessageForwarder,
@@ -729,7 +729,7 @@ impl Fetch {
     }
 
     /// Checks a Joining FETCH in the order the drafts state: the joined
-    /// subscription must exist (draft-14 §9.16.2, draft-18 §10.12.2), the
+    /// subscription must exist (draft-18 §10.12.2), the
     /// session's draft must permit joining it, and the track must have
     /// objects (INVALID_RANGE).
     fn resolve_joining_target(
@@ -1734,7 +1734,7 @@ mod tests {
             &cache_store,
         );
 
-        // Assert: the start is not after the Largest Object, so no INVALID_RANGE (draft-14 §9.16.3, draft-18 §10.12.3)
+        // Assert: the start is not after the Largest Object, so no INVALID_RANGE (draft-18 §10.12.3)
         assert!(matches!(result, Ok((_, FetchSource::Upstream))));
     }
 

@@ -117,7 +117,7 @@ pub struct Track {
     /// A field of this project, not of draft-ietf-moq-msf-02 (§5 lets a
     /// producer add fields): the publisher sends each object of the track in
     /// a datagram of its own (Object Forwarding Preference Datagram,
-    /// draft-ietf-moq-transport-14 §10.3), so a player reads the track object
+    /// draft-ietf-moq-transport-18 §11.3), so a player reads the track object
     /// by object rather than by subgroup stream.
     #[serde(
         rename = "io.skyway.research.moqt.datagram",

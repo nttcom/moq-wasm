@@ -32,8 +32,7 @@ pub struct FetchOption {
     pub group_order: GroupOrder,
     /// Sent as FILL_TIMEOUT (draft-18 §10.2.5): the most a relay should wait
     /// for objects it must fetch upstream before it reports them as unknown,
-    /// `ZERO` asking for only what it holds. Millisecond precision; draft-14
-    /// has no such parameter and sends none.
+    /// `ZERO` asking for only what it holds. Millisecond precision.
     pub fill_timeout: Option<Duration>,
     /// Range Filters on the fetched objects (draft-23 §3.3.2). The FETCH
     /// fails with `RequestFailure::RangeFiltersUnsupported` unless the peer
@@ -70,9 +69,9 @@ pub struct SubscribeOption {
     /// Sent as NEW_GROUP_REQUEST (draft-18 §10.2.13) to ask the Original
     /// Publisher for a new group: the largest Group ID the subscriber knows
     /// plus 1, or 0 when it knows none. A track without dynamic groups
-    /// ignores it. Draft-14 has no such parameter and sends none.
+    /// ignores it.
     pub new_group_request: Option<u64>,
-    /// DELIVERY TIMEOUT in milliseconds (draft-14 §9.2.1.2, draft-18 §10.2.4
+    /// DELIVERY TIMEOUT in milliseconds (draft-18 §10.2.4
     /// OBJECT_DELIVERY_TIMEOUT): how long after receiving an object the
     /// publisher keeps trying to deliver it. `None` sends no parameter, and
     /// every object is delivered.
@@ -80,7 +79,6 @@ pub struct SubscribeOption {
     /// Sent as RENDEZVOUS_TIMEOUT (draft-18 §10.2.6) in milliseconds: how long
     /// the subscriber is willing to wait for a publisher to appear; 0 asks
     /// for an immediate answer. `None` sends no parameter, which also means 0.
-    /// Draft-14 has no such parameter and sends none.
     pub rendezvous_timeout: Option<u64>,
     /// Range Filters on the objects the publisher sends (draft-23 §3.3.2).
     /// The SUBSCRIBE fails with `RequestFailure::RangeFiltersUnsupported`
@@ -105,8 +103,7 @@ impl Default for SubscribeOption {
 }
 
 /// The Subscription parameters a SUBSCRIBE_TRACKS asks its PUBLISHes to start
-/// with (draft-23 §3.6.2), and its filters. Draft-18 sends only `forward`, and
-/// draft-14 none.
+/// with (draft-23 §3.6.2), and its filters. Draft-18 sends only `forward`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SubscribeTracksOption {
     pub forward: bool,

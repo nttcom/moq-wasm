@@ -18,7 +18,7 @@ use crate::modules::{
     },
 };
 
-/// draft-14 §9.12: PUBLISH_DONE travels on the control stream and can arrive
+/// draft-18 §10.11: PUBLISH_DONE travels on the control stream and can arrive
 /// before the subscription's last data streams. When they do not all arrive (a
 /// Stream Count of 2^62-1, a stream reset before its header), or the Stream
 /// Count is 0, the subscription ends this period after PUBLISH_DONE.

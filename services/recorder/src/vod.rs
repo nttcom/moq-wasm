@@ -51,7 +51,7 @@ impl BuiltTrack {
 
 /// Builds the tracks from the stored objects alone, so every replay serves the
 /// same bytes at the same location
-/// (draft-ietf-moq-transport-14 §2.1).
+/// (draft-ietf-moq-transport-18 §2.1).
 pub(crate) async fn build_tracks(recording: &StoredRecording) -> Result<Vec<BuiltTrack>> {
     let mut transcripts = transcripts(recording).await?;
     let mut built = Vec::new();

@@ -247,7 +247,7 @@ impl SessionWorker {
             && request_id % 2 == handler.request_id() % 2
         {
             // The subscriber's own SUBSCRIBE: a PUBLISH of this relay takes a
-            // Request ID of the other parity (draft-14 §9.1, draft-18 §10.1).
+            // Request ID of the other parity (draft-18 §10.1).
             return false;
         }
         self.held_subscription_requests

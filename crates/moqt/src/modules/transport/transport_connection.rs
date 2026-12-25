@@ -15,12 +15,12 @@ use async_trait::async_trait;
 pub enum DatagramDelivery {
     Sent,
     /// The datagram exceeds the maximum datagram size of every connection,
-    /// so it was dropped without notice (draft-14 §10.3, draft-18 §11.3).
+    /// so it was dropped without notice (draft-18 §11.3).
     TooLarge,
 }
 
 /// How the transport ended: `code` is the peer's termination code when the
-/// connection was closed by the application layer (draft-14 §3.4), `None` for
+/// connection was closed by the application layer (draft-18 §3.5), `None` for
 /// transport-level failures.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TransportClose {

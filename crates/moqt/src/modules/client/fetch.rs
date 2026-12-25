@@ -8,7 +8,7 @@ use crate::{
     object::{DataStreamResetCode, ReadError, StreamReceiveError},
 };
 
-/// The response to one Standalone FETCH (draft-14 §9.16.1).
+/// The response to one Standalone FETCH (draft-18 §10.12.1).
 pub struct Fetch {
     receiver: Mutex<FetchDataReceiver>,
 }
@@ -53,8 +53,7 @@ fn read_error(receiver: &FetchDataReceiver, error: StreamReceiveError) -> FetchR
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum FetchReadError {
-    /// The publisher reset the stream with this code (draft-14 §13.1.8,
-    /// draft-18 §15.10.4).
+    /// The publisher reset the stream with this code (draft-18 §15.10.4).
     #[error("fetch stream reset with {}", .0.name())]
     Reset(DataStreamResetCode),
     #[error(transparent)]
@@ -85,7 +84,7 @@ mod tests {
         .unwrap();
         let result = within(fetch.next()).await;
 
-        // Assert: draft-18 has its own code for it (§15.10.4), draft-14 none
+        // Assert: draft-18 has its own code for it (§15.10.4)
         assert!(
             matches!(
                 result,

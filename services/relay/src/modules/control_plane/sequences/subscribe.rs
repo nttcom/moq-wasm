@@ -225,7 +225,7 @@ enum Lookup {
 /// Finds the track or starts its creation: the first SUBSCRIBE for a track
 /// starts its upstream SUBSCRIBEs (`TrackCreationTask`), with its
 /// `new_group_request` (draft-18 §10.2.13), and every SUBSCRIBE for it waits
-/// for the first producer, or for the creation to fail (draft-14 §8.4).
+/// for the first producer, or for the creation to fail (draft-18 §9.5).
 fn look_up_track(
     ctx: &RelayContext,
     session_id: SessionId,
@@ -376,8 +376,7 @@ impl Subscribe {
     }
 
     /// How long to hold the SUBSCRIBE for a publisher, capped at the relay's
-    /// limit. `None` when RENDEZVOUS_TIMEOUT is 0 or absent (always absent on
-    /// draft-14), which asks for an immediate answer (draft-18 §10.2.6).
+    /// limit. `None` when RENDEZVOUS_TIMEOUT is 0 or absent which asks for an immediate answer (draft-18 §10.2.6).
     fn hold(&self, ctx: &RelayContext, handler: &dyn SubscribeHandler) -> Option<Duration> {
         let requested = handler.rendezvous_timeout()?;
         (!requested.is_zero()).then(|| requested.min(ctx.rendezvous_timeout))

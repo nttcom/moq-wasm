@@ -67,7 +67,7 @@ pub(crate) enum ResponseMessage {
     TrackStatusError(RequestRejection),
 }
 
-/// The peer's error answer to a request: a draft-14 `*_ERROR` or a draft-18
+/// The peer's error answer to a request: a
 /// REQUEST_ERROR.
 #[derive(Clone, Debug)]
 pub(crate) struct RequestRejection {

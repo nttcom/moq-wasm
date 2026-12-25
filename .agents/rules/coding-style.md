@@ -27,7 +27,7 @@ Lower layers are shared crates: `moqt`, `broadcast`, `msf`, `mediapack`, `sdk/js
 ## Naming
 - Abbreviations are allowed.
 - Channels: `*_sender` and `*_receiver`.
-- MoQT terms: use draft terminology. A track started via `PUBLISH` is a subscription (draft-14 §5.1) and a publisher serves a track, so never name MoQT state `Publication`. Application-facing APIs may use `Publication`.
+- MoQT terms: use draft terminology. A track started via `PUBLISH` is a subscription (draft-18 §5.1) and a publisher serves a track, so never name MoQT state `Publication`. Application-facing APIs may use `Publication`.
 
 ## Error Handling
 - Default to `anyhow::Result`.

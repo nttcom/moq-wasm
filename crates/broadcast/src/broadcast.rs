@@ -500,7 +500,7 @@ pub struct SourceTracks {
     pub audio_dred: bool,
 }
 
-/// How the audio track of a source carries its objects (draft-14 §10). The
+/// How the audio track of a source carries its objects (draft-18 §11). The
 /// catalog lists a datagram track with `io.skyway.research.moqt.datagram`,
 /// so a player reads it object by object; its CMAF sibling stays on subgroup
 /// streams.

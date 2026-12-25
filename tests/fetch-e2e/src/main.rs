@@ -731,8 +731,8 @@ async fn run_upstream_fetch_forwarding_data_not_found(
 /// or subscriber warmed it) and the publisher has already finished, so the
 /// upstream SUBSCRIBE triggered by the cold subscriber delivers no live
 /// objects. Its Relative Joining Fetch must be forwarded upstream to relay-A
-/// as a standalone FETCH with the pre-resolved absolute range (draft-14
-/// §9.16.2.1) and fill relay-B's cache; before that fix relay-B answered with
+/// as a standalone FETCH with the pre-resolved absolute range (draft-18
+/// §10.12.2.1) and fill relay-B's cache; before that fix relay-B answered with
 /// FETCH_ERROR InternalError.
 async fn run_cross_relay_cold_cache_joining_fetch(
     relay_a_url: &str,
@@ -808,7 +808,7 @@ async fn live_publisher_event_loop(
 /// the publisher is still publishing. The subscriber joins relay-B (cold) when
 /// the largest is g2; the publisher then publishes g3, advancing the upstream
 /// largest, before the Joining Fetch is issued. The fetch's absolute range must
-/// stay pinned at the subscribe-time largest (draft-14 §9.16.2.1): exactly
+/// stay pinned at the subscribe-time largest (draft-18 §10.12.2.1): exactly
 /// groups 0..=2, no g3 objects — g3 arrives via the live subscription instead,
 /// so fetch + live cover g0..=g3 with no gap at the seam.
 async fn run_cross_relay_live_joining_fetch(

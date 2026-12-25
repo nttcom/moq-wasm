@@ -64,7 +64,7 @@ async fn publish_once(
 }
 
 /// Publishes one object whose Immutable Extensions hold another Immutable
-/// Extensions header (draft-14 §11.2, draft-18 §12.7), then disconnects.
+/// Extensions header (draft-18 §12.7), then disconnects.
 async fn publish_malformed_immutable_extensions(track_name: &str) -> anyhow::Result<()> {
     let session = connect(&relay_url()).await?;
     let publisher = session.publisher();

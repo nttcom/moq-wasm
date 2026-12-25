@@ -39,7 +39,7 @@ use crate::{
     },
 };
 
-/// draft-14 §10.3, §10.4.2: the objects of an unknown track alias are
+/// draft-18 §11.3, §11.4.2: the objects of an unknown track alias are
 /// buffered for a brief period, until SUBSCRIBE_OK or an accepted PUBLISH
 /// establishes the alias. §10.1: a cancelled subscription's alias discards
 /// late objects for the same period; after it, they are buffered as unknown.
@@ -53,8 +53,8 @@ mod logical_ids;
 use logical_ids::ConnectionIds;
 pub(crate) use logical_ids::{Lineage, LogicalId};
 
-/// One transport connection of a session and the state draft-14 scopes to
-/// it: the control stream and its request ids (§9.1) with their logical ids,
+/// One transport connection of a session and the state scoped to
+/// it: the control streams and its request ids (§9.1) with their logical ids,
 /// whether the peer sent GOAWAY (§9.4), the objects arriving per track alias
 /// and the FETCH streams arriving per request id.
 pub(crate) struct Connection {

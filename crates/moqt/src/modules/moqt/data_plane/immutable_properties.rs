@@ -48,7 +48,7 @@ mod tests {
     #[test]
     fn immutable_properties_that_hold_immutable_properties_are_malformed() {
         for version in [Version::Draft18, Version::Draft23] {
-            // Act / Assert: draft-14 §11.2, draft-18 §12.7
+            // Act / Assert: draft-18 §12.7
             assert!(
                 version.has_malformed_immutable_properties(&with_immutable(NESTED)),
                 "{version:?}"
@@ -59,7 +59,7 @@ mod tests {
     #[test]
     fn immutable_properties_whose_key_value_pair_does_not_parse_are_malformed() {
         for version in [Version::Draft18, Version::Draft23] {
-            // Act / Assert: draft-14 §11.2, draft-18 §12.7
+            // Act / Assert: draft-18 §12.7
             assert!(
                 version.has_malformed_immutable_properties(&with_immutable(UNPARSABLE)),
                 "{version:?}"
@@ -109,7 +109,7 @@ mod tests {
         // Act
         let received = within(stream.receive()).await;
 
-        // Assert: draft-14 §11.2, draft-18 §12.7
+        // Assert: draft-18 §12.7
         assert!(
             matches!(&received, Err(StreamReceiveError::MalformedTrack(error))
                 if is_malformed_immutable(error, &object)),
@@ -140,7 +140,7 @@ mod tests {
         sender.send_object(&object).await.unwrap();
         let received = within(receiver.next()).await;
 
-        // Assert: draft-14 §11.2, draft-18 §12.7
+        // Assert: draft-18 §12.7
         let error = received.unwrap_err();
         assert!(is_malformed_immutable(&error, &object), "{error}");
     }
@@ -165,7 +165,7 @@ mod tests {
         // Act
         let received = fetch_answered_with(&track, &object).await;
 
-        // Assert: draft-14 §11.2, draft-18 §12.7
+        // Assert: draft-18 §12.7
         assert!(
             matches!(&received, Err(StreamReceiveError::MalformedTrack(error))
                 if is_malformed_immutable(error, &object)),

@@ -10,7 +10,7 @@ use tokio::time::Instant;
 use crate::modules::data_plane::cache::{disk_cache::StoredPayload, subgroup_key::SubgroupKey};
 
 /// How long the disk cache keeps a payload, and the cap on any
-/// MAX_CACHE_DURATION (draft-14 §8.1 makes caching optional).
+/// MAX_CACHE_DURATION (draft-18 §9.1 makes caching optional).
 pub(crate) const RETENTION_LIMIT: Duration = Duration::from_secs(3600);
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -47,12 +47,12 @@ pub(crate) fn passes_filters(object: &Object, filters: &RangeFilters) -> bool {
     })
 }
 
-/// draft-14 §10.2.1 canonical object as stored by the relay cache.
+/// draft-18 §11.2.1 canonical object as stored by the relay cache.
 #[derive(Clone, Debug)]
 pub(crate) struct CachedObject {
     pub(crate) object: Object,
     pub(crate) received_at: Instant,
-    /// draft-14 §9.2.1.3: from this instant on, the object must not start to
+    /// draft-18 §12.3: from this instant on, the object must not start to
     /// be forwarded. Set when the subscription or fetch it arrived on carried
     /// MAX_CACHE_DURATION.
     pub(crate) expires_at: Option<Instant>,

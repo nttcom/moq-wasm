@@ -9,7 +9,7 @@ use crate::{
 };
 
 /// The namespaces published and withdrawn under one SUBSCRIBE_NAMESPACE
-/// prefix (draft-14 §9.28), until the session ends or `close`. A reader that
+/// prefix (draft-18 §10.18), until the session ends or `close`. A reader that
 /// falls behind gets one event per changed namespace with its latest state.
 /// Dropping it before it ended sends UNSUBSCRIBE_NAMESPACE from a spawned
 /// task, or nothing outside a tokio runtime; a watch of the same prefix
@@ -42,7 +42,7 @@ impl NamespaceWatch {
         self.events.recv().await
     }
 
-    /// UNSUBSCRIBE_NAMESPACE (draft-14 §9.31); a `next` that waits returns
+    /// UNSUBSCRIBE_NAMESPACE (draft-18 §10.18); a `next` that waits returns
     /// `None`.
     pub async fn close(&self) -> anyhow::Result<()> {
         self.events.close();

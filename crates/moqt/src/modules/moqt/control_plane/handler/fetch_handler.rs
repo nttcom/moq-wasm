@@ -83,7 +83,7 @@ impl FetchHandler {
 
     /// draft-18 §10.2.5 FILL_TIMEOUT: how long a relay may wait for objects
     /// it must fetch upstream before reporting them unknown; `ZERO` forbids
-    /// waiting. Always `None` on draft-14.
+    /// waiting.
     pub fn fill_timeout(&self) -> Option<Duration> {
         self.fetch.fill_timeout.map(Duration::from_millis)
     }
@@ -105,10 +105,7 @@ impl FetchHandler {
         Ok(())
     }
 
-    /// Fails when FETCH_OK cannot be sent, or when `track_properties` hold a
-    /// Mandatory Track Property the peer's draft does not understand: the
-    /// FETCH is then refused with UNSUPPORTED_EXTENSION, NOT_SUPPORTED on
-    /// draft-14 (draft-18 §2.5.1).
+    /// Fails when FETCH_OK cannot be sent.
     pub async fn ok(&self, end_of_track: bool, end_location: Location) -> anyhow::Result<()> {
         let fetch_ok = FetchOk {
             request_id: self.guard.request_id(),
@@ -137,8 +134,7 @@ impl FetchHandler {
     }
 
     /// Rejects the FETCH with REDIRECT (draft-18 §10.6.1), sending the
-    /// requester to `redirect`; draft-14 has no REDIRECT and gets
-    /// INTERNAL_ERROR. Answers at most once like `error`. A `redirect` this
+    /// requester to `redirect`. Answers at most once like `error`. A `redirect` this
     /// side may not send (see [`Redirect`]) or too long to encode is answered
     /// with INTERNAL_ERROR instead, returning `TransportSendError::Unencodable`.
     pub async fn redirect(
@@ -155,7 +151,7 @@ impl FetchHandler {
 
     /// The SUBSCRIBE a Joining Fetch joins, by the request id
     /// `SubscribeHandler::request_id` gave it, with the fetch's Joining Start
-    /// (draft-14 §9.16.2); `None` for a Standalone Fetch.
+    /// (draft-18 §10.12.2); `None` for a Standalone Fetch.
     pub fn joining(&self) -> Option<(u64, JoiningStart)> {
         let (joining_request_id, joining_start) = match &self.fetch.fetch_params {
             FetchParams::Standalone { .. } => return None,

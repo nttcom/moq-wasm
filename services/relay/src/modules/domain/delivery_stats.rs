@@ -6,7 +6,7 @@ use std::sync::{
 use tokio::time::Instant;
 
 /// The PUBLISH_DONE Stream Count of a publisher that cannot tell how many
-/// streams it opened (draft-14 §9.12, draft-18 §10.11).
+/// streams it opened (draft-18 §10.11).
 pub(crate) const UNKNOWN_STREAM_COUNT: u64 = (1 << 62) - 1;
 
 #[derive(Default)]

@@ -49,7 +49,7 @@ impl DatagramReceiveTask {
             Ok(Some(decoded)) => decoded,
             Ok(None) => return ControlFlow::Continue(()),
             // QUIC protects a datagram's integrity, so one that does not decode
-            // is the peer's protocol violation (draft-14 §10, §10.3.1;
+            // is the peer's protocol violation (draft-18 §11, §11.3.1;
             // draft-18 §11, §11.3.1).
             Err(error) => {
                 tracing::error!(error = %format!("{error:#}"), "Failed to decode a datagram object");

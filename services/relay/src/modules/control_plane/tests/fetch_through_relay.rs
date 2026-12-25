@@ -1,6 +1,5 @@
 //! FETCH through a running relay: a FETCH gives every object that exists
-//! upstream, whatever the relay cached, evicted or missed (draft-14 §9.17,
-//! draft-18 §10.12).
+//! upstream, whatever the relay cached, evicted or missed (draft-18 §10.12).
 
 use std::{sync::Arc, time::Duration};
 
@@ -229,7 +228,7 @@ async fn a_standalone_fetch_of_an_unwatched_track_reaches_the_publisher(
     // Act
     let objects = payloads_of_range(&viewer, location(0, 0), location(0, 0)).await;
 
-    // Assert: draft-14 §9.17; the same range again is known to the cache
+    // Assert: draft-18 §10.13; the same range again is known to the cache
     assert_eq!(objects, WHOLE_GROUP);
     assert_eq!(publisher.fetches_received(), 1);
     let again = payloads_of_range(&viewer, location(0, 0), location(0, 4)).await;
@@ -330,7 +329,7 @@ async fn a_joining_fetch_of_objects_only_a_gone_publisher_had_is_an_error(
         within(subscriber.fetch_relative_joining(&viewer.subscription, 0, FetchOption::default()))
             .await;
 
-    // Assert: draft-14 §9.16.3; no success that ends before an object the
+    // Assert: draft-18 §10.12.3; no success that ends before an object the
     // relay knows to exist
     assert!(
         fetched.is_err(),

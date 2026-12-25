@@ -12,7 +12,7 @@ Self-hostable **Media over QUIC Transport (MoQT)** stack for low-latency video, 
 
 ## Highlights
 
-- **MoQT [draft-14 & draft-18](docs/spec/)**: Cross-version relaying between drafts.
+- **MoQT [draft-18 & draft-23](docs/spec/)**: Cross-version relaying between drafts.
 - **Three transports, one port**: The relay accepts native QUIC (`moqt://`), WebTransport (`https://`), and QMux over WebSocket (`wss://`, `draft-lcurley-qmux-websocket-00`) on one port.
 - **One media model across SDKs**: JavaScript, Python, and Rust SDKs share MSF catalogs, LOC/CMAF tracks, and event timelines, so any SDK can play what another publishes.
 - **End-to-end OpenTelemetry**: Clients, relays, and gateways export OTLP traces, logs, and metrics (`OTEL_EXPORTER_OTLP_ENDPOINT`); `TRACE_CONTEXT` carries one trace across client–relay boundaries.
@@ -25,7 +25,7 @@ flowchart LR
         RS["Rust SDK · Robots"]
     end
 
-    RELAY["MoQT Relay<br/>draft-14 & 18 · Cache · VTS"]
+    RELAY["MoQT Relay<br/>draft-18 & 23 · Cache · VTS"]
 
     subgraph Gateways["OSS Gateways"]
         IN["ingest-gateway / moqtsink"]
@@ -90,7 +90,7 @@ See [`services/README.md`](services/README.md) for every service's role and depe
 
 | Component | Role |
 | --- | --- |
-| [`services/relay`](services/relay/README.md) | MoQT relay (QUIC, WebTransport, WebSocket on one port), `FETCH` cache, cascading, draft-14/18 |
+| [`services/relay`](services/relay/README.md) | MoQT relay (QUIC, WebTransport, WebSocket on one port), `FETCH` cache, cascading, draft-18/23 |
 | [`services/vts`](services/vts/README.md) · [`services/console`](services/console/README.md) · [`services/temporary-apps`](services/temporary-apps/README.md) | JWT verification (VTS), app/token console, and temporary-app (`temp-*`) token mint / bot-launch proxy |
 | [`services/bot-dispatcher`](services/bot-dispatcher/README.md) | On-demand room bot launcher |
 | [`services/observability`](services/observability/README.md) | Client telemetry collector and OTLP forwarder ([design](docs/architecture/telemetry/architecture.md)) |

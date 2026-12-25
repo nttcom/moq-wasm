@@ -74,7 +74,7 @@ Run checks for every touched area regardless of how files were edited (the PostT
 | `## 概要` | ≤3 lines: why, what, and anything reviewers must know first. Never pad to 3. |
 | `## 関連タスク` | `#<IssueNumber>`. Public OSS repo: never paste internal tracker URLs. |
 | `## やらないこと` | Work deliberately excluded. |
-| `## 影響範囲` | Affected crates and whether breaking (`moqt` affects the whole workspace). For a `fix` affecting an SDK user, also state the first affected release (`git tag --contains <bug-commit> --list '<prefix>*' --sort=v:refname \| head -1`, prefix `js-sdk-v` / `python-sdk-v` / `rust-sdk-v`, or `未リリース`) and the MoQT draft version (`draft-14` / `draft-18`) if version-specific. |
+| `## 影響範囲` | Affected crates and whether breaking (`moqt` affects the whole workspace). For a `fix` affecting an SDK user, also state the first affected release (`git tag --contains <bug-commit> --list '<prefix>*' --sort=v:refname \| head -1`, prefix `js-sdk-v` / `python-sdk-v` / `rust-sdk-v`, or `未リリース`) and the MoQT draft version (`draft-18` / `draft-23`) if version-specific. |
 | `## テスト` | Commands actually run and results; note any skipped checks. |
 | `## リリースノート` / `## リリースノート（Python）` / `## リリースノート（Rust）` | Include only when visible to that SDK's users (API, behavior, or user-facing bug); add one per affected SDK tailored to its API. English bullets in the style of `sdk/js/CHANGELOG.md`, `sdk/python/CHANGELOG.md`, or `sdk/rust/CHANGELOG.md` (ready to copy verbatim); prefix breaking changes with `Breaking:` plus migration. Collected by `release-*` skills. Never edit those `CHANGELOG.md` files outside a release PR. |
 

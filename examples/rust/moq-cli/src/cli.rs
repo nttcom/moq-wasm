@@ -173,7 +173,7 @@ mod tests {
             .to_string();
 
         // Assert
-        for draft in ["draft-14", "draft-18", "draft-23"] {
+        for draft in ["draft-18", "draft-23"] {
             assert!(help.contains(draft), "{draft} is missing from: {help}");
         }
     }

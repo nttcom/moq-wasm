@@ -85,8 +85,7 @@ impl TrackStatusHandler {
     }
 
     /// Rejects the TRACK_STATUS with REDIRECT (draft-18 §10.6.1), sending the
-    /// requester to `redirect`; draft-14 has no REDIRECT and gets
-    /// INTERNAL_ERROR. Answers at most once like `error`. A `redirect` this
+    /// requester to `redirect`. Answers at most once like `error`. A `redirect` this
     /// side may not send (see [`Redirect`]) or too long to encode is answered
     /// with INTERNAL_ERROR instead, returning `TransportSendError::Unencodable`.
     pub async fn redirect(

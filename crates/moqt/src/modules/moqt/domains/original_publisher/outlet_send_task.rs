@@ -210,7 +210,7 @@ async fn send_placed(
     Ok(true)
 }
 
-/// Finishes the open group before PUBLISH_DONE, which draft-14 §9.12 forbids
+/// Finishes the open group before PUBLISH_DONE, which draft-18 §10.11 forbids
 /// until every stream of the subscription is closed.
 async fn end(
     writer: TrackWriter,

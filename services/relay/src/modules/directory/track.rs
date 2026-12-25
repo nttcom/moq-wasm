@@ -77,7 +77,7 @@ impl Forwarding {
 pub(crate) type ResumeWait = (Instant, watch::Receiver<()>);
 
 /// Which side started a producer's upstream subscription: the publisher with
-/// `PUBLISH`, or the relay with `SUBSCRIBE` (draft-ietf-moq-transport-14 §5.1).
+/// `PUBLISH`, or the relay with `SUBSCRIBE` (draft-ietf-moq-transport-18 §5.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SubscriptionInitiator {
     Publisher,

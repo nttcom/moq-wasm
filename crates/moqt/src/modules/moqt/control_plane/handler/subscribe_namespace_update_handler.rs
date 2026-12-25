@@ -27,8 +27,7 @@ pub enum PrefixUpdateAnswer {
 /// The peer moved the Track Namespace Prefix of a namespace subscription it
 /// holds: a draft-18 REQUEST_UPDATE with TRACK_NAMESPACE_PREFIX on its
 /// SUBSCRIBE_NAMESPACE (`NamespaceInterest::Namespaces`) or SUBSCRIBE_TRACKS
-/// (`NamespaceInterest::Tracks`) (draft-18 §10.9.2). draft-14 has no such
-/// update.
+/// (`NamespaceInterest::Tracks`) (draft-18 §10.9.2).
 ///
 /// The new prefix must not share a common
 /// prefix with another subscription of the same interest in the session;

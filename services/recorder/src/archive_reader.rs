@@ -694,7 +694,7 @@ fn in_chunk_range(first: Location, last: Location, start: Location, end: Locatio
 }
 
 /// Whether a FETCH of `[start, end)` covers `at`; an `end` with object id 0
-/// takes its whole group (draft-14 §9.16.1).
+/// takes its whole group (draft-18 §10.12.1).
 pub(crate) fn in_fetch_range(at: Location, start: Location, end: Location) -> bool {
     at >= start && (at < end || (at.group_id == end.group_id && end.object_id == 0))
 }
@@ -983,9 +983,9 @@ mod tests {
         use super::*;
 
         /// Whether `[start, end)` names `at`: End Location is the last object
-        /// plus 1, and an Object of 0 names the entire group (draft-14
-        /// §9.16.1); the range is inclusive of the last object (draft-14
-        /// §9.16.3).
+        /// plus 1, and an Object of 0 names the entire group (draft-18
+        /// §10.12.1); the range is inclusive of the last object (draft-18
+        /// §10.12.3).
         fn named(at: Location, start: Location, end: Location) -> bool {
             let up_to_last = if end.object_id == 0 {
                 at.group_id <= end.group_id

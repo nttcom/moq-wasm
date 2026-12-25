@@ -32,15 +32,14 @@ Failing cases are written to `proptest-regressions/` in the package directory (f
 Verifies wire codecs and protocol state machines.
 
 **Wire framing and varints**
-- Draft-14 control messages round-trip identically and consume every encoded byte.
-- Varints of either draft decode identically across arbitrary byte-chunk splits.
-- Framed control streams, subgroup streams, and FETCH responses of either draft decode identically across arbitrary chunk splits.
+- Varints decode identically across arbitrary byte-chunk splits.
+- Subgroup streams and FETCH responses of either draft decode identically across arbitrary chunk splits.
 
 **Draft-18 and cross-version relaying**
 - Received draft-18 Track Properties re-encode byte-identically regardless of integer encoding width. Calling setters re-encodes only the modified properties.
 - Draft-18 `SUBSCRIBE`, `SUBSCRIBE_NAMESPACE`, `PUBLISH`, `FETCH`, and `PUBLISH_DONE` round-trip up to draft-18 limits (`FETCH` reads publisher group order as `Ascending`, and reason phrases truncate at 1,024 bytes). They fail to encode only for a `DELETE` auth token or an inverted range.
 - Sequences of model `SUBSCRIBE_UPDATE`s encoded as draft-18 `REQUEST_UPDATE`s match the receiver baseline state. Received Subscription Filters cover the same groups.
-- Cross-draft forwarding (`SUBSCRIBE`, `TRACK_STATUS`, `SUBSCRIBE_NAMESPACE`, `PUBLISH_NAMESPACE`, `PUBLISH`, `PUBLISH_DONE`, and `FETCH`) preserves meaning up to the fields a draft omits: reason phrases truncated at 1,024 bytes on a UTF-8 boundary, fields absent in draft-14 `PUBLISH`, and `PUBLISH_DONE` codes undefined in draft-14. Encoding fails only at exact draft limits (draft-14: empty namespaces or integers `>= 2^62`; draft-18: empty namespace fields, `DELETE` tokens, or inverted ranges).
+- Cross-draft forwarding (`SUBSCRIBE`, `TRACK_STATUS`, `SUBSCRIBE_NAMESPACE`, `PUBLISH_NAMESPACE`, `PUBLISH`, `PUBLISH_DONE`, and `FETCH`) between draft-18 and draft-23 preserves meaning up to the fields a draft omits, such as reason phrases truncated at 1,024 bytes on a UTF-8 boundary.
 
 **Session state**
 - During session migration, `GroupCutover` delivers each group from at most one subscription (all objects or none). It starts from the current subscription only at a group start, while the previous subscription may still deliver that group. Once the cutover is fixed, and signalled exactly then, it lies above every group taken from the previous subscription and at or below every group taken from the current one.
@@ -81,7 +80,7 @@ The shared generator `test_support::location_strategies` models each group with 
 
 ### `recorder`
 
-Verifies replay FETCH range matching. `in_fetch_range` includes exactly the locations in `[start, end)` that `draft-14` §9.16.1 and §9.16.3 specify: from Start Location through the object before End Location, or through the entire group when the Object ID of End Location is `0`.
+Verifies replay FETCH range matching. `in_fetch_range` includes exactly the locations in `[start, end)` that draft-18 §10.12 specifies: from Start Location through the object before End Location, or through the entire group when the Object ID of End Location is `0`.
 
 The generator biases toward edge cases: `end` in the group before, equal to, or after `start`, at object `0`, `1`, or next to `start`, and group and object IDs `0` and `u64::MAX`. It checks every location next to `start` and `end`. Replay reads archived objects from storage instead of a track cache, so it has its own range check instead of the one in `moqt`. Range bugs appear at single boundary conditions (inclusive ends, the whole-group `object == 0` rule, same-group bounds), and comparing generated ranges with a spec-derived model catches them on every run.
 

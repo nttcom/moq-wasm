@@ -30,7 +30,7 @@ pub fn can_mark_unknown_range(version: Version, prior: Option<Location>, last: L
 
 /// The End Location a FETCH_OK answers to a Standalone FETCH for
 /// `[start, requested_end)` on a track whose largest object is `largest`.
-/// draft-14 §9.16.1: an end object id of 0 requests the whole group. §9.17: the
+/// draft-18 §10.12.1: an end object id of 0 requests the whole group. §9.17: the
 /// response ends after the largest object when the request reaches past it, at
 /// the whole group when a group below the largest was requested in full, and
 /// at the request otherwise.
@@ -51,7 +51,7 @@ pub fn resolve_fetch_range(
     Ok(response_end_location(requested_end, largest))
 }
 
-/// What a Joining Fetch of a subscription resolves against (draft-14 §9.16.2).
+/// What a Joining Fetch of a subscription resolves against (draft-18 §10.12.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JoinPoint {
     /// The Largest Location of the SUBSCRIBE_OK; `None` when Content Exists
@@ -69,8 +69,8 @@ impl JoinPoint {
     }
 }
 
-/// The Joining Start of a Relative or Absolute Joining Fetch (draft-14
-/// §9.16.2.1).
+/// The Joining Start of a Relative or Absolute Joining Fetch (draft-18
+/// §10.12.2.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JoiningStart {
     /// Groups before the joined Largest Location's group.
@@ -93,7 +93,7 @@ pub enum JoiningFetchError {
 
 impl JoiningFetchError {
     /// The FETCH_ERROR code; `None` when the session closes with
-    /// PROTOCOL_VIOLATION instead (draft-14 §9.16.2).
+    /// PROTOCOL_VIOLATION instead (draft-18 §10.12.2).
     pub fn request_error_code(self) -> Option<RequestErrorCode> {
         match self {
             Self::UnknownSubscription => Some(RequestErrorCode::InvalidJoiningRequestId),
@@ -107,7 +107,7 @@ impl JoiningFetchError {
 
 /// The Start and End Location of a Joining Fetch, in the Standalone Fetch
 /// encoding: from Object 0 of the start group to right after the joined
-/// Largest Location (draft-14 §9.16.2.1). The caller answers
+/// Largest Location (draft-18 §10.12.2.1). The caller answers
 /// `JoiningFetchError::UnknownSubscription` when the session has no such
 /// subscription.
 pub fn resolve_joining_fetch(

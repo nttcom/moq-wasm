@@ -342,7 +342,7 @@ mod tests {
         // Act
         let (update, _) = apply_update(&mut baseline, 6, parameters);
 
-        // Assert: as in draft-14's SUBSCRIBE_UPDATE
+        // Assert: the filter sets the range
         assert_eq!(
             update.start_location,
             Location {

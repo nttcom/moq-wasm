@@ -166,7 +166,7 @@ impl SubscriptionEnd {
 
 /// The last SUBSCRIBE_UPDATE sent for a subscription, shared by its clones,
 /// so a later update repeats its range instead of widening it back to the
-/// subscription's filter (draft-14 §9.10).
+/// subscription's filter (draft-18 §10.9).
 ///
 /// Hold the mutex from reading the option through the send, and take it
 /// before the session's carried read lock: migration holds that lock for

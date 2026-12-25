@@ -118,7 +118,7 @@ fn past(largest: Option<Location>) -> Option<Location> {
     largest.map(|largest| location(largest.group_id, largest.object_id + 1))
 }
 
-/// The datagrams the relay must deliver. By draft-14 §9.7 and draft-18 §5.1.2
+/// The datagrams the relay must deliver. By draft-18 §5.1.2
 /// and §10.9.1 that is every datagram at or after its Start and up to its End Group
 /// that arrives while Forward is 1. A datagram that arrived while its group
 /// was held back (Forward 0, or a Start past the group) is owed once an

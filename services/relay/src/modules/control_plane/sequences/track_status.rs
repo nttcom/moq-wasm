@@ -12,7 +12,7 @@ use crate::modules::{
 pub(crate) struct TrackStatus;
 
 impl TrackStatus {
-    /// draft-14 §9.20 lets a relay without an active subscription forward the
+    /// draft-18 §10.14 lets a relay without an active subscription forward the
     /// request or subscribe upstream (MAY); this relay does neither and only
     /// reports tracks it is already subscribed to.
     pub(crate) async fn handle(

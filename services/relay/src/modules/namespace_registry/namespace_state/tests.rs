@@ -134,7 +134,7 @@ fn a_namespace_subscription_overlaps_the_prefixes_of_its_session_on_either_side(
         )
     };
 
-    // Act / Assert: draft-14 §9.28
+    // Act / Assert: draft-18 §10.18
     assert!(overlaps(1, "room"));
     assert!(overlaps(1, "room/alice"));
     assert!(overlaps(1, "room/alice/camera"));
@@ -163,7 +163,7 @@ fn a_tuple_suffix_of_a_held_prefix_does_not_overlap_it() {
         None,
     );
 
-    // Assert: draft-14 §9.28 compares prefixes from the first tuple field
+    // Assert: draft-18 §10.18 compares prefixes from the first tuple field
     assert!(!overlaps);
 }
 
@@ -979,7 +979,7 @@ fn a_cancelled_announcement_is_announced_again_when_published_anew() {
     // Act: the subscriber cancels the forwarded PUBLISH_NAMESPACE
     state.decline(2, &ns("room/alice"));
 
-    // Assert: draft-14 §6.2, no PUBLISH_NAMESPACE_DONE follows and a later
+    // Assert: draft-18 §6.2, no PUBLISH_NAMESPACE_DONE follows and a later
     // publication is announced again
     assert_eq!(state.decide(&withdrawal), Err(Skipped::NotAnnounced));
     state.unpublish(1, 0, &ns("room/alice"));

@@ -2,7 +2,7 @@ use thiserror::Error;
 
 use crate::modules::moqt::control_plane::control_messages::messages::parameters::location::Location;
 
-/// Why a track is malformed (draft-14 §2.5, draft-18 §2.4.2). The subscriber
+/// Why a track is malformed (draft-18 §2.4.2). The subscriber
 /// MUST cancel its subscription and fetches of the track; the receiver only
 /// reports it, the caller sends the UNSUBSCRIBE or FETCH_CANCEL.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -17,7 +17,7 @@ pub enum MalformedTrackError {
     )]
     ConflictingDuplicate { location: Location },
     /// The object's Immutable Properties hold Immutable Properties or a
-    /// Key-Value-Pair that does not parse (draft-14 §11.2, draft-18 §12.7).
+    /// Key-Value-Pair that does not parse (draft-18 §12.7).
     #[error(
         "malformed track: object {{{}, {}}} has malformed Immutable Properties",
         location.group_id,

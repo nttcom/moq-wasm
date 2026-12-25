@@ -161,7 +161,7 @@ export class LocalSession {
 
   /// Calls the room handlers for every member and bot published in the room,
   /// those already present included. Only the first call sends
-  /// SUBSCRIBE_NAMESPACE (draft-14 §9.28 rejects an overlapping one on the
+  /// SUBSCRIBE_NAMESPACE (draft-18 §10.18 rejects an overlapping one on the
   /// session); later calls wait for it.
   async watchRoom(handlers: RoomWatchHandlers): Promise<void> {
     this.roomWatchHandlers = handlers

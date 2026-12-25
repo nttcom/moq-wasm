@@ -27,7 +27,7 @@
 // The peers are nondeterministic: both connections deliver any object of the
 // track in any order (streams and datagrams reorder), each at most once; the
 // new subscription only delivers objects at or after its first location
-// `first` (draft-14 §9.7: nothing up to SUBSCRIBE_OK's Largest Object).
+// `first` (draft-18 §5.1.2: nothing up to SUBSCRIBE_OK's Largest Object).
 //
 // Instances:
 // - group_cutover_{subgroups,datagrams}_current: today's code, with
@@ -213,7 +213,7 @@ module group_cutover {
   // The previous subscription handed out whole groups up to `newest0`
   // before the migration. `first` follows `resumed_filter`: NextGroupStart
   // starts at a group start (the new relay may lag or lead), an
-  // AbsoluteRange after `newest0` (draft-14 §9.7 may push it mid-group).
+  // AbsoluteRange after `newest0` (draft-18 §5.1.2 may push it mid-group).
   action init = {
     nondet newest0 = Set(-1, 0, 1).oneOf()
     nondet fg = GROUPS.oneOf()

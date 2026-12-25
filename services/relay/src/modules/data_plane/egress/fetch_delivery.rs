@@ -368,7 +368,7 @@ mod tests {
         assert!(running_fetches.cancel(3));
         within(task).await.unwrap();
 
-        // Assert: draft-14 §10.4.3 CANCELLED, and no object follows
+        // Assert: draft-18 §11.4.3 CANCELLED, and no object follows
         assert!(matches!(
             sent.try_recv(),
             Ok(FetchSent::Reset(DataStreamResetCode::Cancelled))

@@ -1,4 +1,4 @@
-//! Track Namespace and Track Name (draft-14 §2.4.1, draft-18 §2.4.1): byte
+//! Track Namespace and Track Name (draft-18 §2.4.1): byte
 //! sequences that peers compare exactly, whatever their encoding.
 //!
 //! Both print in the form draft-18 §1.5 recommends for logs and keys: each
@@ -46,7 +46,7 @@ impl TrackNamespace {
 
     /// `self` and each of its leading-field prefixes, longest first, down to
     /// the tuple of one field: the namespaces whose publisher serves a track
-    /// in `self` (Namespace Prefix Matching, draft-18 §9.5, draft-14 §8.4).
+    /// in `self` (Namespace Prefix Matching, draft-18 §9.5).
     pub fn prefixes(&self) -> impl Iterator<Item = TrackNamespace> + '_ {
         (1..=self.0.len())
             .rev()

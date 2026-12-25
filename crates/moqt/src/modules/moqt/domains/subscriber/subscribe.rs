@@ -236,7 +236,7 @@ impl Subscriber {
 
     /// Subscribes with Largest Object and reads the group that object is in from
     /// its first object, through a Relative Joining FETCH with offset 0
-    /// (draft-14 §9.16.2), or on draft-23 a Standalone FETCH of the same
+    /// (draft-18 §10.12.2), or on draft-23 a Standalone FETCH of the same
     /// objects sent after SUBSCRIBE_OK. The reader yields the fetched objects before the live
     /// ones. A track without content, or a FETCH that fails, yields the live
     /// objects only. `option`'s `filter_type`, `forward` and
