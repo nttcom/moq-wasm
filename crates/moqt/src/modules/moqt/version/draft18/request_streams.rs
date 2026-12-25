@@ -243,8 +243,11 @@ async fn read_control_stream(mut control_stream: MessageReceiver, connection: We
 #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
 async fn accept_request_streams(connection: Weak<Connection>) {
     loop {
-        let accepted = match connection.upgrade() {
-            Some(connection) => connection.transport.accept_bi().await,
+        let (revision, accepted) = match connection.upgrade() {
+            Some(connection) => (
+                ControlChannel::of(&connection).revision(),
+                connection.transport.accept_bi().await,
+            ),
             None => return,
         };
         match accepted {
@@ -252,7 +255,7 @@ async fn accept_request_streams(connection: Weak<Connection>) {
                 IncomingRequestTask::run(
                     connection.clone(),
                     Arc::new(StreamSender::new(send_stream)),
-                    MessageReceiver::new(receive_stream, MessageDecoder),
+                    MessageReceiver::new(receive_stream, MessageDecoder(revision)),
                 );
             }
             Err(error) => {
@@ -269,7 +272,10 @@ mod tests {
 
     use super::receive_unless_cancelled;
     use crate::modules::{
-        moqt::version::draft18::message_stream::{MessageDecoder, MessageReceiver},
+        moqt::version::draft18::{
+            Revision,
+            message_stream::{MessageDecoder, MessageReceiver},
+        },
         transport::transport_receive_stream::MockTransportReceiveStream,
     };
 
@@ -283,7 +289,8 @@ mod tests {
             cancel.notify_one();
             Poll::Ready(Ok(()))
         });
-        let mut receiver = MessageReceiver::new(Box::new(receive_stream), MessageDecoder);
+        let mut receiver =
+            MessageReceiver::new(Box::new(receive_stream), MessageDecoder(Revision::Draft18));
 
         // Act
         let received =

@@ -4,6 +4,7 @@ use tokio::sync::{Notify, watch};
 use tracing::Instrument;
 
 use super::{
+    super::Revision,
     accept_request_error, accept_request_go_away, accept_request_id, close_on_violation, emit,
     receive_unless_cancelled, refused_track, room_for_event,
     updates::{
@@ -112,8 +113,8 @@ impl FirstMessage {
 
 /// The REQUEST_ERROR standing for a request stream the peer reset: the reset
 /// code's namesake among the request error codes, else INTERNAL_ERROR.
-fn reset_rejection(wire_code: u64) -> messages::RequestErrorMessage {
-    let reset_code = error_codes::stream_reset_code_from_wire(wire_code);
+fn reset_rejection(revision: Revision, wire_code: u64) -> messages::RequestErrorMessage {
+    let reset_code = error_codes::stream_reset_code_from_wire(revision, wire_code);
     let code = match reset_code {
         DataStreamResetCode::GoingAway => RequestErrorCode::GoingAway,
         DataStreamResetCode::ExpiredAuthToken => RequestErrorCode::ExpiredAuthToken,
@@ -192,10 +193,13 @@ impl OutgoingRequestTask {
         let Some(context) = Scope::of(&connection) else {
             return;
         };
+        let revision = context.revision();
         let (message, reset) = match first {
             FirstMessage::Cancelled => return,
             FirstMessage::Received(message) => (message, false),
-            FirstMessage::Reset(code) => (Message::RequestError(reset_rejection(code)), true),
+            FirstMessage::Reset(code) => {
+                (Message::RequestError(reset_rejection(revision, code)), true)
+            }
             FirstMessage::Closed => {
                 Self::end_unanswered(&context, request_id).await;
                 return;
@@ -279,7 +283,7 @@ impl OutgoingRequestTask {
                     room_for_event(&connection),
                 ) => received,
                 answer = update_answers.next() => {
-                    send_update_answer(&sender, answer).await;
+                    send_update_answer(revision, &sender, answer).await;
                     continue;
                 }
             };
@@ -566,6 +570,7 @@ impl OutgoingRequestTask {
             stream
                 .sender
                 .reset(error_codes::stream_reset_code_to_wire(
+                    scope.revision(),
                     DataStreamResetCode::GoingAway,
                 ))
                 .await

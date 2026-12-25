@@ -4,6 +4,7 @@ use bytes::{Buf, BufMut, Bytes, BytesMut};
 use tokio_util::codec::Decoder;
 
 use super::{
+    Revision,
     codec::{
         DecodeError, get_declared_length, get_key_value_pairs, get_length_prefixed, get_u8,
         get_vi64, put_key_value_pairs, put_vi64,
@@ -30,7 +31,7 @@ use crate::modules::moqt::{
         },
     },
     runtime::dispatch::incoming_object::IncomingDatagram,
-    version::{self, IncomingStream, Version},
+    version::{self, IncomingStream},
 };
 use crate::modules::transport::transport_connection::BoxedReceiveStream;
 
@@ -298,12 +299,20 @@ impl SubgroupDecoder {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct StreamDecoder {
+    revision: Revision,
     state: DecoderState,
 }
 
 impl StreamDecoder {
+    pub(crate) fn new(revision: Revision) -> Self {
+        Self {
+            revision,
+            state: DecoderState::Start,
+        }
+    }
+
     fn parse(&mut self, buf: &mut &[u8]) -> Result<StreamFrame, DecodeError> {
         match self.state {
             DecoderState::Start => {
@@ -329,7 +338,9 @@ impl StreamDecoder {
                 Ok(StreamFrame::SubgroupHeader(header))
             }
             DecoderState::Subgroup(_) => unreachable!("decode reads subgroup objects itself"),
-            DecoderState::Fetch => Ok(StreamFrame::FetchField(get_fetch_field(buf)?)),
+            DecoderState::Fetch => Ok(StreamFrame::FetchField(match self.revision {
+                Revision::Draft18 => get_fetch_field(buf)?,
+            })),
         }
     }
 }
@@ -435,14 +446,16 @@ struct PriorObject {
 
 #[derive(Debug)]
 pub(crate) struct FetchState {
+    revision: Revision,
     group_order: GroupOrder,
     location: Option<Location>,
     object: Option<PriorObject>,
 }
 
 impl FetchState {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(revision: Revision) -> Self {
         Self {
+            revision,
             group_order: GroupOrder::Ascending,
             location: None,
             object: None,
@@ -565,15 +578,17 @@ fn violation(error: DecodeError) -> StreamReceiveError {
 }
 
 pub(crate) async fn accept_uni_stream(
+    revision: Revision,
     stream: BoxedReceiveStream,
 ) -> Result<Option<IncomingStream>, StreamReceiveError> {
-    let mut stream = UniStreamReceiver::new(stream, StreamDecoder::default());
+    let mut stream = UniStreamReceiver::new(stream, StreamDecoder::new(revision));
     match stream.receive().await? {
         None | Some(StreamFrame::Padding) => Ok(None),
         Some(StreamFrame::SubgroupHeader(header)) => {
             Ok(Some(IncomingStream::Subgroup(StreamDataReceiver::new(
                 header.track_alias,
                 version::SubgroupReader::Draft18(SubgroupReader {
+                    revision,
                     stream,
                     state: SubgroupState::new(header),
                     streaming_payload_len: 0,
@@ -585,7 +600,7 @@ pub(crate) async fn accept_uni_stream(
                 request_id,
                 version::FetchReader::Draft18(FetchReader {
                     stream,
-                    state: FetchState::new(),
+                    state: FetchState::new(revision),
                 }),
             ))))
         }
@@ -602,12 +617,17 @@ pub(crate) async fn accept_uni_stream(
 
 #[derive(Debug)]
 pub(crate) struct SubgroupReader {
+    revision: Revision,
     stream: UniStreamReceiver,
     state: SubgroupState,
     streaming_payload_len: usize,
 }
 
 impl SubgroupReader {
+    pub(crate) fn revision(&self) -> Revision {
+        self.revision
+    }
+
     pub(crate) fn group_id(&self) -> u64 {
         self.state.header.group_id
     }
@@ -678,6 +698,10 @@ pub(crate) struct FetchReader {
 }
 
 impl FetchReader {
+    pub(crate) fn revision(&self) -> Revision {
+        self.state.revision
+    }
+
     pub(crate) fn stop(&mut self, error_code: u64) {
         self.stream.stop(error_code);
     }
@@ -702,16 +726,22 @@ impl FetchReader {
 }
 
 pub(crate) struct SubgroupEncoder {
+    revision: Revision,
     track_alias: u64,
     prev_object_id: Option<u64>,
 }
 
 impl SubgroupEncoder {
-    pub(crate) fn new(track_alias: u64) -> Self {
+    pub(crate) fn new(revision: Revision, track_alias: u64) -> Self {
         Self {
+            revision,
             track_alias,
             prev_object_id: None,
         }
+    }
+
+    pub(crate) fn revision(&self) -> Revision {
+        self.revision
     }
 
     pub(crate) fn header(&mut self, start: SubgroupStart) -> BytesMut {
@@ -799,6 +829,7 @@ pub(crate) fn encode_datagram(track_alias: u64, object: &Object) -> anyhow::Resu
 }
 
 pub(crate) fn decode_datagram(
+    revision: Revision,
     data: &mut impl Buf,
 ) -> Result<Option<(u64, IncomingDatagram)>, DecodeError> {
     let datagram_type = get_vi64(data)?;
@@ -864,7 +895,7 @@ pub(crate) fn decode_datagram(
                 ends_group: datagram_type & DATAGRAM_END_OF_GROUP != 0,
             },
             inherits_priority,
-            version: Version::Draft18,
+            version: revision.version(),
         },
     )))
 }
@@ -876,18 +907,28 @@ pub(crate) fn encode_fetch_header(request_id: u64) -> BytesMut {
     buf
 }
 
-#[derive(Default)]
 pub(crate) struct FetchEncoder {
+    revision: Revision,
     location: Option<Location>,
     object: Option<PriorObject>,
 }
 
 impl FetchEncoder {
+    pub(crate) fn new(revision: Revision) -> Self {
+        Self {
+            revision,
+            location: None,
+            object: None,
+        }
+    }
+
     pub(crate) fn end_of_unknown_range(&mut self, last: Location) -> Option<BytesMut> {
         let group_id_delta = match self.location {
             None => last.group_id,
-            Some(prior) if prior.group_id == last.group_id => return None,
-            Some(prior) => last.group_id.abs_diff(prior.group_id) - 1,
+            Some(prior) => match self.revision {
+                Revision::Draft18 if prior.group_id == last.group_id => return None,
+                Revision::Draft18 => last.group_id.abs_diff(prior.group_id) - 1,
+            },
         };
         let mut buf = BytesMut::new();
         put_vi64(&mut buf, END_OF_UNKNOWN_RANGE);
@@ -979,8 +1020,8 @@ mod tests {
     use tokio_util::codec::Decoder;
 
     use super::{
-        Fetch, FetchEncoder, FetchState, PADDING_STREAM, StreamDecoder, StreamFrame, SubgroupState,
-        decode_datagram, encode_datagram, encode_fetch_header, get_fetch_field,
+        Fetch, FetchEncoder, FetchState, PADDING_STREAM, Revision, StreamDecoder, StreamFrame,
+        SubgroupState, decode_datagram, encode_datagram, encode_fetch_header, get_fetch_field,
     };
     use crate::modules::moqt::{
         control_plane::{
@@ -1014,7 +1055,7 @@ mod tests {
 
                 // Act / Assert: `decode_stream` panics when the frames
                 // outnumber the bytes
-                decode_stream(StreamDecoder::default(), &bytes);
+                decode_stream(StreamDecoder::new(Revision::Draft18), &bytes);
             }
         }
     }
@@ -1044,7 +1085,7 @@ mod tests {
     }
 
     fn frames(mut buf: BytesMut) -> Vec<StreamFrame> {
-        let mut decoder = StreamDecoder::default();
+        let mut decoder = StreamDecoder::new(Revision::Draft18);
         let mut frames = Vec::new();
         while let Some(frame) = decoder.decode(&mut buf).unwrap() {
             frames.push(frame);
@@ -1141,14 +1182,17 @@ mod tests {
             })
             .unwrap();
         let subgroup_object = subgroup_encoder.object(&sent).unwrap();
-        let fetch_object = FetchEncoder::default().object(&sent).unwrap().unwrap();
+        let fetch_object = FetchEncoder::new(Revision::Draft18)
+            .object(&sent)
+            .unwrap()
+            .unwrap();
         for (header, field) in [
             (subgroup_header, subgroup_object),
             (encode_fetch_header(6), fetch_object),
         ] {
             let cut = field.len() - payload.len() - 1;
             assert_eq!(field[cut - 1..cut + 1], [0x81, 0x2c]);
-            let mut decoder = StreamDecoder::default();
+            let mut decoder = StreamDecoder::new(Revision::Draft18);
             let mut buf = header;
             decoder.decode(&mut buf).unwrap().expect("the header");
             buf.extend_from_slice(&field[..cut]);
@@ -1184,7 +1228,7 @@ mod tests {
             .unwrap();
         let head_len = object.len() - b"keyframe".len();
         stream.extend_from_slice(&object[..head_len + 2]);
-        let mut decoder = StreamDecoder::default();
+        let mut decoder = StreamDecoder::new(Revision::Draft18);
 
         // Act
         let mut first = Vec::new();
@@ -1234,7 +1278,7 @@ mod tests {
                 .object_head(&object(3, 0, subgroup(0), b""), 8)
                 .unwrap(),
         );
-        let mut decoder = StreamDecoder::default();
+        let mut decoder = StreamDecoder::new(Revision::Draft18);
         decoder.decode(&mut stream).unwrap();
         decoder.decode(&mut stream).unwrap();
 
@@ -1255,7 +1299,9 @@ mod tests {
 
             // Act / Assert
             assert!(
-                StreamDecoder::default().decode(&mut buf).is_err(),
+                StreamDecoder::new(Revision::Draft18)
+                    .decode(&mut buf)
+                    .is_err(),
                 "{stream_type:#x}"
             );
         }
@@ -1336,7 +1382,7 @@ mod tests {
             // Arrange: nothing follows the length, so only the limit can end the decode with an error
             let mut buf = BytesMut::from(before_length);
             put_vi64(&mut buf, MAX_WIRE_DECLARED_LENGTH + 1);
-            let mut decoder = StreamDecoder::default();
+            let mut decoder = StreamDecoder::new(Revision::Draft18);
             decoder.decode(&mut buf).unwrap();
 
             // Act
@@ -1355,7 +1401,9 @@ mod tests {
         buf.extend_from_slice(&[0; 64]);
 
         // Act
-        let frame = StreamDecoder::default().decode(&mut buf).unwrap();
+        let frame = StreamDecoder::new(Revision::Draft18)
+            .decode(&mut buf)
+            .unwrap();
 
         // Assert
         assert_eq!(frame, Some(StreamFrame::Padding));
@@ -1381,7 +1429,7 @@ mod tests {
         for sent in [ending, status, with_property, empty_with_property] {
             // Act
             let mut encoded = encode_datagram(11, &sent).unwrap().freeze();
-            let decoded = decode_datagram(&mut encoded).unwrap();
+            let decoded = decode_datagram(Revision::Draft18, &mut encoded).unwrap();
 
             // Assert: an encoded datagram always states its priority
             assert_eq!(
@@ -1389,7 +1437,10 @@ mod tests {
                 Some((11, IncomingDatagram::new(sent, Version::Draft18)))
             );
         }
-        assert_eq!(decode_datagram(&mut padding.freeze()), Ok(None));
+        assert_eq!(
+            decode_datagram(Revision::Draft18, &mut padding.freeze()),
+            Ok(None)
+        );
     }
 
     #[test]
@@ -1439,7 +1490,7 @@ mod tests {
             // Act / Assert
             assert!(
                 matches!(
-                    decode_datagram(&mut buf.freeze()),
+                    decode_datagram(Revision::Draft18, &mut buf.freeze()),
                     Err(DecodeError::Violation { .. })
                 ),
                 "{datagram_type:#x}"
@@ -1448,7 +1499,7 @@ mod tests {
     }
 
     fn fetch_round_trip(objects: &[Object], group_order: GroupOrder) -> Vec<Object> {
-        let mut encoder = FetchEncoder::default();
+        let mut encoder = FetchEncoder::new(Revision::Draft18);
         let mut stream = encode_fetch_header(6);
         for object in objects {
             stream.extend_from_slice(&encoder.object(object).unwrap().unwrap());
@@ -1458,7 +1509,7 @@ mod tests {
             frames.next(),
             Some(StreamFrame::FetchHeader { request_id: 6 })
         );
-        let mut state = FetchState::new();
+        let mut state = FetchState::new(Revision::Draft18);
         state.group_order = group_order;
         frames
             .map(|frame| match frame {
@@ -1504,7 +1555,7 @@ mod tests {
             ),
         ] {
             // Arrange
-            let mut encoder = FetchEncoder::default();
+            let mut encoder = FetchEncoder::new(Revision::Draft18);
             let mut stream = encode_fetch_header(6);
             for item in &items {
                 let bytes = match item {
@@ -1514,7 +1565,7 @@ mod tests {
                 };
                 stream.extend_from_slice(&bytes.unwrap());
             }
-            let mut state = FetchState::new();
+            let mut state = FetchState::new(Revision::Draft18);
             state.group_order = group_order;
 
             // Act
@@ -1551,7 +1602,7 @@ mod tests {
             ),
         ] {
             // Arrange
-            let mut encoder = FetchEncoder::default();
+            let mut encoder = FetchEncoder::new(Revision::Draft18);
             encoder.object(&prior).unwrap();
 
             // Act
@@ -1566,7 +1617,7 @@ mod tests {
     #[test]
     fn an_end_of_unknown_range_in_the_group_of_the_prior_object_cannot_be_encoded() {
         // Arrange
-        let mut encoder = FetchEncoder::default();
+        let mut encoder = FetchEncoder::new(Revision::Draft18);
         encoder.object(&object(1, 0, subgroup(0), b"a")).unwrap();
 
         // Act
@@ -1619,7 +1670,7 @@ mod tests {
                 object(2, object_id as u64, subgroup(subgroup_id), b"x")
             })
             .collect();
-        let mut encoder = FetchEncoder::default();
+        let mut encoder = FetchEncoder::new(Revision::Draft18);
 
         // Act
         let modes: Vec<u8> = objects
@@ -1638,7 +1689,12 @@ mod tests {
         end_of_group.status = ObjectStatus::EndOfGroup;
 
         // Act / Assert
-        assert_eq!(FetchEncoder::default().object(&end_of_group).unwrap(), None);
+        assert_eq!(
+            FetchEncoder::new(Revision::Draft18)
+                .object(&end_of_group)
+                .unwrap(),
+            None
+        );
     }
 
     #[test]
@@ -1647,7 +1703,7 @@ mod tests {
         // Unknown Range up to {3,4}, then the next object as "prior + 1"
         let mut stream = encode_fetch_header(6);
         stream.extend_from_slice(
-            &FetchEncoder::default()
+            &FetchEncoder::new(Revision::Draft18)
                 .object(&object(1, 0, subgroup(0), b"a"))
                 .unwrap()
                 .unwrap(),
@@ -1660,7 +1716,7 @@ mod tests {
         put_vi64(&mut stream, 0x00);
         put_vi64(&mut stream, 1);
         stream.extend_from_slice(b"b");
-        let mut state = FetchState::new();
+        let mut state = FetchState::new(Revision::Draft18);
 
         // Act
         let fetched: Vec<Fetch> = frames(stream)
@@ -1703,12 +1759,13 @@ mod tests {
 
         // Act / Assert
         assert!(matches!(
-            FetchState::new().object(field),
+            FetchState::new(Revision::Draft18).object(field),
             Err(DecodeError::Violation { .. })
         ));
     }
 
     mod properties {
+        use crate::modules::moqt::version::draft18::Revision;
         use bytes::BytesMut;
         use proptest::prelude::*;
 
@@ -1767,7 +1824,7 @@ mod tests {
                 }
 
                 // Act
-                let frames = decode_in_chunks(StreamDecoder::default(), &stream, &cuts);
+                let frames = decode_in_chunks(StreamDecoder::new(Revision::Draft18), &stream, &cuts);
 
                 // Assert
                 prop_assert_eq!(subgroup_objects(frames), (Some(start), objects));
@@ -1779,18 +1836,18 @@ mod tests {
                 cuts in cuts(),
             ) {
                 // Arrange
-                let mut encoder = FetchEncoder::default();
+                let mut encoder = FetchEncoder::new(Revision::Draft18);
                 let mut stream = encode_fetch_header(6);
                 for object in &objects {
                     stream.extend_from_slice(&encoder.object(object).unwrap().unwrap());
                 }
 
                 // Act
-                let mut frames = decode_in_chunks(StreamDecoder::default(), &stream, &cuts).into_iter();
+                let mut frames = decode_in_chunks(StreamDecoder::new(Revision::Draft18), &stream, &cuts).into_iter();
 
                 // Assert
                 prop_assert_eq!(frames.next(), Some(StreamFrame::FetchHeader { request_id: 6 }));
-                let mut state = FetchState::new();
+                let mut state = FetchState::new(Revision::Draft18);
                 state.group_order = group_order;
                 let decoded: Vec<Object> = frames
                     .map(|frame| match frame {

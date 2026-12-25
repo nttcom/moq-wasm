@@ -1,7 +1,7 @@
 use futures::{StreamExt, stream::FuturesOrdered};
 use tokio::sync::oneshot;
 
-use super::emit;
+use super::{super::Revision, emit};
 use crate::modules::moqt::names::TrackNamespace;
 use crate::{
     SessionEvent,
@@ -120,12 +120,20 @@ pub(super) async fn namespace_prefix_answer(
     }
 }
 
-pub(super) async fn send_update_answer(sender: &StreamSender, answer: Option<Option<Location>>) {
+pub(super) async fn send_update_answer(
+    revision: Revision,
+    sender: &StreamSender,
+    answer: Option<Option<Location>>,
+) {
     let message = match answer {
-        Some(largest) => messages::encode_request_update_ok(largest),
+        Some(largest) => messages::encode_request_update_ok(revision, largest),
         None => {
             tracing::warn!("REQUEST_UPDATE not answered in time; answering REQUEST_ERROR");
-            messages::encode_request_error(RequestErrorCode::Timeout, "update not answered in time")
+            messages::encode_request_error(
+                revision,
+                RequestErrorCode::Timeout,
+                "update not answered in time",
+            )
         }
     };
     if let Ok(message) = message
@@ -287,6 +295,7 @@ mod tests {
     }
 
     mod properties {
+        use crate::modules::moqt::version::draft18::Revision;
         use bytes::BytesMut;
         use proptest::{collection::vec, prelude::*};
 
@@ -304,8 +313,8 @@ mod tests {
         use crate::modules::test_support::object_strategies::vi64;
 
         fn decode_parameters(mut framed: BytesMut) -> (u64, Vec<Parameter>) {
-            let (message_type, payload) = take_message(&mut framed).unwrap();
-            match decode_message(message_type, payload) {
+            let (message_type, payload) = take_message(Revision::Draft18, &mut framed).unwrap();
+            match decode_message(Revision::Draft18, message_type, payload) {
                 Ok(Message::RequestUpdate(update)) => (update.request_id, update.parameters),
                 decoded => panic!("decoded {decoded:?}"),
             }
@@ -344,7 +353,7 @@ mod tests {
 
                 for update in updates {
                     // Act
-                    let encoded = encode_request_update(update.request_id, &update);
+                    let encoded = encode_request_update(Revision::Draft18, update.request_id, &update);
 
                     // Assert: a parameter a REQUEST_UPDATE omits keeps its value (§10.9), and NEW_GROUP_REQUEST goes in its own update
                     prop_assert_eq!(encoded.is_err(), unsendable(&update));

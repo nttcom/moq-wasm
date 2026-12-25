@@ -62,7 +62,7 @@ impl ControlChannel {
         request_id: RequestId,
     ) -> Result<(), TransportSendError> {
         let _namespace_writes = self.namespace_writes.lock().await;
-        let message = messages::encode_empty_request_ok();
+        let message = messages::encode_empty_request_ok(self.revision);
         self.send_on_incoming(request_id, message, false).await?;
         let held = self
             .requests()
@@ -77,6 +77,7 @@ impl ControlChannel {
                 continue;
             };
             let message = messages::encode_namespace(
+                self.revision,
                 messages::NAMESPACE,
                 &namespace.fields_from(prefix.fields().len()),
             )
@@ -121,9 +122,12 @@ impl ControlChannel {
             held_namespaces.insert(namespace.clone());
             return Ok(Some(accepted));
         }
-        let message =
-            messages::encode_namespace(messages::NAMESPACE, &namespace.fields_from(prefix_len))
-                .map_err(|_| RequestFailure::ProtocolViolation("namespace could not be encoded"))?;
+        let message = messages::encode_namespace(
+            self.revision,
+            messages::NAMESPACE,
+            &namespace.fields_from(prefix_len),
+        )
+        .map_err(|_| RequestFailure::ProtocolViolation("namespace could not be encoded"))?;
         stream.sender.send(&message).await?;
         #[cfg(test)]
         self.namespace_advertise_steps
@@ -151,7 +155,7 @@ impl ControlChannel {
                 *subscription != request_id || moved.namespace_prefix_of(namespace).is_some()
             });
         }
-        if let Ok(message) = messages::encode_empty_request_ok()
+        if let Ok(message) = messages::encode_empty_request_ok(self.revision)
             && let Err(error) = sender.send(&message).await
         {
             tracing::debug!(%error, "could not answer REQUEST_UPDATE");

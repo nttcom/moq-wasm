@@ -1,10 +1,10 @@
 use super::{
-    ControlChannel,
+    ControlChannel, Revision,
     message_stream::{MessageDecoder, MessageReceiver},
     messages::{Message, SetupMessage, encode_setup},
 };
 use crate::modules::moqt::version::{
-    IMPLEMENTATION, Version,
+    IMPLEMENTATION,
     setup_uri::{check_client_setup, check_server_setup},
 };
 use crate::modules::{
@@ -43,32 +43,43 @@ fn client_setup(target: &ConnectTarget, authorization_token: Option<&str>) -> Se
 }
 
 pub(crate) async fn connect(
+    revision: Revision,
     transport_connection: &BoxedConnection,
     authorization_token: Option<&str>,
     target: &ConnectTarget,
 ) -> anyhow::Result<(ControlChannel, MessageReceiver)> {
     let control = StreamSender::new(transport_connection.open_uni().await?);
     control
-        .send(&encode_setup(&client_setup(target, authorization_token))?)
+        .send(&encode_setup(
+            revision,
+            &client_setup(target, authorization_token),
+        )?)
         .await?;
-    let mut peer = MessageReceiver::new(transport_connection.accept_uni().await?, MessageDecoder);
+    let mut peer = MessageReceiver::new(
+        transport_connection.accept_uni().await?,
+        MessageDecoder(revision),
+    );
     let setup = receive_setup(&mut peer).await?;
     tracing::debug!(?setup.implementation, "Received SETUP");
     if let Err(violation) = check_server_setup(setup.authority.as_deref(), setup.path.as_deref()) {
         return Err(violation
-            .close(transport_connection, Version::Draft18)
+            .close(transport_connection, revision.version())
             .await);
     }
     Ok((
-        ControlChannel::new(control, 0, setup.declares_trace_context),
+        ControlChannel::new(revision, control, 0, setup.declares_trace_context),
         peer,
     ))
 }
 
 pub(crate) async fn accept(
+    revision: Revision,
     transport_connection: &BoxedConnection,
 ) -> anyhow::Result<ServerHandshake> {
-    let mut peer = MessageReceiver::new(transport_connection.accept_uni().await?, MessageDecoder);
+    let mut peer = MessageReceiver::new(
+        transport_connection.accept_uni().await?,
+        MessageDecoder(revision),
+    );
     let client_setup = receive_setup(&mut peer).await?;
     tracing::debug!(?client_setup.implementation, "Received SETUP");
     if let Err(violation) = check_client_setup(
@@ -77,18 +88,27 @@ pub(crate) async fn accept(
         client_setup.path.as_deref(),
     ) {
         return Err(violation
-            .close(transport_connection, Version::Draft18)
+            .close(transport_connection, revision.version())
             .await);
     }
-    Ok(ServerHandshake { client_setup, peer })
+    Ok(ServerHandshake {
+        revision,
+        client_setup,
+        peer,
+    })
 }
 
 pub(crate) struct ServerHandshake {
+    revision: Revision,
     pub(crate) client_setup: SetupMessage,
     peer: MessageReceiver,
 }
 
 impl ServerHandshake {
+    pub(crate) fn revision(&self) -> Revision {
+        self.revision
+    }
+
     pub(crate) async fn accept(
         self,
         transport_connection: &BoxedConnection,
@@ -99,9 +119,14 @@ impl ServerHandshake {
             declares_trace_context: server_declares_trace_context(),
             ..SetupMessage::default()
         };
-        control.send(&encode_setup(&setup)?).await?;
+        control.send(&encode_setup(self.revision, &setup)?).await?;
         Ok((
-            ControlChannel::new(control, 1, self.client_setup.declares_trace_context),
+            ControlChannel::new(
+                self.revision,
+                control,
+                1,
+                self.client_setup.declares_trace_context,
+            ),
             self.peer,
         ))
     }
@@ -110,6 +135,7 @@ impl ServerHandshake {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::modules::moqt::version::Version;
     use crate::modules::test_support::{connect_transports_for, within};
 
     #[test]
@@ -152,8 +178,11 @@ mod tests {
             path: path.map(str::to_string),
             ..SetupMessage::default()
         };
-        control.send(&encode_setup(&setup).unwrap()).await.unwrap();
-        let error = within(accept(&server))
+        control
+            .send(&encode_setup(Revision::Draft18, &setup).unwrap())
+            .await
+            .unwrap();
+        let error = within(accept(Revision::Draft18, &server))
             .await
             .err()
             .expect("the server accepted the SETUP");
@@ -189,20 +218,31 @@ mod tests {
                 .await;
         let target = ConnectTarget::parse("moqt://localhost").unwrap();
         let server_task = async {
-            let mut peer = MessageReceiver::new(server.accept_uni().await.unwrap(), MessageDecoder);
+            let mut peer = MessageReceiver::new(
+                server.accept_uni().await.unwrap(),
+                MessageDecoder(Revision::Draft18),
+            );
             receive_setup(&mut peer).await.unwrap();
             let control = StreamSender::new(server.open_uni().await.unwrap());
             let setup = SetupMessage {
                 authority: Some("localhost".to_string()),
                 ..SetupMessage::default()
             };
-            control.send(&encode_setup(&setup).unwrap()).await.unwrap();
+            control
+                .send(&encode_setup(Revision::Draft18, &setup).unwrap())
+                .await
+                .unwrap();
             server.closed().await.code
         };
 
         // Act
-        let (connected, code) =
-            within(async { tokio::join!(connect(&client, None, &target), server_task) }).await;
+        let (connected, code) = within(async {
+            tokio::join!(
+                connect(Revision::Draft18, &client, None, &target),
+                server_task
+            )
+        })
+        .await;
 
         // Assert: INVALID_AUTHORITY (0x19)
         assert!(connected.is_err());
