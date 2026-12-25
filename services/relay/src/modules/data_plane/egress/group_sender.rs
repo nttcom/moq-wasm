@@ -620,8 +620,25 @@ impl GroupSender {
         let mut sender: Option<Box<dyn DataSender>> = None;
         let mut stream_priority: Option<moqt::object::StreamPriority> = None;
         let mut last_deadline: Option<Instant> = None;
+        // Every object from the reader's start, or from where it last resumed,
+        // up to here was sent.
+        let mut given_until = task.object_id;
         loop {
             let next = task.source.next(sent.unsent, stream_priority).await;
+            let next = match next {
+                // `given_until` stops at the first object the reader missed.
+                SubgroupNext::Cache(NextObject::Aborted)
+                    if given_until == sent.unsent
+                        && task.source.cache.reached_fin(
+                            task.source.key,
+                            task.source.generation,
+                            given_until,
+                        ) =>
+                {
+                    SubgroupNext::Cache(NextObject::Finished)
+                }
+                next => next,
+            };
             let (next, (object_id, publisher_priority), deadline) = match next {
                 SubgroupNext::Cache(NextObject::Object(object)) => {
                     let first = &object.object;
@@ -705,7 +722,10 @@ impl GroupSender {
                     )
                     .await;
                     match task.source.held(sent.unsent).await {
-                        Some(object_id) => sent.unsent = object_id,
+                        Some(object_id) => {
+                            sent.unsent = object_id;
+                            given_until = object_id;
+                        }
                         None => {
                             sent.end_reason = "not_resumed";
                             return sent;
@@ -804,6 +824,9 @@ impl GroupSender {
                     task.delivery_stats
                         .record_object_sent(payload_len, received_at);
                     sent.object_count += 1;
+                    if given_until == ObjectCursor::At(object_id) {
+                        given_until = ObjectCursor::after(object_id);
+                    }
                 }
                 Some(Err(ObjectSendFailure::SendFailed(error))) => {
                     if let Some(end_reason) =

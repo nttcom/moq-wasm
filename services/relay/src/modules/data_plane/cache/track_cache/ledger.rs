@@ -73,6 +73,10 @@ pub(super) struct Ledger {
     pub(super) live_groups: HashMap<u64, LiveGroup>,
     pub(super) aborted_subgroups: BTreeSet<SubgroupKey>,
     pub(super) finished_subgroups: BTreeSet<SubgroupKey>,
+    /// For a subgroup whose latest run had a stream end with a FIN after
+    /// joining past the earliest object seen: the lowest first Object ID of
+    /// such a stream. The run is aborted, yet complete from that object on.
+    pub(super) fin_first_object_ids: BTreeMap<SubgroupKey, u64>,
     /// Inclusive ranges of IDs ever evicted per stream run. A refill bounds
     /// the reader's search, so it need not split a range.
     evicted_ranges: BTreeMap<(SubgroupKey, usize), BTreeMap<u64, u64>>,
@@ -170,6 +174,9 @@ impl Ledger {
                     .for_each(drop);
                 self.finished_subgroups
                     .extract_if(keys.clone(), |_| true)
+                    .for_each(drop);
+                self.fin_first_object_ids
+                    .extract_if(keys.clone(), |_, _| true)
                     .for_each(drop);
                 let run_keys = (*keys.start(), 0)..=(*keys.end(), usize::MAX);
                 self.evicted_ranges
@@ -316,6 +323,7 @@ impl Ledger {
         if self.is_open(key) || !self.aborted_subgroups.remove(&key) {
             return;
         }
+        self.fin_first_object_ids.remove(&key);
         let after_cached_objects = self
             .group_objects(key.group_id(), ObjectCursor::At(0))
             .rev()

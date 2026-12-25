@@ -888,17 +888,22 @@ impl ControlChannel {
         }
     }
 
-    pub(crate) fn reserve_sent_track(&self, request: SubscriptionRequest, track: FullTrackName) {
+    pub(crate) fn reserve_sent_track(
+        &self,
+        logical_id: RequestId,
+        request: SubscriptionRequest,
+        track: FullTrackName,
+    ) {
         match self {
-            Self::Draft14(channel) => channel.reserve_sent_track(request, track),
-            Self::Draft18(channel) => channel.reserve_sent_track(request, track),
+            Self::Draft14(channel) => channel.reserve_sent_track(logical_id, request, track),
+            Self::Draft18(channel) => channel.reserve_sent_track(logical_id, request, track),
         }
     }
 
-    pub(crate) fn release_sent_track(&self, request: SubscriptionRequest, track: &FullTrackName) {
+    pub(crate) fn release_sent_track(&self, logical_id: RequestId) {
         match self {
-            Self::Draft14(channel) => channel.release_sent_track(request, track),
-            Self::Draft18(channel) => channel.release_sent_track(request, track),
+            Self::Draft14(channel) => channel.release_sent_track(logical_id),
+            Self::Draft18(channel) => channel.release_sent_track(logical_id),
         }
     }
 
@@ -1245,6 +1250,15 @@ enum DraftPendingResponse {
 impl PendingResponse {
     pub(crate) fn sent_at(&self) -> Duration {
         self.sent_at
+    }
+
+    /// Abandoning this request does not count towards the unanswered requests
+    /// draft-14 closes the session over; the caller bounds their number.
+    pub(crate) fn uncounted(mut self) -> Self {
+        if let DraftPendingResponse::Draft14(pending) = self.draft {
+            self.draft = DraftPendingResponse::Draft14(pending.uncounted());
+        }
+        self
     }
 
     pub(crate) async fn response(self) -> Result<ReceivedResponse, RequestFailure> {

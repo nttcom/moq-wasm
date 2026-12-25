@@ -72,6 +72,14 @@ impl UpstreamSubgroupStream {
         self.send_payload(gap, ordered_payload(index));
     }
 
+    /// Sends the objects with these ascending IDs.
+    pub(crate) fn objects(&self, object_ids: &[u64]) {
+        for &object_id in object_ids {
+            let next = self.start.lock().unwrap().map_or(0, |(_, next)| next);
+            self.object_with_gap(object_id - next, object_id as usize);
+        }
+    }
+
     pub(crate) fn object_with_payload(&self, payload: bytes::Bytes) {
         self.send_payload(0, payload);
     }
