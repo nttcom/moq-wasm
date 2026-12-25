@@ -38,6 +38,10 @@ const CREATE_STREAM: &[u8] = b"\x02\x00\x0ccreateStream";
 /// at a time, so this leaves hundreds of restarts and caps the entries at under
 /// 100 KB.
 const MAX_CREATE_STREAMS: usize = 1024;
+/// The chunk streams of a connection. This guard and `rml_rtmp` keep the last
+/// header of each until the connection ends, and a peer can name 65,598 of
+/// them. Encoders use fewer than 10.
+const MAX_CHUNK_STREAMS: usize = 64;
 
 /// The header fields a chunk stream keeps for its later, shorter headers.
 #[derive(Clone, Copy, Default)]
@@ -137,8 +141,8 @@ impl ChunkGuard {
     /// Fails on a message that starts before the previous one is complete
     /// (`ChunkDeserializer` has one payload buffer for all chunk streams), on
     /// an over-long or possibly over-nested message, on an unusable chunk
-    /// size, and on too many `createStream` commands. The connection must end
-    /// then.
+    /// size, and on too many chunk streams or `createStream` commands. The
+    /// connection must end then.
     fn check(&mut self, mut bytes: &[u8], publishing: bool) -> Result<()> {
         while let Some((&byte, rest)) = bytes.split_first() {
             if self.chunk_remaining == 0 {
@@ -193,6 +197,10 @@ impl ChunkGuard {
         }
         self.header.clear();
         self.chunk_streams.insert(chunk_stream_id, stream);
+        ensure!(
+            self.chunk_streams.len() <= MAX_CHUNK_STREAMS,
+            "RTMP client uses more than {MAX_CHUNK_STREAMS} chunk streams"
+        );
         self.start_chunk(format, chunk_stream_id, stream, publishing)
     }
 
@@ -390,6 +398,23 @@ mod tests {
         for format in 1..=3 {
             assert!(verdict(&chunk(format, 3, AUDIO, 1, &[0]), false).is_err());
         }
+    }
+
+    #[test]
+    fn a_connection_that_uses_too_many_chunk_streams_is_refused() {
+        // Arrange: one empty message on each of the most chunk streams
+        let empty = |id: usize| {
+            let mut bytes = chunk(0, 0, AMF0_COMMAND, 0, &[]);
+            bytes.insert(1, u8::try_from(id).unwrap());
+            bytes
+        };
+        let most: Vec<u8> = (0..MAX_CHUNK_STREAMS).flat_map(empty).collect();
+        let again = [most.clone(), empty(0)].concat();
+        let one_more = [most.clone(), empty(MAX_CHUNK_STREAMS)].concat();
+
+        // Act / Assert
+        assert!(verdict(&again, false).is_ok());
+        assert!(verdict(&one_more, false).is_err());
     }
 
     #[test]
