@@ -290,6 +290,11 @@ impl RelayServer {
         &self.ctx.cache_store
     }
 
+    #[cfg(test)]
+    pub(crate) fn directory(&self) -> &Arc<InMemoryLocalPubSubDirectory> {
+        &self.ctx.directory
+    }
+
     pub fn spawn_stats_exporter(
         &self,
         relay_id: String,
