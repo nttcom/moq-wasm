@@ -125,7 +125,7 @@ mod tests {
                 "namespace": "anon/room/a",
                 "files": [
                     { "key": key.as_ref(), "capture_origin_us": 1_700_000_000_000_000_u64 },
-                    { "key": "anon/recordings/1/gone.mp4", "capture_origin_us": 1_700_000_001_000_000_u64 },
+                    { "key": store.recording_dir(&recording).join("gone.mp4").as_ref(), "capture_origin_us": 1_700_000_001_000_000_u64 },
                 ],
             }] });
             std::fs::write(
