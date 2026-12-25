@@ -49,6 +49,29 @@ async fn filtered_egress(
     egress
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_filtered_object_does_not_keep_a_joining_streams_fin_from_the_reader() {
+    // Arrange: object 0 is left out, not missed
+    let harness = RelayHarness::new();
+    let mut egress = filtered_egress(&harness, object_ids(1..=9)).await;
+    let mut first_stream = harness.open_upstream_stream();
+    first_stream.header(0);
+    first_stream.objects(&[0, 1]);
+    harness.wait_largest_location(location(0, 1)).await;
+
+    // Act: a stream joining at object 1 ends with a FIN, the first one with a reset
+    let mut joining_stream = harness.open_upstream_stream();
+    joining_stream.header(0);
+    joining_stream.objects(&[1]);
+    joining_stream.fin();
+    joining_stream.wait_reader_end().await;
+    first_stream.reset();
+
+    // Assert
+    let objects = receive_objects_until_close(&mut egress).await;
+    assert_eq!(downstream_object_ids(&objects), vec![1]);
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_subgroup_with_a_filtered_object_ends_with_a_fin_when_it_ends_not_before() {
     // Arrange

@@ -313,6 +313,17 @@ impl TrackCache {
             if finished && !is_stream {
                 open.any_finished = true;
             }
+            if finished
+                && is_stream
+                && !finishes_every_stream
+                && let Some(first) = first_object_id
+            {
+                ledger
+                    .fin_first_object_ids
+                    .entry(key)
+                    .and_modify(|earliest| *earliest = first.min(*earliest))
+                    .or_insert(first);
+            }
             if open.guards > 0 && !finishes_every_stream {
                 return;
             }
@@ -416,6 +427,24 @@ impl TrackCache {
             }
         })
         .await
+    }
+
+    /// Whether a reader that read an aborted run to its end and missed no
+    /// object before `given_until`, its next one, still got all of the
+    /// subgroup from where it started or last resumed: a stream that ended
+    /// with a FIN covers the rest (draft-14 §10.4.3, draft-18 §11.4.3).
+    pub(crate) fn reached_fin(
+        &self,
+        key: SubgroupKey,
+        generation: usize,
+        given_until: ObjectCursor,
+    ) -> bool {
+        let ledger = self.read();
+        ledger.superseded_run_end(key, generation).is_none()
+            && ledger
+                .fin_first_object_ids
+                .get(&key)
+                .is_some_and(|&first| ObjectCursor::At(first) <= given_until)
     }
 
     pub(crate) async fn next_datagram_or_wait(
@@ -1000,6 +1029,25 @@ mod tests {
             reopened_first.unwrap().unwrap().object.location.object_id,
             3
         );
+    }
+
+    #[test]
+    fn a_reader_reaches_the_fin_of_the_earliest_stream_that_finished_in_its_run() {
+        // Arrange: the reopening stream repeats object 0, and two others finish past it
+        let cache = TrackCache::new();
+        insert_aborted_group(&cache, 0, &[0]);
+        let reopened = open_group(&cache, 0, &[0, 1, 2, 3]);
+        open_group(&cache, 0, &[1, 2, 3]).finish();
+        open_group(&cache, 0, &[3]).finish();
+        // Act
+        drop(reopened);
+        // Assert
+        let reached = |generation, until| {
+            cache.reached_fin(stream_key(0), generation, ObjectCursor::At(until))
+        };
+        assert!(reached(1, 1));
+        assert!(!reached(1, 0));
+        assert!(!reached(0, 1), "object 1 belongs to the reopened run");
     }
 
     #[tokio::test]
