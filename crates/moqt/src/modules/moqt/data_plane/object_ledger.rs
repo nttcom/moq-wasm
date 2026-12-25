@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, hash_map::Entry},
+    collections::{BTreeMap, btree_map::Entry},
     hash::{BuildHasher, DefaultHasher, Hasher, RandomState},
 };
 
@@ -18,7 +18,8 @@ use crate::modules::moqt::{
 
 pub(crate) struct ObjectLedger {
     hasher: RandomState,
-    objects: std::sync::Mutex<HashMap<Location, Recorded>>,
+    max_entries: usize,
+    objects: std::sync::Mutex<BTreeMap<Location, Recorded>>,
 }
 
 #[derive(Clone, Copy)]
@@ -26,6 +27,11 @@ struct Recorded {
     subgroup: u64,
     packed: u64,
 }
+
+/// Objects a track's ledger records, about 65 MB. Above it the
+/// smallest Location is forgotten, so a conflicting duplicate of an object
+/// that old is no longer detected.
+const MAX_ENTRIES: usize = 1_000_000;
 
 const PAYLOAD_HASH: u64 = (1 << 51) - 1;
 const PRIORITY_SHIFT: u32 = 51;
@@ -42,8 +48,13 @@ impl std::fmt::Debug for ObjectLedger {
 
 impl ObjectLedger {
     pub(crate) fn new() -> Self {
+        Self::bounded(MAX_ENTRIES)
+    }
+
+    fn bounded(max_entries: usize) -> Self {
         Self {
             hasher: RandomState::new(),
+            max_entries,
             objects: std::sync::Mutex::default(),
         }
     }
@@ -73,6 +84,9 @@ impl ObjectLedger {
         match objects.entry(object.location) {
             Entry::Vacant(slot) => {
                 slot.insert(received);
+                if objects.len() > self.max_entries {
+                    objects.pop_first();
+                }
             }
             Entry::Occupied(mut recorded) => {
                 let recorded = recorded.get_mut();
@@ -268,7 +282,7 @@ mod tests {
     fn a_ledger_entry_takes_32_bytes() {
         // Act
         let entry = std::mem::size_of::<(Location, Recorded)>();
-        // Assert: with hashbrown's control byte and 7/8 load, about 38 B per object
+        // Assert: MAX_ENTRIES states the memory of a full ledger from this size
         assert_eq!(entry, 32);
     }
 
@@ -570,6 +584,33 @@ mod tests {
             ledger.check(&fetched_in(&live, live.location.object_id), DRAFT18_FETCH),
             conflict(&live)
         );
+    }
+
+    #[test]
+    fn a_full_ledger_forgets_its_smallest_location() {
+        // Arrange
+        let ledger = ObjectLedger::bounded(3);
+        let at = |object_id| Object {
+            location: location(0, object_id),
+            ..object_with_extensions()
+        };
+        for object_id in 0..4 {
+            ledger.check(&at(object_id), LIVE).unwrap();
+        }
+        let entries = ledger.objects.lock().unwrap().len();
+        let other = |object_id| Object {
+            payload: Bytes::from_static(b"other"),
+            ..at(object_id)
+        };
+
+        // Act
+        let kept = ledger.check(&other(3), LIVE);
+        let forgotten = ledger.check(&other(0), LIVE);
+
+        // Assert: a conflict is found only for a location still recorded
+        assert_eq!(entries, 3);
+        assert_eq!(kept, conflict(&at(3)));
+        assert_eq!(forgotten, Ok(()));
     }
 
     #[test]
