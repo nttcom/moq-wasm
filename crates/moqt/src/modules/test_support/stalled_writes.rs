@@ -1,10 +1,6 @@
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
-
 use async_trait::async_trait;
 use bytes::BytesMut;
+use tokio::sync::watch;
 
 use super::connection_wrapper::{ConnectionWrapper, SendStreamWrapper};
 use super::{init_test_tracing, within};
@@ -20,28 +16,27 @@ use crate::{
     },
 };
 
-/// A (client, server) pair whose client stops being granted stream credit
-/// once the returned flag is set: its writes then never finish.
+/// A (client, server) pair of which neither side is granted stream credit
+/// while the returned value is true: a write then waits until it is false.
 pub(crate) async fn in_memory_sessions_stalling_writes(
     version: Version,
-) -> (Session, Session, Arc<AtomicBool>) {
+) -> (Session, Session, watch::Sender<bool>) {
     init_test_tracing();
-    let stalled = Arc::new(AtomicBool::new(false));
-    let client_stalled = stalled.clone();
-    let (client, server) = within(in_memory_sessions_wrapping(version, move |inner| {
+    let stalled = watch::Sender::new(false);
+    let stalling = |inner| -> BoxedConnection {
         Box::new(StallingConnection {
             inner,
-            stalled: client_stalled,
+            stalled: stalled.subscribe(),
         })
-    }))
-    .await;
+    };
+    let (client, server) = within(in_memory_sessions_wrapping(version, stalling, stalling)).await;
     (client, server, stalled)
 }
 
 #[derive(Debug)]
 struct StallingConnection {
     inner: BoxedConnection,
-    stalled: Arc<AtomicBool>,
+    stalled: watch::Receiver<bool>,
 }
 
 impl StallingConnection {
@@ -67,12 +62,17 @@ impl ConnectionWrapper for StallingConnection {
     async fn open_uni(&self) -> anyhow::Result<BoxedSendStream> {
         Ok(self.wrap(self.inner.open_uni().await?))
     }
+
+    async fn accept_bi(&self) -> anyhow::Result<(BoxedSendStream, BoxedReceiveStream)> {
+        let (send, receive) = self.inner.accept_bi().await?;
+        Ok((self.wrap(send), receive))
+    }
 }
 
 #[derive(Debug)]
 struct StallingStream {
     inner: BoxedSendStream,
-    stalled: Arc<AtomicBool>,
+    stalled: watch::Receiver<bool>,
 }
 
 #[async_trait]
@@ -82,9 +82,7 @@ impl SendStreamWrapper for StallingStream {
     }
 
     async fn send(&mut self, buffer: &BytesMut) -> Result<(), TransportSendError> {
-        if self.stalled.load(Ordering::SeqCst) {
-            std::future::pending::<()>().await;
-        }
+        let _ = self.stalled.wait_for(|stalled| !stalled).await;
         self.inner.send(buffer).await
     }
 }

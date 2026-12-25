@@ -39,15 +39,17 @@ pub async fn in_memory_draft18_sessions() -> (Session, Session) {
 pub(crate) async fn in_memory_draft18_sessions_wrapping(
     wrap: impl FnOnce(BoxedConnection) -> BoxedConnection,
 ) -> (Session, Session) {
-    in_memory_sessions_wrapping(Version::Draft18, wrap).await
+    in_memory_sessions_wrapping(Version::Draft18, wrap, |transport| transport).await
 }
 
 pub(crate) async fn in_memory_sessions_wrapping(
     version: Version,
-    wrap: impl FnOnce(BoxedConnection) -> BoxedConnection,
+    wrap_client: impl FnOnce(BoxedConnection) -> BoxedConnection,
+    wrap_server: impl FnOnce(BoxedConnection) -> BoxedConnection,
 ) -> (Session, Session) {
     let (client_transport, server_transport) = in_memory_transports(version, |source| source).await;
-    let client_transport = wrap(client_transport);
+    let client_transport = wrap_client(client_transport);
+    let server_transport = wrap_server(server_transport);
     let ((control, control_receiver), server) =
         connect_in_memory(&client_transport, server_transport, version).await;
     let (event_sender, event_receiver) = session_events::channel();

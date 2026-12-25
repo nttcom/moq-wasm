@@ -23,7 +23,7 @@ pub struct StreamSender {
     /// Set by `reset`, which ends the send in progress to take the stream.
     reset_requested: watch::Sender<bool>,
     /// Set on the streams that carry control messages, whose writes have a
-    /// deadline. Data streams wait for credit as long as it takes.
+    /// deadline on a server. Data streams wait for credit as long as it takes.
     control_of: OnceLock<Weak<Connection>>,
 }
 
@@ -40,8 +40,9 @@ impl StreamSender {
         }
     }
 
-    /// Makes this a control message stream of `connection`: a write that does
-    /// not finish within `CONTROL_MESSAGE_RESPONSE_TIMEOUT` closes it.
+    /// Makes this a control message stream of `connection`: on a server, a
+    /// write that does not finish within `CONTROL_MESSAGE_RESPONSE_TIMEOUT`
+    /// closes it. A client waits, as its network may come back.
     pub(crate) fn carry_control_messages_of(&self, connection: Weak<Connection>) {
         let _ = self.control_of.set(connection);
     }
@@ -160,7 +161,10 @@ async fn write(
     reset_requested: watch::Receiver<bool>,
 ) -> Result<(), TransportSendError> {
     let sending = send_unless_reset(stream, bytes, reset_requested);
-    let Some(connection) = control_of.and_then(Weak::upgrade) else {
+    let Some(connection) = control_of
+        .and_then(Weak::upgrade)
+        .filter(|connection| connection.is_server())
+    else {
         return sending.await;
     };
     let closed = |reason: &str| TransportSendError::ConnectionLost {
@@ -206,7 +210,7 @@ impl QueuedMessage {
 
 #[cfg(test)]
 mod tests {
-    use std::{sync::atomic::Ordering, time::Duration};
+    use std::time::Duration;
 
     use bytes::BytesMut;
 
@@ -227,20 +231,22 @@ mod tests {
     };
 
     const LONGER_THAN_THE_DEADLINE: Duration = Duration::from_secs(60);
+    /// Longer than the deadline, shorter than the idle timeout.
+    const OUTAGE: Duration = Duration::from_secs(20);
 
     #[tokio::test(start_paused = true)]
     async fn an_unwritable_control_stream_closes_the_session_and_fails_the_waiting_writer() {
         for version in DRAFTS {
             // Arrange
             let (client, server, stalled) = in_memory_sessions_stalling_writes(version).await;
-            stalled.store(true, Ordering::SeqCst);
+            stalled.send_replace(true);
 
             // Act: the second GOAWAY waits for the stream behind the first
             let (first, second, close) = tokio::time::timeout(LONGER_THAN_THE_DEADLINE, async {
                 tokio::join!(
-                    client.go_away(String::new()),
-                    client.go_away(String::new()),
-                    server.closed(),
+                    server.go_away(String::new()),
+                    server.go_away(String::new()),
+                    client.closed(),
                 )
             })
             .await
@@ -258,14 +264,14 @@ mod tests {
         for version in [Version::Draft14, Version::Draft18] {
             // Arrange
             let (client, server, stalled) = in_memory_sessions_stalling_writes(version).await;
-            stalled.store(true, Ordering::SeqCst);
-            let publisher = client.publisher();
+            stalled.send_replace(true);
+            let publisher = server.publisher();
 
             // Act: draft-18 writes it on a request stream of its own
             let (published, close) = tokio::time::timeout(LONGER_THAN_THE_DEADLINE, async {
                 tokio::join!(
                     publisher.publish_namespace(TrackNamespace::from(["ns"])),
-                    server.closed(),
+                    client.closed(),
                 )
             })
             .await
@@ -274,6 +280,24 @@ mod tests {
             // Assert
             assert!(published.is_err(), "{version:?}");
             assert_eq!(close.code, Some(0x11), "{version:?}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_client_that_cannot_write_for_a_while_keeps_its_session() {
+        for version in DRAFTS {
+            // Arrange
+            let (client, _server, stalled) = in_memory_sessions_stalling_writes(version).await;
+            stalled.send_replace(true);
+            let mut write = std::pin::pin!(client.go_away(String::new()));
+
+            // Act
+            let ended = tokio::time::timeout(OUTAGE, &mut write).await;
+            stalled.send_replace(false);
+
+            // Assert
+            assert!(ended.is_err(), "{version:?}: the write gave up: {ended:?}");
+            assert!(write.await.is_ok(), "{version:?}");
         }
     }
 
