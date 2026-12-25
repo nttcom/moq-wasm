@@ -90,6 +90,24 @@ pub struct RangeFilter {
 }
 
 impl RangeFilter {
+    /// `new` from `(first, last)` pairs; a `None` last has no upper bound, 255
+    /// for a publisher priority.
+    pub fn from_bounds(
+        set_id: u8,
+        target: FilterTarget,
+        bounds: impl IntoIterator<Item = (u64, Option<u64>)>,
+    ) -> Result<Self, RangeFilterError> {
+        let open_end = match target {
+            FilterTarget::PublisherPriority => u64::from(u8::MAX),
+            _ => u64::MAX,
+        };
+        let ranges = bounds
+            .into_iter()
+            .map(|(start, end)| start..=end.unwrap_or(open_end))
+            .collect();
+        Self::new(set_id, target, ranges)
+    }
+
     /// The ranges ascend, and each starts at or after the end of the one
     /// before, as the §8.6 deltas require. A range ending at `u64::MAX` in the
     /// last place is open-ended. A publisher priority range ends at 255 at most

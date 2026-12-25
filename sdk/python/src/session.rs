@@ -108,6 +108,7 @@ fn group_start_options(
                 )));
             }
         },
+        range_filters: Default::default(),
     })
 }
 

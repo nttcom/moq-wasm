@@ -1054,6 +1054,7 @@ fn group_start_options(
             Some("descending") => GroupOrder::Descending,
             Some(other) => return Err(js_error(format!("unknown group order: {other}"))),
         },
+        range_filters: Default::default(),
     })
 }
 

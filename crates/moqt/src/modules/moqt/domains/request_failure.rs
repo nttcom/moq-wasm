@@ -87,12 +87,13 @@ impl RequestFailure {
     }
 
     /// The code the peer rejected the request with, TIMEOUT when no response
-    /// came, and INTERNAL_ERROR for a failure on this side or of the session.
+    /// came, NOT_SUPPORTED for Range Filters the peer does not allow, and INTERNAL_ERROR for a failure on this side or of the session.
     pub fn code(&self) -> RequestErrorCode {
         match self {
             Self::Rejected { code, .. } => *code,
             Self::Redirected { .. } => RequestErrorCode::Redirect,
             Self::Timeout => RequestErrorCode::Timeout,
+            Self::RangeFiltersUnsupported { .. } => RequestErrorCode::NotSupported,
             _ => RequestErrorCode::InternalError,
         }
     }
