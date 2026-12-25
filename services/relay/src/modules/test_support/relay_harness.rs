@@ -8,6 +8,7 @@ use tracing::Span;
 
 use crate::modules::test_support::ns;
 use crate::modules::{
+    data_plane::cache::unfinished_bytes::UnfinishedBytes,
     data_plane::{
         cache::{
             cached_object::CacheStamp,
@@ -17,6 +18,7 @@ use crate::modules::{
         egress::{
             fetch_delivery::{EgressFetchRequest, FetchWait, deliver_fetch},
             runner::{Downstream, EgressRunner},
+            sending_bytes::SendingBytes,
         },
         ingress::{
             ingest_task::{TrackIngest, UpstreamEnd},
@@ -24,6 +26,7 @@ use crate::modules::{
             track_reader::{TrackReadExit, read_track},
         },
     },
+    domain::session_peer::SessionPeer,
     domain::{
         delivery_control::DeliveryControl,
         delivery_stats::{DeliveryCounters, DeliveryStats},
@@ -44,7 +47,7 @@ mod mocks;
 
 pub(crate) use self::mocks::downstream_client::{
     DRAFT14_VARINT_LIMIT, FetchSent, MockFetchSender, MockPublisher, MockPublisherObservers, Sent,
-    SubscriberDraft, UnknownRangeDraft,
+    SubscriberDraft, UnknownRangeDraft, WriteGateController,
 };
 pub(crate) use self::mocks::upstream_client::{
     FailingUpstream, UpstreamSubgroupStream, UpstreamTrack,
@@ -282,10 +285,20 @@ impl RelayHarness {
                 publisher_mailbox_sender,
                 stop_receiver,
                 stamp,
+                unfinished: Arc::new(UnfinishedBytes::new(1, SessionPeer::Client)),
             },
             publisher_mailbox_receiver,
             stop_sender,
         }
+    }
+
+    /// Lets the publisher hold `limit` bytes of unfinished objects.
+    pub(crate) fn limit_unfinished_bytes(&mut self, limit: u64) {
+        self.ingest.unfinished = Arc::new(UnfinishedBytes::with_limit(1, limit));
+    }
+
+    pub(crate) fn unfinished_bytes(&self) -> u64 {
+        self.ingest.unfinished.held()
     }
 
     pub(crate) fn track_key(&self) -> &TrackKey {
@@ -463,6 +476,23 @@ impl RelayHarness {
         .await
     }
 
+    /// Each write of an arriving object's start or payload piece waits for the
+    /// returned gate.
+    pub(crate) async fn start_egress_gating_arriving_writes(
+        &self,
+    ) -> (EgressRunnerHandle, WriteGateController) {
+        let (publisher, observers) = MockPublisher::channel();
+        let (publisher, gate) = publisher.gating_arriving_writes();
+        let egress = self
+            .start_egress_to(
+                (publisher, observers),
+                moqt::subscribe::FilterType::LargestObject,
+                None,
+            )
+            .await;
+        (egress, gate)
+    }
+
     pub(crate) async fn start_single_preference_egress(&self) -> EgressRunnerHandle {
         self.start_single_preference_egress_after(None).await
     }
@@ -525,6 +555,7 @@ impl RelayHarness {
                 session_id: DOWNSTREAM_SESSION_ID,
                 publisher: Arc::new(publisher),
                 preemptible_streams: Arc::default(),
+                sending_bytes: Arc::default(),
                 subscription,
             },
             ready_sender,
@@ -628,7 +659,7 @@ impl RelayHarness {
         let running_fetch = Arc::new(RunningFetches::default()).register(0);
         let join_handle = tokio::spawn(async move {
             let cancellation = running_fetch.cancellation();
-            deliver_fetch(&request, &sender, &cancellation).await;
+            deliver_fetch(&request, &sender, &SendingBytes::default(), &cancellation).await;
             drop(running_fetch);
         });
         FetchDeliveryHandle { sent, join_handle }

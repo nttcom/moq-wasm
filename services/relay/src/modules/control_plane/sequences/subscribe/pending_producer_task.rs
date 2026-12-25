@@ -268,6 +268,9 @@ impl UpstreamRequest<'_> {
         } = *self;
         let track_key = &entry.track_key;
         let publisher_peer = session_peer(publisher_session_id, &ctx.forwarder).await;
+        // An UNSUBSCRIBE of the track still waiting for the publisher goes
+        // first: moqt refuses a second subscription of it.
+        ctx.forwarder.queues.flushed(publisher_session_id).await;
         let subscription = match ctx
             .forwarder
             .subscribe(

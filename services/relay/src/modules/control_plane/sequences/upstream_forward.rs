@@ -1,63 +1,69 @@
-use moqt::TransportSendError;
+use std::sync::Arc;
 
 use crate::modules::{
     control_plane::control_message_forwarder::ControlMessageForwarder,
     directory::InMemoryLocalPubSubDirectory,
     domain::{session_id::SessionId, track_key::TrackKey},
-    session::session_closed::is_session_closed,
+    session::{session_closed::session_left, session_queues::LatestJob},
 };
 
 pub(crate) struct UpstreamForward;
 
 impl UpstreamForward {
+    /// Queues the update for the publisher. The Forward State is taken when
+    /// its turn comes, so changes made while it waits add no job.
     pub(crate) async fn handle(
         &self,
         publisher_session_id: SessionId,
         track_key: &TrackKey,
-        table: &InMemoryLocalPubSubDirectory,
+        table: &Arc<InMemoryLocalPubSubDirectory>,
         forwarder: &ControlMessageForwarder,
     ) {
-        let Some((subscription, forward)) =
-            table.take_upstream_forward_update(track_key, publisher_session_id)
-        else {
-            return;
+        let table = table.clone();
+        let latest = LatestJob::ForwardState(track_key.clone());
+        let track_key = track_key.clone();
+        let send = |sender: ControlMessageForwarder| async move {
+            let Some((subscription, forward)) =
+                table.take_upstream_forward_update(&track_key, publisher_session_id)
+            else {
+                return;
+            };
+            match sender
+                .update_forward(publisher_session_id, &subscription, forward)
+                .await
+            {
+                Ok(()) => tracing::info!(
+                    publisher_session_id,
+                    track_namespace = %track_key.track_namespace,
+                    track_name = %track_key.track_name,
+                    request_id = subscription.request_id(),
+                    forward,
+                    "upstream Forward State updated"
+                ),
+                Err(error) if session_left(&error) => tracing::debug!(
+                    %error,
+                    publisher_session_id,
+                    track_namespace = %track_key.track_namespace,
+                    track_name = %track_key.track_name,
+                    request_id = subscription.request_id(),
+                    forward,
+                    "publisher left before its upstream Forward State was updated"
+                ),
+                Err(error) => tracing::warn!(
+                    %error,
+                    publisher_session_id,
+                    track_namespace = %track_key.track_namespace,
+                    track_name = %track_key.track_name,
+                    request_id = subscription.request_id(),
+                    forward,
+                    "failed to update the upstream Forward State"
+                ),
+            }
         };
-        match forwarder
-            .update_forward(publisher_session_id, &subscription, forward)
-            .await
-        {
-            Ok(()) => tracing::info!(
-                publisher_session_id,
-                track_namespace = %track_key.track_namespace,
-                track_name = %track_key.track_name,
-                request_id = subscription.request_id(),
-                forward,
-                "upstream Forward State updated"
-            ),
-            Err(error) if publisher_left(&error) => tracing::debug!(
-                %error,
-                publisher_session_id,
-                track_namespace = %track_key.track_namespace,
-                track_name = %track_key.track_name,
-                request_id = subscription.request_id(),
-                forward,
-                "publisher left before its upstream Forward State was updated"
-            ),
-            Err(error) => tracing::warn!(
-                %error,
-                publisher_session_id,
-                track_namespace = %track_key.track_namespace,
-                track_name = %track_key.track_name,
-                request_id = subscription.request_id(),
-                forward,
-                "failed to update the upstream Forward State"
-            ),
-        }
+        forwarder
+            .queue(publisher_session_id, Some(latest), send)
+            .await;
     }
-}
-
-fn publisher_left(error: &anyhow::Error) -> bool {
-    TransportSendError::in_chain(error).is_some_and(is_session_closed)
 }
 
 #[cfg(test)]
@@ -75,8 +81,17 @@ mod tests {
         subscribe::SubscribeOption,
     };
 
-    use crate::modules::domain::track_key::TrackName;
-    use crate::modules::test_support::ns;
+    use super::*;
+    use crate::modules::directory::track::{ProducerState, SubscriptionInitiator};
+    use crate::modules::domain::{session_peer::SessionPeer, track_key::TrackName};
+    use crate::modules::test_support::{
+        directory_fixtures::{
+            PUBLISHER_SESSION, active_upstream, delivery_control, downstream_subscription,
+            producer_with, register_downstream, track_key,
+        },
+        mock_session::{session_repository_with_upstream_session, wait_until},
+        ns,
+    };
     use crate::modules::{
         auth::test_support::{
             app_token, connect_client, connect_draft18_client, spawn_draft18_relay,
@@ -128,6 +143,67 @@ mod tests {
             .unwrap();
         let without_subscriber = next_forward_update(publisher).await;
         [published, with_subscriber, without_subscriber]
+    }
+
+    #[tokio::test]
+    async fn toggles_while_the_publisher_does_not_answer_leave_one_update_waiting() {
+        // Arrange: an on-demand publisher that holds the first update
+        const SUBSCRIBER: SessionId = 100;
+        const SUBSCRIPTION: u64 = 10;
+        let (repository, publisher) =
+            session_repository_with_upstream_session(PUBLISHER_SESSION).await;
+        let forwarder = ControlMessageForwarder {
+            repository,
+            queues: Default::default(),
+        };
+        let table = Arc::new(InMemoryLocalPubSubDirectory::new());
+        let on_demand = ProducerState {
+            on_demand: true,
+            forward: false,
+            ..active_upstream(SubscriptionInitiator::Publisher)
+        };
+        table.register_upstream_subscription(
+            track_key(),
+            PUBLISHER_SESSION,
+            producer_with(on_demand),
+        );
+        let _signals = register_downstream(
+            &table,
+            SUBSCRIBER,
+            SUBSCRIPTION,
+            SessionPeer::Client,
+            downstream_subscription(track_key(), None),
+            delivery_control(false),
+        );
+        let gate = publisher.hold_forward_updates();
+        let toggle = async |forward| {
+            table.update_downstream_delivery(
+                SUBSCRIBER,
+                SUBSCRIPTION,
+                delivery_control(forward),
+                None,
+            );
+            UpstreamForward
+                .handle(PUBLISHER_SESSION, &track_key(), &table, &forwarder)
+                .await;
+        };
+        toggle(true).await;
+        wait_until(|| publisher.forward_updates() == [true])
+            .await
+            .unwrap();
+
+        // Act: far more changes than a session may have waiting, ending in 0
+        for change in 0..20_001 {
+            toggle(change % 2 == 1).await;
+        }
+        let waiting = forwarder.queues.waiting(PUBLISHER_SESSION);
+        gate.add_permits(2);
+        forwarder.queues.flushed(PUBLISHER_SESSION).await;
+
+        // Assert
+        assert_eq!(waiting, 1);
+        assert!(publisher.closes().is_empty());
+        assert_eq!(publisher.forward_updates(), [true, false]);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -308,22 +384,5 @@ mod tests {
         // Assert
         assert!(published_forward);
         assert!(!updated);
-    }
-
-    #[test]
-    fn only_a_closed_publisher_session_counts_as_the_publisher_leaving() {
-        // Arrange
-        let closed = anyhow::Error::new(moqt::TransportSendError::SessionError {
-            reason: "webtransport error: closed".to_string(),
-        });
-        let other = anyhow::anyhow!("session not found");
-        let unencodable = anyhow::Error::new(moqt::TransportSendError::Unencodable {
-            source: anyhow::anyhow!("value of 2^62 or more"),
-        });
-
-        // Act / Assert
-        assert!(super::publisher_left(&closed));
-        assert!(!super::publisher_left(&other));
-        assert!(!super::publisher_left(&unencodable));
     }
 }

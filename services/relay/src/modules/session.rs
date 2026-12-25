@@ -7,6 +7,7 @@ pub(crate) mod remote_address_watch_task;
 pub(crate) mod running_fetches;
 pub(crate) mod session_closed;
 pub(crate) mod session_event;
+pub(crate) mod session_queues;
 pub(crate) mod session_repository;
 pub(crate) mod subscriber;
 pub(crate) mod subscription;

@@ -5,7 +5,7 @@ use tracing::Span;
 
 use crate::modules::{
     auth::{session_expiry_task::SessionExpiryTask, verified_token::VerifiedToken},
-    data_plane::egress::preemptible_streams::PreemptibleStreams,
+    data_plane::egress::{preemptible_streams::PreemptibleStreams, sending_bytes::SendingBytes},
     domain::{session_id::SessionId, session_peer::SessionPeer},
     session::{
         Session, publisher::Publisher, remote_address_watch_task::RemoteAddressWatchTask,
@@ -33,6 +33,14 @@ struct SessionEntry {
     _remote_address_watch_task: RemoteAddressWatchTask,
     mailbox_sender: mpsc::UnboundedSender<SessionEvent>,
     preemptible_streams: Arc<PreemptibleStreams>,
+    sending_bytes: Arc<SendingBytes>,
+}
+
+/// What sending to a subscriber session takes.
+pub(crate) struct SessionEgress {
+    pub(crate) publisher: Box<dyn Publisher>,
+    pub(crate) preemptible_streams: Arc<PreemptibleStreams>,
+    pub(crate) sending_bytes: Arc<SendingBytes>,
 }
 
 pub(crate) struct SessionState {
@@ -111,6 +119,7 @@ impl SessionRepository {
                 _remote_address_watch_task: remote_address_watch_task,
                 mailbox_sender,
                 preemptible_streams: Arc::default(),
+                sending_bytes: Arc::new(SendingBytes::new(peer)),
             },
         );
         self.update_client_session_count();
@@ -218,15 +227,11 @@ impl SessionRepository {
             .map(|entry| entry.session.as_publisher())
     }
 
-    pub(crate) fn egress_publisher(
-        &self,
-        session_id: SessionId,
-    ) -> Option<(Box<dyn Publisher>, Arc<PreemptibleStreams>)> {
-        self.sessions.get(&session_id).map(|entry| {
-            (
-                entry.session.as_publisher(),
-                entry.preemptible_streams.clone(),
-            )
+    pub(crate) fn egress(&self, session_id: SessionId) -> Option<SessionEgress> {
+        self.sessions.get(&session_id).map(|entry| SessionEgress {
+            publisher: entry.session.as_publisher(),
+            preemptible_streams: entry.preemptible_streams.clone(),
+            sending_bytes: entry.sending_bytes.clone(),
         })
     }
 

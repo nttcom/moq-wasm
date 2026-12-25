@@ -1,6 +1,10 @@
 use bytes::{Bytes, BytesMut};
 use tokio::{sync::watch, time::Instant};
 
+/// What a payload piece takes besides its bytes: its place in the list of
+/// pieces, which doubles when it is full.
+pub(crate) const PIECE_OVERHEAD_BYTES: usize = 2 * size_of::<Bytes>();
+
 #[derive(Debug)]
 pub(crate) struct PartialObject {
     pub(crate) object: moqt::object::Object,
@@ -52,11 +56,14 @@ impl PartialObject {
         }
     }
 
+    /// The pieces are given back at once: a sender blocked by its subscriber may
+    /// watch the progress for long, and the cache has a complete object's payload.
     pub(crate) fn end(&self, end: PartialEnd) {
         self.progress_sender.send_if_modified(|progress| {
             let unset = progress.end.is_none();
             if unset {
                 progress.end = Some(end);
+                progress.pieces = Vec::new();
             }
             unset
         });

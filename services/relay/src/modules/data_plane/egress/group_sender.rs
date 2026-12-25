@@ -1,11 +1,11 @@
 use moqt::{
     TransportSendError,
     object::{
-        DataStreamResetCode, DatagramDelivery, ForwardingPreference, SubgroupPart,
+        DataStreamResetCode, DatagramDelivery, ForwardingPreference, Object, SubgroupPart,
         UnencodableObject,
     },
 };
-use std::{sync::Arc, time::Duration};
+use std::{pin::pin, sync::Arc, time::Duration};
 
 use tokio::{
     sync::{mpsc, watch},
@@ -16,7 +16,7 @@ use tracing::{Instrument, Span};
 
 use crate::modules::{
     data_plane::cache::{
-        cached_object::CachedObject,
+        cached_object::{CachedObject, object_memory_len},
         subgroup_key::SubgroupKey,
         track_cache::{
             GroupRunsToken, NextDatagram, NextObject, PartialEnd, PartialObject, TrackCache,
@@ -45,6 +45,7 @@ use super::{
     preemptible_streams::{PreemptibleStream, PreemptibleStreams},
     runner::Downstream,
     scheduler::{GroupSendTask, resolve_start_location},
+    sending_bytes::{SendingBytes, SendingPermit},
 };
 
 const MAX_CONCURRENT_SEND_TASKS: usize = 256;
@@ -54,6 +55,10 @@ const MAX_CONCURRENT_SEND_TASKS: usize = 256;
 ///   open streams returns their credit to the session's other subscriptions.
 /// - with a DELIVERY TIMEOUT, only the group drops.
 const STREAM_CREDIT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// A piece of an arriving object, however short, keeps alive the buffer it was
+/// read into: `moqt` reads streams into 64 KiB buffers.
+const PIECE_BUFFER: usize = 64 * 1024;
 
 type SharedStreamSenderFactory = Arc<dyn StreamSenderFactory>;
 
@@ -434,6 +439,7 @@ struct StreamSendTask {
     factory: SharedStreamSenderFactory,
     preemptible_streams: Arc<PreemptibleStreams>,
     preemptible: Option<PreemptibleStream>,
+    sending_bytes: Arc<SendingBytes>,
     delivery_stats: Arc<DeliveryStats>,
     unencodable: Unencodable,
     /// The session then keeps the track on subgroups.
@@ -555,6 +561,7 @@ impl GroupSender {
                         factory,
                         preemptible_streams: self.downstream.preemptible_streams.clone(),
                         preemptible: None,
+                        sending_bytes: self.downstream.sending_bytes.clone(),
                         delivery_stats: self.delivery_stats.clone(),
                         unencodable: self.unencodable.clone(),
                         keeps_one_preference,
@@ -623,8 +630,21 @@ impl GroupSender {
         // Every object from the reader's start, or from where it last resumed,
         // up to here was sent.
         let mut given_until = task.object_id;
+        // The bytes waited for, kept until the object is read from the cache again.
+        let mut waited: Option<SendingPermit> = None;
         loop {
-            let next = task.source.next(sent.unsent, stream_priority).await;
+            let next = {
+                let mut next = pin!(task.source.next(sent.unsent, stream_priority));
+                std::future::poll_fn(|cx| {
+                    let polled = next.as_mut().poll(cx);
+                    // Nothing to send yet, so the bytes are not kept.
+                    if polled.is_pending() {
+                        waited = None;
+                    }
+                    polled
+                })
+                .await
+            };
             let next = match next {
                 // `given_until` stops at the first object the reader missed.
                 SubgroupNext::Cache(NextObject::Aborted)
@@ -661,6 +681,7 @@ impl GroupSender {
                     continue;
                 }
                 SubgroupNext::Cache(NextObject::Finished) => {
+                    drop(waited.take());
                     if let Some(mut sender) = sender {
                         if let Err(error) = sender.close().await {
                             tracing::warn!(?error, "failed to close egress stream sender");
@@ -710,6 +731,7 @@ impl GroupSender {
                     continue;
                 }
                 SubgroupNext::Held => {
+                    waited = None;
                     stream_priority = None;
                     task.preemptible = None;
                     if sender.is_some() {
@@ -737,6 +759,7 @@ impl GroupSender {
             if sender.is_none() {
                 // Every object of a subgroup has this priority (draft-14 §10.4.2).
                 drop(next);
+                waited = None;
                 if task.keeps_one_preference
                     && task
                         .source
@@ -781,39 +804,57 @@ impl GroupSender {
             let Some(open) = sender.as_mut() else {
                 unreachable!("the stream was opened above");
             };
+            let len = match &next {
+                NextObject::Object(object) => object.loaded_memory_len(),
+                NextObject::Partial(partial) => object_memory_len(&partial.object, 0),
+                NextObject::Evicted { .. } | NextObject::Finished | NextObject::Aborted => {
+                    unreachable!("only objects reach this point")
+                }
+            };
+            let permit = waited
+                .take()
+                .filter(|permit| permit.len == len)
+                .or_else(|| task.sending_bytes.try_hold(len));
+            // Held until the write ends.
+            let Some(permit) = permit else {
+                drop(next);
+                let room = task.sending_bytes.hold(len);
+                waited = unless_preempted(&mut task.preemptible, within(deadline, room)).await;
+                if waited.is_none() {
+                    sent.end_reason = Self::timed_out(sender, &task).await;
+                    return sent;
+                }
+                continue;
+            };
             let (payload_len, received_at, written) = match next {
-                NextObject::Object(object) => match object.load().await {
-                    Ok(loaded) => {
-                        tracing::debug!(object_id, "egress sending subgroup object");
-                        let write = async {
-                            open.send_object(SubgroupPart::Object(loaded))
-                                .await
-                                .map_err(ObjectSendFailure::SendFailed)
-                        };
-                        let written =
-                            unless_preempted(&mut task.preemptible, within(deadline, write)).await;
-                        (object.payload_len(), object.received_at, written)
-                    }
-                    Err(error) => {
-                        tracing::debug!(
-                            object_id,
-                            ?error,
-                            "unloadable object lost; resetting egress stream"
-                        );
-                        Self::reset_after_loss(&mut task, &mut sender).await;
-                        stream_priority = None;
-                        last_deadline = None;
-                        sent.end_reason = "unloadable";
-                        sent.unsent = ObjectCursor::after(object_id);
-                        continue;
-                    }
-                },
+                NextObject::Object(object) => {
+                    let written = match load(&object).await {
+                        Ok(loaded) => {
+                            tracing::debug!(object_id, "egress sending subgroup object");
+                            let write = async {
+                                open.send_object(SubgroupPart::Object(loaded))
+                                    .await
+                                    .map_err(ObjectSendFailure::SendFailed)
+                            };
+                            unless_preempted(&mut task.preemptible, within(deadline, write)).await
+                        }
+                        Err(lost) => Some(Err(lost)),
+                    };
+                    (object.payload_len(), object.received_at, written)
+                }
                 NextObject::Partial(partial) => {
                     tracing::debug!(object_id, "egress forwarding an arriving subgroup object");
-                    let write = forward_partial(open.as_mut(), &partial);
+                    let (payload_len, received_at) = (partial.payload_len, partial.received_at);
+                    let write = forward_partial(
+                        open.as_mut(),
+                        partial,
+                        permit,
+                        &task.source.cache,
+                        &task.sending_bytes,
+                    );
                     let written =
                         unless_preempted(&mut task.preemptible, within(deadline, write)).await;
-                    (partial.payload_len, partial.received_at, written)
+                    (payload_len, received_at, written)
                 }
                 NextObject::Evicted { .. } | NextObject::Finished | NextObject::Aborted => {
                     unreachable!("only objects reach this point")
@@ -838,6 +879,14 @@ impl GroupSender {
                     if sender.is_none() {
                         stream_priority = None;
                     }
+                    sent.unsent = ObjectCursor::after(object_id);
+                    continue;
+                }
+                Some(Err(ObjectSendFailure::Lost)) => {
+                    Self::reset_after_loss(&mut task, &mut sender).await;
+                    stream_priority = None;
+                    last_deadline = None;
+                    sent.end_reason = "object_lost";
                     sent.unsent = ObjectCursor::after(object_id);
                     continue;
                 }
@@ -1069,6 +1118,7 @@ impl GroupSender {
             source,
             object_id,
             factory,
+            sending_bytes,
             delivery_stats,
             unencodable,
             ..
@@ -1100,17 +1150,19 @@ impl GroupSender {
                 }
                 continue;
             };
-            let mut loaded = match object.load().await {
-                Ok(loaded) => loaded,
-                Err(error) => {
-                    tracing::debug!(object_id, ?error, "skipping unloadable object");
-                    continue;
-                }
+            let at = object.object.location;
+            let (payload_len, received_at) = (object.payload_len(), object.received_at);
+            let start = moqt::object::SubgroupStart {
+                group_id,
+                subgroup_id,
+                publisher_priority: object.object.publisher_priority,
+                ends_group: object.object.ends_group,
             };
-            loaded.forwarding = ForwardingPreference::Subgroup { subgroup_id };
             let priority = datagrams
                 .source
-                .stream_priority(loaded.publisher_priority, subgroup_id);
+                .stream_priority(start.publisher_priority, subgroup_id);
+            // Neither the open nor the wait for room keeps the object.
+            drop(object);
             let pending_open = delivery_stats.begin_open();
             let opened = factory.next(priority).await;
             pending_open.completed();
@@ -1122,46 +1174,72 @@ impl GroupSender {
                 }
             };
             delivery_stats.record_stream_opened();
-            let start = moqt::object::SubgroupStart {
-                group_id,
-                subgroup_id,
-                publisher_priority: loaded.publisher_priority,
-                ends_group: loaded.ends_group,
-            };
-            loaded.ends_group = false;
             tracing::debug!(
                 group_id,
                 object_id,
                 "egress sending datagram object on a stream"
             );
+            let cache = &datagrams.source.cache;
+            // `false` when the object can no longer be read.
             let sent = async {
                 sender.send_object(SubgroupPart::Header(start)).await?;
-                sender.send_object(SubgroupPart::Object(loaded)).await?;
-                sender.close().await
-            };
-            if let Err(error) = sent.await {
-                let Some(field) = UnencodableObject::in_chain(&error) else {
-                    tracing::error!(
-                        ?error,
-                        object_id,
-                        "failed to send datagram object on a stream"
-                    );
-                    return;
+                let held = match cache.planned_object(at) {
+                    Some(object) => sending_bytes.hold_object(cache, object).await,
+                    None => None,
                 };
-                let refusal = unencodable
-                    .refuse_and_reset(
-                        field,
-                        group_id,
-                        Some(object_id),
+                let Some((_permit, object)) = held else {
+                    tracing::debug!(object_id, "datagram object left the cache; not sent");
+                    return anyhow::Ok(false);
+                };
+                let mut loaded = match object.load().await {
+                    Ok(loaded) => loaded,
+                    Err(error) => {
+                        tracing::debug!(object_id, ?error, "skipping unloadable object");
+                        return Ok(false);
+                    }
+                };
+                loaded.forwarding = ForwardingPreference::Subgroup { subgroup_id };
+                loaded.ends_group = false;
+                sender.send_object(SubgroupPart::Object(loaded)).await?;
+                sender.close().await?;
+                Ok(true)
+            }
+            .await;
+            match sent {
+                Ok(true) => {}
+                Ok(false) => {
+                    Self::reset(
                         Some(sender),
                         &delivery_stats,
+                        DataStreamResetCode::InternalError,
                     )
                     .await;
-                if refusal == Refusal::Stream {
-                    return;
+                    continue;
+                }
+                Err(error) => {
+                    let Some(field) = UnencodableObject::in_chain(&error) else {
+                        tracing::error!(
+                            ?error,
+                            object_id,
+                            "failed to send datagram object on a stream"
+                        );
+                        return;
+                    };
+                    let refusal = unencodable
+                        .refuse_and_reset(
+                            field,
+                            group_id,
+                            Some(object_id),
+                            Some(sender),
+                            &delivery_stats,
+                        )
+                        .await;
+                    if refusal == Refusal::Stream {
+                        return;
+                    }
                 }
             }
-            delivery_stats.record_object_sent(object.payload_len(), object.received_at);
+            delivery_stats.record_object_sent(payload_len, received_at);
         }
     }
 
@@ -1322,6 +1400,8 @@ fn send_failure_reason(
 
 enum ObjectSendFailure {
     UpstreamAborted,
+    /// The object left the cache, or its payload cannot be read from disk.
+    Lost,
     SendFailed(anyhow::Error),
 }
 
@@ -1357,61 +1437,122 @@ async fn within<T>(deadline: Option<Instant>, work: impl Future<Output = T>) -> 
     }
 }
 
+async fn load(object: &CachedObject) -> Result<Object, ObjectSendFailure> {
+    object.load().await.map_err(|error| {
+        tracing::debug!(
+            object_id = object.object.location.object_id,
+            ?error,
+            "unloadable object lost; resetting egress stream"
+        );
+        ObjectSendFailure::Lost
+    })
+}
+
+/// Forwards an object while it arrives. The publisher decides when the next
+/// piece comes, so the subscriber's bytes are held only during a write, never
+/// while waiting for a piece: `permit` is for the headers alone. The rest of an
+/// object that completes meanwhile is sent from the cache.
 async fn forward_partial(
     sender: &mut dyn DataSender,
-    partial: &PartialObject,
+    partial: Arc<PartialObject>,
+    permit: SendingPermit,
+    cache: &TrackCache,
+    sending_bytes: &SendingBytes,
 ) -> Result<(), ObjectSendFailure> {
+    let (at, payload_len) = (partial.object.location, partial.payload_len);
+    let mut progress_receiver = partial.subscribe();
+    let start = SubgroupPart::ObjectStart {
+        object: partial.object.clone(),
+        payload_len,
+    };
+    drop(partial);
     sender
-        .send_object(SubgroupPart::ObjectStart {
-            object: partial.object.clone(),
-            payload_len: partial.payload_len,
-        })
+        .send_object(start)
         .await
         .map_err(ObjectSendFailure::SendFailed)?;
-    let mut progress_receiver = partial.subscribe();
+    drop(permit);
     let (mut sent_pieces, mut sent_bytes) = (0, 0);
     loop {
-        let (pieces, end) = {
+        let piece_memory = {
             let progress = progress_receiver
                 .wait_for(|progress| progress.pieces.len() > sent_pieces || progress.end.is_some())
                 .await
                 .map_err(|_| ObjectSendFailure::UpstreamAborted)?;
-            (progress.pieces[sent_pieces..].to_vec(), progress.end)
+            match progress.end {
+                Some(PartialEnd::Aborted) => return Err(ObjectSendFailure::UpstreamAborted),
+                Some(PartialEnd::Complete) => break,
+                None => progress.pieces[sent_pieces].len().max(PIECE_BUFFER),
+            }
         };
-        for data in pieces {
-            sent_pieces += 1;
-            sent_bytes += data.len();
-            let last = sent_bytes == partial.payload_len;
-            sender
-                .send_object(SubgroupPart::Payload { data, last })
-                .await
-                .map_err(ObjectSendFailure::SendFailed)?;
-        }
-        match end {
-            None => {}
-            Some(PartialEnd::Complete) => return Ok(()),
-            Some(PartialEnd::Aborted) => return Err(ObjectSendFailure::UpstreamAborted),
-        }
+        let _permit = sending_bytes.hold(piece_memory).await;
+        // `None` when the object ended during the wait.
+        let piece = progress_receiver.borrow().pieces.get(sent_pieces).cloned();
+        let Some(data) = piece else {
+            continue;
+        };
+        sent_pieces += 1;
+        sent_bytes += data.len();
+        let last = sent_bytes == payload_len;
+        sender
+            .send_object(SubgroupPart::Payload { data, last })
+            .await
+            .map_err(ObjectSendFailure::SendFailed)?;
     }
+    if sent_bytes == payload_len {
+        return Ok(());
+    }
+    // Another object can be there after an eviction.
+    let arrived = || {
+        cache
+            .begun_object(at)
+            .filter(|object| object.payload_len() == payload_len)
+            .ok_or(ObjectSendFailure::Lost)
+    };
+    let object_memory = arrived()?.loaded_memory_len();
+    let _permit = sending_bytes.hold(object_memory).await;
+    let payload = load(&*arrived()?).await?.payload;
+    // The transport copies what it writes, so one piece at a time.
+    while sent_bytes < payload_len {
+        let end = payload_len.min(sent_bytes + PIECE_BUFFER);
+        let data = payload.slice(sent_bytes..end);
+        let last = end == payload_len;
+        sender
+            .send_object(SubgroupPart::Payload { data, last })
+            .await
+            .map_err(ObjectSendFailure::SendFailed)?;
+        sent_bytes = end;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{sync::Arc, time::Duration};
+    use std::{
+        collections::BTreeMap,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+        time::Duration,
+    };
 
     use anyhow::Context;
     use bytes::Bytes;
-    use moqt::TransportSendError;
-    use tokio::sync::{mpsc, watch};
+    use moqt::{
+        TransportSendError,
+        object::{ExtensionHeaders, KeyValuePair, VariantType},
+    };
+    use tokio::sync::{Semaphore, mpsc, watch};
 
     use super::{
         Downstream, GroupSendTask, GroupSender, MAX_CONCURRENT_SEND_TASKS, NextObject,
-        PreemptibleStreams, STREAM_CREDIT_TIMEOUT, StreamSendTask, send_failure_reason,
+        PIECE_BUFFER, PreemptibleStreams, STREAM_CREDIT_TIMEOUT, SendingBytes, StreamSendTask,
+        send_failure_reason,
     };
     use crate::modules::test_support::ns;
     use crate::modules::{
         data_plane::cache::{
-            cached_object::{CacheStamp, CachedObject},
+            cached_object::{CacheStamp, CachedObject, OBJECT_OVERHEAD_BYTES},
             disk_cache::DiskCacheTask,
             store::TrackCacheStore,
             subgroup_key::SubgroupKey,
@@ -1428,9 +1569,10 @@ mod tests {
                 MockPublisher, MockPublisherObservers, Sent,
                 fixtures::{
                     cached_object::{
-                        datagram_object, insert_aborted_group, insert_closed_group,
-                        next_subgroup_object, open_group, stream_key, stream_object,
-                        stream_object_with_payload, subgroup_key,
+                        MIB, MIB_OBJECT_MEMORY, arriving_object, counted_payload, datagram_object,
+                        insert_aborted_group, insert_closed_group, next_subgroup_object,
+                        open_group, stream_key, stream_object, stream_object_with_payload,
+                        subgroup_key,
                     },
                     disk_cache::{TempDir, wait_until_stored},
                     location,
@@ -1465,6 +1607,492 @@ mod tests {
             });
         }
         events
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_subscriber_that_stops_reading_keeps_no_more_evicted_objects_than_its_budget() {
+        // Arrange: 100 groups of one 1 MiB object each
+        let cache = Arc::new(TrackCache::new());
+        let alive = Arc::new(AtomicUsize::new(0));
+        for group_id in 0..100 {
+            let open = cache.open_subgroup(stream_key(group_id));
+            let object = stream_object_with_payload(group_id, 0, counted_payload(&alive));
+            open.insert(object).unwrap();
+            open.finish();
+        }
+        let (publisher, _observers) = MockPublisher::channel();
+        let task_sender = run_group_sender(&cache, publisher.stalling_writes());
+        for group_id in 0..100 {
+            task_sender.send(send_task(group_id)).await.unwrap();
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+
+        // Act: the cache evicts everything
+        cache.evict(Duration::ZERO);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+
+        // Assert: a client session holds at most 64 MiB
+        let alive = alive.load(Ordering::Relaxed);
+        assert!((1..=64).contains(&alive), "{alive} MiB alive");
+    }
+
+    /// Runs a sender whose session may hold `objects` objects of 1 MiB while it
+    /// writes them.
+    fn run_group_sender_holding(
+        cache: &Arc<TrackCache>,
+        publisher: MockPublisher,
+        objects: u32,
+    ) -> mpsc::Sender<GroupSendTask> {
+        let sending_bytes = Arc::new(SendingBytes::with_limit(objects * MIB_OBJECT_MEMORY));
+        run_group_sender_within(cache, publisher, sending_bytes, delivery_control(true))
+    }
+
+    fn run_group_sender_within(
+        cache: &Arc<TrackCache>,
+        publisher: MockPublisher,
+        sending_bytes: Arc<SendingBytes>,
+        control: DeliveryControl,
+    ) -> mpsc::Sender<GroupSendTask> {
+        let (task_sender, task_receiver) = mpsc::channel(1);
+        let (control_sender, control_receiver) = watch::channel(control);
+        let mut group_sender = group_sender(
+            cache,
+            publisher,
+            task_receiver,
+            control_receiver,
+            mpsc::channel(1).0,
+            Arc::default(),
+        );
+        group_sender.downstream.sending_bytes = sending_bytes;
+        tokio::spawn(async move {
+            let _control_sender = control_sender;
+            group_sender.run().await;
+        });
+        task_sender
+    }
+
+    fn insert_counted_group(
+        cache: &TrackCache,
+        group_id: u64,
+        objects: u64,
+        alive: &Arc<AtomicUsize>,
+    ) {
+        let open = cache.open_subgroup(stream_key(group_id));
+        for object_id in 0..objects {
+            let object = stream_object_with_payload(group_id, object_id, counted_payload(alive));
+            open.insert(object).unwrap();
+        }
+        open.finish();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_subscriber_reading_again_gets_every_cached_object_in_order() {
+        // Arrange: 4 groups of 3 objects that eviction removes, then 4 that stay
+        let cache = Arc::new(TrackCache::new());
+        let alive = Arc::new(AtomicUsize::new(0));
+        for group_id in 0..4 {
+            insert_counted_group(&cache, group_id, 3, &alive);
+        }
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        for group_id in 4..8 {
+            insert_counted_group(&cache, group_id, 3, &alive);
+        }
+        let credit = Arc::new(Semaphore::new(0));
+        let (publisher, mut observers) = MockPublisher::channel();
+        let task_sender =
+            run_group_sender_holding(&cache, publisher.writing_on_credit(credit.clone()), 2);
+        for group_id in 0..8 {
+            task_sender.send(send_task(group_id)).await.unwrap();
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        cache.evict(Duration::from_secs(5));
+        let alive_while_stalled = alive.load(Ordering::Relaxed);
+
+        // Act
+        credit.add_permits(100);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+
+        // Assert: the 12 cached objects and at most the 2 held ones arrive
+        assert!(alive_while_stalled <= 12 + 2, "{alive_while_stalled} MiB");
+        let mut arrived = BTreeMap::<u64, Vec<u64>>::new();
+        while let Ok(sent) = observers.sent.try_recv() {
+            if let Sent::Object(moqt::object::SubgroupPart::Object(object)) = sent {
+                let at = object.location;
+                arrived.entry(at.group_id).or_default().push(at.object_id);
+            }
+        }
+        for group_id in 4..8 {
+            assert_eq!(arrived.remove(&group_id), Some(vec![0, 1, 2]));
+        }
+        assert!(
+            arrived.len() <= 2 && arrived.values().all(|objects| *objects == [0]),
+            "{arrived:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_extension_headers_of_an_object_count_against_the_budget() {
+        // Arrange: 8 objects with 1 MiB of decoded headers and no payload
+        let cache = Arc::new(TrackCache::new());
+        let pair = KeyValuePair {
+            key: 2,
+            value: VariantType::Even(0),
+        };
+        let pairs = MIB.div_ceil(size_of::<KeyValuePair>());
+        let mut objects = Vec::new();
+        for group_id in 0..8 {
+            let mut object = stream_object(group_id, 0);
+            object.object.payload = Bytes::new();
+            object.object.extension_headers = ExtensionHeaders::new(vec![pair.clone(); pairs]);
+            let open = cache.open_subgroup(stream_key(group_id));
+            open.insert(object).unwrap();
+            open.finish();
+            let cached = cache.planned_object(location(group_id, 0)).unwrap();
+            objects.push(Arc::downgrade(&cached));
+        }
+        let (publisher, _observers) = MockPublisher::channel();
+        let task_sender = run_group_sender_holding(&cache, publisher.stalling_writes(), 3);
+        for group_id in 0..8 {
+            task_sender.send(send_task(group_id)).await.unwrap();
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+
+        // Act
+        cache.evict(Duration::ZERO);
+
+        // Assert
+        let alive = objects.iter().filter(|object| object.strong_count() > 0);
+        assert_eq!(alive.count(), 2);
+    }
+
+    #[tokio::test]
+    async fn an_object_longer_than_the_whole_budget_is_sent() {
+        // Arrange
+        let cache = Arc::new(TrackCache::new());
+        let open = cache.open_subgroup(stream_key(0));
+        for object_id in 0..2 {
+            let payload = Bytes::from(vec![0; 3 * MIB]);
+            let object = stream_object_with_payload(0, object_id, payload);
+            open.insert(object).unwrap();
+        }
+        open.finish();
+        let (publisher, mut observers) = MockPublisher::channel();
+        let task_sender = run_group_sender_holding(&cache, publisher, 1);
+
+        // Act
+        task_sender.send(send_task(0)).await.unwrap();
+        let steps = next_events(&mut observers.sent, 4).await;
+
+        // Assert
+        assert_eq!(steps, ["header 0", "0/0", "0/1", "fin"]);
+    }
+
+    #[tokio::test]
+    async fn an_arriving_object_with_room_is_forwarded_before_it_is_complete() {
+        // Arrange
+        let cache = Arc::new(TrackCache::new());
+        let open = cache.open_subgroup(stream_key(0));
+        let writer = open.begin_object(arriving_object(0, 0), 2 * MIB);
+        writer.append(Bytes::from(vec![0; MIB]));
+        let (publisher, mut observers) = MockPublisher::channel();
+        let task_sender = run_group_sender_holding(&cache, publisher, 2);
+
+        // Act
+        task_sender.send(send_task(0)).await.unwrap();
+
+        // Assert
+        for _ in 0..3 {
+            let sent = within(observers.sent.recv()).await;
+            assert!(matches!(sent, Some(Sent::Object(_))), "{sent:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_object_arriving_slowly_leaves_the_budget_to_other_subgroups() {
+        // Arrange: {0,0} would fill the budget; its first byte is sent
+        let cache = Arc::new(TrackCache::new());
+        let open = cache.open_subgroup(stream_key(0));
+        let writer = open.begin_object(arriving_object(0, 0), MIB);
+        writer.append(Bytes::from_static(b"k"));
+        let (publisher, mut observers) = MockPublisher::channel();
+        let task_sender = run_group_sender_holding(&cache, publisher, 1);
+        task_sender.send(send_task(0)).await.unwrap();
+        for _ in 0..3 {
+            within(observers.sent.recv()).await;
+        }
+
+        // Act
+        insert_counted_group(&cache, 1, 1, &Arc::default());
+        task_sender.send(send_task(1)).await.unwrap();
+
+        // Assert
+        let steps = next_events(&mut observers.sent, 3).await;
+        assert_eq!(steps, ["header 1", "1/0", "fin"]);
+    }
+
+    /// {0,0} completes in the cache, and its cache duration passes, while the
+    /// write of its first piece waits for `credit`.
+    async fn complete_behind_a_blocked_piece(
+        cache: &Arc<TrackCache>,
+        (first, rest): (Bytes, Bytes),
+    ) -> (
+        MockPublisherObservers,
+        Arc<Semaphore>,
+        mpsc::Sender<GroupSendTask>,
+    ) {
+        tokio::time::pause();
+        let open = cache.open_subgroup(stream_key(0));
+        let payload_len = first.len() + rest.len();
+        let writer = open.begin_object(arriving_object(0, 0), payload_len);
+        writer.append(first);
+        let credit = Arc::new(Semaphore::new(1));
+        let (publisher, observers) = MockPublisher::channel();
+        let task_sender =
+            run_group_sender_holding(cache, publisher.writing_on_credit(credit.clone()), 1);
+        task_sender.send(send_task(0)).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        writer.append(rest);
+        let object = CachedObject::from_object(writer.assemble());
+        open.insert(expiring_after(object, Duration::ZERO)).unwrap();
+        writer.finish();
+        open.insert(stream_object(0, 1)).unwrap();
+        open.finish();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        (observers, credit, task_sender)
+    }
+
+    async fn next_payload(sent: &mut mpsc::UnboundedReceiver<Sent>) -> (Bytes, bool) {
+        loop {
+            match within(sent.recv()).await {
+                Some(Sent::Object(moqt::object::SubgroupPart::Payload { data, last })) => {
+                    return (data, last);
+                }
+                Some(Sent::Object(_)) => {}
+                other => panic!("unexpected downstream event: {other:?}"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn the_rest_of_an_object_that_completed_behind_a_blocked_write_comes_from_the_cache() {
+        // Arrange
+        let cache = Arc::new(TrackCache::new());
+        let rest: Vec<u8> = (0..100_000).map(|at| (at % 251) as u8).collect();
+        let pieces = (Bytes::from_static(b"key"), Bytes::from(rest.clone()));
+        let (mut observers, credit, _task_sender) =
+            complete_behind_a_blocked_piece(&cache, pieces).await;
+
+        // Act
+        credit.add_permits(10);
+
+        // Assert
+        for (data, last) in [
+            (&b"key"[..], false),
+            (&rest[..PIECE_BUFFER], false),
+            (&rest[PIECE_BUFFER..], true),
+        ] {
+            let sent = next_payload(&mut observers.sent).await;
+            assert!(sent == (Bytes::copy_from_slice(data), last), "{}", sent.1);
+        }
+        assert_eq!(next_events(&mut observers.sent, 2).await, ["0/1", "fin"]);
+    }
+
+    #[tokio::test]
+    async fn an_object_evicted_behind_a_blocked_write_resets_its_stream() {
+        // Arrange
+        let cache = Arc::new(TrackCache::new());
+        let pieces = (Bytes::from_static(b"key"), Bytes::from_static(b"frame"));
+        let (mut observers, credit, _task_sender) =
+            complete_behind_a_blocked_piece(&cache, pieces).await;
+        cache.evict(Duration::ZERO);
+
+        // Act
+        credit.add_permits(10);
+
+        // Assert
+        assert_eq!(
+            next_payload(&mut observers.sent).await,
+            ("key".into(), false)
+        );
+        assert_eq!(
+            next_events(&mut observers.sent, 1).await,
+            ["reset InternalError"]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_object_replaced_by_a_shorter_one_behind_a_blocked_write_resets_its_stream() {
+        // Arrange
+        let cache = Arc::new(TrackCache::new());
+        let pieces = (Bytes::from_static(b"key"), Bytes::from_static(b"frame"));
+        let (mut observers, credit, _task_sender) =
+            complete_behind_a_blocked_piece(&cache, pieces).await;
+        cache.evict(Duration::ZERO);
+        let shorter = stream_object_with_payload(0, 0, Bytes::from_static(b"k"));
+        cache.insert(shorter).unwrap();
+
+        // Act
+        credit.add_permits(10);
+
+        // Assert
+        assert_eq!(
+            next_payload(&mut observers.sent).await,
+            ("key".into(), false)
+        );
+        assert_eq!(
+            next_events(&mut observers.sent, 1).await,
+            ["reset InternalError"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_piece_of_a_completed_object_counts_against_the_budget_while_its_write_blocks() {
+        // Arrange
+        let cache = Arc::new(TrackCache::new());
+        let alive = Arc::new(AtomicUsize::new(0));
+        let pieces = (counted_payload(&alive), counted_payload(&alive));
+        let (_observers, _credit, task_sender) =
+            complete_behind_a_blocked_piece(&cache, pieces).await;
+        for group_id in 1..4 {
+            insert_counted_group(&cache, group_id, 1, &alive);
+            task_sender.send(send_task(group_id)).await.unwrap();
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+
+        // Act
+        cache.evict(Duration::ZERO);
+
+        // Assert: only the piece in the blocked write
+        assert_eq!(alive.load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test]
+    async fn the_rest_of_a_completed_object_counts_against_the_budget_while_its_write_blocks() {
+        // Arrange: the first piece is written, the rest blocks
+        let cache = Arc::new(TrackCache::new());
+        let pieces = (Bytes::from_static(b"k"), Bytes::from(vec![0; MIB]));
+        let (mut observers, credit, task_sender) =
+            complete_behind_a_blocked_piece(&cache, pieces).await;
+        credit.add_permits(1);
+        next_payload(&mut observers.sent).await;
+        let alive = Arc::new(AtomicUsize::new(0));
+        for group_id in 1..4 {
+            insert_counted_group(&cache, group_id, 1, &alive);
+            task_sender.send(send_task(group_id)).await.unwrap();
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+
+        // Act
+        cache.evict(Duration::ZERO);
+
+        // Assert: no other object found room
+        assert_eq!(alive.load(Ordering::Relaxed), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_short_piece_counts_as_the_buffer_it_keeps_alive() {
+        // Arrange
+        let cache = Arc::new(TrackCache::new());
+        let open = cache.open_subgroup(stream_key(0));
+        let writer = open.begin_object(arriving_object(0, 0), 2);
+        writer.append(Bytes::from_static(b"k"));
+        let sending_bytes = Arc::new(SendingBytes::with_limit(PIECE_BUFFER as u32));
+        let (publisher, _observers) = MockPublisher::channel();
+        let task_sender = run_group_sender_within(
+            &cache,
+            publisher.writing_on_credit(Arc::new(Semaphore::new(1))),
+            sending_bytes.clone(),
+            delivery_control(true),
+        );
+
+        // Act: the write of the piece blocks
+        task_sender.send(send_task(0)).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+
+        // Assert
+        assert!(sending_bytes.try_hold(1).is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_object_evicted_while_it_waits_for_room_gives_the_room_back() {
+        // Arrange: the subgroup of {0,0} stays open without another object
+        let cache = Arc::new(TrackCache::new());
+        let open = cache.open_subgroup(stream_key(0));
+        open.insert(stream_object(0, 0)).unwrap();
+        let sending_bytes = Arc::new(SendingBytes::with_limit(100));
+        let held = sending_bytes.hold(100).await;
+        let (publisher, _observers) = MockPublisher::channel();
+        let task_sender = run_group_sender_within(
+            &cache,
+            publisher,
+            sending_bytes.clone(),
+            delivery_control(true),
+        );
+        task_sender.send(send_task(0)).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        cache.evict(Duration::ZERO);
+
+        // Act
+        drop(held);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+
+        // Assert
+        assert!(sending_bytes.try_hold(100).is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_object_that_waits_for_room_until_its_delivery_timeout_resets_its_stream() {
+        // Arrange
+        let cache = Arc::new(TrackCache::new());
+        open_group(&cache, 0, &[0]).finish();
+        let sending_bytes = Arc::new(SendingBytes::with_limit(100));
+        let _held = sending_bytes.hold(100).await;
+        let (publisher, mut observers) = MockPublisher::channel();
+        let control = delivery_control_with_timeout();
+        let task_sender = run_group_sender_within(&cache, publisher, sending_bytes, control);
+
+        // Act
+        task_sender.send(send_task(0)).await.unwrap();
+
+        // Assert
+        let steps = next_events(&mut observers.sent, 2).await;
+        assert_eq!(steps, ["header 0", "reset DeliveryTimeout"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn datagrams_sent_on_streams_to_a_stalled_subscriber_stay_within_the_budget() {
+        // Arrange: a subscription kept on subgroups gets 1 MiB datagram objects
+        let cache = Arc::new(TrackCache::new());
+        let alive = Arc::new(AtomicUsize::new(0));
+        let mut subgroup_opened_receiver = cache.subscribe_subgroup_opened();
+        let mut tasks = Vec::new();
+        for group_id in 1..6 {
+            let key = SubgroupKey::Datagram { group_id };
+            let open = cache.open_subgroup(key);
+            let generation = subgroup_opened_receiver.try_recv().unwrap().generation;
+            tasks.push(GroupSendTask {
+                key,
+                ..send_task_in_generation(group_id, generation)
+            });
+            let mut object = datagram_object(group_id, 0);
+            object.object.payload = counted_payload(&alive);
+            open.insert(object).unwrap();
+            open.finish();
+        }
+        let (publisher, _observers) = MockPublisher::channel_mixing(false);
+        let task_sender = run_group_sender_holding(&cache, publisher.stalling_writes(), 3);
+        insert_closed_group(&cache, 0, &[0]);
+        task_sender.send(send_task(0)).await.unwrap();
+        for task in tasks {
+            task_sender.send(task).await.unwrap();
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+
+        // Act
+        cache.evict(Duration::ZERO);
+
+        // Assert: the small {0,0} holds part of the room for the third
+        assert_eq!(alive.load(Ordering::Relaxed), 2);
     }
 
     fn run_group_sender(
@@ -1541,6 +2169,7 @@ mod tests {
                 session_id: 2,
                 publisher: Arc::new(publisher),
                 preemptible_streams,
+                sending_bytes: Arc::default(),
                 subscription: make_subscription(moqt::subscribe::FilterType::LargestObject),
             },
             task_receiver,
@@ -1570,6 +2199,7 @@ mod tests {
             factory: group_sender.stream_factory(&mut None),
             preemptible_streams: Arc::default(),
             preemptible: None,
+            sending_bytes: Arc::default(),
             delivery_stats: Arc::default(),
             unencodable: group_sender.unencodable.clone(),
             keeps_one_preference: false,
@@ -2100,7 +2730,9 @@ mod tests {
         let dir = TempDir::new("group-sender-unloadable");
         let disk = DiskCacheTask::run(dir.config(u64::MAX));
         let payload_len = stream_object(0, 0).object.payload.len() as u64;
-        let store = TrackCacheStore::with_disk(Some(disk.handle()), 2 * payload_len);
+        // Room for all three objects once one payload is on disk only
+        let cap = 3 * OBJECT_OVERHEAD_BYTES + 2 * payload_len;
+        let store = TrackCacheStore::with_disk(Some(disk.handle()), cap);
         let cache = store.get_or_create(&TrackKey::new(ns("ns"), "track"));
         let stamp = CacheStamp {
             max_cache_duration: None,

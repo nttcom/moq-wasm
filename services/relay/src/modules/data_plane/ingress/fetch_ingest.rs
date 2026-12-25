@@ -175,12 +175,17 @@ impl FetchIngest {
         egress_start: EgressFetchRequest,
         running_fetch: RunningFetch,
     ) -> anyhow::Result<()> {
-        let publisher = session_repo
+        let egress = session_repo
             .lock()
             .await
-            .publisher(egress_start.subscriber_session_id)
+            .egress(egress_start.subscriber_session_id)
             .ok_or_else(|| anyhow::anyhow!("downstream subscriber session not found"))?;
-        let _delivery = FetchDeliveryTask::run(publisher, egress_start, running_fetch);
+        let _delivery = FetchDeliveryTask::run(
+            egress.publisher,
+            egress_start,
+            egress.sending_bytes,
+            running_fetch,
+        );
         Ok(())
     }
 
@@ -1028,7 +1033,7 @@ mod tests {
                 upstream.datagram(datagram_object(0, object_id).object);
                 assert_eq!(sent_datagram(&mut egress).await, location(0, object_id));
             }
-            harness.cache().evict_oldest_payload_for_memory_cap();
+            harness.cache().evict_one_for_memory_cap();
             assert!(!holds_datagram_0(&harness));
 
             // Act

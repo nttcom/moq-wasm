@@ -38,7 +38,10 @@ impl RelayContext {
             inter_relay_connection_manager.clone(),
         ));
         Self {
-            forwarder: ControlMessageForwarder { repository },
+            forwarder: ControlMessageForwarder {
+                repository,
+                queues: Default::default(),
+            },
             directory: Arc::new(InMemoryLocalPubSubDirectory::new()),
             namespaces: Arc::default(),
             cache_store: Arc::new(TrackCacheStore::new()),

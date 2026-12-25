@@ -273,7 +273,7 @@ impl SessionWorker {
                     .handle(
                         session_id,
                         &track_key,
-                        self.ctx.directory.as_ref(),
+                        &self.ctx.directory,
                         &self.ctx.forwarder,
                     )
                     .instrument(self.session_span.clone())

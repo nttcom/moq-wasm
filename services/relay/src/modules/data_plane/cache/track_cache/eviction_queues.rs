@@ -1,13 +1,26 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use tokio::time::Instant;
 
 use crate::modules::data_plane::cache::{cached_object::CachedObject, disk_cache::StoredPayload};
 
+/// Where an object the memory cap may evict keeps its content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MemoryCapClass {
+    InMemory,
+    /// Memory holds only the index entry of what disk holds.
+    DiskOnly,
+}
+
 #[derive(Default)]
 pub(super) struct EvictionQueues {
     arrivals: BTreeSet<(Instant, moqt::object::Location)>,
-    memory_payloads: BTreeSet<(Instant, moqt::object::Location)>,
+    /// Every object the memory cap may evict, apart from `disk_only`.
+    in_memory: BTreeSet<(Instant, moqt::object::Location)>,
+    /// Objects whose content only disk holds, with their `memory_len`.
+    disk_only: BTreeMap<(Instant, moqt::object::Location), u64>,
+    /// The sum over `disk_only`.
+    disk_only_bytes: u64,
     expiries: BTreeSet<(Instant, moqt::object::Location)>,
     segments: Vec<SegmentObjects>,
 }
@@ -20,23 +33,54 @@ struct SegmentObjects {
 impl EvictionQueues {
     pub(super) fn track(&mut self, object: &CachedObject) {
         let at = object.object.location;
-        self.arrivals.insert((object.received_at, at));
-        if !object.object.payload.is_empty() {
-            self.memory_payloads.insert((object.received_at, at));
+        let entry = (object.received_at, at);
+        self.arrivals.insert(entry);
+        let on_disk = object.persisted || object.stored.is_some();
+        if on_disk && object.object.payload.is_empty() {
+            self.keep_only_on_disk(entry, object.memory_len());
+        } else {
+            self.in_memory.insert(entry);
         }
         if let Some(expiry) = object.expiry() {
             self.expiries.insert((expiry, at));
         }
     }
 
-    pub(super) fn forget_memory_payload(&mut self, entry: (Instant, moqt::object::Location)) {
-        self.memory_payloads.remove(&entry);
+    pub(super) fn forget_memory(&mut self, entry: (Instant, moqt::object::Location)) {
+        self.in_memory.remove(&entry);
+        if let Some(memory_len) = self.disk_only.remove(&entry) {
+            self.disk_only_bytes -= memory_len;
+        }
     }
 
-    pub(super) fn memory_payload_arrivals(
+    pub(super) fn keep_only_on_disk(
+        &mut self,
+        entry: (Instant, moqt::object::Location),
+        memory_len: u64,
+    ) {
+        self.forget_memory(entry);
+        self.disk_only.insert(entry, memory_len);
+        self.disk_only_bytes += memory_len;
+    }
+
+    pub(super) fn disk_only_bytes(&self) -> u64 {
+        self.disk_only_bytes
+    }
+
+    /// The objects of `class`, oldest first.
+    pub(super) fn memory_cap_order(
         &self,
+        class: MemoryCapClass,
     ) -> impl Iterator<Item = (Instant, moqt::object::Location)> + '_ {
-        self.memory_payloads.iter().copied()
+        let (in_memory, disk_only) = match class {
+            MemoryCapClass::InMemory => (Some(&self.in_memory), None),
+            MemoryCapClass::DiskOnly => (None, Some(&self.disk_only)),
+        };
+        in_memory
+            .into_iter()
+            .flatten()
+            .chain(disk_only.into_iter().flat_map(BTreeMap::keys))
+            .copied()
     }
 
     pub(super) fn track_stored(&mut self, object: &CachedObject, stored: &StoredPayload) {

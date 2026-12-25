@@ -239,7 +239,7 @@ impl TrackCache {
         {
             let mut ledger = self.write();
             if self.is_malformed()
-                || ledger.objects.contains_key(&at)
+                || ledger.objects().contains_key(&at)
                 || ledger.partial_objects.contains_key(&at)
             {
                 return false;
@@ -428,6 +428,12 @@ impl TrackCache {
         .await
     }
 
+    /// The object at `at`, also past its MAX_CACHE_DURATION: that only keeps
+    /// forwarding from starting (draft-14 §9.2.1.3), and this one's began.
+    pub(crate) fn begun_object(&self, at: moqt::object::Location) -> Option<Arc<CachedObject>> {
+        self.read().objects().get(&at).cloned()
+    }
+
     /// Whether a reader that read an aborted run to its end and missed no
     /// object before `given_until`, its next one, still got all of the
     /// subgroup from where it started or last resumed: a stream that ended
@@ -481,7 +487,7 @@ impl TrackCache {
                 .find(|((_, seq), _)| end.is_none_or(|end| *seq < end))
             {
                 let next_seq = seq.saturating_add(1);
-                return Some(match ledger.objects.get(at) {
+                return Some(match ledger.objects().get(at) {
                     Some(object) if !object.is_expired(Instant::now()) => NextDatagram::Object {
                         seq: *seq,
                         object: object.clone(),

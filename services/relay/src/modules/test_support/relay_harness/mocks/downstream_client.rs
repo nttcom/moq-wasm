@@ -84,7 +84,9 @@ fn refuse_location_as_draft14(group_id: u64, object_id: u64) -> anyhow::Result<(
 }
 
 struct WriteGate {
-    at: moqt::object::Location,
+    /// The object whose write is gated; `None` gates the start and the payload
+    /// pieces of arriving objects.
+    at: Option<moqt::object::Location>,
     entered: tokio::sync::Semaphore,
     released: tokio::sync::Semaphore,
 }
@@ -112,6 +114,7 @@ impl WriteGateController {
 struct MockDataSender {
     sent: mpsc::UnboundedSender<Sent>,
     stall_writes: bool,
+    write_credit: Option<Arc<tokio::sync::Semaphore>>,
     withhold_acknowledgements: bool,
     encodes_as: Option<SubscriberDraft>,
     write_gate: Option<Arc<WriteGate>>,
@@ -123,9 +126,23 @@ impl DataSender for MockDataSender {
         if self.stall_writes && !matches!(object, SubgroupPart::Header(_)) {
             std::future::pending::<()>().await
         }
+        if let Some(credit) = &self.write_credit
+            && !matches!(object, SubgroupPart::Header(_))
+        {
+            credit
+                .acquire()
+                .await
+                .expect("the write credit stays alive")
+                .forget();
+        }
         if let Some(gate) = &self.write_gate
-            && let SubgroupPart::Object(written) = &object
-            && written.location == gate.at
+            && match &object {
+                SubgroupPart::Object(written) => gate.at == Some(written.location),
+                SubgroupPart::ObjectStart { .. } | SubgroupPart::Payload { .. } => {
+                    gate.at.is_none()
+                }
+                SubgroupPart::Header(_) => false,
+            }
         {
             gate.entered.add_permits(1);
             gate.released
@@ -194,6 +211,7 @@ struct MockStreamSenderFactory {
     priorities: mpsc::UnboundedSender<moqt::object::StreamPriority>,
     stall_opens: bool,
     stall_writes: bool,
+    write_credit: Option<Arc<tokio::sync::Semaphore>>,
     withhold_acknowledgements: bool,
     encodes_as: Option<SubscriberDraft>,
     write_gate: Option<Arc<WriteGate>>,
@@ -214,6 +232,7 @@ impl StreamSenderFactory for MockStreamSenderFactory {
         Ok(Box::new(MockDataSender {
             sent: self.sent.clone(),
             stall_writes: self.stall_writes,
+            write_credit: self.write_credit.clone(),
             withhold_acknowledgements: self.withhold_acknowledgements,
             encodes_as: self.encodes_as,
             write_gate: self.write_gate.clone(),
@@ -235,6 +254,7 @@ pub(crate) struct MockPublisher {
     publish_done: mpsc::UnboundedSender<SentPublishDone>,
     stall_opens: bool,
     stall_writes: bool,
+    write_credit: Option<Arc<tokio::sync::Semaphore>>,
     withhold_acknowledgements: bool,
     mixes_forwarding_preferences: bool,
     datagram_payload_limit: usize,
@@ -266,6 +286,7 @@ impl MockPublisher {
                 publish_done: publish_done_sender,
                 stall_opens: false,
                 stall_writes: false,
+                write_credit: None,
                 withhold_acknowledgements: false,
                 mixes_forwarding_preferences,
                 datagram_payload_limit: usize::MAX,
@@ -294,6 +315,14 @@ impl MockPublisher {
         }
     }
 
+    /// Each write after a stream header takes one permit of `credit`.
+    pub(crate) fn writing_on_credit(self, credit: Arc<tokio::sync::Semaphore>) -> Self {
+        Self {
+            write_credit: Some(credit),
+            ..self
+        }
+    }
+
     pub(crate) fn withholding_acknowledgements(self) -> Self {
         Self {
             withhold_acknowledgements: true,
@@ -308,10 +337,15 @@ impl MockPublisher {
         }
     }
 
-    pub(crate) fn gating_write_at(
-        mut self,
-        at: moqt::object::Location,
-    ) -> (Self, WriteGateController) {
+    pub(crate) fn gating_write_at(self, at: moqt::object::Location) -> (Self, WriteGateController) {
+        self.gating(Some(at))
+    }
+
+    pub(crate) fn gating_arriving_writes(self) -> (Self, WriteGateController) {
+        self.gating(None)
+    }
+
+    fn gating(mut self, at: Option<moqt::object::Location>) -> (Self, WriteGateController) {
         let gate = Arc::new(WriteGate {
             at,
             entered: tokio::sync::Semaphore::new(0),
@@ -396,6 +430,7 @@ impl Publisher for MockPublisher {
             priorities: self.priorities.clone(),
             stall_opens: self.stall_opens,
             stall_writes: self.stall_writes,
+            write_credit: self.write_credit.clone(),
             withhold_acknowledgements: self.withhold_acknowledgements,
             encodes_as: self.encodes_as,
             write_gate: self.write_gate.clone(),

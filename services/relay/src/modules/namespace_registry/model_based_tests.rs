@@ -10,7 +10,9 @@ use tokio::{
     task::{self, JoinHandle},
 };
 
-use self::model::{MoqtState, MoqtSub, PubPhase, PubTask, State, Step, SubPhase, SubTask};
+use self::model::{
+    Check, Entry, MoqtState, MoqtSub, PubPhase, PubTask, State, Step, SubPhase, SubTask,
+};
 use crate::modules::{
     auth::verified_token::VerifiedToken,
     control_plane::{
@@ -54,7 +56,6 @@ enum PubRequest {
 struct PubRequestTask {
     request: PubRequest,
     task: JoinHandle<()>,
-    ns: String,
     slot: i64,
     /// Whether the PUBLISH_NAMESPACE's own reconcile registered the route,
     /// once the test released it.
@@ -153,10 +154,8 @@ struct Driver {
     next_session_id: SessionId,
     publishers: BTreeMap<String, Publisher>,
     subscribers: BTreeMap<String, Subscriber>,
-    /// Tasks past the model's last step of them: each has ended, or waits for
-    /// the turn of the namespace's route (`withdraw_namespace_publication`
-    /// while a PUBLISH_NAMESPACE announces it).
-    trailing: Vec<(JoinHandle<()>, String)>,
+    /// Tasks past the model's last step of them.
+    trailing: Vec<JoinHandle<()>>,
 }
 
 impl Driver {
@@ -254,7 +253,8 @@ impl Driver {
                 self.publish_namespace_done(&step.publisher(), &step.namespace(), step.slot())
                     .await;
             }
-            "withdrawalRead" | "leaveNext" | "pubTell" => self.release_publisher(&step.publisher()),
+            "withdrawalRead" | "leaveNext" => self.release_publisher(&step.publisher()),
+            "send" => self.release_delivery(&step.subscriber()),
             "disconnect" => self.disconnect(&step.publisher()),
             "subscribeNamespace" => {
                 self.subscribe_namespace(&step.subscriber(), &step.prefix())
@@ -264,7 +264,7 @@ impl Driver {
             "subscribeRouteFailed" => {
                 self.reconcile_subscription(&step.subscriber(), false).await;
             }
-            "subscribeRefused" | "offerRecord" => self.release_subscriber(&step.subscriber()),
+            "subscribeRefused" => self.release_subscriber(&step.subscriber()),
             "unsubscribeNamespace" => self.unsubscribe_namespace(&step.subscriber()).await,
             "unsubscribeReleased" => self.handle_unsubscribe(&step.subscriber()),
             other => panic!("unknown action {other}"),
@@ -344,14 +344,12 @@ impl Driver {
         self.route_registry.forget_registration_failure();
     }
 
-    /// The model is done with the publisher's last request: a task still
-    /// running waits for a route's turn.
+    /// The model is done with the publisher's last request.
     fn retire_publisher_task(&mut self, name: &str) {
         let Some(request) = self.publishers.get_mut(name).unwrap().task.take() else {
             return;
         };
-        let ns = request.left.unwrap_or(request.ns);
-        self.trailing.push((request.task, ns));
+        self.trailing.push(request.task);
     }
 
     async fn announce(&mut self, name: &str, namespace: &str, slot: i64) {
@@ -378,7 +376,6 @@ impl Driver {
         publisher.task = Some(PubRequestTask {
             request: PubRequest::PublishNamespace,
             task,
-            ns: namespace.to_owned(),
             slot,
             registered: None,
             left: None,
@@ -421,7 +418,6 @@ impl Driver {
         publisher.task = Some(PubRequestTask {
             request: PubRequest::PublishNamespaceDone,
             task,
-            ns: namespace.to_owned(),
             slot,
             registered: None,
             left: None,
@@ -439,11 +435,27 @@ impl Driver {
         publisher.task = Some(PubRequestTask {
             request: PubRequest::Cleanup,
             task,
-            ns: String::new(),
             slot: -1,
             registered: None,
             left: None,
         });
+    }
+
+    /// Lets the delivery task of the subscriber's session send the head of its
+    /// queue.
+    fn release_delivery(&mut self, name: &str) {
+        let session_id = self.subscribers[name].session_id;
+        let (task, _) = self
+            .ctx
+            .namespaces
+            .steps
+            .held()
+            .into_iter()
+            .find(|(_, step)| {
+                matches!(step, NamespaceStep::Deliver(announcement) if announcement.session_id == session_id)
+            })
+            .expect("an announcement waits for the subscriber");
+        self.ctx.namespaces.steps.release(task);
     }
 
     fn release_publisher(&mut self, name: &str) {
@@ -522,7 +534,7 @@ impl Driver {
             unreachable!("the client sent UNSUBSCRIBE_NAMESPACE");
         };
         subscriber.request = Some(SubRequest::Unsubscribing(handler));
-        self.trailing.push((unsubscribing, String::new()));
+        self.trailing.push(unsubscribing);
     }
 
     fn handle_unsubscribe(&mut self, name: &str) {
@@ -542,7 +554,7 @@ impl Driver {
                 )
                 .await;
         });
-        self.trailing.push((task, String::new()));
+        self.trailing.push(task);
     }
 
     async fn end_finished(&mut self) {
@@ -577,46 +589,14 @@ impl Driver {
             }
         }
         let mut running = Vec::new();
-        for (task, ns) in self.trailing.drain(..) {
+        for task in self.trailing.drain(..) {
             if task.is_finished() {
                 task.await.unwrap();
             } else {
-                running.push((task, ns));
+                running.push(task);
             }
         }
         self.trailing = running;
-    }
-
-    fn subscriber_name(&self, session_id: SessionId) -> &str {
-        self.subscribers
-            .iter()
-            .find(|(_, subscriber)| subscriber.session_id == session_id)
-            .map(|(name, _)| name.as_str())
-            .unwrap_or_else(|| panic!("session {session_id} is no subscriber"))
-    }
-
-    /// The subscriber of `names` the code visits first (session-id order).
-    fn first_subscriber<'a>(&self, names: &'a BTreeSet<String>) -> Option<&'a str> {
-        names
-            .iter()
-            .min_by_key(|name| self.subscribers[*name].session_id)
-            .map(String::as_str)
-    }
-
-    /// Whether a PUBLISH_NAMESPACE of `namespace` holds its route's turn: it
-    /// announces the namespace.
-    fn turn_held(&self, held: &HashMap<task::Id, NamespaceStep>, namespace: &str) -> bool {
-        self.publishers.values().any(|publisher| {
-            publisher.task.as_ref().is_some_and(|request| {
-                request.request == PubRequest::PublishNamespace
-                    && request.registered == Some(true)
-                    && request.ns == namespace
-                    && matches!(
-                        held.get(&request.task.id()),
-                        Some(NamespaceStep::Deliver(_))
-                    )
-            })
-        })
     }
 
     fn observe(&self, model: &State) -> State {
@@ -716,9 +696,16 @@ impl Driver {
             .publishers
             .iter()
             .map(|(name, publisher)| {
-                let task =
-                    self.observe_publisher(publisher, &model.pub_tasks[name], &all_held, &mut held);
+                let task = self.observe_publisher(publisher, &model.pub_tasks[name], &mut held);
                 (name.clone(), task)
+            })
+            .collect();
+        let queue = self
+            .subscribers
+            .iter()
+            .map(|(name, subscriber)| {
+                let queue = self.observe_queue(subscriber, &model.queue[name], &mut held);
+                (name.clone(), queue)
             })
             .collect();
         let sub_tasks = self
@@ -729,15 +716,16 @@ impl Driver {
                     name,
                     subscriber,
                     &model.sub_tasks[name],
+                    &model.queue[name],
                     &model.subs,
                     &mut held,
                 );
                 (name.clone(), task)
             })
             .collect();
-        for (task, ns) in &self.trailing {
+        for task in &self.trailing {
             assert!(
-                !held.contains_key(&task.id()) && self.turn_held(&all_held, ns),
+                !held.contains_key(&task.id()),
                 "a task the model is done with goes on: {:?}",
                 held.get(&task.id())
             );
@@ -754,6 +742,7 @@ impl Driver {
             sub_routes,
             moqt,
             stray,
+            queue,
             pub_tasks,
             sub_tasks,
         }
@@ -781,22 +770,17 @@ impl Driver {
         }
     }
 
-    /// A loop's locals (`todo`, `withdrawn`, `leaving`, `reconciles`) are the
-    /// model's; each stop shows the code visits `todo` and `leaving` in the
-    /// model's order.
+    /// The task's own locals (`leaving`, `reconciles`) are the model's.
     fn observe_publisher(
         &self,
         publisher: &Publisher,
         model: &PubTask,
-        all_held: &HashMap<task::Id, NamespaceStep>,
         held: &mut HashMap<task::Id, NamespaceStep>,
     ) -> PubTask {
         let idle = PubTask {
             phase: PubPhase::Idle,
             ns: String::new(),
             slot: -1,
-            todo: BTreeSet::new(),
-            withdrawn: BTreeSet::new(),
             leaving: BTreeSet::new(),
             reconciles: false,
         };
@@ -811,51 +795,19 @@ impl Driver {
             phase,
             ns,
             slot: request.slot,
-            todo: model.todo.clone(),
-            withdrawn: model.withdrawn.clone(),
             leaving: model.leaving.clone(),
             reconciles: model.reconciles,
         };
-        let left = request.left.clone().unwrap_or_default();
         let Some(step) = held.remove(&request.task.id()) else {
-            let waits_for = if request.request == PubRequest::Cleanup {
-                &left
-            } else {
-                &request.ns
-            };
-            assert!(
-                self.turn_held(all_held, waits_for),
-                "{:?} stopped outside its stops",
-                request.request
-            );
-            if request.request == PubRequest::Cleanup && !model.leaving.is_empty() {
-                return task(PubPhase::Leaving, left);
-            }
-            return idle;
+            panic!("{:?} stopped outside its stops", request.request);
         };
         match (request.request, step) {
             (
                 PubRequest::PublishNamespace,
                 NamespaceStep::Reconcile(NamespaceRoute::Publisher(n)),
             ) if request.registered.is_none() => task(PubPhase::Routing, ns_path(&n)),
-            (PubRequest::PublishNamespace, NamespaceStep::Deliver(announcement)) => {
-                let phase = match request.registered {
-                    Some(true) => PubPhase::Notifying,
-                    _ => PubPhase::FailNotifying,
-                };
-                self.check_delivery(publisher, phase, &announcement, model);
-                task(phase, ns_path(&announcement.track_namespace))
-            }
             (PubRequest::PublishNamespaceDone, NamespaceStep::Withdraw(n)) => {
                 task(PubPhase::Unregistered, ns_path(&n))
-            }
-            (PubRequest::PublishNamespaceDone, NamespaceStep::Deliver(announcement)) => {
-                let phase = match announcement.kind {
-                    AnnouncementKind::StillPublishedBy { .. } => PubPhase::Reannouncing,
-                    _ => PubPhase::Withdrawing,
-                };
-                self.check_delivery(publisher, phase, &announcement, model);
-                task(phase, ns_path(&announcement.track_namespace))
             }
             (PubRequest::Cleanup, NamespaceStep::Withdraw(n)) => {
                 let next = model.leaving.iter().min_by_key(|namespace| ns(namespace));
@@ -864,45 +816,74 @@ impl Driver {
                     next,
                     "the cleanup withdraws the namespaces in order"
                 );
-                task(PubPhase::Leaving, left)
-            }
-            (PubRequest::Cleanup, NamespaceStep::Deliver(announcement)) => {
-                self.check_delivery(publisher, PubPhase::LeaveNotifying, &announcement, model);
-                task(
-                    PubPhase::LeaveNotifying,
-                    ns_path(&announcement.track_namespace),
-                )
+                task(PubPhase::Leaving, request.left.clone().unwrap_or_default())
             }
             (request, step) => panic!("{request:?} stopped at {step:?}"),
         }
     }
 
-    fn check_delivery(
+    /// The delivery task shows the head of the queue; the rest is the model's.
+    fn observe_queue(
         &self,
-        publisher: &Publisher,
-        phase: PubPhase,
-        announcement: &Announcement,
-        model: &PubTask,
-    ) {
-        let expected = match phase {
-            PubPhase::Notifying => AnnouncementKind::Published {
-                subscriber_peer: SessionPeer::Client,
-            },
-            PubPhase::Reannouncing => AnnouncementKind::StillPublishedBy {
-                publisher: publisher.session_id,
-            },
-            _ => AnnouncementKind::PublisherWithdrew {
-                subscriber_peer: SessionPeer::Client,
-                publisher: publisher.session_id,
-                publisher_is_client: true,
-            },
+        subscriber: &Subscriber,
+        model: &[Entry],
+        held: &mut HashMap<task::Id, NamespaceStep>,
+    ) -> Vec<Entry> {
+        let delivery = held.iter().find_map(|(task, step)| match step {
+            NamespaceStep::Deliver(announcement)
+                if announcement.session_id == subscriber.session_id =>
+            {
+                Some(*task)
+            }
+            _ => None,
+        });
+        let Some(task) = delivery else {
+            return Vec::new();
         };
-        assert_eq!(announcement.kind, expected, "the kind of the delivery");
+        let Some(NamespaceStep::Deliver(announcement)) = held.remove(&task) else {
+            unreachable!("found above");
+        };
+        let Some(head) = model.first() else {
+            panic!("the relay sends what the model does not: {announcement:?}");
+        };
+        self.check_delivery(head, &announcement);
+        model.to_vec()
+    }
+
+    fn check_delivery(&self, entry: &Entry, announcement: &Announcement) {
         assert_eq!(
-            Some(self.subscriber_name(announcement.session_id)),
-            self.first_subscriber(&model.todo),
-            "the loop tells the subscribers in order"
+            ns_path(&announcement.track_namespace),
+            entry.ns,
+            "the namespace of the delivery"
         );
+        let is_publisher = |session_id: SessionId| match self.publishers.get(&entry.publisher) {
+            Some(publisher) => publisher.session_id == session_id,
+            None => self
+                .publishers
+                .values()
+                .all(|publisher| publisher.disconnected || publisher.session_id != session_id),
+        };
+        let matches = match (entry.check, announcement.kind) {
+            (
+                Check::Published,
+                AnnouncementKind::Published {
+                    subscriber_peer: SessionPeer::Client,
+                },
+            ) => true,
+            (
+                Check::Withdrawn,
+                AnnouncementKind::PublisherWithdrew {
+                    subscriber_peer: SessionPeer::Client,
+                    publisher,
+                    publisher_is_client: true,
+                },
+            ) => is_publisher(publisher),
+            (Check::StillBy, AnnouncementKind::StillPublishedBy { publisher }) => {
+                is_publisher(publisher)
+            }
+            _ => false,
+        };
+        assert!(matches, "the relay sends {announcement:?} for {entry:?}");
     }
 
     fn observe_subscriber(
@@ -910,6 +891,7 @@ impl Driver {
         name: &str,
         subscriber: &Subscriber,
         model: &SubTask,
+        queue: &[Entry],
         subs: &BTreeSet<(String, String)>,
         held: &mut HashMap<task::Id, NamespaceStep>,
     ) -> SubTask {
@@ -944,27 +926,13 @@ impl Driver {
                     ..idle
                 }
             }
-            Some(NamespaceStep::Deliver(announcement)) => {
-                assert_eq!(announcement.session_id, subscriber.session_id);
-                assert_eq!(
-                    announcement.kind,
-                    AnnouncementKind::Published {
-                        subscriber_peer: SessionPeer::Client
-                    }
-                );
-                let next = model.todo.iter().min_by_key(|namespace| ns(namespace));
-                assert_eq!(
-                    Some(&ns_path(&announcement.track_namespace)),
-                    next,
-                    "the offer announces the namespaces in order"
-                );
-                SubTask {
-                    phase: SubPhase::Offering,
-                    prefix: prefix.clone(),
-                    target: String::new(),
-                    todo: model.todo.clone(),
-                }
-            }
+            // The offer waits for the delivery task.
+            None if queue.iter().any(|entry| entry.offered) => SubTask {
+                phase: SubPhase::Offering,
+                prefix: prefix.clone(),
+                target: String::new(),
+                todo: model.todo.clone(),
+            },
             other => panic!("the SUBSCRIBE_NAMESPACE of {name} stopped at {other:?}"),
         }
     }
@@ -975,6 +943,7 @@ impl Driver {
         assert_eq!(relay.subs, model.subs, "subscriptions");
         assert_eq!(relay.rec, model.rec, "the namespaces recorded as announced");
         assert_eq!(relay.moqt, model.moqt, "moqt's subscriptions");
+        assert_eq!(relay.queue, model.queue, "the announcements waiting");
         assert_eq!(relay.pub_tasks, model.pub_tasks, "the publishers' requests");
         assert_eq!(
             relay.sub_tasks, model.sub_tasks,

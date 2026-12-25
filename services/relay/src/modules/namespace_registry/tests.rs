@@ -191,7 +191,7 @@ async fn a_namespace_no_subscription_covers_is_neither_sent_nor_recorded() {
     let (new_session, peer) = ScriptedPeer::new_session(SUBSCRIBER);
     let (mut repository, _session_added_receiver) = session_repository();
     repository.add(new_session);
-    let sessions = tokio::sync::Mutex::new(repository);
+    let sessions = Arc::new(tokio::sync::Mutex::new(repository));
     let registry = Arc::new(NamespaceRegistry::default());
     registry
         .state()
@@ -236,4 +236,131 @@ async fn a_client_that_never_answers_an_announcement_is_told_when_the_namespace_
 
     // Assert: only a refusal or a cancel goes without a DONE (draft-14 §6.2)
     assert_eq!(recorded.publish_namespace_dones().len(), 1);
+}
+
+#[tokio::test]
+async fn queued_announcements_and_withdrawals_reach_the_subscriber_in_order() {
+    // Arrange: the subscriber takes nothing yet
+    let delay = Arc::new(tokio::sync::Semaphore::new(0));
+    let (session, recorded) = recorded_session_delaying_publish_namespace(delay.clone());
+    let (registry, sessions) = registry_with_session(SessionPeer::Client, session);
+
+    // Act
+    for _ in 0..2 {
+        registry.enqueue(&sessions, published_to_client()).await;
+        // The one being sent no longer waits.
+        let_tasks_run().await;
+        registry
+            .enqueue(&sessions, publisher_withdrew_from_client())
+            .await;
+    }
+    delay.add_permits(2);
+    registry
+        .deliver(&sessions, publisher_withdrew_from_client())
+        .await;
+
+    // Assert
+    let publish = format!("publish {NAMESPACE}");
+    let done = format!("done {NAMESPACE}");
+    assert_eq!(
+        recorded.namespace_announcements(),
+        [publish.clone(), done.clone(), publish, done]
+    );
+}
+
+fn of_bob(announcement: Announcement) -> Announcement {
+    Announcement {
+        track_namespace: ns("room/bob"),
+        ..announcement
+    }
+}
+
+/// A subscriber that takes no PUBLISH_NAMESPACE until `delay` gets permits.
+fn registry_with_delayed_sends() -> (
+    Arc<NamespaceRegistry>,
+    Sessions,
+    RecordedControlMessages,
+    Arc<tokio::sync::Semaphore>,
+) {
+    let delay = Arc::new(tokio::sync::Semaphore::new(0));
+    let (session, recorded) = recorded_session_delaying_publish_namespace(delay.clone());
+    let (registry, sessions) = registry_with_session(SessionPeer::Client, session);
+    registry
+        .state()
+        .publish(PUBLISHER, SessionPeer::Client, 1, &ns("room/bob"));
+    (registry, sessions, recorded, delay)
+}
+
+#[tokio::test]
+async fn an_announcement_withdrawn_and_announced_again_while_waiting_ends_announced() {
+    // Arrange: the PUBLISH_NAMESPACE of another namespace holds the queue
+    let (registry, sessions, recorded, delay) = registry_with_delayed_sends();
+    registry
+        .enqueue(&sessions, of_bob(published_to_client()))
+        .await;
+    let_tasks_run().await;
+
+    // Act: announce, withdraw, announce again, all behind the blocked send
+    registry.enqueue(&sessions, published_to_client()).await;
+    registry
+        .state()
+        .unpublish(PUBLISHER, Some(0), &ns(NAMESPACE));
+    registry
+        .enqueue_followed_by(
+            &sessions,
+            publisher_withdrew_from_client(),
+            announcement(AnnouncementKind::StillPublishedBy {
+                publisher: PUBLISHER,
+            }),
+        )
+        .await;
+    registry
+        .state()
+        .publish(PUBLISHER, SessionPeer::Client, 2, &ns(NAMESPACE));
+    registry.enqueue(&sessions, published_to_client()).await;
+    delay.add_permits(tokio::sync::Semaphore::MAX_PERMITS);
+    registry.flush_announcements().await;
+
+    // Assert
+    let last = recorded
+        .namespace_announcements()
+        .into_iter()
+        .rfind(|sent| sent.ends_with(NAMESPACE));
+    assert_eq!(last, Some(format!("publish {NAMESPACE}")));
+}
+
+#[tokio::test]
+async fn a_namespace_published_anew_after_a_cancel_is_announced_again() {
+    // Arrange: an announced namespace, with a second announcement of it waiting
+    let (registry, sessions, recorded, delay) = registry_with_delayed_sends();
+    delay.add_permits(1);
+    registry.deliver(&sessions, published_to_client()).await;
+    registry
+        .enqueue(&sessions, of_bob(published_to_client()))
+        .await;
+    let_tasks_run().await;
+    registry.enqueue(&sessions, published_to_client()).await;
+
+    // Act: the cancel is queued behind it, then the namespace is published anew
+    let cancel = tokio::spawn({
+        let registry = registry.clone();
+        async move {
+            registry
+                .publish_namespace_cancelled(SUBSCRIBER, &ns(NAMESPACE))
+                .await
+        }
+    });
+    let_tasks_run().await;
+    registry.enqueue(&sessions, published_to_client()).await;
+    delay.add_permits(tokio::sync::Semaphore::MAX_PERMITS - 1);
+    cancel.await.unwrap();
+    registry.flush_announcements().await;
+
+    // Assert: draft-14 §6.2
+    let announced = recorded
+        .publish_namespaces()
+        .iter()
+        .filter(|sent| *sent == NAMESPACE)
+        .count();
+    assert_eq!(announced, 2);
 }

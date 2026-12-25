@@ -45,6 +45,7 @@ mod tests {
         ReleaseUnwatchedPublishes
             .handle(&ctx.relay_context(namespace_routes), PUBLISHER_SESSION)
             .await;
+        ctx.forwarder.queues.flushed_all().await;
     }
 
     #[tokio::test]

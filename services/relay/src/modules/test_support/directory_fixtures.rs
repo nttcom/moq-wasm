@@ -178,7 +178,10 @@ pub(crate) async fn upstream_release_context(
     let (repository, recorded) = session_repository_with_upstream_session(PUBLISHER_SESSION).await;
     let ctx = UpstreamReleaseContext {
         table: Arc::new(InMemoryLocalPubSubDirectory::new()),
-        forwarder: ControlMessageForwarder { repository },
+        forwarder: ControlMessageForwarder {
+            repository,
+            queues: Default::default(),
+        },
         cache_store: Arc::new(TrackCacheStore::new()),
         recorded,
     };
@@ -193,6 +196,7 @@ impl UpstreamReleaseContext {
             directory: self.table.clone(),
             cache_store: self.cache_store.clone(),
             namespace_routes,
+            forwarder: self.forwarder.clone(),
             ..RelayContext::for_test(self.forwarder.repository.clone())
         }
     }
@@ -277,6 +281,7 @@ impl DownstreamPublishContext {
             directory: self.table.clone(),
             namespaces: self.namespaces.clone(),
             cache_store: self.cache_store.clone(),
+            forwarder: self.forwarder.clone(),
             ..RelayContext::for_test(self.forwarder.repository.clone())
         }
     }
@@ -326,7 +331,10 @@ pub(crate) fn downstream_publish_context_with_session(
     DownstreamPublishContext {
         table,
         namespaces: Arc::default(),
-        forwarder: ControlMessageForwarder { repository },
+        forwarder: ControlMessageForwarder {
+            repository,
+            queues: Default::default(),
+        },
         cache_store: Arc::new(TrackCacheStore::new()),
         subscriber,
     }

@@ -10,6 +10,16 @@ use crate::modules::data_plane::cache::{disk_cache::StoredPayload, subgroup_key:
 /// MAX_CACHE_DURATION (draft-14 §8.1 makes caching optional).
 pub(crate) const RETENTION_LIMIT: Duration = Duration::from_secs(3600);
 
+/// What the memory cap counts for a cached object besides its payload and
+/// extension headers: the object, its map entry and its eviction queue entries.
+pub(crate) const OBJECT_OVERHEAD_BYTES: u64 = 256;
+
+/// The memory `object` takes with `payload_len` bytes of payload: them, the
+/// extension headers as decoded, and the overhead.
+pub(crate) fn object_memory_len(object: &Object, payload_len: usize) -> usize {
+    payload_len + object.extension_headers.memory_len() + OBJECT_OVERHEAD_BYTES as usize
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct CacheStamp {
     pub(crate) max_cache_duration: Option<Duration>,
@@ -84,6 +94,17 @@ impl CachedObject {
         self.stored
             .as_ref()
             .map_or(self.object.payload.len(), |stored| stored.len)
+    }
+
+    /// What the memory cap counts for this object, without a payload that only
+    /// disk holds.
+    pub(crate) fn memory_len(&self) -> u64 {
+        object_memory_len(&self.object, self.object.payload.len()) as u64
+    }
+
+    /// The memory this object takes once `load` returned its payload.
+    pub(crate) fn loaded_memory_len(&self) -> usize {
+        object_memory_len(&self.object, self.payload_len())
     }
 
     pub(crate) fn with_stored(&self, stored: StoredPayload) -> Self {
@@ -196,12 +217,13 @@ impl CachedObject {
 
 #[cfg(test)]
 mod tests {
+    use moqt::object::{KeyValuePair, VariantType};
+
     use super::*;
     use crate::modules::test_support::relay_harness::fixtures::cached_object::{
         datagram_object, fetched_copy_in_subgroup, status_object, stream_object,
         stream_object_in_subgroup, stream_object_with_payload,
     };
-    use moqt::object::{KeyValuePair, VariantType};
 
     fn extension_headers() -> ExtensionHeaders {
         ExtensionHeaders::new(vec![KeyValuePair {

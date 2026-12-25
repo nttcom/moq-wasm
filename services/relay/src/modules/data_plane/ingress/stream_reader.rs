@@ -7,9 +7,12 @@ use tracing::Span;
 use crate::modules::{
     data_plane::{
         cache::{
-            cached_object::CachedObject,
+            cached_object::{CachedObject, object_memory_len},
             subgroup_key::SubgroupKey,
-            track_cache::{OpenSubgroupGuard, PartialObjectWriter, TrackCache},
+            track_cache::{
+                OpenSubgroupGuard, PIECE_OVERHEAD_BYTES, PartialObjectWriter, TrackCache,
+            },
+            unfinished_bytes::UnfinishedObject,
         },
         ingress::ingest_task::TrackIngest,
     },
@@ -35,10 +38,11 @@ pub(crate) async fn read_stream(
         publisher_mailbox_sender,
         mut stop_receiver,
         stamp,
+        unfinished,
     } = ingest;
     let mut header: Option<ReceivedHeader> = None;
     let mut ingest: Option<OpenSubgroupGuard<'_>> = None;
-    let mut partial: Option<PartialObjectWriter<'_>> = None;
+    let mut partial: Option<(PartialObjectWriter<'_>, UnfinishedObject<'_>)> = None;
     loop {
         let receive_result = tokio::select! {
             _ = stop_receiver.changed() => {
@@ -105,14 +109,22 @@ pub(crate) async fn read_stream(
                     return;
                 };
                 header.prev_object_id = Some(object.location.object_id);
-                partial = Some(current.begin_object(object, payload_len));
+                let mut bytes = unfinished.object();
+                if !count_unfinished(&mut bytes, object_memory_len(&object, 0), &span, &track_key) {
+                    return;
+                }
+                partial = Some((current.begin_object(object, payload_len), bytes));
             }
             Ok(Some(SubgroupPart::Payload { data, last })) => {
-                let (Some(writer), Some(current)) = (partial.as_ref(), ingest.as_ref()) else {
+                let (Some((writer, bytes)), Some(current)) = (partial.as_mut(), ingest.as_ref())
+                else {
                     span.record("end_reason", "payload_outside_object");
                     tracing::error!(track_namespace = %track_key.track_namespace, track_name = %track_key.track_name, "payload received outside an object");
                     return;
                 };
+                if !count_unfinished(bytes, data.len() + PIECE_OVERHEAD_BYTES, &span, &track_key) {
+                    return;
+                }
                 writer.append(data);
                 if !last {
                     continue;
@@ -122,7 +134,7 @@ pub(crate) async fn read_stream(
                     report_malformed_track(&span, &publisher_mailbox_sender, &track_key);
                     return;
                 }
-                if let Some(writer) = partial.take() {
+                if let Some((writer, _)) = partial.take() {
                     writer.finish();
                 }
             }
@@ -182,6 +194,22 @@ pub(crate) async fn read_stream(
     }
 }
 
+/// Counts `len` more bytes of an arriving object. On false the caller drops
+/// the stream's receiver, which sends STOP_SENDING.
+fn count_unfinished(
+    object: &mut UnfinishedObject<'_>,
+    len: usize,
+    span: &Span,
+    track_key: &TrackKey,
+) -> bool {
+    let counted = object.add(len);
+    if !counted {
+        span.record("end_reason", "unfinished_bytes_limit");
+        tracing::warn!(publisher_session_id = object.publisher_session_id(), track_namespace = %track_key.track_namespace, track_name = %track_key.track_name, "too many bytes of unfinished objects; stopping the stream");
+    }
+    counted
+}
+
 pub(crate) fn report_malformed_track(
     span: &Span,
     publisher_mailbox_sender: &mpsc::UnboundedSender<SessionEvent>,
@@ -209,14 +237,18 @@ mod tests {
     use std::time::Duration;
 
     use bytes::Bytes;
-    use moqt::object::{MalformedTrackError, ObjectStatus};
+    use moqt::object::{
+        ExtensionHeaders, KeyValuePair, MalformedTrackError, ObjectStatus, VariantType,
+    };
 
     use super::*;
     use crate::modules::{
-        data_plane::cache::track_cache::{
-            FetchRangeResolution, MAX_SUBGROUPS_PER_GROUP, NextObject,
+        data_plane::cache::{
+            cached_object::OBJECT_OVERHEAD_BYTES,
+            track_cache::{FetchRangeResolution, MAX_SUBGROUPS_PER_GROUP, NextObject},
         },
         session::session_event::SessionEvent,
+        test_support::mock_session::wait_until,
         test_support::relay_harness::{
             RelayHarness, UpstreamSubgroupStream,
             fixtures::{
@@ -411,6 +443,149 @@ mod tests {
             harness.subgroup_end_after(stream_key(0), 0).await,
             NextObject::Aborted
         ));
+    }
+
+    /// An object stopped one byte into its payload, with `pairs` extension headers.
+    fn arriving_with_headers(group_id: u64, pairs: usize) -> Vec<SubgroupPart> {
+        let SubgroupPart::ObjectStart {
+            mut object,
+            payload_len,
+        } = make_object_start(group_id, 0, 8)
+        else {
+            unreachable!("make_object_start starts an object")
+        };
+        object.extension_headers = ExtensionHeaders::new(vec![
+            KeyValuePair {
+                key: 2,
+                value: VariantType::Even(0),
+            };
+            pairs
+        ]);
+        vec![
+            make_header(group_id),
+            SubgroupPart::ObjectStart {
+                object,
+                payload_len,
+            },
+            make_payload_piece(b"x", false),
+        ]
+    }
+
+    #[tokio::test]
+    async fn the_extension_headers_of_an_arriving_object_count_against_the_limit() {
+        // Arrange: room for one object with 100 header pairs, not for two
+        let headers = 100 * size_of::<KeyValuePair>() as u64;
+        let held = OBJECT_OVERHEAD_BYTES + headers + PIECE + 1;
+        let mut harness = RelayHarness::new();
+        harness.limit_unfinished_bytes(2 * held - PIECE - 2);
+        let first = harness.open_upstream_stream();
+        send_all(&first, arriving_with_headers(0, 100));
+        wait_until(|| harness.unfinished_bytes() == held)
+            .await
+            .unwrap();
+
+        // Act: the second object's headers alone take the session over
+        let mut second = harness.open_upstream_stream();
+        send_all(&second, arriving_with_headers(1, 100));
+        second.wait_reader_end().await;
+
+        // Assert
+        assert_eq!(harness.unfinished_bytes(), held);
+    }
+
+    const PIECE: u64 = PIECE_OVERHEAD_BYTES as u64;
+
+    fn arriving(subgroup_id: u64, piece: &'static [u8]) -> Vec<SubgroupPart> {
+        vec![
+            make_header_with(0, subgroup_id, false),
+            make_object_start(0, subgroup_id, 8),
+            make_payload_piece(piece, false),
+        ]
+    }
+
+    #[tokio::test]
+    async fn a_stream_over_the_unfinished_bytes_limit_is_stopped_and_the_others_finish() {
+        // Arrange: two objects arriving, room for a third whose piece has 8 bytes
+        let mut harness = RelayHarness::new();
+        harness.limit_unfinished_bytes(3 * (OBJECT_OVERHEAD_BYTES + PIECE) + 16);
+        let mut first = harness.open_upstream_stream();
+        send_all(&first, arriving(0, b"keyf"));
+        let mut second = harness.open_upstream_stream();
+        send_all(&second, arriving(1, b"keyf"));
+        let held = 2 * (OBJECT_OVERHEAD_BYTES + PIECE + 4);
+        wait_until(|| harness.unfinished_bytes() == held)
+            .await
+            .unwrap();
+
+        // Act: the newest stream's next piece takes the session over
+        let mut newest = harness.open_upstream_stream();
+        send_all(&newest, arriving(2, b"keyframe!"));
+        newest.wait_reader_end().await;
+        let held_after_the_stop = harness.unfinished_bytes();
+        for stream in [&mut first, &mut second] {
+            stream.send(make_payload_piece(b"rame", true));
+            stream.fin();
+            stream.wait_reader_end().await;
+        }
+
+        // Assert
+        assert_eq!(held_after_the_stop, held);
+        assert_eq!(harness.unfinished_bytes(), 0);
+        // The mock's objects are all of subgroup 0; the newest one's is not cached.
+        assert_eq!(
+            harness.cached_object_ids(stream_key(0)).await,
+            vec![(0, ObjectStatus::Normal), (1, ObjectStatus::Normal)]
+        );
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    enum ObjectEnd {
+        Complete,
+        FinInsidePayload,
+        Stalled,
+        Reset,
+        SessionEnded,
+    }
+
+    #[tokio::test]
+    async fn every_end_of_an_arriving_object_gives_its_bytes_back() {
+        for end in [
+            ObjectEnd::Complete,
+            ObjectEnd::FinInsidePayload,
+            ObjectEnd::Stalled,
+            ObjectEnd::Reset,
+            ObjectEnd::SessionEnded,
+        ] {
+            // Arrange
+            let harness = RelayHarness::new();
+            let mut stream = harness.open_upstream_stream();
+            send_all(&stream, arriving(0, b"keyf"));
+            wait_until(|| harness.unfinished_bytes() == OBJECT_OVERHEAD_BYTES + PIECE + 4)
+                .await
+                .unwrap();
+
+            // Act
+            match end {
+                ObjectEnd::Complete => {
+                    stream.send(make_payload_piece(b"rame", true));
+                    stream.fin();
+                }
+                ObjectEnd::FinInsidePayload => stream.fin(),
+                ObjectEnd::Stalled => {
+                    tokio::time::pause();
+                    tokio::time::advance(STALLED_PAYLOAD_TIMEOUT).await;
+                }
+                ObjectEnd::Reset => stream.reset(),
+                ObjectEnd::SessionEnded => harness.stop_ingest(),
+            }
+            stream.wait_reader_end().await;
+            if matches!(end, ObjectEnd::Stalled) {
+                tokio::time::resume();
+            }
+
+            // Assert
+            assert_eq!(harness.unfinished_bytes(), 0, "{end:?}");
+        }
     }
 
     #[tokio::test]

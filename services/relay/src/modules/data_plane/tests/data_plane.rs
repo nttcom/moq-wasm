@@ -1,14 +1,24 @@
-use std::time::Duration;
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
 
+use bytes::Bytes;
 use moqt::object::{DataStreamResetCode, SubgroupPart};
 
-use crate::modules::data_plane::cache::track_cache::NextObject;
+use crate::modules::data_plane::cache::{
+    cached_object::OBJECT_OVERHEAD_BYTES,
+    track_cache::{NextObject, PIECE_OVERHEAD_BYTES},
+};
 use crate::modules::domain::object_cursor::ObjectCursor;
 use crate::modules::test_support::relay_harness::{
     OBJECT_COUNT, RelayHarness, Sent, assert_full_ordered_delivery, downstream_object_ids,
     fixtures::{
         cached_object::{FIXTURE_PRIORITY, stream_key, stream_object},
-        data_object::{make_object_start, make_payload_piece},
+        data_object::{make_header, make_object_start, make_payload_piece},
         location,
     },
     ordered_payload, payloads_of, receive_objects_until_close, receive_objects_until_end,
@@ -780,6 +790,62 @@ async fn resume_after_a_reopen_during_the_pause_sends_only_objects_after_the_lar
     // Assert
     let objects = receive_objects_until_close(&mut egress).await;
     assert_eq!(downstream_object_ids(&objects), vec![2]);
+}
+
+/// A payload piece that counts when its memory is freed.
+struct CountedPiece(Arc<AtomicUsize>);
+
+impl AsRef<[u8]> for CountedPiece {
+    fn as_ref(&self) -> &[u8] {
+        b"x"
+    }
+}
+
+impl Drop for CountedPiece {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+#[tokio::test]
+async fn a_reset_object_is_freed_while_its_subscriber_blocks_the_send() {
+    // Arrange: three pieces arrived, and the subscriber blocks the first one
+    const PIECES: usize = 3;
+    let harness = RelayHarness::new();
+    let (mut egress, gate) = harness.start_egress_gating_arriving_writes().await;
+    let freed = Arc::new(AtomicUsize::new(0));
+    let mut stream = harness.open_upstream_stream();
+    stream.send(make_header(0));
+    stream.send(make_object_start(0, 0, PIECES + 1));
+    within(gate.wait_until_entered()).await;
+    for _ in 0..PIECES {
+        stream.send(SubgroupPart::Payload {
+            data: Bytes::from_owner(CountedPiece(freed.clone())),
+            last: false,
+        });
+    }
+    let arrived = OBJECT_OVERHEAD_BYTES + (PIECES * (1 + PIECE_OVERHEAD_BYTES)) as u64;
+    within(async {
+        while harness.unfinished_bytes() != arrived {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    gate.release();
+    within(gate.wait_until_entered()).await;
+
+    // Act
+    stream.reset();
+    within(stream.wait_reader_end()).await;
+
+    // Assert: only the piece being sent is held
+    assert_eq!(freed.load(Ordering::SeqCst), PIECES - 1);
+    gate.release();
+    let (_, end) = receive_objects_until_end(&mut egress).await;
+    assert!(matches!(
+        end,
+        Sent::Reset(DataStreamResetCode::InternalError)
+    ));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

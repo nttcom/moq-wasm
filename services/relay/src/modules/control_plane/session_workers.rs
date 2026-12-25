@@ -106,8 +106,10 @@ mod tests {
             directory_fixtures::{client_subscription, namespaces_and_tracks},
             mock_session::{
                 FetchAnswer, MockFetchHandler, MockPublishHandler, MockPublishNamespaceHandler,
-                RecordedControlMessages, SentPublish, mock_new_session,
-                recorded_session_answering_fetch,
+                MockSubscribeHandler, RecordedControlMessages, SentPublish,
+                add_recorded_relay_session, mock_new_session, recorded_session_answering_fetch,
+                recorded_session_answering_subscribe, recorded_session_delaying_publish_namespace,
+                recorded_session_holding_publish_namespace, wait_until,
             },
             running_session_workers::RunningSessionWorkers,
             stub_route_registry::StubRouteRegistry,
@@ -623,6 +625,138 @@ mod tests {
         // Assert: draft-18 §10.2.5, the relay waits its own duration without a FILL_TIMEOUT
         assert!(!cancelled_before_the_limit);
         assert!(is_cancelled());
+    }
+
+    async fn register_publisher_answering_subscribe(
+        workers: &RunningSessionWorkers,
+        session_id: SessionId,
+        track_namespace: &str,
+    ) -> RecordedControlMessages {
+        let (session, recorded) =
+            recorded_session_answering_subscribe(|| moqt::object::ContentExists::False);
+        workers.repo.lock().await.add(NewSession {
+            session_id,
+            session,
+            session_span: tracing::Span::none(),
+            peer: SessionPeer::Client,
+            verified_token: VerifiedToken::full_access(),
+        });
+        workers.namespaces.state().publish(
+            session_id,
+            SessionPeer::Client,
+            0,
+            &ns(track_namespace),
+        );
+        recorded
+    }
+
+    fn subscribe(
+        track_namespace: &str,
+    ) -> (
+        MoqtSessionEvent,
+        Arc<std::sync::Mutex<Vec<moqt::TrackProperties>>>,
+    ) {
+        let handler = MockSubscribeHandler {
+            track_namespace: ns(track_namespace),
+            ..MockSubscribeHandler::default()
+        };
+        let oks = handler.subscribe_oks.clone();
+        (MoqtSessionEvent::Subscribe(Box::new(handler)), oks)
+    }
+
+    #[tokio::test]
+    async fn a_subscriber_that_takes_no_announcement_does_not_hold_a_relay_s_next_request() {
+        // Arrange: the client's PUBLISH_NAMESPACE never finishes
+        let workers = RunningSessionWorkers::start();
+        let (session, subscriber) =
+            recorded_session_holding_publish_namespace(Arc::new(tokio::sync::Semaphore::new(0)));
+        workers.repo.lock().await.add(NewSession {
+            session_id: 2,
+            session,
+            session_span: tracing::Span::none(),
+            peer: SessionPeer::Client,
+            verified_token: VerifiedToken::full_access(),
+        });
+        assert!(workers.namespaces.state().subscribe(
+            2,
+            &ns("other"),
+            client_subscription(NamespaceInterest::Namespaces)
+        ));
+        register_publisher_answering_subscribe(&workers, 3, "ns").await;
+        let relay = add_recorded_relay_session(&workers.repo, 10).await;
+
+        // Act
+        relay.send_event(publish_namespace("other/a"));
+        let (event, oks) = subscribe("ns");
+        relay.send_event(event);
+
+        // Assert
+        wait_until(|| !oks.lock().unwrap().is_empty())
+            .await
+            .expect("the SUBSCRIBE after the announcement should be answered");
+        assert_eq!(subscriber.publish_namespaces(), ["other/a"]);
+    }
+
+    #[tokio::test]
+    async fn a_publisher_that_takes_no_unsubscribe_does_not_hold_a_relay_s_next_request() {
+        // Arrange: the publisher's UNSUBSCRIBE never finishes
+        let workers = RunningSessionWorkers::start();
+        let stuck = register_publisher_answering_subscribe(&workers, 3, "ns").await;
+        let _gate = stuck.hold_unsubscribes();
+        register_publisher_answering_subscribe(&workers, 4, "other").await;
+        let relay = add_recorded_relay_session(&workers.repo, 10).await;
+        let (event, first_oks) = subscribe("ns");
+        relay.send_event(event);
+        wait_until(|| !first_oks.lock().unwrap().is_empty())
+            .await
+            .expect("the first SUBSCRIBE should be answered");
+
+        // Act
+        relay.send_event(MoqtSessionEvent::Unsubscribe { request_id: 100 });
+        let (event, oks) = subscribe("other");
+        relay.send_event(event);
+
+        // Assert
+        wait_until(|| !oks.lock().unwrap().is_empty())
+            .await
+            .expect("the SUBSCRIBE after the UNSUBSCRIBE should be answered");
+        assert_eq!(stuck.unsubscribed_request_ids().len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_track_is_offered_after_the_namespace_announced_before_it() {
+        // Arrange: the subscriber's PUBLISH_NAMESPACE waits to be written
+        let workers = RunningSessionWorkers::start();
+        let unwritten = Arc::new(tokio::sync::Semaphore::new(0));
+        let (session, subscriber) = recorded_session_delaying_publish_namespace(unwritten.clone());
+        workers.repo.lock().await.add(NewSession {
+            session_id: 2,
+            session,
+            session_span: tracing::Span::none(),
+            peer: SessionPeer::Client,
+            verified_token: VerifiedToken::full_access(),
+        });
+        assert!(workers.namespaces.state().subscribe(
+            2,
+            &ns("ns"),
+            client_subscription(NamespaceInterest::NamespacesAndTracks)
+        ));
+        let publisher = workers.register_session(1).await;
+
+        // Act
+        publisher.send_event(publish_namespace("ns/a"));
+        publisher.send_event(MoqtSessionEvent::Publish(Box::new(
+            MockPublishHandler::new("ns/a", "track", 0),
+        )));
+
+        // Assert
+        let offered = || !subscriber.publishes().is_empty();
+        assert!(wait_until(offered).await.is_err());
+        unwritten.add_permits(1);
+        wait_until(offered)
+            .await
+            .expect("the track should be offered once the namespace is announced");
+        assert_eq!(subscriber.publish_namespaces(), ["ns/a"]);
     }
 
     #[tokio::test]

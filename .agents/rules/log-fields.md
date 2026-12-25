@@ -37,7 +37,7 @@ Use only field names from this table; add new names here before using them:
 | `supported_versions` / `selected_version` | Versions offered by `CLIENT_SETUP` and picked by `SERVER_SETUP` |
 | `error` | Failure, formatted as `%error` or `?error` |
 | `dropped_records` | Telemetry records evicted before they were reported |
-| `memory_cache_bytes` | Summed in-memory payload bytes across cached tracks after an eviction pass |
+| `memory_cache_bytes` | Bytes the cached and unfinished objects of all tracks count against the memory cap after an eviction pass |
 | `is_relay` | Whether the token's app is a relay |
 | `connect_id` | Random ID of one client transport open, shared by its dial attempts |
 | `connect_attempt_id` | Random ID of one dial, logged by both ends (the initial destination connection ID on QUIC and WebTransport, an upgrade header on WebSocket) |

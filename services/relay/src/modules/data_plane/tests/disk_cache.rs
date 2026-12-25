@@ -6,7 +6,7 @@ use moqt::{TrackProperties, object::ObjectStatus};
 use crate::modules::test_support::ns;
 use crate::modules::{
     data_plane::cache::{
-        cached_object::{CacheStamp, RETENTION_LIMIT},
+        cached_object::{CacheStamp, OBJECT_OVERHEAD_BYTES, RETENTION_LIMIT},
         disk_cache::DiskCacheTask,
         store::TrackCacheStore,
         track_cache::FetchRangeResolution,
@@ -553,7 +553,8 @@ async fn a_duplicate_of_a_stored_payload_still_in_memory_is_compared_byte_for_by
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn memory_cap_evicts_only_the_memory_payload_of_disk_backed_objects() {
     // Arrange: two 6-byte payloads are backed by disk, with room in memory for one
-    let track = disk_backed_track_with_memory_cap("memory-cap-disk", u64::MAX, PERSIST, 6);
+    let cap = 2 * OBJECT_OVERHEAD_BYTES + 6;
+    let track = disk_backed_track_with_memory_cap("memory-cap-disk", u64::MAX, PERSIST, cap);
     ingest_group(&track.harness, 0, b"first!").await;
     wait_until_stored(track.harness.cache(), location(0, 0)).await;
     ingest_group(&track.harness, 1, b"second").await;
@@ -565,6 +566,7 @@ async fn memory_cap_evicts_only_the_memory_payload_of_disk_backed_objects() {
     // Assert: the oldest object lost only its memory payload and still serves from disk
     assert_eq!(track.store.occupancy().payload_bytes, 6);
     assert_eq!(track.store.occupancy().objects, 2);
+    assert_eq!(track.harness.cache().memory_bytes(), cap);
     assert!(track.harness.cache().has_stored_payload(location(0, 0)));
     let mut fetch = track.harness.start_fetch(location(0, 0), location(0, 1));
     let object = fetch.expect_object().await;

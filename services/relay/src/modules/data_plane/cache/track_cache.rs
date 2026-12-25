@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, HashMap, btree_map::Entry},
+    collections::{BTreeMap, HashMap},
     sync::{
         Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering as AtomicOrdering},
@@ -56,6 +56,7 @@ mod ledger;
 mod open_subgroup;
 mod partial_object;
 
+pub(crate) use eviction_queues::MemoryCapClass;
 pub(crate) use fetch_cursor::FetchCursor;
 pub(crate) use fetch_plan::PlannedFetch;
 pub(crate) use ingress_stats::{IngressCounters, IngressStats};
@@ -65,7 +66,7 @@ pub(crate) use ledger::MAX_SUBGROUPS_PER_GROUP;
 pub(crate) use open_subgroup::{
     GroupRunsToken, NextDatagram, NextObject, OpenSubgroupGuard, PartialObjectWriter, SubgroupRun,
 };
-pub(crate) use partial_object::{PartialEnd, PartialObject};
+pub(crate) use partial_object::{PIECE_OVERHEAD_BYTES, PartialEnd, PartialObject};
 
 pub(crate) struct TrackCache {
     ledger: RwLock<Ledger>,
@@ -79,6 +80,8 @@ pub(crate) struct TrackCache {
     subgroup_opened_sender: broadcast::Sender<SubgroupRun>,
     ingress_stats: IngressStats,
     payload_bytes: AtomicU64,
+    /// The sum of `CachedObject::memory_len` over the cached objects.
+    memory_bytes: AtomicU64,
     disk: Option<DiskSink>,
     /// The track properties the relay serves downstream; a FETCH served from
     /// the cache once no publisher is left answers with them (draft-18 §2.5).
@@ -111,24 +114,26 @@ pub(crate) struct CacheOccupancy {
 struct Eviction {
     removed: Vec<moqt::object::Location>,
     removed_payload_bytes: u64,
+    removed_memory_bytes: u64,
     swapped_payload_bytes: u64,
 }
 
 impl Eviction {
     fn remove(&mut self, ledger: &mut Ledger, at: moqt::object::Location) {
-        if let Some(object) = ledger.objects.remove(&at) {
+        if let Some(object) = ledger.remove_object(at) {
             ledger.forget_datagram_arrival(&object);
             ledger.record_evicted(object.subgroup_key(), at.object_id);
             ledger
                 .eviction_queues
-                .forget_memory_payload((object.received_at, at));
+                .forget_memory((object.received_at, at));
             self.removed_payload_bytes += object.object.payload.len() as u64;
+            self.removed_memory_bytes += object.memory_len();
             self.removed.push(at);
         }
     }
 
     fn keep_only_on_disk(&mut self, ledger: &mut Ledger, at: moqt::object::Location) {
-        let Some(object) = ledger.objects.get(&at) else {
+        let Some(object) = ledger.objects().get(&at) else {
             return;
         };
         if object.object.payload.is_empty() {
@@ -140,14 +145,14 @@ impl Eviction {
         self.swapped_payload_bytes += freed;
         ledger
             .eviction_queues
-            .forget_memory_payload((received_at, at));
-        ledger.objects.insert(at, swapped);
+            .keep_only_on_disk((received_at, at), swapped.memory_len());
+        ledger.put_object(swapped);
     }
 
     fn remove_status_objects_of_emptied_groups(
         &mut self,
         ledger: &mut Ledger,
-        newest_of_live_track: Option<moqt::object::Location>,
+        kept_newest: Option<moqt::object::Location>,
     ) {
         let mut group_ids: Vec<u64> = self.removed.iter().map(|at| at.group_id).collect();
         group_ids.sort_unstable();
@@ -157,12 +162,11 @@ impl Eviction {
                 continue;
             }
             let status_objects: Vec<_> = ledger
-                .group_objects(group_id, ObjectCursor::At(0))
-                .filter(|object| object.persisted)
+                .persisted_status_objects(group_id)
                 .map(|object| (object.received_at, object.object.location))
                 .collect();
             for (received_at, at) in status_objects {
-                if Some(at) == newest_of_live_track {
+                if Some(at) == kept_newest {
                     ledger.eviction_queues.return_arrival((received_at, at));
                 } else {
                     self.remove(ledger, at);
@@ -201,6 +205,7 @@ impl TrackCache {
             subgroup_opened_sender: broadcast::channel(256).0,
             ingress_stats: IngressStats::default(),
             payload_bytes: AtomicU64::new(0),
+            memory_bytes: AtomicU64::new(0),
             disk,
             track_properties: std::sync::Mutex::default(),
             #[cfg(test)]
@@ -252,7 +257,7 @@ impl TrackCache {
 
     pub(crate) fn occupancy(&self) -> CacheOccupancy {
         CacheOccupancy {
-            objects: self.read().objects.len() as u64,
+            objects: self.read().objects().len() as u64,
             payload_bytes: self.payload_bytes.load(AtomicOrdering::Relaxed),
         }
     }
@@ -407,14 +412,14 @@ impl TrackCache {
         let live_datagram = live && object.is_datagram();
         let allocated_arrival = live_datagram.then(|| ledger.allocate_datagram_arrival());
         let mut recorded_arrival = None;
-        let inserted = match ledger.objects.entry(at) {
-            Entry::Occupied(existing) if existing.get().conflicts_with(&object) => {
+        let memory_bytes = object.memory_len();
+        let inserted = match ledger.objects().get(&at).cloned() {
+            Some(cached) if cached.conflicts_with(&object) => {
                 drop(guard);
                 self.mark_malformed();
                 return Err(TrackMalformed);
             }
-            Entry::Occupied(mut existing) => {
-                let cached = existing.get();
+            Some(cached) => {
                 let first_arrival =
                     allocated_arrival.filter(|_| cached.datagram_arrival_seq.is_none());
                 let supplies_forwarding = cached.forwarding_inferred && !object.forwarding_inferred;
@@ -425,7 +430,7 @@ impl TrackCache {
                     // datagram also supplies its place in the arrival order,
                     // which datagram egress reads, and the End of Group type,
                     // which FETCH cannot carry.
-                    let mut upgraded = (**cached).clone();
+                    let mut upgraded = (*cached).clone();
                     upgraded.object.forwarding = object.object.forwarding;
                     if let Some(seq) = first_arrival {
                         upgraded.datagram_arrival_seq = Some(seq);
@@ -434,11 +439,11 @@ impl TrackCache {
                         notify = true;
                     }
                     upgraded.forwarding_inferred = false;
-                    *existing.get_mut() = Arc::new(upgraded);
+                    ledger.put_object(Arc::new(upgraded));
                 }
                 false
             }
-            Entry::Vacant(slot) => {
+            None => {
                 let mut object = object;
                 if let Some(seq) = allocated_arrival {
                     object.datagram_arrival_seq = Some(seq);
@@ -449,13 +454,15 @@ impl TrackCache {
                 if object.persisted {
                     to_persist = Some(object.clone());
                 }
-                slot.insert(object);
+                ledger.put_object(object);
                 self.payload_bytes
                     .fetch_add(payload_bytes as u64, AtomicOrdering::Relaxed);
+                self.memory_bytes
+                    .fetch_add(memory_bytes, AtomicOrdering::Relaxed);
                 true
             }
         };
-        if let Some(cached) = ledger.objects.get(&at).cloned() {
+        if let Some(cached) = ledger.objects().get(&at).cloned() {
             ledger.record_forwarding(&cached.object);
         }
         if let Some(seq) = recorded_arrival {
@@ -477,19 +484,20 @@ impl TrackCache {
     pub(crate) fn record_stored(&self, at: moqt::object::Location, stored: StoredPayload) {
         let mut guard = self.write();
         let ledger = &mut *guard;
-        if let Some(object) = ledger.objects.get_mut(&at)
+        if let Some(object) = ledger.objects().get(&at)
             && object.stored.is_none()
             && object.object.payload.len() == stored.len
         {
-            *object = Arc::new(object.with_stored(stored.clone()));
-            ledger.eviction_queues.track_stored(object, &stored);
+            let object = Arc::new(object.with_stored(stored.clone()));
+            ledger.eviction_queues.track_stored(&object, &stored);
+            ledger.put_object(object);
         }
     }
 
     #[cfg(test)]
     pub(crate) fn has_stored_payload(&self, at: moqt::object::Location) -> bool {
         self.read()
-            .objects
+            .objects()
             .get(&at)
             .is_some_and(|object| object.stored.is_some())
     }
@@ -511,7 +519,7 @@ impl TrackCache {
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.read().objects.is_empty()
+        self.read().objects().is_empty()
     }
 
     /// Empty, and not latched malformed within `ttl`: a request for a
@@ -540,14 +548,17 @@ impl TrackCache {
         &self,
         ledger: &mut Ledger,
         mut eviction: Eviction,
-        newest_of_live_track: Option<moqt::object::Location>,
+        kept_newest: Option<moqt::object::Location>,
         purge_disk: bool,
-    ) {
-        eviction.remove_status_objects_of_emptied_groups(ledger, newest_of_live_track);
+    ) -> u64 {
+        eviction.remove_status_objects_of_emptied_groups(ledger, kept_newest);
         self.payload_bytes.fetch_sub(
             eviction.removed_payload_bytes + eviction.swapped_payload_bytes,
             AtomicOrdering::Relaxed,
         );
+        let freed_memory_bytes = eviction.removed_memory_bytes + eviction.swapped_payload_bytes;
+        self.memory_bytes
+            .fetch_sub(freed_memory_bytes, AtomicOrdering::Relaxed);
         ledger.known_ranges.remove_locations(&eviction.removed);
         ledger.forget_runs_of_vanished_groups(&eviction.removed);
         if !eviction.removed.is_empty() {
@@ -557,6 +568,7 @@ impl TrackCache {
         if purge_disk && let Some(disk) = &self.disk {
             disk.purge();
         }
+        freed_memory_bytes
     }
 
     pub(crate) fn evict(&self, ttl: Duration) {
@@ -573,14 +585,14 @@ impl TrackCache {
         let mut eviction = Eviction::default();
         if purge {
             ledger.publisher_left_at = None;
-            let cached: Vec<_> = ledger.objects.keys().copied().collect();
+            let cached: Vec<_> = ledger.objects().keys().copied().collect();
             for at in cached {
                 eviction.remove(ledger, at);
             }
             ledger.eviction_queues.forget_segments();
         }
         for at in ledger.eviction_queues.take_expired(now) {
-            let Some(object) = ledger.objects.get(&at) else {
+            let Some(object) = ledger.objects().get(&at) else {
                 continue;
             };
             if !object.is_expired(now) {
@@ -600,7 +612,7 @@ impl TrackCache {
             .map(|deadline| ledger.eviction_queues.take_arrived_before(deadline))
             .unwrap_or_default();
         for (received_at, at) in arrived {
-            let Some(object) = ledger.objects.get(&at) else {
+            let Some(object) = ledger.objects().get(&at) else {
                 continue;
             };
             if object.received_at != received_at {
@@ -624,41 +636,58 @@ impl TrackCache {
             }
         }
         self.finish_eviction(ledger, eviction, newest_of_live_track, purge);
+        ledger.retry_pending_forgets();
     }
 
-    pub(crate) fn oldest_payload_for_memory_cap(
-        &self,
-    ) -> Option<(Instant, moqt::object::Location)> {
+    pub(crate) fn memory_bytes(&self) -> u64 {
+        self.memory_bytes.load(AtomicOrdering::Relaxed)
+    }
+
+    pub(crate) fn disk_only_bytes(&self) -> u64 {
+        self.read().eviction_queues.disk_only_bytes()
+    }
+
+    /// When the next candidate of `class` arrived.
+    pub(crate) fn memory_cap_candidate(&self, class: MemoryCapClass) -> Option<Instant> {
         let ledger = self.read();
         let live = self.live_ingest_count.load(AtomicOrdering::Relaxed) > 0;
-        ledger.oldest_memory_payload(Self::live_exemptions(&ledger, live))
+        ledger
+            .memory_cap_candidate(class, Self::live_exemptions(&ledger, live))
+            .map(|(received_at, _)| received_at)
     }
 
-    pub(crate) fn evict_oldest_payload_for_memory_cap(&self) -> Option<u64> {
+    /// Takes the next candidate's payload out of memory if disk holds it, and
+    /// removes the object otherwise. Returns the bytes freed.
+    pub(crate) fn evict_for_memory_cap(&self, class: MemoryCapClass) -> Option<u64> {
         let mut guard = self.write();
         let ledger = &mut *guard;
         let live = self.live_ingest_count.load(AtomicOrdering::Relaxed) > 0;
-        let exemptions = Self::live_exemptions(ledger, live);
-        let (_, at) = ledger.oldest_memory_payload(exemptions)?;
-        let stored = ledger
-            .objects
+        let (_, at) = ledger.memory_cap_candidate(class, Self::live_exemptions(ledger, live))?;
+        let newest = ledger.largest_location();
+        let payload_on_disk_too = ledger
+            .objects()
             .get(&at)
-            .is_some_and(|object| object.stored.is_some());
+            .is_some_and(|object| object.stored.is_some() && !object.object.payload.is_empty());
         let mut eviction = Eviction::default();
-        if stored {
+        if payload_on_disk_too {
             eviction.keep_only_on_disk(ledger, at);
         } else {
             eviction.remove(ledger, at);
         }
-        let freed = eviction.removed_payload_bytes + eviction.swapped_payload_bytes;
-        self.finish_eviction(ledger, eviction, exemptions[0], false);
-        Some(freed)
+        Some(self.finish_eviction(ledger, eviction, newest, false))
+    }
+
+    /// Evicts one object, in memory if there is one.
+    #[cfg(test)]
+    pub(crate) fn evict_one_for_memory_cap(&self) -> Option<u64> {
+        self.evict_for_memory_cap(MemoryCapClass::InMemory)
+            .or_else(|| self.evict_for_memory_cap(MemoryCapClass::DiskOnly))
     }
 
     #[cfg(test)]
     pub(crate) fn cached_payloads(&self) -> Vec<(moqt::object::Location, usize)> {
         self.read()
-            .objects
+            .objects()
             .iter()
             .map(|(at, object)| (*at, object.object.payload.len()))
             .collect()
@@ -886,7 +915,7 @@ mod tests {
     fn payload_at(cache: &TrackCache, group_id: u64, object_id: u64) -> Bytes {
         cache
             .read()
-            .objects
+            .objects()
             .get(&location(group_id, object_id))
             .map(|object| object.object.payload.clone())
             .expect("object should be cached")
@@ -1068,7 +1097,7 @@ mod tests {
         // Act
         let _ = cache.insert(fetched_copy_in_subgroup(0, 5, 5));
         // Assert: no live copy reached it, so a FETCH still serves it as a datagram
-        let cached = cache.read().objects[&location(0, 5)].clone();
+        let cached = cache.read().objects()[&location(0, 5)].clone();
         assert_eq!(
             cache.fetch_forwarding(&cached, 1),
             Some(ForwardingPreference::Datagram)
@@ -1102,7 +1131,7 @@ mod tests {
         // Assert
         for cache in [&live_first, &fetched_first] {
             assert!(!cache.is_malformed());
-            let cached = cache.read().objects[&location(0, 5)].clone();
+            let cached = cache.read().objects()[&location(0, 5)].clone();
             assert_eq!(cached.object.forwarding, ForwardingPreference::Datagram);
             assert!(cached.object.ends_group);
         }
@@ -1440,7 +1469,7 @@ mod tests {
         else {
             panic!("expected the live datagram");
         };
-        assert!(cache.evict_oldest_payload_for_memory_cap().is_some());
+        assert!(cache.evict_one_for_memory_cap().is_some());
         // Act
         let _ = cache.insert(datagram_object(0, 5));
         open.finish();
@@ -1477,7 +1506,7 @@ mod tests {
         let _ = cache.insert_live(datagram_object(0, 0));
         let _ = cache.insert_live(datagram_object(0, 1));
         // Act
-        let freed = cache.evict_oldest_payload_for_memory_cap();
+        let freed = cache.evict_one_for_memory_cap();
         // Assert
         assert!(freed.is_some());
         assert_eq!(cache.read().datagram_arrivals.len(), 1);
@@ -1623,8 +1652,8 @@ mod tests {
         tokio::time::advance(Duration::from_secs(5)).await;
         cache.evict(ttl);
         // Assert
-        assert!(!cache.read().objects.contains_key(&location(0, 0)));
-        assert!(cache.read().objects.contains_key(&location(0, 1)));
+        assert!(!cache.read().objects().contains_key(&location(0, 0)));
+        assert!(cache.read().objects().contains_key(&location(0, 1)));
     }
 
     #[tokio::test(start_paused = true)]

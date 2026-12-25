@@ -56,21 +56,7 @@ impl PublishNamespaceDone {
             }
         };
 
-        let withdrawn_from =
-            Self::notify_local_subscribers(ctx, session_id, is_client_session, track_namespace)
-                .await;
-        for subscriber_session_id in withdrawn_from {
-            let announcement = Announcement {
-                session_id: subscriber_session_id,
-                track_namespace: track_namespace.clone(),
-                kind: AnnouncementKind::StillPublishedBy {
-                    publisher: session_id,
-                },
-            };
-            ctx.namespaces
-                .deliver(&ctx.forwarder.repository, announcement)
-                .await;
-        }
+        Self::notify_local_subscribers(ctx, session_id, is_client_session, track_namespace).await;
 
         if !is_client_session {
             Self::end_relay_namespace_subscription(ctx, session_id, track_namespace).await;
@@ -92,7 +78,7 @@ impl PublishNamespaceDone {
         publisher_session_id: SessionId,
         publisher_is_client: bool,
         track_namespace: &TrackNamespace,
-    ) -> Vec<SessionId> {
+    ) {
         #[cfg(test)]
         ctx.namespaces
             .steps
@@ -103,18 +89,20 @@ impl PublishNamespaceDone {
             publisher_session_id,
             publisher_is_client,
         );
-        let mut withdrawn_from = Vec::new();
         for withdrawal in withdrawals {
-            let subscriber_session_id = withdrawal.session_id;
-            if ctx
-                .namespaces
-                .deliver(&ctx.forwarder.repository, withdrawal)
-                .await
-            {
-                withdrawn_from.push(subscriber_session_id);
-            }
+            // Sent if the publisher holds the namespace again, as after a DONE
+            // that arrives late.
+            let follow_up = Announcement {
+                session_id: withdrawal.session_id,
+                track_namespace: track_namespace.clone(),
+                kind: AnnouncementKind::StillPublishedBy {
+                    publisher: publisher_session_id,
+                },
+            };
+            ctx.namespaces
+                .enqueue_followed_by(&ctx.forwarder.repository, withdrawal, follow_up)
+                .await;
         }
-        withdrawn_from
     }
 
     async fn end_relay_namespace_subscription(
@@ -264,6 +252,7 @@ mod tests {
                 },
             )
             .await;
+        ctx.namespaces.flush_announcements().await;
     }
 
     async fn withdraw(
@@ -801,6 +790,7 @@ mod tests {
                 },
             )
             .await;
+        ctx.namespaces.flush_announcements().await;
     }
 
     #[tokio::test]

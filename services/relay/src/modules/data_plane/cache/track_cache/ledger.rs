@@ -19,7 +19,10 @@ use crate::modules::{
 };
 
 use super::{
-    SubgroupRun, eviction_queues::EvictionQueues, location, partial_object::PartialObject,
+    SubgroupRun,
+    eviction_queues::{EvictionQueues, MemoryCapClass},
+    location,
+    partial_object::PartialObject,
 };
 
 pub(super) struct OpenSubgroup {
@@ -68,7 +71,13 @@ pub(super) struct DatagramRun {
 
 #[derive(Default)]
 pub(super) struct Ledger {
-    pub(super) objects: BTreeMap<moqt::object::Location, Arc<CachedObject>>,
+    /// Written only by `put_object` and `remove_object`, which keep the two
+    /// indexes below equal to it.
+    objects: BTreeMap<moqt::object::Location, Arc<CachedObject>>,
+    /// The objects with a payload, in memory or on disk.
+    payload_locations: BTreeSet<moqt::object::Location>,
+    /// The persisted objects without one.
+    persisted_status_locations: BTreeSet<moqt::object::Location>,
     pub(super) partial_objects: BTreeMap<moqt::object::Location, Arc<PartialObject>>,
     pub(super) live_groups: HashMap<u64, LiveGroup>,
     pub(super) aborted_subgroups: BTreeSet<SubgroupKey>,
@@ -102,6 +111,59 @@ pub(super) struct Ledger {
 }
 
 impl Ledger {
+    pub(super) fn objects(&self) -> &BTreeMap<moqt::object::Location, Arc<CachedObject>> {
+        &self.objects
+    }
+
+    /// Adds the object, or replaces the one at its location.
+    pub(super) fn put_object(&mut self, object: Arc<CachedObject>) {
+        let at = object.object.location;
+        self.forget_indexes(at);
+        if object.payload_len() > 0 {
+            self.payload_locations.insert(at);
+        } else if object.persisted {
+            self.persisted_status_locations.insert(at);
+        }
+        self.objects.insert(at, object);
+    }
+
+    pub(super) fn remove_object(
+        &mut self,
+        at: moqt::object::Location,
+    ) -> Option<Arc<CachedObject>> {
+        self.forget_indexes(at);
+        self.objects.remove(&at)
+    }
+
+    fn forget_indexes(&mut self, at: moqt::object::Location) {
+        self.payload_locations.remove(&at);
+        self.persisted_status_locations.remove(&at);
+    }
+
+    /// Whether the two indexes are what a scan of the objects finds.
+    #[cfg(test)]
+    pub(super) fn indexes_match_objects(&self) -> bool {
+        let with = |wanted: fn(&CachedObject) -> bool| -> BTreeSet<moqt::object::Location> {
+            self.objects
+                .iter()
+                .filter(|(_, object)| wanted(object))
+                .map(|(at, _)| *at)
+                .collect()
+        };
+        self.payload_locations == with(|object| object.payload_len() > 0)
+            && self.persisted_status_locations
+                == with(|object| object.payload_len() == 0 && object.persisted)
+    }
+
+    pub(super) fn persisted_status_objects(
+        &self,
+        group_id: u64,
+    ) -> impl Iterator<Item = &Arc<CachedObject>> {
+        self.persisted_status_locations
+            .range(location(group_id, 0)..=location(group_id, u64::MAX))
+            .map(|at| &self.objects[at])
+    }
+
     pub(super) fn is_group_aborted(&self, group_id: u64) -> bool {
         subgroup_keys_of(group_id)
             .into_iter()
@@ -140,15 +202,27 @@ impl Ledger {
         token
     }
 
-    pub(super) fn forget_runs_of_vanished_groups(&mut self, removed: &[moqt::object::Location]) {
+    /// Run on every periodic eviction: forgets the dead tokens, and the groups
+    /// that vanished while a reader held them.
+    pub(super) fn retry_pending_forgets(&mut self) {
         self.group_run_tokens
             .retain(|_, token| token.strong_count() > 0);
-        let mut group_ids: Vec<u64> = removed.iter().map(|at| at.group_id).collect();
-        group_ids.append(&mut self.groups_pending_forget);
+        let group_ids = std::mem::take(&mut self.groups_pending_forget);
+        self.forget_runs_of_groups(group_ids);
+    }
+
+    pub(super) fn forget_runs_of_vanished_groups(&mut self, removed: &[moqt::object::Location]) {
+        self.forget_runs_of_groups(removed.iter().map(|at| at.group_id).collect());
+    }
+
+    fn forget_runs_of_groups(&mut self, mut group_ids: Vec<u64>) {
         group_ids.sort_unstable();
         group_ids.dedup();
         for group_id in group_ids {
-            let held = self.group_run_tokens.contains_key(&group_id);
+            let held = self
+                .group_run_tokens
+                .get(&group_id)
+                .is_some_and(|token| token.strong_count() > 0);
             if self
                 .group_objects(group_id, ObjectCursor::At(0))
                 .next()
@@ -241,7 +315,8 @@ impl Ledger {
                 .datagram_arrivals
                 .range((group_id, first.first_arrival)..)
                 .take_while(|((group, _), _)| *group == group_id)
-                .any(|((_, seq), _)| next_start.is_none_or(|end| *seq < end));
+                .next()
+                .is_some_and(|((_, seq), _)| next_start.is_none_or(|end| *seq < end));
             if has_arrivals || (runs.len() == 1 && !first.closed) {
                 return;
             }
@@ -285,18 +360,12 @@ impl Ledger {
         if !matches!(key, SubgroupKey::Stream { .. }) {
             return;
         }
-        let generation = self
-            .reopened_run_first_object_ids
-            .get(&key)
-            .and_then(|first_object_ids| {
-                first_object_ids
-                    .iter()
-                    .enumerate()
-                    .rev()
-                    .find(|(_, first)| **first <= ObjectCursor::At(object_id))
-                    .map(|(index, _)| index + 1)
-            })
-            .unwrap_or(0);
+        let generation =
+            self.reopened_run_first_object_ids
+                .get(&key)
+                .map_or(0, |first_object_ids| {
+                    first_object_ids.partition_point(|first| *first <= ObjectCursor::At(object_id))
+                });
         let ranges = self.evicted_ranges.entry((key, generation)).or_default();
         let mut start = object_id;
         if let Some((&prev, &end)) = ranges.range(..=object_id).next_back() {
@@ -315,8 +384,10 @@ impl Ledger {
     }
 
     pub(super) fn group_holds_payload(&self, group_id: u64) -> bool {
-        self.group_objects(group_id, ObjectCursor::At(0))
-            .any(|object| object.payload_len() > 0)
+        self.payload_locations
+            .range(location(group_id, 0)..=location(group_id, u64::MAX))
+            .next()
+            .is_some()
     }
 
     pub(super) fn start_run_if_reopening_aborted(&mut self, key: SubgroupKey) {
@@ -555,20 +626,25 @@ impl Ledger {
     }
 
     pub(super) fn newest_payload_location(&self) -> Option<moqt::object::Location> {
-        self.objects
-            .iter()
-            .rev()
-            .find(|(_, object)| object.payload_len() > 0)
-            .map(|(location, _)| *location)
+        self.payload_locations.last().copied()
     }
 
-    pub(super) fn oldest_memory_payload(
+    /// The object of `class` the memory cap evicts next, and when it arrived.
+    /// Besides `exempt`, the newest object is kept once memory holds no
+    /// payload of it.
+    pub(super) fn memory_cap_candidate(
         &self,
+        class: MemoryCapClass,
         exempt: [Option<moqt::object::Location>; 2],
     ) -> Option<(Instant, moqt::object::Location)> {
+        let newest_without_payload = self
+            .objects
+            .last_key_value()
+            .filter(|(_, object)| object.object.payload.is_empty())
+            .map(|(at, _)| *at);
         self.eviction_queues
-            .memory_payload_arrivals()
-            .find(|(_, at)| !exempt.contains(&Some(*at)))
+            .memory_cap_order(class)
+            .find(|(_, at)| !exempt.contains(&Some(*at)) && newest_without_payload != Some(*at))
     }
 
     pub(super) fn has_object_in(
