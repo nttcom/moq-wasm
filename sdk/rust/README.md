@@ -153,6 +153,24 @@ media::watch_broadcasts(session, &["anon", "room"], WatchOptions::default(), |re
 
 See [`examples/rust/moq-broadcast`](https://github.com/nttcom/moq-wasm/blob/master/examples/rust/moq-broadcast/README.md) for a complete runnable publisher and watcher.
 
+## Receive only some objects (Range Filters)
+
+On draft-23 (`ConnectOptions::versions`) the relay sends a subscriber only the objects that pass `SubscribeOptions::range_filters` (also `GroupStartOptions::range_filters` and `Session::fetch_filtered`). Filters with one SetID must all pass; an object is sent when one set passes.
+
+```rust
+use moq_wasm::{FilterTarget, RangeFilter, RangeFilters};
+
+# fn filters() -> anyhow::Result<()> {
+// A thumbnail: only keyframes, which are Object 0 of their group.
+let keyframes = RangeFilters::new(vec![RangeFilter::new(0, FilterTarget::ObjectId, vec![0..=0])?])?;
+// Only audio at -40 dBov or louder: LOC AUDIO_LEVEL (0x0C) is -dBov in the low 7 bits and 0x80 for voice.
+let loud = RangeFilter::new(0, FilterTarget::ObjectProperty(0x0C), vec![0..=40, 0x80..=0x80 + 40])?;
+# Ok(())
+# }
+```
+
+`Subscription::update_range_filters` takes the whole list to be in force. A relay cannot see AUDIO_LEVEL on an end-to-end encrypted track. Without draft-23, or against a relay that allows no filters, the request fails with `RequestFailure::RangeFiltersUnsupported`; nothing is received unfiltered instead.
+
 ## End-to-end encryption
 
 Attach `NamespaceKeys` to a broadcast to encrypt every object, and to a `RemoteBroadcast` to decrypt one. Both require MoQT draft-18. Rotate by adding the new key on every endpoint before switching the sender's active send key:
