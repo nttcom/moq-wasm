@@ -263,6 +263,10 @@ mod tests {
                 vec![0, 2, 0x0C, 1, 0, 3],
             ),
             (
+                "properties on an unknown Object Status, §11.2.1.2",
+                vec![0, 2, 0x0C, 1, 0, 7],
+            ),
+            (
                 "an Object ID above 2^64-1, §11.4.2",
                 [&MAX[..], &past_u64[..]].concat(),
             ),

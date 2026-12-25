@@ -61,15 +61,26 @@ fn put_properties(buf: &mut BytesMut, properties: &ExtensionHeaders) -> anyhow::
     Ok(())
 }
 
-const UNKNOWN_OBJECT_STATUS: &str = "unknown object status";
-
 fn status_from_code(code: u64) -> Result<ObjectStatus, DecodeError> {
     match code {
         0x0 => Ok(ObjectStatus::Normal),
         0x3 => Ok(ObjectStatus::EndOfGroup),
         0x4 => Ok(ObjectStatus::EndOfTrack),
-        _ => Err(DecodeError::protocol_violation(UNKNOWN_OBJECT_STATUS)),
+        _ => Err(DecodeError::UnknownObjectStatus(code)),
     }
+}
+
+/// Any status but Normal, known or not, allows no properties (§11.2.1.2).
+fn status_with_properties(
+    code: u64,
+    properties: &ExtensionHeaders,
+) -> Result<ObjectStatus, DecodeError> {
+    if code != 0x0 && !properties.key_value_pairs.is_empty() {
+        return Err(DecodeError::protocol_violation(
+            "properties on an object that is not Normal",
+        ));
+    }
+    status_from_code(code)
 }
 
 fn status_code(status: ObjectStatus) -> Result<u64, UnencodableObject> {
@@ -408,14 +419,9 @@ impl SubgroupState {
         self.prev_object_id = Some(object_id);
         let subgroup_id = *self.header.subgroup_id.get_or_insert(object_id);
         let status = match field.status {
-            Some(code) => status_from_code(code)?,
+            Some(code) => status_with_properties(code, &field.properties)?,
             None => ObjectStatus::Normal,
         };
-        if status != ObjectStatus::Normal && !field.properties.key_value_pairs.is_empty() {
-            return Err(DecodeError::protocol_violation(
-                "properties on an object that is not Normal",
-            ));
-        }
         Ok(Object {
             location: Location {
                 group_id: self.header.group_id,
@@ -585,12 +591,9 @@ impl DataStream {
         frame
     }
 
-    /// A rule broken by an Object that decoded. An unknown Object Status does
-    /// not close the session: §11.2.1.1 only says SHOULD.
+    /// A rule broken by an Object that decoded.
     fn violation(&self, error: DecodeError) -> StreamReceiveError {
-        if let DecodeError::Violation { code, reason } = &error
-            && *reason != UNKNOWN_OBJECT_STATUS
-        {
+        if let DecodeError::Violation { code, reason } = &error {
             self.close_session(*code, reason);
         }
         StreamReceiveError::ProtocolViolation(error.to_string())
@@ -910,12 +913,7 @@ pub(crate) fn decode_datagram(
         ExtensionHeaders::default()
     };
     let (status, payload) = if datagram_type & DATAGRAM_STATUS != 0 {
-        let status = status_from_code(get_vi64(data)?)?;
-        if status != ObjectStatus::Normal && !properties.key_value_pairs.is_empty() {
-            return Err(DecodeError::protocol_violation(
-                "properties on an object that is not Normal",
-            ));
-        }
+        let status = status_with_properties(get_vi64(data)?, &properties)?;
         (status, Bytes::new())
     } else {
         (ObjectStatus::Normal, data.copy_to_bytes(data.remaining()))
