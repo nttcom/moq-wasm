@@ -750,7 +750,7 @@ async fn a_finish_answers_while_search_indexing_waits() {
         .unwrap();
     let server = fake_search_server(crate::search_index::EMBEDDING_DIMENSIONS).await;
     let _release = server.hold_embeddings();
-    let follow_ups = FollowUps::from_args(&serve_args(1, None), store.clone()).unwrap();
+    let follow_ups = crate::serve::follow_ups(&serve_args(1, None), store.clone()).unwrap();
     let search = Some(Arc::new(search_index(&server)));
     let bots = Arc::new(BotRecordings::new(store, None, follow_ups, search, None));
     let within = Duration::from_secs(5);

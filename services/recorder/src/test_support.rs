@@ -38,14 +38,13 @@ use crate::{
     archive_receiver::Event,
     bot_dispatcher_client::BotDispatcherClient,
     bot_recordings::BotRecordings,
-    follow_ups::FollowUps,
     pipeline::capture_timestamp,
     recorder::{BroadcastOptions, Content, RefusedCatalog},
     recording::Layout,
     recordings::Recordings,
     room_state::{RecordingFormat, RoomRecord, RoomState},
     search_index::COLLECTION,
-    serve::RecorderApi,
+    serve::{self, RecorderApi},
     store::{RecordingKey, RecordingStore},
     upload_task::{scan_fragmented_mp4, write_progressive},
 };
@@ -807,8 +806,8 @@ pub(crate) const TEMPORARY_APPS_URL: &str = "http://temporary-apps.invalid";
 
 pub(crate) fn recordings(max_replays: usize) -> Recordings {
     let store_url = url::Url::parse("memory:///").unwrap();
-    Recordings::new(
-        serve_args(max_replays, None),
+    serve::recordings(
+        &serve_args(max_replays, None),
         RecordingStore::open(&store_url).unwrap(),
     )
 }
@@ -843,7 +842,7 @@ impl BotApi {
         let store = RecordingStore::open(&store_url).unwrap();
         args.store = store_url.clone();
         args.allowed_origins = vec![ALLOWED_ORIGIN.to_string()];
-        let follow_ups = FollowUps::from_args(&args, store.clone())
+        let follow_ups = serve::follow_ups(&args, store.clone())
             .unwrap()
             .with_programs(
                 dir.join("composite.sh"),
@@ -909,7 +908,7 @@ impl Drop for BotApi {
 }
 
 pub(crate) fn recordings_with_store(store: RecordingStore) -> Recordings {
-    Recordings::new(serve_args(1, None), store)
+    serve::recordings(&serve_args(1, None), store)
 }
 
 /// Recordings that verify tokens at `vts_url` and hold one finished
@@ -920,7 +919,7 @@ pub(crate) async fn authorized_recordings(vts_url: &str) -> Recordings {
         .write_state(&room_record(RoomState::Finished))
         .await
         .unwrap();
-    Recordings::new(serve_args(1, Some(vts_url.to_string())), store)
+    serve::recordings(&serve_args(1, Some(vts_url.to_string())), store)
 }
 
 pub(crate) fn serve_args(max_replays: usize, auth_vts_url: Option<String>) -> ServeArgs {
