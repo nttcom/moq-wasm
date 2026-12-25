@@ -190,6 +190,10 @@ mod tests {
     use super::*;
     use crate::modules::test_support::ns;
     use crate::modules::{
+        data_plane::cache::disk_cache::DiskCacheTask,
+        test_support::relay_harness::fixtures::disk_cache::{TempDir, wait_until_stored},
+    };
+    use crate::modules::{
         data_plane::cache::{
             cached_object::{CacheStamp, OBJECT_OVERHEAD_BYTES, RETENTION_LIMIT},
             track_cache::{CacheOccupancy, FetchRangeResolution, location},
@@ -202,6 +206,12 @@ mod tests {
     use bytes::Bytes;
     use moqt::object::{ExtensionHeaders, KeyValuePair, ObjectStatus, VariantType};
     use std::time::Duration;
+
+    const PERSIST: CacheStamp = CacheStamp {
+        max_cache_duration: None,
+        persist: true,
+        status_may_change: false,
+    };
 
     #[test]
     fn an_ended_session_leaves_no_single_preference_behind() {
@@ -278,6 +288,44 @@ mod tests {
         // Assert
         assert_eq!(before, 2 * object_bytes);
         assert_eq!(cache.memory_bytes(), object_bytes);
+    }
+
+    #[tokio::test]
+    async fn a_group_on_disk_stays_fetchable_when_another_track_fills_memory() {
+        // Arrange: two recorded groups, each a payload and an End of Group, on disk only
+        let dir = TempDir::new("memory-cap-groups");
+        let disk = DiskCacheTask::run(dir.config(u64::MAX));
+        let store = TrackCacheStore::with_disk(Some(disk.handle()), 8 * OBJECT_OVERHEAD_BYTES);
+        let recorded = store.get_or_create(&TrackKey::new(ns("app"), "recorded"));
+        for group_id in 0..2 {
+            recorded
+                .insert(PERSIST.apply(stream_object_with_payload(
+                    group_id,
+                    0,
+                    Bytes::from_static(b"payload"),
+                )))
+                .unwrap();
+            recorded
+                .insert(PERSIST.apply(status_object(group_id, 1, ObjectStatus::EndOfGroup)))
+                .unwrap();
+            wait_until_stored(&recorded, location(group_id, 0)).await;
+        }
+        recorded.insert_fetch_known_range(location(0, 0), location(2, 0));
+        recorded.evict(Duration::ZERO);
+        let live = store.get_or_create(&TrackKey::new(ns("other-app"), "video"));
+        for group_id in 0..8 {
+            insert_closed_group(&live, group_id, &[0]);
+        }
+
+        // Act
+        store.evict(Duration::from_secs(60));
+
+        // Assert
+        assert_eq!(recorded.occupancy().objects, 4);
+        assert!(matches!(
+            recorded.resolve_fetch_range(location(0, 0), location(0, 0), None),
+            FetchRangeResolution::Serve { .. }
+        ));
     }
 
     #[test]

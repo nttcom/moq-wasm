@@ -19,7 +19,7 @@ pub(super) struct EvictionQueues {
     arrivals: BTreeSet<(Instant, moqt::object::Location)>,
     /// Every object the memory cap may evict, apart from `disk_only`.
     in_memory: BTreeSet<(Instant, moqt::object::Location)>,
-    /// Objects whose payload was moved out of memory and only disk holds.
+    /// Objects whose content only disk holds.
     disk_only: BTreeSet<(Instant, moqt::object::Location)>,
     expiries: BTreeSet<(Instant, moqt::object::Location)>,
     segments: Vec<SegmentObjects>,
@@ -33,8 +33,14 @@ struct SegmentObjects {
 impl EvictionQueues {
     pub(super) fn track(&mut self, object: &CachedObject) {
         let at = object.object.location;
-        self.arrivals.insert((object.received_at, at));
-        self.in_memory.insert((object.received_at, at));
+        let entry = (object.received_at, at);
+        self.arrivals.insert(entry);
+        let on_disk = object.persisted || object.stored.is_some();
+        if on_disk && object.object.payload.is_empty() {
+            self.keep_only_on_disk(entry);
+        } else {
+            self.in_memory.insert(entry);
+        }
         if let Some(expiry) = object.expiry() {
             self.expiries.insert((expiry, at));
         }
