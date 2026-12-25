@@ -19,7 +19,7 @@ use crate::{
                 handler::response_guard::ResponseGuard,
             },
             domains::{
-                connection::{Connection, LogicalId, ServedRequest, WireRequestId},
+                connection::{Connection, LogicalRequestId, ServedRequest, WireRequestId},
                 fetch_range::JoiningStart,
                 session_context::SessionContext,
             },
@@ -151,7 +151,7 @@ impl FetchHandler {
         if self.session_context.follows_go_away() {
             self.guard
                 .connection()
-                .serve(LogicalId::new(self.request_id), ServedRequest::Fetch);
+                .serve(LogicalRequestId::new(self.request_id), ServedRequest::Fetch);
         }
         Ok(())
     }
@@ -177,7 +177,7 @@ impl FetchHandler {
         self.guard.redirect(redirect, reason_phrase).await
     }
 
-    pub(crate) fn logical_request_id(&self, wire_id: WireRequestId) -> LogicalId {
+    pub(crate) fn logical_request_id(&self, wire_id: WireRequestId) -> LogicalRequestId {
         self.guard.connection().logical_request_id(wire_id)
     }
 

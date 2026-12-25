@@ -19,7 +19,7 @@ use crate::{
         },
         data_plane::stream::fetch_data_receiver::FetchDataReceiver,
         domains::{
-            connection::{Connection, LogicalId, WireRequestId},
+            connection::{Connection, LogicalRequestId, WireRequestId},
             elapsed_ms,
             fetch_handle::{FetchHandle, FetchRemainder},
             request_failure::record_outcome,
@@ -83,7 +83,7 @@ impl Subscriber {
         fields(request_id = %fetch.request_id)
     )]
     pub async fn fetch_cancel(&self, fetch: &FetchHandle) -> anyhow::Result<()> {
-        let logical_id = LogicalId::new(fetch.request_id);
+        let logical_id = LogicalRequestId::new(fetch.request_id);
         let Some((connection, request_id)) = self.on_live_connection(logical_id) else {
             self.session.take_fetch_receiver(logical_id);
             return Ok(());
@@ -118,7 +118,7 @@ impl Subscriber {
         joining_start: u64,
         option: FetchOption,
     ) -> Result<FetchHandle, RequestFailure> {
-        let logical_id = LogicalId::new(subscription.request_id());
+        let logical_id = LogicalRequestId::new(subscription.request_id());
         let connection = match self.on_live_connection(logical_id) {
             Some((connection, _)) => connection,
             None => self.session.connection(),
@@ -298,7 +298,7 @@ impl Subscriber {
         let request_id = fetch_handle.request_id;
         let mut channel = self
             .session
-            .take_fetch_receiver(LogicalId::new(request_id))
+            .take_fetch_receiver(LogicalRequestId::new(request_id))
             .ok_or_else(|| {
                 anyhow::anyhow!(
                     "fetch stream receiver already consumed for request_id: {}",

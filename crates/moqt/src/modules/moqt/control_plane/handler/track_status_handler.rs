@@ -19,7 +19,7 @@ use crate::{
                     response_guard::ResponseGuard, subscribe_handler::delivered_group_order,
                 },
             },
-            domains::connection::{Connection, LogicalId, WireRequestId},
+            domains::connection::{Connection, LogicalRequestId, WireRequestId},
         },
         transport::transport_send_stream::TransportSendError,
     },
@@ -28,7 +28,7 @@ use crate::{
 
 #[derive(Debug, Clone)]
 pub struct TrackStatusHandler {
-    request_id: LogicalId,
+    request_id: LogicalRequestId,
     track_namespace: TrackNamespace,
     track_name: TrackName,
     group_order: GroupOrder,

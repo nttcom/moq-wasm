@@ -20,7 +20,10 @@ use crate::{
         moqt::{
             control_plane::control_messages::control_message_type::ControlMessageType,
             domains::{
-                connection::{Connection, Lineage, LogicalId, SinkState, WireRequestId},
+                connection::{
+                    Connection, Lineage, LogicalRequestId, LogicalTrackAlias, SinkState,
+                    WireRequestId,
+                },
                 session_context::SessionContext,
                 session_events::{self, SessionEventReceiver},
             },
@@ -628,7 +631,7 @@ impl Driver {
             return Channel::None;
         };
         let receivers = self.client.context().receiver_map.lock().await;
-        match receivers.get(&LogicalId::new(track_alias)) {
+        match receivers.get(&LogicalTrackAlias::new(track_alias)) {
             Some(channel) if channel.receiver.is_closed() => {
                 Channel::Ended(channel.receiver.queued() as u64)
             }
@@ -667,7 +670,7 @@ impl Driver {
         carried.update(|carried| {
             carried
                 .subscriptions
-                .contains_key(&LogicalId::new(self.request_id))
+                .contains_key(&LogicalRequestId::new(self.request_id))
         })
     }
 

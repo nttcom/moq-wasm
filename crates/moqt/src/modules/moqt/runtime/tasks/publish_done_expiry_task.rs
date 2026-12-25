@@ -160,7 +160,7 @@ mod tests {
         modules::{
             moqt::{
                 control_plane::error_codes::PublishDoneCode,
-                domains::connection::{LogicalId, WireRequestId},
+                domains::connection::{LogicalRequestId, WireRequestId},
                 runtime::dispatch::incoming_object::{IncomingObject, IncomingObjectReceiver},
             },
             test_support::{
@@ -330,7 +330,9 @@ mod tests {
             end_with_publish_done(&subscription, 1).await;
             let connection = subscription.server.subscriber().session.connection();
             let request_id = connection
-                .wire_request_id(LogicalId::new(subscription.object_receiver.request_id()))
+                .wire_request_id(LogicalRequestId::new(
+                    subscription.object_receiver.request_id(),
+                ))
                 .unwrap();
             within(async {
                 while connection.arrived_streams(request_id).await.is_some() {

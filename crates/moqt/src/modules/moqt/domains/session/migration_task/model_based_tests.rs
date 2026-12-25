@@ -14,7 +14,7 @@ use tokio::{
 use tracing::Span;
 
 use super::{
-    Connection, ControlReceiver, Follow, Lineage, LogicalId, PREVIOUS_CONNECTION_QUIET,
+    Connection, ControlReceiver, Follow, Lineage, LogicalRequestId, PREVIOUS_CONNECTION_QUIET,
     RECONNECT_LIMIT, ServedRequest,
 };
 use crate::{
@@ -47,7 +47,7 @@ const URL: &str = "moqt://localhost";
 const CONNECTIONS: u64 = 3;
 /// A SUBSCRIBE the model does not have. Serving it keeps the code from
 /// releasing the previous connection before the model does.
-const HOLD: LogicalId = LogicalId::new(u64::MAX - 1);
+const HOLD: LogicalRequestId = LogicalRequestId::new(u64::MAX - 1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Transport {
@@ -437,9 +437,9 @@ impl Driver {
         self.held = Some(previous);
     }
 
-    fn served_id(&self) -> Option<LogicalId> {
+    fn served_id(&self) -> Option<LogicalRequestId> {
         let (handler, _) = self.served.as_ref()?;
-        Some(LogicalId::new(handler.request_id()))
+        Some(LogicalRequestId::new(handler.request_id()))
     }
 
     fn peer_closes(&self, connection: u64, reconnectable: bool) {
@@ -537,7 +537,7 @@ impl Driver {
                 SessionEvent::Unsubscribe(handler) if handler.subscribe_id() == HOLD.get() => {}
                 SessionEvent::Unsubscribe(handler) => {
                     assert_eq!(
-                        Some(LogicalId::new(handler.subscribe_id())),
+                        Some(LogicalRequestId::new(handler.subscribe_id())),
                         self.served_id()
                     );
                     self.told.unsubscribed += 1;
@@ -556,7 +556,7 @@ impl Driver {
         if self.unsubscribed || self.told.subscription_ended > 0 {
             return Subscribed::Ended;
         }
-        let id = LogicalId::new(self.subscription.request_id());
+        let id = LogicalRequestId::new(self.subscription.request_id());
         let live = self.session.context().live_connections();
         match live
             .iter()

@@ -29,7 +29,10 @@ use crate::{
                 error_codes::RequestErrorCode,
             },
             domains::{
-                connection::{Connection, LogicalId, SinkState, WireRequestId, WireTrackAlias},
+                connection::{
+                    Connection, LogicalRequestId, LogicalTrackAlias, SinkState, WireRequestId,
+                    WireTrackAlias,
+                },
                 pending_publish_namespace::PendingPublishNamespace,
                 publisher::send_publish_namespace,
                 session_context::PublishedNamespaceRecord,
@@ -182,7 +185,7 @@ impl Announcer {
             let id = id.map(|id| WireRequestId::new(self.wire_id(id)));
             assert_eq!(sent, id, "Request ID of {ns}");
         }
-        let expected: BTreeMap<LogicalId, TrackNamespace> = model
+        let expected: BTreeMap<LogicalRequestId, TrackNamespace> = model
             .published
             .iter()
             .map(|(id, ns)| {
@@ -207,7 +210,7 @@ fn next_request_id(connection: &Connection) -> u64 {
         .expect("no Request ID is reserved between steps")
 }
 
-type Registering = Pin<Box<dyn Future<Output = Result<LogicalId, TerminationErrorCode>>>>;
+type Registering = Pin<Box<dyn Future<Output = Result<LogicalTrackAlias, TerminationErrorCode>>>>;
 
 enum Hold {
     Pending(PendingResponse),

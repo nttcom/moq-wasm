@@ -17,7 +17,10 @@ use crate::{
                 handler::response_guard::ResponseGuard,
             },
             domains::{
-                connection::{Connection, LogicalId, ServedRequest, WireRequestId, WireTrackAlias},
+                connection::{
+                    Connection, LogicalRequestId, LogicalTrackAlias, ServedRequest, WireRequestId,
+                    WireTrackAlias,
+                },
                 session_context::SessionContext,
             },
         },
@@ -126,9 +129,10 @@ impl PublishHandler {
             .accept(OutgoingResponse::PublishOk(publish_ok))
             .await?;
         if self.session_context.follows_go_away() {
-            self.guard
-                .connection()
-                .serve(LogicalId::new(self.request_id), ServedRequest::Publish);
+            self.guard.connection().serve(
+                LogicalRequestId::new(self.request_id),
+                ServedRequest::Publish,
+            );
         }
 
         Ok(Subscription::PublisherInitiated(
@@ -158,7 +162,7 @@ impl PublishHandler {
                 self.guard.connection(),
                 self.guard.request_id(),
                 self.wire_track_alias,
-                LogicalId::new(self.track_alias),
+                LogicalTrackAlias::new(self.track_alias),
             )
             .await
         {

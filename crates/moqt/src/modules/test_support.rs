@@ -84,7 +84,7 @@ use crate::{
         },
         domains::{
             connection::{
-                Connection, IncomingObjectNotification, Lineage, LogicalId, WireRequestId,
+                Connection, IncomingObjectNotification, Lineage, LogicalTrackAlias, WireRequestId,
                 WireTrackAlias,
             },
             session_context::SessionContext,
@@ -1411,7 +1411,7 @@ pub(crate) async fn take_data_receiver(
         .receiver_map
         .lock()
         .await
-        .remove(&LogicalId::new(track_alias))
+        .remove(&LogicalTrackAlias::new(track_alias))
         .unwrap()
         .receiver
 }
