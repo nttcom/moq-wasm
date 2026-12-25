@@ -1413,6 +1413,7 @@ fn starts_at_or_before(start: Option<Location>, location: Location) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use crate::modules::moqt::version::track_subscriptions::DUPLICATE_REASON;
     use std::{pin::pin, sync::LazyLock, time::Duration};
 
     use bytes::Bytes;
@@ -4432,6 +4433,57 @@ mod tests {
             ),
             "{answer:?}"
         );
+        published.unwrap();
+        assert_eq!(received.payload, Bytes::from_static(b"a"));
+    }
+
+    #[tokio::test]
+    async fn a_draft23_subscribe_crossing_the_publish_of_its_track_gets_the_track() {
+        // Arrange: the peer holds the PUBLISH unanswered
+        let peers = origin_with_track("origin-crossing-draft23", RETENTION, Version::Draft23).await;
+        let _serving = serve(&peers);
+        let mut published = pin!(peers.origin.publish(&peers.client, &NAMESPACE, &TRACK));
+        let handler = tokio::select! {
+            _ = &mut published => panic!("publish returned before PUBLISH_OK"),
+            event = next_event(&peers.server) => {
+                let SessionEvent::Publish(handler) = event else {
+                    panic!("expected PUBLISH from the client");
+                };
+                handler
+            }
+        };
+        peers
+            .server
+            .context()
+            .connection()
+            .control
+            .forget_track_subscriptions();
+
+        // Act: the peer's SUBSCRIBE crossed the PUBLISH, which it declines
+        let mut subscriber = peers.server.subscriber();
+        let subscription = within(subscriber.subscribe(
+            NAMESPACE.clone(),
+            TRACK.clone(),
+            SubscribeOption::default(),
+        ))
+        .await
+        .unwrap();
+        handler
+            .error(
+                RequestErrorCode::DuplicateSubscription,
+                DUPLICATE_REASON.to_string(),
+            )
+            .await
+            .unwrap();
+        let published = within(published).await;
+        peers
+            .origin
+            .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"a"))
+            .await
+            .unwrap();
+        let received = next_object(&peers, &subscription).await;
+
+        // Assert: draft-23 §3.1
         published.unwrap();
         assert_eq!(received.payload, Bytes::from_static(b"a"));
     }

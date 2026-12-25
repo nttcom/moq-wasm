@@ -332,7 +332,13 @@ impl ControlChannel {
             written_request_id_end: AtomicU64::new(first_request_id),
             synthetic_request_id: AtomicU64::new(u64::MAX - 1 + first_request_id),
             peer_parity: 1 - first_request_id,
-            requests: std::sync::Mutex::new(Requests::default()),
+            requests: std::sync::Mutex::new(Requests {
+                subscriptions: match revision {
+                    Revision::Draft18 => TrackSubscriptions::default(),
+                    Revision::Draft23 => TrackSubscriptions::concurrent(),
+                },
+                ..Requests::default()
+            }),
             request_delivered: tokio::sync::Notify::new(),
             namespace_writes: tokio::sync::Mutex::new(()),
             binding: std::sync::OnceLock::new(),
