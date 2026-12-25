@@ -129,11 +129,14 @@ impl SipTrunk {
                     }
                     None if transaction.original.method == Method::Invite => {
                         receive_invite(&router, &signalling_addresses, transaction, &invite_sender)
-                            .await
                             .map_err(|error| *error)
                     }
                     None => {
-                        reply_in_own_task(transaction, StatusCode::CallTransactionDoesNotExist);
+                        reply_in_own_task(
+                            transaction,
+                            StatusCode::CallTransactionDoesNotExist,
+                            Vec::new(),
+                        );
                         Ok(())
                     }
                 };
@@ -202,7 +205,9 @@ impl SipTrunk {
     }
 }
 
-async fn receive_invite(
+/// Not async: a peer that does not read its answer must not stop the loop that
+/// takes every request.
+fn receive_invite(
     router: &DialogLayer,
     signalling_addresses: &[AddressRange],
     mut transaction: Transaction,
@@ -218,7 +223,7 @@ async fn receive_invite(
     // opened.
     if !source.is_some_and(|source| is_signalling_address(signalling_addresses, source)) {
         tracing::warn!(remote_address = ?source, "INVITE from outside the trunk refused");
-        reply_in_own_task(transaction, StatusCode::Forbidden);
+        reply_in_own_task(transaction, StatusCode::Forbidden, Vec::new());
         return Ok(());
     }
     let request = &transaction.original;
@@ -227,7 +232,8 @@ async fn receive_invite(
         .map(|call_id| call_id.value().to_string())
         .unwrap_or_default();
     let Some(to) = request.uri.user().map(str::to_string) else {
-        return Ok(transaction.reply(StatusCode::NotFound).await?);
+        reply_in_own_task(transaction, StatusCode::NotFound, Vec::new());
+        return Ok(());
     };
     let from = request
         .from_header()
@@ -242,9 +248,12 @@ async fn receive_invite(
         InviteTimer::Accepted(timer) => Some(timer),
         InviteTimer::TooShort => {
             tracing::info!(sip_call_id, sip_status = 422, "INVITE final response sent");
-            return Ok(transaction
-                .reply_with(StatusCode::SessionIntervalTooSmall, vec![min_se()], None)
-                .await?);
+            reply_in_own_task(
+                transaction,
+                StatusCode::SessionIntervalTooSmall,
+                vec![min_se()],
+            );
+            return Ok(());
         }
     };
     let (states_sender, states) = router.new_dialog_state_channel();
@@ -273,10 +282,10 @@ fn is_signalling_address(signalling_addresses: &[AddressRange], address: IpAddr)
 }
 
 /// A reply lasts as long as its peer does not read, so the loop that takes
-/// every request must not wait for one to a stranger.
-fn reply_in_own_task(mut transaction: Transaction, status: StatusCode) {
+/// every request must not wait for one.
+fn reply_in_own_task(mut transaction: Transaction, status: StatusCode, headers: Vec<Header>) {
     tokio::spawn(async move {
-        if let Err(error) = transaction.reply(status).await {
+        if let Err(error) = transaction.reply_with(status, headers, None).await {
             tracing::warn!(%error, "SIP request not handled");
         }
     });
@@ -323,7 +332,7 @@ pub(crate) fn progress(state: &DialogState) -> Progress {
 mod tests {
     use std::{future::Future, time::Duration};
 
-    use rsipstack::transport::{SipAddr, SipConnection, tls::TlsConnection};
+    use rsipstack::transport::{SipAddr, SipConnection, tls::TlsConnection, udp::UdpConnection};
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::{TcpListener, TcpSocket, TcpStream},
@@ -407,20 +416,21 @@ mod tests {
                 .serve_connection(SipConnection::Tls(connection));
             peers.push(peer.unwrap());
         }
-        let (trunk, invites) = SipTrunk::start(
-            transport_layer,
-            cancel,
-            TrunkSettings {
-                host: "localhost:5061".to_string(),
-                ca_certificates: Vec::new(),
-                credential: None,
-                signalling_addresses: parse_ranges(signalling_addresses).unwrap(),
-            },
-        );
+        let (trunk, invites) =
+            SipTrunk::start(transport_layer, cancel, settings(signalling_addresses));
         Gateway {
             peers,
             invites,
             _trunk: trunk,
+        }
+    }
+
+    fn settings(signalling_addresses: &str) -> TrunkSettings {
+        TrunkSettings {
+            host: "localhost:5061".to_string(),
+            ca_certificates: Vec::new(),
+            credential: None,
+            signalling_addresses: parse_ranges(signalling_addresses).unwrap(),
         }
     }
 
@@ -465,6 +475,39 @@ mod tests {
         // Assert
         assert!(trunk);
         assert!(!outsider);
+    }
+
+    #[tokio::test]
+    async fn the_listener_ignores_peers_outside_the_signalling_addresses() {
+        // Arrange: one socket, which takes its packets in order. UDP, because
+        // the library's TLS listener does not report a port 0.
+        let cancel = CancellationToken::new();
+        let transport_layer = TransportLayer::new(cancel.child_token());
+        let any = "[::]:0".parse().unwrap();
+        let listener = UdpConnection::create_connection(any, None, Some(cancel.child_token()))
+            .await
+            .unwrap();
+        let port = listener.get_addr().get_socketaddr().unwrap().port();
+        transport_layer.add_transport(listener.into());
+        let (_trunk, mut invites) =
+            SipTrunk::start(transport_layer, cancel, settings("127.0.0.0/8"));
+        let outsider = std::net::UdpSocket::bind("[::1]:0").unwrap();
+        let trunk_peer = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+
+        // Act: a keepalive is answered before the next packet is taken
+        outsider.send_to(b"\r\n\r\n", ("::1", port)).unwrap();
+        trunk_peer
+            .send_to(
+                &request("INVITE", "trunk-call", "caller"),
+                ("127.0.0.1", port),
+            )
+            .unwrap();
+        within(invites.recv()).await.unwrap();
+
+        // Assert
+        outsider.set_nonblocking(true).unwrap();
+        let answer = outsider.recv(&mut [0; 16]);
+        assert_eq!(answer.unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
     }
 
     #[tokio::test]
