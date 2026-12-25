@@ -2130,8 +2130,8 @@ mod fetch_tests {
     use crate::modules::{
         data_plane::cache::subgroup_key::SubgroupKey,
         test_support::relay_harness::fixtures::cached_object::{
-            datagram_object, fetch_all, insert_aborted_group, insert_closed_group, open_group,
-            status_object, stream_key, stream_object, stream_object_in_subgroup,
+            arriving_object, datagram_object, fetch_all, insert_aborted_group, insert_closed_group,
+            open_group, status_object, stream_key, stream_object, stream_object_in_subgroup,
         },
     };
 
@@ -2257,6 +2257,31 @@ mod fetch_tests {
 
         // Assert
         assert_eq!(resolution, FetchRangeResolution::NotCovered);
+    }
+
+    #[test]
+    fn resolve_unfetched_range_waits_for_an_object_under_way() {
+        // Arrange: (0, 2), the Largest Object a publisher reported, is still
+        // arriving, and (0, 1) is not here
+        let cache = TrackCache::new();
+        cache.begin_live_ingest();
+        let open = open_group(&cache, 0, &[0]);
+        let _writer = open.begin_object(arriving_object(0, 2), 8);
+        let context = FetchContext {
+            known_largest: Some(location(0, 2)),
+            ..FetchContext::default()
+        };
+
+        // Act
+        let resolution = cache.resolve_unfetched_range(location(0, 0), location(0, 3), context);
+
+        // Assert
+        assert_eq!(
+            resolution,
+            FetchRangeResolution::Serve {
+                end_location: location(0, 3)
+            }
+        );
     }
 
     #[test]

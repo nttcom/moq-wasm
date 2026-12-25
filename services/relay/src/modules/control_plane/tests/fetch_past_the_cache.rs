@@ -264,3 +264,21 @@ async fn a_track_resumed_while_a_failing_publisher_is_asked_may_still_be_behind(
     assert!(oks.is_empty(), "{oks:?}");
     assert_eq!(errors, vec![RequestErrorCode::InternalError]);
 }
+
+#[tokio::test]
+async fn a_fetch_every_publisher_answers_short_of_what_is_known_is_an_internal_error() {
+    // Arrange: a publisher reported (0, 5), and the one asked stops at 1
+    let cache_store = Arc::new(TrackCacheStore::new());
+    let cache = cache_store.get_or_create(&track_key());
+    insert_aborted_group(&cache, 0, &[0, 1]);
+    cache.note_largest(location(0, 5));
+    let answer = FetchAnswer::FetchOkEnding(location(0, 1));
+
+    // Act
+    let directory = Arc::new(InMemoryLocalPubSubDirectory::new());
+    let (oks, errors) = fetch(cache_store, directory, Some(answer), location(1, 0)).await;
+
+    // Assert
+    assert!(oks.is_empty(), "{oks:?}");
+    assert_eq!(errors, vec![RequestErrorCode::InternalError]);
+}

@@ -74,6 +74,7 @@ fn observe(table: &InMemoryLocalPubSubDirectory) -> Observed {
 }
 
 async fn run(ops: Vec<Op>) -> Result<(), TestCaseError> {
+    // Arrange
     let table = Arc::new(InMemoryLocalPubSubDirectory::new());
     table.register_upstream_subscription(
         track_key(),
@@ -90,6 +91,7 @@ async fn run(ops: Vec<Op>) -> Result<(), TestCaseError> {
     let mut updates = Vec::new();
     let mut next_subscriber = 100;
 
+    // Act / Assert: after every step
     for op in ops {
         let before = observe(&table);
         match op {
@@ -135,6 +137,8 @@ async fn run(ops: Vec<Op>) -> Result<(), TestCaseError> {
                 if let Some((_, resume)) =
                     table.take_upstream_forward_update(&track_key(), PUBLISHER_SESSION)
                 {
+                    // An update only when the Forward State told changes.
+                    prop_assert_ne!(resume.is_some(), before.told);
                     last_sent = resume.is_some();
                     if let Some(resume) = resume {
                         updates.push(resume);
@@ -164,7 +168,7 @@ async fn run(ops: Vec<Op>) -> Result<(), TestCaseError> {
 
 proptest! {
     #[test]
-    fn a_publisher_is_counted_on_only_after_it_was_asked(ops in prop::collection::vec(op(), 1..40)) {
+    fn updates_change_the_forward_state_and_only_an_asked_publisher_counts(ops in prop::collection::vec(op(), 1..40)) {
         tokio::runtime::Builder::new_current_thread()
             .enable_time()
             .start_paused(true)
