@@ -173,7 +173,7 @@ Client `GOAWAY` is logged only. Relay-peer `GOAWAY` re-runs `UpstreamPublisherRe
 
 ## Authentication & Authorization (`modules/auth`)
 - `VerifiedToken` (`app_id`, split `publish`/`subscribe` paths, `is_relay`, `expires_at`, `relay_id`, `unrestricted`).
-- `authorize`: Rejects `/` inside tuple elements; checks `tuple[0] == app_id` (unless `is_relay` or `unrestricted`) and element-wise prefix match.
+- `authorize`: Checks `tuple[0] == app_id` (unless `is_relay` or `unrestricted`) and element-wise prefix match.
 - `VtsTokenVerifier`: Calls `auth_token::VtsClient` (`POST {AUTH_VTS_URL}`, 3 s timeout, W3C trace context) under `relay.vts.verify`, then enforces `ClaimPolicy` via `SignedToken::check` (`401` → `Unauthorized`, other/transport → `Unavailable`).
 - `anonymous_root`: Maps anonymous root `SUBSCRIBE_NAMESPACE` to `anon`.
 - **Disabled authentication (`RELAY_AUTH_DISABLED=true`)**: `RelayConfig::auth` is `None` and startup logs one `WARN`; it refuses `REDIS_URL`, so the relay never joins other relays. `SessionAuthenticator` gives every client session `VerifiedToken::unrestricted()` without reading its token. That token is not a relay token (`is_relay` false), so split horizon and inter-relay paths are unchanged; `authorize` skips its `app_id` check, `anonymous_root` leaves its root prefix alone, and token refresh keeps it without verifying the presented token. With no expiry, no `SessionExpiryTask` starts. The verifier rejects every token, so the inner endpoint admits no relay.
