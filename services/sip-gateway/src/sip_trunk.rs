@@ -81,7 +81,7 @@ impl SipTrunk {
         let tls_config = TlsConfig {
             cert: Some(listen.certificate),
             key: Some(listen.private_key),
-            ca_certs: Some(settings.ca_certificates),
+            ca_certs: Some(settings.ca_certificates.clone()),
             ..TlsConfig::default()
         };
         let listener =
@@ -90,6 +90,14 @@ impl SipTrunk {
                 .context("open the SIP TLS listener")?;
         transport_layer.add_transport(listener.into());
         transport_layer.set_tls_config(tls_config);
+        Ok(Self::start(transport_layer, cancel, settings))
+    }
+
+    fn start(
+        transport_layer: TransportLayer,
+        cancel: CancellationToken,
+        settings: TrunkSettings,
+    ) -> (Self, mpsc::UnboundedReceiver<InboundInvite>) {
         let signalling_addresses: Arc<[AddressRange]> = settings.signalling_addresses.into();
         let allowed = signalling_addresses.clone();
         transport_layer.set_whitelist(move |address: IpAddr| {
@@ -148,7 +156,7 @@ impl SipTrunk {
             _endpoint_task: endpoint_task,
             _request_task: request_task,
         };
-        Ok((trunk, invite_receiver))
+        (trunk, invite_receiver)
     }
 
     pub(crate) fn invite(
@@ -313,58 +321,104 @@ pub(crate) fn progress(state: &DialogState) -> Progress {
 
 #[cfg(test)]
 mod tests {
-    use std::{future::Future, net::TcpListener, time::Duration};
+    use std::{future::Future, time::Duration};
 
+    use rsipstack::transport::{SipAddr, SipConnection, tls::TlsConnection};
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
-        net::TcpSocket,
+        net::{TcpListener, TcpSocket, TcpStream},
     };
     use tokio_rustls::{
-        TlsConnector,
+        TlsAcceptor, TlsConnector,
         client::TlsStream,
         rustls::{
-            ClientConfig, RootCertStore,
+            ClientConfig, RootCertStore, ServerConfig,
             crypto::aws_lc_rs,
-            pki_types::{CertificateDer, ServerName},
+            pki_types::{CertificateDer, PrivateKeyDer, ServerName},
         },
     };
 
     use super::*;
 
     struct Gateway {
-        address: SocketAddr,
-        certificate: CertificateDer<'static>,
+        peers: Vec<TlsStream<TcpStream>>,
         invites: mpsc::UnboundedReceiver<InboundInvite>,
         _trunk: SipTrunk,
     }
 
-    async fn gateway(signalling_addresses: &str) -> Gateway {
-        let _ = aws_lc_rs::default_provider().install_default();
+    /// A trunk serving `PEERS` connections that the test accepts itself: the
+    /// SIP library's listener binds on its own and does not report a port 0.
+    async fn gateway<const PEERS: usize>(signalling_addresses: &str) -> Gateway {
         let key = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
-        let certificate = key.cert.pem().into_bytes();
-        let address = TcpListener::bind("127.0.0.1:0")
+        let certificate: CertificateDer<'static> = key.cert.der().clone();
+        let provider = Arc::new(aws_lc_rs::default_provider());
+        let server = ServerConfig::builder_with_provider(provider.clone())
+            .with_safe_default_protocol_versions()
             .unwrap()
-            .local_addr()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![certificate.clone()],
+                PrivateKeyDer::Pkcs8(key.signing_key.serialize_der().into()),
+            )
             .unwrap();
-        let (trunk, invites) = SipTrunk::run(
-            ListenSettings {
-                address,
-                public_address: None,
-                certificate: certificate.clone(),
-                private_key: key.signing_key.serialize_pem().into_bytes(),
-            },
+        let acceptor = TlsAcceptor::from(Arc::new(server));
+        let mut roots = RootCertStore::empty();
+        roots.add(certificate).unwrap();
+        let client = ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let connector = TlsConnector::from(Arc::new(client));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let sip_address = |address: SocketAddr| SipAddr {
+            r#type: Some(rsipstack::sip::transport::Transport::Tls),
+            addr: address.into(),
+        };
+        let cancel = CancellationToken::new();
+        let transport_layer = TransportLayer::new(cancel.child_token());
+        let mut peers = Vec::new();
+        for _ in 0..PEERS {
+            let socket = TcpSocket::new_v4().unwrap();
+            // Little room for unread replies, so the gateway's writes to a
+            // peer that does not read block soon.
+            socket.set_recv_buffer_size(4096).unwrap();
+            let (stream, accepted) =
+                within(async { tokio::join!(socket.connect(address), listener.accept()) }).await;
+            let (accepted, remote) = accepted.unwrap();
+            let (peer, accepted) = within(async {
+                tokio::join!(
+                    connector.connect(ServerName::try_from("localhost").unwrap(), stream.unwrap()),
+                    acceptor.accept(accepted)
+                )
+            })
+            .await;
+            let connection = TlsConnection::from_server_stream(
+                accepted.unwrap(),
+                sip_address(address),
+                sip_address(remote),
+                Some(cancel.child_token()),
+            )
+            .await
+            .unwrap();
+            transport_layer
+                .inner
+                .serve_connection(SipConnection::Tls(connection));
+            peers.push(peer.unwrap());
+        }
+        let (trunk, invites) = SipTrunk::start(
+            transport_layer,
+            cancel,
             TrunkSettings {
                 host: "localhost:5061".to_string(),
-                ca_certificates: certificate,
+                ca_certificates: Vec::new(),
                 credential: None,
                 signalling_addresses: parse_ranges(signalling_addresses).unwrap(),
             },
-        )
-        .await
-        .unwrap();
+        );
         Gateway {
-            address,
-            certificate: key.cert.der().clone(),
+            peers,
             invites,
             _trunk: trunk,
         }
@@ -375,39 +429,6 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(20), future)
             .await
             .expect("the gateway did not react")
-    }
-
-    impl Gateway {
-        /// Opens a TLS connection once the listener is up; an error is the
-        /// gateway closing it during the handshake.
-        async fn connect(&self) -> std::io::Result<TlsStream<tokio::net::TcpStream>> {
-            let stream = within(async {
-                loop {
-                    let socket = TcpSocket::new_v4().unwrap();
-                    // Little room for unread replies, so the gateway's writes
-                    // to a peer that does not read block soon.
-                    socket.set_recv_buffer_size(4096).unwrap();
-                    match socket.connect(self.address).await {
-                        Ok(stream) => break stream,
-                        Err(_) => tokio::task::yield_now().await,
-                    }
-                }
-            })
-            .await;
-            let mut roots = RootCertStore::empty();
-            roots.add(self.certificate.clone()).unwrap();
-            let config =
-                ClientConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
-                    .with_safe_default_protocol_versions()
-                    .unwrap()
-                    .with_root_certificates(roots)
-                    .with_no_client_auth();
-            within(
-                TlsConnector::from(Arc::new(config))
-                    .connect(ServerName::try_from("localhost").unwrap(), stream),
-            )
-            .await
-        }
     }
 
     fn request(method: &str, call: &str, caller: &str) -> Vec<u8> {
@@ -425,41 +446,51 @@ mod tests {
         .into_bytes()
     }
 
-    /// The first bytes the gateway answers with; empty when it closes instead.
-    async fn answer(stream: &mut TlsStream<tokio::net::TcpStream>) -> String {
+    /// The first bytes the gateway answers with.
+    async fn answer(stream: &mut TlsStream<TcpStream>) -> String {
         let mut buffer = [0; 1024];
-        let length = within(stream.read(&mut buffer)).await.unwrap_or(0);
+        let length = within(stream.read(&mut buffer)).await.unwrap();
         String::from_utf8_lossy(&buffer[..length]).into_owned()
     }
 
-    #[tokio::test]
-    async fn a_peer_outside_the_signalling_addresses_is_disconnected_without_an_answer() {
+    #[test]
+    fn only_the_trunks_ranges_are_signalling_addresses() {
         // Arrange
-        let gateway = gateway("192.0.2.0/24").await;
+        let ranges = parse_ranges("192.0.2.0/24").unwrap();
 
         // Act
-        let answer = match gateway.connect().await {
-            Ok(mut stream) => {
-                let _ = stream
-                    .write_all(&request("INVITE", "outsider", "outsider"))
-                    .await;
-                answer(&mut stream).await
-            }
-            Err(_) => String::new(),
-        };
+        let trunk = is_signalling_address(&ranges, "192.0.2.7".parse().unwrap());
+        let outsider = is_signalling_address(&ranges, "127.0.0.1".parse().unwrap());
 
         // Assert
-        assert_eq!(answer, "");
+        assert!(trunk);
+        assert!(!outsider);
+    }
+
+    #[tokio::test]
+    async fn an_invite_from_outside_the_signalling_addresses_is_forbidden() {
+        // Arrange
+        let mut gateway = gateway::<1>("192.0.2.0/24").await;
+
+        // Act
+        gateway.peers[0]
+            .write_all(&request("INVITE", "outsider", "outsider"))
+            .await
+            .unwrap();
+        let answer = answer(&mut gateway.peers[0]).await;
+
+        // Assert
+        assert!(answer.starts_with("SIP/2.0 403"), "{answer}");
+        assert!(gateway.invites.try_recv().is_err());
     }
 
     #[tokio::test]
     async fn an_invite_from_a_signalling_address_is_delivered() {
         // Arrange
-        let mut gateway = gateway("127.0.0.0/8").await;
-        let mut stream = gateway.connect().await.unwrap();
+        let mut gateway = gateway::<1>("127.0.0.0/8").await;
 
         // Act
-        stream
+        gateway.peers[0]
             .write_all(&request("INVITE", "trunk-call", "caller"))
             .await
             .unwrap();
@@ -473,8 +504,10 @@ mod tests {
     async fn a_peer_that_never_reads_does_not_stop_the_answers_to_others() {
         // Arrange: replies echo the From header, 16 MB of them in total, far
         // more than the socket buffers between the gateway and this peer hold.
-        let gateway = gateway("127.0.0.0/8").await;
-        let mut silent = gateway.connect().await.unwrap();
+        let mut gateway = gateway::<2>("127.0.0.0/8").await;
+        let [silent, other] = &mut gateway.peers[..] else {
+            unreachable!("the gateway has two peers");
+        };
         let caller = "a".repeat(8 * 1024);
         for index in 0..2000 {
             within(silent.write_all(&request("OPTIONS", &format!("flood-{index}"), &caller)))
@@ -484,14 +517,13 @@ mod tests {
         within(silent.flush()).await.unwrap();
 
         // Act
-        let mut other = gateway.connect().await.unwrap();
         other
             .write_all(&request("OPTIONS", "other", "other"))
             .await
             .unwrap();
 
         // Assert
-        let answer = answer(&mut other).await;
+        let answer = answer(other).await;
         assert!(answer.starts_with("SIP/2.0 481"), "{answer}");
     }
 }
