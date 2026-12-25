@@ -694,6 +694,60 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn indexes_moq_video_frames_on_the_media_clock() {
+        // Arrange: a MoQ archive whose video starts 2 s into the recording
+        let dir = scratch_dir();
+        let store_dir = dir.join("store");
+        let store =
+            RecordingStore::open(&url::Url::from_directory_path(&store_dir).unwrap()).unwrap();
+        stored_room_in(
+            &store,
+            vec![("anon/room/alice", vec![recorded_video_archive(2_000_000)])],
+        )
+        .await;
+        let mut record = room_record(RoomState::Finished);
+        record.format = RecordingFormat::Moq;
+        store.write_state(&record).await.unwrap();
+        let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
+        let search = search_index(&server);
+
+        // Act
+        index_visual_recording(
+            &store,
+            &room_record_key(),
+            &record,
+            &search,
+            &dir.join("work"),
+        )
+        .await
+        .unwrap();
+
+        // Assert: the point keeps media time and the MoQ source name
+        let requests = server.requests.lock().unwrap().clone();
+        let upsert = requests
+            .iter()
+            .find(|request| request.uri.ends_with("/points?wait=true"))
+            .unwrap();
+        let points = upsert.body["points"].as_array().unwrap();
+        assert_eq!(points.len(), 1);
+        assert_eq!(points[0]["payload"]["kind"], "visual");
+        assert_eq!(points[0]["payload"]["source"], "anon/room/alice/camera");
+        let start_ms = points[0]["payload"]["start_ms"].as_u64().unwrap();
+        assert!((2_000..3_000).contains(&start_ms), "{start_ms}");
+        assert_eq!(points[0]["payload"]["recorded_at"], 1_700_000_000_000_u64);
+        let thumbnail = points[0]["payload"]["thumbnail"].as_str().unwrap();
+        assert!(!thumbnail.contains('/'), "{thumbnail}");
+        assert!(
+            store
+                .read_frame(&room_record_key(), thumbnail)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
     async fn indexes_mp4_video_frames_of_each_member_and_screen_share_on_the_room_timeline() {
         // Arrange: two members' camera files and a screen share, shifted 3 s and 5 s
         let dir = scratch_dir();

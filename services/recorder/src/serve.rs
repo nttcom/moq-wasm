@@ -2,14 +2,15 @@ use std::{net::SocketAddr, sync::Arc};
 
 use anyhow::{Context, Result};
 use auth_token::VtsClient;
-use google_cloud::ObjectTokens;
+use google_cloud::{MetadataToken, ObjectTokens};
+use job_launcher::JobLauncher;
 use tokio::{net::TcpListener, sync::OwnedRwLockWriteGuard};
 
 use crate::{
-    ServeArgs,
+    LauncherKind, ServeArgs,
     api_server::ApiServer,
     bot_recordings::BotRecordings,
-    follow_ups::{FollowUps, LauncherKind, TranscribeLaunch, VisualIndexLaunch, launcher},
+    follow_ups::{FollowUps, TranscribeLaunch, VisualIndexLaunch},
     recordings::{Recordings, ReplayConfig},
     search_index::SearchIndex,
     search_retention::SearchRetentionTask,
@@ -84,6 +85,29 @@ pub(crate) fn follow_ups(args: &ServeArgs, store: RecordingStore) -> Result<Foll
         )?,
         transcribe: transcribe_launch(args),
         visual_index: visual_index_launch(args),
+    })
+}
+
+fn launcher(kind: LauncherKind, job: Option<&str>, flag: &str) -> Result<JobLauncher> {
+    Ok(match kind {
+        LauncherKind::Local => JobLauncher::Local {
+            program: std::env::current_exe().context("cannot find the recorder binary")?,
+        },
+        LauncherKind::CloudRun => JobLauncher::CloudRun {
+            job: job
+                .with_context(|| format!("--launcher cloud-run needs --{flag}"))?
+                .to_string(),
+            client: reqwest::Client::new(),
+            metadata_token: Arc::new(MetadataToken::new(reqwest::Client::new())),
+        },
+        LauncherKind::Kubernetes => {
+            let path = job.with_context(|| format!("--launcher kubernetes needs --{flag}"))?;
+            let manifest = std::fs::read(path).with_context(|| format!("cannot read {path}"))?;
+            JobLauncher::kubernetes(
+                serde_json::from_slice(&manifest)
+                    .with_context(|| format!("{path} is not a JSON Job manifest"))?,
+            )?
+        }
     })
 }
 

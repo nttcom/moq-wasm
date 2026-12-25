@@ -159,10 +159,7 @@ mod tests {
     use crate::{
         room_state::{RecordingFormat, RoomState},
         search_index::EMBEDDING_DIMENSIONS,
-        test_support::{
-            fake_search_server, recorded_video_archive, room_record, room_record_key, scratch_dir,
-            stored_room_in,
-        },
+        test_support::{fake_search_server, room_record, room_record_key, scratch_dir},
     };
 
     fn search_args(server_url: &str) -> SearchArgs {
@@ -281,60 +278,6 @@ mod tests {
         );
         assert!(server.requests.lock().unwrap().is_empty());
         std::fs::remove_dir_all(&root).unwrap();
-    }
-
-    #[tokio::test]
-    async fn indexes_moq_video_frames_on_the_media_clock() {
-        // Arrange: a MoQ archive whose video starts 2 s into the recording
-        let dir = scratch_dir();
-        let store_dir = dir.join("store");
-        let store = RecordingStore::open(&Url::from_directory_path(&store_dir).unwrap()).unwrap();
-        stored_room_in(
-            &store,
-            vec![("anon/room/alice", vec![recorded_video_archive(2_000_000)])],
-        )
-        .await;
-        let mut record = room_record(RoomState::Finished);
-        record.format = RecordingFormat::Moq;
-        store.write_state(&record).await.unwrap();
-        let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
-        let args = VisualIndexArgs {
-            target: IndexTarget {
-                app: "anon".to_string(),
-                id: Some("id".to_string()),
-                all: false,
-                store: Url::from_directory_path(&store_dir).unwrap(),
-            },
-            work_dir: dir.join("work"),
-            search: search_args(&server.url),
-        };
-
-        // Act
-        run_visual(args).await.unwrap();
-
-        // Assert: the point keeps media time and the MoQ source name
-        let requests = server.requests.lock().unwrap().clone();
-        let upsert = requests
-            .iter()
-            .find(|request| request.uri.ends_with("/points?wait=true"))
-            .unwrap();
-        let points = upsert.body["points"].as_array().unwrap();
-        assert_eq!(points.len(), 1);
-        assert_eq!(points[0]["payload"]["kind"], "visual");
-        assert_eq!(points[0]["payload"]["source"], "anon/room/alice/camera");
-        let start_ms = points[0]["payload"]["start_ms"].as_u64().unwrap();
-        assert!((2_000..3_000).contains(&start_ms), "{start_ms}");
-        assert_eq!(points[0]["payload"]["recorded_at"], 1_700_000_000_000_u64);
-        let thumbnail = points[0]["payload"]["thumbnail"].as_str().unwrap();
-        assert!(!thumbnail.contains('/'), "{thumbnail}");
-        assert!(
-            store
-                .read_frame(&room_record_key(), thumbnail)
-                .await
-                .unwrap()
-                .is_some()
-        );
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[tokio::test]

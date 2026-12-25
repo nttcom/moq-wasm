@@ -1,10 +1,8 @@
 //! The jobs `recorder serve` starts once a bot's recording ends.
 
-use std::{path::PathBuf, sync::Arc};
+use std::path::PathBuf;
 
-use anyhow::{Context, Result};
-use clap::ValueEnum;
-use google_cloud::MetadataToken;
+use anyhow::Result;
 use job_launcher::JobLauncher;
 use url::Url;
 
@@ -12,18 +10,6 @@ use crate::{
     room_state::{JobState, RoomRecord, RoomState},
     store::{RecordingKey, RecordingStore},
 };
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub(crate) enum LauncherKind {
-    /// The same binary as a child process.
-    Local,
-    /// A Cloud Run Job execution, authenticated as the service account of
-    /// the instance (the metadata server).
-    CloudRun,
-    /// A Kubernetes Job in the namespace of this Pod, created as its
-    /// service account.
-    Kubernetes,
-}
 
 pub(crate) struct FollowUps {
     pub(crate) store: RecordingStore,
@@ -48,29 +34,6 @@ pub(crate) enum VisualIndexLaunch {
     Ready { launcher: JobLauncher },
     Skipped,
     Failed(String),
-}
-
-pub(crate) fn launcher(kind: LauncherKind, job: Option<&str>, flag: &str) -> Result<JobLauncher> {
-    Ok(match kind {
-        LauncherKind::Local => JobLauncher::Local {
-            program: std::env::current_exe().context("cannot find the recorder binary")?,
-        },
-        LauncherKind::CloudRun => JobLauncher::CloudRun {
-            job: job
-                .with_context(|| format!("--launcher cloud-run needs --{flag}"))?
-                .to_string(),
-            client: reqwest::Client::new(),
-            metadata_token: Arc::new(MetadataToken::new(reqwest::Client::new())),
-        },
-        LauncherKind::Kubernetes => {
-            let path = job.with_context(|| format!("--launcher kubernetes needs --{flag}"))?;
-            let manifest = std::fs::read(path).with_context(|| format!("cannot read {path}"))?;
-            JobLauncher::kubernetes(
-                serde_json::from_slice(&manifest)
-                    .with_context(|| format!("{path} is not a JSON Job manifest"))?,
-            )?
-        }
-    })
 }
 
 impl FollowUps {

@@ -7,10 +7,12 @@ use std::{
 
 use anyhow::{Context, Result};
 use moqt::Session;
+use object_store::ObjectStore;
 use tokio::{
     signal::unix::{SignalKind, signal},
     sync::watch,
 };
+use url::Url;
 
 use crate::{
     Args,
@@ -57,8 +59,7 @@ async fn record_until_interrupted(session: &Session, args: &Args) -> Result<()> 
         .upload
         .as_ref()
         .map(|url| {
-            let (store, prefix) = object_store::parse_url_opts(url, std::env::vars())
-                .with_context(|| format!("cannot use {url} as the upload location"))?;
+            let (store, prefix) = upload_location(url)?;
             anyhow::Ok((UploadTask::run(store.into()), prefix))
         })
         .transpose()?;
@@ -113,6 +114,11 @@ async fn record_until_interrupted(session: &Session, args: &Args) -> Result<()> 
     result
 }
 
+fn upload_location(url: &Url) -> Result<(Box<dyn ObjectStore>, object_store::path::Path)> {
+    object_store::parse_url_opts(url, std::env::vars())
+        .with_context(|| format!("cannot use {url} as the upload location"))
+}
+
 async fn archive_until_interrupted(session: &Session, args: &Args) -> Result<()> {
     let mut interrupt = signal(SignalKind::interrupt())?;
     let path = args.output.clone().unwrap_or_else(|| {
@@ -122,8 +128,7 @@ async fn archive_until_interrupted(session: &Session, args: &Args) -> Result<()>
         .upload
         .as_ref()
         .map(|url| {
-            let (store, mut prefix) = object_store::parse_url_opts(url, std::env::vars())
-                .with_context(|| format!("cannot use {url} as the upload location"))?;
+            let (store, mut prefix) = upload_location(url)?;
             prefix.extend(args.namespace.split('/'));
             let name = path
                 .file_name()

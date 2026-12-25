@@ -940,7 +940,7 @@ pub(crate) fn serve_args(max_replays: usize, auth_vts_url: Option<String>) -> Se
         },
         search_retention_days: 30,
         bot_listen: None,
-        launcher: crate::follow_ups::LauncherKind::Local,
+        launcher: crate::LauncherKind::Local,
         composite_job: None,
         transcribe_job: None,
         visual_index_job: None,

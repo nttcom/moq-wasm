@@ -47,12 +47,9 @@ mod work_dir;
 use std::{net::SocketAddr, path::PathBuf};
 
 use anyhow::{Result, bail};
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 
-use crate::{
-    follow_ups::LauncherKind, recording::Layout, search_index::SearchIndex,
-    transcribe::valid_language,
-};
+use crate::{recording::Layout, search_index::SearchIndex, transcribe::valid_language};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -134,6 +131,18 @@ pub(crate) struct Args {
     /// Skip TLS certificate verification (INSECURE, local development only)
     #[arg(long)]
     pub(crate) insecure_skip_tls_verify: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum LauncherKind {
+    /// The same binary as a child process.
+    Local,
+    /// A Cloud Run Job execution, authenticated as the service account of
+    /// the instance (the metadata server).
+    CloudRun,
+    /// A Kubernetes Job in the namespace of this Pod, created as its
+    /// service account.
+    Kubernetes,
 }
 
 /// Serve an HTTP API that lists and replays room recordings, and creates,
