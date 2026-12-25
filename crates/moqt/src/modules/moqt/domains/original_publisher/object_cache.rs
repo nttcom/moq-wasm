@@ -17,8 +17,8 @@ pub(super) struct CachedObject {
 }
 
 /// The bytes one `Retention::For` cache holds (`Entry::bytes`), unless its
-/// newest object alone is larger.
-const MAX_CACHED_BYTES: usize = 64 * 1024 * 1024;
+/// newest object alone is larger: the default 60 s of a 35 Mbps track.
+const MAX_CACHED_BYTES: usize = 256 * 1024 * 1024;
 
 /// What an object counts besides its payload and extension headers, so that
 /// empty objects are bounded too.
@@ -41,10 +41,11 @@ impl Entry {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Retention {
     /// Each object is served until this long after it was written, so
-    /// `Duration::ZERO` serves none. A track also holds at most 64 MiB,
+    /// `Duration::ZERO` serves none. A track also holds at most 256 MiB,
     /// counting each object's payload, extension headers and 256 bytes:
     /// writing beyond that drops the oldest objects first, however young, and
-    /// never the newest one.
+    /// never the newest one. A FETCH that reaches back to a dropped object
+    /// starts at the next group, so it never gets a group without its start.
     For(Duration),
     /// Only the newest object is served, however old it is.
     NewestOnly,
@@ -65,6 +66,8 @@ pub(super) struct ObjectCache {
     retention: Retention,
     entries: VecDeque<Entry>,
     cached_bytes: usize,
+    /// The newest object dropped to stay within `MAX_CACHED_BYTES`.
+    dropped_until: Option<Location>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -83,6 +86,7 @@ impl ObjectCache {
             retention,
             entries: VecDeque::new(),
             cached_bytes: 0,
+            dropped_until: None,
         }
     }
 
@@ -104,6 +108,8 @@ impl ObjectCache {
         self.evict_expired(now);
         if matches!(self.retention, Retention::For(_)) {
             while self.cached_bytes > MAX_CACHED_BYTES && self.entries.len() > 1 {
+                let oldest = self.entries.front().map(|entry| entry.object.location);
+                self.dropped_until = self.dropped_until.max(oldest);
                 self.evict_oldest();
             }
         }
@@ -149,6 +155,13 @@ impl ObjectCache {
             Err(FetchRangeError::EmptyRange | FetchRangeError::StartAfterLargest) => {
                 return FetchRange::InvalidRange;
             }
+        };
+        let start = match self.dropped_until {
+            Some(dropped) if start <= dropped => Location {
+                group_id: dropped.group_id.saturating_add(1),
+                object_id: 0,
+            },
+            _ => start,
         };
         let objects: Vec<CachedObject> = self
             .entries
@@ -340,23 +353,52 @@ mod tests {
         assert_eq!(kept, [(2, 0)]);
     }
 
+    fn object_of_bytes(group_id: u64, object_id: u64, bytes: usize) -> CachedObject {
+        CachedObject {
+            payload: Bytes::from(vec![0; bytes - OBJECT_OVERHEAD_BYTES]),
+            ..object(group_id, object_id)
+        }
+    }
+
     #[test]
     fn objects_without_payload_or_extension_headers_count_against_the_byte_limit() {
-        // Arrange
+        // Arrange: room for two empty objects
         let mut cache = ObjectCache::new(Retention::For(Duration::MAX));
-        let fitting = MAX_CACHED_BYTES / OBJECT_OVERHEAD_BYTES;
+        let room = 2 * OBJECT_OVERHEAD_BYTES;
+        cache.insert(object_of_bytes(0, 0, MAX_CACHED_BYTES - room), START);
 
         // Act
-        for object_id in 0..=fitting as u64 {
-            let empty = CachedObject {
-                payload: Bytes::new(),
-                ..object(0, object_id)
-            };
-            cache.insert(empty, START);
+        let held = [1, 2, 3].map(|object_id| {
+            cache.insert(object_of_bytes(0, object_id, OBJECT_OVERHEAD_BYTES), START);
+            cache.entries.len()
+        });
+
+        // Assert: the third one drops the first object
+        assert_eq!(held, [2, 3, 3]);
+    }
+
+    #[test]
+    fn a_group_that_lost_its_start_to_the_byte_limit_is_not_served_as_if_whole() {
+        // Arrange: the last object drops (1, 0)
+        let mut cache = ObjectCache::new(Retention::For(Duration::MAX));
+        for (group_id, object_id) in [(1, 0), (1, 1), (2, 0)] {
+            cache.insert(
+                object_of_bytes(group_id, object_id, MAX_CACHED_BYTES / 2),
+                START,
+            );
         }
 
+        // Act
+        let group = cache.resolve(location(1, 0), location(1, 0), START);
+        let (what_is_left_of_it, _) =
+            locations(cache.resolve(location(1, 1), location(1, 0), START));
+        let (with_the_next_group, _) =
+            locations(cache.resolve(location(1, 0), location(2, 0), START));
+
         // Assert
-        assert_eq!(cache.entries.len(), fitting);
+        assert_eq!(group, FetchRange::NoObjects);
+        assert_eq!(what_is_left_of_it, [(1, 1)]);
+        assert_eq!(with_the_next_group, [(2, 0)]);
     }
 
     #[test]
