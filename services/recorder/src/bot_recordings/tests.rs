@@ -719,8 +719,7 @@ async fn a_gs_store_refuses_an_app_whose_files_no_token_could_reach() {
         // Assert
         let recordings = api.store.room_recordings(room).await.unwrap();
         assert_eq!(status, StatusCode::BAD_REQUEST, "{room}");
-        let error = answer["error"].as_str().unwrap();
-        assert!(error.contains("`%` or `+`"), "{error}");
+        assert_eq!(answer["error"], "unsupported_recording_directory", "{room}");
         assert!(recordings.is_empty(), "{room}");
     }
 }

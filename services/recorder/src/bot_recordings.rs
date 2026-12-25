@@ -55,7 +55,7 @@ pub(crate) enum BotRejection {
     Ended,
     /// The store is not `gs://`, so there is no token to hand out.
     Unscoped,
-    Invalid(String),
+    Invalid(&'static str),
     Internal(anyhow::Error),
 }
 
@@ -111,11 +111,9 @@ impl BotRecordings {
         let viewer = api_auth::viewer(headers, self.vts.as_ref())
             .await
             .map_err(BotRejection::Token)?;
-        let request = request.ok_or_else(invalid_body)?;
+        let request = request.ok_or_else(invalid_request)?;
         let namespace_prefix = match viewer {
-            Viewer::Anyone => request
-                .namespace_prefix
-                .ok_or_else(|| invalid("namespace_prefix is required"))?,
+            Viewer::Anyone => request.namespace_prefix.ok_or_else(invalid_request)?,
             Viewer::Token(token) => {
                 bot_room(&token).ok_or(BotRejection::Token(AuthorizeError::Forbidden))?
             }
@@ -123,15 +121,17 @@ impl BotRecordings {
         let options =
             RecordingOptions::from_json(&request.options).map_err(BotRejection::Invalid)?;
         if options.composite && options.format != RecordingFormat::Mp4 {
-            return Err(invalid("composite requires mp4 format"));
+            return Err(BotRejection::Invalid("composite_requires_mp4"));
         }
         let id = recording_id();
-        let key = RecordingKey::in_room(&namespace_prefix, &id)
-            .ok_or_else(|| invalid("namespace_prefix names no app"))?;
+        let key = RecordingKey::in_room(&namespace_prefix, &id).ok_or_else(invalid_request)?;
         if let Some(tokens) = &self.tokens {
             tokens
                 .check(self.store.recording_dir(&key).as_ref())
-                .map_err(|error| BotRejection::Invalid(error.to_string()))?;
+                .map_err(|error| {
+                    tracing::warn!(recording_id = %id, %error, "storage path refused");
+                    BotRejection::Invalid("unsupported_recording_directory")
+                })?;
         }
         let record = RoomRecord {
             id: id.clone(),
@@ -171,9 +171,9 @@ impl BotRecordings {
         body: impl Future<Output = Option<StateReport>>,
     ) -> Result<(), BotRejection> {
         let key = self.check_key(key, recording_key).await?;
-        let report = body.await.ok_or_else(invalid_body)?;
+        let report = body.await.ok_or_else(invalid_request)?;
         if !report.state.is_active() {
-            return Err(invalid("state must be starting, recording or stopping"));
+            return Err(invalid_request());
         }
         let this = Arc::clone(self);
         let task = async move {
@@ -219,7 +219,7 @@ impl BotRecordings {
         body: impl Future<Output = Option<FinishRequest>>,
     ) -> Result<(), BotRejection> {
         let key = self.check_key(key, recording_key).await?;
-        let request = body.await.ok_or_else(invalid_body)?;
+        let request = body.await.ok_or_else(invalid_request)?;
         let running = Arc::clone(&self.running).read_owned().await;
         let (answer, answered) = oneshot::channel();
         let this = Arc::clone(self);
@@ -337,12 +337,8 @@ impl BotRecordings {
     }
 }
 
-fn invalid(message: &str) -> BotRejection {
-    BotRejection::Invalid(message.to_string())
-}
-
-fn invalid_body() -> BotRejection {
-    invalid("invalid request body")
+fn invalid_request() -> BotRejection {
+    BotRejection::Invalid("invalid_request")
 }
 
 /// The room of a recorder bot's token: it subscribes to a room of its app and

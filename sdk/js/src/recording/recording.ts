@@ -11,7 +11,10 @@ export type OpenRecordingOptions = {
   token?: RecordingToken
 }
 
-/// Recorder `publish` error (401 auth, 403 foreign origin, 404 unknown or outside the token scope, 409 unfinished or non-moq, 503 busy or cannot verify token).
+/// The recorder refused a request. `message` is the `error` code of its answer, such as `unauthorized`,
+/// `invalid_token`, `forbidden`, `no_recording` (unknown or outside the token's scope),
+/// `recording_not_finished`, `recording_not_moq`, `replay_busy` or `vts_unavailable` (the token could not be verified);
+/// one `status` covers several codes. An answer without a code gives a sentence naming the status.
 export class RecorderError extends Error {
   constructor(
     readonly status: number,

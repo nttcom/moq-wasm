@@ -33,10 +33,10 @@ test('listing recordings reads the bearer token on every request and leaves it o
   ])
 })
 
-test('a recorder error is rejected as a RecorderError with its error, or the status when it has none', async () => {
+test('a recorder error is rejected as a RecorderError with its error code, or the status when it has none', async () => {
   // Arrange
   const recorder = { url: 'https://recorder.example', token: () => undefined }
-  globalThis.fetch = async () => Response.json({ error: 'token required' }, { status: 401 })
+  globalThis.fetch = async () => Response.json({ error: 'unauthorized' }, { status: 401 })
 
   // Act
   const refused = await listRecordings(recorder, 'room/alice').catch((error: unknown) => error)
@@ -44,7 +44,7 @@ test('a recorder error is rejected as a RecorderError with its error, or the sta
   // Assert
   expect(refused).toBeInstanceOf(RecorderError)
   expect((refused as RecorderError).status).toBe(401)
-  expect((refused as RecorderError).message).toBe('token required')
+  expect((refused as RecorderError).message).toBe('unauthorized')
 
   // Arrange
   globalThis.fetch = async () => new Response('not json', { status: 503 })
