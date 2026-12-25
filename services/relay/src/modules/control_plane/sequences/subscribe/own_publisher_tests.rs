@@ -6,11 +6,17 @@ use std::sync::Arc;
 use moqt::{RequestErrorCode, object::ContentExists};
 use tokio::sync::Notify;
 
-use super::{pending_producer_task::subscribe_publishers, *};
+use super::{
+    pending_producer_task::{PATIENCE, subscribe_publishers},
+    *,
+};
 use crate::modules::{
     auth::verified_token::VerifiedToken,
     cascading::route_registry::RelayInfo,
-    control_plane::upstream_publisher_resolver::{ResolvedPublisher, UpstreamPublisher},
+    control_plane::{
+        lost_track_lookup_job::LostTrackLookupJob,
+        upstream_publisher_resolver::{ResolvedPublisher, UpstreamPublisher},
+    },
     directory::track::{ProducerState, SubscriptionInitiator},
     domain::publisher_match::PublisherMatch,
     session::{Session, session_repository::NewSession},
@@ -23,7 +29,8 @@ use crate::modules::{
             MockSubscribeHandler, RecordedControlMessages, add_recorded_relay_session,
             detached_session_repository, mock_session_never_answering_subscribe,
             recorded_session_answering_subscribe, recorded_session_answering_subscribe_after,
-            recorded_session_refusing_subscribe,
+            recorded_session_refusing_subscribe, recorded_session_refusing_subscribe_after,
+            wait_until,
         },
         ns, within,
     },
@@ -89,6 +96,19 @@ async fn serve(ctx: &RelayContext, session_id: SessionId) -> MockSubscribeHandle
         .begin(ctx, session_id, Box::new(handler.clone()))
         .await;
     finish(ctx, session_id, step).await;
+    handler
+}
+
+/// As `serve`, for waits that outlast the deadline of `within`.
+async fn serve_however_long(ctx: &RelayContext, session_id: SessionId) -> MockSubscribeHandler {
+    let handler = MockSubscribeHandler::default();
+    let mut step = Subscribe
+        .begin(ctx, session_id, Box::new(handler.clone()))
+        .await;
+    while let SubscribeStep::Waiting(pending, wait) = step {
+        let end = wait.run().await;
+        step = Subscribe.resume(ctx, session_id, pending, end).await;
+    }
     handler
 }
 
@@ -233,6 +253,60 @@ async fn a_relay_subscribe_does_not_wait_for_a_subscribe_pending_at_another_rela
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_relay_is_not_accepted_once_the_client_producer_it_waited_for_left() {
+    // Arrange: a SUBSCRIBE to another relay is pending all along
+    const OTHER_RELAY: SessionId = 8;
+    let gate = Arc::new(Notify::new());
+    let (publisher, _) = recorded_session_answering_subscribe_after(gate.clone());
+    let ctx = relay_fed_track(Some(publisher)).await;
+    ctx.forwarder.repository.lock().await.add(NewSession {
+        session_id: OTHER_RELAY,
+        session: mock_session_never_answering_subscribe(),
+        session_span: tracing::Span::none(),
+        peer: SessionPeer::Relay,
+        verified_token: VerifiedToken::full_access(),
+    });
+    ctx.inter_relay_connection_manager
+        .record_dialed("other", OTHER_RELAY);
+    let entry = ctx.directory.track_entry(&track_key()).unwrap();
+    subscribe_publishers(
+        &ctx,
+        &entry,
+        RELAY_SUBSCRIBER,
+        vec![ResolvedPublisher::new(
+            UpstreamPublisher::Relay(RelayInfo {
+                relay_id: "other".to_string(),
+                host: "other".to_string(),
+                port: 0,
+            }),
+            PublisherMatch::Exact,
+        )],
+        None,
+    );
+    let handler = MockSubscribeHandler::default();
+    let SubscribeStep::Waiting(pending, wait) = Subscribe
+        .begin(&ctx, RELAY_SUBSCRIBER, Box::new(handler.clone()))
+        .await
+    else {
+        panic!("the relay's SUBSCRIBE should wait for a client producer");
+    };
+    gate.notify_one();
+    let end = within(wait.run()).await;
+
+    // Act: the client publisher leaves before the SUBSCRIBE resumes
+    ctx.namespaces.state().remove_session(CLIENT_PUBLISHER);
+    ctx.directory.remove_session(CLIENT_PUBLISHER);
+    let step = Subscribe.resume(&ctx, RELAY_SUBSCRIBER, pending, end).await;
+    finish(&ctx, RELAY_SUBSCRIBER, step).await;
+
+    // Assert
+    assert_eq!(
+        answers(&handler),
+        (0, vec![RequestErrorCode::TrackDoesNotExist])
+    );
+}
+
 #[tokio::test]
 async fn a_lookup_for_a_relay_leaves_the_viewers_lost_publisher_to_be_looked_up_again() {
     // Arrange: the relay producer is lost while the relay's own publishers are
@@ -246,8 +320,89 @@ async fn a_lookup_for_a_relay_leaves_the_viewers_lost_publisher_to_be_looked_up_
 
     // Act
     ctx.directory.remove_session(RELAY_PRODUCER);
+    let lost = within(lost_tracks.recv())
+        .await
+        .expect("the client viewer's track is kept for a lookup at other relays");
+    // The lookup, which the relay waits for too, finds nobody.
+    ctx.directory
+        .pending_producer_ended(&lost.entry, None, lost.attempt);
     finish(&ctx, RELAY_SUBSCRIBER, step).await;
 
-    // Assert: the client viewer's track is kept for a lookup at other relays
-    assert!(within(lost_tracks.recv()).await.is_some());
+    // Assert
+    assert_eq!(lost.requester, SessionPeer::Client);
+    assert_eq!(
+        answers(&handler),
+        (0, vec![RequestErrorCode::TrackDoesNotExist])
+    );
+}
+
+/// A publisher that records its SUBSCRIBEs and leaves them unanswered.
+fn silent_publisher() -> (Box<dyn Session>, RecordedControlMessages) {
+    recorded_session_answering_subscribe_after(Arc::default())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_relay_subscribe_waits_until_the_silent_publisher_times_out() {
+    // Arrange: moqt gives the SUBSCRIBE up after 10 s
+    let timeout = Arc::new(Notify::new());
+    let (publisher, silent) =
+        recorded_session_refusing_subscribe_after(timeout.clone(), RequestErrorCode::Timeout);
+    let ctx = relay_fed_track(Some(publisher)).await;
+    let _job = LostTrackLookupJob::run(ctx.clone());
+    let first = tokio::spawn({
+        let ctx = ctx.clone();
+        async move { serve_however_long(&ctx, RELAY_SUBSCRIBER).await }
+    });
+    tokio::time::sleep(PATIENCE * 2).await;
+    let second = tokio::spawn({
+        let ctx = ctx.clone();
+        async move { serve_however_long(&ctx, OTHER_RELAY_SUBSCRIBER).await }
+    });
+    tokio::time::sleep(PATIENCE * 2).await;
+    let refused_early = first.is_finished() || second.is_finished();
+
+    // Act
+    timeout.notify_one();
+
+    // Assert: neither was refused early, and the lookups asked nobody twice
+    assert!(!refused_early);
+    for handler in [first, second] {
+        let handler = within(handler).await.unwrap();
+        assert_eq!(answers(&handler), (0, vec![RequestErrorCode::Timeout]));
+    }
+    assert_eq!(silent.subscribed_track_names(), ["track"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_waiting_relay_is_served_by_a_local_publisher_that_appeared_meanwhile() {
+    // Arrange: the second publisher appears after the silent one was asked
+    let (publisher, silent) = silent_publisher();
+    let ctx = relay_fed_track(Some(publisher)).await;
+    let _job = LostTrackLookupJob::run(ctx.clone());
+    let handler = MockSubscribeHandler::default();
+    let step = Subscribe
+        .begin(&ctx, RELAY_SUBSCRIBER, Box::new(handler.clone()))
+        .await;
+    wait_until(|| !silent.subscribed_track_names().is_empty())
+        .await
+        .expect("the silent publisher should be asked");
+    const SECOND_PUBLISHER: SessionId = 3;
+    let (session, _) = answering_publisher();
+    ctx.forwarder.repository.lock().await.add(NewSession {
+        session_id: SECOND_PUBLISHER,
+        session,
+        session_span: tracing::Span::none(),
+        peer: SessionPeer::Client,
+        verified_token: VerifiedToken::full_access(),
+    });
+    ctx.namespaces
+        .state()
+        .publish(SECOND_PUBLISHER, SessionPeer::Client, 0, &ns("ns"));
+
+    // Act
+    finish(&ctx, RELAY_SUBSCRIBER, step).await;
+
+    // Assert
+    assert_eq!(answers(&handler), (1, vec![]));
+    assert_eq!(silent.subscribed_track_names(), ["track"]);
 }

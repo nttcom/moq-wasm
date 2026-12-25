@@ -34,6 +34,7 @@ pub(super) struct Entry {
     pub(super) consumers: BTreeSet<String>,
     pub(super) pending: usize,
     pub(super) pending_client: usize,
+    pub(super) overdue: usize,
     /// `PublisherSearch::client_producer`; `Created` while nothing ever waited on it.
     pub(super) client_producer: Creation,
     pub(super) subscribing: BTreeSet<String>,
@@ -208,6 +209,10 @@ impl Entry {
             consumers: strings(&track["consumers"]),
             pending: count(&track["pending"]),
             pending_client: count(&track["pendingClient"]),
+            overdue: set(&model["tasks"])
+                .iter()
+                .filter(|task| uint(&task["gen"]) == generation && boolean(&task["overdue"]))
+                .count(),
             client_producer: creation_of("clientCreations").unwrap_or(Creation::Created),
             subscribing: strings(&track["subscribing"]),
             last_producer_end: boolean(&track["lastProducerEnd"]),

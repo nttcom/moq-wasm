@@ -35,20 +35,27 @@ impl NewGroupRequestGate {
         true
     }
 
-    pub(crate) fn record_in_subscribe(&mut self, new_group_request: u64) {
+    /// Records what an upstream SUBSCRIBE carried once its SUBSCRIBE_OK told the
+    /// track's Largest Group. A request sent in a REQUEST_UPDATE is newer and
+    /// stays.
+    pub(crate) fn record_subscribe_ok(
+        &mut self,
+        new_group_request: u64,
+        largest_group: Option<u64>,
+    ) {
+        if self
+            .last_sent
+            .as_ref()
+            .is_some_and(|sent| !sent.in_subscribe)
+        {
+            return;
+        }
+        let told = self.last_sent.as_ref().and_then(|sent| sent.largest_group);
         self.last_sent = Some(SentRequest {
             new_group_request,
-            largest_group: None,
+            largest_group: largest_group.max(told),
             in_subscribe: true,
         });
-    }
-
-    pub(crate) fn subscribe_answered(&mut self, largest_group: Option<u64>) {
-        if let Some(sent) = &mut self.last_sent
-            && sent.in_subscribe
-        {
-            sent.largest_group = sent.largest_group.max(largest_group);
-        }
     }
 }
 
@@ -119,8 +126,7 @@ mod tests {
      {
         // Arrange: the publisher was in group 7 when the SUBSCRIBE asked it
         let mut gate = NewGroupRequestGate::default();
-        gate.record_in_subscribe(0);
-        gate.subscribe_answered(LARGEST_GROUP);
+        gate.record_subscribe_ok(0, LARGEST_GROUP);
 
         // Act
         let in_the_same_group = gate.admit(0, LARGEST_GROUP);
@@ -136,8 +142,7 @@ mod tests {
      {
         // Arrange
         let mut gate = NewGroupRequestGate::default();
-        gate.record_in_subscribe(0);
-        gate.subscribe_answered(None);
+        gate.record_subscribe_ok(0, None);
 
         // Act
         let before_any_group = gate.admit(0, None);
@@ -152,9 +157,8 @@ mod tests {
     fn the_request_of_upstream_subscribes_is_outstanding_at_the_largest_group_any_of_them_told() {
         // Arrange: two publishers answer, in groups 9 and 7
         let mut gate = NewGroupRequestGate::default();
-        gate.record_in_subscribe(0);
-        gate.subscribe_answered(Some(9));
-        gate.subscribe_answered(LARGEST_GROUP);
+        gate.record_subscribe_ok(0, Some(9));
+        gate.record_subscribe_ok(0, LARGEST_GROUP);
 
         // Act
         let admitted = gate.admit(0, Some(9));
@@ -164,15 +168,45 @@ mod tests {
     }
 
     #[test]
+    fn a_second_subscribe_ok_keeps_what_the_first_one_told() {
+        // Arrange: one publisher answered before the other one was asked
+        let mut gate = NewGroupRequestGate::default();
+        gate.record_subscribe_ok(0, LARGEST_GROUP);
+        gate.record_subscribe_ok(0, None);
+
+        // Act
+        let admitted = gate.admit(0, LARGEST_GROUP);
+
+        // Assert
+        assert!(!admitted);
+    }
+
+    #[test]
+    fn a_later_subscribe_ok_keeps_a_request_sent_since_outstanding() {
+        // Arrange: after the first publisher answered, a request for group 8
+        // went upstream, then a second publisher answers its
+        // SUBSCRIBE with the creator's request
+        let mut gate = NewGroupRequestGate::default();
+        gate.record_subscribe_ok(0, LARGEST_GROUP);
+        gate.admit(8, LARGEST_GROUP);
+        gate.record_subscribe_ok(0, LARGEST_GROUP);
+
+        // Act
+        let admitted = gate.admit(8, LARGEST_GROUP);
+
+        // Assert
+        assert!(!admitted, "the request for group 8 went upstream twice");
+    }
+
+    #[test]
     fn a_late_subscribe_ok_leaves_a_request_sent_since_as_it_is() {
         // Arrange: the track got to group 8, where another request was sent
         let mut gate = NewGroupRequestGate::default();
-        gate.record_in_subscribe(0);
-        gate.subscribe_answered(LARGEST_GROUP);
+        gate.record_subscribe_ok(0, LARGEST_GROUP);
         gate.admit(0, Some(8));
 
         // Act: a second publisher answers the SUBSCRIBE in group 9
-        gate.subscribe_answered(Some(9));
+        gate.record_subscribe_ok(0, Some(9));
         let admitted = gate.admit(0, Some(9));
 
         // Assert: the request sent in group 8 is no longer outstanding
