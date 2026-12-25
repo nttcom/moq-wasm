@@ -24,7 +24,7 @@ flowchart LR
 | OTLP logs | `<SERVICE>_LOG_FILTER` | Events (`opentelemetry-appender-tracing`) |
 
 - **`<SERVICE>` naming**: Uppercase `TelemetryConfig::service_name` with `-` → `_` (e.g., `relay` → `RELAY_STDOUT_FILTER`).
-- **Filter fallback**: Each filter falls back to `RUST_LOG`. Missing targets from `default_directives` and `telemetry_otlp=info` are appended automatically, so `RUST_LOG=quinn=debug` still logs `relay=info`.
+- **Filter fallback**: Each filter falls back to `RUST_LOG`. Missing targets from `default_directives`, `telemetry_otlp=info`, and `http_server=warn` (the shared HTTP server of the services) are appended automatically, so `RUST_LOG=quinn=debug` still logs `relay=info`.
 - **Log-span correlation**: `tracing-opentelemetry` activates each span's OTel context on enter, so inner logs automatically carry its trace and span IDs.
 
 ### OTLP Activation & Env Vars
