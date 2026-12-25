@@ -735,15 +735,23 @@ async fn migrate(
             .await;
         let carried = migrating.get_mut().expect("carried requests poisoned");
         let moved_from = session.connection();
-        // draft-23 lets subscriptions to a prefix overlap, so each is sent
-        // again with its own option; before it, one request stands for all of
-        // a namespace's.
+        // draft-23 lets subscriptions to a prefix overlap, so each distinct one
+        // is sent again with its own option; before it, one request stands for
+        // all of a namespace's.
         let namespace_subscriptions: Vec<_> = if connection.control.version() == Version::Draft23 {
-            carried
-                .namespaces
-                .values()
-                .map(|(namespace, interest, option)| (namespace, *interest, option))
-                .collect()
+            let mut distinct: Vec<(&TrackNamespace, NamespaceInterest, &SubscribeTracksOption)> =
+                Vec::new();
+            for (namespace, interest, option) in carried.namespaces.values() {
+                let sent = distinct.iter().any(|(sent, sent_interest, sent_option)| {
+                    *sent == namespace
+                        && sent_interest == interest
+                        && (!interest.includes_tracks() || *sent_option == option)
+                });
+                if !sent {
+                    distinct.push((namespace, *interest, option));
+                }
+            }
+            distinct
         } else {
             let mut merged: BTreeMap<&TrackNamespace, (NamespaceInterest, &SubscribeTracksOption)> =
                 BTreeMap::new();
