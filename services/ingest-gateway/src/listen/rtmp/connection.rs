@@ -992,4 +992,45 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(unpublished.elapsed().as_secs(), IDLE_TIMEOUT.as_secs());
     }
+
+    #[tokio::test]
+    async fn a_fifth_stream_on_one_connection_is_denied_and_the_others_go_on() {
+        // Arrange: one publish on the connection
+        let mut relay = RefusingRelay::spawn("rtmp-stream-limit", Refuse::Nothing);
+        let options = test_options(Some(relay.target()));
+        let (mut client, server) = connected_pair().await;
+        let connection =
+            tokio::spawn(async move { handle_connection(server, "test", &options, false).await });
+        publish(&mut client, "anon/live", "one")
+            .await
+            .expect("the publish is accepted");
+
+        // Act: four more stream keys on the same message stream
+        client
+            .write_all(&publish_commands(&["two", "three", "four", "five"]))
+            .await
+            .unwrap();
+        let mut received = Vec::new();
+        let mut buf = [0u8; 4096];
+        let denied = b"NetStream.Publish.Denied";
+        timeout(TEST_TIMEOUT, async {
+            while !received
+                .windows(denied.len())
+                .any(|window| window == denied)
+            {
+                let read = client.read(&mut buf).await.unwrap();
+                assert!(read > 0, "the server closed the connection");
+                received.extend_from_slice(&buf[..read]);
+            }
+        })
+        .await
+        .expect("the fifth publish is denied");
+
+        // Assert
+        for _ in 0..4 {
+            relay.client_setups.try_recv().expect("four relay sessions");
+        }
+        assert!(relay.client_setups.try_recv().is_err(), "a fifth session");
+        assert!(!connection.is_finished());
+    }
 }

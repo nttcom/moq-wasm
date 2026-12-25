@@ -26,6 +26,10 @@ pub const IDLE_TIMEOUT: Duration = Duration::from_secs(10);
 /// accepted, or after its last stream was unpublished, however much it sends.
 pub const PUBLISH_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// `rml_rtmp`'s events carry no message stream ID, so a stream ID that
+/// publishes a new key leaves its earlier stream here until the connection ends.
+const MAX_STREAMS: usize = 4;
+
 #[derive(Default)]
 pub struct RtmpCounters {
     pub audio: u64,
@@ -162,6 +166,15 @@ pub async fn handle_event(
             stream_key,
             mode,
         } => {
+            if state.streams.len() >= MAX_STREAMS {
+                tracing::warn!(remote_address = %state.label, rtmp_app = %app_name, "RTMP publish refused: too many streams on the connection");
+                queue.extend(session.reject_request(
+                    request_id,
+                    "NetStream.Publish.Denied",
+                    "too many streams on this connection",
+                )?);
+                return Ok(());
+            }
             let request = StreamRequest::parse(&app_name, &stream_key);
             let stream_key_id = request.credential.stream_key_id().map(str::to_owned);
             let admission = match state.admit(request).await {
