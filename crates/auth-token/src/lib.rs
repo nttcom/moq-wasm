@@ -36,6 +36,16 @@ pub const TEMPORARY_APP_ID_PREFIX: &str = "temp-";
 /// The `appId` shared by anonymous clients and their telemetry.
 pub const ANONYMOUS_APP_ID: &str = "anon";
 
+/// The app whose share of a per-app limit `app_id` uses up: temporary apps
+/// have one share together, because one person can create many of them.
+pub fn limited_app(app_id: &str) -> &str {
+    if app_id.starts_with(TEMPORARY_APP_ID_PREFIX) {
+        TEMPORARY_APP_ID_PREFIX
+    } else {
+        app_id
+    }
+}
+
 /// The current time in Unix seconds, the unit of `iat` and `exp`; 0 when the
 /// system clock is before the Unix epoch.
 pub fn unix_now() -> u64 {
@@ -103,6 +113,15 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_secs()
+    }
+
+    #[test]
+    fn temporary_apps_share_one_limit_and_other_apps_have_their_own() {
+        // Act
+        let apps = ["temp-1", "temp-2", "app", ANONYMOUS_APP_ID].map(limited_app);
+
+        // Assert
+        assert_eq!(apps, ["temp-", "temp-", "app", "anon"]);
     }
 
     #[test]
