@@ -4,7 +4,7 @@ Next: check how the relay answers a second catalog SUBSCRIBE while it holds the 
 
 ## Goal
 
-`close()` then `start()` while the first SUBSCRIBE is unanswered never leaves two SUBSCRIBEs of the catalog track on the session, which draft-14 §9.7 forbids. Today both are sent, and the first is unsubscribed once it is answered.
+`close()` then `start()` while the first SUBSCRIBE is unanswered never leaves two SUBSCRIBEs of the catalog track on the session, which draft-18 §5.1 forbids. Today both are sent, and the first is unsubscribed once it is answered.
 
 ## Plan
 

@@ -1,4 +1,4 @@
-/// Session termination error codes (draft-ietf-moq-transport-14 §13.1.1).
+/// Session termination error codes (draft-ietf-moq-transport-18 §3.5).
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum TerminationErrorCode {
     NoError,

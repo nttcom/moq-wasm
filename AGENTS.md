@@ -30,8 +30,8 @@ This repository implements Media over QUIC Transport (MoQT).
 
 | Component | Description | Related Draft |
 | --- | --- | --- |
-| `moqt` | Core MoQT protocol | `docs/spec/draft-ietf-moq-transport-14.txt`; `docs/spec/draft-ietf-moq-transport-18.txt` and `docs/spec/draft-ietf-moq-transport-23.txt` (`modules/moqt/version/draft18`) |
-| `relay` | MoQT relay server extending `moqt` | `docs/spec/draft-ietf-moq-transport-14.txt`, `docs/spec/draft-ietf-moq-transport-18.txt`, `docs/spec/draft-ietf-moq-transport-23.txt` (relay sections) |
+| `moqt` | Core MoQT protocol | `docs/spec/draft-ietf-moq-transport-18.txt` and `docs/spec/draft-ietf-moq-transport-23.txt` (`modules/moqt/version/draft18`) |
+| `relay` | MoQT relay server extending `moqt` | `docs/spec/draft-ietf-moq-transport-18.txt`, `docs/spec/draft-ietf-moq-transport-23.txt` (relay sections) |
 | `crates/msf` | Object and catalog format over MoQT | `docs/spec/draft-ietf-moq-msf-02.txt`, `docs/spec/draft-ietf-moq-cmsf-01.txt` |
 | `crates/mediapack` | Container mux/demux and codec helpers | `docs/spec/draft-ietf-moq-loc-04.txt` (`loc` module only) |
 | `crates/broadcast` | MSF broadcast writer/reader | `docs/spec/draft-ietf-moq-msf-02.txt` (§5 Catalog, §7 Media timeline, §11 Workflow), `docs/spec/draft-ietf-moq-cmsf-01.txt` (§3.2 switching sets) |

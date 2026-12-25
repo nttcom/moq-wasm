@@ -248,7 +248,7 @@ impl Delivery {
             (exit, ()) = async { tokio::join!(scheduler.run(ready_sender), group_sender.run()) } => {
                 // The scheduler dropping its task sender lets the group sender
                 // finish only after every stream it opened has been closed or
-                // reset (draft-14 §9.12).
+                // reset (draft-18 §10.11).
                 match exit {
                     SchedulerExit::EndGroupReached => {
                         tracing::info!("downstream subscription reached its End Group");

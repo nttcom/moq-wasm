@@ -10,7 +10,7 @@ wire_enum! {
 }
 
 impl GroupOrder {
-    /// draft-ietf-moq-transport-14 §9.8 and §9.17: SUBSCRIBE_OK and FETCH_OK
+    /// draft-ietf-moq-transport-18 §10.2.8: SUBSCRIBE_OK and FETCH_OK
     /// state the order the groups are delivered in and never 0x0, which only
     /// asks for the publisher's order; a publisher delivers groups in the
     /// order it produces them.

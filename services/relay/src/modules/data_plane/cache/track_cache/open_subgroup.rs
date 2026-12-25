@@ -24,7 +24,7 @@ const FINISHED_SUBGROUP_EPOCH: u64 = 0;
 
 /// Only `finish` marks the subgroup complete (upstream FIN or End of Group); a
 /// plain drop — reset, stop, decode error, task abort — leaves its tail unknown
-/// (draft-14 §10.4.3). Every publisher of a track sends the same objects
+/// (draft-18 §11.4.3). Every publisher of a track sends the same objects
 /// (§2.1), so the FIN of a stream that delivered the subgroup from its earliest
 /// object seen completes it for all streams.
 pub(crate) struct OpenSubgroupGuard<'a> {
@@ -430,7 +430,7 @@ impl TrackCache {
     /// Whether a reader that read an aborted run to its end and missed no
     /// object before `given_until`, its next one, still got all of the
     /// subgroup from where it started or last resumed: a stream that ended
-    /// with a FIN covers the rest (draft-14 §10.4.3, draft-18 §11.4.3).
+    /// with a FIN covers the rest (draft-18 §11.4.3).
     pub(crate) fn reached_fin(
         &self,
         key: SubgroupKey,

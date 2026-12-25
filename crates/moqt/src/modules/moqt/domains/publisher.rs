@@ -90,14 +90,13 @@ impl Publisher {
         Ok(pending)
     }
 
-    /// Announces `namespace` only to the peer's namespace subscriptions.
-    /// - draft-18: sends NAMESPACE on the peer's SUBSCRIBE_NAMESPACE covering
-    ///   it (§10.18), held until that subscription is answered.
-    /// - draft-14: sends PUBLISH_NAMESPACE.
+    /// Announces `namespace` only to the peer's namespace subscriptions: sends
+    /// NAMESPACE on the peer's SUBSCRIBE_NAMESPACE covering it (draft-18
+    /// §10.18), held until that subscription is answered.
     ///
     /// Fails with `RequestFailure::NoNamespaceSubscription`, sending nothing,
-    /// when no subscription covers it (draft-18 only). A later connection of
-    /// the session does not announce it again.
+    /// when no subscription covers it. A later connection of the session does
+    /// not announce it again.
     pub async fn begin_publish_subscribed_namespace(
         &self,
         namespace: TrackNamespace,
@@ -177,7 +176,7 @@ impl Publisher {
         Ok(())
     }
 
-    /// Ends a subscription this endpoint publishes on (draft-14 §9.12), on
+    /// Ends a subscription this endpoint publishes on (draft-18 §10.11), on
     /// every connection it is on. A connection already lost has ended it, so
     /// it is not an error.
     pub async fn publish_done(

@@ -19,7 +19,7 @@ wire_enum! {
 }
 
 /// Fetch Type plus its type-specific fields from the FETCH message
-/// (draft-14 §9.16): the wire's Fetch Type (i) discriminant merged with the
+/// (draft-18 §10.12): the wire's Fetch Type (i) discriminant merged with the
 /// Standalone/Joining Fetch structure it selects.
 #[derive(Debug, Clone, PartialEq)]
 pub enum FetchParams {
@@ -46,7 +46,7 @@ pub struct Fetch {
     pub group_order: GroupOrder,
     pub fetch_params: FetchParams,
     pub authorization_tokens: Vec<AuthorizationToken>,
-    /// FILL_TIMEOUT in milliseconds (draft-18 §10.2.5); draft-14 has none.
+    /// FILL_TIMEOUT in milliseconds (draft-18 §10.2.5).
     pub fill_timeout: Option<u64>,
     pub trace_context: Option<TraceContext>,
     /// draft-23 §3.3.2; other drafts have none.

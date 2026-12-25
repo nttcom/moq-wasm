@@ -66,7 +66,7 @@ async fn no_publish_namespace_done_follows_the_subscribers_publish_namespace_can
     publish_namespace(&announcer, "APP/room/x").await;
     let event = next_event(&watcher).await;
 
-    // Assert: draft-14 §6.2, after PUBLISH_NAMESPACE_CANCEL no PUBLISH_NAMESPACE_DONE is sent
+    // Assert: draft-18 §6.2, after the subscriber cancels the request no PUBLISH_NAMESPACE_DONE is sent
     assert!(
         matches!(&event, SessionEvent::PublishNamespace(announced) if announced.track_namespace == ns("APP/room/x")),
         "the relay sent {event:?} instead of the next PUBLISH_NAMESPACE"
@@ -273,7 +273,7 @@ async fn wait_until_held(relay: &RunningRelay, count: usize) {
 }
 
 /// The watcher subscribes to `APP/room` and unsubscribes just before the
-/// relay announces `APP/room/cam1` to it, which draft-14 still sends. Returns
+/// relay announces `APP/room/cam1` to it, which it still sends. Returns
 /// that announcement, with the relay's steps held.
 async fn announced_without_a_subscription(
     relay: &RunningRelay,

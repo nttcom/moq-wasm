@@ -37,7 +37,7 @@ pub struct PublishHandler {
     pub forward: bool,
     pub track_properties: TrackProperties,
     pub delivery_timeout: Option<u64>,
-    /// Sent in PUBLISH_OK (draft-18 §10.2.13); not sent on draft-14 or for a
+    /// Sent in PUBLISH_OK (draft-18 §10.2.13); not sent for a
     /// track without DYNAMIC_GROUPS.
     pub new_group_request: Option<u64>,
     /// The session-wide Request ID of the SUBSCRIBE_TRACKS this PUBLISH answers

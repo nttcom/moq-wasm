@@ -37,7 +37,7 @@ impl TrackWriter {
     }
 
     /// Each stream it opens carries `publisher_priority` in its header and is
-    /// scheduled on the transport by both priorities (draft-14 §7.2).
+    /// scheduled on the transport by both priorities (draft-18 §7.2).
     pub fn with_priorities(mut self, subscriber_priority: u8, publisher_priority: u8) -> Self {
         self.subscriber_priority = subscriber_priority;
         self.publisher_priority = publisher_priority;
@@ -53,7 +53,7 @@ impl TrackWriter {
     /// Leaves the open group because one of its objects is not sent, as in
     /// Forward State 0 (draft-18 §5.1). Its stream is reset once the next
     /// stream opens or the writer ends: a FIN would tell the receiver it has
-    /// the whole subgroup (draft-14 §10.4.3).
+    /// the whole subgroup (draft-18 §11.4.3).
     pub(crate) fn abandon_group(&mut self) {
         self.slot.abandon();
     }
@@ -87,8 +87,8 @@ impl TrackWriter {
 
     /// Opens a group with a chosen id so tracks of a switching set can start
     /// their groups at the same ids. Ids skipped over are announced on the new
-    /// group's first object with the Prior Group ID Gap extension header of
-    /// draft-ietf-moq-transport-14; a writer that has not opened a group yet
+    /// group's first object with the Prior Group ID Gap property of
+    /// draft-ietf-moq-transport-18 §12.8; a writer that has not opened a group yet
     /// may start anywhere.
     pub async fn start_group_at(&mut self, group_id: u64) -> anyhow::Result<()> {
         let skipped = self.numbering.skip_to(group_id)?;
@@ -136,7 +136,7 @@ impl TrackWriter {
 
     /// Each of `immutable_extensions` is the Key-Value-Pairs of one
     /// Immutable Extensions header; a receiver treats a track whose header
-    /// holds anything else as malformed (draft-14 §11.2, draft-18 §12.7).
+    /// holds anything else as malformed (draft-18 §12.7).
     pub async fn write(
         &mut self,
         payload: Bytes,

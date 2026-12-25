@@ -1577,14 +1577,14 @@ mod tests {
                 let (task, _) = pending.remove(0);
                 client.context().update_steps.release(task);
                 let update = receive_subscribe_update(&server).await;
-                // Draft-18 tasks wait for REQUEST_OK; draft-14 has no answer.
+                // The tasks wait for REQUEST_OK.
                 update.ok(None);
                 seen.push(update);
             }
             within(narrow).await.unwrap();
             within(forward).await.unwrap();
 
-            // Assert: draft-14 §9.10 End Group MUST NOT increase, and the peer's last update is last_update
+            // Assert: draft-18 §10.9 End Group MUST NOT increase, and the peer's last update is last_update
             let mut previous = None;
             for update in &seen {
                 let end_group = exclusive_end(update.filter().expect("the update states a range"));
@@ -2354,7 +2354,7 @@ mod tests {
             panic!("expected the joining FETCH");
         };
 
-        // Act: refused with INVALID_RANGE, as draft-14 §9.16.2 requires for a track without content
+        // Act: refused with INVALID_RANGE, as draft-18 §10.12.2 requires for a track without content
         fetch
             .error(RequestErrorCode::InvalidRange, String::new())
             .await

@@ -52,7 +52,8 @@ fn subgroup_keys_of(group_id: u64) -> [RangeInclusive<SubgroupKey>; 2] {
     ]
 }
 
-/// draft-14 sets no limit on the subgroups of a group.
+/// The most subgroups of one group the relay keeps track of; the draft sets
+/// no limit.
 pub(crate) const MAX_SUBGROUPS_PER_GROUP: usize = 1024;
 
 #[derive(Debug, Clone, Copy)]
@@ -379,7 +380,7 @@ impl Ledger {
             .flat_map(|live| live.open_subgroups.keys().copied())
     }
 
-    /// A live object proves only its own position (draft-14 §10.4.2: the ids
+    /// A live object proves only its own position (draft-18 §11.4.2: the ids
     /// skipped by a non-zero delta cannot be inferred); the rest of the group is
     /// decided when its last subgroup closes.
     pub(super) fn register_live_object(&mut self, location: moqt::object::Location) {

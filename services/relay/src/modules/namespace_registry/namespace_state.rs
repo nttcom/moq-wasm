@@ -42,7 +42,7 @@ enum Announced {
         subscription: Option<u64>,
     },
     /// The session refused or cancelled this announcement: only a publication
-    /// made after it is announced (draft-14 §6.2).
+    /// made after it is announced (draft-18 §6.2).
     Declined(AnnouncementId),
 }
 
@@ -306,7 +306,7 @@ impl NamespaceState {
     }
 
     /// The client sessions publishing `track_namespace` or a leading-field
-    /// prefix of it (Namespace Prefix Matching, draft-18 §9.5, draft-14 §8.4).
+    /// prefix of it (Namespace Prefix Matching, draft-18 §9.5).
     /// Publishing relays are found in the route registry instead.
     pub(crate) fn client_publishers_of(
         &self,
@@ -368,7 +368,7 @@ impl NamespaceState {
     }
 
     /// Registers a namespace subscription unless the session already holds
-    /// one overlapping it (draft-14 §9.28, draft-18 §10.18 / §10.19). Returns
+    /// one overlapping it (draft-18 §10.18 / §10.19). Returns
     /// whether it registered it.
     pub(crate) fn subscribe(
         &mut self,
@@ -733,7 +733,7 @@ impl NamespaceState {
     }
 
     /// Records that the session refused `announcement`, unless a newer
-    /// announcement of the namespace replaced it (draft-14 §6.2).
+    /// announcement of the namespace replaced it (draft-18 §6.2).
     pub(crate) fn decline_announcement(
         &mut self,
         session_id: SessionId,
@@ -753,7 +753,7 @@ impl NamespaceState {
     }
 
     /// Records that the session refused or cancelled the namespace: it is
-    /// owed no PUBLISH_NAMESPACE_DONE (draft-14 §6.2), and the publications
+    /// owed no PUBLISH_NAMESPACE_DONE (draft-18 §6.2), and the publications
     /// its announcement was decided for are not announced to it again. Unless
     /// the subscription that covered the namespace then still does, the record
     /// is forgotten, so a new subscription is told of it.

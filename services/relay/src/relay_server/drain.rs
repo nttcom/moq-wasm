@@ -22,7 +22,7 @@ async fn within_route_registry_timeout<T>(
     tokio::time::timeout(ROUTE_REGISTRY_TIMEOUT, call).await?
 }
 
-/// Session migration, draft-14 §3.5: the relay leaves the route registry's
+/// Session migration, draft-18 §3.6: the relay leaves the route registry's
 /// active set, spreads its client sessions over the active relays with GOAWAY
 /// and waits for the clients to close. Clients still connected after `timeout`
 /// are closed with GOAWAY_TIMEOUT.

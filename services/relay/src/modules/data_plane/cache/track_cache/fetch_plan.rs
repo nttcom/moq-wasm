@@ -24,7 +24,7 @@ impl TrackCache {
     /// encoding) from what the cache holds now: its objects in
     /// `group_order`, each stretch before, between and after them the cache
     /// does not know reported as unknown. An expired object is not sent and
-    /// its position is unknown again (draft-14 §9.2.1.3).
+    /// its position is unknown again (draft-18 §12.3).
     pub(crate) fn plan_fetch(
         &self,
         start: moqt::object::Location,
@@ -379,7 +379,7 @@ mod tests {
             moqt::object::GroupOrder::Ascending,
         );
 
-        // Assert: draft-14 §9.2.1.3
+        // Assert: draft-18 §12.3
         assert_eq!(
             planned_steps(plan),
             vec![Ok((0, 0)), Err((0, 1)), Ok((0, 2))]

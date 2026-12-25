@@ -24,7 +24,7 @@ pub type Connecting = BoxFuture<anyhow::Result<Session>>;
 /// waits for `Handshake::accept`.
 pub type Accepting = BoxFuture<anyhow::Result<Handshake>>;
 
-/// The AUTHORIZATION TOKEN a client sends in CLIENT_SETUP (draft-14 §9.2.1.1).
+/// The AUTHORIZATION TOKEN a client sends in CLIENT_SETUP (draft-18 §10.2.2).
 #[derive(Clone)]
 pub struct AuthorizationTokenSource {
     source: TokenSource,
@@ -144,7 +144,7 @@ impl CertificateVerification {
 pub struct ClientConfig {
     pub certificate_verification: CertificateVerification,
     pub authorization_token: Option<AuthorizationTokenSource>,
-    /// A session follows the server's GOAWAY by itself (draft-14 §3.5):
+    /// A session follows the server's GOAWAY by itself (draft-18 §3.6):
     /// it connects to the New Session URI, retrying while its connection
     /// lasts, sends its subscriptions there again and keeps the request ids
     /// and track aliases the application knows. Such a session also reconnects
@@ -191,9 +191,8 @@ pub struct ServerConfig {
     pub keep_alive_interval_sec: u64,
     /// The drafts accepted from clients, most preferred first: of those a
     /// client offers, the first one listed here is chosen. A WebTransport
-    /// session without a subprotocol is draft-14, so with draft-14 listed
-    /// first every WebTransport session is draft-14. `create_server` fails
-    /// when it is empty.
+    /// session without a subprotocol is refused. `create_server` fails when it
+    /// is empty.
     pub versions: Vec<Version>,
     /// The bidirectional streams a client may keep open toward this server at
     /// once; draft-18 uses one per request in flight. quinn allocates state

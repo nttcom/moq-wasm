@@ -15,7 +15,7 @@ use crate::modules::{
 pub(crate) enum Route<'a> {
     Namespace(&'a NamespaceRoute),
     /// A track published with PUBLISH alone has no namespace route; other
-    /// relays find it by its Full Track Name (draft-14 §8.4).
+    /// relays find it by its Full Track Name (draft-18 §9.5).
     Track(&'a TrackKey),
     Watched(&'a TrackNamespace),
 }

@@ -1,4 +1,4 @@
-//! Manual e2e for two publishers of one track (draft-14 §8.2).
+//! Manual e2e for two publishers of one track (draft-18 §9.3).
 //!
 //! Alice publishes a track and Bob subscribes to it (data flows). Carol then
 //! publishes the *same* Full Track Name with the same objects, as a redundant

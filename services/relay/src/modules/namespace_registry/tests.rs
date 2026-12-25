@@ -235,6 +235,6 @@ async fn a_client_that_never_answers_an_announcement_is_told_when_the_namespace_
         .deliver(&sessions, publisher_withdrew_from_client())
         .await;
 
-    // Assert: only a refusal or a cancel goes without a DONE (draft-14 §6.2)
+    // Assert: only a refusal or a cancel goes without a DONE (draft-18 §6.2)
     assert_eq!(recorded.publish_namespace_dones().len(), 1);
 }

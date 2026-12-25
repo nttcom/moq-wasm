@@ -17,22 +17,22 @@ use crate::e2ee::{E2eeError, NamespaceKeys, TrackDecryption};
 /// ends or a `SUBSCRIBE` fails.
 pub const RESUBSCRIBE_DELAY: Duration = Duration::from_secs(1);
 
-/// The default DELIVERY TIMEOUT (draft-14 §9.2.1.2) of a followed track: the
+/// The default DELIVERY TIMEOUT (draft-18 §10.2.4) of a followed track: the
 /// relay drops an object that would arrive later.
 pub const DEFAULT_DELIVERY_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// How a followed track starts its `SUBSCRIBE`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrackStart {
-    /// A plain `SUBSCRIBE` from the largest object (draft-14 §9.7).
+    /// A plain `SUBSCRIBE` from the largest object (draft-18 §10.7).
     LargestObject {
-        /// The Subscriber Priority (draft-14 §7.2).
+        /// The Subscriber Priority (draft-18 §7.2).
         priority: u8,
-        /// The DELIVERY TIMEOUT (draft-14 §9.2.1.2); `None` has every object
+        /// The DELIVERY TIMEOUT (draft-18 §10.2.4); `None` has every object
         /// sent.
         delivery_timeout: Option<Duration>,
     },
-    /// A joining `FETCH` of the current group (draft-14 §9.16.2).
+    /// A joining `FETCH` of the current group (draft-18 §10.12.2).
     CurrentGroup {
         priority: u8,
         delivery_timeout: Option<Duration>,
@@ -234,7 +234,7 @@ pub struct EventTimelineFollower {
 
 impl EventTimelineFollower {
     /// Follows `track_name` in `namespace` with `priority` and
-    /// `delivery_timeout` (draft-14 §7.2, §9.2.1.2) on its joining FETCH.
+    /// `delivery_timeout` (draft-18 §7.2, §10.2.4) on its joining FETCH.
     pub fn new(
         client: Arc<client::Session>,
         namespace: Vec<String>,

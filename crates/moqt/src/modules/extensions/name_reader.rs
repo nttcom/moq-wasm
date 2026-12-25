@@ -1,4 +1,4 @@
-//! Draft-14 (§1.4.3, §2.4.1) and draft-18 (§1.4.4, §2.4.1) length and field-count limits.
+//! Draft-18 (§1.4.4, §2.4.1) length and field-count limits.
 
 use std::ops::RangeInclusive;
 

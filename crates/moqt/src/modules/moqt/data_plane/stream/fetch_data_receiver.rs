@@ -23,7 +23,7 @@ pub enum Fetch {
     /// draft-18 §11.4.4.2 End of Unknown Range, draft-23 §11.4.2 also End
     /// of Timed-Out and Gone Range: the objects after the previous one (or
     /// the range start) through `last` are not in the response and may
-    /// exist. draft-14 never yields it.
+    /// exist.
     UnknownRange {
         last: Location,
         status: RangeStatus,

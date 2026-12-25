@@ -679,7 +679,7 @@ mod tests {
     #[tokio::test]
     async fn a_malformed_object_start_stays_failed_on_the_next_receive() {
         // Arrange: the payload is still arriving, so the malformed Immutable
-        // Properties are checked on an ObjectStart (draft-14 §11.2)
+        // Properties are checked on an ObjectStart (draft-18 §12.7)
         let track = published_track("receiver-malformed-object-start").await;
         let mut sender = track
             .client

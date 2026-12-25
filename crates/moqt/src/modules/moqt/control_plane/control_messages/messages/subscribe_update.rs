@@ -14,8 +14,7 @@ pub struct SubscribeUpdate {
     pub forward: bool,
     pub authorization_tokens: Vec<AuthorizationToken>,
     pub delivery_timeout: Option<u64>,
-    /// The NEW_GROUP_REQUEST of a draft-18 REQUEST_UPDATE (§10.2.13);
-    /// draft-14 has no such parameter.
+    /// The NEW_GROUP_REQUEST of a draft-18 REQUEST_UPDATE (§10.2.13).
     pub new_group_request: Option<u64>,
     /// The Range Filters a draft-23 REQUEST_UPDATE changes (§9.5).
     pub range_filters: RangeFilterUpdate,

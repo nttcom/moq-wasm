@@ -1,7 +1,6 @@
 /// What a namespace subscription asks the peer for. draft-18 splits it in
 /// two requests, SUBSCRIBE_NAMESPACE for namespaces and SUBSCRIBE_TRACKS for
-/// tracks (draft-18 §6.1); draft-14 has only SUBSCRIBE_NAMESPACE, which always
-/// covers both (draft-14 §6.1).
+/// tracks (draft-18 §6.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NamespaceInterest {
     /// The namespaces published under the prefix, as PUBLISH_NAMESPACE /

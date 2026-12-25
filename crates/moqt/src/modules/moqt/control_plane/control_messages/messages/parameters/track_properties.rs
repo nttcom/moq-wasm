@@ -8,8 +8,7 @@ use crate::modules::moqt::{
     version::draft18::codec::get_key_value_pairs,
 };
 
-// Track Property types (draft-18 §12) the accessors read. Draft-14 carries
-// the same values as parameters or fields and maps them to these types.
+// Track Property types (draft-18 §12) the accessors read.
 pub(crate) const OBJECT_DELIVERY_TIMEOUT: u64 = 0x02;
 pub(crate) const MAX_CACHE_DURATION: u64 = 0x04;
 pub(crate) const IMMUTABLE_PROPERTIES: u64 = 0x0B;
@@ -18,16 +17,14 @@ pub(crate) const DEFAULT_PUBLISHER_GROUP_ORDER: u64 = 0x22;
 pub(crate) const DYNAMIC_GROUPS: u64 = 0x30;
 
 /// What PUBLISH, SUBSCRIBE_OK, TRACK_STATUS_OK and FETCH_OK say about the
-/// track: parameters and fields in draft-14, Track Properties in draft-18
-/// (§2.5).
+/// track: the draft-18 Track Properties (§2.5).
 ///
 /// The property list is the data; the accessors read it, in the mutable list
 /// first and then inside Immutable Properties (§12.7). Received draft-18
 /// properties keep the bytes they arrived in and go out in them again, as
 /// §2.5 requires for a property a relay does not support; a setter replaces
-/// only the entries of its type, and only those are encoded afresh. Draft-14
-/// sends only the values it has parameters or fields for. Equality compares
-/// the properties, not their encoding.
+/// only the entries of its type, and only those are encoded afresh.
+/// Equality compares the properties, not their encoding.
 #[derive(Debug, Clone, Default)]
 pub struct TrackProperties {
     properties: Vec<TrackProperty>,
@@ -89,7 +86,7 @@ impl TrackProperties {
         self.properties.is_empty()
     }
 
-    /// MAX_CACHE_DURATION in milliseconds (draft-14 §9.2.1.3, draft-18
+    /// MAX_CACHE_DURATION in milliseconds (draft-18
     /// §12.3).
     pub fn max_cache_duration(&self) -> Option<u64> {
         self.varint(MAX_CACHE_DURATION)
@@ -99,7 +96,7 @@ impl TrackProperties {
         self.set_varint(MAX_CACHE_DURATION, milliseconds);
     }
 
-    /// OBJECT_DELIVERY_TIMEOUT in milliseconds (draft-14 §9.2.1.2 DELIVERY
+    /// OBJECT_DELIVERY_TIMEOUT in milliseconds (draft-18 §10.2.4 DELIVERY
     /// TIMEOUT, draft-18 §12.2).
     pub fn delivery_timeout(&self) -> Option<u64> {
         self.varint(OBJECT_DELIVERY_TIMEOUT)
@@ -110,8 +107,8 @@ impl TrackProperties {
         self.set_varint(OBJECT_DELIVERY_TIMEOUT, milliseconds);
     }
 
-    /// DEFAULT PUBLISHER GROUP ORDER (draft-18 §12.5), or the Group Order
-    /// of a draft-14 PUBLISH or SUBSCRIBE_OK. Absent means Ascending.
+    /// DEFAULT PUBLISHER GROUP ORDER (draft-18 §12.5). Absent means
+    /// Ascending.
     pub fn group_order(&self) -> Option<GroupOrder> {
         match self.varint(DEFAULT_PUBLISHER_GROUP_ORDER)? {
             0x1 => Some(GroupOrder::Ascending),
@@ -135,7 +132,7 @@ impl TrackProperties {
 
     /// DYNAMIC_GROUPS (draft-18 §12.6): whether a subscriber may ask the
     /// Original Publisher to start a new group with NEW_GROUP_REQUEST
-    /// (§10.2.13). Draft-14 has neither and never sends it.
+    /// (§10.2.13).
     pub fn dynamic_groups(&self) -> bool {
         self.varint(DYNAMIC_GROUPS) == Some(1)
     }

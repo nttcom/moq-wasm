@@ -42,8 +42,7 @@ pub struct SubscribeHandler {
     /// The SUBSCRIBE's NEW_GROUP_REQUEST (draft-18 §10.2.13): the largest
     /// Group ID the subscriber knows plus 1, 0 when it knows none.
     pub new_group_request: Option<u64>,
-    /// The SUBSCRIBE's DELIVERY TIMEOUT in milliseconds (draft-14 §9.2.1.2,
-    /// draft-18 §10.2.4 OBJECT_DELIVERY_TIMEOUT).
+    /// The SUBSCRIBE's DELIVERY TIMEOUT in milliseconds (draft-18 §10.2.4 OBJECT_DELIVERY_TIMEOUT).
     pub delivery_timeout: Option<u64>,
     pub(crate) rendezvous_timeout: Option<u64>,
     /// The SUBSCRIBE's Range Filters (draft-23 §3.3.2), within this side's
@@ -88,7 +87,7 @@ impl SubscribeHandler {
 
     /// The SUBSCRIBE's RENDEZVOUS_TIMEOUT (draft-18 §10.2.6), which asks a
     /// relay to hold the subscription for a publisher to appear. `None` when
-    /// the subscriber sent none, always so on draft-14; absent means 0.
+    /// the subscriber sent none; absent means 0.
     pub fn rendezvous_timeout(&self) -> Option<Duration> {
         self.rendezvous_timeout.map(Duration::from_millis)
     }
@@ -172,10 +171,7 @@ impl SubscribeHandler {
     }
 
     /// `track_alias` comes from this handler's `allocate_track_alias`. Fails
-    /// when SUBSCRIBE_OK cannot be sent, or when `track_properties` hold a
-    /// Mandatory Track Property the peer's draft does not understand: the
-    /// SUBSCRIBE is then refused with UNSUPPORTED_EXTENSION, NOT_SUPPORTED
-    /// on draft-14 (draft-18 §2.5.1).
+    /// when SUBSCRIBE_OK cannot be sent.
     pub async fn ok_with_track_alias(
         &self,
         track_alias: u64,
@@ -231,8 +227,7 @@ impl SubscribeHandler {
     }
 
     /// Rejects the SUBSCRIBE with REDIRECT (draft-18 §10.6.1), sending the
-    /// requester to `redirect`; draft-14 has no REDIRECT and gets
-    /// INTERNAL_ERROR. Answers at most once like `error`. A `redirect` this
+    /// requester to `redirect`. Answers at most once like `error`. A `redirect` this
     /// side may not send (see [`Redirect`]) or too long to encode is answered
     /// with INTERNAL_ERROR instead, returning `TransportSendError::Unencodable`.
     pub async fn redirect(

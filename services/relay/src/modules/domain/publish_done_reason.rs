@@ -35,7 +35,7 @@ impl PublishDoneReason {
         }
     }
 
-    /// draft-14 §9.2.1.2: a subscription without a DELIVERY TIMEOUT delivers
+    /// draft-18 §10.2.4: a subscription without a DELIVERY TIMEOUT delivers
     /// every object, so one whose subscriber stops taking its streams ends.
     pub(crate) fn too_far_behind() -> Self {
         Self {

@@ -14,7 +14,7 @@ pub enum ExtensionHeaderType {
 }
 
 /// Preserves Key-Value-Pairs in order so unsupported headers forward unmodified
-/// (draft-14 §10.2.1.2).
+/// (draft-18 §11.2.1.2).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ExtensionHeaders {
     pub key_value_pairs: Vec<KeyValuePair>,
@@ -51,7 +51,8 @@ impl ExtensionHeaders {
         Ok(Self { key_value_pairs })
     }
 
-    /// The draft-14 Extension Headers Length and Key-Value-Pairs.
+    /// The Extension Headers Length and Key-Value-Pairs in QUIC
+    /// variable-length integers, as the recorder's archive stores them.
     pub fn encode(&self) -> anyhow::Result<bytes::BytesMut> {
         let mut kv_buf = bytes::BytesMut::new();
         for kv_pair in &self.key_value_pairs {

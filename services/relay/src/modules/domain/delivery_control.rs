@@ -9,7 +9,7 @@ use tokio::sync::watch;
 use crate::modules::domain::object_cursor::ObjectCursor;
 
 /// The part of a downstream subscription a SUBSCRIBE_UPDATE / REQUEST_UPDATE
-/// can change (draft-14 §9.10, draft-18 §10.9.1), shared by its registration
+/// can change (draft-18 §10.9.1), shared by its registration
 /// and its egress runner.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DeliveryControl {
@@ -30,9 +30,9 @@ pub(crate) struct DeliveryControl {
     pub(crate) restarts: u64,
     /// Counts the updates that turned Forward from 0 to 1. A stream opened
     /// before the latest one is not continued: Forward 0 sends no object
-    /// (draft-14 §5.1, draft-18 §5.1), even when egress never saw it.
+    /// (draft-18 §5.1), even when egress never saw it.
     pub(crate) resumes: u64,
-    /// The subscriber's DELIVERY TIMEOUT (draft-14 §9.2.1.2): how long after
+    /// The subscriber's DELIVERY TIMEOUT (draft-18 §10.2.4): how long after
     /// the relay received an object it is still worth sending. `None` sends
     /// every object.
     pub(crate) delivery_timeout: Option<Duration>,

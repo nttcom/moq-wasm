@@ -8,7 +8,7 @@ use crate::modules::extensions::mutex::lock_ignoring_poison;
 use crate::modules::moqt::names::TrackNamespace;
 
 /// A namespace the peer published (`active`) or withdrew
-/// (PUBLISH_NAMESPACE / PUBLISH_NAMESPACE_DONE, draft-14 §9.23, §9.26).
+/// (PUBLISH_NAMESPACE / PUBLISH_NAMESPACE_DONE, draft-18 §10.15, §6.2).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NamespaceEvent {
     pub namespace: TrackNamespace,

@@ -3917,7 +3917,7 @@ mod tests {
             .unwrap();
         let withdrawn = next_event(&client).await;
 
-        // Assert: NAMESPACE / NAMESPACE_DONE arrive as draft-14's events
+        // Assert: NAMESPACE / NAMESPACE_DONE arrive as PUBLISH_NAMESPACE events
         let SessionEvent::PublishNamespace(announced) = announced else {
             panic!("expected PUBLISH_NAMESPACE, got {announced:?}");
         };

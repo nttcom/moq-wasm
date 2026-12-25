@@ -40,26 +40,26 @@ mod tests {
     #[test]
     fn the_subprotocol_names_the_qmux_draft_and_the_alpn() {
         // Act / Assert
-        assert_eq!(subprotocol_for(Some("moq-00")), "qmux-02.moq-00");
+        assert_eq!(subprotocol_for(Some("moqt-18")), "qmux-02.moqt-18");
         assert_eq!(subprotocol_for(None), "qmux-02");
     }
 
     #[test]
     fn the_alpn_is_read_back_from_both_forms() {
         // Act / Assert
-        assert_eq!(alpn_of("qmux-02.moq-00"), Some(Some("moq-00")));
+        assert_eq!(alpn_of("qmux-02.moqt-18"), Some(Some("moqt-18")));
         assert_eq!(alpn_of("qmux-02"), Some(None));
         assert_eq!(alpn_of("qmux-02."), None);
-        assert_eq!(alpn_of("qmux-01.moq-00"), None);
-        assert_eq!(alpn_of("moq-00"), None);
+        assert_eq!(alpn_of("qmux-01.moqt-18"), None);
+        assert_eq!(alpn_of("moqt-18"), None);
     }
 
     #[test]
     fn a_header_value_lists_subprotocols_in_offer_order() {
         // Act
-        let offered = offered("qmux-02.moq-00, qmux-02 ,,qmux-01");
+        let offered = offered("qmux-02.moqt-18, qmux-02 ,,qmux-01");
 
         // Assert
-        assert_eq!(offered, ["qmux-02.moq-00", "qmux-02", "qmux-01"]);
+        assert_eq!(offered, ["qmux-02.moqt-18", "qmux-02", "qmux-01"]);
     }
 }

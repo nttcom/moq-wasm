@@ -46,7 +46,7 @@ use super::{
 const MAX_CONCURRENT_SEND_TASKS: usize = 256;
 /// How long a group waits for stream credit. Past it:
 /// - without a DELIVERY TIMEOUT, the subscription must deliver every object
-///   (draft-14 §9.2.1.2), so it ends with TOO_FAR_BEHIND; the reset of its
+///   (draft-18 §10.2.4), so it ends with TOO_FAR_BEHIND; the reset of its
 ///   open streams returns their credit to the session's other subscriptions.
 /// - with a DELIVERY TIMEOUT, only the group drops.
 const STREAM_CREDIT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -88,7 +88,7 @@ struct SubgroupSource {
 enum SubgroupNext {
     Cache(NextObject),
     Malformed,
-    /// draft-14 §10.4.3: the group lies at or past the End Group, so an open
+    /// draft-18 §11.4.3: the group lies at or past the End Group, so an open
     /// stream is reset and the subgroup is not delivered any more.
     PastEnd,
     /// The group lies before the Start Location, or Forward is 0 or has been
@@ -160,7 +160,7 @@ impl SubgroupSource {
     }
 
     /// The instant after which an object received at `received_at` is not sent
-    /// (draft-14 §9.2.1.2); `None` without a DELIVERY TIMEOUT.
+    /// (draft-18 §10.2.4); `None` without a DELIVERY TIMEOUT.
     fn delivery_deadline(&self, received_at: Instant) -> Option<Instant> {
         let timeout = self.delivery_control_receiver.borrow().delivery_timeout?;
         Some(received_at + timeout)
@@ -672,7 +672,7 @@ impl GroupSender {
                     return sent;
                 }
                 SubgroupNext::Cache(NextObject::Aborted) => {
-                    // draft-14 §10.4.3: a subgroup that ended upstream without a FIN
+                    // draft-18 §11.4.3: a subgroup that ended upstream without a FIN
                     // may be missing objects, so the downstream stream is reset.
                     if sender.is_some() {
                         sent.end_reason = "upstream_aborted";
@@ -738,7 +738,7 @@ impl GroupSender {
                 }
             };
             if sender.is_none() {
-                // Every object of a subgroup has this priority (draft-14 §10.4.2).
+                // Every object of a subgroup has this priority (draft-18 §11.4.2).
                 drop(next);
                 match Self::open_stream(&task, group_id, subgroup_id, publisher_priority, deadline)
                     .await
@@ -818,7 +818,7 @@ impl GroupSender {
                         send_failure_reason(&error, Some(object_id), "send_object_failed");
                     return sent;
                 }
-                // draft-14 §10.4.3: the upstream stream ended inside the
+                // draft-18 §11.4.3: the upstream stream ended inside the
                 // payload, so the downstream stream is reset.
                 Some(Err(ObjectSendFailure::UpstreamAborted)) => {
                     Self::reset(
@@ -840,7 +840,7 @@ impl GroupSender {
         }
     }
 
-    /// draft-14 §10.4.3, draft-18 §11.4.3: an object after one that was lost or
+    /// draft-18 §11.4.3: an object after one that was lost or
     /// left out is not the next object of the stream, so it goes on a new one.
     async fn abandon_stream(
         task: &mut StreamSendTask,
@@ -898,7 +898,7 @@ impl GroupSender {
     }
 
     /// Resets the stream of a subgroup whose object passed its delivery
-    /// deadline (draft-14 §9.2.1.2) and returns the subgroup's end reason.
+    /// deadline (draft-18 §10.2.4) and returns the subgroup's end reason.
     async fn timed_out(sender: Option<Box<dyn DataSender>>, task: &StreamSendTask) -> &'static str {
         Self::reset(
             sender,

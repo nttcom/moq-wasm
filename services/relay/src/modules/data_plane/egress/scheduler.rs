@@ -48,7 +48,7 @@ pub(crate) struct GroupSendTask {
 
 /// Where delivery starts, kept in step with the subscription's
 /// `DeliveryControl`. Only Locations at or after `start` pass the filter
-/// (draft-14 §9.7); `None` delivers nothing.
+/// (draft-18 §10.7); `None` delivers nothing.
 struct SchedulePosition {
     start: Option<moqt::object::Location>,
     restarts: (u64, u64),

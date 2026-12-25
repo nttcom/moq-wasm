@@ -54,8 +54,7 @@ impl Subscriber {
     /// also after a session that follows GOAWAY sent it again. Such a move
     /// sends identical ones once, and PUBLISHes then name the latest. A move
     /// that drops it, as its Range Filters are not taken, gives a
-    /// `PublishDone` event with this ID. Draft-14 sends
-    /// SUBSCRIBE_NAMESPACE without the option. Withdraw it with
+    /// `PublishDone` event with this ID. Withdraw it with
     /// `unsubscribe_namespace`.
     #[tracing::instrument(
         level = "info",
@@ -186,9 +185,9 @@ impl Subscriber {
 
     /// Withdraws every namespace subscription for `namespace`, whatever its
     /// interest. Returns the Request IDs of the PUBLISH_NAMESPACEs this
-    /// ended: on draft-18 those the subscription still announced (§10.18),
-    /// each followed by a `PublishNamespaceDone` event unless the connection
-    /// is lost; on draft-14 none, as announcements outlive it.
+    /// ended: those the subscription still announced (draft-18
+    /// §10.18), each followed by a `PublishNamespaceDone` event unless the
+    /// connection is lost.
     #[tracing::instrument(
         level = "debug",
         name = "moqt.subscriber.unsubscribe_namespace",
@@ -289,7 +288,7 @@ impl Subscriber {
 /// The live connections and wire interests from which a subscription for
 /// `namespace` must be withdrawn after its record was removed: a live
 /// connection keeps its wire subscription when a carried record still covers
-/// it, by namespace alone on draft-14 or by namespace and kind on draft-18.
+/// it by namespace and kind.
 fn namespace_withdrawals(
     live: Vec<Arc<Connection>>,
     namespace: &TrackNamespace,

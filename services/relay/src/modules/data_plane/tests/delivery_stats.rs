@@ -63,7 +63,7 @@ async fn a_datagram_too_large_for_the_downstream_is_dropped_and_counted() {
     upstream.datagram(datagram_object(0, 1).object);
     let sent = egress.expect_sent().await;
 
-    // Assert: draft-14 §10.3, draft-18 §11.3, the delivery goes on after the drop
+    // Assert: draft-18 §11.3, the delivery goes on after the drop
     let Sent::Datagram(next) = sent else {
         panic!("expected the next datagram, got {sent:?}");
     };

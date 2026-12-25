@@ -6,7 +6,7 @@ Standalone processes under `services/`. Each service in the first table has its 
 
 | Service | Role | Depends on |
 | --- | --- | --- |
-| [`relay`](relay/README.md) | MoQT relay on QUIC, WebTransport, and QMux over WebSocket; `FETCH` cache, cascading, draft-14/18 | [`vts`](vts/README.md) (`AUTH_VTS_URL`) and a relay JWT (`AUTH_RELAY_TOKEN`) unless `RELAY_AUTH_DISABLED=true`; Redis (`REDIS_URL`) for cascading; optional OTLP endpoint |
+| [`relay`](relay/README.md) | MoQT relay on QUIC, WebTransport, and QMux over WebSocket; `FETCH` cache, cascading, draft-18/23 | [`vts`](vts/README.md) (`AUTH_VTS_URL`) and a relay JWT (`AUTH_RELAY_TOKEN`) unless `RELAY_AUTH_DISABLED=true`; Redis (`REDIS_URL`) for cascading; optional OTLP endpoint |
 | [`vts`](vts/README.md) | Verifies client and relay JWTs on behalf of the relay | App registry file or Cloud Storage bucket; `VTS_TEMPORARY_APP_SECRET` to accept `temp-*` apps |
 | [`console`](console/README.md) | Internal app and token console behind IAP, backed by the shared app registry | Shared app registry; optional [observability](observability/README.md) and [recorder](recorder/README.md) URLs |
 | [`temporary-apps`](temporary-apps/README.md) | Issues `temp-*` app tokens and proxies bot launches | Secret shared with [`vts`](vts/README.md); optional [`bot-dispatcher`](bot-dispatcher/README.md) for `/bots/{type}` |

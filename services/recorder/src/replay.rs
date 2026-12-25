@@ -275,7 +275,7 @@ async fn serve(
 }
 
 /// A Joining Fetch resolves against the Largest Location its SUBSCRIBE was
-/// answered with (draft-14 §9.16.2).
+/// answered with (draft-18 §10.12.2).
 fn fetch_target(
     tracks: &ReplayTracks,
     subscriptions: &HashMap<u64, ReplayTrack>,

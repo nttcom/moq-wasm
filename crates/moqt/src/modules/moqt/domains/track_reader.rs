@@ -29,7 +29,7 @@ pub struct TrackObject {
     pub group_id: u64,
     pub forwarding: ForwardingPreference,
     pub object_id: u64,
-    /// The Publisher Priority (draft-14 §7.1) the object arrived with.
+    /// The Publisher Priority (draft-18 §7.1) the object arrived with.
     pub publisher_priority: u8,
     pub extension_headers: ExtensionHeaders,
     pub payload: Bytes,
@@ -56,12 +56,12 @@ impl TrackObject {
 pub enum TrackEvent {
     Object(TrackObject),
     /// The publisher reset a subgroup stream of group `group_id` with `code`
-    /// (draft-14 §13.1.8, draft-18 §15.10.4); its remaining objects are lost.
+    /// (draft-18 §15.10.4); its remaining objects are lost.
     Reset {
         group_id: u64,
         code: DataStreamResetCode,
     },
-    /// The End of Group status object (draft-14 §10.2.1.1): no object of the
+    /// The End of Group status object (draft-18 §11.2.1.1): no object of the
     /// group comes after `location`'s. `forwarding` is the subgroup it
     /// arrived in, or `Datagram`.
     EndOfGroup {
@@ -92,7 +92,7 @@ impl TrackEvent {
 
 /// Reads every subgroup stream and datagram of one track concurrently,
 /// inside one task, and yields objects in arrival order. Ordering is only
-/// guaranteed within a subgroup (draft-14 §10.4); consumers that need
+/// guaranteed within a subgroup (draft-18 §11.4); consumers that need
 /// cross-subgroup order use `group_id`, `forwarding` and `object_id`.
 pub struct TrackReader {
     object_receiver: mpsc::Receiver<anyhow::Result<TrackEvent>>,

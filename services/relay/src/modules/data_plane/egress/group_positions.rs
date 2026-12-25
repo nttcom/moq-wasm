@@ -7,7 +7,7 @@ type Running = BTreeMap<u64, usize>;
 
 /// Ranks a subscription's running groups by its Group Order, for
 /// `StreamPriority::group_position`, so the next group of every subscription
-/// ties with the others' (draft-14 §7.2 leaves their order to the
+/// ties with the others' (draft-18 §7.2 leaves their order to the
 /// implementation and expects every subscription to send some data).
 pub(super) struct GroupPositions {
     running_sender: watch::Sender<Running>,

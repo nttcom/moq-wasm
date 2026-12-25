@@ -1623,7 +1623,7 @@ mod tests {
         let after_cutover = next_payload(&mut reader).await;
         let previous_close = tokio::time::timeout(DISCONNECT_TIMEOUT, server_a.closed()).await;
 
-        // Assert: draft-14 §3.5, draft-18 §3.6: B's group 1 and A's group 2 are dropped; A is closed with NO_ERROR
+        // Assert: draft-18 §3.6: B's group 1 and A's group 2 are dropped; A is closed with NO_ERROR
         assert_eq!(filter_b, FilterType::NextGroupStart);
         assert_eq!(previous_tail, payload(1, b"a1-1"));
         assert_eq!(cutover, payload(2, b"b2-0"));
@@ -5615,7 +5615,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_old_server_ending_many_tracks_keeps_the_new_connection_open() {
-        // More than the requests draft-14 leaves unanswered before it closes.
+        // Enough requests to show that none of them counts against a limit.
         const TRACKS: usize = 101;
         for version in DRAFTS {
             // Arrange: B answers no SUBSCRIBE

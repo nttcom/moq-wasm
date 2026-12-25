@@ -227,7 +227,7 @@ impl FetchIngest {
         let end = match filled {
             FillOutcome::Finished(result) => {
                 result?;
-                // draft-14 §9.17: End Of Track says the track has no object
+                // draft-18 §10.13: End Of Track says the track has no object
                 // past the End Location.
                 Some(if start.fetch_handle.end_of_track {
                     LocationCursor::PastLast
@@ -713,7 +713,7 @@ mod tests {
         )
         .await;
 
-        // Assert: draft-14 §9.17
+        // Assert: draft-18 §10.13
         assert_eq!(
             ingested.cache.resolve_fetch_range(
                 location(0, 0),
@@ -1212,7 +1212,7 @@ mod tests {
         )
         .await;
 
-        // Assert: draft-14 §11.2 / draft-18 §12.7 make the track malformed, so
+        // Assert: draft-18 §12.7 / draft-18 §12.7 make the track malformed, so
         // the fill fails and nothing reaches the cache
         assert!(ingested.result.is_err());
         assert!(ingested.cache.is_malformed());

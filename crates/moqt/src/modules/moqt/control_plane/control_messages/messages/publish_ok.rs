@@ -10,6 +10,6 @@ pub struct PublishOk {
     pub group_order: GroupOrder,
     pub filter_type: FilterType,
     pub delivery_timeout: Option<u64>,
-    /// Draft-18 §10.2.13. Not encoded on draft-14, which decodes it as `None`.
+    /// Draft-18 §10.2.13.
     pub new_group_request: Option<u64>,
 }

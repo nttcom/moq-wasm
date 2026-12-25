@@ -506,7 +506,7 @@ mod tests {
 
     #[tokio::test]
     async fn unknown_object_status_terminates_the_publisher_session() {
-        // Arrange: moqt rejects a status draft-14 §10.2.1.1 does not define
+        // Arrange: moqt rejects a status draft-18 §11.2.1.1 does not define
         let mut harness = RelayHarness::new();
         let mut upstream_stream = harness.open_upstream_stream();
         // Act

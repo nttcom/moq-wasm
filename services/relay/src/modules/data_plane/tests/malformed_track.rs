@@ -113,7 +113,7 @@ async fn an_object_with_malformed_immutable_properties_terminates_the_subscripti
         location: location(0, 1),
     });
 
-    // Assert: draft-14 §11.2 / draft-18 §12.7 make the track malformed; the
+    // Assert: draft-18 §12.7 / draft-18 §12.7 make the track malformed; the
     // object never reaches the cache
     let publish_done = egress.expect_publish_done().await;
     assert_eq!(publish_done.status_code, PublishDoneCode::MalformedTrack);

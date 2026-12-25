@@ -57,8 +57,8 @@ use object_cache::{CachedObject, FetchRange, ObjectCache};
 use object_numbering::ObjectNumbering;
 use outlet_send_task::{OutletSendTask, Payload};
 
-/// An OriginalPublisher never ends a subscription on a timer (draft-ietf-moq-transport-14
-/// §9.8). Relays forward this value, and some subscribers (moq-ffi before
+/// An OriginalPublisher never ends a subscription on a timer (draft-ietf-moq-transport-18
+/// §10.2.10). Relays forward this value, and some subscribers (moq-ffi before
 /// 0.4.5) reject a non-zero one.
 const SUBSCRIBE_NEVER_EXPIRES: u64 = 0;
 
@@ -88,14 +88,14 @@ pub enum WriteOutcome {
     Sent(Placement),
     /// Peer stopped the subgroup stream and no other session sent the object; cached, resumes next group.
     Stopped(Placement),
-    /// Dropped (no open group for `Within`), cached only (no writer, every writer starts after the object, or all wait for the next group after a stopped stream), or for datagram tracks, larger than every session's max datagram size (draft-14 §10.3).
+    /// Dropped (no open group for `Within`), cached only (no writer, every writer starts after the object, or all wait for the next group after a stopped stream), or for datagram tracks, larger than every session's max datagram size (draft-18 §11.3).
     NotSent,
 }
 
-/// The Original Publisher (draft-ietf-moq-transport-14 §2) of the tracks it registers; relays do not use it.
+/// The Original Publisher (draft-ietf-moq-transport-18 §1.2) of the tracks it registers; relays do not use it.
 /// Manages published tracks, numbering and caching objects from the first write (even with no subscribers) so cache and live streams share IDs.
 /// Each subscription (`SUBSCRIBE` or `PUBLISH`) gets an outlet and writes fan out to every outlet (during migration, old and new servers subscribe independently).
-/// Each subscription starts at its filter's Start Location (`SUBSCRIBE` or `PUBLISH_OK`, draft-14 §9.7, §9.14; Largest Object takes the remainder of the open group), and `Content Exists` reports the largest cached object (`FETCH`able).
+/// Each subscription starts at its filter's Start Location (`SUBSCRIBE` or `PUBLISH_OK`, draft-18 §10.7, §10.5; Largest Object takes the remainder of the open group), and `Content Exists` reports the largest cached object (`FETCH`able).
 #[derive(Clone, Default)]
 pub struct OriginalPublisher {
     state: Arc<Mutex<OriginState>>,
@@ -203,7 +203,7 @@ struct OriginTrack {
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum PublishTrackError {
-    /// The track sent objects with the other Object Forwarding Preference (draft-14 §10).
+    /// The track sent objects with the other Object Forwarding Preference (draft-18 §11).
     #[error("track {namespace}--{track} sends its objects {}", if *datagram { "in datagrams" } else { "on subgroup streams" })]
     OtherDelivery {
         namespace: TrackNamespace,
@@ -503,7 +503,7 @@ impl OriginalPublisher {
     }
 
     /// Sends every object of the track in its own datagram (Object Forwarding
-    /// Preference Datagram, draft-14 §10.3) when `datagrams`, and on subgroup
+    /// Preference Datagram, draft-18 §11.3) when `datagrams`, and on subgroup
     /// streams otherwise. A track has one forwarding preference (§10), so once
     /// the track has an object, asking for the other one fails with
     /// `PublishTrackError::OtherDelivery`. Also fails for a track that is not
@@ -528,7 +528,7 @@ impl OriginalPublisher {
     }
 
     /// Sets the Publisher Priority the track's subgroups, datagrams and FETCH
-    /// responses carry (draft-14 §7.1). A new priority applies from the next
+    /// responses carry (draft-18 §7.1). A new priority applies from the next
     /// group; the open group and cached objects keep the priority they were
     /// written with. Fails for a track that is not registered.
     pub async fn set_publisher_priority(
@@ -687,7 +687,7 @@ impl OriginalPublisher {
     }
 
     /// Sends an object built from its assigned `Location` and its group's
-    /// Publisher Priority (draft-14 §7.1), with the same delivery semantics as
+    /// Publisher Priority (draft-18 §7.1), with the same delivery semantics as
     /// `write`. `build` runs before committing the placement: an `Err` leaves
     /// numbering and cache untouched and returns `Ok(Err(error))`.
     pub async fn write_transform<E>(
@@ -726,7 +726,7 @@ impl OriginalPublisher {
     }
 
     /// Sends a single-object group built from its assigned `Location` and its
-    /// group's Publisher Priority (draft-14 §7.1), closing the group as
+    /// group's Publisher Priority (draft-18 §7.1), closing the group as
     /// `write_group` does. A failed `build` leaves numbering and cache
     /// untouched and returns `Ok(Err(error))`.
     pub async fn write_group_transform<E>(
@@ -1084,7 +1084,7 @@ impl OriginalPublisher {
     }
 
     /// Ends every subscription to the track with PUBLISH_DONE (TRACK_ENDED,
-    /// draft-ietf-moq-transport-14 §9.12). Does nothing for a track that is
+    /// draft-ietf-moq-transport-18 §10.11). Does nothing for a track that is
     /// not registered. Withdraws the track's PUBLISH still unanswered, as
     /// `withdraw_publish` does; one answered meanwhile is ended too. A new
     /// SUBSCRIBE or TRACK_STATUS then finds no track until `ensure_track` or
@@ -1408,7 +1408,7 @@ fn track_key(namespace: &TrackNamespace, track_name: &TrackName) -> TrackKey {
 }
 
 /// An even type carries an integer, an odd one at most 2^16-1 bytes
-/// (draft-14 §1.4.2, draft-18 §1.4.3).
+/// (draft-18 §1.4.3).
 fn check_extension_headers(headers: &ExtensionHeaders) -> Result<()> {
     for pair in &headers.key_value_pairs {
         match (&pair.value, pair.key % 2) {
@@ -3259,7 +3259,7 @@ mod tests {
             ];
             let done = end_track(&peers).await;
 
-            // Assert: draft-14 §9.12 sets Stream Count to 0 for a datagram track
+            // Assert: draft-18 §10.11 sets Stream Count to 0 for a datagram track
             assert_eq!(first, sent(FIRST_GROUP_ID, 0, true));
             assert_eq!(second, sent(FIRST_GROUP_ID, 1, false));
             assert_eq!(

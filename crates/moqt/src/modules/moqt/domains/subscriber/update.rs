@@ -185,7 +185,7 @@ impl Subscriber {
     /// the largest Group ID of the track the caller knows; a relay passes the
     /// request on only while the track's largest group is not beyond it.
     /// Returns false without sending for a track without DYNAMIC_GROUPS,
-    /// which §10.2.13 forbids asking; no draft-14 track has it.
+    /// which §10.2.13 forbids asking.
     #[tracing::instrument(
         level = "debug",
         name = "moqt.subscriber.request_new_group",
@@ -291,7 +291,7 @@ impl Subscriber {
 
     /// Flips Forward and repeats the subscription's current Start Location,
     /// End Group and priority, because a SUBSCRIBE_UPDATE may only narrow a
-    /// subscription (draft-14 §9.10).
+    /// subscription (draft-18 §10.9).
     pub async fn update_forward(
         &self,
         subscription: &Subscription,
@@ -312,8 +312,7 @@ impl Subscriber {
     /// updates (MAX_REQUEST_UPDATES) and that many are open, until it answers
     /// one. The returned future waits for that answer, for a caller that does
     /// so elsewhere, and resolves to the LARGEST_OBJECT of its REQUEST_OK
-    /// (draft-18 §10.2.11): `None` when the peer told none, and at once on
-    /// draft-14, which has no answer.
+    /// (draft-18 §10.2.11): `None` when the peer told none.
     pub async fn send_forward_update(
         &self,
         subscription: &Subscription,
@@ -342,7 +341,7 @@ impl Subscriber {
 
     /// Ends the subscription before `group_id`: groups below it are still
     /// delivered and the publisher answers with PUBLISH_DONE once it has sent
-    /// them (draft-14 §9.10, §9.12). The current Start Location, priority and
+    /// them (draft-18 §10.9, §10.11). The current Start Location, priority and
     /// Forward State are repeated.
     pub async fn end_before_group(
         &self,

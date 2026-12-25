@@ -12,7 +12,7 @@ impl Announcement {
         Self { session, namespace }
     }
 
-    /// PUBLISH_NAMESPACE_DONE (draft-14 §9.26).
+    /// PUBLISH_NAMESPACE_DONE (draft-18 §6.2).
     pub async fn close(&self) -> anyhow::Result<()> {
         self.session
             .publisher()

@@ -104,7 +104,7 @@ impl TrackWriter {
     }
 
     /// Whether a subscription to the track is in Forward State 1 (draft-18
-    /// §10.10, draft-14 §5.1), for a track published with
+    /// §10.10), for a track published with
     /// `PublishTrackOptions::on_demand`. The first call returns the current
     /// value; each later call waits for a change and returns the latest
     /// value, which repeats the previous one when the changes between two
@@ -133,8 +133,8 @@ impl TrackWriter {
         }
     }
 
-    /// Ends every subscription to the track with PUBLISH_DONE (draft-14
-    /// §9.12, Track Ended) and has a SUBSCRIBE find no track, until a later
+    /// Ends every subscription to the track with PUBLISH_DONE (draft-18
+    /// §10.11, Track Ended) and has a SUBSCRIBE find no track, until a later
     /// `publish_track` of the same track makes it subscribable again. Fails
     /// when sending a PUBLISH_DONE fails, after every subscription was ended.
     pub async fn end(&self) -> anyhow::Result<()> {

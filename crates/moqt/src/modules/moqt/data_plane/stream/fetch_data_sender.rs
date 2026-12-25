@@ -97,12 +97,8 @@ impl FetchDataSender {
         })
     }
 
-    /// Sends `object` on this FETCH response. draft-14 sends a datagram
-    /// object with its Object ID as the Subgroup ID (§10.4.4) and a
-    /// zero-length object as its status; draft-18 carries only Normal
-    /// objects and skips the others. Fails with `UnencodableObject` in its
-    /// chain, having written nothing, when draft-14 cannot carry one of the
-    /// object's fields.
+    /// Sends `object` on this FETCH response. A FETCH response carries only
+    /// Normal objects, so others are skipped.
     pub async fn send_object(&self, object: &Object) -> anyhow::Result<()> {
         let mut encoder = self.encoder.lock().await;
         let Some(mut bytes) = encoder.object(object)? else {
@@ -134,9 +130,9 @@ impl FetchDataSender {
     /// status through its Location, in the order of the response. draft-23
     /// marks every entry (§11.4.2); draft-18 has only End of Unknown Range
     /// and marks the whole gap with one (§11.4.4.2). Where the session's
-    /// draft cannot say so (draft-14, or a draft-18 gap ending in the group
-    /// of the last object sent), the response is reset with
-    /// UNKNOWN_OBJECT_STATUS instead (draft-18 §10.12) and has ended.
+    /// draft cannot say so (a draft-18 gap ending in the group of the last
+    /// object sent), the response is reset with UNKNOWN_OBJECT_STATUS instead
+    /// (draft-18 §10.12) and has ended.
     pub async fn report_gap(
         &self,
         ranges: &[(Location, RangeStatus)],
