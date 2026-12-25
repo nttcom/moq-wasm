@@ -12,7 +12,10 @@ use incoming::IncomingRequestTask;
 use super::{
     ControlChannel, RequestStreamKind, Scope,
     message_stream::{MessageDecoder, MessageReceiver},
-    messages::{self, Message, RequestErrorMessage, has_mandatory_track_property},
+    messages::{
+        self, Message, RequestErrorMessage, RequestOkMessage, has_mandatory_track_property,
+    },
+    parameters::Parameter,
 };
 use crate::{
     SessionEvent,
@@ -122,6 +125,48 @@ fn accept_request_go_away(scope: &Scope, received_before: bool, new_session_uri:
             false
         }
     }
+}
+
+/// §10.2.1: whether the REQUEST_OK answering `request` takes `parameter`;
+/// `request` is `None` for a REQUEST_UPDATE_OK. The decoder has already
+/// refused what no REQUEST_OK takes.
+fn request_ok_takes(request: Option<&RequestStreamKind>, parameter: &Parameter) -> bool {
+    match request {
+        // §10.14: TRACK_STATUS_OK holds what SUBSCRIBE_OK would.
+        None | Some(RequestStreamKind::TrackStatus) => {
+            matches!(
+                parameter,
+                Parameter::Expires(_) | Parameter::LargestObject(_)
+            )
+        }
+        Some(RequestStreamKind::Publish) => !matches!(parameter, Parameter::LargestObject(_)),
+        Some(_) => false,
+    }
+}
+
+/// §10.5: the parameters and Track Properties of a REQUEST_OK depend on the
+/// request it answers; `request` is `None` for a REQUEST_UPDATE_OK. `false`
+/// after closing the session on one that does not belong.
+fn accept_request_ok(
+    scope: &Scope,
+    request: Option<&RequestStreamKind>,
+    ok: &RequestOkMessage,
+) -> bool {
+    let violation = if request != Some(&RequestStreamKind::TrackStatus)
+        && ok.track_properties.iter().next().is_some()
+    {
+        "Track Properties in a REQUEST_OK"
+    } else if ok
+        .parameters
+        .iter()
+        .any(|parameter| !request_ok_takes(request, parameter))
+    {
+        "message parameter not allowed in this REQUEST_OK"
+    } else {
+        return true;
+    };
+    close_on_violation(scope, violation);
+    false
 }
 
 /// §10.6.1: a Redirect a server receives names no Connect URI, and one

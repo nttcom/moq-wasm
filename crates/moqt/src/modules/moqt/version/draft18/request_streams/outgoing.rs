@@ -4,8 +4,9 @@ use tokio::sync::{Notify, watch};
 use tracing::Instrument;
 
 use super::{
-    accept_request_error, accept_request_go_away, accept_request_id, close_on_bad_message,
-    close_on_violation, emit, receive_unless_cancelled, refused_track, room_for_event,
+    accept_request_error, accept_request_go_away, accept_request_id, accept_request_ok,
+    close_on_bad_message, close_on_violation, emit, receive_unless_cancelled, refused_track,
+    room_for_event,
     updates::{
         UpdateAnswers, apply_update, emit_update, send_update_answer, subscription_answer,
         update_baseline,
@@ -214,6 +215,11 @@ impl OutgoingRequestTask {
         {
             return;
         }
+        if let Message::RequestOk(ok) = &message
+            && !accept_request_ok(&context, Some(&kind), ok)
+        {
+            return;
+        }
         if let Message::SubscribeOk(ok) = &message {
             context.channel().set_default_publisher_priority(
                 request_id,
@@ -318,7 +324,10 @@ impl OutgoingRequestTask {
                         &context, update, filter,
                     ))));
                 }
-                Ok(Some(Message::RequestOk(_))) => {
+                Ok(Some(Message::RequestOk(ok))) => {
+                    if !accept_request_ok(&context, None, &ok) {
+                        return;
+                    }
                     context.channel().answer_update(request_id, Ok(()));
                 }
                 Ok(Some(Message::RequestError(error))) => {
