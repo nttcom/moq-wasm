@@ -1,20 +1,34 @@
+use std::sync::Arc;
+
 use moqt::subscribe::UpdateAnswer;
 
-use super::subscribe::largest_known;
+use super::subscribe::{SubscribeWait, TakenAt};
 use crate::modules::{
     data_plane::cache::store::TrackCacheStore,
-    directory::InMemoryLocalPubSubDirectory,
-    domain::{publish_done_reason::PublishDoneReason, session_id::SessionId},
+    directory::{InMemoryLocalPubSubDirectory, ResumeDemand},
+    domain::{
+        delivery_control::DeliveryControl, publish_done_reason::PublishDoneReason,
+        session_id::SessionId, session_peer::SessionPeer,
+    },
     session::handler::subscribe_update::SubscribeUpdateHandler,
 };
 
 pub(crate) struct SubscribeUpdate;
 
-#[derive(Debug, PartialEq)]
 pub(crate) enum UpdateVerdict {
     Done,
+    /// The update is applied; [`SubscribeUpdate::answer`] is to be called
+    /// once the wait ends.
+    AwaitResume(ResumingUpdate, Box<SubscribeWait>),
     EndSubscription(PublishDoneReason),
     CloseSession(&'static str),
+}
+
+/// An applied update that waits for a paused publisher before it is answered.
+pub(crate) struct ResumingUpdate {
+    taken_at: TakenAt,
+    /// Keeps the publisher asked for the track until the answer.
+    demand: ResumeDemand,
 }
 
 impl SubscribeUpdate {
@@ -27,13 +41,20 @@ impl SubscribeUpdate {
     /// that turns Forward on make it the subscription's Joining Location
     /// (draft-18 §5.1).
     ///
+    /// An answered update that turns Forward on while the publisher is paused
+    /// is applied at once and answered by [`Self::answer`]: an answer before
+    /// the publisher resumed would name a Largest Object older than what it
+    /// published meanwhile, which is never sent live. draft-14's update has no
+    /// answer to hold back.
+    ///
     /// The subscription ends with UPDATE_FAILED when `ok` reports the update
     /// failed: moqt answered it REQUEST_ERROR for coming too late, and
     /// draft-18 §10.9.1 then requires UPDATE_FAILED.
     pub(crate) fn handle(
         &self,
         session_id: SessionId,
-        table: &InMemoryLocalPubSubDirectory,
+        requester: SessionPeer,
+        table: &Arc<InMemoryLocalPubSubDirectory>,
         cache_store: &TrackCacheStore,
         handler: &dyn SubscribeUpdateHandler,
     ) -> UpdateVerdict {
@@ -51,7 +72,9 @@ impl SubscribeUpdate {
             return UpdateVerdict::Done;
         };
         let track_key = &subscription.track_key;
-        let largest = largest_known(cache_store, track_key);
+        let taken_at = TakenAt::now(cache_store, track_key);
+        // What arrives from here on is sent live and is not before `largest`.
+        let largest = taken_at.largest(cache_store, track_key);
         let requested = current.requested(
             handler.subscriber_priority(),
             handler.forward(),
@@ -68,29 +91,93 @@ impl SubscribeUpdate {
             );
             return UpdateVerdict::CloseSession("the update widens the subscription");
         }
-        let UpdateAnswer::Accepted { largest_told } = handler.ok(largest) else {
-            tracing::warn!(
-                session_id,
-                subscription_request_id,
-                "SUBSCRIBE_UPDATE answered too late; ending the subscription"
-            );
-            return UpdateVerdict::EndSubscription(PublishDoneReason::update_failed());
-        };
-        if table.update_downstream_delivery(
-            session_id,
-            subscription_request_id,
-            requested,
-            largest_told.then_some(largest),
-        ) {
-            tracing::info!(
-                session_id,
-                subscription_request_id,
-                requested_delivery_control = ?requested,
-                "downstream subscription updated"
+        // Only draft-14 forbids widening, and only its update has no answer.
+        let resume = (handler.may_widen() && !current.forward && requested.forward)
+            .then(|| table.demand_resume(track_key, requester))
+            .flatten();
+        if let Some((demand, waits)) = resume {
+            apply(session_id, table, handler, requested, Some(largest));
+            return UpdateVerdict::AwaitResume(
+                ResumingUpdate { taken_at, demand },
+                Box::new(SubscribeWait::Resume(waits)),
             );
         }
+        let UpdateAnswer::Accepted { largest_told } = handler.ok(largest) else {
+            return too_late(session_id, subscription_request_id);
+        };
+        apply(
+            session_id,
+            table,
+            handler,
+            requested,
+            largest_told.then_some(largest),
+        );
         UpdateVerdict::Done
     }
+
+    /// Answers an applied update once its publisher resumed, was waited for
+    /// long enough, or left. The Largest Object told, and the Joining
+    /// Location, take in what the publisher reported since the update but
+    /// nothing that arrived live since, which the subscriber is sent.
+    pub(crate) fn answer(
+        &self,
+        session_id: SessionId,
+        table: &InMemoryLocalPubSubDirectory,
+        cache_store: &TrackCacheStore,
+        handler: &dyn SubscribeUpdateHandler,
+        update: ResumingUpdate,
+    ) -> UpdateVerdict {
+        let subscription_request_id = handler.subscription_request_id();
+        let Some(subscription) =
+            table.get_downstream_subscription(session_id, subscription_request_id)
+        else {
+            handler.ok(None);
+            return UpdateVerdict::Done;
+        };
+        let largest = update
+            .taken_at
+            .largest(cache_store, &subscription.track_key);
+        let UpdateAnswer::Accepted { largest_told } = handler.ok(largest) else {
+            return too_late(session_id, subscription_request_id);
+        };
+        if largest_told {
+            table.set_joining_location(session_id, subscription_request_id, largest);
+        }
+        drop(update.demand);
+        UpdateVerdict::Done
+    }
+}
+
+fn apply(
+    session_id: SessionId,
+    table: &InMemoryLocalPubSubDirectory,
+    handler: &dyn SubscribeUpdateHandler,
+    requested: DeliveryControl,
+    told_largest: Option<Option<moqt::object::Location>>,
+) {
+    let subscription_request_id = handler.subscription_request_id();
+    if table.update_downstream_delivery(
+        session_id,
+        subscription_request_id,
+        requested,
+        told_largest,
+    ) {
+        tracing::info!(
+            session_id,
+            subscription_request_id,
+            requested_delivery_control = ?requested,
+            "downstream subscription updated"
+        );
+    }
+}
+
+fn too_late(session_id: SessionId, subscription_request_id: u64) -> UpdateVerdict {
+    tracing::warn!(
+        session_id,
+        subscription_request_id,
+        "SUBSCRIBE_UPDATE answered too late; ending the subscription"
+    );
+    UpdateVerdict::EndSubscription(PublishDoneReason::update_failed())
 }
 
 #[cfg(test)]
@@ -124,7 +211,7 @@ mod tests {
     };
 
     struct Updated {
-        table: InMemoryLocalPubSubDirectory,
+        table: Arc<InMemoryLocalPubSubDirectory>,
         cache_store: TrackCacheStore,
         signals: DownstreamRunnerSignals,
         verdict: Option<UpdateVerdict>,
@@ -154,7 +241,7 @@ mod tests {
         )
         .unwrap();
         Updated {
-            table,
+            table: Arc::new(table),
             cache_store,
             signals,
             verdict: None,
@@ -166,8 +253,13 @@ mod tests {
         session_id: SessionId,
         handler: &MockSubscribeUpdateHandler,
     ) -> Option<PublishDoneReason> {
-        let verdict =
-            SubscribeUpdate.handle(session_id, &updated.table, &updated.cache_store, handler);
+        let verdict = SubscribeUpdate.handle(
+            session_id,
+            SessionPeer::Client,
+            &updated.table,
+            &updated.cache_store,
+            handler,
+        );
         let end = match &verdict {
             UpdateVerdict::EndSubscription(end) => Some(end.clone()),
             _ => None,

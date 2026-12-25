@@ -200,6 +200,10 @@ impl Consumer {
         }
     }
 
+    pub(crate) fn set_joining_location(&mut self, joining_location: Option<Location>) {
+        self.subscription.joining_location = joining_location;
+    }
+
     pub(crate) fn delivery_counters(&self) -> DeliveryCounters {
         self.delivery_stats.counters()
     }

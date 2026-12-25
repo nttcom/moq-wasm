@@ -73,21 +73,25 @@ struct UpstreamTrackAccess {
 
 /// When the relay took a SUBSCRIBE: what arrives afterwards is not before the
 /// subscription, whatever it waits for.
-struct TakenAt {
+pub(super) struct TakenAt {
     /// Held so that the cache is not removed, and numbered anew, meanwhile.
     cache: Option<Arc<TrackCache>>,
     arrival: u64,
 }
 
 impl TakenAt {
-    fn now(cache_store: &TrackCacheStore, track_key: &TrackKey) -> Self {
+    pub(super) fn now(cache_store: &TrackCacheStore, track_key: &TrackKey) -> Self {
         let cache = cache_store.get(track_key);
         let arrival = cache.as_ref().map_or(0, |cache| cache.arrivals());
         Self { cache, arrival }
     }
 
     /// The Largest Object to tell, from the track as it is now.
-    fn largest(&self, cache_store: &TrackCacheStore, track_key: &TrackKey) -> Option<Location> {
+    pub(super) fn largest(
+        &self,
+        cache_store: &TrackCacheStore,
+        track_key: &TrackKey,
+    ) -> Option<Location> {
         self.cache
             .clone()
             .or_else(|| cache_store.get(track_key))

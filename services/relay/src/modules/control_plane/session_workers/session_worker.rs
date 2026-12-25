@@ -6,7 +6,7 @@ use tokio::sync::mpsc;
 use tracing::{Instrument, Span};
 
 use super::{
-    pending_subscribes::{FollowUp, Pending, PendingSubscribes},
+    pending_subscribes::{FollowUp, HeldRequest, Pending, PendingSubscribes},
     session_cleanup::cleanup_session,
     session_event_span::session_event_span,
 };
@@ -30,6 +30,7 @@ use crate::modules::{
             publish_namespace::PublishNamespace,
             publish_namespace_cancel::PublishNamespaceCancel,
             publish_namespace_done::PublishNamespaceDone,
+            session_peer,
             subscribe::{Subscribe, SubscribeStep, WaitEnd},
             subscribe_namespace::SubscribeNameSpace,
             subscribe_update::{SubscribeUpdate, UpdateVerdict},
@@ -152,26 +153,52 @@ impl SessionWorker {
 
     async fn cancel_pending_subscribes(&mut self) {
         for pending in self.pending_subscribes.take_all() {
-            pending
-                .subscribe
-                .cancel(&self.ctx)
-                .instrument(pending.span)
-                .await;
+            // An unanswered update only has its demand to drop.
+            if let HeldRequest::Subscribe(subscribe) = pending.held {
+                subscribe.cancel(&self.ctx).instrument(pending.span).await;
+            }
         }
     }
 
     async fn resume_subscribe(&mut self, pending: Pending, end: WaitEnd) {
         let Pending {
-            subscribe,
+            held,
             span,
             follow_ups,
             ..
         } = pending;
-        let step = Subscribe
-            .resume(&self.ctx, self.session_id, subscribe, end)
-            .instrument(span.clone())
-            .await;
-        self.settle_subscribe(step, span, follow_ups).await;
+        match held {
+            HeldRequest::Subscribe(subscribe) => {
+                let step = Subscribe
+                    .resume(&self.ctx, self.session_id, subscribe, end)
+                    .instrument(span.clone())
+                    .await;
+                self.settle_subscribe(step, span, follow_ups).await;
+            }
+            HeldRequest::Update(handler, update) => {
+                let verdict = span.in_scope(|| {
+                    SubscribeUpdate.answer(
+                        self.session_id,
+                        &self.ctx.directory,
+                        &self.ctx.cache_store,
+                        handler.as_ref(),
+                        update,
+                    )
+                });
+                if let UpdateVerdict::EndSubscription(end) = verdict {
+                    Unsubscribe {}
+                        .handle(
+                            &self.ctx,
+                            self.session_id,
+                            handler.subscription_request_id(),
+                            Some(end),
+                        )
+                        .instrument(span)
+                        .await;
+                }
+                self.handle_follow_ups(follow_ups).await;
+            }
+        }
     }
 
     async fn settle_subscribe(
@@ -182,8 +209,12 @@ impl SessionWorker {
     ) {
         match step {
             SubscribeStep::Waiting(subscribe, wait) => {
-                self.pending_subscribes
-                    .wait(subscribe, wait, span, follow_ups);
+                self.pending_subscribes.wait(
+                    HeldRequest::Subscribe(subscribe),
+                    wait,
+                    span,
+                    follow_ups,
+                );
             }
             SubscribeStep::Answered => self.handle_follow_ups(follow_ups).await,
         }
@@ -196,6 +227,10 @@ impl SessionWorker {
     }
 
     async fn follow_up(&mut self, follow_up: FollowUp) {
+        // An update ahead of it may have just started to wait.
+        let Some(follow_up) = self.pending_subscribes.hold(follow_up) else {
+            return;
+        };
         match follow_up {
             FollowUp::JoiningFetch(handler, span) => self.fetch(handler, span).await,
             FollowUp::Update(handler, span) => self.subscribe_update(handler, span).await,
@@ -243,10 +278,14 @@ impl SessionWorker {
         match request {
             SubscriptionRequest::FollowUp(follow_up) => self.follow_up(follow_up).await,
             SubscriptionRequest::Unsubscribe { request_id, span } => {
+                let update = self.pending_subscribes.take_update(request_id);
                 Unsubscribe {}
                     .handle(&self.ctx, self.session_id, request_id, None)
                     .instrument(span)
                     .await;
+                if let Some(update) = update {
+                    self.handle_follow_ups(update.follow_ups).await;
+                }
             }
         }
     }
@@ -425,9 +464,9 @@ impl SessionWorker {
                 self.settle_subscribe(step, event_span, Vec::new()).await;
             }
             MoqtSessionEvent::Unsubscribe { request_id } => {
-                match self.pending_subscribes.take(request_id) {
+                match self.pending_subscribes.take_subscribe(request_id) {
                     Some(Pending {
-                        subscribe,
+                        held: HeldRequest::Subscribe(subscribe),
                         follow_ups,
                         ..
                     }) => {
@@ -437,7 +476,7 @@ impl SessionWorker {
                         subscribe.cancel(&self.ctx).instrument(event_span).await;
                         self.handle_follow_ups(follow_ups).await;
                     }
-                    None => {
+                    _ => {
                         self.subscription_request(SubscriptionRequest::Unsubscribe {
                             request_id,
                             span: event_span,
@@ -543,32 +582,36 @@ impl SessionWorker {
             .await;
     }
 
-    async fn subscribe_update(&self, handler: Box<dyn SubscribeUpdateHandler>, event_span: Span) {
+    async fn subscribe_update(
+        &mut self,
+        handler: Box<dyn SubscribeUpdateHandler>,
+        event_span: Span,
+    ) {
         let session_id = self.session_id;
         let ctx = &self.ctx;
+        let requester = session_peer(session_id, &ctx.forwarder).await;
         let verdict = event_span.in_scope(|| {
-            SubscribeUpdate {}.handle(
+            SubscribeUpdate.handle(
                 session_id,
-                ctx.directory.as_ref(),
+                requester,
+                &ctx.directory,
                 &ctx.cache_store,
                 handler.as_ref(),
             )
         });
         match verdict {
             UpdateVerdict::Done => {
-                let requested =
-                    handler
-                        .new_group_request()
-                        .zip(ctx.directory.get_downstream_subscription(
-                            session_id,
-                            handler.subscription_request_id(),
-                        ));
-                if let Some((new_group_request, subscription)) = requested {
-                    NewGroupRequest
-                        .handle(ctx, session_id, &subscription.track_key, new_group_request)
-                        .instrument(event_span)
-                        .await;
-                }
+                self.request_new_group(handler.as_ref(), event_span).await;
+            }
+            UpdateVerdict::AwaitResume(update, wait) => {
+                self.request_new_group(handler.as_ref(), event_span.clone())
+                    .await;
+                self.pending_subscribes.wait(
+                    HeldRequest::Update(handler, update),
+                    wait,
+                    event_span,
+                    Vec::new(),
+                );
             }
             UpdateVerdict::EndSubscription(end) => {
                 Unsubscribe {}
@@ -586,6 +629,25 @@ impl SessionWorker {
                 event_span
                     .in_scope(|| repository.close_with_protocol_violation(session_id, reason));
             }
+        }
+    }
+
+    async fn request_new_group(&self, handler: &dyn SubscribeUpdateHandler, span: Span) {
+        let requested = handler.new_group_request().zip(
+            self.ctx
+                .directory
+                .get_downstream_subscription(self.session_id, handler.subscription_request_id()),
+        );
+        if let Some((new_group_request, subscription)) = requested {
+            NewGroupRequest
+                .handle(
+                    &self.ctx,
+                    self.session_id,
+                    &subscription.track_key,
+                    new_group_request,
+                )
+                .instrument(span)
+                .await;
         }
     }
 
