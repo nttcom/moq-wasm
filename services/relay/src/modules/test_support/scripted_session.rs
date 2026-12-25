@@ -42,7 +42,7 @@ use crate::modules::{
         moqt_session_event::MoqtSessionEvent,
         publisher::{PublishNamespaceResponse, Publisher},
         session_repository::NewSession,
-        subscriber::Subscriber,
+        subscriber::{Subscriber, UpdateAnswered},
         subscription::{DownstreamSubscription, UpstreamSubscription},
     },
     test_support::{
@@ -154,6 +154,8 @@ struct PeerState {
     pending_subscribes: Mutex<BTreeMap<u64, oneshot::Sender<SubscribeAnswer>>>,
     pending_publishes: Mutex<BTreeMap<u64, oneshot::Sender<PublishAnswer>>>,
     forward_updates: Mutex<Vec<(u64, bool)>>,
+    holds_update_answers: AtomicBool,
+    held_update_answers: Mutex<Vec<oneshot::Sender<Option<moqt::object::Location>>>>,
     /// The relay's requests take the odd Request IDs and the peer's the even
     /// ones, as a server's and a client's do.
     next_relay_request_id: AtomicU64,
@@ -217,6 +219,8 @@ impl ScriptedPeer {
             pending_subscribes: Mutex::default(),
             pending_publishes: Mutex::default(),
             forward_updates: Mutex::default(),
+            holds_update_answers: AtomicBool::new(false),
+            held_update_answers: Mutex::default(),
             next_relay_request_id: AtomicU64::new(1),
             namespace_subscriptions: Mutex::default(),
             takes_subscriptions: AtomicBool::new(true),
@@ -268,6 +272,21 @@ impl ScriptedPeer {
         let mut pending = self.state.pending_publishes.lock().unwrap();
         if let Some(answer_sender) = pending.remove(&request_id) {
             let _ = answer_sender.send(answer);
+        }
+    }
+
+    /// Leaves every later Forward State update unanswered until
+    /// `answer_updates`.
+    pub(crate) fn hold_update_answers(&self) {
+        self.state
+            .holds_update_answers
+            .store(true, Ordering::Relaxed);
+    }
+
+    /// Answers the held updates with `largest` as LARGEST_OBJECT.
+    pub(crate) fn answer_updates(&self, largest: moqt::object::Location) {
+        for answer_sender in self.state.held_update_answers.lock().unwrap().drain(..) {
+            let _ = answer_sender.send(Some(largest));
         }
     }
 
@@ -711,12 +730,17 @@ impl Subscriber for Arc<PeerState> {
         &self,
         subscription: &UpstreamSubscription,
         forward: bool,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<UpdateAnswered> {
         self.forward_updates
             .lock()
             .unwrap()
             .push((subscription.request_id(), forward));
-        Ok(())
+        if !self.holds_update_answers.load(Ordering::Relaxed) {
+            return Ok(Box::pin(std::future::ready(Ok(None))));
+        }
+        let (answer_sender, answer) = oneshot::channel();
+        self.held_update_answers.lock().unwrap().push(answer_sender);
+        Ok(Box::pin(async { Ok(answer.await?) }))
     }
 
     async fn send_subscribe_namespace(&self, _namespace: TrackNamespace) -> anyhow::Result<()> {

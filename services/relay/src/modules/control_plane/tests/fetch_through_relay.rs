@@ -423,6 +423,24 @@ async fn pause_in_the_middle_of_a_group(
     publisher
 }
 
+async fn a_viewer_resuming_a_paused_track_fetches_what_was_published_meanwhile(
+    connect: impl AsyncFn(&RunningRelay) -> moqt::Session,
+) {
+    // Arrange
+    let relay = spawn_relay_for_both_drafts();
+    let mut publisher = pause_in_the_middle_of_a_group(&relay, &connect).await;
+    let mut second = Viewer::join(&relay, &connect).await;
+    publisher.demand(true).await;
+
+    // Act
+    let objects = second.current_group().await;
+    write_object(&publisher, GroupBoundary::Within, "group-e").await;
+
+    // Assert: the fetch and the live objects leave no gap
+    assert_eq!(objects, WHOLE_GROUP);
+    second.receive("group-e").await;
+}
+
 async fn a_viewer_joining_after_a_resume_fetches_what_was_published_while_paused(
     connect: impl AsyncFn(&RunningRelay) -> moqt::Session,
 ) {
@@ -514,6 +532,14 @@ macro_rules! on_both_drafts {
             $behaviour(connect_draft18_client).await;
         }
     )*};
+}
+
+/// draft-18 only: a draft-14 SUBSCRIBE_UPDATE has no answer that could tell
+/// what was published while the publisher was paused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn draft18_viewer_resuming_a_paused_track_fetches_what_was_published_meanwhile() {
+    a_viewer_resuming_a_paused_track_fetches_what_was_published_meanwhile(connect_draft18_client)
+        .await;
 }
 
 on_both_drafts! {

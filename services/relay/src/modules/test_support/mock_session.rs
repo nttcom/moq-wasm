@@ -40,7 +40,7 @@ use crate::modules::{
         publisher::{PublishNamespaceResponse, Publisher},
         session_event::SessionEvent,
         session_repository::{NewSession, SessionAdded, SessionRepository},
-        subscriber::Subscriber,
+        subscriber::{Subscriber, UpdateAnswered},
         subscription::{DownstreamSubscription, UpstreamSubscription},
     },
     test_support::{ns, ns_path, relay_harness::fixtures::subscription::make_subscription},
@@ -936,8 +936,8 @@ impl Subscriber for MockUpstreamSubscriber {
         &self,
         _subscription: &UpstreamSubscription,
         _forward: bool,
-    ) -> anyhow::Result<()> {
-        Ok(())
+    ) -> anyhow::Result<UpdateAnswered> {
+        Ok(Box::pin(std::future::ready(Ok(None))))
     }
 
     async fn send_subscribe_namespace(&self, namespace: TrackNamespace) -> anyhow::Result<()> {

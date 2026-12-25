@@ -50,6 +50,10 @@ pub(crate) struct Producer {
     /// A PUBLISH_DONE handled before this producer joined the track, held until
     /// no SUBSCRIBE for the track is waiting for its answer.
     held_end: Option<UpstreamEnd>,
+    /// Set from the moment the relay turns Forward State on until the
+    /// publisher answered, or was waited for long enough; dropping it ends the
+    /// waits.
+    resume: Option<watch::Sender<()>>,
 }
 
 impl Producer {
@@ -58,6 +62,7 @@ impl Producer {
             state,
             ingest,
             held_end: None,
+            resume: None,
         }
     }
 
@@ -187,6 +192,9 @@ pub(crate) struct Track {
     waiting_relay: Option<SessionId>,
     reservations: Reservations,
     pending_consumers: HashSet<SessionId>,
+    /// The subscribers of the SUBSCRIBEs held until a paused publisher sends
+    /// the track again: they want it as a consumer in Forward State 1 does.
+    resume_demand: Vec<SessionPeer>,
     pub(crate) new_group_requests: NewGroupRequestGate,
     pub(super) generation: u64,
 }
@@ -203,6 +211,7 @@ impl Track {
             waiting_relay: None,
             reservations: Reservations::default(),
             pending_consumers: HashSet::new(),
+            resume_demand: Vec::new(),
             new_group_requests: NewGroupRequestGate::default(),
             generation,
         }
@@ -457,7 +466,7 @@ impl Track {
             receives_the_track: self
                 .producers
                 .values()
-                .any(|producer| producer.state.forward),
+                .any(|producer| producer.state.forward && producer.resume.is_none()),
         }
     }
 
@@ -510,12 +519,69 @@ impl Track {
     /// serves (see `wants`) is in Forward State 1 (draft-18 §9.5); any other
     /// stays in 1.
     pub(crate) fn upstream_forward(&self, producer: &ProducerState) -> bool {
+        let serves = |consumer: SessionPeer| {
+            producer.peer == SessionPeer::Client || consumer == SessionPeer::Client
+        };
         !producer.on_demand
-            || self.consumers.values().any(|consumer| {
-                consumer.delivery_control().forward
-                    && (producer.peer == SessionPeer::Client
-                        || consumer.peer == SessionPeer::Client)
-            })
+            || self
+                .consumers
+                .values()
+                .any(|consumer| consumer.delivery_control().forward && serves(consumer.peer))
+            || self.resume_demand.iter().any(|&peer| serves(peer))
+    }
+
+    /// Asks the paused publishers that serve `subscriber` to send the track
+    /// again, and returns what closes once their Largest Object is known.
+    pub(crate) fn demand_resume(
+        &mut self,
+        track_key: &TrackKey,
+        subscriber: SessionPeer,
+    ) -> Vec<watch::Receiver<()>> {
+        let mut resumes = Vec::new();
+        for producer in self.producers.values_mut() {
+            let serves =
+                producer.state.peer == SessionPeer::Client || subscriber == SessionPeer::Client;
+            if !serves || !producer.state.on_demand {
+                continue;
+            }
+            if !producer.state.forward {
+                producer.resume.get_or_insert_with(|| watch::channel(()).0);
+            }
+            resumes.extend(producer.resume.as_ref().map(watch::Sender::subscribe));
+        }
+        if !resumes.is_empty() {
+            self.resume_demand.push(subscriber);
+            self.report_upstream_forward(track_key);
+        }
+        resumes
+    }
+
+    pub(crate) fn end_resume_demand(&mut self, track_key: &TrackKey, subscriber: SessionPeer) {
+        if let Some(index) = self
+            .resume_demand
+            .iter()
+            .position(|&peer| peer == subscriber)
+        {
+            self.resume_demand.swap_remove(index);
+            self.report_upstream_forward(track_key);
+        }
+    }
+
+    /// Ends the waits for `resume`, unless the publisher was paused and
+    /// resumed again since.
+    pub(crate) fn resumed(
+        &mut self,
+        publisher_session_id: SessionId,
+        resume: &watch::Receiver<()>,
+    ) {
+        if let Some(producer) = self.producers.get_mut(&publisher_session_id)
+            && producer
+                .resume
+                .as_ref()
+                .is_some_and(|sender| sender.subscribe().same_channel(resume))
+        {
+            producer.resume = None;
+        }
     }
 
     pub(crate) fn report_upstream_forward(&self, track_key: &TrackKey) {
@@ -531,14 +597,23 @@ impl Track {
     pub(crate) fn take_upstream_forward_update(
         &mut self,
         publisher_session_id: SessionId,
-    ) -> Option<(UpstreamSubscription, bool)> {
+    ) -> Option<(UpstreamSubscription, bool, Option<watch::Receiver<()>>)> {
         let forward = self.upstream_forward(&self.producers.get(&publisher_session_id)?.state);
-        let state = &mut self.producers.get_mut(&publisher_session_id)?.state;
-        if state.forward == forward {
+        let producer = self.producers.get_mut(&publisher_session_id)?;
+        if !forward {
+            producer.resume = None;
+        }
+        if producer.state.forward == forward {
             return None;
         }
-        state.forward = forward;
-        Some((state.subscription.clone(), forward))
+        producer.state.forward = forward;
+        let resume = forward.then(|| {
+            producer
+                .resume
+                .get_or_insert_with(|| watch::channel(()).0)
+                .subscribe()
+        });
+        Some((producer.state.subscription.clone(), forward, resume))
     }
 
     pub(crate) fn begin_forwarded_publish(&mut self, session_id: SessionId) -> bool {

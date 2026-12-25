@@ -10,7 +10,7 @@ use crate::modules::{
     control_plane::{relay_context::RelayContext, sequences::new_group_request::NewGroupRequest},
     data_plane::cache::store::TrackCacheStore,
     directory::{
-        RendezvousWaiter, TrackEntry, TrackLookup, TrackReservation,
+        RendezvousWaiter, ResumeDemand, TrackEntry, TrackLookup, TrackReservation,
         publisher_search::{CreationFailure, CreationState},
         track::TrackState,
     },
@@ -104,6 +104,7 @@ pub(crate) struct PendingSubscribe {
 enum Awaiting {
     Publisher(RendezvousWaiter),
     Creation(AwaitedTrack),
+    Resume(ResumeDemand, TrackReservation),
 }
 
 struct AwaitedTrack {
@@ -124,8 +125,13 @@ impl PendingSubscribe {
 
 impl Awaiting {
     async fn release(self, ctx: &RelayContext) {
-        if let Self::Creation(track) = self {
-            super::release_reservation(ctx, track.reservation).await;
+        match self {
+            Self::Publisher(_) => {}
+            Self::Creation(track) => super::release_reservation(ctx, track.reservation).await,
+            Self::Resume(demand, reservation) => {
+                drop(demand);
+                super::release_reservation(ctx, reservation).await;
+            }
         }
     }
 }
@@ -139,6 +145,9 @@ pub(crate) enum SubscribeWait {
         wake: Arc<Notify>,
     },
     Creation(watch::Receiver<CreationState>),
+    /// Each closes once the relay knows a resumed publisher's Largest Object,
+    /// or the publisher left.
+    Resume(Vec<watch::Receiver<()>>),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -146,6 +155,7 @@ pub(crate) enum WaitEnd {
     PublisherAppeared,
     TimedOut,
     Creation,
+    Resumed,
     Failed(CreationFailure),
 }
 
@@ -168,6 +178,13 @@ impl SubscribeWait {
                     _ => WaitEnd::Creation,
                 }
             }
+            Self::Resume(resumes) => {
+                for mut resume in resumes {
+                    // Nothing is sent: the sender is dropped.
+                    let _ = resume.changed().await;
+                }
+                WaitEnd::Resumed
+            }
         }
     }
 }
@@ -175,6 +192,13 @@ impl SubscribeWait {
 pub(crate) enum SubscribeStep {
     Answered,
     Waiting(PendingSubscribe, Box<SubscribeWait>),
+}
+
+/// Whether a SUBSCRIBE may still be held for a paused publisher.
+#[derive(Clone, Copy)]
+enum Resume {
+    Wanted,
+    Done,
 }
 
 enum Lookup {
@@ -280,11 +304,15 @@ impl Subscribe {
             acceptances_left: UPSTREAM_ATTEMPTS,
         };
         let Some(timeout) = self.hold(ctx, &*request.handler) else {
-            return self.serve(ctx, session_id, request, None).await;
+            return self
+                .serve(ctx, session_id, request, None, Resume::Wanted)
+                .await;
         };
         let track_key = request.track_key();
         if is_served_now(ctx, &track_key, request.requester) {
-            return self.serve(ctx, session_id, request, None).await;
+            return self
+                .serve(ctx, session_id, request, None, Resume::Wanted)
+                .await;
         }
         let waiter = ctx.directory.register_rendezvous_waiter(
             session_id,
@@ -327,7 +355,8 @@ impl Subscribe {
         match (awaiting, end) {
             (Awaiting::Publisher(waiter), WaitEnd::PublisherAppeared) => {
                 drop(waiter);
-                self.serve(ctx, session_id, request, None).await
+                self.serve(ctx, session_id, request, None, Resume::Wanted)
+                    .await
             }
             (Awaiting::Publisher(_), WaitEnd::TimedOut) => {
                 self.timeout(session_id, &*request.handler).await;
@@ -335,6 +364,10 @@ impl Subscribe {
             }
             (Awaiting::Creation(track), WaitEnd::Creation) => {
                 self.creation_ended(ctx, session_id, request, track).await
+            }
+            (Awaiting::Resume(demand, reservation), WaitEnd::Resumed) => {
+                self.serve_resumed(ctx, session_id, request, reservation, demand)
+                    .await
             }
             (awaiting, WaitEnd::Failed(failure)) => {
                 awaiting.release(ctx).await;
@@ -376,6 +409,23 @@ impl Subscribe {
         }
     }
 
+    /// `demand` keeps the publishers sending until the subscription is
+    /// registered as their consumer.
+    async fn serve_resumed(
+        &self,
+        ctx: &RelayContext,
+        session_id: SessionId,
+        request: SubscribeRequest,
+        reservation: TrackReservation,
+        demand: ResumeDemand,
+    ) -> SubscribeStep {
+        let step = self
+            .serve(ctx, session_id, request, Some(reservation), Resume::Done)
+            .await;
+        drop(demand);
+        step
+    }
+
     /// A `previous_reservation` is released after the lookup, so the lookup
     /// still sees a track kept up only by it for an in-flight exact-match
     /// upstream SUBSCRIBE.
@@ -385,6 +435,7 @@ impl Subscribe {
         session_id: SessionId,
         mut request: SubscribeRequest,
         mut previous_reservation: Option<TrackReservation>,
+        resume: Resume,
     ) -> SubscribeStep {
         let track_key = request.track_key();
         loop {
@@ -415,6 +466,22 @@ impl Subscribe {
                     );
                 }
             };
+            // A SUBSCRIBE_OK sent before the paused publisher answers would
+            // tell a Largest Object older than what it published meanwhile,
+            // which is never sent live.
+            if matches!(resume, Resume::Wanted)
+                && request.handler.forward()
+                && let Some((demand, resumes)) =
+                    ctx.directory.demand_resume(&track_key, request.requester)
+            {
+                return SubscribeStep::Waiting(
+                    PendingSubscribe {
+                        request,
+                        awaiting: Awaiting::Resume(demand, access.reservation),
+                    },
+                    Box::new(SubscribeWait::Resume(resumes)),
+                );
+            }
             if let Some(step) = self.accept(ctx, session_id, &mut request, access).await {
                 return step;
             }
@@ -438,13 +505,16 @@ impl Subscribe {
             }
             Ok(UpstreamTrackAccess { reservation, .. }) | Err(reservation) => {
                 return self
-                    .serve(ctx, session_id, request, Some(reservation))
+                    .serve(ctx, session_id, request, Some(reservation), Resume::Wanted)
                     .await;
             }
         };
         match self.accept(ctx, session_id, &mut request, access).await {
             Some(step) => step,
-            None => self.serve(ctx, session_id, request, None).await,
+            None => {
+                self.serve(ctx, session_id, request, None, Resume::Wanted)
+                    .await
+            }
         }
     }
 

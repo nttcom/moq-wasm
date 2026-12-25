@@ -161,6 +161,21 @@ pub(crate) struct DownstreamSubscriptionState {
     pub(crate) delivery: DeliveryCounters,
 }
 
+/// A held SUBSCRIBE's demand for a paused track.
+pub(crate) struct ResumeDemand {
+    directory: Arc<InMemoryLocalPubSubDirectory>,
+    track_key: TrackKey,
+    subscriber: SessionPeer,
+}
+
+impl Drop for ResumeDemand {
+    fn drop(&mut self) {
+        if let Some(mut track) = self.directory.upstream_tracks.get_mut(&self.track_key) {
+            track.end_resume_demand(&self.track_key, self.subscriber);
+        }
+    }
+}
+
 pub(crate) struct InMemoryLocalPubSubDirectory {
     pub(crate) upstream_tracks: DashMap<TrackKey, Track>,
     next_track_generation: AtomicU64,
@@ -911,10 +926,45 @@ impl InMemoryLocalPubSubDirectory {
         &self,
         track_key: &TrackKey,
         publisher_session_id: SessionId,
-    ) -> Option<(UpstreamSubscription, bool)> {
+    ) -> Option<(UpstreamSubscription, bool, Option<watch::Receiver<()>>)> {
         self.upstream_tracks
             .get_mut(track_key)?
             .take_upstream_forward_update(publisher_session_id)
+    }
+
+    /// Asks the paused publishers of the track to send it again for a
+    /// SUBSCRIBE of `subscriber`, and returns what closes once their Largest
+    /// Objects are known; `None` when no publisher is paused. The demand lasts
+    /// while the returned guard does.
+    pub(crate) fn demand_resume(
+        self: &Arc<Self>,
+        track_key: &TrackKey,
+        subscriber: SessionPeer,
+    ) -> Option<(ResumeDemand, Vec<watch::Receiver<()>>)> {
+        let resumes = self
+            .upstream_tracks
+            .get_mut(track_key)?
+            .demand_resume(track_key, subscriber);
+        if resumes.is_empty() {
+            return None;
+        }
+        let demand = ResumeDemand {
+            directory: self.clone(),
+            track_key: track_key.clone(),
+            subscriber,
+        };
+        Some((demand, resumes))
+    }
+
+    pub(crate) fn resumed(
+        &self,
+        track_key: &TrackKey,
+        publisher_session_id: SessionId,
+        resume: &watch::Receiver<()>,
+    ) {
+        if let Some(mut track) = self.upstream_tracks.get_mut(track_key) {
+            track.resumed(publisher_session_id, resume);
+        }
     }
 
     pub(crate) fn track_takes_publisher(
@@ -1299,7 +1349,7 @@ mod tests {
         assert!(
             matches!(reported, Ok(SessionEvent::UpstreamForwardChanged(reported)) if reported == track_key())
         );
-        assert!(matches!(update, Some((_, true))));
+        assert!(matches!(update, Some((_, true, _))));
         assert!(repeated.is_none());
     }
 
