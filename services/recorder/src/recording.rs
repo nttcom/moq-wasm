@@ -32,8 +32,10 @@ pub(crate) enum Layout {
 const MAX_PENDING_AUDIO: usize = 500;
 
 /// A publisher's capture time further than this from the recorder's clock does
-/// not place its files on the room's timeline.
-const MAX_CLOCK_SKEW: Duration = Duration::from_secs(24 * 60 * 60);
+/// not place its files on the room's timeline. The earliest file is the room's
+/// origin, so one clock far behind would push everyone else's media past
+/// `transcode::MAX_TIMELINE_SECONDS`.
+const MAX_CLOCK_SKEW: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Clone, Copy)]
 enum VideoInput {
@@ -233,7 +235,7 @@ impl Recording {
             tracing::warn!(
                 file_path = %self.path.display(),
                 capture_origin_us = capture.micros(),
-                "capture time is over a day off; placed by the recorder's clock"
+                "capture time is over an hour off; placed by the recorder's clock"
             );
             now
         } else {
@@ -853,7 +855,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_capture_origin_far_from_the_recorders_clock_is_replaced_by_the_clock() {
-        // Arrange: a publisher whose first capture time is 1 us after 1970
+        // Arrange: a publisher whose clock is 7 hours behind
         let dir = scratch_dir();
         let audio_only = Selection {
             video: None,
@@ -869,13 +871,15 @@ mod tests {
         .await
         .unwrap();
         let before_ms = now_ms();
+        let capture_us = (before_ms - 7 * 60 * 60 * 1000) * 1000;
 
         // Act
-        recording.push_audio(&opus_object(1, 0, 1)).await.unwrap();
-        recording
-            .push_audio(&opus_object(1, 1, 20_001))
-            .await
-            .unwrap();
+        for (object_id, capture_us) in [(0, capture_us), (1, capture_us + 20_000)] {
+            recording
+                .push_audio(&opus_object(1, object_id, capture_us))
+                .await
+                .unwrap();
+        }
         let files = recording.finish().await.unwrap();
 
         // Assert: placed on the recorder's clock, with the media still on the publisher's timeline
