@@ -162,12 +162,12 @@ pub(super) fn update_baseline(
     filter: FilterType,
     delivery_timeout: Option<u64>,
 ) -> SubscribeUpdate {
-    let (start_location, end_group) = filter_range(filter);
+    let (start_location, end_group_plus_one) = filter_range(filter);
     SubscribeUpdate {
         request_id: subscription_request_id.get(),
         subscription_request_id: subscription_request_id.get(),
         start_location,
-        end_group,
+        end_group_plus_one,
         subscriber_priority,
         forward,
         authorization_tokens: vec![],
@@ -176,11 +176,12 @@ pub(super) fn update_baseline(
     }
 }
 
+/// The Start Location, and the last group plus 1 (0 means open-ended).
 fn filter_range(filter: FilterType) -> (Location, u64) {
     let start = filter
         .start_location(None)
         .expect("a filter without a Largest Object has a Start Location");
-    (start, filter.update_end_group())
+    (start, filter.end_group_plus_one())
 }
 
 pub(super) fn apply_update(
@@ -199,7 +200,7 @@ pub(super) fn apply_update(
             Parameter::AuthorizationToken(token) => baseline.authorization_tokens.push(token),
             Parameter::ObjectDeliveryTimeout(timeout) => baseline.delivery_timeout = Some(timeout),
             Parameter::SubscriptionFilter(filter) => {
-                (baseline.start_location, baseline.end_group) = filter_range(filter);
+                (baseline.start_location, baseline.end_group_plus_one) = filter_range(filter);
                 updated_filter = Some(filter);
             }
             Parameter::NewGroupRequest(group) => baseline.new_group_request = Some(group),
@@ -265,7 +266,7 @@ mod tests {
                 object_id: 1
             }
         );
-        assert_eq!(update.end_group, 0);
+        assert_eq!(update.end_group_plus_one, 0);
         assert_eq!(updated_filter, Some(filter));
     }
 
@@ -298,7 +299,7 @@ mod tests {
                 object_id: 1
             }
         );
-        assert_eq!(update.end_group, 8);
+        assert_eq!(update.end_group_plus_one, 8);
     }
 
     #[test]
@@ -325,7 +326,7 @@ mod tests {
 
         // Assert: the last group plus 1 does not fit in a u64, and an open end holds the same groups
         assert_eq!(update.start_location, start);
-        assert_eq!(update.end_group, 0);
+        assert_eq!(update.end_group_plus_one, 0);
     }
 
     mod properties {
@@ -359,7 +360,8 @@ mod tests {
         }
 
         fn unsendable(update: &SubscribeUpdate) -> bool {
-            update.end_group != 0 && update.end_group - 1 < update.start_location.group_id
+            update.end_group_plus_one != 0
+                && update.end_group_plus_one - 1 < update.start_location.group_id
         }
 
         fn filter_holds(filter: &FilterType, group: u64) -> bool {
@@ -375,7 +377,7 @@ mod tests {
 
         fn update_holds(update: &SubscribeUpdate, group: u64) -> bool {
             group >= update.start_location.group_id
-                && (update.end_group == 0 || group < update.end_group)
+                && (update.end_group_plus_one == 0 || group < update.end_group_plus_one)
         }
 
         proptest! {

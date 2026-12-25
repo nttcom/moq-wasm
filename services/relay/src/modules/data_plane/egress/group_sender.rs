@@ -1941,7 +1941,7 @@ mod tests {
         // Act: the update comes once the stream is held
         let (sent, ()) = tokio::join!(send_stream_of_group_0(&cache, control_receiver), async {
             tokio::task::yield_now().await;
-            control_sender.send_modify(|control| control.end_group = Some(0));
+            control_sender.send_modify(|control| control.end_group_exclusive = Some(0));
         });
 
         // Assert

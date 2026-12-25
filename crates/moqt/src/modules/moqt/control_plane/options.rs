@@ -48,7 +48,8 @@ impl Default for FetchOption {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct SubscribeUpdateOption {
     pub(crate) start_location: Location,
-    pub(crate) end_group: u64,
+    /// 0 means open-ended.
+    pub(crate) end_group_plus_one: u64,
     pub(crate) subscriber_priority: u8,
     pub(crate) forward: bool,
 }

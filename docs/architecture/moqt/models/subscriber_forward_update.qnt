@@ -28,7 +28,7 @@
 // updates can leave `last_update`, the carried option, and the last update
 // written on each connection disagreeing; a later update then repeats fields
 // the peer did not last receive. Turning off the carried-filter guard
-// (`end_group > 0`) fails `carriedFilterConsistent`.
+// (`end_group_plus_one > 0`) fails `carriedFilterConsistent`.
 //
 // Simplification: the original start location is the constant 0 in
 // `INITIAL_OPTION`, while Rust derives it from `content_exists().largest()`.
@@ -532,7 +532,7 @@ module subscriber_forward_update {
     not(quiescent) or s.subscriptionEnded or
     s.conns.forall(c => s.connConfig.get(c) == desiredConfig(s))
 
-  // Follows `end_group > 0` updates: at rest the carried filter's end matches
+  // Follows `end_group_plus_one > 0` updates: at rest the carried filter's end matches
   // the effective end group and an open subscription leaves no stale range.
   val carriedFilterConsistent: bool =
     not(quiescent) or not(s.carried.present) or

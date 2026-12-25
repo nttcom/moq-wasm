@@ -33,7 +33,7 @@ impl Subscriber {
             .before(UpdateStep::Computed(UpdateOption {
                 forward: option.forward,
                 priority: option.subscriber_priority,
-                end_group: option.end_group,
+                end_group_plus_one: option.end_group_plus_one,
                 start: option.start_location.group_id,
             }))
             .await;
@@ -51,7 +51,7 @@ impl Subscriber {
                 };
                 carried.option.forward = option.forward;
                 carried.option.subscriber_priority = option.subscriber_priority;
-                if let Some(end_group) = option.end_group.checked_sub(1) {
+                if let Some(end_group) = option.end_group_plus_one.checked_sub(1) {
                     carried.option.filter_type = FilterType::AbsoluteRange {
                         location: option.start_location,
                         end_group,
@@ -85,7 +85,7 @@ impl Subscriber {
                 request_id: reservation.request_id().get(),
                 subscription_request_id: subscription_request_id.get(),
                 start_location: start_on(&connection),
-                end_group: option.end_group,
+                end_group_plus_one: option.end_group_plus_one,
                 subscriber_priority: option.subscriber_priority,
                 forward: option.forward,
                 authorization_tokens: vec![],
@@ -192,7 +192,7 @@ impl Subscriber {
         group_id: u64,
     ) -> anyhow::Result<()> {
         self.repeat(subscription, |current| SubscribeUpdateOption {
-            end_group: group_id,
+            end_group_plus_one: group_id,
             ..current
         })
         .await
@@ -243,7 +243,7 @@ fn repeated_update(
     let filter_type = subscription.filter_type();
     SubscribeUpdateOption {
         start_location: filter_type.start_location(largest).unwrap_or(Location::MAX),
-        end_group: filter_type.update_end_group(),
+        end_group_plus_one: filter_type.end_group_plus_one(),
         subscriber_priority: subscription.subscriber_priority(),
         forward: subscription.forward(),
     }

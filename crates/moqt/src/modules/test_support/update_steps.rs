@@ -10,7 +10,7 @@ use super::task_steps::TaskSteps;
 pub(crate) struct UpdateOption {
     pub(crate) forward: bool,
     pub(crate) priority: u8,
-    pub(crate) end_group: u64,
+    pub(crate) end_group_plus_one: u64,
     pub(crate) start: u64,
 }
 

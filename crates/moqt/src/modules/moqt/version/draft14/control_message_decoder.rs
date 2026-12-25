@@ -259,7 +259,7 @@ mod tests {
                 group_id: 10,
                 object_id: 0,
             },
-            end_group: 20,
+            end_group_plus_one: 20,
             subscriber_priority: 0,
             forward: true,
             authorization_tokens: vec![],

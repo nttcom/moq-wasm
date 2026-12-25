@@ -204,7 +204,7 @@ prop_compose! {
         request_id in varint(),
         subscription_request_id in varint(),
         start_location in location(draft14_integer),
-        end_group in varint(),
+        end_group_plus_one in varint(),
         subscriber_priority in any::<u8>(),
         forward in any::<bool>(),
         authorization_tokens in authorization_tokens(draft14_integer),
@@ -214,7 +214,7 @@ prop_compose! {
             request_id,
             subscription_request_id,
             start_location,
-            end_group,
+            end_group_plus_one,
             subscriber_priority,
             forward,
             authorization_tokens,
@@ -337,11 +337,11 @@ pub(crate) fn draft18_subscribe_update() -> impl Strategy<Value = SubscribeUpdat
                     Just(start.wrapping_add(2)),
                     vi64(),
                 ]
-                .prop_map(move |end_group| SubscribeUpdate {
+                .prop_map(move |end_group_plus_one| SubscribeUpdate {
                     request_id,
                     subscription_request_id,
                     start_location,
-                    end_group,
+                    end_group_plus_one,
                     subscriber_priority,
                     forward,
                     authorization_tokens: authorization_tokens.clone(),

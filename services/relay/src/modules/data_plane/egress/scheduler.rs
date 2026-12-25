@@ -256,13 +256,16 @@ impl EgressScheduler {
     }
 
     fn range_ended(&self, position: &SchedulePosition, control: &DeliveryControl) -> bool {
-        let Some(end_group) = control.end_group else {
+        let Some(end_group_exclusive) = control.end_group_exclusive else {
             return false;
         };
         position
             .start
-            .is_none_or(|start| start.group_id >= end_group)
-            || !self.cache.groups_at_or_after(end_group).is_empty()
+            .is_none_or(|start| start.group_id >= end_group_exclusive)
+            || !self
+                .cache
+                .groups_at_or_after(end_group_exclusive)
+                .is_empty()
     }
 
     /// The Start Location is a lower bound (§9.7), not a group that has to
