@@ -108,8 +108,8 @@ mod tests {
                 FetchAnswer, MockFetchHandler, MockPublishHandler, MockPublishNamespaceHandler,
                 MockSubscribeHandler, RecordedControlMessages, SentPublish,
                 add_recorded_relay_session, mock_new_session, recorded_session_answering_fetch,
-                recorded_session_answering_subscribe, recorded_session_holding_publish_namespace,
-                wait_until,
+                recorded_session_answering_subscribe, recorded_session_delaying_publish_namespace,
+                recorded_session_holding_publish_namespace, wait_until,
             },
             running_session_workers::RunningSessionWorkers,
             stub_route_registry::StubRouteRegistry,
@@ -721,6 +721,42 @@ mod tests {
             .await
             .expect("the SUBSCRIBE after the UNSUBSCRIBE should be answered");
         assert_eq!(stuck.unsubscribed_request_ids().len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_track_is_offered_after_the_namespace_announced_before_it() {
+        // Arrange: the subscriber's PUBLISH_NAMESPACE waits to be written
+        let workers = RunningSessionWorkers::start();
+        let unwritten = Arc::new(tokio::sync::Semaphore::new(0));
+        let (session, subscriber) = recorded_session_delaying_publish_namespace(unwritten.clone());
+        workers.repo.lock().await.add(NewSession {
+            session_id: 2,
+            session,
+            session_span: tracing::Span::none(),
+            peer: SessionPeer::Client,
+            verified_token: VerifiedToken::full_access(),
+        });
+        assert!(workers.namespaces.state().subscribe(
+            2,
+            &ns("ns"),
+            client_subscription(NamespaceInterest::NamespacesAndTracks)
+        ));
+        let publisher = workers.register_session(1).await;
+
+        // Act
+        publisher.send_event(publish_namespace("ns/a"));
+        publisher.send_event(MoqtSessionEvent::Publish(Box::new(
+            MockPublishHandler::new("ns/a", "track", 0),
+        )));
+
+        // Assert
+        let offered = || !subscriber.publishes().is_empty();
+        assert!(wait_until(offered).await.is_err());
+        unwritten.add_permits(1);
+        wait_until(offered)
+            .await
+            .expect("the track should be offered once the namespace is announced");
+        assert_eq!(subscriber.publish_namespaces(), ["ns/a"]);
     }
 
     #[tokio::test]

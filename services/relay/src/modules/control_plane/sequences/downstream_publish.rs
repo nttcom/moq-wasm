@@ -55,6 +55,10 @@ impl DownstreamPublish {
         offer: PublishOffer,
     ) -> anyhow::Result<()> {
         let track_key = forwarding.entry().track_key.clone();
+        // An announcement of the namespace still waiting for the subscriber
+        // goes first: behind the PUBLISH, it would have the subscriber send a
+        // SUBSCRIBE that the PUBLISH refuses.
+        ctx.namespaces.announced(subscriber_session_id).await;
         let sent = match ctx.directory.track_state(&track_key) {
             Some(upstream_track) => {
                 self.send_to(

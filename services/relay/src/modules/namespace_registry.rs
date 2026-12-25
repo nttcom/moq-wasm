@@ -102,6 +102,12 @@ impl NamespaceRegistry {
         delivered.await.unwrap_or(false)
     }
 
+    /// Returns once the announcements queued for the session so far are sent or
+    /// dropped.
+    pub(crate) async fn announced(&self, session_id: SessionId) {
+        self.announcements.flushed(session_id).await;
+    }
+
     #[cfg(test)]
     pub(crate) async fn flush_announcements(&self) {
         self.announcements.flushed_all().await;
