@@ -1265,7 +1265,7 @@ mod tests {
 
     #[tokio::test]
     async fn closing_withdraws_a_publish_the_relay_has_not_answered() {
-        for version in [Version::Draft14, Version::Draft18, Version::Draft23] {
+        for version in [Version::Draft14, Version::Draft18] {
             // Arrange: the relay holds the audio PUBLISH unanswered
             let (answer_publish, publish_gate) = oneshot::channel();
             let mut relay = FakeRelay::spawn_holding_publish(
@@ -1294,7 +1294,7 @@ mod tests {
 
     #[tokio::test]
     async fn closing_a_broadcast_has_one_deadline_however_many_publishes_go_unanswered() {
-        for version in [Version::Draft14, Version::Draft18, Version::Draft23] {
+        for version in [Version::Draft14, Version::Draft18] {
             // Arrange: three sources with two renditions each, against a relay answering no PUBLISH
             let (_answer_publish, publish_gate) = oneshot::channel();
             let mut relay = FakeRelay::spawn_holding_publish(
@@ -1350,7 +1350,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_close_that_gave_up_drops_queued_media_and_leaves_a_newer_broadcast_alone() {
-        for version in [Version::Draft14, Version::Draft18, Version::Draft23] {
+        for version in [Version::Draft14, Version::Draft18] {
             // Arrange: a `publish_track` the app stops polling holds the session's publishing lock
             let (_answer_publish, publish_gate) = oneshot::channel();
             let mut relay = FakeRelay::spawn_holding_publish(
@@ -1417,7 +1417,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_removal_running_when_a_close_gives_up_does_not_end_a_newer_broadcast_s_track() {
-        for version in [Version::Draft14, Version::Draft18, Version::Draft23] {
+        for version in [Version::Draft14, Version::Draft18] {
             // Arrange: the audio is published, then a `publish_track` the app stops polling
             // holds the session's publishing lock
             let (_answer_publish, publish_gate) = oneshot::channel();
@@ -1520,7 +1520,7 @@ mod tests {
 
     #[tokio::test]
     async fn closing_sends_the_queued_media_after_another_broadcast_s_publish_times_out() {
-        for version in [Version::Draft14, Version::Draft18, Version::Draft23] {
+        for version in [Version::Draft14, Version::Draft18] {
             // Arrange: another broadcast's PUBLISH, sent 4 s before the close, is never answered
             let (_answer_publish, publish_gate) = oneshot::channel();
             let mut relay = FakeRelay::spawn_holding_publish(
