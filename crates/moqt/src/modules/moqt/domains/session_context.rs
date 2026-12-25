@@ -1086,6 +1086,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_new_track_removes_only_the_ledgers_no_track_holds() {
+        // Arrange
+        let (client, _server) = connected_sessions("ledger-cleanup", super::Version::Draft18).await;
+        let context = client.subscriber().session;
+        let namespace = TrackNamespace::from(["ns"]);
+        let held = context.object_ledger(&namespace, &"held".into());
+        drop(context.object_ledger(&namespace, &"ended".into()));
+
+        // Act
+        let _added = context.object_ledger(&namespace, &"added".into());
+
+        // Assert
+        let found = context.object_ledger(&namespace, &"held".into());
+        assert!(Arc::ptr_eq(&held, &found));
+        assert_eq!(context.ledgers.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
     async fn concurrent_callers_get_distinct_request_ids() {
         for version in DRAFTS {
             // Arrange

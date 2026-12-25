@@ -70,3 +70,23 @@ pub(crate) fn server_receive_window(max_concurrent_bidi_streams: u32) -> u32 {
 
 /// Each open subgroup or fetch response holds one.
 pub(crate) const MAX_CONCURRENT_UNI_STREAMS: u32 = 1000;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+
+    const MIB: u32 = 1024 * 1024;
+
+    #[test]
+    fn only_an_endpoint_that_allows_more_requests_than_the_default_gets_the_inter_relay_limits() {
+        // Arrange
+        let client_facing = DEFAULT_MAX_CONCURRENT_BIDI_STREAMS;
+        let inter_relay = client_facing + 1;
+
+        // Act / Assert
+        assert_eq!(max_ledger_objects(client_facing), 1_000_000);
+        assert_eq!(max_ledger_objects(inter_relay), 8_000_000);
+        assert_eq!(server_receive_window(client_facing), 16 * MIB);
+        assert_eq!(server_receive_window(inter_relay), 128 * MIB);
+    }
+}

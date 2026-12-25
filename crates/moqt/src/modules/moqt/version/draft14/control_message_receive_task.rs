@@ -688,11 +688,11 @@ mod tests {
         // Arrange
         let (client, _server) = spawn_connected_native_sessions("publish-done-never-existed").await;
 
-        // Act
+        // Act: the first Request ID, which no request has used yet
         client
             .publisher()
             .publish_done(
-                &subscription(NEVER_USED_REQUEST_ID, 0),
+                &subscription(0, 0),
                 PublishDoneCode::TrackEnded,
                 0,
                 String::new(),
