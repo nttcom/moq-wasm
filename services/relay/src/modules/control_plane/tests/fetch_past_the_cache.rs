@@ -8,19 +8,25 @@ use crate::modules::{
     auth::verified_token::VerifiedToken,
     control_plane::{relay_context::RelayContext, sequences::fetch::Fetch},
     data_plane::cache::{store::TrackCacheStore, subgroup_key::SubgroupKey},
-    directory::{InMemoryLocalPubSubDirectory, track::SubscriptionInitiator},
+    directory::{
+        InMemoryLocalPubSubDirectory,
+        track::{ProducerState, SubscriptionInitiator},
+    },
     domain::{session_id::SessionId, session_peer::SessionPeer},
     namespace_registry::NamespaceRegistry,
     session::running_fetches::RunningFetches,
     test_support::{
-        directory_fixtures::{standalone_fetch_params, table_with_upstream, track_key},
+        directory_fixtures::{
+            PUBLISHER_SESSION, active_upstream, producer_with, standalone_fetch_params,
+            table_with_upstream, track_key,
+        },
         mock_session::{
             FetchAnswer, MockFetchHandler, MockUpstreamSession, RecordedControlMessages,
             mock_session_answering_fetch, session_repository_with_sessions, wait_until,
         },
         ns,
         relay_harness::fixtures::{
-            cached_object::{insert_closed_group, open_group},
+            cached_object::{insert_aborted_group, insert_closed_group, open_group},
             location,
         },
     },
@@ -44,6 +50,18 @@ async fn fetch(
     directory: Arc<InMemoryLocalPubSubDirectory>,
     answer: Option<FetchAnswer>,
     end: moqt::object::Location,
+) -> (Vec<moqt::object::Location>, Vec<RequestErrorCode>) {
+    fetch_while(cache_store, directory, answer, end, || {}).await
+}
+
+/// `fetch`, running `meanwhile` after the FETCH arrived and before any
+/// publisher is asked.
+async fn fetch_while(
+    cache_store: Arc<TrackCacheStore>,
+    directory: Arc<InMemoryLocalPubSubDirectory>,
+    answer: Option<FetchAnswer>,
+    end: moqt::object::Location,
+    meanwhile: impl FnOnce(),
 ) -> (Vec<moqt::object::Location>, Vec<RequestErrorCode>) {
     const SUBSCRIBER: SessionId = 2;
     const PUBLISHER: SessionId = 5;
@@ -76,6 +94,7 @@ async fn fetch(
             &Arc::new(RunningFetches::default()),
         )
         .await;
+    meanwhile();
     wait_until(|| !oks.lock().unwrap().is_empty() || !errors.lock().unwrap().is_empty())
         .await
         .expect("the FETCH should be answered");
@@ -174,6 +193,74 @@ async fn a_fetch_past_the_cache_the_publisher_fails_to_answer_is_an_error() {
         fetch_past_the_cache(Some(FetchAnswer::Refuse(RequestErrorCode::InternalError))).await;
 
     // Assert: draft-14 §9.16.3
+    assert!(oks.is_empty(), "{oks:?}");
+    assert_eq!(errors, vec![RequestErrorCode::InternalError]);
+}
+
+#[tokio::test]
+async fn a_largest_object_forgotten_while_the_publisher_is_asked_still_bounds_the_fetch() {
+    // Arrange: a publisher reported (0, 9), and the cache holds 0 and 1
+    let cache_store = Arc::new(TrackCacheStore::new());
+    let cache = cache_store.get_or_create(&track_key());
+    insert_aborted_group(&cache, 0, &[0, 1]);
+    cache.note_largest(location(0, 9));
+    let answer = FetchAnswer::Refuse(RequestErrorCode::NotSupported);
+
+    // Act: the track loses its publishers
+    let directory = Arc::new(InMemoryLocalPubSubDirectory::new());
+    let (oks, errors) = fetch_while(
+        cache_store,
+        directory,
+        Some(answer),
+        location(0, 10),
+        || cache.publisher_left(),
+    )
+    .await;
+
+    // Assert
+    assert!(oks.is_empty(), "{oks:?}");
+    assert_eq!(errors, vec![RequestErrorCode::NotSupported]);
+}
+
+#[tokio::test]
+async fn a_track_resumed_while_a_failing_publisher_is_asked_may_still_be_behind() {
+    // Arrange: the publisher is paused when the FETCH arrives
+    let cache_store = Arc::new(TrackCacheStore::new());
+    insert_aborted_group(&cache_store.get_or_create(&track_key()), 0, &[0, 1]);
+    let directory = Arc::new(InMemoryLocalPubSubDirectory::new());
+    directory.register_upstream_subscription(
+        track_key(),
+        PUBLISHER_SESSION,
+        producer_with(ProducerState {
+            on_demand: true,
+            ..active_upstream(SubscriptionInitiator::Publisher)
+        }),
+    );
+    let answer = FetchAnswer::Refuse(RequestErrorCode::InternalError);
+
+    // Act: another viewer resumes it, and the answer has no Largest Object
+    let (oks, errors) = fetch_while(
+        cache_store,
+        directory.clone(),
+        Some(answer),
+        location(0, 3),
+        || {
+            let _demand = directory.demand_resume(&track_key(), SessionPeer::Client);
+            let (_, resume) = directory
+                .take_upstream_forward_update(&track_key(), PUBLISHER_SESSION)
+                .unwrap();
+            directory.resumed(&track_key(), PUBLISHER_SESSION, &resume.unwrap());
+            assert!(
+                directory
+                    .track_state(&track_key())
+                    .unwrap()
+                    .receives_the_track
+            );
+        },
+    )
+    .await;
+
+    // Assert
     assert!(oks.is_empty(), "{oks:?}");
     assert_eq!(errors, vec![RequestErrorCode::InternalError]);
 }

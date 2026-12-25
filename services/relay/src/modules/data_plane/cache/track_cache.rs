@@ -745,9 +745,10 @@ impl From<TrackMalformed> for FetchInterrupted {
 /// What the caller of a FETCH knows of the track besides its cache.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct FetchContext {
-    /// For a Joining FETCH, the Largest Object the joined subscription was
-    /// told (draft-14 §9.16.2).
-    pub(crate) told: Option<moqt::object::Location>,
+    /// An object the relay knew to exist when the FETCH arrived: the Largest
+    /// Object known then and, for a Joining FETCH, the one the joined
+    /// subscription was told (draft-14 §9.16.2).
+    pub(crate) known_largest: Option<moqt::object::Location>,
     /// No publisher sends the track to the relay now, so it may hold objects
     /// past every location known here (draft-14 §9.17).
     pub(crate) may_be_behind: bool,
@@ -849,7 +850,7 @@ impl TrackCache {
         end: moqt::object::Location,
         context: FetchContext,
     ) -> Result<moqt::object::Location, FetchRangeError> {
-        let largest = ledger.largest_known().max(context.told);
+        let largest = ledger.largest_known().max(context.known_largest);
         let end_location = resolve_fetch_range(start, end, largest)?;
         let whole_group = location(end.group_id, 0);
         if end == whole_group
@@ -2200,7 +2201,7 @@ mod fetch_tests {
 
     fn reported_by_publishers(largest: moqt::object::Location) -> FetchContext {
         FetchContext {
-            told: Some(largest),
+            known_largest: Some(largest),
             ..FetchContext::default()
         }
     }
@@ -2302,7 +2303,7 @@ mod fetch_tests {
                 cache.note_largest(location(0, object_id));
             }
             let elsewhere = FetchContext {
-                told: reported.map(|object_id| location(0, object_id)),
+                known_largest: reported.map(|object_id| location(0, object_id)),
                 may_be_behind,
             };
 

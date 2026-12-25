@@ -58,13 +58,9 @@ impl FetchTarget {
     /// The end of the part of the range the relay knows to hold objects, or
     /// `None` when it knows of no object at or past the start.
     fn known_end(&self, cache_store: &TrackCacheStore) -> Option<LocationCursor> {
-        let largest = cache_store
-            .get(&self.track_key)
-            .and_then(|cache| cache.largest_known())
-            .max(self.context.told)?;
-        let known_end =
-            LocationCursor::after(largest).min(LocationCursor::fetch_end(self.end_location));
-        (LocationCursor::At(self.start_location) < known_end).then_some(known_end)
+        let largest = super::subscribe::largest_known(cache_store, &self.track_key)
+            .max(self.context.known_largest)?;
+        Some(LocationCursor::after(largest).min(LocationCursor::fetch_end(self.end_location)))
     }
 }
 
@@ -174,6 +170,20 @@ struct Refusals {
 }
 
 impl Refusals {
+    /// Asks one publisher and notes why its answer does not serve the FETCH.
+    async fn ask(
+        &mut self,
+        forwarder: &ControlMessageForwarder,
+        publisher_session_id: SessionId,
+        target: &FetchTarget,
+        known_end: Option<LocationCursor>,
+    ) -> Result<Option<PreparedUpstreamFetch>, NoUpstreamFetch> {
+        match Fetch::ask(forwarder, publisher_session_id, target, known_end).await {
+            Ok(prepared) => Ok(Some(prepared)),
+            Err(unserved) => self.note(publisher_session_id, unserved).map(|()| None),
+        }
+    }
+
     /// `Err` when the track is malformed and no other publisher is tried.
     fn note(
         &mut self,
@@ -380,9 +390,11 @@ impl Fetch {
         let known_end = target.known_end(&ctx.cache_store);
         for publisher_session_id in Self::subscribed_publishers(table, requester, target) {
             tried.push(publisher_session_id);
-            match Self::ask(forwarder, publisher_session_id, target, known_end).await {
-                Ok(prepared) => return Ok(prepared),
-                Err(unserved) => refusals.note(publisher_session_id, unserved)?,
+            if let Some(prepared) = refusals
+                .ask(forwarder, publisher_session_id, target, known_end)
+                .await?
+            {
+                return Ok(prepared);
             }
         }
         for resolved in upstream_publisher_resolver
@@ -399,9 +411,11 @@ impl Fetch {
                 continue;
             }
             tried.push(publisher_session_id);
-            match Self::ask(forwarder, publisher_session_id, target, known_end).await {
-                Ok(prepared) => return Ok(prepared),
-                Err(unserved) => refusals.note(publisher_session_id, unserved)?,
+            if let Some(prepared) = refusals
+                .ask(forwarder, publisher_session_id, target, known_end)
+                .await?
+            {
+                return Ok(prepared);
             }
         }
 
@@ -454,9 +468,7 @@ impl Fetch {
                     .producers
                     .into_iter()
                     .rev()
-                    .filter(|(_, producer)| {
-                        requester == SessionPeer::Client || producer.peer == SessionPeer::Client
-                    })
+                    .filter(|(_, producer)| producer.peer.serves(requester))
                     .map(|(publisher_session_id, _)| publisher_session_id)
                     .collect()
             })
@@ -529,7 +541,7 @@ impl Fetch {
         table: &InMemoryLocalPubSubDirectory,
         cache_store: &TrackCacheStore,
     ) -> Result<(FetchTarget, FetchSource), FetchError> {
-        let target = self.resolve_fetch_target(session_id, handler, table)?;
+        let target = self.resolve_fetch_target(session_id, handler, table, cache_store)?;
         if super::subscribe::is_latched_malformed(cache_store, &target.track_key) {
             return Err(FetchError::MalformedTrack);
         }
@@ -542,6 +554,7 @@ impl Fetch {
         session_id: SessionId,
         handler: &dyn FetchHandler,
         table: &InMemoryLocalPubSubDirectory,
+        cache_store: &TrackCacheStore,
     ) -> Result<FetchTarget, FetchError> {
         match handler.fetch_params() {
             FetchParams::Standalone {
@@ -551,7 +564,7 @@ impl Fetch {
                 end_location,
             } => {
                 let track_key = TrackKey::new(track_namespace, track_name);
-                let context = Self::fetch_context(table, &track_key, None);
+                let context = Self::fetch_context(table, cache_store, &track_key, None);
                 Ok(FetchTarget {
                     track_key,
                     start_location,
@@ -568,6 +581,7 @@ impl Fetch {
                 JoiningStart::Relative(joining_start),
                 handler,
                 table,
+                cache_store,
             ),
             FetchParams::AbsoluteJoining {
                 joining_request_id,
@@ -578,21 +592,31 @@ impl Fetch {
                 JoiningStart::Absolute(joining_start),
                 handler,
                 table,
+                cache_store,
             ),
         }
     }
 
+    /// What is known as the FETCH arrives. `told` is the Largest Object the
+    /// joined subscription of a Joining FETCH was told.
     fn fetch_context(
         table: &InMemoryLocalPubSubDirectory,
+        cache_store: &TrackCacheStore,
         track_key: &TrackKey,
         told: Option<moqt::object::Location>,
     ) -> FetchContext {
         FetchContext {
-            told,
-            may_be_behind: !table
-                .track_state(track_key)
-                .is_some_and(|track| track.receives_the_track),
+            // Kept: the track may lose its publishers, and so its Largest
+            // Object, while they are asked.
+            known_largest: told.max(super::subscribe::largest_known(cache_store, track_key)),
+            may_be_behind: Self::may_be_behind(table, track_key),
         }
+    }
+
+    fn may_be_behind(table: &InMemoryLocalPubSubDirectory, track_key: &TrackKey) -> bool {
+        !table
+            .track_state(track_key)
+            .is_some_and(|track| track.receives_the_track)
     }
 
     fn resolve_fetch_source(
@@ -635,26 +659,21 @@ impl Fetch {
 
     /// What the cache serves once no publisher gave the range, as it holds it
     /// now. A publisher that failed to answer may hold more of a track the
-    /// relay does not receive, so then only a range held whole is served.
+    /// relay did not receive all the while, so then only a range held whole
+    /// is served.
     fn serve_unfetched(
         target: &FetchTarget,
         refusals: &Refusals,
         ctx: &RelayContext,
     ) -> Option<CacheTarget> {
         let cache = ctx.cache_store.get(&target.track_key)?;
-        let receiving = !Self::fetch_context(&ctx.directory, &target.track_key, None).may_be_behind;
+        let may_be_behind =
+            target.context.may_be_behind || Self::may_be_behind(&ctx.directory, &target.track_key);
         let context = FetchContext {
-            may_be_behind: refusals.failed && !receiving,
+            may_be_behind: refusals.failed && may_be_behind,
             ..target.context
         };
-        let (start, end) = (target.start_location, target.end_location);
-        // With nothing being received, no gap is left to wait for.
-        let resolution = if receiving {
-            cache.resolve_unfetched_range(start, end, context)
-        } else {
-            cache.resolve_fetch_range(start, end, context)
-        };
-        match resolution {
+        match cache.resolve_unfetched_range(target.start_location, target.end_location, context) {
             FetchRangeResolution::Serve { end_location } => Some(CacheTarget {
                 cache,
                 end_location,
@@ -689,6 +708,7 @@ impl Fetch {
         joining_start: JoiningStart,
         handler: &dyn FetchHandler,
         table: &InMemoryLocalPubSubDirectory,
+        cache_store: &TrackCacheStore,
     ) -> Result<FetchTarget, FetchError> {
         let rejected = |error: JoiningFetchError| {
             if error == JoiningFetchError::NothingPublished {
@@ -732,6 +752,7 @@ impl Fetch {
 
         let context = Self::fetch_context(
             table,
+            cache_store,
             &downstream_sub.track_key,
             downstream_sub.joining_location,
         );
@@ -1059,6 +1080,7 @@ mod tests {
                     location(1, 0),
                 )),
                 &table,
+                &TrackCacheStore::new(),
             )
             .unwrap();
 
@@ -1110,6 +1132,7 @@ mod tests {
                     location(1, 0),
                 )),
                 &table,
+                &TrackCacheStore::new(),
             )
             .unwrap();
 
@@ -1168,6 +1191,7 @@ mod tests {
                     location(1, 0),
                 )),
                 &table,
+                &TrackCacheStore::new(),
             )
             .unwrap();
 
@@ -1386,7 +1410,7 @@ mod tests {
             start_location: location(0, 0),
             end_location: location(1, 0),
             context: FetchContext {
-                told: Some(location(0, 5)),
+                known_largest: Some(location(0, 5)),
                 may_be_behind: false,
             },
         };
@@ -1876,6 +1900,7 @@ mod tests {
             1,
             &MockFetchHandler::fetching(relative_joining_fetch_params(999)),
             &table,
+            &TrackCacheStore::new(),
         );
 
         // Assert
@@ -1903,6 +1928,7 @@ mod tests {
             2,
             &MockFetchHandler::fetching(relative_joining_fetch_params(100)),
             &table,
+            &TrackCacheStore::new(),
         );
 
         // Assert
@@ -1954,7 +1980,12 @@ mod tests {
         );
 
         // Act
-        let result = Fetch.resolve_fetch_target(2, &draft18_joining_fetch(), &table);
+        let result = Fetch.resolve_fetch_target(
+            2,
+            &draft18_joining_fetch(),
+            &table,
+            &TrackCacheStore::new(),
+        );
 
         // Assert: draft-18 §10.12.2
         let Err(error) = result else {
@@ -1979,7 +2010,7 @@ mod tests {
 
         // Act
         let target = Fetch
-            .resolve_fetch_target(2, &draft18_joining_fetch(), &table)
+            .resolve_fetch_target(2, &draft18_joining_fetch(), &table, &TrackCacheStore::new())
             .unwrap();
 
         // Assert
@@ -1993,7 +2024,12 @@ mod tests {
         register_joined(&table, downstream_subscription(key, None), false);
 
         // Act
-        let result = Fetch.resolve_fetch_target(2, &draft18_joining_fetch(), &table);
+        let result = Fetch.resolve_fetch_target(
+            2,
+            &draft18_joining_fetch(),
+            &table,
+            &TrackCacheStore::new(),
+        );
 
         // Assert
         assert!(
@@ -2092,6 +2128,7 @@ mod tests {
                 2,
                 &MockFetchHandler::fetching(relative_joining_fetch_params(100)),
                 &table,
+                &TrackCacheStore::new(),
             )
             .unwrap();
 
