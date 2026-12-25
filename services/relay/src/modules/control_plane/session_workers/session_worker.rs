@@ -274,6 +274,8 @@ impl SessionWorker {
                     &self.ctx,
                     session_id,
                     &track_key,
+                    // A SUBSCRIBE's own fill runs under its Request ID.
+                    fill.request_id,
                     fill,
                     &self.running_fetches,
                 )
@@ -306,6 +308,7 @@ impl SessionWorker {
                     request_id,
                 );
                 link_span(&event_span, &self.session_span);
+                self.running_fetches.cancel_fills_of(request_id);
                 Unsubscribe {}
                     .handle(&self.ctx, session_id, request_id, None)
                     .instrument(event_span)
@@ -437,8 +440,8 @@ impl SessionWorker {
                 self.settle_subscribe(step, event_span, Vec::new()).await;
             }
             MoqtSessionEvent::Unsubscribe { request_id } => {
-                // A fill of the SUBSCRIBE runs under its Request ID.
-                self.running_fetches.cancel(request_id);
+                // draft-23 §3.4.1: a cancelled subscription resets its fills.
+                self.running_fetches.cancel_fills_of(request_id);
                 match self.pending_subscribes.take(request_id) {
                     Some(Pending {
                         subscribe,
@@ -573,6 +576,7 @@ impl SessionWorker {
                 ctx,
                 session_id,
                 track_key,
+                handler.subscription_request_id(),
                 requested_fill.clone(),
                 &self.running_fetches,
             )
@@ -596,6 +600,8 @@ impl SessionWorker {
                 }
             }
             UpdateVerdict::EndSubscription(end) => {
+                self.running_fetches
+                    .cancel_fills_of(handler.subscription_request_id());
                 Unsubscribe {}
                     .handle(
                         ctx,

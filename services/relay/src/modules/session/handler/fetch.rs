@@ -11,6 +11,10 @@ use crate::logging::mark_current_span_failed;
 pub(crate) trait FetchHandler: 'static + Send + Sync {
     fn trace_context(&self) -> Option<&moqt::TraceContext>;
     fn request_id(&self) -> u64;
+    /// For a fill, the Request ID of the subscription it was asked on.
+    fn fill_of(&self) -> Option<u64> {
+        None
+    }
     fn group_order(&self) -> moqt::object::GroupOrder;
     fn fetch_params(&self) -> moqt::fetch::FetchParams;
     fn fill_timeout(&self) -> Option<std::time::Duration>;

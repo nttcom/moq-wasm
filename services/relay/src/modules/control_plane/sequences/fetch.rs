@@ -365,7 +365,7 @@ impl Fetch {
             source => source,
         };
 
-        let running_fetch = running_fetches.register(request_id);
+        let running_fetch = running_fetches.register_fill(request_id, handler.fill_of());
         match source {
             FetchSource::Cache(source) => {
                 let cached = CachedFetch {
