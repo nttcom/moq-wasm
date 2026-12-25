@@ -97,26 +97,23 @@ struct UpdateAnswer {
 impl UpdateAnswer {
     /// Ends within moqt's response timeout.
     async fn learn_largest(mut self, answered: UpdateAnswered) {
-        match answered.await {
-            Ok(Some(largest)) => self.table.note_largest(
-                &self.track_key,
-                self.publisher_session_id,
-                self.request_id,
-                largest,
-            ),
-            Ok(None) => {}
-            Err(error) => tracing::warn!(
+        let largest = answered.await.unwrap_or_else(|error| {
+            tracing::warn!(
                 %error,
                 publisher_session_id = self.publisher_session_id,
                 track_namespace = %self.track_key.track_namespace,
                 track_name = %self.track_key.track_name,
                 "the publisher did not accept the Forward State update"
-            ),
-        }
-        if let Some(resume) = self.resume.take() {
-            self.table
-                .resumed(&self.track_key, self.publisher_session_id, &resume);
-        }
+            );
+            None
+        });
+        self.table.forward_update_answered(
+            &self.track_key,
+            self.publisher_session_id,
+            self.request_id,
+            largest,
+            self.resume.take().as_ref(),
+        );
     }
 }
 
