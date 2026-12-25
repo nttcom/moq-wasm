@@ -2398,6 +2398,89 @@ mod tests {
         connected_sessions_over(name, Version::Draft23, "moqt").await
     }
 
+    /// A client's PUBLISH that waits for the server's answer, and the handler
+    /// the server answers it with.
+    async fn draft23_pending_publish(
+        client: &crate::Session,
+        server: &crate::Session,
+    ) -> (
+        tokio::task::JoinHandle<Result<crate::Subscription, RequestFailure>>,
+        crate::publish::PublishHandler,
+    ) {
+        let publisher = client.publisher();
+        let publishing = tokio::spawn(async move {
+            publisher
+                .publish(
+                    TrackNamespace::from(["ns"]),
+                    "track".into(),
+                    PublishOption::default(),
+                )
+                .await
+        });
+        let SessionEvent::Publish(handler) = next_event(server).await else {
+            panic!("expected PUBLISH");
+        };
+        (publishing, handler)
+    }
+
+    #[tokio::test]
+    async fn draft23_publish_ok_with_nothing_to_change_takes_no_request_id() {
+        // Arrange: the server's next Request ID is held, as by a SUBSCRIBE of
+        // its own that waits for stream credit
+        let (client, server) = draft23_sessions("draft23-publish-ok-unchanged").await;
+        let (publishing, handler) = draft23_pending_publish(&client, &server).await;
+        let connection = server.subscriber().session.connection();
+        let _held = connection.control.reserve_request_id().await.unwrap();
+
+        // Act
+        let accepted = within(handler.ok(
+            128,
+            crate::modules::test_support::live_filter(Version::Draft23),
+            true,
+        ))
+        .await;
+
+        // Assert
+        accepted.unwrap();
+        within(publishing).await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn draft23_publish_ok_succeeds_when_the_track_ends_before_its_update() {
+        // Arrange: the held Request ID keeps the REQUEST_UPDATE after
+        // PUBLISH_OK unsent until the publisher has ended the track
+        let (client, server) = draft23_sessions("draft23-publish-ok-ended").await;
+        let (publishing, handler) = draft23_pending_publish(&client, &server).await;
+        let connection = server.subscriber().session.connection();
+        let held = connection.control.reserve_request_id().await.unwrap();
+        let ending = async {
+            let published = publishing.await.unwrap().unwrap();
+            client
+                .publisher()
+                .publish_done(&published, PublishDoneCode::TrackEnded, 0, String::new())
+                .await
+                .unwrap();
+            let channel = ControlChannel::of(&connection);
+            while channel
+                .requests()
+                .incoming
+                .contains_key(&handler.request_id)
+            {
+                tokio::task::yield_now().await;
+            }
+            drop(held);
+        };
+
+        // Act: LargestObject differs from the default, so an update follows
+        let (accepted, ()) = within(async {
+            tokio::join!(handler.ok(128, FilterType::LargestObject, true), ending)
+        })
+        .await;
+
+        // Assert
+        accepted.unwrap();
+    }
+
     /// Sends the draft-23 request `encode` builds on a stream of its own.
     async fn raw_draft23_request(
         requester: &crate::Session,

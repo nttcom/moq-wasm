@@ -53,6 +53,8 @@ impl ControlChannel {
 
     /// draft-23 has no subscription parameters in PUBLISH_OK: the ones that
     /// differ from the PUBLISH and the defaults follow in a REQUEST_UPDATE.
+    /// Call it after writing PUBLISH_OK: a subscription that ended meanwhile
+    /// takes no update and is no failure.
     pub(super) async fn update_after_publish_ok(
         &self,
         publish_ok: &PublishOk,
@@ -64,21 +66,25 @@ impl ControlChannel {
             .map_or((true, Default::default()), |stream| {
                 (stream.terms.publish_forward, stream.terms.publish_settings)
             });
-        let credit = self.admit_update(publish_ok.request_id).await?;
-        let reservation = self.reserve_request_id().await;
-        let update = messages::encode_publish_ok_update(
-            reservation.request_id(),
-            publish_ok,
-            published_forward,
-            published,
-        )
-        .map_err(encode_error)?;
-        match update {
-            Some(message) => self
-                .send_request_update(credit, reservation, message)
+        let changes = messages::publish_ok_changes(publish_ok, published_forward, published);
+        // A Request ID and an update credit are only for an update to send.
+        if changes.is_empty() {
+            return Ok(());
+        }
+        let sent = async {
+            let credit = self.admit_update(publish_ok.request_id).await?;
+            let reservation = self.reserve_request_id().await;
+            let message = messages::encode_publish_ok_update(reservation.request_id(), &changes)
+                .map_err(encode_error)?;
+            self.send_request_update(credit, reservation, message)
                 .await
-                .map(drop),
-            None => Ok(()),
+                .map(drop)
+        }
+        .await;
+        match sent {
+            // The publisher ended the subscription.
+            Err(TransportSendError::ClosedStream | TransportSendError::Stopped { .. }) => Ok(()),
+            sent => sent,
         }
     }
 

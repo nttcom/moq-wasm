@@ -965,6 +965,7 @@ mod tests {
                         messages::{
                             Message, RequestErrorMessage, encode_publish_ok_update,
                             encode_range_filter_update, encode_subscribe, encode_subscribe_tracks,
+                            publish_ok_changes,
                         },
                     },
                 },
@@ -1614,9 +1615,8 @@ mod tests {
             new_group_request: None,
         };
         let update_id = connection.control.take_request_id().await;
-        let message = encode_publish_ok_update(update_id, &unpause, false, Default::default())
-            .unwrap()
-            .expect("PAUSED differs");
+        let changes = publish_ok_changes(&unpause, false, Default::default());
+        let message = encode_publish_ok_update(update_id, &changes).unwrap();
         sender.send(&message).await.unwrap();
         within(answers.receive()).await.unwrap();
         let stale = PublishOption {
