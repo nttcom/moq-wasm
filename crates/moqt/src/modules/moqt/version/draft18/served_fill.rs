@@ -209,23 +209,7 @@ pub(super) struct ServedFill {
 impl ControlChannel {
     /// `false` when the subscription already has `MAX_OPEN_FILLS`.
     pub(super) fn admit_fill(&self, request_id: RequestId, subscription_id: RequestId) -> bool {
-        let mut requests = self.requests();
-        let open = requests
-            .fills
-            .values()
-            .filter(|fill| fill.subscription_id == subscription_id)
-            .count();
-        if open >= MAX_OPEN_FILLS {
-            return false;
-        }
-        requests.fills.insert(
-            request_id,
-            ServedFill {
-                subscription_id,
-                response: None,
-            },
-        );
-        true
+        self.requests().admit_fill(request_id, subscription_id)
     }
 
     /// The fill `request`, carried by `update`, asks for; none while the
@@ -241,20 +225,26 @@ impl ControlChannel {
         if let Some(filter) = filter {
             defaults.filter = filter;
         }
-        // An ending subscription takes no new fill.
-        let ending = self
-            .requests()
-            .stream_mut(update.subscription_request_id)
-            .is_some_and(|stream| stream.ending);
-        let Some(request) = request.filter(|_| update.forward && !ending) else {
+        let Some(request) = request.filter(|_| update.forward) else {
             return Ok(None);
         };
         let ranges = request.range_filters(range_filters).range_count();
-        if ranges as u64 > self.max_filter_ranges() {
-            return Err((RequestErrorCode::InvalidFilter, TOO_MANY_FILTER_RANGES));
-        }
-        if !self.admit_fill(update.request_id, update.subscription_request_id) {
-            return Err((RequestErrorCode::ExcessiveLoad, "too many open fills"));
+        {
+            let mut requests = self.requests();
+            // An update can cross PUBLISH_DONE: a subscription that has ended,
+            // or ends once its fills have, takes no new fill.
+            if requests
+                .stream_mut(update.subscription_request_id)
+                .is_none_or(|stream| stream.ending)
+            {
+                return Ok(None);
+            }
+            if ranges as u64 > self.max_filter_ranges() {
+                return Err((RequestErrorCode::InvalidFilter, TOO_MANY_FILTER_RANGES));
+            }
+            if !requests.admit_fill(update.request_id, update.subscription_request_id) {
+                return Err((RequestErrorCode::ExcessiveLoad, "too many open fills"));
+            }
         }
         Ok(Some(defaults.pending(
             *request,
@@ -411,6 +401,25 @@ impl Requests {
             Some(stream) => Some(stream),
             None => self.outgoing.get_mut(&request_id),
         }
+    }
+
+    fn admit_fill(&mut self, request_id: RequestId, subscription_id: RequestId) -> bool {
+        let open = self
+            .fills
+            .values()
+            .filter(|fill| fill.subscription_id == subscription_id)
+            .count();
+        if open >= MAX_OPEN_FILLS {
+            return false;
+        }
+        self.fills.insert(
+            request_id,
+            ServedFill {
+                subscription_id,
+                response: None,
+            },
+        );
+        true
     }
 
     fn has_fills(&self, subscription_id: RequestId) -> bool {
