@@ -3,14 +3,14 @@ use std::{
     fmt,
     pin::Pin,
     sync::{Arc, Mutex},
-    task::{Context, Poll, ready},
+    task::{Context, Poll},
 };
 
 use async_trait::async_trait;
 use bytes::{Bytes, BytesMut};
 use futures::FutureExt;
 use serde_json::Value;
-use tokio::{io::ReadBuf, sync::Notify};
+use tokio::sync::Notify;
 use tokio_util::codec::Decoder;
 use tracing::Span;
 
@@ -49,12 +49,11 @@ use crate::{
         test_support::{
             CapturedTelemetry, SETTLED, capture_warnings, in_memory_transports,
             quint_replay::{Trace, action, boolean, int, map, nondet, set, tag, traces, var},
+            scripted_receive_stream::ScriptedReceiveStream,
             settle, within,
         },
         transport::{
-            read_error::ReadError,
             transport_connection::BoxedConnection,
-            transport_receive_stream::TransportReceiveStream,
             transport_send_stream::{TransportSendError, TransportSendStream},
         },
     },
@@ -269,40 +268,6 @@ impl TransportSendStream for ScriptedSendStream {
     }
 }
 
-/// The receive side of the control stream: the peer's messages as the
-/// driver hands them on, and its end when the driver drops the sender.
-struct ScriptedReceiveStream {
-    from_peer: tokio::sync::mpsc::UnboundedReceiver<Bytes>,
-    unread: Bytes,
-}
-
-impl fmt::Debug for ScriptedReceiveStream {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ScriptedReceiveStream")
-            .finish_non_exhaustive()
-    }
-}
-
-impl TransportReceiveStream for ScriptedReceiveStream {
-    fn poll_read<'a, 'b>(
-        &mut self,
-        cx: &mut Context<'a>,
-        buf: &mut ReadBuf<'b>,
-    ) -> Poll<Result<(), ReadError>> {
-        if self.unread.is_empty() {
-            match ready!(self.from_peer.poll_recv(cx)) {
-                Some(bytes) => self.unread = bytes,
-                None => return Poll::Ready(Ok(())),
-            }
-        }
-        let length = buf.remaining().min(self.unread.len());
-        buf.put_slice(&self.unread.split_to(length));
-        Poll::Ready(Ok(()))
-    }
-
-    fn stop(&mut self, _error_code: u64) {}
-}
-
 fn encoded(message_type: ControlMessageType, payload: anyhow::Result<BytesMut>) -> Bytes {
     crate::wire::encode_control_message(message_type, payload.unwrap())
         .unwrap()
@@ -416,10 +381,7 @@ impl Driver {
         );
         let (to_receive_task, from_peer) = tokio::sync::mpsc::unbounded_channel();
         let receive_stream = BiStreamReceiver::new(
-            Box::new(ScriptedReceiveStream {
-                from_peer,
-                unread: Bytes::new(),
-            }),
+            Box::new(ScriptedReceiveStream::new(from_peer)),
             ControlMessageDecoder,
         );
         let (event_sender, event_receiver) = session_events::channel();

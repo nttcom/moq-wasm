@@ -362,7 +362,7 @@ jobs:
         env:
           # Tag = hash of every input to the relay image. Keep the crate list in
           # sync with the path deps in `cargo tree -p relay`.
-          RELAY_IMAGE_TAG: ${{ hashFiles('services/relay/**', 'crates/moqt/**', 'crates/auth-token/**', 'crates/telemetry/**', 'crates/telemetry-otlp/**', '.github/workflows/relay-image.yml', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain', '.cargo/config.toml', '.dockerignore') }}
+          RELAY_IMAGE_TAG: ${{ hashFiles('services/relay/**', 'crates/moqt/**', 'crates/auth-token/**', 'crates/http-server/**', 'crates/telemetry/**', 'crates/telemetry-otlp/**', '.github/workflows/relay-image.yml', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain', '.cargo/config.toml', '.dockerignore') }}
         run: |
           set -euo pipefail
 

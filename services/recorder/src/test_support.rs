@@ -1392,7 +1392,7 @@ pub(crate) fn search_index(server: &FakeSearchServer) -> crate::search_index::Se
 }
 
 #[derive(Default)]
-struct LogFields(HashMap<&'static str, String>);
+pub(crate) struct LogFields(pub(crate) HashMap<&'static str, String>);
 
 impl tracing::field::Visit for LogFields {
     fn record_str(&mut self, field: &tracing::field::Field, value: &str) {

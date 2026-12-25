@@ -6,6 +6,7 @@ edition = "2024"
 [dependencies]
 moqt = { path = "../../crates/moqt", features = ["self-signed-cert"] }
 auth-token = { path = "../../crates/auth-token", features = ["vts-client"] }
+http-server = { path = "../../crates/http-server" }
 telemetry = { path = "../../crates/telemetry" }
 telemetry-otlp = { path = "../../crates/telemetry-otlp" }
 tokio = { workspace = true, features = ["full", "tracing"] }
