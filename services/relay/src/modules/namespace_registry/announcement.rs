@@ -35,10 +35,15 @@ pub(crate) enum AnnouncementKind {
 pub(crate) enum Delivery {
     /// PUBLISH_NAMESPACE on a namespace subscription of the session covering
     /// the namespace; moqt sends nothing when none does (draft-18 §10.18).
-    SubscribedNamespace,
-    PublishNamespace,
+    SubscribedNamespace(AnnouncementId),
+    PublishNamespace(AnnouncementId),
     PublishNamespaceDone,
 }
+
+/// Identifies one recorded announcement of a namespace to a session, so a
+/// late refusal forgets only the announcement it answers (draft-14 §6.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AnnouncementId(pub(super) u64);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Skipped {

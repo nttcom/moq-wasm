@@ -337,6 +337,7 @@ impl ControlMessageReceiveTask {
                 let unsubscribe_namespace_handler = UnsubscribeNamespaceHandler::new(
                     unsubscribe_namespace,
                     NamespaceInterest::NamespacesAndTracks,
+                    None,
                 );
                 DepacketizeResult::SessionEvent(SessionEvent::UnsubscribeNamespace(
                     unsubscribe_namespace_handler,

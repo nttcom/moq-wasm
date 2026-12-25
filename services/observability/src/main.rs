@@ -28,7 +28,7 @@ async fn main() -> anyhow::Result<()> {
         .map(|url| Arc::new(AppVerifier::new(url)));
     let client_telemetry = ClientTelemetry::new(verifier.clone(), config.otlp.clone());
     let listener = TcpListener::bind(("0.0.0.0", config.http_port)).await?;
-    let _api = ApiServer::run(
+    let api = ApiServer::run(
         listener,
         ApiState {
             clickhouse,
@@ -47,5 +47,6 @@ async fn main() -> anyhow::Result<()> {
 
     http_server::shutdown_signal().await?;
     tracing::info!("observability shutting down");
+    api.http.drain().await;
     Ok(())
 }

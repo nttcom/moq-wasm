@@ -1,24 +1,29 @@
-//! The recordings `recorder bot` makes: `recorder serve` creates each one, and
-//! ends it and starts its follow-up jobs when the bot finishes it.
+//! The recordings `recorder bot` makes: `recorder serve` creates each one,
+//! writes the state the bot reports, hands it a storage token for that
+//! recording alone, and ends it and starts its follow-up jobs when the bot
+//! finishes it.
 
 use std::{
-    collections::HashSet,
-    sync::{Arc, Mutex, MutexGuard},
+    collections::{HashMap, HashSet},
+    sync::{Arc, Mutex, MutexGuard, Weak},
     time::Duration,
 };
 
 use auth_token::{
     Access, AuthorizeError, SignedToken, VtsClient, key_digest, key_matches, random_hex,
 };
+use google_cloud::ObjectTokens;
 use hyper::HeaderMap;
 use serde::{Deserialize, Serialize};
-use tokio::sync::{OwnedRwLockWriteGuard, RwLock, oneshot};
+use tokio::sync::{OwnedMutexGuard, OwnedRwLockWriteGuard, RwLock, oneshot};
 use tracing::Instrument;
 
 use crate::{
     api_auth::{self, Viewer},
     follow_ups::FollowUps,
-    recording_api::{CreateRecording, CreatedRecording, FinishReport},
+    recording_api::{
+        CreateRecording, CreatedRecording, FinishReport, FinishRequest, StateReport, StorageToken,
+    },
     recordings::recording_id,
     room_state::{RecordingFormat, RecordingOptions, RoomRecord, RoomState},
     search_index::{SearchIndex, index_if_configured},
@@ -32,7 +37,7 @@ const RECORDING_KEY_LIFETIME: Duration = Duration::from_secs(3 * 60 * 60);
 /// The bot type whose token may create recordings.
 const BOT_TYPE: &str = "recorder";
 
-/// What `recorder serve` keeps of a bot's recording to accept its finish, in
+/// What `recorder serve` keeps of a bot's recording to accept its calls, in
 /// `state/<id>.key.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct BotAccess {
@@ -46,7 +51,11 @@ pub(crate) enum BotRejection {
     Token(AuthorizeError),
     /// An unknown recording, or a wrong or expired recording key.
     Key,
-    Invalid(String),
+    /// The recording has ended, so it takes no state and gets no token.
+    Ended,
+    /// The store is not `gs://`, so there is no token to hand out.
+    Unscoped,
+    Invalid(&'static str),
     Internal(anyhow::Error),
 }
 
@@ -61,8 +70,11 @@ pub(crate) struct BotRecordings {
     vts: Option<VtsClient>,
     follow_ups: FollowUps,
     search: Option<Arc<SearchIndex>>,
-    /// Held while a recording is ended, so that only one finish ends it.
-    ending: tokio::sync::Mutex<()>,
+    /// Where the bots' storage tokens come from, for a `gs://` store.
+    tokens: Option<ObjectTokens>,
+    /// A recording's lock is held while its record is read and written back,
+    /// so that only one finish ends it and no state write brings it back.
+    records: Mutex<HashMap<RecordingKey, Weak<tokio::sync::Mutex<()>>>>,
     /// Read by each finish until it has started its jobs.
     running: Arc<RwLock<()>>,
     /// Recordings being indexed for search.
@@ -75,13 +87,15 @@ impl BotRecordings {
         vts: Option<VtsClient>,
         follow_ups: FollowUps,
         search: Option<Arc<SearchIndex>>,
+        tokens: Option<ObjectTokens>,
     ) -> Self {
         Self {
             store,
             vts,
             follow_ups,
             search,
-            ending: tokio::sync::Mutex::default(),
+            tokens,
+            records: Mutex::default(),
             running: Arc::default(),
             indexing: Mutex::default(),
         }
@@ -97,11 +111,9 @@ impl BotRecordings {
         let viewer = api_auth::viewer(headers, self.vts.as_ref())
             .await
             .map_err(BotRejection::Token)?;
-        let request = request.ok_or_else(invalid_body)?;
+        let request = request.ok_or_else(invalid_request)?;
         let namespace_prefix = match viewer {
-            Viewer::Anyone => request
-                .namespace_prefix
-                .ok_or_else(|| invalid("namespace_prefix is required"))?,
+            Viewer::Anyone => request.namespace_prefix.ok_or_else(invalid_request)?,
             Viewer::Token(token) => {
                 bot_room(&token).ok_or(BotRejection::Token(AuthorizeError::Forbidden))?
             }
@@ -109,11 +121,18 @@ impl BotRecordings {
         let options =
             RecordingOptions::from_json(&request.options).map_err(BotRejection::Invalid)?;
         if options.composite && options.format != RecordingFormat::Mp4 {
-            return Err(invalid("composite requires mp4 format"));
+            return Err(BotRejection::Invalid("composite_requires_mp4"));
         }
         let id = recording_id();
-        let key = RecordingKey::in_room(&namespace_prefix, &id)
-            .ok_or_else(|| invalid("namespace_prefix names no app"))?;
+        let key = RecordingKey::in_room(&namespace_prefix, &id).ok_or_else(invalid_request)?;
+        if let Some(tokens) = &self.tokens {
+            tokens
+                .check(self.store.recording_dir(&key).as_ref())
+                .map_err(|error| {
+                    tracing::warn!(recording_id = %id, %error, "storage path refused");
+                    BotRejection::Invalid("unsupported_recording_directory")
+                })?;
+        }
         let record = RoomRecord {
             id: id.clone(),
             namespace_prefix,
@@ -137,6 +156,55 @@ impl BotRecordings {
         Ok(CreatedRecording {
             recording_id: id,
             recording_key,
+            record,
+        })
+    }
+
+    /// Writes the state and members the bot reports and the time of the write,
+    /// keeping the rest of the record. `body` is read only for a valid key. The
+    /// write runs on its own task, so that one whose caller gave up still ends
+    /// before a later finish.
+    pub(crate) async fn write_state(
+        self: &Arc<Self>,
+        key: Option<RecordingKey>,
+        recording_key: Option<&str>,
+        body: impl Future<Output = Option<StateReport>>,
+    ) -> Result<(), BotRejection> {
+        let key = self.check_key(key, recording_key).await?;
+        let report = body.await.ok_or_else(invalid_request)?;
+        if !report.state.is_active() {
+            return Err(invalid_request());
+        }
+        let this = Arc::clone(self);
+        let task = async move {
+            let _held = this.lock_record(&key).await;
+            let mut record = this.active_record(&key).await?;
+            record.state = report.state;
+            record.members = report.members;
+            record.updated_at_ms = now_ms();
+            Ok(this.store.write_state(&record).await?)
+        };
+        tokio::spawn(task.in_current_span())
+            .await
+            .map_err(|error| BotRejection::Internal(error.into()))?
+    }
+
+    /// A token for the objects of the recording's own directory, until the
+    /// recording ends. One handed out stays valid until it expires.
+    pub(crate) async fn storage_token(
+        &self,
+        key: Option<RecordingKey>,
+        recording_key: Option<&str>,
+    ) -> Result<StorageToken, BotRejection> {
+        let key = self.check_key(key, recording_key).await?;
+        let tokens = self.tokens.as_ref().ok_or(BotRejection::Unscoped)?;
+        self.active_record(&key).await?;
+        let token = tokens
+            .token(self.store.recording_dir(&key).as_ref())
+            .await?;
+        Ok(StorageToken {
+            access_token: token.value,
+            expires_at_ms: now_ms() + token.expires_in.as_millis() as u64,
         })
     }
 
@@ -148,28 +216,22 @@ impl BotRecordings {
         self: &Arc<Self>,
         key: Option<RecordingKey>,
         recording_key: Option<&str>,
-        report: Option<FinishReport>,
+        body: impl Future<Output = Option<FinishRequest>>,
     ) -> Result<(), BotRejection> {
-        // Checked before anything is locked or spawned for the caller.
-        let key = key.ok_or(BotRejection::Key)?;
-        self.store
-            .read_bot_access(&key)
-            .await?
-            .filter(|access| accepts(access, recording_key, now_ms()))
-            .ok_or(BotRejection::Key)?;
-        let report = report.ok_or_else(invalid_body)?;
+        let key = self.check_key(key, recording_key).await?;
+        let request = body.await.ok_or_else(invalid_request)?;
         let running = Arc::clone(&self.running).read_owned().await;
         let (answer, answered) = oneshot::channel();
         let this = Arc::clone(self);
-        let request = tracing::Span::current();
+        let span = tracing::Span::current();
         tokio::spawn(async move {
             let ended = async {
-                Ok::<_, BotRejection>(match this.end(&key, report).await? {
+                Ok::<_, BotRejection>(match this.end(&key, request).await? {
                     Some(record) => this.follow_ups.launch(&key, &record).await,
                     None => false,
                 })
             }
-            .instrument(request)
+            .instrument(span)
             .await;
             let index = matches!(ended, Ok(true)) && this.search.is_some();
             if index {
@@ -213,14 +275,14 @@ impl BotRecordings {
     async fn end(
         &self,
         key: &RecordingKey,
-        report: FinishReport,
+        request: FinishRequest,
     ) -> Result<Option<RoomRecord>, BotRejection> {
-        let _ending = self.ending.lock().await;
+        let _held = self.lock_record(key).await;
         let mut record = self.store.read_state(key).await?.ok_or(BotRejection::Key)?;
         if !record.state.is_active() {
             return Ok(None);
         }
-        record.state = match report {
+        record.state = match request.report {
             FinishReport::Finished => RoomState::Finished,
             FinishReport::Failed { error } => RoomState::Failed(error),
             FinishReport::Cancelled => {
@@ -228,18 +290,55 @@ impl BotRecordings {
                 return Ok(None);
             }
         };
+        if let Some(members) = request.members {
+            record.members = members;
+        }
         record.updated_at_ms = now_ms();
         self.store.write_state(&record).await?;
         Ok(Some(record))
     }
+
+    /// The recording `key` names, once `recording_key` proves to be its own.
+    /// Checked before anything is locked or spawned for the caller.
+    async fn check_key(
+        &self,
+        key: Option<RecordingKey>,
+        recording_key: Option<&str>,
+    ) -> Result<RecordingKey, BotRejection> {
+        let key = key.ok_or(BotRejection::Key)?;
+        self.store
+            .read_bot_access(&key)
+            .await?
+            .filter(|access| accepts(access, recording_key, now_ms()))
+            .ok_or(BotRejection::Key)?;
+        Ok(key)
+    }
+
+    async fn lock_record(&self, key: &RecordingKey) -> OwnedMutexGuard<()> {
+        let lock = {
+            let mut records = self
+                .records
+                .lock()
+                .expect("no holder of records panics while holding it");
+            records.retain(|_, lock| lock.strong_count() > 0);
+            let lock = records.get(key).and_then(Weak::upgrade).unwrap_or_default();
+            records.insert(key.clone(), Arc::downgrade(&lock));
+            lock
+        };
+        lock.lock_owned().await
+    }
+
+    async fn active_record(&self, key: &RecordingKey) -> Result<RoomRecord, BotRejection> {
+        let record = self.store.read_state(key).await?.ok_or(BotRejection::Key)?;
+        if !record.state.is_active() {
+            return Err(BotRejection::Ended);
+        }
+        Ok(record)
+    }
 }
 
-fn invalid(message: &str) -> BotRejection {
-    BotRejection::Invalid(message.to_string())
-}
-
-fn invalid_body() -> BotRejection {
-    invalid("invalid request body")
+fn invalid_request() -> BotRejection {
+    BotRejection::Invalid("invalid_request")
 }
 
 /// The room of a recorder bot's token: it subscribes to a room of its app and
@@ -257,504 +356,4 @@ fn accepts(access: &BotAccess, recording_key: Option<&str>, now_ms: u64) -> bool
 }
 
 #[cfg(test)]
-mod tests {
-    use auth_token::unix_now;
-    use http_server::testing::StubServer;
-    use hyper::StatusCode;
-    use object_store::ObjectStoreExt;
-    use serde_json::{Value, json};
-
-    use super::*;
-    use crate::{
-        ServeArgs,
-        manifest::MANIFEST_NAME,
-        room_state::JobState,
-        test_support::{
-            ALLOWED_ORIGIN, BotApi, ErrorLogs, fake_search_server, recorded_meeting_with_store,
-            room_record, room_record_key, search_index, serve_args, transcript_record,
-        },
-    };
-
-    async fn post(
-        api: &BotApi,
-        path: &str,
-        bearer: Option<&str>,
-        body: Value,
-    ) -> (StatusCode, Value) {
-        let mut request = reqwest::Client::new()
-            .post(format!("{}/{path}", api.url))
-            .header("origin", ALLOWED_ORIGIN)
-            .json(&body);
-        if let Some(bearer) = bearer {
-            request = request.bearer_auth(bearer);
-        }
-        let response = request.send().await.unwrap();
-        let status = StatusCode::from_u16(response.status().as_u16()).unwrap();
-        assert!(
-            !response
-                .headers()
-                .contains_key("access-control-allow-origin")
-        );
-        (status, response.json().await.unwrap_or_default())
-    }
-
-    /// Creates a recording of `anon/room` on an API without a VTS, and uploads
-    /// the manifest a recording job would leave.
-    async fn create(api: &BotApi, options: Value) -> (RecordingKey, String) {
-        let body = json!({ "options": options, "namespace_prefix": "anon/room" });
-        let (status, created) = post(api, "bot-recordings", None, body).await;
-        assert_eq!(status, StatusCode::CREATED);
-        let id = created["recording_id"].as_str().unwrap();
-        let key = RecordingKey::new("anon", id).unwrap();
-        let manifest = api.store.recording_dir(&key).join(MANIFEST_NAME);
-        api.store
-            .object_store()
-            .put(&manifest, r#"{"members":[]}"#.into())
-            .await
-            .unwrap();
-        (key, created["recording_key"].as_str().unwrap().to_string())
-    }
-
-    async fn finish(
-        api: &BotApi,
-        key: &RecordingKey,
-        recording_key: Option<&str>,
-        report: Value,
-    ) -> (StatusCode, Value) {
-        let path = format!("bot-recordings/{}/{}/finish", key.app(), key.id());
-        post(api, &path, recording_key, report).await
-    }
-
-    async fn finished(api: &BotApi, key: &RecordingKey, recording_key: &str) -> StatusCode {
-        let report = json!({ "state": "finished" });
-        finish(api, key, Some(recording_key), report).await.0
-    }
-
-    fn transcribing_args() -> ServeArgs {
-        let mut args = serve_args(1, None);
-        args.asr_url = Some("http://asr.example".to_string());
-        args
-    }
-
-    fn bot_token(subscribe: Option<&str>, publish: Option<&str>, is_relay: bool) -> String {
-        let now = unix_now();
-        json!({
-            "appId": "anon",
-            "isRelay": is_relay,
-            "claims": {
-                "appId": "anon", "subscribe": subscribe, "publish": publish,
-                "iat": now, "exp": now + 60,
-            },
-        })
-        .to_string()
-    }
-
-    async fn api_verifying(vts: &StubServer) -> BotApi {
-        BotApi::run(serve_args(1, Some(format!("{}/verify", vts.url())))).await
-    }
-
-    #[tokio::test]
-    async fn only_a_recorder_bot_token_creates_a_recording() {
-        let bot = bot_token(Some("room"), Some("room/bots/recorder"), false);
-        let callers = [
-            ("a viewer", bot_token(Some("room"), None, false)),
-            (
-                "a participant",
-                bot_token(Some("room"), Some("room"), false),
-            ),
-            (
-                "another bot type",
-                bot_token(Some("room"), Some("room/bots/transcriber"), false),
-            ),
-            (
-                "another room's presence",
-                bot_token(Some("room"), Some("other/bots/recorder"), false),
-            ),
-            (
-                "the whole app",
-                bot_token(Some(""), Some("bots/recorder"), false),
-            ),
-            (
-                "a relay",
-                bot_token(Some("room"), Some("room/bots/recorder"), true),
-            ),
-        ];
-        let callers = callers
-            .map(|(caller, token)| (caller, token, Some("jwt"), StatusCode::FORBIDDEN))
-            .into_iter()
-            .chain([("no token", bot, None, StatusCode::UNAUTHORIZED)]);
-        for (caller, token, bearer, expected) in callers {
-            // Arrange
-            let vts = StubServer::run(StatusCode::OK, token).await;
-            let api = api_verifying(&vts).await;
-            let body = json!({ "options": {}, "namespace_prefix": "anon/room" });
-
-            // Act
-            let (status, _) = post(&api, "bot-recordings", bearer, body).await;
-
-            // Assert
-            let recordings = api.store.room_recordings("anon/room").await.unwrap();
-            assert_eq!(status, expected, "{caller}");
-            assert!(recordings.is_empty(), "{caller}");
-        }
-    }
-
-    #[tokio::test]
-    async fn the_room_comes_from_the_token_not_the_body() {
-        // Arrange
-        let token = bot_token(Some("room"), Some("room/bots/recorder"), false);
-        let vts = StubServer::run(StatusCode::OK, token).await;
-        let api = api_verifying(&vts).await;
-        let body = json!({ "options": {}, "namespace_prefix": "other/elsewhere" });
-
-        // Act
-        let (status, created) = post(&api, "bot-recordings", Some("jwt"), body).await;
-
-        // Assert
-        assert_eq!(status, StatusCode::CREATED);
-        let id = created["recording_id"].as_str().unwrap();
-        let key = RecordingKey::new("anon", id).unwrap();
-        let record = api.store.read_state(&key).await.unwrap().unwrap();
-        assert_eq!(record.namespace_prefix, "anon/room");
-        assert_eq!(record.state, RoomState::Starting);
-    }
-
-    #[tokio::test]
-    async fn a_created_recording_is_listed_in_its_room_and_stores_only_the_key_digest() {
-        // Arrange
-        let api = BotApi::run(serve_args(1, None)).await;
-
-        // Act
-        let (key, recording_key) = create(&api, json!({})).await;
-
-        // Assert
-        let access = api.store.read_bot_access(&key).await.unwrap().unwrap();
-        let record = api.store.read_state(&key).await.unwrap().unwrap();
-        let url = format!("{}/recordings?namespace_prefix=anon/room", api.public_url);
-        let listed: Value = reqwest::get(url).await.unwrap().json().await.unwrap();
-        assert_eq!(recording_key.len(), 64);
-        assert_eq!(access.key_sha256, key_digest(&recording_key));
-        assert_eq!(
-            access.expires_at_ms - record.updated_at_ms,
-            3 * 60 * 60 * 1000
-        );
-        let listed = listed["recordings"].as_array().map(Vec::len);
-        assert_eq!(listed, Some(1));
-        let public = format!("{}/bot-recordings", api.public_url);
-        let public = reqwest::Client::new().post(public).send().await.unwrap();
-        assert_eq!(public.status().as_u16(), 404);
-    }
-
-    #[tokio::test]
-    async fn wrong_expired_and_other_recordings_keys_are_refused_alike() {
-        // Arrange
-        let api = BotApi::run(serve_args(1, None)).await;
-        let (key, own_key) = create(&api, json!({})).await;
-        let (_, other_key) = create(&api, json!({})).await;
-        let (expired, expired_key) = create(&api, json!({})).await;
-        let access = api.store.read_bot_access(&expired).await.unwrap().unwrap();
-        api.store
-            .write_bot_access(
-                &expired,
-                &BotAccess {
-                    expires_at_ms: now_ms(),
-                    ..access
-                },
-            )
-            .await
-            .unwrap();
-        let unknown = RecordingKey::new("anon", "missing").unwrap();
-        let another_app = RecordingKey::new("other", key.id()).unwrap();
-        // Held to show that a refusal takes no lock.
-        let _ending = api.bots.ending.lock().await;
-        let (errors, _guard) = ErrorLogs::capture();
-        let callers = [
-            ("no key", &key, None),
-            ("a wrong key", &key, Some("wrong")),
-            ("another recording's key", &key, Some(other_key.as_str())),
-            ("an expired key", &expired, Some(expired_key.as_str())),
-            ("an unknown recording", &unknown, Some(own_key.as_str())),
-            ("another app", &another_app, Some(own_key.as_str())),
-        ];
-
-        for (caller, recording, recording_key) in callers {
-            // Act
-            let report = json!({ "state": "finished" });
-            let answer = finish(&api, recording, recording_key, report);
-            let answer = tokio::time::timeout(Duration::from_secs(5), answer)
-                .await
-                .expect("a refusal waits for no lock");
-
-            // Assert
-            assert_eq!(
-                answer,
-                (
-                    StatusCode::UNAUTHORIZED,
-                    json!({ "error": "invalid_recording_key" })
-                ),
-                "{caller}"
-            );
-        }
-        let long = "a".repeat(300);
-        let dotted = format!("{}.key", key.id());
-        for (app, id) in [("anon", &dotted), ("anon", &long), (&long, &dotted)] {
-            let path = format!("bot-recordings/{app}/{id}/finish");
-            let report = json!({ "state": "finished" });
-            let (status, _) = post(&api, &path, Some(&own_key), report).await;
-            assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
-        }
-        let url = format!("{}/apps/anon/recordings/{dotted}", api.public_url);
-        assert_eq!(reqwest::get(url).await.unwrap().status().as_u16(), 404);
-        let record = api.store.read_state(&key).await.unwrap().unwrap();
-        assert_eq!(record.state, RoomState::Starting);
-        assert_eq!(errors.take(), []);
-    }
-
-    #[tokio::test]
-    async fn concurrent_finishes_end_a_recording_once() {
-        // Arrange
-        let api = BotApi::run(serve_args(1, None)).await;
-        let (key, _) = create(&api, json!({})).await;
-
-        // Act
-        let ends = (0..8).map(|_| api.bots.end(&key, FinishReport::Finished));
-        let ended = futures_util::future::join_all(ends).await;
-
-        // Assert: only one of them is left to start the jobs
-        let ending = ended.iter().filter(|end| matches!(end, Ok(Some(_))));
-        assert_eq!(ending.count(), 1);
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_shutdown_waits_for_a_finish_to_start_its_jobs() {
-        // Arrange: a finish held before it ends the recording
-        let mut api = BotApi::run(serve_args(1, None)).await;
-        api.install("composite");
-        let (key, recording_key) = create(&api, json!({ "composite": true })).await;
-        let bots = Arc::clone(&api.bots);
-        let ending = bots.ending.lock().await;
-        let finishing = tokio::spawn({
-            let bots = Arc::clone(&bots);
-            async move {
-                let report = Some(FinishReport::Finished);
-                bots.finish(Some(key), Some(&recording_key), report).await
-            }
-        });
-        while bots.running.try_write().is_ok() {
-            tokio::time::sleep(Duration::from_millis(1)).await;
-        }
-
-        // Act
-        let stopping = api.server.take().unwrap().stop();
-        tokio::pin!(stopping);
-        let waited = tokio::select! {
-            biased;
-            _ = &mut stopping => false,
-            () = tokio::task::yield_now() => true,
-        };
-        drop(ending);
-        let _drained = stopping.await;
-
-        // Assert
-        assert!(waited);
-        assert!(finishing.await.unwrap().is_ok());
-        let args = api.started("composite").await;
-        assert_eq!(args.first().map(String::as_str), Some("composite"));
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn finishing_twice_starts_one_job_and_keeps_its_state() {
-        // Arrange
-        let api = BotApi::run(serve_args(1, None)).await;
-        api.install("composite");
-        let (key, recording_key) = create(&api, json!({ "composite": true })).await;
-
-        // Act: the job writes its state, and a second launch would fail
-        let first = finished(&api, &key, &recording_key).await;
-        let args = api.started("composite").await;
-        api.uninstall("composite");
-        api.store
-            .write_composite(&key, &JobState::Done)
-            .await
-            .unwrap();
-        let second = finished(&api, &key, &recording_key).await;
-
-        // Assert
-        let record = api.store.read_state(&key).await.unwrap().unwrap();
-        assert_eq!(first, StatusCode::NO_CONTENT);
-        assert_eq!(second, StatusCode::NO_CONTENT);
-        assert_eq!(args.first().map(String::as_str), Some("composite"));
-        assert_eq!(record.state, RoomState::Finished);
-        assert_eq!(
-            api.store.read_composite(&key).await.unwrap(),
-            Some(JobState::Done)
-        );
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_job_that_cannot_start_is_written_as_failed_and_blocks_nothing() {
-        // Arrange: the transcribe job can start, the composite job cannot
-        let api = BotApi::run(transcribing_args()).await;
-        api.install("transcribe");
-        let options = json!({ "composite": true, "transcribe": "cohere-transcribe-2" });
-        let (key, recording_key) = create(&api, options).await;
-
-        let (errors, _guard) = ErrorLogs::capture();
-
-        // Act
-        let status = finished(&api, &key, &recording_key).await;
-        api.started("transcribe").await;
-
-        // Assert
-        let composite = api.store.read_composite(&key).await.unwrap();
-        assert_eq!(status, StatusCode::NO_CONTENT);
-        assert!(matches!(
-            composite,
-            Some(JobState::Failed(error)) if error.starts_with("cannot launch the composite job:")
-        ));
-        assert_eq!(
-            api.store.read_transcript_state(&key).await.unwrap(),
-            Some(JobState::Waiting)
-        );
-        assert_eq!(
-            errors.take(),
-            [(
-                "cannot launch the composite job".to_string(),
-                Some(key.id().to_string())
-            )]
-        );
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_finished_recording_starts_the_transcribe_and_visual_index_jobs() {
-        // Arrange
-        let mut args = transcribing_args();
-        args.asr_identity_token = true;
-        args.search = crate::SearchArgs {
-            search_qdrant_url: Some(url::Url::parse("http://qdrant.invalid").unwrap()),
-            search_embedding_url: Some(url::Url::parse("http://embedding.invalid").unwrap()),
-            search_qdrant_api_key: None,
-        };
-        let api = BotApi::run(args).await;
-        api.install("transcribe");
-        api.install("index-visual");
-        let options = json!({ "transcribe": "cohere-transcribe-2", "transcribe_language": "en" });
-        let (key, recording_key) = create(&api, options).await;
-        let job = |name: &str| {
-            [
-                name,
-                "--app",
-                "anon",
-                "--id",
-                key.id(),
-                "--store",
-                api.store_url.as_str(),
-                "--work-dir",
-                "out",
-            ]
-            .map(str::to_string)
-            .to_vec()
-        };
-
-        // Act
-        let status = finished(&api, &key, &recording_key).await;
-
-        // Assert
-        assert_eq!(status, StatusCode::NO_CONTENT);
-        let mut transcribe = job("transcribe");
-        transcribe.extend(
-            [
-                "--asr-url",
-                "http://asr.example",
-                "--asr-model",
-                "cohere-transcribe-2",
-                "--asr-language",
-                "en",
-                "--asr-identity-token",
-            ]
-            .map(str::to_string),
-        );
-        assert_eq!(api.started("transcribe").await, transcribe);
-        assert_eq!(api.started("index-visual").await, job("index-visual"));
-    }
-
-    #[tokio::test]
-    async fn jobs_that_have_nothing_to_run_on_are_written_as_skipped() {
-        // Arrange: a failed recording, one without a manifest, and one whose
-        // transcription is not configured
-        let api = BotApi::run(serve_args(1, None)).await;
-        let options = json!({ "composite": true, "transcribe": "cohere-transcribe-2" });
-        let (failed, failed_key) = create(&api, options.clone()).await;
-        let (empty, empty_key) = create(&api, options.clone()).await;
-        let manifest = api.store.recording_dir(&empty).join(MANIFEST_NAME);
-        api.store.object_store().delete(&manifest).await.unwrap();
-        let (kept, kept_key) = create(&api, options).await;
-
-        // Act: the failed recording is then reported as finished
-        let report = json!({ "state": "failed", "error": "relay gone" });
-        finish(&api, &failed, Some(&failed_key), report).await;
-        let repeat = finished(&api, &failed, &failed_key).await;
-        finished(&api, &empty, &empty_key).await;
-        finished(&api, &kept, &kept_key).await;
-
-        // Assert
-        let record = api.store.read_state(&failed).await.unwrap().unwrap();
-        assert_eq!(repeat, StatusCode::NO_CONTENT);
-        assert_eq!(record.state, RoomState::Failed("relay gone".to_string()));
-        let skipped = |reason: &str| Some(JobState::Skipped(reason.to_string()));
-        for (key, reason) in [
-            (&failed, "the recording failed"),
-            (&empty, "the recording has no manifest"),
-        ] {
-            let composite = api.store.read_composite(key).await.unwrap();
-            let transcript = api.store.read_transcript_state(key).await.unwrap();
-            assert_eq!(composite, skipped(reason));
-            assert_eq!(transcript, skipped(reason));
-        }
-        assert_eq!(
-            api.store.read_transcript_state(&kept).await.unwrap(),
-            skipped("--asr-url is not configured")
-        );
-    }
-
-    #[tokio::test]
-    async fn a_finish_answers_while_search_indexing_waits() {
-        // Arrange: an ended MoQ recording with captions, and a held embedding request
-        let (store, _) =
-            recorded_meeting_with_store(vec![json!([transcript_record(1_000, "alice")])]).await;
-        let record = RoomRecord {
-            format: RecordingFormat::Moq,
-            ..room_record(RoomState::Stopping)
-        };
-        store.write_state(&record).await.unwrap();
-        let access = BotAccess {
-            key_sha256: key_digest("secret"),
-            expires_at_ms: now_ms() + 60_000,
-        };
-        store
-            .write_bot_access(&room_record_key(), &access)
-            .await
-            .unwrap();
-        let server = fake_search_server(crate::search_index::EMBEDDING_DIMENSIONS).await;
-        let _release = server.hold_embeddings();
-        let follow_ups = FollowUps::from_args(&serve_args(1, None), store.clone()).unwrap();
-        let search = Some(Arc::new(search_index(&server)));
-        let bots = Arc::new(BotRecordings::new(store, None, follow_ups, search));
-        let within = Duration::from_secs(5);
-
-        // Act
-        let report = Some(FinishReport::Finished);
-        let finish = bots.finish(Some(room_record_key()), Some("secret"), report);
-        let finished = tokio::time::timeout(within, finish).await;
-
-        // Assert: the indexing is still waiting for its embedding, and holds up
-        // neither the answer nor a shutdown
-        assert!(matches!(finished, Ok(Ok(()))));
-        server.wait_for_embedding_requests(1).await;
-        assert!(tokio::time::timeout(within, bots.drain()).await.is_ok());
-    }
-}
+mod tests;

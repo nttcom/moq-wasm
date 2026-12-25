@@ -163,3 +163,59 @@ test('RemoteBroadcast relays catalog decryption errors, tells a late listener, a
     await remote.dispose()
   }
 })
+
+test('RemoteBroadcast reports a refused catalog, keeps its sources and applies the next readable one', async () => {
+  // Arrange
+  const fake = new FakeTextTrackSession()
+  const remote = new RemoteBroadcast(fake.session, ['room', 'alice'], {
+    pauseHiddenVideo: false,
+    onLog: () => {}
+  })
+  const first: Error[] = []
+  remote.listen({ onCatalogError: (error) => first.push(error) })
+  await remote.catalog.start()
+  const [subscription] = fake.open('catalog')
+  ;(remote as unknown as Internals).applySources([CAMERA])
+
+  try {
+    // Act
+    subscription.deliver(1n, 'not a catalog')
+    await settle()
+
+    // Assert: the refusal is reported and the source stays
+    expect(first).toHaveLength(1)
+    expect(first[0]).toBeInstanceOf(Error)
+    expect([...remote.sources.keys()]).toEqual(['camera'])
+
+    // Act
+    const late: Error[] = []
+    remote.listen({ onCatalogError: (error) => late.push(error) })
+
+    // Assert
+    expect(late).toEqual(first)
+
+    // Act
+    subscription.deliver(2n, JSON.stringify({ tracks: [] }))
+    await settle()
+    const afterReadable: Error[] = []
+    remote.listen({ onCatalogError: (error) => afterReadable.push(error) })
+
+    // Assert: the readable catalog applies and ends the refusal
+    expect([...remote.sources.keys()]).toEqual([])
+    expect(afterReadable).toEqual([])
+
+    // Act
+    subscription.deliver(3n, 'not a catalog')
+    await settle()
+    subscription.end({ code: 'TRACK_ENDED', reason: 'track ended' })
+    await settle()
+    const afterPublisherLeft: Error[] = []
+    remote.listen({ onCatalogError: (error) => afterPublisherLeft.push(error) })
+
+    // Assert: a refusal does not outlive its publisher
+    expect(first).toHaveLength(2)
+    expect(afterPublisherLeft).toEqual([])
+  } finally {
+    await remote.dispose()
+  }
+})

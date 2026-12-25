@@ -81,7 +81,7 @@ jobs:
             # Cargo reads none of the second pattern's paths; every other path counts, so a new crate or fixture needs no entry.
             case "$path" in
               crates/moqt/README.md|sdk/rust/README.md|.github/actions/install-media-deps/*|sdk/js/Cargo.toml|sdk/js/wasm/*) rust=true ;;
-              *.md|docs/*|.github/*|scripts/*|package.json|package-lock.json|examples/browser/*|examples/python/*|sdk/js/*|sdk/python/python/*|sdk/python/tests/*|sdk/python/pyproject.toml|sdk/python/uv.lock|services/console/web/*|tests/browser-e2e/*|deploy/*) ;;
+              *.md|docs/*|.github/*|scripts/*|package.json|package-lock.json|examples/browser/*|examples/python/*|sdk/js/*|sdk/python/python/*|sdk/python/tests/*|sdk/python/pyproject.toml|sdk/python/uv.lock|services/console/web/*|tests/browser-e2e/*|deploy/*|services/model-servers/*) ;;
               *) rust=true ;;
             esac
 

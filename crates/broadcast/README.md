@@ -76,7 +76,7 @@ while let Some(event) = reader.next_event().await {
 | `BroadcastWriter`, `RenditionTrack` | Non-blocking `push(MediaEvent)` publisher for LOC/CMAF tracks, media timelines, and catalog updates; `RenditionTrack` adds ABR renditions |
 | `MediaSource`, `MediaRendition` | Pre-encoded frame publisher with `on_demand` media publishing and keyframe request notifications (used by the SDKs) |
 | `BroadcastReader`, `selection` | Subscribes to `catalog` and selected LOC tracks (`TrackChoice`), yielding aligned `MediaEvent`s; `selection::select_track` (`TrackQuery`) is the shared SDK catalog query |
-| `following` | SDK remote-broadcast streams: `TrackFollower` (SUBSCRIBE/resubscribe loop), `CatalogStream` (joining FETCH, skips unparseable and older groups), `EventTimelineFollower` (joining FETCH, deduplicates across resubscriptions) |
+| `following` | SDK remote-broadcast streams: `TrackFollower` (SUBSCRIBE/resubscribe loop), `CatalogStream` (joining FETCH, skips older groups), `EventTimelineFollower` (joining FETCH, deduplicates across resubscriptions) |
 
 ## Track layout
 

@@ -3,13 +3,18 @@ use tracing::Instrument;
 
 use super::{Fetch, FetchTarget, NoUpstreamFetch};
 use crate::modules::{
-    control_plane::{relay_context::RelayContext, sequences::session_peer},
+    control_plane::{
+        relay_context::RelayContext,
+        sequences::{record_upstream_relay, session_peer},
+    },
     data_plane::{
         egress::fetch_delivery::{EgressFetchRequest, FetchWait},
         ingress::fetch_ingest::{FetchIngest, FetchIngestStart, FillBudget},
     },
     domain::session_id::SessionId,
-    session::{handler::fetch::FetchHandler, session_event::SessionEvent},
+    session::{
+        handler::fetch::FetchHandler, running_fetches::RunningFetch, session_event::SessionEvent,
+    },
 };
 
 pub(super) struct UpstreamFetchStart {
@@ -18,6 +23,7 @@ pub(super) struct UpstreamFetchStart {
     pub(super) target: FetchTarget,
     pub(super) ctx: RelayContext,
     pub(super) fill_budget: FillBudget,
+    pub(super) running_fetch: RunningFetch,
 }
 
 pub(super) struct UpstreamFetchTask {
@@ -33,39 +39,73 @@ impl UpstreamFetchTask {
     }
 
     async fn forward(start: UpstreamFetchStart) {
+        let cancellation = start.running_fetch.cancellation();
         let requester = session_peer(start.session_id, &start.ctx.forwarder).await;
-        let prepared = match Fetch::create_upstream_fetch(
-            &start.ctx,
-            requester,
-            start.handler.as_ref(),
-            &start.target,
-        )
-        .await
-        {
-            Ok(prepared) => prepared,
-            Err(NoUpstreamFetch::MalformedTrack(publisher_session_id)) => {
-                tracing::warn!(
-                    publisher_session_id,
-                    track_namespace = %start.target.track_key.track_namespace,
-                    track_name = %start.target.track_key.track_name,
-                    "upstream FETCH refused the track as malformed; latching it"
-                );
-                // draft-18 §2.4.2: the latch ends every downstream
-                // subscription and FETCH of the track with MALFORMED_TRACK.
-                start
-                    .ctx
-                    .cache_store
-                    .get_or_create(&start.target.track_key)
-                    .mark_malformed();
-                start.ctx.forwarder.repository.lock().await.send_event(
-                    publisher_session_id,
-                    SessionEvent::MalformedTrackDetected(start.target.track_key),
+        let prepared = tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => {
+                tracing::debug!(
+                    request_id = start.handler.request_id(),
+                    "FETCH cancelled while awaiting the upstream FETCH_OK"
                 );
                 return;
             }
-            Err(NoUpstreamFetch::Refused) => return,
+            prepared = Fetch::create_upstream_fetch(
+                &start.ctx,
+                requester,
+                start.handler.as_ref(),
+                &start.target,
+            ) => match prepared {
+                Ok(prepared) => prepared,
+                Err(NoUpstreamFetch::MalformedTrack {
+                    publisher_session_id,
+                    failure,
+                }) => {
+                    tracing::warn!(
+                        publisher_session_id,
+                        track_namespace = %start.target.track_key.track_namespace,
+                        track_name = %start.target.track_key.track_name,
+                        "upstream FETCH refused the track as malformed; latching it"
+                    );
+                    // draft-18 §2.4.2: the latch ends every downstream
+                    // subscription and FETCH of the track with MALFORMED_TRACK.
+                    start
+                        .ctx
+                        .cache_store
+                        .get_or_create(&start.target.track_key)
+                        .mark_malformed();
+                    start.ctx.directory.note_publisher_appeared(
+                        &start.target.track_key.track_namespace,
+                        Some(&start.target.track_key.track_name),
+                    );
+                    // The publisher's own worker, so that UNSUBSCRIBE follows
+                    // the PUBLISH_OK of a PUBLISH it still handles.
+                    start.ctx.forwarder.repository.lock().await.send_event(
+                        publisher_session_id,
+                        SessionEvent::MalformedTrackDetected(start.target.track_key),
+                    );
+                    let _ = start.handler.error(failure.code(), failure.reason()).await;
+                    return;
+                }
+                Err(NoUpstreamFetch::Refused) => return,
+            },
         };
 
+        record_upstream_relay(
+            &start.ctx.forwarder,
+            prepared.upstream_publisher_session_id,
+            prepared.handle.request_id,
+        )
+        .await;
+        if cancellation.is_cancelled() {
+            FetchIngest::cancel_upstream_fetch(
+                start.ctx.forwarder.repository,
+                prepared.upstream_publisher_session_id,
+                &prepared.handle,
+            )
+            .await;
+            return;
+        }
         if let Err(e) = start
             .handler
             .ok(
@@ -105,6 +145,7 @@ impl UpstreamFetchTask {
                 fetch_handle: prepared.handle,
                 egress_start,
                 fill_budget: start.fill_budget,
+                running_fetch: start.running_fetch.clone(),
             },
         );
     }
@@ -123,9 +164,10 @@ mod tests {
         modules::{
             auth::verified_token::VerifiedToken,
             data_plane::cache::store::TrackCacheStore,
+            directory::InMemoryLocalPubSubDirectory,
             domain::{session_peer::SessionPeer, track_key::TrackKey},
             namespace_registry::NamespaceRegistry,
-            session::session_repository::SessionRepository,
+            session::{running_fetches::RunningFetches, session_repository::SessionRepository},
             test_support::{
                 mock_session::{
                     FetchAnswer, MockFetchHandler, mock_session_answering_fetch,
@@ -142,6 +184,7 @@ mod tests {
         repository: Arc<tokio::sync::Mutex<SessionRepository>>,
         handler: MockFetchHandler,
         cache_store: Arc<TrackCacheStore>,
+        directory: Arc<InMemoryLocalPubSubDirectory>,
     ) {
         let task = UpstreamFetchTask::run(UpstreamFetchStart {
             session_id: 2,
@@ -154,9 +197,11 @@ mod tests {
             ctx: RelayContext {
                 namespaces,
                 cache_store,
+                directory,
                 ..RelayContext::for_test(repository)
             },
             fill_budget: FillBudget::new(None, DEFAULT_FETCH_FILL_TIMEOUT),
+            running_fetch: Arc::new(RunningFetches::default()).register(0),
         });
         tokio::time::timeout(Duration::from_secs(1), task._join_handle)
             .await
@@ -196,12 +241,22 @@ mod tests {
         let answered_errors = handler.errors.clone();
         let track_key = TrackKey::new(ns("ns"), "track");
         let cache_store = Arc::new(TrackCacheStore::new());
+        let directory = Arc::new(InMemoryLocalPubSubDirectory::new());
+        let held_subscribe =
+            directory.register_rendezvous_waiter(9, 0, track_key.clone(), SessionPeer::Client);
 
         // Act
-        forward_fetch(namespaces, repository, handler, cache_store.clone()).await;
+        forward_fetch(
+            namespaces,
+            repository,
+            handler,
+            cache_store.clone(),
+            directory.clone(),
+        )
+        .await;
 
-        // Assert: draft-18 §2.4.2, §12.7; the detection ends the track's
-        // upstream subscriptions
+        // Assert: draft-18 §2.4.2, §12.7; a held SUBSCRIBE of the track wakes,
+        // and the publisher's worker ends the upstream subscriptions
         assert_eq!(
             *answered_errors.lock().unwrap(),
             vec![RequestErrorCode::MalformedTrack]
@@ -211,13 +266,133 @@ mod tests {
                 .get(&track_key)
                 .is_some_and(|cache| cache.is_malformed())
         );
-        let event = mailbox_receivers[0]
-            .try_recv()
-            .expect("the detection should be reported to the malformed publisher's session");
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), held_subscribe.wake().notified())
+                .await
+                .is_ok()
+        );
         assert!(matches!(
-            event,
-            SessionEvent::MalformedTrackDetected(reported) if reported == track_key
+            mailbox_receivers[0].try_recv(),
+            Ok(SessionEvent::MalformedTrackDetected(reported)) if reported == track_key
         ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cancel_while_awaiting_the_upstream_fetch_ok_stops_without_an_answer() {
+        // Arrange: the publisher never answers the upstream FETCH
+        const PUBLISHER: SessionId = 5;
+        let namespaces = Arc::new(NamespaceRegistry::default());
+        namespaces
+            .state()
+            .publish(PUBLISHER, SessionPeer::Client, 0, &ns("ns"));
+        let (publisher, upstream) = recorded_session_answering_fetch(FetchAnswer::Never);
+        let repository = session_repository_with_sessions(
+            vec![(PUBLISHER, publisher)],
+            VerifiedToken::full_access(),
+        )
+        .await;
+        let handler = MockFetchHandler::default();
+        let oks = handler.oks.clone();
+        let errors = handler.errors.clone();
+        let running_fetches = Arc::new(RunningFetches::default());
+        let task = UpstreamFetchTask::run(UpstreamFetchStart {
+            session_id: 2,
+            handler: Box::new(handler),
+            target: FetchTarget {
+                track_key: TrackKey::new(ns("ns"), "track"),
+                start_location: location(0, 0),
+                end_location: location(1, 0),
+            },
+            ctx: RelayContext {
+                namespaces,
+                cache_store: Arc::new(TrackCacheStore::new()),
+                ..RelayContext::for_test(repository)
+            },
+            fill_budget: FillBudget::new(None, DEFAULT_FETCH_FILL_TIMEOUT),
+            running_fetch: running_fetches.register(0),
+        });
+        while upstream.fetch_fill_timeouts().is_empty() {
+            tokio::task::yield_now().await;
+        }
+
+        // Act
+        assert!(running_fetches.cancel(0));
+        tokio::time::timeout(Duration::from_secs(1), task._join_handle)
+            .await
+            .unwrap()
+            .unwrap();
+
+        // Assert
+        assert!(oks.lock().unwrap().is_empty());
+        assert!(errors.lock().unwrap().is_empty());
+        assert!(
+            !running_fetches.cancel(0),
+            "the finished FETCH should no longer be registered"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_cancel_right_after_the_upstream_fetch_ok_cancels_the_upstream_fetch() {
+        // Arrange: the publisher's FETCH_OK arrives while another task holds
+        // the session repository
+        const PUBLISHER: SessionId = 5;
+        let namespaces = Arc::new(NamespaceRegistry::default());
+        namespaces
+            .state()
+            .publish(PUBLISHER, SessionPeer::Client, 0, &ns("ns"));
+        let fetch_ok = Arc::new(tokio::sync::Notify::new());
+        let (publisher, upstream) =
+            recorded_session_answering_fetch(FetchAnswer::FetchOkAfter(fetch_ok.clone()));
+        let repository = session_repository_with_sessions(
+            vec![(PUBLISHER, publisher)],
+            VerifiedToken::full_access(),
+        )
+        .await;
+        let handler = MockFetchHandler::default();
+        let oks = handler.oks.clone();
+        let running_fetches = Arc::new(RunningFetches::default());
+        let task = UpstreamFetchTask::run(UpstreamFetchStart {
+            session_id: 2,
+            handler: Box::new(handler),
+            target: FetchTarget {
+                track_key: TrackKey::new(ns("ns"), "track"),
+                start_location: location(0, 0),
+                end_location: location(1, 0),
+            },
+            ctx: RelayContext {
+                namespaces,
+                cache_store: Arc::new(TrackCacheStore::new()),
+                ..RelayContext::for_test(repository.clone())
+            },
+            fill_budget: FillBudget::new(None, DEFAULT_FETCH_FILL_TIMEOUT),
+            running_fetch: running_fetches.register(0),
+        });
+        while upstream.fetch_fill_timeouts().is_empty() {
+            tokio::task::yield_now().await;
+        }
+
+        // Act
+        let other_task = repository.lock().await;
+        fetch_ok.notify_one();
+        for _ in 0..100 {
+            tokio::task::yield_now().await;
+        }
+        assert!(running_fetches.cancel(0));
+        drop(other_task);
+        tokio::time::timeout(Duration::from_secs(1), task._join_handle)
+            .await
+            .unwrap()
+            .unwrap();
+        for _ in 0..100 {
+            tokio::task::yield_now().await;
+        }
+
+        // Assert
+        assert!(oks.lock().unwrap().is_empty());
+        assert_eq!(
+            *upstream.fetch_cancelled_request_ids.lock().unwrap(),
+            vec![0]
+        );
     }
 
     #[tokio::test]
@@ -245,6 +420,7 @@ mod tests {
             repository,
             handler,
             Arc::new(TrackCacheStore::new()),
+            Arc::new(InMemoryLocalPubSubDirectory::new()),
         )
         .await;
 

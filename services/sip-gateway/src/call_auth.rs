@@ -1,7 +1,7 @@
 use std::{sync::Arc, time::Duration};
 
 use app_registry::{Apps, RegistryStore, is_e164};
-use auth_token::{Access, ClaimPolicy, VtsClient};
+use auth_token::{Access, ClaimPolicy, Rejection, VtsClient};
 use http_server::bearer_token;
 use hyper::{HeaderMap, StatusCode};
 
@@ -9,16 +9,6 @@ const CALL_TOKEN_POLICY: ClaimPolicy = ClaimPolicy {
     max_token_ttl: Duration::from_secs(5 * 60),
     clock_leeway: Duration::from_secs(60),
 };
-
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Rejection {
-    pub(crate) status: StatusCode,
-    pub(crate) error: &'static str,
-}
-
-fn rejected(status: StatusCode, error: &'static str) -> Rejection {
-    Rejection { status, error }
-}
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct AuthorizedCall {
@@ -50,7 +40,10 @@ impl CallAuth {
         to: &str,
     ) -> Result<AuthorizedCall, Rejection> {
         if !is_e164(to) {
-            return Err(rejected(StatusCode::BAD_REQUEST, "invalid_destination"));
+            return Err(Rejection {
+                status: StatusCode::BAD_REQUEST,
+                error: "invalid_destination",
+            });
         }
         let Self::Vts { vts, registry } = self else {
             return Ok(AuthorizedCall {
@@ -70,28 +63,28 @@ impl CallAuth {
                 namespace_prefix,
                 CALL_TOKEN_POLICY,
             )
-            .await
-            .map_err(|error| {
-                let (status, error) = error.http_error();
-                rejected(status, error)
-            })?;
-        let apps = registry
-            .load()
-            .await
-            .map_err(|_| rejected(StatusCode::SERVICE_UNAVAILABLE, "registry_unavailable"))?;
+            .await?;
+        let apps = registry.load().await.map_err(|_| Rejection {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            error: "registry_unavailable",
+        })?;
         app_call(&apps, &verified.app_id, to)
     }
 }
 
 fn app_call(apps: &Apps, app_id: &str, to: &str) -> Result<AuthorizedCall, Rejection> {
-    let app = apps
-        .get(app_id)
-        .ok_or_else(|| rejected(StatusCode::FORBIDDEN, "forbidden"))?;
+    let app = apps.get(app_id).ok_or(Rejection {
+        status: StatusCode::FORBIDDEN,
+        error: "forbidden",
+    })?;
     let phone = app
         .phone
         .as_ref()
         .filter(|phone| phone.allows_destination(to))
-        .ok_or_else(|| rejected(StatusCode::FORBIDDEN, "destination_not_allowed"))?;
+        .ok_or(Rejection {
+            status: StatusCode::FORBIDDEN,
+            error: "destination_not_allowed",
+        })?;
     Ok(AuthorizedCall {
         app_id: app_id.to_string(),
         secret: Some(app.secret.clone()),

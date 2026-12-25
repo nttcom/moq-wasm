@@ -1,12 +1,12 @@
 use std::sync::{Arc, Mutex};
 
 use tracing::{
-    Event, Subscriber,
+    Event, Level, Subscriber,
     field::{Field, Visit},
 };
 use tracing_subscriber::{Layer, layer::Context, registry::LookupSpan};
 
-type LoggedEvent = (String, Option<&'static str>);
+type LoggedEvent = (String, Level, Option<&'static str>);
 
 #[derive(Clone, Default)]
 pub(crate) struct EventSpans(Arc<Mutex<Vec<LoggedEvent>>>);
@@ -17,8 +17,18 @@ impl EventSpans {
             .lock()
             .unwrap()
             .iter()
-            .filter(|(logged, _)| logged == message)
-            .map(|(_, span)| *span)
+            .filter(|(logged, ..)| logged == message)
+            .map(|(.., span)| *span)
+            .collect()
+    }
+
+    pub(crate) fn warnings(&self) -> Vec<String> {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, level, _)| *level == Level::WARN)
+            .map(|(message, ..)| message.clone())
             .collect()
     }
 }
@@ -41,6 +51,9 @@ where
         let mut message = Message(String::new());
         event.record(&mut message);
         let span = ctx.event_span(event).map(|span| span.name());
-        self.0.lock().unwrap().push((message.0, span));
+        self.0
+            .lock()
+            .unwrap()
+            .push((message.0, *event.metadata().level(), span));
     }
 }

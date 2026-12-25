@@ -203,6 +203,24 @@ impl FetchDataSender {
         }
         response_ended(&self.connection, &self.session, self.request_id, self.owner).await
     }
+
+    /// Ends the response when the requester cancelled the FETCH. draft-14
+    /// §10.4.3 resets the open response with `CANCELLED`; draft-18 §5.2
+    /// (and draft-23) already reset it when the requester stopped the request stream
+    /// (`STOP_SENDING`), so the stream is not reset twice.
+    pub async fn cancel(&self) -> anyhow::Result<()> {
+        if self.ended.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        match self.version {
+            Version::Draft14 => self.reset(DataStreamResetCode::Cancelled).await,
+            Version::Draft18 | Version::Draft23 => {
+                self.ended.store(true, Ordering::Relaxed);
+                self.stop_serving();
+                Ok(())
+            }
+        }
+    }
 }
 
 impl Drop for FetchDataSender {
@@ -382,6 +400,51 @@ mod tests {
             // Assert: INTERNAL_ERROR (0x0) in draft-14 §10.4.3 and draft-18 §3.3.3
             assert_eq!(reset, Ok(Some(0x0)), "{version:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_fetch_sender_resets_the_response_with_cancelled() {
+        // Arrange
+        let (client, server) = spawn_connected_native_sessions("fetch-sender-cancel-14").await;
+        let (stream, mut reset_receiver) = recording_stream();
+        let (_handler, sender) = answering_fetch(&client, &server, stream).await;
+
+        // Act
+        sender.cancel().await.unwrap();
+        drop(sender);
+        tokio::task::yield_now().await;
+
+        // Assert: draft-14 §10.4.3 CANCELLED (0x1), once
+        assert_eq!(reset_receiver.try_recv(), Ok(0x1));
+        assert!(reset_receiver.try_recv().is_err(), "reset once");
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_fetch_sender_after_stop_sending_does_not_reset_again() {
+        // Arrange: the draft-18 requester stopped its request stream, so the
+        // session already reset the response stream with CANCELLED
+        let (client, server) =
+            spawn_connected_draft18_sessions("fetch-sender-cancel-18", "moqt").await;
+        let (stream, mut reset_receiver) = recording_stream();
+        let (handler, sender) = answering_fetch(&client, &server, stream).await;
+        let (connection, wire_request_id) = server
+            .publisher()
+            .session
+            .connection_of(LogicalId::new(handler.request_id))
+            .unwrap();
+        connection
+            .control
+            .fetch_response_stopped(&connection, wire_request_id)
+            .await;
+        assert_eq!(reset_receiver.try_recv(), Ok(0x1));
+
+        // Act
+        sender.cancel().await.unwrap();
+        drop(sender);
+        tokio::task::yield_now().await;
+
+        // Assert: draft-18 §5.2, the response is not reset twice
+        assert!(reset_receiver.try_recv().is_err(), "reset twice");
     }
 
     #[tokio::test]

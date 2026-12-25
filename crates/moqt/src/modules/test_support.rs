@@ -1643,6 +1643,10 @@ static SECOND_DISPATCHER: std::sync::LazyLock<tracing::Dispatch> = std::sync::La
     tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default())
 });
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the wrapper that keeps the second dispatcher"
+)]
 pub(crate) fn set_default_subscriber(
     subscriber: impl tracing::Subscriber + Send + Sync + 'static,
 ) -> DefaultGuard {

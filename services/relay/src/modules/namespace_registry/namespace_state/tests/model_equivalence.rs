@@ -89,17 +89,20 @@ enum Operation {
         prefix: usize,
         interest: usize,
         forward: bool,
+        request_id: u64,
     },
     MovePrefix {
         session: SessionId,
         prefix: usize,
         new_prefix: usize,
         interest: usize,
+        request_id: u64,
     },
     Unsubscribe {
         session: SessionId,
         prefix: usize,
         interest: usize,
+        request_id: Option<u64>,
     },
     Decide {
         session: SessionId,
@@ -184,15 +187,38 @@ fn operation() -> impl Strategy<Value = Operation> {
         2 => (session(), prop::option::of(0..REQUEST_IDS), namespace()).prop_map(
             |(session, request_id, namespace)| Operation::WithdrawPublication { session, request_id, namespace }
         ),
-        4 => (session(), prefix(), interest(), any::<bool>()).prop_map(
-            |(session, prefix, interest, forward)| Operation::Subscribe { session, prefix, interest, forward }
+        4 => (session(), prefix(), interest(), any::<bool>(), 0..REQUEST_IDS).prop_map(
+            |(session, prefix, interest, forward, request_id)| Operation::Subscribe {
+                session,
+                prefix,
+                interest,
+                forward,
+                request_id,
+            }
         ),
-        1 => (session(), prefix(), prefix(), interest()).prop_map(
-            |(session, prefix, new_prefix, interest)| Operation::MovePrefix { session, prefix, new_prefix, interest }
+        1 => (session(), prefix(), prefix(), interest(), 0..REQUEST_IDS).prop_map(
+            |(session, prefix, new_prefix, interest, request_id)| Operation::MovePrefix {
+                session,
+                prefix,
+                new_prefix,
+                interest,
+                request_id,
+            }
         ),
-        2 => (session(), prefix(), interest()).prop_map(|(session, prefix, interest)| {
-            Operation::Unsubscribe { session, prefix, interest }
-        }),
+        2 => (
+            session(),
+            prefix(),
+            interest(),
+            prop::option::of(0..REQUEST_IDS),
+        )
+            .prop_map(|(session, prefix, interest, request_id)| {
+                Operation::Unsubscribe {
+                    session,
+                    prefix,
+                    interest,
+                    request_id,
+                }
+            }),
         6 => (session(), namespace(), kind()).prop_map(|(session, namespace, kind)| {
             Operation::Decide { session, namespace, kind }
         }),
@@ -218,6 +244,7 @@ enum Output {
     Bool(bool),
     Withdrawal(Withdrawal),
     PrefixMove(PrefixMove),
+    Unsubscribed(PeerRemoval),
     Decision(Result<Delivery, Skipped>),
     Namespaces(Vec<String>),
     Replaced(Option<Vec<String>>),
@@ -228,8 +255,9 @@ enum Output {
 #[derive(Default)]
 struct Model {
     publications: BTreeSet<(String, SessionId, u64)>,
-    subscriptions: BTreeMap<(String, SessionId, usize), bool>,
+    subscriptions: BTreeMap<(String, SessionId, usize), (bool, u64)>,
     announced: BTreeSet<(SessionId, String)>,
+    next_announcement: u64,
     relay_subscribed: BTreeSet<(SessionId, String)>,
     superseded: BTreeSet<(SessionId, u64)>,
     replacing: BTreeMap<SessionId, (Vec<String>, Vec<String>)>,
@@ -301,11 +329,12 @@ impl Model {
     ) -> Option<NamespaceSubscription> {
         self.subscriptions
             .get(&(prefix.to_string(), session, interest))
-            .map(|forward| NamespaceSubscription {
+            .map(|&(forward, request_id)| NamespaceSubscription {
                 interest: INTERESTS[interest],
                 peer: peer_of(session),
-                forward: *forward,
+                forward,
                 range_filters: Default::default(),
+                request_id,
             })
     }
 
@@ -391,8 +420,7 @@ impl Model {
         session: SessionId,
         track_namespace: &str,
         wanted: bool,
-        delivery: Delivery,
-    ) -> Result<Delivery, Skipped> {
+    ) -> Result<AnnouncementId, Skipped> {
         if !wanted {
             return Err(Skipped::NotWanted);
         }
@@ -402,7 +430,9 @@ impl Model {
         {
             return Err(Skipped::AlreadyAnnounced);
         }
-        Ok(delivery)
+        let announcement = AnnouncementId(self.next_announcement);
+        self.next_announcement += 1;
+        Ok(announcement)
     }
 
     fn decide(
@@ -415,26 +445,19 @@ impl Model {
         match kind {
             Kind::Published => {
                 let wanted = self.announces_to(subscriber, track_namespace);
-                self.announce(
-                    session,
-                    track_namespace,
-                    wanted,
-                    Delivery::SubscribedNamespace,
-                )
+                let announcement = self.announce(session, track_namespace, wanted)?;
+                Ok(Delivery::SubscribedNamespace(announcement))
             }
             Kind::StillPublishedBy(publisher) => {
                 let wanted = self
                     .publishers(track_namespace)
                     .any(|(held, _)| held == publisher);
-                self.announce(
-                    session,
-                    track_namespace,
-                    wanted,
-                    Delivery::SubscribedNamespace,
-                )
+                let announcement = self.announce(session, track_namespace, wanted)?;
+                Ok(Delivery::SubscribedNamespace(announcement))
             }
             Kind::ToRelay => {
-                self.announce(session, track_namespace, true, Delivery::PublishNamespace)
+                let announcement = self.announce(session, track_namespace, true)?;
+                Ok(Delivery::PublishNamespace(announcement))
             }
             Kind::PublisherWithdrew(publisher) => {
                 let others: Vec<SessionPeer> = self
@@ -516,13 +539,16 @@ impl Model {
                 prefix,
                 interest,
                 forward,
+                request_id,
             } => {
                 let prefix = PREFIXES[*prefix];
                 if self.overlaps(*session, prefix, *interest, None) {
                     return Output::Bool(false);
                 }
-                self.subscriptions
-                    .insert((prefix.to_string(), *session, *interest), *forward);
+                self.subscriptions.insert(
+                    (prefix.to_string(), *session, *interest),
+                    (*forward, *request_id),
+                );
                 Output::Bool(true)
             }
             Operation::MovePrefix {
@@ -530,11 +556,15 @@ impl Model {
                 prefix,
                 new_prefix,
                 interest,
+                request_id,
             } => {
                 let (prefix, new_prefix) = (PREFIXES[*prefix], PREFIXES[*new_prefix]);
                 let Some(subscription) = self.subscription(*session, prefix, *interest) else {
                     return Output::PrefixMove(PrefixMove::NotHeld);
                 };
+                if subscription.request_id != *request_id {
+                    return Output::PrefixMove(PrefixMove::NotHeld);
+                }
                 if prefix == new_prefix {
                     return Output::PrefixMove(PrefixMove::Unchanged);
                 }
@@ -543,7 +573,7 @@ impl Model {
                 }
                 self.subscriptions.insert(
                     (new_prefix.to_string(), *session, *interest),
-                    subscription.forward,
+                    (subscription.forward, subscription.request_id),
                 );
                 Output::PrefixMove(PrefixMove::Added(subscription))
             }
@@ -551,11 +581,22 @@ impl Model {
                 session,
                 prefix,
                 interest,
+                request_id,
             } => {
                 let prefix = PREFIXES[*prefix];
-                self.subscriptions
-                    .remove(&(prefix.to_string(), *session, *interest));
-                Output::Bool(!self.has_client_subscriber(prefix))
+                let key = (prefix.to_string(), *session, *interest);
+                let Some(subscription) = self.subscriptions.get(&key) else {
+                    return Output::Unsubscribed(PeerRemoval::NotRegistered);
+                };
+                if request_id.is_some_and(|id| id != subscription.1) {
+                    return Output::Unsubscribed(PeerRemoval::NotRegistered);
+                }
+                self.subscriptions.remove(&key);
+                Output::Unsubscribed(if self.has_client_subscriber(prefix) {
+                    PeerRemoval::ClientsRemain
+                } else {
+                    PeerRemoval::NoClientsRemain
+                })
             }
             Operation::Decide {
                 session,
@@ -776,6 +817,7 @@ fn apply(state: &mut NamespaceState, operation: &Operation) -> Output {
             prefix,
             interest,
             forward,
+            request_id,
         } => Output::Bool(state.subscribe(
             *session,
             &ns(PREFIXES[*prefix]),
@@ -784,6 +826,7 @@ fn apply(state: &mut NamespaceState, operation: &Operation) -> Output {
                 peer: peer_of(*session),
                 forward: *forward,
                 range_filters: Default::default(),
+                request_id: *request_id,
             },
         )),
         Operation::MovePrefix {
@@ -791,19 +834,25 @@ fn apply(state: &mut NamespaceState, operation: &Operation) -> Output {
             prefix,
             new_prefix,
             interest,
+            request_id,
         } => Output::PrefixMove(state.add_moved_prefix(
             *session,
             &ns(PREFIXES[*prefix]),
             &ns(PREFIXES[*new_prefix]),
             INTERESTS[*interest],
+            *request_id,
         )),
         Operation::Unsubscribe {
             session,
             prefix,
             interest,
-        } => {
-            Output::Bool(state.unsubscribe(*session, &ns(PREFIXES[*prefix]), INTERESTS[*interest]))
-        }
+            request_id,
+        } => Output::Unsubscribed(state.unsubscribe(
+            *session,
+            &ns(PREFIXES[*prefix]),
+            INTERESTS[*interest],
+            *request_id,
+        )),
         Operation::Decide {
             session,
             namespace,
@@ -831,7 +880,7 @@ fn apply(state: &mut NamespaceState, operation: &Operation) -> Output {
             }))
         }
         Operation::NotCovered { session, namespace } => {
-            state.not_covered(*session, &ns(NAMESPACES[*namespace]));
+            state.forget_one(*session, &ns(NAMESPACES[*namespace]));
             Output::None
         }
         Operation::ForgetAnnounced {
@@ -896,7 +945,7 @@ fn check(state: &NamespaceState, model: &Model) -> Result<(), TestCaseError> {
         .iter()
         .flat_map(|(session, namespaces)| {
             namespaces
-                .iter()
+                .keys()
                 .map(|namespace| (*session, ns_path(namespace)))
         })
         .collect();

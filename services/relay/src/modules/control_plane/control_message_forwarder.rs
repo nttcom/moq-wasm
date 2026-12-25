@@ -36,6 +36,9 @@ impl ControlMessageForwarder {
         subscriber.ok_or(RequestFailure::SessionClosed(None))
     }
 
+    /// Sends a PUBLISH with the Forward State `forward` returns, or nothing
+    /// when it returns `None`. `forward` runs after the publisher lookup so no
+    /// await separates the decision from handing the PUBLISH to moqt.
     #[tracing::instrument(
         level = "info",
         name = "relay.control_message_forwarder.publish",
@@ -49,9 +52,12 @@ impl ControlMessageForwarder {
         track_name: TrackName,
         content_exists: ContentExists,
         track_properties: TrackProperties,
-        forward: bool,
-    ) -> Result<DownstreamSubscription, RequestFailure> {
+        forward: impl FnOnce() -> Option<bool>,
+    ) -> Result<Option<DownstreamSubscription>, RequestFailure> {
         let publisher = self.publisher(session_id).await?;
+        let Some(forward) = forward() else {
+            return Ok(None);
+        };
         publisher
             .send_publish(
                 track_namespace,
@@ -61,6 +67,7 @@ impl ControlMessageForwarder {
                 forward,
             )
             .await
+            .map(Some)
     }
 
     #[tracing::instrument(

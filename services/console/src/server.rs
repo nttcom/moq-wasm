@@ -167,13 +167,13 @@ impl ConsoleState {
 }
 
 pub struct ConsoleServer {
-    _http: HttpServer,
+    pub http: HttpServer,
 }
 
 impl ConsoleServer {
     pub fn run(listener: TcpListener, state: Arc<ConsoleState>) -> Self {
         Self {
-            _http: HttpServer::run(listener, move |request, _peer| {
+            http: HttpServer::run(listener, move |request, _peer| {
                 handle(request, state.clone())
             }),
         }
@@ -577,13 +577,13 @@ async fn recording_file(
         .ok_or(Refusal(StatusCode::BAD_REQUEST, "no_name"))?;
     let token = app_read_token(&caller, app_id, state).await?;
     match recorder.file_url(&token, app_id, id, &name).await {
-        Ok(Some(url)) => {
+        Ok(Ok(url)) => {
             let mut response = empty_response(StatusCode::FOUND);
             let location = HeaderValue::from_str(url.as_str()).map_err(|_| RECORDER_UNAVAILABLE)?;
             response.headers_mut().insert(LOCATION, location);
             Ok(response)
         }
-        Ok(None) => Err(Refusal(StatusCode::NOT_FOUND, "no_file")),
+        Ok(Err(missing)) => Err(Refusal(StatusCode::NOT_FOUND, missing)),
         Err(error) => {
             tracing::warn!(
                 app_id,
@@ -606,8 +606,8 @@ async fn recording_transcript(
     let recorder = state.recorder.as_ref().ok_or(RECORDER_UNAVAILABLE)?;
     let token = app_read_token(&caller, app_id, state).await?;
     match recorder.transcript(&token, app_id, id).await {
-        Ok(Some(body)) => Ok(raw_json_response(StatusCode::OK, body)),
-        Ok(None) => Err(Refusal(StatusCode::NOT_FOUND, "no_transcript")),
+        Ok(Ok(body)) => Ok(raw_json_response(StatusCode::OK, body)),
+        Ok(Err(missing)) => Err(Refusal(StatusCode::NOT_FOUND, missing)),
         Err(error) => {
             tracing::warn!(
                 app_id,
@@ -634,7 +634,7 @@ async fn recording_frame(
     }
     let token = app_read_token(&caller, app_id, state).await?;
     match recorder.frame(&token, app_id, id, name).await {
-        Ok(Some(body)) => {
+        Ok(Ok(body)) => {
             let mut response = Response::new(Full::from(body));
             let headers = response.headers_mut();
             headers.insert(CONTENT_TYPE, HeaderValue::from_static("image/jpeg"));
@@ -644,7 +644,7 @@ async fn recording_frame(
             );
             Ok(response)
         }
-        Ok(None) => Err(Refusal(StatusCode::NOT_FOUND, "no_frame")),
+        Ok(Err(missing)) => Err(Refusal(StatusCode::NOT_FOUND, missing)),
         Err(error) => {
             tracing::warn!(
                 app_id,
@@ -2049,21 +2049,32 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_file_the_recorder_refuses_for_the_app_is_not_found() {
-        // Arrange: the recording belongs to another app, outside the token's claim
-        let recorder = StubServer::run(StatusCode::FORBIDDEN, "{}").await;
-        let console = start_console_with_recorder(recorder.url()).await;
+    async fn what_the_recorder_does_not_have_is_answered_with_its_code() {
+        for (route, code) in [
+            ("file?name=a.mp4", "no_file"),
+            ("file?name=a.mp4", "no_recording"),
+            ("transcript", "no_transcript"),
+            ("transcript", "no_recording"),
+            ("frames/1000-a.jpg", "no_frame"),
+            ("frames/1000-a.jpg", "no_recording"),
+        ] {
+            // Arrange
+            let body = json!({ "error": code }).to_string();
+            let recorder = StubServer::run(StatusCode::NOT_FOUND, body).await;
+            let console = start_console_with_recorder(recorder.url()).await;
 
-        // Act
-        let response = get(
-            &console,
-            "/api/apps/app-1/recordings/1700000000000-000001/file?name=a.mp4",
-        )
-        .await;
+            // Act
+            let path = format!("/api/apps/app-1/recordings/1700000000000-000001/{route}");
+            let response = get(&console, &path).await;
 
-        // Assert
-        assert_eq!(response.status(), StatusCode::NOT_FOUND);
-        assert_eq!(response.json::<Value>().await.unwrap()["error"], "no_file");
+            // Assert
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{route}");
+            assert_eq!(
+                response.json::<Value>().await.unwrap()["error"],
+                code,
+                "{route}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -2108,28 +2119,6 @@ mod tests {
         assert_eq!(claims["appId"], "app-1");
         assert_eq!(claims["subscribe"], "");
         assert!(claims.get("publish").is_none());
-    }
-
-    #[tokio::test]
-    async fn a_recording_without_a_transcript_is_not_found() {
-        // Arrange
-        let recorder =
-            StubServer::run(StatusCode::NOT_FOUND, r#"{"error":"no such transcript"}"#).await;
-        let console = start_console_with_recorder(recorder.url()).await;
-
-        // Act
-        let response = get(
-            &console,
-            "/api/apps/app-1/recordings/1700000000000-000001/transcript",
-        )
-        .await;
-
-        // Assert
-        assert_eq!(response.status(), StatusCode::NOT_FOUND);
-        assert_eq!(
-            response.json::<Value>().await.unwrap()["error"],
-            "no_transcript"
-        );
     }
 
     #[tokio::test]
@@ -2180,24 +2169,6 @@ mod tests {
         assert_eq!(claims["appId"], "app-1");
         assert_eq!(claims["subscribe"], "");
         assert!(claims.get("publish").is_none());
-    }
-
-    #[tokio::test]
-    async fn a_recording_without_a_frame_is_not_found() {
-        // Arrange
-        let recorder = StubServer::run(StatusCode::NOT_FOUND, r#"{"error":"no such frame"}"#).await;
-        let console = start_console_with_recorder(recorder.url()).await;
-
-        // Act
-        let response = get(
-            &console,
-            "/api/apps/app-1/recordings/1700000000000-000001/frames/missing.jpg",
-        )
-        .await;
-
-        // Assert
-        assert_eq!(response.status(), StatusCode::NOT_FOUND);
-        assert_eq!(response.json::<Value>().await.unwrap()["error"], "no_frame");
     }
 
     #[tokio::test]
@@ -2272,7 +2243,7 @@ mod tests {
     #[tokio::test]
     async fn an_apps_recordings_can_be_searched_with_a_token_for_the_whole_app() {
         // Arrange
-        let results = r#"{"results":[{"recording_id":"rec-1","room":"app-1/room","recorded_at":1700000000000,"score":0.9,"passages":[{"speaker":"alice","start_ms":1000,"text":"hello","score":0.9}]}]}"#;
+        let results = r#"{"results":[{"recording_id":"rec-1","room":"app-1/room","recorded_at_ms":1700000000000,"score":0.9,"passages":[{"speaker":"alice","start_ms":1000,"text":"hello","score":0.9}]}]}"#;
         let recorder = StubServer::run(StatusCode::OK, results).await;
         let console = start_console_with_recorder(recorder.url()).await;
 
@@ -2295,7 +2266,7 @@ mod tests {
     async fn an_invalid_recording_search_query_is_rejected() {
         // Arrange
         let recorder =
-            StubServer::run(StatusCode::BAD_REQUEST, r#"{"error":"q is required"}"#).await;
+            StubServer::run(StatusCode::BAD_REQUEST, r#"{"error":"invalid_query"}"#).await;
         let console = start_console_with_recorder(recorder.url()).await;
 
         // Act
@@ -2314,7 +2285,7 @@ mod tests {
         // Arrange
         let recorder = StubServer::run(
             StatusCode::SERVICE_UNAVAILABLE,
-            r#"{"error":"search is not configured"}"#,
+            r#"{"error":"search_unavailable"}"#,
         )
         .await;
         let console = start_console_with_recorder(recorder.url()).await;
@@ -2331,20 +2302,62 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_recorder_error_during_recording_search_is_search_failed() {
+    async fn any_other_recorder_error_during_recording_search_is_search_failed() {
+        for (status, body) in [
+            (StatusCode::INTERNAL_SERVER_ERROR, "{}"),
+            // A stopped VTS, and a proxy whose recorder is down.
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                r#"{"error":"vts_unavailable"}"#,
+            ),
+            (StatusCode::SERVICE_UNAVAILABLE, "upstream unavailable"),
+            (StatusCode::BAD_REQUEST, r#"{"error":"invalid_limit"}"#),
+        ] {
+            // Arrange
+            let recorder = StubServer::run(status, body).await;
+            let console = start_console_with_recorder(recorder.url()).await;
+
+            // Act
+            let response = get(&console, "/api/apps/app-1/search?q=hello").await;
+
+            // Assert
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "{body}");
+            assert_eq!(
+                response.json::<Value>().await.unwrap()["error"],
+                "search_failed",
+                "{body}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_missing_route_of_the_recorder_does_not_claim_the_recording_is_missing() {
         // Arrange
-        let recorder = StubServer::run(StatusCode::INTERNAL_SERVER_ERROR, "{}").await;
+        let recorder = StubServer::run(StatusCode::NOT_FOUND, r#"{"error":"not_found"}"#).await;
         let console = start_console_with_recorder(recorder.url()).await;
 
-        // Act
-        let response = get(&console, "/api/apps/app-1/search?q=hello").await;
+        for (method, route) in [
+            (reqwest::Method::GET, "file?name=a.mp4"),
+            (reqwest::Method::GET, "transcript"),
+            (reqwest::Method::GET, "frames/1000-a.jpg"),
+            (reqwest::Method::POST, "publish"),
+        ] {
+            // Act
+            let path = format!("/api/apps/app-1/recordings/1700000000000-000001/{route}");
+            let response = send(&console, method, &path, None).await;
 
-        // Assert
-        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(
-            response.json::<Value>().await.unwrap()["error"],
-            "search_failed"
-        );
+            // Assert
+            assert_eq!(
+                response.status(),
+                StatusCode::SERVICE_UNAVAILABLE,
+                "{route}"
+            );
+            assert_eq!(
+                response.json::<Value>().await.unwrap()["error"],
+                "recorder_unavailable",
+                "{route}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -2684,7 +2697,7 @@ mod tests {
     #[tokio::test]
     async fn an_unknown_recording_is_not_replayed() {
         // Arrange
-        let recorder = StubServer::run(StatusCode::NOT_FOUND, "{}").await;
+        let recorder = StubServer::run(StatusCode::NOT_FOUND, r#"{"error":"no_recording"}"#).await;
         let console = start_console_with_recorder(recorder.url()).await;
 
         // Act
@@ -2708,26 +2721,46 @@ mod tests {
     #[tokio::test]
     async fn a_recording_replay_maps_the_recorders_refusals_to_console_errors() {
         // Arrange
-        for (status, expected_status, expected_error) in [
-            (StatusCode::NOT_FOUND, StatusCode::NOT_FOUND, "no_recording"),
+        for (status, body, expected_status, expected_error) in [
+            (
+                StatusCode::NOT_FOUND,
+                r#"{"error":"no_recording"}"#,
+                StatusCode::NOT_FOUND,
+                "no_recording",
+            ),
             (
                 StatusCode::CONFLICT,
+                r#"{"error":"recording_not_finished"}"#,
+                StatusCode::CONFLICT,
+                "recording_not_replayable",
+            ),
+            (
+                StatusCode::CONFLICT,
+                r#"{"error":"recording_not_moq"}"#,
                 StatusCode::CONFLICT,
                 "recording_not_replayable",
             ),
             (
                 StatusCode::SERVICE_UNAVAILABLE,
+                r#"{"error":"replay_busy"}"#,
                 StatusCode::SERVICE_UNAVAILABLE,
                 "replay_busy",
             ),
             (
+                StatusCode::SERVICE_UNAVAILABLE,
+                r#"{"error":"vts_unavailable"}"#,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "recorder_unavailable",
+            ),
+            (
                 StatusCode::INTERNAL_SERVER_ERROR,
+                "{}",
                 StatusCode::SERVICE_UNAVAILABLE,
                 "recorder_unavailable",
             ),
         ] {
             let (url, _requests, _server) =
-                replay_recorder(move || whole_answer(status, "{}")).await;
+                replay_recorder(move || whole_answer(status, body)).await;
             let console = start_console_with_recorder(&url).await;
 
             // Act
@@ -2740,11 +2773,11 @@ mod tests {
             .await;
 
             // Assert
-            assert_eq!(response.status(), expected_status, "{status}");
+            assert_eq!(response.status(), expected_status, "{status} {body}");
             assert_eq!(
                 response.json::<Value>().await.unwrap()["error"],
                 expected_error,
-                "{status}"
+                "{status} {body}"
             );
         }
     }

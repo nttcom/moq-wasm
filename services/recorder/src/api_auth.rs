@@ -2,20 +2,6 @@ use auth_token::{Access, AuthorizeError, ClaimPolicy, SignedToken, VtsClient};
 use http_server::bearer_token;
 use hyper::HeaderMap;
 
-use crate::ServeArgs;
-
-/// The client of `--auth-vts-url`, or `None` with `--insecure-skip-auth`.
-pub(crate) fn vts_client(args: &ServeArgs) -> Option<VtsClient> {
-    (!args.insecure_skip_auth).then(|| {
-        // clap requires `--auth-vts-url` unless `--insecure-skip-auth`.
-        let url = args
-            .auth_vts_url
-            .clone()
-            .expect("--auth-vts-url without --insecure-skip-auth");
-        VtsClient::new(url)
-    })
-}
-
 /// Who the request's token is, checked against `vts` when there is one.
 pub(crate) async fn viewer(
     headers: &HeaderMap,
@@ -131,12 +117,8 @@ mod tests {
         // Arrange
         let server = http_server::testing::StubServer::run(StatusCode::UNAUTHORIZED, "{}").await;
         let vts = VtsClient::new(format!("{}/verify", server.url()));
-        let closed_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let unreachable_vts = VtsClient::new(format!(
-            "http://{}/verify",
-            closed_listener.local_addr().unwrap()
-        ));
-        drop(closed_listener);
+        let unreachable_vts =
+            VtsClient::new(format!("{}/verify", http_server::testing::REFUSED_URL));
         let mut headers = HeaderMap::new();
         headers.insert(AUTHORIZATION, "Bearer invalid".parse().unwrap());
 

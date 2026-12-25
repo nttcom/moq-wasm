@@ -8,7 +8,6 @@ use crate::modules::moqt::control_plane::control_messages::messages::parameters:
     RangeFilterChange, RangeFilterUpdate,
 };
 use crate::modules::moqt::control_plane::options::SubscribeTracksOption;
-use futures::FutureExt;
 use tracing::Instrument;
 
 use super::{
@@ -17,8 +16,9 @@ use super::{
     accept_request_id, accept_request_ok, close_on_violation, emit, refuse_update, refused_track,
     room_for_event,
     updates::{
-        DueUpdate, UpdateAnswers, apply_range_filters, apply_update, due_refusal, emit_update,
-        namespace_prefix_answer, send_update_answer, subscription_answer, update_baseline,
+        DueUpdate, UpdateAnswers, UpdateReply, after_answer, apply_range_filters, apply_update,
+        due_refusal, emit_update, namespace_prefix_answer, send_update_answer, subscription_answer,
+        update_baseline,
     },
 };
 use crate::modules::moqt::names::{FullTrackName, TrackNamespace};
@@ -133,10 +133,14 @@ impl IncomingRequestTask {
         else {
             return;
         };
-        let _updates = CloseUpdates(stream.update_waiters.clone());
-        let mut kind = stream.kind;
+        let update_waiters = stream.update_waiters.clone();
+        let _updates = CloseUpdates(update_waiters.clone());
+        let reader_stop = stream.reader_stop.clone();
+        let answer_written = stream.answer_written.subscribe();
+        let mut kind = stream.kind.clone();
         let mut updated_kind = kind.clone();
         let revision = context.revision();
+        drop(stream);
         drop(context);
         let mut go_away_received = false;
         let mut reading = true;
@@ -153,7 +157,7 @@ impl IncomingRequestTask {
                     }
                 }, if reading => Next::Received(received),
                 stopped = sender.stopped(), if watching_stop => Next::Stopped(stopped),
-                () = stream.reader_stop.notified() => Next::Cancelled,
+                () = reader_stop.notified() => Next::Cancelled,
                 answer = update_answers.next() => Next::UpdateAnswer(answer),
             };
             let Some(context) = Scope::of(&connection) else {
@@ -193,6 +197,13 @@ impl IncomingRequestTask {
                     context.channel().abort_fills(request_id).await;
                     refuse_update(context.revision(), &sender, serves, code, reason).await;
                     Self::peer_ended(&context, request_id, kind, StreamEnd::Complete).await;
+                    return;
+                }
+                // Not reading, only the gone request could still end this task.
+                Next::UpdateAnswer(DueUpdate::Silent) => {
+                    if reading {
+                        continue;
+                    }
                     return;
                 }
                 Next::Stopped(stopped) => {
@@ -250,27 +261,38 @@ impl IncomingRequestTask {
                     ) {
                         FollowUp::Continue => {}
                         FollowUp::AcceptUpdate => {
-                            update_answers.push(Box::pin(std::future::ready(
-                                DueUpdate::Subscription(Some(None)),
-                            )));
+                            update_answers
+                                .push(Box::pin(after_answer(answer_written.clone(), async {
+                                    DueUpdate::Subscription(UpdateReply::Answered(None))
+                                })));
                         }
                         FollowUp::AnswerUpdate(answer_receiver) => {
-                            update_answers.push(Box::pin(
-                                subscription_answer(answer_receiver).map(DueUpdate::Subscription),
-                            ));
+                            update_answers.push(Box::pin(after_answer(
+                                answer_written.clone(),
+                                async {
+                                    DueUpdate::Subscription(
+                                        subscription_answer(answer_receiver).await,
+                                    )
+                                },
+                            )));
                         }
                         FollowUp::AnswerNamespaceUpdate(answer_receiver, prefix) => {
                             updated_kind = updated_kind.with_namespace_prefix(prefix.clone());
-                            update_answers
-                                .push(Box::pin(namespace_prefix_answer(answer_receiver, prefix)));
+                            update_answers.push(Box::pin(after_answer(
+                                answer_written.clone(),
+                                namespace_prefix_answer(answer_receiver, prefix),
+                            )));
                         }
                         // Nothing more is read; the refusal waits its
                         // turn behind the unanswered updates.
                         FollowUp::RefuseUpdate(code, reason) => {
-                            update_answers.push(due_refusal(code, reason));
+                            update_answers.push(Box::pin(after_answer(
+                                answer_written.clone(),
+                                due_refusal(code, reason),
+                            )));
                             reading = false;
                             watching_stop = true;
-                            stream.update_waiters.close();
+                            update_waiters.close();
                         }
                         FollowUp::Done => return,
                         FollowUp::Finish => {
@@ -484,7 +506,9 @@ impl IncomingRequestTask {
                     joining_request_id, ..
                 } = fetch.fetch_params
                 {
-                    channel.wait_delivered(joining_request_id).await;
+                    channel
+                        .wait_joining_request(fetch.request_id, joining_request_id)
+                        .await;
                 }
                 (
                     RequestStreamKind::Fetch,
@@ -592,9 +616,11 @@ impl IncomingRequestTask {
     ) -> FollowUp {
         if let Message::RequestUpdate(RequestUpdateMessage { request_id, .. })
         | Message::RefusedUpdate { request_id, .. } = &message
-            && !accept_request_id(scope, *request_id)
         {
-            return FollowUp::Done;
+            if !accept_request_id(scope, *request_id) {
+                return FollowUp::Done;
+            }
+            scope.channel().mark_delivered(*request_id);
         }
         if let Message::RequestUpdate(update) = &message
             && !update
@@ -716,7 +742,7 @@ impl IncomingRequestTask {
                     _ => NamespaceInterest::Tracks,
                 };
                 let (handler, answer_receiver) =
-                    SubscribeNamespaceUpdateHandler::new(prefix, &new_prefix, interest);
+                    SubscribeNamespaceUpdateHandler::new(request_id, prefix, &new_prefix, interest);
                 emit(scope, SessionEvent::SubscribeNamespaceUpdate(handler));
                 FollowUp::AnswerNamespaceUpdate(answer_receiver, new_prefix)
             }
@@ -793,12 +819,14 @@ impl IncomingRequestTask {
                 SessionEvent::UnsubscribeNamespace(UnsubscribeNamespaceHandler::new(
                     UnsubscribeNamespace::new(prefix),
                     NamespaceInterest::Namespaces,
+                    Some(request_id),
                 ))
             }
             RequestStreamKind::SubscribeTracks(prefix) => {
                 SessionEvent::UnsubscribeNamespace(UnsubscribeNamespaceHandler::new(
                     UnsubscribeNamespace::new(prefix),
                     NamespaceInterest::Tracks,
+                    Some(request_id),
                 ))
             }
             RequestStreamKind::Publish => SessionEvent::PublishDone(PublishDoneHandler::new(

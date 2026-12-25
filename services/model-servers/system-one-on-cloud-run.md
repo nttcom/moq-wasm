@@ -63,7 +63,7 @@ options:
   machineType: E2_HIGHCPU_8
 timeout: 3600s
 EOF
-gcloud builds submit --project=${PROJECT} --region=${REGION} --config=/tmp/system-one-cloudbuild.yaml examples/python/system-one-server
+gcloud builds submit --project=${PROJECT} --region=${REGION} --config=/tmp/system-one-cloudbuild.yaml services/model-servers/system-one-server
 ```
 
 ## 2. サービスアカウントとサブネットを作る

@@ -98,7 +98,7 @@ impl CatalogReader {
             };
             return Catalog::parse(&object.payload)
                 .map(Some)
-                .context("catalog is not MSF JSON");
+                .context("cannot read the catalog");
         }
     }
 

@@ -1,6 +1,7 @@
 use std::{ops::Range, sync::Arc};
 
 use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
 use crate::modules::{
@@ -12,7 +13,9 @@ use crate::modules::{
         egress::gap_split::{ReportedGaps, split_gap},
     },
     domain::{location_cursor::LocationCursor, session_id::SessionId},
-    session::{data_sender::fetch_sender::FetchSender, publisher::Publisher},
+    session::{
+        data_sender::fetch_sender::FetchSender, publisher::Publisher, running_fetches::RunningFetch,
+    },
 };
 use moqt::{
     fetch::{RangeStatus, UnknownRange},
@@ -50,17 +53,27 @@ pub(crate) struct FetchDeliveryTask {
 }
 
 impl FetchDeliveryTask {
-    pub(crate) fn run(publisher: Box<dyn Publisher>, request: EgressFetchRequest) -> Self {
+    pub(crate) fn run(
+        publisher: Box<dyn Publisher>,
+        request: EgressFetchRequest,
+        running_fetch: RunningFetch,
+    ) -> Self {
         let join_handle = tokio::spawn(
             async move {
+                let cancellation = running_fetch.cancellation();
+                if cancellation.is_cancelled() {
+                    return;
+                }
                 let sender = match publisher.new_fetch_sender(request.request_id).await {
                     Ok(sender) => sender,
                     Err(error) => {
-                        tracing::error!(?error, "failed to create fetch sender");
+                        if !cancellation.is_cancelled() {
+                            tracing::error!(?error, "failed to create fetch sender");
+                        }
                         return;
                     }
                 };
-                deliver_fetch(&request, sender.as_ref()).await;
+                deliver_fetch(&request, sender.as_ref(), &cancellation).await;
             }
             .in_current_span(),
         );
@@ -70,7 +83,25 @@ impl FetchDeliveryTask {
     }
 }
 
-pub(crate) async fn deliver_fetch(request: &EgressFetchRequest, sender: &dyn FetchSender) {
+pub(crate) async fn deliver_fetch(
+    request: &EgressFetchRequest,
+    sender: &dyn FetchSender,
+    cancellation: &CancellationToken,
+) {
+    tokio::select! {
+        biased;
+        _ = cancellation.cancelled() => cancel_delivery(sender).await,
+        () = deliver(request, sender) => {}
+    }
+}
+
+async fn cancel_delivery(sender: &dyn FetchSender) {
+    if let Err(error) = sender.cancel().await {
+        tracing::warn!(?error, "failed to cancel fetch delivery");
+    }
+}
+
+async fn deliver(request: &EgressFetchRequest, sender: &dyn FetchSender) {
     let deadline = match request.wait {
         FetchWait::Never => {
             return deliver_reporting_unknown(request, sender, None, RangeStatus::TimedOut).await;
@@ -226,7 +257,24 @@ async fn send_cached(
         sender.omit().await;
         return Some(cached.object.location);
     }
-    let object = load(request, sender, cached).await?;
+    let Some(forwarding) = request
+        .cache
+        .fetch_forwarding(cached, request.subscriber_session_id)
+    else {
+        // Not skipped: draft-14 §9.16 reads a gap as objects that do not exist.
+        let at = cached.object.location;
+        tracing::warn!(
+            session_id = %request.subscriber_session_id,
+            request_id = request.request_id,
+            group_id = at.group_id,
+            object_id = at.object_id,
+            "fetch ended: no Subgroup ID is free to send an object on"
+        );
+        reset(sender, DataStreamResetCode::InternalError).await;
+        return None;
+    };
+    let mut object = load(request, sender, cached).await?;
+    object.forwarding = forwarding;
     let at = object.location;
     if let Err(error) = sender.send(object).await {
         send_failed(request, sender, &error, at).await;
@@ -252,12 +300,7 @@ async fn load(
     cached: &CachedObject,
 ) -> Option<moqt::object::Object> {
     match cached.load().await {
-        Ok(mut object) => {
-            object.forwarding = request
-                .cache
-                .fetch_forwarding(cached, request.subscriber_session_id);
-            Some(object)
-        }
+        Ok(object) => Some(object),
         Err(error) => {
             tracing::warn!(
                 request_id = request.request_id,
@@ -277,5 +320,95 @@ async fn finish(request: &EgressFetchRequest, sender: &dyn FetchSender) {
     }
     if let Err(e) = sender.close().await {
         tracing::error!(error = ?e, "failed to close fetch stream");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::modules::{
+        session::running_fetches::RunningFetches,
+        test_support::{
+            relay_harness::{
+                FetchSent, MockFetchSender, UnknownRangeDraft,
+                fixtures::{
+                    cached_object::{insert_closed_group, open_group},
+                    location,
+                },
+            },
+            within,
+        },
+    };
+
+    fn request(cache: Arc<TrackCache>) -> EgressFetchRequest {
+        EgressFetchRequest {
+            subscriber_session_id: 2,
+            request_id: 3,
+            cache,
+            start_location: location(0, 0),
+            end_location: location(0, 3),
+            group_order: moqt::object::GroupOrder::Ascending,
+            wait: FetchWait::Unlimited,
+            range_filters: Default::default(),
+            upstream_gaps: Vec::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_fetch_delivery_resets_with_cancelled_and_sends_nothing_more() {
+        // Arrange: delivery sends object {0,0} and then waits for more
+        let cache = Arc::new(TrackCache::new());
+        cache.begin_live_ingest();
+        let _group = open_group(&cache, 0, &[0]);
+        let (sender, mut sent) = MockFetchSender::new(UnknownRangeDraft::AnyRange);
+        let running_fetches = Arc::new(RunningFetches::default());
+        let running_fetch = running_fetches.register(3);
+        let request = request(cache.clone());
+        let task = tokio::spawn(async move {
+            let cancellation = running_fetch.cancellation();
+            deliver_fetch(&request, &sender, &cancellation).await;
+        });
+        let first = within(sent.recv()).await.unwrap();
+        assert!(
+            matches!(&first, FetchSent::Object(object) if object.location == location(0, 0)),
+            "{first:?}"
+        );
+
+        // Act
+        assert!(running_fetches.cancel(3));
+        within(task).await.unwrap();
+
+        // Assert: draft-14 §10.4.3 CANCELLED, and no object follows
+        assert!(matches!(
+            sent.try_recv(),
+            Ok(FetchSent::Reset(DataStreamResetCode::Cancelled))
+        ));
+        assert!(sent.try_recv().is_err(), "the delivery kept sending");
+        assert!(
+            !running_fetches.cancel(3),
+            "the finished FETCH should no longer be registered"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_fetch_cancelled_before_delivery_opens_no_object_and_resets_with_cancelled() {
+        // Arrange: a closed group has object {0,0} to deliver
+        let cache = Arc::new(TrackCache::new());
+        insert_closed_group(&cache, 0, &[0]);
+        let (sender, mut sent) = MockFetchSender::new(UnknownRangeDraft::AnyRange);
+        let running_fetches = Arc::new(RunningFetches::default());
+        let running_fetch = running_fetches.register(3);
+        assert!(running_fetches.cancel(3));
+
+        // Act
+        let cancellation = running_fetch.cancellation();
+        deliver_fetch(&request(cache), &sender, &cancellation).await;
+
+        // Assert
+        assert!(matches!(
+            sent.try_recv(),
+            Ok(FetchSent::Reset(DataStreamResetCode::Cancelled))
+        ));
+        assert!(sent.try_recv().is_err(), "an object was sent after cancel");
     }
 }

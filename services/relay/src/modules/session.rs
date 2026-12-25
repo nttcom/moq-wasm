@@ -4,6 +4,7 @@ pub(crate) mod handler;
 pub(crate) mod moqt_session_event;
 pub(crate) mod publisher;
 pub(crate) mod remote_address_watch_task;
+pub(crate) mod running_fetches;
 pub(crate) mod session_closed;
 pub(crate) mod session_event;
 pub(crate) mod session_repository;
@@ -101,7 +102,9 @@ impl Session for moqt::Session {
                     MoqtSessionEvent::Fetch(Box::new(fetch_handler))
                 }
                 moqt::SessionEvent::FetchCancel(fetch_cancel_handler) => {
-                    MoqtSessionEvent::FetchCancel(fetch_cancel_handler)
+                    MoqtSessionEvent::FetchCancel {
+                        request_id: fetch_cancel_handler.request_id(),
+                    }
                 }
                 moqt::SessionEvent::GoAway(go_away_handler) => {
                     MoqtSessionEvent::GoAway(go_away_handler)

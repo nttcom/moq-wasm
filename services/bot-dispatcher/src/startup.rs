@@ -34,18 +34,12 @@ fn is_unreachable(error: &anyhow::Error) -> bool {
 #[cfg(test)]
 mod tests {
     use anyhow::bail;
-    use tokio::net::TcpListener;
+    use http_server::testing::REFUSED_URL;
 
     use super::*;
 
     async fn unreachable_error() -> anyhow::Error {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        drop(listener);
-        reqwest::get(format!("http://{address}/"))
-            .await
-            .unwrap_err()
-            .into()
+        reqwest::get(REFUSED_URL).await.unwrap_err().into()
     }
 
     #[tokio::test]

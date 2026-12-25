@@ -39,14 +39,14 @@ pub struct ApiState {
 }
 
 pub struct ApiServer {
-    _http: HttpServer,
+    pub http: HttpServer,
 }
 
 impl ApiServer {
     pub fn run(listener: TcpListener, state: ApiState) -> Self {
         let state = Arc::new(state);
         Self {
-            _http: HttpServer::run(listener, move |request, peer| {
+            http: HttpServer::run(listener, move |request, peer| {
                 handle(request, peer.ip(), state.clone())
             }),
         }

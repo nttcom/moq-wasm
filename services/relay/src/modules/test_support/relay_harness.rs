@@ -34,8 +34,8 @@ use crate::modules::{
         track_key::TrackKey,
     },
     session::{
-        data_receiver::receiver::DataReceiver, session_event::SessionEvent,
-        subscription::DownstreamSubscription,
+        data_receiver::receiver::DataReceiver, running_fetches::RunningFetches,
+        session_event::SessionEvent, subscription::DownstreamSubscription,
     },
 };
 
@@ -533,6 +533,7 @@ impl RelayHarness {
             stop_receiver,
             delivery_control_receiver,
             delivery_stats: delivery_stats.clone(),
+            ending_subscription: oneshot::channel().1,
         };
         let join_handle = self.spawn_runner(publisher, subscription, signals).await;
         EgressRunnerHandle {
@@ -696,7 +697,12 @@ impl RelayHarness {
             upstream_gaps: Vec::new(),
             range_filters,
         };
-        let join_handle = tokio::spawn(async move { deliver_fetch(&request, &sender).await });
+        let running_fetch = Arc::new(RunningFetches::default()).register(0);
+        let join_handle = tokio::spawn(async move {
+            let cancellation = running_fetch.cancellation();
+            deliver_fetch(&request, &sender, &cancellation).await;
+            drop(running_fetch);
+        });
         FetchDeliveryHandle { sent, join_handle }
     }
 

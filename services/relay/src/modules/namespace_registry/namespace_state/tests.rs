@@ -99,10 +99,10 @@ fn a_session_ends_its_namespace_and_track_subscriptions_apart() {
     }
 
     // Act
-    let no_clients_remain = state.unsubscribe(1, &ns("room"), NamespaceInterest::Tracks);
+    let removal = state.unsubscribe(1, &ns("room"), NamespaceInterest::Tracks, None);
 
     // Assert
-    assert!(!no_clients_remain);
+    assert_eq!(removal, PeerRemoval::ClientsRemain);
     assert!(
         state
             .subscribers(&ns("room/alice"), NamespaceInterest::Tracks)
@@ -235,13 +235,13 @@ fn unsubscribe_reports_when_last_client_leaves() {
 
     // Act
     let still_has_clients =
-        state.unsubscribe(1, &ns("room"), NamespaceInterest::NamespacesAndTracks);
+        state.unsubscribe(1, &ns("room"), NamespaceInterest::NamespacesAndTracks, None);
     let clients_became_empty =
-        state.unsubscribe(2, &ns("room"), NamespaceInterest::NamespacesAndTracks);
+        state.unsubscribe(2, &ns("room"), NamespaceInterest::NamespacesAndTracks, None);
 
     // Assert
-    assert!(!still_has_clients);
-    assert!(clients_became_empty);
+    assert_eq!(still_has_clients, PeerRemoval::ClientsRemain);
+    assert_eq!(clients_became_empty, PeerRemoval::NoClientsRemain);
     assert!(!state.subscriptions.contains_key(&ns("room")));
 }
 
@@ -264,14 +264,83 @@ fn unsubscribe_ignores_remaining_relay_subscribers() {
 
     // Act
     let clients_became_empty =
-        state.unsubscribe(1, &ns("room"), NamespaceInterest::NamespacesAndTracks);
+        state.unsubscribe(1, &ns("room"), NamespaceInterest::NamespacesAndTracks, None);
 
     // Assert
-    assert!(clients_became_empty);
+    assert_eq!(clients_became_empty, PeerRemoval::NoClientsRemain);
     let room_subscribers =
         state.subscribers(&ns("room/member"), NamespaceInterest::NamespacesAndTracks);
     assert!(room_subscribers.contains_key(&2));
     assert!(!room_subscribers.contains_key(&1));
+}
+
+#[test]
+fn a_namespace_subscription_is_moved_and_unsubscribed_only_by_its_request_id() {
+    // Arrange
+    let mut state = NamespaceState::default();
+    subscribe(
+        &mut state,
+        1,
+        &ns("room"),
+        NamespaceSubscription {
+            request_id: 7,
+            ..client_subscription(NamespaceInterest::Namespaces)
+        },
+    );
+
+    // Act: another stream's request ID moves and unsubscribes nothing
+    let moved = state.add_moved_prefix(
+        1,
+        &ns("room"),
+        &ns("lobby"),
+        NamespaceInterest::Namespaces,
+        8,
+    );
+    let unsubscribed = state.unsubscribe(1, &ns("room"), NamespaceInterest::Namespaces, Some(8));
+
+    // Assert: the subscription stays where it was
+    assert_eq!(moved, PrefixMove::NotHeld);
+    assert_eq!(unsubscribed, PeerRemoval::NotRegistered);
+    assert_eq!(
+        state
+            .subscription(1, &ns("room"), NamespaceInterest::Namespaces)
+            .map(|subscription| subscription.request_id),
+        Some(7)
+    );
+    assert!(!state.subscriptions.contains_key(&ns("lobby")));
+
+    // Act: its own request ID moves and unsubscribes it
+    let moved = state.add_moved_prefix(
+        1,
+        &ns("room"),
+        &ns("lobby"),
+        NamespaceInterest::Namespaces,
+        7,
+    );
+    let unsubscribed = state.unsubscribe(1, &ns("room"), NamespaceInterest::Namespaces, Some(7));
+
+    // Assert
+    assert!(matches!(
+        moved,
+        PrefixMove::Added(subscription) if subscription.request_id == 7
+    ));
+    assert_eq!(unsubscribed, PeerRemoval::NoClientsRemain);
+    assert!(
+        state
+            .subscription(1, &ns("room"), NamespaceInterest::Namespaces)
+            .is_none()
+    );
+    assert_eq!(
+        state
+            .subscription(1, &ns("lobby"), NamespaceInterest::Namespaces)
+            .map(|subscription| subscription.request_id),
+        Some(7)
+    );
+    assert_eq!(
+        state.unsubscribe(1, &ns("lobby"), NamespaceInterest::Namespaces, Some(7)),
+        PeerRemoval::NoClientsRemain
+    );
+    assert!(state.subscriptions.is_empty());
 }
 
 #[test]
@@ -621,7 +690,7 @@ fn namespaces_forgotten_under_a_prefix_can_be_announced_again() {
     state.forget_announced(7, &ns("room"), None);
 
     // Assert: `rooms` is another field, not under `room`
-    assert_eq!(state.record_announced(7, &ns("room/alice")), Ok(()));
+    assert!(state.record_announced(7, &ns("room/alice")).is_ok());
     assert_eq!(
         state.record_announced(7, &ns("lobby/bob")),
         Err(Skipped::AlreadyAnnounced)
@@ -630,4 +699,105 @@ fn namespaces_forgotten_under_a_prefix_can_be_announced_again() {
         state.record_announced(7, &ns("rooms/carol")),
         Err(Skipped::AlreadyAnnounced)
     );
+}
+
+fn namespace_announcement_to_client(track_namespace: &str) -> Announcement {
+    Announcement {
+        session_id: 2,
+        track_namespace: ns(track_namespace),
+        kind: AnnouncementKind::Published {
+            subscriber_peer: SessionPeer::Client,
+        },
+    }
+}
+
+fn namespace_withdrawal_from_client(publisher: SessionId, track_namespace: &str) -> Announcement {
+    Announcement {
+        session_id: 2,
+        track_namespace: ns(track_namespace),
+        kind: AnnouncementKind::PublisherWithdrew {
+            subscriber_peer: SessionPeer::Client,
+            publisher,
+            publisher_is_client: true,
+        },
+    }
+}
+
+#[test]
+fn a_refused_announcement_is_forgotten_so_no_done_follows() {
+    // Arrange
+    let mut state = NamespaceState::default();
+    state.publish(1, SessionPeer::Client, 0, &ns("room/alice"));
+    let announcement = namespace_announcement_to_client("room/alice");
+    let Delivery::SubscribedNamespace(answered) = state.decide(&announcement).unwrap() else {
+        panic!("expected SUBSCRIBED_NAMESPACE");
+    };
+    let withdrawal = namespace_withdrawal_from_client(1, "room/alice");
+
+    // Act: the subscriber refuses the forwarded PUBLISH_NAMESPACE
+    state.forget_announcement(2, &ns("room/alice"), answered);
+
+    // Assert
+    assert!(state.announced(2).is_empty());
+    assert_eq!(
+        state.decide(&withdrawal),
+        Err(Skipped::NotAnnounced),
+        "a refused namespace must not be withdrawn"
+    );
+}
+
+#[test]
+fn a_late_refusal_keeps_a_newer_announcement_of_the_namespace() {
+    // Arrange: the first announcement is withdrawn and the namespace announced again
+    let mut state = NamespaceState::default();
+    state.publish(1, SessionPeer::Client, 0, &ns("room/alice"));
+    let announcement = namespace_announcement_to_client("room/alice");
+    let Delivery::SubscribedNamespace(first) = state.decide(&announcement).unwrap() else {
+        panic!("expected SUBSCRIBED_NAMESPACE");
+    };
+    let withdrawal = namespace_withdrawal_from_client(1, "room/alice");
+    assert_eq!(
+        state.decide(&withdrawal),
+        Ok(Delivery::PublishNamespaceDone)
+    );
+    let Delivery::SubscribedNamespace(second) = state.decide(&announcement).unwrap() else {
+        panic!("expected SUBSCRIBED_NAMESPACE");
+    };
+    assert_ne!(first, second);
+
+    // Act: the refusal answers the first announcement only
+    state.forget_announcement(2, &ns("room/alice"), first);
+
+    // Assert
+    assert_eq!(state.announced(2), BTreeSet::from([ns("room/alice")]));
+    assert_eq!(
+        state.decide(&withdrawal),
+        Ok(Delivery::PublishNamespaceDone)
+    );
+}
+
+#[test]
+fn a_cancelled_announcement_is_forgotten_and_announced_again_when_published() {
+    // Arrange
+    let mut state = NamespaceState::default();
+    state.publish(1, SessionPeer::Client, 0, &ns("room/alice"));
+    let announcement = namespace_announcement_to_client("room/alice");
+    assert!(matches!(
+        state.decide(&announcement),
+        Ok(Delivery::SubscribedNamespace(_))
+    ));
+    let withdrawal = namespace_withdrawal_from_client(1, "room/alice");
+
+    // Act: the subscriber cancels the forwarded PUBLISH_NAMESPACE
+    state.forget_one(2, &ns("room/alice"));
+
+    // Assert: draft-14 §6.2, no PUBLISH_NAMESPACE_DONE follows and a later
+    // publication is announced again
+    assert_eq!(state.decide(&withdrawal), Err(Skipped::NotAnnounced));
+    state.unpublish(1, None, &ns("room/alice"));
+    state.publish(1, SessionPeer::Client, 0, &ns("room/alice"));
+    assert!(matches!(
+        state.decide(&announcement),
+        Ok(Delivery::SubscribedNamespace(_))
+    ));
 }

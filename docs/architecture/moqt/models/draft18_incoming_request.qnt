@@ -8,14 +8,15 @@
 //   malformed/mandatory PUBLISH property. A PUBLISH replaces an outgoing
 //   SUBSCRIBE that is only awaiting OK (§5.1); a SUBSCRIBE waits for the
 //   same-kind role and is refused by an opposite Held standing.
-// - `accepted` becomes true only after the OK write completes; a cancel
+// - `answer_written` becomes true only after the OK write completes; a cancel
 //   before then resets.
 // - `peerFin` on a FETCH half-closes and keeps watching STOP_SENDING; a FETCH
 //   reset or STOP_SENDING cancels once.
 // - `answerUpdate` writes a queued REQUEST_UPDATE answer (`UpdateAnswers`,
-//   ordering and timeouts are modeled by `draft18_request_update.qnt`);
-//   TRACK_STATUS rejects updates; per-request GOAWAY follows the same
-//   duplicate and server-URI rules.
+//   ordering and timeouts are modeled by `draft18_request_update.qnt`) only
+//   once the request's own answer was written; a refused or cancelled
+//   request writes none. TRACK_STATUS rejects updates; per-request GOAWAY
+//   follows the same duplicate and server-URI rules.
 //
 // Session close is modeled as `Connection::close_with_error`: the session
 // closes and the task stops, but the incoming entry and its subscription role
@@ -648,7 +649,7 @@ module draft18_incoming_request {
       },
   }
 
-  // `send_on_incoming` sets `accepted` only after the OK write completed.
+  // `send_on_incoming` sets `answer_written` only after the OK write completed.
   action appOkWritten = all {
     KIND != K_TS,
     not(s.sessionClosed),
@@ -698,11 +699,13 @@ module draft18_incoming_request {
     },
   }
 
-  // One queued REQUEST_UPDATE answer is written; the answer kind does not
-  // change this stream's state.
+  // One queued REQUEST_UPDATE answer is written after the request's own OK
+  // was written; the answer kind does not change this stream's state.
   action answerUpdate = all {
     not(s.sessionClosed),
     s.phase != Ended,
+    s.response == ROk,
+    s.entryAccepted,
     s.pendingUpdateAnswers > 0,
     s' = {
       ...s,
@@ -857,6 +860,11 @@ module draft18_incoming_request {
     (s.unsubscribeNamespaceEvents > 0 implies
       KIND == K_SUB_NS or KIND == K_SUB_TRACKS)
 
+  // REQUEST_UPDATE answers wait for the request's own OK to be written, so
+  // a refused or cancelled request answers none.
+  val answersOnlyAfterOkWritten: bool =
+    s.updateAnswersSent > 0 implies (s.response == ROk and s.entryAccepted)
+
   // Per-request GOAWAY: a server never accepts a New Session URI, and only
   // the first GOAWAY is accepted; a second closes with PROTOCOL_VIOLATION.
   val goAwayServerRejectsUri: bool =
@@ -883,6 +891,7 @@ module draft18_incoming_request {
     cancelledEndsByAcceptance,
     peerEventsComeFromEntry,
     peerEventsBound,
+    answersOnlyAfterOkWritten,
     goAwayServerRejectsUri,
     secondGoAwayCloses,
   }
@@ -1174,16 +1183,26 @@ module draft18_incoming_request_subscribe_tests {
     .then(peerFirst(1, false))
     .expect(safety and s.sessionClosed and s.violation == VInvalidId)
 
-  // A REQUEST_UPDATE answer keeps a SUBSCRIBE open; a second update reusing
-  // its Request ID closes INVALID_REQUEST_ID.
+  // A REQUEST_UPDATE answer waits for SUBSCRIBE_OK, then keeps the stream
+  // open; a second update reusing its Request ID closes INVALID_REQUEST_ID.
   run updateReuseTest = init
     .then(peerFirst(0, false))
     .then(peerUpdate(2))
+    .then(appOk)
+    .then(appOkWritten)
     .then(answerUpdate)
-    .expect(safety and s.phase == Open and s.entryPresent and
+    .expect(safety and s.phase == AnsweredReading and s.entryPresent and
       s.updatesReceived == 1 and s.updateAnswersSent == 1)
     .then(peerUpdate(2))
     .expect(safety and s.sessionClosed and s.violation == VInvalidId)
+
+  // An update queued before the request is refused gets no answer.
+  run updateRefusedBeforeAnswerTest = init
+    .then(peerFirst(0, false))
+    .then(peerUpdate(2))
+    .then(appError)
+    .expect(safety and s.response == RError and s.pendingUpdateAnswers == 1 and
+      s.updateAnswersSent == 0)
 
   // A non-ending OK leaves the entry accepted and open; cancel with an
   // accepted stream closes it with FIN.
@@ -1357,10 +1376,13 @@ module draft18_incoming_request_fetch_tests {
     .expect(safety and s.phase == Ended and s.fetchCancelEvents == 1 and
       s.fetchCancelByStopOrReset and s.senderEnd == SReset)
 
-  // An update on an open FETCH is queued and answered before STOP_SENDING.
+  // An update on an open FETCH is queued and answered after FETCH_OK, before
+  // STOP_SENDING.
   run fetchUpdateThenStopTest = init
     .then(peerFirst(0, false))
     .then(peerUpdate(2))
+    .then(appOk)
+    .then(appOkWritten)
     .then(answerUpdate)
     .expect(safety and s.updatesReceived == 1 and s.updateAnswersSent == 1)
     .then(peerFin)

@@ -35,7 +35,7 @@ pub enum AuthorizeError {
 impl AuthorizeError {
     pub fn http_error(&self) -> (StatusCode, &'static str) {
         match self {
-            Self::MissingToken => (StatusCode::UNAUTHORIZED, "a bearer token is required"),
+            Self::MissingToken => (StatusCode::UNAUTHORIZED, "unauthorized"),
             Self::Verify(VtsVerifyError::Unauthorized(_)) => {
                 (StatusCode::UNAUTHORIZED, "invalid_token")
             }
@@ -45,6 +45,22 @@ impl AuthorizeError {
             Self::InvalidClaims(_) => (StatusCode::UNAUTHORIZED, "invalid_token_lifetime"),
             Self::Forbidden => (StatusCode::FORBIDDEN, "forbidden"),
         }
+    }
+}
+
+/// The HTTP answer to a request a service refuses: the status and the `error`
+/// code of its body. `From<AuthorizeError>` takes them from
+/// `AuthorizeError::http_error`.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Rejection {
+    pub status: StatusCode,
+    pub error: &'static str,
+}
+
+impl From<AuthorizeError> for Rejection {
+    fn from(authorize_error: AuthorizeError) -> Self {
+        let (status, error) = authorize_error.http_error();
+        Self { status, error }
     }
 }
 
@@ -144,7 +160,7 @@ impl VtsClient {
 mod tests {
     use std::error::Error;
 
-    use http_server::testing::StubServer;
+    use http_server::testing::{REFUSED_URL, StubServer};
     use hyper::StatusCode;
     use serde_json::json;
 
@@ -195,7 +211,7 @@ mod tests {
             ]
             .map(|error| error.http_error()),
             [
-                (StatusCode::UNAUTHORIZED, "a bearer token is required"),
+                (StatusCode::UNAUTHORIZED, "unauthorized"),
                 (StatusCode::UNAUTHORIZED, "invalid_token"),
                 (StatusCode::SERVICE_UNAVAILABLE, "vts_unavailable"),
                 (StatusCode::UNAUTHORIZED, "invalid_token_lifetime"),
@@ -331,11 +347,8 @@ mod tests {
     async fn maps_non_401_errors_and_unreachable_vts_to_unavailable() {
         // Arrange
         let server_error = StubServer::run(StatusCode::INTERNAL_SERVER_ERROR, "{}").await;
-        let closed_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let unreachable_url = format!("http://{}/verify", closed_listener.local_addr().unwrap());
-        drop(closed_listener);
         let client_500 = VtsClient::new(format!("{}/verify", server_error.url()));
-        let client_unreachable = VtsClient::new(unreachable_url);
+        let client_unreachable = VtsClient::new(format!("{REFUSED_URL}/verify"));
 
         // Act
         let err_500 = client_500.verify("jwt").await.unwrap_err();

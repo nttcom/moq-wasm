@@ -133,6 +133,13 @@ pub(crate) async fn subscribe_group_start(
     })
 }
 
+/// Ends the subscription; dropping a [`Track`] alone leaves it open.
+pub(crate) async fn unsubscribe(session: &Session, track: Track) {
+    if let Err(error) = session.subscriber().unsubscribe(&track.subscription).await {
+        tracing::debug!(track_name = track.name, %error, "could not unsubscribe track");
+    }
+}
+
 /// End Location is the last object plus one (draft-14 §9.16.1).
 pub(crate) async fn fetch_cached(
     session: &Session,

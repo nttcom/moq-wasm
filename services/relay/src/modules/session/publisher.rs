@@ -12,7 +12,8 @@ use crate::modules::session::{
     subscription::DownstreamSubscription,
 };
 
-pub(crate) type PublishNamespaceResponse = Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send>>;
+pub(crate) type PublishNamespaceResponse =
+    Pin<Box<dyn Future<Output = Result<(), RequestFailure>> + Send>>;
 
 #[async_trait]
 pub(crate) trait Publisher: 'static + Send + Sync {
@@ -65,7 +66,7 @@ impl Publisher for moqt::Publisher {
         namespaces: moqt::TrackNamespace,
     ) -> anyhow::Result<PublishNamespaceResponse> {
         let pending = self.begin_publish_namespace(namespaces).await?;
-        Ok(Box::pin(async move { Ok(pending.accepted().await?) }))
+        Ok(Box::pin(pending.accepted()))
     }
 
     async fn send_subscribed_namespace(
@@ -73,7 +74,7 @@ impl Publisher for moqt::Publisher {
         namespace: moqt::TrackNamespace,
     ) -> anyhow::Result<Option<PublishNamespaceResponse>> {
         match self.begin_publish_subscribed_namespace(namespace).await {
-            Ok(pending) => Ok(Some(Box::pin(async move { Ok(pending.accepted().await?) }))),
+            Ok(pending) => Ok(Some(Box::pin(pending.accepted()))),
             Err(moqt::RequestFailure::NoNamespaceSubscription) => Ok(None),
             Err(error) => Err(error.into()),
         }

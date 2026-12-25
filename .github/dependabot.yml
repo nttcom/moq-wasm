@@ -41,8 +41,8 @@ updates:
     directories:
       - /sdk/python
       - /examples/python
-      - /examples/python/haas-asr-server
-      - /examples/python/system-one-server
+      - /services/model-servers/haas-asr-server
+      - /services/model-servers/system-one-server
     schedule:
       interval: weekly
       day: monday
@@ -64,7 +64,7 @@ updates:
       - /docker
       - /examples/browser
       - /examples/python
-      - /examples/python/haas-asr-server
+      - /services/model-servers/haas-asr-server
       - /examples/rust/live-translate
       - /examples/rust/moq-cli
       - /services/console

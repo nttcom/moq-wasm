@@ -118,11 +118,13 @@ async fn main() -> anyhow::Result<()> {
     let _inbound = InboundTask::run(calls.clone(), invites);
 
     let listener = TcpListener::bind(("0.0.0.0", port)).await?;
-    let _server = GatewayServer::run(listener, calls.clone(), call_auth);
+    let server = GatewayServer::run(listener, calls.clone(), call_auth);
     tracing::info!(listen_port = port, "sip-gateway listening");
 
     http_server::shutdown_signal().await?;
     tracing::info!("sip-gateway shutting down");
-    calls.hang_up_all().await;
+    // At once, not one after the other: a call must not go on while a request
+    // is drained, and a request answered meanwhile places no call.
+    tokio::join!(server.http.drain(), calls.hang_up_all());
     Ok(())
 }

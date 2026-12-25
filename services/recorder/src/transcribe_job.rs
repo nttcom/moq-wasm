@@ -20,7 +20,7 @@ use crate::{
     recording_clock::MICROS_PER_MILLI,
     room_recording::is_under,
     room_state::{JobState, RecordingFormat, RoomRecord},
-    search_index::{SearchIndex, index_if_configured},
+    search_index::index_if_configured,
     store::{RecordingKey, RecordingStore},
     transcribe::{AsrClient, transcribe_events, transcribe_member},
     transcript::{Transcript, TranscriptSegment},
@@ -30,7 +30,7 @@ use crate::{
 pub(crate) async fn run(args: TranscribeArgs) -> Result<()> {
     let key = RecordingKey::new(&args.app, &args.id).context("--app and --id must not be empty")?;
     let store = RecordingStore::open(&args.store)?;
-    let search = SearchIndex::from_args(&args.search)?;
+    let search = args.search.to_index()?;
     store
         .write_transcript_state(&key, &JobState::Running)
         .await?;
@@ -257,7 +257,7 @@ mod tests {
             "namespace": "anon/room/a",
             "files": [{ "key": camera.as_ref(), "capture_origin_us": ORIGIN_US }],
             "screen_share_files": [{
-                "key": "anon/recordings/1/share.mp4",
+                "key": store.recording_dir(&recording).join("share.mp4").as_ref(),
                 "capture_origin_us": EARLIER_ORIGIN_US,
             }],
         }] });
@@ -406,7 +406,7 @@ mod tests {
                     "capture_origin_us": ORIGIN_US,
                 }],
                 "screen_share_files": [{
-                    "key": "anon/recordings/1/share.mp4",
+                    "key": store.recording_dir(&key).join("share.mp4").as_ref(),
                     "capture_origin_us": EARLIER_ORIGIN_US,
                 }],
             },

@@ -362,8 +362,8 @@ impl OutgoingRequestTask {
                             }
                             return;
                         }
-                        DueUpdate::NamespacePrefix { .. } => {
-                            unreachable!("a PUBLISH stream takes no namespace prefix")
+                        DueUpdate::NamespacePrefix { .. } | DueUpdate::Silent => {
+                            unreachable!("a PUBLISH stream takes no prefix and gates no answer")
                         }
                     }
                 }
@@ -393,6 +393,7 @@ impl OutgoingRequestTask {
                     if !accept_request_id(&context, update.request_id) {
                         return;
                     }
+                    context.channel().mark_delivered(update.request_id);
                     let Some((baseline, defaults)) = &mut baseline else {
                         unreachable!("an accepted PUBLISH keeps its baseline")
                     };

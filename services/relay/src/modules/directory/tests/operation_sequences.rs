@@ -26,7 +26,7 @@ use crate::modules::{
         session_peer::SessionPeer,
         track_key::{TrackKey, TrackNamespace},
     },
-    namespace_registry::namespace_state::{NamespaceState, NamespaceSubscription},
+    namespace_registry::namespace_state::{NamespaceState, NamespaceSubscription, PeerRemoval},
     test_support::{
         directory_fixtures::{
             active_upstream, delivery_control, downstream_subscription, producer_with,
@@ -307,6 +307,10 @@ impl Harness {
         Ok(())
     }
 
+    fn release_reservation(&mut self, reservation: TrackReservation) -> Result<(), TestCaseError> {
+        self.remove_released(reservation.release().as_slice())
+    }
+
     fn subscribe_publishers(
         &mut self,
         entry: &TrackEntry,
@@ -506,6 +510,7 @@ impl Harness {
                     peer,
                     forward: true,
                     range_filters: Default::default(),
+                    request_id: 0,
                 };
                 if !self
                     .namespaces
@@ -527,14 +532,15 @@ impl Harness {
                     return Ok(Vec::new());
                 }
                 let ((session_id, prefix, interest), peer) = held[pick.index(held.len())];
-                let no_clients_remain = self.namespaces.unsubscribe(
+                let removal = self.namespaces.unsubscribe(
                     session_id,
                     &ns(PREFIXES[prefix]),
                     INTERESTS[interest],
+                    None,
                 );
                 self.namespace_subscriptions
                     .remove(&(session_id, prefix, interest));
-                if peer == SessionPeer::Client && no_clients_remain {
+                if peer == SessionPeer::Client && removal == PeerRemoval::NoClientsRemain {
                     self.namespaces
                         .purge_relay_publications(&ns(PREFIXES[prefix]));
                     let watched_by_client = |namespace: usize| {
@@ -624,8 +630,10 @@ impl Harness {
                 let session_id = self.slots[slot].session_id;
                 let peer = self.slots[slot].peer;
                 let pending = self.slots[slot].in_flight.take();
-                self.slots[slot].in_flight =
-                    pending.and_then(|pending| self.advance_subscribe(session_id, peer, pending));
+                if let Some(pending) = pending {
+                    self.slots[slot].in_flight =
+                        self.advance_subscribe(session_id, peer, pending)?;
+                }
             }
             Operation::AnswerUpstream { pick, accepted } => {
                 if self.upstream_subscribes.is_empty() {
@@ -754,10 +762,10 @@ impl Harness {
         session_id: SessionId,
         peer: SessionPeer,
         mut pending: PendingSubscribe,
-    ) -> Option<PendingSubscribe> {
+    ) -> Result<Option<PendingSubscribe>, TestCaseError> {
         let track = pending.track;
         let track_key = track_key(track);
-        pending.stage = match pending.stage {
+        let stage = match pending.stage {
             SubscribeStage::Starting(creation, reservation, lookup) => {
                 let mut publishers: Vec<_> = self
                     .upstream_publishers(track)
@@ -772,30 +780,35 @@ impl Harness {
                 self.subscribe_publishers(reservation.entry(), publishers);
                 self.directory
                     .pending_producer_ended(reservation.entry(), failure, lookup);
-                SubscribeStage::Waiting(creation, reservation)
+                Some(SubscribeStage::Waiting(creation, reservation))
             }
             SubscribeStage::Waiting(creation, reservation) => {
                 let state = creation.borrow().clone();
                 let creation_dropped = creation.has_changed().is_err();
                 match state {
                     CreationState::Creating if !creation_dropped => {
-                        SubscribeStage::Waiting(creation, reservation)
+                        Some(SubscribeStage::Waiting(creation, reservation))
                     }
-                    CreationState::Failed(_) => return None,
+                    CreationState::Failed(_) => {
+                        self.release_reservation(reservation)?;
+                        None
+                    }
                     _ => {
                         let fed = self.directory.entry_state(reservation.entry());
                         if fed.is_some_and(|t| serves(&t, peer)) {
-                            SubscribeStage::Ready(reservation)
+                            Some(SubscribeStage::Ready(reservation))
                         } else {
-                            drop(reservation);
-                            self.look_up(track, session_id, peer)?
+                            let next = self.look_up(track, session_id, peer);
+                            self.release_reservation(reservation)?;
+                            next
                         }
                     }
                 }
             }
             SubscribeStage::Ready(reservation) => {
                 if self.malformed_tracks.contains(&track) {
-                    return None;
+                    self.release_reservation(reservation)?;
+                    return Ok(None);
                 }
                 let registered = self.directory.register_downstream_subscription(
                     reservation.entry(),
@@ -805,7 +818,7 @@ impl Harness {
                     downstream_subscription(track_key, None),
                     delivery_control(pending.forward),
                 );
-                drop(reservation);
+                self.release_reservation(reservation)?;
                 if let Some(signals) = registered {
                     self.consumers.push(ModelConsumer {
                         subscriber_session_id: session_id,
@@ -813,16 +826,16 @@ impl Harness {
                         track,
                         stop_receiver: signals.stop_receiver,
                     });
-                    return None;
+                    return Ok(None);
                 }
                 pending.registrations += 1;
                 if pending.registrations == UPSTREAM_ATTEMPTS {
-                    return None;
+                    return Ok(None);
                 }
-                self.look_up(track, session_id, peer)?
+                self.look_up(track, session_id, peer)
             }
         };
-        Some(pending)
+        Ok(stage.map(|stage| PendingSubscribe { stage, ..pending }))
     }
 
     fn answer_upstream(&mut self, index: usize, accepted: bool) {
@@ -1199,4 +1212,49 @@ proptest! {
             harness.check(&silent_ends)?;
         }
     }
+}
+
+#[tokio::test]
+async fn a_refused_relay_subscribe_releases_the_client_publisher_that_joined_meanwhile() {
+    // Arrange: a relay SUBSCRIBE for a track that only a relay feeds fails, and a
+    // client publisher that appears before it is refused is subscribed
+    let mut harness = Harness::new();
+    for operation in [
+        Operation::Publish {
+            slot: 2,
+            track: 1,
+            on_demand: true,
+        },
+        Operation::Advance { slot: 2 },
+        Operation::Subscribe {
+            slot: 2,
+            track: 1,
+            forward: false,
+        },
+        Operation::Advance { slot: 2 },
+        Operation::PublishNamespace {
+            slot: 1,
+            namespace: 1,
+        },
+    ] {
+        let silent_ends = harness.apply(&operation).unwrap();
+        harness.check(&silent_ends).unwrap();
+    }
+    // The first answer claims the upstream SUBSCRIBE, the second joins the
+    // producer.
+    for _ in 0..2 {
+        harness.answer_upstream(0, true);
+        harness.check(&[]).unwrap();
+    }
+    assert!(harness.producers.contains_key(&(1, 2)));
+
+    // Act
+    let silent_ends = harness.apply(&Operation::Advance { slot: 2 }).unwrap();
+
+    // Assert: only the relay's PUBLISH still feeds the track
+    harness.check(&silent_ends).unwrap();
+    assert_eq!(
+        harness.producers.keys().copied().collect::<Vec<_>>(),
+        vec![(1, 3)]
+    );
 }

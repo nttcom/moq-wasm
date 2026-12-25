@@ -1,6 +1,6 @@
 # [S] Index a recorded video track that starts inside a group
 
-Next: in `video_events` (`services/recorder/src/visual_index.rs:348`), skip the samples before the first keyframe, then find out why the archive starts there (`services/recorder/src/archive.rs:179`).
+Next: in `video_events` (`services/recorder/src/visual_index.rs:351`), skip the samples before the first keyframe, then find out why the archive starts there (`services/recorder/src/archive.rs:75`).
 
 ## Goal
 

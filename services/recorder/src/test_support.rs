@@ -9,6 +9,7 @@ use std::{
 
 use base64::Engine as _;
 use broadcast::parse_namespace_path;
+use google_cloud::ObjectTokens;
 use http_body_util::BodyExt;
 use http_server::{HttpServer, error_response, json_response, read_json};
 use hyper::{Request, StatusCode as HttpStatus, body::Incoming, header::AUTHORIZATION};
@@ -37,13 +38,13 @@ use crate::{
     archive_receiver::Event,
     bot_dispatcher_client::BotDispatcherClient,
     bot_recordings::BotRecordings,
-    follow_ups::FollowUps,
     pipeline::capture_timestamp,
+    recorder::{BroadcastOptions, Content, RefusedCatalog},
     recording::Layout,
     recordings::Recordings,
     room_state::{RecordingFormat, RoomRecord, RoomState},
     search_index::COLLECTION,
-    serve::RecorderApi,
+    serve::{self, RecorderApi},
     store::{RecordingKey, RecordingStore},
     upload_task::{scan_fragmented_mp4, write_progressive},
 };
@@ -291,6 +292,20 @@ pub(crate) async fn fake_bot_dispatcher_with(
         )),
         calls,
         _server: server,
+    }
+}
+
+pub(crate) fn camera_options() -> BroadcastOptions {
+    BroadcastOptions {
+        content: Content::Camera,
+        video_track: None,
+        max_video_height: 720,
+        audio_track: None,
+        layout: Layout::Combined,
+        from_cache: false,
+        segment_length: None,
+        upload: None,
+        refused_catalog: RefusedCatalog::Fail,
     }
 }
 
@@ -598,6 +613,101 @@ pub(crate) fn recorded_video_archive(start_us: u64) -> StoredArchive<'static> {
     ]
 }
 
+/// A participant of a [`FakePublisher`] whose catalog lists one Opus track.
+pub(crate) struct AudioParticipant {
+    origin: OriginalPublisher,
+    namespace: moqt::TrackNamespace,
+    catalog: Vec<u8>,
+}
+
+impl AudioParticipant {
+    pub(crate) async fn publish(publisher: &FakePublisher, namespace: &str) -> Self {
+        let mut audio = loc_track("audio", msf::KnownTrackRole::Audio);
+        audio.codec = Some("opus".to_string());
+        audio.sample_rate = Some(48_000);
+        audio.channel_config = Some("2".to_string());
+        let participant = Self {
+            origin: publisher.origin.clone(),
+            namespace: parse_namespace_path(namespace),
+            catalog: msf::Catalog::new(vec![audio], 0).to_json(),
+        };
+        for name in [msf::CATALOG_TRACK_NAME, "audio"] {
+            participant
+                .origin
+                .ensure_track(
+                    &participant.namespace,
+                    &TrackName::from(name),
+                    0,
+                    Retention::NewestOnly,
+                )
+                .await
+                .unwrap();
+        }
+        participant.publish_catalog().await;
+        participant
+    }
+
+    /// Writes the catalog listing the audio track.
+    pub(crate) async fn publish_catalog(&self) {
+        self.write_catalog(self.catalog.clone()).await;
+    }
+
+    pub(crate) async fn end_catalog(&self) {
+        let catalog = TrackName::from(msf::CATALOG_TRACK_NAME);
+        self.origin
+            .end_track(&self.namespace, &catalog)
+            .await
+            .unwrap();
+    }
+
+    /// Returns once nothing subscribes to the audio.
+    pub(crate) async fn audio_released(&self) {
+        let track = TrackName::from("audio");
+        let mut subscribed = self.origin.subscribed(&self.namespace, &track).await;
+        subscribed
+            .wait_for(|subscribed| !*subscribed)
+            .await
+            .unwrap();
+    }
+
+    async fn write_catalog(&self, payload: Vec<u8>) {
+        let object = OutgoingObject::plain(GroupBoundary::Next, payload.into());
+        self.origin
+            .write(
+                &self.namespace,
+                &TrackName::from(msf::CATALOG_TRACK_NAME),
+                object,
+            )
+            .await
+            .unwrap();
+    }
+
+    /// Writes a catalog `msf::Catalog::parse` refuses.
+    pub(crate) async fn refuse_catalog(&self) {
+        self.write_catalog(br#"{"version":"draft-03"}"#.to_vec())
+            .await;
+    }
+
+    /// Writes one group per 20 ms frame, once the audio is subscribed.
+    pub(crate) async fn write_audio(&self, groups: std::ops::Range<u64>) {
+        let track = TrackName::from("audio");
+        let mut subscribed = self.origin.subscribed(&self.namespace, &track).await;
+        subscribed.wait_for(|subscribed| *subscribed).await.unwrap();
+        for group in groups {
+            let object = opus_object(group, 0, 1_000_000 + group * 20_000);
+            let object = OutgoingObject {
+                group: GroupBoundary::Next,
+                extension_headers: object.extension_headers,
+                payload: object.payload,
+            };
+            self.origin
+                .write(&self.namespace, &track, object)
+                .await
+                .unwrap();
+        }
+    }
+}
+
 /// A `loc` track of `role` with the fields draft-ietf-moq-msf-02 §5.2.4.1 requires.
 fn loc_track(name: &str, role: msf::KnownTrackRole) -> msf::Track {
     let mut track = msf::Track::new(name, msf::KnownPackaging::Loc, true);
@@ -696,8 +806,8 @@ pub(crate) const TEMPORARY_APPS_URL: &str = "http://temporary-apps.invalid";
 
 pub(crate) fn recordings(max_replays: usize) -> Recordings {
     let store_url = url::Url::parse("memory:///").unwrap();
-    Recordings::new(
-        serve_args(max_replays, None),
+    serve::recordings(
+        &serve_args(max_replays, None),
         RecordingStore::open(&store_url).unwrap(),
     )
 }
@@ -720,13 +830,19 @@ pub(crate) struct BotApi {
 pub(crate) const ALLOWED_ORIGIN: &str = "https://page.example";
 
 impl BotApi {
-    pub(crate) async fn run(mut args: ServeArgs) -> Self {
+    pub(crate) async fn run(args: ServeArgs) -> Self {
+        Self::with_tokens(args, None).await
+    }
+
+    /// The API handing out storage tokens from `tokens`, over a directory
+    /// store.
+    pub(crate) async fn with_tokens(mut args: ServeArgs, tokens: Option<ObjectTokens>) -> Self {
         let dir = scratch_dir();
         let store_url = url::Url::from_directory_path(dir.join("store")).unwrap();
         let store = RecordingStore::open(&store_url).unwrap();
         args.store = store_url.clone();
         args.allowed_origins = vec![ALLOWED_ORIGIN.to_string()];
-        let follow_ups = FollowUps::from_args(&args, store.clone())
+        let follow_ups = serve::follow_ups(&args, store.clone())
             .unwrap()
             .with_programs(
                 dir.join("composite.sh"),
@@ -737,7 +853,8 @@ impl BotApi {
         let bot = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let public_url = format!("http://{}", public.local_addr().unwrap());
         let url = format!("http://{}", bot.local_addr().unwrap());
-        let server = RecorderApi::run(args, store.clone(), None, public, Some((bot, follow_ups)));
+        let bot = Some((bot, follow_ups, tokens));
+        let server = RecorderApi::run(args, store.clone(), None, public, bot);
         let bots = Arc::clone(&server.bot.as_ref().unwrap().1);
         Self {
             dir,
@@ -791,7 +908,7 @@ impl Drop for BotApi {
 }
 
 pub(crate) fn recordings_with_store(store: RecordingStore) -> Recordings {
-    Recordings::new(serve_args(1, None), store)
+    serve::recordings(&serve_args(1, None), store)
 }
 
 /// Recordings that verify tokens at `vts_url` and hold one finished
@@ -802,7 +919,7 @@ pub(crate) async fn authorized_recordings(vts_url: &str) -> Recordings {
         .write_state(&room_record(RoomState::Finished))
         .await
         .unwrap();
-    Recordings::new(serve_args(1, Some(vts_url.to_string())), store)
+    serve::recordings(&serve_args(1, Some(vts_url.to_string())), store)
 }
 
 pub(crate) fn serve_args(max_replays: usize, auth_vts_url: Option<String>) -> ServeArgs {
@@ -823,7 +940,7 @@ pub(crate) fn serve_args(max_replays: usize, auth_vts_url: Option<String>) -> Se
         },
         search_retention_days: 30,
         bot_listen: None,
-        launcher: crate::follow_ups::LauncherKind::Local,
+        launcher: crate::LauncherKind::Local,
         composite_job: None,
         transcribe_job: None,
         visual_index_job: None,
@@ -933,6 +1050,16 @@ pub(crate) async fn connected_sessions() -> ConnectedSessions {
 
 impl FakePublisher {
     pub(crate) fn spawn() -> Self {
+        Self::spawn_room(&[])
+    }
+
+    /// A relay of a room `participants` are in: it announces them to whoever
+    /// subscribes to the room's namespaces.
+    pub(crate) fn spawn_room(participants: &[&str]) -> Self {
+        let participants: Vec<moqt::TrackNamespace> = participants
+            .iter()
+            .map(|participant| parse_namespace_path(participant))
+            .collect();
         let (endpoint, url) = test_server();
         let origin = OriginalPublisher::default();
         let (served_sender, served) = mpsc::unbounded_channel();
@@ -954,6 +1081,25 @@ impl FakePublisher {
                 let unsubscribe = match &event {
                     SessionEvent::Unsubscribe(handler) => Some(handler.subscribe_id()),
                     _ => None,
+                };
+                let event = match event {
+                    SessionEvent::SubscribeNameSpace(handler) if !participants.is_empty() => {
+                        handler.ok().await.unwrap();
+                        // Its OK only comes after the peer's own requests were answered here.
+                        let publisher = session.publisher();
+                        let participants = participants.clone();
+                        tokio::spawn(async move {
+                            for participant in participants {
+                                publisher.publish_namespace(participant).await.unwrap();
+                            }
+                        });
+                        continue;
+                    }
+                    SessionEvent::PublishNamespace(handler) if !participants.is_empty() => {
+                        handler.ok().await.unwrap();
+                        continue;
+                    }
+                    event => event,
                 };
                 let remaining = serving.handle(event).await;
                 if let Some((request_id, Some(track_name))) = subscribe {
@@ -1418,7 +1564,7 @@ impl ErrorLogs {
 
         let logs = Self::default();
         let subscriber = tracing_subscriber::registry().with(logs.clone());
-        (logs, tracing::subscriber::set_default(subscriber))
+        (logs, telemetry_otlp::testing::set_default(subscriber))
     }
 
     pub(crate) fn take(&self) -> Vec<ErrorLog> {

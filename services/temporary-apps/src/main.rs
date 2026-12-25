@@ -46,7 +46,7 @@ async fn main() -> anyhow::Result<()> {
     });
 
     let listener = TcpListener::bind(("0.0.0.0", port)).await?;
-    let _server = TemporaryAppsServer::run(
+    let server = TemporaryAppsServer::run(
         listener,
         TemporaryApps::new(secret),
         RateLimit::new(MAX_ISSUES_PER_WINDOW, ISSUE_WINDOW),
@@ -57,5 +57,6 @@ async fn main() -> anyhow::Result<()> {
 
     http_server::shutdown_signal().await?;
     tracing::info!("temporary-apps shutting down");
+    server.http.drain().await;
     Ok(())
 }

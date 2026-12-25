@@ -1131,20 +1131,21 @@ async def test_watch_broadcasts_raises_connection_lost_once_the_connection_was_l
 
 @pytest.mark.parametrize(
     "bad_catalog",
-    [b"not json", b'{"version":"draft-02","tracks":null}', b'{"version":"draft-02"}'],
-    ids=["not json", "null tracks", "no tracks"],
+    [b"not json", b'{"version":"draft-02","tracks":null}', b'{"version":"draft-02"}', b'{"version":"draft-03","tracks":[]}'],
+    ids=["not json", "null tracks", "no tracks", "other version"],
 )
-async def test_catalogs_skips_a_catalog_that_does_not_parse_and_unsubscribes_at_the_end(bad_catalog):
+async def test_catalogs_fails_on_a_refused_catalog_and_unsubscribes(bad_catalog):
     # Arrange
     relay = FakeRelay()
     session = await open_session(relay)
     relay.sessions[0].tracks["catalog"] = [[bad_catalog, catalog_payload({"name": "audio", "packaging": "loc", "isLive": True})]]
 
     # Act
-    catalogs = [catalog async for catalog in RemoteBroadcast(session, [*ROOM, "alice"]).catalogs()]
+    catalogs = RemoteBroadcast(session, [*ROOM, "alice"]).catalogs()
+    with pytest.raises(RuntimeError, match="cannot read the catalog of"):
+        await within(anext(catalogs))
 
     # Assert
-    assert [track.name for catalog in catalogs for track in catalog.tracks] == ["audio"]
     assert relay.sessions[0].subscriptions[0].closed
     await session.close()
 

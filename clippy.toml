@@ -1,0 +1,5 @@
+disallowed-methods = [
+    { path = "tracing::subscriber::set_default", reason = "a concurrent test can disable the captured logs and spans; use telemetry_otlp::testing::set_default, or the test_support helper in moqt and broadcast" },
+    { path = "tracing::dispatcher::set_default", reason = "a concurrent test can disable the captured logs and spans; use telemetry_otlp::testing::set_default, or the test_support helper in moqt and broadcast" },
+    { path = "tracing_subscriber::util::SubscriberInitExt::set_default", reason = "a concurrent test can disable the captured logs and spans; use telemetry_otlp::testing::set_default, or the test_support helper in moqt and broadcast" },
+]

@@ -1,5 +1,6 @@
 use std::{collections::VecDeque, sync::Arc, time::Duration};
 
+use anyhow::Context;
 use moqt::{
     TrackName, TrackNamespace,
     client::{
@@ -193,9 +194,10 @@ impl CatalogStream {
         self.newest_group
     }
 
-    /// The next catalog; one from a group older than the newest yielded, one
-    /// that cannot be decrypted, or one that does not parse, is logged and
-    /// skipped. `None` once the catalog track ends.
+    /// The next catalog; one from a group older than the newest yielded, or
+    /// one that cannot be decrypted, is logged and skipped. `None` once the
+    /// catalog track ends. Fails with the reason on a catalog
+    /// `msf::Catalog::parse` refuses; a later call reads on after it.
     pub async fn next(&mut self) -> anyhow::Result<Option<Catalog>> {
         while let Some(object) = self.subscription.next().await? {
             let Some(object) = TrackDecryption::decrypt(self.decryption.as_ref(), object) else {
@@ -212,15 +214,9 @@ impl CatalogStream {
                 );
                 continue;
             }
-            match Catalog::parse(&object.payload) {
-                Ok(catalog) => {
-                    self.newest_group = Some(object.group_id);
-                    return Ok(Some(catalog));
-                }
-                Err(error) => {
-                    tracing::warn!(%error, track_namespace = self.track_namespace, "catalog ignored")
-                }
-            }
+            let catalog = Catalog::parse(&object.payload).context("cannot read the catalog")?;
+            self.newest_group = Some(object.group_id);
+            return Ok(Some(catalog));
         }
         Ok(None)
     }
@@ -405,7 +401,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn catalogs_start_from_the_one_the_relay_holds_and_skip_one_that_does_not_parse() {
+    async fn catalogs_start_from_the_one_the_relay_holds_and_fail_on_one_that_is_refused() {
         // Arrange
         let publisher = FakePublisher::spawn("following-catalogs");
         let session = client_session(&publisher).await;
@@ -417,13 +413,20 @@ mod tests {
 
         // Act
         let first = tokio::time::timeout(TEST_TIMEOUT, catalogs.next()).await;
-        write_track(&publisher, "catalog", 0, b"not json", GroupBoundary::Next).await;
+        let draft_03 = br#"{"version":"draft-03","tracks":[]}"#;
+        write_track(&publisher, "catalog", 0, draft_03, GroupBoundary::Next).await;
+        let refused = tokio::time::timeout(TEST_TIMEOUT, catalogs.next()).await;
         write_track(&publisher, "catalog", 0, &catalog, GroupBoundary::Next).await;
-        let second = tokio::time::timeout(TEST_TIMEOUT, catalogs.next()).await;
+        let later = tokio::time::timeout(TEST_TIMEOUT, catalogs.next()).await;
 
         // Assert
         assert!(first.unwrap().unwrap().is_some());
-        assert!(second.unwrap().unwrap().is_some());
+        let error = format!("{:#}", refused.unwrap().unwrap_err());
+        assert!(
+            error.starts_with("cannot read the catalog: ") && error.contains("draft-03"),
+            "{error}"
+        );
+        assert!(later.unwrap().unwrap().is_some());
     }
 
     #[tokio::test]

@@ -840,6 +840,7 @@ export type RemoteBroadcastListener = {
     onSourceRemove?(view: SourceView): void;
     onAudioLevel?(view: SourceView, level: AudioLevel): void;
     onDecryptionError?(reason: CatalogDecryptionError): void;
+    onCatalogError?(error: Error): void;
 };
 
 // @public (undocumented)

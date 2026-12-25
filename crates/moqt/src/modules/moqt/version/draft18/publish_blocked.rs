@@ -100,7 +100,7 @@ impl ControlChannel {
             .iter()
             .filter_map(|(request_id, stream)| match &stream.kind {
                 RequestStreamKind::SubscribeTracks(prefix)
-                    if stream.accepted && track_namespace.starts_with(prefix) =>
+                    if *stream.answer_written.borrow() && track_namespace.starts_with(prefix) =>
                 {
                     Some((*request_id, stream, prefix.fields().len()))
                 }

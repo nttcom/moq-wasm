@@ -49,7 +49,7 @@ pub(crate) fn requested_access(event: &MoqtSessionEvent) -> Option<(Operation, T
         | MoqtSessionEvent::PublishDone { .. }
         | MoqtSessionEvent::SubscribeUpdate(_)
         | MoqtSessionEvent::Unsubscribe { .. }
-        | MoqtSessionEvent::FetchCancel(_)
+        | MoqtSessionEvent::FetchCancel { .. }
         | MoqtSessionEvent::Disconnected()
         | MoqtSessionEvent::ProtocolViolation() => None,
     }
@@ -113,7 +113,7 @@ pub(crate) async fn reject_unauthorized(event: MoqtSessionEvent, denied: Denied)
         | MoqtSessionEvent::PublishDone { .. }
         | MoqtSessionEvent::SubscribeUpdate(_)
         | MoqtSessionEvent::Unsubscribe { .. }
-        | MoqtSessionEvent::FetchCancel(_)
+        | MoqtSessionEvent::FetchCancel { .. }
         | MoqtSessionEvent::Disconnected()
         | MoqtSessionEvent::ProtocolViolation() => {
             unreachable!(

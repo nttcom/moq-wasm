@@ -57,6 +57,7 @@ pub(crate) fn namespaces_and_tracks(peer: SessionPeer) -> NamespaceSubscription 
         peer,
         forward: true,
         range_filters: Default::default(),
+        request_id: 0,
     }
 }
 
@@ -66,6 +67,7 @@ pub(crate) fn client_subscription(interest: NamespaceInterest) -> NamespaceSubsc
         peer: SessionPeer::Client,
         forward: true,
         range_filters: Default::default(),
+        request_id: 0,
     }
 }
 

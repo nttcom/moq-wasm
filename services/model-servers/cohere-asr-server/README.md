@@ -16,7 +16,7 @@ export IMAGE=${REGION}-docker.pkg.dev/${PROJECT}/cohere-asr/cohere-asr-server:<m
 # リポジトリルートで実行
 gcloud artifacts repositories create cohere-asr --project=${PROJECT} --location=${REGION} --repository-format=docker
 gcloud builds submit --project=${PROJECT} --region=${REGION} --tag=${IMAGE} \
-  --machine-type=e2-highcpu-8 --disk-size=100 --timeout=3600s examples/python/cohere-asr-server
+  --machine-type=e2-highcpu-8 --disk-size=100 --timeout=3600s services/model-servers/cohere-asr-server
 ```
 
 Cloud Run へのデプロイと IAM は [haas-asr-server](../haas-asr-server/README.md) と同じです（サービス名 `moqt-cohere-transcribe-2`、L4 1 基、IAM 認証必須）。

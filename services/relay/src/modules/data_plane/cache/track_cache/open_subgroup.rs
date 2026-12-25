@@ -245,6 +245,7 @@ impl TrackCache {
             {
                 return false;
             }
+            ledger.record_forwarding(&partial.object);
             ledger.partial_objects.insert(at, partial.clone());
         }
         self.notify.notify_waiters();

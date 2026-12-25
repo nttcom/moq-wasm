@@ -11,8 +11,10 @@ mod composite;
 mod composite_job;
 mod file_writer;
 mod follow_ups;
+mod index_job;
 mod manifest;
 mod pipeline;
+mod record_job;
 mod recorder;
 mod recording;
 mod recording_api;
@@ -24,6 +26,7 @@ mod replay_stream;
 mod retry;
 mod room_recording;
 mod room_state;
+mod scoped_credentials;
 mod search_index;
 mod search_retention;
 mod serve;
@@ -43,10 +46,10 @@ mod work_dir;
 
 use std::{net::SocketAddr, path::PathBuf};
 
-use anyhow::Result;
-use clap::Parser;
+use anyhow::{Result, bail};
+use clap::{Parser, ValueEnum};
 
-use crate::{follow_ups::LauncherKind, recording::Layout, transcribe::valid_language};
+use crate::{recording::Layout, search_index::SearchIndex, transcribe::valid_language};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -130,8 +133,20 @@ pub(crate) struct Args {
     pub(crate) insecure_skip_tls_verify: bool,
 }
 
-/// Serve an HTTP API that lists and replays room recordings, and creates and
-/// finishes those of `recorder bot`
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum LauncherKind {
+    /// The same binary as a child process.
+    Local,
+    /// A Cloud Run Job execution, authenticated as the service account of
+    /// the instance (the metadata server).
+    CloudRun,
+    /// A Kubernetes Job in the namespace of this Pod, created as its
+    /// service account.
+    Kubernetes,
+}
+
+/// Serve an HTTP API that lists and replays room recordings, and creates,
+/// keeps the state of and finishes those of `recorder bot`
 #[derive(Parser, Debug)]
 #[command(name = "recorder serve", bin_name = "recorder serve", version)]
 pub(crate) struct ServeArgs {
@@ -257,7 +272,8 @@ pub(crate) struct BotArgs {
     pub(crate) bot_dispatcher_url: String,
 
     /// URL of the `--bot-listen` address of `recorder serve`, which creates
-    /// the recording and starts its follow-up jobs once it ends
+    /// the recording, writes its state, hands out its storage token and starts
+    /// its follow-up jobs once it ends
     #[arg(long)]
     pub(crate) recorder_url: String,
 
@@ -278,8 +294,10 @@ pub(crate) struct BotArgs {
     #[arg(long, value_name = "JSON")]
     pub(crate) options: Option<String>,
 
-    /// Object store holding the recordings and their state, e.g.
-    /// gs://bucket/prefix or file:///directory
+    /// Object store the files are uploaded to, the one `recorder serve` uses,
+    /// e.g. gs://bucket/prefix or file:///directory. A gs:// store is written
+    /// with the token `recorder serve` hands out, never with this process's own
+    /// account
     #[arg(long, env = "RECORDER_STORE_URL", value_name = "URL")]
     pub(crate) store: url::Url,
 
@@ -439,6 +457,22 @@ pub(crate) struct SearchArgs {
     pub(crate) search_qdrant_api_key: Option<String>,
 }
 
+impl SearchArgs {
+    /// Both URLs enable the index, neither disables it, and one alone is a
+    /// startup error.
+    pub(crate) fn to_index(&self) -> Result<Option<SearchIndex>> {
+        match (&self.search_qdrant_url, &self.search_embedding_url) {
+            (Some(qdrant), Some(embedding)) => Ok(Some(SearchIndex::new(
+                qdrant.clone(),
+                embedding.clone(),
+                self.search_qdrant_api_key.clone(),
+            )?)),
+            (None, None) => Ok(None),
+            _ => bail!("--search-qdrant-url and --search-embedding-url must be set together"),
+        }
+    }
+}
+
 #[derive(clap::Args, Debug, Clone)]
 pub(crate) struct RoomArgs {
     /// MoQT relay URL the recording connects to
@@ -485,8 +519,41 @@ async fn main() -> Result<()> {
         Some("bot") => bot_job::run(BotArgs::parse_from(mode_args())).await,
         Some("composite") => composite_job::run(CompositeArgs::parse_from(mode_args())).await,
         Some("transcribe") => transcribe_job::run(TranscribeArgs::parse_from(mode_args())).await,
-        Some("index") => search_index::run(IndexArgs::parse_from(mode_args())).await,
-        Some("index-visual") => visual_index::run(VisualIndexArgs::parse_from(mode_args())).await,
-        _ => recorder::run(Args::parse()).await,
+        Some("index") => index_job::run(IndexArgs::parse_from(mode_args())).await,
+        Some("index-visual") => {
+            index_job::run_visual(VisualIndexArgs::parse_from(mode_args())).await
+        }
+        _ => record_job::run(Args::parse()).await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_args_require_both_urls_or_neither() {
+        // Arrange
+        let url = url::Url::parse("http://127.0.0.1:6333").unwrap();
+        let neither = SearchArgs {
+            search_qdrant_url: None,
+            search_embedding_url: None,
+            search_qdrant_api_key: None,
+        };
+        let only_one = SearchArgs {
+            search_qdrant_url: Some(url.clone()),
+            search_embedding_url: None,
+            search_qdrant_api_key: None,
+        };
+        let both = SearchArgs {
+            search_qdrant_url: Some(url.clone()),
+            search_embedding_url: Some(url),
+            search_qdrant_api_key: Some("key".to_string()),
+        };
+
+        // Act / Assert
+        assert!(neither.to_index().unwrap().is_none());
+        assert!(only_one.to_index().is_err());
+        assert!(both.to_index().unwrap().is_some());
     }
 }

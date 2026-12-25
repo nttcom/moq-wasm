@@ -36,6 +36,14 @@ Lower layers are shared crates: `moqt`, `broadcast`, `msf`, `mediapack`, `sdk/js
 - Allow `panic!`/`unwrap` only at startup when continuing is unsafe; allow `panic!`/`unreachable!` only for proven unreachable states.
 - Return type priority: `Result` (caller needs failure reason/recovery) → `Option` (absence is normal) → `bool` (pure yes/no; use an enum if states may grow).
 
+## HTTP APIs
+Applies to the JSON APIs of `services/`:
+- An error body is `{"error": "<code>"}` with a fixed snake_case code. Reuse the code another service already sends for the same failure. Details go to the log, never to the body.
+- Invalid input answers 4xx; a failing dependency (VTS, store, database) answers 502 or 503, never 400.
+- Callers branch on the code, not on the status alone.
+- New fields are snake_case, unless a specification names them or the object already uses camelCase. Do not rename released fields only for this rule.
+- A new time field carries its unit: `*_ms` (Unix time or duration in milliseconds) or `*_seconds`.
+
 ## Async / Tasks
 - Encapsulate background tasks in a struct owning `JoinHandle`; spawn via `run() -> Self`.
 - For command-driven tasks, store `mpsc::Sender` alongside `JoinHandle` (actor pattern).

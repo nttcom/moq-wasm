@@ -19,7 +19,7 @@ sequenceDiagram
 
 ## d1-2B
 
-Cloud Run `moqt-system-one`（asia-southeast1、他 bot と共用）の `/v1/systemone` を呼び出します（デプロイ手順: [system-one-on-cloud-run.md](../system-one-on-cloud-run.md)）。
+Cloud Run `moqt-system-one`（asia-southeast1、他 bot と共用）の `/v1/systemone` を呼び出します（デプロイ手順: [system-one-on-cloud-run.md](../../../services/model-servers/system-one-on-cloud-run.md)）。
 IAM 認証（`roles/run.invoker`）が必須のため、ローカルでは `--gcloud-auth`、Cloud Run/GCE では `--metadata-auth` を指定します。
 
 ## 起動

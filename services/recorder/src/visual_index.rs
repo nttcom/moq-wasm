@@ -7,7 +7,6 @@ use msf::KnownTrackRole;
 use transcode::{EventSource, SampledFrame};
 
 use crate::{
-    VisualIndexArgs,
     archive_chunks::digest,
     archive_reader::{StoredRecording, StoredTrack, latest_listed_track, track_loc_events},
     composite::{Kind, MemberFiles, PlacedFiles, events, placed_files, room_origin},
@@ -15,7 +14,7 @@ use crate::{
     recorder::Content,
     room_recording::is_under,
     room_state::{RecordingFormat, RoomRecord},
-    search_index::{BackfillKind, IndexOutcome, SearchIndex, VisualPoint, backfill},
+    search_index::{IndexOutcome, SearchIndex, VisualPoint},
     store::{MAX_FRAME_NAME_BYTES, RecordingKey, RecordingStore},
     work_dir::{create_work_dir, job_work_dir, remove_work_dir},
 };
@@ -364,18 +363,6 @@ async fn video_events(
     .await
 }
 
-pub(crate) async fn run(args: VisualIndexArgs) -> Result<()> {
-    backfill(
-        &args.target,
-        &args.search,
-        BackfillKind::Visual,
-        async |store, key, state, search| {
-            index_visual_recording(store, key, state, search, &args.work_dir).await
-        },
-    )
-    .await
-}
-
 #[cfg(test)]
 mod tests {
     use object_store::{ObjectStoreExt, PutPayload};
@@ -383,12 +370,11 @@ mod tests {
 
     use super::*;
     use crate::{
-        IndexTarget, SearchArgs,
         room_state::RoomState,
         search_index::EMBEDDING_DIMENSIONS,
         test_support::{
             fake_search_server, recorded_video_archive, room_record, room_record_key, scratch_dir,
-            stored_room_in, write_fixture_fmp4,
+            search_index, stored_room_in, write_fixture_fmp4,
         },
     };
 
@@ -545,14 +531,6 @@ mod tests {
                     prop_assert!(!kept.contains(&index), "identical frame {}", index);
                 }
             }
-        }
-    }
-
-    fn search_args(server_url: &str) -> SearchArgs {
-        SearchArgs {
-            search_qdrant_url: Some(url::Url::parse(server_url).unwrap()),
-            search_embedding_url: Some(url::Url::parse(server_url).unwrap()),
-            search_qdrant_api_key: Some("testkey".to_string()),
         }
     }
 
@@ -716,6 +694,60 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn indexes_moq_video_frames_on_the_media_clock() {
+        // Arrange: a MoQ archive whose video starts 2 s into the recording
+        let dir = scratch_dir();
+        let store_dir = dir.join("store");
+        let store =
+            RecordingStore::open(&url::Url::from_directory_path(&store_dir).unwrap()).unwrap();
+        stored_room_in(
+            &store,
+            vec![("anon/room/alice", vec![recorded_video_archive(2_000_000)])],
+        )
+        .await;
+        let mut record = room_record(RoomState::Finished);
+        record.format = RecordingFormat::Moq;
+        store.write_state(&record).await.unwrap();
+        let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
+        let search = search_index(&server);
+
+        // Act
+        index_visual_recording(
+            &store,
+            &room_record_key(),
+            &record,
+            &search,
+            &dir.join("work"),
+        )
+        .await
+        .unwrap();
+
+        // Assert: the point keeps media time and the MoQ source name
+        let requests = server.requests.lock().unwrap().clone();
+        let upsert = requests
+            .iter()
+            .find(|request| request.uri.ends_with("/points?wait=true"))
+            .unwrap();
+        let points = upsert.body["points"].as_array().unwrap();
+        assert_eq!(points.len(), 1);
+        assert_eq!(points[0]["payload"]["kind"], "visual");
+        assert_eq!(points[0]["payload"]["source"], "anon/room/alice/camera");
+        let start_ms = points[0]["payload"]["start_ms"].as_u64().unwrap();
+        assert!((2_000..3_000).contains(&start_ms), "{start_ms}");
+        assert_eq!(points[0]["payload"]["recorded_at"], 1_700_000_000_000_u64);
+        let thumbnail = points[0]["payload"]["thumbnail"].as_str().unwrap();
+        assert!(!thumbnail.contains('/'), "{thumbnail}");
+        assert!(
+            store
+                .read_frame(&room_record_key(), thumbnail)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
     async fn indexes_mp4_video_frames_of_each_member_and_screen_share_on_the_room_timeline() {
         // Arrange: two members' camera files and a screen share, shifted 3 s and 5 s
         let dir = scratch_dir();
@@ -748,19 +780,12 @@ mod tests {
         let names = ["a.mp4", "b.mp4", "share.mp4"];
         store_mp4_recording(&dir, &store, &key, &names, members).await;
         let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
-        let args = VisualIndexArgs {
-            target: IndexTarget {
-                app: "anon".to_string(),
-                id: Some(key.id().to_string()),
-                all: false,
-                store: url::Url::from_directory_path(&store_dir).unwrap(),
-            },
-            work_dir: dir.join("work"),
-            search: search_args(&server.url),
-        };
+        let search = search_index(&server);
 
         // Act
-        run(args).await.unwrap();
+        index_visual_recording(&store, &key, &record, &search, &dir.join("work"))
+            .await
+            .unwrap();
 
         // Assert: one point per source with room-timeline start_ms and stored thumbnails
         let requests = server.requests.lock().unwrap().clone();
@@ -839,61 +864,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn indexes_moq_video_frames_on_the_media_clock() {
-        // Arrange: a MoQ archive whose video starts 2 s into the recording
-        let dir = scratch_dir();
-        let store_dir = dir.join("store");
-        let store =
-            RecordingStore::open(&url::Url::from_directory_path(&store_dir).unwrap()).unwrap();
-        stored_room_in(
-            &store,
-            vec![("anon/room/alice", vec![recorded_video_archive(2_000_000)])],
-        )
-        .await;
-        let mut record = room_record(RoomState::Finished);
-        record.format = RecordingFormat::Moq;
-        store.write_state(&record).await.unwrap();
-        let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
-        let args = VisualIndexArgs {
-            target: IndexTarget {
-                app: "anon".to_string(),
-                id: Some("id".to_string()),
-                all: false,
-                store: url::Url::from_directory_path(&store_dir).unwrap(),
-            },
-            work_dir: dir.join("work"),
-            search: search_args(&server.url),
-        };
-
-        // Act
-        run(args).await.unwrap();
-
-        // Assert: the point keeps media time and the MoQ source name
-        let requests = server.requests.lock().unwrap().clone();
-        let upsert = requests
-            .iter()
-            .find(|request| request.uri.ends_with("/points?wait=true"))
-            .unwrap();
-        let points = upsert.body["points"].as_array().unwrap();
-        assert_eq!(points.len(), 1);
-        assert_eq!(points[0]["payload"]["kind"], "visual");
-        assert_eq!(points[0]["payload"]["source"], "anon/room/alice/camera");
-        let start_ms = points[0]["payload"]["start_ms"].as_u64().unwrap();
-        assert!((2_000..3_000).contains(&start_ms), "{start_ms}");
-        assert_eq!(points[0]["payload"]["recorded_at"], 1_700_000_000_000_u64);
-        let thumbnail = points[0]["payload"]["thumbnail"].as_str().unwrap();
-        assert!(!thumbnail.contains('/'), "{thumbnail}");
-        assert!(
-            store
-                .read_frame(&room_record_key(), thumbnail)
-                .await
-                .unwrap()
-                .is_some()
-        );
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[tokio::test]
     async fn an_embedding_failure_keeps_earlier_points_leaves_failing_frames_and_sends_no_delete() {
         // Arrange: two sources; the first embeds and upserts, the second fails
         let dir = scratch_dir();
@@ -935,19 +905,12 @@ mod tests {
             .unwrap();
         let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
         server.fail_embeddings_after(1);
-        let args = VisualIndexArgs {
-            target: IndexTarget {
-                app: "anon".to_string(),
-                id: Some(key.id().to_string()),
-                all: false,
-                store: url::Url::from_directory_path(&store_dir).unwrap(),
-            },
-            work_dir: dir.join("work"),
-            search: search_args(&server.url),
-        };
+        let search = search_index(&server);
 
         // Act
-        let error = run(args).await.unwrap_err();
+        let error = index_visual_recording(&store, &key, &record, &search, &dir.join("work"))
+            .await
+            .unwrap_err();
 
         // Assert: the first source was upserted, the second failed, its frame stays in the
         // store as an orphan, and no delete ran
@@ -969,88 +932,6 @@ mod tests {
         let start_ms = points[0]["payload"]["start_ms"].as_u64().unwrap();
         let orphan = frame_name(start_ms, "anon/room/b/camera", "anon/room/b/camera");
         assert!(store.read_frame(&key, &orphan).await.unwrap().is_some());
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[tokio::test]
-    async fn backfill_skips_unfinished_and_medialess_recordings_and_counts_failures() {
-        // Arrange: one malformed state, one unfinished recording and one finished
-        // recording with no media (as an E2EE MP4 recording leaves)
-        let dir = scratch_dir();
-        let root = dir.join("store");
-        let store = RecordingStore::open(&url::Url::from_directory_path(&root).unwrap()).unwrap();
-        std::fs::create_dir_all(root.join("app/state")).unwrap();
-        std::fs::write(root.join("app/state/1.json"), "{").unwrap();
-        std::fs::create_dir_all(root.join("app/recordings/1")).unwrap();
-        for (id, state) in [("2", RoomState::Recording), ("3", RoomState::Finished)] {
-            let mut record = room_record(state);
-            record.id = id.to_string();
-            record.namespace_prefix = "app/room".to_string();
-            store.write_state(&record).await.unwrap();
-            std::fs::create_dir_all(root.join(format!("app/recordings/{id}"))).unwrap();
-            std::fs::write(
-                root.join(format!("app/recordings/{id}/manifest.json")),
-                r#"{"members":[]}"#,
-            )
-            .unwrap();
-        }
-        let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
-        let args = VisualIndexArgs {
-            target: IndexTarget {
-                app: "app".to_string(),
-                id: None,
-                all: true,
-                store: url::Url::from_directory_path(&root).unwrap(),
-            },
-            work_dir: dir.join("work"),
-            search: search_args(&server.url),
-        };
-
-        // Act
-        let error = run(args).await.unwrap_err();
-
-        // Assert: only the unreadable state fails; no request reached the server
-        assert_eq!(error.to_string(), "visual index failed for 1 recording(s)");
-        assert!(server.requests.lock().unwrap().is_empty());
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[tokio::test]
-    async fn backfill_skips_an_empty_finished_moq_room() {
-        // Arrange: a finished MoQ recording whose manifest lists no members
-        let dir = scratch_dir();
-        let root = dir.join("store");
-        let store = RecordingStore::open(&url::Url::from_directory_path(&root).unwrap()).unwrap();
-        let key = room_record_key();
-        let mut record = room_record(RoomState::Finished);
-        record.format = RecordingFormat::Moq;
-        store.write_state(&record).await.unwrap();
-        let manifest = serde_json::json!({"version": 2, "format": "moq", "started_at_ms": "1700000000000", "members": []});
-        store
-            .object_store()
-            .put(
-                &store.recording_dir(&key).join("manifest.json"),
-                PutPayload::from(manifest.to_string()),
-            )
-            .await
-            .unwrap();
-        let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
-        let args = VisualIndexArgs {
-            target: IndexTarget {
-                app: "anon".to_string(),
-                id: None,
-                all: true,
-                store: url::Url::from_directory_path(&root).unwrap(),
-            },
-            work_dir: dir.join("work"),
-            search: search_args(&server.url),
-        };
-
-        // Act
-        run(args).await.unwrap();
-
-        // Assert: skipped instead of failing, with no request to the server
-        assert!(server.requests.lock().unwrap().is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -14,7 +14,11 @@ from moq_wasm._native import Location, Object
 from moq_wasm._once import in_thread, retrieve, wait_through_cancellation
 from moq_wasm.codecs import DecodedPicture, OpusDecoder, _decoder_name, _is_opus_silence, follow_pictures
 from moq_wasm.media import Catalog, CatalogTrack, Following, RemoteBroadcast
-from moq_wasm.media._remote_broadcast import DEFAULT_DELIVERY_TIMEOUT_SECONDS, RESUBSCRIBE_DELAY_SECONDS
+from moq_wasm.media._remote_broadcast import (
+    DEFAULT_DELIVERY_TIMEOUT_SECONDS,
+    RESUBSCRIBE_DELAY_SECONDS,
+    UnreadableCatalog,
+)
 
 logger = logging.getLogger("moq_wasm")
 
@@ -108,6 +112,7 @@ class ParticipantReceiver:
 
     async def run(self) -> None:
         data = [asyncio.create_task(self._receive_data(track)) for track in self._options.data_tracks]
+        warned: set[str] = set()
         try:
             if not self._options.receives_media:
                 await asyncio.Event().wait()
@@ -118,6 +123,10 @@ class ParticipantReceiver:
                             self._catalog = catalog
                             await self._pick_tracks()
                     logger.info("catalog of %s ended", self._remote.namespace)
+                except UnreadableCatalog as error:
+                    if str(error) not in warned:
+                        warned.add(str(error))
+                        logger.warning("%s", error)
                 except RuntimeError as error:
                     logger.info("catalog of %s ended: %s", self._remote.namespace, error)
                 await asyncio.sleep(RESUBSCRIBE_DELAY_SECONDS)

@@ -36,6 +36,11 @@ pub struct SubscribeNamespaceHandler {
 }
 
 impl SubscribeNamespaceHandler {
+    /// The Request ID this request arrived under; identifies the subscription.
+    pub fn request_id(&self) -> u64 {
+        self.guard.request_id()
+    }
+
     pub fn trace_context(&self) -> Option<&TraceContext> {
         self.trace_context.as_ref()
     }

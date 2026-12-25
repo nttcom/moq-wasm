@@ -19,7 +19,10 @@ use crate::modules::{
         },
     },
     domain::{location_cursor::LocationCursor, session_id::SessionId, track_key::TrackKey},
-    session::{session_event::SessionEvent, session_repository::SessionRepository},
+    session::{
+        running_fetches::RunningFetch, session_event::SessionEvent,
+        session_repository::SessionRepository,
+    },
 };
 
 pub(crate) struct FetchIngestStart {
@@ -28,6 +31,13 @@ pub(crate) struct FetchIngestStart {
     pub(crate) fetch_handle: moqt::fetch::FetchHandle,
     pub(crate) egress_start: EgressFetchRequest,
     pub(crate) fill_budget: FillBudget,
+    pub(crate) running_fetch: RunningFetch,
+}
+
+enum FillOutcome {
+    Finished(anyhow::Result<()>),
+    TimedOut,
+    Cancelled,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -119,10 +129,14 @@ impl FetchIngest {
         let upstream_fetch = start.fetch_handle.clone();
         let track_key = start.track_key.clone();
         let cache = start.egress_start.cache.clone();
+        let running_fetch = start.running_fetch.clone();
         let join_handle = tokio::spawn(
             async move {
                 let filled = match Self::run_inner(session_repo.clone(), start).await {
-                    Ok(egress_start) => Self::deliver(&session_repo, egress_start).await,
+                    Ok(Some(egress_start)) => {
+                        Self::deliver(&session_repo, egress_start, running_fetch).await
+                    }
+                    Ok(None) => Ok(()),
                     Err(error) => Err(error),
                 };
                 if let Err(error) = filled {
@@ -158,37 +172,65 @@ impl FetchIngest {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) async fn wait(self) {
+        let _ = self._join_handle.await;
+    }
+
     async fn deliver(
         session_repo: &tokio::sync::Mutex<SessionRepository>,
         egress_start: EgressFetchRequest,
+        running_fetch: RunningFetch,
     ) -> anyhow::Result<()> {
         let publisher = session_repo
             .lock()
             .await
             .publisher(egress_start.subscriber_session_id)
             .ok_or_else(|| anyhow::anyhow!("downstream subscriber session not found"))?;
-        let _delivery = FetchDeliveryTask::run(publisher, egress_start);
+        let _delivery = FetchDeliveryTask::run(publisher, egress_start, running_fetch);
         Ok(())
+    }
+
+    fn record_known_ranges(
+        cache: &TrackCache,
+        progress: FillProgress,
+        start_eviction_generation: u64,
+        end: Option<LocationCursor>,
+    ) -> bool {
+        if cache.eviction_generation() != start_eviction_generation {
+            return false;
+        }
+        for known in progress.into_known(end) {
+            cache.insert_known_until(known.start, known.end);
+        }
+        true
     }
 
     async fn run_inner(
         session_repo: Arc<tokio::sync::Mutex<SessionRepository>>,
         start: FetchIngestStart,
-    ) -> anyhow::Result<EgressFetchRequest> {
+    ) -> anyhow::Result<Option<EgressFetchRequest>> {
         let cache = start.egress_start.cache.clone();
         let start_eviction_generation = cache.eviction_generation();
         let mut progress = FillProgress::new(start.egress_start.start_location);
-        let filled = tokio::time::timeout_at(
-            start.fill_budget.fill_deadline(),
-            Self::ingest_fetch_stream(session_repo.clone(), &start, &cache, &mut progress),
-        )
-        .await;
+        let cancellation = start.running_fetch.cancellation();
+        let filled = tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => FillOutcome::Cancelled,
+            filled = tokio::time::timeout_at(
+                start.fill_budget.fill_deadline(),
+                Self::ingest_fetch_stream(session_repo.clone(), &start, &cache, &mut progress),
+            ) => match filled {
+                Ok(result) => FillOutcome::Finished(result),
+                Err(_) => FillOutcome::TimedOut,
+            },
+        };
         let end = match filled {
-            Ok(result) => {
+            FillOutcome::Finished(result) => {
                 result?;
                 Some(LocationCursor::fetch_end(start.egress_start.end_location))
             }
-            Err(_) => {
+            FillOutcome::TimedOut => {
                 tracing::info!(
                     request_id = start.egress_start.request_id,
                     "fill timeout ran out; serving the fetch with what arrived"
@@ -201,14 +243,26 @@ impl FetchIngest {
                 .await;
                 None
             }
+            FillOutcome::Cancelled => {
+                tracing::debug!(
+                    request_id = start.egress_start.request_id,
+                    "fetch cancelled while filling; keeping what arrived"
+                );
+                Self::cancel_upstream_fetch(
+                    session_repo.clone(),
+                    start.upstream_publisher_session_id,
+                    &start.fetch_handle,
+                )
+                .await;
+                if !Self::record_known_ranges(&cache, progress, start_eviction_generation, None) {
+                    tracing::warn!(
+                        request_id = start.egress_start.request_id,
+                        "cancelled fetch fill crossed cache eviction; not marking the arrived ranges known"
+                    );
+                }
+                return Ok(None);
+            }
         };
-        if cache.eviction_generation() != start_eviction_generation {
-            tracing::warn!(
-                request_id = start.egress_start.request_id,
-                "fetch fill crossed cache eviction; resetting downstream fetch"
-            );
-            anyhow::bail!("fetch fill crossed cache eviction");
-        }
         let mut egress_start = start.egress_start;
         if end.is_none() {
             egress_start.wait = FetchWait::Never;
@@ -216,10 +270,14 @@ impl FetchIngest {
             egress_start.wait = FetchWait::UpstreamEnded;
         }
         egress_start.upstream_gaps = std::mem::take(&mut progress.reported);
-        for known in progress.into_known(end) {
-            cache.insert_known_until(known.start, known.end);
+        if !Self::record_known_ranges(&cache, progress, start_eviction_generation, end) {
+            tracing::warn!(
+                request_id = egress_start.request_id,
+                "fetch fill crossed cache eviction; resetting downstream fetch"
+            );
+            anyhow::bail!("fetch fill crossed cache eviction");
         }
-        Ok(egress_start)
+        Ok(Some(egress_start))
     }
 
     async fn ingest_fetch_stream(
@@ -342,6 +400,8 @@ impl FetchIngest {
 
 #[cfg(test)]
 mod tests {
+    use tokio_util::sync::CancellationToken;
+
     use super::*;
     use crate::config::DEFAULT_FETCH_FILL_TIMEOUT;
     use crate::modules::test_support::ns;
@@ -351,7 +411,7 @@ mod tests {
             cache::{subgroup_key::SubgroupKey, track_cache::FetchRangeResolution},
             egress::fetch_delivery::deliver_fetch,
         },
-        session::session_event::SessionEvent,
+        session::{running_fetches::RunningFetches, session_event::SessionEvent},
         test_support::{
             mock_session::{
                 FetchAnswer, RecordedControlMessages, recorded_session_answering_fetch,
@@ -377,6 +437,10 @@ mod tests {
 
     fn fill(cache: &TrackCache, object: CachedObject) -> anyhow::Result<()> {
         FetchIngest::append_fetch_object(cache, object)
+    }
+
+    fn registered_fetch(request_id: u64) -> RunningFetch {
+        Arc::new(RunningFetches::default()).register(request_id)
     }
 
     #[tokio::test]
@@ -424,6 +488,7 @@ mod tests {
                 range_filters: Default::default(),
             },
             fill_budget: FillBudget::new(None, DEFAULT_FETCH_FILL_TIMEOUT),
+            running_fetch: registered_fetch(3),
         };
 
         // Act: the receiver pends forever, so only the malformed latch can
@@ -501,13 +566,15 @@ mod tests {
 
     struct Ingested {
         cache: Arc<TrackCache>,
-        result: anyhow::Result<EgressFetchRequest>,
+        result: anyhow::Result<Option<EgressFetchRequest>>,
         recorded: RecordedControlMessages,
     }
 
     impl Ingested {
         fn handed_over(&mut self) -> Option<EgressFetchRequest> {
-            std::mem::replace(&mut self.result, Err(anyhow::anyhow!("taken"))).ok()
+            std::mem::replace(&mut self.result, Err(anyhow::anyhow!("taken")))
+                .ok()
+                .flatten()
         }
 
         fn served(&self) -> Vec<Result<(u64, u64), (u64, u64)>> {
@@ -566,6 +633,7 @@ mod tests {
                 range_filters: Default::default(),
             },
             fill_budget,
+            running_fetch: registered_fetch(3),
         };
         let result = FetchIngest::run_inner(session_repo, start).await;
         Ingested {
@@ -707,7 +775,7 @@ mod tests {
         let (sender, mut sent) = MockFetchSender::new(UnknownRangeDraft::AnyRange);
 
         // Act
-        deliver_fetch(&request, &sender).await;
+        deliver_fetch(&request, &sender, &CancellationToken::new()).await;
 
         // Assert: draft-23 §3.2.3
         let mut statuses = Vec::new();
@@ -722,6 +790,142 @@ mod tests {
                 (2, RangeStatus::TimedOut)
             ]
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cancelled_fetch_fill_keeps_arrived_objects_without_marking_the_rest_known() {
+        // Arrange: object {0,0} arrives, then the upstream stalls
+        let (session, recorded) =
+            recorded_session_answering_fetch(FetchAnswer::Respond(vec![fetched(0)]));
+        let session_repo = session_repository_with_session(
+            UPSTREAM_SESSION,
+            session,
+            VerifiedToken::full_access(),
+        )
+        .await;
+        let cache = Arc::new(TrackCache::new());
+        let running_fetches = Arc::new(RunningFetches::default());
+        let start = FetchIngestStart {
+            track_key: TrackKey::new(ns("ns"), "track"),
+            upstream_publisher_session_id: UPSTREAM_SESSION,
+            fetch_handle: moqt::fetch::FetchHandle {
+                request_id: 7,
+                group_order: moqt::object::GroupOrder::Ascending,
+                end_of_track: false,
+                end_location: location(0, 3),
+                largest_object: None,
+                track_properties: moqt::TrackProperties::default(),
+                remainder: None,
+            },
+            egress_start: EgressFetchRequest {
+                subscriber_session_id: 2,
+                request_id: 3,
+                cache: cache.clone(),
+                start_location: location(0, 0),
+                end_location: location(0, 3),
+                group_order: moqt::object::GroupOrder::Ascending,
+                wait: FetchWait::Unlimited,
+                range_filters: Default::default(),
+                upstream_gaps: Vec::new(),
+            },
+            fill_budget: unlimited(),
+            running_fetch: running_fetches.register(3),
+        };
+
+        // Act
+        let task = tokio::spawn(FetchIngest::run_inner(session_repo, start));
+        while cache.occupancy().objects == 0 {
+            tokio::task::yield_now().await;
+        }
+        assert!(running_fetches.cancel(3));
+        let result = tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .unwrap()
+            .unwrap();
+
+        // Assert
+        assert!(result.unwrap().is_none());
+        assert_eq!(
+            *recorded.fetch_cancelled_request_ids.lock().unwrap(),
+            vec![7]
+        );
+        assert_eq!(
+            planned_steps(cache.plan_fetch(
+                location(0, 0),
+                location(0, 3),
+                moqt::object::GroupOrder::Ascending,
+            )),
+            vec![Ok((0, 0)), Err((0, 2))]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cancelled_fetch_ingest_starts_no_delivery() {
+        use crate::modules::test_support::mock_session::{
+            MockUpstreamSession, session_repository_with_sessions,
+        };
+        // Arrange: object {0,0} arrives, then the upstream stalls
+        const SUBSCRIBER: SessionId = 2;
+        let (publisher, recorded) =
+            recorded_session_answering_fetch(FetchAnswer::Respond(vec![fetched(0)]));
+        let subscriber_recorded = RecordedControlMessages::default();
+        let session_repo = session_repository_with_sessions(
+            vec![
+                (UPSTREAM_SESSION, publisher),
+                (
+                    SUBSCRIBER,
+                    Box::new(MockUpstreamSession::new(subscriber_recorded.clone())),
+                ),
+            ],
+            VerifiedToken::full_access(),
+        )
+        .await;
+        let cache = Arc::new(TrackCache::new());
+        let running_fetches = Arc::new(RunningFetches::default());
+        let start = FetchIngestStart {
+            track_key: TrackKey::new(ns("ns"), "track"),
+            upstream_publisher_session_id: UPSTREAM_SESSION,
+            fetch_handle: moqt::fetch::FetchHandle {
+                request_id: 7,
+                group_order: moqt::object::GroupOrder::Ascending,
+                end_of_track: false,
+                end_location: location(0, 3),
+                largest_object: None,
+                track_properties: moqt::TrackProperties::default(),
+                remainder: None,
+            },
+            egress_start: EgressFetchRequest {
+                subscriber_session_id: SUBSCRIBER,
+                request_id: 3,
+                cache: cache.clone(),
+                start_location: location(0, 0),
+                end_location: location(0, 3),
+                group_order: moqt::object::GroupOrder::Ascending,
+                wait: FetchWait::Unlimited,
+                range_filters: Default::default(),
+                upstream_gaps: Vec::new(),
+            },
+            fill_budget: unlimited(),
+            running_fetch: running_fetches.register(3),
+        };
+
+        // Act
+        let ingest = FetchIngest::run(session_repo, start);
+        while cache.occupancy().objects == 0 {
+            tokio::task::yield_now().await;
+        }
+        assert!(running_fetches.cancel(3));
+        tokio::time::timeout(Duration::from_secs(1), ingest.wait())
+            .await
+            .unwrap();
+
+        // Assert
+        assert!(subscriber_recorded.fetch_senders_opened().is_empty());
+        assert_eq!(
+            *recorded.fetch_cancelled_request_ids.lock().unwrap(),
+            vec![7]
+        );
+        assert_eq!(cache.occupancy().objects, 1);
     }
 
     #[tokio::test(start_paused = true)]

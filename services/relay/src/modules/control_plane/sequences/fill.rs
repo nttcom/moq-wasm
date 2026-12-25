@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use moqt::{
     RequestErrorCode, TrackProperties,
     fetch::{FetchParams, Fill, JoinedSubscription, JoiningFetchRefusal},
@@ -10,7 +12,7 @@ use crate::modules::{
         control_message_forwarder::ControlMessageForwarder, relay_context::RelayContext,
     },
     domain::{session_id::SessionId, track_key::TrackKey},
-    session::handler::fetch::FetchHandler,
+    session::{handler::fetch::FetchHandler, running_fetches::RunningFetches},
 };
 
 /// draft-23 §3.4: delivers a fill as the FETCH response of its range, taken
@@ -20,6 +22,7 @@ pub(crate) async fn serve(
     session_id: SessionId,
     track_key: &TrackKey,
     fill: Fill,
+    running_fetches: &Arc<RunningFetches>,
 ) {
     let group_order = match fill.group_order {
         GroupOrder::Publisher => ctx
@@ -36,7 +39,9 @@ pub(crate) async fn serve(
         session_id,
         forwarder: ctx.forwarder.clone(),
     };
-    Fetch.handle(ctx, session_id, Box::new(handler)).await;
+    Fetch
+        .handle(ctx, session_id, Box::new(handler), running_fetches)
+        .await;
 }
 
 /// A fill has no request stream: it is accepted by opening its data stream,

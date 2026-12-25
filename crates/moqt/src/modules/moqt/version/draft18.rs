@@ -226,7 +226,9 @@ struct RequestStream {
     update_waiters: Arc<UpdateWaiters>,
     blocked_tracks: HashSet<(TrackNamespace, TrackName)>,
     announced: Arc<AnnouncedNamespaces>,
-    accepted: bool,
+    /// Whether the request's own answer was written. The channel closes when
+    /// the incoming entry goes without one (refused or cancelled).
+    answer_written: watch::Sender<bool>,
     /// Of a SUBSCRIBE_TRACKS, the parameters its PUBLISHes start with, without
     /// its Track Property filters; of a PUBLISH, those it started with.
     tracks: SubscribeTracksOption,
@@ -257,7 +259,7 @@ impl RequestStream {
             update_waiters: Arc::default(),
             blocked_tracks: HashSet::new(),
             announced: Arc::default(),
-            accepted: false,
+            answer_written: watch::channel(false).0,
             tracks: SubscribeTracksOption::default(),
             forward_update: None,
             ending: false,
@@ -355,7 +357,7 @@ async fn cancel_incoming(
     stream: Option<RequestStream>,
 ) -> Result<(), TransportSendError> {
     match stream {
-        Some(stream) if stream.accepted => {
+        Some(stream) if *stream.answer_written.borrow() => {
             stream.reader_stop.notify_one();
             abandon(revision, &stream.sender).await
         }
@@ -500,19 +502,35 @@ impl ControlChannel {
         }
         let mut requests = self.requests();
         requests.incoming.insert(request_id, stream);
-        requests.delivered.insert(request_id);
         emit();
         drop(requests);
+        self.mark_delivered(request_id);
+    }
+
+    fn mark_delivered(&self, request_id: RequestId) {
+        self.requests().delivered.insert(request_id);
         self.request_delivered.notify_waiters();
     }
 
-    async fn wait_delivered(&self, request_id: RequestId) {
+    /// Waits for the request a Joining FETCH names to be delivered first,
+    /// when it can still arrive: a peer-parity Request ID smaller than the
+    /// FETCH's own was sent before the FETCH and may be reordered on the wire.
+    /// An ID of this side's parity, or one not smaller than the FETCH's, is
+    /// never waited for.
+    pub(super) async fn wait_joining_request(
+        &self,
+        request_id: RequestId,
+        joining_request_id: RequestId,
+    ) {
+        if joining_request_id % 2 != self.peer_parity || joining_request_id >= request_id {
+            return;
+        }
         let delivered = async {
             loop {
                 let notified = self.request_delivered.notified();
                 tokio::pin!(notified);
                 notified.as_mut().enable();
-                if self.requests().delivered.contains(&request_id) {
+                if self.requests().delivered.contains(&joining_request_id) {
                     return;
                 }
                 notified.await;
@@ -801,7 +819,7 @@ impl ControlChannel {
         if ends_request {
             stream.sender.close().await?;
         } else if let Some(open) = self.requests().incoming.get_mut(&request_id) {
-            open.accepted = true;
+            open.answer_written.send_replace(true);
         }
         Ok(())
     }
@@ -985,12 +1003,7 @@ impl ControlChannel {
             }
             Notification::PublishNamespaceDone(done) => {
                 let _namespace_writes = self.namespace_writes.lock().await;
-                if let Some(held_namespaces) =
-                    Self::held_namespaces(&mut self.requests(), &done.track_namespace)
-                    && held_namespaces.remove(&done.track_namespace)
-                {
-                    return Ok(());
-                }
+                let held = self.release_held_namespace(&done.track_namespace);
                 let advertised = self.requests().advertised.remove(&done.track_namespace);
                 if let Some(subscription_request_id) = advertised {
                     let stream = self
@@ -1009,6 +1022,9 @@ impl ControlChannel {
                         .map_err(encode_error)?;
                         stream.sender.send(&message).await?;
                     }
+                    return Ok(());
+                }
+                if held {
                     return Ok(());
                 }
                 let kind = RequestStreamKind::PublishNamespace(done.track_namespace);
@@ -1096,7 +1112,10 @@ impl Drop for TrackClaim<'_> {
 #[cfg(test)]
 mod tests {
     use crate::modules::moqt::names::{TrackName, TrackNamespace};
-    use std::sync::{Arc, atomic::Ordering};
+    use std::{
+        sync::{Arc, atomic::Ordering},
+        time::Duration,
+    };
 
     use bytes::{Bytes, BytesMut};
     use futures::FutureExt;
@@ -1133,7 +1152,10 @@ mod tests {
                     connection::IncomingObjectNotification, session_events::MAX_UNREAD_EVENTS,
                 },
             },
-            moqt::{data_plane::stream::stream_sender::StreamSender, version::Version},
+            moqt::{
+                data_plane::stream::stream_sender::StreamSender,
+                version::{CONTROL_MESSAGE_RESPONSE_TIMEOUT, Version},
+            },
             test_support::{
                 DISCONNECT_TIMEOUT, HANDSHAKE_TIMEOUT, StallingSendStream, accept_namespace,
                 accept_publish,
@@ -3488,6 +3510,130 @@ mod tests {
         assert!(matches!(second, SessionEvent::Fetch(_)), "{second:?}");
     }
 
+    async fn raw_joining_fetch(session: &crate::Session, joining_request_id: u64) -> StreamSender {
+        let connection = session.context().connection();
+        let request_id = connection.control.take_request_id().await;
+        let (send_stream, _receive_stream) = connection.transport.open_bi().await.unwrap();
+        let sender = StreamSender::new(send_stream);
+        let fetch = messages::encode_fetch(
+            Revision::Draft18,
+            &FetchMessage {
+                request_id,
+                subscriber_priority: 128,
+                group_order: GroupOrder::Ascending,
+                fetch_params: FetchParams::RelativeJoining {
+                    joining_request_id,
+                    joining_start: 0,
+                },
+                authorization_tokens: vec![],
+                fill_timeout: None,
+                trace_context: None,
+                range_filters: Default::default(),
+            },
+        )
+        .unwrap();
+        sender.send(&fetch).await.unwrap();
+        sender
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_joining_fetch_of_a_publish_started_subscription_is_delivered_without_waiting() {
+        // Arrange: the server starts a PUBLISH to the client, which accepts it
+        let (client, server) = in_memory_draft18_sessions().await;
+        let publisher = server.publisher();
+        let (published, _accepted) = tokio::join!(
+            publisher.publish(
+                TrackNamespace::from(["ns"]),
+                TrackName::from("track"),
+                PublishOption::default(),
+            ),
+            accept_publish(&client),
+        );
+        let publish_request_id = published.unwrap().request_id();
+
+        // Act: the client sends a Joining FETCH naming the PUBLISH's Request ID
+        let _sender = raw_joining_fetch(&client, publish_request_id).await;
+
+        // Assert: §10.12.2 lets a Joining FETCH join a PUBLISH; it is delivered at once
+        let delivered = tokio::time::timeout(Duration::from_secs(1), next_event(&server)).await;
+        assert!(
+            matches!(delivered, Ok(SessionEvent::Fetch(_))),
+            "{delivered:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_joining_fetch_naming_an_id_that_cannot_be_reordered_in_is_delivered() {
+        // Arrange: the client sends a Joining FETCH naming an ID that was never used and cannot be smaller than the FETCH's own
+        let (client, server) = in_memory_draft18_sessions().await;
+        let _sender = raw_joining_fetch(&client, 98).await;
+
+        // Act
+        let delivered = tokio::time::timeout(Duration::from_secs(1), next_event(&server)).await;
+
+        // Assert: §10.12.2 the FETCH reaches the application to be refused, without the wire wait
+        assert!(
+            matches!(delivered, Ok(SessionEvent::Fetch(_))),
+            "{delivered:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_joining_fetch_naming_a_request_update_is_delivered_without_waiting() {
+        // Arrange: Request ID 2 arrived as a REQUEST_UPDATE
+        let (client, server) = in_memory_draft18_sessions().await;
+        let (sender, _receiver, subscribe) = raw_subscribe(&client, &server).await;
+        subscribe.ok(0, ContentExists::False).await.unwrap();
+        let update = requested_update(&client, &server, &sender).await;
+        let update_request_id = update.request_id();
+
+        // Act
+        let _fetch_sender = raw_joining_fetch(&client, update_request_id).await;
+        let delivered = tokio::time::timeout(Duration::from_secs(1), next_event(&server)).await;
+
+        // Assert: draft-18 §10.1, the ID cannot arrive again
+        assert!(
+            matches!(delivered, Ok(SessionEvent::Fetch(_))),
+            "{delivered:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_joining_fetch_naming_a_request_update_of_a_publish_is_delivered_without_waiting() {
+        // Arrange: Request ID 0 arrived as a REQUEST_UPDATE of the server's PUBLISH
+        let (client, server) = in_memory_draft18_sessions().await;
+        let publisher = server.publisher();
+        let (published, accepted) = tokio::join!(
+            publisher.publish(
+                TrackNamespace::from(["ns"]),
+                TrackName::from("track"),
+                PublishOption::default(),
+            ),
+            accept_publish(&client),
+        );
+        let _published = published.unwrap();
+        client
+            .subscriber()
+            .send_forward_update(&accepted, false)
+            .await
+            .unwrap();
+        let SessionEvent::SubscribeUpdate(update) = next_event(&server).await else {
+            panic!("expected SubscribeUpdate from client's REQUEST_UPDATE on PUBLISH");
+        };
+        let update_request_id = update.request_id();
+        let _ = update.ok(None);
+
+        // Act
+        let _fetch_sender = raw_joining_fetch(&client, update_request_id).await;
+        let delivered = tokio::time::timeout(Duration::from_secs(1), next_event(&server)).await;
+
+        // Assert: draft-18 §10.1, the ID cannot arrive again
+        assert!(
+            matches!(delivered, Ok(SessionEvent::Fetch(_))),
+            "{delivered:?}"
+        );
+    }
+
     #[tokio::test]
     async fn a_fin_after_a_fetch_does_not_cancel_it() {
         // Arrange
@@ -4372,6 +4518,11 @@ mod tests {
                 .await;
         let (request, handlers) =
             namespace_requests(&client, &server, NamespaceInterest::NamespacesAndTracks, 2).await;
+        let accepted_request_id = handlers
+            .iter()
+            .find(|handler| handler.interest == NamespaceInterest::Namespaces)
+            .unwrap()
+            .request_id();
 
         // Act
         for handler in &handlers {
@@ -4406,6 +4557,7 @@ mod tests {
             withdrawn.track_namespace_prefix,
             TrackNamespace::from(["live"])
         );
+        assert_eq!(withdrawn.request_id, Some(accepted_request_id));
     }
 
     #[tokio::test]
@@ -4420,6 +4572,10 @@ mod tests {
             handler.ok().await.unwrap();
         }
         request.await.unwrap().unwrap();
+        let accepted: Vec<_> = handlers
+            .iter()
+            .map(|handler| (handler.interest, handler.request_id()))
+            .collect();
 
         // Act
         client
@@ -4433,14 +4589,20 @@ mod tests {
             let SessionEvent::UnsubscribeNamespace(handler) = event else {
                 panic!("expected a namespace subscription withdrawn, got {event:?}");
             };
-            withdrawn.push(handler.interest);
+            withdrawn.push((handler.interest, handler.request_id));
         }
 
         // Assert
         assert_eq!(
-            interests(&withdrawn),
+            interests(withdrawn.iter().map(|(interest, _)| interest)),
             interests(&[NamespaceInterest::Namespaces, NamespaceInterest::Tracks])
         );
+        for (interest, request_id) in accepted {
+            assert!(
+                withdrawn.contains(&(interest, Some(request_id))),
+                "{interest:?} withdrew as {withdrawn:?}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -4453,7 +4615,7 @@ mod tests {
             let (request, handlers) = namespace_requests(&client, &server, interest, 1).await;
             handlers[0].ok().await.unwrap();
             request.await.unwrap().unwrap();
-            subscribed.push(handlers[0].interest);
+            subscribed.push((handlers[0].interest, handlers[0].request_id()));
         }
 
         // Act
@@ -4468,13 +4630,20 @@ mod tests {
             let SessionEvent::UnsubscribeNamespace(handler) = event else {
                 panic!("expected a namespace subscription withdrawn, got {event:?}");
             };
-            withdrawn.push(handler.interest);
+            withdrawn.push((handler.interest, handler.request_id));
         }
 
         // Assert: §6.1, each kind is its own request on the same prefix
-        let both = interests(&[NamespaceInterest::Namespaces, NamespaceInterest::Tracks]);
-        assert_eq!(interests(&subscribed), both);
-        assert_eq!(interests(&withdrawn), both);
+        assert_eq!(
+            interests(subscribed.iter().map(|(interest, _)| interest)),
+            interests(&[NamespaceInterest::Namespaces, NamespaceInterest::Tracks])
+        );
+        for (interest, request_id) in subscribed {
+            assert!(
+                withdrawn.contains(&(interest, Some(request_id))),
+                "{interest:?} withdrew as {withdrawn:?}"
+            );
+        }
     }
 
     async fn accepted_subscribe_tracks(
@@ -5781,6 +5950,83 @@ mod tests {
         assert_eq!(late, UpdateAnswer::Failed);
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_request_update_timeout_on_an_unanswered_subscribe_does_not_answer_before_it() {
+        // Arrange: the peer pipelines an update before the SUBSCRIBE is answered
+        let (client, server) = in_memory_draft18_sessions().await;
+        let (sender, mut receiver, subscribe) = raw_subscribe(&client, &server).await;
+        let _update = requested_update(&client, &server, &sender).await;
+
+        // Act: the update's timeout passes while the SUBSCRIBE is pending, then the SUBSCRIBE is refused
+        tokio::time::sleep(CONTROL_MESSAGE_RESPONSE_TIMEOUT + Duration::from_millis(100)).await;
+        subscribe
+            .error(RequestErrorCode::Unauthorized, "refused".to_string())
+            .await
+            .unwrap();
+        let first = within(receiver.receive()).await.unwrap();
+        let end = within(receiver.receive()).await.unwrap();
+
+        // Assert: only the SUBSCRIBE's answer goes out; nothing answers its update
+        let Some(messages::Message::RequestError(error)) = first else {
+            panic!("expected REQUEST_ERROR, got {first:?}");
+        };
+        assert_eq!(error.code, RequestErrorCode::Unauthorized);
+        assert_eq!(error.reason, "refused");
+        assert!(end.is_none(), "{end:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_update_timeout_starts_when_the_subscribe_ok_is_written() {
+        // Arrange: the peer sends an update before the SUBSCRIBE is answered
+        let (client, server) = in_memory_draft18_sessions().await;
+        let (sender, mut receiver, subscribe) = raw_subscribe(&client, &server).await;
+        let update = requested_update(&client, &server, &sender).await;
+
+        // Act: more than the timeout passes before SUBSCRIBE_OK is written
+        tokio::time::sleep(CONTROL_MESSAGE_RESPONSE_TIMEOUT + Duration::from_millis(100)).await;
+        subscribe.ok(0, ContentExists::False).await.unwrap();
+        let first = within(receiver.receive()).await.unwrap();
+        tokio::time::sleep(CONTROL_MESSAGE_RESPONSE_TIMEOUT + Duration::from_millis(100)).await;
+        let second = within(receiver.receive()).await.unwrap();
+
+        // Assert: SUBSCRIBE_OK comes first, then the update times out from the write
+        assert!(
+            matches!(first, Some(messages::Message::SubscribeOk(_))),
+            "{first:?}"
+        );
+        let Some(messages::Message::RequestError(error)) = second else {
+            panic!("expected REQUEST_ERROR, got {second:?}");
+        };
+        assert_eq!(error.code, RequestErrorCode::Timeout);
+        assert_eq!(update.ok(Some(largest(1, 0))), UpdateAnswer::Failed);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_update_answered_before_the_subscribe_ok_is_answered_after_it() {
+        // Arrange: the peer pipelines an update before the SUBSCRIBE is answered
+        let (client, server) = in_memory_draft18_sessions().await;
+        let (sender, mut receiver, subscribe) = raw_subscribe(&client, &server).await;
+        let update = requested_update(&client, &server, &sender).await;
+
+        // Act: the application answers the update while the SUBSCRIBE is still unanswered
+        let told = largest(4, 0);
+        assert_eq!(
+            update.ok(Some(told)),
+            UpdateAnswer::Accepted { largest_told: true }
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        subscribe.ok(0, ContentExists::False).await.unwrap();
+        let first = within(receiver.receive()).await.unwrap();
+        let second = request_ok_largest(&mut receiver).await;
+
+        // Assert: §10.9 the update's answer follows the SUBSCRIBE's answer
+        assert!(
+            matches!(first, Some(messages::Message::SubscribeOk(_))),
+            "{first:?}"
+        );
+        assert_eq!(second, Some(told));
+    }
+
     #[tokio::test]
     async fn a_peer_reset_is_noticed_while_a_request_update_answer_is_pending() {
         // Arrange
@@ -7043,6 +7289,153 @@ mod tests {
             TrackNamespace::from(["live"])
         );
         assert_eq!(unsubscribed.interest, NamespaceInterest::Tracks);
+        assert!(unsubscribed.request_id.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_namespace_prefix_update_handler_names_its_subscription_request() {
+        // Arrange
+        let (client, server) =
+            spawn_connected_draft18_sessions("draft18-namespace-update-request-id", "moqt").await;
+        let (sender, mut receiver, subscription) =
+            raw_namespace_subscription_requested(&client, &server, false).await;
+        let subscription_request_id = subscription.request_id();
+        subscription.ok().await.unwrap();
+        let ok = within(receiver.receive()).await.unwrap();
+        assert!(
+            matches!(ok, Some(messages::Message::RequestOk(_))),
+            "{ok:?}"
+        );
+
+        // Act
+        let update = requested_namespace_update(&client, &server, &sender, &["live", "room"]).await;
+
+        // Assert
+        assert_eq!(update.request_id(), subscription_request_id);
+        update.ok().await;
+        let answer = within(receiver.receive()).await.unwrap();
+        assert!(
+            matches!(answer, Some(messages::Message::RequestOk(_))),
+            "{answer:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_namespace_announced_while_two_subscriptions_wait_goes_to_the_accepted_one() {
+        for first_is_accepted in [true, false] {
+            // Arrange: two unanswered subscriptions of the same prefix
+            let (client, server) = in_memory_draft18_sessions().await;
+            let first = raw_namespace_subscription_requested(&client, &server, false).await;
+            let second = raw_namespace_subscription_requested(&client, &server, false).await;
+            let (accepted, refused) = if first_is_accepted {
+                (first, second)
+            } else {
+                (second, first)
+            };
+            let (_accepted_sender, mut receiver, accepted) = accepted;
+
+            // Act: the namespace is announced before the application accepts one
+            // and refuses the other as overlapping (draft-18 §10.18)
+            let _pending = server
+                .publisher()
+                .begin_publish_subscribed_namespace(TrackNamespace::from(["live", "room"]))
+                .await
+                .unwrap();
+            accepted.ok().await.unwrap();
+            refused
+                .2
+                .error(
+                    RequestErrorCode::NamespacePrefixOverlap,
+                    "overlap".to_string(),
+                )
+                .await
+                .unwrap();
+
+            // Assert
+            let answer = within(receiver.receive()).await.unwrap();
+            assert!(
+                matches!(answer, Some(messages::Message::RequestOk(_))),
+                "{answer:?}"
+            );
+            assert_eq!(
+                within(receiver.receive()).await.unwrap(),
+                Some(messages::Message::Namespace(TrackNamespace::from(["room"])))
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_namespace_withdrawn_while_two_subscriptions_wait_is_announced_on_neither() {
+        // Arrange
+        let (client, server) = in_memory_draft18_sessions().await;
+        let (_first_sender, mut receiver, first) =
+            raw_namespace_subscription_requested(&client, &server, false).await;
+        let _second = raw_namespace_subscription_requested(&client, &server, false).await;
+        let publisher = server.publisher();
+        for namespace in ["gone", "room"] {
+            let _pending = publisher
+                .begin_publish_subscribed_namespace(TrackNamespace::from(["live", namespace]))
+                .await
+                .unwrap();
+        }
+
+        // Act
+        publisher
+            .publish_namespace_done(TrackNamespace::from(["live", "gone"]))
+            .await
+            .unwrap();
+        first.ok().await.unwrap();
+
+        // Assert
+        let answer = within(receiver.receive()).await.unwrap();
+        assert!(
+            matches!(answer, Some(messages::Message::RequestOk(_))),
+            "{answer:?}"
+        );
+        assert_eq!(
+            within(receiver.receive()).await.unwrap(),
+            Some(messages::Message::Namespace(TrackNamespace::from(["room"])))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_namespace_announcement_on_a_shared_prefix_goes_to_the_accepted_subscription() {
+        // Arrange: one accepted subscription and a second unanswered one on the same prefix
+        let (client, server) = in_memory_draft18_sessions().await;
+        let subscriber = client.subscriber();
+        let subscribing = tokio::spawn(async move {
+            subscriber
+                .subscribe_namespace(
+                    TrackNamespace::from(["live"]),
+                    NamespaceInterest::Namespaces,
+                )
+                .await
+        });
+        let SessionEvent::SubscribeNameSpace(accepted) = next_event(&server).await else {
+            panic!("expected SUBSCRIBE_NAMESPACE");
+        };
+        accepted.ok().await.unwrap();
+        subscribing.await.unwrap().unwrap();
+        let (_sender, _receiver, pending) =
+            raw_namespace_subscription_requested(&client, &server, false).await;
+
+        // Act: the accepted subscription hears the announcement while the second is unanswered
+        let _pending = server
+            .publisher()
+            .begin_publish_subscribed_namespace(TrackNamespace::from(["live", "room"]))
+            .await
+            .unwrap();
+        let announced = next_event(&client).await;
+
+        // Assert
+        let SessionEvent::PublishNamespace(announced) = announced else {
+            panic!("expected PUBLISH_NAMESPACE, got {announced:?}");
+        };
+        assert_eq!(
+            announced.track_namespace,
+            TrackNamespace::from(["live", "room"])
+        );
+        drop(pending);
     }
 
     #[tokio::test]
@@ -7260,6 +7653,34 @@ mod tests {
             TrackNamespace::from(["live"])
         );
         assert_eq!(late, PrefixUpdateAnswer::Failed);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_namespace_prefix_update_timeout_on_an_unanswered_subscription_does_not_answer_before_it()
+     {
+        // Arrange: the peer sends a prefix update before the namespace subscription is answered
+        let (client, server) = in_memory_draft18_sessions().await;
+        let (sender, mut receiver, subscribe) =
+            raw_namespace_subscription_requested(&client, &server, false).await;
+        let _update =
+            requested_namespace_update(&client, &server, &sender, &["live", "room"]).await;
+
+        // Act: the update's timeout passes while the subscription is pending, then it is refused
+        tokio::time::sleep(CONTROL_MESSAGE_RESPONSE_TIMEOUT + Duration::from_millis(100)).await;
+        subscribe
+            .error(RequestErrorCode::Unauthorized, "refused".to_string())
+            .await
+            .unwrap();
+        let first = within(receiver.receive()).await.unwrap();
+        let end = within(receiver.receive()).await.unwrap();
+
+        // Assert: only the subscription's answer goes out; nothing answers its update
+        let Some(messages::Message::RequestError(error)) = first else {
+            panic!("expected REQUEST_ERROR, got {first:?}");
+        };
+        assert_eq!(error.code, RequestErrorCode::Unauthorized);
+        assert_eq!(error.reason, "refused");
+        assert!(end.is_none(), "{end:?}");
     }
 
     #[tokio::test]

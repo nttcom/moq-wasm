@@ -16,12 +16,12 @@ Each link opens the example's README with run instructions.
 | Robotics | [robot-teleop](browser/examples/robot-teleop/README.md) | — | [moq-robot-sim](rust/moq-robot-sim/README.md), [moq-robot-policy](rust/moq-robot-policy/README.md) |
 | Observability | [observability](browser/examples/observability/README.md) | — | — |
 
-Python bots share [moq-bot-job](python/moq-bot-job/README.md) and [moq-system-one-bot](python/moq-system-one-bot/README.md); their model backends are [system-one-server](python/system-one-server/README.md), [haas-asr-server](python/haas-asr-server/README.md), and [cohere-asr-server](python/cohere-asr-server/README.md) (deployment guides: [System One on Cloud Run](python/system-one-on-cloud-run.md), [ASR on Cloud Run](python/asr-on-cloud-run.md)).
+Python bots share [moq-bot-job](python/moq-bot-job/README.md) and [moq-system-one-bot](python/moq-system-one-bot/README.md); their model backends are [system-one-server](../services/model-servers/system-one-server/README.md), [haas-asr-server](../services/model-servers/haas-asr-server/README.md), and [cohere-asr-server](../services/model-servers/cohere-asr-server/README.md) (deployment guides: [System One on Cloud Run](../services/model-servers/system-one-on-cloud-run.md), [ASR on Cloud Run](../services/model-servers/asr-on-cloud-run.md)).
 
 ## By language
 
 - **Browser**: React/Vite pages built on [sdk/js](../sdk/js/README.md). Start with [examples/browser/README.md](browser/README.md) for setup, relay/access modes, and Safari notes.
-- **Python**: uv projects for Pipecat bots and model servers. Shared bot setup uses `uv sync --all-packages` in `examples/python`; run `uv run pytest` inside a project to test it.
+- **Python**: uv projects for Pipecat bots. Shared bot setup uses `uv sync --all-packages` in `examples/python`; run `uv run pytest` inside a project to test it.
 - **Rust**: workspace packages under `examples/rust/`, run from the repository root with `cargo run -p <package>` against a local relay (`make relay`). Each README lists its flags and prerequisites.
 
 Tests and browser E2E runners are listed in [tests/README.md](../tests/README.md).

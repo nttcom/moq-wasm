@@ -1,6 +1,6 @@
 # Services
 
-Standalone processes under `services/`. Each has its own README and architecture doc and a container image where needed: `vts`, `temporary-apps`, `bot-dispatcher`, and `observability` share [`docker/rust-service.Dockerfile`](../docker/rust-service.Dockerfile), while `relay`, `console`, `recorder`, and `ingest-gateway` have their own `Dockerfile`. The [Helm chart](../deploy/helm/moq-wasm/README.md) deploys the relay, VTS, and optional services on Kubernetes; [docker-compose.yml](../docker-compose.yml) runs a local two-relay stack (the observability stack starts with `--profile observability`).
+Standalone processes under `services/`. Each service in the first table has its own README and architecture doc and a container image where needed: `vts`, `temporary-apps`, `bot-dispatcher`, and `observability` share [`docker/rust-service.Dockerfile`](../docker/rust-service.Dockerfile), while `relay`, `console`, `recorder`, and `ingest-gateway` have their own `Dockerfile`. The [Helm chart](../deploy/helm/moq-wasm/README.md) deploys the relay, VTS, and optional services on Kubernetes; [docker-compose.yml](../docker-compose.yml) runs a local two-relay stack (the observability stack starts with `--profile observability`).
 
 ## Roles and dependencies
 
@@ -18,3 +18,16 @@ Standalone processes under `services/`. Each has its own README and architecture
 | [`sip-gateway`](sip-gateway/README.md) | Bridges SIP/TLS + SDES-SRTP calls to a MoQT room as Opus audio | [`relay`](relay/README.md), [`vts`](vts/README.md), shared app registry, SIP trunk credentials and certificates, GStreamer audio plugins |
 
 Core protocol and media libraries live in [`crates/`](../crates/README.md); deployment manifests are in [`deploy/`](../deploy/helm/moq-wasm/README.md). For local E2E stacks, see [tests/README.md](../tests/README.md).
+
+## Model servers
+
+[`model-servers/`](model-servers/) holds the servers that host a model. Each builds its own image; the ASR guide also covers models that run on a stock vLLM image.
+
+| Server | Model | Called by |
+| --- | --- | --- |
+| [`haas-asr-server`](model-servers/haas-asr-server/README.md) | Haas-ja speech recognition | Meeting transcriber bot |
+| [`cohere-asr-server`](model-servers/cohere-asr-server/README.md) | Cohere Transcribe speech recognition | Meeting transcriber bot |
+| [`system-one-server`](model-servers/system-one-server/README.md) | d1-2B vision/LLM decisions | Chat moderation, camera detection, and PTZ tracking bots |
+| [`embedding-server`](model-servers/embedding-server/README.md) | EmbeddingGemma embeddings | [`recorder`](recorder/README.md) recording search |
+
+Deployment guides: [ASR on Cloud Run](model-servers/asr-on-cloud-run.md), [System One on Cloud Run](model-servers/system-one-on-cloud-run.md).

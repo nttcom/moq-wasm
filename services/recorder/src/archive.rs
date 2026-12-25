@@ -1,8 +1,6 @@
 use std::{
     path::{Path, PathBuf},
-    sync::Arc,
     task::Poll,
-    time::SystemTime,
 };
 
 use anyhow::{Context, Result};
@@ -13,72 +11,15 @@ use serde_json::json;
 use tokio::{
     fs::OpenOptions,
     io::{AsyncWriteExt, BufWriter},
-    signal::unix::{SignalKind, signal},
 };
 
 use crate::{
-    Args,
     archive_chunks::ChunkWriter,
     archive_receiver::{ArchiveTrack, CatalogFeed, CurrentGroup, Event},
     file_writer::suffixed_path,
-    recorder::{BroadcastOptions, Content, choice, default_output_path},
+    recorder::{BroadcastOptions, Content, choice},
     recording_clock::RecordingClock,
 };
-
-pub(crate) async fn record(session: &Session, args: &Args) -> Result<()> {
-    let mut interrupt = signal(SignalKind::interrupt())?;
-    record_until(session, args, async {
-        let _ = interrupt.recv().await;
-    })
-    .await
-}
-
-async fn record_until(
-    session: &Session,
-    args: &Args,
-    stop: impl Future<Output = ()>,
-) -> Result<()> {
-    let path = args.output.clone().unwrap_or_else(|| {
-        default_output_path(&args.namespace, SystemTime::now()).with_extension("jsonl")
-    });
-    let chunks = args
-        .upload
-        .as_ref()
-        .map(|url| {
-            let (store, mut prefix) = object_store::parse_url_opts(url, std::env::vars())
-                .with_context(|| format!("cannot use {url} as the upload location"))?;
-            prefix.extend(args.namespace.split('/'));
-            let name = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .context("archive output must have a UTF-8 file name")?;
-            Ok::<_, anyhow::Error>(ChunkWriter::new(
-                Arc::from(store),
-                prefix.join(name),
-                args.namespace.clone(),
-            ))
-        })
-        .transpose()?;
-    let options = BroadcastOptions {
-        content: Content::Camera,
-        video_track: args.video_track.clone(),
-        max_video_height: args.max_video_height,
-        audio_track: args.audio_track.clone(),
-        layout: args.layout,
-        from_cache: false,
-        segment_length: None,
-        upload: None,
-    };
-    let catalog = CatalogFeed::subscribe(session, &args.namespace, CurrentGroup::Required).await?;
-    let source = ArchiveSource {
-        session,
-        namespace: &args.namespace,
-        catalog: &catalog,
-    };
-    record_broadcast(&source, Some(path), &options, chunks, None, stop)
-        .await
-        .map(drop)
-}
 
 fn part_path(path: &Path, index: usize) -> PathBuf {
     if index == 0 {
@@ -94,6 +35,8 @@ pub(crate) struct ArchiveSource<'a> {
     pub(crate) catalog: &'a CatalogFeed,
 }
 
+/// Records into `keys` the manifest of every part finished, also when the
+/// recording fails on a catalog it cannot read.
 pub(crate) async fn record_broadcast(
     source: &ArchiveSource<'_>,
     path: Option<PathBuf>,
@@ -101,9 +44,9 @@ pub(crate) async fn record_broadcast(
     chunks: Option<ChunkWriter>,
     clock: Option<RecordingClock>,
     stop: impl Future<Output = ()>,
-) -> Result<Vec<object_store::path::Path>> {
+    keys: &mut Vec<object_store::path::Path>,
+) -> Result<()> {
     tokio::pin!(stop);
-    let mut keys = Vec::new();
     let mut index = 0;
     loop {
         let part_path = path.as_deref().map(|path| part_path(path, index));
@@ -114,17 +57,19 @@ pub(crate) async fn record_broadcast(
         let (key, end) =
             record_part(source, part_path, options, part_chunks, clock, &mut stop).await?;
         keys.extend(key);
-        if end == PartEnd::Done {
-            return Ok(keys);
+        match end {
+            PartEnd::Done => return Ok(()),
+            PartEnd::Replaced => index += 1,
+            PartEnd::Refused(error) => return Err(error),
         }
-        index += 1;
     }
 }
 
-#[derive(Debug, PartialEq)]
 enum PartEnd {
     Done,
     Replaced,
+    /// The catalog cannot be read.
+    Refused(anyhow::Error),
 }
 
 async fn record_part(
@@ -150,7 +95,20 @@ async fn record_part(
             close = source.session.closed() => anyhow::bail!("relay session closed: {close}"),
             item = catalog.next(), if catalog_open => match item? {
                 Some(event) => {
-                    let document = catalog_document(source.namespace, &event)?;
+                    let document = match catalog_document(&event) {
+                        Ok(document) => document,
+                        Err(error) => {
+                            if let Err(error) = options.refused_catalog.handle(error) {
+                                end = PartEnd::Refused(error);
+                                break;
+                            }
+                            // As for a catalog that lists no media: the next one adds it again.
+                            for track in video.take().into_iter().chain(audio.take()) {
+                                track.close().await;
+                            }
+                            continue;
+                        }
+                    };
                     let selection = document
                         .as_ref()
                         .map(|document| selection::select_tracks(document, choice(options)))
@@ -229,6 +187,8 @@ async fn record_part(
     drop(catalog);
     let archive = match archive {
         Some(archive) => archive,
+        // Nothing was recorded that an archive would keep.
+        None if matches!(end, PartEnd::Refused(_)) => return Ok((None, end)),
         None => Archive::create(path, source.namespace, chunks).await?,
     };
     Ok((archive.finish().await?, end))
@@ -288,23 +248,16 @@ fn replaces(recorded: &Selection, selection: &Selection) -> bool {
     swapped(&recorded.video, &selection.video) || swapped(&recorded.audio, &selection.audio)
 }
 
-fn catalog_document(namespace: &str, event: &Event) -> Result<Option<msf::Catalog>> {
+fn catalog_document(event: &Event) -> Result<Option<msf::Catalog>> {
     let Event::Object(object) = event else {
         return Ok(None);
     };
     if object.status != ObjectStatus::Normal || object.payload.is_empty() {
         return Ok(None);
     }
-    match msf::Catalog::parse(&object.payload) {
-        Ok(catalog) => Ok(Some(catalog)),
-        Err(error @ msf::CatalogParseError::Malformed(_)) => {
-            Err(error).context("catalog is not MSF JSON")
-        }
-        Err(error) => {
-            tracing::warn!(track_namespace = namespace, %error, "catalog ignored");
-            Ok(None)
-        }
-    }
+    msf::Catalog::parse(&object.payload)
+        .map(Some)
+        .context("cannot read the catalog")
 }
 
 pub(crate) async fn record_event_track(
@@ -519,32 +472,226 @@ impl Archive {
 mod tests {
     use broadcast::parse_namespace_path;
     use bytes::Bytes;
-    use clap::Parser;
     use moqt::TrackName;
     use moqt::object::ExtensionHeaders;
     use moqt::publish::{GroupBoundary, OutgoingObject, Retention};
     use msf::{Catalog, KnownPackaging, KnownTrackRole};
-    use std::time::Duration;
+    use object_store::{ObjectStore, ObjectStoreExt};
+    use std::{sync::Arc, time::Duration};
 
     use super::*;
-    use crate::test_support::{scratch_dir, stored_object};
+    use crate::recorder::RefusedCatalog;
+    use crate::test_support::{
+        AudioParticipant, FakePublisher, camera_options, scratch_dir, stored_object,
+    };
     use mediapack::loc::VideoCodec;
 
+    /// Records `namespace` into `path` until `stop` is sent to or dropped.
+    fn spawn_recording(
+        session: Arc<Session>,
+        namespace: &'static str,
+        path: PathBuf,
+        stop: tokio::sync::oneshot::Receiver<()>,
+    ) -> tokio::task::JoinHandle<Result<()>> {
+        tokio::spawn(async move {
+            let catalog =
+                CatalogFeed::subscribe(&session, namespace, CurrentGroup::Required).await?;
+            let source = ArchiveSource {
+                session: &session,
+                namespace,
+                catalog: &catalog,
+            };
+            let stop = async {
+                let _ = stop.await;
+            };
+            record_broadcast(
+                &source,
+                Some(path),
+                &camera_options(),
+                None,
+                None,
+                stop,
+                &mut Vec::new(),
+            )
+            .await
+        })
+    }
+
     #[test]
-    fn follows_only_a_catalog_it_can_read() {
+    fn refuses_a_catalog_it_cannot_read() {
         // Arrange
         let catalog = |payload: &str| Event::Object(stored_object(0, 0, payload.to_string()));
         let draft_02 = serde_json::to_string(&Catalog::new(Vec::new(), 0)).unwrap();
 
         // Act
-        let draft_02 = catalog_document("anon/test", &catalog(&draft_02));
-        let draft_03 = catalog_document("anon/test", &catalog(r#"{"version":"draft-03"}"#));
-        let malformed = catalog_document("anon/test", &catalog("not json"));
+        let draft_02 = catalog_document(&catalog(&draft_02));
+        let draft_03 = catalog_document(&catalog(r#"{"version":"draft-03"}"#));
+        let malformed = catalog_document(&catalog("not json"));
 
         // Assert
         assert!(draft_02.unwrap().is_some());
-        assert!(draft_03.unwrap().is_none());
+        let refused = format!("{:#}", draft_03.unwrap_err());
+        assert!(refused.contains("draft-03"), "{refused}");
         assert!(malformed.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_refused_catalog_fails_a_running_archive_after_it_is_finished() {
+        // Arrange
+        let dir = scratch_dir();
+        let path = dir.join("archive.jsonl");
+        let namespace = "anon/test";
+        let publisher = FakePublisher::spawn();
+        let participant = AudioParticipant::publish(&publisher, namespace).await;
+        let connection = crate::relay::RelayConnection::connect(&publisher.url, false, None)
+            .await
+            .unwrap();
+        let feed = CatalogFeed::subscribe(&connection.session, namespace, CurrentGroup::Required)
+            .await
+            .unwrap();
+        let source = ArchiveSource {
+            session: &connection.session,
+            namespace,
+            catalog: &feed,
+        };
+        let options = camera_options();
+        let store: Arc<dyn ObjectStore> = Arc::new(object_store::memory::InMemory::new());
+        let chunks = ChunkWriter::new(Arc::clone(&store), "archive".into(), namespace.to_string());
+        let mut keys = Vec::new();
+        let publish = async {
+            participant.write_audio(0..2).await;
+            while tokio::fs::read_to_string(&path)
+                .await
+                .map_or(0, |archive| archive.matches(r#""track":"audio""#).count())
+                < 2
+            {
+                tokio::task::yield_now().await;
+            }
+            participant.refuse_catalog().await;
+        };
+
+        // Act
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                record_broadcast(
+                    &source,
+                    Some(path.clone()),
+                    &options,
+                    Some(chunks),
+                    None,
+                    std::future::pending(),
+                    &mut keys,
+                ),
+                publish
+            )
+        })
+        .await
+        .expect("the refused catalog did not end the archive");
+
+        // Assert
+        let error = format!("{:#}", result.unwrap_err());
+        assert!(error.starts_with("cannot read the catalog: "), "{error}");
+        let [manifest] = &keys[..] else {
+            panic!("{keys:?}");
+        };
+        assert!(manifest.as_ref().ends_with("manifest.json"), "{manifest}");
+        store.head(manifest).await.unwrap();
+        let archive = tokio::fs::read_to_string(&path).await.unwrap();
+        assert!(archive.ends_with("{\"complete\":true}\n"), "{archive}");
+        connection.close().await;
+        tokio::fs::remove_dir_all(dir).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_paused_archive_goes_on_in_the_same_part_at_a_readable_catalog() {
+        // Arrange: the first catalog is already refused
+        let dir = scratch_dir();
+        let path = dir.join("archive.jsonl");
+        let namespace = "anon/test";
+        let publisher = FakePublisher::spawn();
+        let participant = AudioParticipant::publish(&publisher, namespace).await;
+        participant.refuse_catalog().await;
+        let connection = crate::relay::RelayConnection::connect(&publisher.url, false, None)
+            .await
+            .unwrap();
+        let feed = CatalogFeed::subscribe(&connection.session, namespace, CurrentGroup::Required)
+            .await
+            .unwrap();
+        let source = ArchiveSource {
+            session: &connection.session,
+            namespace,
+            catalog: &feed,
+        };
+        let (refused_sender, mut refused) = tokio::sync::mpsc::unbounded_channel();
+        let options = BroadcastOptions {
+            content: Content::Camera,
+            video_track: None,
+            max_video_height: 720,
+            audio_track: None,
+            layout: crate::recording::Layout::Combined,
+            from_cache: false,
+            segment_length: None,
+            upload: None,
+            refused_catalog: RefusedCatalog::Pause(Arc::new(move |error| {
+                let _ = refused_sender.send(error);
+            })),
+        };
+        let store: Arc<dyn ObjectStore> = Arc::new(object_store::memory::InMemory::new());
+        let chunks = ChunkWriter::new(Arc::clone(&store), "archive".into(), namespace.to_string());
+        let audio_groups = || async {
+            let archive = tokio::fs::read_to_string(&path).await.unwrap_or_default();
+            archive
+                .lines()
+                .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                .filter(|line| line["track"] == "audio" && line["status"] == 0)
+                .map(|line| line["group"].as_str().unwrap().to_string())
+                .collect::<Vec<_>>()
+        };
+        let (stop_sender, stop) = tokio::sync::oneshot::channel::<()>();
+        let publish = async {
+            refused.recv().await.unwrap();
+            participant.publish_catalog().await;
+            participant.write_audio(0..2).await;
+            while audio_groups().await.len() < 2 {
+                tokio::task::yield_now().await;
+            }
+            participant.refuse_catalog().await;
+            participant.audio_released().await;
+            participant.publish_catalog().await;
+            participant.write_audio(2..4).await;
+            while audio_groups().await.len() < 4 {
+                tokio::task::yield_now().await;
+            }
+            stop_sender.send(()).unwrap();
+        };
+        let mut keys = Vec::new();
+
+        // Act
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                record_broadcast(
+                    &source,
+                    Some(path.clone()),
+                    &options,
+                    Some(chunks),
+                    None,
+                    async {
+                        let _ = stop.await;
+                    },
+                    &mut keys,
+                ),
+                publish
+            )
+        })
+        .await
+        .expect("the archive did not resume");
+
+        // Assert
+        result.unwrap();
+        assert_eq!(keys.len(), 1, "{keys:?}");
+        assert_eq!(audio_groups().await, ["0", "1", "2", "3"]);
+        connection.close().await;
+        tokio::fs::remove_dir_all(dir).await.unwrap();
     }
 
     #[tokio::test]
@@ -565,16 +712,7 @@ mod tests {
             namespace,
             catalog: &feed,
         };
-        let options = BroadcastOptions {
-            content: Content::Camera,
-            video_track: None,
-            max_video_height: 720,
-            audio_track: None,
-            layout: crate::recording::Layout::Combined,
-            from_cache: false,
-            segment_length: None,
-            upload: None,
-        };
+        let options = camera_options();
 
         // Act
         let error = tokio::time::timeout(
@@ -586,6 +724,7 @@ mod tests {
                 None,
                 None,
                 std::future::pending(),
+                &mut Vec::new(),
             ),
         )
         .await
@@ -830,24 +969,8 @@ mod tests {
         let connection = crate::relay::RelayConnection::connect(&publisher.url, false, None)
             .await
             .unwrap();
-        let args = Args::parse_from([
-            "recorder",
-            "--relay",
-            &publisher.url,
-            "--namespace",
-            namespace,
-            "--archive",
-            "--output",
-            path.to_str().unwrap(),
-        ]);
         let (stop_sender, stop) = tokio::sync::oneshot::channel();
-        let session = connection.session.clone();
-        let recording = tokio::spawn(async move {
-            record_until(&session, &args, async {
-                let _ = stop.await;
-            })
-            .await
-        });
+        let recording = spawn_recording(connection.session.clone(), namespace, path.clone(), stop);
         tokio::time::timeout(Duration::from_secs(5), async {
             while publisher.served.recv().await.as_deref() != Some("video") {}
         })
@@ -1036,28 +1159,17 @@ mod tests {
                     .await
                     .unwrap();
             }
-            let switch_args = Args::parse_from([
-                "recorder",
-                "--relay",
-                &publisher.url,
-                "--namespace",
-                SWITCH_NAMESPACE,
-                "--archive",
-                "--output",
-                dir.join("archive.jsonl").to_str().unwrap(),
-            ]);
             let connection = crate::relay::RelayConnection::connect(&publisher.url, false, None)
                 .await
                 .unwrap();
             publish_rendition_catalog(&publisher.origin, &[480]).await;
             let (stop_sender, stop) = tokio::sync::oneshot::channel();
-            let session = connection.session.clone();
-            let recording = tokio::spawn(async move {
-                record_until(&session, &switch_args, async {
-                    let _ = stop.await;
-                })
-                .await
-            });
+            let recording = spawn_recording(
+                connection.session.clone(),
+                SWITCH_NAMESPACE,
+                dir.join("archive.jsonl"),
+                stop,
+            );
             let mut switch = Self {
                 dir,
                 publisher,

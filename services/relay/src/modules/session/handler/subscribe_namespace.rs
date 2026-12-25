@@ -6,6 +6,7 @@ use crate::logging::mark_current_span_failed;
 #[async_trait]
 pub(crate) trait SubscribeNamespaceHandler: 'static + Send + Sync {
     fn trace_context(&self) -> Option<&moqt::TraceContext>;
+    fn request_id(&self) -> u64;
     fn track_namespace_prefix(&self) -> &moqt::TrackNamespace;
     fn interest(&self) -> NamespaceInterest;
     fn forward(&self) -> bool;
@@ -22,6 +23,9 @@ pub(crate) trait SubscribeNamespaceHandler: 'static + Send + Sync {
 impl SubscribeNamespaceHandler for moqt::namespace::SubscribeNamespaceHandler {
     fn trace_context(&self) -> Option<&moqt::TraceContext> {
         moqt::namespace::SubscribeNamespaceHandler::trace_context(self)
+    }
+    fn request_id(&self) -> u64 {
+        moqt::namespace::SubscribeNamespaceHandler::request_id(self)
     }
     fn track_namespace_prefix(&self) -> &moqt::TrackNamespace {
         &self.track_namespace_prefix

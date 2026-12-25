@@ -141,19 +141,19 @@ test('the first line of the answer names the replay prefix and when the recordin
   expect(recorder.openAnswers).toBe(1)
 })
 
-test('a refused publish rejects with the status and the error the recorder sent', async () => {
+test('a refused publish rejects with the status and the error code the recorder sent', async () => {
   // Arrange
   const recorder = new FakeRecorder()
   const { opening } = await recorder.start()
 
   // Act
-  recorder.answers[0].refuse(409, 'only finished recordings can be published')
+  recorder.answers[0].refuse(409, 'recording_not_finished')
   const error = await opening.catch((error: unknown) => error)
 
   // Assert
   expect(error).toBeInstanceOf(RecorderError)
   expect((error as RecorderError).status).toBe(409)
-  expect((error as RecorderError).message).toBe('only finished recordings can be published')
+  expect((error as RecorderError).message).toBe('recording_not_finished')
   expect(recorder.answers[0].authorization).toBeNull()
 })
 
@@ -243,7 +243,7 @@ test('a failed renewal keeps the current answer', async () => {
   await recorder.advanceBy(RENEW_AFTER_MS)
 
   // Act
-  recorder.answers[1].refuse(503, 'too many recordings are being replayed')
+  recorder.answers[1].refuse(503, 'replay_busy')
   await recorder.advanceBy(0)
 
   // Assert
@@ -259,7 +259,7 @@ test('the recording closes with the error when an ended answer cannot be replace
   await recorder.advanceBy(0)
 
   // Act
-  recorder.answers[1].refuse(404, 'no such recording')
+  recorder.answers[1].refuse(404, 'no_recording')
 
   // Assert
   const error = await recording.closed

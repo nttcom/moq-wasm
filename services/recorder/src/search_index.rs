@@ -12,7 +12,6 @@ use serde_json::{Value, json};
 use url::Url;
 
 use crate::{
-    IndexArgs, IndexTarget, SearchArgs,
     archive_reader::StoredRecording,
     retry::{RetryPolicy, busy, fetch_identity_token, send_with_retry},
     room_state::{RecordingFormat, RoomRecord, RoomState},
@@ -306,7 +305,7 @@ pub(crate) struct SearchIndex {
 pub(crate) struct RecordingHits {
     pub(crate) recording_id: String,
     pub(crate) room: String,
-    pub(crate) recorded_at: u64,
+    pub(crate) recorded_at_ms: u64,
     pub(crate) score: f32,
     pub(crate) passages: Vec<PassageHit>,
 }
@@ -352,6 +351,8 @@ struct ScoredPoint {
 struct Payload {
     recording_id: String,
     room: String,
+    /// Unix time in milliseconds. The stored name has no unit: points already in
+    /// Qdrant would otherwise miss the retention filter and never be deleted.
     recorded_at: u64,
     #[serde(default)]
     kind: PointKind,
@@ -389,20 +390,6 @@ impl SearchIndex {
         let mut index = Self::new(qdrant, embedding_url, api_key)?;
         index.retry = retry;
         Ok(index)
-    }
-
-    /// Both URLs enable the index, neither disables it, and one alone is a
-    /// startup error.
-    pub(crate) fn from_args(args: &SearchArgs) -> Result<Option<Self>> {
-        match (&args.search_qdrant_url, &args.search_embedding_url) {
-            (Some(qdrant), Some(embedding)) => Ok(Some(Self::new(
-                qdrant.clone(),
-                embedding.clone(),
-                args.search_qdrant_api_key.clone(),
-            )?)),
-            (None, None) => Ok(None),
-            _ => bail!("--search-qdrant-url and --search-embedding-url must be set together"),
-        }
     }
 
     pub(crate) async fn embed_images(&self, images: &[Vec<u8>]) -> Result<Vec<Vec<f32>>> {
@@ -726,13 +713,13 @@ impl SearchIndex {
                         score: point.score,
                     });
                 }
-                let (recording_id, room, recorded_at) = metadata?;
+                let (recording_id, room, recorded_at_ms) = metadata?;
                 passages.sort_by(|a, b| b.score.total_cmp(&a.score));
                 let score = passages.first()?.score;
                 Some(RecordingHits {
                     recording_id,
                     room,
-                    recorded_at,
+                    recorded_at_ms,
                     score,
                     passages,
                 })
@@ -778,13 +765,13 @@ fn indexable(state: &RoomRecord) -> bool {
     state.state == RoomState::Finished
 }
 
-enum IndexableState {
+pub(crate) enum IndexableState {
     Finished(RoomRecord),
     Missing,
     Unfinished,
 }
 
-async fn read_indexable_state(
+pub(crate) async fn read_indexable_state(
     store: &RecordingStore,
     key: &RecordingKey,
 ) -> Result<IndexableState> {
@@ -895,131 +882,6 @@ pub(crate) async fn index_if_configured(
     if let Some(error) = error {
         tracing::error!(recording_id = %key.id(), error = %error, "search indexing failed");
     }
-}
-
-#[derive(Clone, Copy)]
-pub(crate) enum BackfillKind {
-    Speech,
-    Visual,
-}
-
-impl BackfillKind {
-    fn failure(self) -> &'static str {
-        match self {
-            Self::Speech => "search indexing failed",
-            Self::Visual => "visual index failed",
-        }
-    }
-
-    fn warn_failed(self, key: &RecordingKey, error: &anyhow::Error) {
-        match self {
-            Self::Speech => tracing::warn!(
-                recording_id = %key.id(),
-                error = format!("{error:#}"),
-                "search indexing failed"
-            ),
-            Self::Visual => tracing::warn!(
-                recording_id = %key.id(),
-                error = format!("{error:#}"),
-                "visual index failed"
-            ),
-        }
-    }
-
-    fn log_finished(self, indexed: usize, skipped: usize, failed: usize) {
-        match self {
-            Self::Speech => tracing::info!(
-                indexed_count = indexed,
-                skipped_count = skipped,
-                failed_count = failed,
-                "search backfill finished"
-            ),
-            Self::Visual => tracing::info!(
-                indexed_count = indexed,
-                skipped_count = skipped,
-                failed_count = failed,
-                "recording visual index backfill finished"
-            ),
-        }
-    }
-
-    fn id_skipped(self, id: &str) -> Result<()> {
-        match self {
-            Self::Speech => bail!("recording {id} has no transcript yet"),
-            Self::Visual => Ok(()),
-        }
-    }
-}
-
-pub(crate) async fn backfill<F>(
-    target: &IndexTarget,
-    search: &SearchArgs,
-    kind: BackfillKind,
-    index: F,
-) -> Result<()>
-where
-    F: AsyncFn(&RecordingStore, &RecordingKey, &RoomRecord, &SearchIndex) -> Result<IndexOutcome>,
-{
-    let search = SearchIndex::from_args(search)?
-        .context("--search-qdrant-url and --search-embedding-url are required for indexing")?;
-    ensure!(!target.app.is_empty(), "--app must not be empty");
-    let store = RecordingStore::open(&target.store)?;
-    match (&target.id, target.all) {
-        (Some(id), false) => {
-            let key =
-                RecordingKey::new(&target.app, id).context("--app or --id is not a recording's")?;
-            let state = match read_indexable_state(&store, &key).await? {
-                IndexableState::Finished(state) => state,
-                IndexableState::Missing => bail!("recording {id} has no state"),
-                IndexableState::Unfinished => bail!("recording {id} is not finished"),
-            };
-            match index(&store, &key, &state, &search).await? {
-                IndexOutcome::Indexed => Ok(()),
-                IndexOutcome::Skipped => kind.id_skipped(id),
-            }
-        }
-        (None, true) => {
-            let mut indexed = 0usize;
-            let mut skipped = 0usize;
-            let mut failed = 0usize;
-            for key in store.app_recordings(&target.app).await? {
-                let state = match read_indexable_state(&store, &key).await {
-                    Ok(IndexableState::Finished(state)) => state,
-                    Ok(IndexableState::Missing | IndexableState::Unfinished) => {
-                        skipped += 1;
-                        continue;
-                    }
-                    Err(error) => {
-                        kind.warn_failed(&key, &error);
-                        failed += 1;
-                        continue;
-                    }
-                };
-                match index(&store, &key, &state, &search).await {
-                    Ok(IndexOutcome::Indexed) => indexed += 1,
-                    Ok(IndexOutcome::Skipped) => skipped += 1,
-                    Err(error) => {
-                        kind.warn_failed(&key, &error);
-                        failed += 1;
-                    }
-                }
-            }
-            kind.log_finished(indexed, skipped, failed);
-            ensure!(failed == 0, "{} for {failed} recording(s)", kind.failure());
-            Ok(())
-        }
-        _ => bail!("give either --id <id> or --all"),
-    }
-}
-
-pub(crate) async fn run(args: IndexArgs) -> Result<()> {
-    backfill(
-        &args.target,
-        &args.search,
-        BackfillKind::Speech,
-        index_recording,
-    )
-    .await
 }
 
 #[cfg(test)]
@@ -1284,32 +1146,6 @@ mod tests {
     }
 
     #[test]
-    fn search_args_require_both_urls_or_neither() {
-        // Arrange
-        let url = Url::parse("http://127.0.0.1:6333").unwrap();
-        let neither = SearchArgs {
-            search_qdrant_url: None,
-            search_embedding_url: None,
-            search_qdrant_api_key: None,
-        };
-        let only_one = SearchArgs {
-            search_qdrant_url: Some(url.clone()),
-            search_embedding_url: None,
-            search_qdrant_api_key: None,
-        };
-        let both = SearchArgs {
-            search_qdrant_url: Some(url.clone()),
-            search_embedding_url: Some(url),
-            search_qdrant_api_key: Some("key".to_string()),
-        };
-
-        // Act / Assert
-        assert!(SearchIndex::from_args(&neither).unwrap().is_none());
-        assert!(SearchIndex::from_args(&only_one).is_err());
-        assert!(SearchIndex::from_args(&both).unwrap().is_some());
-    }
-
-    #[test]
     fn indexable_requires_a_finished_recording() {
         // Arrange
         let finished_moq = RoomRecord {
@@ -1354,40 +1190,6 @@ mod tests {
         // Assert
         assert_eq!(outcome, IndexOutcome::Skipped);
         assert!(server.requests.lock().unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn index_id_fails_for_an_mp4_recording_without_a_transcript() {
-        // Arrange: a finished MP4 recording with no transcript.json
-        let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
-        let root = crate::test_support::scratch_dir();
-        let store_url = Url::from_directory_path(&root).unwrap();
-        RecordingStore::open(&store_url)
-            .unwrap()
-            .write_state(&room_record(RoomState::Finished))
-            .await
-            .unwrap();
-        let args = IndexArgs {
-            target: IndexTarget {
-                app: "anon".to_string(),
-                id: Some("id".to_string()),
-                all: false,
-                store: store_url,
-            },
-            search: SearchArgs {
-                search_qdrant_url: Some(Url::parse(&server.url).unwrap()),
-                search_embedding_url: Some(Url::parse(&server.url).unwrap()),
-                search_qdrant_api_key: None,
-            },
-        };
-
-        // Act
-        let error = run(args).await.unwrap_err();
-
-        // Assert: the command fails instead of skipping quietly, and sends no request
-        assert_eq!(error.to_string(), "recording id has no transcript yet");
-        assert!(server.requests.lock().unwrap().is_empty());
-        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[tokio::test]
@@ -2327,7 +2129,7 @@ mod tests {
         assert_eq!(hits.len(), 2);
         assert_eq!(hits[0].recording_id, "rec-high");
         assert_eq!(hits[0].room, "app/rooms/r1");
-        assert_eq!(hits[0].recorded_at, 1_700_000_000_000);
+        assert_eq!(hits[0].recorded_at_ms, 1_700_000_000_000);
         assert_eq!(hits[0].score, 0.9);
         assert_eq!(
             hits[0].passages,
@@ -2506,82 +2308,6 @@ mod tests {
 
         // Act / Assert
         search.forget_before(1_700_000_000_000).await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn backfill_skips_an_empty_finished_moq_room() {
-        // Arrange: a finished MoQ recording whose manifest lists no members
-        let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
-        let root = crate::test_support::scratch_dir();
-        let store = RecordingStore::open(&Url::from_directory_path(&root).unwrap()).unwrap();
-        let mut record = room_record(RoomState::Finished);
-        record.format = RecordingFormat::Moq;
-        store.write_state(&record).await.unwrap();
-        let recording_dir = root.join("anon/recordings/id");
-        std::fs::create_dir_all(&recording_dir).unwrap();
-        std::fs::write(
-            recording_dir.join("manifest.json"),
-            r#"{"version":2,"format":"moq","started_at_ms":"1700000000000","members":[]}"#,
-        )
-        .unwrap();
-        let args = IndexArgs {
-            target: IndexTarget {
-                app: "anon".to_string(),
-                id: None,
-                all: true,
-                store: Url::from_directory_path(&root).unwrap(),
-            },
-            search: SearchArgs {
-                search_qdrant_url: Some(Url::parse(&server.url).unwrap()),
-                search_embedding_url: Some(Url::parse(&server.url).unwrap()),
-                search_qdrant_api_key: None,
-            },
-        };
-
-        // Act
-        run(args).await.unwrap();
-
-        // Assert: skipped instead of failing, with no request to the server
-        assert!(server.requests.lock().unwrap().is_empty());
-        std::fs::remove_dir_all(&root).unwrap();
-    }
-
-    #[tokio::test]
-    async fn index_all_counts_an_unreadable_state_as_a_failure_and_continues() {
-        // Arrange: two listed recordings whose state is malformed JSON
-        let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
-        let root = crate::test_support::scratch_dir();
-        std::fs::create_dir_all(root.join("app/state")).unwrap();
-        for id in ["1", "2"] {
-            std::fs::write(root.join(format!("app/state/{id}.json")), "{").unwrap();
-            let recording = root.join(format!("app/recordings/{id}"));
-            std::fs::create_dir_all(&recording).unwrap();
-            std::fs::write(recording.join("manifest.json"), "{}").unwrap();
-        }
-        let args = IndexArgs {
-            target: IndexTarget {
-                app: "app".to_string(),
-                id: None,
-                all: true,
-                store: Url::from_directory_path(&root).unwrap(),
-            },
-            search: SearchArgs {
-                search_qdrant_url: Some(Url::parse(&server.url).unwrap()),
-                search_embedding_url: Some(Url::parse(&server.url).unwrap()),
-                search_qdrant_api_key: None,
-            },
-        };
-
-        // Act
-        let error = run(args).await.unwrap_err();
-
-        // Assert: both failures are counted and nothing reached the embedding or Qdrant server
-        assert_eq!(
-            error.to_string(),
-            "search indexing failed for 2 recording(s)"
-        );
-        assert!(server.requests.lock().unwrap().is_empty());
-        std::fs::remove_dir_all(&root).unwrap();
     }
 
     mod passage_properties {

@@ -186,7 +186,7 @@ fn tracing_filter(config: &TelemetryConfig, output: &str) -> EnvFilter {
     for directive in config
         .default_directives
         .iter()
-        .chain(&["telemetry_otlp=info"])
+        .chain(&["telemetry_otlp=info", "http_server=warn"])
     {
         append_directive_if_missing(&mut filter, directive);
     }

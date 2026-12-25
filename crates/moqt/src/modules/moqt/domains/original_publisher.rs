@@ -1029,6 +1029,14 @@ impl OriginalPublisher {
         self.state.lock().await
     }
 
+    /// The track `release` of `handler` would release, read without releasing
+    /// it.
+    pub async fn subscribed_track(&self, handler: &UnsubscribeHandler) -> Option<TrackKey> {
+        let request = (handler.session_context.id, handler.subscribe_id());
+        let state = self.lock_state_knowing(request).await;
+        Some(state.subscriptions.get(&request)?.track.clone())
+    }
+
     /// Returns the released track's `(namespace, name)`; its numbering and
     /// cache are kept. The subscription's open group is reset in the
     /// background without waiting for queued sends, which are dropped: the
@@ -1519,6 +1527,24 @@ mod tests {
             panic!("expected UNSUBSCRIBE from the relay");
         };
         handler
+    }
+
+    #[tokio::test]
+    async fn the_track_of_an_unsubscribe_is_read_without_releasing_it() {
+        // Arrange
+        let peers = origin_with_track("subscribed-track", RETENTION, Version::Draft14).await;
+        let subscription = publish(&peers).await;
+        let handler = unsubscribe_unreleased(&peers, &subscription).await;
+
+        // Act
+        let read = peers.origin.subscribed_track(&handler).await;
+        let released = peers.origin.release(&handler).await;
+        let read_after_release = peers.origin.subscribed_track(&handler).await;
+
+        // Assert
+        assert_eq!(read, Some((NAMESPACE.clone(), TRACK.clone())));
+        assert_eq!(released, read);
+        assert_eq!(read_after_release, None);
     }
 
     fn subscribe_option(filter_type: FilterType) -> SubscribeOption {

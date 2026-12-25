@@ -275,6 +275,7 @@ pub(crate) enum FetchAnswer {
     Never,
     Refuse(RequestErrorCode),
     FetchOk,
+    FetchOkAfter(Arc<tokio::sync::Notify>),
     Respond(Vec<moqt::fetch::Fetch>),
     RespondWithPreference(Vec<moqt::fetch::Fetch>),
     Malformed(moqt::object::MalformedTrackError),
@@ -1017,6 +1018,9 @@ impl Subscriber for MockUpstreamSubscriber {
             .lock()
             .unwrap()
             .push(option.fill_timeout);
+        if let FetchAnswer::FetchOkAfter(answered) = &self.answer_fetch {
+            answered.notified().await;
+        }
         match self.answer_fetch {
             FetchAnswer::Never => std::future::pending().await,
             FetchAnswer::Refuse(code) => Err(moqt::RequestFailure::Rejected {
@@ -1025,6 +1029,7 @@ impl Subscriber for MockUpstreamSubscriber {
                 reason: "refused".to_string(),
             }),
             FetchAnswer::FetchOk
+            | FetchAnswer::FetchOkAfter(_)
             | FetchAnswer::Respond(_)
             | FetchAnswer::RespondWithPreference(_)
             | FetchAnswer::Malformed(_) => Ok(moqt::fetch::FetchHandle {
@@ -1623,6 +1628,7 @@ pub(crate) struct MockSubscribeNamespaceUpdateHandler {
     pub(crate) track_namespace_prefix: TrackNamespace,
     pub(crate) new_track_namespace_prefix: TrackNamespace,
     pub(crate) interest: NamespaceInterest,
+    pub(crate) request_id: u64,
     pub(crate) answers: Arc<Mutex<Vec<Option<RequestErrorCode>>>>,
     pub(crate) ok_answer: PrefixUpdateAnswer,
 }
@@ -1637,9 +1643,14 @@ impl MockSubscribeNamespaceUpdateHandler {
             track_namespace_prefix: ns(track_namespace_prefix),
             new_track_namespace_prefix: ns(new_track_namespace_prefix),
             interest,
+            request_id: 0,
             answers: Arc::default(),
             ok_answer: PrefixUpdateAnswer::Accepted,
         }
+    }
+
+    pub(crate) fn with_request_id(self, request_id: u64) -> Self {
+        Self { request_id, ..self }
     }
 
     pub(crate) fn answers(&self) -> Vec<Option<RequestErrorCode>> {
@@ -1649,6 +1660,10 @@ impl MockSubscribeNamespaceUpdateHandler {
 
 #[async_trait::async_trait]
 impl SubscribeNamespaceUpdateHandler for MockSubscribeNamespaceUpdateHandler {
+    fn request_id(&self) -> u64 {
+        self.request_id
+    }
+
     fn track_namespace_prefix(&self) -> &TrackNamespace {
         &self.track_namespace_prefix
     }
@@ -1679,6 +1694,7 @@ pub(crate) struct MockSubscribeNamespaceHandler {
     pub(crate) interest: NamespaceInterest,
     pub(crate) forward: bool,
     pub(crate) range_filters: moqt::subscribe::RangeFilters,
+    pub(crate) request_id: u64,
     pub(crate) sent: SentMessages,
     pub(crate) error_codes: Arc<Mutex<Vec<RequestErrorCode>>>,
 }
@@ -1690,9 +1706,14 @@ impl MockSubscribeNamespaceHandler {
             interest: NamespaceInterest::NamespacesAndTracks,
             forward: true,
             range_filters: Default::default(),
+            request_id: 0,
             sent: SentMessages::default(),
             error_codes: Arc::default(),
         }
+    }
+
+    pub(crate) fn with_request_id(self, request_id: u64) -> Self {
+        Self { request_id, ..self }
     }
 }
 
@@ -1704,6 +1725,10 @@ impl SubscribeNamespaceHandler for MockSubscribeNamespaceHandler {
 
     fn trace_context(&self) -> Option<&moqt::TraceContext> {
         None
+    }
+
+    fn request_id(&self) -> u64 {
+        self.request_id
     }
 
     fn track_namespace_prefix(&self) -> &TrackNamespace {
