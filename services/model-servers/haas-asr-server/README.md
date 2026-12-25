@@ -12,7 +12,7 @@ NVIDIA NeMo 依存のため [haas-asr](https://github.com/third-intelligence/Haa
 ## ローカル GPU で起動
 
 ```shell
-cd examples/python/haas-asr-server
+cd services/model-servers/haas-asr-server
 uv run --extra model haas-asr-server --host 0.0.0.0 --port 8080
 ```
 
@@ -33,7 +33,7 @@ export IMAGE=${REGION}-docker.pkg.dev/${PROJECT}/haas-asr/haas-asr-server:v1.5
 # 1. イメージビルド（リポジトリルートで実行）
 gcloud artifacts repositories create haas-asr --project=${PROJECT} --location=${REGION} --repository-format=docker
 gcloud builds submit --project=${PROJECT} --region=${REGION} --tag=${IMAGE} \
-  --machine-type=e2-highcpu-8 --disk-size=100 --timeout=3600s examples/python/haas-asr-server
+  --machine-type=e2-highcpu-8 --disk-size=100 --timeout=3600s services/model-servers/haas-asr-server
 
 # 2. サービスアカウント作成とデプロイ
 gcloud iam service-accounts create moqt-haas-ja --project=${PROJECT}
@@ -51,7 +51,7 @@ gcloud run services add-iam-policy-binding moqt-haas-ja --project=${PROJECT} --r
 ASR_URL=$(gcloud run services describe moqt-haas-ja --project=${PROJECT} --region=${REGION} --format 'value(status.url)')
 ```
 
-`BOT_DISPATCHER_TYPES` の `transcriber` に `--asr haas-ja=${ASR_URL}` と `--metadata-auth`（ローカル実行時は `--gcloud-auth`）を追加します（[moq-meeting-transcriber](../moq-meeting-transcriber/README.md)）。
+`BOT_DISPATCHER_TYPES` の `transcriber` に `--asr haas-ja=${ASR_URL}` と `--metadata-auth`（ローカル実行時は `--gcloud-auth`）を追加します（[moq-meeting-transcriber](../../../examples/python/moq-meeting-transcriber/README.md)）。
 
 ## テスト
 

@@ -11,7 +11,7 @@ members = [
     'examples/rust/moq-robot-sim',
     'tests/*',
 ]
-exclude = ['tests/browser-e2e']
+exclude = ['services/model-servers', 'tests/browser-e2e']
 # Every member except the crates that need GStreamer and the crates under tests/.
 default-members = [
     'services/bot-dispatcher',

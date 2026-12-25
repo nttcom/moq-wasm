@@ -48,6 +48,8 @@ The Rust and Python SDKs share the core API of `moqt::client`: [Python and Rust 
 | `crates/telemetry-report` | `telemetry-report` | [Architecture](telemetry-report/architecture.md) |
 | `crates/telemetry-otlp` | `telemetry-otlp` | [Architecture](telemetry-otlp/architecture.md) |
 
+The model-hosting servers have no doc here; see [services/README.md](../../services/README.md#model-servers).
+
 ## Media and telephony gateways
 
 | Repository path | Package | Docs |

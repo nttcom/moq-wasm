@@ -15,7 +15,7 @@ Covered the three pipecat demo bots under `examples/python/`, their browser page
 | `moq-camera-detection` | MoQ Camera Detection | `anon/moq-camera-detection/camera` | `anon/moq-camera-detection/detector` |
 | `moq-ptz-tracking` | MoQ PTZ Tracking | `anon/moq-ptz-tracking/viewer`, `anon/onvif/client` | `anon/moq-ptz-tracking/tracker`, `anon/onvif/viewer` |
 
-The System One Cloud Run model server (`/v1/systemone`, MoQ-unaware; see [system-one-on-cloud-run.md](../../../examples/python/system-one-on-cloud-run.md)) stayed unchanged.
+The System One Cloud Run model server (`/v1/systemone`, MoQ-unaware; see [system-one-on-cloud-run.md](../../../services/model-servers/system-one-on-cloud-run.md)) stayed unchanged.
 
 ## Context
 Previously, all three bots ran continuously on one weekday-scheduled VM (9:00–17:30 Asia/Tokyo, with client-side notice in `examples/browser/utils/botHours.ts`):
