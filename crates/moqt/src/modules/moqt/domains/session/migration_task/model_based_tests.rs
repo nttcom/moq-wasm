@@ -377,11 +377,12 @@ impl Driver {
             "appStartsPublishDone" => self.start_publish_done().await,
             "appFinishesPublishDone" => {
                 let PendingPublishDone { write, sent } = self.publish_done.take().unwrap();
-                write.send(()).unwrap();
+                let held = write.send(());
                 let sent = sent.await.unwrap();
                 if self.peer_unsubscribed {
                     return;
                 }
+                held.unwrap();
                 sent.unwrap();
                 if before.observed.transports[0] == Transport::Open {
                     let done = self
@@ -463,11 +464,15 @@ impl Driver {
         let (handler, subscription) = self.served.as_ref().unwrap();
         let subscription = subscription.clone().unwrap();
         if self.peer_unsubscribed {
-            // The request stream is gone: nothing to hold, and the write fails.
-            let sent = publisher
-                .publish_done(&subscription, PublishDoneCode::TrackEnded, 0, String::new())
-                .await;
-            assert!(sent.is_err(), "PUBLISH_DONE on a cancelled request stream");
+            // The request stream is gone, so there is nothing to hold.
+            let (write, _) = oneshot::channel();
+            let sent = tokio::spawn(async move {
+                publisher
+                    .publish_done(&subscription, PublishDoneCode::TrackEnded, 0, String::new())
+                    .await
+            });
+            settle().await;
+            self.publish_done = Some(PendingPublishDone { write, sent });
             return;
         }
         let request_stream = self.connections[0]

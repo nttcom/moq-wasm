@@ -8,7 +8,7 @@ use crate::{
     },
 };
 
-#[must_use = "dropping this abandons the PUBLISH_NAMESPACE; a late PUBLISH_NAMESPACE_OK is then withdrawn with PUBLISH_NAMESPACE_DONE"]
+#[must_use = "dropping this cancels the PUBLISH_NAMESPACE"]
 pub struct PendingPublishNamespace {
     pub(crate) request_id: RequestId,
     pub(super) track_namespace: TrackNamespace,
