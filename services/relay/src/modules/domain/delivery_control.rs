@@ -1,8 +1,27 @@
-use std::time::Duration;
+use std::{fmt, time::Duration};
 
 use moqt::{object::Location, subscribe::FilterType};
 
 use crate::modules::domain::object_cursor::ObjectCursor;
+
+/// How many updates have turned Forward from 0 to 1.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Resumes(u64);
+
+/// The bare number: `DeliveryControl` is logged with `?`.
+impl fmt::Debug for Resumes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl Resumes {
+    pub(crate) const ZERO: Self = Self(0);
+
+    fn next(self) -> Self {
+        Self(self.0 + 1)
+    }
+}
 
 /// The part of a downstream subscription a SUBSCRIBE_UPDATE / REQUEST_UPDATE
 /// can change (draft-14 §9.10, draft-18 §10.9.1), shared by its registration
@@ -20,10 +39,10 @@ pub(crate) struct DeliveryControl {
     /// it, as a new subscription would; FETCH serves the rest.
     pub(crate) largest_at_restart: Option<Location>,
     pub(crate) restarts: u64,
-    /// Counts the updates that turned Forward from 0 to 1. A stream opened
-    /// before the latest one is not continued: Forward 0 sends no object
-    /// (draft-14 §5.1, draft-18 §5.1), even when egress never saw it.
-    pub(crate) resumes: u64,
+    /// A stream opened before the latest resume is not continued: Forward 0
+    /// sends no object (draft-14 §5.1, draft-18 §5.1), even when egress never
+    /// saw it.
+    pub(crate) resumes: Resumes,
     /// The subscriber's DELIVERY TIMEOUT (draft-14 §9.2.1.2): how long after
     /// the relay received an object it is still worth sending. `None` sends
     /// every object.
@@ -49,7 +68,7 @@ impl DeliveryControl {
             end_group,
             largest_at_restart: largest,
             restarts: 0,
-            resumes: 0,
+            resumes: Resumes::ZERO,
             delivery_timeout: None,
         }
     }
@@ -75,7 +94,7 @@ impl DeliveryControl {
             end_group: (end_group != 0).then_some(end_group),
             largest_at_restart: None,
             restarts: 0,
-            resumes: 0,
+            resumes: Resumes::ZERO,
             delivery_timeout: None,
         }
     }
@@ -136,7 +155,11 @@ impl DeliveryControl {
         *self = Self {
             largest_at_restart,
             restarts: self.restarts + u64::from(restarts),
-            resumes: self.resumes + u64::from(resumes),
+            resumes: if resumes {
+                self.resumes.next()
+            } else {
+                self.resumes
+            },
             ..requested
         };
     }
@@ -475,7 +498,10 @@ mod tests {
         control.apply_update(control.requested(128, true, None, Some(location(4, 2))));
 
         // Assert
-        assert_eq!((paused, control.resumes), (0, 1));
+        assert_eq!(
+            (paused, control.resumes),
+            (Resumes::ZERO, Resumes::ZERO.next())
+        );
     }
 
     #[test]
@@ -527,7 +553,7 @@ mod tests {
             (control.start, control.end_group),
             (Some(location(3, 0)), Some(8))
         );
-        assert_eq!((control.restarts, control.resumes), (0, 0));
+        assert_eq!((control.restarts, control.resumes), (0, Resumes::ZERO));
     }
 
     #[test]

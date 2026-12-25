@@ -10,7 +10,7 @@ use crate::modules::{
         cache::{
             cached_object::CachedObject,
             track_cache::{
-                ledger::{Ledger, OpenSubgroup},
+                ledger::{Ledger, OpenSubgroup, SubgroupEpoch},
                 partial_object::{PartialEnd, PartialObject},
             },
         },
@@ -20,8 +20,6 @@ use crate::modules::{
 
 use super::{FetchInterrupted, TrackCache, TrackMalformed, location};
 
-const FINISHED_SUBGROUP_EPOCH: u64 = 0;
-
 /// Only `finish` marks the subgroup complete (upstream FIN or End of Group); a
 /// plain drop — reset, stop, decode error, task abort — leaves its tail unknown
 /// (draft-14 §10.4.3). Every publisher of a track sends the same objects
@@ -30,7 +28,7 @@ const FINISHED_SUBGROUP_EPOCH: u64 = 0;
 pub(crate) struct OpenSubgroupGuard<'a> {
     cache: &'a TrackCache,
     key: SubgroupKey,
-    epoch: u64,
+    epoch: SubgroupEpoch,
     first_object_id: OnceLock<u64>,
     finished: bool,
 }
@@ -164,7 +162,7 @@ fn open_in(ledger: &mut Ledger, key: SubgroupKey) -> Opened {
     } else {
         ledger.start_run_if_reopening_aborted(key);
     }
-    let next_open_epoch = &mut ledger.next_open_epoch;
+    let last_open_epoch = &mut ledger.last_open_epoch;
     let open = ledger
         .live_groups
         .entry(key.group_id())
@@ -172,10 +170,10 @@ fn open_in(ledger: &mut Ledger, key: SubgroupKey) -> Opened {
         .open_subgroups
         .entry(key)
         .or_insert_with(|| {
-            *next_open_epoch += 1;
+            *last_open_epoch = last_open_epoch.next();
             OpenSubgroup {
                 guards: 0,
-                epoch: *next_open_epoch,
+                epoch: *last_open_epoch,
                 earliest_first_object_id: None,
                 any_finished: false,
             }
@@ -190,7 +188,10 @@ fn open_in(ledger: &mut Ledger, key: SubgroupKey) -> Opened {
 
 enum Opened {
     Finished,
-    Run { run: SubgroupRun, epoch: u64 },
+    Run {
+        run: SubgroupRun,
+        epoch: SubgroupEpoch,
+    },
 }
 
 impl TrackCache {
@@ -218,7 +219,7 @@ impl TrackCache {
 
     fn guard_for(&self, key: SubgroupKey, opened: Opened) -> OpenSubgroupGuard<'_> {
         let epoch = match opened {
-            Opened::Finished => FINISHED_SUBGROUP_EPOCH,
+            Opened::Finished => SubgroupEpoch::FINISHED,
             Opened::Run { run, epoch } => {
                 self.notify.notify_waiters();
                 let _ = self.subgroup_opened_sender.send(run);
@@ -266,7 +267,7 @@ impl TrackCache {
         self.notify.notify_waiters();
     }
 
-    fn record_stream_start(&self, key: SubgroupKey, epoch: u64, first_object_id: u64) {
+    fn record_stream_start(&self, key: SubgroupKey, epoch: SubgroupEpoch, first_object_id: u64) {
         let mut ledger = self.write();
         let Some(open) = ledger
             .live_groups
@@ -285,7 +286,7 @@ impl TrackCache {
     fn close_subgroup(
         &self,
         key: SubgroupKey,
-        epoch: u64,
+        epoch: SubgroupEpoch,
         first_object_id: Option<u64>,
         finished: bool,
     ) {

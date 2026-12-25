@@ -11,7 +11,7 @@ use crate::modules::{
         cache::track_cache::{SubgroupRun, TrackCache},
     },
     domain::{
-        delivery_control::{DeliveryControl, starts_before},
+        delivery_control::{DeliveryControl, Resumes, starts_before},
         object_cursor::ObjectCursor,
     },
 };
@@ -42,7 +42,7 @@ pub(crate) struct GroupSendTask {
     pub(crate) key: SubgroupKey,
     pub(crate) generation: usize,
     pub(crate) object_id: ObjectCursor,
-    pub(crate) resumes: u64,
+    pub(crate) resumes: Resumes,
     pub(crate) restarts: u64,
 }
 
@@ -51,7 +51,7 @@ pub(crate) struct GroupSendTask {
 /// (draft-14 §9.7); `None` delivers nothing.
 struct SchedulePosition {
     start: Option<moqt::object::Location>,
-    restarts: (u64, u64),
+    restarts: (u64, Resumes),
 }
 
 impl SchedulePosition {
@@ -438,7 +438,7 @@ mod tests {
                 generation: 0,
                 key: stream_key(0),
                 object_id: ObjectCursor::At(1),
-                resumes: 0,
+                resumes: Resumes::ZERO,
                 restarts: 0
             }
         );
@@ -523,7 +523,7 @@ mod tests {
                 generation: 0,
                 key: stream_key(0),
                 object_id: ObjectCursor::At(1),
-                resumes: 0,
+                resumes: Resumes::ZERO,
                 restarts: 0
             })
         );
@@ -552,7 +552,7 @@ mod tests {
                 generation: 0,
                 key: stream_key(1),
                 object_id: ObjectCursor::At(0),
-                resumes: 0,
+                resumes: Resumes::ZERO,
                 restarts: 0
             })
         );
@@ -648,7 +648,7 @@ mod tests {
                 generation: 0,
                 key: stream_key(2),
                 object_id: ObjectCursor::At(1),
-                resumes: 0,
+                resumes: Resumes::ZERO,
                 restarts: 0
             }
         );
@@ -697,7 +697,7 @@ mod tests {
                 generation: 0,
                 key: stream_key(5),
                 object_id: ObjectCursor::At(0),
-                resumes: 0,
+                resumes: Resumes::ZERO,
                 restarts: 0
             }
         );
@@ -849,7 +849,7 @@ mod tests {
                 generation: 0,
                 key: stream_key(7),
                 object_id: ObjectCursor::At(0),
-                resumes: 0,
+                resumes: Resumes::ZERO,
                 restarts: 0
             }
         );
@@ -961,7 +961,7 @@ mod tests {
                 generation: 0,
                 key: stream_key(0),
                 object_id: ObjectCursor::At(0),
-                resumes: 0,
+                resumes: Resumes::ZERO,
                 restarts: 0
             }
         );
@@ -987,7 +987,7 @@ mod tests {
                 generation: 0,
                 key: stream_key(0),
                 object_id: ObjectCursor::At(1),
-                resumes: 0,
+                resumes: Resumes::ZERO,
                 restarts: 0
             }
         );
@@ -1102,7 +1102,7 @@ mod tests {
             // Arrange
             let position = SchedulePosition {
                 start,
-                restarts: (0, 0),
+                restarts: (0, Resumes::ZERO),
             };
             let model = start.and_then(|start| {
                 [Some(0), Some(start.object_id)]
