@@ -1,4 +1,4 @@
-use std::sync::Weak;
+use std::sync::{Arc, Weak};
 
 use anyhow::Result;
 use tokio::sync::Mutex;
@@ -7,28 +7,39 @@ use super::{OriginState, RequestKey, object_cache::CachedObject};
 use crate::{
     Publisher,
     fetch::FetchHandler,
-    modules::executor::{self, AbortOnDrop},
-    object::{GroupOrder, Location, Object, ObjectStatus},
+    modules::{
+        executor::{self, AbortOnDrop},
+        moqt::domains::session_context::SessionContext,
+    },
+    object::{DataStreamResetCode, GroupOrder, Location, Object, ObjectStatus},
 };
 
 pub(super) struct FetchServeTask {
     _handle: AbortOnDrop,
 }
 
+/// The response stream a cached range is served on.
+pub(super) struct Response {
+    pub(super) session: Arc<SessionContext>,
+    pub(super) request_id: u64,
+    pub(super) group_order: GroupOrder,
+    /// The FETCH to answer FETCH_OK with its End Location; `None` for a fill
+    /// fetch stream, which has no control message.
+    pub(super) fetch: Option<(FetchHandler, Location)>,
+}
+
 impl FetchServeTask {
+    /// `objects` is `None` for a range that cannot be served, which resets the
+    /// stream right after its FETCH_HEADER.
     pub(super) fn run(
         state: Weak<Mutex<OriginState>>,
         request_key: RequestKey,
-        handler: FetchHandler,
-        objects: Vec<CachedObject>,
-        end_location: Location,
+        response: Response,
+        objects: Option<Vec<CachedObject>>,
     ) -> Self {
         let handle = executor::spawn("OriginalPublisher FETCH Serve", async move {
-            let request_id = handler.request_id;
-            let publisher = Publisher {
-                session: handler.session_context.clone(),
-            };
-            if let Err(error) = respond(&publisher, &handler, objects, end_location).await {
+            let request_id = response.request_id;
+            if let Err(error) = respond(response, objects).await {
                 tracing::warn!(request_id, ?error, "failed to serve FETCH");
             }
             if let Some(state) = state.upgrade() {
@@ -40,15 +51,18 @@ impl FetchServeTask {
     }
 }
 
-async fn respond(
-    publisher: &Publisher,
-    handler: &FetchHandler,
-    objects: Vec<CachedObject>,
-    end_location: Location,
-) -> Result<()> {
-    handler.ok(false, end_location).await?;
-    let sender = publisher.create_fetch_stream(handler.request_id).await?;
-    for object in in_group_order(objects, handler.group_order) {
+async fn respond(response: Response, objects: Option<Vec<CachedObject>>) -> Result<()> {
+    if let Some((handler, end_location)) = &response.fetch {
+        handler.ok(false, *end_location).await?;
+    }
+    let publisher = Publisher {
+        session: response.session,
+    };
+    let sender = publisher.create_fetch_stream(response.request_id).await?;
+    let Some(objects) = objects else {
+        return sender.reset(DataStreamResetCode::InternalError).await;
+    };
+    for object in in_group_order(objects, response.group_order) {
         sender
             .send_object(&Object {
                 location: object.location,

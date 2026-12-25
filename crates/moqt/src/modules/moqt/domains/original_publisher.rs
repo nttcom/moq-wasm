@@ -10,6 +10,7 @@ use futures::future::join_all;
 use tokio::sync::{Mutex, MutexGuard, Notify, mpsc, watch};
 
 use crate::modules::moqt::control_plane::error_codes::RequestErrorCode;
+use crate::modules::moqt::domains::session_context::SessionContext;
 use crate::modules::moqt::names::{TrackName, TrackNamespace};
 use crate::modules::moqt::version::Version;
 
@@ -17,8 +18,8 @@ use crate::{
     Publisher, RequestFailure, Session, SessionEvent, Subscription, TrackProperties, TrackWriter,
     TransportSendError,
     fetch::{
-        FetchCancelHandler, FetchHandler, FetchParams, JoinPoint, JoiningFetchError, JoiningStart,
-        resolve_joining_fetch,
+        FetchCancelHandler, FetchHandler, FetchParams, Fill, JoinPoint, JoiningFetchError,
+        JoiningStart, resolve_joining_fetch,
     },
     modules::{
         executor,
@@ -47,7 +48,7 @@ pub use object_cache::Retention;
 pub use object_numbering::{GroupBoundary, Placement};
 
 use cache_expiry_task::CacheExpiryTask;
-use fetch_serve_task::FetchServeTask;
+use fetch_serve_task::{FetchServeTask, Response};
 use new_group_requests::NewGroupRequests;
 use object_cache::{CachedObject, FetchRange, ObjectCache};
 use object_numbering::ObjectNumbering;
@@ -933,6 +934,9 @@ impl OriginalPublisher {
         if let Some(new_group_request) = handler.new_group_request() {
             track.request_new_group(new_group_request);
         }
+        if let Some(fill) = handler.fill(largest) {
+            self.serve_fill(&mut state, &key, &handler.session_context, fill);
+        }
     }
 
     /// Serves the SUBSCRIBE on the session it arrived on. Returns the handler
@@ -993,6 +997,10 @@ impl OriginalPublisher {
             track_alias,
             "SUBSCRIBE accepted"
         );
+        if let Some(fill) = handler.fill(largest) {
+            let key = (handler.track_namespace.clone(), handler.track_name.clone());
+            self.serve_fill(&mut state, &key, &handler.session_context, fill);
+        }
         Ok(None)
     }
 
@@ -1125,12 +1133,17 @@ impl OriginalPublisher {
                     "FETCH served from the origin cache"
                 );
                 let request_key = (handler.session_context.id, handler.request_id);
+                let response = Response {
+                    session: handler.session_context.clone(),
+                    request_id: handler.request_id,
+                    group_order: handler.group_order,
+                    fetch: Some((handler, end_location)),
+                };
                 let task = FetchServeTask::run(
                     Arc::downgrade(&self.state),
                     request_key,
-                    handler,
-                    objects,
-                    end_location,
+                    response,
+                    Some(objects),
                 );
                 state.fetches.insert(request_key, task);
                 return Ok(());
@@ -1139,6 +1152,42 @@ impl OriginalPublisher {
         drop(state);
         handler.error(code, reason.to_string()).await?;
         Ok(())
+    }
+
+    /// Serves a fill fetch stream (draft-23 §3.4) from the track's cache, as
+    /// the FETCH of its range.
+    fn serve_fill(
+        &self,
+        state: &mut OriginState,
+        key: &TrackKey,
+        session: &Arc<SessionContext>,
+        fill: Fill,
+    ) {
+        let range = state.tracks.get_mut(key).map(|track| {
+            track
+                .cache
+                .resolve(fill.start_location, fill.end_location, executor::now())
+        });
+        let objects = match range {
+            Some(FetchRange::Serve { objects, .. }) => Some(objects),
+            _ => None,
+        };
+        tracing::info!(
+            request_id = fill.request_id,
+            track_namespace = %key.0,
+            track_name = %key.1,
+            object_count = objects.as_ref().map_or(0, Vec::len),
+            "fill served from the origin cache"
+        );
+        let request_key = (session.id, fill.request_id);
+        let response = Response {
+            session: session.clone(),
+            request_id: fill.request_id,
+            group_order: fill.group_order,
+            fetch: None,
+        };
+        let task = FetchServeTask::run(Arc::downgrade(&self.state), request_key, response, objects);
+        state.fetches.insert(request_key, task);
     }
 
     pub(crate) async fn cancel_fetch(&self, handler: &FetchCancelHandler) {

@@ -295,3 +295,6 @@ impl ControlChannel {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

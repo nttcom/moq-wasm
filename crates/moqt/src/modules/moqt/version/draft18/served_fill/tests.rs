@@ -1,0 +1,377 @@
+//! A raw draft-23 peer against an `OriginalPublisher`. The peer writes each
+//! payload as the draft defines it (§9.5, §9.6, §9.19); every value here is
+//! below 128, where a vi64 is one byte.
+
+use std::{sync::Arc, time::Duration};
+
+use bytes::Bytes;
+use proptest::prelude::*;
+
+use super::{MAX_OPEN_FILLS, fill_range};
+use crate::{
+    Session, TrackName, TrackNamespace, Version,
+    modules::{
+        moqt::version::draft18::parameters::LocationFilter,
+        raw_draft23_peer::{RawDataStream, RawDraft23Peer, RawRequestStream},
+        test_support::{location, spawn_server},
+    },
+    publish::{GroupBoundary, OriginalPublisher, OutgoingObject, Retention},
+};
+
+const SUBSCRIBE: u64 = 0x3;
+const SUBSCRIBE_OK: u64 = 0x4;
+const REQUEST_UPDATE: u64 = 0x2;
+const REQUEST_ERROR: u64 = 0x5;
+const REQUEST_OK: u64 = 0x7;
+const PUBLISH_DONE: u64 = 0xB;
+const PUBLISH: u64 = 0x1D;
+const FETCH_HEADER: u64 = 0x5;
+const CANCELLED: u64 = 0x1;
+const INTERNAL_ERROR: u64 = 0x0;
+const EXCESSIVE_LOAD: u8 = 0x9;
+const INVALID_PARAMETER: u32 = 0x305;
+
+const PAUSED: u8 = 0x11;
+const FILL_PARAMETERS: u8 = 0x23;
+const LOCATION_FILTER: u8 = 0x21;
+
+/// LOCATION_FILTER Relative Start 1: from the current group.
+const CURRENT_GROUP: &[u8] = &[0x01, 1];
+/// LOCATION_FILTER Next Object, whose fill range is empty.
+const NEXT_OBJECT: &[u8] = &[0x05];
+
+/// Past the stream's flow control window, so that the fill stays open while
+/// the peer reads nothing.
+const UNREAD_PAYLOAD: usize = 16 << 20;
+
+const FIRST_GROUP_ID: u64 = 7;
+
+struct Served {
+    origin: OriginalPublisher,
+    peer: RawDraft23Peer,
+}
+
+async fn served(name: &str, retention: Retention) -> Served {
+    let origin = OriginalPublisher::default();
+    origin
+        .ensure_track(&namespace(), &track(), FIRST_GROUP_ID, retention)
+        .await
+        .unwrap();
+    let (port, session) = spawn_server(name, Version::Draft23);
+    let serving = origin.clone();
+    tokio::spawn(async move { serve(serving, session.await.unwrap()).await });
+    Served {
+        origin,
+        peer: RawDraft23Peer::connect(port, None).await,
+    }
+}
+
+async fn serve(origin: OriginalPublisher, session: Session) {
+    let session = Arc::new(session);
+    while let Ok(event) = session.receive_event().await {
+        origin.handle(event).await;
+    }
+}
+
+fn namespace() -> TrackNamespace {
+    TrackNamespace::from(["ns"])
+}
+
+fn track() -> TrackName {
+    TrackName::from("track")
+}
+
+async fn write_group(served: &Served, payload: Bytes) {
+    served
+        .origin
+        .write(
+            &namespace(),
+            &track(),
+            OutgoingObject::plain(GroupBoundary::Next, payload),
+        )
+        .await
+        .unwrap();
+}
+
+/// Track Namespace ("ns"), Track Name ("track").
+const FULL_TRACK_NAME: &[u8] = b"\x01\x02ns\x05track";
+
+/// Number of Parameters and the parameters, each (type, value) in type order.
+fn parameters(parameters: &[(u8, Vec<u8>)]) -> Vec<u8> {
+    let mut bytes = vec![parameters.len() as u8];
+    let mut previous = 0;
+    for (kind, value) in parameters {
+        bytes.push(kind - previous);
+        bytes.extend_from_slice(value);
+        previous = *kind;
+    }
+    bytes
+}
+
+fn fill_of(filter: &[u8]) -> (u8, Vec<u8>) {
+    (
+        FILL_PARAMETERS,
+        parameters(&[(LOCATION_FILTER, filter.to_vec())]),
+    )
+}
+
+fn paused(state: u8) -> (u8, Vec<u8>) {
+    (PAUSED, vec![state])
+}
+
+async fn subscribe(served: &Served, with: &[(u8, Vec<u8>)]) -> RawRequestStream {
+    let mut payload = vec![0];
+    payload.extend_from_slice(FULL_TRACK_NAME);
+    payload.extend(parameters(with));
+    let mut request = served.peer.request(SUBSCRIBE, &payload).await;
+    assert_eq!(request.response().await.0, SUBSCRIBE_OK);
+    request
+}
+
+async fn send_update(request: &mut RawRequestStream, request_id: u8, with: &[(u8, Vec<u8>)]) {
+    let mut payload = vec![request_id];
+    payload.extend(parameters(with));
+    request.send(REQUEST_UPDATE, &payload).await;
+}
+
+async fn update(request: &mut RawRequestStream, request_id: u8, with: &[(u8, Vec<u8>)]) {
+    send_update(request, request_id, with).await;
+    assert_eq!(request.response().await.0, REQUEST_OK);
+}
+
+/// The next data stream, which carries the fill that `request_id` asked for.
+async fn fill_stream(served: &Served, request_id: u64) -> RawDataStream {
+    let mut stream = served.peer.accept_data_stream().await;
+    assert_eq!(stream.header().await, (FETCH_HEADER, request_id));
+    stream
+}
+
+fn carries(objects: &Bytes, payload: &[u8]) -> bool {
+    objects
+        .windows(payload.len())
+        .any(|window| window == payload)
+}
+
+#[tokio::test]
+async fn a_subscribe_fill_delivers_the_current_group_and_ends_with_fin() {
+    // Arrange
+    let served = served("fill-subscribe", Retention::For(Duration::from_secs(60))).await;
+    write_group(&served, Bytes::from_static(b"older")).await;
+    write_group(&served, Bytes::from_static(b"current")).await;
+
+    // Act
+    let _subscription = subscribe(&served, &[fill_of(CURRENT_GROUP)]).await;
+    let objects = fill_stream(&served, 0).await.read_to_end().await.unwrap();
+
+    // Assert
+    assert!(carries(&objects, b"current"));
+    assert!(!carries(&objects, b"older"));
+}
+
+#[tokio::test]
+async fn an_update_fill_is_delivered_under_the_update_request_id() {
+    // Arrange
+    let served = served("fill-update", Retention::For(Duration::from_secs(60))).await;
+    write_group(&served, Bytes::from_static(b"current")).await;
+    let mut subscription = subscribe(&served, &[]).await;
+
+    // Act
+    update(&mut subscription, 2, &[fill_of(CURRENT_GROUP)]).await;
+    let objects = fill_stream(&served, 2).await.read_to_end().await.unwrap();
+
+    // Assert
+    assert!(carries(&objects, b"current"));
+}
+
+#[tokio::test]
+async fn an_empty_fill_range_opens_no_stream() {
+    // Arrange
+    let served = served("fill-empty", Retention::For(Duration::from_secs(60))).await;
+    write_group(&served, Bytes::from_static(b"current")).await;
+    let mut subscription = subscribe(&served, &[fill_of(NEXT_OBJECT)]).await;
+
+    // Act
+    update(&mut subscription, 2, &[fill_of(CURRENT_GROUP)]).await;
+
+    // Assert: the first stream is the update's, so the SUBSCRIBE opened none
+    fill_stream(&served, 2).await;
+}
+
+#[tokio::test]
+async fn a_paused_subscription_opens_no_fill() {
+    // Arrange
+    let served = served("fill-paused", Retention::For(Duration::from_secs(60))).await;
+    write_group(&served, Bytes::from_static(b"current")).await;
+    let mut subscription = subscribe(&served, &[paused(1), fill_of(CURRENT_GROUP)]).await;
+
+    // Act
+    update(&mut subscription, 2, &[fill_of(CURRENT_GROUP)]).await;
+    update(&mut subscription, 4, &[paused(0), fill_of(CURRENT_GROUP)]).await;
+
+    // Assert: only the update that resumes the subscription is filled
+    fill_stream(&served, 4).await;
+}
+
+#[tokio::test]
+async fn cancelling_the_subscription_resets_its_open_fill() {
+    // Arrange
+    let served = served("fill-cancel", Retention::For(Duration::from_secs(60))).await;
+    write_group(&served, Bytes::from(vec![0; UNREAD_PAYLOAD])).await;
+    let mut subscription = subscribe(&served, &[fill_of(CURRENT_GROUP)]).await;
+    let mut fill = fill_stream(&served, 0).await;
+
+    // Act
+    subscription.cancel().await;
+
+    // Assert
+    assert_eq!(fill.read_to_end().await, Err(CANCELLED));
+}
+
+#[tokio::test]
+async fn stopping_a_fill_leaves_the_subscription_alive() {
+    // Arrange
+    let served = served("fill-stop", Retention::For(Duration::from_secs(60))).await;
+    write_group(&served, Bytes::from(vec![0; UNREAD_PAYLOAD])).await;
+    let mut subscription = subscribe(&served, &[fill_of(CURRENT_GROUP)]).await;
+    let mut fill = fill_stream(&served, 0).await;
+
+    // Act
+    fill.stop();
+
+    // Assert
+    update(&mut subscription, 2, &[]).await;
+}
+
+#[tokio::test]
+async fn a_fill_that_cannot_be_served_is_reset_after_its_header() {
+    // Arrange: only the current group is retained
+    let served = served("fill-failure", Retention::NewestOnly).await;
+    write_group(&served, Bytes::from_static(b"evicted")).await;
+    write_group(&served, Bytes::from_static(b"current")).await;
+
+    // Act: Range from {7, 0} to the end of group 7
+    let _subscription = subscribe(&served, &[fill_of(&[0x04, 7, 0, 0, 0])]).await;
+    // A reset may overtake the FETCH_HEADER, so the header is not asserted.
+    let mut fill = served.peer.accept_data_stream().await;
+
+    // Assert
+    assert_eq!(fill.read_to_end().await, Err(INTERNAL_ERROR));
+}
+
+#[tokio::test]
+async fn a_fill_beyond_the_limit_is_refused_with_excessive_load() {
+    // Arrange: as many fills as a subscription may have open
+    let served = served("fill-limit", Retention::For(Duration::from_secs(60))).await;
+    write_group(&served, Bytes::from(vec![0; UNREAD_PAYLOAD])).await;
+    let mut subscription = subscribe(&served, &[fill_of(CURRENT_GROUP)]).await;
+    let mut open = vec![fill_stream(&served, 0).await];
+    for request_id in (1..MAX_OPEN_FILLS as u8).map(|fill| fill * 2) {
+        update(&mut subscription, request_id, &[fill_of(CURRENT_GROUP)]).await;
+        open.push(fill_stream(&served, u64::from(request_id)).await);
+    }
+
+    // Act
+    send_update(&mut subscription, 40, &[fill_of(CURRENT_GROUP)]).await;
+    let (message_type, payload) = subscription.response().await;
+
+    // Assert
+    assert_eq!(message_type, REQUEST_ERROR);
+    assert_eq!(payload.first(), Some(&EXCESSIVE_LOAD));
+}
+
+#[tokio::test]
+async fn publish_done_counts_the_fill_streams() {
+    // Arrange: no subgroup stream is opened, as nothing is written after the
+    // subscription
+    let served = served("fill-publish-done", Retention::For(Duration::from_secs(60))).await;
+    write_group(&served, Bytes::from_static(b"current")).await;
+    let mut subscription = subscribe(&served, &[fill_of(CURRENT_GROUP)]).await;
+    fill_stream(&served, 0).await.read_to_end().await.unwrap();
+
+    // Act
+    served
+        .origin
+        .end_track(&namespace(), &track())
+        .await
+        .unwrap();
+    let (message_type, payload) = subscription.response().await;
+
+    // Assert: Status Code, then Stream Count
+    assert_eq!(message_type, PUBLISH_DONE);
+    assert_eq!(payload.get(1), Some(&1));
+}
+
+#[tokio::test]
+async fn a_parameter_that_cannot_be_in_fill_parameters_closes_the_session() {
+    // Arrange
+    let served = served("fill-unlisted", Retention::NewestOnly).await;
+    let mut payload = vec![0];
+    payload.extend_from_slice(FULL_TRACK_NAME);
+    payload.extend(parameters(&[(FILL_PARAMETERS, parameters(&[paused(1)]))]));
+
+    // Act
+    let _request = served.peer.request(SUBSCRIBE, &payload).await;
+
+    // Assert
+    assert_eq!(served.peer.closed_code().await, Some(INVALID_PARAMETER));
+}
+
+#[tokio::test]
+async fn a_publish_with_fill_parameters_is_answered() {
+    // Arrange: Request ID, Full Track Name, Track Alias, FILL_PARAMETERS
+    let served = served("fill-publish", Retention::NewestOnly).await;
+    let mut payload = vec![0];
+    payload.extend_from_slice(FULL_TRACK_NAME);
+    payload.push(1);
+    payload.extend(parameters(&[fill_of(CURRENT_GROUP)]));
+
+    // Act
+    let mut request = served.peer.request(PUBLISH, &payload).await;
+
+    // Assert: the session stays up and answers the request
+    let (message_type, _) = request.response().await;
+    assert!(matches!(message_type, REQUEST_OK | REQUEST_ERROR));
+}
+
+/// Group IDs at both ends of their range, where Relative Start saturates.
+fn group() -> impl Strategy<Value = u64> {
+    prop_oneof![0..4u64, u64::MAX - 3..=u64::MAX]
+}
+
+proptest! {
+    #[test]
+    fn a_relative_start_counts_groups_back_from_the_largest_group(
+        groups in prop_oneof![0..6u64, any::<u64>()],
+        largest in (group(), 0..4u64),
+    ) {
+        // Arrange
+        let largest = location(largest.0, largest.1);
+
+        // Act
+        let range = fill_range(LocationFilter::RelativeStart(groups), largest);
+
+        // Assert: {Largest.Group + 1 - StartGroup, 0} up to the Largest Object
+        let expected = groups.checked_sub(1).map(|back| {
+            (
+                location(largest.group_id.saturating_sub(back), 0),
+                largest.end_after(),
+            )
+        });
+        prop_assert_eq!(range, expected);
+    }
+
+    #[test]
+    fn an_absolute_start_is_filled_only_up_to_the_largest_object(
+        start in (group(), 0..4u64),
+        largest in (group(), 0..4u64),
+    ) {
+        // Arrange
+        let (start, largest) = (location(start.0, start.1), location(largest.0, largest.1));
+
+        // Act
+        let range = fill_range(LocationFilter::AbsoluteStart(start), largest);
+
+        // Assert: a start beyond the Largest Object is an empty range
+        prop_assert_eq!(range, (start <= largest).then(|| (start, largest.end_after())));
+    }
+}
