@@ -4,9 +4,14 @@
 use std::{
     collections::HashMap,
     mem,
-    sync::{Arc, Weak},
+    sync::{
+        Arc, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
+
+use tokio::sync::Notify;
 
 use super::{
     ControlChannel, RequestStream, Requests, cancelled, messages,
@@ -27,11 +32,7 @@ use crate::modules::moqt::{
         error_codes::{PublishDoneCode, RequestErrorCode},
     },
     data_plane::stream::stream_sender::StreamSender,
-    domains::{
-        connection::{Connection, LogicalId},
-        fetch_range,
-        session_context::SessionContext,
-    },
+    domains::{connection::Connection, fetch_range},
     runtime::tasks::publish_done_expiry_task::PUBLISH_DONE_GRACE_PERIOD,
 };
 use crate::modules::transport::transport_send_stream::TransportSendError;
@@ -128,6 +129,7 @@ impl FillDefaults {
         request: FillRequest,
         subscriber_priority: u8,
         range_filters: &RangeFilters,
+        claim: Arc<FillClaim>,
     ) -> PendingFill {
         let filter = request.filter.unwrap_or_else(|| {
             LocationFilter::try_from(self.filter)
@@ -139,6 +141,7 @@ impl FillDefaults {
             subscriber_priority: request.subscriber_priority.unwrap_or(subscriber_priority),
             group_order: request.group_order.unwrap_or(self.group_order),
             fill_timeout: request.fill_timeout,
+            claim,
         }
     }
 }
@@ -152,24 +155,20 @@ pub(crate) struct PendingFill {
     subscriber_priority: u8,
     group_order: GroupOrder,
     fill_timeout: Option<u64>,
+    claim: Arc<FillClaim>,
 }
 
 impl PendingFill {
-    /// Frees the fill's place when its range is empty, which opens no stream.
-    pub(crate) fn resolve(
-        &self,
-        session: &SessionContext,
-        request_id: u64,
-        largest: Option<Location>,
-    ) -> Option<Fill> {
+    /// Hands the fill out. An empty range, which opens no stream, frees the
+    /// fill's place instead.
+    pub(crate) fn resolve(&self, request_id: u64, largest: Option<Location>) -> Option<Fill> {
         let Some((start_location, end_location)) =
             largest.and_then(|largest| fill_range(self.filter, largest))
         else {
-            if let Some((connection, wire_id)) = session.connection_of(LogicalId::new(request_id)) {
-                connection.control.release_fill(wire_id);
-            }
+            self.claim.abandon();
             return None;
         };
+        self.claim.handed_out.store(true, Ordering::Release);
         Some(Fill {
             request_id,
             start_location,
@@ -204,11 +203,42 @@ fn fill_range(filter: LocationFilter, largest: Location) -> Option<(Location, Lo
 pub(super) struct ServedFill {
     subscription_id: RequestId,
     response: Option<Arc<StreamSender>>,
+    /// Set once the application can no longer take the fill.
+    abandoned: Arc<AtomicBool>,
+}
+
+/// What a `PendingFill` holds of its fill's place. Dropped with its last clone
+/// before the fill was handed out, it frees the place. It takes no lock, as a
+/// handler can be dropped while the request registry is locked.
+#[derive(Debug)]
+pub(super) struct FillClaim {
+    abandoned: Arc<AtomicBool>,
+    handed_out: AtomicBool,
+    fills_ended: Arc<Notify>,
+}
+
+impl FillClaim {
+    fn abandon(&self) {
+        if !self.handed_out.load(Ordering::Acquire) {
+            self.abandoned.store(true, Ordering::Release);
+            self.fills_ended.notify_waiters();
+        }
+    }
+}
+
+impl Drop for FillClaim {
+    fn drop(&mut self) {
+        self.abandon();
+    }
 }
 
 impl ControlChannel {
-    /// `false` when the subscription already has `MAX_OPEN_FILLS`.
-    pub(super) fn admit_fill(&self, request_id: RequestId, subscription_id: RequestId) -> bool {
+    /// `None` when the subscription already has `MAX_OPEN_FILLS`.
+    pub(super) fn admit_fill(
+        &self,
+        request_id: RequestId,
+        subscription_id: RequestId,
+    ) -> Option<Arc<FillClaim>> {
         self.requests().admit_fill(request_id, subscription_id)
     }
 
@@ -229,7 +259,7 @@ impl ControlChannel {
             return Ok(None);
         };
         let ranges = request.range_filters(range_filters).range_count();
-        {
+        let claim = {
             let mut requests = self.requests();
             // An update can cross PUBLISH_DONE: a subscription that has ended,
             // or ends once its fills have, takes no new fill.
@@ -242,14 +272,15 @@ impl ControlChannel {
             if ranges as u64 > self.max_filter_ranges() {
                 return Err((RequestErrorCode::InvalidFilter, TOO_MANY_FILTER_RANGES));
             }
-            if !requests.admit_fill(update.request_id, update.subscription_request_id) {
-                return Err((RequestErrorCode::ExcessiveLoad, "too many open fills"));
-            }
-        }
+            requests
+                .admit_fill(update.request_id, update.subscription_request_id)
+                .ok_or((RequestErrorCode::ExcessiveLoad, "too many open fills"))?
+        };
         Ok(Some(defaults.pending(
             *request,
             update.subscriber_priority,
             range_filters,
+            claim,
         )))
     }
 
@@ -387,6 +418,11 @@ impl ControlChannel {
 }
 
 impl ServedFill {
+    /// No stream is open and none will be.
+    fn is_abandoned(&self) -> bool {
+        self.response.is_none() && self.abandoned.load(Ordering::Acquire)
+    }
+
     fn written(&self) -> u64 {
         self.response
             .as_ref()
@@ -403,29 +439,40 @@ impl Requests {
         }
     }
 
-    fn admit_fill(&mut self, request_id: RequestId, subscription_id: RequestId) -> bool {
+    fn admit_fill(
+        &mut self,
+        request_id: RequestId,
+        subscription_id: RequestId,
+    ) -> Option<Arc<FillClaim>> {
+        self.fills.retain(|_, fill| !fill.is_abandoned());
         let open = self
             .fills
             .values()
             .filter(|fill| fill.subscription_id == subscription_id)
             .count();
         if open >= MAX_OPEN_FILLS {
-            return false;
+            return None;
         }
+        let abandoned = Arc::new(AtomicBool::new(false));
         self.fills.insert(
             request_id,
             ServedFill {
                 subscription_id,
                 response: None,
+                abandoned: abandoned.clone(),
             },
         );
-        true
+        Some(Arc::new(FillClaim {
+            abandoned,
+            handed_out: AtomicBool::new(false),
+            fills_ended: self.fills_ended.clone(),
+        }))
     }
 
     fn has_fills(&self, subscription_id: RequestId) -> bool {
         self.fills
             .values()
-            .any(|fill| fill.subscription_id == subscription_id)
+            .any(|fill| fill.subscription_id == subscription_id && !fill.is_abandoned())
     }
 }
 

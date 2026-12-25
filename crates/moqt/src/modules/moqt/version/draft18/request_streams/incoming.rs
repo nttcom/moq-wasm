@@ -444,16 +444,15 @@ impl IncomingRequestTask {
                 });
                 // §3.4.1: a paused subscription opens no fill. The first one
                 // of a subscription is always admitted.
-                let fill = fill_request
-                    .filter(|_| subscribe.forward)
-                    .filter(|_| channel.admit_fill(request_id, request_id))
-                    .map(|fill| {
-                        defaults.pending(
-                            *fill,
-                            subscribe.subscriber_priority,
-                            &subscribe.range_filters,
-                        )
-                    });
+                let fill = fill_request.filter(|_| subscribe.forward).and_then(|fill| {
+                    let claim = channel.admit_fill(request_id, request_id)?;
+                    Some(defaults.pending(
+                        *fill,
+                        subscribe.subscriber_priority,
+                        &subscribe.range_filters,
+                        claim,
+                    ))
+                });
                 (
                     RequestStreamKind::Subscribe,
                     SessionEvent::Subscribe(

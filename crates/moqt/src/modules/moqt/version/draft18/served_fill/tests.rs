@@ -282,6 +282,27 @@ async fn a_fill_beyond_the_limit_is_refused_with_excessive_load() {
 }
 
 #[tokio::test]
+async fn an_application_that_takes_no_fill_keeps_its_subscription() {
+    // Arrange: the application answers the SUBSCRIBE and drops its handler
+    let (_peer, mut request, session, handler) = subscribed("fill-not-taken").await;
+    handler.ok(0, ContentExists::False).await.unwrap();
+    drop(handler);
+    assert_eq!(request.response().await.0, SUBSCRIBE_OK);
+
+    // Act / Assert: each update asks for a fill the application does not take,
+    // one more of them than may be open at once with the SUBSCRIBE's
+    for request_id in (1..=MAX_OPEN_FILLS as u8).map(|update| update * 2) {
+        send_update(&mut request, request_id, &[fill_of(CURRENT_GROUP)]).await;
+        let SessionEvent::SubscribeUpdate(update) = next_event(&session).await else {
+            panic!("expected REQUEST_UPDATE");
+        };
+        update.ok(Some(location(3, 1)));
+        drop(update);
+        assert_eq!(request.response().await.0, REQUEST_OK, "{request_id}");
+    }
+}
+
+#[tokio::test]
 async fn publish_done_counts_the_fill_streams() {
     // Arrange: no subgroup stream is opened, as nothing is written after the
     // subscription

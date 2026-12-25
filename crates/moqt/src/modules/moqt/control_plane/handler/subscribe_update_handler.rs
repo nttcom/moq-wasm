@@ -122,9 +122,7 @@ impl SubscribeUpdateHandler {
     /// The fill the update's FILL_PARAMETERS ask for, as
     /// `SubscribeHandler::fill`. Its Request ID is the update's.
     pub fn fill(&self, largest: Option<Location>) -> Option<Fill> {
-        self.fill
-            .as_ref()?
-            .resolve(&self.session_context, self.request_id, largest)
+        self.fill.as_ref()?.resolve(self.request_id, largest)
     }
 
     #[cfg(test)]

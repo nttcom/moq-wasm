@@ -155,11 +155,11 @@ impl SubscribeHandler {
     /// `Publisher::create_fetch_stream(fill.request_id)` once the SUBSCRIBE is
     /// accepted, and reset that stream if the range cannot be served. `None`
     /// without FILL_PARAMETERS, on a paused subscription and for an empty
-    /// range, which open no stream.
+    /// range, which open no stream. A fill counts against the subscription's
+    /// open fills until this handler and its clones are dropped without
+    /// having taken it, or its stream ends.
     pub fn fill(&self, largest: Option<Location>) -> Option<Fill> {
-        self.fill
-            .as_ref()?
-            .resolve(&self.session_context, self.request_id, largest)
+        self.fill.as_ref()?.resolve(self.request_id, largest)
     }
 
     /// Returns the track alias to pass to `into_subscription`. Fails like
