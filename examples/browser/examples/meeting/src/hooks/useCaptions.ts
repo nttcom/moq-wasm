@@ -45,6 +45,8 @@ export function useCaptions(session: LocalSession, transcriberPresent: boolean):
   const [startingId, setStartingId] = useState<string>()
   const [hidden, setHidden] = useState(false)
   const active = transcriberPresent || startingId !== undefined
+  // The transcriber holds no room key, so nothing it publishes is shown in a passphrase room.
+  const readable = transcriberPresent && !session.e2ee
   const on = active && !hidden
   const [choices, setChoices] = useState<TranscriberChoices>({ state: 'loading' })
   const [choicesAttempt, setChoicesAttempt] = useState(0)
@@ -105,15 +107,15 @@ export function useCaptions(session: LocalSession, transcriberPresent: boolean):
   }, [namespacePrefix, startingId])
 
   useEffect(() => {
-    if (!transcriberPresent) {
+    if (!readable) {
       setStatus(undefined)
       return
     }
     return holdSubscription(session, session.subscribeTranscriberStatus(setStatus), 'transcriber status')
-  }, [session, transcriberPresent])
+  }, [session, readable])
 
   useEffect(() => {
-    if (!transcriberPresent) {
+    if (!readable) {
       setRecords([])
       arrivals.current.clear()
       return
@@ -132,10 +134,10 @@ export function useCaptions(session: LocalSession, transcriberPresent: boolean):
       () => setRecords([])
     )
     return holdSubscription(session, subscribed, 'transcript')
-  }, [session, transcriberPresent])
+  }, [session, readable])
 
   useEffect(() => {
-    if (!transcriberPresent) {
+    if (!readable) {
       setLiveCaptions(new Map())
       return
     }
@@ -145,15 +147,15 @@ export function useCaptions(session: LocalSession, transcriberPresent: boolean):
       setNow(receivedAt)
     })
     return holdSubscription(session, subscribed, 'transcriber captions')
-  }, [session, transcriberPresent])
+  }, [session, readable])
 
   useEffect(() => {
-    if (!transcriberPresent) {
+    if (!readable) {
       return
     }
     const timer = window.setInterval(() => setNow(Date.now()), 1_000)
     return () => window.clearInterval(timer)
-  }, [transcriberPresent])
+  }, [readable])
 
   const captions = useMemo(
     () => (on ? freshCaptions(records, arrivals.current, now, liveCaptions) : new Map<string, string>()),
