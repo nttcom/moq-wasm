@@ -1388,7 +1388,7 @@ mod tests {
     use crate::modules::test_support::ns;
     use crate::modules::{
         data_plane::cache::{
-            cached_object::{CacheStamp, CachedObject},
+            cached_object::{CacheStamp, CachedObject, OBJECT_OVERHEAD_BYTES},
             disk_cache::DiskCacheTask,
             store::TrackCacheStore,
             subgroup_key::SubgroupKey,
@@ -2077,7 +2077,9 @@ mod tests {
         let dir = TempDir::new("group-sender-unloadable");
         let disk = DiskCacheTask::run(dir.config(u64::MAX));
         let payload_len = stream_object(0, 0).object.payload.len() as u64;
-        let store = TrackCacheStore::with_disk(Some(disk.handle()), 2 * payload_len);
+        // Room for all three objects once one payload is on disk only
+        let cap = 3 * OBJECT_OVERHEAD_BYTES + 2 * payload_len;
+        let store = TrackCacheStore::with_disk(Some(disk.handle()), cap);
         let cache = store.get_or_create(&TrackKey::new(ns("ns"), "track"));
         let stamp = CacheStamp {
             max_cache_duration: None,

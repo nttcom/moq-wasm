@@ -4,10 +4,16 @@ use tokio::time::Instant;
 
 use crate::modules::data_plane::cache::{cached_object::CachedObject, disk_cache::StoredPayload};
 
+/// Orders memory cap candidates across tracks: the smallest is evicted first.
+pub(crate) type MemoryCapKey = (bool, Instant);
+
 #[derive(Default)]
 pub(super) struct EvictionQueues {
     arrivals: BTreeSet<(Instant, moqt::object::Location)>,
-    memory_payloads: BTreeSet<(Instant, moqt::object::Location)>,
+    /// Every object the memory cap may evict, apart from `disk_only`.
+    in_memory: BTreeSet<(Instant, moqt::object::Location)>,
+    /// Objects whose payload was moved out of memory and only disk holds.
+    disk_only: BTreeSet<(Instant, moqt::object::Location)>,
     expiries: BTreeSet<(Instant, moqt::object::Location)>,
     segments: Vec<SegmentObjects>,
 }
@@ -21,22 +27,35 @@ impl EvictionQueues {
     pub(super) fn track(&mut self, object: &CachedObject) {
         let at = object.object.location;
         self.arrivals.insert((object.received_at, at));
-        if !object.object.payload.is_empty() {
-            self.memory_payloads.insert((object.received_at, at));
-        }
+        self.in_memory.insert((object.received_at, at));
         if let Some(expiry) = object.expiry() {
             self.expiries.insert((expiry, at));
         }
     }
 
-    pub(super) fn forget_memory_payload(&mut self, entry: (Instant, moqt::object::Location)) {
-        self.memory_payloads.remove(&entry);
+    pub(super) fn forget_memory(&mut self, entry: (Instant, moqt::object::Location)) {
+        self.in_memory.remove(&entry);
+        self.disk_only.remove(&entry);
     }
 
-    pub(super) fn memory_payload_arrivals(
+    pub(super) fn keep_only_on_disk(&mut self, entry: (Instant, moqt::object::Location)) {
+        self.in_memory.remove(&entry);
+        self.disk_only.insert(entry);
+    }
+
+    /// Oldest first, every `disk_only` entry after every other one.
+    pub(super) fn memory_cap_order(
         &self,
-    ) -> impl Iterator<Item = (Instant, moqt::object::Location)> + '_ {
-        self.memory_payloads.iter().copied()
+    ) -> impl Iterator<Item = (MemoryCapKey, moqt::object::Location)> + '_ {
+        let in_memory = self
+            .in_memory
+            .iter()
+            .map(|&(at_time, at)| ((false, at_time), at));
+        let disk_only = self
+            .disk_only
+            .iter()
+            .map(|&(at_time, at)| ((true, at_time), at));
+        in_memory.chain(disk_only)
     }
 
     pub(super) fn track_stored(&mut self, object: &CachedObject, stored: &StoredPayload) {

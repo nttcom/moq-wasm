@@ -19,7 +19,10 @@ use crate::modules::{
 };
 
 use super::{
-    SubgroupRun, eviction_queues::EvictionQueues, location, partial_object::PartialObject,
+    SubgroupRun,
+    eviction_queues::{EvictionQueues, MemoryCapKey},
+    location,
+    partial_object::PartialObject,
 };
 
 pub(super) struct OpenSubgroup {
@@ -554,13 +557,20 @@ impl Ledger {
             .map(|(location, _)| *location)
     }
 
-    pub(super) fn oldest_memory_payload(
+    /// The object the memory cap evicts next. Besides `exempt`, the newest
+    /// object is kept once memory holds no payload of it.
+    pub(super) fn memory_cap_candidate(
         &self,
         exempt: [Option<moqt::object::Location>; 2],
-    ) -> Option<(Instant, moqt::object::Location)> {
+    ) -> Option<(MemoryCapKey, moqt::object::Location)> {
+        let newest_without_payload = self
+            .objects
+            .last_key_value()
+            .filter(|(_, object)| object.object.payload.is_empty())
+            .map(|(at, _)| *at);
         self.eviction_queues
-            .memory_payload_arrivals()
-            .find(|(_, at)| !exempt.contains(&Some(*at)))
+            .memory_cap_order()
+            .find(|(_, at)| !exempt.contains(&Some(*at)) && newest_without_payload != Some(*at))
     }
 
     pub(super) fn has_object_in(

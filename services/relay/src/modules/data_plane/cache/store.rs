@@ -115,17 +115,14 @@ impl TrackCacheStore {
     }
 
     fn evict_memory_over_cap(&self, entries: &[(TrackKey, Arc<TrackCache>)]) {
-        let mut total: u64 = entries
-            .iter()
-            .map(|(_, track)| track.occupancy().payload_bytes)
-            .sum();
+        let mut total: u64 = entries.iter().map(|(_, track)| track.memory_bytes()).sum();
         if total <= self.memory_cache_bytes {
             return;
         }
         let mut heap = BinaryHeap::new();
         for (index, (_, track)) in entries.iter().enumerate() {
-            if let Some((received_at, _)) = track.oldest_payload_for_memory_cap() {
-                heap.push(Reverse((received_at, index)));
+            if let Some((key, _)) = track.memory_cap_candidate() {
+                heap.push(Reverse((key, index)));
             }
         }
         let mut evicted = false;
@@ -134,19 +131,19 @@ impl TrackCacheStore {
                 break;
             };
             let track = &entries[index].1;
-            let Some(freed) = track.evict_oldest_payload_for_memory_cap() else {
+            let Some(freed) = track.evict_for_memory_cap() else {
                 continue;
             };
             total = total.saturating_sub(freed);
             evicted = true;
-            if let Some((received_at, _)) = track.oldest_payload_for_memory_cap() {
-                heap.push(Reverse((received_at, index)));
+            if let Some((key, _)) = track.memory_cap_candidate() {
+                heap.push(Reverse((key, index)));
             }
         }
         if evicted {
             tracing::debug!(
                 memory_cache_bytes = total,
-                "memory cache byte cap evicted oldest payloads"
+                "memory cache byte cap evicted the oldest objects"
             );
         }
     }
@@ -158,7 +155,7 @@ mod tests {
     use crate::modules::test_support::ns;
     use crate::modules::{
         data_plane::cache::{
-            cached_object::{CacheStamp, RETENTION_LIMIT},
+            cached_object::{CacheStamp, OBJECT_OVERHEAD_BYTES, RETENTION_LIMIT},
             track_cache::{CacheOccupancy, FetchRangeResolution, location},
         },
         domain::single_preference::SinglePreference,
@@ -167,7 +164,7 @@ mod tests {
         },
     };
     use bytes::Bytes;
-    use moqt::object::ObjectStatus;
+    use moqt::object::{ExtensionHeaders, KeyValuePair, ObjectStatus, VariantType};
     use std::time::Duration;
 
     #[test]
@@ -296,7 +293,7 @@ mod tests {
             persist: false,
             status_may_change: false,
         };
-        let store = TrackCacheStore::with_disk(None, 10);
+        let store = TrackCacheStore::with_disk(None, 6 + OBJECT_OVERHEAD_BYTES);
         let cache = store.get_or_create(&TrackKey::new(ns("ns"), "track"));
         let _ = cache.insert(stamp.apply(stream_object_with_payload(
             0,
@@ -331,7 +328,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn memory_cap_evicts_the_oldest_payloads_across_tracks() {
         // Arrange: four payloads alternate between two tracks, oldest first
-        let store = TrackCacheStore::with_disk(None, 12);
+        let store = TrackCacheStore::with_disk(None, 2 * (6 + OBJECT_OVERHEAD_BYTES));
         let a = store.get_or_create(&TrackKey::new(ns("ns"), "a"));
         let b = store.get_or_create(&TrackKey::new(ns("ns"), "b"));
         let _ = a.insert(stream_object_with_payload(
@@ -432,9 +429,54 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn memory_cap_counts_extension_headers() {
+        // Arrange: 100 objects of 1,000 pairs and 1 payload byte against a 1 MiB cap
+        let store = TrackCacheStore::with_disk(None, 1024 * 1024);
+        let cache = store.get_or_create(&TrackKey::new(ns("ns"), "track"));
+        for group_id in 0..100 {
+            let mut object = stream_object_with_payload(group_id, 0, Bytes::from_static(b"p"));
+            object.object.extension_headers = ExtensionHeaders::new(vec![
+                KeyValuePair {
+                    key: 2,
+                    value: VariantType::Even(0),
+                };
+                1000
+            ]);
+            let _ = cache.insert(object);
+            tokio::time::advance(Duration::from_millis(1)).await;
+        }
+
+        // Act
+        store.evict(Duration::from_secs(60));
+
+        // Assert: only as many objects as 1 MiB holds are left
+        let object_bytes = 1 + 1000 * size_of::<KeyValuePair>() as u64 + 256;
+        assert_eq!(store.occupancy().objects, 1024 * 1024 / object_bytes);
+        assert_eq!(cache.largest_location(), Some(location(99, 0)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn memory_cap_evicts_payload_less_objects_but_the_newest() {
+        // Arrange
+        let store = TrackCacheStore::with_disk(None, 0);
+        let cache = store.get_or_create(&TrackKey::new(ns("ns"), "track"));
+        for group_id in 0..3 {
+            let _ = cache.insert(status_object(group_id, 0, ObjectStatus::EndOfGroup));
+            tokio::time::advance(Duration::from_millis(1)).await;
+        }
+
+        // Act
+        store.evict(Duration::from_secs(60));
+
+        // Assert
+        assert_eq!(store.occupancy().objects, 1);
+        assert_eq!(cache.largest_location(), Some(location(2, 0)));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn memory_cap_leaves_objects_within_the_cap() {
         // Arrange: two tracks holding less than the cap
-        let store = TrackCacheStore::with_disk(None, 100);
+        let store = TrackCacheStore::with_disk(None, 1024);
         let a = store.get_or_create(&TrackKey::new(ns("ns"), "a"));
         let b = store.get_or_create(&TrackKey::new(ns("ns"), "b"));
         let _ = a.insert(stream_object_with_payload(
@@ -474,20 +516,39 @@ mod memory_cap_property {
         test_support::relay_harness::fixtures::cached_object::stream_object_with_payload,
     };
     use bytes::Bytes;
+    use moqt::object::{ExtensionHeaders, KeyValuePair, VariantType};
 
     const TTL: Duration = Duration::from_secs(3600);
 
     #[derive(Clone, Debug)]
     enum Operation {
-        Insert { track: usize, payload_len: usize },
-        SetLive { track: usize, live: bool },
+        Insert {
+            track: usize,
+            payload_len: usize,
+            pairs: usize,
+            value_len: usize,
+        },
+        SetLive {
+            track: usize,
+            live: bool,
+        },
         Evict,
     }
 
     fn operation(track_count: usize) -> impl Strategy<Value = Operation> {
         prop_oneof![
-            6 => (0..track_count, prop_oneof![Just(0usize), Just(1usize), 2usize..=16])
-                .prop_map(|(track, payload_len)| Operation::Insert { track, payload_len }),
+            6 => (
+                0..track_count,
+                prop_oneof![Just(0usize), Just(1usize), 2usize..=16],
+                0usize..=3,
+                prop_oneof![Just(0usize), 1usize..=64],
+            )
+                .prop_map(|(track, payload_len, pairs, value_len)| Operation::Insert {
+                    track,
+                    payload_len,
+                    pairs,
+                    value_len,
+                }),
             1 => (0..track_count, any::<bool>())
                 .prop_map(|(track, live)| Operation::SetLive { track, live }),
             3 => Just(Operation::Evict),
@@ -498,6 +559,7 @@ mod memory_cap_property {
     struct ModelObject {
         received_at: Instant,
         payload_len: usize,
+        memory_len: u64,
     }
 
     struct ModelTrack {
@@ -537,14 +599,37 @@ mod memory_cap_property {
 
         fn apply(&mut self, operation: &Operation) -> Result<(), TestCaseError> {
             match *operation {
-                Operation::Insert { track, payload_len } => {
+                Operation::Insert {
+                    track,
+                    payload_len,
+                    pairs,
+                    value_len,
+                } => {
                     let group_id = self.model[track].next_group_id;
                     self.model[track].next_group_id += 1;
-                    let object = stream_object_with_payload(
+                    let mut object = stream_object_with_payload(
                         group_id,
                         0,
                         Bytes::from(vec![b'p'; payload_len]),
                     );
+                    let mut headers = vec![
+                        KeyValuePair {
+                            key: 2,
+                            value: VariantType::Even(0),
+                        };
+                        pairs
+                    ];
+                    if value_len > 0 {
+                        headers.push(KeyValuePair {
+                            key: 11,
+                            value: VariantType::Odd(Bytes::from(vec![0; value_len])),
+                        });
+                    }
+                    let memory_len = (payload_len
+                        + headers.len() * size_of::<KeyValuePair>()
+                        + value_len) as u64
+                        + 256;
+                    object.object.extension_headers = ExtensionHeaders::new(headers);
                     let received_at = object.received_at;
                     let _ = self.caches[track].insert(object);
                     self.model[track].objects.insert(
@@ -552,6 +637,7 @@ mod memory_cap_property {
                         ModelObject {
                             received_at,
                             payload_len,
+                            memory_len,
                         },
                     );
                 }
@@ -572,6 +658,11 @@ mod memory_cap_property {
         fn exempt_locations(&self) -> BTreeSet<(usize, moqt::object::Location)> {
             let mut exempt = BTreeSet::new();
             for (track_index, track) in self.model.iter().enumerate() {
+                if let Some((at, object)) = track.objects.last_key_value()
+                    && object.payload_len == 0
+                {
+                    exempt.insert((track_index, *at));
+                }
                 if track.live_ingests == 0 {
                     continue;
                 }
@@ -591,58 +682,48 @@ mod memory_cap_property {
             exempt
         }
 
-        fn evict(&mut self) -> Result<(), TestCaseError> {
-            let before: Vec<_> = self
-                .model
+        fn held(&self) -> impl Iterator<Item = (usize, moqt::object::Location, ModelObject)> + '_ {
+            self.model
                 .iter()
                 .enumerate()
                 .flat_map(|(track_index, track)| {
-                    track.objects.iter().map(move |(at, object)| {
-                        (track_index, *at, object.received_at, object.payload_len)
-                    })
+                    track
+                        .objects
+                        .iter()
+                        .map(move |(at, object)| (track_index, *at, *object))
                 })
-                .collect();
+        }
+
+        fn evict(&mut self) -> Result<(), TestCaseError> {
+            let before: Vec<_> = self.held().collect();
             self.store.evict(TTL);
-            let exemptions = self.exempt_locations();
-            let mut total: u64 = self
-                .model
-                .iter()
-                .flat_map(|track| track.objects.values())
-                .map(|object| object.payload_len as u64)
-                .sum();
+            let mut total: u64 = self.held().map(|(.., object)| object.memory_len).sum();
             let mut removed_received_at = Vec::new();
             while total > self.cap {
+                let exemptions = self.exempt_locations();
                 let candidate = self
-                    .model
-                    .iter()
-                    .enumerate()
-                    .flat_map(|(track_index, track)| {
-                        track.objects.iter().map(move |(at, object)| {
-                            (track_index, *at, object.received_at, object.payload_len)
-                        })
-                    })
-                    .filter(|(track_index, at, _, payload_len)| {
-                        *payload_len > 0 && !exemptions.contains(&(*track_index, *at))
-                    })
-                    .min_by_key(|(_, _, received_at, _)| *received_at);
-                let Some((track_index, at, received_at, payload_len)) = candidate else {
+                    .held()
+                    .filter(|(track_index, at, _)| !exemptions.contains(&(*track_index, *at)))
+                    .min_by_key(|(.., object)| object.received_at);
+                let Some((track_index, at, object)) = candidate else {
                     break;
                 };
                 self.model[track_index].objects.remove(&at);
-                total -= payload_len as u64;
-                removed_received_at.push(received_at);
+                total -= object.memory_len;
+                removed_received_at.push(object.received_at);
             }
             if let Some(newest_removed) = removed_received_at.iter().max() {
-                for (track_index, at, received_at, payload_len) in before {
-                    if payload_len == 0 || exemptions.contains(&(track_index, at)) {
+                let exemptions = self.exempt_locations();
+                for (track_index, at, object) in before {
+                    if exemptions.contains(&(track_index, at)) {
                         continue;
                     }
                     if self.model[track_index].objects.contains_key(&at) {
                         prop_assert!(
-                            received_at > *newest_removed,
+                            object.received_at > *newest_removed,
                             "survivor {:?} arrived at {:?}, before evicted {:?}",
                             at,
-                            received_at,
+                            object.received_at,
                             newest_removed
                         );
                     }
@@ -670,21 +751,24 @@ mod memory_cap_property {
                     "payload byte counter in track {}",
                     track_index
                 );
+                prop_assert_eq!(
+                    cache.memory_bytes(),
+                    self.model[track_index]
+                        .objects
+                        .values()
+                        .map(|object| object.memory_len)
+                        .sum::<u64>(),
+                    "memory byte counter in track {}",
+                    track_index
+                );
                 for (at, len) in payloads {
                     actual.insert((track_index, at), len);
                 }
                 actual_bytes += track_bytes;
             }
             let expected: BTreeMap<(usize, moqt::object::Location), usize> = self
-                .model
-                .iter()
-                .enumerate()
-                .flat_map(|(track_index, track)| {
-                    track
-                        .objects
-                        .iter()
-                        .map(move |(at, object)| ((track_index, *at), object.payload_len))
-                })
+                .held()
+                .map(|(track_index, at, object)| ((track_index, at), object.payload_len))
                 .collect();
             prop_assert_eq!(&actual, &expected, "cached objects match the model");
             prop_assert_eq!(
@@ -696,16 +780,11 @@ mod memory_cap_property {
         }
 
         fn check_cap(&self) -> Result<(), TestCaseError> {
-            let total: u64 = self
-                .caches
-                .iter()
-                .flat_map(|cache| cache.cached_payloads())
-                .map(|(_, len)| len as u64)
-                .sum();
+            let total: u64 = self.caches.iter().map(|cache| cache.memory_bytes()).sum();
             let exempt_bytes: u64 = self
                 .exempt_locations()
                 .into_iter()
-                .map(|(track_index, at)| self.model[track_index].objects[&at].payload_len as u64)
+                .map(|(track_index, at)| self.model[track_index].objects[&at].memory_len)
                 .sum();
             prop_assert!(
                 total <= self.cap + exempt_bytes,
@@ -726,7 +805,7 @@ mod memory_cap_property {
             (track_count, cap, operations) in (1usize..=4).prop_flat_map(|track_count| {
                 (
                     Just(track_count),
-                    prop_oneof![Just(0u64), Just(1u64), 2u64..=48],
+                    prop_oneof![Just(0u64), Just(1u64), 2u64..=3000],
                     vec(operation(track_count), 1..40),
                 )
             })

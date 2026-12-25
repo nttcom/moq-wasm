@@ -1028,7 +1028,7 @@ mod tests {
                 upstream.datagram(datagram_object(0, object_id).object);
                 assert_eq!(sent_datagram(&mut egress).await, location(0, object_id));
             }
-            harness.cache().evict_oldest_payload_for_memory_cap();
+            harness.cache().evict_for_memory_cap();
             assert!(!holds_datagram_0(&harness));
 
             // Act

@@ -1,7 +1,10 @@
 use std::time::Duration;
 
 use bytes::Bytes;
-use moqt::object::{ExtensionHeaders, ForwardingPreference, Object, ObjectStatus, SubgroupStart};
+use moqt::object::{
+    ExtensionHeaders, ForwardingPreference, KeyValuePair, Object, ObjectStatus, SubgroupStart,
+    VariantType,
+};
 use tokio::time::Instant;
 
 use crate::modules::data_plane::cache::{disk_cache::StoredPayload, subgroup_key::SubgroupKey};
@@ -9,6 +12,10 @@ use crate::modules::data_plane::cache::{disk_cache::StoredPayload, subgroup_key:
 /// How long the disk cache keeps a payload, and the cap on any
 /// MAX_CACHE_DURATION (draft-14 §8.1 makes caching optional).
 pub(crate) const RETENTION_LIMIT: Duration = Duration::from_secs(3600);
+
+/// What the memory cap counts for a cached object besides its payload and
+/// extension headers: the object, its map entry and its eviction queue entries.
+pub(crate) const OBJECT_OVERHEAD_BYTES: u64 = 256;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct CacheStamp {
@@ -84,6 +91,21 @@ impl CachedObject {
         self.stored
             .as_ref()
             .map_or(self.object.payload.len(), |stored| stored.len)
+    }
+
+    /// What the memory cap counts for this object: the payload memory holds,
+    /// the extension headers as decoded, and the overhead.
+    pub(crate) fn memory_len(&self) -> u64 {
+        let pairs = &self.object.extension_headers.key_value_pairs;
+        let values: usize = pairs
+            .iter()
+            .map(|pair| match &pair.value {
+                VariantType::Odd(value) => value.len(),
+                VariantType::Even(_) => 0,
+            })
+            .sum();
+        let held = self.object.payload.len() + pairs.len() * size_of::<KeyValuePair>() + values;
+        held as u64 + OBJECT_OVERHEAD_BYTES
     }
 
     pub(crate) fn with_stored(&self, stored: StoredPayload) -> Self {
@@ -201,7 +223,6 @@ mod tests {
         datagram_object, fetched_copy_in_subgroup, status_object, stream_object,
         stream_object_in_subgroup, stream_object_with_payload,
     };
-    use moqt::object::{KeyValuePair, VariantType};
 
     fn extension_headers() -> ExtensionHeaders {
         ExtensionHeaders::new(vec![KeyValuePair {
