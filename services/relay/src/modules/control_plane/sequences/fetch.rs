@@ -197,6 +197,7 @@ impl Fetch {
                     end_location,
                     group_order: handler.group_order(),
                     wait: fill_budget.delivery_wait(handler.marks_unknown_ranges()),
+                    upstream_gaps: Vec::new(),
                     range_filters: handler.range_filters(),
                 };
                 super::start_fetch_delivery(forwarder, fetch_request).await;
@@ -465,8 +466,8 @@ impl Fetch {
     }
 
     /// A FETCH with FILL_TIMEOUT 0 whose range the cache does not cover is
-    /// served with the cached objects and the rest reported as unknown
-    /// (draft-18 §10.2.5 MUST NOT wait). Only a cache holding an object at
+    /// served with the cached objects and the rest reported as Timed-Out
+    /// gaps, or unknown on draft-18 (draft-23 §9.19.5 MUST NOT wait). Only a cache holding an object at
     /// or after the start knows the FETCH_OK End Location; otherwise the
     /// upstream FETCH_OK gives it and no object is waited for.
     fn serve_at_hand(target: &FetchTarget, cache_store: &TrackCacheStore) -> Option<CacheTarget> {

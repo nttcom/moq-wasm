@@ -1093,7 +1093,7 @@ mod tests {
         Redirect, RequestErrorCode, RequestFailure, SessionEvent, TrackProperties, TrackWriter,
         fetch::{
             Fetch, FetchDataReceiver, FetchDataSender, FetchHandler, FetchOption, FetchParams,
-            UnknownRange,
+            RangeStatus, UnknownRange,
         },
         modules::{
             moqt::{
@@ -2140,7 +2140,10 @@ mod tests {
 
         // Act
         sender.send_object(&object(0)).await.unwrap();
-        let reported = sender.report_unknown_range(unknown_through).await.unwrap();
+        let reported = sender
+            .report_gap(&[(unknown_through, RangeStatus::Unknown)])
+            .await
+            .unwrap();
         sender.send_object(&object(3)).await.unwrap();
         sender.close().await.unwrap();
         let mut received = Vec::new();
@@ -2160,7 +2163,8 @@ mod tests {
             vec![
                 Fetch::Object(object(0)),
                 Fetch::UnknownRange {
-                    last: unknown_through
+                    last: unknown_through,
+                    status: RangeStatus::Unknown,
                 },
                 Fetch::Object(object(3)),
                 Fetch::End,
@@ -2197,7 +2201,7 @@ mod tests {
         let first = within(receiver.receive()).await.unwrap();
         let second = within(receiver.receive()).await.unwrap();
         let reported = sender
-            .report_unknown_range(location(0, u64::MAX))
+            .report_gap(&[(location(0, u64::MAX), RangeStatus::Unknown)])
             .await
             .unwrap();
         let end = within(receiver.receive()).await;

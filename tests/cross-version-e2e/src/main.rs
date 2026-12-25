@@ -453,7 +453,7 @@ async fn fetch_with_fill_timeout(fill_timeout: Duration) -> anyhow::Result<Fille
                     "{}/{}",
                     object.location.group_id, object.location.object_id
                 )),
-                Fetch::UnknownRange { last } => {
+                Fetch::UnknownRange { last, .. } => {
                     steps.push(format!("unknown..{}/{}", last.group_id, last.object_id))
                 }
                 Fetch::End => {

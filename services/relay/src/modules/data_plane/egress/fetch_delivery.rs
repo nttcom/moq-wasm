@@ -1,18 +1,21 @@
-use std::sync::Arc;
+use std::{ops::Range, sync::Arc};
 
 use tokio::task::JoinHandle;
 use tracing::Instrument;
 
 use crate::modules::{
-    data_plane::cache::{
-        cached_object::CachedObject,
-        track_cache::{FetchCursor, FetchInterrupted, PlannedFetch, TrackCache},
+    data_plane::{
+        cache::{
+            cached_object::CachedObject,
+            track_cache::{FetchCursor, FetchInterrupted, PlannedFetch, TrackCache},
+        },
+        egress::gap_split::{ReportedGaps, split_gap},
     },
-    domain::session_id::SessionId,
+    domain::{location_cursor::LocationCursor, session_id::SessionId},
     session::{data_sender::fetch_sender::FetchSender, publisher::Publisher},
 };
 use moqt::{
-    fetch::UnknownRange,
+    fetch::{RangeStatus, UnknownRange},
     object::{DataStreamResetCode, UnencodableObject},
 };
 
@@ -24,6 +27,7 @@ pub(crate) struct EgressFetchRequest {
     pub(crate) end_location: moqt::object::Location,
     pub(crate) group_order: moqt::object::GroupOrder,
     pub(crate) wait: FetchWait,
+    pub(crate) upstream_gaps: ReportedGaps,
     /// Objects that do not pass are left out without a marker (draft-23
     /// §3.2.2).
     pub(crate) range_filters: moqt::subscribe::RangeFilters,
@@ -33,7 +37,12 @@ pub(crate) struct EgressFetchRequest {
 pub(crate) enum FetchWait {
     Unlimited,
     Until(tokio::time::Instant),
+    /// The fill budget is spent: what is not at hand is a Timed-Out gap
+    /// (draft-23 §9.19.5).
     Never,
+    /// The upstream FETCH ended leaving ranges unknown, which waiting would
+    /// not bring.
+    UpstreamEnded,
 }
 
 pub(crate) struct FetchDeliveryTask {
@@ -63,7 +72,12 @@ impl FetchDeliveryTask {
 
 pub(crate) async fn deliver_fetch(request: &EgressFetchRequest, sender: &dyn FetchSender) {
     let deadline = match request.wait {
-        FetchWait::Never => return deliver_reporting_unknown(request, sender, None).await,
+        FetchWait::Never => {
+            return deliver_reporting_unknown(request, sender, None, RangeStatus::TimedOut).await;
+        }
+        FetchWait::UpstreamEnded => {
+            return deliver_reporting_unknown(request, sender, None, RangeStatus::Unknown).await;
+        }
         FetchWait::Until(deadline) => Some(deadline),
         FetchWait::Unlimited => None,
     };
@@ -78,7 +92,10 @@ pub(crate) async fn deliver_fetch(request: &EgressFetchRequest, sender: &dyn Fet
         let next = match deadline {
             Some(deadline) => match tokio::time::timeout_at(deadline, objects.next()).await {
                 Ok(next) => next,
-                Err(_) => return deliver_reporting_unknown(request, sender, last_sent).await,
+                Err(_) => {
+                    let status = RangeStatus::TimedOut;
+                    return deliver_reporting_unknown(request, sender, last_sent, status).await;
+                }
             },
             None => objects.next().await,
         };
@@ -112,6 +129,7 @@ async fn deliver_reporting_unknown(
     request: &EgressFetchRequest,
     sender: &dyn FetchSender,
     sent: Option<moqt::object::Location>,
+    otherwise: RangeStatus,
 ) {
     let plan = request.cache.plan_fetch(
         request.start_location,
@@ -123,31 +141,46 @@ async fn deliver_reporting_unknown(
             delivery_order(request.group_order, at) <= delivery_order(request.group_order, sent)
         })
     };
+    let range: Range<LocationCursor> =
+        LocationCursor::At(request.start_location)..LocationCursor::fetch_end(request.end_location);
+    let mut previous = sent;
     for step in plan.into_iter().skip_while(|step| match step {
         PlannedFetch::Object(object) => delivered(object.object.location),
         PlannedFetch::Unknown { last } => delivered(*last),
     }) {
         match step {
             PlannedFetch::Object(object) => {
-                if send_cached(request, sender, &object).await.is_none() {
+                let Some(at) = send_cached(request, sender, &object).await else {
                     return;
+                };
+                previous = Some(at);
+            }
+            PlannedFetch::Unknown { last } => {
+                let gap = split_gap(
+                    &range,
+                    request.group_order,
+                    previous,
+                    last,
+                    &request.upstream_gaps,
+                    otherwise,
+                );
+                previous = Some(last);
+                match sender.report_gap(&gap).await {
+                    Ok(UnknownRange::Marked) => {}
+                    Ok(_) => {
+                        tracing::info!(
+                            request_id = request.request_id,
+                            last_location = ?last,
+                            "fetch range has objects of unknown status; the fetch stream was reset"
+                        );
+                        return;
+                    }
+                    Err(e) => {
+                        tracing::error!(error = ?e, "failed to report an unknown fetch range");
+                        return;
+                    }
                 }
             }
-            PlannedFetch::Unknown { last } => match sender.report_unknown_range(last).await {
-                Ok(UnknownRange::Marked) => {}
-                Ok(_) => {
-                    tracing::info!(
-                        request_id = request.request_id,
-                        last_location = ?last,
-                        "fetch range has objects of unknown status; the fetch stream was reset"
-                    );
-                    return;
-                }
-                Err(e) => {
-                    tracing::error!(error = ?e, "failed to report an unknown fetch range");
-                    return;
-                }
-            },
         }
     }
     finish(request, sender).await;
@@ -201,7 +234,10 @@ async fn send_cached(
     Some(at)
 }
 
-fn delivery_order(group_order: moqt::object::GroupOrder, at: moqt::object::Location) -> (u64, u64) {
+pub(super) fn delivery_order(
+    group_order: moqt::object::GroupOrder,
+    at: moqt::object::Location,
+) -> (u64, u64) {
     let group = match group_order {
         moqt::object::GroupOrder::Descending => u64::MAX - at.group_id,
         _ => at.group_id,

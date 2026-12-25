@@ -9,7 +9,7 @@ use crate::{
             immutable_properties,
             object::canonical_object::Object,
             object_ledger::{CopySource, ObjectLedger},
-            stream::stream_receiver::StreamReceiveError,
+            stream::{fetch_data_sender::RangeStatus, stream_receiver::StreamReceiveError},
         },
         domains::{fetch_handle::FetchRemainder, session_context::SessionContext},
         version::{FetchReader, Version, draft18::sent_requests::FetchRequestEnd},
@@ -20,11 +20,13 @@ use crate::{
 #[derive(Debug, Clone, PartialEq)]
 pub enum Fetch {
     Object(Object),
-    /// draft-18 §11.4.4.2 End of Unknown Range: the objects after the
-    /// previous one (or the range start) through `last` have unknown status
-    /// and may exist. draft-14 never yields it.
+    /// draft-18 §11.4.4.2 End of Unknown Range, draft-23 §11.4.2 also End
+    /// of Timed-Out and Gone Range: the objects after the previous one (or
+    /// the range start) through `last` are not in the response and may
+    /// exist. draft-14 never yields it.
     UnknownRange {
         last: Location,
+        status: RangeStatus,
     },
     /// The publisher finished the stream (FIN): every object of the range
     /// the publisher knows was delivered; an object missing outside the

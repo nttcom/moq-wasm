@@ -35,6 +35,7 @@ pub(crate) use update_answer::UpdateAnswer;
 /// draft-14, which limits no updates.
 pub(crate) struct UpdateCredit(Option<draft18::UpdateCredit>);
 
+use crate::modules::moqt::data_plane::stream::fetch_data_sender::RangeStatus;
 use crate::modules::moqt::version::draft18::Revision;
 use std::{
     sync::{Arc, Weak, atomic::Ordering},
@@ -551,10 +552,10 @@ impl FetchEncoder {
         }
     }
 
-    pub(crate) fn end_of_unknown_range(&mut self, last: Location) -> Option<BytesMut> {
+    pub(crate) fn gap(&mut self, ranges: &[(Location, RangeStatus)]) -> Option<BytesMut> {
         match self {
             Self::Draft14 => None,
-            Self::Draft18(encoder) => encoder.end_of_unknown_range(last),
+            Self::Draft18(encoder) => encoder.gap(ranges),
         }
     }
 }

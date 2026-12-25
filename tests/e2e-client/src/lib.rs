@@ -220,7 +220,7 @@ pub async fn receive_fetch(mut receiver: FetchDataReceiver) -> anyhow::Result<Ve
                 );
                 objects.push(object);
             }
-            Fetch::UnknownRange { last } => bail!("unknown range through {last:?}"),
+            Fetch::UnknownRange { last, .. } => bail!("unknown range through {last:?}"),
             Fetch::End => return Ok(objects),
         }
     }

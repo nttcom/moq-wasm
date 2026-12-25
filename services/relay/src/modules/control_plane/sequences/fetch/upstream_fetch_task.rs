@@ -94,6 +94,7 @@ impl UpstreamFetchTask {
             end_location: prepared.handle.end_location,
             group_order: start.handler.group_order(),
             wait: FetchWait::Unlimited,
+            upstream_gaps: Vec::new(),
             range_filters: start.handler.range_filters(),
         };
         let _fetch_ingest = FetchIngest::run(

@@ -693,6 +693,7 @@ impl RelayHarness {
             end_location: range.end,
             group_order,
             wait,
+            upstream_gaps: Vec::new(),
             range_filters,
         };
         let join_handle = tokio::spawn(async move { deliver_fetch(&request, &sender).await });
