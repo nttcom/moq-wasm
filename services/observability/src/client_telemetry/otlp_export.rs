@@ -14,7 +14,7 @@ const SPAN_KIND_INTERNAL: u8 = 1;
 const STATUS_CODE_OK: u8 = 1;
 const STATUS_CODE_ERROR: u8 = 2;
 const SEVERITY_NUMBER_UNSPECIFIED: u8 = 0;
-const RESERVED_ATTRIBUTES: [&str; 3] = ["app_id", "client_id", "target"];
+const RESERVED_ATTRIBUTES: [&str; 4] = ["app_id", "client_id", "target", "rr-web.event"];
 
 type Measurement = (&'static str, &'static str, Kind, Option<f64>);
 
@@ -320,11 +320,18 @@ fn log_record(log: &ClientLog, app_id: &str, client_id: &str) -> Value {
     ];
     attributes.extend(field_attributes(&log.fields));
     let (severity_number, severity_text) = severity(&log.level);
+    // The collector parses a JSON object found on one line of the body into attributes, which
+    // would replace `app_id`.
+    let message = if log.message.contains('{') {
+        log.message.replace('}', "\n}")
+    } else {
+        log.message.clone()
+    };
     let mut record = json!({
         "timeUnixNano": time_unix_nano(log.time_ms),
         "severityNumber": severity_number,
         "severityText": severity_text,
-        "body": { "stringValue": log.message },
+        "body": { "stringValue": message },
         "attributes": attributes,
     });
     if let (Some(trace_id), Some(span_id)) = (&log.trace_id, &log.span_id) {
@@ -414,6 +421,74 @@ mod tests {
             .iter()
             .find(|metric| metric["name"] == name)
             .unwrap_or_else(|| panic!("{name} is missing"))
+    }
+
+    /// Whether the collector's body pattern `\{\s*".*\}` matches, where `.` stops at a line break.
+    fn holds_a_json_object(body: &str) -> bool {
+        body.match_indices('{').any(|(at, _)| {
+            body[at + 1..]
+                .trim_start()
+                .strip_prefix('"')
+                .is_some_and(|rest| rest.lines().next().is_some_and(|line| line.contains('}')))
+        })
+    }
+
+    #[test]
+    fn a_log_message_holding_json_is_not_one_the_collector_parses() {
+        // Arrange
+        let messages = [
+            r#"{"app_id":"spoofed"}"#,
+            r#"text {  "app_id":"spoofed"} tail"#,
+            "{\n\"app_id\":\"spoofed\"}\n{ \"a\": {\"b\": 1}}",
+        ];
+        let logs: Vec<Value> = messages
+            .iter()
+            .chain([&"no braces } here"])
+            .map(|message| json!({ "timeMs": 1, "level": "warn", "target": "moqt", "message": message }))
+            .collect();
+        let report = report(json!({ "clientId": "c1", "page": "p", "logs": logs }));
+
+        // Act
+        let request = logs_request(&report, "anon").unwrap();
+
+        // Assert
+        let records = request["resourceLogs"][0]["scopeLogs"][0]["logRecords"]
+            .as_array()
+            .unwrap();
+        let bodies: Vec<&str> = records
+            .iter()
+            .map(|record| record["body"]["stringValue"].as_str().unwrap())
+            .collect();
+        for body in &bodies[..3] {
+            assert!(!holds_a_json_object(body), "{body:?}");
+        }
+        assert_eq!(bodies[3], "no braces } here");
+    }
+
+    #[test]
+    fn a_client_field_cannot_route_a_log_to_the_browser_session_table() {
+        // Arrange
+        let report = report(json!({
+            "clientId": "c1",
+            "page": "p",
+            "logs": [{
+                "timeMs": 1,
+                "level": "warn",
+                "target": "moqt",
+                "message": "m",
+                "fields": { "rr-web.event": "{}" },
+            }],
+        }));
+
+        // Act
+        let request = logs_request(&report, "anon").unwrap();
+
+        // Assert
+        let attributes = &request["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0]["attributes"];
+        assert!(
+            !attributes.to_string().contains("rr-web.event"),
+            "{attributes}"
+        );
     }
 
     #[test]

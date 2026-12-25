@@ -138,7 +138,7 @@ VPC-isolated collectors cannot be reached directly by browsers, Python bots, Rus
 - **App attribution**: Tokenized reports verify via VTS + `SignedToken::check` (`401` on reject; clients retry future reports for a 401'd token without it so they land as `anon`); untokenized reports map to `anon`. Server stamps `app_id` and `client_id` on every record.
 
 ### Exported Signals
-- **Logs** (`OTEL_EXPORTER_OTLP_LOGS_ENDPOINT`): Resource `service.name`, `page`; attributes `app_id`, `client_id`, `target`, fields; preserves `traceId`/`spanId`.
+- **Logs** (`OTEL_EXPORTER_OTLP_LOGS_ENDPOINT`): Resource `service.name`, `page`; attributes `app_id`, `client_id`, `target`, fields; preserves `traceId`/`spanId`. A message containing `{` gets a line break before every `}`, so the collector does not parse it into attributes.
 - **Spans** (`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`): Closed `INFO` spans from `moqt` (`moqt.session.connect`, `moqt.subscriber.subscribe`, …; see [`moqt/architecture.md`](../moqt/architecture.md) "Request spans"), kind `INTERNAL`; `outcome` maps `ok` → OK, `rejected`/`failed` → ERROR. Propagates `TRACE_CONTEXT` so relay spans attach as children.
 - **Player stats** (`OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`, one sample per player (browser `LivePlayer` or Rust SDK registration), attributes `app_id`, `client_id`, `track_namespace`, `media_source`; unknown keys dropped):
 
