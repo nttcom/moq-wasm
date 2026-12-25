@@ -1,5 +1,5 @@
 use anyhow::Result;
-use auth_token::{key_digest, key_matches, random_hex};
+use auth_token::{key_digest, key_matches, limited_app, random_hex};
 use google_cloud::IdTokenVerifier;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -187,7 +187,9 @@ impl Bots {
             .active_records(&record.bot_type, None, now_ms)
             .await
             .map_err(StartError::Internal)?;
-        let of_app = running.iter().filter(|other| other.app_id == record.app_id);
+        let of_app = running
+            .iter()
+            .filter(|other| limited_app(&other.app_id) == limited_app(&record.app_id));
         if running.len() >= kind.max_running || of_app.count() >= kind.max_running_per_app {
             return Err(StartError::Full);
         }
@@ -635,6 +637,29 @@ mod tests {
         assert!(matches!(same_app, Err(StartError::Full)));
         assert!(other_app.is_ok());
         assert!(raised.is_ok());
+    }
+
+    #[tokio::test]
+    async fn temporary_apps_cannot_take_every_bot_of_a_type_together() {
+        // Arrange
+        let mut test = test_bots();
+        test.bots.types = BotTypes::parse(
+            r#"{"half": {"launcher": {"kind": "local", "program": "/usr/bin/true"},
+                         "grace_seconds": 30, "max_seconds": 60, "max_running": 2}}"#,
+            &Arc::new(MetadataToken::new(reqwest::Client::new())),
+        )
+        .unwrap();
+        let start =
+            async |app: &str, room: &str| test.bots.start(app, "half", &launch(room), NOW).await;
+        start("temp-1", "temp-1/a").await.unwrap();
+
+        // Act
+        let other_temporary = start("temp-2", "temp-2/a").await;
+        let registered = start("app", "app/a").await;
+
+        // Assert
+        assert!(matches!(other_temporary, Err(StartError::Full)));
+        assert!(registered.is_ok());
     }
 
     #[tokio::test]
