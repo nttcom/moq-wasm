@@ -84,6 +84,7 @@ pub(crate) struct RecordedControlMessages {
     subscribed_track_names: Arc<Mutex<Vec<String>>>,
     closes: Arc<Mutex<Vec<(TerminationErrorCode, String)>>>,
     go_aways: Arc<Mutex<Vec<String>>>,
+    holds_go_away: Arc<std::sync::atomic::AtomicBool>,
     namespace_announcements: Arc<Mutex<Vec<String>>>,
     namespace_subscriptions: Arc<Mutex<Vec<String>>>,
     refuses_namespace_subscriptions: Arc<std::sync::atomic::AtomicBool>,
@@ -112,6 +113,7 @@ impl Default for RecordedControlMessages {
             subscribed_track_names: Arc::default(),
             closes: Arc::default(),
             go_aways: Arc::default(),
+            holds_go_away: Arc::default(),
             namespace_announcements: Arc::default(),
             namespace_subscriptions: Arc::default(),
             refuses_namespace_subscriptions: Arc::default(),
@@ -207,6 +209,12 @@ impl RecordedControlMessages {
 
     pub(crate) fn go_aways(&self) -> Vec<String> {
         self.go_aways.lock().unwrap().clone()
+    }
+
+    /// Makes `go_away` record its URI and never return.
+    pub(crate) fn hold_go_away(&self) {
+        self.holds_go_away
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     pub(crate) fn publish_namespaces(&self) -> Vec<String> {
@@ -691,6 +699,13 @@ impl Session for MockUpstreamSession {
 
     async fn go_away(&self, new_session_uri: String) -> anyhow::Result<()> {
         self.recorded.go_aways.lock().unwrap().push(new_session_uri);
+        if self
+            .recorded
+            .holds_go_away
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            std::future::pending::<()>().await;
+        }
         Ok(())
     }
 

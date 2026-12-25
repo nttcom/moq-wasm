@@ -3,6 +3,8 @@ mod migration_targets;
 use std::{iter, sync::Arc, time::Duration};
 
 use moqt::TerminationErrorCode;
+use tokio::task::JoinSet;
+use tracing::Instrument;
 
 use self::migration_targets::assign_migration_targets;
 use crate::modules::{
@@ -73,25 +75,39 @@ pub(crate) async fn drain_client_sessions(
     let mut target_hosts = targets
         .into_iter()
         .flat_map(|(host, count)| iter::repeat_n(host, count));
-    for (session, mailbox_sender) in &sessions {
+    // Each GOAWAY is sent on a task of its own: a session that takes none
+    // holds up no other.
+    let mut go_aways = JoinSet::new();
+    for (session, mailbox_sender) in sessions {
         let new_session_uri = target_hosts
             .next()
             .map(|host| format!("{}://{host}", session.url_scheme()))
             .unwrap_or_default();
-        if let Err(error) = session.go_away(new_session_uri).await {
-            tracing::warn!(%error, "failed to send GOAWAY");
-        }
-        if let Some(mailbox_sender) = mailbox_sender {
-            let _ = mailbox_sender.send(SessionEvent::ReleaseUnwatchedPublishes);
-        }
+        go_aways.spawn(
+            async move {
+                if let Err(error) = session.go_away(new_session_uri).await {
+                    tracing::warn!(%error, "failed to send GOAWAY");
+                }
+                if let Some(mailbox_sender) = mailbox_sender {
+                    let _ = mailbox_sender.send(SessionEvent::ReleaseUnwatchedPublishes);
+                }
+            }
+            .in_current_span(),
+        );
     }
-    for (_, session) in &relay_sessions {
-        if let Err(error) = session.go_away(String::new()).await {
-            tracing::warn!(%error, "failed to send GOAWAY to a relay peer");
-        }
+    for (_, session) in relay_sessions {
+        go_aways.spawn(
+            async move {
+                if let Err(error) = session.go_away(String::new()).await {
+                    tracing::warn!(%error, "failed to send GOAWAY to a relay peer");
+                }
+            }
+            .in_current_span(),
+        );
     }
 
     let all_clients_left = tokio::time::timeout(timeout, async {
+        while go_aways.join_next().await.is_some() {}
         while *client_session_count.borrow_and_update() > 0 {
             if client_session_count.changed().await.is_err() {
                 break;
@@ -266,6 +282,37 @@ mod tests {
         // Assert: 1 s per registry call plus the 5 s drain timeout; no target, so the GOAWAY names no URI
         assert_eq!(recorded.go_aways(), vec![""]);
         assert_eq!(started.elapsed(), Duration::from_secs(7));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_session_that_takes_no_go_away_keeps_no_other_from_getting_it() {
+        // Arrange
+        let mut repository = detached_session_repository();
+        let (stuck_session, stuck) = mock_new_session(1, VerifiedToken::full_access());
+        stuck.hold_go_away();
+        repository.add(stuck_session);
+        let (other_session, other) = mock_new_session(2, VerifiedToken::full_access());
+        repository.add(other_session);
+        let repository = Arc::new(tokio::sync::Mutex::new(repository));
+        let registry = StubRouteRegistry::with_migration_candidates(&[]);
+
+        // Act
+        let drained = tokio::time::timeout(
+            DRAIN_TIMEOUT * 2,
+            drain_client_sessions(&repository, &registry, DRAIN_TIMEOUT),
+        )
+        .await;
+
+        // Assert
+        assert!(drained.is_ok(), "the drain timeout bounds the GOAWAYs");
+        assert_eq!(other.go_aways(), vec![""]);
+        assert_eq!(
+            stuck.closes(),
+            vec![(
+                TerminationErrorCode::GoawayTimeout,
+                "the relay is shutting down".to_string()
+            )]
+        );
     }
 
     #[tokio::test]
