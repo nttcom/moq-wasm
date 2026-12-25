@@ -36,7 +36,7 @@ use crate::{
                 namespace_interest::NamespaceInterest,
             },
             data_plane::{
-                object_ledger::ObjectLedger,
+                object_ledger::{self, LedgerBudget, ObjectLedger},
                 stream::{fetch_data_receiver::FetchDataReceiver, open_subgroups::OpenSubgroups},
             },
             domains::{
@@ -63,6 +63,7 @@ pub(crate) struct SessionContext {
     pub(crate) receiver_map: tokio::sync::Mutex<HashMap<LogicalId, DataChannel>>,
     pub(crate) fetch_receiver_map: std::sync::Mutex<HashMap<LogicalId, FetchChannel>>,
     ledgers: std::sync::Mutex<HashMap<(TrackNamespace, TrackName), Weak<ObjectLedger>>>,
+    ledger_budget: Arc<LedgerBudget>,
     pub(crate) carried: Option<tokio::sync::RwLock<std::sync::Mutex<CarriedRequests>>>,
     /// Held, after `carried`'s read lock, from changing namespace records
     /// through writing the SUBSCRIBE_NAMESPACE or UNSUBSCRIBE_NAMESPACE that
@@ -302,6 +303,7 @@ impl SessionContext {
             receiver_map: tokio::sync::Mutex::new(HashMap::new()),
             fetch_receiver_map: std::sync::Mutex::new(HashMap::new()),
             ledgers: std::sync::Mutex::default(),
+            ledger_budget: Arc::new(LedgerBudget::new(object_ledger::MAX_ENTRIES)),
             carried: follows_go_away.then(tokio::sync::RwLock::default),
             namespace_writes: tokio::sync::Mutex::new(()),
             published_namespaces: std::sync::Mutex::default(),
@@ -323,6 +325,13 @@ impl SessionContext {
         }
     }
 
+    /// The objects the ledgers of this session's tracks record between them
+    /// (`transport::max_ledger_objects`).
+    pub(crate) fn with_max_ledger_objects(mut self, max_objects: usize) -> Self {
+        self.ledger_budget = Arc::new(LedgerBudget::new(max_objects));
+        self
+    }
+
     pub(crate) fn object_ledger(
         &self,
         track_namespace: &TrackNamespace,
@@ -334,7 +343,7 @@ impl SessionContext {
             return ledger;
         }
         ledgers.retain(|_, ledger| ledger.strong_count() > 0);
-        let ledger = Arc::new(ObjectLedger::new());
+        let ledger = Arc::new(ObjectLedger::sharing(self.ledger_budget.clone()));
         ledgers.insert(key, Arc::downgrade(&ledger));
         ledger
     }

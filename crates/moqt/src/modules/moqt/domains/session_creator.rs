@@ -15,6 +15,7 @@ use crate::modules::moqt::version::{self, ControlReceiver, Version};
 use crate::modules::transport::accept_error::AcceptError;
 use crate::modules::transport::connect_target::{ClientTransport, ConnectTarget};
 use crate::modules::transport::connect_timing::{ConnectPhase, ConnectTiming};
+use crate::modules::transport::max_ledger_objects;
 use crate::modules::transport::transport_connection::BoxedConnection;
 use crate::modules::transport::transport_connection::TransportClose;
 use crate::modules::transport::transport_connection_creator::TransportConnectionCreator;
@@ -209,7 +210,8 @@ impl<T: TransportProtocol> SessionCreator<T> {
                 .await?;
             let session = Session::new(
                 control_receiver,
-                SessionContext::new(connection, event_sender, creator.follow_go_away),
+                SessionContext::new(connection, event_sender, creator.follow_go_away)
+                    .with_max_ledger_objects(max_ledger_objects(creator.max_open_peer_requests)),
                 event_receiver,
                 follow,
                 Some(creator.clone()),

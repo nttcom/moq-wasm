@@ -1,6 +1,6 @@
 use tracing::Span;
 
-use crate::modules::transport::transport_connection::BoxedConnection;
+use crate::modules::transport::{max_ledger_objects, transport_connection::BoxedConnection};
 
 #[cfg(test)]
 use crate::modules::moqt::control_plane::control_messages::messages::client_setup::ClientSetup;
@@ -62,7 +62,8 @@ impl Handshake {
             ),
             event_sender,
             false,
-        );
+        )
+        .with_max_ledger_objects(max_ledger_objects(self.max_open_peer_requests));
         tracing::debug!("session established");
         Ok(Session::new(
             control_receiver,
