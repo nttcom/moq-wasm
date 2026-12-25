@@ -2411,6 +2411,34 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_draft23_goaway_from_the_sender_of_a_request_closes_the_session() {
+        // Arrange
+        let (client, server) = draft23_sessions("draft23-requester-goaway").await;
+        let (sender, _receiver) =
+            raw_draft23_request(&client, |id| RawRequest::Subscribe.encode(id)).await;
+        let SessionEvent::Subscribe(_handler) = next_event(&server).await else {
+            panic!("expected SUBSCRIBE");
+        };
+        let go_away = messages::encode_go_away(
+            Revision::Draft23,
+            &messages::GoAwayMessage {
+                new_session_uri: String::new(),
+                request_id: None,
+            },
+        )
+        .unwrap();
+
+        // Act
+        sender.send(&go_away).await.unwrap();
+
+        // Assert: §9.2 PROTOCOL_VIOLATION
+        assert_eq!(
+            close_code(&client, DISCONNECT_TIMEOUT).await,
+            Some(Some(0x3))
+        );
+    }
+
     #[derive(Debug, Clone, Copy)]
     enum RawRequest {
         Subscribe,

@@ -210,6 +210,11 @@ impl IncomingRequestTask {
                 }
             };
             match received {
+                // draft-23 §9.2: only the receiver of a request sends GOAWAY on its stream.
+                Ok(Some(Message::GoAway(_))) if revision == Revision::Draft23 => {
+                    close_on_violation(&context, None, "GOAWAY from the sender of a request");
+                    return;
+                }
                 Ok(Some(Message::GoAway(go_away))) => {
                     if !accept_request_go_away(&context, go_away_received, &go_away.new_session_uri)
                     {
