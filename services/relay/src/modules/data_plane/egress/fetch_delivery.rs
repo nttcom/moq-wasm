@@ -89,6 +89,35 @@ async fn cancel_delivery(sender: &dyn FetchSender) {
     }
 }
 
+/// Whether a draft-18 response served without waiting can mark every gap of
+/// the cache as unknown. A gap ending in the group of the object before it has
+/// no marker (§11.4.4.2), and the reset sent instead can overtake the stream's
+/// header, so that the subscriber waits for a stream it cannot identify.
+pub(crate) fn marks_every_gap(
+    cache: &TrackCache,
+    start: moqt::object::Location,
+    end: moqt::object::Location,
+    group_order: moqt::object::GroupOrder,
+) -> bool {
+    let mut group_before = None;
+    for step in cache.plan_fetch(start, end, group_order) {
+        match step {
+            // A status object is not sent on a draft-18 FETCH.
+            PlannedFetch::Object(object) => {
+                if object.object.status == moqt::object::ObjectStatus::Normal {
+                    group_before = Some(object.object.location.group_id);
+                }
+            }
+            PlannedFetch::Unknown { last } => {
+                if group_before.replace(last.group_id) == Some(last.group_id) {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
 async fn deliver(request: &EgressFetchRequest, sender: &dyn FetchSender) {
     let deadline = match request.wait {
         FetchWait::Never => return deliver_reporting_unknown(request, sender, None).await,

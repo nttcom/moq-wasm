@@ -20,7 +20,7 @@ use crate::modules::{
             store::TrackCacheStore,
             track_cache::{FetchRangeResolution, ReportedLargest, TrackCache},
         },
-        egress::fetch_delivery::EgressFetchRequest,
+        egress::fetch_delivery::{EgressFetchRequest, FetchWait, marks_every_gap},
         ingress::fetch_ingest::{FetchIngest, FillBudget},
     },
     directory::InMemoryLocalPubSubDirectory,
@@ -100,6 +100,26 @@ impl CachedFetch {
                 .await;
             return;
         }
+        let wait = self
+            .fill_budget
+            .delivery_wait(handler.marks_unknown_ranges());
+        if wait == FetchWait::Never
+            && handler.marks_unknown_ranges()
+            && !marks_every_gap(
+                &cache,
+                self.start_location,
+                end_location,
+                handler.group_order(),
+            )
+        {
+            let _ = handler
+                .error(
+                    RequestErrorCode::Timeout,
+                    "objects are not at hand within the fill timeout".to_string(),
+                )
+                .await;
+            return;
+        }
         if let Err(e) = handler.ok(false, end_location, track_properties).await {
             tracing::error!(error = ?e, "Failed to send FETCH_OK");
             return;
@@ -112,9 +132,7 @@ impl CachedFetch {
             start_location: self.start_location,
             end_location,
             group_order: handler.group_order(),
-            wait: self
-                .fill_budget
-                .delivery_wait(handler.marks_unknown_ranges()),
+            wait,
         };
         super::start_fetch_delivery(&ctx.forwarder, fetch_request, self.running_fetch).await;
     }
@@ -1255,6 +1273,42 @@ mod tests {
         // Assert: draft-18 §10.2.5, FETCH_OK alone tells the End Location
         assert_eq!(handled.oks, vec![location(2, 0)]);
         assert!(handled.delivered);
+    }
+
+    #[tokio::test]
+    async fn a_zero_fill_timeout_refuses_a_gap_that_only_a_reset_could_report() {
+        // Arrange: draft-18; {0,1} is missing between objects of its group
+        let cache_store = Arc::new(TrackCacheStore::new());
+        insert_closed_group(
+            &cache_store.get_or_create(&TrackKey::new(ns("ns"), "track")),
+            0,
+            &[0, 2],
+        );
+        let handler = MockFetchHandler {
+            fill_timeout: Some(Duration::ZERO),
+            marks_unknown_ranges: true,
+            ..MockFetchHandler::fetching(standalone_fetch_params(location(0, 0), location(0, 3)))
+        };
+        let errors = handler.errors.clone();
+
+        // Act
+        Fetch
+            .handle(
+                &RelayContext {
+                    cache_store,
+                    ..RelayContext::for_test(
+                        session_repository_with_sessions(vec![], VerifiedToken::full_access())
+                            .await,
+                    )
+                },
+                2,
+                Box::new(handler),
+                &Arc::new(RunningFetches::default()),
+            )
+            .await;
+
+        // Assert
+        assert_eq!(*errors.lock().unwrap(), vec![RequestErrorCode::Timeout]);
     }
 
     fn hold_group_0_open(cache: &TrackCache) -> OpenSubgroupGuard<'_> {
