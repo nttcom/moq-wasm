@@ -1,7 +1,9 @@
 import { expect, test } from '@playwright/test'
 import { RequestError, RequestErrorCode } from '../../core/requestError'
 import type {
+  MoqFetch,
   MoqGroup,
+  MoqLocation,
   MoqSubscribeGroupStartOptions,
   MoqSubscription,
   ReceivedObject,
@@ -9,6 +11,7 @@ import type {
 } from '../../core/session'
 import { StreamResetError } from '../../core/session'
 import { CATALOG_TRACK_NAME, type MediaCatalogTrack } from '../catalog'
+import { TIMESTAMP_ID } from '../internal/loc'
 import { LivePlayer, type LivePlayerOptions } from './livePlayer'
 import { FakeMediaEnvironment } from './testing/fakeMediaEnvironment'
 import { FakePictureContainer, installFakePictureDocument } from './testing/fakePictureDocument'
@@ -17,6 +20,12 @@ import { collectFakeWorkers } from './testing/fakeWorker'
 
 const KEYFRAME_FILTERS = [{ on: 'objectId', ranges: [[0, 0]] }]
 const MICROS_PER_MILLI = 1_000
+
+/// Group `n` starts at capture second `n`.
+const capturedKeyframe = (groupId: bigint): ReceivedObject => ({
+  ...receivedObject(groupId, 0n),
+  locHeader: [{ id: TIMESTAMP_ID, value: { varint: Number(groupId) * 1_000 * MICROS_PER_MILLI } }]
+})
 
 type Delivered = { object: ReceivedObject } | { reset: StreamResetCode }
 
@@ -44,6 +53,15 @@ class LiveSession {
     options: MoqSubscribeGroupStartOptions = {}
   ) {
     return this.open('subscribeGroupStart', track, options)
+  }
+
+  async fetch(_namespace: string[], _track: string, start: MoqLocation): Promise<MoqFetch> {
+    return {
+      async *[Symbol.asyncIterator]() {
+        yield capturedKeyframe(start.groupId)
+      },
+      close: async () => {}
+    } as unknown as MoqFetch
   }
 
   deliver(track: string, delivered: Delivered): void {
@@ -335,6 +353,67 @@ test('keyframes only and CMAF refuse each other', async () => {
   expect(thumbnail.state.packaging).toBe('loc')
   await thumbnail.dispose()
   await cmaf.dispose()
+})
+
+test('returning to live from a review is no stall with keyframes only', async () => {
+  // Arrange: a decoder that shows each chunk at once
+  const globals = globalThis as Record<string, unknown>
+  globals.EncodedVideoChunk = class {
+    readonly timestamp: number
+    constructor(init: EncodedVideoChunkInit) {
+      this.timestamp = init.timestamp
+    }
+  }
+  globals.VideoDecoder = class {
+    static isConfigSupported = async () => ({ supported: true })
+    state = 'configured'
+    readonly decodeQueueSize = 0
+    constructor(private readonly init: VideoDecoderInit) {}
+    configure(): void {}
+    decode({ timestamp }: { timestamp: number }): void {
+      this.init.output({ timestamp, displayWidth: 640, displayHeight: 360, close() {} } as unknown as VideoFrame)
+    }
+    async flush(): Promise<void> {}
+    close(): void {
+      this.state = 'closed'
+    }
+  }
+  try {
+    const session = new LiveSession()
+    const player = new LivePlayer({
+      container: new FakePictureContainer() as unknown as HTMLElement,
+      livePicture: 'canvas',
+      keyframesOnly: true
+    })
+    await player.start(session as never, ['room'], {
+      video: [{ ...videoTrack('low', 360, 500_000), codec: 'vp8' }],
+      audio: []
+    })
+    await flushMicrotasks()
+    for (let group = 1n; group <= 3n; group += 1n) {
+      environment.advanceTo(Number(group) * 1_000)
+      session.deliver('low', { object: capturedKeyframe(group) })
+      await flushMicrotasks()
+    }
+    player.seek(2_000 * MICROS_PER_MILLI)
+    await flushMicrotasks()
+    environment.advanceTo(environment.nowMs + 200)
+    await flushMicrotasks()
+    const shownInReview = player.state.seek.shownSeconds
+
+    // Act: a second of live without a keyframe
+    player.goLive()
+    environment.advanceTo(environment.nowMs + 1_000)
+
+    // Assert
+    expect(shownInReview).toBe(2)
+    expect(player.state.mode).toBe('live')
+    expect(player.state.stalled).toBe(false)
+    await player.dispose()
+  } finally {
+    Reflect.deleteProperty(globalThis, 'EncodedVideoChunk')
+    Reflect.deleteProperty(globalThis, 'VideoDecoder')
+  }
 })
 
 test('CMAF is unavailable while the player receives keyframes only', async () => {

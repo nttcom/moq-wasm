@@ -1091,6 +1091,9 @@ export class LivePlayer {
   }
 
   private returnToLive(keepPaused = false): void {
+    if (this.subscriptions.keyframesOnly) {
+      this.stallWatch.clear()
+    }
     this.review?.end()
     this.review = undefined
     this.reviewGroups.clear()
