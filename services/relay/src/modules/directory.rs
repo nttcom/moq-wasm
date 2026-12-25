@@ -542,10 +542,10 @@ impl InMemoryLocalPubSubDirectory {
         requester: SessionPeer,
     ) -> bool {
         self.upstream_tracks.get(track_key).is_some_and(|track| {
-            track.producers.values().any(|producer| {
-                (requester == SessionPeer::Client || producer.state.peer == SessionPeer::Client)
-                    && !producer.upstream_ended()
-            })
+            track
+                .producers
+                .values()
+                .any(|producer| producer.state.peer.serves(requester) && !producer.upstream_ended())
         })
     }
 

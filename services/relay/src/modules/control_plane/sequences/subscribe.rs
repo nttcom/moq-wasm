@@ -68,7 +68,7 @@ fn is_served_now(ctx: &RelayContext, track_key: &TrackKey, requester: SessionPee
 
 struct UpstreamTrackAccess {
     upstream_track: TrackState,
-    largest_location: Option<Location>,
+    largest_known: Option<Location>,
     reservation: TrackReservation,
 }
 
@@ -217,7 +217,7 @@ fn look_up_track(
         .track_or_begin_creation(track_key, session_id, requester)
     {
         TrackLookup::Ready(upstream_track, reservation) => Lookup::Found(UpstreamTrackAccess {
-            largest_location: largest_known(&ctx.cache_store, track_key),
+            largest_known: largest_known(&ctx.cache_store, track_key),
             upstream_track,
             reservation,
         }),
@@ -259,7 +259,7 @@ fn created_track(
     let Some(upstream_track) = ctx.directory.entry_state(track.reservation.entry()) else {
         return Err(track.reservation);
     };
-    let largest_location = match track.cache_before_subscribe {
+    let largest_known = match track.cache_before_subscribe {
         Some(cache_before_subscribe) => upstream_track
             .largest_location()
             .max(cache_before_subscribe),
@@ -267,7 +267,7 @@ fn created_track(
     };
     Ok(UpstreamTrackAccess {
         upstream_track,
-        largest_location,
+        largest_known,
         reservation: track.reservation,
     })
 }
@@ -535,7 +535,7 @@ impl Subscribe {
                 request.requester,
                 access.reservation.entry(),
                 access.upstream_track,
-                access.largest_location,
+                access.largest_known,
                 &*request.handler,
             )
             .await;
@@ -925,13 +925,12 @@ mod tests {
 
         let mut largest_locations = Vec::new();
         for _ in 0..subscribe_count {
-            let Ok(UpstreamTrackAccess {
-                largest_location, ..
-            }) = within(upstream_track_access(&ctx, SUBSCRIBER_SESSION, &track_key)).await
+            let Ok(UpstreamTrackAccess { largest_known, .. }) =
+                within(upstream_track_access(&ctx, SUBSCRIBER_SESSION, &track_key)).await
             else {
                 panic!("upstream subscription should be created");
             };
-            largest_locations.push(largest_location);
+            largest_locations.push(largest_known);
         }
         largest_locations
     }

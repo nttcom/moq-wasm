@@ -579,15 +579,14 @@ impl Track {
     /// serves (see `wants`) is in Forward State 1 (draft-18 §9.5); any other
     /// stays in 1.
     pub(crate) fn upstream_forward(&self, producer: &ProducerState) -> bool {
-        let serves = |consumer: SessionPeer| {
-            producer.peer == SessionPeer::Client || consumer == SessionPeer::Client
-        };
         !producer.on_demand
+            || self.consumers.values().any(|consumer| {
+                consumer.delivery_control().forward && producer.peer.serves(consumer.peer)
+            })
             || self
-                .consumers
-                .values()
-                .any(|consumer| consumer.delivery_control().forward && serves(consumer.peer))
-            || self.resume_demand.iter().any(|&peer| serves(peer))
+                .resume_demand
+                .iter()
+                .any(|&peer| producer.peer.serves(peer))
     }
 
     /// Asks the paused publishers that serve `subscriber` to send the track
@@ -598,9 +597,7 @@ impl Track {
         track_key: &TrackKey,
         subscriber: SessionPeer,
     ) -> Vec<ResumeWait> {
-        let serves = |producer: &Producer| {
-            producer.state.peer == SessionPeer::Client || subscriber == SessionPeer::Client
-        };
+        let serves = |producer: &Producer| producer.state.peer.serves(subscriber);
         let mut waits = Vec::new();
         if self
             .producers
