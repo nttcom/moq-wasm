@@ -117,9 +117,6 @@ async fn send_unless_reset(
     bytes: &BytesMut,
     mut reset_requested: watch::Receiver<bool>,
 ) -> Result<(), TransportSendError> {
-    if *reset_requested.borrow() {
-        return Err(TransportSendError::ClosedStream);
-    }
     // Biased: a send that does not block is not cut short.
     tokio::select! {
         biased;
@@ -181,5 +178,26 @@ mod tests {
         reset.unwrap();
         let read = within(read_to_end(&mut stream.receiver)).await;
         assert_eq!(read, Err(ReadError::Reset(7)));
+    }
+
+    #[tokio::test]
+    async fn a_reset_cuts_no_send_that_flow_control_does_not_block() {
+        // Arrange: a queued message holds the stream, so the reset waits for it
+        let stream = written_uni_stream("reset-dropped", "moqt", "").await;
+        let sender = StreamSender::new(stream.sender);
+        let queued = sender.queue(BytesMut::from(&b"queued"[..])).await;
+        {
+            let reset = sender.reset(7);
+            tokio::pin!(reset);
+            assert!(futures::poll!(&mut reset).is_pending());
+        }
+
+        // Act: the reset was dropped before it ran
+        let written = within(queued.write()).await;
+        let later = within(sender.send(&BytesMut::from(&b"later"[..]))).await;
+
+        // Assert
+        written.unwrap();
+        later.unwrap();
     }
 }
