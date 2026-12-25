@@ -231,6 +231,10 @@ def _decode_records(payload: bytes, name: str, namespace: list[str]) -> list[Eve
     return records
 
 
+class UnreadableCatalog(RuntimeError):
+    """A catalog `Catalog.parse` refuses."""
+
+
 class _Catalogs(Following[Catalog]):
     def __init__(self, broadcast: "RemoteBroadcast"):
         super().__init__("the catalogs")
@@ -261,8 +265,7 @@ class _Catalogs(Following[Catalog]):
             try:
                 catalog = Catalog.parse(catalog_object.payload)
             except ValueError as error:
-                logger.warning("catalog of %s ignored: %s", broadcast.namespace, error)
-                continue
+                raise UnreadableCatalog(f"cannot read the catalog of {broadcast.namespace}: {error}") from error
             broadcast._newest_catalog_group = catalog_object.group_id
             return catalog
 
@@ -284,9 +287,9 @@ class RemoteBroadcast:
     def catalogs(self) -> Following[Catalog]:
         """Yield parsed MSF catalogs starting from the relay's current group (joining `FETCH`).
 
-        Unparseable catalogs and groups older than the newest catalog yielded by this or an earlier call on the
-        broadcast are skipped (draft-ietf-moq-msf-02 §5). Ends with the track; raises `RuntimeError` if
-        `SUBSCRIBE` fails. Use with `contextlib.aclosing`.
+        Groups older than the newest catalog yielded by this or an earlier call on the broadcast are skipped
+        (draft-ietf-moq-msf-02 §5). Ends with the track; raises `RuntimeError` if `SUBSCRIBE` fails, or with the
+        reason on a catalog `Catalog.parse` refuses. Use with `contextlib.aclosing`.
         """
         return _Catalogs(self)
 

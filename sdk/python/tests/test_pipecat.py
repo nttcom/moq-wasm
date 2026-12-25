@@ -7811,3 +7811,29 @@ async def test_a_speech_end_frame_closes_the_bots_audio_group_for_a_subscriber_t
         await within(running)
         for each in (listener, bot_session):
             await each.close()
+
+
+async def test_a_refused_catalog_is_warned_about_once_per_distinct_error(caplog):
+    # Arrange: each catalog subscription gets a catalog that cannot be read, the last one nothing
+    relay = FakeRelay()
+    session = await open_session(relay)
+    native = relay.sessions[0]
+    other_version = b'{"version":"draft-03","tracks":[]}'
+    delta_update = b'{"version":"draft-02","deltaUpdate":true}'
+    refused = [other_version, other_version, delta_update, delta_update]
+    native.tracks["catalog"] = [*([payload, STAY_OPEN] for payload in refused), [STAY_OPEN]]
+    participant_input = MoqWasmParticipantInput(
+        RemoteBroadcast(session, [*ROOM, "alice"]),
+        MoqWasmInputParams(audio_in_enabled=True, audio_in_sample_rate=SAMPLE_RATE),
+    )
+
+    # Act
+    await within(start_alone(participant_input))
+    await until(lambda: len(native.subscriptions) == len(refused) + 1)
+
+    # Assert
+    warnings = [record.getMessage() for record in caplog.records if record.levelname == "WARNING"]
+    assert [warning for warning in warnings if "cannot read the catalog" in warning] == warnings
+    assert len(warnings) == 2
+    await within(participant_input.cleanup())
+    await session.close()
