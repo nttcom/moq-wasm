@@ -74,7 +74,7 @@ pub(crate) struct Connection {
     /// The wire ids of this side's subscriptions here that ended: the peer
     /// sent PUBLISH_DONE or this side sent UNSUBSCRIBE. Kept for the
     /// connection's lifetime.
-    ended_subscriptions: std::sync::Mutex<HashSet<u64>>,
+    ended_subscriptions: watch::Sender<HashSet<u64>>,
     /// The namespaces announced to the application on this connection and not
     /// since withdrawn through it.
     announced_namespaces: std::sync::Mutex<HashSet<TrackNamespace>>,
@@ -339,6 +339,22 @@ impl ObjectSinks {
         }
     }
 
+    /// Starts every period again, for a test that skips time its model does
+    /// not have.
+    #[cfg(test)]
+    pub(crate) fn restart_periods(&mut self, now: Duration) {
+        for sink in self.sinks.values_mut() {
+            if let ObjectSink::Buffer { created_at, .. } | ObjectSink::Cancelled { created_at } =
+                sink
+            {
+                *created_at = now;
+            }
+        }
+        for (created_at, _) in &mut self.expiries {
+            *created_at = now;
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn sink_state(&self, track_alias: u64) -> SinkState {
         match self.sinks.get(&track_alias) {
@@ -400,7 +416,7 @@ impl Connection {
             closed_locally: AtomicBool::new(false),
             ids: std::sync::Mutex::new(ConnectionIds::new(lineage)),
             served: std::sync::Mutex::default(),
-            ended_subscriptions: std::sync::Mutex::default(),
+            ended_subscriptions: watch::Sender::default(),
             announced_namespaces: std::sync::Mutex::default(),
             object_sinks: tokio::sync::Mutex::default(),
             fetch_notification_map: std::sync::Mutex::new(HashMap::new()),
@@ -499,11 +515,27 @@ impl Connection {
     }
 
     pub(crate) fn end_subscription(&self, wire_id: u64) -> bool {
-        lock_ignoring_poison(&self.ended_subscriptions).insert(wire_id)
+        self.ended_subscriptions
+            .send_if_modified(|ended| ended.insert(wire_id))
     }
 
     pub(crate) fn subscription_ended(&self, wire_id: u64) -> bool {
-        lock_ignoring_poison(&self.ended_subscriptions).contains(&wire_id)
+        self.ended_subscriptions.borrow().contains(&wire_id)
+    }
+
+    /// Returns once `subscription_ended` holds for `wire_id`.
+    pub(crate) async fn subscription_end(&self, wire_id: u64) {
+        let mut ended = self.ended_subscriptions.subscribe();
+        // The sender is `self`, so the wait cannot fail.
+        let _ = ended.wait_for(|ended| ended.contains(&wire_id)).await;
+    }
+
+    /// Returns once no receiver is installed for `wire_request_id`.
+    pub(crate) async fn receiver_removed(&self, wire_request_id: RequestId) {
+        if let Some(mut arrived) = self.arrived_streams(wire_request_id).await {
+            // The receiver holds the sender, so this fails once it is dropped.
+            while arrived.changed().await.is_ok() {}
+        }
     }
 
     pub(crate) fn serve(&self, request_id: LogicalId, request: ServedRequest) {
