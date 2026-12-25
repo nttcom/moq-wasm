@@ -30,7 +30,8 @@ pub struct SampledFrame {
 
 /// Decodes a video event source and returns one frame per non-empty `interval` slot.
 /// For each interval slot it takes the first decoded frame at or after the slot
-/// start (slot k starts at first_pts + k*interval); slots with no frames get no frame.
+/// start (slot k starts at first_pts + k*interval); slots with no frames get no frame,
+/// and no more than 2,160 frames are returned.
 /// Output ignores pixel aspect ratio.
 /// The luma thumbnail is stretched to 64x36.
 /// Blocks until the whole source is read. Returns an empty Vec for a source
@@ -271,7 +272,12 @@ fn sampled_frame(jpeg: &gst::Sample, luma: &gst::Sample) -> Result<SampledFrame>
     })
 }
 
+/// Frames taken from one source, 6 hours at 10 s intervals: they are all held
+/// in memory, and the publisher's timestamps decide how many slots there are.
+const MAX_FRAMES: usize = 2_160;
+
 struct SlotSelector {
+    accepted: usize,
     first_pts: Option<u64>,
     next_slot_us: u128,
     interval_us: u128,
@@ -280,6 +286,7 @@ struct SlotSelector {
 impl SlotSelector {
     fn new(interval_us: u128) -> Self {
         Self {
+            accepted: 0,
             first_pts: None,
             next_slot_us: 0,
             interval_us,
@@ -287,9 +294,13 @@ impl SlotSelector {
     }
 
     fn accepts(&mut self, pts_us: u64) -> bool {
+        if self.accepted == MAX_FRAMES {
+            return false;
+        }
         let Some(first) = self.first_pts else {
             self.first_pts = Some(pts_us);
             self.next_slot_us = u128::from(pts_us) + self.interval_us;
+            self.accepted += 1;
             return true;
         };
         if u128::from(pts_us) < self.next_slot_us {
@@ -298,6 +309,7 @@ impl SlotSelector {
         let elapsed = u128::from(pts_us) - u128::from(first);
         let slot = elapsed / self.interval_us + 1;
         self.next_slot_us = u128::from(first) + slot * self.interval_us;
+        self.accepted += 1;
         true
     }
 }
@@ -435,6 +447,18 @@ mod tests {
             );
             assert_eq!(frame.luma.len(), LUMA_BYTES, "{codec:?} slot {slot}");
         }
+    }
+
+    #[test]
+    fn a_source_yields_no_more_than_the_frame_limit() {
+        // Arrange: 3,000 frames, each in its own 10 s slot
+        let pts: Vec<u64> = (0..3_000).map(|index| index * 10_000_000).collect();
+
+        // Act
+        let selected = select_slot_frames(&pts, 10_000_000);
+
+        // Assert
+        assert_eq!(selected, (0..2_160).collect::<Vec<_>>());
     }
 
     #[test]

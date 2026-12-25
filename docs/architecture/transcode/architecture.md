@@ -31,7 +31,8 @@ for H.264, H.265, VP8, VP9, and AV1.
 
 `sample_frames(events, interval, max_side)` returns one `SampledFrame` for each
 interval slot that has a frame, taking the first decoded frame at or after the
-slot start (`first_pts + k * interval`); slots with no frames get no frame. A
+slot start (`first_pts + k * interval`); slots with no frames get no frame, and
+none is taken after the first 2,160 of a source. A
 pad probe on an `identity` gate after `decodebin3` drops frames between slots
 before `videoconvert` and the `tee`, so only selected frames reach the two
 branches: `videoscale ! videoconvert ! video/x-raw,format=RGBx ! videoconvert !
