@@ -28,6 +28,8 @@ use crate::{
 const MAX_MANIFEST_BYTES: usize = 4 * 1024 * 1024;
 /// The JSON documents of one track are held in memory together.
 const MAX_DOCUMENT_BYTES: u64 = 8 * 1024 * 1024;
+/// The chunk indexes read for one range are held in memory together.
+const MAX_RANGE_INDEX_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_TRACKS: usize = 256;
 
 pub(crate) struct StoredTrack {
@@ -484,8 +486,16 @@ impl StoredRecording {
     }
 
     /// `None`, before any payload is read, when the track holds more than
-    /// [`MAX_DOCUMENT_BYTES`].
+    /// [`MAX_DOCUMENT_BYTES`] or its indexes more than
+    /// [`MAX_RANGE_INDEX_BYTES`].
     pub(crate) async fn track_objects(&self, track: &StoredTrack) -> Result<Option<Vec<Object>>> {
+        let mut index_bytes = 0u64;
+        for chunk in &track.chunks {
+            index_bytes = index_bytes.saturating_add(integer(chunk, "index_size")?);
+        }
+        if index_bytes > MAX_RANGE_INDEX_BYTES {
+            return Ok(None);
+        }
         let mut objects = Vec::new();
         let mut cached_chunk = None;
         let mut data = Bytes::new();
@@ -598,7 +608,7 @@ impl StoredRecording {
         end: Location,
     ) -> Result<Vec<StoredEntry>> {
         let mut entries = Vec::new();
-        let mut index_bytes = 0usize;
+        let mut index_bytes = 0u64;
         for (chunk_index, chunk) in track.chunks.iter().enumerate() {
             let Some((first, last)) = chunk_range(chunk)? else {
                 continue;
@@ -608,10 +618,10 @@ impl StoredRecording {
             }
             let index = self.checked_bytes(chunk, "index").await?;
             index_bytes = index_bytes
-                .checked_add(index.len())
+                .checked_add(index.len() as u64)
                 .context("archive index size overflow")?;
             ensure!(
-                index_bytes <= 32 * 1024 * 1024,
+                index_bytes <= MAX_RANGE_INDEX_BYTES,
                 "FETCH range indexes exceed 32 MiB; request a smaller range"
             );
             for (at, value) in ranged_entries(&index, (first, last), start, end)? {
@@ -940,6 +950,26 @@ mod tests {
 
         // Act
         let catalogs = recording.catalogs(&recording.tracks).await;
+
+        // Assert
+        assert!(catalogs.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_catalog_track_with_too_large_indexes_is_left_out() {
+        // Arrange: 3 chunks of 12 MiB of index each, without the bytes
+        let catalog = crate::test_support::stored_object(0, 0, "{}");
+        let (_, mut recording) = crate::test_support::stored_room(vec![(
+            "anon/room/alice",
+            vec![vec![(CATALOG_TRACK_NAME, vec![catalog])]],
+        )])
+        .await;
+        let mut track = Arc::into_inner(recording.tracks.pop().unwrap()).unwrap();
+        track.chunks[0]["index_size"] = json!((12 * 1024 * 1024).to_string());
+        track.chunks = vec![track.chunks[0].clone(); 3];
+
+        // Act
+        let catalogs = recording.catalogs(&[Arc::new(track)]).await;
 
         // Assert
         assert!(catalogs.unwrap().is_none());
