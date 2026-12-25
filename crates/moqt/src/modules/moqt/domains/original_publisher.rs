@@ -11,6 +11,7 @@ use tokio::sync::{Mutex, MutexGuard, Notify, mpsc, watch};
 
 use crate::modules::moqt::control_plane::error_codes::RequestErrorCode;
 use crate::modules::moqt::names::{TrackName, TrackNamespace};
+use crate::modules::moqt::version::Version;
 
 use crate::{
     Publisher, RequestFailure, Session, SessionEvent, Subscription, TrackProperties, TrackWriter,
@@ -914,10 +915,19 @@ impl OriginalPublisher {
         let Some(track) = state.tracks.get_mut(&key) else {
             return;
         };
+        let largest = track.numbering.largest();
         if let Some(OutletState::Serving(serving)) =
             track.outlet_mut(request).map(|outlet| &mut outlet.state)
         {
             serving.forward = handler.forward();
+            // A draft-23 PUBLISH_OK has no parameters: the filter the peer
+            // accepted the PUBLISH with arrives in an update.
+            if handler.version() == Version::Draft23
+                && matches!(serving.kind, ServedTrack::Published)
+                && let Some(filter) = handler.filter()
+            {
+                serving.start = filter.start_location(largest);
+            }
         }
         track.outlets_changed();
         if let Some(new_group_request) = handler.new_group_request() {
@@ -1365,8 +1375,8 @@ mod tests {
         RequestFailure, SessionEvent, Subscription, TrackObject, TrackReader, Version,
         fetch::{FetchHandle, FetchOption},
         modules::test_support::{
-            DRAFTS, accept_publish, connected_sessions, data_receiver, is_notified, next_datagram,
-            next_event, next_subgroup, raw_draft18_subscribe, read_fetch_objects,
+            DRAFTS, accept_publish, connected_sessions, data_receiver, is_notified, live_filter,
+            next_datagram, next_event, next_subgroup, raw_draft18_subscribe, read_fetch_objects,
             receive_disconnected, rejection, subscribed_track_reader, unread_events_at_the_limit,
             within,
         },
@@ -1584,7 +1594,9 @@ mod tests {
     ) -> crate::publish::PublishDoneHandler {
         // draft-18 fails this write once the server has read the withdrawn
         // PUBLISH's reset and closed its half; PUBLISH_DONE arrives either way.
-        let _ = handler.ok(128, FilterType::LargestObject, true).await;
+        let _ = handler
+            .ok(128, live_filter(peers.server.version()), true)
+            .await;
         let SessionEvent::PublishDone(done) = next_event(&peers.server).await else {
             panic!("expected PUBLISH_DONE");
         };
@@ -1605,7 +1617,7 @@ mod tests {
                         panic!("expected PUBLISH from the client");
                     };
                     let accepted = handler
-                        .ok(128, FilterType::LargestObject, handler.forward)
+                        .ok(128, live_filter(peers.server.version()), handler.forward)
                         .await
                         .unwrap();
                     handler.accept_data_receiver().await;
@@ -1802,10 +1814,7 @@ mod tests {
                     handler
                 }
             };
-            let accepted = handler
-                .ok(128, FilterType::LargestObject, false)
-                .await
-                .unwrap();
+            let accepted = handler.ok(128, live_filter(version), false).await.unwrap();
             handler.accept_data_receiver().await;
 
             // Act
@@ -2025,6 +2034,11 @@ mod tests {
             })
             .await;
             published.unwrap();
+            // draft-23: the filter follows the PUBLISH_OK in an update.
+            if version == Version::Draft23 {
+                let update = next_event(&peers.client).await;
+                assert!(origin.handle(update).await.is_some());
+            }
 
             // Act
             let mid_group = origin
@@ -2130,7 +2144,7 @@ mod tests {
                     .await
                     .unwrap();
                 let accepted = handler
-                    .ok(128, FilterType::LargestObject, true)
+                    .ok(128, live_filter(peers.server.version()), true)
                     .await
                     .unwrap();
                 handler.accept_data_receiver().await;
@@ -4266,7 +4280,7 @@ mod tests {
         let (published, accepted) = within(async {
             tokio::join!(&mut published, async {
                 let accepted = handler
-                    .ok(128, FilterType::LargestObject, true)
+                    .ok(128, live_filter(peers.server.version()), true)
                     .await
                     .unwrap();
                 handler.accept_data_receiver().await;
@@ -4776,7 +4790,7 @@ mod tests {
                     };
                     handler.new_group_request = Some(0);
                     handler
-                        .ok(128, FilterType::LargestObject, true)
+                        .ok(128, live_filter(peers.server.version()), true)
                         .await
                         .unwrap();
                     handler.accept_data_receiver().await;

@@ -712,7 +712,12 @@ mod tests {
             // Assert
             for (index, (request_id, (handle, objects))) in fetched.into_iter().enumerate() {
                 assert_eq!(handle.request_id, request_id, "{}", tracks[index]);
-                assert_eq!(handle.end_location, end_of(index), "{}", tracks[index]);
+                // A draft-23 FETCH_OK only shortens the requested range.
+                let end = match version {
+                    Version::Draft14 | Version::Draft18 => end_of(index),
+                    Version::Draft23 => END,
+                };
+                assert_eq!(handle.end_location, end, "{}", tracks[index]);
                 assert_eq!(objects, [object_of(index)], "{}", tracks[index]);
             }
         }
@@ -1096,7 +1101,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_relative_joining_fetch_names_its_subscription_and_delivers_the_joined_objects() {
-        for version in DRAFTS {
+        // draft-23 has no Joining FETCH.
+        for version in [Version::Draft14, Version::Draft18] {
             // Arrange: the subscription's Largest is {3, 1}
             let (client, server) = connected_sessions("subscriber-relative-joining", version).await;
             let (subscription, subscribe_handler) = subscribed(&client, &server).await;
@@ -1323,7 +1329,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn accepting_an_update_tells_the_subscriber_the_largest_object_only_on_draft18() {
+    async fn accepting_an_update_tells_the_subscriber_the_largest_object_except_on_draft14() {
         for version in DRAFTS {
             // Arrange
             let (client, server) = connected_sessions("subscriber-update-largest", version).await;
@@ -1334,11 +1340,12 @@ mod tests {
             // Act
             let told = update.ok(Some(location(3, 1)));
 
-            // Assert: draft-18 §10.2.11 REQUEST_OK; draft-14 SUBSCRIBE_UPDATE has no answer
+            // Assert: draft-18 §10.2.11 REQUEST_OK, and draft-23 alike; draft-14
+            // SUBSCRIBE_UPDATE has no answer
             assert_eq!(
                 told,
                 crate::subscribe::UpdateAnswer::Accepted {
-                    largest_told: version == Version::Draft18
+                    largest_told: version != Version::Draft14
                 },
                 "{version:?}"
             );

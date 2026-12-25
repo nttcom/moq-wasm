@@ -313,11 +313,11 @@ pub(crate) struct Drafts;
 
 impl IntoIterator for Drafts {
     type Item = Version;
-    type IntoIter = std::iter::Inspect<std::array::IntoIter<Version, 2>, fn(&Version)>;
+    type IntoIter = std::iter::Inspect<std::array::IntoIter<Version, 3>, fn(&Version)>;
 
     fn into_iter(self) -> Self::IntoIter {
         let announce: fn(&Version) = |version| eprintln!("running over {version:?}");
-        [Version::Draft14, Version::Draft18]
+        [Version::Draft14, Version::Draft18, Version::Draft23]
             .into_iter()
             .inspect(announce)
     }
@@ -1012,12 +1012,26 @@ pub(crate) async fn subscribe_namespace_accepted(
     subscribed.unwrap();
 }
 
+/// The filter that accepts a PUBLISH live. A draft-23 PUBLISH_OK carries none,
+/// and any other than unfiltered reaches the publisher as a further update.
+pub(crate) fn live_filter(version: Version) -> FilterType {
+    match version {
+        Version::Draft14 | Version::Draft18 => FilterType::LargestObject,
+        Version::Draft23 => FilterType::AbsoluteStart {
+            location: Location {
+                group_id: 0,
+                object_id: 0,
+            },
+        },
+    }
+}
+
 pub(crate) async fn accept_publish(server: &Session) -> Subscription {
     let SessionEvent::Publish(handler) = next_event(server).await else {
         panic!("expected PUBLISH from the client");
     };
     let subscription = handler
-        .ok(128, FilterType::LargestObject, true)
+        .ok(128, live_filter(server.version()), true)
         .await
         .unwrap();
     handler.accept_data_receiver().await;

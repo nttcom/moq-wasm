@@ -287,6 +287,7 @@ impl Drop for Session {
 
 #[cfg(test)]
 mod tests {
+    use crate::Version;
     use crate::object::StreamPriority;
     use crate::{
         CertificateVerification, ClientConfig, SessionEvent, TerminationErrorCode,
@@ -486,7 +487,11 @@ mod tests {
             let close = tokio::time::timeout(DISCONNECT_TIMEOUT, server.closed())
                 .await
                 .unwrap();
-            assert_eq!(close.code, Some(0x3));
+            let code = match version {
+                Version::Draft14 | Version::Draft18 => 0x3,
+                Version::Draft23 => 0x303,
+            };
+            assert_eq!(close.code, Some(code), "{version:?}");
             assert_eq!(close.reason, "received a second GOAWAY");
         }
     }
@@ -507,7 +512,11 @@ mod tests {
             let close = tokio::time::timeout(DISCONNECT_TIMEOUT, client.closed())
                 .await
                 .unwrap();
-            assert_eq!(close.code, Some(0x3));
+            let code = match version {
+                Version::Draft14 | Version::Draft18 => 0x3,
+                Version::Draft23 => 0x304,
+            };
+            assert_eq!(close.code, Some(code), "{version:?}");
             assert_eq!(
                 close.reason,
                 "GOAWAY sent to a server carries a New Session URI"

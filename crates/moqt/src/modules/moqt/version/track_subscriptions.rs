@@ -459,12 +459,12 @@ mod tests {
             modules::test_support::{
                 DRAFTS, accept_publish, connected_sessions,
                 deferred_send::{DeferredSendKind, in_memory_draft18_sessions_deferring},
-                in_memory_draft18_sessions, next_event, published_track_over,
+                in_memory_draft18_sessions, live_filter, next_event, published_track_over,
                 raw_draft18_subscribe, subscribed_track, within,
             },
             object::ContentExists,
             publish::{PublishDoneCode, PublishOption},
-            subscribe::{FilterType, SubscribeOption},
+            subscribe::SubscribeOption,
         };
 
         fn forget_subscriptions(session: &Session) {
@@ -547,7 +547,9 @@ mod tests {
         ) -> bool {
             let expected = match version {
                 Version::Draft14 => RequestErrorCode::InternalError,
-                Version::Draft18 | Version::Draft23 => RequestErrorCode::DuplicateSubscription,
+                Version::Draft18 => RequestErrorCode::DuplicateSubscription,
+                // draft-23 has no DUPLICATE_SUBSCRIPTION.
+                Version::Draft23 => RequestErrorCode::NotSupported,
             };
             matches!(result, Err(RequestFailure::Rejected { code, .. }) if *code == expected)
         }
@@ -578,7 +580,7 @@ mod tests {
                 // Assert: the PUBLISH goes on
                 assert!(refused_as_duplicate(&subscribed, version), "{subscribed:?}");
                 unanswered
-                    .ok(128, FilterType::LargestObject, true)
+                    .ok(128, live_filter(version), true)
                     .await
                     .unwrap();
                 within(publishing).await.unwrap().unwrap();

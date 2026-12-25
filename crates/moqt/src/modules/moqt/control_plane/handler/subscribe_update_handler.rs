@@ -115,6 +115,10 @@ impl SubscribeUpdateHandler {
         }
     }
 
+    pub(crate) fn version(&self) -> Version {
+        self.version
+    }
+
     pub fn subscription_request_id(&self) -> u64 {
         self.subscription_request_id
     }

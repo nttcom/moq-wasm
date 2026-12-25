@@ -1154,8 +1154,8 @@ mod tests {
             test_support::{
                 DISCONNECT_TIMEOUT, DRAFTS, HANDSHAKE_TIMEOUT, accept_namespace, accept_publish,
                 client_with_config, connected_sessions_following_go_away, data_receiver,
-                datagram_object, in_memory_connection, location, native_client_with_config,
-                next_datagram, next_event, next_subgroup, open_subgroup,
+                datagram_object, in_memory_connection, live_filter, location,
+                native_client_with_config, next_datagram, next_event, next_subgroup, open_subgroup,
                 scripted_endpoint::ScriptedEndpoint, self_signed_server_config, send_payload,
                 sent_update, spawn_native_server, spawn_native_server_handshake,
                 spawn_native_server_handshake_offering, spawn_server, subscribe_namespace_accepted,
@@ -3583,8 +3583,8 @@ mod tests {
                 .unwrap();
             assert!(within(answered).await.unwrap().is_err());
 
-            // Assert: only draft-18 can withdraw the first from B
-            if version == Version::Draft18 {
+            // Assert: only request streams can withdraw the first from B
+            if version != Version::Draft14 {
                 let SessionEvent::PublishNamespaceDone(done) = next_event(&server_b).await else {
                     panic!("expected PUBLISH_NAMESPACE_DONE on B");
                 };
@@ -5818,7 +5818,7 @@ mod tests {
                     .await
             });
             let subscribed_b = within(&mut subscribed_b).await.unwrap();
-            within(first_b.ok(128, FilterType::LargestObject, true))
+            within(first_b.ok(128, live_filter(version), true))
                 .await
                 .unwrap();
             first_b.accept_data_receiver().await;
@@ -5828,7 +5828,7 @@ mod tests {
             else {
                 panic!("expected the second carried PUBLISH");
             };
-            within(second_b.ok(128, FilterType::LargestObject, true))
+            within(second_b.ok(128, live_filter(version), true))
                 .await
                 .unwrap();
             second_b.accept_data_receiver().await;
@@ -5847,6 +5847,10 @@ mod tests {
                         RequestErrorCode::DuplicateSubscription,
                         "{version:?}"
                     );
+                    assert_eq!(reason, "duplicate subscription", "{version:?}");
+                }
+                (Version::Draft23, Err(RequestFailure::Rejected { code, reason, .. })) => {
+                    assert_eq!(*code, RequestErrorCode::NotSupported, "{version:?}");
                     assert_eq!(reason, "duplicate subscription", "{version:?}");
                 }
                 other => panic!("{version:?}: expected duplicate refusal, got {other:?}"),
@@ -6401,7 +6405,7 @@ mod tests {
                         SubscribeOption::default(),
                     )
                     .await;
-                within(publish_b.ok(128, FilterType::LargestObject, true))
+                within(publish_b.ok(128, live_filter(version), true))
                     .await
                     .unwrap();
                 publish_b.accept_data_receiver().await;
@@ -6477,7 +6481,7 @@ mod tests {
             .await;
 
             // Act: answer the PUBLISH while the attempt waits for the lock.
-            within(held.ok(128, FilterType::LargestObject, true))
+            within(held.ok(128, live_filter(version), true))
                 .await
                 .unwrap();
             held.accept_data_receiver().await;
@@ -6618,7 +6622,7 @@ mod tests {
             let server_side = async move {
                 seen_sender.send(()).unwrap();
                 resume_receiver.await.unwrap();
-                within(publish_b.ok(128, FilterType::LargestObject, true))
+                within(publish_b.ok(128, live_filter(version), true))
                     .await
                     .unwrap();
                 publish_b.accept_data_receiver().await;
@@ -6739,7 +6743,7 @@ mod tests {
                 let subscribed_b = subscriber_b
                     .subscribe(namespace.clone(), refused_track, SubscribeOption::default())
                     .await;
-                within(second_b.ok(128, FilterType::LargestObject, true))
+                within(second_b.ok(128, live_filter(version), true))
                     .await
                     .unwrap();
                 second_b.accept_data_receiver().await;
@@ -7157,7 +7161,7 @@ mod tests {
     /// Accepts the PUBLISH and unsubscribes from it at once, as a draining
     /// server nobody takes the track from does.
     async fn accept_and_unsubscribe(server: &Session, publish: &PublishHandler) {
-        let accepted = within(publish.ok(128, FilterType::LargestObject, true))
+        let accepted = within(publish.ok(128, live_filter(server.version()), true))
             .await
             .unwrap();
         within(server.subscriber().unsubscribe(&accepted))
@@ -7323,7 +7327,7 @@ mod tests {
             publishing,
             dialing_b,
         } = publish_in_flight_at_go_away("migration-late-resent", Version::Draft18).await;
-        let accepted_a = within(held.ok(128, FilterType::LargestObject, true))
+        let accepted_a = within(held.ok(128, live_filter(server_a.version()), true))
             .await
             .unwrap();
         let published = within(publishing).await.unwrap().unwrap();
@@ -7338,7 +7342,7 @@ mod tests {
             .await
             .unwrap();
         client_reads_from(&client, &server_a).await;
-        let accepted_b = within(on_b.ok(128, FilterType::LargestObject, true))
+        let accepted_b = within(on_b.ok(128, live_filter(server_b.version()), true))
             .await
             .unwrap();
         assert!(within(client.moved_past(0)).await);
@@ -7495,7 +7499,7 @@ mod tests {
             .await
             .unwrap();
         client_reads_from(&client, &server_a).await;
-        let accepted_b = within(on_b.ok(128, FilterType::LargestObject, true))
+        let accepted_b = within(on_b.ok(128, live_filter(server_b.version()), true))
             .await
             .unwrap();
         on_b.accept_data_receiver().await;
@@ -7515,7 +7519,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn only_draft18_carries_a_publish_accepted_before_go_away_and_then_unsubscribed() {
+    async fn only_request_streams_carry_a_publish_accepted_before_go_away_and_then_unsubscribed() {
         for version in DRAFTS {
             // Arrange
             let (port_a, accept_a) = spawn_server("migration-accepted-unsubscribed-a", version);
@@ -7543,7 +7547,7 @@ mod tests {
             }
             let server_b = accept_dial(dialing_b).await;
             accept_namespace(&server_b).await;
-            if version == Version::Draft18 {
+            if version != Version::Draft14 {
                 accept_publish(&server_b).await;
             }
 
