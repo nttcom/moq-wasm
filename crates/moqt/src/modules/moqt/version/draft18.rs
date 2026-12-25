@@ -1085,11 +1085,11 @@ mod tests {
                 .unwrap();
 
         // Act
-        channel.answer_update(SUBSCRIPTION_REQUEST_ID, Ok(()));
+        channel.answer_update(SUBSCRIPTION_REQUEST_ID, Ok(None));
 
         // Assert
         let mut answer = update.0.expect("a draft-18 update has an answer");
-        assert_eq!(answer.try_recv(), Ok(Ok(())));
+        assert_eq!(answer.try_recv(), Ok(Ok(None)));
     }
 
     #[tokio::test]
@@ -2414,7 +2414,7 @@ mod tests {
             accept_publish(&client),
         );
         let _published = published.unwrap();
-        client
+        let _unanswered = client
             .subscriber()
             .send_forward_update(&accepted, false)
             .await

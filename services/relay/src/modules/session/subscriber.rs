@@ -98,7 +98,9 @@ impl Subscriber for moqt::Subscriber {
         subscription: &UpstreamSubscription,
         forward: bool,
     ) -> anyhow::Result<()> {
-        moqt::Subscriber::send_forward_update(self, subscription.as_moqt(), forward).await
+        moqt::Subscriber::send_forward_update(self, subscription.as_moqt(), forward)
+            .await
+            .map(drop)
     }
 
     #[tracing::instrument(

@@ -490,8 +490,10 @@ impl IncomingRequestTask {
                 FollowUp::Done
             }
             (_, Message::RequestUpdate(_)) => FollowUp::AcceptUpdate,
-            (RequestStreamKind::Publish, Message::RequestOk(_)) => {
-                scope.channel().answer_update(request_id, Ok(()));
+            (RequestStreamKind::Publish, Message::RequestOk(ok)) => {
+                scope
+                    .channel()
+                    .answer_update(request_id, Ok(ok.largest_object()));
                 FollowUp::Continue
             }
             (RequestStreamKind::Publish, Message::RequestError(error)) => {

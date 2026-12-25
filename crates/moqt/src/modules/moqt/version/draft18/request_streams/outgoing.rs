@@ -318,8 +318,10 @@ impl OutgoingRequestTask {
                         &context, update, filter,
                     ))));
                 }
-                Ok(Some(Message::RequestOk(_))) => {
-                    context.channel().answer_update(request_id, Ok(()));
+                Ok(Some(Message::RequestOk(ok))) => {
+                    context
+                        .channel()
+                        .answer_update(request_id, Ok(ok.largest_object()));
                 }
                 Ok(Some(Message::RequestError(error))) => {
                     if !accept_request_error(&context, &kind, &error) {
