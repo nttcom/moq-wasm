@@ -236,16 +236,20 @@ mod tests {
 
     #[test]
     fn a_depends_longer_than_the_track_list_is_invalid() {
-        // Arrange: two tracks, one of which names the render group of the other three times
-        let mut tracks = cmaf_tracks(2);
-        tracks[0].render_group = Some(1);
-        tracks[1].depends = Some(vec![Dependency::RenderGroup(1); 3]);
+        // Arrange: two tracks, one of which names the render group of the other
+        let parse_depending = |entries| {
+            let mut tracks = cmaf_tracks(2);
+            tracks[0].render_group = Some(1);
+            tracks[1].depends = Some(vec![Dependency::RenderGroup(1); entries]);
+            Catalog::parse(&Catalog::new(tracks, 0).to_json())
+        };
 
         // Act
-        let parsed = Catalog::parse(&Catalog::new(tracks, 0).to_json());
+        let (as_long, longer) = (parse_depending(2), parse_depending(3));
 
         // Assert
-        assert!(matches!(parsed, Err(CatalogParseError::Invalid(_))));
+        assert!(as_long.is_ok(), "{as_long:?}");
+        assert!(matches!(longer, Err(CatalogParseError::Invalid(_))));
     }
 
     #[test]
