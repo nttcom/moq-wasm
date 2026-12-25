@@ -43,11 +43,8 @@ struct CacheTarget {
 
 enum FetchSource {
     Cache(CacheTarget),
-    /// Ask a publisher. `fallback` is what the cache serves of a range that
-    /// reaches past what it knows, when no publisher has more.
-    Upstream {
-        fallback: Option<CacheTarget>,
-    },
+    /// Ask a publisher.
+    Upstream,
 }
 
 struct FetchTarget {
@@ -145,16 +142,8 @@ struct PreparedUpstreamFetch {
 
 #[derive(Debug)]
 enum NoUpstreamFetch {
-    /// No publisher answered FETCH_OK: `failure` is the last one's answer,
-    /// `None` when there was none to ask. `nothing_to_give` when every answer
-    /// says so (see `has_nothing_to_give`).
-    /// `cut_short` when a FETCH_OK ended before an object the relay knows to
-    /// exist.
-    Refused {
-        failure: Option<moqt::RequestFailure>,
-        nothing_to_give: bool,
-        cut_short: bool,
-    },
+    /// No publisher gave the range.
+    Refused(Refusals),
     /// draft-18 §2.4.2: the track is malformed whoever else publishes it, so
     /// no other publisher is tried. The FETCH is not answered yet.
     MalformedTrack {
@@ -172,12 +161,15 @@ enum Unserved {
     Failed(moqt::RequestFailure),
 }
 
-/// What the publishers asked so far answered; see `NoUpstreamFetch::Refused`.
-#[derive(Default)]
+/// What the publishers asked so far answered.
+#[derive(Debug, Default)]
 struct Refusals {
+    /// The last answer, `None` when there was no publisher to ask.
     failure: Option<moqt::RequestFailure>,
-    /// Some publisher failed to answer, so it may have something to give.
+    /// Some publisher failed to answer, so it may have something to give (see
+    /// `has_nothing_to_give`).
     failed: bool,
+    /// Some FETCH_OK ended before an object the relay knows to exist.
     cut_short: bool,
 }
 
@@ -203,6 +195,25 @@ impl Refusals {
             }
         }
         Ok(())
+    }
+
+    /// The FETCH_ERROR when the cache cannot serve the range either.
+    fn error(self) -> (RequestErrorCode, String) {
+        if self.cut_short {
+            return (
+                RequestErrorCode::InternalError,
+                "No publisher has the whole range".to_string(),
+            );
+        }
+        self.failure.map_or_else(
+            || {
+                (
+                    RequestErrorCode::TrackDoesNotExist,
+                    FetchError::TrackNotFound.reason().to_string(),
+                )
+            },
+            |failure| (failure.code(), failure.reason()),
+        )
     }
 }
 
@@ -315,9 +326,9 @@ impl Fetch {
             }
         };
         let source = match source {
-            FetchSource::Upstream { fallback } if fill_budget.forbids_waiting() => {
+            FetchSource::Upstream if fill_budget.forbids_waiting() => {
                 Self::serve_at_hand(&target, cache_store)
-                    .map_or(FetchSource::Upstream { fallback }, FetchSource::Cache)
+                    .map_or(FetchSource::Upstream, FetchSource::Cache)
             }
             source => source,
         };
@@ -338,12 +349,11 @@ impl Fetch {
             // Joining Fetches go upstream as Standalone: the target is
             // already resolved to the absolute range whose end is the
             // equivalent Standalone Fetch encoding (§9.16.2.1, largest + 1).
-            FetchSource::Upstream { fallback } => {
+            FetchSource::Upstream => {
                 let _upstream_fetch = UpstreamFetchTask::run(UpstreamFetchStart {
                     session_id,
                     handler,
                     target,
-                    fallback,
                     ctx: ctx.clone(),
                     fill_budget,
                     running_fetch,
@@ -402,11 +412,7 @@ impl Fetch {
                 "No upstream publisher found for fetch"
             );
         }
-        Err(NoUpstreamFetch::Refused {
-            nothing_to_give: !refusals.failed,
-            cut_short: refusals.cut_short,
-            failure: refusals.failure,
-        })
+        Err(NoUpstreamFetch::Refused(refusals))
     }
 
     /// One publisher's attempt at the FETCH. A FETCH_OK that ends before
@@ -602,10 +608,9 @@ impl Fetch {
                 track_name = %target.track_key.track_name,
                 "No cached track for fetch"
             );
-            return Ok(FetchSource::Upstream { fallback: None });
+            return Ok(FetchSource::Upstream);
         };
-        let fallback = match cache.resolve_fetch_range(start_location, end_location, target.context)
-        {
+        match cache.resolve_fetch_range(start_location, end_location, target.context) {
             FetchRangeResolution::Serve { end_location } => {
                 return Ok(FetchSource::Cache(CacheTarget {
                     cache,
@@ -614,11 +619,7 @@ impl Fetch {
             }
             FetchRangeResolution::InvalidRange => return Err(FetchError::InvalidRange),
             FetchRangeResolution::NoObjects => return Err(FetchError::NoObjects),
-            FetchRangeResolution::PastCache { end_location } => Some(CacheTarget {
-                cache,
-                end_location,
-            }),
-            FetchRangeResolution::NotCovered => None,
+            FetchRangeResolution::NotCovered => {}
         };
         tracing::debug!(
             track_namespace = %target.track_key.track_namespace,
@@ -629,7 +630,37 @@ impl Fetch {
             end_object_id = end_location.object_id,
             "Cached track cannot serve full fetch range locally"
         );
-        Ok(FetchSource::Upstream { fallback })
+        Ok(FetchSource::Upstream)
+    }
+
+    /// What the cache serves once no publisher gave the range, as it holds it
+    /// now. A publisher that failed to answer may hold more of a track the
+    /// relay does not receive, so then only a range held whole is served.
+    fn serve_unfetched(
+        target: &FetchTarget,
+        refusals: &Refusals,
+        ctx: &RelayContext,
+    ) -> Option<CacheTarget> {
+        let cache = ctx.cache_store.get(&target.track_key)?;
+        let receiving = !Self::fetch_context(&ctx.directory, &target.track_key, None).may_be_behind;
+        let context = FetchContext {
+            may_be_behind: refusals.failed && !receiving,
+            ..target.context
+        };
+        let (start, end) = (target.start_location, target.end_location);
+        // With nothing being received, no gap is left to wait for.
+        let resolution = if receiving {
+            cache.resolve_unfetched_range(start, end, context)
+        } else {
+            cache.resolve_fetch_range(start, end, context)
+        };
+        match resolution {
+            FetchRangeResolution::Serve { end_location } => Some(CacheTarget {
+                cache,
+                end_location,
+            }),
+            _ => None,
+        }
     }
 
     /// A FETCH with FILL_TIMEOUT 0 whose range the cache does not cover is

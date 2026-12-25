@@ -758,12 +758,6 @@ pub(crate) enum FetchRangeResolution {
     Serve {
         end_location: moqt::object::Location,
     },
-    /// The request reaches past what the cache knows of a track that may be
-    /// behind: a publisher is asked, and the cache serves up to
-    /// `end_location` only when none has more.
-    PastCache {
-        end_location: moqt::object::Location,
-    },
     InvalidRange,
     NoObjects,
     NotCovered,
@@ -775,6 +769,28 @@ impl TrackCache {
         start: moqt::object::Location,
         end: moqt::object::Location,
         context: FetchContext,
+    ) -> FetchRangeResolution {
+        self.resolve(start, end, context, true)
+    }
+
+    /// The range once no publisher gives it: with nobody left to ask, a gap
+    /// below what is held or under way is waited for while its group is still
+    /// being received.
+    pub(crate) fn resolve_unfetched_range(
+        &self,
+        start: moqt::object::Location,
+        end: moqt::object::Location,
+        context: FetchContext,
+    ) -> FetchRangeResolution {
+        self.resolve(start, end, context, false)
+    }
+
+    fn resolve(
+        &self,
+        start: moqt::object::Location,
+        end: moqt::object::Location,
+        context: FetchContext,
+        can_ask: bool,
     ) -> FetchRangeResolution {
         let ledger = self.read();
         let end_location = match Self::fetch_end_location(&ledger, start, end, context) {
@@ -794,13 +810,7 @@ impl TrackCache {
             return FetchRangeResolution::NotCovered;
         }
         if context.may_be_behind && !ledger.known_ranges.contains_range(start, end) {
-            return if ledger.known_ranges.contains_range(start, end_location)
-                && ledger.has_object_in(start, end_location)
-            {
-                FetchRangeResolution::PastCache { end_location }
-            } else {
-                FetchRangeResolution::NotCovered
-            };
+            return FetchRangeResolution::NotCovered;
         }
         if ledger.known_ranges.contains_range(start, end_location) {
             if !ledger.has_object_in(start, end_location) {
@@ -809,7 +819,7 @@ impl TrackCache {
             return FetchRangeResolution::Serve { end_location };
         }
 
-        if self.serves_after_in_flight_wait(&ledger, start, end_location)
+        if self.serves_after_in_flight_wait(&ledger, start, end_location, can_ask)
             && ledger.has_object_in(start, end_location)
         {
             return FetchRangeResolution::Serve { end_location };
@@ -856,8 +866,13 @@ impl TrackCache {
         ledger: &Ledger,
         start: moqt::object::Location,
         end: moqt::object::Location,
+        can_ask: bool,
     ) -> bool {
         if self.live_ingest_count.load(AtomicOrdering::Relaxed) == 0 {
+            return false;
+        }
+        // Nobody is asked for the tail, so only gaps below it are waited for.
+        if !can_ask && LocationCursor::fetch_end(end) > ledger.held_end() {
             return false;
         }
         let mut group_id = start.group_id;
@@ -872,8 +887,12 @@ impl TrackCache {
                 return true;
             };
             // The positions from `range_end` are waited for only while they
-            // can still arrive; the publisher is asked for the others.
-            if range_end.object_id != 0 && range_end < end && !ledger.can_arrive_live(range_end) {
+            // can still arrive; a publisher is asked for the others. Only the
+            // first such position of each group is looked at.
+            if range_end.object_id != 0
+                && range_end < end
+                && !ledger.can_arrive_live(range_end, can_ask)
+            {
                 return false;
             }
             if range_end > location(end.group_id, 0) {
@@ -2301,11 +2320,6 @@ mod fetch_tests {
                     prop_assert_eq!(Some(end_location), largest.map(|largest| location(0, end.min(largest + 1))));
                     let decided_below = if may_be_behind { end } else { end_location.object_id };
                     prop_assert!(known(decided_below));
-                }
-                FetchRangeResolution::PastCache { end_location } => {
-                    prop_assert!(may_be_behind && !known(end));
-                    prop_assert_eq!(Some(end_location), largest.map(|largest| location(0, end.min(largest + 1))));
-                    prop_assert!(known(end_location.object_id));
                 }
                 FetchRangeResolution::InvalidRange => {
                     prop_assert!(

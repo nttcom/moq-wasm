@@ -555,18 +555,27 @@ impl Ledger {
         self.largest_ever.max(self.largest_location())
     }
 
-    /// Whether the object at `at`, a position of a group older than the
-    /// largest known one, can still arrive on a live subscription.
-    pub(super) fn can_arrive_live(&self, at: moqt::object::Location) -> bool {
+    /// The position after the last object held or under way.
+    pub(super) fn held_end(&self) -> LocationCursor {
+        self.largest_location()
+            .max(self.partial_objects.keys().next_back().copied())
+            .map_or(LocationCursor::At(location(0, 0)), LocationCursor::after)
+    }
+
+    /// Whether the object at `at` can still arrive on a live subscription.
+    /// While a publisher `can_ask` for it, only an object under way or one of
+    /// an older group with nothing held after it counts.
+    pub(super) fn can_arrive_live(&self, at: moqt::object::Location, can_ask: bool) -> bool {
         self.partial_objects.contains_key(&at)
-            || (self
-                .largest_known()
-                .is_some_and(|largest| at.group_id < largest.group_id)
-                && self.has_open_subgroup_in_group(at.group_id)
-                && self
-                    .group_objects(at.group_id, ObjectCursor::At(at.object_id))
-                    .next()
-                    .is_none())
+            || (self.has_open_subgroup_in_group(at.group_id)
+                && (!can_ask
+                    || (self
+                        .largest_known()
+                        .is_some_and(|largest| at.group_id < largest.group_id)
+                        && self
+                            .group_objects(at.group_id, ObjectCursor::At(at.object_id))
+                            .next()
+                            .is_none())))
     }
 
     pub(super) fn newest_payload_location(&self) -> Option<moqt::object::Location> {
