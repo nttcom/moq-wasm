@@ -1,5 +1,6 @@
 use std::sync::Weak;
 
+use futures::FutureExt;
 use tokio::sync::{Notify, watch};
 use tracing::Instrument;
 
@@ -9,8 +10,8 @@ use super::{
     accept_request_id, accept_request_ok, close_on_violation, emit, receive_unless_cancelled,
     refuse_update, refused_track, room_for_event,
     updates::{
-        UpdateAnswers, apply_range_filters, apply_update, emit_update, send_update_answer,
-        subscription_answer, update_baseline,
+        DueUpdate, UpdateAnswers, apply_range_filters, apply_update, due_refusal, emit_update,
+        send_update_answer, subscription_answer, update_baseline,
     },
 };
 use crate::modules::moqt::names::TrackNamespace;
@@ -303,7 +304,7 @@ impl OutgoingRequestTask {
         if subscribed {
             let _ = released.await;
         }
-        let mut update_answers = UpdateAnswers::default();
+        let mut update_answers = UpdateAnswers::<DueUpdate>::default();
         // A draft-23 subscriber's FIN ends only its messages (§6.4.2.2): the
         // PUBLISH stays Established until PUBLISH_DONE, and after the FIN its
         // STOP_SENDING is what cancels it (§3.1.2).
@@ -340,8 +341,23 @@ impl OutgoingRequestTask {
                     continue;
                 }
                 answer = update_answers.next() => {
-                    send_update_answer(revision, &sender, answer).await;
-                    continue;
+                    match answer {
+                        DueUpdate::Subscription(answer) => {
+                            send_update_answer(revision, &sender, answer).await;
+                            continue;
+                        }
+                        DueUpdate::Refusal(code, reason) => {
+                            refuse_update(revision, &sender, true, code, reason).await;
+                            if let Some(context) = Scope::of(&connection) {
+                                Self::peer_ended(&context, request_id, kind, PeerEnd::PublishDone)
+                                    .await;
+                            }
+                            return;
+                        }
+                        DueUpdate::NamespacePrefix { .. } => {
+                            unreachable!("a PUBLISH stream takes no namespace prefix")
+                        }
+                    }
                 }
             };
             let Some(context) = Scope::of(&connection) else {
@@ -389,16 +405,14 @@ impl OutgoingRequestTask {
                         &update.range_filters,
                         context.channel().max_filter_ranges(),
                     ) {
-                        refuse_update(
-                            revision,
-                            &sender,
-                            true,
+                        update_answers.push(due_refusal(
                             RequestErrorCode::InvalidFilter,
                             TOO_MANY_FILTER_RANGES,
-                        )
-                        .await;
-                        Self::peer_ended(&context, request_id, kind, PeerEnd::PublishDone).await;
-                        return;
+                        ));
+                        reading = false;
+                        watching_stop = true;
+                        update_waiters.close();
+                        continue;
                     }
                     let (mut applied, filter) =
                         apply_update(baseline, update.request_id, update.parameters);
@@ -411,14 +425,15 @@ impl OutgoingRequestTask {
                         &range_filters,
                     );
                     match admitted {
-                        Ok(fill) => update_answers.push(Box::pin(subscription_answer(
-                            emit_update(&context, applied, filter, fill),
-                        ))),
+                        Ok(fill) => update_answers.push(Box::pin(
+                            subscription_answer(emit_update(&context, applied, filter, fill))
+                                .map(DueUpdate::Subscription),
+                        )),
                         Err((code, reason)) => {
-                            refuse_update(revision, &sender, true, code, reason).await;
-                            Self::peer_ended(&context, request_id, kind, PeerEnd::PublishDone)
-                                .await;
-                            return;
+                            update_answers.push(due_refusal(code, reason));
+                            reading = false;
+                            watching_stop = true;
+                            update_waiters.close();
                         }
                     }
                 }
@@ -430,9 +445,10 @@ impl OutgoingRequestTask {
                     if !accept_request_id(&context, update_id) {
                         return;
                     }
-                    refuse_update(revision, &sender, true, code, reason).await;
-                    Self::peer_ended(&context, request_id, kind, PeerEnd::PublishDone).await;
-                    return;
+                    update_answers.push(due_refusal(code, reason));
+                    reading = false;
+                    watching_stop = true;
+                    update_waiters.close();
                 }
                 Ok(Some(Message::PublishStateNotify)) if kind == RequestStreamKind::Subscribe => {}
                 Ok(Some(Message::PublishStateNotify)) if kind == RequestStreamKind::Publish => {
