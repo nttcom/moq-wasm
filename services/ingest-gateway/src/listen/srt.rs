@@ -39,6 +39,9 @@ const ACCESS_CONTROL_PREFIX: &str = "#!::";
 /// As many packets as RTP queues: about 1.8 s of a 6 Mbps stream.
 const MAX_BACKLOG_PACKETS: usize = 1_024;
 const RELAY_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// srt-tokio waits forever on a caller it can neither accept nor reject, such
+/// as one whose conclusion has no HSREQ extension.
+const ACCEPT_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub async fn run_srt_listener(addr: String, options: IngestOptions) -> Result<()> {
     let (_listener, incoming) = SrtListener::builder()
@@ -129,9 +132,9 @@ async fn publish(
             "SRT handshake failed: the caller must encrypt with the stream key secret as its passphrase",
         ),
     };
-    let mut socket = request
-        .accept(key_settings)
+    let mut socket = timeout(ACCEPT_TIMEOUT, request.accept(key_settings))
         .await
+        .context(handshake_failure)?
         .context(handshake_failure)?;
     let publisher = options.publisher(label, admission.namespace, admission.token);
     let (mut publisher, backlog) = receive_until_ready(&mut socket, publisher).await?;
@@ -261,6 +264,13 @@ mod tests {
     use auth_token::{decode_unverified_claims, verify_signature};
     use futures::stream;
     use moqt::{RequestErrorCode, TerminationErrorCode};
+    use srt_protocol::{
+        options::{PacketCount, PacketSize},
+        packet::{
+            ControlPacket, ControlTypes, HandshakeControlInfo, HandshakeVsInfo, HsV5Info, Packet,
+            SeqNumber, ShakeType, SocketId, SocketType, TimeStamp,
+        },
+    };
     use srt_tokio::SrtSocket;
     use tokio::{net::UdpSocket, time::timeout};
 
@@ -314,6 +324,85 @@ mod tests {
             .await
             .expect("the gateway drops the caller")
         {}
+    }
+
+    /// A caller that answers the cookie with a conclusion that has no HSREQ
+    /// extension, which srt-tokio neither accepts nor rejects.
+    async fn conclude_without_hsreq(address: SocketAddr) -> UdpSocket {
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let induction = HandshakeControlInfo {
+            init_seq_num: SeqNumber::new_truncate(0),
+            max_packet_size: PacketSize(1500),
+            max_flow_size: PacketCount(8192),
+            shake_type: ShakeType::Induction,
+            socket_id: SocketId(1),
+            syn_cookie: 0,
+            peer_addr: address.ip(),
+            info: HandshakeVsInfo::V4(SocketType::Datagram),
+        };
+        send_handshake(&socket, address, induction.clone()).await;
+        let mut buffer = [0; 1500];
+        let length = timeout(TEST_TIMEOUT, socket.recv(&mut buffer))
+            .await
+            .expect("the listener answers the induction")
+            .unwrap();
+        let Ok(Packet::Control(ControlPacket {
+            control_type: ControlTypes::Handshake(response),
+            ..
+        })) = Packet::parse(&mut &buffer[..length], false)
+        else {
+            panic!("the induction is answered with a handshake");
+        };
+        let conclusion = HandshakeControlInfo {
+            shake_type: ShakeType::Conclusion,
+            syn_cookie: response.syn_cookie,
+            info: HandshakeVsInfo::V5(HsV5Info::default()),
+            ..induction
+        };
+        send_handshake(&socket, address, conclusion).await;
+        socket
+    }
+
+    async fn send_handshake(socket: &UdpSocket, to: SocketAddr, handshake: HandshakeControlInfo) {
+        let mut bytes = Vec::new();
+        Packet::Control(ControlPacket {
+            timestamp: TimeStamp::from_micros(0),
+            dest_sockid: SocketId(0),
+            control_type: ControlTypes::Handshake(handshake),
+        })
+        .serialize(&mut bytes);
+        socket.send_to(&bytes, to).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_caller_that_never_completes_the_handshake_is_given_up() {
+        // Arrange
+        let (logs, _capture) = CapturedLogs::start();
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let address = socket.local_addr().unwrap();
+        let (_listener, mut incoming) = SrtListener::builder()
+            .socket(socket)
+            .bind(address)
+            .await
+            .unwrap();
+        let _caller = conclude_without_hsreq(address).await;
+        let request = timeout(TEST_TIMEOUT, incoming.incoming().next())
+            .await
+            .expect("the listener asks for the access decision")
+            .unwrap();
+
+        // Act: the clock advances on its own once nothing else can happen
+        tokio::time::pause();
+        let handled = timeout(
+            ACCEPT_TIMEOUT * 2,
+            handle_request(request, test_options(None), RelayRefusals::default()),
+        )
+        .await;
+
+        // Assert
+        assert!(handled.is_ok(), "the caller is still waited for");
+        let output = logs.text();
+        assert!(output.contains("SRT handshake failed"), "{output}");
     }
 
     #[tokio::test]
