@@ -3,12 +3,11 @@ use auth_token::{key_digest, key_matches, random_hex};
 use google_cloud::IdTokenVerifier;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use tokio::sync::Mutex;
 
 use crate::{
     bot_types::{BotType, BotTypes},
     signer::BotTokenSigner,
-    store::{BotAuth, BotRecord, BotState, BotStore, StartOutcome},
+    store::{BotAuth, BotRecord, BotState, BotStore, RoomHolder, StartOutcome},
 };
 
 const HEARTBEAT_TIMEOUT_MS: u64 = 90_000;
@@ -79,9 +78,6 @@ pub(crate) struct Bots {
     signer: Option<BotTokenSigner>,
     id_tokens: Option<IdTokenVerifier>,
     public_url: String,
-    /// Held from counting the running bots until the new one is in the active
-    /// index, so that no other start counts in between.
-    counting: Mutex<()>,
 }
 
 impl Bots {
@@ -98,7 +94,6 @@ impl Bots {
             signer,
             id_tokens,
             public_url,
-            counting: Mutex::new(()),
         }
     }
 
@@ -139,20 +134,11 @@ impl Bots {
                 return Err(StartError::Conflict);
             }
         }
-        let counting = self.counting.lock().await;
-        let running = self
-            .active_records(bot_type, None, now_ms)
-            .await
-            .map_err(StartError::Internal)?;
-        let of_app = running.iter().filter(|record| record.app_id == app_id);
-        if running.len() >= kind.max_running || of_app.count() >= kind.max_running_per_app {
-            return Err(StartError::Full);
-        }
         let id = random_hex::<16>().map_err(StartError::Internal)?;
         let key = random_hex::<16>().map_err(StartError::Internal)?;
         let (auth, key_env) = launched_with(kind, &key);
         let record = BotRecord {
-            id: id.clone(),
+            id,
             bot_type: bot_type.to_string(),
             app_id: app_id.to_string(),
             namespace_prefix: namespace_prefix.to_string(),
@@ -163,32 +149,7 @@ impl Bots {
             auth,
             output: None,
         };
-        // Before the room is taken: a start that finds this bot as the holder
-        // must also find its record, or it would take the room as free.
-        self.store
-            .write(&record)
-            .await
-            .map_err(StartError::Internal)?;
-        match self
-            .store
-            .take_room(bot_type, namespace_prefix, &id, holder)
-            .await
-        {
-            Ok(true) => {}
-            Ok(false) => {
-                self.remove_unstarted_record(&id).await;
-                return Err(StartError::Conflict);
-            }
-            Err(error) => {
-                self.remove_unstarted_record(&id).await;
-                return Err(StartError::Internal(error));
-            }
-        }
-        self.store
-            .add_active(&record)
-            .await
-            .map_err(StartError::Internal)?;
-        drop(counting);
+        self.reserve(kind, &record, holder, now_ms).await?;
         let args = self.bot_args(kind, &record, request);
         let env = vec![(key_env.to_string(), key)];
         if let Err(error) = kind.launcher.launch(&record.id, args, env).await {
@@ -208,6 +169,56 @@ impl Bots {
             return Err(StartError::Internal(error));
         }
         self.view(&record, now_ms)
+            .await
+            .map_err(StartError::Internal)
+    }
+
+    /// Writes `record`, gives it the room and counts it as running, unless its
+    /// type or its app is at the limit.
+    async fn reserve(
+        &self,
+        kind: &BotType,
+        record: &BotRecord,
+        holder: Option<RoomHolder>,
+        now_ms: u64,
+    ) -> Result<(), StartError> {
+        let _counting = kind.counting.lock().await;
+        let running = self
+            .active_records(&record.bot_type, None, now_ms)
+            .await
+            .map_err(StartError::Internal)?;
+        let of_app = running.iter().filter(|other| other.app_id == record.app_id);
+        if running.len() >= kind.max_running || of_app.count() >= kind.max_running_per_app {
+            return Err(StartError::Full);
+        }
+        // Before the room is taken: a start that finds this bot as the holder
+        // must also find its record, or it would take the room as free.
+        self.store
+            .write(record)
+            .await
+            .map_err(StartError::Internal)?;
+        match self
+            .store
+            .take_room(
+                &record.bot_type,
+                &record.namespace_prefix,
+                &record.id,
+                holder,
+            )
+            .await
+        {
+            Ok(true) => {}
+            Ok(false) => {
+                self.remove_unstarted_record(&record.id).await;
+                return Err(StartError::Conflict);
+            }
+            Err(error) => {
+                self.remove_unstarted_record(&record.id).await;
+                return Err(StartError::Internal(error));
+            }
+        }
+        self.store
+            .add_active(record)
             .await
             .map_err(StartError::Internal)
     }

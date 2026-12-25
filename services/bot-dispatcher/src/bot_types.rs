@@ -10,6 +10,7 @@ use google_cloud::MetadataToken;
 use job_launcher::JobLauncher;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tokio::sync::Mutex;
 
 pub(crate) struct BotType {
     pub(crate) launcher: JobLauncher,
@@ -19,6 +20,9 @@ pub(crate) struct BotType {
     pub(crate) max_running: usize,
     /// Of `max_running`, how many one app's bots may take.
     pub(crate) max_running_per_app: usize,
+    /// Held from counting this type's running bots until the new one is in
+    /// the active index, so that no other start counts in between.
+    pub(crate) counting: Mutex<()>,
     options: Option<BTreeMap<String, Vec<Value>>>,
     choices: Option<Vec<BotChoice>>,
 }
@@ -189,6 +193,7 @@ impl BotTypes {
                     max_running_per_app: entry
                         .max_running_per_app
                         .unwrap_or(entry.max_running.div_ceil(2)),
+                    counting: Mutex::new(()),
                     options: entry.options,
                     choices: entry.choices,
                 },
