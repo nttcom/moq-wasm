@@ -9,7 +9,8 @@ use thiserror::Error;
 use tokio::sync::Mutex;
 
 use crate::{
-    Session, Subscription as MoqtSubscription, TrackEvent, TrackObject, TrackReader,
+    RequestFailure, Session, Subscription as MoqtSubscription, TrackEvent, TrackObject,
+    TrackReader,
     modules::executor,
     object::{
         DataReceiver, DataStreamResetCode, ExtensionHeaders, ForwardingPreference, Location,
@@ -17,7 +18,11 @@ use crate::{
         TrackData,
     },
     publish::PublishDoneCode,
+    subscribe::{FilterKind, RangeFilterChange, RangeFilterUpdate, RangeFilters},
+    wire::RequestKind,
 };
+
+use super::request_error::{RequestError, UpdateError};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReceivedObject {
@@ -239,6 +244,36 @@ impl Subscription {
             .subscriber()
             .update_priority(&self.subscription, priority)
             .await
+    }
+
+    /// Replaces the subscription's Range Filters with `filters`, the whole
+    /// list to be in force: a kind missing from it is removed, and an empty
+    /// list removes every filter. Objects not sent yet are judged by the new
+    /// ones (REQUEST_UPDATE, draft-23 §9.5). Fails with
+    /// `RequestFailure::RangeFiltersUnsupported`, also for an empty list, when
+    /// the peer allows no filters; a publisher that rejects the update ends
+    /// the subscription.
+    pub async fn update_range_filters(&self, filters: RangeFilters) -> Result<(), UpdateError> {
+        let removals = [
+            FilterKind::SubgroupId,
+            FilterKind::ObjectId,
+            FilterKind::PublisherPriority,
+            FilterKind::ObjectProperty,
+        ]
+        .map(RangeFilterChange::Remove);
+        let changes = removals
+            .into_iter()
+            .chain(filters.iter().cloned().map(RangeFilterChange::Set))
+            .collect();
+        let update = RangeFilterUpdate::new(changes).expect("RangeFilters repeat no target");
+        self.session
+            .subscriber()
+            .update_range_filters(&self.subscription, update)
+            .await
+            .map_err(|error| match error.downcast::<RequestFailure>() {
+                Ok(failure) => RequestError::of(RequestKind::Subscribe)(failure).into(),
+                Err(error) => UpdateError::Update(error),
+            })
     }
 
     /// Asks the publisher to start a new group (NEW_GROUP_REQUEST, draft-18

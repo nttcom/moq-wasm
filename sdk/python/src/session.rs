@@ -8,7 +8,7 @@ use moqt::{
     TrackNamespace, Version,
     client::{self, FetchError, GroupStartOptions, SubscribeOptions},
     object::GroupOrder,
-    subscribe::FilterType,
+    subscribe::{FilterType, RangeFilters},
 };
 use pyo3::{
     exceptions::{PyRuntimeError, PyValueError},
@@ -108,6 +108,7 @@ fn group_start_options(
                 )));
             }
         },
+        range_filters: RangeFilters::default(),
     })
 }
 
@@ -167,6 +168,7 @@ impl Session {
             delivery_timeout: delivery.delivery_timeout,
             rendezvous_timeout: delivery.rendezvous_timeout,
             group_order: delivery.group_order,
+            range_filters: delivery.range_filters,
         };
         let session = self.session.clone();
         let scope = self.scope;

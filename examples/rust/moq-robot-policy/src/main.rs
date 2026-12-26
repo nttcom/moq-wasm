@@ -109,7 +109,7 @@ async fn drive(
         ..SubscribeOptions::default()
     };
     loop {
-        match session.subscribe(robot, "state", options).await {
+        match session.subscribe(robot, "state", options.clone()).await {
             // The relay waited for the robot until the rendezvous timeout: ask again at once.
             Err(error) if error.code() == RequestErrorCode::Timeout => continue,
             Err(_) => {}

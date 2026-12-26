@@ -1127,7 +1127,7 @@ pub(crate) struct FetchEncoder {
     revision: Revision,
     location: Option<Location>,
     object: Option<PriorObject>,
-    /// The prior entry is an Object and no gap was written after it, so an
+    /// The prior entry is an Object and nothing was left out after it, so an
     /// End of Group or End of Track indicator may follow (§11.4.2.2).
     may_end_group: bool,
 }
@@ -1186,9 +1186,13 @@ impl FetchEncoder {
         Some(buf)
     }
 
+    pub(crate) fn omit_object(&mut self) {
+        self.may_end_group = false;
+    }
+
     /// The draft-23 indicator an End of Group or End of Track status writes,
-    /// when the prior entry is an Object of that Group and none was
-    /// unknown since.
+    /// when the prior entry is an Object of that Group and none was left out
+    /// or unknown since.
     fn end_of_group(&mut self, object: &Object) -> Option<BytesMut> {
         let indicator = match object.status {
             ObjectStatus::EndOfGroup => END_OF_GROUP_INDICATOR,
@@ -1398,18 +1402,24 @@ mod tests {
         for (before_status, end_status, indicator) in [
             ("nothing", ObjectStatus::EndOfGroup, Some(0x80)),
             ("nothing", ObjectStatus::EndOfTrack, Some(0x81)),
+            ("an Object left out", ObjectStatus::EndOfGroup, None),
+            ("an Object left out", ObjectStatus::EndOfTrack, None),
             ("an unknown range", ObjectStatus::EndOfGroup, None),
             ("an unknown range", ObjectStatus::EndOfTrack, None),
         ] {
             // Arrange
             let mut encoder = FetchEncoder::new(Revision::Draft23);
             encoder.object(&object(1, 0, subgroup(0), b"a")).unwrap();
-            if before_status == "an unknown range" {
-                let last = Location {
-                    group_id: 1,
-                    object_id: 2,
-                };
-                encoder.gap(&[(last, RangeStatus::Unknown)]).unwrap();
+            match before_status {
+                "an Object left out" => encoder.omit_object(),
+                "an unknown range" => {
+                    let last = Location {
+                        group_id: 1,
+                        object_id: 2,
+                    };
+                    encoder.gap(&[(last, RangeStatus::Unknown)]).unwrap();
+                }
+                _ => {}
             }
 
             // Act

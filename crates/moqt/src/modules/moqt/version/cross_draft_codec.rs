@@ -253,6 +253,7 @@ fn request_stream_track_status<const DRAFT23: bool>() -> Draft<Subscribe> {
             rendezvous_timeout: None,
             new_group_request: None,
             trace_context: None,
+            range_filters: Default::default(),
         },
     }
 }

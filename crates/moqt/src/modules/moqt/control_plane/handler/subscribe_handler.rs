@@ -25,7 +25,7 @@ use crate::{
     },
     modules::transport::transport_send_stream::TransportSendError,
     object::GroupOrder,
-    subscribe::FilterType,
+    subscribe::{FilterType, RangeFilters},
 };
 
 #[derive(Debug, Clone)]
@@ -45,6 +45,9 @@ pub struct SubscribeHandler {
     /// draft-18 §10.2.4 OBJECT_DELIVERY_TIMEOUT).
     pub delivery_timeout: Option<u64>,
     pub(crate) rendezvous_timeout: Option<u64>,
+    /// The SUBSCRIBE's Range Filters (draft-23 §3.3.2), within this side's
+    /// `max_filter_ranges`. The application applies them.
+    pub range_filters: RangeFilters,
     /// Sent in the SUBSCRIBE_OK.
     pub track_properties: TrackProperties,
     trace_context: Option<TraceContext>,
@@ -130,6 +133,7 @@ impl SubscribeHandler {
             new_group_request: subscribe_message.new_group_request,
             delivery_timeout: subscribe_message.delivery_timeout,
             rendezvous_timeout: subscribe_message.rendezvous_timeout,
+            range_filters: subscribe_message.range_filters,
             track_properties: TrackProperties::default(),
             trace_context: subscribe_message.trace_context,
         }

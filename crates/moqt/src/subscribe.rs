@@ -1,4 +1,8 @@
 pub use crate::modules::moqt::control_plane::control_messages::messages::parameters::filter_type::FilterType;
+pub use crate::modules::moqt::control_plane::control_messages::messages::parameters::range_filter::{
+    FilterKind, FilterTarget, FilterableObject, RangeFilter, RangeFilterChange, RangeFilterError,
+    RangeFilterUpdate, RangeFilters,
+};
 pub use crate::modules::moqt::control_plane::handler::subscribe_handler::SubscribeHandler;
 pub use crate::modules::moqt::control_plane::handler::subscribe_update_handler::SubscribeUpdateHandler;
 pub use crate::modules::moqt::control_plane::handler::subscribe_update_handler::UpdateAnswer;

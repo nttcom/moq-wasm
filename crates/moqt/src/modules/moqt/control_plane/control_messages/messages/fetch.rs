@@ -1,3 +1,4 @@
+use crate::modules::moqt::control_plane::control_messages::messages::parameters::range_filter::RangeFilters;
 use crate::modules::moqt::control_plane::control_messages::messages::parameters::trace_context::TraceContext;
 use crate::modules::moqt::control_plane::control_messages::util;
 use anyhow::Context;
@@ -125,6 +126,8 @@ pub struct Fetch {
     /// FILL_TIMEOUT in milliseconds (draft-18 §10.2.5); draft-14 has none.
     pub fill_timeout: Option<u64>,
     pub trace_context: Option<TraceContext>,
+    /// draft-23 §3.3.2; other drafts have none.
+    pub range_filters: RangeFilters,
 }
 
 impl Fetch {
@@ -147,6 +150,7 @@ impl Fetch {
             authorization_tokens,
             fill_timeout: None,
             trace_context,
+            range_filters: Default::default(),
         })
     }
 
@@ -196,6 +200,7 @@ mod tests {
                 authorization_tokens: vec![],
                 fill_timeout: None,
                 trace_context: None,
+                range_filters: Default::default(),
             };
             let buf = fetch.encode().unwrap();
             let mut cursor = std::io::Cursor::new(&buf[..]);
@@ -224,6 +229,7 @@ mod tests {
                 authorization_tokens: vec![],
                 fill_timeout: None,
                 trace_context: None,
+                range_filters: Default::default(),
             };
             let result = fetch.encode().unwrap();
             let expected = [1, 128, 1, 1, 1, 1, b'a', 1, b'b', 0, 0, 5, 0, 0];
@@ -254,6 +260,7 @@ mod tests {
                 authorization_tokens: vec![],
                 fill_timeout: None,
                 trace_context: None,
+                range_filters: Default::default(),
             };
             assert_eq!(result, expected);
         }
@@ -271,6 +278,7 @@ mod tests {
                 authorization_tokens: vec![],
                 fill_timeout: None,
                 trace_context: None,
+                range_filters: Default::default(),
             };
             let result = fetch.encode().unwrap();
             let expected = [5, 0, 2, 2, 3, 2, 0];
@@ -293,6 +301,7 @@ mod tests {
                 authorization_tokens: vec![],
                 fill_timeout: None,
                 trace_context: None,
+                range_filters: Default::default(),
             };
             assert_eq!(result, expected);
         }
@@ -310,6 +319,7 @@ mod tests {
                 authorization_tokens: vec![],
                 fill_timeout: None,
                 trace_context: None,
+                range_filters: Default::default(),
             };
             let result = fetch.encode().unwrap();
             let expected = [7, 0, 1, 3, 4, 64, 100, 0];
@@ -332,6 +342,7 @@ mod tests {
                 authorization_tokens: vec![],
                 fill_timeout: None,
                 trace_context: None,
+                range_filters: Default::default(),
             };
             assert_eq!(result, expected);
         }
@@ -350,6 +361,7 @@ mod tests {
                 authorization_tokens: vec![],
                 trace_context: TraceContext::parse(TEST_TRACEPARENT.as_bytes()),
                 fill_timeout: None,
+                range_filters: Default::default(),
             };
 
             // Act

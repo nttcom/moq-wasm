@@ -102,6 +102,8 @@ pub(crate) struct SessionCreator<T: TransportProtocol> {
     pub(crate) follow_go_away: bool,
     pub(super) web_socket_head_start: Option<Duration>,
     pub(crate) versions: Vec<Version>,
+    /// The MAX_FILTER_RANGES declared on draft-23 connections.
+    pub(crate) max_filter_ranges: u64,
 }
 
 pub(crate) trait ClientEndpoint: MaybeSend + MaybeSync {
@@ -161,6 +163,7 @@ impl<T: TransportProtocol> SessionCreator<T> {
         authorization_token: Option<AuthorizationTokenSource>,
         follow_go_away: bool,
         versions: Vec<Version>,
+        max_filter_ranges: u64,
     ) -> Self {
         Self {
             transport_creator,
@@ -168,6 +171,7 @@ impl<T: TransportProtocol> SessionCreator<T> {
             follow_go_away,
             web_socket_head_start: T::ConnectionCreator::WEB_SOCKET_HEAD_START,
             versions,
+            max_filter_ranges,
         }
     }
 
@@ -429,8 +433,13 @@ impl<T: TransportProtocol> SessionCreator<T> {
             ),
             None => None,
         };
-        let connecting =
-            version::connect(&transport_conn, &self.versions, token.as_deref(), target);
+        let connecting = version::connect(
+            &transport_conn,
+            &self.versions,
+            token.as_deref(),
+            target,
+            self.max_filter_ranges,
+        );
         let (control, control_receiver) = match executor::timeout(SERVER_SETUP_TIMEOUT, connecting)
             .await
         {
@@ -476,6 +485,7 @@ impl<T: TransportProtocol> SessionCreator<T> {
     pub(crate) async fn accept_new_connection(&self) -> Result<Accepting, AcceptError> {
         let transport_accepting = self.transport_creator.accept_new_transport().await?;
         let versions = self.versions.clone();
+        let max_filter_ranges = self.max_filter_ranges;
         let handshake = async move {
             let transport_conn =
                 executor::timeout(TRANSPORT_HANDSHAKE_TIMEOUT, transport_accepting)
@@ -483,6 +493,7 @@ impl<T: TransportProtocol> SessionCreator<T> {
                     .map_err(|()| anyhow::anyhow!("the transport handshake timed out"))??;
             let setup = accept_setup(&transport_conn, &versions).await?;
             Ok(Handshake {
+                max_filter_ranges,
                 transport_connection: transport_conn,
                 setup,
             })

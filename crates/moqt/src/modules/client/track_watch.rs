@@ -118,6 +118,11 @@ impl PublishRequest {
         mut self,
         options: GroupStartOptions,
     ) -> anyhow::Result<Subscription> {
+        // A PUBLISH_OK carries no filter (draft-23 §9.8).
+        anyhow::ensure!(
+            options.range_filters.is_empty(),
+            "a PUBLISH cannot be accepted with range filters"
+        );
         let option = options.subscribe_option();
         self.handler.delivery_timeout = option.delivery_timeout;
         self.handler.group_order = option.group_order;
@@ -198,6 +203,7 @@ mod tests {
     use bytes::Bytes;
 
     use super::*;
+    use crate::subscribe::{FilterTarget, RangeFilter, RangeFilters};
     use crate::{
         client::{PublishTrackError, PublishTrackOptions, Session as ClientSession},
         modules::test_support::{
@@ -261,6 +267,32 @@ mod tests {
             Some(WatchEvent::Namespace(event)) => Some(event),
             _ => None,
         }
+    }
+
+    #[tokio::test]
+    #[allow(
+        clippy::single_range_in_vec_init,
+        reason = "a filter may hold one range"
+    )]
+    async fn a_publish_cannot_be_accepted_with_range_filters() {
+        // Arrange
+        let (session, publisher) = connected_client_sessions("watch-tracks-filtered").await;
+        let watch = within(session.watch_tracks(ROOM)).await.unwrap();
+        let keyframes = RangeFilter::new(0, FilterTarget::ObjectId, vec![0..=0]).unwrap();
+        let options = GroupStartOptions {
+            range_filters: RangeFilters::new(vec![keyframes]).unwrap(),
+            ..GroupStartOptions::default()
+        };
+        track_with_one_group(&publisher, ALICE, TRACK, b"go").await;
+
+        // Act
+        let (published, accepted) = tokio::join!(publish(&publisher, ALICE, TRACK), async {
+            next_track(&watch).await.accept_current_group(options).await
+        });
+
+        // Assert: nothing is accepted unfiltered
+        assert!(accepted.is_err());
+        assert!(published.is_err());
     }
 
     #[tokio::test]

@@ -164,6 +164,12 @@ pub struct ClientConfig {
     /// for every allowed remote stream on each connection. Applies to QUIC
     /// and WebTransport; WebSocket/QMux keeps the default.
     pub max_concurrent_bidi_streams: u32,
+    /// The ranges of Range Filters the server may put on one SUBSCRIBE or
+    /// FETCH, declared as MAX_FILTER_RANGES on draft-23 (§9.1.6). 0, the
+    /// default, allows none. The handlers hand the filters to the
+    /// application, which has to apply them: `publish_track` does not, so
+    /// leave 0 on a session that uses it.
+    pub max_filter_ranges: u64,
 }
 
 impl Default for ClientConfig {
@@ -174,6 +180,7 @@ impl Default for ClientConfig {
             follow_go_away: true,
             versions: DEFAULT_VERSIONS.to_vec(),
             max_concurrent_bidi_streams: DEFAULT_MAX_CONCURRENT_BIDI_STREAMS,
+            max_filter_ranges: 0,
         }
     }
 }
@@ -195,6 +202,8 @@ pub struct ServerConfig {
     /// for every allowed remote stream on each connection. Applies to QUIC
     /// and WebTransport; WebSocket/QMux keeps the default.
     pub max_concurrent_bidi_streams: u32,
+    /// As `ClientConfig::max_filter_ranges`, for what a client may send.
+    pub max_filter_ranges: u64,
 }
 
 pub struct Endpoint<T: TransportProtocol> {
@@ -213,6 +222,7 @@ impl<T: TransportProtocol> Endpoint<T> {
             config.authorization_token.clone(),
             config.follow_go_away,
             config.versions.clone(),
+            config.max_filter_ranges,
         );
         Ok(Self {
             session_creator: Arc::new(session_creator),
@@ -228,8 +238,13 @@ impl<T: TransportProtocol> Endpoint<T> {
             server_application_protocols(&server_config.versions)?,
             server_config.max_concurrent_bidi_streams,
         )?;
-        let session_creator =
-            SessionCreator::new(server, None, false, server_config.versions.clone());
+        let session_creator = SessionCreator::new(
+            server,
+            None,
+            false,
+            server_config.versions.clone(),
+            server_config.max_filter_ranges,
+        );
         Ok(Self {
             session_creator: Arc::new(session_creator),
         })
