@@ -188,10 +188,13 @@ impl EgressScheduler {
         let mut missed = false;
         loop {
             // A resume not yet applied, or a change not yet seen, can still
-            // give what the cache holds to be sent.
+            // give what the cache holds to be sent. `has_changed` fails on a
+            // closed channel also with a value unread, which `changed` still
+            // returns before it fails and closes the arm below.
             if upstream_ended
                 && receiver.is_empty()
-                && !delivery_control_receiver.has_changed().unwrap_or(false)
+                && !(delivery_control_open
+                    && delivery_control_receiver.has_changed().unwrap_or(true))
                 && !delivery_control_receiver.borrow().resuming
             {
                 return SchedulerExit::UpstreamEnded;
@@ -346,11 +349,13 @@ mod tests {
         location_strategies::id_near_bounds,
         relay_harness::fixtures::{
             cached_object::{
-                insert_aborted_group, insert_closed_group, open_group, stream_key, stream_object,
-                stream_object_in_subgroup,
+                datagram_object, insert_aborted_group, insert_closed_group, open_group, stream_key,
+                stream_object, stream_object_in_subgroup,
             },
             location,
         },
+        scheduler_steps::{SchedulerSteps, SchedulerWake},
+        settle,
     };
 
     const EXIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
@@ -408,6 +413,15 @@ mod tests {
         control: DeliveryControl,
         group_order: GroupOrder,
     ) -> RunningScheduler {
+        start_scheduler_stepped(cache, control, group_order, Arc::default()).await
+    }
+
+    async fn start_scheduler_stepped(
+        cache: Arc<TrackCache>,
+        control: DeliveryControl,
+        group_order: GroupOrder,
+        steps: Arc<SchedulerSteps>,
+    ) -> RunningScheduler {
         let (task_sender, task_receiver) = mpsc::channel(16);
         let (ready_sender, ready_receiver) = oneshot::channel();
         let upstream_end_sender = watch::Sender::new(false);
@@ -418,7 +432,8 @@ mod tests {
             task_sender,
             delivery_control_receiver,
             upstream_end_sender.subscribe(),
-        );
+        )
+        .with_steps(steps);
         let handle = tokio::spawn(scheduler.run(ready_sender));
         ready_receiver
             .await
@@ -824,6 +839,93 @@ mod tests {
         // Assert
         assert!(ran_while_resuming);
         assert_eq!(scheduler.exit().await, SchedulerExit::EndGroupReached);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_update_applied_just_before_its_control_closed_is_still_acted_on() {
+        for datagram in [false, true] {
+            // Arrange: a resume is taken, and the wake of an arriving object is
+            // dropped for it
+            let cache = Arc::new(TrackCache::new());
+            let filter_type = FilterType::LargestObject;
+            let mut control = DeliveryControl::new(128, false, &filter_type, None);
+            control.resuming = true;
+            let steps = Arc::new(SchedulerSteps::default());
+            steps.hold();
+            let mut scheduler = start_scheduler_stepped(
+                cache.clone(),
+                control.clone(),
+                GroupOrder::Ascending,
+                steps.clone(),
+            )
+            .await;
+            settle().await;
+            let (key, object) = if datagram {
+                (SubgroupKey::Datagram { group_id: 1 }, datagram_object(1, 0))
+            } else {
+                (stream_key(1), stream_object(1, 0))
+            };
+            let group = cache.open_subgroup(key);
+            let _ = group.insert(object);
+            steps.release(SchedulerWake::Opened);
+            settle().await;
+
+            // Act: the update is applied, the subscription ends and its control
+            // closes; the upstream's end is what wakes the scheduler first
+            scheduler.delivery_control_sender.send_modify(|control| {
+                let requested = control.requested(128, true, None, None);
+                control.apply_update(requested);
+                control.resuming = false;
+            });
+            scheduler.delivery_control_sender = watch::Sender::new(control);
+            scheduler.upstream_end_sender.send_replace(true);
+            steps.release(SchedulerWake::UpstreamEnded);
+            settle().await;
+            while steps.is_waiting() {
+                steps.release(SchedulerWake::Updated);
+                settle().await;
+            }
+
+            // Assert
+            assert_eq!(scheduler.exit().await, SchedulerExit::UpstreamEnded);
+            let task = scheduler.task_receiver.try_recv();
+            assert_eq!(task.map(|task| task.key).ok(), Some(key), "{key:?}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_resume_taken_while_a_scan_is_blocked_leaves_the_end_undecided() {
+        // Arrange: a scan of more groups than the task channel holds, up to an
+        // End Group with further groups cached past it
+        let cache = Arc::new(TrackCache::new());
+        for group_id in 0..30 {
+            insert_closed_group(&cache, group_id, &[0]);
+        }
+        let ending_with = |end_group| FilterType::AbsoluteRange {
+            location: location(0, 0),
+            end_group,
+        };
+        let control = DeliveryControl::new(128, false, &ending_with(99), None);
+        let mut scheduler = start_scheduler_controlled(cache, control, GroupOrder::Ascending).await;
+        scheduler.delivery_control_sender.send_modify(|control| {
+            let requested = control.requested(128, true, Some(ending_with(20)), None);
+            control.apply_update(requested);
+        });
+        settle().await;
+
+        // Act: the resume is taken before the scan is done
+        scheduler.delivery_control_sender.send_modify(|control| {
+            let requested = control.requested(128, false, None, None);
+            control.apply_update(requested);
+            control.resuming = true;
+        });
+        for _ in 0..=20 {
+            scheduler.task_receiver.recv().await.expect("a task");
+        }
+        settle().await;
+
+        // Assert
+        assert!(!scheduler.handle.is_finished());
     }
 
     #[tokio::test]

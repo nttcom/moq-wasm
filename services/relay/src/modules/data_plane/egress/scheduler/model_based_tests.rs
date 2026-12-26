@@ -125,7 +125,8 @@ async fn settle() {
 
 struct Driver {
     cache: Arc<TrackCache>,
-    consumer: Consumer,
+    /// `None` once the model closed the control channel.
+    consumer: Option<Consumer>,
     steps: Arc<SchedulerSteps>,
     task_receiver: mpsc::Receiver<GroupSendTask>,
     upstream_end_sender: watch::Sender<bool>,
@@ -173,7 +174,7 @@ impl quint_replay::Driver for Driver {
             .expect("the scheduler is ready after its first scan");
         Self {
             cache,
-            consumer,
+            consumer: Some(consumer),
             steps,
             task_receiver,
             upstream_end_sender,
@@ -196,7 +197,7 @@ impl quint_replay::Driver for Driver {
             }
             "take" => {
                 let largest = self.cache.largest_location();
-                self.resuming = Some((self.consumer.mark_resuming(), largest));
+                self.resuming = Some((self.consumer().mark_resuming(), largest));
             }
             "resume" => {
                 let (resuming, largest) = self.resuming.take().expect("a resume was taken");
@@ -204,12 +205,13 @@ impl quint_replay::Driver for Driver {
                 drop(resuming);
             }
             "giveUp" => drop(self.resuming.take()),
+            "close" => self.consumer = None,
             "endUpstream" => {
                 self.upstream_end_sender.send_replace(true);
             }
             "wakeEnded" => self.wake(SchedulerWake::UpstreamEnded).await,
             "wakeOpened" | "wakeLagged" => self.wake(SchedulerWake::Opened).await,
-            "wakeUpdated" => self.wake(SchedulerWake::Updated).await,
+            "wakeUpdated" | "wakeClosed" => self.wake(SchedulerWake::Updated).await,
             "send" => self.send(step.pick("r")),
             other => panic!("unknown action {other}"),
         }
@@ -236,7 +238,10 @@ impl quint_replay::Driver for Driver {
         assert_eq!(unsent.len(), self.unsent.len(), "each task is sent once");
         assert_eq!(unsent, model.unsent(), "the tasks no send took yet");
         assert_eq!(self.observed, model.observed, "the observed runs");
-        let control = self.consumer.delivery_control();
+        let Some(consumer) = &self.consumer else {
+            return;
+        };
+        let control = consumer.delivery_control();
         assert_eq!(control.resuming, model.resuming, "a resume is taken");
         assert_eq!(
             (control.forward, control.start, control.largest_at_restart),
@@ -279,18 +284,22 @@ impl Driver {
         end: u64,
         largest: Option<moqt::object::Location>,
     ) {
-        let requested = self.consumer.delivery_control().requested(
+        let requested = self.consumer().delivery_control().requested(
             PRIORITY,
             forward,
             Some(filter_to(start, end)),
             largest,
         );
-        self.consumer.update_delivery(|_| {
+        self.consumer().update_delivery(|_| {
             Some(DeliveryUpdate {
                 requested,
                 told_largest: None,
             })
         });
+    }
+
+    fn consumer(&mut self) -> &mut Consumer {
+        self.consumer.as_mut().expect("the control channel is open")
     }
 
     async fn wake(&mut self, wake: SchedulerWake) {
