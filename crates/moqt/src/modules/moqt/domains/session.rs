@@ -169,7 +169,8 @@ impl Session {
     /// side closed it; a connection a GOAWAY or a reconnect replaced does not
     /// count.
     /// Consumes no session events, so it can be awaited beside
-    /// `receive_event()`.
+    /// `receive_event()`. Pending for as long as the runtime the connection was
+    /// made on does not run.
     pub async fn closed(&self) -> TransportClose {
         let Some(closed) = &self.closed else {
             return self.inner.connection().transport.closed().await;
@@ -559,17 +560,27 @@ mod tests {
         }
     }
 
+    async fn sessions_over(
+        name: &str,
+        scheme: &str,
+        path: &str,
+        version: Version,
+    ) -> (Session, Session) {
+        let (port, accept) = spawn_server(name, version);
+        let endpoint = client_with_config(insecure_client_config(), version);
+        let url = format!("{scheme}://127.0.0.1:{port}{path}");
+        connect_sessions_from(&endpoint, &url, accept)
+            .await
+            .unwrap()
+    }
+
     /// Closes for a violation from one task while another drops the session on
     /// the event, which must not replace the code with NO_ERROR.
     async fn assert_drop_on_violation_keeps_the_code(scheme: &str, path: &str) {
         for version in DRAFTS {
             // Arrange
-            let (port, accept) = spawn_server("session-violation-drop", version);
-            let endpoint = client_with_config(insecure_client_config(), version);
-            let url = format!("{scheme}://127.0.0.1:{port}{path}");
-            let (client, server) = connect_sessions_from(&endpoint, &url, accept)
-                .await
-                .unwrap();
+            let (client, server) =
+                sessions_over("session-violation-drop", scheme, path, version).await;
             let connection = server.inner.connection();
             let application = tokio::spawn(async move {
                 let event = server.receive_event().await;
@@ -626,12 +637,7 @@ mod tests {
     }
 
     async fn webtransport_sessions(name: &str, version: Version) -> (Session, Session) {
-        let (port, accept) = spawn_server(name, version);
-        let endpoint = client_with_config(insecure_client_config(), version);
-        let url = format!("https://127.0.0.1:{port}/moq");
-        connect_sessions_from(&endpoint, &url, accept)
-            .await
-            .unwrap()
+        sessions_over(name, "https", "/moq", version).await
     }
 
     // One runtime thread, so that the peer handles the close in the same order
