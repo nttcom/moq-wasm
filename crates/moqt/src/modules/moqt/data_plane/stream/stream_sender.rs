@@ -1,4 +1,10 @@
-use std::{sync::Arc, task::Poll};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    task::Poll,
+};
 
 use crate::modules::{
     executor,
@@ -14,6 +20,8 @@ pub struct StreamSender {
     unacknowledged: Option<UnacknowledgedStreams>,
     /// Set by `reset`, which ends the send in progress to take the stream.
     reset_requested: watch::Sender<bool>,
+    /// The bytes `send` has handed to the transport.
+    written: AtomicU64,
 }
 
 impl StreamSender {
@@ -25,6 +33,7 @@ impl StreamSender {
             send_stream: Arc::new(tokio::sync::Mutex::new(send_stream)),
             unacknowledged: None,
             reset_requested: watch::Sender::new(false),
+            written: AtomicU64::new(0),
         }
     }
 
@@ -58,7 +67,14 @@ impl StreamSender {
 
     pub async fn send(&self, bytes: &BytesMut) -> Result<(), TransportSendError> {
         let mut stream = self.send_stream.lock().await;
-        send_unless_reset(&mut stream, bytes, self.reset_requested.subscribe()).await
+        send_unless_reset(&mut stream, bytes, self.reset_requested.subscribe()).await?;
+        self.written
+            .fetch_add(bytes.len() as u64, Ordering::Relaxed);
+        Ok(())
+    }
+
+    pub(crate) fn written(&self) -> u64 {
+        self.written.load(Ordering::Relaxed)
     }
 
     pub async fn set_priority(&self, priority: i32) -> Result<(), TransportSendError> {

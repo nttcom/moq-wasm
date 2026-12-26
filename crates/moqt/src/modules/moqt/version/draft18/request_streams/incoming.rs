@@ -58,6 +58,7 @@ use crate::{
             },
             domains::connection::Connection,
             version::{
+                draft18::served_fill::FillDefaults,
                 draft18::{
                     RequestEnd, RequestStream, RequestStreamKind, Scope, abandon, cancelled,
                     message_stream::MessageReceiver,
@@ -80,6 +81,7 @@ const DUPLICATE_SUBSCRIPTION_WAIT: Duration = Duration::from_secs(1);
 struct Subscribed {
     baseline: SubscribeUpdate,
     range_filters: RangeFilters,
+    fill_defaults: FillDefaults,
 }
 
 pub(super) struct IncomingRequestTask;
@@ -182,6 +184,11 @@ impl IncomingRequestTask {
                 }
                 Next::UpdateAnswer(DueUpdate::Refusal(code, reason)) => {
                     let serves = kind == RequestStreamKind::Subscribe;
+                    // Claimed first: aborting the fills wakes a waiting PUBLISH_DONE.
+                    if serves && !context.channel().claim_publish_done(request_id) {
+                        return;
+                    }
+                    context.channel().abort_fills(request_id).await;
                     refuse_update(context.revision(), &sender, serves, code, reason).await;
                     Self::peer_ended(&context, request_id, kind, StreamEnd::Complete).await;
                     return;
@@ -323,7 +330,7 @@ impl IncomingRequestTask {
     ) -> Option<(RequestId, RequestStream, Option<Subscribed>)> {
         let channel = scope.channel();
         let request_id = match &message {
-            Message::Subscribe(m) | Message::TrackStatus(m) => m.request_id,
+            Message::Subscribe(m, _) | Message::TrackStatus(m) => m.request_id,
             Message::Fetch(m) => m.request_id,
             Message::Publish { publish, .. } => publish.request_id,
             Message::PublishNamespace(m) => m.request_id,
@@ -347,7 +354,13 @@ impl IncomingRequestTask {
             return None;
         }
         let requested_ranges = match &message {
-            Message::Subscribe(subscribe) => subscribe.range_filters.range_count(),
+            Message::Subscribe(subscribe, fill) => {
+                let filters = &subscribe.range_filters;
+                let filled = fill.as_ref().map(|fill| fill.range_filters(filters));
+                filters
+                    .range_count()
+                    .max(filled.map_or(0, |filters| filters.range_count()))
+            }
             Message::Fetch(fetch) => fetch.range_filters.range_count(),
             Message::SubscribeTracks { range_filters, .. } => range_filters.range_count(),
             _ => 0,
@@ -363,7 +376,7 @@ impl IncomingRequestTask {
             return None;
         }
         let subscription = match &message {
-            Message::Subscribe(subscribe) => {
+            Message::Subscribe(subscribe, _) => {
                 Some((SubscriptionRequest::Subscribe, subscribe.full_track_name()))
             }
             Message::Publish { publish, .. } => {
@@ -437,7 +450,11 @@ impl IncomingRequestTask {
         };
         let mut subscribed = None;
         let (kind, event) = match message {
-            Message::Subscribe(subscribe) => {
+            Message::Subscribe(subscribe, fill_request) => {
+                let defaults = FillDefaults {
+                    filter: subscribe.filter_type,
+                    group_order: subscribe.group_order,
+                };
                 subscribed = Some(Subscribed {
                     baseline: update_baseline(
                         subscribe.request_id,
@@ -447,14 +464,29 @@ impl IncomingRequestTask {
                         subscribe.delivery_timeout,
                     ),
                     range_filters: subscribe.range_filters.clone(),
+                    fill_defaults: defaults,
+                });
+                // §3.4.1: a paused subscription opens no fill. The first one
+                // of a subscription is always admitted.
+                let fill = fill_request.filter(|_| subscribe.forward).and_then(|fill| {
+                    let claim = channel.admit_fill(request_id, request_id)?;
+                    Some(defaults.pending(
+                        *fill,
+                        subscribe.subscriber_priority,
+                        &subscribe.range_filters,
+                        claim,
+                    ))
                 });
                 (
                     RequestStreamKind::Subscribe,
-                    SessionEvent::Subscribe(SubscribeHandler::new(
-                        scope.session.clone(),
-                        scope.connection.clone(),
-                        subscribe,
-                    )),
+                    SessionEvent::Subscribe(
+                        SubscribeHandler::new(
+                            scope.session.clone(),
+                            scope.connection.clone(),
+                            subscribe,
+                        )
+                        .with_fill(fill),
+                    ),
                 )
             }
             Message::TrackStatus(track_status) => (
@@ -647,7 +679,16 @@ impl IncomingRequestTask {
                     update.parameters,
                 );
                 applied.range_filters = update.range_filters;
-                FollowUp::AnswerUpdate(emit_update(scope, applied, filter))
+                match scope.channel().admit_update_fill(
+                    &mut subscribed.fill_defaults,
+                    &applied,
+                    filter,
+                    update.fill,
+                    &subscribed.range_filters,
+                ) {
+                    Ok(fill) => FollowUp::AnswerUpdate(emit_update(scope, applied, filter, fill)),
+                    Err((code, reason)) => FollowUp::RefuseUpdate(code, reason),
+                }
             }
             (
                 RequestStreamKind::SubscribeNamespace(prefix)
@@ -889,7 +930,8 @@ async fn finish_incoming(scope: &Scope, request_id: RequestId, end: StreamEnd) -
     if let Err(error) = ended {
         tracing::debug!(%error, "could not end the stream of a request the peer ended");
     }
-    true
+    // The application ended an `ending` subscription itself.
+    !stream.ending
 }
 
 #[cfg(test)]
