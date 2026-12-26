@@ -646,7 +646,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "draft-18: no resubscribe after the hand-over; docs/todos/high"]
     async fn an_announcement_while_following_takes_over_only_after_the_followed_publisher_leaves() {
         for version in DRAFTS {
             // Arrange
