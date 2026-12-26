@@ -137,6 +137,8 @@ recorder:
   searchRetentionDays: 30
   # Rooms recorded at once.
   maxRunning: 4
+  # Of those, rooms of one app; half of `maxRunning`, rounded up, when unset.
+  # maxRunningPerApp: 2
   serviceAccount:
     annotations: {}
   service:
@@ -197,6 +199,7 @@ bots:
   #     graceSeconds: 30
   #     maxSeconds: 3600
   #     maxRunning: 4
+  #     maxRunningPerApp: 2 # of `maxRunning`, for one app; half, rounded up, when unset
   #     env: {}
   #     envFromSecret: ""   # Secret whose keys become environment variables
   #     # `options` (allowed values per option) or `choices` (selectable option

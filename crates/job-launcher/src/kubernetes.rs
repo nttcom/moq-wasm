@@ -113,7 +113,11 @@ pub(crate) fn job_manifest(
         .pointer_mut("/spec/template/spec/containers/0")
         .and_then(Value::as_object_mut)
         .context("the Job manifest has no container")?;
-    list(container, "args")?.extend(args.into_iter().map(Value::String));
+    // Kubernetes expands $(NAME) in args from the container's environment; $$ is its escape.
+    list(container, "args")?.extend(
+        args.into_iter()
+            .map(|arg| Value::String(arg.replace('$', "$$"))),
+    );
     if secret {
         list(container, "envFrom")?.push(json!({ "secretRef": { "name": job_name } }));
     }
@@ -361,6 +365,41 @@ RcNGP/3tB+ZWJw/7d6zhDEx/PkjzN9Q4JyUgfut1
         assert_eq!(
             last.path,
             "/apis/batch/v1/namespaces/bots/jobs/bot-recorder-0d90e0a9?propagationPolicy=Background"
+        );
+    }
+
+    #[test]
+    fn launch_arguments_escape_dollar_signs() {
+        // Arrange
+        let mut template = template();
+        template["spec"]["template"]["spec"]["containers"][0]["args"] =
+            json!(["bot", "$(POD_NAME)"]);
+
+        // Act
+        let job = job_manifest(
+            &template,
+            "0d90e0a9",
+            vec![
+                "--options".to_string(),
+                r#"{"stt":"$(GOOGLE_API_KEY)"}"#.to_string(),
+                "$".to_string(),
+                "$$".to_string(),
+            ],
+            false,
+        )
+        .unwrap();
+
+        // Assert: the template's arguments keep Kubernetes expansion; the launch's arguments do not
+        assert_eq!(
+            job["spec"]["template"]["spec"]["containers"][0]["args"],
+            json!([
+                "bot",
+                "$(POD_NAME)",
+                "--options",
+                r#"{"stt":"$$(GOOGLE_API_KEY)"}"#,
+                "$$",
+                "$$$$",
+            ])
         );
     }
 

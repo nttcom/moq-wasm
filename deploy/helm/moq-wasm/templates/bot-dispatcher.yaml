@@ -6,6 +6,9 @@
 {{- $args := concat (list "bot" "--recorder-url" (printf "http://%s-recorder:8097" .Release.Name)) (include "moq-wasm.recorder.args" . | fromYamlArray) (list "--output-dir" "/tmp/recordings") }}
 {{- $job := include "moq-wasm.job" (dict "root" . "type" "recorder" "image" (include "moq-wasm.image" (dict "root" . "name" "recorder")) "serviceAccountName" (printf "%s-bot-recorder" .Release.Name) "maxSeconds" 7200 "resources" (.Values.recorder.bot | default dict).resources "volumes" (include "moq-wasm.recorder.volumes" . | fromYamlArray) "volumeMounts" (include "moq-wasm.recorder.volumeMounts" . | fromYamlArray) "securityContext" (include "moq-wasm.recorder.securityContext" . | fromYaml)) | fromYaml }}
 {{- $_ := set $types "recorder" (dict "launcher" (dict "kind" "kubernetes" "job" $job) "args" $args "grace_seconds" 300 "max_seconds" 7200 "max_running" .Values.recorder.maxRunning "options" (dict "layout" (list "combined" "per-track") "composite" (list true false) "format" (list "mp4" "moq") "transcribe" (list "cohere-transcribe-2") "transcribe_language" (list "ja" "en"))) }}
+{{- if hasKey .Values.recorder "maxRunningPerApp" }}
+{{- $_ := set $types.recorder "max_running_per_app" .Values.recorder.maxRunningPerApp }}
+{{- end }}
 {{- end }}
 {{- range $type, $bot := .Values.bots.types }}
 {{- $maxSeconds := required (printf "bots.types.%s.maxSeconds is required" $type) $bot.maxSeconds }}
@@ -15,6 +18,9 @@
 {{- $launcher = dict "kind" "kubernetes" "job" $job }}
 {{- end }}
 {{- $entry := dict "launcher" $launcher "args" ($bot.args | default list) "grace_seconds" (required (printf "bots.types.%s.graceSeconds is required" $type) $bot.graceSeconds) "max_seconds" $maxSeconds "max_running" (required (printf "bots.types.%s.maxRunning is required" $type) $bot.maxRunning) }}
+{{- if hasKey $bot "maxRunningPerApp" }}
+{{- $_ := set $entry "max_running_per_app" $bot.maxRunningPerApp }}
+{{- end }}
 {{- if hasKey $bot "options" }}
 {{- $_ := set $entry "options" $bot.options }}
 {{- end }}
