@@ -66,10 +66,6 @@ pub enum RequestFailure {
     /// open.
     #[error("the other kind of request holds the track in this role")]
     DuplicateSubscription,
-    /// A Joining FETCH on a draft-23 session, which has none; nothing was
-    /// sent.
-    #[error("draft-23 has no Joining FETCH")]
-    JoiningFetchUnsupported,
     /// The Range Filters ask for more ranges than the peer's
     /// MAX_FILTER_RANGES (draft-23 §9.1.6); nothing was sent. `peer_limit` is
     /// 0 when the peer allows none, always so before draft-23.

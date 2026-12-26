@@ -10,7 +10,10 @@ use crate::{
             handler::update_answer::{self, SlotOutcome, UpdateAnswerSlot},
         },
         domains::{connection::Connection, session_context::SessionContext},
-        version::Version,
+        version::{
+            Version,
+            draft18::served_fill::{Fill, PendingFill},
+        },
     },
     object::Location,
 };
@@ -45,6 +48,8 @@ pub struct SubscribeUpdateHandler {
     delivery_timeout: Option<u64>,
     new_group_request: Option<u64>,
     range_filters: RangeFilterUpdate,
+    /// Boxed to keep `SessionEvent` small.
+    fill: Option<Box<PendingFill>>,
 }
 
 impl SubscribeUpdateHandler {
@@ -99,11 +104,25 @@ impl SubscribeUpdateHandler {
             delivery_timeout: subscribe_update.delivery_timeout,
             new_group_request: subscribe_update.new_group_request,
             range_filters: subscribe_update.range_filters,
+            fill: None,
         }
     }
 
     pub fn request_id(&self) -> u64 {
         self.request_id
+    }
+
+    pub(crate) fn with_fill(self, fill: Option<PendingFill>) -> Self {
+        Self {
+            fill: fill.map(Box::new),
+            ..self
+        }
+    }
+
+    /// The fill the update's FILL_PARAMETERS ask for, as
+    /// `SubscribeHandler::fill`. Its Request ID is the update's.
+    pub fn fill(&self, largest: Option<Location>) -> Option<Fill> {
+        self.fill.as_ref()?.resolve(self.request_id, largest)
     }
 
     #[cfg(test)]

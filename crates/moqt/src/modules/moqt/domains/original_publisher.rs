@@ -10,6 +10,7 @@ use futures::future::join_all;
 use tokio::sync::{Mutex, MutexGuard, Notify, mpsc, watch};
 
 use crate::modules::moqt::control_plane::error_codes::RequestErrorCode;
+use crate::modules::moqt::domains::session_context::SessionContext;
 use crate::modules::moqt::names::{TrackName, TrackNamespace};
 use crate::modules::moqt::version::Version;
 
@@ -17,8 +18,8 @@ use crate::{
     Publisher, RequestFailure, Session, SessionEvent, Subscription, TrackProperties, TrackWriter,
     TransportSendError,
     fetch::{
-        FetchCancelHandler, FetchHandler, FetchParams, JoinPoint, JoiningFetchError, JoiningStart,
-        resolve_joining_fetch,
+        FetchCancelHandler, FetchHandler, FetchParams, Fill, JoinPoint, JoiningFetchError,
+        JoiningStart, resolve_joining_fetch,
     },
     modules::{
         executor,
@@ -50,7 +51,7 @@ pub use object_cache::Retention;
 pub use object_numbering::{GroupBoundary, Placement};
 
 use cache_expiry_task::CacheExpiryTask;
-use fetch_serve_task::FetchServeTask;
+use fetch_serve_task::{FetchServeTask, Response};
 use new_group_requests::NewGroupRequests;
 use object_cache::{CachedObject, FetchRange, ObjectCache};
 use object_numbering::ObjectNumbering;
@@ -952,6 +953,9 @@ impl OriginalPublisher {
         {
             *joined = largest;
         }
+        if let Some(fill) = handler.fill(largest) {
+            self.serve_fill(&mut state, &key, &handler.session_context, fill);
+        }
     }
 
     /// Serves the SUBSCRIBE on the session it arrived on. Returns the handler
@@ -1012,6 +1016,10 @@ impl OriginalPublisher {
             track_alias,
             "SUBSCRIBE accepted"
         );
+        if let Some(fill) = handler.fill(largest) {
+            let key = (handler.track_namespace.clone(), handler.track_name.clone());
+            self.serve_fill(&mut state, &key, &handler.session_context, fill);
+        }
         Ok(None)
     }
 
@@ -1155,12 +1163,17 @@ impl OriginalPublisher {
                     "FETCH served from the origin cache"
                 );
                 let request_key = (handler.session_context.id, handler.request_id);
+                let response = Response {
+                    session: handler.session_context.clone(),
+                    request_id: handler.request_id,
+                    group_order: handler.group_order,
+                    fetch: Some((handler, end_location)),
+                };
                 let task = FetchServeTask::run(
                     Arc::downgrade(&self.state),
                     request_key,
-                    handler,
-                    objects,
-                    end_location,
+                    response,
+                    Some(objects),
                 );
                 state.fetches.insert(request_key, task);
                 return Ok(());
@@ -1169,6 +1182,42 @@ impl OriginalPublisher {
         drop(state);
         handler.error(code, reason.to_string()).await?;
         Ok(())
+    }
+
+    /// Serves a fill fetch stream (draft-23 §3.4) from the track's cache, as
+    /// the FETCH of its range.
+    fn serve_fill(
+        &self,
+        state: &mut OriginState,
+        key: &TrackKey,
+        session: &Arc<SessionContext>,
+        fill: Fill,
+    ) {
+        let range = state.tracks.get_mut(key).map(|track| {
+            track
+                .cache
+                .resolve(fill.start_location, fill.end_location, executor::now())
+        });
+        let objects = match range {
+            Some(FetchRange::Serve { objects, .. }) => Some(objects),
+            _ => None,
+        };
+        tracing::info!(
+            request_id = fill.request_id,
+            track_namespace = %key.0,
+            track_name = %key.1,
+            object_count = objects.as_ref().map_or(0, Vec::len),
+            "fill served from the origin cache"
+        );
+        let request_key = (session.id, fill.request_id);
+        let response = Response {
+            session: session.clone(),
+            request_id: fill.request_id,
+            group_order: fill.group_order,
+            fetch: None,
+        };
+        let task = FetchServeTask::run(Arc::downgrade(&self.state), request_key, response, objects);
+        state.fetches.insert(request_key, task);
     }
 
     pub(crate) async fn cancel_fetch(&self, handler: &FetchCancelHandler) {
@@ -2307,6 +2356,80 @@ mod tests {
             (received.group_id, received.payload),
             (FIRST_GROUP_ID + 1, Bytes::from_static(b"b"))
         );
+    }
+
+    #[tokio::test]
+    async fn the_current_group_is_joined_without_a_gap_or_an_overlap() {
+        for version in DRAFTS {
+            // Arrange: group 0 is open with two objects, and the publisher
+            // writes a third between the SUBSCRIBE_OK and the FETCH it serves
+            let peers = origin_with_track(
+                "origin-current-group",
+                Retention::For(Duration::from_secs(60)),
+                version,
+            )
+            .await;
+            for (boundary, payload) in [(GroupBoundary::Next, b"0"), (GroupBoundary::Within, b"1")]
+            {
+                peers
+                    .origin
+                    .write(&NAMESPACE, &TRACK, plain(boundary, payload))
+                    .await
+                    .unwrap();
+            }
+            let mut subscriber = peers.server.subscriber();
+
+            // Act
+            let (joined, ()) = within(async {
+                tokio::join!(
+                    subscriber.subscribe_current_group(
+                        NAMESPACE.clone(),
+                        TRACK.clone(),
+                        SubscribeOption::default(),
+                    ),
+                    async {
+                        let SessionEvent::Subscribe(handler) = next_event(&peers.client).await
+                        else {
+                            panic!("expected SUBSCRIBE");
+                        };
+                        peers.origin.accept_subscribe(handler).await.unwrap();
+                        peers
+                            .origin
+                            .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Within, b"2"))
+                            .await
+                            .unwrap();
+                    }
+                )
+            })
+            .await;
+            let (_subscription, mut reader) = joined.unwrap();
+            let SessionEvent::Fetch(handler) = next_event(&peers.client).await else {
+                panic!("expected FETCH");
+            };
+            peers.origin.serve_fetch(handler).await.unwrap();
+            peers
+                .origin
+                .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"next"))
+                .await
+                .unwrap();
+            let mut read = Vec::new();
+            while read.last() != Some(&(FIRST_GROUP_ID + 1, 0)) {
+                let object = within(reader.next_object()).await.unwrap().unwrap();
+                read.push((object.group_id, object.object_id));
+            }
+
+            // Assert
+            assert_eq!(
+                read,
+                [
+                    (FIRST_GROUP_ID, 0),
+                    (FIRST_GROUP_ID, 1),
+                    (FIRST_GROUP_ID, 2),
+                    (FIRST_GROUP_ID + 1, 0)
+                ],
+                "{version:?}"
+            );
+        }
     }
 
     #[tokio::test]
