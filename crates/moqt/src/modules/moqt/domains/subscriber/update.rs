@@ -17,9 +17,10 @@ use crate::{
     subscribe::FilterType,
 };
 
-use std::sync::{Arc, Weak};
-
-use futures::FutureExt;
+use std::{
+    sync::{Arc, Weak},
+    time::Duration,
+};
 
 use super::Subscriber;
 
@@ -255,6 +256,9 @@ impl Subscriber {
     }
 }
 
+/// How long a failed answer waits to be told that its connection closed.
+const CUT_OFF_CLOSE_WAIT: Duration = Duration::from_millis(100);
+
 /// One update as written to the connections of its subscription. The first
 /// write, to the current connection, alone decides it.
 struct SentUpdate {
@@ -309,9 +313,12 @@ impl SentUpdate {
             Err(error) => error,
         };
         // A closed connection fails its updates before the session has moved.
-        let closed = connection
-            .upgrade()
-            .is_none_or(|connection| connection.transport.closed().now_or_never().is_some());
+        // The connection is held for this wait alone: its answer has already
+        // failed, so holding it keeps none waiting.
+        let closed = match connection.upgrade() {
+            Some(connection) => connection.closed_within(CUT_OFF_CLOSE_WAIT).await.is_some(),
+            None => true,
+        };
         if closed {
             SessionContext::moved_past_unheld(&self.session, generation).await;
         }
