@@ -601,18 +601,63 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_subscription_the_relay_ends_cancels_its_running_fill() {
+    async fn a_subscription_the_relay_ends_keeps_its_running_fill() {
         // Arrange
         let (workers, upstream, _subscriber) = running_fill().await;
 
-        // Act
+        // Act: the clock is paused, so the sleep lets every task run
         workers.repo.lock().await.send_event(
             2,
             SessionEvent::DownstreamSubscriptionEnded { request_id: 0 },
         );
+        tokio::time::sleep(Duration::from_secs(1)).await;
 
-        // Assert
-        fetch_cancelled(&upstream).await;
+        // Assert: draft-23 §3.4.1 resets fills only of a cancelled subscription
+        let cancelled = upstream.fetch_cancelled_request_ids.lock().unwrap();
+        assert!(cancelled.is_empty(), "{cancelled:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn refusing_a_fill_does_not_wait_for_stream_credit_on_the_session_worker() {
+        // Arrange: the viewer gives no stream, and the track is refused
+        let workers = RunningSessionWorkers::start();
+        let subscriber = workers.register_session(2).await;
+        workers.wait_for_live_workers(1).await;
+        let gate = subscriber.hold_fetch_senders();
+        let track_key = TrackKey::new(ns("ns"), "track");
+        workers
+            .cache_store
+            .get_or_create(&track_key)
+            .mark_malformed();
+        let fill = moqt::fetch::Fill {
+            request_id: 0,
+            start_location: location(0, 0),
+            end_location: location(1, 0),
+            subscriber_priority: 128,
+            group_order: moqt::object::GroupOrder::Ascending,
+            fill_timeout: None,
+            range_filters: Default::default(),
+        };
+        workers
+            .repo
+            .lock()
+            .await
+            .send_event(2, SessionEvent::FillRequested { track_key, fill });
+        wait_until(|| !subscriber.fetch_senders_opened().is_empty())
+            .await
+            .expect("the refused fill's stream");
+
+        // Act
+        subscriber.send_event(MoqtSessionEvent::Disconnected());
+
+        // Assert: the session leaves, and the wait for the stream ends with it
+        workers
+            .session_leaves(2)
+            .await
+            .expect("the session worker must not be blocked");
+        wait_until(|| Arc::strong_count(&gate) == 2)
+            .await
+            .expect("the wait for stream credit should be dropped");
     }
 
     #[tokio::test(start_paused = true)]

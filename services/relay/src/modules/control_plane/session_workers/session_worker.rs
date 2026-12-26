@@ -347,7 +347,8 @@ impl SessionWorker {
                     request_id,
                 );
                 link_span(&event_span, &self.session_span);
-                self.running_fetches.cancel_fills_of(request_id);
+                // The fills go on: draft-23 §3.4.1 resets them only when the
+                // subscription is cancelled.
                 Unsubscribe {}
                     .handle(&self.ctx, session_id, request_id, None)
                     .instrument(event_span)
