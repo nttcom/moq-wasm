@@ -378,10 +378,7 @@ module namespace_announcements {
   pure def without(bySub: str -> Set[Publication], q: Publication): str -> Set[Publication] =
     SUBSCRIBERS.mapBy(x => bySub.get(x).exclude(Set(q)))
 
-  action announce(p: str): bool = all {
-    s.pubTasks.get(p).phase == PIdle,
-    nondet n = oneOf(NAMESPACES)
-    nondet k = oneOf(SLOTS)
+  action announceAt(p: str, n: str, k: int): bool =
     val mine = { pub: p, ns: n, slot: k }
     all {
       not(s.pubs.contains(mine)),
@@ -394,7 +391,13 @@ module namespace_announcements {
         refusedSeen: without(s.refusedSeen, mine),
       }
       s' = setPub(added, p, { ...idlePub, phase: PRouting, ns: n, slot: k }),
-    },
+    }
+
+  action announce(p: str): bool = all {
+    s.pubTasks.get(p).phase == PIdle,
+    nondet n = oneOf(NAMESPACES)
+    nondet k = oneOf(SLOTS)
+    announceAt(p, n, k),
   }
 
   // The route registered, PUBLISH_NAMESPACE_OK, then `notify_to_subscribers`
@@ -530,15 +533,19 @@ module namespace_announcements {
     val t = st.subTasks.get(x)
     if (t.phase == SOffering and t.todo == Set()) setSub(st, x, idleSub) else st
 
-  action subscribeNamespace(x: str): bool = all {
+  action subscribeTo(x: str, f: str): bool = all {
     s.subTasks.get(x).phase == SIdle,
     s.moqt.get(x).state == MNone,
-    nondet f = oneOf(PREFIXES)
     s' = setSub({
       ...s,
       moqt: s.moqt.set(x, { state: MHeld, prefix: f, held: Set(), told: Set() }),
       subs: s.subs.union(Set({ sub: x, prefix: f })),
     }, x, { ...idleSub, phase: SRouting, prefix: f }),
+  }
+
+  action subscribeNamespace(x: str): bool = all {
+    nondet f = oneOf(PREFIXES)
+    subscribeTo(x, f),
   }
 
   // The route registered, SUBSCRIBE_NAMESPACE_OK (moqt sends the held
@@ -684,24 +691,40 @@ module namespace_announcements {
     },
   }
 
-  // The announcement a refusal or cancellation left to make.
+  // The announcement a refusal or cancellation left to make, decided only
+  // while a subscription of the session covers the namespace
+  // (`AnnouncementKind::PublishedAfterDecline`). Only draft-14 refuses, and it
+  // sends the PUBLISH_NAMESPACE also when the client has unsubscribed and the
+  // relay has not handled that yet.
   action offerAgain(x: str): bool = all {
     s.again.get(x) != Set(),
     val n = first(s.again.get(x))
     val taken = { ...s, again: s.again.set(x, s.again.get(x).exclude(Set(n))) }
-    val r = if (published(s, n)) record(taken, x, n, Announcement) else { st: taken, sent: false }
-    s' = if (r.sent) deliver(r.st, x, n, Announcement) else r.st,
+    val wanted = published(s, n) and subscribersOf(s, n).contains(x)
+    val r = if (wanted) record(taken, x, n, Announcement) else { st: taken, sent: false }
+    val crossed = wanted and s.moqt.get(x).state == MNone
+      and not(s.rec.get(x).contains(n)) and not(refusedBy(s, x, n))
+    val recorded = recordSent(taken, x, n)
+    s' =
+      if (crossed)
+        { ...recorded,
+          stray: recorded.stray.set(x, recorded.stray.get(x).union(Set(n))),
+          reoffered: reofferedBy(taken, x, n),
+        }
+      else if (r.sent) deliver(r.st, x, n, Announcement)
+      else r.st,
   }
 
   // The subscriber refuses a forwarded PUBLISH_NAMESPACE with
   // PUBLISH_NAMESPACE_ERROR (draft-14 §9.25).
+  action refuse(x: str, n: str): bool = all {
+    toldTo(s, x).contains(n) and s.rec.get(x).contains(n),
+    s' = decline(s, x, n),
+  }
+
   action refuseNamespace(x: str): bool = all {
     nondet n = oneOf(NAMESPACES)
-    val accepted = toldTo(s, x).contains(n) and s.rec.get(x).contains(n)
-    all {
-      accepted,
-      s' = decline(s, x, n),
-    },
+    refuse(x, n),
   }
 
   // The subscriber cancels an accepted PUBLISH_NAMESPACE with
@@ -812,4 +835,63 @@ module relay_namespace_announcements {
     UNDER = Set(("a", "a/b"), ("a", "a/c"), ("a/b", "a/b")),
     ORDER = ["x1", "x2", "a/b", "a/c"],
   ).*
+}
+
+// The orders around a refusal, scripted: `test.sh` runs them.
+module relay_namespace_announcements_refusals {
+  import namespace_announcements(
+    PUBLISHERS = Set("p1", "p2"),
+    SUBSCRIBERS = Set("x1", "x2"),
+    NAMESPACES = Set("a/b", "a/c"),
+    PREFIXES = Set("a", "a/b"),
+    UNDER = Set(("a", "a/b"), ("a", "a/c"), ("a/b", "a/b")),
+    ORDER = ["x1", "x2", "a/b", "a/c"],
+  ).*
+
+  // x1 subscribes to `a` and p1 publishes a/b, which the loop has yet to tell.
+  run publishedToASubscriber =
+    init
+      .then(subscribeTo("x1", "a"))
+      .then(subscribeRouted("x1"))
+      .then(announceAt("p1", "a/b", 0))
+      .then(publishRouted("p1"))
+
+  // The announcement crosses UNSUBSCRIBE_NAMESPACE, and its refusal arrives
+  // after the next subscription skipped it: that one is told.
+  run refuseThenResubscribeTest =
+    publishedToASubscriber
+      .then(unsubscribeNamespace("x1"))
+      .then(unsubscribeReleased("x1"))
+      .then(pubTellWithoutSubscription("p1"))
+      .then(subscribeTo("x1", "a"))
+      .then(subscribeRouted("x1"))
+      .then(offerRecord("x1"))
+      .then(refuse("x1", "a/b"))
+      .then(offerAgain("x1"))
+      .expect(toldTo(s, "x1") == Set("a/b"))
+
+  // p2 publishes a/b before x1's refusal arrives: x1 is told once more, and
+  // nothing after it refused that too.
+  run secondPublisherBeforeTheRefusalTest =
+    publishedToASubscriber
+      .then(pubTell("p1"))
+      .then(announceAt("p2", "a/b", 0))
+      .then(publishRouted("p2"))
+      .then(pubTell("p2"))
+      .then(refuse("x1", "a/b"))
+      .then(offerAgain("x1"))
+      .expect(toldTo(s, "x1") == Set("a/b"))
+      .then(refuse("x1", "a/b"))
+      .then(offerAgain("x1"))
+      .expect(toldTo(s, "x1") == Set())
+
+  // x1 refuses and unsubscribes before the next turn: nothing is sent.
+  run refuseThenUnsubscribeTest =
+    publishedToASubscriber
+      .then(pubTell("p1"))
+      .then(refuse("x1", "a/b"))
+      .then(unsubscribeNamespace("x1"))
+      .then(unsubscribeReleased("x1"))
+      .then(offerAgain("x1"))
+      .expect(toldTo(s, "x1") == Set() and s.rec.get("x1") == Set())
 }

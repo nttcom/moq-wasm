@@ -587,6 +587,16 @@ impl NamespaceState {
                 let announcement = self.record_announced(*session_id, track_namespace)?;
                 Ok(Delivery::SubscribedNamespace(announcement))
             }
+            AnnouncementKind::PublishedAfterDecline { subscriber_peer } => {
+                self.require(
+                    self.announces_to(subscriber_peer, track_namespace)
+                        && self
+                            .covering_subscription(*session_id, track_namespace)
+                            .is_some(),
+                )?;
+                let announcement = self.record_announced(*session_id, track_namespace)?;
+                Ok(Delivery::SubscribedNamespace(announcement))
+            }
             AnnouncementKind::StillPublishedBy { publisher } => {
                 self.require(self.session_publishes(track_namespace, publisher))?;
                 let announcement = self.record_announced(*session_id, track_namespace)?;
@@ -774,7 +784,7 @@ impl NamespaceState {
         covering.map(|covering| Announcement {
             session_id,
             track_namespace: track_namespace.clone(),
-            kind: AnnouncementKind::Published {
+            kind: AnnouncementKind::PublishedAfterDecline {
                 subscriber_peer: covering.peer,
             },
         })

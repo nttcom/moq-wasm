@@ -14,6 +14,10 @@ pub(crate) enum AnnouncementKind {
     Published {
         subscriber_peer: SessionPeer,
     },
+    /// After a refusal or cancellation: only while a subscription covers it.
+    PublishedAfterDecline {
+        subscriber_peer: SessionPeer,
+    },
     StillPublishedBy {
         publisher: SessionId,
     },

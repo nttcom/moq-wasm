@@ -160,6 +160,7 @@ enum Operation {
 #[derive(Clone, Copy, Debug)]
 enum Kind {
     Published,
+    PublishedAfterDecline,
     StillPublishedBy(SessionId),
     ToRelay,
     PublisherWithdrew(SessionId),
@@ -171,6 +172,7 @@ fn kind() -> impl Strategy<Value = Kind> {
     let session = || prop::sample::select(SESSIONS.to_vec());
     prop_oneof![
         Just(Kind::Published),
+        Just(Kind::PublishedAfterDecline),
         session().prop_map(Kind::StillPublishedBy),
         Just(Kind::ToRelay),
         session().prop_map(Kind::PublisherWithdrew),
@@ -490,6 +492,12 @@ impl Model {
                 let announcement = self.announce(session, track_namespace, wanted)?;
                 Ok(Delivery::SubscribedNamespace(announcement))
             }
+            Kind::PublishedAfterDecline => {
+                let wanted = self.announces_to(subscriber, track_namespace)
+                    && self.covering(session, track_namespace).is_some();
+                let announcement = self.announce(session, track_namespace, wanted)?;
+                Ok(Delivery::SubscribedNamespace(announcement))
+            }
             Kind::StillPublishedBy(publisher) => {
                 let wanted = self
                     .publishers(track_namespace)
@@ -661,7 +669,7 @@ impl Model {
                     next = covering.map(|_| Announcement {
                         session_id: *session,
                         track_namespace: ns(track_namespace),
-                        kind: AnnouncementKind::Published {
+                        kind: AnnouncementKind::PublishedAfterDecline {
                             subscriber_peer: peer_of(*session),
                         },
                     });
@@ -925,6 +933,9 @@ fn apply(state: &mut NamespaceState, operation: &Operation) -> Output {
             let subscriber_peer = peer_of(*session);
             let kind = match *kind {
                 Kind::Published => AnnouncementKind::Published { subscriber_peer },
+                Kind::PublishedAfterDecline => {
+                    AnnouncementKind::PublishedAfterDecline { subscriber_peer }
+                }
                 Kind::StillPublishedBy(publisher) => {
                     AnnouncementKind::StillPublishedBy { publisher }
                 }

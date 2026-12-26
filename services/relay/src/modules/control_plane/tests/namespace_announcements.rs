@@ -503,3 +503,42 @@ async fn a_cancel_announces_what_was_published_while_the_announcement_stood() {
     // Assert
     assert_eq!(announced.track_namespace, ns("APP/room/cam1"));
 }
+
+#[tokio::test]
+async fn a_refusal_followed_by_an_unsubscribe_announces_nothing() {
+    // Arrange: the watcher refuses the only publication
+    let relay = spawn_relay_with_verifier(app_token(Some(""), Some(""))).await;
+    let watcher = connect_draft14_client(&relay).await;
+    let publisher = connect_draft14_client(&relay).await;
+    subscribe_namespace(&watcher, "APP/room").await;
+    publish_namespace(&publisher, "APP/room/cam1").await;
+    let offered = next_announcement(&watcher).await;
+    relay.server.namespaces().steps.hold();
+    refuse_and_wait(&relay, offered).await;
+    wait_until_held(&relay, 1).await;
+
+    // Act: it unsubscribes before the relay takes the next turn
+    within(watcher.subscriber().unsubscribe_namespace(ns("APP/room")))
+        .await
+        .unwrap();
+    release_step(&relay, |step| matches!(step, NamespaceStep::Reconcile(_))).await;
+    release_step(&relay, |step| matches!(step, NamespaceStep::Deliver(_))).await;
+    // A later request of the watcher's is announced to: nothing came before it.
+    let subscribing = tokio::spawn(async move {
+        subscribe_namespace(&watcher, "APP/other").await;
+        watcher
+    });
+    release_step(&relay, |step| matches!(step, NamespaceStep::Reconcile(_))).await;
+    let watcher = subscribing.await.unwrap();
+    let publishing = tokio::spawn(async move {
+        publish_namespace(&publisher, "APP/other/cam2").await;
+        publisher
+    });
+    release_step(&relay, |step| matches!(step, NamespaceStep::Reconcile(_))).await;
+    release_step(&relay, |step| matches!(step, NamespaceStep::Deliver(_))).await;
+    let _publisher = publishing.await.unwrap();
+    let next = next_announcement(&watcher).await;
+
+    // Assert
+    assert_eq!(next.track_namespace, ns("APP/other/cam2"));
+}

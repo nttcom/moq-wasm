@@ -85,10 +85,9 @@ impl NamespaceRegistry {
             ..
         } = announcement;
         let _turn = self.announcing.lock(session_id).await;
-        let repository = sessions;
         let (publisher, delivery) = {
-            let sessions = sessions.lock().await;
-            let Some(publisher) = sessions.publisher(session_id) else {
+            let repository = sessions.lock().await;
+            let Some(publisher) = repository.publisher(session_id) else {
                 if announcement.kind.is_withdrawal() {
                     tracing::warn!(subscriber_session_id = %session_id, %track_namespace, "PUBLISH_NAMESPACE_DONE not forwarded: no publisher");
                 } else {
@@ -114,7 +113,7 @@ impl NamespaceRegistry {
                     Ok(Some(response)) => {
                         let _response_task = PublishNamespaceResponseTask::run(
                             self.clone(),
-                            repository.clone(),
+                            sessions.clone(),
                             session_id,
                             track_namespace,
                             announcement_id,
@@ -139,7 +138,7 @@ impl NamespaceRegistry {
                     Ok(response) => {
                         let _response_task = PublishNamespaceResponseTask::run(
                             self.clone(),
-                            repository.clone(),
+                            sessions.clone(),
                             session_id,
                             track_namespace,
                             announcement_id,
