@@ -57,6 +57,7 @@ use crate::modules::moqt::control_plane::{
 };
 use crate::modules::moqt::domains::fetch_range::{last_object, response_end_location};
 use crate::modules::moqt::names::{TrackName, TrackNamespace};
+use crate::modules::moqt::version::Version;
 
 pub(crate) const SETUP: u64 = 0x2F00;
 pub(crate) const GOAWAY: u64 = 0x10;
@@ -253,6 +254,9 @@ pub(crate) struct RequestUpdateMessage {
     pub(crate) parameters: Vec<Parameter>,
     pub(crate) range_filters: RangeFilterUpdate,
     pub(crate) fill: Option<Box<super::served_fill::FillRequest>>,
+    /// The draft-23 Parameter Types as sent, which the updated request must
+    /// take (§9.5). Empty on draft-18.
+    pub(crate) parameter_types: Vec<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -301,6 +305,7 @@ pub(crate) enum Message {
         request_id: u64,
         code: RequestErrorCode,
         reason: &'static str,
+        parameter_types: Vec<u64>,
     },
     RequestOk(RequestOkMessage),
     RequestError(RequestErrorMessage),
@@ -354,6 +359,7 @@ fn decode_payload(message_type: u64, buf: &mut Bytes) -> Result<Message, DecodeE
             parameters: get_parameters(revision, buf, REQUEST_UPDATE_PARAMETERS)?,
             range_filters: RangeFilterUpdate::default(),
             fill: None,
+            parameter_types: Vec::new(),
         }),
         PUBLISH => decode_publish(revision, buf, PUBLISH_PARAMETERS)?,
         PUBLISH_DONE => Message::PublishDone(PublishDoneMessage {
@@ -523,7 +529,16 @@ fn decode_setup(revision: Revision, buf: &mut Bytes) -> Result<SetupMessage, Dec
             (MAX_CONTROL_MESSAGE_SIZE_OPTION, VariantType::Odd(mut value))
                 if revision == Revision::Draft23 =>
             {
-                if get_vi64(&mut value).map_or(true, |size| size < u64::from(u16::MAX)) {
+                let size = match get_vi64(&mut value) {
+                    Ok(size) if value.is_empty() => size,
+                    _ => {
+                        return Err(DecodeError::violation(
+                            CloseCode::MalformedKeyValue,
+                            "MAX_CONTROL_MESSAGE_SIZE is not one integer",
+                        ));
+                    }
+                };
+                if size < u64::from(u16::MAX) {
                     return Err(DecodeError::violation(
                         CloseCode::InvalidField,
                         "MAX_CONTROL_MESSAGE_SIZE below 65535",
@@ -812,19 +827,23 @@ pub(crate) fn has_malformed_immutable_properties<'a>(
     })
 }
 
-pub(crate) fn has_mandatory_track_property(properties: &TrackProperties) -> bool {
-    mandatory_track_property(properties).is_some()
+pub(crate) fn has_mandatory_track_property(version: Version, properties: &TrackProperties) -> bool {
+    mandatory_track_property(version, properties).is_some()
 }
 
-/// The first Mandatory Track Property in `properties`. Greasing values
-/// (0x7f * N + 0x9D) are ignored like any unknown optional property.
-pub(crate) fn mandatory_track_property(properties: &TrackProperties) -> Option<u64> {
+/// The first Mandatory Track Property in `properties`. Draft-23 §3.7: grease
+/// values (0x7f * N + 0x9D) are not Mandatory Track Properties.
+pub(crate) fn mandatory_track_property(
+    version: Version,
+    properties: &TrackProperties,
+) -> Option<u64> {
     properties
         .searched()
         .iter()
         .map(|property| property.key)
         .find(|key| {
-            MANDATORY_TRACK_PROPERTIES.contains(key) && !(*key >= 0x9D && (*key - 0x9D) % 0x7F == 0)
+            let greased = version == Version::Draft23 && *key >= 0x9D && (*key - 0x9D) % 0x7F == 0;
+            MANDATORY_TRACK_PROPERTIES.contains(key) && !greased
         })
 }
 
@@ -2325,10 +2344,14 @@ mod tests {
         }];
 
         // Act / Assert
-        assert!(has_mandatory_track_property(&TrackProperties::from_pairs(
-            properties.to_vec()
-        )));
-        assert!(!has_mandatory_track_property(&TrackProperties::default()));
+        assert!(has_mandatory_track_property(
+            Version::Draft18,
+            &TrackProperties::from_pairs(properties.to_vec())
+        ));
+        assert!(!has_mandatory_track_property(
+            Version::Draft18,
+            &TrackProperties::default()
+        ));
     }
 
     #[test]
@@ -2548,9 +2571,10 @@ mod tests {
             ])])),
             9
         );
-        assert!(has_mandatory_track_property(&TrackProperties::from_pairs(
-            vec![immutable(&[varint_property(0x4000, 1)])]
-        )));
+        assert!(has_mandatory_track_property(
+            Version::Draft18,
+            &TrackProperties::from_pairs(vec![immutable(&[varint_property(0x4000, 1)])])
+        ));
     }
 
     fn application_properties() -> [KeyValuePair; 2] {
@@ -2695,10 +2719,9 @@ mod tests {
         use proptest::prelude::*;
 
         use super::super::{
-            DecodeError, MAX_URI_LENGTH, Message, RequestErrorMessage, RequestUpdateMessage,
-            decode_message, encode_fetch, encode_publish, encode_publish_done,
-            encode_range_filter_update, encode_redirect, encode_subscribe,
-            encode_subscribe_namespace, take_message,
+            DecodeError, MAX_URI_LENGTH, Message, RequestErrorMessage, decode_message,
+            encode_fetch, encode_publish, encode_publish_done, encode_range_filter_update,
+            encode_redirect, encode_subscribe, encode_subscribe_namespace, take_message,
         };
         use crate::modules::extensions::name_reader::MAX_REASON_PHRASE_LENGTH;
         use crate::modules::moqt::control_plane::control_messages::messages::parameters::{
@@ -2827,15 +2850,12 @@ mod tests {
                 );
 
                 // Assert
-                prop_assert_eq!(
-                    decoded,
-                    Ok(Message::RequestUpdate(RequestUpdateMessage {
-                        request_id,
-                        parameters: vec![],
-                        range_filters: update,
-                        fill: None,
-                    }))
-                );
+                let Ok(Message::RequestUpdate(decoded)) = decoded else {
+                    return Err(TestCaseError::fail(format!("decoded {decoded:?}")));
+                };
+                prop_assert_eq!(decoded.request_id, request_id);
+                prop_assert!(decoded.parameters.is_empty() && decoded.fill.is_none());
+                prop_assert_eq!(decoded.range_filters, update);
             }
 
             #[test]

@@ -211,12 +211,15 @@ struct Previous {
     live: Live,
     released: BoxFuture<()>,
     staying: Vec<LogicalId>,
+    /// Namespace subscriptions not sent again on the next connection.
+    dropped: Vec<LogicalId>,
 }
 
 struct Migrated {
     live: Live,
     released: BoxFuture<()>,
     staying: Vec<LogicalId>,
+    dropped: Vec<LogicalId>,
 }
 
 struct Move {
@@ -358,6 +361,7 @@ impl Router {
                                 live: std::mem::replace(&mut current, migrated.live),
                                 released: migrated.released,
                                 staying: migrated.staying,
+                                dropped: migrated.dropped,
                             };
                             self.unsubscribe_held(&moved_from.live.connection, ended.held_unsubscribes);
                             if moved_from.live.connection.closed_locally() {
@@ -462,15 +466,10 @@ impl Router {
                 request_id = request_id.get(),
                 "subscription the new connection did not accept ended with the previous one"
             );
-            forward(
-                &self.session,
-                SessionEvent::PublishDone(PublishDoneHandler::new(
-                    request_id.get(),
-                    PublishDoneCode::GoingAway,
-                    0,
-                    String::new(),
-                )),
-            );
+            forward(&self.session, ended_going_away(request_id));
+        }
+        for request_id in previous.dropped {
+            forward(&self.session, ended_going_away(request_id));
         }
         self.session.forget_previous(connection);
         report_ended_requests(&self.session, connection);
@@ -535,6 +534,16 @@ fn unsubscribed(
         session,
         SessionEvent::Unsubscribe(handler.with_request_id(request_id.get())),
     );
+}
+
+/// What the application gets for a subscription that does not survive a move.
+fn ended_going_away(request_id: LogicalId) -> SessionEvent {
+    SessionEvent::PublishDone(PublishDoneHandler::new(
+        request_id.get(),
+        PublishDoneCode::GoingAway,
+        0,
+        String::new(),
+    ))
 }
 
 fn report_ended_requests(session: &Arc<SessionContext>, connection: &Connection) {
@@ -746,13 +755,42 @@ async fn migrate(
             .await;
         let carried = migrating.get_mut().expect("carried requests poisoned");
         let moved_from = session.connection();
+        // A SUBSCRIBE_TRACKS whose Range Filters the new server does not take
+        // is not sent without them. Draft-14 sends none to begin with.
+        let dropped: Vec<LogicalId> = carried
+            .namespaces
+            .iter()
+            .filter(|(_, (_, _, option))| {
+                !option.range_filters.is_empty() && connection.control.version() != Version::Draft14
+            })
+            .filter_map(|(request_id, (namespace, _, option))| {
+                let error = connection
+                    .control
+                    .check_filter_ranges(option.range_filters.range_count())
+                    .err()?;
+                tracing::warn!(
+                    request_id = request_id.get(),
+                    track_namespace_prefix = %namespace,
+                    %error,
+                    "the new connection does not take the subscription's filters; it ends"
+                );
+                Some(*request_id)
+            })
+            .collect();
+        let resent = || {
+            carried
+                .namespaces
+                .iter()
+                .filter(|(request_id, _)| !dropped.contains(request_id))
+                .map(|(_, record)| record)
+        };
         // draft-23 lets subscriptions to a prefix overlap, so each distinct one
         // is sent again with its own option; before it, one request stands for
         // all of a namespace's.
         let namespace_subscriptions: Vec<_> = if connection.control.version() == Version::Draft23 {
             let mut distinct: Vec<(&TrackNamespace, NamespaceInterest, &SubscribeTracksOption)> =
                 Vec::new();
-            for (namespace, interest, option) in carried.namespaces.values() {
+            for (namespace, interest, option) in resent() {
                 let sent = distinct.iter().any(|(sent, sent_interest, sent_option)| {
                     *sent == namespace
                         && sent_interest == interest
@@ -766,7 +804,7 @@ async fn migrate(
         } else {
             let mut merged: BTreeMap<&TrackNamespace, (NamespaceInterest, &SubscribeTracksOption)> =
                 BTreeMap::new();
-            for (namespace, interest, option) in carried.namespaces.values() {
+            for (namespace, interest, option) in resent() {
                 merged
                     .entry(namespace)
                     .and_modify(|(carried, carried_option)| {
@@ -930,6 +968,9 @@ async fn migrate(
             .update_steps
             .before(UpdateStep::MigrateResubscribed)
             .await;
+        for request_id in &dropped {
+            carried.namespaces.remove(request_id);
+        }
         session.move_to(connection.clone());
         attempt.commit();
         drop(migrating);
@@ -957,10 +998,10 @@ async fn migrate(
             tokio::join!(moving, ending);
             session_for_release.unserved(&moved_from).await;
         });
-        Ok::<_, anyhow::Error>((staying, released))
+        Ok::<_, anyhow::Error>((staying, dropped, released))
     });
     let mut events_open = true;
-    let (staying, released) = loop {
+    let (staying, dropped, released) = loop {
         tokio::select! {
             result = &mut work => break result?,
             event = events.receiver.recv(), if events_open => match event {
@@ -977,6 +1018,7 @@ async fn migrate(
             _tasks: tasks,
         },
         staying,
+        dropped,
         released,
     })
 }
@@ -1646,6 +1688,91 @@ mod tests {
         // Assert
         let expected = RangeFilters::new(vec![subgroups, objects(1..=1)]).unwrap();
         assert_eq!(resubscribe.range_filters, expected);
+    }
+
+    /// A SUBSCRIBE_TRACKS with a filter the next server does not take, and one
+    /// without, moved from a draft-23 server to a server speaking `to`.
+    async fn go_away_from_a_subscribe_tracks_with_filters(name: &str, to: Version) {
+        // Arrange
+        let (port_a, accept_a) =
+            spawn_server_advertising(&format!("{name}-a"), Version::Draft23, 8);
+        let (port_b, accept_b) = spawn_server(&format!("{name}-b"), to);
+        let client = native_client_with_config(ClientConfig {
+            versions: if to == Version::Draft23 {
+                vec![to]
+            } else {
+                vec![Version::Draft23, to]
+            },
+            ..following_go_away()
+        });
+        let client = within(async {
+            client
+                .connect(&format!("moqt://127.0.0.1:{port_a}"))
+                .await?
+                .await
+        })
+        .await
+        .unwrap();
+        let server_a = accept_a.await.unwrap();
+        let subscriber = client.subscriber();
+        let filter = RangeFilter::new(0, FilterTarget::TrackProperty(0x06), vec![0..=1]).unwrap();
+        let filtered = SubscribeTracksOption {
+            range_filters: RangeFilters::new(vec![filter]).unwrap(),
+            ..SubscribeTracksOption::default()
+        };
+        let mut request_ids = Vec::new();
+        for (namespace, option) in [
+            ("filtered", filtered),
+            ("plain", SubscribeTracksOption::default()),
+        ] {
+            let (subscribed, ()) = within(async {
+                tokio::join!(
+                    subscriber.subscribe_tracks(TrackNamespace::from([namespace]), option),
+                    async {
+                        let SessionEvent::SubscribeNameSpace(handler) = next_event(&server_a).await
+                        else {
+                            panic!("expected SUBSCRIBE_TRACKS");
+                        };
+                        handler.ok().await.unwrap();
+                    }
+                )
+            })
+            .await;
+            request_ids.push(subscribed.unwrap());
+        }
+
+        // Act
+        server_a
+            .go_away(format!("moqt://127.0.0.1:{port_b}"))
+            .await
+            .unwrap();
+        let server_b = accept_b.await.unwrap();
+        let SessionEvent::SubscribeNameSpace(resent) = next_event(&server_b).await else {
+            panic!("expected SUBSCRIBE_TRACKS on the new connection");
+        };
+        let resent_prefix = resent.track_namespace_prefix.clone();
+        resent.ok().await.unwrap();
+        assert!(within(client.moved_past(0)).await);
+        let event = next_event(&client).await;
+
+        // Assert: only the plain one moves, and the application learns of the other
+        assert_eq!(resent_prefix, TrackNamespace::from(["plain"]));
+        let SessionEvent::PublishDone(done) = event else {
+            panic!("expected PublishDone, got {event:?}");
+        };
+        assert_eq!(done.request_id(), request_ids[0]);
+        assert_eq!(done.status_code(), PublishDoneCode::GoingAway);
+    }
+
+    #[tokio::test]
+    async fn go_away_drops_a_filtered_subscribe_tracks_the_new_server_allows_no_filter_for() {
+        go_away_from_a_subscribe_tracks_with_filters("migration-tracks-limit", Version::Draft23)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn go_away_to_a_draft18_server_drops_a_filtered_subscribe_tracks() {
+        go_away_from_a_subscribe_tracks_with_filters("migration-tracks-18", Version::Draft18).await;
     }
 
     #[tokio::test]

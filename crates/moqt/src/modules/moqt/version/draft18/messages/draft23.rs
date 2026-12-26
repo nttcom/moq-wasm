@@ -310,6 +310,10 @@ pub(super) fn decode_payload(message_type: u64, buf: &mut Bytes) -> Result<Messa
         REQUEST_UPDATE => {
             let request_id = get_vi64(buf)?;
             let parameters = get_parameters(REVISION, buf, REQUEST_UPDATE_PARAMETERS)?;
+            let parameter_types = parameters
+                .iter()
+                .map(|parameter| parameter.wire_kind(REVISION))
+                .collect();
             match served_parameters(parameters)? {
                 Ok(Served {
                     parameters,
@@ -320,11 +324,13 @@ pub(super) fn decode_payload(message_type: u64, buf: &mut Bytes) -> Result<Messa
                     parameters,
                     range_filters,
                     fill,
+                    parameter_types,
                 }),
                 Err((code, reason)) => Message::RefusedUpdate {
                     request_id,
                     code,
                     reason,
+                    parameter_types,
                 },
             }
         }
@@ -644,6 +650,7 @@ mod tests {
         encode_setup, encode_subscribe, encode_unsupported_property, publish_ok_changes,
         take_message,
     };
+    use super::{OBJECT_PROPERTY_FILTER, PRIORITY_FILTER};
     use crate::modules::moqt::control_plane::{
         control_messages::messages::{
             fetch::{Fetch, FetchParams},
@@ -786,6 +793,7 @@ mod tests {
                 parameters: vec![],
                 range_filters: update,
                 fill: None,
+                parameter_types: vec![PRIORITY_FILTER, OBJECT_PROPERTY_FILTER],
             })
         );
     }

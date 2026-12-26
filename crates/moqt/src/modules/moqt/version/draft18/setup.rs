@@ -8,7 +8,7 @@ use super::{
     codec::{CloseCode, get_vi64},
     error_codes,
     message_stream::{MessageDecoder, MessageReceiver},
-    messages::{Message, SetupMessage, encode_setup},
+    messages::{Message, SETUP, SetupMessage, encode_setup},
     objects::is_data_stream_type,
 };
 use crate::modules::moqt::version::{
@@ -107,6 +107,22 @@ async fn accept_control_stream(
                 continue;
             }
         };
+        if revision == Revision::Draft23
+            && stream_type.is_some_and(|stream_type| {
+                stream_type != SETUP && !is_data_stream_type(stream_type)
+            })
+        {
+            // draft-23 §6.4.1
+            close_violation(
+                revision,
+                transport_connection,
+                Some(CloseCode::InvalidStreamHeader),
+                TerminationErrorCode::ProtocolViolation,
+                "unknown stream type",
+            )
+            .await;
+            anyhow::bail!("Protocol violation: unknown stream type before SETUP");
+        }
         if !stream_type.is_some_and(is_data_stream_type) {
             let control = MessageReceiver::new(Box::new(stream), MessageDecoder(revision));
             return Ok((control, early_streams));
@@ -403,13 +419,35 @@ mod tests {
             let option = [&[0x03, token.len() as u8][..], token].concat();
             frame(Revision::Draft23, SETUP, &option).unwrap()
         };
+        let size = |value: &[u8]| {
+            let option = [&[0x09, value.len() as u8][..], value].concat();
+            frame(Revision::Draft23, SETUP, &option).unwrap()
+        };
         for (rule, first_message, code) in [
             (
                 "MAX_CONTROL_MESSAGE_SIZE below 65535, §9.1.8",
                 small_size,
                 0x301,
             ),
-            ("a first message other than SETUP, §9.1", not_setup, 0x303),
+            ("an empty MAX_CONTROL_MESSAGE_SIZE, §8.3", size(&[]), 0x6),
+            (
+                "a truncated MAX_CONTROL_MESSAGE_SIZE, §8.3",
+                size(&[0xC0]),
+                0x6,
+            ),
+            (
+                "an over-long MAX_CONTROL_MESSAGE_SIZE, §8.3",
+                size(&[0xC0, 0xFF, 0xFF, 0x00]),
+                0x6,
+            ),
+            (
+                "an unknown stream type, §6.4.1",
+                BytesMut::from(&[0x60, 0x00, 0x00][..]),
+                0x200,
+            ),
+            // Its Message Type is no stream type: only SETUP starts a
+            // control stream.
+            ("a first message other than SETUP, §6.4.1", not_setup, 0x200),
             (
                 "a token of an unknown Alias Type, §8.9",
                 token(&[0x7]),

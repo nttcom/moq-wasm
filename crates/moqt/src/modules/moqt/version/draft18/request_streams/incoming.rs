@@ -13,8 +13,8 @@ use tracing::Instrument;
 use super::{
     super::{RequestTerms, Revision, codec::CloseCode},
     CloseUpdates, TOO_MANY_FILTER_RANGES, accept_request_error, accept_request_go_away,
-    accept_request_id, accept_request_ok, close_on_bad_message, close_on_violation, emit,
-    refuse_update, refused_track, room_for_event,
+    accept_request_id, accept_request_ok, accept_update_parameters, close_on_bad_message,
+    close_on_violation, emit, refuse_update, refused_track, room_for_event,
     updates::{
         DueUpdate, UpdateAnswers, UpdateReply, after_answer, apply_range_filters, apply_update,
         due_refusal, emit_update, namespace_prefix_answer, send_update_answer, subscription_answer,
@@ -392,9 +392,14 @@ impl IncomingRequestTask {
         };
         let mut default_publisher_priority = messages::DEFAULT_PUBLISHER_PRIORITY;
         if let Message::Publish { publish, .. } = &message {
-            if let Some(rejection) = refused_track(request_id, &publish.track_properties) {
-                let property = messages::mandatory_track_property(&publish.track_properties)
-                    .filter(|_| rejection.code == RequestErrorCode::UnsupportedExtension);
+            if let Some(rejection) =
+                refused_track(scope.revision(), request_id, &publish.track_properties)
+            {
+                let property = messages::mandatory_track_property(
+                    scope.revision().version(),
+                    &publish.track_properties,
+                )
+                .filter(|_| rejection.code == RequestErrorCode::UnsupportedExtension);
                 match property {
                     Some(property) => {
                         Self::reject_property(
@@ -622,18 +627,21 @@ impl IncomingRequestTask {
             }
             scope.channel().mark_delivered(*request_id);
         }
-        if let Message::RequestUpdate(update) = &message
-            && !update
-                .range_filters
-                .kinds()
-                .iter()
-                .all(|filter| takes_range_filter(kind, *filter))
-        {
-            close_on_violation(
+        // A TRACK_STATUS stream takes no update at all, closed below.
+        if let Message::RequestUpdate(RequestUpdateMessage {
+            parameter_types, ..
+        })
+        | Message::RefusedUpdate {
+            parameter_types, ..
+        } = &message
+            && *kind != RequestStreamKind::TrackStatus
+            && !accept_update_parameters(
                 scope,
-                CloseCode::InvalidParameter,
-                "a range filter the updated request does not take",
-            );
+                kind,
+                *kind != RequestStreamKind::Publish,
+                parameter_types,
+            )
+        {
             return FollowUp::Done;
         }
         match (kind, message) {
@@ -840,17 +848,6 @@ impl IncomingRequestTask {
             RequestStreamKind::TrackStatus => return,
         };
         emit(scope, event);
-    }
-}
-
-/// Whether a REQUEST_UPDATE on the stream of this side's peer's request may
-/// change `filter` (draft-23 §3.3.2, §9.5). On a PUBLISH stream the peer is
-/// the publisher, which changes none.
-fn takes_range_filter(kind: &RequestStreamKind, filter: FilterKind) -> bool {
-    match kind {
-        RequestStreamKind::Subscribe => filter != FilterKind::TrackProperty,
-        RequestStreamKind::SubscribeTracks(_) => filter == FilterKind::TrackProperty,
-        _ => false,
     }
 }
 
@@ -1256,6 +1253,31 @@ mod tests {
         );
         assert_eq!(received.range_filter_update(), &replacing);
         assert_eq!(received_after.range_filter_update(), &after);
+    }
+
+    #[tokio::test]
+    async fn an_update_given_up_before_its_credit_leaves_the_filters_in_force() {
+        // Arrange: the subscription's update credit is taken
+        let (client, server) =
+            connected_sessions_advertising("filters-no-credit", Version::Draft23, 0, 2).await;
+        let start = filters(&[objects(0, &[0..=0])]);
+        let subscription = served_subscription(&client, &server, start.clone()).await;
+        let subscriber = client.subscriber();
+        let connection = subscriber.session.connection();
+        let _credit = within(connection.control.admit_update(subscription.request_id()))
+            .await
+            .unwrap();
+
+        // Act: the update waits for the credit and is given up there
+        {
+            let updating =
+                subscriber.update_range_filters(&subscription, update(vec![subgroup_set()]));
+            tokio::pin!(updating);
+            assert!(futures::poll!(&mut updating).is_pending());
+        }
+
+        // Assert: nothing was sent, so nothing changed
+        assert_eq!(*subscription.last_update().range_filters(), start);
     }
 
     #[tokio::test]

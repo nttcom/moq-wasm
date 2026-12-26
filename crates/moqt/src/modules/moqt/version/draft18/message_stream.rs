@@ -38,20 +38,22 @@ mod tests {
 
     #[test]
     fn a_framed_message_of_every_type_decodes_or_is_refused() {
-        for message_type in (0..=0x7f).chain([SETUP]) {
-            for payload in wire_noise() {
-                // Arrange
-                let mut frame = frame(Revision::Draft18, message_type, &payload).unwrap();
+        for revision in [Revision::Draft18, Revision::Draft23] {
+            for message_type in (0..=0x7f).chain([SETUP]) {
+                for payload in wire_noise() {
+                    // Arrange
+                    let mut frame = frame(revision, message_type, &payload).unwrap();
 
-                // Act
-                let decoded = MessageDecoder(Revision::Draft18).decode(&mut frame);
+                    // Act
+                    let decoded = MessageDecoder(revision).decode(&mut frame);
 
-                // Assert: a malformed payload does not wait for more bytes
-                assert!(
-                    matches!(decoded, Ok(Some(_))) && frame.is_empty() || decoded.is_err(),
-                    "{message_type:#x} {payload:02x?}: {decoded:?}, {} bytes left",
-                    frame.len()
-                );
+                    // Assert: a malformed payload does not wait for more bytes
+                    assert!(
+                        matches!(decoded, Ok(Some(_))) && frame.is_empty() || decoded.is_err(),
+                        "{revision:?} {message_type:#x} {payload:02x?}: {decoded:?}, {} bytes left",
+                        frame.len()
+                    );
+                }
             }
         }
     }

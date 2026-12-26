@@ -2900,6 +2900,7 @@ mod tests {
         PublishNamespace,
         SubscribeNamespace,
         SubscribeTracks,
+        Fetch,
     }
 
     impl RawRequest {
@@ -2933,6 +2934,30 @@ mod tests {
                 Self::SubscribeTracks => {
                     messages::encode_subscribe_tracks(revision, &namespaces, &Default::default())
                 }
+                Self::Fetch => messages::encode_fetch(
+                    revision,
+                    &FetchMessage {
+                        request_id,
+                        subscriber_priority: 128,
+                        group_order: GroupOrder::Ascending,
+                        fetch_params: FetchParams::Standalone {
+                            track_namespace: TrackNamespace::from(["ns"]),
+                            track_name: TrackName::from("track"),
+                            start_location: Location {
+                                group_id: 0,
+                                object_id: 0,
+                            },
+                            end_location: Location {
+                                group_id: 1,
+                                object_id: 0,
+                            },
+                        },
+                        authorization_tokens: vec![],
+                        fill_timeout: None,
+                        trace_context: None,
+                        range_filters: Default::default(),
+                    },
+                ),
             }
         }
     }
@@ -5251,6 +5276,123 @@ mod tests {
         assert_eq!(close.code, Some(0x3), "{close:?}");
     }
 
+    #[tokio::test]
+    async fn a_draft23_redirect_naming_a_track_for_a_subscribe_tracks_closes_the_session() {
+        // Arrange
+        let (client, server) = draft23_sessions("draft23-redirect-tracks-track").await;
+        let (_request, handlers) =
+            namespace_requests(&client, &server, NamespaceInterest::Tracks, 1).await;
+        let redirect = Redirect {
+            track_name: TrackName::from("track"),
+            ..Redirect::default()
+        };
+
+        // Act
+        incoming_stream(&server, handlers[0].request_id())
+            .sender
+            .send(&messages::encode_redirect(Revision::Draft23, &redirect, "").unwrap())
+            .await
+            .unwrap();
+        let closed = close_code(&server, DISCONNECT_TIMEOUT).await;
+
+        // Assert: §9.4.2.1 INVALID_FIELD
+        assert_eq!(closed, Some(Some(0x301)));
+    }
+
+    #[tokio::test]
+    async fn a_draft23_update_with_a_parameter_its_request_does_not_take_closes_the_session() {
+        for (rule, request, parameter) in [
+            (
+                "PAUSED for a PUBLISH_NAMESPACE",
+                RawRequest::PublishNamespace,
+                parameters::Parameter::Forward(true),
+            ),
+            (
+                "FILL_PARAMETERS for a PUBLISH_NAMESPACE",
+                RawRequest::PublishNamespace,
+                parameters::Parameter::RangeFilter {
+                    kind: parameters::FILL_PARAMETERS,
+                    value: Bytes::from_static(&[0]),
+                },
+            ),
+            (
+                "PAUSED for a FETCH",
+                RawRequest::Fetch,
+                parameters::Parameter::Forward(true),
+            ),
+            (
+                "TRACK_NAMESPACE_PREFIX for a subscription",
+                RawRequest::Subscribe,
+                parameters::Parameter::TrackNamespacePrefix(TrackNamespace::from(["ns"])),
+            ),
+        ] {
+            // Arrange
+            let (client, server) = draft23_sessions("draft23-update-parameters").await;
+            let (sender, _receiver) = raw_draft23_request(&client, |id| request.encode(id)).await;
+            let _event = next_event(&server).await;
+            let mut payload = BytesMut::new();
+            let connection = client.publisher().session.connection();
+            codec::put_vi64(&mut payload, connection.control.take_request_id().await);
+            parameters::put_parameters(Revision::Draft23, &mut payload, &[parameter]).unwrap();
+
+            // Act
+            sender
+                .send(
+                    &messages::frame(Revision::Draft23, messages::REQUEST_UPDATE, &payload)
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let closed = close_code(&client, DISCONNECT_TIMEOUT).await;
+
+            // Assert: §9.19.1 INVALID_PARAMETER
+            assert_eq!(closed, Some(Some(0x305)), "{rule}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_publish_names_the_latest_of_two_subscribe_tracks_with_its_prefix() {
+        // Arrange: many prefixes, so that picking either of a pair by HashMap
+        // order cannot pass for all of them
+        let (client, server) = draft23_sessions("draft23-subscribe-tracks-twice").await;
+        let mut latest = Vec::new();
+        for index in 0..20 {
+            let namespace = TrackNamespace::from([format!("ns{index}").as_str()]);
+            let mut request_id = 0;
+            for _ in 0..2 {
+                let subscriber = client.subscriber();
+                let namespace = namespace.clone();
+                let subscribing = tokio::spawn(async move {
+                    subscriber
+                        .subscribe_tracks(namespace, SubscribeTracksOption::default())
+                        .await
+                });
+                let SessionEvent::SubscribeNameSpace(handler) = next_event(&server).await else {
+                    panic!("expected SUBSCRIBE_TRACKS");
+                };
+                handler.ok().await.unwrap();
+                request_id = within(subscribing).await.unwrap().unwrap();
+            }
+            latest.push((namespace, request_id));
+        }
+
+        for (namespace, request_id) in latest {
+            // Act
+            let publisher = server.publisher();
+            let _publishing = tokio::spawn(async move {
+                publisher
+                    .publish(namespace, "track".into(), PublishOption::default())
+                    .await
+            });
+            let SessionEvent::Publish(handler) = next_event(&client).await else {
+                panic!("expected PUBLISH");
+            };
+
+            // Assert
+            assert_eq!(handler.subscribe_tracks_id, Some(request_id));
+        }
+    }
+
     fn default_priority_property(priority: u64) -> KeyValuePair {
         KeyValuePair {
             key: 0x0E,
@@ -5549,6 +5691,45 @@ mod tests {
             panic!("expected REQUEST_ERROR, got {response:?}");
         };
         assert_eq!(error.code, RequestErrorCode::UnsupportedExtension);
+    }
+
+    fn greased_mandatory_range_property() -> [KeyValuePair; 1] {
+        [KeyValuePair {
+            key: 0x401D,
+            value: VariantType::Odd(Bytes::from_static(b"grease")),
+        }]
+    }
+
+    #[tokio::test]
+    async fn a_draft18_publish_with_a_greased_mandatory_track_property_is_refused() {
+        // Arrange
+        let (client, _server) =
+            spawn_connected_draft18_sessions("draft18-greased-mandatory-publish", "moqt").await;
+
+        // Act
+        let (_sender, mut receiver) =
+            raw_publish(&client, 6, &greased_mandatory_range_property()).await;
+        let response = within(receiver.receive()).await.unwrap();
+
+        // Assert: draft-18 exempts no value in the Mandatory range
+        let Some(messages::Message::RequestError(error)) = response else {
+            panic!("expected REQUEST_ERROR, got {response:?}");
+        };
+        assert_eq!(error.code, RequestErrorCode::UnsupportedExtension);
+    }
+
+    #[tokio::test]
+    async fn a_draft23_publish_with_a_greased_mandatory_track_property_is_accepted() {
+        // Arrange
+        let (client, server) = draft23_sessions("draft23-greased-mandatory-publish").await;
+
+        // Act
+        let (_sender, _receiver) =
+            raw_publish(&client, 6, &greased_mandatory_range_property()).await;
+
+        // Assert: draft-23 §3.7, a grease value is not a Mandatory Track Property
+        let event = next_event(&server).await;
+        assert!(matches!(event, SessionEvent::Publish(_)), "{event:?}");
     }
 
     #[tokio::test]

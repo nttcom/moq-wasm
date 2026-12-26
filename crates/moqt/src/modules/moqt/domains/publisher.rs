@@ -459,6 +459,7 @@ mod tests {
     use futures::FutureExt;
     use tokio::task::JoinHandle;
 
+    use crate::object::{KeyValuePair, VariantType};
     use crate::{
         RequestErrorCode, RequestFailure, Session, SessionEvent, Subscription, Version,
         fetch::FetchOption,
@@ -572,6 +573,30 @@ mod tests {
         assert!(matches!(published, Err(RequestFailure::TrackNotUnderstood)));
         let event = tokio::time::timeout(Duration::from_millis(200), server.receive_event()).await;
         assert!(event.is_err(), "no PUBLISH may reach the peer: {event:?}");
+    }
+
+    #[tokio::test]
+    async fn a_draft14_publish_with_a_greased_mandatory_track_property_is_not_sent() {
+        // Arrange
+        let (client, _server) = spawn_connected_native_sessions("publisher-greased").await;
+        let option = PublishOption {
+            track_properties: crate::TrackProperties::from_pairs(vec![KeyValuePair {
+                key: 0x401D,
+                value: VariantType::Odd(Bytes::from_static(b"grease")),
+            }]),
+            ..PublishOption::default()
+        };
+
+        // Act
+        let published = within(client.publisher().publish(
+            TrackNamespace::from(["ns"]),
+            TrackName::from("track"),
+            option,
+        ))
+        .await;
+
+        // Assert: only draft-23 §3.7 exempts grease values
+        assert!(matches!(published, Err(RequestFailure::TrackNotUnderstood)));
     }
 
     #[tokio::test]
