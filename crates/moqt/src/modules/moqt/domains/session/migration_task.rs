@@ -4634,6 +4634,78 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_update_to_a_server_that_closes_before_the_move_commits_succeeds() {
+        for version in answering_drafts() {
+            // Arrange
+            let name = format!("migration-update-closed-{version:?}");
+            let (port_a, accept_a) = spawn_server(&format!("{name}-a"), version);
+            let (port_b, accept_b) = spawn_server(&format!("{name}-b"), version);
+            let client = connect(port_a, version).await;
+            let server_a = accept_a.await.unwrap();
+            let (subscription, _sender, _served) = subscribe(&client, &server_a).await;
+            let previous = client.context().connection();
+
+            // Act: it is gone before the new server answers the SUBSCRIBE
+            let subscriber = client.subscriber();
+            let updating = subscriber.update_forward(&subscription, false);
+            let moving = async {
+                let unanswered = next_event(&server_a).await;
+                server_a
+                    .go_away(format!("moqt://127.0.0.1:{port_b}"))
+                    .await
+                    .unwrap();
+                let server_b = accept_b.await.unwrap();
+                let SessionEvent::Subscribe(resubscribe) = next_event(&server_b).await else {
+                    panic!("{version:?}: expected SUBSCRIBE");
+                };
+                server_a.close_with_error(TerminationErrorCode::GoawayTimeout, "drained");
+                previous.transport.closed().await;
+                resubscribe.ok(0, ContentExists::False).await.unwrap();
+                (server_b, unanswered)
+            };
+            let (updated, _servers) = within(async { tokio::join!(updating, moving) }).await;
+
+            // Assert: the new server took the subscription over with the update
+            updated.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn an_update_cut_off_by_a_lost_connection_succeeds_once_the_session_reconnects() {
+        for version in answering_drafts() {
+            // Arrange
+            let (port, mut sessions, _accept) = spawn_reconnectable_server_for(
+                &format!("migration-update-lost-{version:?}"),
+                version,
+            );
+            let tokens = numbered_tokens(Arc::new(AtomicU64::new(0)));
+            let client = connect_with_version(port, tokens, version).await;
+            let (_, first) = next_session(&mut sessions).await;
+            let (subscription, _sender, _served) = subscribe(&client, &first).await;
+
+            // Act
+            let subscriber = client.subscriber();
+            let updating = subscriber.update_forward(&subscription, false);
+            let reconnecting = async {
+                let unanswered = next_event(&first).await;
+                first.close_with_error(TerminationErrorCode::ExpiredAuthToken, "expired");
+                let (_, second) = next_session(&mut sessions).await;
+                let resubscribed = serve_subscribe(&second).await;
+                (second, resubscribed, unanswered)
+            };
+            // Longer than the wait for an answer, which draft-18 runs out.
+            let (updated, _second) = tokio::time::timeout(RECONNECT_LIMIT, async {
+                tokio::join!(updating, reconnecting)
+            })
+            .await
+            .unwrap();
+
+            // Assert
+            updated.unwrap();
+        }
+    }
+
+    #[tokio::test]
     async fn a_subscription_made_after_migration_gets_logical_ids() {
         for version in DRAFTS {
             // Arrange

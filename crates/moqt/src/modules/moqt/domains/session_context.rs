@@ -771,16 +771,28 @@ impl SessionContext {
     }
 
     pub(crate) async fn moved_past(&self, generation: u64) -> bool {
-        let mut moves = self.moves.subscribe();
-        loop {
-            let ended = *moves.borrow_and_update();
-            if self.connection().generation > generation {
-                return true;
-            }
-            if ended || moves.changed().await.is_err() {
-                return false;
-            }
-        }
+        wait_until_past(self.moves.subscribe(), || {
+            self.connection().generation > generation
+        })
+        .await
+    }
+
+    /// `moved_past` for a caller that must not keep the session open meanwhile.
+    /// Returns at once on a session that does not follow GOAWAY.
+    pub(crate) async fn moved_past_unheld(session: &Weak<Self>, generation: u64) {
+        let Some(moves) = session
+            .upgrade()
+            .filter(|session| session.follows_go_away())
+            .map(|session| session.moves.subscribe())
+        else {
+            return;
+        };
+        wait_until_past(moves, || {
+            session
+                .upgrade()
+                .is_none_or(|session| session.connection().generation > generation)
+        })
+        .await;
     }
 
     pub(crate) fn forget_previous(&self, connection: &Arc<Connection>) {
@@ -966,6 +978,19 @@ impl SessionContext {
             connection.event_sender.has_room().await;
         }
         self.event_sender.has_room().await;
+    }
+}
+
+/// Waits until `past` holds; false once the session ends its moves without it.
+async fn wait_until_past(mut moves: watch::Receiver<bool>, past: impl Fn() -> bool) -> bool {
+    loop {
+        let ended = *moves.borrow_and_update();
+        if past() {
+            return true;
+        }
+        if ended || moves.changed().await.is_err() {
+            return false;
+        }
     }
 }
 

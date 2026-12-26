@@ -117,7 +117,7 @@ impl Subscriber {
                         .await?,
                 )
             };
-            sent_update.written(connection.generation, sent.await)?;
+            sent_update.written(&connection, sent.await)?;
         }
         Ok(sent_update)
     }
@@ -258,7 +258,7 @@ impl Subscriber {
                         .await?,
                 )
             };
-            sent_update.written(connection.generation, sent.await)?;
+            sent_update.written(&connection, sent.await)?;
         }
         drop(carried);
         drop(recorded);
@@ -365,9 +365,9 @@ struct SentUpdate {
     /// Weak, as a pending answer must not keep a dropped session open.
     session: Weak<SessionContext>,
     logical_id: LogicalId,
-    /// The generation of that connection and its answer. Not the connection,
-    /// which would then outlive the move that closes it, and the answer with it.
-    current: Option<(u64, UpdateAnswer)>,
+    /// That connection, its generation and its answer. Weak, as the answer is
+    /// cut off only once the move that closes the connection has dropped it.
+    current: Option<(Weak<Connection>, u64, UpdateAnswer)>,
 }
 
 impl SentUpdate {
@@ -383,11 +383,15 @@ impl SentUpdate {
     /// those are previous connections the move closes, which nothing waits for.
     fn written(
         &mut self,
-        generation: u64,
+        connection: &Arc<Connection>,
         sent: anyhow::Result<UpdateAnswer>,
     ) -> anyhow::Result<()> {
         match sent {
-            Ok(answer) if self.current.is_none() => self.current = Some((generation, answer)),
+            Ok(answer) if self.current.is_none() => {
+                let connection_and_answer =
+                    (Arc::downgrade(connection), connection.generation, answer);
+                self.current = Some(connection_and_answer);
+            }
             Ok(_) => {}
             Err(error) if self.current.is_some() => {
                 tracing::debug!(%error, "the previous connection took no update");
@@ -401,13 +405,20 @@ impl SentUpdate {
     /// the session moved to a connection that took the subscription over
     /// succeeds: the move sent it there.
     async fn wait(self) -> anyhow::Result<Option<Location>> {
-        let Some((generation, answer)) = self.current else {
+        let Some((connection, generation, answer)) = self.current else {
             return Ok(None);
         };
         let error = match answer.wait().await {
             Ok(largest) => return Ok(largest),
             Err(error) => error,
         };
+        // A closed connection fails its updates before the session has moved.
+        let closed = connection
+            .upgrade()
+            .is_none_or(|connection| connection.transport.closed().now_or_never().is_some());
+        if closed {
+            SessionContext::moved_past_unheld(&self.session, generation).await;
+        }
         let Some(session) = self.session.upgrade() else {
             return Err(error);
         };
