@@ -160,6 +160,10 @@ struct SubgroupSource {
     subscriber_peer: SessionPeer,
     delivery_control_receiver: watch::Receiver<DeliveryControl>,
     upstream_end_receiver: watch::Receiver<bool>,
+    /// When to give up on the object at this cursor (`RELAY_QUIET_TIME`). Kept
+    /// here because a read is restarted without anything new, for example when
+    /// its group moves up.
+    quiet_deadline: Option<(ObjectCursor, Instant)>,
     resumes: u64,
     restarts: u64,
     schedule_over_receiver: watch::Receiver<bool>,
@@ -226,6 +230,8 @@ async fn position_moved(
 async fn read_until_quiet<Read: Future>(
     subscriber_peer: SessionPeer,
     upstream_end_receiver: &mut watch::Receiver<bool>,
+    quiet_deadline: &mut Option<(ObjectCursor, Instant)>,
+    from: ObjectCursor,
     read: impl Fn(SessionPeer) -> Read,
 ) -> Read::Output {
     if subscriber_peer == SessionPeer::Relay {
@@ -237,7 +243,12 @@ async fn read_until_quiet<Read: Future>(
             {
                 std::future::pending::<()>().await;
             }
-            tokio::time::sleep(RELAY_QUIET_TIME).await;
+            let deadline = match *quiet_deadline {
+                Some((cursor, deadline)) if cursor == from => deadline,
+                _ => Instant::now() + RELAY_QUIET_TIME,
+            };
+            *quiet_deadline = Some((from, deadline));
+            tokio::time::sleep_until(deadline).await;
         };
         tokio::select! {
             biased;
@@ -299,6 +310,8 @@ impl SubgroupSource {
         let next = read_until_quiet(
             self.subscriber_peer,
             &mut self.upstream_end_receiver,
+            &mut self.quiet_deadline,
+            from,
             |peer| cache.next_subgroup_object_for(key, generation, from, peer),
         );
         tokio::select! {
@@ -356,6 +369,8 @@ impl SubgroupSource {
         let next = read_until_quiet(
             self.subscriber_peer,
             &mut self.upstream_end_receiver,
+            &mut self.quiet_deadline,
+            ObjectCursor::At(from_seq),
             |peer| cache.next_datagram_for(key, generation, from_seq, peer),
         );
         tokio::select! {
@@ -573,6 +588,7 @@ impl GroupSender {
             subscriber_peer: self.downstream.peer,
             delivery_control_receiver: self.delivery_control_receiver.clone(),
             upstream_end_receiver: self.upstream_end_receiver.clone(),
+            quiet_deadline: None,
             resumes: task.resumes,
             restarts: task.restarts,
             schedule_over_receiver: self.schedule_over_sender.subscribe(),

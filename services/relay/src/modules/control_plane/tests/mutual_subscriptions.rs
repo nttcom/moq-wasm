@@ -92,8 +92,12 @@ async fn time_until_ended(peer: &ScriptedPeer) -> Duration {
 }
 
 fn open_group(track: &UpstreamTrack) -> UpstreamSubgroupStream {
+    open_group_at(track, 0)
+}
+
+fn open_group_at(track: &UpstreamTrack, group_id: u64) -> UpstreamSubgroupStream {
     let stream = track.open_stream();
-    stream.header(0);
+    stream.header(group_id);
     stream.object(0);
     stream
 }
@@ -136,6 +140,30 @@ async fn a_group_only_the_other_relay_holds_open_ends_after_the_quiet_time() {
     for sent in [&mut relays.taken, &mut relays.viewed] {
         assert_eq!(received(sent), ["header", "object 0", "reset"]);
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn groups_only_the_other_relay_holds_open_end_after_one_quiet_time() {
+    // Arrange
+    let mut relays = MutualRelays::start().await;
+    let mut streams = Vec::new();
+    for group_id in 0..5 {
+        streams.push(open_group_at(&relays.publisher_track, group_id));
+        streams.push(open_group_at(&relays.giving_track, group_id));
+        settle().await;
+    }
+
+    // Act: each send task that ends moves the groups behind it up
+    relays.publisher_leaves().await;
+    let relay_waited = time_until_ended(&relays.taking).await;
+
+    // Assert
+    assert_eq!(relay_waited, QUIET_TIME);
+    let resets = received(&mut relays.taken)
+        .iter()
+        .filter(|sent| *sent == "reset")
+        .count();
+    assert_eq!(resets, 5);
 }
 
 #[tokio::test(start_paused = true)]
