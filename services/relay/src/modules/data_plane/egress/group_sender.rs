@@ -203,16 +203,28 @@ async fn position_moved(
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LeftOut {
+    BeforeStart,
+    Filtered,
+}
+
 impl SubgroupSource {
-    /// Whether `object` is at or after the Start Location and passes the Range
-    /// Filters.
     fn passes(&self, object: &moqt::object::Object, status_may_change: bool) -> bool {
+        self.left_out(object, status_may_change).is_none()
+    }
+
+    /// Why `object` is not sent live, if it is not.
+    fn left_out(&self, object: &moqt::object::Object, status_may_change: bool) -> Option<LeftOut> {
         let control = self.delivery_control_receiver.borrow();
-        control.start.is_none_or(|start| object.location >= start)
-            && passes_filters(object, status_may_change, &control.range_filters)
+        if control.start.is_some_and(|start| object.location < start) {
+            return Some(LeftOut::BeforeStart);
+        }
+        let live = passes_filters(object, status_may_change, &control.range_filters)
             && control.filled.as_ref().is_none_or(|(largest, before)| {
                 object.location > *largest || passes_filters(object, status_may_change, before)
-            })
+            });
+        (!live).then_some(LeftOut::Filtered)
     }
 
     /// The instant after which an object received at `received_at` is not sent
@@ -663,8 +675,22 @@ impl GroupSender {
             let next = task.source.next(sent.unsent, stream_priority).await;
             match &next {
                 SubgroupNext::Cache(NextObject::Object(cached))
-                    if !task.source.passes(&cached.object, cached.status_may_change) =>
+                    if let Some(left_out) = task
+                        .source
+                        .left_out(&cached.object, cached.status_may_change) =>
                 {
+                    // A Range Filter may leave a gap on the stream (draft-23
+                    // §11.4.3); moving the Start Location resets it (§11.3.2).
+                    if left_out == LeftOut::BeforeStart {
+                        stream_priority = None;
+                        last_deadline = None;
+                        Self::abandon_stream(
+                            &mut task,
+                            &mut sender,
+                            DataStreamResetCode::Cancelled,
+                        )
+                        .await;
+                    }
                     let object_id = cached.object.location.object_id;
                     sent.unsent = ObjectCursor::after(object_id);
                     // Left out on purpose, so not one the reader missed.
@@ -715,7 +741,12 @@ impl GroupSender {
                     (NextObject::Partial(partial), first, deadline)
                 }
                 SubgroupNext::Cache(NextObject::Evicted { resume_from }) => {
-                    Self::reset_after_loss(&mut task, &mut sender).await;
+                    Self::abandon_stream(
+                        &mut task,
+                        &mut sender,
+                        DataStreamResetCode::InternalError,
+                    )
+                    .await;
                     stream_priority = None;
                     last_deadline = None;
                     sent.end_reason = "evicted";
@@ -789,16 +820,11 @@ impl GroupSender {
                 }
                 SubgroupNext::Held => {
                     stream_priority = None;
-                    task.preemptible = None;
                     if sender.is_some() {
                         tracing::debug!("subgroup held by an update; resetting egress stream");
                     }
-                    Self::reset(
-                        sender.take(),
-                        &task.delivery_stats,
-                        DataStreamResetCode::Cancelled,
-                    )
-                    .await;
+                    Self::abandon_stream(&mut task, &mut sender, DataStreamResetCode::Cancelled)
+                        .await;
                     match task.source.held(sent.unsent).await {
                         Some(object_id) => {
                             sent.unsent = object_id;
@@ -878,7 +904,12 @@ impl GroupSender {
                             ?error,
                             "unloadable object lost; resetting egress stream"
                         );
-                        Self::reset_after_loss(&mut task, &mut sender).await;
+                        Self::abandon_stream(
+                            &mut task,
+                            &mut sender,
+                            DataStreamResetCode::InternalError,
+                        )
+                        .await;
                         stream_priority = None;
                         last_deadline = None;
                         sent.end_reason = "unloadable";
@@ -941,16 +972,15 @@ impl GroupSender {
         }
     }
 
-    /// draft-14 §10.4.3: an object after a lost one is not the next object of the
-    /// stream, so it goes on a new one.
-    async fn reset_after_loss(task: &mut StreamSendTask, sender: &mut Option<Box<dyn DataSender>>) {
+    /// draft-14 §10.4.3, draft-18 §11.4.3: an object after one that was lost or
+    /// left out is not the next object of the stream, so it goes on a new one.
+    async fn abandon_stream(
+        task: &mut StreamSendTask,
+        sender: &mut Option<Box<dyn DataSender>>,
+        code: DataStreamResetCode,
+    ) {
         task.preemptible = None;
-        Self::reset(
-            sender.take(),
-            &task.delivery_stats,
-            DataStreamResetCode::InternalError,
-        )
-        .await;
+        Self::reset(sender.take(), &task.delivery_stats, code).await;
     }
 
     /// `None` when the subscriber's draft cannot carry only that object: an
