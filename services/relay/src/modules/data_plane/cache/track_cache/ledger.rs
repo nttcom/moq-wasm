@@ -13,7 +13,7 @@ use crate::modules::{
         cache::{cached_object::CachedObject, known_ranges::KnownRanges},
     },
     domain::{
-        location_cursor::LocationCursor, object_cursor::ObjectCursor,
+        location_cursor::LocationCursor, object_cursor::ObjectCursor, session_peer::SessionPeer,
         single_preference::CONVERTED_DATAGRAM_SUBGROUPS,
     },
 };
@@ -24,6 +24,8 @@ use super::{
 
 pub(super) struct OpenSubgroup {
     pub(super) guards: usize,
+    /// Those of `guards` whose stream comes from a client.
+    pub(super) client_guards: usize,
     pub(super) epoch: u64,
     pub(super) earliest_first_object_id: Option<u64>,
     pub(super) any_finished: bool,
@@ -402,6 +404,15 @@ impl Ledger {
         self.live_groups
             .get(&key.group_id())
             .is_some_and(|live| live.open_subgroups.contains_key(&key))
+    }
+
+    /// Split horizon: what only relays still send is not waited for on behalf of
+    /// a relay.
+    pub(super) fn is_open_for(&self, key: SubgroupKey, subscriber_peer: SessionPeer) -> bool {
+        self.live_groups
+            .get(&key.group_id())
+            .and_then(|live| live.open_subgroups.get(&key))
+            .is_some_and(|open| subscriber_peer == SessionPeer::Client || open.client_guards > 0)
     }
 
     fn open_keys_in_group(&self, group_id: u64) -> impl Iterator<Item = SubgroupKey> {

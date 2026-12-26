@@ -149,6 +149,7 @@ impl Driver {
             track_key: track_key(),
             subscriber_session_id: SUBSCRIBER_SESSION,
             publisher_session_id: PUBLISHER_SESSION,
+            publisher_peer: SessionPeer::Client,
             subscriber,
             subscription: upstream_subscription(UPSTREAM_REQUEST_ID),
             cache: cache.clone(),

@@ -15,7 +15,9 @@ use crate::modules::{
             },
         },
     },
-    domain::{location_cursor::LocationCursor, object_cursor::ObjectCursor},
+    domain::{
+        location_cursor::LocationCursor, object_cursor::ObjectCursor, session_peer::SessionPeer,
+    },
 };
 
 use super::{FetchInterrupted, TrackCache, TrackMalformed, location};
@@ -30,6 +32,7 @@ const FINISHED_SUBGROUP_EPOCH: u64 = 0;
 pub(crate) struct OpenSubgroupGuard<'a> {
     cache: &'a TrackCache,
     key: SubgroupKey,
+    publisher_peer: SessionPeer,
     epoch: u64,
     first_object_id: OnceLock<u64>,
     finished: bool,
@@ -103,6 +106,7 @@ impl Drop for OpenSubgroupGuard<'_> {
     fn drop(&mut self) {
         self.cache.close_subgroup(
             self.key,
+            self.publisher_peer,
             self.epoch,
             self.first_object_id.get().copied(),
             self.finished,
@@ -152,7 +156,7 @@ impl NextObject {
     }
 }
 
-fn open_in(ledger: &mut Ledger, key: SubgroupKey) -> Opened {
+fn open_in(ledger: &mut Ledger, key: SubgroupKey, publisher_peer: SessionPeer) -> Opened {
     if ledger.finished_subgroups.contains(&key) {
         return Opened::Finished;
     }
@@ -175,12 +179,14 @@ fn open_in(ledger: &mut Ledger, key: SubgroupKey) -> Opened {
             *next_open_epoch += 1;
             OpenSubgroup {
                 guards: 0,
+                client_guards: 0,
                 epoch: *next_open_epoch,
                 earliest_first_object_id: None,
                 any_finished: false,
             }
         });
     open.guards += 1;
+    open.client_guards += usize::from(publisher_peer == SessionPeer::Client);
     let epoch = open.epoch;
     Opened::Run {
         run: ledger.latest_run(key),
@@ -200,23 +206,41 @@ impl TrackCache {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn open_subgroup(&self, key: SubgroupKey) -> OpenSubgroupGuard<'_> {
-        let opened = open_in(&mut self.write(), key);
-        self.guard_for(key, opened)
+        self.open_subgroup_from(key, SessionPeer::Client)
     }
 
-    pub(crate) fn open_stream_subgroup(&self, key: SubgroupKey) -> Option<OpenSubgroupGuard<'_>> {
+    pub(crate) fn open_subgroup_from(
+        &self,
+        key: SubgroupKey,
+        publisher_peer: SessionPeer,
+    ) -> OpenSubgroupGuard<'_> {
+        let opened = open_in(&mut self.write(), key, publisher_peer);
+        self.guard_for(key, publisher_peer, opened)
+    }
+
+    pub(crate) fn open_stream_subgroup(
+        &self,
+        key: SubgroupKey,
+        publisher_peer: SessionPeer,
+    ) -> Option<OpenSubgroupGuard<'_>> {
         let opened = {
             let mut ledger = self.write();
             if ledger.refuses_new_subgroup(key) {
                 return None;
             }
-            open_in(&mut ledger, key)
+            open_in(&mut ledger, key, publisher_peer)
         };
-        Some(self.guard_for(key, opened))
+        Some(self.guard_for(key, publisher_peer, opened))
     }
 
-    fn guard_for(&self, key: SubgroupKey, opened: Opened) -> OpenSubgroupGuard<'_> {
+    fn guard_for(
+        &self,
+        key: SubgroupKey,
+        publisher_peer: SessionPeer,
+        opened: Opened,
+    ) -> OpenSubgroupGuard<'_> {
         let epoch = match opened {
             Opened::Finished => FINISHED_SUBGROUP_EPOCH,
             Opened::Run { run, epoch } => {
@@ -228,6 +252,7 @@ impl TrackCache {
         OpenSubgroupGuard {
             cache: self,
             key,
+            publisher_peer,
             epoch,
             first_object_id: OnceLock::new(),
             finished: false,
@@ -285,6 +310,7 @@ impl TrackCache {
     fn close_subgroup(
         &self,
         key: SubgroupKey,
+        publisher_peer: SessionPeer,
         epoch: u64,
         first_object_id: Option<u64>,
         finished: bool,
@@ -304,6 +330,7 @@ impl TrackCache {
                 return;
             };
             open.guards -= 1;
+            open.client_guards -= usize::from(publisher_peer == SessionPeer::Client);
             let is_stream = matches!(key, SubgroupKey::Stream { .. });
             let covers_earliest_object = open
                 .earliest_first_object_id
@@ -324,6 +351,11 @@ impl TrackCache {
                     .or_insert(first);
             }
             if open.guards > 0 && !finishes_every_stream {
+                let left_to_relays = open.client_guards == 0;
+                drop(guard);
+                if left_to_relays {
+                    self.notify.notify_waiters();
+                }
                 return;
             }
             let completed = finishes_every_stream || open.any_finished;
@@ -382,6 +414,19 @@ impl TrackCache {
         generation: usize,
         from: ObjectCursor,
     ) -> Result<NextObject, TrackMalformed> {
+        self.next_subgroup_object_for(key, generation, from, SessionPeer::Client)
+            .await
+    }
+
+    /// For a relay, a subgroup that only relays still send ends as `Aborted`
+    /// once what is cached was read.
+    pub(crate) async fn next_subgroup_object_for(
+        &self,
+        key: SubgroupKey,
+        generation: usize,
+        from: ObjectCursor,
+        subscriber_peer: SessionPeer,
+    ) -> Result<NextObject, TrackMalformed> {
         self.wait_until(|ledger| {
             let run_end = ledger.superseded_run_end(key, generation);
             let in_run =
@@ -418,8 +463,8 @@ impl TrackCache {
                 (_, Some(partial)) => Some(NextObject::Partial(partial)),
                 (Some(object), None) => Some(NextObject::Object(object)),
                 (None, None) if run_end.is_some() => Some(NextObject::Aborted),
-                (None, None) if ledger.is_open(key) => None,
-                (None, None) if ledger.aborted_subgroups.contains(&key) => {
+                (None, None) if ledger.is_open_for(key, subscriber_peer) => None,
+                (None, None) if ledger.is_open(key) || ledger.aborted_subgroups.contains(&key) => {
                     Some(NextObject::Aborted)
                 }
                 (None, None) => Some(NextObject::Finished),
@@ -446,11 +491,25 @@ impl TrackCache {
                 .is_some_and(|&first| ObjectCursor::At(first) <= given_until)
     }
 
+    #[cfg(test)]
     pub(crate) async fn next_datagram_or_wait(
         &self,
         key: SubgroupKey,
         generation: usize,
         from_seq: u64,
+    ) -> Result<NextDatagram, TrackMalformed> {
+        self.next_datagram_for(key, generation, from_seq, SessionPeer::Client)
+            .await
+    }
+
+    /// For a relay, a run that only relays still feed is `Finished` once what
+    /// is cached was read.
+    pub(crate) async fn next_datagram_for(
+        &self,
+        key: SubgroupKey,
+        generation: usize,
+        from_seq: u64,
+        subscriber_peer: SessionPeer,
     ) -> Result<NextDatagram, TrackMalformed> {
         self.wait_until(|ledger| {
             let group_id = key.group_id();
@@ -492,7 +551,8 @@ impl TrackCache {
             if end.is_some() {
                 Some(NextDatagram::Aborted)
             } else {
-                closed.then_some(NextDatagram::Finished)
+                (closed || !ledger.is_open_for(key, subscriber_peer))
+                    .then_some(NextDatagram::Finished)
             }
         })
         .await
@@ -1030,6 +1090,29 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn the_last_client_stream_closing_ends_the_wait_of_a_relay() {
+        // Arrange: a relay's stream keeps the subgroup open
+        let cache = TrackCache::new();
+        let key = stream_key(0);
+        let client_stream = open_group(&cache, 0, &[0]);
+        let _relay_stream = cache.open_subgroup_from(key, SessionPeer::Relay);
+        let next = cache.next_subgroup_object_for(key, 0, ObjectCursor::At(1), SessionPeer::Relay);
+        tokio::pin!(next);
+        tokio::select! {
+            biased;
+            next = &mut next => panic!("the client may still send: {next:?}"),
+            () = std::future::ready(()) => {}
+        }
+
+        // Act
+        drop(client_stream);
+
+        // Assert
+        let next = tokio::time::timeout(Duration::from_secs(3), next).await;
+        assert!(matches!(next, Ok(Ok(NextObject::Aborted))), "{next:?}");
+    }
+
     #[test]
     fn a_reader_reaches_the_fin_of_the_earliest_stream_that_finished_in_its_run() {
         // Arrange: the reopening stream repeats object 0, and two others finish past it
@@ -1285,7 +1368,10 @@ mod tests {
         fill_group_with_subgroups(&cache, 0);
 
         // Act
-        let opened = cache.open_stream_subgroup(subgroup_key(0, MAX_SUBGROUPS_PER_GROUP as u64));
+        let opened = cache.open_stream_subgroup(
+            subgroup_key(0, MAX_SUBGROUPS_PER_GROUP as u64),
+            SessionPeer::Client,
+        );
 
         // Assert
         assert!(opened.is_none());
@@ -1298,8 +1384,8 @@ mod tests {
         fill_group_with_subgroups(&cache, 0);
 
         // Act
-        let aborted = cache.open_stream_subgroup(subgroup_key(0, 0));
-        let finished = cache.open_stream_subgroup(subgroup_key(0, 1));
+        let aborted = cache.open_stream_subgroup(subgroup_key(0, 0), SessionPeer::Client);
+        let finished = cache.open_stream_subgroup(subgroup_key(0, 1), SessionPeer::Client);
 
         // Assert
         assert!(aborted.is_some());
@@ -1313,7 +1399,7 @@ mod tests {
         fill_group_with_subgroups(&cache, 0);
 
         // Act
-        let opened = cache.open_stream_subgroup(subgroup_key(1, 0));
+        let opened = cache.open_stream_subgroup(subgroup_key(1, 0), SessionPeer::Client);
 
         // Assert
         assert!(opened.is_some());

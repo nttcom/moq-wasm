@@ -13,7 +13,7 @@ use crate::modules::{
         },
         ingress::ingest_task::TrackIngest,
     },
-    domain::track_key::TrackKey,
+    domain::{session_peer::SessionPeer, track_key::TrackKey},
     session::{data_receiver::stream_receiver::StreamReceiver, session_event::SessionEvent},
 };
 
@@ -32,6 +32,7 @@ pub(crate) async fn read_stream(
     let TrackIngest {
         track_key,
         cache,
+        publisher_peer,
         publisher_mailbox_sender,
         mut stop_receiver,
         stamp,
@@ -58,7 +59,7 @@ pub(crate) async fn read_stream(
         match receive_result {
             Ok(Some(SubgroupPart::Header(start))) => {
                 span.record("group_id", start.group_id);
-                let Some(opened) = open_subgroup(&cache, &span, &start) else {
+                let Some(opened) = open_subgroup(&cache, publisher_peer, &span, &start) else {
                     // Dropping `receiver` sends STOP_SENDING.
                     span.record("end_reason", "subgroup_limit");
                     tracing::warn!(track_namespace = %track_key.track_namespace, track_name = %track_key.track_name, "the group tracks too many subgroups; stopping the stream");
@@ -194,14 +195,16 @@ pub(crate) fn report_malformed_track(
 
 fn open_subgroup<'a>(
     cache: &'a TrackCache,
+    publisher_peer: SessionPeer,
     span: &Span,
     start: &SubgroupStart,
 ) -> Option<OpenSubgroupGuard<'a>> {
     span.record("subgroup_id", start.subgroup_id);
-    cache.open_stream_subgroup(SubgroupKey::Stream {
+    let key = SubgroupKey::Stream {
         group_id: start.group_id,
         subgroup_id: start.subgroup_id,
-    })
+    };
+    cache.open_stream_subgroup(key, publisher_peer)
 }
 
 #[cfg(test)]

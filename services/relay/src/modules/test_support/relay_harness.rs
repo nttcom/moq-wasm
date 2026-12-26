@@ -31,6 +31,7 @@ use crate::modules::{
         publish_done_reason::PublishDoneReason,
         runner_signals::DownstreamRunnerSignals,
         session_id::SessionId,
+        session_peer::SessionPeer,
         track_key::TrackKey,
     },
     session::{
@@ -298,6 +299,7 @@ impl RelayHarness {
             ingest: TrackIngest {
                 track_key: TrackKey::new(ns("ns"), "track"),
                 cache,
+                publisher_peer: SessionPeer::Client,
                 publisher_mailbox_sender,
                 stop_receiver,
                 stamp,
@@ -542,6 +544,7 @@ impl RelayHarness {
             self.ingest.cache.clone(),
             Downstream {
                 session_id: DOWNSTREAM_SESSION_ID,
+                peer: SessionPeer::Client,
                 publisher: Arc::new(publisher),
                 preemptible_streams: Arc::default(),
                 subscription,

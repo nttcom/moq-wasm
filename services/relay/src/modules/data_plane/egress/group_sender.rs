@@ -29,6 +29,7 @@ use crate::modules::{
         object_cursor::ObjectCursor,
         publish_done_reason::PublishDoneReason,
         session_id::SessionId,
+        session_peer::SessionPeer,
         single_preference::{SinglePreference, converted_datagram_subgroup},
         track_key::TrackKey,
     },
@@ -54,8 +55,18 @@ const MAX_CONCURRENT_SEND_TASKS: usize = 256;
 ///   open streams returns their credit to the session's other subscriptions.
 /// - with a DELIVERY TIMEOUT, only the group drops.
 const STREAM_CREDIT_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a send task to a relay whose subscription ended waits for the next
+/// object of a group that only relays still send. It starts once the last object
+/// is written, so it is also the time that object has to arrive before the reset
+/// of its stream, which drops what the peer has not read.
+const RELAY_QUIET_TIME: Duration = Duration::from_secs(1);
 
 type SharedStreamSenderFactory = Arc<dyn StreamSenderFactory>;
+
+pub(crate) struct DeliverySignals {
+    pub(crate) delivery_control_receiver: watch::Receiver<DeliveryControl>,
+    pub(crate) upstream_end_receiver: watch::Receiver<bool>,
+}
 
 pub(crate) struct GroupSender {
     cache: Arc<TrackCache>,
@@ -63,6 +74,7 @@ pub(crate) struct GroupSender {
     receiver: mpsc::Receiver<GroupSendTask>,
     delivery_stats: Arc<DeliveryStats>,
     delivery_control_receiver: watch::Receiver<DeliveryControl>,
+    upstream_end_receiver: watch::Receiver<bool>,
     group_positions: GroupPositions,
     schedule_over_sender: watch::Sender<bool>,
     unencodable: Unencodable,
@@ -145,7 +157,13 @@ struct SubgroupSource {
     key: SubgroupKey,
     generation: usize,
     cache: Arc<TrackCache>,
+    subscriber_peer: SessionPeer,
     delivery_control_receiver: watch::Receiver<DeliveryControl>,
+    upstream_end_receiver: watch::Receiver<bool>,
+    /// When to give up on the object at this cursor (`RELAY_QUIET_TIME`). Kept
+    /// here because a read is restarted without anything new, for example when
+    /// its group moves up.
+    quiet_deadline: Option<(ObjectCursor, Instant)>,
     resumes: u64,
     restarts: u64,
     schedule_over_receiver: watch::Receiver<bool>,
@@ -206,6 +224,41 @@ async fn position_moved(
     }
 }
 
+/// Two relays that feed each other a group would each wait for the other to end
+/// it, so once its subscription ended a relay waits only `RELAY_QUIET_TIME` for
+/// what only relays still send.
+async fn read_until_quiet<Read: Future>(
+    subscriber_peer: SessionPeer,
+    upstream_end_receiver: &mut watch::Receiver<bool>,
+    quiet_deadline: &mut Option<(ObjectCursor, Instant)>,
+    from: ObjectCursor,
+    read: impl Fn(SessionPeer) -> Read,
+) -> Read::Output {
+    if subscriber_peer == SessionPeer::Relay {
+        let quiet = async {
+            if upstream_end_receiver
+                .wait_for(|ended| *ended)
+                .await
+                .is_err()
+            {
+                std::future::pending::<()>().await;
+            }
+            let deadline = match *quiet_deadline {
+                Some((cursor, deadline)) if cursor == from => deadline,
+                _ => Instant::now() + RELAY_QUIET_TIME,
+            };
+            *quiet_deadline = Some((from, deadline));
+            tokio::time::sleep_until(deadline).await;
+        };
+        tokio::select! {
+            biased;
+            read = read(SessionPeer::Client) => return read,
+            () = quiet => {}
+        }
+    }
+    read(subscriber_peer).await
+}
+
 impl SubgroupSource {
     /// The instant after which an object received at `received_at` is not sent
     /// (draft-14 §9.2.1.2); `None` without a DELIVERY TIMEOUT.
@@ -253,11 +306,19 @@ impl SubgroupSource {
                 None => std::future::pending().await,
             }
         };
+        let (cache, key, generation) = (&self.cache, self.key, self.generation);
+        let next = read_until_quiet(
+            self.subscriber_peer,
+            &mut self.upstream_end_receiver,
+            &mut self.quiet_deadline,
+            from,
+            |peer| cache.next_subgroup_object_for(key, generation, from, peer),
+        );
         tokio::select! {
             biased;
             interruption = interrupted => interruption,
             () = moved => SubgroupNext::Reprioritized,
-            next = self.cache.next_subgroup_object_or_wait(self.key, self.generation, from) => {
+            next = next => {
                 match next {
                     Ok(next) => {
                         let control = self.delivery_control_receiver.borrow();
@@ -304,10 +365,18 @@ impl SubgroupSource {
                 std::future::pending().await
             }
         };
+        let (cache, key, generation) = (&self.cache, self.key, self.generation);
+        let next = read_until_quiet(
+            self.subscriber_peer,
+            &mut self.upstream_end_receiver,
+            &mut self.quiet_deadline,
+            ObjectCursor::At(from_seq),
+            |peer| cache.next_datagram_for(key, generation, from_seq, peer),
+        );
         tokio::select! {
             biased;
             () = past_end => DatagramNext::End,
-            next = self.cache.next_datagram_or_wait(self.key, self.generation, from_seq) => {
+            next = next => {
                 match next {
                     Ok(next) => match interruption(
                         &self.delivery_control_receiver.borrow(),
@@ -486,9 +555,13 @@ impl GroupSender {
         downstream: Downstream,
         receiver: mpsc::Receiver<GroupSendTask>,
         delivery_stats: Arc<DeliveryStats>,
-        delivery_control_receiver: watch::Receiver<DeliveryControl>,
+        signals: DeliverySignals,
         subscription_end_sender: mpsc::Sender<PublishDoneReason>,
     ) -> Self {
+        let DeliverySignals {
+            delivery_control_receiver,
+            upstream_end_receiver,
+        } = signals;
         Self {
             group_positions: GroupPositions::new(downstream.subscription.group_order()),
             unencodable: Unencodable {
@@ -502,6 +575,7 @@ impl GroupSender {
             receiver,
             delivery_stats,
             delivery_control_receiver,
+            upstream_end_receiver,
             schedule_over_sender: watch::channel(false).0,
         }
     }
@@ -511,7 +585,10 @@ impl GroupSender {
             key: task.key,
             generation: task.generation,
             cache: self.cache.clone(),
+            subscriber_peer: self.downstream.peer,
             delivery_control_receiver: self.delivery_control_receiver.clone(),
+            upstream_end_receiver: self.upstream_end_receiver.clone(),
+            quiet_deadline: None,
             resumes: task.resumes,
             restarts: task.restarts,
             schedule_over_receiver: self.schedule_over_sender.subscribe(),
@@ -1480,8 +1557,9 @@ mod tests {
     use tokio::sync::{mpsc, watch};
 
     use super::{
-        Downstream, GroupSendTask, GroupSender, MAX_CONCURRENT_SEND_TASKS, NextObject,
-        PreemptibleStreams, STREAM_CREDIT_TIMEOUT, StreamSendTask, send_failure_reason,
+        DeliverySignals, Downstream, GroupSendTask, GroupSender, MAX_CONCURRENT_SEND_TASKS,
+        NextObject, PreemptibleStreams, RELAY_QUIET_TIME, STREAM_CREDIT_TIMEOUT, SessionPeer,
+        StreamSendTask, send_failure_reason,
     };
     use crate::modules::test_support::ns;
     use crate::modules::{
@@ -1614,13 +1692,17 @@ mod tests {
             cache.clone(),
             Downstream {
                 session_id: 2,
+                peer: SessionPeer::Client,
                 publisher: Arc::new(publisher),
                 preemptible_streams,
                 subscription: make_subscription(moqt::subscribe::FilterType::LargestObject),
             },
             task_receiver,
             Arc::default(),
-            control_receiver,
+            DeliverySignals {
+                delivery_control_receiver: control_receiver,
+                upstream_end_receiver: watch::channel(false).1,
+            },
             subscription_end_sender,
         )
     }
@@ -1950,6 +2032,45 @@ mod tests {
         // Assert: the subgroup ended without a FIN, so the stream resets
         assert_eq!(before, vec!["header 0", "0/0"]);
         assert_eq!(after, vec!["0/1", "reset InternalError"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_slowly_taken_object_has_the_quiet_time_to_arrive_before_the_reset() {
+        // Arrange: only a relay still sends group 0 to a relay whose subscription ended
+        let cache = Arc::new(TrackCache::new());
+        let _open = cache.open_subgroup_from(stream_key(0), SessionPeer::Relay);
+        cache
+            .insert(stream_object(0, 0))
+            .expect("the first object is not malformed");
+        let (publisher, mut observers) = MockPublisher::channel();
+        let (publisher, gate) = publisher.gating_write_at(location(0, 0));
+        let (task_sender, task_receiver) = mpsc::channel(1);
+        let mut group_sender = group_sender(
+            &cache,
+            publisher,
+            task_receiver,
+            watch::channel(delivery_control(true)).1,
+            mpsc::channel(1).0,
+            Arc::default(),
+        );
+        group_sender.downstream.peer = SessionPeer::Relay;
+        let (_upstream_end_sender, upstream_end_receiver) = watch::channel(true);
+        group_sender.upstream_end_receiver = upstream_end_receiver;
+        tokio::spawn(group_sender.run());
+        task_sender.send(send_task(0)).await.unwrap();
+        gate.wait_until_entered().await;
+
+        // Act: the peer takes the object after more than the quiet time
+        tokio::time::advance(RELAY_QUIET_TIME * 2).await;
+        gate.release();
+        let written = next_events(&mut observers.sent, 2).await;
+        let written_at = tokio::time::Instant::now();
+        let ended = next_events(&mut observers.sent, 1).await;
+
+        // Assert
+        assert_eq!(written, ["header 0", "0/0"]);
+        assert_eq!(ended, ["reset InternalError"]);
+        assert!(written_at.elapsed() >= RELAY_QUIET_TIME);
     }
 
     #[tokio::test]
