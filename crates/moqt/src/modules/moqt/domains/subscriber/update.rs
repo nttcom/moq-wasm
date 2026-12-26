@@ -303,8 +303,12 @@ impl SentUpdate {
         let Some(session) = self.session.upgrade() else {
             return Err(error);
         };
-        let current = session.connection();
-        if current.generation > generation && current.wire_request_id(self.logical_id).is_some() {
+        // Not only the current one: it may have refused the subscription, which
+        // then stays on the one before it.
+        let taken_over = session.live_connections().iter().any(|newer| {
+            newer.generation > generation && newer.wire_request_id(self.logical_id).is_some()
+        });
+        if taken_over {
             return Ok(None);
         }
         Err(error)
