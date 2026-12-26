@@ -1,7 +1,10 @@
-use std::time::Duration;
+use std::{borrow::Cow, time::Duration};
 
-use bytes::Bytes;
-use moqt::object::{ExtensionHeaders, ForwardingPreference, Object, ObjectStatus, SubgroupStart};
+use bytes::{BufMut, Bytes, BytesMut};
+use moqt::{
+    object::{ExtensionHeaders, ForwardingPreference, Object, ObjectStatus, SubgroupStart},
+    subscribe::{FilterableObject, RangeFilters},
+};
 use tokio::time::Instant;
 
 use crate::modules::data_plane::cache::{disk_cache::StoredPayload, subgroup_key::SubgroupKey};
@@ -9,6 +12,8 @@ use crate::modules::data_plane::cache::{disk_cache::StoredPayload, subgroup_key:
 /// How long the disk cache keeps a payload, and the cap on any
 /// MAX_CACHE_DURATION (draft-14 §8.1 makes caching optional).
 pub(crate) const RETENTION_LIMIT: Duration = Duration::from_secs(3600);
+
+const IMMUTABLE_PROPERTIES: u64 = 0x0B;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct CacheStamp {
@@ -28,6 +33,65 @@ impl CacheStamp {
         object.status_may_change = self.status_may_change;
         object
     }
+}
+
+/// Whether an object passes the object filters (draft-23 §3.3.2), judged on
+/// its header alone. `status_may_change` is as on [`CachedObject`].
+pub(crate) fn passes_filters(
+    object: &Object,
+    status_may_change: bool,
+    filters: &RangeFilters,
+) -> bool {
+    if filters.is_empty() {
+        return true;
+    }
+    let subgroup_id = match object.forwarding {
+        ForwardingPreference::Subgroup { subgroup_id } => Some(subgroup_id),
+        ForwardingPreference::Datagram => None,
+    };
+    filters.matches(&FilterableObject {
+        subgroup_id,
+        object_id: object.location.object_id,
+        publisher_priority: object.publisher_priority,
+        properties: &filterable_properties(&object.extension_headers, status_may_change),
+    })
+}
+
+/// The properties as `RangeFilters` reads them. Immutable Properties from a
+/// draft-14 publisher are in the draft-14 encoding, so their pairs are listed
+/// beside the others. Only draft-14 compares duplicate statuses.
+fn filterable_properties(
+    headers: &ExtensionHeaders,
+    status_may_change: bool,
+) -> Cow<'_, ExtensionHeaders> {
+    let immutable = if status_may_change {
+        Vec::new()
+    } else {
+        headers.immutable_extensions()
+    };
+    if immutable.is_empty() {
+        return Cow::Borrowed(headers);
+    }
+    let mut pairs: Vec<_> = headers
+        .key_value_pairs
+        .iter()
+        .filter(|pair| pair.key != IMMUTABLE_PROPERTIES)
+        .cloned()
+        .collect();
+    for contents in immutable {
+        let Ok(length) = u32::try_from(contents.len()) else {
+            continue;
+        };
+        // `ExtensionHeaders::decode` reads a length first; this is its 4-byte
+        // QUIC varint.
+        let mut block = BytesMut::with_capacity(4 + contents.len());
+        block.put_u32(0x8000_0000 | length);
+        block.put(contents);
+        if let Ok(decoded) = ExtensionHeaders::decode(&mut block.freeze()) {
+            pairs.extend(decoded.key_value_pairs);
+        }
+    }
+    Cow::Owned(ExtensionHeaders::new(pairs))
 }
 
 /// draft-14 §10.2.1 canonical object as stored by the relay cache.
@@ -138,6 +202,10 @@ impl CachedObject {
             payload: Bytes::new(),
             ends_group: false,
         })
+    }
+
+    pub(crate) fn passes(&self, filters: &RangeFilters) -> bool {
+        passes_filters(&self.object, self.status_may_change, filters)
     }
 
     pub(crate) fn subgroup_key(&self) -> SubgroupKey {

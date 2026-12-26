@@ -1130,7 +1130,7 @@ mod tests {
         });
         let mut arriving = arriving_object(0, 0);
         arriving.forwarding = ForwardingPreference::Subgroup { subgroup_id };
-        let _writer = open.begin_object(arriving, 8);
+        let _writer = open.begin_object(arriving, 8, false);
 
         // Act
         let _ = cache.insert_live(datagram_object(0, 3));
@@ -2316,7 +2316,7 @@ mod fetch_tests {
         let cache = TrackCache::new();
         cache.begin_live_ingest();
         let open = open_group(&cache, 0, &[0]);
-        let _writer = open.begin_object(arriving_object(0, 2), 8);
+        let _writer = open.begin_object(arriving_object(0, 2), 8, false);
         let context = FetchContext {
             known_largest: Some(location(0, 2)),
             ..FetchContext::default()

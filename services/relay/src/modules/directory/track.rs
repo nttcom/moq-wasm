@@ -162,7 +162,7 @@ pub(crate) fn apply_delivery(
         let Some(update) = decide(control) else {
             return false;
         };
-        let previous = *control;
+        let previous = control.clone();
         control.apply_update(update.requested);
         if !previous.forward && control.forward {
             joining_location = update.told_largest;
@@ -247,7 +247,7 @@ impl Consumer {
     }
 
     pub(crate) fn delivery_control(&self) -> DeliveryControl {
-        *self.delivery_control_sender.borrow()
+        self.delivery_control_sender.borrow().clone()
     }
 }
 

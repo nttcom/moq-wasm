@@ -5,6 +5,7 @@ use moqt::{
 #[async_trait::async_trait]
 pub(crate) trait FetchSender: 'static + Send + Sync {
     async fn send(&self, object: moqt::object::Object) -> anyhow::Result<()>;
+    async fn omit(&self);
     async fn report_unknown_range(
         &self,
         last: moqt::object::Location,
@@ -18,6 +19,10 @@ pub(crate) trait FetchSender: 'static + Send + Sync {
 impl FetchSender for moqt::fetch::FetchDataSender {
     async fn send(&self, object: moqt::object::Object) -> anyhow::Result<()> {
         self.send_object(&object).await
+    }
+
+    async fn omit(&self) {
+        self.omit_object().await;
     }
 
     async fn report_unknown_range(

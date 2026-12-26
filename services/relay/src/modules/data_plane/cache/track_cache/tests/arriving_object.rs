@@ -12,7 +12,7 @@ async fn an_arrival_is_not_settled_by_a_whole_copy_in_another_subgroup() {
         // Arrange: {0,0} arrives on subgroup 0, and is whole on subgroup 1
         let cache = TrackCache::new();
         let first = cache.open_subgroup(stream_key(0));
-        let writer = first.begin_object(arriving_object(0, 0), 8);
+        let writer = first.begin_object(arriving_object(0, 0), 8, false);
         let second = cache.open_subgroup(subgroup_key(0, 1));
         second.insert(stream_object_in_subgroup(0, 1, 0)).unwrap();
         let mut settled = std::pin::pin!(cache.arrival_settled(stream_key(0), location(0, 0)));
@@ -38,7 +38,7 @@ fn a_fetch_waits_for_an_arriving_object_that_later_ones_surround() {
     let cache = TrackCache::new();
     cache.begin_live_ingest();
     let open = open_group(&cache, 0, &[0]);
-    let _arriving = open.begin_object(arriving_object(0, 1), 8);
+    let _arriving = open.begin_object(arriving_object(0, 1), 8, false);
     insert_closed_group(&cache, 0, &[2]);
 
     // Act

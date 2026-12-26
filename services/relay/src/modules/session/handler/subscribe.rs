@@ -2,7 +2,7 @@ use async_trait::async_trait;
 use moqt::{RequestErrorCode, TrackProperties};
 use moqt::{
     object::{ContentExists, GroupOrder},
-    subscribe::FilterType,
+    subscribe::{FilterType, RangeFilters},
 };
 use std::time::Duration;
 
@@ -21,6 +21,7 @@ pub(crate) trait SubscribeHandler: 'static + Send + Sync {
     fn _filter_type(&self) -> FilterType;
     fn new_group_request(&self) -> Option<u64>;
     fn delivery_timeout_ms(&self) -> Option<u64>;
+    fn range_filters(&self) -> RangeFilters;
     fn rendezvous_timeout(&self) -> Option<Duration>;
     fn cancelled(&self);
     fn allocate_track_alias(&self) -> u64;
@@ -71,6 +72,9 @@ impl SubscribeHandler for moqt::subscribe::SubscribeHandler {
     }
     fn delivery_timeout_ms(&self) -> Option<u64> {
         self.delivery_timeout
+    }
+    fn range_filters(&self) -> RangeFilters {
+        self.range_filters.clone()
     }
     fn rendezvous_timeout(&self) -> Option<Duration> {
         moqt::subscribe::SubscribeHandler::rendezvous_timeout(self)
