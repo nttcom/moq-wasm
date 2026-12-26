@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, atomic::Ordering};
 
 use tracing::{Instrument, Span};
 
@@ -17,6 +17,11 @@ impl DisconnectWatchTask {
             async move {
                 connection.transport.closed().await;
                 connection.end_pending_fetches();
+                if connection.closed_for_violation.load(Ordering::SeqCst) {
+                    let _ = connection
+                        .event_sender
+                        .send(SessionEvent::ProtocolViolation());
+                }
 
                 if connection
                     .event_sender

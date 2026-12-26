@@ -133,6 +133,13 @@ impl<K: MessageSink> Sender<K> {
                     }
                     _ = executor::sleep(PING_INTERVAL.saturating_sub(since_ping)) => {}
                     _ = self.closed.changed() => {
+                        // A CONNECTION_CLOSE is queued before the session is
+                        // marked closed, possibly after `commands` was polled.
+                        while let Ok(command) = self.commands.try_recv() {
+                            if let Flow::Stop = self.handle(command).await {
+                                return;
+                            }
+                        }
                         self.end_transport().await;
                         return;
                     }
