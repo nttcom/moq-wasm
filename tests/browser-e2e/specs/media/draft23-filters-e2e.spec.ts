@@ -73,3 +73,35 @@ test('keyframes only over draft-23 receives and decodes keyframes alone, and eve
     )
     .toEqual({ received: true, shown: true })
 })
+
+test('a range filter wasm refuses rejects the SUBSCRIBE with a RangeError', async ({ page }) => {
+  // Arrange
+  await openHarness(page)
+
+  // Act: each passes the number checks in TypeScript and is refused by the conversion in wasm
+  const errors = await page.evaluate(
+    ({ url, namespace }) =>
+      (window as unknown as Harness).draft23Filters.refusals(url, namespace, [
+        [{ on: { objectProperty: 11 }, ranges: [[0, 0]] }],
+        [{ on: 'objectId', ranges: [] }],
+        [
+          {
+            on: 'objectId',
+            ranges: [
+              [5, 9],
+              [0, 1]
+            ]
+          }
+        ],
+        [{ on: 'priority', ranges: [[256]] }],
+        [
+          { on: 'objectId', ranges: [[0, 0]] },
+          { on: 'objectId', ranges: [[1, 1]] }
+        ]
+      ]),
+    { url: mediaE2EConfig.moqtUrl, namespace }
+  )
+
+  // Assert
+  expect(errors).toEqual(Array(5).fill(expect.stringMatching(/^RangeError: invalid range filters: /)))
+})

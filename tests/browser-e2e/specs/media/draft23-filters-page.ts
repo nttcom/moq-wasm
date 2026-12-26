@@ -1,5 +1,5 @@
 /// The page side of draft23-filters-e2e.spec.ts, which Vite serves and the spec imports into a test page.
-import { MoqSession } from 'moq-wasm'
+import { MoqSession, type MoqRangeFilter } from 'moq-wasm'
 import { type DeliveryObserver, LivePlayer, createBroadcast } from 'moq-wasm/media'
 
 /// Object IDs of the video since the last `take`: of the objects with a
@@ -58,9 +58,25 @@ function take(): { received: number[]; shown: number[] } {
   return taken
 }
 
+/// The name and message of the error each `SUBSCRIBE` with one of `invalid` is refused with.
+async function refusals(url: string, namespace: string[], invalid: MoqRangeFilter[][]): Promise<string[]> {
+  const session = await connectDraft23(url)
+  const errors: string[] = []
+  for (const rangeFilters of invalid) {
+    const error = await session.subscribe(namespace, 'camera', { rangeFilters }).then(
+      () => 'accepted',
+      (error: Error) => `${error.name}: ${error.message}`
+    )
+    errors.push(error)
+  }
+  session.close()
+  return errors
+}
+
 export const draft23Filters = {
   publish,
   play,
   take,
-  setKeyframesOnly: (enabled: boolean) => player!.setKeyframesOnly(enabled)
+  setKeyframesOnly: (enabled: boolean) => player!.setKeyframesOnly(enabled),
+  refusals
 }
