@@ -1,7 +1,7 @@
 use std::{collections::BTreeSet, time::Duration};
 
 use moqt::{
-    object::{DataStreamResetCode, Location, SubgroupPart},
+    object::{DataStreamResetCode, SubgroupPart},
     publish::PublishDoneCode,
     subscribe::FilterType,
 };
@@ -289,6 +289,108 @@ async fn an_arriving_object_below_the_start_opens_no_stream() {
     assert!(matches!(end, Sent::Closed), "got {end:?}");
 }
 
+/// The egress of a subscription from (0, 0), once it has sent `object_ids` of
+/// group 0 on an open stream.
+async fn egress_that_sent(harness: &RelayHarness, object_ids: &[u64]) -> EgressRunnerHandle {
+    let filter_type = FilterType::AbsoluteStart {
+        location: location(0, 0),
+    };
+    let mut egress = harness.start_egress_with_filter(filter_type, None).await;
+    // The subgroup header comes first.
+    for _ in 0..=object_ids.len() {
+        egress.expect_sent_object().await;
+    }
+    egress
+}
+
+/// Expects `object_ids` and then the reset of the stream that carried them.
+async fn assert_stream_reset_after(egress: &mut EgressRunnerHandle, object_ids: &[u64]) {
+    let (objects, end) = receive_objects_until_end(egress).await;
+    assert_eq!(downstream_object_ids(&objects), object_ids);
+    assert!(
+        matches!(end, Sent::Reset(DataStreamResetCode::Cancelled)),
+        "got {end:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_start_moved_past_the_next_object_resets_the_open_stream() {
+    // Arrange
+    let harness = RelayHarness::new();
+    let open = open_group(harness.cache(), 0, &[0, 1]);
+    let mut egress = egress_that_sent(&harness, &[0, 1]).await;
+
+    // Act
+    egress.apply_subscribe_update(start_at(5));
+    for object_id in 2..=6 {
+        let _ = open.insert(stream_object(0, object_id));
+    }
+    open.finish();
+
+    // Assert: draft-18 §11.4.3, object 5 is not the next one of that stream
+    assert_stream_reset_after(&mut egress, &[]).await;
+    let (objects, end) = receive_objects_until_end(&mut egress).await;
+    assert_eq!(downstream_object_ids(&objects), vec![5, 6]);
+    assert!(matches!(end, Sent::Closed), "got {end:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_start_moved_back_after_objects_were_left_out_goes_on_a_new_stream() {
+    // Arrange: objects 2 and 3 arrive below the start
+    let harness = RelayHarness::new();
+    let open = open_group(harness.cache(), 0, &[0, 1]);
+    let mut egress = egress_that_sent(&harness, &[0, 1]).await;
+    egress.apply_subscribe_update(start_at(5));
+    for object_id in [2, 3] {
+        let _ = open.insert(stream_object(0, object_id));
+    }
+    assert_stream_reset_after(&mut egress, &[]).await;
+
+    // Act
+    egress.apply_subscribe_update(start_moved_back(5, 3));
+    for object_id in 4..=6 {
+        let _ = open.insert(stream_object(0, object_id));
+    }
+    open.finish();
+
+    // Assert
+    let (objects, end) = receive_objects_until_end(&mut egress).await;
+    assert_eq!(downstream_object_ids(&objects), vec![4, 5, 6]);
+    assert!(matches!(end, Sent::Closed), "got {end:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_start_moved_back_while_an_object_left_out_arrives_sends_it() {
+    // Arrange: object 1 starts arriving below the start
+    let harness = RelayHarness::new();
+    let open = open_group(harness.cache(), 0, &[0]);
+    let mut egress = egress_that_sent(&harness, &[0]).await;
+    egress.apply_subscribe_update(start_at(3));
+    let object = stream_object(0, 1);
+    let arriving = open.begin_object(object.object.clone(), object.object.payload.len());
+    assert_stream_reset_after(&mut egress, &[]).await;
+
+    // Act
+    egress.apply_subscribe_update(start_moved_back(3, 0));
+    // The new stream opens for the object still arriving.
+    egress.expect_sent_object().await;
+    let forwarded = egress.expect_sent_object().await;
+    assert!(
+        matches!(&forwarded, SubgroupPart::ObjectStart { object, .. } if object.location.object_id == 1),
+        "got {forwarded:?}"
+    );
+    arriving.append(object.object.payload.clone());
+    let _ = open.insert(object);
+    arriving.finish();
+    let _ = open.insert(stream_object(0, 2));
+    open.finish();
+
+    // Assert
+    let (objects, end) = receive_objects_until_end(&mut egress).await;
+    assert_eq!(downstream_object_ids(&objects), vec![2]);
+    assert!(matches!(end, Sent::Closed), "got {end:?}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn update_moving_start_past_an_open_group_resets_its_stream() {
     // Arrange
@@ -552,7 +654,8 @@ fn steps() -> impl Strategy<Value = Vec<Step>> {
 
 /// Runs `steps` against a subscription and a model of its range: an object
 /// is never sent twice or from before the Start Location in force when it
-/// arrived, and is sent when a fresh subscription at the last update that
+/// arrived, a stream never passes over an object of its subgroup, and an
+/// object is sent when a fresh subscription at the last update that
 /// moved the start back would get it too.
 async fn check_start_moves(start: (u64, u64), steps: Vec<Step>) {
     let harness = RelayHarness::new();
@@ -564,6 +667,9 @@ async fn check_start_moves(start: (u64, u64), steps: Vec<Step>) {
     let mut largest = None;
     let mut fresh_after = None;
     let mut received = BTreeSet::new();
+    let mut inserted = BTreeSet::new();
+    // The last object on the latest stream of each group.
+    let mut last_on_stream = [None; MODEL_GROUPS as usize];
     for step in steps {
         let mut required = None;
         match &step {
@@ -574,6 +680,7 @@ async fn check_start_moves(start: (u64, u64), steps: Vec<Step>) {
                 let _ = subgroups[index]
                     .get_or_insert_with(|| open_group(harness.cache(), group, &[]))
                     .insert(stream_object(group, object.object_id));
+                inserted.insert(object);
                 if object >= start && Some(object) > fresh_after {
                     required = Some(object);
                 }
@@ -598,15 +705,23 @@ async fn check_start_moves(start: (u64, u64), steps: Vec<Step>) {
                 }
             }
         }
-        let sent: Vec<Location> = egress
-            .sent_until_idle()
-            .await
-            .into_iter()
-            .filter_map(|sent| match sent {
-                Sent::Object(SubgroupPart::Object(object)) => Some(object.location),
-                _ => None,
-            })
-            .collect();
+        let mut sent = Vec::new();
+        for part in egress.sent_until_idle().await {
+            match part {
+                Sent::Object(SubgroupPart::Header(header)) => {
+                    last_on_stream[header.group_id as usize] = None;
+                }
+                Sent::Object(SubgroupPart::Object(object)) => {
+                    let object = object.location;
+                    if let Some(last) = last_on_stream[object.group_id as usize].replace(object) {
+                        let passed_over = inserted.range(last..object).nth(1);
+                        assert_eq!(passed_over, None, "after {last:?}: {step:?}");
+                    }
+                    sent.push(object);
+                }
+                _ => {}
+            }
+        }
         for object in &sent {
             assert!(*object >= start, "{object:?} is before {start:?}: {step:?}");
             assert!(received.insert(*object), "{object:?} sent twice: {step:?}");

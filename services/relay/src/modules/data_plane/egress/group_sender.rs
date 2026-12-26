@@ -692,7 +692,12 @@ impl GroupSender {
                     (NextObject::Partial(partial), first, deadline)
                 }
                 SubgroupNext::Cache(NextObject::Evicted { resume_from }) => {
-                    Self::reset_after_loss(&mut task, &mut sender).await;
+                    Self::abandon_stream(
+                        &mut task,
+                        &mut sender,
+                        DataStreamResetCode::InternalError,
+                    )
+                    .await;
                     stream_priority = None;
                     last_deadline = None;
                     sent.end_reason = "evicted";
@@ -762,6 +767,10 @@ impl GroupSender {
                     continue;
                 }
                 SubgroupNext::BelowStart(object_id) => {
+                    stream_priority = None;
+                    last_deadline = None;
+                    Self::abandon_stream(&mut task, &mut sender, DataStreamResetCode::Cancelled)
+                        .await;
                     sent.unsent = ObjectCursor::after(object_id);
                     // Left out on purpose, so not one the reader missed.
                     if given_until == ObjectCursor::At(object_id) {
@@ -771,16 +780,11 @@ impl GroupSender {
                 }
                 SubgroupNext::Held => {
                     stream_priority = None;
-                    task.preemptible = None;
                     if sender.is_some() {
                         tracing::debug!("subgroup held by an update; resetting egress stream");
                     }
-                    Self::reset(
-                        sender.take(),
-                        &task.delivery_stats,
-                        DataStreamResetCode::Cancelled,
-                    )
-                    .await;
+                    Self::abandon_stream(&mut task, &mut sender, DataStreamResetCode::Cancelled)
+                        .await;
                     match task.source.held(sent.unsent).await {
                         Some(object_id) => {
                             sent.unsent = object_id;
@@ -860,7 +864,12 @@ impl GroupSender {
                             ?error,
                             "unloadable object lost; resetting egress stream"
                         );
-                        Self::reset_after_loss(&mut task, &mut sender).await;
+                        Self::abandon_stream(
+                            &mut task,
+                            &mut sender,
+                            DataStreamResetCode::InternalError,
+                        )
+                        .await;
                         stream_priority = None;
                         last_deadline = None;
                         sent.end_reason = "unloadable";
@@ -923,16 +932,15 @@ impl GroupSender {
         }
     }
 
-    /// draft-14 §10.4.3: an object after a lost one is not the next object of the
-    /// stream, so it goes on a new one.
-    async fn reset_after_loss(task: &mut StreamSendTask, sender: &mut Option<Box<dyn DataSender>>) {
+    /// draft-14 §10.4.3, draft-18 §11.4.3: an object after one that was lost or
+    /// left out is not the next object of the stream, so it goes on a new one.
+    async fn abandon_stream(
+        task: &mut StreamSendTask,
+        sender: &mut Option<Box<dyn DataSender>>,
+        code: DataStreamResetCode,
+    ) {
         task.preemptible = None;
-        Self::reset(
-            sender.take(),
-            &task.delivery_stats,
-            DataStreamResetCode::InternalError,
-        )
-        .await;
+        Self::reset(sender.take(), &task.delivery_stats, code).await;
     }
 
     /// `None` when the subscriber's draft cannot carry only that object: an
