@@ -55,6 +55,11 @@ const MAX_CONCURRENT_SEND_TASKS: usize = 256;
 ///   open streams returns their credit to the session's other subscriptions.
 /// - with a DELIVERY TIMEOUT, only the group drops.
 const STREAM_CREDIT_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a send task to a relay whose subscription ended waits for the next
+/// object of a group that only relays still send. It starts once the last object
+/// is written, so it is also the time that object has to arrive before the reset
+/// of its stream, which drops what the peer has not read.
+const RELAY_QUIET_TIME: Duration = Duration::from_secs(1);
 
 type SharedStreamSenderFactory = Arc<dyn StreamSenderFactory>;
 
@@ -216,18 +221,28 @@ async fn position_moved(
 }
 
 /// Two relays that feed each other a group would each wait for the other to end
-/// it, so once its subscription ended a relay does not wait for what only
-/// relays still send.
-async fn read_until_end<Read: Future>(
+/// it, so once its subscription ended a relay waits only `RELAY_QUIET_TIME` for
+/// what only relays still send.
+async fn read_until_quiet<Read: Future>(
     subscriber_peer: SessionPeer,
     upstream_end_receiver: &mut watch::Receiver<bool>,
     read: impl Fn(SessionPeer) -> Read,
 ) -> Read::Output {
     if subscriber_peer == SessionPeer::Relay {
+        let quiet = async {
+            if upstream_end_receiver
+                .wait_for(|ended| *ended)
+                .await
+                .is_err()
+            {
+                std::future::pending::<()>().await;
+            }
+            tokio::time::sleep(RELAY_QUIET_TIME).await;
+        };
         tokio::select! {
             biased;
             read = read(SessionPeer::Client) => return read,
-            Ok(_) = upstream_end_receiver.wait_for(|ended| *ended) => {}
+            () = quiet => {}
         }
     }
     read(subscriber_peer).await
@@ -281,7 +296,7 @@ impl SubgroupSource {
             }
         };
         let (cache, key, generation) = (&self.cache, self.key, self.generation);
-        let next = read_until_end(
+        let next = read_until_quiet(
             self.subscriber_peer,
             &mut self.upstream_end_receiver,
             |peer| cache.next_subgroup_object_for(key, generation, from, peer),
@@ -338,7 +353,7 @@ impl SubgroupSource {
             }
         };
         let (cache, key, generation) = (&self.cache, self.key, self.generation);
-        let next = read_until_end(
+        let next = read_until_quiet(
             self.subscriber_peer,
             &mut self.upstream_end_receiver,
             |peer| cache.next_datagram_for(key, generation, from_seq, peer),
@@ -1527,8 +1542,8 @@ mod tests {
 
     use super::{
         DeliverySignals, Downstream, GroupSendTask, GroupSender, MAX_CONCURRENT_SEND_TASKS,
-        NextObject, PreemptibleStreams, STREAM_CREDIT_TIMEOUT, SessionPeer, StreamSendTask,
-        send_failure_reason,
+        NextObject, PreemptibleStreams, RELAY_QUIET_TIME, STREAM_CREDIT_TIMEOUT, SessionPeer,
+        StreamSendTask, send_failure_reason,
     };
     use crate::modules::test_support::ns;
     use crate::modules::{
@@ -2001,6 +2016,45 @@ mod tests {
         // Assert: the subgroup ended without a FIN, so the stream resets
         assert_eq!(before, vec!["header 0", "0/0"]);
         assert_eq!(after, vec!["0/1", "reset InternalError"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_slowly_taken_object_has_the_quiet_time_to_arrive_before_the_reset() {
+        // Arrange: only a relay still sends group 0 to a relay whose subscription ended
+        let cache = Arc::new(TrackCache::new());
+        let _open = cache.open_subgroup_from(stream_key(0), SessionPeer::Relay);
+        cache
+            .insert(stream_object(0, 0))
+            .expect("the first object is not malformed");
+        let (publisher, mut observers) = MockPublisher::channel();
+        let (publisher, gate) = publisher.gating_write_at(location(0, 0));
+        let (task_sender, task_receiver) = mpsc::channel(1);
+        let mut group_sender = group_sender(
+            &cache,
+            publisher,
+            task_receiver,
+            watch::channel(delivery_control(true)).1,
+            mpsc::channel(1).0,
+            Arc::default(),
+        );
+        group_sender.downstream.peer = SessionPeer::Relay;
+        let (_upstream_end_sender, upstream_end_receiver) = watch::channel(true);
+        group_sender.upstream_end_receiver = upstream_end_receiver;
+        tokio::spawn(group_sender.run());
+        task_sender.send(send_task(0)).await.unwrap();
+        gate.wait_until_entered().await;
+
+        // Act: the peer takes the object after more than the quiet time
+        tokio::time::advance(RELAY_QUIET_TIME * 2).await;
+        gate.release();
+        let written = next_events(&mut observers.sent, 2).await;
+        let written_at = tokio::time::Instant::now();
+        let ended = next_events(&mut observers.sent, 1).await;
+
+        // Assert
+        assert_eq!(written, ["header 0", "0/0"]);
+        assert_eq!(ended, ["reset InternalError"]);
+        assert!(written_at.elapsed() >= RELAY_QUIET_TIME);
     }
 
     #[tokio::test]

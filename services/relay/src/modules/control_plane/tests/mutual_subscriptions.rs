@@ -77,12 +77,15 @@ impl MutualRelays {
     }
 }
 
+const QUIET_TIME: Duration = Duration::from_secs(1);
+const WITHIN_QUIET_TIME: Duration = Duration::from_millis(900);
+
 /// How long the relay takes to end the subscription of `peer`.
 async fn time_until_ended(peer: &ScriptedPeer) -> Duration {
     let started = Instant::now();
     settle().await;
     while peer.publish_done_statuses().is_empty() {
-        sleep(Duration::from_secs(1)).await;
+        sleep(Duration::from_millis(100)).await;
         settle().await;
     }
     started.elapsed()
@@ -109,7 +112,7 @@ fn received(sent: &mut UnboundedReceiver<data::Sent>) -> Vec<String> {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_group_only_the_other_relay_holds_open_does_not_delay_its_publish_done() {
+async fn a_group_only_the_other_relay_holds_open_ends_after_the_quiet_time() {
     // Arrange: the other relay closes its stream only once this one does
     let mut relays = MutualRelays::start().await;
     let _publisher_stream = open_group(&relays.publisher_track);
@@ -125,7 +128,7 @@ async fn a_group_only_the_other_relay_holds_open_does_not_delay_its_publish_done
     let viewer_waited = time_until_ended(&relays.viewer).await;
 
     // Assert
-    assert_eq!((relay_waited, viewer_waited), Default::default());
+    assert_eq!((relay_waited, viewer_waited), (QUIET_TIME, Duration::ZERO));
     assert_eq!(
         relays.taking.publish_done_statuses(),
         [(PublishDoneCode::TrackEnded, 1)]
@@ -136,19 +139,70 @@ async fn a_group_only_the_other_relay_holds_open_does_not_delay_its_publish_done
 }
 
 #[tokio::test(start_paused = true)]
-async fn datagrams_the_other_relay_may_still_send_do_not_delay_its_publish_done() {
+async fn a_relay_gets_the_rest_of_a_group_that_comes_within_the_quiet_time() {
+    // Arrange
+    let mut relays = MutualRelays::start().await;
+    let _publisher_stream = open_group(&relays.publisher_track);
+    let given = open_group(&relays.giving_track);
+    relays.publisher_leaves().await;
+
+    // Act: the group ends later than one quiet time after the publisher left
+    sleep(WITHIN_QUIET_TIME).await;
+    given.object(1);
+    settle().await;
+    sleep(WITHIN_QUIET_TIME).await;
+    given.object(2);
+    given.fin();
+    let relay_waited = time_until_ended(&relays.taking).await;
+
+    // Assert
+    assert_eq!(relay_waited, Duration::ZERO);
+    for sent in [&mut relays.taken, &mut relays.viewed] {
+        assert_eq!(
+            received(sent),
+            ["header", "object 0", "object 1", "object 2", "Closed"]
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_live_relay_subscription_waits_for_what_only_the_other_relay_sends() {
+    // Arrange
+    let mut relays = MutualRelays::start().await;
+    let publisher_stream = open_group(&relays.publisher_track);
+    let given = open_group(&relays.giving_track);
+    settle().await;
+
+    // Act: the client ends its stream but not its subscription
+    publisher_stream.reset();
+    settle().await;
+    sleep(QUIET_TIME * 2).await;
+    given.object(1);
+    settle().await;
+
+    // Assert
+    assert_eq!(
+        received(&mut relays.taken),
+        ["header", "object 0", "object 1"]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn datagrams_the_other_relay_still_sends_are_taken_until_the_quiet_time() {
     // Arrange
     let mut relays = MutualRelays::start().await;
     relays
         .publisher_track
         .datagram(datagram_object(0, 0).object);
     relays.giving_track.datagram(datagram_object(0, 0).object);
+    relays.publisher_leaves().await;
 
     // Act
-    relays.publisher_leaves().await;
+    sleep(WITHIN_QUIET_TIME).await;
+    relays.giving_track.datagram(datagram_object(0, 1).object);
     let relay_waited = time_until_ended(&relays.taking).await;
 
     // Assert
-    assert_eq!(relay_waited, Duration::ZERO);
-    assert_eq!(received(&mut relays.taken), ["object 0"]);
+    assert_eq!(relay_waited, QUIET_TIME);
+    assert_eq!(received(&mut relays.taken), ["object 0", "object 1"]);
 }
