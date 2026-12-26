@@ -2849,6 +2849,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn go_away_sends_one_subscribe_tracks_for_two_identical_ones() {
+        // Arrange: draft-23
+        let Migration {
+            client,
+            server_a,
+            server_b,
+        } = Migration::connect("migration-identical-tracks", Hop::within(Version::Draft23)).await;
+        for _ in 0..2 {
+            subscribe_tracks_accepted(&client, &server_a, "room", SubscribeTracksOption::default())
+                .await;
+        }
+
+        // Act
+        let server_b = server_b.named_by(&server_a).await;
+        let SessionEvent::SubscribeNameSpace(handler) = next_event(&server_b).await else {
+            panic!("expected SUBSCRIBE_TRACKS on the new connection");
+        };
+        handler.ok().await.unwrap();
+        assert!(within(client.moved_past(0)).await);
+        let after = tokio::time::timeout(NO_EVENT_TIMEOUT, server_b.receive_event()).await;
+
+        // Assert: one request stands for both
+        assert!(after.is_err(), "B got {after:?}");
+    }
+
+    #[tokio::test]
     async fn an_update_waiting_for_the_credit_of_a_connection_the_move_closed_goes_to_the_new_one()
     {
         // Arrange: the update credit of A is taken

@@ -1163,7 +1163,8 @@ mod tests {
                 answer_at_withdrawal::{
                     for_each_select_seed, in_memory_draft18_sessions_answering_at_withdrawal,
                 },
-                capture_warnings, connected_sessions_over, data_receiver, datagram_object,
+                capture_warnings, connected_sessions_advertising, connected_sessions_over,
+                data_receiver, datagram_object,
                 holding_close::in_memory_draft18_sessions_holding_accepted_close,
                 in_memory_draft18_sessions, location, mandatory_track_properties, next_datagram,
                 next_event, next_subgroup, notify_datagram, published_track_between,
@@ -1184,7 +1185,8 @@ mod tests {
         },
         publish::{PublishDoneCode, PublishOption},
         subscribe::{
-            FilterType, SubscribeHandler, SubscribeOption, SubscribeUpdateHandler, UpdateAnswer,
+            FilterTarget, FilterType, RangeFilter, RangeFilters, SubscribeHandler, SubscribeOption,
+            SubscribeUpdateHandler, UpdateAnswer,
         },
     };
 
@@ -3476,6 +3478,150 @@ mod tests {
         codec::put_vi64(&mut detail, 0x4000);
         assert_eq!(kind, RAW_REQUEST_ERROR);
         assert!(error.ends_with(&detail), "{error:?}");
+    }
+
+    type FilteredRequest = fn(u64, RangeFilters) -> BytesMut;
+
+    #[tokio::test]
+    async fn a_request_this_side_cannot_serve_is_answered_with_invalid_filter() {
+        // Arrange: a server that allows no Range Filter
+        let filtered = || {
+            RangeFilters::new(vec![
+                RangeFilter::new(0, FilterTarget::ObjectId, std::iter::once(0..=0).collect())
+                    .unwrap(),
+            ])
+            .unwrap()
+        };
+        let cases: [(&str, FilteredRequest); 3] = [
+            ("FETCH", |request_id, range_filters| {
+                messages::encode_fetch(
+                    Revision::Draft23,
+                    &FetchMessage {
+                        request_id,
+                        subscriber_priority: 128,
+                        group_order: GroupOrder::Ascending,
+                        fetch_params: FetchParams::Standalone {
+                            track_namespace: TrackNamespace::from(["ns"]),
+                            track_name: TrackName::from("track"),
+                            start_location: location(0, 0),
+                            end_location: location(1, 0),
+                        },
+                        authorization_tokens: vec![],
+                        fill_timeout: None,
+                        trace_context: None,
+                        range_filters,
+                    },
+                )
+                .unwrap()
+            }),
+            ("SUBSCRIBE_TRACKS", |request_id, range_filters| {
+                messages::encode_subscribe_tracks(
+                    Revision::Draft23,
+                    &SubscribeNamespace {
+                        request_id,
+                        track_namespace_prefix: TrackNamespace::from(["ns"]),
+                        authorization_token: vec![],
+                        trace_context: None,
+                    },
+                    &SubscribeTracksOption {
+                        range_filters,
+                        ..SubscribeTracksOption::default()
+                    },
+                )
+                .unwrap()
+            }),
+            // SUBSCRIBE with a SUBGROUP_FILTER holding a SetID and no range
+            ("SUBSCRIBE", |request_id, _| {
+                let mut payload = BytesMut::new();
+                codec::put_vi64(&mut payload, request_id);
+                payload.extend_from_slice(b"\x01\x02ns\x05track\x01\x25\x01\x00");
+                messages::frame(Revision::Draft23, messages::SUBSCRIBE, &payload).unwrap()
+            }),
+        ];
+        for (request, encode) in cases {
+            let (client, _server) = draft23_sessions("draft23-invalid-filter").await;
+
+            // Act
+            let (_sender, mut receiver) =
+                raw_draft23_request(&client, |id| Ok(encode(id, filtered()))).await;
+            let response = within(receiver.receive()).await;
+
+            // Assert: §3.3.2
+            let Ok(Some(messages::Message::RequestError(error))) = response else {
+                panic!("{request}: expected REQUEST_ERROR, got {response:?}");
+            };
+            assert_eq!(error.code, RequestErrorCode::InvalidFilter, "{request}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_subscribe_tracks_with_a_filter_the_peer_allows_none_of_is_refused_unsent() {
+        // Arrange
+        let (client, _server) = draft23_sessions("draft23-tracks-filter-unsent").await;
+        let option = SubscribeTracksOption {
+            range_filters: RangeFilters::new(vec![
+                RangeFilter::new(
+                    0,
+                    FilterTarget::TrackProperty(0x06),
+                    std::iter::once(0..=0).collect(),
+                )
+                .unwrap(),
+            ])
+            .unwrap(),
+            ..SubscribeTracksOption::default()
+        };
+
+        // Act
+        let subscribed = within(
+            client
+                .subscriber()
+                .subscribe_tracks(TrackNamespace::from(["ns"]), option),
+        )
+        .await;
+
+        // Assert
+        let failure = subscribed.unwrap_err();
+        assert!(
+            matches!(failure, RequestFailure::RangeFiltersUnsupported { .. }),
+            "{failure:?}"
+        );
+        assert_eq!(failure.code(), RequestErrorCode::NotSupported);
+    }
+
+    #[tokio::test]
+    async fn a_pause_of_subscribe_tracks_is_accepted_by_a_server_that_allows_filters() {
+        // Arrange
+        let (client, server) =
+            connected_sessions_advertising("draft23-tracks-pause", Version::Draft23, 0, 4).await;
+        let (sender, mut receiver) =
+            raw_draft23_request(&client, |id| RawRequest::SubscribeTracks.encode(id)).await;
+        let SessionEvent::SubscribeNameSpace(handler) = next_event(&server).await else {
+            panic!("expected SUBSCRIBE_TRACKS");
+        };
+        handler.ok().await.unwrap();
+        within(receiver.receive()).await.unwrap();
+        let mut payload = BytesMut::new();
+        let connection = client.publisher().session.connection();
+        codec::put_vi64(&mut payload, connection.control.take_request_id().await);
+        parameters::put_parameters(
+            Revision::Draft23,
+            &mut payload,
+            &[parameters::Parameter::Forward(false)],
+        )
+        .unwrap();
+
+        // Act
+        sender
+            .send(&messages::frame(Revision::Draft23, messages::REQUEST_UPDATE, &payload).unwrap())
+            .await
+            .unwrap();
+        let response = within(receiver.receive()).await;
+
+        // Assert
+        assert!(
+            matches!(response, Ok(Some(messages::Message::RequestOk(_)))),
+            "{response:?}"
+        );
     }
 
     #[tokio::test]
@@ -7306,32 +7452,36 @@ mod tests {
 
     #[tokio::test]
     async fn a_rejected_publish_fails_with_its_code() {
-        // Arrange
-        let (client, server) =
-            spawn_connected_draft18_sessions("draft18-publish-rejected", "moqt").await;
-        let publisher = client.publisher();
-        let request = tokio::spawn(async move {
-            publisher
-                .publish(
-                    TrackNamespace::from(["ns"]),
-                    "track".into(),
-                    PublishOption::default(),
-                )
-                .await
-        });
-        let SessionEvent::Publish(handler) = next_event(&server).await else {
-            panic!("expected PUBLISH");
-        };
+        for version in [Version::Draft18, Version::Draft23] {
+            for code in [
+                RequestErrorCode::Unauthorized,
+                RequestErrorCode::NotSupported,
+            ] {
+                // Arrange
+                let (client, server) =
+                    connected_sessions_over("publish-rejected", version, "moqt").await;
+                let publisher = client.publisher();
+                let request = tokio::spawn(async move {
+                    publisher
+                        .publish(
+                            TrackNamespace::from(["ns"]),
+                            "track".into(),
+                            PublishOption::default(),
+                        )
+                        .await
+                });
+                let SessionEvent::Publish(handler) = next_event(&server).await else {
+                    panic!("expected PUBLISH");
+                };
 
-        // Act
-        handler
-            .error(RequestErrorCode::Unauthorized, "not allowed".into())
-            .await
-            .unwrap();
-        let result = within(request).await.unwrap();
+                // Act
+                handler.error(code, "not allowed".into()).await.unwrap();
+                let result = within(request).await.unwrap();
 
-        // Assert
-        assert_eq!(rejection_code(result), RequestErrorCode::Unauthorized);
+                // Assert
+                assert_eq!(rejection_code(result), code, "{version:?}");
+            }
+        }
     }
 
     #[tokio::test]

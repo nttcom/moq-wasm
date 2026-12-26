@@ -672,6 +672,7 @@ mod tests {
     };
     use crate::modules::moqt::names::{TrackName, TrackNamespace};
     use crate::modules::moqt::version::draft18::Revision;
+    use crate::modules::moqt::version::draft18::parameters::Parameter;
     use crate::modules::test_support::location;
 
     fn decode(bytes: &[u8]) -> Message {
@@ -1093,6 +1094,39 @@ mod tests {
         // Assert: §3.2
         assert_eq!(&encode(location(8, 4))[..], named);
         assert_eq!(&encode(location(8, 5))[..], omitted);
+    }
+
+    #[test]
+    fn a_publish_keeps_its_settings_and_publish_ok_repeats_none_of_them() {
+        // Arrange: a PUBLISH of ("ns"), "t", alias 4 with
+        // OBJECT_DELIVERY_TIMEOUT 100 and GROUP_ORDER Descending
+        let bytes = [
+            0x1D, 0x0D, 0x00, 0x01, 0x02, b'n', b's', 0x01, b't', 0x04, 0x02, 0x02, 0x64, 0x20,
+            0x02,
+        ];
+
+        // Act
+        let Message::Publish { settings, .. } = decode(&bytes) else {
+            panic!("expected PUBLISH");
+        };
+        let publish_ok = PublishOk {
+            request_id: 0,
+            forward: true,
+            subscriber_priority: 128,
+            group_order: GroupOrder::Descending,
+            filter_type: FilterType::LargestObject,
+            delivery_timeout: Some(100),
+            new_group_request: None,
+        };
+        let changes = publish_ok_changes(&publish_ok, true, *settings);
+
+        // Assert: draft-23 §9.8, only the filter differs from the PUBLISH
+        assert_eq!(settings.delivery_timeout, Some(100));
+        assert_eq!(settings.group_order, Some(GroupOrder::Descending));
+        assert_eq!(
+            changes,
+            vec![Parameter::SubscriptionFilter(FilterType::LargestObject)]
+        );
     }
 
     #[test]
