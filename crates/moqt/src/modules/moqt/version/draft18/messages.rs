@@ -25,6 +25,7 @@ use super::{
 use crate::modules::moqt::control_plane::control_messages::messages::parameters::range_filter::{
     RangeFilterChange, RangeFilterUpdate, RangeFilters,
 };
+use crate::modules::moqt::control_plane::options::SubscribeTracksOption;
 use crate::modules::moqt::control_plane::{
     control_messages::key_value_pair::{KeyValuePair, VariantType},
     control_messages::messages::{
@@ -287,8 +288,7 @@ pub(crate) enum Message {
     SubscribeNamespace(SubscribeNamespace),
     SubscribeTracks {
         request: SubscribeNamespace,
-        forward: bool,
-        range_filters: RangeFilters,
+        option: Box<SubscribeTracksOption>,
     },
     PublishBlocked(PublishBlockedMessage),
     /// draft-23 PUBLISH_STATE_NOTIFY, which is informative.
@@ -401,8 +401,10 @@ fn decode_payload(message_type: u64, buf: &mut Bytes) -> Result<Message, DecodeE
                     trace_context: trace_context(&parameters),
                     authorization_token: tokens(parameters),
                 },
-                forward,
-                range_filters: RangeFilters::default(),
+                option: Box::new(SubscribeTracksOption {
+                    forward,
+                    ..SubscribeTracksOption::default()
+                }),
             }
         }
         NAMESPACE => Message::Namespace(get_track_namespace(buf)?),
@@ -871,6 +873,22 @@ pub(crate) struct PublishSettings {
     pub(crate) subscriber_priority: Option<u8>,
     pub(crate) location_filter: Option<LocationFilter>,
     pub(crate) delivery_timeout: Option<u64>,
+    pub(crate) group_order: Option<GroupOrder>,
+    pub(crate) subscribe_tracks_id: Option<u64>,
+}
+
+impl PublishSettings {
+    /// Sets on a draft-23 PUBLISH_OK, which carries none, what its PUBLISH did.
+    pub(crate) fn apply_to(self, publish_ok: &mut PublishOk) {
+        if let Some(priority) = self.subscriber_priority {
+            publish_ok.subscriber_priority = priority;
+        }
+        if let Some(Ok(filter)) = self.location_filter.map(draft23::subscription_filter) {
+            publish_ok.filter_type = filter;
+        }
+        publish_ok.delivery_timeout = self.delivery_timeout.or(publish_ok.delivery_timeout);
+        publish_ok.group_order = self.group_order.unwrap_or(publish_ok.group_order);
+    }
 }
 
 fn decode_publish(
@@ -898,6 +916,8 @@ fn decode_publish(
             }
             Parameter::LocationFilter(filter) => settings.location_filter = Some(*filter),
             Parameter::ObjectDeliveryTimeout(timeout) => settings.delivery_timeout = Some(*timeout),
+            Parameter::GroupOrder(order) => settings.group_order = Some(*order),
+            Parameter::SubscribeTracksId(id) => settings.subscribe_tracks_id = Some(*id),
             _ => {}
         }
     }
@@ -917,8 +937,21 @@ fn decode_publish(
     })
 }
 
-pub(crate) fn encode_publish(revision: Revision, publish: &Publish) -> anyhow::Result<BytesMut> {
+/// `subscribe_tracks` is the SUBSCRIBE_TRACKS this PUBLISH answers, whose
+/// Request ID and parameters a draft-23 PUBLISH carries (§3.6.2). Its Range
+/// Filters are not among them: §9.8 takes none.
+pub(crate) fn encode_publish(
+    revision: Revision,
+    publish: &Publish,
+    subscribe_tracks: Option<(u64, &SubscribeTracksOption)>,
+) -> anyhow::Result<BytesMut> {
     let mut parameters = vec![Parameter::Forward(publish.forward)];
+    if let Some((request_id, option)) = subscribe_tracks
+        && revision == Revision::Draft23
+    {
+        parameters.push(Parameter::SubscribeTracksId(request_id));
+        parameters.extend(initial_parameters(option));
+    }
     parameters.extend(largest_object(&publish.content_exists));
     parameters.extend(token_parameters(&publish.authorization_tokens));
     parameters.extend(trace_context_parameter(&publish.trace_context));
@@ -1050,12 +1083,8 @@ fn encode_namespace_request(
     namespace: &TrackNamespace,
     tokens: &[AuthorizationToken],
     trace_context: &Option<TraceContext>,
-    forward: bool,
 ) -> anyhow::Result<BytesMut> {
     let mut parameters = token_parameters(tokens);
-    if !forward {
-        parameters.push(Parameter::Forward(false));
-    }
     parameters.extend(trace_context_parameter(trace_context));
     let mut payload = BytesMut::new();
     put_vi64(&mut payload, request_id);
@@ -1075,7 +1104,6 @@ pub(crate) fn encode_publish_namespace(
         &message.track_namespace,
         &message.authorization_token,
         &message.trace_context,
-        true,
     )
 }
 
@@ -1090,24 +1118,46 @@ pub(crate) fn encode_subscribe_namespace(
         &message.track_namespace_prefix,
         &message.authorization_token,
         &message.trace_context,
-        true,
     )
 }
 
 pub(crate) fn encode_subscribe_tracks(
     revision: Revision,
     message: &SubscribeNamespace,
-    forward: bool,
+    option: &SubscribeTracksOption,
 ) -> anyhow::Result<BytesMut> {
-    encode_namespace_request(
-        revision,
-        SUBSCRIBE_TRACKS,
-        message.request_id,
-        &message.track_namespace_prefix,
-        &message.authorization_token,
-        &message.trace_context,
-        forward,
-    )
+    let mut parameters = token_parameters(&message.authorization_token);
+    if !option.forward {
+        parameters.push(Parameter::Forward(false));
+    }
+    parameters.extend(trace_context_parameter(&message.trace_context));
+    if revision == Revision::Draft23 {
+        parameters.extend(initial_parameters(option));
+        parameters.extend(range_filter_parameters(option.range_filters.changes()));
+    }
+    let mut payload = BytesMut::new();
+    put_vi64(&mut payload, message.request_id);
+    put_track_namespace(&mut payload, &message.track_namespace_prefix)?;
+    put_parameters(revision, &mut payload, &parameters)?;
+    frame(revision, SUBSCRIBE_TRACKS, &payload)
+}
+
+/// The parameters that a SUBSCRIBE_TRACKS and the PUBLISHes it leads to both
+/// carry (draft-23 §3.6.2), PAUSED aside.
+fn initial_parameters(option: &SubscribeTracksOption) -> impl Iterator<Item = Parameter> {
+    [
+        option
+            .subscriber_priority
+            .map(Parameter::SubscriberPriority),
+        (option.group_order != GroupOrder::Publisher)
+            .then_some(Parameter::GroupOrder(option.group_order)),
+        option.filter_type.map(Parameter::SubscriptionFilter),
+        option
+            .delivery_timeout
+            .map(Parameter::ObjectDeliveryTimeout),
+    ]
+    .into_iter()
+    .flatten()
 }
 
 pub(crate) fn encode_publish_blocked(
@@ -1775,7 +1825,7 @@ mod tests {
         let Message::Publish {
             publish: decoded_publish,
             ..
-        } = decode(encode_publish(Revision::Draft18, &publish).unwrap())
+        } = decode(encode_publish(Revision::Draft18, &publish, None).unwrap())
         else {
             panic!("expected PUBLISH");
         };
@@ -1834,18 +1884,21 @@ mod tests {
                 authorization_token: vec![AuthorizationToken::use_value_utf8("jwt")],
                 trace_context: traceparent(),
             };
+            let option = SubscribeTracksOption {
+                forward,
+                ..SubscribeTracksOption::default()
+            };
 
             // Act
             let decoded =
-                decode(encode_subscribe_tracks(Revision::Draft18, &request, forward).unwrap());
+                decode(encode_subscribe_tracks(Revision::Draft18, &request, &option).unwrap());
 
             // Assert
             assert_eq!(
                 decoded,
                 Message::SubscribeTracks {
                     request,
-                    forward,
-                    range_filters: Default::default(),
+                    option: Box::new(option),
                 }
             );
         }
@@ -2488,7 +2541,7 @@ mod tests {
             Message::SubscribeOk(ok) => {
                 encode_subscribe_ok(Revision::Draft18, &ok.into_subscribe_ok(1))
             }
-            Message::Publish { publish, .. } => encode_publish(Revision::Draft18, &publish),
+            Message::Publish { publish, .. } => encode_publish(Revision::Draft18, &publish, None),
             Message::FetchOk(ok) => encode_fetch_ok(
                 Revision::Draft18,
                 &ok.into_fetch_ok(1, GroupOrder::Ascending),
@@ -2742,7 +2795,7 @@ mod tests {
             #[test]
             fn a_publish_decodes_to_itself(revision in revision(), publish in draft18_publish()) {
                 // Act
-                let decoded = decode(revision, encode_publish(revision, &publish).unwrap());
+                let decoded = decode(revision, encode_publish(revision, &publish, None).unwrap());
 
                 // Assert
                 prop_assert_eq!(

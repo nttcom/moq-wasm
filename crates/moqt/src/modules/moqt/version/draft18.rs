@@ -16,6 +16,8 @@ mod served_fetch;
 pub(crate) mod served_fill;
 pub(crate) mod setup;
 
+use crate::modules::moqt::control_plane::options::SubscribeTracksOption;
+use crate::modules::moqt::version::draft18::parameters::LocationFilter;
 use std::{
     collections::{HashMap, HashSet},
     sync::{
@@ -187,6 +189,25 @@ impl RequestTerms {
             ..Self::default()
         }
     }
+
+    /// The terms of a draft-23 PUBLISH that answers a SUBSCRIBE_TRACKS asking
+    /// for `option`, which a draft-18 one leaves at the default.
+    fn of_tracks(publish: &Publish, option: &SubscribeTracksOption) -> anyhow::Result<Self> {
+        Ok(Self {
+            publish_settings: PublishSettings {
+                subscriber_priority: option.subscriber_priority,
+                location_filter: option
+                    .filter_type
+                    .map(LocationFilter::try_from)
+                    .transpose()?,
+                delivery_timeout: option.delivery_timeout,
+                group_order: (option.group_order != GroupOrder::Publisher)
+                    .then_some(option.group_order),
+                subscribe_tracks_id: None,
+            },
+            ..Self::of_publish(publish)
+        })
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -208,6 +229,12 @@ struct RequestStream {
     /// Whether the request's own answer was written. The channel closes when
     /// the incoming entry goes without one (refused or cancelled).
     answer_written: watch::Sender<bool>,
+    /// Of a SUBSCRIBE_TRACKS, the parameters its PUBLISHes start with, without
+    /// its Track Property filters; of a PUBLISH, those it started with.
+    tracks: SubscribeTracksOption,
+    /// The PAUSED of the last REQUEST_UPDATE of a SUBSCRIBE_TRACKS that had
+    /// one, as a Forward State.
+    forward_update: Option<bool>,
     /// PUBLISH_DONE waits for this subscription's fills. The stream stays
     /// registered so that the subscriber can still cancel them.
     ending: bool,
@@ -233,6 +260,8 @@ impl RequestStream {
             blocked_tracks: HashSet::new(),
             announced: Arc::default(),
             answer_written: watch::channel(false).0,
+            tracks: SubscribeTracksOption::default(),
+            forward_update: None,
             ending: false,
             update_failed: false,
         }
@@ -368,7 +397,13 @@ impl ControlChannel {
             written_request_id_end: AtomicU64::new(first_request_id),
             synthetic_request_id: AtomicU64::new(u64::MAX - 1 + first_request_id),
             peer_parity: 1 - first_request_id,
-            requests: std::sync::Mutex::new(Requests::default()),
+            requests: std::sync::Mutex::new(Requests {
+                subscriptions: match revision {
+                    Revision::Draft18 => TrackSubscriptions::default(),
+                    Revision::Draft23 => TrackSubscriptions::concurrent(),
+                },
+                ..Requests::default()
+            }),
             request_delivered: tokio::sync::Notify::new(),
             namespace_writes: tokio::sync::Mutex::new(()),
             binding: std::sync::OnceLock::new(),
@@ -598,7 +633,7 @@ impl ControlChannel {
             tracing::error!(%error, "a request could not be encoded for draft-18");
             RequestFailure::ProtocolViolation("request could not be encoded")
         };
-        let terms = match &request {
+        let mut terms = match &request {
             OutgoingRequest::Fetch(fetch) => RequestTerms::of_fetch(fetch),
             OutgoingRequest::Publish(publish) => RequestTerms::of_publish(publish),
             _ => RequestTerms::default(),
@@ -609,6 +644,7 @@ impl ControlChannel {
             _ => None,
         };
         let subscribed_only = matches!(request, OutgoingRequest::SubscribedNamespace(_));
+        let mut tracks = None;
         let (request_id, kind, message, group_order) = match request {
             OutgoingRequest::Subscribe(subscribe) => (
                 subscribe.request_id,
@@ -629,12 +665,27 @@ impl ControlChannel {
                 messages::encode_fetch(self.revision, &fetch).map_err(encoding_failed)?,
                 Some(fetch.group_order),
             ),
-            OutgoingRequest::Publish(publish) => (
-                publish.request_id,
-                RequestStreamKind::Publish,
-                messages::encode_publish(self.revision, &publish).map_err(encoding_failed)?,
-                None,
-            ),
+            OutgoingRequest::Publish(mut publish) => {
+                tracks = self.covering_subscribe_tracks(&publish.track_namespace_tuple);
+                if let Some(covering) = &tracks {
+                    publish.forward = covering
+                        .forward_update
+                        .unwrap_or(publish.forward && covering.option.forward);
+                    // §3.6.2: the publisher's `publish()` reports these.
+                    terms = RequestTerms::of_tracks(&publish, &covering.option)
+                        .map_err(encoding_failed)?;
+                }
+                let subscribe_tracks = tracks
+                    .as_ref()
+                    .map(|covering| (covering.request_id, &covering.option));
+                (
+                    publish.request_id,
+                    RequestStreamKind::Publish,
+                    messages::encode_publish(self.revision, &publish, subscribe_tracks)
+                        .map_err(encoding_failed)?,
+                    None,
+                )
+            }
             OutgoingRequest::PublishNamespace(publish_namespace)
             | OutgoingRequest::SubscribedNamespace(publish_namespace) => (
                 publish_namespace.request_id,
@@ -652,10 +703,10 @@ impl ControlChannel {
                     .map_err(encoding_failed)?,
                 None,
             ),
-            OutgoingRequest::SubscribeTracks(subscribe_tracks) => (
+            OutgoingRequest::SubscribeTracks(subscribe_tracks, option) => (
                 subscribe_tracks.request_id,
                 RequestStreamKind::SubscribeTracks(subscribe_tracks.track_namespace_prefix.clone()),
-                messages::encode_subscribe_tracks(self.revision, &subscribe_tracks, true)
+                messages::encode_subscribe_tracks(self.revision, &subscribe_tracks, &option)
                     .map_err(encoding_failed)?,
                 None,
             ),
@@ -699,6 +750,8 @@ impl ControlChannel {
         self.consume(reservation);
         let stream = RequestStream {
             terms,
+            // The filters a REQUEST_UPDATE of this PUBLISH changes.
+            tracks: tracks.map(|covering| covering.option).unwrap_or_default(),
             ..RequestStream::new(kind, sender)
         };
         let replaced = {
@@ -1119,6 +1172,7 @@ mod tests {
             },
             transport::{read_error::ReadError, transport_send_stream::TransportSendError},
         },
+        namespace::SubscribeTracksOption,
         namespace::{
             NamespaceInterest, PrefixUpdateAnswer, PublishNamespaceHandler,
             SubscribeNamespaceHandler,
@@ -2878,7 +2932,7 @@ mod tests {
                     messages::encode_subscribe_namespace(revision, &namespaces)
                 }
                 Self::SubscribeTracks => {
-                    messages::encode_subscribe_tracks(revision, &namespaces, true)
+                    messages::encode_subscribe_tracks(revision, &namespaces, &Default::default())
                 }
                 Self::Fetch => messages::encode_fetch(
                     revision,
@@ -4429,8 +4483,15 @@ mod tests {
             authorization_token: vec![],
             trace_context: None,
         };
-        let message =
-            messages::encode_subscribe_tracks(Revision::Draft18, &request, forward).unwrap();
+        let message = messages::encode_subscribe_tracks(
+            Revision::Draft18,
+            &request,
+            &SubscribeTracksOption {
+                forward,
+                ..SubscribeTracksOption::default()
+            },
+        )
+        .unwrap();
         sender.send(&message).await.unwrap();
         let event = next_event(server).await;
         let SessionEvent::SubscribeNameSpace(handler) = event else {
@@ -5286,6 +5347,49 @@ mod tests {
 
             // Assert: §9.19.1 INVALID_PARAMETER
             assert_eq!(closed, Some(Some(0x305)), "{rule}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_publish_names_the_latest_of_two_subscribe_tracks_with_its_prefix() {
+        // Arrange: many prefixes, so that picking either of a pair by HashMap
+        // order cannot pass for all of them
+        let (client, server) = draft23_sessions("draft23-subscribe-tracks-twice").await;
+        let mut latest = Vec::new();
+        for index in 0..20 {
+            let namespace = TrackNamespace::from([format!("ns{index}").as_str()]);
+            let mut request_id = 0;
+            for _ in 0..2 {
+                let subscriber = client.subscriber();
+                let namespace = namespace.clone();
+                let subscribing = tokio::spawn(async move {
+                    subscriber
+                        .subscribe_tracks(namespace, SubscribeTracksOption::default())
+                        .await
+                });
+                let SessionEvent::SubscribeNameSpace(handler) = next_event(&server).await else {
+                    panic!("expected SUBSCRIBE_TRACKS");
+                };
+                handler.ok().await.unwrap();
+                request_id = within(subscribing).await.unwrap().unwrap();
+            }
+            latest.push((namespace, request_id));
+        }
+
+        for (namespace, request_id) in latest {
+            // Act
+            let publisher = server.publisher();
+            let _publishing = tokio::spawn(async move {
+                publisher
+                    .publish(namespace, "track".into(), PublishOption::default())
+                    .await
+            });
+            let SessionEvent::Publish(handler) = next_event(&client).await else {
+                panic!("expected PUBLISH");
+            };
+
+            // Assert
+            assert_eq!(handler.subscribe_tracks_id, Some(request_id));
         }
     }
 
@@ -7085,7 +7189,7 @@ mod tests {
                     authorization_token: vec![],
                     trace_context: None,
                 },
-                true,
+                &SubscribeTracksOption::default(),
             )
         } else {
             messages::encode_subscribe_namespace(

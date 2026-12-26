@@ -39,9 +39,11 @@
 // connection 1 (the new peer answers OK), then moves to it and releases the
 // lock. Only one migration (0 -> 1) is modeled; the peer accepts namespace
 // subscriptions on connection 1, a namespace rejection on the new connection
-// and the migration retry/timeout are left out. The peer's answer to a
-// request on connection 0 may arrive after the move and while migration holds
-// the lock; `handleAnswer` waits for the lock as `read_carried().await` does.
+// and the migration retry/timeout are left out. Range Filters are not modeled:
+// a record whose filters the new server does not take is dropped instead of
+// re-sent. The peer's answer to a request on connection 0 may arrive after the
+// move and while migration holds the lock; `handleAnswer` waits for the lock as
+// `read_carried().await` does.
 //
 // Switches:
 // - FIX_MOVED_FAILURE_WITHDRAWS: when a request fails (e.g. on an old
