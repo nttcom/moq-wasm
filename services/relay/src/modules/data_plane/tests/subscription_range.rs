@@ -11,7 +11,7 @@ use crate::modules::{
     test_support::relay_harness::{
         RelayHarness, Sent, downstream_object_ids,
         fixtures::{
-            cached_object::{stream_key, stream_object},
+            cached_object::{open_group, stream_key, stream_object},
             location,
         },
         receive_objects_until_close, receive_objects_until_end,
@@ -109,6 +109,72 @@ async fn update_moving_end_group_keeps_delivering_the_groups_inside_it() {
     assert_eq!(publish_done.status_code, PublishDoneCode::SubscriptionEnded);
     assert_eq!(publish_done.stream_count, 1);
     egress.assert_nothing_more_sent();
+}
+
+/// What a draft-18 update that moves the start back to (0, 0) requests of a
+/// subscription started at `start`, with `largest` as the Largest Object.
+fn start_moved_back(start: u64, largest: u64) -> DeliveryControl {
+    let started = FilterType::AbsoluteStart {
+        location: location(0, start),
+    };
+    let from_the_start = FilterType::AbsoluteStart {
+        location: location(0, 0),
+    };
+    DeliveryControl::new(128, true, &started, None).requested(
+        128,
+        true,
+        Some(from_the_start),
+        Some(location(0, largest)),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_object_after_the_largest_object_is_delivered_once_the_start_moves_back() {
+    // Arrange: the subscription starts at object 5 of the open group 0, whose
+    // stream is already waiting for it
+    let harness = RelayHarness::new();
+    let open = open_group(harness.cache(), 0, &[0, 1]);
+    let filter_type = FilterType::AbsoluteStart {
+        location: location(0, 5),
+    };
+    let mut egress = harness.start_egress_with_filter(filter_type, None).await;
+    egress.assert_nothing_sent_within(NOTHING_SENT_WINDOW).await;
+
+    // Act
+    egress.apply_subscribe_update(start_moved_back(5, 1));
+    for object_id in [2, 3] {
+        let _ = open.insert(stream_object(0, object_id));
+    }
+    open.finish();
+
+    // Assert: served like a new subscription, from just past the Largest Object
+    let (objects, end) = receive_objects_until_end(&mut egress).await;
+    assert_eq!(downstream_object_ids(&objects), vec![2, 3]);
+    assert!(matches!(end, Sent::Closed), "got {end:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_start_moved_back_below_the_sent_objects_sends_none_of_them_again() {
+    // Arrange: objects 2 and 3 are downstream
+    let harness = RelayHarness::new();
+    let open = open_group(harness.cache(), 0, &[0, 1, 2, 3]);
+    let filter_type = FilterType::AbsoluteStart {
+        location: location(0, 2),
+    };
+    let mut egress = harness.start_egress_with_filter(filter_type, None).await;
+    for _header_and_two_objects in 0..3 {
+        egress.expect_sent_object().await;
+    }
+
+    // Act
+    egress.apply_subscribe_update(start_moved_back(2, 3));
+    let _ = open.insert(stream_object(0, 4));
+    open.finish();
+
+    // Assert
+    let (objects, end) = receive_objects_until_end(&mut egress).await;
+    assert_eq!(downstream_object_ids(&objects), vec![4]);
+    assert!(matches!(end, Sent::Closed), "got {end:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

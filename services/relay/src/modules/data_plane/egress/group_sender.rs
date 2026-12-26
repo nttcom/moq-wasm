@@ -165,6 +165,9 @@ enum SubgroupNext {
     /// `SubgroupSource::held`).
     Held,
     Reprioritized,
+    /// A Start Location moved back since the task last looked (draft-18
+    /// §10.9.1); see `SubgroupSource::follow_restart`.
+    Restarted,
 }
 
 enum DatagramNext {
@@ -228,13 +231,15 @@ impl SubgroupSource {
     ) -> SubgroupNext {
         let group_id = self.key.group_id();
         let resumes = self.resumes;
+        let restarts = self.restarts;
         let moved = position_moved(self.position.as_mut(), stream_priority);
         let stream_priority = stream_priority.map(|priority| priority.subscriber_priority);
+        let of = |control: &DeliveryControl| {
+            interruption(control, group_id, resumes, stream_priority)
+                .or_else(|| (control.restarts != restarts).then_some(SubgroupNext::Restarted))
+        };
         let receiver = &mut self.delivery_control_receiver;
         let interrupted = async {
-            let of = |control: &DeliveryControl| {
-                interruption(control, group_id, resumes, stream_priority)
-            };
             let interruption = receiver
                 .wait_for(|control| of(control).is_some())
                 .await
@@ -251,16 +256,25 @@ impl SubgroupSource {
             () = moved => SubgroupNext::Reprioritized,
             next = self.cache.next_subgroup_object_or_wait(self.key, self.generation, from) => {
                 match next {
-                    Ok(next) => interruption(
-                        &self.delivery_control_receiver.borrow(),
-                        group_id,
-                        resumes,
-                        stream_priority,
-                    )
-                    .unwrap_or(SubgroupNext::Cache(next)),
+                    Ok(next) => of(&self.delivery_control_receiver.borrow())
+                        .unwrap_or(SubgroupNext::Cache(next)),
                     Err(TrackMalformed) => SubgroupNext::Malformed,
                 }
             }
+        }
+    }
+
+    /// Takes in the latest restart and returns where this group is served
+    /// from since then: like a new subscription, past the Largest Object at
+    /// that update.
+    fn follow_restart(&mut self) -> Option<ObjectCursor> {
+        let control = self.delivery_control_receiver.borrow();
+        self.restarts = control.restarts;
+        let start = resolve_start_location(control.start, &control.largest_at_restart)?;
+        match self.key.group_id().cmp(&start.group_id) {
+            std::cmp::Ordering::Less => None,
+            std::cmp::Ordering::Equal => Some(ObjectCursor::At(start.object_id)),
+            std::cmp::Ordering::Greater => Some(ObjectCursor::At(0)),
         }
     }
 
@@ -715,6 +729,16 @@ impl GroupSender {
                         (sender.as_mut(), stream_priority.as_mut())
                     {
                         Self::reprioritize(&task, sender, priority).await;
+                    }
+                    continue;
+                }
+                SubgroupNext::Restarted => {
+                    // An open stream has every earlier object behind it, so
+                    // only a task that has not opened one goes back.
+                    if let Some(first) = task.source.follow_restart()
+                        && sender.is_none()
+                    {
+                        sent.unsent = sent.unsent.min(first);
                     }
                     continue;
                 }
@@ -1231,6 +1255,12 @@ impl GroupSender {
                 SubgroupNext::Cache(NextObject::Object(object)) => object,
                 SubgroupNext::Cache(NextObject::Evicted { resume_from }) => {
                     cursor = resume_from;
+                    continue;
+                }
+                SubgroupNext::Restarted => {
+                    if let Some(first) = source.follow_restart() {
+                        cursor = cursor.min(first);
+                    }
                     continue;
                 }
                 SubgroupNext::Held => match source.held(cursor).await {
