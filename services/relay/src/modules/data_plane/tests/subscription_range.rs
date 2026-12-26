@@ -1,17 +1,18 @@
-use std::time::Duration;
+use std::{collections::BTreeSet, time::Duration};
 
 use moqt::{
-    object::{DataStreamResetCode, SubgroupPart},
+    object::{DataStreamResetCode, Location, SubgroupPart},
     publish::PublishDoneCode,
     subscribe::FilterType,
 };
+use proptest::prelude::*;
 
 use crate::modules::{
     domain::delivery_control::DeliveryControl,
     test_support::relay_harness::{
-        RelayHarness, Sent, downstream_object_ids,
+        EgressRunnerHandle, RelayHarness, Sent, downstream_object_ids,
         fixtures::{
-            cached_object::{stream_key, stream_object},
+            cached_object::{open_group, stream_key, stream_object},
             location,
         },
         receive_objects_until_close, receive_objects_until_end,
@@ -22,6 +23,31 @@ const NOTHING_SENT_WINDOW: Duration = Duration::from_millis(200);
 
 fn end_group_update(end_group: u64) -> DeliveryControl {
     DeliveryControl::from_subscribe_update(true, location(0, 0), end_group)
+}
+
+/// What an update that moves the start to object `start` of group 0 requests.
+fn start_at(start: u64) -> DeliveryControl {
+    let filter = FilterType::AbsoluteStart {
+        location: location(0, start),
+    };
+    DeliveryControl::new(128, true, &filter, None)
+}
+
+/// What a draft-18 update that moves the start back to (0, 0) requests of a
+/// subscription started at `start`, with `largest` as the Largest Object.
+fn start_moved_back(start: u64, largest: u64) -> DeliveryControl {
+    let started = FilterType::AbsoluteStart {
+        location: location(0, start),
+    };
+    let from_the_start = FilterType::AbsoluteStart {
+        location: location(0, 0),
+    };
+    DeliveryControl::new(128, true, &started, None).requested(
+        128,
+        true,
+        Some(from_the_start),
+        Some(location(0, largest)),
+    )
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -109,6 +135,133 @@ async fn update_moving_end_group_keeps_delivering_the_groups_inside_it() {
     assert_eq!(publish_done.status_code, PublishDoneCode::SubscriptionEnded);
     assert_eq!(publish_done.stream_count, 1);
     egress.assert_nothing_more_sent();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_start_moved_back_below_the_sent_objects_sends_none_of_them_again() {
+    // Arrange: objects 2 and 3 are downstream
+    let harness = RelayHarness::new();
+    let open = open_group(harness.cache(), 0, &[0, 1, 2, 3]);
+    let filter_type = FilterType::AbsoluteStart {
+        location: location(0, 2),
+    };
+    let mut egress = harness.start_egress_with_filter(filter_type, None).await;
+    for _header_and_two_objects in 0..3 {
+        egress.expect_sent_object().await;
+    }
+
+    // Act
+    egress.apply_subscribe_update(start_moved_back(2, 2));
+    let _ = open.insert(stream_object(0, 4));
+    open.finish();
+
+    // Assert
+    let (objects, end) = receive_objects_until_end(&mut egress).await;
+    assert_eq!(downstream_object_ids(&objects), vec![4]);
+    assert!(matches!(end, Sent::Closed), "got {end:?}");
+}
+
+/// The egress of a subscription started at object `start` of group 0, once
+/// its task waits for that object.
+async fn egress_waiting_for(harness: &RelayHarness, start: u64) -> EgressRunnerHandle {
+    let filter_type = FilterType::AbsoluteStart {
+        location: location(0, start),
+    };
+    let mut egress = harness.start_egress_with_filter(filter_type, None).await;
+    egress.assert_nothing_sent_within(NOTHING_SENT_WINDOW).await;
+    egress
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_subgroup_whole_past_a_start_moved_back_ends_with_a_fin() {
+    // Arrange: one publisher of the subgroup sent objects 0 and 1
+    let harness = RelayHarness::new();
+    let first = open_group(harness.cache(), 0, &[0, 1]);
+    let mut egress = egress_waiting_for(&harness, 5).await;
+    egress.apply_subscribe_update(start_moved_back(5, 1));
+
+    // Act: another sends the rest and its FIN, then the first one aborts
+    let second = harness.cache().open_subgroup(stream_key(0));
+    for object_id in [2, 3] {
+        let _ = second.insert(stream_object(0, object_id));
+    }
+    second.finish();
+    drop(first);
+
+    // Assert
+    let (objects, end) = receive_objects_until_end(&mut egress).await;
+    assert_eq!(downstream_object_ids(&objects), vec![2, 3]);
+    assert!(matches!(end, Sent::Closed), "got {end:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn objects_below_a_start_moved_back_and_forward_again_are_not_sent() {
+    // Arrange
+    let harness = RelayHarness::new();
+    let open = open_group(harness.cache(), 0, &[0, 1]);
+    let mut egress = egress_waiting_for(&harness, 5).await;
+    egress.apply_subscribe_update(start_moved_back(5, 1));
+    egress.assert_nothing_sent_within(NOTHING_SENT_WINDOW).await;
+
+    // Act
+    egress.apply_subscribe_update(start_at(5));
+    for object_id in 2..=8 {
+        let _ = open.insert(stream_object(0, object_id));
+    }
+    open.finish();
+
+    // Assert
+    let (objects, end) = receive_objects_until_end(&mut egress).await;
+    assert_eq!(downstream_object_ids(&objects), vec![5, 6, 7, 8]);
+    assert!(matches!(end, Sent::Closed), "got {end:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_waiting_task_leaves_out_the_objects_below_a_start_moved_forward() {
+    // Arrange
+    let harness = RelayHarness::new();
+    let open = open_group(harness.cache(), 0, &[0]);
+    let mut egress = egress_waiting_for(&harness, 5).await;
+
+    // Act: objects 5 and 6 open no stream
+    egress.apply_subscribe_update(start_at(7));
+    for object_id in [5, 6] {
+        let _ = open.insert(stream_object(0, object_id));
+    }
+    egress.assert_nothing_sent_within(NOTHING_SENT_WINDOW).await;
+    for object_id in [7, 8] {
+        let _ = open.insert(stream_object(0, object_id));
+    }
+    open.finish();
+
+    // Assert
+    let (objects, end) = receive_objects_until_end(&mut egress).await;
+    assert_eq!(downstream_object_ids(&objects), vec![7, 8]);
+    assert!(matches!(end, Sent::Closed), "got {end:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_arriving_object_below_the_start_opens_no_stream() {
+    // Arrange
+    let harness = RelayHarness::new();
+    let open = open_group(harness.cache(), 0, &[0]);
+    let mut egress = egress_waiting_for(&harness, 5).await;
+    egress.apply_subscribe_update(start_at(7));
+
+    // Act
+    let object = stream_object(0, 5);
+    let arriving = open.begin_object(object.object.clone(), object.object.payload.len(), false);
+    egress.assert_nothing_sent_within(NOTHING_SENT_WINDOW).await;
+    arriving.append(object.object.payload.clone());
+    let _ = open.insert(object);
+    arriving.finish();
+    let _ = open.insert(stream_object(0, 7));
+    open.finish();
+
+    // Assert
+    let (objects, end) = receive_objects_until_end(&mut egress).await;
+    assert_eq!(downstream_object_ids(&objects), vec![7]);
+    assert!(matches!(end, Sent::Closed), "got {end:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -349,4 +502,107 @@ async fn a_resumed_subgroup_sends_nothing_before_a_start_moved_forward() {
     receive_objects_until_end(&mut egress).await;
     let objects = receive_objects_until_close(&mut egress).await;
     assert_eq!(downstream_object_ids(&objects), vec![2]);
+}
+
+const MODEL_GROUPS: u64 = 3;
+
+#[derive(Debug, Clone)]
+enum Step {
+    Insert { group: u64, gap: u64 },
+    // Applied back to back, so the egress may only see the last one.
+    Update(Vec<(u64, u64)>),
+}
+
+fn model_start() -> impl Strategy<Value = (u64, u64)> {
+    (0..MODEL_GROUPS, 0..8u64)
+}
+
+fn steps() -> impl Strategy<Value = Vec<Step>> {
+    let step = prop_oneof![
+        3 => (0..MODEL_GROUPS, 0..2u64).prop_map(|(group, gap)| Step::Insert { group, gap }),
+        1 => prop::collection::vec(model_start(), 1..4).prop_map(Step::Update),
+    ];
+    prop::collection::vec(step, 1..30)
+}
+
+/// Runs `steps` against a subscription and a model of its range: an object
+/// is never sent twice or from before the Start Location in force when it
+/// arrived, and is sent when a fresh subscription at the last update that
+/// moved the start back would get it too.
+async fn check_start_moves(start: (u64, u64), steps: Vec<Step>) {
+    let harness = RelayHarness::new();
+    let mut start = location(start.0, start.1);
+    let filter_type = FilterType::AbsoluteStart { location: start };
+    let mut egress = harness.start_egress_with_filter(filter_type, None).await;
+    let mut subgroups: Vec<_> = (0..MODEL_GROUPS).map(|_| None).collect();
+    let mut next_object_ids = [0; MODEL_GROUPS as usize];
+    let mut largest = None;
+    let mut fresh_after = None;
+    let mut received = BTreeSet::new();
+    for step in steps {
+        let mut required = None;
+        match &step {
+            &Step::Insert { group, gap } => {
+                let index = group as usize;
+                let object = location(group, next_object_ids[index] + gap);
+                next_object_ids[index] = object.object_id + 1;
+                let _ = subgroups[index]
+                    .get_or_insert_with(|| open_group(harness.cache(), group, &[]))
+                    .insert(stream_object(group, object.object_id));
+                if object >= start && Some(object) > fresh_after {
+                    required = Some(object);
+                }
+                largest = largest.max(Some(object));
+            }
+            Step::Update(starts) => {
+                for &(group, object_id) in starts {
+                    let requested = location(group, object_id);
+                    if requested < start {
+                        fresh_after = largest;
+                    }
+                    start = requested;
+                    let filter_type = FilterType::AbsoluteStart { location: start };
+                    egress.apply_subscribe_update(
+                        DeliveryControl::new(128, true, &filter_type, None).requested(
+                            128,
+                            true,
+                            Some(filter_type),
+                            largest,
+                        ),
+                    );
+                }
+            }
+        }
+        let sent: Vec<Location> = egress
+            .sent_until_idle()
+            .await
+            .into_iter()
+            .filter_map(|sent| match sent {
+                Sent::Object(SubgroupPart::Object(object)) => Some(object.location),
+                _ => None,
+            })
+            .collect();
+        for object in &sent {
+            assert!(*object >= start, "{object:?} is before {start:?}: {step:?}");
+            assert!(received.insert(*object), "{object:?} sent twice: {step:?}");
+        }
+        if let Some(required) = required {
+            assert!(sent.contains(&required), "{required:?} was not sent");
+        }
+    }
+}
+
+proptest! {
+    #[test]
+    fn a_start_moved_both_ways_sends_the_range_in_force_once(
+        start in model_start(),
+        steps in steps(),
+    ) {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .expect("runtime")
+            .block_on(check_start_moves(start, steps));
+    }
 }

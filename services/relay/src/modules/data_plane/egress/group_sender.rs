@@ -204,9 +204,12 @@ async fn position_moved(
 }
 
 impl SubgroupSource {
+    /// Whether `object` is at or after the Start Location and passes the Range
+    /// Filters.
     fn passes(&self, object: &moqt::object::Object, status_may_change: bool) -> bool {
         let control = self.delivery_control_receiver.borrow();
-        passes_filters(object, status_may_change, &control.range_filters)
+        control.start.is_none_or(|start| object.location >= start)
+            && passes_filters(object, status_may_change, &control.range_filters)
             && control.filled.as_ref().is_none_or(|(largest, before)| {
                 object.location > *largest || passes_filters(object, status_may_change, before)
             })
@@ -671,8 +674,8 @@ impl GroupSender {
                     continue;
                 }
                 // Largest Object does not count an object still arriving, so no
-                // fill covers it: it is judged again once whole, by the filters
-                // then in force.
+                // fill covers it: it is judged again once whole, by the Start
+                // Location and filters then in force.
                 SubgroupNext::Cache(NextObject::Partial(partial))
                     if !task
                         .source
@@ -772,12 +775,15 @@ impl GroupSender {
                     continue;
                 }
                 SubgroupNext::Restarted => {
-                    // An open stream has every earlier object behind it, so
-                    // only a task that has not opened one goes back.
+                    // A stream cannot go back to a lower Object ID, so only a
+                    // task without one does. A stream opened after the Largest
+                    // Object was read for this update leaves out what lies
+                    // between.
                     if let Some(first) = task.source.follow_restart()
                         && sender.is_none()
                     {
                         sent.unsent = sent.unsent.min(first);
+                        given_until = given_until.min(first);
                     }
                     continue;
                 }
@@ -1296,12 +1302,6 @@ impl GroupSender {
                     cursor = resume_from;
                     continue;
                 }
-                SubgroupNext::Restarted => {
-                    if let Some(first) = source.follow_restart() {
-                        cursor = cursor.min(first);
-                    }
-                    continue;
-                }
                 SubgroupNext::Held => match source.held(cursor).await {
                     Some(object_id) => {
                         cursor = object_id;
@@ -1309,6 +1309,9 @@ impl GroupSender {
                     }
                     None => return,
                 },
+                // `Restarted` cannot happen: only draft-14 sends a subgroup as
+                // datagrams, and its update that moves a start back closes the
+                // session.
                 _ => return,
             };
             let object_id = object.object.location.object_id;
