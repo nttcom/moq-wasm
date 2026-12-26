@@ -1166,26 +1166,38 @@ pub(crate) async fn open_subgroup(
     factory: &StreamDataSenderFactory,
     group_id: u64,
 ) -> OpenSubgroup {
+    try_open_subgroup(factory, group_id).await.unwrap()
+}
+
+pub(crate) async fn try_open_subgroup(
+    factory: &StreamDataSenderFactory,
+    group_id: u64,
+) -> anyhow::Result<OpenSubgroup> {
     let sender = factory
         .next(StreamPriority::NEUTRAL)
-        .await
-        .unwrap()
+        .await?
         .start(SubgroupStart {
             group_id,
             subgroup_id: 0,
             publisher_priority: PUBLISHER_PRIORITY,
             ends_group: false,
         })
-        .await
-        .unwrap();
-    OpenSubgroup {
+        .await?;
+    Ok(OpenSubgroup {
         sender,
         group_id,
         next_object_id: 0,
-    }
+    })
 }
 
 pub(crate) async fn send_payload(subgroup: &mut OpenSubgroup, payload: &'static [u8]) {
+    try_send_payload(subgroup, payload).await.unwrap();
+}
+
+pub(crate) async fn try_send_payload(
+    subgroup: &mut OpenSubgroup,
+    payload: &'static [u8],
+) -> anyhow::Result<()> {
     let object = Object {
         location: Location {
             group_id: subgroup.group_id,
@@ -1199,7 +1211,8 @@ pub(crate) async fn send_payload(subgroup: &mut OpenSubgroup, payload: &'static 
         ends_group: false,
     };
     subgroup.next_object_id += 1;
-    subgroup.sender.send_object(&object).await.unwrap();
+    subgroup.sender.send_object(&object).await?;
+    Ok(())
 }
 
 pub(crate) async fn open_raw_subgroup(
