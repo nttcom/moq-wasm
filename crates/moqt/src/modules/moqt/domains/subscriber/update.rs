@@ -265,6 +265,10 @@ struct SentUpdate {
     /// Weak, as a pending answer must not keep a dropped session open.
     session: Weak<SessionContext>,
     logical_id: LogicalId,
+    /// The session's current generation as the update was written. A move
+    /// commits under the carried write lock, and the writes hold the read
+    /// lock, so only connections above it got the update from a move.
+    written_in: u64,
     /// That connection, its generation and its answer. Weak, as the answer is
     /// cut off only once the move that closes the connection has dropped it.
     current: Option<(Weak<Connection>, u64, UpdateAnswer)>,
@@ -275,6 +279,7 @@ impl SentUpdate {
         Self {
             session: Arc::downgrade(session),
             logical_id,
+            written_in: session.connection().generation,
             current: None,
         }
     }
@@ -328,7 +333,7 @@ impl SentUpdate {
         // Not only the current one: it may have refused the subscription, which
         // then stays on the one before it.
         let taken_over = session.live_connections().iter().any(|newer| {
-            newer.generation > generation && newer.wire_request_id(self.logical_id).is_some()
+            newer.generation > self.written_in && newer.wire_request_id(self.logical_id).is_some()
         });
         if taken_over {
             return Ok(None);

@@ -4314,6 +4314,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_update_only_the_previous_server_got_fails_when_it_closes() {
+        for version in answering_drafts() {
+            // Arrange: B ends the subscription while A, still sending, is open
+            let name = format!("migration-update-ended-{version:?}");
+            let (port_a, accept_a) = spawn_server(&format!("{name}-a"), version);
+            let (port_b, accept_b) = spawn_server(&format!("{name}-b"), version);
+            let client = connect(port_a, version).await;
+            let server_a = accept_a.await.unwrap();
+            let (subscription, sender, _served) = subscribe(&client, &server_a).await;
+            let mut reader = client.subscriber().track_reader(&subscription);
+            let mut group = open_subgroup(&sender, 5).await;
+            send_payload(&mut group, b"old").await;
+            next_payload(&mut reader).await;
+            server_a
+                .go_away(format!("moqt://127.0.0.1:{port_b}"))
+                .await
+                .unwrap();
+            let server_b = accept_b.await.unwrap();
+            let (_sender_b, _, served_b) = serve_subscribe(&server_b).await;
+            assert!(within(client.moved_past(0)).await);
+            server_b
+                .publisher()
+                .publish_done(&served_b, PublishDoneCode::TrackEnded, 0, String::new())
+                .await
+                .unwrap();
+            let SessionEvent::PublishDone(_) = next_event(&client).await else {
+                panic!("{version:?}: expected PublishDone");
+            };
+
+            // Act
+            let subscriber = client.subscriber();
+            let updating = subscriber.update_forward(&subscription, false);
+            let closing = async {
+                let SessionEvent::SubscribeUpdate(unanswered) = next_event(&server_a).await else {
+                    panic!("{version:?}: expected REQUEST_UPDATE on the previous connection");
+                };
+                server_a.close_with_error(TerminationErrorCode::InternalError, "gone");
+                unanswered
+            };
+            let (updated, _unanswered) = within(async { tokio::join!(updating, closing) }).await;
+
+            // Assert: B never got the update
+            assert!(updated.is_err(), "{version:?}");
+        }
+    }
+
+    #[tokio::test]
     async fn a_subscription_made_after_migration_gets_logical_ids() {
         for version in DRAFTS {
             // Arrange
