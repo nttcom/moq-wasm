@@ -127,8 +127,9 @@ impl Session {
 
     /// Terminates the session (draft-14 §3.4): the peer receives `code` and
     /// `reason` on the transport close, and this side observes
-    /// `SessionEvent::ProtocolViolation` when `code` is `ProtocolViolation` or
-    /// `SessionEvent::Disconnected` otherwise.
+    /// `SessionEvent::Disconnected` once the transport has closed, preceded by
+    /// `SessionEvent::ProtocolViolation` when `code` is `ProtocolViolation`. A
+    /// violation found after that is not reported.
     pub fn close_with_error(&self, code: TerminationErrorCode, reason: &str) {
         self.inner.close_with_error(code, reason);
     }
@@ -287,19 +288,14 @@ impl Drop for Session {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        future::Future,
-        sync::{Arc, Mutex, mpsc},
-        task::{Context, Wake, Waker},
-    };
-
     use crate::object::StreamPriority;
     use crate::{
         CertificateVerification, ClientConfig, SessionEvent, TerminationErrorCode,
         modules::test_support::{
-            DISCONNECT_TIMEOUT, DRAFTS, connect_sessions, connected_sessions,
+            DISCONNECT_TIMEOUT, DRAFTS, client_with_config, connect_sessions,
+            connect_sessions_from, connected_sessions, insecure_client_config,
             native_client_with_config, next_event, published_track_over, receive_disconnected,
-            spawn_native_server, within,
+            spawn_native_server, spawn_server, within,
         },
     };
 
@@ -558,57 +554,57 @@ mod tests {
                 matches!(event, SessionEvent::ProtocolViolation()),
                 "{event:?}"
             );
+            receive_disconnected(&server).await.unwrap();
         }
     }
 
-    /// Wakes the reader of the session events, then holds the sender of the
-    /// event until the reader is done.
-    struct HoldSender {
-        woken: mpsc::Sender<()>,
-        done: Mutex<mpsc::Receiver<()>>,
-    }
-
-    impl Wake for HoldSender {
-        fn wake(self: Arc<Self>) {
-            self.woken.send(()).unwrap();
-            self.done.lock().unwrap().recv().unwrap();
-        }
-    }
-
-    #[tokio::test]
-    async fn dropping_the_session_on_a_violation_keeps_its_close_code() {
+    /// Closes for a violation from one task while another drops the session on
+    /// the event, which must not replace the code with NO_ERROR.
+    async fn assert_drop_on_violation_keeps_the_code(scheme: &str, path: &str) {
         for version in DRAFTS {
             // Arrange
-            let (client, server) = connected_sessions("session-violation-drop", version).await;
+            let (port, accept) = spawn_server("session-violation-drop", version);
+            let endpoint = client_with_config(insecure_client_config(), version);
+            let url = format!("{scheme}://127.0.0.1:{port}{path}");
+            let (client, server) = connect_sessions_from(&endpoint, &url, accept)
+                .await
+                .unwrap();
             let connection = server.inner.connection();
-            let (woken, on_woken) = mpsc::channel();
-            let (done, on_done) = mpsc::channel();
-            let waker = Waker::from(Arc::new(HoldSender {
-                woken,
-                done: Mutex::new(on_done),
-            }));
-            let mut event = Box::pin(server.receive_event());
-            assert!(
+            let application = tokio::spawn(async move {
+                let event = server.receive_event().await;
+                drop(server);
                 event
-                    .as_mut()
-                    .poll(&mut Context::from_waker(&waker))
-                    .is_pending()
-            );
+            });
 
-            // Act: the session is dropped as soon as the event is sent
-            let closer = std::thread::spawn(move || {
+            // Act
+            tokio::spawn(async move {
                 connection.close_with_error(TerminationErrorCode::ProtocolViolation, "bad peer");
             });
-            on_woken.recv().unwrap();
-            drop(event);
-            drop(server);
-            done.send(()).unwrap();
-            closer.join().unwrap();
 
             // Assert
+            let event = within(application).await.unwrap().unwrap();
+            assert!(
+                matches!(event, SessionEvent::ProtocolViolation()),
+                "{event:?}"
+            );
             let close = within(client.closed()).await;
-            assert_eq!(close.code, Some(0x3), "{version:?}");
+            assert_eq!(close.code, Some(0x3), "{version:?}: {}", close.reason);
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn dropping_the_session_on_a_violation_keeps_its_code_over_quic() {
+        assert_drop_on_violation_keeps_the_code("moqt", "").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn dropping_the_session_on_a_violation_keeps_its_code_over_webtransport() {
+        assert_drop_on_violation_keeps_the_code("https", "/moq").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn dropping_the_session_on_a_violation_keeps_its_code_over_websocket() {
+        assert_drop_on_violation_keeps_the_code("wss", "").await;
     }
 
     #[tokio::test]
