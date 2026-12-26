@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::{future::Future, sync::Arc};
 
 use tokio::sync::watch;
@@ -6,7 +7,9 @@ use crate::modules::moqt::names::{TrackName, TrackNamespace};
 use crate::{
     TrackProperties,
     modules::moqt::control_plane::control_messages::messages::{
-        parameters::content_exists::ContentExists, publish_ok::PublishOk, subscribe_ok::SubscribeOk,
+        parameters::{content_exists::ContentExists, range_filter::RangeFilters},
+        publish_ok::PublishOk,
+        subscribe_ok::SubscribeOk,
     },
     modules::moqt::control_plane::handler::publish_done_handler::PublishDoneHandler,
     modules::moqt::control_plane::options::SubscribeUpdateOption,
@@ -169,9 +172,44 @@ impl SubscriptionEnd {
 /// before the session's carried read lock: migration holds that lock for
 /// writing while it resubscribes and does not take this one.
 #[derive(Clone, Debug, Default)]
-pub struct LastSubscribeUpdate(Arc<tokio::sync::Mutex<Option<SubscribeUpdateOption>>>);
+pub struct LastSubscribeUpdate(
+    Arc<tokio::sync::Mutex<Option<SubscribeUpdateOption>>>,
+    Arc<Filtering>,
+);
+
+#[derive(Debug, Default)]
+struct Filtering {
+    /// The Range Filters in force, changed only under the update mutex.
+    in_force: std::sync::Mutex<RangeFilters>,
+    /// Whether Range Filters were ever in force, so that the publisher may
+    /// have left objects out of a subgroup stream.
+    ever: AtomicBool,
+}
 
 impl LastSubscribeUpdate {
+    fn with_range_filters(range_filters: RangeFilters) -> Self {
+        let filtering = Filtering {
+            ever: AtomicBool::new(!range_filters.is_empty()),
+            in_force: std::sync::Mutex::new(range_filters),
+        };
+        Self(Arc::default(), Arc::new(filtering))
+    }
+
+    pub(crate) fn set_range_filters(&self, filters: RangeFilters) {
+        if !filters.is_empty() {
+            self.1.ever.store(true, Ordering::Relaxed);
+        }
+        *self.range_filters() = filters;
+    }
+
+    pub(crate) fn was_filtered(&self) -> bool {
+        self.1.ever.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn range_filters(&self) -> std::sync::MutexGuard<'_, RangeFilters> {
+        self.1.in_force.lock().expect("range filters poisoned")
+    }
+
     pub(crate) async fn lock(&self) -> tokio::sync::MutexGuard<'_, Option<SubscribeUpdateOption>> {
         self.0.lock().await
     }
@@ -222,7 +260,7 @@ impl SubscriberInitiatedSubscription {
             forward: option.forward,
             filter_type: option.filter_type,
             track_properties: subscribe_ok.track_properties,
-            last_update: LastSubscribeUpdate::default(),
+            last_update: LastSubscribeUpdate::with_range_filters(option.range_filters.clone()),
             end,
         }
     }
@@ -240,7 +278,7 @@ impl SubscriberInitiatedSubscription {
             forward: handler.forward,
             filter_type: handler.filter_type,
             track_properties: handler.track_properties.clone(),
-            last_update: LastSubscribeUpdate::default(),
+            last_update: LastSubscribeUpdate::with_range_filters(handler.range_filters.clone()),
             end: SubscriptionEnd::default(),
         }
     }

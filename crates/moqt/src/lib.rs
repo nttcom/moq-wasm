@@ -16,6 +16,10 @@ pub mod wire;
 
 pub use crate::modules::moqt::control_plane::constants::TerminationErrorCode;
 pub use crate::modules::moqt::control_plane::control_messages::messages::parameters::authorization_token::AuthorizationToken;
+pub use crate::modules::moqt::control_plane::control_messages::messages::parameters::range_filter::{
+    FilterKind, FilterTarget, FilterableObject, RangeFilter, RangeFilterChange, RangeFilterError,
+    RangeFilterUpdate, RangeFilters,
+};
 pub use crate::modules::moqt::control_plane::control_messages::messages::parameters::trace_context::TraceContext;
 pub use crate::modules::moqt::control_plane::control_messages::messages::parameters::track_properties::TrackProperties;
 pub use crate::modules::moqt::control_plane::enums::SessionEvent;

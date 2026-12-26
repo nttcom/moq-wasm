@@ -29,7 +29,7 @@ use crate::{
     namespace::NamespaceInterest,
     object::{GroupOrder, Location},
     publish::{OriginalPublisher, Retention},
-    subscribe::{FilterType, SubscribeOption},
+    subscribe::{FilterType, RangeFilters, SubscribeOption},
     wire::RequestKind,
 };
 
@@ -41,7 +41,7 @@ type ClientTransport = crate::BROWSER;
 const DEFAULT_RETENTION: Duration = Duration::from_secs(60);
 
 /// How `Session::subscribe` subscribes (draft-14 §9.7).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SubscribeOptions {
     pub filter: FilterType,
     pub forward: bool,
@@ -57,6 +57,18 @@ pub struct SubscribeOptions {
     /// Draft-14 has no such parameter and sends none.
     pub rendezvous_timeout: Option<Duration>,
     pub group_order: GroupOrder,
+    /// The Range Filters (draft-23 §3.3.2): the relay sends an object only when
+    /// every filter of one SetID passes it (the filters of a set are ANDed,
+    /// the sets ORed). Keyframes only, for a thumbnail: Object ID `[0, 0]`.
+    /// Only loud enough audio, `-L` dBov or louder: one filter on the LOC
+    /// AUDIO_LEVEL property 0x0C with ranges `[0, L]` and `[0x80, 0x80 + L]`
+    /// (the low 7 bits are the level, 0 loudest; 0x80 is the voice bit). A
+    /// relay cannot read AUDIO_LEVEL on an end-to-end encrypted track.
+    ///
+    /// The request fails with `RequestFailure::RangeFiltersUnsupported`
+    /// unless the peer allows as many ranges, which only draft-23 does;
+    /// `Subscription::update_range_filters` changes them.
+    pub range_filters: RangeFilters,
 }
 
 impl Default for SubscribeOptions {
@@ -69,13 +81,14 @@ impl Default for SubscribeOptions {
             delivery_timeout: None,
             rendezvous_timeout: None,
             group_order: defaults.group_order,
+            range_filters: defaults.range_filters,
         }
     }
 }
 
 /// How `Session::subscribe_group_start` and `Session::subscribe_current_group`
 /// subscribe; their filter is Largest Object and their Forward State 1.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GroupStartOptions {
     pub priority: u8,
     pub delivery_timeout: Option<Duration>,
@@ -83,6 +96,9 @@ pub struct GroupStartOptions {
     /// `TrackWatch::accept_current_group` ignores it.
     pub rendezvous_timeout: Option<Duration>,
     pub group_order: GroupOrder,
+    /// As `SubscribeOptions::range_filters`; the joined group passes them too.
+    /// `TrackWatch::accept_current_group` takes none.
+    pub range_filters: RangeFilters,
 }
 
 impl Default for GroupStartOptions {
@@ -93,6 +109,7 @@ impl Default for GroupStartOptions {
             delivery_timeout: defaults.delivery_timeout,
             rendezvous_timeout: defaults.rendezvous_timeout,
             group_order: defaults.group_order,
+            range_filters: defaults.range_filters,
         }
     }
 }
@@ -108,6 +125,7 @@ impl GroupStartOptions {
                 .rendezvous_timeout
                 .map(|timeout| timeout.as_millis() as u64),
             group_order: self.group_order,
+            range_filters: self.range_filters,
             ..SubscribeOption::default()
         }
     }
@@ -233,6 +251,7 @@ impl Session {
                 delivery_timeout: options.delivery_timeout,
                 rendezvous_timeout: options.rendezvous_timeout,
                 group_order: options.group_order,
+                range_filters: options.range_filters,
             }
             .subscribe_option()
         };
@@ -307,6 +326,20 @@ impl Session {
         start: Location,
         end: Location,
     ) -> Result<Fetch, FetchError> {
+        self.fetch_filtered(namespace, track, start, end, RangeFilters::default())
+            .await
+    }
+
+    /// `fetch` of only the objects that pass `range_filters`
+    /// (`SubscribeOptions::range_filters`).
+    pub async fn fetch_filtered(
+        &self,
+        namespace: &[impl AsRef<[u8]>],
+        track: impl AsRef<[u8]>,
+        start: Location,
+        end: Location,
+        range_filters: RangeFilters,
+    ) -> Result<Fetch, FetchError> {
         let namespace = TrackNamespace::from_fields(namespace);
         let mut subscriber = self.subscriber();
         let handle = subscriber
@@ -315,7 +348,10 @@ impl Session {
                 TrackName::from(track.as_ref()),
                 start,
                 end,
-                FetchOption::default(),
+                FetchOption {
+                    range_filters,
+                    ..FetchOption::default()
+                },
             )
             .await
             .map_err(RequestError::of(RequestKind::Fetch))?;

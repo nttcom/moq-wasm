@@ -4,7 +4,12 @@ use crate::modules::moqt::names::{TrackName, TrackNamespace};
 use crate::{
     TrackProperties,
     fetch::FetchOption,
-    modules::{executor, moqt::control_plane::control_messages::messages::fetch_ok::FetchOk},
+    modules::{
+        executor,
+        moqt::control_plane::control_messages::messages::{
+            fetch_ok::FetchOk, parameters::range_filter::RangeFilters,
+        },
+    },
     object::{GroupOrder, Location},
 };
 
@@ -32,6 +37,7 @@ pub struct FetchRemainder {
     pub(crate) start: Location,
     pub(crate) subscriber_priority: u8,
     pub(crate) fill_deadline: Option<Duration>,
+    pub(crate) range_filters: RangeFilters,
 }
 
 impl FetchRemainder {
@@ -49,6 +55,7 @@ impl FetchRemainder {
             fill_deadline: option
                 .fill_timeout
                 .map(|fill_timeout| executor::now() + fill_timeout),
+            range_filters: option.range_filters.clone(),
         }
     }
 

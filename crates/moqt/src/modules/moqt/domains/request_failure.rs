@@ -70,6 +70,15 @@ pub enum RequestFailure {
     /// sent.
     #[error("draft-23 has no Joining FETCH")]
     JoiningFetchUnsupported,
+    /// The Range Filters ask for more ranges than the peer's
+    /// MAX_FILTER_RANGES (draft-23 §9.1.6); nothing was sent. `peer_limit` is
+    /// 0 when the peer allows none, always so before draft-23.
+    #[error("the peer allows {peer_limit} filter ranges, not {requested}")]
+    RangeFiltersUnsupported { requested: u64, peer_limit: u64 },
+    /// A TRACK_PROPERTY_FILTER on a SUBSCRIBE or FETCH, which draft-23
+    /// allows only on SUBSCRIBE_TRACKS; nothing was sent.
+    #[error("a SUBSCRIBE or FETCH takes no track property filter")]
+    TrackPropertyFilterNotAllowed,
 }
 
 impl RequestFailure {
@@ -78,12 +87,13 @@ impl RequestFailure {
     }
 
     /// The code the peer rejected the request with, TIMEOUT when no response
-    /// came, and INTERNAL_ERROR for a failure on this side or of the session.
+    /// came, NOT_SUPPORTED for Range Filters the peer does not allow, and INTERNAL_ERROR for a failure on this side or of the session.
     pub fn code(&self) -> RequestErrorCode {
         match self {
             Self::Rejected { code, .. } => *code,
             Self::Redirected { .. } => RequestErrorCode::Redirect,
             Self::Timeout => RequestErrorCode::Timeout,
+            Self::RangeFiltersUnsupported { .. } => RequestErrorCode::NotSupported,
             _ => RequestErrorCode::InternalError,
         }
     }
