@@ -83,6 +83,8 @@ export type LivePlayerOptions = {
   /// MoQT draft-18. Pass the same keys to a shared `BroadcastCatalog`.
   keys?: KeyRing
   livePicture?: LivePictureKind
+  /// Receive only the keyframes of the live video, for a thumbnail (default `false`). See `setKeyframesOnly`.
+  keyframesOnly?: boolean
   /// Keep live subscriptions and decoding running during review so `goLive()` switches immediately.
   keepLiveWhileReviewing?: boolean
   /// `DELIVERY TIMEOUT` in ms for selected video/audio, timeline, and `addAudioTrack` subscriptions (default `2000`; `null` disables timeout-based resets).
@@ -140,6 +142,7 @@ export type LivePlayerState = {
   selectedVideoTrack: string
   selectedAudioTrack: string
   adaptiveVideo: boolean
+  /// Whether `setPackaging('cmaf')` can play the video: never while the player receives keyframes only.
   cmafAvailable: boolean
   packaging: Packaging
   mode: 'live' | 'review'
@@ -264,6 +267,7 @@ export class LivePlayer {
       },
       (subscription, groupId) => this.groupReset(subscription, groupId)
     )
+    this.subscriptions.keyframesOnly = options.keyframesOnly ?? false
     this.videoSwitcher = new VideoSwitcher({
       subscriptions: this.subscriptions,
       play: (trackName, groupId, object) => this.handleLocObject('video', trackName, groupId, object),
@@ -362,7 +366,7 @@ export class LivePlayer {
       selectedVideoTrack: this.selected.video,
       selectedAudioTrack: this.selected.audio,
       adaptiveVideo: this.adaptiveVideo,
-      cmafAvailable: this.cmafTracks.length > 0,
+      cmafAvailable: this.cmafTracks.length > 0 && !this.subscriptions.keyframesOnly,
       packaging: this.packaging,
       mode: review ? 'review' : 'live',
       isLive: this.timeline.live,
@@ -704,6 +708,31 @@ export class LivePlayer {
     })
   }
 
+  /// Subscribes the live video again to receive only its keyframes (a draft-23
+  /// Range Filter on Object ID 0), or all of it again. The audio is not
+  /// filtered, nothing asks the publisher for a new group, automatic quality and
+  /// `stalled` are off, and a review goes back to live, its FETCHes unfiltered.
+  /// Live LOC only: rejects, changing nothing, when the player plays CMAF.
+  /// Rejects with the `RequestError` of the SUBSCRIBE, `NotSupported` when the
+  /// session allows no filters; the video then stays unsubscribed until a call
+  /// with `false`.
+  setKeyframesOnly(enabled: boolean): Promise<void> {
+    return this.queueTrackChange(async () => {
+      if (enabled === this.subscriptions.keyframesOnly && !this.failedKinds.has('video')) {
+        return
+      }
+      if (enabled && this.packaging === 'cmaf') {
+        throw new Error('keyframes only plays live LOC, and the player plays CMAF')
+      }
+      this.subscriptions.keyframesOnly = enabled
+      this.changed()
+      this.stallWatch.clear()
+      this.abandonVideoSwitch()
+      await this.subscriptions.unsubscribe('video')
+      await this.resubscribe('video')
+    })
+  }
+
   selectAudioTrack(name: string): Promise<void> {
     return this.selectTrack('audio', name)
   }
@@ -817,6 +846,9 @@ export class LivePlayer {
     return this.queueTrackChange(async () => {
       if (packaging === this.packaging) {
         return
+      }
+      if (packaging === 'cmaf' && this.subscriptions.keyframesOnly) {
+        throw new Error('CMAF cannot play keyframes only; call setKeyframesOnly(false) first')
       }
       this.packaging = packaging
       this.changed()
@@ -1059,6 +1091,9 @@ export class LivePlayer {
   }
 
   private returnToLive(keepPaused = false): void {
+    if (this.subscriptions.keyframesOnly) {
+      this.stallWatch.clear()
+    }
     this.review?.end()
     this.review = undefined
     this.reviewGroups.clear()
@@ -1444,7 +1479,9 @@ export class LivePlayer {
   private async spliceVideo(name: string): Promise<boolean> {
     const outgoing = this.subscriptions.get('video')
     const track = this.tracks.video.find((candidate) => candidate.name === name)
+    // A splice asks for a new group.
     if (
+      this.subscriptions.keyframesOnly ||
       this.packaging !== 'loc' ||
       this.review ||
       !outgoing ||
@@ -1547,6 +1584,8 @@ export class LivePlayer {
     const current = this.subscriptions.get('video')
     if (
       !this.adaptiveVideo ||
+      // A keyframe a group says nothing about what the path could carry.
+      this.subscriptions.keyframesOnly ||
       this.packaging !== 'loc' ||
       this.review ||
       this.videoSwitcher.waiting ||
@@ -1668,7 +1707,12 @@ export class LivePlayer {
     if (this.paused || picture !== this.wantedPicture()) {
       return
     }
-    this.stallWatch.framePresented(this.subscriptions.get('video')?.track)
+    // Live keyframes are a group apart, which the player does not know.
+    if (this.subscriptions.keyframesOnly && !this.review) {
+      this.stallWatch.clear()
+    } else {
+      this.stallWatch.framePresented(this.subscriptions.get('video')?.track)
+    }
     this.presentedFrames.present(performance.now())
   }
 
@@ -1689,7 +1733,12 @@ export class LivePlayer {
 
   private requestGroupAfterCut(groupId: bigint): void {
     const video = this.subscriptions.get('video')
-    if (!video || this.review || (this.newestVideoGroup !== undefined && this.newestVideoGroup > groupId)) {
+    if (
+      !video ||
+      this.review ||
+      this.subscriptions.keyframesOnly ||
+      (this.newestVideoGroup !== undefined && this.newestVideoGroup > groupId)
+    ) {
       return
     }
     this.context.log('info', `video group ${groupId} cut short, asking for a new group`)
