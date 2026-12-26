@@ -1,4 +1,7 @@
-use std::collections::{HashMap, VecDeque};
+use std::{
+    collections::{HashMap, VecDeque},
+    time::Duration,
+};
 
 use anyhow::Result;
 use app_registry::{STREAM_KEY_ID_PREFIX, is_stream_key_id};
@@ -8,14 +11,25 @@ use mediapack::{
     MediaEvent, Timestamp, VideoConfig,
     flv::{self, Tag, TagType},
 };
-use rml_rtmp::sessions::{ServerSession, ServerSessionEvent, ServerSessionResult};
+use rml_rtmp::sessions::{ServerSessionEvent, ServerSessionResult};
+use tokio::time::Instant;
 
+use super::chunk_guard::GuardedSession;
 use crate::listen::{
     credential::{Admission, Credential, KeySecret, Refusal},
     ingest_publisher::{IngestOptions, IngestPublisher},
     namespace::split_namespace,
 };
 use crate::relay_target::PublishError;
+
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(10);
+/// A connection with no accepted publish is closed this long after it was
+/// accepted, or after its last stream was unpublished, however much it sends.
+pub const PUBLISH_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// `rml_rtmp`'s events carry no message stream ID, so a stream ID that
+/// publishes a new key leaves its earlier stream here until the connection ends.
+const MAX_STREAMS: usize = 4;
 
 #[derive(Default)]
 pub struct RtmpCounters {
@@ -31,6 +45,9 @@ pub struct RtmpState {
     /// Set by a refused credential or a stopped publish: the connection ends
     /// once the responses queued so far are sent.
     pub closing: bool,
+    /// When the connection ends unless it publishes; not consulted while it
+    /// does.
+    pub publish_by: Instant,
     /// Keyed by `stream_path`.
     pub streams: HashMap<String, RtmpStream>,
 }
@@ -42,14 +59,24 @@ pub struct RtmpStream {
 }
 
 impl RtmpState {
-    pub fn new(options: &IngestOptions, label: String, tls: bool) -> Self {
+    pub fn new(options: &IngestOptions, label: String, tls: bool, publish_by: Instant) -> Self {
         Self {
             label,
             counters: RtmpCounters::default(),
             options: options.clone(),
             tls,
             closing: false,
+            publish_by,
             streams: HashMap::new(),
+        }
+    }
+
+    /// When a read from or a write to the peer is given up.
+    pub fn io_deadline(&self) -> Instant {
+        if self.streams.is_empty() {
+            self.publish_by
+        } else {
+            Instant::now() + IDLE_TIMEOUT
         }
     }
 
@@ -121,7 +148,7 @@ impl RtmpState {
 }
 
 pub async fn handle_event(
-    session: &mut ServerSession,
+    session: &mut GuardedSession,
     queue: &mut VecDeque<ServerSessionResult>,
     event: ServerSessionEvent,
     state: &mut RtmpState,
@@ -140,6 +167,15 @@ pub async fn handle_event(
             stream_key,
             mode,
         } => {
+            if state.streams.len() >= MAX_STREAMS {
+                tracing::warn!(remote_address = %state.label, rtmp_app = %app_name, "RTMP publish refused: too many streams on the connection");
+                queue.extend(session.reject_request(
+                    request_id,
+                    "NetStream.Publish.Denied",
+                    "too many streams on this connection",
+                )?);
+                return Ok(());
+            }
             let request = StreamRequest::parse(&app_name, &stream_key);
             let stream_key_id = request.credential.stream_key_id().map(str::to_owned);
             let admission = match state.admit(request).await {
@@ -183,6 +219,7 @@ pub async fn handle_event(
         } => {
             if let Some(stream) = state.streams.remove(&stream_path(&app_name, &stream_key)) {
                 tracing::info!(remote_address = %state.label, track_namespace = %stream.namespace_path, "RTMP publish finished");
+                state.publish_by = Instant::now() + PUBLISH_TIMEOUT;
             }
         }
         ServerSessionEvent::StreamMetadataChanged {
@@ -275,7 +312,7 @@ impl StreamRequest {
 #[cfg(test)]
 mod tests {
     use auth_token::sign_token;
-    use rml_rtmp::{rml_amf0::Amf0Value, sessions::ServerSessionConfig};
+    use rml_rtmp::rml_amf0::Amf0Value;
 
     use super::*;
     use crate::{
@@ -283,6 +320,11 @@ mod tests {
         relay_target::{RelayTarget, SessionToken},
         test_support::{CapturedLogs, KEY_ID, KEY_SECRET},
     };
+
+    fn state(relay: Option<RelayTarget>) -> RtmpState {
+        let publish_by = Instant::now() + PUBLISH_TIMEOUT;
+        RtmpState::new(&test_options(relay), "test".to_string(), false, publish_by)
+    }
 
     fn audio_tag() -> Tag {
         Tag {
@@ -296,9 +338,9 @@ mod tests {
     async fn an_unhandleable_amf0_command_does_not_log_the_stream_key() {
         // Arrange
         let (logs, _capture) = CapturedLogs::start();
-        let (mut session, _) = ServerSession::new(ServerSessionConfig::new()).unwrap();
+        let (mut session, _) = GuardedSession::new().unwrap();
         let mut queue = VecDeque::new();
-        let mut state = RtmpState::new(&test_options(None), "test".to_string(), false);
+        let mut state = state(None);
         let stream_key = "temp-a/live/secret-stream-key";
         let event = ServerSessionEvent::UnhandleableAmf0Command {
             command_name: "releaseStream".to_string(),
@@ -329,7 +371,7 @@ mod tests {
     #[test]
     fn media_of_a_stream_whose_publish_was_not_accepted_is_dropped() {
         // Arrange
-        let mut state = RtmpState::new(&test_options(None), "test".to_string(), false);
+        let mut state = state(None);
 
         // Act
         state.handle_media_tag("anon/live", "stream", audio_tag());
@@ -341,7 +383,7 @@ mod tests {
     #[tokio::test]
     async fn a_stream_starts_without_a_relay_to_only_demux_it() {
         // Arrange
-        let mut state = RtmpState::new(&test_options(None), "test".to_string(), false);
+        let mut state = state(None);
 
         // Act
         let started = state
@@ -362,7 +404,7 @@ mod tests {
             verify_certificate: false,
             temporary_apps_url: None,
         };
-        let mut state = RtmpState::new(&test_options(Some(relay)), "test".to_string(), false);
+        let mut state = state(Some(relay));
 
         // Act
         let started = state

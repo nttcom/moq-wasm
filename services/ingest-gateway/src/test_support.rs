@@ -111,6 +111,8 @@ impl TestRelay {
 }
 
 pub(crate) enum Refuse {
+    /// Serves every connection, to count the sessions opened.
+    Nothing,
     /// Closes each connection at CLIENT_SETUP with the code: `UNAUTHORIZED`
     /// refuses the token, `INTERNAL_ERROR` is a relay that could not verify it.
     ClientSetup(TerminationErrorCode),
@@ -154,6 +156,12 @@ impl RefusingRelay {
                         tokio::spawn(refuse_publish_namespaces(session, code));
                     }
                     Refuse::Connections => {}
+                    Refuse::Nothing => {
+                        let Ok(session) = handshake.accept(&tracing::Span::current()).await else {
+                            continue;
+                        };
+                        tokio::spawn(async move { serve_publishers(&session, None).await });
+                    }
                     Refuse::EveryOtherClientSetup(code) if connections % 2 == 1 => {
                         handshake.reject(code, "refused").await
                     }

@@ -3,6 +3,7 @@ mod relay_refusals;
 use std::{
     io,
     pin::pin,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -17,7 +18,7 @@ use srt_tokio::{
     access::{RejectReason, ServerRejectReason},
     options::{ByteCount, KeySize},
 };
-use tokio::{task, time::timeout};
+use tokio::{sync::Semaphore, task, time::timeout};
 
 use self::relay_refusals::RelayRefusals;
 use crate::{
@@ -39,23 +40,41 @@ const ACCESS_CONTROL_PREFIX: &str = "#!::";
 /// As many packets as RTP queues: about 1.8 s of a 6 Mbps stream.
 const MAX_BACKLOG_PACKETS: usize = 1_024;
 const RELAY_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// srt-tokio waits forever on a caller it can neither accept nor reject, such
+/// as one whose conclusion has no HSREQ extension.
+const ACCEPT_TIMEOUT: Duration = Duration::from_secs(10);
+/// SRT's keepalives hold a caller that sends no data connected forever.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(10);
 
-pub async fn run_srt_listener(addr: String, options: IngestOptions) -> Result<()> {
+pub async fn run_srt_listener(
+    addr: String,
+    options: IngestOptions,
+    connections: Arc<Semaphore>,
+) -> Result<()> {
     let (_listener, incoming) = SrtListener::builder()
         .set(|options| options.connect.udp_recv_buffer_size = UDP_RECEIVE_BUFFER)
         .bind(addr.as_str())
         .await
         .with_context(|| format!("bind SRT listener on {addr}"))?;
     tracing::info!(listen_address = %addr, "SRT listener started");
-    serve(incoming, options).await
+    serve(incoming, options, connections).await
 }
 
 /// Fails once srt-tokio's listener task ends, so that the process exits
 /// instead of staying up without SRT.
-async fn serve(mut incoming: SrtIncoming, options: IngestOptions) -> Result<()> {
+async fn serve(
+    mut incoming: SrtIncoming,
+    options: IngestOptions,
+    connections: Arc<Semaphore>,
+) -> Result<()> {
     let refusals = RelayRefusals::default();
     while let Some(request) = incoming.incoming().next().await {
-        task::spawn(handle_request(request, options.clone(), refusals.clone()));
+        task::spawn(handle_request(
+            request,
+            options.clone(),
+            refusals.clone(),
+            connections.clone(),
+        ));
     }
     bail!("the SRT listener stopped accepting callers")
 }
@@ -64,6 +83,7 @@ async fn handle_request(
     request: ConnectionRequest,
     options: IngestOptions,
     refusals: RelayRefusals,
+    connections: Arc<Semaphore>,
 ) {
     let stream_id = request
         .stream_id()
@@ -72,6 +92,11 @@ async fn handle_request(
     let stream = StreamRequest::parse(Some(&stream_id));
     let remote = request.remote();
     let stream_key_id = stream.credential.stream_key_id().map(str::to_owned);
+    let Ok(_permit) = connections.try_acquire_owned() else {
+        tracing::warn!(remote_address = %remote, "SRT publisher refused: too many connections");
+        reject(request, ServerRejectReason::Overload).await;
+        return;
+    };
     if refusals.holds(&stream_id) {
         tracing::debug!(remote_address = %remote, stream_key_id, "SRT publisher rejected: the relay refused its stream ID moments ago");
         reject(request, ServerRejectReason::Unauthorized).await;
@@ -129,9 +154,9 @@ async fn publish(
             "SRT handshake failed: the caller must encrypt with the stream key secret as its passphrase",
         ),
     };
-    let mut socket = request
-        .accept(key_settings)
+    let mut socket = timeout(ACCEPT_TIMEOUT, request.accept(key_settings))
         .await
+        .context(handshake_failure)?
         .context(handshake_failure)?;
     let publisher = options.publisher(label, admission.namespace, admission.token);
     let (mut publisher, backlog) = receive_until_ready(&mut socket, publisher).await?;
@@ -156,8 +181,7 @@ async fn publish(
     for (data, arrived_at) in backlog {
         push(data, arrived_at)?;
     }
-    while let Some(packet) = socket.next().await {
-        let (_, data) = packet.context("receive from the SRT caller")?;
+    while let Some(data) = next_data(&mut socket).await? {
         push(data, wall_clock())?;
     }
     for event in demuxer.finish()? {
@@ -174,6 +198,18 @@ async fn publish(
         "SRT stream ended"
     );
     Ok(())
+}
+
+/// `None` once the caller ends its stream.
+async fn next_data<S>(socket: &mut S) -> Result<Option<Bytes>>
+where
+    S: Stream<Item = io::Result<(Instant, Bytes)>> + Unpin,
+{
+    let packet = timeout(IDLE_TIMEOUT, socket.next())
+        .await
+        .context("the SRT caller stopped sending")?;
+    let packet = packet.transpose().context("receive from the SRT caller")?;
+    Ok(packet.map(|(_, data)| data))
 }
 
 /// Stamps each packet on receipt so that the backlog keeps its arrival times
@@ -259,8 +295,15 @@ mod tests {
     use std::{net::SocketAddr, time::Duration};
 
     use auth_token::{decode_unverified_claims, verify_signature};
-    use futures::stream;
+    use futures::{SinkExt, stream};
     use moqt::{RequestErrorCode, TerminationErrorCode};
+    use srt_protocol::{
+        options::{PacketCount, PacketSize},
+        packet::{
+            ControlPacket, ControlTypes, HandshakeControlInfo, HandshakeVsInfo, HsV5Info, Packet,
+            SeqNumber, ShakeType, SocketId, SocketType, TimeStamp,
+        },
+    };
     use srt_tokio::SrtSocket;
     use tokio::{net::UdpSocket, time::timeout};
 
@@ -277,6 +320,10 @@ mod tests {
     const UNKEYED_STREAM_ID: &str = "#!::r=anon/x,m=publish";
 
     async fn listen(options: IngestOptions) -> SocketAddr {
+        listen_limited(options, Arc::new(Semaphore::new(Semaphore::MAX_PERMITS))).await
+    }
+
+    async fn listen_limited(options: IngestOptions, connections: Arc<Semaphore>) -> SocketAddr {
         let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let address = socket.local_addr().unwrap();
         let (listener, incoming) = SrtListener::builder()
@@ -286,7 +333,7 @@ mod tests {
             .unwrap();
         tokio::spawn(async move {
             let _listener = listener;
-            let _ = serve(incoming, options).await;
+            let _ = serve(incoming, options, connections).await;
         });
         address
     }
@@ -314,6 +361,90 @@ mod tests {
             .await
             .expect("the gateway drops the caller")
         {}
+    }
+
+    /// A caller that answers the cookie with a conclusion that has no HSREQ
+    /// extension, which srt-tokio neither accepts nor rejects.
+    async fn conclude_without_hsreq(address: SocketAddr) -> UdpSocket {
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let induction = HandshakeControlInfo {
+            init_seq_num: SeqNumber::new_truncate(0),
+            max_packet_size: PacketSize(1500),
+            max_flow_size: PacketCount(8192),
+            shake_type: ShakeType::Induction,
+            socket_id: SocketId(1),
+            syn_cookie: 0,
+            peer_addr: address.ip(),
+            info: HandshakeVsInfo::V4(SocketType::Datagram),
+        };
+        send_handshake(&socket, address, induction.clone()).await;
+        let mut buffer = [0; 1500];
+        let length = timeout(TEST_TIMEOUT, socket.recv(&mut buffer))
+            .await
+            .expect("the listener answers the induction")
+            .unwrap();
+        let Ok(Packet::Control(ControlPacket {
+            control_type: ControlTypes::Handshake(response),
+            ..
+        })) = Packet::parse(&mut &buffer[..length], false)
+        else {
+            panic!("the induction is answered with a handshake");
+        };
+        let conclusion = HandshakeControlInfo {
+            shake_type: ShakeType::Conclusion,
+            syn_cookie: response.syn_cookie,
+            info: HandshakeVsInfo::V5(HsV5Info::default()),
+            ..induction
+        };
+        send_handshake(&socket, address, conclusion).await;
+        socket
+    }
+
+    async fn send_handshake(socket: &UdpSocket, to: SocketAddr, handshake: HandshakeControlInfo) {
+        let mut bytes = Vec::new();
+        Packet::Control(ControlPacket {
+            timestamp: TimeStamp::from_micros(0),
+            dest_sockid: SocketId(0),
+            control_type: ControlTypes::Handshake(handshake),
+        })
+        .serialize(&mut bytes);
+        socket.send_to(&bytes, to).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_caller_that_never_completes_the_handshake_is_given_up() {
+        // Arrange
+        let (logs, _capture) = CapturedLogs::start();
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let address = socket.local_addr().unwrap();
+        let (_listener, mut incoming) = SrtListener::builder()
+            .socket(socket)
+            .bind(address)
+            .await
+            .unwrap();
+        let _caller = conclude_without_hsreq(address).await;
+        let request = timeout(TEST_TIMEOUT, incoming.incoming().next())
+            .await
+            .expect("the listener asks for the access decision")
+            .unwrap();
+
+        // Act: the clock advances on its own once nothing else can happen
+        tokio::time::pause();
+        let handled = timeout(
+            ACCEPT_TIMEOUT * 2,
+            handle_request(
+                request,
+                test_options(None),
+                RelayRefusals::default(),
+                Arc::new(Semaphore::new(1)),
+            ),
+        )
+        .await;
+
+        // Assert
+        assert!(handled.is_ok(), "the caller is still waited for");
+        let output = logs.text();
+        assert!(output.contains("SRT handshake failed"), "{output}");
     }
 
     #[tokio::test]
@@ -709,7 +840,11 @@ mod tests {
         listener.close().await;
 
         // Act
-        let result = timeout(TEST_TIMEOUT, serve(incoming, test_options(None))).await;
+        let result = timeout(
+            TEST_TIMEOUT,
+            serve(incoming, test_options(None), Arc::new(Semaphore::new(1))),
+        )
+        .await;
 
         // Assert
         assert!(result.expect("serve returns").is_err());
@@ -756,5 +891,44 @@ mod tests {
         // Assert
         assert!(result.is_err());
         assert!(started.elapsed() >= RELAY_CONNECT_TIMEOUT);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_connected_caller_that_stops_sending_is_given_up() {
+        // Arrange
+        let packet = Ok((Instant::now(), Bytes::from_static(b"ts")));
+        let mut socket = stream::iter([packet]).chain(stream::pending());
+        let started = tokio::time::Instant::now();
+
+        // Act
+        let sent = next_data(&mut socket).await;
+        let idle = timeout(IDLE_TIMEOUT * 2, next_data(&mut socket)).await;
+
+        // Assert
+        assert_eq!(sent.unwrap().as_deref(), Some(b"ts".as_slice()));
+        assert!(idle.expect("the caller is still waited for").is_err());
+        assert_eq!(started.elapsed(), IDLE_TIMEOUT);
+    }
+
+    #[tokio::test]
+    async fn a_caller_over_the_limit_is_rejected_until_one_ends() {
+        // Arrange
+        let (logs, _capture) = CapturedLogs::start();
+        let connections = Arc::new(Semaphore::new(1));
+        let address = listen_limited(test_options(None), connections.clone()).await;
+        let mut first = call(address, UNKEYED_STREAM_ID, None).await.unwrap();
+
+        // Act
+        let second = call(address, UNKEYED_STREAM_ID, None).await;
+        first.close().await.unwrap();
+        let ended = timeout(TEST_TIMEOUT, connections.acquire()).await;
+        drop(ended.expect("the first caller ends").unwrap());
+        let third = call(address, UNKEYED_STREAM_ID, None).await;
+
+        // Assert
+        assert!(second.is_err(), "the second caller was accepted");
+        assert!(third.is_ok(), "{:?}", third.err());
+        let output = logs.text();
+        assert!(output.contains("too many connections"), "{output}");
     }
 }
