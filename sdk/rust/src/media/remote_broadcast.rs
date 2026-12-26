@@ -66,9 +66,9 @@ impl RemoteBroadcast {
     }
 
     /// Decrypts every object with `keys`.
-    pub fn with_keys(mut self, keys: NamespaceKeys) -> Result<Self, E2eeError> {
+    pub fn with_keys(mut self, keys: NamespaceKeys) -> Self {
         self.keys = Some(keys);
-        Ok(self)
+        self
     }
 
     pub fn namespace(&self) -> &[String] {

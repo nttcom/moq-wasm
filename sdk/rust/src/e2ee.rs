@@ -198,7 +198,7 @@ mod tests {
             .await
             .unwrap();
         let remote = next_remote(&mut remotes).await;
-        let remote = remote.with_keys(subscriber_keys.clone()).unwrap();
+        let remote = remote.with_keys(subscriber_keys.clone());
 
         // Act: the subscriber decrypts the catalog, LOC media and event timeline
         let mut catalogs = remote.catalogs().await.unwrap();
@@ -402,7 +402,7 @@ mod tests {
             .await
             .unwrap();
         let remote = next_remote(&mut remotes).await;
-        let remote = remote.with_keys(NamespaceKeys::receive_only()).unwrap();
+        let remote = remote.with_keys(NamespaceKeys::receive_only());
 
         // Act
         let mut catalogs = remote.catalogs().await.unwrap();
