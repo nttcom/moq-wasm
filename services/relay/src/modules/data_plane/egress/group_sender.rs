@@ -168,6 +168,9 @@ enum SubgroupNext {
     /// A Start Location moved back since the task last looked (draft-18
     /// §10.9.1); see `SubgroupSource::follow_restart`.
     Restarted,
+    /// The object with this ID lies before the Start Location, so it is not
+    /// sent.
+    BelowStart(u64),
 }
 
 enum DatagramNext {
@@ -256,8 +259,21 @@ impl SubgroupSource {
             () = moved => SubgroupNext::Reprioritized,
             next = self.cache.next_subgroup_object_or_wait(self.key, self.generation, from) => {
                 match next {
-                    Ok(next) => of(&self.delivery_control_receiver.borrow())
-                        .unwrap_or(SubgroupNext::Cache(next)),
+                    Ok(next) => {
+                        let control = self.delivery_control_receiver.borrow();
+                        of(&control).unwrap_or_else(|| {
+                            let location = match &next {
+                                NextObject::Object(cached) => cached.object.location,
+                                NextObject::Partial(partial) => partial.object.location,
+                                _ => return SubgroupNext::Cache(next),
+                            };
+                            if control.start.is_some_and(|start| location < start) {
+                                SubgroupNext::BelowStart(location.object_id)
+                            } else {
+                                SubgroupNext::Cache(next)
+                            }
+                        })
+                    }
                     Err(TrackMalformed) => SubgroupNext::Malformed,
                 }
             }
@@ -733,12 +749,23 @@ impl GroupSender {
                     continue;
                 }
                 SubgroupNext::Restarted => {
-                    // An open stream has every earlier object behind it, so
-                    // only a task that has not opened one goes back.
+                    // A stream cannot go back to a lower Object ID, so only a
+                    // task without one does. A stream opened after the Largest
+                    // Object was read for this update leaves out what lies
+                    // between.
                     if let Some(first) = task.source.follow_restart()
                         && sender.is_none()
                     {
                         sent.unsent = sent.unsent.min(first);
+                        given_until = given_until.min(first);
+                    }
+                    continue;
+                }
+                SubgroupNext::BelowStart(object_id) => {
+                    sent.unsent = ObjectCursor::after(object_id);
+                    // Left out on purpose, so not one the reader missed.
+                    if given_until == ObjectCursor::At(object_id) {
+                        given_until = sent.unsent;
                     }
                     continue;
                 }
@@ -1257,10 +1284,8 @@ impl GroupSender {
                     cursor = resume_from;
                     continue;
                 }
-                SubgroupNext::Restarted => {
-                    if let Some(first) = source.follow_restart() {
-                        cursor = cursor.min(first);
-                    }
+                SubgroupNext::BelowStart(object_id) => {
+                    cursor = ObjectCursor::after(object_id);
                     continue;
                 }
                 SubgroupNext::Held => match source.held(cursor).await {
@@ -1270,6 +1295,9 @@ impl GroupSender {
                     }
                     None => return,
                 },
+                // `Restarted` cannot happen: only draft-14 sends a subgroup as
+                // datagrams, and its update that moves a start back closes the
+                // session.
                 _ => return,
             };
             let object_id = object.object.location.object_id;
