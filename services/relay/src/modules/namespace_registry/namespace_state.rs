@@ -587,6 +587,16 @@ impl NamespaceState {
                 let announcement = self.record_announced(*session_id, track_namespace)?;
                 Ok(Delivery::SubscribedNamespace(announcement))
             }
+            AnnouncementKind::PublishedAfterDecline { subscriber_peer } => {
+                self.require(
+                    self.announces_to(subscriber_peer, track_namespace)
+                        && self
+                            .covering_subscription(*session_id, track_namespace)
+                            .is_some(),
+                )?;
+                let announcement = self.record_announced(*session_id, track_namespace)?;
+                Ok(Delivery::SubscribedNamespace(announcement))
+            }
             AnnouncementKind::StillPublishedBy { publisher } => {
                 self.require(self.session_publishes(track_namespace, publisher))?;
                 let announcement = self.record_announced(*session_id, track_namespace)?;
@@ -633,6 +643,10 @@ impl NamespaceState {
         session_id: SessionId,
         track_namespace: &TrackNamespace,
     ) -> Result<AnnouncementId, Skipped> {
+        let covering = self.covering_subscription(session_id, track_namespace);
+        // A relay is told of client publications only (split horizon), so a
+        // newer relay one gives it nothing it has not refused.
+        let to_relay = covering.is_some_and(|covering| covering.peer == SessionPeer::Relay);
         match self
             .announced
             .get(&session_id)
@@ -640,18 +654,21 @@ impl NamespaceState {
         {
             Some(Announced::Sent { .. }) => return Err(Skipped::AlreadyAnnounced),
             Some(Announced::Declined(declined))
-                if self
+                if !self
                     .publications
                     .get(track_namespace)
                     .into_iter()
                     .flat_map(BTreeMap::values)
-                    .all(|publication| publication.number < declined.0) =>
+                    .any(|publication| {
+                        publication.number > declined.0
+                            && (!to_relay || publication.peer == SessionPeer::Client)
+                    }) =>
             {
                 return Err(Skipped::Declined);
             }
             Some(Announced::Declined(_)) | None => {}
         }
-        let subscription = self.covering_subscription(session_id, track_namespace);
+        let subscription = covering.map(|covering| covering.request_id);
         let announcement = AnnouncementId(self.next_number());
         self.announced.entry(session_id).or_default().insert(
             track_namespace.clone(),
@@ -673,10 +690,9 @@ impl NamespaceState {
         &self,
         session_id: SessionId,
         track_namespace: &TrackNamespace,
-    ) -> Option<u64> {
+    ) -> Option<NamespaceSubscription> {
         self.subscribers(track_namespace, NamespaceInterest::Namespaces)
-            .get(&session_id)
-            .map(|subscription| subscription.request_id)
+            .remove(&session_id)
     }
 
     fn record_withdrawn(
@@ -720,16 +736,17 @@ impl NamespaceState {
         session_id: SessionId,
         track_namespace: &TrackNamespace,
         announcement: AnnouncementId,
-    ) {
+    ) -> Option<Announcement> {
         let is_current = matches!(
             self.announced
                 .get(&session_id)
                 .and_then(|announced| announced.get(track_namespace)),
             Some(Announced::Sent { announcement: current, .. }) if *current == announcement
         );
-        if is_current {
-            self.decline(session_id, track_namespace);
+        if !is_current {
+            return None;
         }
+        self.decline(session_id, track_namespace)
     }
 
     /// Records that the session refused or cancelled the namespace: it is
@@ -737,27 +754,40 @@ impl NamespaceState {
     /// its announcement was decided for are not announced to it again. Unless
     /// the subscription that covered the namespace then still does, the record
     /// is forgotten, so a new subscription is told of it.
-    pub(crate) fn decline(&mut self, session_id: SessionId, track_namespace: &TrackNamespace) {
+    ///
+    /// Returns the announcement to deliver next, if a subscription covers the
+    /// namespace: what was published or subscribed to while the declined one
+    /// stood was skipped as already announced. `decide` sends it only when
+    /// something new is left to tell.
+    pub(crate) fn decline(
+        &mut self,
+        session_id: SessionId,
+        track_namespace: &TrackNamespace,
+    ) -> Option<Announcement> {
         let covering = self.covering_subscription(session_id, track_namespace);
-        let Some(record) = self
+        let record = self
             .announced
             .get_mut(&session_id)
-            .and_then(|announced| announced.get_mut(track_namespace))
-        else {
-            return;
-        };
+            .and_then(|announced| announced.get_mut(track_namespace))?;
         let Announced::Sent {
             announcement,
             subscription,
         } = *record
         else {
-            return;
+            return None;
         };
-        if covering.is_some() && covering == subscription {
+        if covering.is_some_and(|covering| Some(covering.request_id) == subscription) {
             *record = Announced::Declined(announcement);
         } else {
             self.forget_one(session_id, track_namespace);
         }
+        covering.map(|covering| Announcement {
+            session_id,
+            track_namespace: track_namespace.clone(),
+            kind: AnnouncementKind::PublishedAfterDecline {
+                subscriber_peer: covering.peer,
+            },
+        })
     }
 
     pub(crate) fn forget_announced(
