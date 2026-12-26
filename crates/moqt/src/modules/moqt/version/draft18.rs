@@ -5251,6 +5251,29 @@ mod tests {
         assert_eq!(close.code, Some(0x3), "{close:?}");
     }
 
+    #[tokio::test]
+    async fn a_draft23_redirect_naming_a_track_for_a_subscribe_tracks_closes_the_session() {
+        // Arrange
+        let (client, server) = draft23_sessions("draft23-redirect-tracks-track").await;
+        let (_request, handlers) =
+            namespace_requests(&client, &server, NamespaceInterest::Tracks, 1).await;
+        let redirect = Redirect {
+            track_name: TrackName::from("track"),
+            ..Redirect::default()
+        };
+
+        // Act
+        incoming_stream(&server, handlers[0].request_id())
+            .sender
+            .send(&messages::encode_redirect(Revision::Draft23, &redirect, "").unwrap())
+            .await
+            .unwrap();
+        let closed = close_code(&server, DISCONNECT_TIMEOUT).await;
+
+        // Assert: §9.4.2.1 INVALID_FIELD
+        assert_eq!(closed, Some(Some(0x301)));
+    }
+
     fn default_priority_property(priority: u64) -> KeyValuePair {
         KeyValuePair {
             key: 0x0E,

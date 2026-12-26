@@ -217,7 +217,8 @@ fn accept_request_ok(
 }
 
 /// §10.6.1: a Redirect a server receives names no Connect URI, and one
-/// answering PUBLISH_NAMESPACE or SUBSCRIBE_NAMESPACE names no Track Name.
+/// answering PUBLISH_NAMESPACE or SUBSCRIBE_NAMESPACE names no Track Name,
+/// nor in draft-23 one answering SUBSCRIBE_TRACKS (§9.4.2.1).
 /// `false` after closing the session when `error` carries a Redirect that
 /// breaks either rule.
 fn accept_request_error(
@@ -225,10 +226,11 @@ fn accept_request_error(
     kind: &RequestStreamKind,
     error: &RequestErrorMessage,
 ) -> bool {
-    let namespace_scoped = matches!(
-        kind,
-        RequestStreamKind::PublishNamespace(_) | RequestStreamKind::SubscribeNamespace(_)
-    );
+    let namespace_scoped = match kind {
+        RequestStreamKind::PublishNamespace(_) | RequestStreamKind::SubscribeNamespace(_) => true,
+        RequestStreamKind::SubscribeTracks(_) => scope.revision() == Revision::Draft23,
+        _ => false,
+    };
     let violation = error
         .redirect
         .as_ref()
