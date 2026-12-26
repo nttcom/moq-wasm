@@ -160,6 +160,7 @@ enum Operation {
 #[derive(Clone, Copy, Debug)]
 enum Kind {
     Published,
+    PublishedAfterDecline,
     StillPublishedBy(SessionId),
     ToRelay,
     PublisherWithdrew(SessionId),
@@ -171,6 +172,7 @@ fn kind() -> impl Strategy<Value = Kind> {
     let session = || prop::sample::select(SESSIONS.to_vec());
     prop_oneof![
         Just(Kind::Published),
+        Just(Kind::PublishedAfterDecline),
         session().prop_map(Kind::StillPublishedBy),
         Just(Kind::ToRelay),
         session().prop_map(Kind::PublisherWithdrew),
@@ -251,6 +253,7 @@ enum Output {
     PrefixMove(PrefixMove),
     Unsubscribed(PeerRemoval),
     Decision(Result<Delivery, Skipped>),
+    Declined(Option<Announcement>),
     Namespaces(Vec<String>),
     Replaced(Option<Vec<String>>),
     Removed(RemovedNamespaces),
@@ -444,10 +447,14 @@ impl Model {
         if self.announced.contains(&key) {
             return Err(Skipped::AlreadyAnnounced);
         }
+        let to_relay = self.covering(session, track_namespace).is_some()
+            && peer_of(session) == SessionPeer::Relay;
         if self.declined.get(&key).is_some_and(|declined| {
-            self.publishers(track_namespace)
-                .all(|(publisher, request_id)| {
-                    self.numbers[&(track_namespace.to_string(), publisher, request_id)] < *declined
+            !self
+                .publishers(track_namespace)
+                .any(|(publisher, request_id)| {
+                    self.numbers[&(track_namespace.to_string(), publisher, request_id)] > *declined
+                        && (!to_relay || peer_of(publisher) == SessionPeer::Client)
                 })
         }) {
             return Err(Skipped::Declined);
@@ -482,6 +489,12 @@ impl Model {
         match kind {
             Kind::Published => {
                 let wanted = self.announces_to(subscriber, track_namespace);
+                let announcement = self.announce(session, track_namespace, wanted)?;
+                Ok(Delivery::SubscribedNamespace(announcement))
+            }
+            Kind::PublishedAfterDecline => {
+                let wanted = self.announces_to(subscriber, track_namespace)
+                    && self.covering(session, track_namespace).is_some();
                 let announcement = self.announce(session, track_namespace, wanted)?;
                 Ok(Delivery::SubscribedNamespace(announcement))
             }
@@ -646,14 +659,22 @@ impl Model {
             Operation::Decline { session, namespace } => {
                 let track_namespace = NAMESPACES[*namespace];
                 let key = (*session, track_namespace.to_string());
+                let mut next = None;
                 if let Some(&(number, subscription)) = self.sent.get(&key) {
                     let covering = self.covering(*session, track_namespace);
                     self.forget(*session, track_namespace);
                     if covering.is_some() && covering == subscription {
                         self.declined.insert(key, number);
                     }
+                    next = covering.map(|_| Announcement {
+                        session_id: *session,
+                        track_namespace: ns(track_namespace),
+                        kind: AnnouncementKind::PublishedAfterDecline {
+                            subscriber_peer: peer_of(*session),
+                        },
+                    });
                 }
-                Output::None
+                Output::Declined(next)
             }
             Operation::ForgetAnnounced {
                 session,
@@ -912,6 +933,9 @@ fn apply(state: &mut NamespaceState, operation: &Operation) -> Output {
             let subscriber_peer = peer_of(*session);
             let kind = match *kind {
                 Kind::Published => AnnouncementKind::Published { subscriber_peer },
+                Kind::PublishedAfterDecline => {
+                    AnnouncementKind::PublishedAfterDecline { subscriber_peer }
+                }
                 Kind::StillPublishedBy(publisher) => {
                     AnnouncementKind::StillPublishedBy { publisher }
                 }
@@ -935,8 +959,7 @@ fn apply(state: &mut NamespaceState, operation: &Operation) -> Output {
             Output::None
         }
         Operation::Decline { session, namespace } => {
-            state.decline(*session, &ns(NAMESPACES[*namespace]));
-            Output::None
+            Output::Declined(state.decline(*session, &ns(NAMESPACES[*namespace])))
         }
         Operation::ForgetAnnounced {
             session,
