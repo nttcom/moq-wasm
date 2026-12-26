@@ -310,27 +310,26 @@ async fn a_start_moved_past_the_next_object_resets_the_open_stream() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_start_moved_back_after_objects_were_left_out_goes_on_a_new_stream() {
-    // Arrange: objects 2 and 3 arrive below the start
+async fn a_start_moved_back_after_an_object_was_left_out_goes_on_a_new_stream() {
+    // Arrange: object 2 arrives below the start. Only one does: the reset tells
+    // that it was read, not that a later one was.
     let harness = RelayHarness::new();
     let open = open_group(harness.cache(), 0, &[0, 1]);
     let mut egress = egress_that_sent(&harness, &[0, 1]).await;
     egress.apply_subscribe_update(start_at(5));
-    for object_id in [2, 3] {
-        let _ = open.insert(stream_object(0, object_id));
-    }
+    let _ = open.insert(stream_object(0, 2));
     assert_stream_reset_after(&mut egress, &[]).await;
 
     // Act
-    egress.apply_subscribe_update(start_moved_back(5, 3));
-    for object_id in 4..=6 {
+    egress.apply_subscribe_update(start_moved_back(5, 2));
+    for object_id in 3..=6 {
         let _ = open.insert(stream_object(0, object_id));
     }
     open.finish();
 
     // Assert
     let (objects, end) = receive_objects_until_end(&mut egress).await;
-    assert_eq!(downstream_object_ids(&objects), vec![4, 5, 6]);
+    assert_eq!(downstream_object_ids(&objects), vec![3, 4, 5, 6]);
     assert!(matches!(end, Sent::Closed), "got {end:?}");
 }
 
