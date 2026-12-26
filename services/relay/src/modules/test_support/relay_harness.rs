@@ -713,6 +713,7 @@ impl RelayHarness {
             end_location: range.end,
             group_order,
             wait,
+            upstream_gaps: Vec::new(),
             range_filters,
         };
         let running_fetch = Arc::new(RunningFetches::default()).register(0);

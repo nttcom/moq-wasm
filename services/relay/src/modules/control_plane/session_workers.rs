@@ -93,21 +93,27 @@ mod tests {
     use std::time::Duration;
 
     use crate::config::DEFAULT_FETCH_FILL_TIMEOUT;
+    use crate::modules::data_plane::cache::track_cache::location;
     use crate::modules::test_support::ns;
     use crate::modules::{
         auth::verified_token::VerifiedToken,
-        domain::{session_id::SessionId, session_peer::SessionPeer},
+        directory::track::SubscriptionInitiator,
+        domain::{session_id::SessionId, session_peer::SessionPeer, track_key::TrackKey},
         namespace_registry::namespace_state::NamespaceSubscription,
         session::{
             handler::publish_namespace::PublishNamespaceHandler,
-            moqt_session_event::MoqtSessionEvent, session_repository::NewSession,
+            moqt_session_event::MoqtSessionEvent, session_event::SessionEvent,
+            session_repository::NewSession,
         },
         test_support::{
-            directory_fixtures::{client_subscription, namespaces_and_tracks},
+            directory_fixtures::{
+                client_subscription, delivery_control, downstream_subscription,
+                namespaces_and_tracks, producer, register_downstream,
+            },
             mock_session::{
                 FetchAnswer, MockFetchHandler, MockPublishHandler, MockPublishNamespaceHandler,
-                RecordedControlMessages, SentPublish, mock_new_session,
-                recorded_session_answering_fetch,
+                MockSubscribeUpdateHandler, RecordedControlMessages, SentPublish, UpdateDraft,
+                mock_new_session, recorded_session_answering_fetch, wait_until,
             },
             running_session_workers::RunningSessionWorkers,
             stub_route_registry::StubRouteRegistry,
@@ -538,6 +544,150 @@ mod tests {
             *upstream.fetch_cancelled_request_ids.lock().unwrap(),
             vec![0]
         );
+    }
+
+    /// Session 2's subscription 0 with a fill whose upstream FETCH session 1
+    /// accepted and sends no object for.
+    async fn running_fill() -> (
+        RunningSessionWorkers,
+        RecordedControlMessages,
+        RecordedControlMessages,
+    ) {
+        let workers = RunningSessionWorkers::start();
+        let (session, upstream) = recorded_session_answering_fetch(FetchAnswer::FetchOk);
+        workers.repo.lock().await.add(NewSession {
+            session_id: 1,
+            session,
+            session_span: tracing::Span::none(),
+            peer: SessionPeer::Client,
+            verified_token: VerifiedToken::full_access(),
+        });
+        workers
+            .namespaces
+            .state()
+            .publish(1, SessionPeer::Client, 0, &ns("ns"));
+        let subscriber = workers.register_session(2).await;
+        let fill = moqt::fetch::Fill {
+            request_id: 0,
+            start_location: location(0, 0),
+            end_location: location(1, 0),
+            subscriber_priority: 128,
+            group_order: moqt::object::GroupOrder::Ascending,
+            fill_timeout: None,
+            range_filters: Default::default(),
+        };
+        let track_key = TrackKey::new(ns("ns"), "track");
+        workers
+            .repo
+            .lock()
+            .await
+            .send_event(2, SessionEvent::FillRequested { track_key, fill });
+        wait_until(|| !upstream.fetch_fill_timeouts().is_empty())
+            .await
+            .expect("the fill's upstream FETCH");
+        (workers, upstream, subscriber)
+    }
+
+    async fn fetch_cancelled(upstream: &RecordedControlMessages) {
+        wait_until(|| {
+            !upstream
+                .fetch_cancelled_request_ids
+                .lock()
+                .unwrap()
+                .is_empty()
+        })
+        .await
+        .expect("the upstream FETCH should be cancelled");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_subscription_the_relay_ends_keeps_its_running_fill() {
+        // Arrange
+        let (workers, upstream, _subscriber) = running_fill().await;
+
+        // Act: the clock is paused, so the sleep lets every task run
+        workers.repo.lock().await.send_event(
+            2,
+            SessionEvent::DownstreamSubscriptionEnded { request_id: 0 },
+        );
+        tokio::time::sleep(Duration::from_secs(1)).await;
+
+        // Assert: draft-23 §3.4.1 resets fills only of a cancelled subscription
+        let cancelled = upstream.fetch_cancelled_request_ids.lock().unwrap();
+        assert!(cancelled.is_empty(), "{cancelled:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn refusing_a_fill_does_not_wait_for_stream_credit_on_the_session_worker() {
+        // Arrange: the viewer gives no stream, and the track is refused
+        let workers = RunningSessionWorkers::start();
+        let subscriber = workers.register_session(2).await;
+        workers.wait_for_live_workers(1).await;
+        let gate = subscriber.hold_fetch_senders();
+        let track_key = TrackKey::new(ns("ns"), "track");
+        workers
+            .cache_store
+            .get_or_create(&track_key)
+            .mark_malformed();
+        let fill = moqt::fetch::Fill {
+            request_id: 0,
+            start_location: location(0, 0),
+            end_location: location(1, 0),
+            subscriber_priority: 128,
+            group_order: moqt::object::GroupOrder::Ascending,
+            fill_timeout: None,
+            range_filters: Default::default(),
+        };
+        workers
+            .repo
+            .lock()
+            .await
+            .send_event(2, SessionEvent::FillRequested { track_key, fill });
+        wait_until(|| !subscriber.fetch_senders_opened().is_empty())
+            .await
+            .expect("the refused fill's stream");
+
+        // Act
+        subscriber.send_event(MoqtSessionEvent::Disconnected());
+
+        // Assert: the session leaves, and the wait for the stream ends with it
+        workers
+            .session_leaves(2)
+            .await
+            .expect("the session worker must not be blocked");
+        wait_until(|| Arc::strong_count(&gate) == 2)
+            .await
+            .expect("the wait for stream credit should be dropped");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_update_that_fails_cancels_the_subscriptions_running_fill() {
+        // Arrange: a fill of subscription 0, which the directory holds
+        let (workers, upstream, subscriber) = running_fill().await;
+        let table = &workers.local_pub_sub_directory;
+        let track_key = TrackKey::new(ns("ns"), "track");
+        table.register_upstream_subscription(
+            track_key.clone(),
+            1,
+            producer(SubscriptionInitiator::Subscriber),
+        );
+        let _runner_signals = register_downstream(
+            table,
+            2,
+            0,
+            SessionPeer::Client,
+            downstream_subscription(track_key.clone(), None),
+            delivery_control(true),
+        )
+        .expect("the downstream subscription");
+
+        // Act: the REQUEST_UPDATE is answered too late
+        subscriber.send_event(MoqtSessionEvent::SubscribeUpdate(Box::new(
+            MockSubscribeUpdateHandler::new(UpdateDraft::Draft18TimedOut, 0, true, None),
+        )));
+
+        // Assert
+        fetch_cancelled(&upstream).await;
     }
 
     #[tokio::test(start_paused = true)]
