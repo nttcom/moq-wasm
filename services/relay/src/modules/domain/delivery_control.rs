@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use moqt::{object::Location, subscribe::FilterType};
+use tokio::sync::watch;
 
 use crate::modules::domain::object_cursor::ObjectCursor;
 
@@ -161,6 +162,24 @@ impl DeliveryControl {
             ObjectCursor::At(start.object_id)
         });
         resumed.max(first).object_id()
+    }
+}
+
+/// Holds a downstream delivery as `resuming` until dropped. Applying an update
+/// to it ends that too.
+pub(crate) struct ResumingDelivery(watch::Sender<DeliveryControl>);
+
+impl ResumingDelivery {
+    pub(crate) fn mark(sender: watch::Sender<DeliveryControl>) -> Self {
+        sender.send_modify(|control| control.resuming = true);
+        Self(sender)
+    }
+}
+
+impl Drop for ResumingDelivery {
+    fn drop(&mut self) {
+        self.0
+            .send_if_modified(|control| std::mem::take(&mut control.resuming));
     }
 }
 

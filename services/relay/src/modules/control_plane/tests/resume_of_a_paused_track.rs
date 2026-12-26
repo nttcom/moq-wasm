@@ -675,8 +675,7 @@ async fn an_update_resuming_a_paused_track_is_told_what_was_published_while_paus
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_object_arriving_while_the_update_waits_is_sent_once_and_not_before_the_joining_location()
- {
+async fn an_object_arriving_while_the_update_waits_is_sent_once_after_the_answer() {
     // Arrange
     let relay = RunningSessionWorkers::start();
     let mut paused = paused_viewer(&relay).await;
@@ -687,17 +686,71 @@ async fn an_object_arriving_while_the_update_waits_is_sent_once_and_not_before_t
     let _live = arrive(&paused.cache, Delivery::Stream, location(1, 0));
     settle().await;
     let told_early = answered(&told);
+    let sent_early = received(&mut paused.objects);
     paused.publisher.answer_updates(location(0, 1));
     settle().await;
 
     // Assert
-    assert_eq!(told_early, []);
+    assert_eq!((told_early, sent_early), (vec![], vec![]));
     assert_eq!(answered(&told), [Some(location(0, 1))]);
     assert_eq!(
         joining_location(&relay, paused.request_id),
         Some(location(0, 1))
     );
     assert_eq!(received(&mut paused.objects), [location(1, 0)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_one_publisher_sent_live_and_another_states_is_left_to_the_joining_fetch() {
+    // Arrange: two paused publishers, one of which resumes and sends
+    let relay = RunningSessionWorkers::start();
+    let mut paused = paused_viewer(&relay).await;
+    let other = relay.connect(3).await;
+    other.hold_update_answers();
+    other.publish_on_demand(&track_key());
+    settle().await;
+    let told = paused.viewer.update_forward(paused.request_id, true);
+    settle().await;
+    paused.publisher.answer_updates(location(0, 0));
+    let _live = arrive(&paused.cache, Delivery::Stream, location(1, 0));
+    settle().await;
+
+    // Act: the other one states what the first already sent
+    other.answer_updates(location(1, 0));
+    settle().await;
+
+    // Assert: a Joining FETCH ends with it, so it is not sent live as well
+    assert_eq!(answered(&told), [Some(location(1, 0))]);
+    assert_eq!(
+        joining_location(&relay, paused.request_id),
+        Some(location(1, 0))
+    );
+    assert_eq!(received(&mut paused.objects), []);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_relative_filter_is_resolved_against_what_the_resumed_publisher_states() {
+    // Arrange
+    let relay = RunningSessionWorkers::start();
+    let paused = paused_viewer(&relay).await;
+    let told = paused.viewer.update(MockSubscribeUpdateHandler::new(
+        UpdateDraft::Draft18,
+        paused.request_id,
+        true,
+        Some(FilterType::LargestObject),
+    ));
+    settle().await;
+
+    // Act
+    paused.publisher.answer_updates(location(0, 1));
+    settle().await;
+
+    // Assert
+    assert_eq!(answered(&told), [Some(location(0, 1))]);
+    assert_eq!(
+        delivery_control(&relay, paused.request_id).start,
+        Some(location(0, 2))
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -832,17 +885,17 @@ async fn an_update_answered_too_late_after_the_wait_ends_the_subscription() {
     paused.publisher.answer_updates(location(0, 1));
     settle().await;
 
-    // Assert: draft-18 §10.9.1; what was sent before counts
+    // Assert: draft-18 §10.9.1; nothing of the update was applied
     assert_eq!(done_early, []);
-    assert_eq!(received(&mut paused.objects), [location(1, 0)]);
+    assert_eq!(received(&mut paused.objects), []);
     assert_eq!(
         paused.viewer.publish_done_statuses(),
-        [(PublishDoneCode::UpdateFailed, 1)]
+        [(PublishDoneCode::UpdateFailed, 0)]
     );
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_update_changing_the_filter_and_priority_applies_them_before_its_answer() {
+async fn an_update_changing_the_filter_and_priority_applies_them_with_its_answer() {
     // Arrange
     let relay = RunningSessionWorkers::start();
     let mut paused = paused_viewer(&relay).await;
@@ -869,6 +922,8 @@ async fn an_update_changing_the_filter_and_priority_applies_them_before_its_answ
     settle().await;
 
     // Assert
+    assert!(!applied.forward && applied.subscriber_priority != 7);
+    let applied = delivery_control(&relay, paused.request_id);
     assert_eq!(applied.subscriber_priority, 7);
     assert_eq!(applied.start, Some(location(2, 0)));
     assert_eq!(answered(&told), [Some(location(0, 1))]);
@@ -895,7 +950,7 @@ async fn a_second_update_turning_forward_off_is_applied_after_the_first_is_answe
     assert_eq!(second_early, []);
     assert_eq!(answered(&first), [Some(location(0, 1))]);
     assert_eq!(answered(&second).len(), 1);
-    assert_eq!(received(&mut paused.objects), [location(1, 0)]);
+    assert_eq!(received(&mut paused.objects), []);
     assert!(!delivery_control(&relay, paused.request_id).forward);
     assert_eq!(
         joining_location(&relay, paused.request_id),
