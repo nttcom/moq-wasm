@@ -27,6 +27,10 @@ mod update_answer;
 
 pub(crate) use update_answer::UpdateAnswer;
 
+/// What one REQUEST_UPDATE holds before it takes its Request ID; `None` on
+/// draft-14, which limits no updates.
+pub(crate) struct UpdateCredit(Option<draft18::UpdateCredit>);
+
 use crate::modules::moqt::version::draft18::Revision;
 use std::{
     sync::{Arc, Weak, atomic::Ordering},
@@ -977,8 +981,23 @@ impl ControlChannel {
         })
     }
 
+    /// Waits until the peer takes another REQUEST_UPDATE of
+    /// `subscription_request_id`. Call it before `reserve_request_id`.
+    pub(crate) async fn admit_update(
+        &self,
+        subscription_request_id: u64,
+    ) -> Result<UpdateCredit, TransportSendError> {
+        match self {
+            Self::Draft14(_) => Ok(UpdateCredit(None)),
+            Self::Draft18(channel) => Ok(UpdateCredit(Some(
+                channel.admit_update(subscription_request_id).await?,
+            ))),
+        }
+    }
+
     pub(crate) async fn send_subscribe_update(
         &self,
+        UpdateCredit(credit): UpdateCredit,
         reservation: RequestIdReservation<'_>,
         subscribe_update: SubscribeUpdate,
     ) -> Result<UpdateAnswer, TransportSendError> {
@@ -990,8 +1009,9 @@ impl ControlChannel {
                 Ok(UpdateAnswer(None))
             }
             Self::Draft18(channel) => {
+                let credit = credit.expect("admit_update gives draft-18 its credit");
                 channel
-                    .send_subscribe_update(reservation, subscribe_update)
+                    .send_subscribe_update(credit, reservation, subscribe_update)
                     .await
             }
         }
@@ -999,15 +1019,16 @@ impl ControlChannel {
 
     pub(crate) async fn send_new_group_request(
         &self,
+        UpdateCredit(credit): UpdateCredit,
         reservation: RequestIdReservation<'_>,
-        subscription_request_id: u64,
         new_group_request: u64,
     ) -> Result<bool, TransportSendError> {
         match self {
             Self::Draft14(_) => Ok(false),
             Self::Draft18(channel) => {
+                let credit = credit.expect("admit_update gives draft-18 its credit");
                 channel
-                    .send_new_group_request(reservation, subscription_request_id, new_group_request)
+                    .send_new_group_request(credit, reservation, new_group_request)
                     .await?;
                 Ok(true)
             }
