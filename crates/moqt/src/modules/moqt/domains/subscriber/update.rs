@@ -21,7 +21,7 @@ use crate::{
     subscribe::FilterType,
 };
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use futures::FutureExt;
 
@@ -86,7 +86,7 @@ impl Subscriber {
                 .before(UpdateStep::Acquired { connections: mask })
                 .await;
         }
-        let mut sent_update = SentUpdate::new(self.session.clone(), logical_id);
+        let mut sent_update = SentUpdate::new(&self.session, logical_id);
         for (connection, subscription_request_id, credit) in admitted {
             #[cfg(test)]
             self.session
@@ -246,7 +246,7 @@ impl Subscriber {
                 }
             });
         }
-        let mut sent_update = SentUpdate::new(self.session.clone(), logical_id);
+        let mut sent_update = SentUpdate::new(&self.session, logical_id);
         for (connection, _, credit) in admitted {
             let sent = async {
                 let credit = credit?;
@@ -362,7 +362,8 @@ impl Subscriber {
 /// One update as written to the connections of its subscription. The first
 /// write, to the current connection, alone decides it.
 struct SentUpdate {
-    session: Arc<SessionContext>,
+    /// Weak, as a pending answer must not keep a dropped session open.
+    session: Weak<SessionContext>,
     logical_id: LogicalId,
     /// The generation of that connection and its answer. Not the connection,
     /// which would then outlive the move that closes it, and the answer with it.
@@ -370,9 +371,9 @@ struct SentUpdate {
 }
 
 impl SentUpdate {
-    fn new(session: Arc<SessionContext>, logical_id: LogicalId) -> Self {
+    fn new(session: &Arc<SessionContext>, logical_id: LogicalId) -> Self {
         Self {
-            session,
+            session: Arc::downgrade(session),
             logical_id,
             current: None,
         }
@@ -407,7 +408,10 @@ impl SentUpdate {
             Ok(largest) => return Ok(largest),
             Err(error) => error,
         };
-        let current = self.session.connection();
+        let Some(session) = self.session.upgrade() else {
+            return Err(error);
+        };
+        let current = session.connection();
         if current.generation > generation && current.wire_request_id(self.logical_id).is_some() {
             return Ok(None);
         }
