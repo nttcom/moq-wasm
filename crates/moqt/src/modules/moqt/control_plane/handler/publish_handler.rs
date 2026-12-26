@@ -40,8 +40,8 @@ pub struct PublishHandler {
     /// Sent in PUBLISH_OK (draft-18 §10.2.13); not sent on draft-14 or for a
     /// track without DYNAMIC_GROUPS.
     pub new_group_request: Option<u64>,
-    /// The Request ID of the SUBSCRIBE_TRACKS this PUBLISH answers (draft-23
-    /// §9.19.21), as `Subscriber::subscribe_tracks` returned it.
+    /// The session-wide Request ID of the SUBSCRIBE_TRACKS this PUBLISH answers
+    /// (draft-23 §9.19.21), as `Subscriber::subscribe_tracks` returned it.
     pub subscribe_tracks_id: Option<u64>,
     trace_context: Option<TraceContext>,
     guard: ResponseGuard,

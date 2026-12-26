@@ -527,7 +527,11 @@ impl IncomingRequestTask {
             Message::Publish { publish, settings } => {
                 let mut handler =
                     PublishHandler::new(scope.session.clone(), scope.connection.clone(), publish);
-                handler.subscribe_tracks_id = settings.subscribe_tracks_id;
+                // The application knows its SUBSCRIBE_TRACKS by the
+                // session-wide ID `subscribe_tracks` returned.
+                handler.subscribe_tracks_id = settings
+                    .subscribe_tracks_id
+                    .map(|id| scope.connection.logical_request_id(id).get());
                 (RequestStreamKind::Publish, SessionEvent::Publish(handler))
             }
             Message::PublishNamespace(publish_namespace) => (

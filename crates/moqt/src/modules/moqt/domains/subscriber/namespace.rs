@@ -14,7 +14,8 @@ use crate::{
             namespace_interest::NamespaceInterest,
         },
         domains::{
-            connection::Connection, request_failure::record_outcome,
+            connection::{Connection, LogicalId},
+            request_failure::record_outcome,
             session_context::CarriedRequests,
         },
         version::{OutgoingRequest, PendingResponse, RequestIdReservation, Version},
@@ -48,9 +49,12 @@ impl Subscriber {
     }
 
     /// Sends a draft-18 SUBSCRIBE_TRACKS asking for `option` (draft-23
-    /// §3.6.2) and returns its Request ID, which each PUBLISH it leads to
-    /// names in `PublishHandler::subscribe_tracks_id` on draft-23. A session
-    /// that follows GOAWAY sends it again under a new ID. Draft-14 sends
+    /// §3.6.2) and returns its session-wide Request ID, which each PUBLISH it
+    /// leads to names in `PublishHandler::subscribe_tracks_id` on draft-23,
+    /// also after a session that follows GOAWAY sent it again. Such a move
+    /// sends identical ones once, and PUBLISHes then name the latest. A move
+    /// that drops it, as its Range Filters are not taken, gives a
+    /// `PublishDone` event with this ID. Draft-14 sends
     /// SUBSCRIBE_NAMESPACE without the option. Withdraw it with
     /// `unsubscribe_namespace`.
     #[tracing::instrument(
@@ -159,13 +163,13 @@ impl Subscriber {
             }
         };
         tracing::Span::current().record("request_id", request_id);
+        let logical_id = connection.logical_request_id(request_id);
         match subscribe_namespace_ok(request_id, &namespace, pending).await {
-            Ok(()) => Ok(request_id),
+            Ok(()) => Ok(logical_id.get()),
             Err(error) if self.session.moved_after_loss(&connection, &error).await => {
-                Ok(request_id)
+                Ok(logical_id.get())
             }
             Err(error) => {
-                let logical_id = connection.logical_request_id(request_id);
                 let withdrawn = self
                     .forget_and_withdraw(&namespace, |carried, live| {
                         let Some(carried) = carried else {
@@ -363,14 +367,18 @@ fn keeps_wire_subscription(
         })
 }
 
+/// Sends the carried subscription `logical_id` again on `connection`.
 pub(crate) async fn send_subscribe_namespace(
     connection: &Arc<Connection>,
+    logical_id: LogicalId,
     namespace: TrackNamespace,
     interest: NamespaceInterest,
     option: &SubscribeTracksOption,
 ) -> Result<(), RequestFailure> {
     let reservation = connection.reserve_request_id().await?;
     let request_id = reservation.request_id();
+    // Before the write: a PUBLISH naming the request can overtake its answer.
+    connection.carry(logical_id, request_id);
     let pending =
         send_subscribe_namespace_request(connection, reservation, &namespace, interest, option)
             .await?;

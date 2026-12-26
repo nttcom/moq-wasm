@@ -782,48 +782,66 @@ async fn migrate(
                 .namespaces
                 .iter()
                 .filter(|(request_id, _)| !dropped.contains(request_id))
-                .map(|(_, record)| record)
         };
         // draft-23 lets subscriptions to a prefix overlap, so each distinct one
         // is sent again with its own option; before it, one request stands for
         // all of a namespace's.
         let namespace_subscriptions: Vec<_> = if connection.control.version() == Version::Draft23 {
-            let mut distinct: Vec<(&TrackNamespace, NamespaceInterest, &SubscribeTracksOption)> =
-                Vec::new();
-            for (namespace, interest, option) in resent() {
-                let sent = distinct.iter().any(|(sent, sent_interest, sent_option)| {
-                    *sent == namespace
-                        && sent_interest == interest
-                        && (!interest.includes_tracks() || *sent_option == option)
-                });
-                if !sent {
-                    distinct.push((namespace, *interest, option));
+            let mut distinct: Vec<(
+                LogicalId,
+                &TrackNamespace,
+                NamespaceInterest,
+                &SubscribeTracksOption,
+            )> = Vec::new();
+            for (request_id, (namespace, interest, option)) in resent() {
+                let sent = distinct
+                    .iter_mut()
+                    .find(|(_, sent, sent_interest, sent_option)| {
+                        *sent == namespace
+                            && sent_interest == interest
+                            && (!interest.includes_tracks() || *sent_option == option)
+                    });
+                match sent {
+                    // The latest names the shared request, as before the move.
+                    Some(sent) => sent.0 = *request_id,
+                    None => distinct.push((*request_id, namespace, *interest, option)),
                 }
             }
             distinct
         } else {
-            let mut merged: BTreeMap<&TrackNamespace, (NamespaceInterest, &SubscribeTracksOption)> =
-                BTreeMap::new();
-            for (namespace, interest, option) in resent() {
+            let mut merged: BTreeMap<
+                &TrackNamespace,
+                (LogicalId, NamespaceInterest, &SubscribeTracksOption),
+            > = BTreeMap::new();
+            for (request_id, (namespace, interest, option)) in resent() {
                 merged
                     .entry(namespace)
-                    .and_modify(|(carried, carried_option)| {
+                    .and_modify(|(carried_id, carried, carried_option)| {
+                        *carried_id = *request_id;
                         *carried = carried.with(*interest);
                         if interest.includes_tracks() {
                             *carried_option = option;
                         }
                     })
-                    .or_insert((*interest, option));
+                    .or_insert((*request_id, *interest, option));
             }
             merged
                 .into_iter()
-                .map(|(namespace, (interest, option))| (namespace, interest, option))
+                .map(|(namespace, (request_id, interest, option))| {
+                    (request_id, namespace, interest, option)
+                })
                 .collect()
         };
-        for (namespace, interest, option) in namespace_subscriptions {
+        for (request_id, namespace, interest, option) in namespace_subscriptions {
             for request in connection.control.namespace_requests(interest) {
                 retry_until(deadline, || {
-                    send_subscribe_namespace(&connection, namespace.clone(), request, option)
+                    send_subscribe_namespace(
+                        &connection,
+                        request_id,
+                        namespace.clone(),
+                        request,
+                        option,
+                    )
                 })
                 .await
                 .with_context(|| {
@@ -1895,6 +1913,126 @@ mod tests {
     #[tokio::test]
     async fn a_filter_update_waiting_for_its_credit_changes_nothing_and_holds_no_move() {
         an_update_waiting_for_its_credit(Update::RangeFilters).await;
+    }
+
+    async fn subscribe_tracks_accepted(
+        client: &Session,
+        server: &Session,
+        namespace: &str,
+        option: SubscribeTracksOption,
+    ) -> u64 {
+        let subscriber = client.subscriber();
+        let (subscribed, ()) = within(async {
+            tokio::join!(
+                subscriber.subscribe_tracks(TrackNamespace::from([namespace]), option),
+                async {
+                    let SessionEvent::SubscribeNameSpace(handler) = next_event(server).await else {
+                        panic!("expected SUBSCRIBE_TRACKS");
+                    };
+                    handler.ok().await.unwrap();
+                }
+            )
+        })
+        .await;
+        subscribed.unwrap()
+    }
+
+    /// The `subscribe_tracks_id` of a PUBLISH of a track in `namespace`.
+    async fn subscribe_tracks_id_of_a_publish(
+        client: &Session,
+        server: &Session,
+        namespace: &str,
+    ) -> Option<u64> {
+        let publisher = server.publisher();
+        let namespace = TrackNamespace::from([namespace]);
+        let publishing = tokio::spawn(async move {
+            publisher
+                .publish(namespace, "track".into(), PublishOption::default())
+                .await
+        });
+        let SessionEvent::Publish(handler) = next_event(client).await else {
+            panic!("expected PUBLISH");
+        };
+        let id = handler.subscribe_tracks_id;
+        drop(handler);
+        let _ = within(publishing).await;
+        id
+    }
+
+    /// Makes `from` send GOAWAY naming the server of `port`, and accepts the
+    /// SUBSCRIBE_TRACKS sent again there.
+    async fn move_tracks(
+        client: &Session,
+        from: &Session,
+        next: (u16, tokio::task::JoinHandle<Session>),
+        resent: usize,
+        moves_before: u64,
+    ) -> Session {
+        let (port, accept) = next;
+        from.go_away(format!("moqt://127.0.0.1:{port}"))
+            .await
+            .unwrap();
+        let to = accept.await.unwrap();
+        for _ in 0..resent {
+            let SessionEvent::SubscribeNameSpace(handler) = next_event(&to).await else {
+                panic!("expected SUBSCRIBE_TRACKS on the new connection");
+            };
+            handler.ok().await.unwrap();
+        }
+        assert!(within(client.moved_past(moves_before)).await);
+        to
+    }
+
+    #[tokio::test]
+    async fn a_subscribe_tracks_keeps_the_id_it_returned_across_moves() {
+        // Arrange: the third server allows no Range Filter
+        let server = |name: &str, limit| {
+            spawn_server_advertising(
+                &format!("migration-tracks-id-{name}"),
+                Version::Draft23,
+                limit,
+            )
+        };
+        let (port_a, accept_a) = server("a", 8);
+        let client = connect(port_a, Version::Draft23).await;
+        let server_a = accept_a.await.unwrap();
+        let plain = subscribe_tracks_accepted(
+            &client,
+            &server_a,
+            "before",
+            SubscribeTracksOption::default(),
+        )
+        .await;
+        let before = subscribe_tracks_id_of_a_publish(&client, &server_a, "before").await;
+        let server_b = move_tracks(&client, &server_a, server("b", 8), 1, 0).await;
+        let filter = RangeFilter::new(0, FilterTarget::TrackProperty(0x06), vec![0..=1]).unwrap();
+        let filtered = subscribe_tracks_accepted(
+            &client,
+            &server_b,
+            "after",
+            SubscribeTracksOption {
+                range_filters: RangeFilters::new(vec![filter]).unwrap(),
+                ..SubscribeTracksOption::default()
+            },
+        )
+        .await;
+
+        // Act
+        let moved_once = [
+            subscribe_tracks_id_of_a_publish(&client, &server_b, "before").await,
+            subscribe_tracks_id_of_a_publish(&client, &server_b, "after").await,
+        ];
+        let server_c = move_tracks(&client, &server_b, server("c", 0), 1, 1).await;
+        let SessionEvent::PublishDone(done) = next_event(&client).await else {
+            panic!("expected PublishDone");
+        };
+        let moved_twice = subscribe_tracks_id_of_a_publish(&client, &server_c, "before").await;
+
+        // Assert
+        assert_eq!(before, Some(plain));
+        assert_eq!(moved_once, [Some(plain), Some(filtered)]);
+        assert_eq!(done.request_id(), filtered);
+        assert_eq!(moved_twice, Some(plain));
     }
 
     #[tokio::test]
