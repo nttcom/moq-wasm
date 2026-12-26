@@ -5551,6 +5551,45 @@ mod tests {
         assert_eq!(error.code, RequestErrorCode::UnsupportedExtension);
     }
 
+    fn greased_mandatory_range_property() -> [KeyValuePair; 1] {
+        [KeyValuePair {
+            key: 0x401D,
+            value: VariantType::Odd(Bytes::from_static(b"grease")),
+        }]
+    }
+
+    #[tokio::test]
+    async fn a_draft18_publish_with_a_greased_mandatory_track_property_is_refused() {
+        // Arrange
+        let (client, _server) =
+            spawn_connected_draft18_sessions("draft18-greased-mandatory-publish", "moqt").await;
+
+        // Act
+        let (_sender, mut receiver) =
+            raw_publish(&client, 6, &greased_mandatory_range_property()).await;
+        let response = within(receiver.receive()).await.unwrap();
+
+        // Assert: draft-18 exempts no value in the Mandatory range
+        let Some(messages::Message::RequestError(error)) = response else {
+            panic!("expected REQUEST_ERROR, got {response:?}");
+        };
+        assert_eq!(error.code, RequestErrorCode::UnsupportedExtension);
+    }
+
+    #[tokio::test]
+    async fn a_draft23_publish_with_a_greased_mandatory_track_property_is_accepted() {
+        // Arrange
+        let (client, server) = draft23_sessions("draft23-greased-mandatory-publish").await;
+
+        // Act
+        let (_sender, _receiver) =
+            raw_publish(&client, 6, &greased_mandatory_range_property()).await;
+
+        // Assert: draft-23 §3.7, a grease value is not a Mandatory Track Property
+        let event = next_event(&server).await;
+        assert!(matches!(event, SessionEvent::Publish(_)), "{event:?}");
+    }
+
     #[tokio::test]
     async fn a_publish_with_malformed_immutable_properties_is_refused_before_the_application() {
         // Arrange: Immutable Properties holding Type 0x04 without its value

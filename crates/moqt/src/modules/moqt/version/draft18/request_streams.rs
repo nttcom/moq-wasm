@@ -115,13 +115,17 @@ fn accept_request_id(scope: &Scope, request_id: RequestId) -> bool {
     false
 }
 
-fn refused_track(request_id: RequestId, properties: &TrackProperties) -> Option<RequestRejection> {
+fn refused_track(
+    revision: Revision,
+    request_id: RequestId,
+    properties: &TrackProperties,
+) -> Option<RequestRejection> {
     let (code, reason) = if messages::has_malformed_immutable_properties(properties.iter()) {
         (
             RequestErrorCode::MalformedTrack,
             "malformed Immutable Properties",
         )
-    } else if has_mandatory_track_property(properties) {
+    } else if has_mandatory_track_property(revision.version(), properties) {
         (
             RequestErrorCode::UnsupportedExtension,
             "mandatory track property not understood",

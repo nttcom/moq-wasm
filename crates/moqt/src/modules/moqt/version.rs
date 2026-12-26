@@ -272,7 +272,7 @@ impl Version {
 
     pub(crate) fn understands(self, properties: &TrackProperties) -> bool {
         match self {
-            Self::Draft14 => !draft18::messages::has_mandatory_track_property(properties),
+            Self::Draft14 => !draft18::messages::has_mandatory_track_property(self, properties),
             Self::Draft18 | Self::Draft23 => true,
         }
     }

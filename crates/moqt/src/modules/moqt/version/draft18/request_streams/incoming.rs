@@ -392,9 +392,14 @@ impl IncomingRequestTask {
         };
         let mut default_publisher_priority = messages::DEFAULT_PUBLISHER_PRIORITY;
         if let Message::Publish { publish, .. } = &message {
-            if let Some(rejection) = refused_track(request_id, &publish.track_properties) {
-                let property = messages::mandatory_track_property(&publish.track_properties)
-                    .filter(|_| rejection.code == RequestErrorCode::UnsupportedExtension);
+            if let Some(rejection) =
+                refused_track(scope.revision(), request_id, &publish.track_properties)
+            {
+                let property = messages::mandatory_track_property(
+                    scope.revision().version(),
+                    &publish.track_properties,
+                )
+                .filter(|_| rejection.code == RequestErrorCode::UnsupportedExtension);
                 match property {
                     Some(property) => {
                         Self::reject_property(

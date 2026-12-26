@@ -637,7 +637,7 @@ impl OutgoingRequestTask {
     ) -> Option<ResponseMessage> {
         Some(match (kind, message) {
             (RequestStreamKind::Subscribe, Message::SubscribeOk(ok)) => {
-                match refused_track(request_id, &ok.track_properties) {
+                match refused_track(revision, request_id, &ok.track_properties) {
                     Some(rejection) => ResponseMessage::SubscribeError(rejection),
                     None => ResponseMessage::SubscribeOk(ok.into_subscribe_ok(request_id)),
                 }
@@ -652,7 +652,7 @@ impl OutgoingRequestTask {
                 ResponseMessage::TrackStatusError(error.into_rejection(request_id))
             }
             (RequestStreamKind::Fetch, Message::FetchOk(ok)) => {
-                match refused_track(request_id, &ok.track_properties) {
+                match refused_track(revision, request_id, &ok.track_properties) {
                     Some(rejection) => ResponseMessage::FetchError(rejection),
                     None => {
                         ResponseMessage::FetchOk(ok.into_fetch_ok(request_id, group_order), None)
@@ -663,7 +663,7 @@ impl OutgoingRequestTask {
                 ResponseMessage::FetchError(error.into_rejection(request_id))
             }
             (RequestStreamKind::Fetch, Message::RequestOk(ok)) if revision == Revision::Draft23 => {
-                match refused_track(request_id, &ok.track_properties) {
+                match refused_track(revision, request_id, &ok.track_properties) {
                     Some(rejection) => ResponseMessage::FetchError(rejection),
                     None => {
                         let largest = ok.largest_object();

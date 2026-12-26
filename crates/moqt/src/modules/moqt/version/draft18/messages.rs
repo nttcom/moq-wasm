@@ -57,6 +57,7 @@ use crate::modules::moqt::control_plane::{
 };
 use crate::modules::moqt::domains::fetch_range::{last_object, response_end_location};
 use crate::modules::moqt::names::{TrackName, TrackNamespace};
+use crate::modules::moqt::version::Version;
 
 pub(crate) const SETUP: u64 = 0x2F00;
 pub(crate) const GOAWAY: u64 = 0x10;
@@ -812,19 +813,23 @@ pub(crate) fn has_malformed_immutable_properties<'a>(
     })
 }
 
-pub(crate) fn has_mandatory_track_property(properties: &TrackProperties) -> bool {
-    mandatory_track_property(properties).is_some()
+pub(crate) fn has_mandatory_track_property(version: Version, properties: &TrackProperties) -> bool {
+    mandatory_track_property(version, properties).is_some()
 }
 
-/// The first Mandatory Track Property in `properties`. Greasing values
-/// (0x7f * N + 0x9D) are ignored like any unknown optional property.
-pub(crate) fn mandatory_track_property(properties: &TrackProperties) -> Option<u64> {
+/// The first Mandatory Track Property in `properties`. Draft-23 §3.7: grease
+/// values (0x7f * N + 0x9D) are not Mandatory Track Properties.
+pub(crate) fn mandatory_track_property(
+    version: Version,
+    properties: &TrackProperties,
+) -> Option<u64> {
     properties
         .searched()
         .iter()
         .map(|property| property.key)
         .find(|key| {
-            MANDATORY_TRACK_PROPERTIES.contains(key) && !(*key >= 0x9D && (*key - 0x9D) % 0x7F == 0)
+            let greased = version == Version::Draft23 && *key >= 0x9D && (*key - 0x9D) % 0x7F == 0;
+            MANDATORY_TRACK_PROPERTIES.contains(key) && !greased
         })
 }
 
@@ -2325,10 +2330,14 @@ mod tests {
         }];
 
         // Act / Assert
-        assert!(has_mandatory_track_property(&TrackProperties::from_pairs(
-            properties.to_vec()
-        )));
-        assert!(!has_mandatory_track_property(&TrackProperties::default()));
+        assert!(has_mandatory_track_property(
+            Version::Draft18,
+            &TrackProperties::from_pairs(properties.to_vec())
+        ));
+        assert!(!has_mandatory_track_property(
+            Version::Draft18,
+            &TrackProperties::default()
+        ));
     }
 
     #[test]
@@ -2548,9 +2557,10 @@ mod tests {
             ])])),
             9
         );
-        assert!(has_mandatory_track_property(&TrackProperties::from_pairs(
-            vec![immutable(&[varint_property(0x4000, 1)])]
-        )));
+        assert!(has_mandatory_track_property(
+            Version::Draft18,
+            &TrackProperties::from_pairs(vec![immutable(&[varint_property(0x4000, 1)])])
+        ));
     }
 
     fn application_properties() -> [KeyValuePair; 2] {
