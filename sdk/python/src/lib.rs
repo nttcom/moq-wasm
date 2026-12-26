@@ -7,6 +7,7 @@ mod log_sink;
 mod media_broadcast;
 mod namespace_watch;
 mod noise_suppressor;
+mod range_filter;
 mod runtime;
 mod scope;
 mod session;

@@ -4,12 +4,12 @@ use crate::scope::{RuntimeHandle, SessionScope};
 use broadcast::TrackDecryption;
 use mediapack::loc::{LocObject, LocValue, from_extension_headers};
 use moqt::{
-    client::{self, ReceivedObject, SubscriptionEvent},
+    client::{self, ReceivedObject, SubscriptionEvent, UpdateError},
     object::ObjectStatus,
 };
 use pyo3::{exceptions::PyStopAsyncIteration, prelude::*, types::PyBytes};
 
-use crate::location::Location;
+use crate::{errors::request_error, location::Location, range_filter::parse_range_filters};
 
 #[pyclass(frozen, module = "moq_wasm")]
 pub struct Object {
@@ -188,6 +188,24 @@ impl Subscription {
         let subscription = self.subscription.arc();
         self.scope.future_into_py(py, async move {
             Ok(subscription.request_new_group(largest_group).await?)
+        })
+    }
+
+    fn update_range_filters<'py>(
+        &self,
+        py: Python<'py>,
+        range_filters: Vec<Bound<'py, PyAny>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let filters = parse_range_filters(&range_filters)?;
+        let subscription = self.subscription.arc();
+        self.scope.future_into_py(py, async move {
+            subscription
+                .update_range_filters(filters)
+                .await
+                .map_err(|error| match error {
+                    UpdateError::Request(error) => request_error(error),
+                    error => anyhow::Error::from(error).into(),
+                })
         })
     }
 
