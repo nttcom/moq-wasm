@@ -1236,3 +1236,37 @@ async fn an_update_answered_too_late_for_an_ended_subscription_sends_nothing() {
         [(PublishDoneCode::TrackEnded, 0)]
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn what_arrived_during_the_wait_is_sent_when_the_track_ends_right_behind_the_answer() {
+    for delivery in DELIVERIES {
+        // How far the answer gets before PUBLISH_DONE follows it, and the
+        // order the egress wakes in, are not fixed: try several of each.
+        for yields in 0..12 {
+            for _ in 0..10 {
+                // Arrange
+                let relay = RunningSessionWorkers::start();
+                let mut paused = paused_viewer(&relay).await;
+                paused.viewer.update_forward(paused.request_id, true);
+                settle().await;
+                drop(arrive(&paused.cache, delivery, location(1, 0)));
+                settle().await;
+
+                // Act
+                paused.publisher.answer_updates(location(0, 0));
+                for _ in 0..yields {
+                    tokio::task::yield_now().await;
+                }
+                paused.publisher.publish_done(paused.publish);
+                settle().await;
+
+                // Assert
+                assert_eq!(
+                    received(&mut paused.objects),
+                    [location(1, 0)],
+                    "{delivery:?}, {yields} yields"
+                );
+            }
+        }
+    }
+}

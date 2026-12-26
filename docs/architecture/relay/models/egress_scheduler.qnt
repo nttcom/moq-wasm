@@ -10,11 +10,13 @@
 // The subscription is open-ended (`end` 2) or ends with group 0 (`end` 1).
 // `take` marks the delivery as resuming, `resume` applies the update with the
 // Largest Object of the take, `giveUp` drops it. The publisher may end the
-// track at any time, which the scheduler notices on a later wake.
+// track at any time, which the scheduler notices on a later wake. The control
+// channel closes once the subscription is gone and no resume is taken; a
+// value still unread then is read before the closure.
 // An Opened wake can enqueue a cursor beyond the last cached object,
 // unlike a cache scan.
-// No eviction/pruning, datagram history, overflow, channel closure, failed
-// sends or downstream delivery. Check task admission and exits only.
+// No eviction/pruning, datagram history, overflow, closure of the
+// subgroup-opened channel, failed sends or downstream delivery. Check task admission and exits only.
 //
 // A capacity-one broadcast retains the newest event after Lagged. The
 // watch can coalesce updates. A dirty restart bit represents inequality
@@ -53,7 +55,8 @@ module relay_egress_scheduler {
     position: int, work: Set[int], recorded: int -> int,
     enabled: bool, lower: int, observed: Set[int], duplicate: bool, invalid: bool,
     resuming: bool, taken: int, end: int,
-    ended: bool, noticed: bool, exited: bool, lost: bool
+    ended: bool, noticed: bool, exited: bool, lost: bool,
+    closed: bool, open: bool
   }
   var s: Sub
 
@@ -65,7 +68,8 @@ module relay_egress_scheduler {
       position: at, work: if (seeded and f and at == 0) Set(1) else Set(), recorded: empty,
       enabled: f, lower: at, observed: Set(), duplicate: false, invalid: false,
       resuming: false, taken: -1, end: end,
-      ended: false, noticed: false, exited: end == 1 and at >= 4, lost: false
+      ended: false, noticed: false, exited: end == 1 and at >= 4, lost: false,
+      closed: false, open: true
     }
   }
   action init = {
@@ -96,12 +100,12 @@ module relay_egress_scheduler {
   }
 
   action update(f: bool, at: int, end: int): bool = all {
-    not(s.exited), not(s.resuming),
+    not(s.exited), not(s.resuming), not(s.closed),
     s' = apply(s, f, at, end, s.largest),
   }
 
   action take = all {
-    not(s.exited), not(s.resuming), not(s.forward),
+    not(s.exited), not(s.resuming), not(s.closed), not(s.forward),
     s' = { ...s, resuming: true, taken: s.largest, changed: true },
   }
 
@@ -114,6 +118,11 @@ module relay_egress_scheduler {
   action giveUp = all {
     not(s.exited), s.resuming,
     s' = { ...s, resuming: false, changed: true },
+  }
+
+  action close = all {
+    not(s.exited), not(s.resuming), not(s.closed),
+    s' = { ...s, closed: true },
   }
 
   action endUpstream = all {
@@ -129,12 +138,17 @@ module relay_egress_scheduler {
 
   // The top of the loop, after every wake.
   pure def leave(t: Sub): Sub = {
-    val drained = t.noticed and t.opened == 0 and not(t.lag) and not(t.changed)
-      and not(t.resuming)
+    // `has_changed` fails once closed, so an open arm blocks the exit then.
+    val drained = t.noticed and t.opened == 0 and not(t.lag)
+      and not(t.open and (t.changed or t.closed)) and not(t.resuming)
     if (drained) { ...t, exited: true, lost: left(t) } else t
   }
 
-  type Wake = Opened | Lagged | Updated | Ended
+  // The two runs of the group whose opened event is still unread.
+  pure def unread(t: Sub): Set[int] =
+    if (t.opened == 0) Set() else Set(2*key(t.opened) + 1, 2*key(t.opened) + 2)
+
+  type Wake = Opened | Lagged | Updated | Ended | Closed
   action wake(w: Wake): bool = {
     val consumed = { ...s,
       noticed: s.noticed or w == Ended,
@@ -160,17 +174,21 @@ module relay_egress_scheduler {
       match w {
         | Opened => not(s.lag) and s.opened != 0
         | Lagged => s.lag
-        | Updated => s.changed
+        | Updated => s.open and s.changed
+        | Closed => s.open and s.closed and not(s.changed)
         | Ended => s.ended and not(s.noticed)
       },
       s' = if (w == Ended) leave(consumed)
+        else if (w == Closed) leave({ ...consumed, open: false })
         // The wake is dropped: applying the resume restarts delivery.
         else if (s.resuming) leave(consumed)
         else if (past) { ...woken, work: Set(), exited: true,
           lost: left({ ...woken, work: Set() }) }
-        // Without a scan, a run whose event is still unread is not looked for.
+        // Without a scan, the group whose event is still unread is not looked
+        // at, and after a lag nothing tells which groups that is.
         else if (rangeEnded) { ...woken, exited: true,
-          lost: left(woken) and (scan or (woken.opened == 0 and not(woken.lag))) }
+          lost: (scan or not(woken.lag)) and left({ ...woken,
+            observed: woken.observed.union(if (scan) Set() else unread(woken)) }) }
         else leave(woken),
     }
   }
@@ -197,6 +215,7 @@ module relay_egress_scheduler {
   action wakeLagged = wake(Lagged)
   action wakeUpdated = wake(Updated)
   action wakeEnded = wake(Ended)
+  action wakeClosed = wake(Closed)
 
   action step = any {
     nondet k = groups.oneOf()
@@ -211,7 +230,8 @@ module relay_egress_scheduler {
     resume(at, end),
     giveUp,
     endUpstream,
-    wakeOpened, wakeLagged, wakeUpdated, wakeEnded,
+    close,
+    wakeOpened, wakeLagged, wakeUpdated, wakeEnded, wakeClosed,
     nondet r = s.work.oneOf()
     send(r),
   }
@@ -272,6 +292,14 @@ module relay_egress_scheduler {
     .then(take).then(wake(Updated)).then(arrive(1)).then(wake(Opened))
     .then(resume(0, 2)).then(wake(Updated)).then(send(3))
     .then(all { s' = s, assert(not(s.exited) and safety and s.observed == Set(3)) })
+
+  // An update applied just before the closure is read before the exit.
+  run closedUnreadTest = begin(false, 0, false, 2)
+    .then(take).then(wake(Updated)).then(arrive(0)).then(wake(Opened))
+    .then(resume(0, 2)).then(close).then(endUpstream).then(wake(Ended))
+    .then(all { s' = s, assert(not(s.exited)) })
+    .then(wake(Updated)).then(send(1)).then(wake(Closed))
+    .then(all { s' = s, assert(s.exited and safety and s.observed == Set(1)) })
 
   run givenUpTest = begin(false, 0, false, 1)
     .then(take).then(wake(Updated)).then(endUpstream).then(wake(Ended))
