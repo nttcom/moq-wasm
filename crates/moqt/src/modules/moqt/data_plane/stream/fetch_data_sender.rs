@@ -25,6 +25,19 @@ pub enum UnknownRange {
     Reset,
 }
 
+/// Why the objects of a range are not in a FETCH response (draft-23 §11.4.2
+/// End of Range). draft-18 says only `Unknown`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RangeStatus {
+    /// Their status is not known.
+    Unknown,
+    /// The publisher stopped waiting for them (FILL_TIMEOUT).
+    TimedOut,
+    /// They existed and are no longer available.
+    Gone,
+}
+
 /// Dropped without `close` or `reset`, the response is incomplete, so it is
 /// reset with INTERNAL_ERROR.
 pub struct FetchDataSender {
@@ -97,14 +110,19 @@ impl FetchDataSender {
     }
 
     /// Reports that the objects after the last one sent (or the start of the
-    /// range) through `last` have unknown status, so they may exist
-    /// (draft-18 §11.4.4.2 End of Unknown Range); objects after `last` can
-    /// still be sent. Where the session's draft cannot say so (draft-14, or
-    /// a draft-18 range ending in the group of the last object sent), the
-    /// response is reset with UNKNOWN_OBJECT_STATUS instead (draft-18
-    /// §10.12) and has ended.
-    pub async fn report_unknown_range(&self, last: Location) -> anyhow::Result<UnknownRange> {
-        let marker = self.encoder.lock().await.end_of_unknown_range(last);
+    /// range) through the last Location of `ranges` are not in the response
+    /// and may exist; objects after it can still be sent. Each entry is the
+    /// status through its Location, in the order of the response. draft-23
+    /// marks every entry (§11.4.2); draft-18 has only End of Unknown Range
+    /// and marks the whole gap with one (§11.4.4.2). Where the session's
+    /// draft cannot say so (draft-14, or a draft-18 gap ending in the group
+    /// of the last object sent), the response is reset with
+    /// UNKNOWN_OBJECT_STATUS instead (draft-18 §10.12) and has ended.
+    pub async fn report_gap(
+        &self,
+        ranges: &[(Location, RangeStatus)],
+    ) -> anyhow::Result<UnknownRange> {
+        let marker = self.encoder.lock().await.gap(ranges);
         match marker {
             Some(bytes) => {
                 self.stream_sender.send(&bytes).await?;
@@ -167,7 +185,7 @@ impl FetchDataSender {
 
     /// Ends the response when the requester cancelled the FETCH. draft-14
     /// §10.4.3 resets the open response with `CANCELLED`; draft-18 §5.2
-    /// already reset it when the requester stopped the request stream
+    /// (and draft-23) already reset it when the requester stopped the request stream
     /// (`STOP_SENDING`), so the stream is not reset twice.
     pub async fn cancel(&self) -> anyhow::Result<()> {
         if self.ended.load(Ordering::Relaxed) {
@@ -175,7 +193,7 @@ impl FetchDataSender {
         }
         match self.version {
             Version::Draft14 => self.reset(DataStreamResetCode::Cancelled).await,
-            Version::Draft18 => {
+            Version::Draft18 | Version::Draft23 => {
                 self.ended.store(true, Ordering::Relaxed);
                 self.stop_serving();
                 Ok(())
@@ -240,7 +258,7 @@ mod tests {
 
     use bytes::Bytes;
 
-    use super::{FetchDataSender, UnknownRange};
+    use super::{FetchDataSender, RangeStatus, UnknownRange};
     use crate::{
         Session, SessionEvent,
         fetch::{FetchHandler, FetchOption},
@@ -427,10 +445,13 @@ mod tests {
 
             // Act
             let reported = sender
-                .report_unknown_range(Location {
-                    group_id: 1,
-                    object_id: 4,
-                })
+                .report_gap(&[(
+                    Location {
+                        group_id: 1,
+                        object_id: 4,
+                    },
+                    RangeStatus::Unknown,
+                )])
                 .await;
 
             // Assert: draft-18 §10.12, §3.3.3 UNKNOWN_OBJECT_STATUS (0x6);

@@ -349,7 +349,7 @@ impl ControlMessageReceiveTask {
             }
             ReceivedMessage::FetchOk(fetch_ok) => {
                 let request_id = fetch_ok.request_id;
-                let response = ResponseMessage::FetchOk(fetch_ok);
+                let response = ResponseMessage::FetchOk(fetch_ok, None);
                 DepacketizeResult::ResponseMessage(request_id, response)
             }
             ReceivedMessage::FetchError(error) => {

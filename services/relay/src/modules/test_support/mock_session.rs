@@ -1045,6 +1045,7 @@ impl Subscriber for MockUpstreamSubscriber {
                 end_of_track: false,
                 end_location,
                 track_properties: TrackProperties::default(),
+                largest_object: None,
                 remainder: None,
             }),
         }
@@ -1338,6 +1339,10 @@ impl FetchHandler for MockFetchHandler {
 
     fn marks_unknown_ranges(&self) -> bool {
         self.marks_unknown_ranges
+    }
+
+    fn version(&self) -> moqt::Version {
+        moqt::Version::Draft18
     }
 
     fn understands(&self, _track_properties: &TrackProperties) -> bool {

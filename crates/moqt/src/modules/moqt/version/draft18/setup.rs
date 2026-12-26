@@ -5,10 +5,10 @@ use tokio::io::ReadBuf;
 
 use super::{
     ControlChannel, Revision,
-    codec::get_vi64,
+    codec::{CloseCode, get_vi64},
     error_codes,
     message_stream::{MessageDecoder, MessageReceiver},
-    messages::{Message, SetupMessage, encode_setup},
+    messages::{Message, SETUP, SetupMessage, encode_setup},
     objects::is_data_stream_type,
 };
 use crate::modules::moqt::version::{
@@ -107,6 +107,22 @@ async fn accept_control_stream(
                 continue;
             }
         };
+        if revision == Revision::Draft23
+            && stream_type.is_some_and(|stream_type| {
+                stream_type != SETUP && !is_data_stream_type(stream_type)
+            })
+        {
+            // draft-23 §6.4.1
+            close_violation(
+                revision,
+                transport_connection,
+                Some(CloseCode::InvalidStreamHeader),
+                TerminationErrorCode::ProtocolViolation,
+                "unknown stream type",
+            )
+            .await;
+            anyhow::bail!("Protocol violation: unknown stream type before SETUP");
+        }
         if !stream_type.is_some_and(is_data_stream_type) {
             let control = MessageReceiver::new(Box::new(stream), MessageDecoder(revision));
             return Ok((control, early_streams));
@@ -128,34 +144,52 @@ async fn receive_setup(
     transport_connection: &BoxedConnection,
     peer: &mut MessageReceiver,
 ) -> anyhow::Result<SetupMessage> {
-    let (code, error) = match peer.receive().await {
+    let (code, close_code, error) = match peer.receive().await {
         Ok(Some(Message::Setup(setup))) => return Ok(setup),
         Ok(Some(_)) => (
             TerminationErrorCode::ProtocolViolation,
+            Some(CloseCode::UnexpectedMessage),
             anyhow::anyhow!("Protocol violation: the control stream does not begin with SETUP"),
         ),
         Err(StreamReceiveError::Closed(ReadError::ConnectionLost)) => {
             anyhow::bail!("Connection lost before receiving SETUP.")
         }
-        // §3.3: closing a control stream is a PROTOCOL_VIOLATION.
+        // Closing a control stream is a violation (draft-18 §3.3, draft-23 §6.3).
         Ok(None) | Err(StreamReceiveError::Closed(_)) => (
             TerminationErrorCode::ProtocolViolation,
+            Some(CloseCode::ClosedControlStream),
             anyhow::anyhow!("Stream ended before receiving SETUP."),
         ),
         Err(error) => (
             peer.violation_code()
                 .unwrap_or(TerminationErrorCode::ProtocolViolation),
+            peer.close_code(),
             anyhow::anyhow!("Stream failed before receiving SETUP: {error}"),
         ),
     };
-    close_setup(
+    close_violation(
+        revision,
         transport_connection,
-        revision.version(),
+        close_code,
         code,
         "invalid SETUP",
     )
     .await;
     Err(error)
+}
+
+async fn close_violation(
+    revision: Revision,
+    transport_connection: &BoxedConnection,
+    close_code: Option<CloseCode>,
+    code: TerminationErrorCode,
+    reason: &str,
+) {
+    let code = match close_code {
+        Some(close_code) if revision == Revision::Draft23 => close_code as u32,
+        _ => revision.version().termination_code(code),
+    };
+    close_setup(transport_connection, code, reason).await;
 }
 
 fn client_setup(target: &ConnectTarget, authorization_token: Option<&str>) -> SetupMessage {
@@ -170,6 +204,7 @@ fn client_setup(target: &ConnectTarget, authorization_token: Option<&str>) -> Se
         implementation: Some(IMPLEMENTATION.to_string()),
         declares_trace_context: true,
         traceparent: current_traceparent(),
+        max_request_updates: 0,
     }
 }
 
@@ -194,8 +229,10 @@ pub(crate) async fn connect(
             .close(transport_connection, revision.version())
             .await);
     }
+    let mut channel = ControlChannel::new(revision, control, 0, setup.declares_trace_context);
+    channel.max_request_updates = setup.max_request_updates;
     Ok((
-        ControlChannel::new(revision, control, 0, setup.declares_trace_context),
+        channel,
         PeerStreams {
             control: peer,
             early_streams,
@@ -219,7 +256,7 @@ pub(crate) async fn accept(
             .close(transport_connection, revision.version())
             .await);
     }
-    // §10.2.2
+    // draft-18 §10.2.2, draft-23 §9.1.4
     if client_setup.authorization_tokens.iter().any(|token| {
         matches!(
             token,
@@ -227,9 +264,10 @@ pub(crate) async fn accept(
         )
     }) {
         const REASON: &str = "SETUP token refers to an alias";
-        close_setup(
+        close_violation(
+            revision,
             transport_connection,
-            revision.version(),
+            Some(CloseCode::RoleViolation),
             TerminationErrorCode::ProtocolViolation,
             REASON,
         )
@@ -275,15 +313,14 @@ impl ServerHandshake {
             ..SetupMessage::default()
         };
         control.send(&encode_setup(self.revision, &setup)?).await?;
-        Ok((
-            ControlChannel::new(
-                self.revision,
-                control,
-                1,
-                self.client_setup.declares_trace_context,
-            ),
-            self.peer,
-        ))
+        let mut channel = ControlChannel::new(
+            self.revision,
+            control,
+            1,
+            self.client_setup.declares_trace_context,
+        );
+        channel.max_request_updates = self.client_setup.max_request_updates;
+        Ok((channel, self.peer))
     }
 }
 
@@ -359,6 +396,78 @@ mod tests {
             .err()
             .expect("the server accepted the SETUP");
         (error, within(client.closed()).await.code)
+    }
+
+    #[tokio::test]
+    async fn a_draft23_server_closes_on_a_bad_first_message_with_the_code_its_rule_names() {
+        // MAX_CONTROL_MESSAGE_SIZE (0x09) of 100 bytes
+        let small_size = frame(Revision::Draft23, SETUP, &[0x09, 0x01, 0x64]).unwrap();
+        // REQUEST_OK before any SETUP
+        let not_setup = encode_empty_request_ok(Revision::Draft23).unwrap();
+        // AUTHORIZATION TOKEN (0x03)
+        let token = |token: &[u8]| {
+            let option = [&[0x03, token.len() as u8][..], token].concat();
+            frame(Revision::Draft23, SETUP, &option).unwrap()
+        };
+        let size = |value: &[u8]| {
+            let option = [&[0x09, value.len() as u8][..], value].concat();
+            frame(Revision::Draft23, SETUP, &option).unwrap()
+        };
+        for (rule, first_message, code) in [
+            (
+                "MAX_CONTROL_MESSAGE_SIZE below 65535, §9.1.8",
+                small_size,
+                0x301,
+            ),
+            ("an empty MAX_CONTROL_MESSAGE_SIZE, §8.3", size(&[]), 0x6),
+            (
+                "a truncated MAX_CONTROL_MESSAGE_SIZE, §8.3",
+                size(&[0xC0]),
+                0x6,
+            ),
+            (
+                "an over-long MAX_CONTROL_MESSAGE_SIZE, §8.3",
+                size(&[0xC0, 0xFF, 0xFF, 0x00]),
+                0x6,
+            ),
+            (
+                "an unknown stream type, §6.4.1",
+                BytesMut::from(&[0x60, 0x00, 0x00][..]),
+                0x200,
+            ),
+            // Its Message Type is no stream type: only SETUP starts a
+            // control stream.
+            ("a first message other than SETUP, §6.4.1", not_setup, 0x200),
+            (
+                "a token of an unknown Alias Type, §8.9",
+                token(&[0x7]),
+                0x16,
+            ),
+            (
+                "a token that deletes an alias, §9.1.4",
+                token(&[0x0, 1]),
+                0x304,
+            ),
+            (
+                "a token that uses an alias, §9.1.4",
+                token(&[0x2, 1]),
+                0x304,
+            ),
+        ] {
+            // Arrange
+            let (client, server) =
+                connect_transports_for("draft23-bad-setup", "moqt", Version::Draft23).await;
+            let control = StreamSender::new(client.open_uni().await.unwrap());
+            control.send(&first_message).await.unwrap();
+
+            // Act
+            let accepted = within(accept(Revision::Draft23, &server)).await;
+            let closed = within(client.closed()).await.code;
+
+            // Assert
+            assert!(accepted.is_err(), "{rule}");
+            assert_eq!(closed, Some(code), "{rule}");
+        }
     }
 
     #[tokio::test]

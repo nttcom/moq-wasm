@@ -1,11 +1,14 @@
 use bytes::{Buf, BufMut, Bytes, BytesMut};
 
+mod draft23;
+
 use super::{
     Revision,
     codec::{
-        DecodeError, get_full_track_name, get_key_value_pairs, get_location, get_reason_phrase,
-        get_track_namespace, get_u8, get_vi64, put_full_track_name, put_key_value_pairs,
-        put_location, put_reason_phrase, put_track_namespace, put_track_properties, put_vi64, take,
+        CloseCode, DecodeError, get_full_track_name, get_key_value_pairs, get_location,
+        get_reason_phrase, get_track_namespace, get_u8, get_vi64, put_full_track_name,
+        put_key_value_pairs, put_location, put_reason_phrase, put_track_namespace,
+        put_track_properties, put_vi64, take,
     },
     error_codes::{
         publish_done_code_from_wire, publish_done_code_to_wire, request_error_code_from_wire,
@@ -13,7 +16,7 @@ use super::{
     },
     parameters::{
         AUTHORIZATION_TOKEN, EXPIRES, FILL_TIMEOUT, FORWARD, GROUP_ORDER, LARGEST_OBJECT,
-        NEW_GROUP_REQUEST, OBJECT_DELIVERY_TIMEOUT, Parameter, RENDEZVOUS_TIMEOUT,
+        LocationFilter, NEW_GROUP_REQUEST, OBJECT_DELIVERY_TIMEOUT, Parameter, RENDEZVOUS_TIMEOUT,
         SUBGROUP_DELIVERY_TIMEOUT, SUBSCRIBER_PRIORITY, SUBSCRIPTION_FILTER, TRACE_CONTEXT,
         TRACK_NAMESPACE_PREFIX, decode_token, encode_token, get_parameters, put_parameters,
     },
@@ -47,7 +50,9 @@ use crate::modules::moqt::control_plane::{
     error_codes::{PublishDoneCode, RequestErrorCode},
     redirect::Redirect,
 };
+use crate::modules::moqt::domains::fetch_range::{last_object, response_end_location};
 use crate::modules::moqt::names::{TrackName, TrackNamespace};
+use crate::modules::moqt::version::Version;
 
 pub(crate) const SETUP: u64 = 0x2F00;
 pub(crate) const GOAWAY: u64 = 0x10;
@@ -139,6 +144,8 @@ pub(crate) fn frame(
     put_vi64(&mut buf, message_type);
     match revision {
         Revision::Draft18 => buf.put_u16(length),
+        // Every peer accepts 65535 bytes (MAX_CONTROL_MESSAGE_SIZE §9.1.8).
+        Revision::Draft23 => put_vi64(&mut buf, u64::from(length)),
     }
     buf.put_slice(payload);
     Ok(buf)
@@ -152,6 +159,12 @@ pub(crate) fn take_message(
     let message_type = get_vi64(&mut peek)?;
     let length = match revision {
         Revision::Draft18 => peek.try_get_u16().map_err(|_| DecodeError::NeedMoreData)? as usize,
+        Revision::Draft23 => u16::try_from(get_vi64(&mut peek)?).map_err(|_| {
+            DecodeError::violation(
+                CloseCode::FieldLengthExceeded,
+                "control message longer than 65535 bytes",
+            )
+        })? as usize,
     };
     if peek.remaining() < length {
         return Err(DecodeError::NeedMoreData);
@@ -169,12 +182,16 @@ pub(crate) struct SetupMessage {
     pub(crate) implementation: Option<String>,
     pub(crate) declares_trace_context: bool,
     pub(crate) traceparent: Option<TraceContext>,
+    /// draft-23 MAX_REQUEST_UPDATES of the peer, 0 for no limit. Never sent.
+    pub(crate) max_request_updates: u64,
 }
 
 const PATH_OPTION: u64 = 0x01;
 const AUTHORIZATION_TOKEN_OPTION: u64 = 0x03;
 const AUTHORITY_OPTION: u64 = 0x05;
 const MOQT_IMPLEMENTATION_OPTION: u64 = 0x07;
+const MAX_REQUEST_UPDATES_OPTION: u64 = 0x08;
+const MAX_CONTROL_MESSAGE_SIZE_OPTION: u64 = 0x09;
 /// Not in draft-18: declares the TRACE_CONTEXT Message Parameter (§3.2).
 /// Same type as the draft-14 Setup Option, since Setup Options share one
 /// namespace across versions (§10.3).
@@ -207,17 +224,6 @@ pub(crate) struct RequestOkMessage {
     pub(crate) track_properties: TrackProperties,
 }
 
-impl RequestOkMessage {
-    pub(crate) fn largest_object(&self) -> Option<Location> {
-        self.parameters
-            .iter()
-            .find_map(|parameter| match parameter {
-                Parameter::LargestObject(location) => Some(*location),
-                _ => None,
-            })
-    }
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct RequestErrorMessage {
     pub(crate) code: RequestErrorCode,
@@ -237,6 +243,9 @@ pub(crate) struct PublishDoneMessage {
 pub(crate) struct RequestUpdateMessage {
     pub(crate) request_id: u64,
     pub(crate) parameters: Vec<Parameter>,
+    /// The draft-23 Parameter Types as sent, which the updated request must
+    /// take (§9.5). Empty on draft-18.
+    pub(crate) parameter_types: Vec<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -254,6 +263,7 @@ pub(crate) enum Message {
     RequestUpdate(RequestUpdateMessage),
     Publish {
         publish: Publish,
+        settings: Box<PublishSettings>,
     },
     PublishDone(PublishDoneMessage),
     Fetch(Fetch),
@@ -268,6 +278,22 @@ pub(crate) enum Message {
         forward: bool,
     },
     PublishBlocked(PublishBlockedMessage),
+    /// draft-23 PUBLISH_STATE_NOTIFY, which is informative.
+    PublishStateNotify,
+    /// A well-formed request asking for something this endpoint does not
+    /// serve, to be answered with REQUEST_ERROR.
+    Refused {
+        request_id: u64,
+        code: RequestErrorCode,
+        reason: &'static str,
+    },
+    /// `Refused` for a REQUEST_UPDATE, which also ends its subscription.
+    RefusedUpdate {
+        request_id: u64,
+        code: RequestErrorCode,
+        reason: &'static str,
+        parameter_types: Vec<u64>,
+    },
     RequestOk(RequestOkMessage),
     RequestError(RequestErrorMessage),
 }
@@ -278,29 +304,32 @@ pub(crate) fn decode_message(
     payload: Bytes,
 ) -> Result<Message, DecodeError> {
     let mut buf = payload;
-    let message =
-        decode_payload(revision, message_type, &mut buf).map_err(|error| match error {
-            DecodeError::NeedMoreData => {
-                DecodeError::protocol_violation("control message length does not match")
-            }
-            violation => violation,
-        })?;
-    if buf.has_remaining() {
-        return Err(DecodeError::protocol_violation(
+    let length_mismatch = || {
+        DecodeError::violation(
+            CloseCode::MalformedMessage,
             "control message length does not match",
-        ));
+        )
+    };
+    let decoded = match revision {
+        Revision::Draft18 => decode_payload(message_type, &mut buf),
+        Revision::Draft23 => draft23::decode_payload(message_type, &mut buf),
+    };
+    let message = decoded.map_err(|error| match error {
+        DecodeError::NeedMoreData => length_mismatch(),
+        violation => violation,
+    })?;
+    if buf.has_remaining() {
+        return Err(length_mismatch());
     }
     Ok(message)
 }
 
-fn decode_payload(
-    revision: Revision,
-    message_type: u64,
-    buf: &mut Bytes,
-) -> Result<Message, DecodeError> {
+/// The draft-18 control messages.
+fn decode_payload(message_type: u64, buf: &mut Bytes) -> Result<Message, DecodeError> {
+    let revision = Revision::Draft18;
     Ok(match message_type {
-        SETUP => Message::Setup(decode_setup(buf)?),
-        GOAWAY => Message::GoAway(decode_go_away(revision, buf)?),
+        SETUP => Message::Setup(decode_setup(revision, buf)?),
+        GOAWAY => Message::GoAway(decode_go_away(buf)?),
         SUBSCRIBE => Message::Subscribe(decode_subscribe(revision, buf, SUBSCRIBE_PARAMETERS)?),
         TRACK_STATUS => {
             Message::TrackStatus(decode_subscribe(revision, buf, TRACK_STATUS_PARAMETERS)?)
@@ -313,10 +342,9 @@ fn decode_payload(
         REQUEST_UPDATE => Message::RequestUpdate(RequestUpdateMessage {
             request_id: get_vi64(buf)?,
             parameters: get_parameters(revision, buf, REQUEST_UPDATE_PARAMETERS)?,
+            parameter_types: Vec::new(),
         }),
-        PUBLISH => Message::Publish {
-            publish: decode_publish(revision, buf)?,
-        },
+        PUBLISH => decode_publish(revision, buf, PUBLISH_PARAMETERS)?,
         PUBLISH_DONE => Message::PublishDone(PublishDoneMessage {
             code: publish_done_code_from_wire(revision, get_vi64(buf)?),
             stream_count: get_vi64(buf)?,
@@ -337,26 +365,12 @@ fn decode_payload(
             parameters: get_parameters(revision, buf, &[])?,
             track_properties: get_track_properties(buf)?,
         }),
-        PUBLISH_NAMESPACE => {
-            let (request_id, track_namespace, parameters) =
-                decode_namespace_request(revision, buf, NAMESPACE_PARAMETERS)?;
-            Message::PublishNamespace(PublishNamespace {
-                request_id,
-                track_namespace,
-                trace_context: trace_context(&parameters),
-                authorization_token: tokens(parameters),
-            })
-        }
-        SUBSCRIBE_NAMESPACE => {
-            let (request_id, track_namespace_prefix, parameters) =
-                decode_namespace_request(revision, buf, NAMESPACE_PARAMETERS)?;
-            Message::SubscribeNamespace(SubscribeNamespace {
-                request_id,
-                track_namespace_prefix,
-                trace_context: trace_context(&parameters),
-                authorization_token: tokens(parameters),
-            })
-        }
+        PUBLISH_NAMESPACE => Message::PublishNamespace(publish_namespace(
+            decode_namespace_request(revision, buf, NAMESPACE_PARAMETERS)?,
+        )),
+        SUBSCRIBE_NAMESPACE => Message::SubscribeNamespace(subscribe_namespace(
+            decode_namespace_request(revision, buf, NAMESPACE_PARAMETERS)?,
+        )),
         SUBSCRIBE_TRACKS => {
             let (request_id, track_namespace_prefix, parameters) =
                 decode_namespace_request(revision, buf, SUBSCRIBE_TRACKS_PARAMETERS)?;
@@ -393,6 +407,30 @@ fn decode_payload(
             ));
         }
     })
+}
+
+type NamespaceRequest = (u64, TrackNamespace, Vec<Parameter>);
+
+fn publish_namespace(
+    (request_id, track_namespace, parameters): NamespaceRequest,
+) -> PublishNamespace {
+    PublishNamespace {
+        request_id,
+        track_namespace,
+        trace_context: trace_context(&parameters),
+        authorization_token: tokens(parameters),
+    }
+}
+
+fn subscribe_namespace(
+    (request_id, track_namespace_prefix, parameters): NamespaceRequest,
+) -> SubscribeNamespace {
+    SubscribeNamespace {
+        request_id,
+        track_namespace_prefix,
+        trace_context: trace_context(&parameters),
+        authorization_token: tokens(parameters),
+    }
 }
 
 fn tokens(parameters: Vec<Parameter>) -> Vec<AuthorizationToken> {
@@ -440,12 +478,13 @@ fn token_parameters(tokens: &[AuthorizationToken]) -> Vec<Parameter> {
 fn get_uri(buf: &mut Bytes) -> Result<String, DecodeError> {
     let len = get_vi64(buf)?;
     if len > MAX_URI_LENGTH {
-        return Err(DecodeError::protocol_violation(
+        return Err(DecodeError::violation(
+            CloseCode::FieldLengthExceeded,
             "URI longer than 8192 bytes",
         ));
     }
     String::from_utf8(take(buf, len as usize)?.to_vec())
-        .map_err(|_| DecodeError::protocol_violation("string is not UTF-8"))
+        .map_err(|_| DecodeError::violation(CloseCode::InvalidField, "string is not UTF-8"))
 }
 
 fn put_string(buf: &mut BytesMut, value: &str) {
@@ -453,10 +492,34 @@ fn put_string(buf: &mut BytesMut, value: &str) {
     buf.put_slice(value.as_bytes());
 }
 
-fn decode_setup(buf: &mut Bytes) -> Result<SetupMessage, DecodeError> {
+fn decode_setup(revision: Revision, buf: &mut Bytes) -> Result<SetupMessage, DecodeError> {
     let mut setup = SetupMessage::default();
     for option in get_key_value_pairs(buf)? {
         match (option.key, option.value) {
+            (MAX_REQUEST_UPDATES_OPTION, VariantType::Even(value))
+                if revision == Revision::Draft23 =>
+            {
+                setup.max_request_updates = value
+            }
+            (MAX_CONTROL_MESSAGE_SIZE_OPTION, VariantType::Odd(mut value))
+                if revision == Revision::Draft23 =>
+            {
+                let size = match get_vi64(&mut value) {
+                    Ok(size) if value.is_empty() => size,
+                    _ => {
+                        return Err(DecodeError::violation(
+                            CloseCode::MalformedKeyValue,
+                            "MAX_CONTROL_MESSAGE_SIZE is not one integer",
+                        ));
+                    }
+                };
+                if size < u64::from(u16::MAX) {
+                    return Err(DecodeError::violation(
+                        CloseCode::InvalidField,
+                        "MAX_CONTROL_MESSAGE_SIZE below 65535",
+                    ));
+                }
+            }
             (PATH_OPTION, VariantType::Odd(value)) => {
                 setup.path = Some(String::from_utf8_lossy(&value).into_owned())
             }
@@ -509,12 +572,10 @@ pub(crate) fn encode_setup(revision: Revision, setup: &SetupMessage) -> anyhow::
     frame(revision, SETUP, &payload)
 }
 
-fn decode_go_away(revision: Revision, buf: &mut Bytes) -> Result<GoAwayMessage, DecodeError> {
+fn decode_go_away(buf: &mut Bytes) -> Result<GoAwayMessage, DecodeError> {
     let new_session_uri = get_uri(buf)?;
     get_vi64(buf)?;
-    let request_id = match revision {
-        Revision::Draft18 => buf.has_remaining().then(|| get_vi64(buf)).transpose()?,
-    };
+    let request_id = buf.has_remaining().then(|| get_vi64(buf)).transpose()?;
     Ok(GoAwayMessage {
         new_session_uri,
         request_id,
@@ -525,12 +586,16 @@ pub(crate) fn encode_go_away(
     revision: Revision,
     go_away: &GoAwayMessage,
 ) -> anyhow::Result<BytesMut> {
-    let mut payload = BytesMut::new();
-    put_string(&mut payload, &go_away.new_session_uri);
-    put_vi64(&mut payload, 0);
-    if let Some(request_id) = go_away.request_id {
-        put_vi64(&mut payload, request_id);
-    }
+    let payload = match revision {
+        Revision::Draft18 => {
+            let mut payload = draft23::go_away_payload(go_away);
+            if let Some(request_id) = go_away.request_id {
+                put_vi64(&mut payload, request_id);
+            }
+            payload
+        }
+        Revision::Draft23 => draft23::go_away_payload(go_away),
+    };
     frame(revision, GOAWAY, &payload)
 }
 
@@ -542,13 +607,31 @@ const UNFILTERED: FilterType = FilterType::AbsoluteStart {
 };
 const DEFAULT_SUBSCRIBER_PRIORITY: u8 = 128;
 
+/// The Request ID and Full Track Name a track request starts with.
+type TrackRequestHead = (u64, TrackNamespace, TrackName);
+
+fn decode_subscribe_head(buf: &mut Bytes) -> Result<TrackRequestHead, DecodeError> {
+    let request_id = get_vi64(buf)?;
+    let (track_namespace, track_name) = get_full_track_name(buf)?;
+    Ok((request_id, track_namespace, track_name))
+}
+
 fn decode_subscribe(
     revision: Revision,
     buf: &mut Bytes,
     allowed: &[u64],
 ) -> Result<Subscribe, DecodeError> {
-    let request_id = get_vi64(buf)?;
-    let (track_namespace, track_name) = get_full_track_name(buf)?;
+    let head = decode_subscribe_head(buf)?;
+    Ok(subscribe_from(
+        head,
+        get_parameters(revision, buf, allowed)?,
+    ))
+}
+
+fn subscribe_from(
+    (request_id, track_namespace, track_name): TrackRequestHead,
+    parameters: Vec<Parameter>,
+) -> Subscribe {
     let mut subscribe = Subscribe {
         request_id,
         track_namespace,
@@ -563,7 +646,7 @@ fn decode_subscribe(
         new_group_request: None,
         trace_context: None,
     };
-    for parameter in get_parameters(revision, buf, allowed)? {
+    for parameter in parameters {
         match parameter {
             Parameter::SubscriberPriority(priority) => subscribe.subscriber_priority = priority,
             Parameter::GroupOrder(order) => subscribe.group_order = order,
@@ -578,10 +661,15 @@ fn decode_subscribe(
             Parameter::Expires(_)
             | Parameter::LargestObject(_)
             | Parameter::FillTimeout(_)
-            | Parameter::TrackNamespacePrefix(_) => {}
+            | Parameter::TrackNamespacePrefix(_)
+            | Parameter::LocationFilter(_)
+            | Parameter::FillParameters(_)
+            | Parameter::RangeFilter { .. }
+            | Parameter::IncludeProperties(_)
+            | Parameter::SubscribeTracksId(_) => {}
         }
     }
-    Ok(subscribe)
+    subscribe
 }
 
 fn subscribe_parameters(subscribe: &Subscribe) -> Vec<Parameter> {
@@ -660,20 +748,18 @@ fn get_track_properties(buf: &mut Bytes) -> Result<TrackProperties, DecodeError>
         else {
             continue;
         };
+        let out_of_range =
+            |reason| Err(DecodeError::violation(CloseCode::MalformedKeyValue, reason));
         match key {
             PRIORITY_PROPERTY if value > u64::from(u8::MAX) => {
-                return Err(DecodeError::protocol_violation(
-                    "DEFAULT PUBLISHER PRIORITY above 255",
-                ));
+                return out_of_range("DEFAULT PUBLISHER PRIORITY above 255");
             }
             DEFAULT_PUBLISHER_GROUP_ORDER if !matches!(value, 0x1 | 0x2) => {
-                return Err(DecodeError::protocol_violation(
+                return out_of_range(
                     "DEFAULT PUBLISHER GROUP ORDER is neither Ascending nor Descending",
-                ));
+                );
             }
-            DYNAMIC_GROUPS if value > 1 => {
-                return Err(DecodeError::protocol_violation("DYNAMIC_GROUPS above 1"));
-            }
+            DYNAMIC_GROUPS if value > 1 => return out_of_range("DYNAMIC_GROUPS above 1"),
             _ => {}
         }
     }
@@ -702,11 +788,24 @@ pub(crate) fn has_malformed_immutable_properties<'a>(
     })
 }
 
-pub(crate) fn has_mandatory_track_property(properties: &TrackProperties) -> bool {
+pub(crate) fn has_mandatory_track_property(version: Version, properties: &TrackProperties) -> bool {
+    mandatory_track_property(version, properties).is_some()
+}
+
+/// The first Mandatory Track Property in `properties`. Draft-23 §3.7: grease
+/// values (0x7f * N + 0x9D) are not Mandatory Track Properties.
+pub(crate) fn mandatory_track_property(
+    version: Version,
+    properties: &TrackProperties,
+) -> Option<u64> {
     properties
         .searched()
         .iter()
-        .any(|property| MANDATORY_TRACK_PROPERTIES.contains(&property.key))
+        .map(|property| property.key)
+        .find(|key| {
+            let greased = version == Version::Draft23 && *key >= 0x9D && (*key - 0x9D) % 0x7F == 0;
+            MANDATORY_TRACK_PROPERTIES.contains(key) && !greased
+        })
 }
 
 fn content_exists(parameters: &[Parameter]) -> ContentExists {
@@ -728,11 +827,24 @@ fn largest_object(content_exists: &ContentExists) -> Option<Parameter> {
     }
 }
 
-fn decode_publish(revision: Revision, buf: &mut Bytes) -> Result<Publish, DecodeError> {
+/// The settings a draft-23 PUBLISH starts its subscription with (§9.8),
+/// besides PAUSED; `None` for what it leaves out.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct PublishSettings {
+    pub(crate) subscriber_priority: Option<u8>,
+    pub(crate) location_filter: Option<LocationFilter>,
+    pub(crate) delivery_timeout: Option<u64>,
+}
+
+fn decode_publish(
+    revision: Revision,
+    buf: &mut Bytes,
+    allowed: &[u64],
+) -> Result<Message, DecodeError> {
     let request_id = get_vi64(buf)?;
     let (track_namespace_tuple, track_name) = get_full_track_name(buf)?;
     let track_alias = get_vi64(buf)?;
-    let parameters = get_parameters(revision, buf, PUBLISH_PARAMETERS)?;
+    let parameters = get_parameters(revision, buf, allowed)?;
     let properties = get_track_properties(buf)?;
     let forward = parameters
         .iter()
@@ -741,16 +853,30 @@ fn decode_publish(revision: Revision, buf: &mut Bytes) -> Result<Publish, Decode
             _ => None,
         })
         .unwrap_or(true);
-    Ok(Publish {
-        request_id,
-        track_namespace_tuple,
-        track_name,
-        track_alias,
-        content_exists: content_exists(&parameters),
-        forward,
-        trace_context: trace_context(&parameters),
-        authorization_tokens: tokens(parameters),
-        track_properties: properties,
+    let mut settings = PublishSettings::default();
+    for parameter in &parameters {
+        match parameter {
+            Parameter::SubscriberPriority(priority) => {
+                settings.subscriber_priority = Some(*priority);
+            }
+            Parameter::LocationFilter(filter) => settings.location_filter = Some(*filter),
+            Parameter::ObjectDeliveryTimeout(timeout) => settings.delivery_timeout = Some(*timeout),
+            _ => {}
+        }
+    }
+    Ok(Message::Publish {
+        publish: Publish {
+            request_id,
+            track_namespace_tuple,
+            track_name,
+            track_alias,
+            content_exists: content_exists(&parameters),
+            forward,
+            trace_context: trace_context(&parameters),
+            authorization_tokens: tokens(parameters),
+            track_properties: properties,
+        },
+        settings: Box::new(settings),
     })
 }
 
@@ -822,13 +948,21 @@ fn decode_fetch(revision: Revision, buf: &mut Bytes) -> Result<Fetch, DecodeErro
             | Parameter::Forward(_)
             | Parameter::SubscriptionFilter(_)
             | Parameter::NewGroupRequest(_)
-            | Parameter::TrackNamespacePrefix(_) => {}
+            | Parameter::TrackNamespacePrefix(_)
+            | Parameter::LocationFilter(_)
+            | Parameter::FillParameters(_)
+            | Parameter::RangeFilter { .. }
+            | Parameter::IncludeProperties(_)
+            | Parameter::SubscribeTracksId(_) => {}
         }
     }
     Ok(fetch)
 }
 
 pub(crate) fn encode_fetch(revision: Revision, fetch: &Fetch) -> anyhow::Result<BytesMut> {
+    if revision == Revision::Draft23 {
+        return frame(revision, FETCH, &draft23::fetch_payload(fetch)?);
+    }
     let mut payload = BytesMut::new();
     put_vi64(&mut payload, fetch.request_id);
     match &fetch.fetch_params {
@@ -955,6 +1089,9 @@ pub(crate) fn encode_namespace(
 ) -> anyhow::Result<BytesMut> {
     let mut payload = BytesMut::new();
     put_track_namespace(&mut payload, suffix)?;
+    if revision == Revision::Draft23 && message_type == NAMESPACE {
+        put_parameters(revision, &mut payload, &[])?;
+    }
     frame(revision, message_type, &payload)
 }
 
@@ -1028,6 +1165,11 @@ pub(crate) fn encode_publish_ok(
     revision: Revision,
     publish_ok: &PublishOk,
 ) -> anyhow::Result<BytesMut> {
+    // A draft-23 PUBLISH_OK carries no subscription parameters; a
+    // REQUEST_UPDATE follows it with those that differ.
+    if revision == Revision::Draft23 {
+        return encode_empty_request_ok(revision);
+    }
     let mut parameters = vec![
         Parameter::Forward(publish_ok.forward),
         Parameter::SubscriberPriority(publish_ok.subscriber_priority),
@@ -1045,6 +1187,55 @@ pub(crate) fn encode_publish_ok(
     encode_request_ok(revision, &parameters, &TrackProperties::default())
 }
 
+/// The parameters of the draft-23 REQUEST_UPDATE that follows a PUBLISH_OK:
+/// none when the PUBLISH_OK asks for nothing but what the PUBLISH carried, or
+/// the default for what the PUBLISH left out.
+pub(crate) fn publish_ok_changes(
+    publish_ok: &PublishOk,
+    published_forward: bool,
+    published: PublishSettings,
+) -> Vec<Parameter> {
+    let mut parameters = Vec::new();
+    if publish_ok.forward != published_forward {
+        parameters.push(Parameter::Forward(publish_ok.forward));
+    }
+    let published_priority = published
+        .subscriber_priority
+        .unwrap_or(DEFAULT_SUBSCRIBER_PRIORITY);
+    if publish_ok.subscriber_priority != published_priority {
+        parameters.push(Parameter::SubscriberPriority(
+            publish_ok.subscriber_priority,
+        ));
+    }
+    // A published filter a subscription cannot express matches nothing.
+    let published_filter = match published.location_filter {
+        Some(filter) => draft23::subscription_filter(filter).ok(),
+        None => Some(UNFILTERED),
+    };
+    if Some(publish_ok.filter_type) != published_filter {
+        parameters.push(Parameter::SubscriptionFilter(publish_ok.filter_type));
+    }
+    parameters.extend(
+        publish_ok
+            .delivery_timeout
+            .filter(|timeout| Some(*timeout) != published.delivery_timeout)
+            .map(Parameter::ObjectDeliveryTimeout),
+    );
+    parameters.extend(publish_ok.new_group_request.map(Parameter::NewGroupRequest));
+    parameters
+}
+
+/// The draft-23 REQUEST_UPDATE that carries `changes` after PUBLISH_OK.
+pub(crate) fn encode_publish_ok_update(
+    request_id: u64,
+    changes: &[Parameter],
+) -> anyhow::Result<BytesMut> {
+    let mut payload = BytesMut::new();
+    put_vi64(&mut payload, request_id);
+    put_parameters(Revision::Draft23, &mut payload, changes)?;
+    frame(Revision::Draft23, REQUEST_UPDATE, &payload)
+}
+
 pub(crate) fn encode_track_status_ok(
     revision: Revision,
     track_status_ok: &SubscribeOk,
@@ -1057,6 +1248,34 @@ pub(crate) fn encode_track_status_ok(
 }
 
 impl RequestOkMessage {
+    pub(crate) fn largest_object(&self) -> Option<Location> {
+        match content_exists(&self.parameters) {
+            ContentExists::True { location } => Some(location),
+            ContentExists::False => None,
+        }
+    }
+
+    /// The draft-23 FETCH_OK: the response ends at `requested_end` unless the
+    /// Largest Object named here comes before it.
+    pub(crate) fn into_fetch_ok(
+        self,
+        request_id: u64,
+        group_order: GroupOrder,
+        requested_end: Location,
+    ) -> FetchOk {
+        let end_location = match content_exists(&self.parameters) {
+            ContentExists::True { location } => response_end_location(requested_end, location),
+            ContentExists::False => requested_end,
+        };
+        FetchOk {
+            request_id,
+            group_order: group_order.delivered(),
+            end_of_track: false,
+            end_location,
+            track_properties: self.track_properties,
+        }
+    }
+
     pub(crate) fn into_publish_ok(self, request_id: u64) -> PublishOk {
         let mut publish_ok = PublishOk {
             request_id,
@@ -1086,7 +1305,12 @@ impl RequestOkMessage {
                 | Parameter::RendezvousTimeout(_)
                 | Parameter::FillTimeout(_)
                 | Parameter::TrackNamespacePrefix(_)
-                | Parameter::TraceContext(_) => {}
+                | Parameter::TraceContext(_)
+                | Parameter::LocationFilter(_)
+                | Parameter::FillParameters(_)
+                | Parameter::RangeFilter { .. }
+                | Parameter::IncludeProperties(_)
+                | Parameter::SubscribeTracksId(_) => {}
             }
         }
         publish_ok
@@ -1102,7 +1326,27 @@ impl RequestOkMessage {
     }
 }
 
-pub(crate) fn encode_fetch_ok(revision: Revision, fetch_ok: &FetchOk) -> anyhow::Result<BytesMut> {
+/// draft-23 answers a FETCH with REQUEST_OK, which names the Largest Object
+/// when it is in the range up to `requested_end`, its end included (§3.2).
+/// Without `largest`, one is known only for a response cut short or for the
+/// end of the track.
+pub(crate) fn encode_fetch_ok(
+    revision: Revision,
+    fetch_ok: &FetchOk,
+    requested_end: Option<Location>,
+    largest: Option<Location>,
+) -> anyhow::Result<BytesMut> {
+    if revision == Revision::Draft23 {
+        let largest = match largest {
+            Some(largest) => requested_end
+                .is_none_or(|end| largest <= last_object(end))
+                .then_some(largest),
+            None => (fetch_ok.end_of_track || requested_end != Some(fetch_ok.end_location))
+                .then(|| last_object(fetch_ok.end_location)),
+        }
+        .map(Parameter::LargestObject);
+        return encode_request_ok(revision, largest.as_slice(), &fetch_ok.track_properties);
+    }
     let mut payload = BytesMut::new();
     payload.put_u8(u8::from(fetch_ok.end_of_track));
     put_location(&mut payload, &fetch_ok.end_location);
@@ -1170,6 +1414,21 @@ pub(crate) fn encode_request_error(
     )
 }
 
+/// REQUEST_ERROR for a track with the Mandatory Track Property `property`,
+/// which draft-23 names in an Error Detail.
+pub(crate) fn encode_unsupported_property(
+    revision: Revision,
+    reason: &str,
+    property: u64,
+) -> anyhow::Result<BytesMut> {
+    let mut payload =
+        request_error_payload(revision, RequestErrorCode::UnsupportedExtension, 0, reason);
+    if revision == Revision::Draft23 {
+        draft23::put_unsupported_property_detail(&mut payload, property);
+    }
+    frame(revision, REQUEST_ERROR, &payload)
+}
+
 /// A REQUEST_ERROR with REDIRECT, sent with Retry Interval 1: the requester
 /// retries at once at the redirect's target (§10.6). Fails, writing nothing,
 /// on a Connect URI over 8192 bytes or a Full Track Name
@@ -1180,7 +1439,10 @@ pub(crate) fn encode_redirect(
     reason: &str,
 ) -> anyhow::Result<BytesMut> {
     let mut payload = request_error_payload(revision, RequestErrorCode::Redirect, 1, reason);
-    put_redirect(&mut payload, redirect)?;
+    match revision {
+        Revision::Draft18 => put_redirect(&mut payload, redirect)?,
+        Revision::Draft23 => draft23::put_redirect_detail(&mut payload, redirect)?,
+    }
     frame(revision, REQUEST_ERROR, &payload)
 }
 
@@ -1348,6 +1610,7 @@ mod tests {
             implementation: Some("moq-wasm".to_string()),
             declares_trace_context: true,
             traceparent: traceparent(),
+            max_request_updates: 0,
         };
 
         // Act
@@ -1640,7 +1903,7 @@ mod tests {
             panic!("expected REQUEST_OK");
         };
         let Message::FetchOk(decoded_fetch_ok) =
-            decode(encode_fetch_ok(Revision::Draft18, &fetch_ok).unwrap())
+            decode(encode_fetch_ok(Revision::Draft18, &fetch_ok, None, None).unwrap())
         else {
             panic!("expected FETCH_OK");
         };
@@ -1965,10 +2228,14 @@ mod tests {
         }];
 
         // Act / Assert
-        assert!(has_mandatory_track_property(&TrackProperties::from_pairs(
-            properties.to_vec()
-        )));
-        assert!(!has_mandatory_track_property(&TrackProperties::default()));
+        assert!(has_mandatory_track_property(
+            Version::Draft18,
+            &TrackProperties::from_pairs(properties.to_vec())
+        ));
+        assert!(!has_mandatory_track_property(
+            Version::Draft18,
+            &TrackProperties::default()
+        ));
     }
 
     #[test]
@@ -2162,6 +2429,8 @@ mod tests {
             Message::FetchOk(ok) => encode_fetch_ok(
                 Revision::Draft18,
                 &ok.into_fetch_ok(1, GroupOrder::Ascending),
+                None,
+                None,
             ),
             message => panic!("expected a message with Track Properties, got {message:?}"),
         }
@@ -2186,9 +2455,10 @@ mod tests {
             ])])),
             9
         );
-        assert!(has_mandatory_track_property(&TrackProperties::from_pairs(
-            vec![immutable(&[varint_property(0x4000, 1)])]
-        )));
+        assert!(has_mandatory_track_property(
+            Version::Draft18,
+            &TrackProperties::from_pairs(vec![immutable(&[varint_property(0x4000, 1)])])
+        ));
     }
 
     fn application_properties() -> [KeyValuePair; 2] {
@@ -2326,6 +2596,8 @@ mod tests {
     }
 
     mod properties {
+        use crate::modules::moqt::control_plane::control_messages::messages::fetch::FetchParams;
+        use crate::modules::moqt::control_plane::error_codes::PublishDoneCode;
         use crate::modules::moqt::version::draft18::Revision;
         use bytes::BytesMut;
         use proptest::prelude::*;
@@ -2348,12 +2620,16 @@ mod tests {
         };
         use crate::modules::test_support::object_strategies::vi64;
 
-        fn decode(mut framed: BytesMut) -> Result<Message, DecodeError> {
-            let (message_type, payload) = take_message(Revision::Draft18, &mut framed)?;
+        fn revision() -> impl Strategy<Value = Revision> {
+            prop_oneof![Just(Revision::Draft18), Just(Revision::Draft23)]
+        }
+
+        fn decode(revision: Revision, mut framed: BytesMut) -> Result<Message, DecodeError> {
+            let (message_type, payload) = take_message(revision, &mut framed)?;
             if !framed.is_empty() {
                 return Err(DecodeError::protocol_violation("bytes after the message"));
             }
-            decode_message(Revision::Draft18, message_type, payload)
+            decode_message(revision, message_type, payload)
         }
 
         /// §2.4.1 and the 8,192 bytes `get_uri` reads: a Redirect beyond them
@@ -2372,42 +2648,48 @@ mod tests {
 
         proptest! {
             #[test]
-            fn a_subscribe_decodes_to_itself_unless_it_cannot_be_sent(subscribe in draft18_subscribe()) {
+            fn a_subscribe_decodes_to_itself_unless_it_cannot_be_sent(revision in revision(), subscribe in draft18_subscribe()) {
                 // Arrange
                 let unsendable = ends_before_start(&subscribe.filter_type);
 
                 // Act
-                let encoded = encode_subscribe(Revision::Draft18, &subscribe);
+                let encoded = encode_subscribe(revision, &subscribe);
 
                 // Assert
                 prop_assert_eq!(encoded.is_err(), unsendable);
                 if let Ok(framed) = encoded {
-                    prop_assert_eq!(decode(framed), Ok(Message::Subscribe(subscribe)));
+                    prop_assert_eq!(decode(revision, framed), Ok(Message::Subscribe(subscribe)));
                 }
             }
 
             #[test]
-            fn a_subscribe_namespace_decodes_to_itself(
+            fn a_subscribe_namespace_decodes_to_itself(revision in revision(),
                 message in draft18_subscribe_namespace(),
             ) {
                 // Act
-                let decoded = decode(encode_subscribe_namespace(Revision::Draft18, &message).unwrap());
+                let decoded = decode(revision, encode_subscribe_namespace(revision, &message).unwrap());
 
                 // Assert
                 prop_assert_eq!(decoded, Ok(Message::SubscribeNamespace(message)));
             }
 
             #[test]
-            fn a_publish_decodes_to_itself(publish in draft18_publish()) {
+            fn a_publish_decodes_to_itself(revision in revision(), publish in draft18_publish()) {
                 // Act
-                let decoded = decode(encode_publish(Revision::Draft18, &publish).unwrap());
+                let decoded = decode(revision, encode_publish(revision, &publish).unwrap());
 
                 // Assert
-                prop_assert_eq!(decoded, Ok(Message::Publish { publish }));
+                prop_assert_eq!(
+                    decoded,
+                    Ok(Message::Publish {
+                        publish,
+                        settings: Default::default()
+                    })
+                );
             }
 
             #[test]
-            fn a_fetch_decodes_to_itself_with_the_publishers_order_read_as_ascending(
+            fn a_fetch_decodes_to_itself_with_the_publishers_order_read_as_ascending(revision in revision(),
                 fetch in draft18_fetch(),
             ) {
                 // Arrange: §10.2.8, an omitted GROUP_ORDER in FETCH is Ascending, and draft-18 has no value for the publisher's order
@@ -2416,28 +2698,40 @@ mod tests {
                     expected.group_order = GroupOrder::Ascending;
                 }
 
+                // draft-23 has no Joining FETCH, and no range that ends in a
+                // group before the one it starts in.
+                let unsendable = revision == Revision::Draft23
+                    && !matches!(
+                        fetch.fetch_params,
+                        FetchParams::Standalone { start_location, end_location, .. }
+                            if end_location.group_id >= start_location.group_id
+                    );
+
                 // Act
-                let decoded = decode(encode_fetch(Revision::Draft18, &fetch).unwrap());
+                let encoded = encode_fetch(revision, &fetch);
 
                 // Assert
-                prop_assert_eq!(decoded, Ok(Message::Fetch(expected)));
+                prop_assert_eq!(encoded.is_err(), unsendable);
+                if let Ok(framed) = encoded {
+                    prop_assert_eq!(decode(revision, framed), Ok(Message::Fetch(expected)));
+                }
             }
 
             #[test]
-            fn a_redirect_decodes_to_itself_unless_it_exceeds_the_limits(
+            fn a_redirect_decodes_to_itself_unless_it_exceeds_the_limits(revision in revision(),
                 redirect in redirect(),
             ) {
                 // Arrange
                 let unsendable = exceeds_limits(&redirect);
 
                 // Act
-                let encoded = encode_redirect(Revision::Draft18, &redirect, "");
+                let encoded = encode_redirect(revision, &redirect, "");
 
                 // Assert
                 prop_assert_eq!(encoded.is_err(), unsendable);
                 if let Ok(framed) = encoded {
                     prop_assert_eq!(
-                        decode(framed),
+                        decode(revision, framed),
                         Ok(Message::RequestError(RequestErrorMessage {
                             code: RequestErrorCode::Redirect,
                             reason: String::new(),
@@ -2448,19 +2742,26 @@ mod tests {
             }
 
             #[test]
-            fn a_publish_done_decodes_to_itself_with_its_reason_cut_to_1024_bytes(
+            fn a_publish_done_decodes_to_itself_with_its_reason_cut_to_1024_bytes(revision in revision(),
                 code in publish_done_code(),
                 stream_count in vi64(),
                 reason in reason_phrase(),
             ) {
                 // Act
-                let decoded = decode(encode_publish_done(Revision::Draft18, code, stream_count, &reason).unwrap());
+                let decoded = decode(revision, encode_publish_done(revision, code, stream_count, &reason).unwrap());
 
                 // Assert: §1.4.4, the longest prefix within 1,024 bytes that ends on a character
                 let Ok(Message::PublishDone(done)) = decoded else {
                     return Err(TestCaseError::fail(format!("decoded {decoded:?}")));
                 };
-                prop_assert_eq!(done.code, code);
+                // draft-23 has no SUBSCRIPTION_ENDED.
+                let expected_code = match code {
+                    PublishDoneCode::SubscriptionEnded if revision == Revision::Draft23 => {
+                        PublishDoneCode::TrackEnded
+                    }
+                    code => code,
+                };
+                prop_assert_eq!(done.code, expected_code);
                 prop_assert_eq!(done.stream_count, stream_count);
                 prop_assert!(reason.starts_with(&done.reason));
                 let limit = MAX_REASON_PHRASE_LENGTH as usize;

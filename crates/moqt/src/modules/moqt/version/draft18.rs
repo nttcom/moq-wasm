@@ -54,6 +54,13 @@ use crate::{
 use crate::modules::test_support::task_steps::TaskSteps;
 use announced_namespaces::AnnouncedNamespaces;
 use message_stream::{MessageDecoder, MessageReceiver};
+use messages::PublishSettings;
+
+use crate::modules::moqt::control_plane::control_messages::messages::{
+    fetch::{Fetch, FetchParams},
+    parameters::location::Location,
+    publish::Publish,
+};
 #[cfg(test)]
 use namespace_subscriptions::NamespaceAdvertiseStep;
 use sent_requests::{CallerState, PendingResponse, RequestCancel, SentRequest};
@@ -66,12 +73,14 @@ use served_fetch::{FetchProgress, ServedFetch};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Revision {
     Draft18,
+    Draft23,
 }
 
 impl Revision {
     pub(crate) fn version(self) -> Version {
         match self {
             Self::Draft18 => Version::Draft18,
+            Self::Draft23 => Version::Draft23,
         }
     }
 }
@@ -128,6 +137,17 @@ impl RequestStreamKind {
         }
     }
 
+    /// Whether the requester's FIN only ends its messages and leaves the
+    /// request open. draft-23 §6.4.2.2 says so for every request but PUBLISH,
+    /// whose sender owes PUBLISH_DONE first; draft-18 does so for FETCH only.
+    fn outlives_requester_fin(&self, revision: Revision) -> bool {
+        match self {
+            Self::Publish => false,
+            Self::Fetch => true,
+            _ => revision == Revision::Draft23,
+        }
+    }
+
     pub(crate) fn with_namespace_prefix(&self, prefix: TrackNamespace) -> Self {
         match self {
             Self::SubscribeNamespace(_) => Self::SubscribeNamespace(prefix),
@@ -137,8 +157,38 @@ impl RequestStreamKind {
     }
 }
 
+/// What the FETCH or PUBLISH of a request stream asked for, which its
+/// draft-23 answer leaves out.
+#[derive(Debug, Clone, Copy, Default)]
+struct RequestTerms {
+    fetch_end: Option<Location>,
+    publish_forward: bool,
+    publish_settings: PublishSettings,
+}
+
+impl RequestTerms {
+    fn of_fetch(fetch: &Fetch) -> Self {
+        let fetch_end = match &fetch.fetch_params {
+            FetchParams::Standalone { end_location, .. } => Some(*end_location),
+            FetchParams::RelativeJoining { .. } | FetchParams::AbsoluteJoining { .. } => None,
+        };
+        Self {
+            fetch_end,
+            ..Self::default()
+        }
+    }
+
+    fn of_publish(publish: &Publish) -> Self {
+        Self {
+            publish_forward: publish.forward,
+            ..Self::default()
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 struct RequestStream {
+    terms: RequestTerms,
     kind: RequestStreamKind,
     sender: Arc<StreamSender>,
     default_publisher_priority: u8,
@@ -158,6 +208,7 @@ struct RequestStream {
 impl RequestStream {
     fn new(kind: RequestStreamKind, sender: Arc<StreamSender>) -> Self {
         Self {
+            terms: RequestTerms::default(),
             kind,
             sender,
             default_publisher_priority: messages::DEFAULT_PUBLISHER_PRIORITY,
@@ -219,11 +270,23 @@ fn cancelled() -> u64 {
     error_codes::stream_reset_code_to_wire(Revision::Draft18, DataStreamResetCode::Cancelled)
 }
 
-async fn cancel_incoming(stream: Option<RequestStream>) -> Result<(), TransportSendError> {
+/// Ends this side's half of a request given up before its required messages
+/// were sent. A FIN cancels nothing on draft-23 (§6.4.2.3), so it is a reset.
+async fn abandon(revision: Revision, sender: &StreamSender) -> Result<(), TransportSendError> {
+    match revision {
+        Revision::Draft18 => sender.close().await,
+        Revision::Draft23 => sender.reset(cancelled()).await,
+    }
+}
+
+async fn cancel_incoming(
+    revision: Revision,
+    stream: Option<RequestStream>,
+) -> Result<(), TransportSendError> {
     match stream {
         Some(stream) if *stream.answer_written.borrow() => {
             stream.reader_stop.notify_one();
-            stream.sender.close().await
+            abandon(revision, &stream.sender).await
         }
         stream => cancel(stream).await,
     }
@@ -482,6 +545,17 @@ impl ControlChannel {
             tracing::error!(%error, "a request could not be encoded for draft-18");
             RequestFailure::ProtocolViolation("request could not be encoded")
         };
+        if self.revision == Revision::Draft23
+            && let OutgoingRequest::Fetch(fetch) = &request
+            && !matches!(fetch.fetch_params, FetchParams::Standalone { .. })
+        {
+            return Err(RequestFailure::JoiningFetchUnsupported);
+        }
+        let terms = match &request {
+            OutgoingRequest::Fetch(fetch) => RequestTerms::of_fetch(fetch),
+            OutgoingRequest::Publish(publish) => RequestTerms::of_publish(publish),
+            _ => RequestTerms::default(),
+        };
         let subscription = request.subscription();
         let published_track = match &request {
             OutgoingRequest::Publish(publish) => Some(publish.full_track_name()),
@@ -576,7 +650,10 @@ impl ControlChannel {
         debug_assert_eq!(request_id, reservation.request_id());
         sender.send(&message).await?;
         self.consume(reservation);
-        let stream = RequestStream::new(kind, sender);
+        let stream = RequestStream {
+            terms,
+            ..RequestStream::new(kind, sender)
+        };
         let replaced = {
             let mut requests = self.requests();
             let replaced = claim.is_some() && !requests.subscriptions.holds(request_id);
@@ -661,10 +738,19 @@ impl ControlChannel {
             }
             OutgoingResponse::PublishOk(ok) => {
                 let message = messages::encode_publish_ok(self.revision, &ok);
-                self.send_on_incoming(ok.request_id, message, false).await
+                self.send_on_incoming(ok.request_id, message, false).await?;
+                match self.revision {
+                    Revision::Draft18 => Ok(()),
+                    Revision::Draft23 => self.update_after_publish_ok(&ok).await,
+                }
             }
-            OutgoingResponse::FetchOk(ok) => {
-                let message = messages::encode_fetch_ok(self.revision, &ok);
+            OutgoingResponse::FetchOk(ok, largest) => {
+                let requested_end = self
+                    .requests()
+                    .incoming
+                    .get(&ok.request_id)
+                    .and_then(|stream| stream.terms.fetch_end);
+                let message = messages::encode_fetch_ok(self.revision, &ok, requested_end, largest);
                 self.send_on_incoming(ok.request_id, message, false).await?;
                 #[cfg(test)]
                 self.fetch_steps.before(FetchStep::OkAdvance).await;
@@ -755,6 +841,7 @@ impl ControlChannel {
                     Some(stream) => cancel(Some(stream)).await,
                     None => {
                         cancel_incoming(
+                            self.revision,
                             self.take_incoming(unsubscribe.request_id, RequestEnd::Closed),
                         )
                         .await
@@ -833,7 +920,7 @@ impl ControlChannel {
             Notification::PublishNamespaceCancel { namespace, .. } => {
                 let kind = RequestStreamKind::PublishNamespace(namespace);
                 let stream = Self::take_by_kind(&mut self.requests().incoming, &kind);
-                cancel_incoming(stream).await
+                cancel_incoming(self.revision, stream).await
             }
             Notification::GoAway(go_away) => {
                 let message = messages::encode_go_away(
@@ -923,7 +1010,7 @@ mod tests {
         Redirect, RequestErrorCode, RequestFailure, SessionEvent, TrackProperties, TrackWriter,
         fetch::{
             Fetch, FetchDataReceiver, FetchDataSender, FetchHandler, FetchOption, FetchParams,
-            UnknownRange,
+            RangeStatus, UnknownRange,
         },
         modules::{
             moqt::{
@@ -931,8 +1018,8 @@ mod tests {
                     control_messages::messages::{
                         fetch::Fetch as FetchMessage, fetch_cancel::FetchCancel,
                         parameters::group_order::GroupOrder, publish_namespace::PublishNamespace,
-                        subscribe::Subscribe, subscribe_namespace::SubscribeNamespace,
-                        subscribe_ok::SubscribeOk,
+                        publish_ok::PublishOk, subscribe::Subscribe,
+                        subscribe_namespace::SubscribeNamespace, subscribe_ok::SubscribeOk,
                     },
                     enums::{RequestRejection, ResponseMessage},
                     error_codes::DataStreamResetCode,
@@ -953,13 +1040,13 @@ mod tests {
                 answer_at_withdrawal::{
                     for_each_select_seed, in_memory_draft18_sessions_answering_at_withdrawal,
                 },
-                capture_warnings, data_receiver, datagram_object,
+                capture_warnings, connected_sessions_over, data_receiver, datagram_object,
                 holding_close::in_memory_draft18_sessions_holding_accepted_close,
                 in_memory_draft18_sessions, location, mandatory_track_properties, next_datagram,
                 next_event, next_subgroup, notify_datagram, published_track_between,
                 read_fetch_objects, sent_update, spawn_connected_draft18_sessions,
-                subscribe_requested, subscribed_track_reader, subscription,
-                unread_events_at_the_limit, use_up_bidi_streams, within,
+                subscribe_namespace_accepted, subscribe_requested, subscribed_track_reader,
+                subscription, unread_events_at_the_limit, use_up_bidi_streams, within,
             },
             transport::{read_error::ReadError, transport_send_stream::TransportSendError},
         },
@@ -1141,6 +1228,35 @@ mod tests {
         // Assert
         let mut answer = update.0.expect("a draft-18 update has an answer");
         assert_eq!(answer.try_recv(), Ok(Ok(None)));
+    }
+
+    #[tokio::test]
+    async fn an_update_waiting_for_credit_leaves_new_requests_their_request_id() {
+        // Arrange: the peer allows one unanswered update, and one is unanswered
+        let mut channel = channel_with_subscription(&StallingSendStream::default());
+        channel.max_request_updates = 1;
+        let waiters = channel.requests().outgoing[&SUBSCRIPTION_REQUEST_ID]
+            .update_waiters
+            .clone();
+        let _unanswered = waiters.enqueue();
+        let publish_ok = PublishOk {
+            request_id: SUBSCRIPTION_REQUEST_ID,
+            forward: false,
+            subscriber_priority: 7,
+            group_order: GroupOrder::Ascending,
+            filter_type: FilterType::LargestObject,
+            delivery_timeout: None,
+            new_group_request: None,
+        };
+        let waiting = channel.update_after_publish_ok(&publish_ok);
+        tokio::pin!(waiting);
+        assert!(futures::poll!(&mut waiting).is_pending());
+
+        // Act
+        let reservation = within(channel.reserve_request_id()).await;
+
+        // Assert
+        assert_eq!(reservation.request_id(), 0);
     }
 
     #[tokio::test]
@@ -1341,6 +1457,113 @@ mod tests {
         let (request, handler) = subscribe_requested(client, server, option).await;
         handler.ok(0, ContentExists::False).await.unwrap();
         request.await.unwrap().unwrap()
+    }
+
+    #[tokio::test]
+    async fn draft23_requests_are_answered_over_quic_and_web_transport() {
+        for scheme in SCHEMES {
+            // Arrange
+            let (client, server) = connected_sessions_over(
+                &format!("draft23-requests-{scheme}"),
+                Version::Draft23,
+                scheme,
+            )
+            .await;
+            let namespace = TrackNamespace::from(["ns"]);
+            let publisher = client.publisher();
+            let mut subscriber = client.subscriber();
+
+            // Act: PUBLISH_NAMESPACE and SUBSCRIBE_NAMESPACE
+            let (announced, ()) = within(async {
+                tokio::join!(publisher.publish_namespace(namespace.clone()), async {
+                    let SessionEvent::PublishNamespace(handler) = next_event(&server).await else {
+                        panic!("{scheme}: expected PUBLISH_NAMESPACE");
+                    };
+                    handler.ok().await.unwrap();
+                })
+            })
+            .await;
+            within(subscribe_namespace_accepted(
+                &client,
+                &server,
+                &["ns"],
+                NamespaceInterest::Namespaces,
+            ))
+            .await;
+
+            // Act: SUBSCRIBE, then REQUEST_UPDATE
+            let (subscribed, subscribe) = within(async {
+                tokio::join!(
+                    subscriber.subscribe(
+                        namespace.clone(),
+                        TrackName::from("track"),
+                        SubscribeOption::default()
+                    ),
+                    async {
+                        let SessionEvent::Subscribe(handler) = next_event(&server).await else {
+                            panic!("{scheme}: expected SUBSCRIBE");
+                        };
+                        handler.ok(0, ContentExists::False).await.unwrap();
+                        handler
+                    }
+                )
+            })
+            .await;
+            let subscription = subscribed.unwrap();
+            let (updated, forward) = within(async {
+                tokio::join!(subscriber.update_forward(&subscription, false), async {
+                    let SessionEvent::SubscribeUpdate(handler) = next_event(&server).await else {
+                        panic!("{scheme}: expected REQUEST_UPDATE");
+                    };
+                    handler.ok(None);
+                    handler.forward()
+                })
+            })
+            .await;
+
+            // Act: FETCH
+            let end = Location {
+                group_id: 1,
+                object_id: 0,
+            };
+            let (fetched, ()) = within(async {
+                tokio::join!(
+                    subscriber.fetch(
+                        namespace.clone(),
+                        TrackName::from("track"),
+                        Location {
+                            group_id: 0,
+                            object_id: 0,
+                        },
+                        end,
+                        FetchOption::default()
+                    ),
+                    async {
+                        let SessionEvent::Fetch(handler) = next_event(&server).await else {
+                            panic!("{scheme}: expected FETCH");
+                        };
+                        handler.ok(false, end).await.unwrap();
+                    }
+                )
+            })
+            .await;
+
+            // Act: PUBLISH
+            let track = published_track_between(client, server).await;
+
+            // Act: GOAWAY
+            track.server.go_away(String::new()).await.unwrap();
+            let go_away = next_event(&track.client).await;
+
+            // Assert
+            assert_eq!(track.client.version(), Version::Draft23, "{scheme}");
+            announced.unwrap();
+            updated.unwrap();
+            assert!(!forward, "{scheme}");
+            assert_eq!(subscribe.track_name, "track", "{scheme}");
+            assert_eq!(fetched.unwrap().end_location, end, "{scheme}");
+            assert!(matches!(go_away, SessionEvent::GoAway(_)), "{scheme}");
+        }
     }
 
     #[tokio::test]
@@ -1837,7 +2060,10 @@ mod tests {
 
         // Act
         sender.send_object(&object(0)).await.unwrap();
-        let reported = sender.report_unknown_range(unknown_through).await.unwrap();
+        let reported = sender
+            .report_gap(&[(unknown_through, RangeStatus::Unknown)])
+            .await
+            .unwrap();
         sender.send_object(&object(3)).await.unwrap();
         sender.close().await.unwrap();
         let mut received = Vec::new();
@@ -1857,7 +2083,8 @@ mod tests {
             vec![
                 Fetch::Object(object(0)),
                 Fetch::UnknownRange {
-                    last: unknown_through
+                    last: unknown_through,
+                    status: RangeStatus::Unknown,
                 },
                 Fetch::Object(object(3)),
                 Fetch::End,
@@ -1894,7 +2121,7 @@ mod tests {
         let first = within(receiver.receive()).await.unwrap();
         let second = within(receiver.receive()).await.unwrap();
         let reported = sender
-            .report_unknown_range(location(0, u64::MAX))
+            .report_gap(&[(location(0, u64::MAX), RangeStatus::Unknown)])
             .await
             .unwrap();
         let end = within(receiver.receive()).await;
@@ -2091,6 +2318,803 @@ mod tests {
         );
     }
 
+    async fn draft23_sessions(name: &str) -> (crate::Session, crate::Session) {
+        connected_sessions_over(name, Version::Draft23, "moqt").await
+    }
+
+    /// A client's PUBLISH that waits for the server's answer, and the handler
+    /// the server answers it with.
+    async fn draft23_pending_publish(
+        client: &crate::Session,
+        server: &crate::Session,
+    ) -> (
+        tokio::task::JoinHandle<Result<crate::Subscription, RequestFailure>>,
+        crate::publish::PublishHandler,
+    ) {
+        let publisher = client.publisher();
+        let publishing = tokio::spawn(async move {
+            publisher
+                .publish(
+                    TrackNamespace::from(["ns"]),
+                    "track".into(),
+                    PublishOption::default(),
+                )
+                .await
+        });
+        let SessionEvent::Publish(handler) = next_event(server).await else {
+            panic!("expected PUBLISH");
+        };
+        (publishing, handler)
+    }
+
+    #[tokio::test]
+    async fn draft23_publish_ok_with_nothing_to_change_takes_no_request_id() {
+        // Arrange: the server's next Request ID is held, as by a SUBSCRIBE of
+        // its own that waits for stream credit
+        let (client, server) = draft23_sessions("draft23-publish-ok-unchanged").await;
+        let (publishing, handler) = draft23_pending_publish(&client, &server).await;
+        let connection = server.subscriber().session.connection();
+        let _held = connection.control.reserve_request_id().await.unwrap();
+
+        // Act
+        let accepted = within(handler.ok(
+            128,
+            crate::modules::test_support::live_filter(Version::Draft23),
+            true,
+        ))
+        .await;
+
+        // Assert
+        accepted.unwrap();
+        within(publishing).await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn draft23_publish_ok_succeeds_when_the_track_ends_before_its_update() {
+        // Arrange: the held Request ID keeps the REQUEST_UPDATE after
+        // PUBLISH_OK unsent until the publisher has ended the track
+        let (client, server) = draft23_sessions("draft23-publish-ok-ended").await;
+        let (publishing, handler) = draft23_pending_publish(&client, &server).await;
+        let connection = server.subscriber().session.connection();
+        let held = connection.control.reserve_request_id().await.unwrap();
+        let ending = async {
+            let published = publishing.await.unwrap().unwrap();
+            client
+                .publisher()
+                .publish_done(&published, PublishDoneCode::TrackEnded, 0, String::new())
+                .await
+                .unwrap();
+            let channel = ControlChannel::of(&connection);
+            while channel
+                .requests()
+                .incoming
+                .contains_key(&handler.request_id)
+            {
+                tokio::task::yield_now().await;
+            }
+            drop(held);
+        };
+
+        // Act: LargestObject differs from the default, so an update follows
+        let (accepted, ()) = within(async {
+            tokio::join!(handler.ok(128, FilterType::LargestObject, true), ending)
+        })
+        .await;
+
+        // Assert
+        accepted.unwrap();
+    }
+
+    /// Sends the draft-23 request `encode` builds on a stream of its own.
+    async fn raw_draft23_request(
+        requester: &crate::Session,
+        encode: impl FnOnce(u64) -> anyhow::Result<BytesMut>,
+    ) -> (StreamSender, MessageReceiver) {
+        let connection = requester.publisher().session.connection();
+        let (send_stream, receive_stream) = connection.transport.open_bi().await.unwrap();
+        let sender = StreamSender::new(send_stream);
+        let request = encode(connection.control.take_request_id().await).unwrap();
+        sender.send(&request).await.unwrap();
+        (
+            sender,
+            MessageReceiver::new(receive_stream, MessageDecoder(Revision::Draft23)),
+        )
+    }
+
+    fn raw_track_request(request_id: u64) -> Subscribe {
+        Subscribe {
+            request_id,
+            track_namespace: TrackNamespace::from(["ns"]),
+            track_name: TrackName::from("track"),
+            subscriber_priority: 128,
+            group_order: GroupOrder::Ascending,
+            forward: true,
+            filter_type: FilterType::LargestObject,
+            authorization_tokens: vec![],
+            delivery_timeout: None,
+            rendezvous_timeout: None,
+            trace_context: None,
+            new_group_request: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_draft23_publish_ok_updates_only_what_differs_from_the_publish() {
+        // Arrange: a PUBLISH with a priority, a filter and a delivery timeout
+        let (client, server) = draft23_sessions("draft23-publish-ok-update").await;
+        let (_sender, mut receiver) = raw_draft23_request(&client, |request_id| {
+            let mut payload = BytesMut::new();
+            codec::put_vi64(&mut payload, request_id);
+            codec::put_full_track_name(
+                &mut payload,
+                &TrackNamespace::from(["ns"]),
+                &TrackName::from("track"),
+            )?;
+            codec::put_vi64(&mut payload, 4);
+            parameters::put_parameters(
+                Revision::Draft23,
+                &mut payload,
+                &[
+                    parameters::Parameter::ObjectDeliveryTimeout(500),
+                    parameters::Parameter::SubscriberPriority(7),
+                    parameters::Parameter::LocationFilter(parameters::LocationFilter::NextObject),
+                ],
+            )?;
+            messages::frame(Revision::Draft23, messages::PUBLISH, &payload)
+        })
+        .await;
+        let SessionEvent::Publish(handler) = next_event(&server).await else {
+            panic!("expected PUBLISH");
+        };
+
+        // Act: accept with the published filter and the default priority
+        handler
+            .ok(128, FilterType::LargestObject, true)
+            .await
+            .unwrap();
+        let accepted = within(receiver.receive()).await;
+        let update = within(receiver.receive()).await;
+
+        // Assert: §9.8; only the priority differs from what the PUBLISH carried
+        assert!(
+            matches!(accepted, Ok(Some(messages::Message::RequestOk(_)))),
+            "{accepted:?}"
+        );
+        let Ok(Some(messages::Message::RequestUpdate(update))) = update else {
+            panic!("expected REQUEST_UPDATE, got {update:?}");
+        };
+        assert_eq!(
+            update.parameters,
+            vec![parameters::Parameter::SubscriberPriority(128)]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_draft23_goaway_from_the_sender_of_a_request_closes_the_session() {
+        // Arrange
+        let (client, server) = draft23_sessions("draft23-requester-goaway").await;
+        let (sender, _receiver) =
+            raw_draft23_request(&client, |id| RawRequest::Subscribe.encode(id)).await;
+        let SessionEvent::Subscribe(_handler) = next_event(&server).await else {
+            panic!("expected SUBSCRIBE");
+        };
+        let go_away = messages::encode_go_away(
+            Revision::Draft23,
+            &messages::GoAwayMessage {
+                new_session_uri: String::new(),
+                request_id: None,
+            },
+        )
+        .unwrap();
+
+        // Act
+        sender.send(&go_away).await.unwrap();
+
+        // Assert: §9.2 PROTOCOL_VIOLATION
+        assert_eq!(
+            close_code(&client, DISCONNECT_TIMEOUT).await,
+            Some(Some(0x3))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_draft23_request_stream_finished_before_its_response_fails_that_request_only() {
+        // Arrange
+        let (client, server) = draft23_sessions("draft23-first-fin").await;
+        let (request, handler) =
+            subscribe_requested(&client, &server, SubscribeOption::default()).await;
+
+        // Act
+        incoming_stream(&server, handler.request_id())
+            .sender
+            .close()
+            .await
+            .unwrap();
+        let failure = within(request).await.unwrap().unwrap_err();
+
+        // Assert: §6.4.2.2; the session still takes the next request
+        assert_eq!(failure.code(), RequestErrorCode::InternalError, "{failure}");
+        let cancelled = next_event(&server).await;
+        assert!(
+            matches!(cancelled, SessionEvent::Unsubscribe(_)),
+            "{cancelled:?}"
+        );
+        subscribed(&client, &server, SubscribeOption::default()).await;
+    }
+
+    fn raw_request_ok(
+        parameters: &[parameters::Parameter],
+        track_properties: &[KeyValuePair],
+    ) -> BytesMut {
+        let mut payload = BytesMut::new();
+        parameters::put_parameters(Revision::Draft23, &mut payload, parameters).unwrap();
+        codec::put_key_value_pairs(&mut payload, track_properties).unwrap();
+        messages::frame(Revision::Draft23, messages::REQUEST_OK, &payload).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_draft23_request_ok_holding_what_its_request_does_not_take_closes_the_session() {
+        let largest = [parameters::Parameter::LargestObject(location(1, 0))];
+        let properties = [KeyValuePair {
+            key: 0x30,
+            value: VariantType::Even(1),
+        }];
+        let cases: [(_, &[_], &[_], u32); 2] = [
+            ("PUBLISH_OK", &[], &properties, 0x301),
+            ("PUBLISH_NAMESPACE_OK", &largest, &[], 0x305),
+        ];
+        for (request, parameters, track_properties, code) in cases {
+            // Arrange
+            let (client, server) = draft23_sessions("draft23-request-ok-scope").await;
+            let publisher = client.publisher();
+            let requesting = tokio::spawn(async move {
+                match request {
+                    "PUBLISH_OK" => publisher
+                        .publish(
+                            TrackNamespace::from(["ns"]),
+                            "track".into(),
+                            PublishOption::default(),
+                        )
+                        .await
+                        .map(drop),
+                    _ => publisher
+                        .publish_namespace(TrackNamespace::from(["ns"]))
+                        .await
+                        .map(drop),
+                }
+            });
+            let request_id = match next_event(&server).await {
+                SessionEvent::Publish(handler) => handler.request_id,
+                SessionEvent::PublishNamespace(handler) => handler.request_id(),
+                event => panic!("{request}: {event:?}"),
+            };
+
+            // Act
+            incoming_stream(&server, request_id)
+                .sender
+                .send(&raw_request_ok(parameters, track_properties))
+                .await
+                .unwrap();
+
+            // Assert: §9.3
+            assert_eq!(
+                close_code(&server, DISCONNECT_TIMEOUT).await,
+                Some(Some(code)),
+                "{request}"
+            );
+            assert!(within(requesting).await.unwrap().is_err(), "{request}");
+        }
+    }
+
+    #[tokio::test]
+    async fn draft23_control_messages_close_with_the_code_their_rule_names() {
+        let subscribe = |namespace: &[u8], name: &[u8], parameters: &[u8]| {
+            let mut payload = BytesMut::new();
+            codec::put_vi64(&mut payload, 0);
+            codec::put_vi64(&mut payload, 1);
+            codec::put_vi64(&mut payload, namespace.len() as u64);
+            payload.extend_from_slice(namespace);
+            codec::put_vi64(&mut payload, name.len() as u64);
+            payload.extend_from_slice(name);
+            payload.extend_from_slice(parameters);
+            (messages::SUBSCRIBE, payload)
+        };
+        let publish = |properties: &[u8]| {
+            let mut payload = BytesMut::from(&b"\x00\x01\x02ns\x01t\x05\x00"[..]);
+            payload.extend_from_slice(properties);
+            (messages::PUBLISH, payload)
+        };
+        // Track Property 0x41 with a Length of 65536
+        let mut long_property = BytesMut::from(&[0x41u8][..]);
+        codec::put_vi64(&mut long_property, 65536);
+        for (rule, (message_type, payload), code) in [
+            (
+                "GROUP_ORDER 9, §9.19.8",
+                subscribe(b"ns", b"t", &[1, 0x22, 9]),
+                0x305,
+            ),
+            (
+                "a 5000 byte Track Namespace, §8.7",
+                subscribe(&[b'n'; 5000], b"t", &[0]),
+                0x401,
+            ),
+            (
+                "a 5000 byte Full Track Name, §8.7",
+                subscribe(b"ns", &[b't'; 5000], &[0]),
+                0x401,
+            ),
+            (
+                "a Property of 65536 bytes, §8.3",
+                publish(&long_property),
+                0x401,
+            ),
+            (
+                "DEFAULT_PUBLISHER_PRIORITY 256, §10.4",
+                publish(&[0x0E, 0x81, 0x00]),
+                0x6,
+            ),
+            (
+                "DEFAULT_PUBLISHER_GROUP_ORDER 3, §10.5",
+                publish(&[0x22, 0x03]),
+                0x6,
+            ),
+            ("DYNAMIC_GROUPS 2, §10.6", publish(&[0x30, 0x02]), 0x6),
+        ] {
+            // Arrange
+            let (client, _server) = draft23_sessions("draft23-control-close-code").await;
+
+            // Act
+            let _request = raw_draft23_request(&client, |_| {
+                messages::frame(Revision::Draft23, message_type, &payload)
+            })
+            .await;
+            let closed = close_code(&client, DISCONNECT_TIMEOUT).await;
+
+            // Assert
+            assert_eq!(closed, Some(Some(code)), "{rule}");
+        }
+    }
+
+    #[tokio::test]
+    async fn draft23_datagrams_close_with_the_code_their_rule_names() {
+        // Type Flags, Track Alias, Group ID, Object ID, Priority, then as the
+        // flags say
+        for (rule, datagram, code) in [
+            (
+                "STATUS with END_OF_GROUP, §11.2.1",
+                &[0x22u8, 5, 0, 0, 0, 0][..],
+                0x200,
+            ),
+            (
+                "PROPERTIES with a Length of 0, §11.2.1",
+                &[0x01, 5, 0, 0, 0, 0, b'x'],
+                0x201,
+            ),
+            (
+                "properties overrunning their Length, §11.1.2",
+                &[0x01, 5, 0, 0, 0, 1, 0x0C],
+                0x201,
+            ),
+            ("a datagram cut short, §12.2", &[0x00, 5, 0], 0x201),
+            (
+                "End of Group with a property, §11.2.1",
+                &[0x21, 5, 0, 0, 0, 2, 0x0C, 1, 3],
+                0x202,
+            ),
+        ] {
+            // Arrange
+            let (client, _server) = draft23_sessions("draft23-datagram-close-code").await;
+
+            // Act
+            client
+                .subscriber()
+                .session
+                .connection()
+                .transport
+                .send_datagram(BytesMut::from(datagram))
+                .unwrap();
+            let closed = close_code(&client, DISCONNECT_TIMEOUT).await;
+
+            // Assert
+            assert_eq!(closed, Some(Some(code)), "{rule}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_draft23_update_is_still_checked() {
+        // Arrange: a REQUEST_UPDATE with a relative start group, which is refused
+        let refused_update = |request_id| {
+            let mut payload = BytesMut::new();
+            codec::put_vi64(&mut payload, request_id);
+            parameters::put_parameters(
+                Revision::Draft23,
+                &mut payload,
+                &[parameters::Parameter::LocationFilter(
+                    parameters::LocationFilter::RelativeStart(2),
+                )],
+            )
+            .unwrap();
+            messages::frame(Revision::Draft23, messages::REQUEST_UPDATE, &payload).unwrap()
+        };
+        // Its own Request ID again, then one on a TRACK_STATUS stream
+        for (request, update_id, code) in [
+            (RawRequest::Subscribe, Some(0), 0x4),
+            (RawRequest::TrackStatus, None, 0x303),
+        ] {
+            let (client, server) = draft23_sessions("draft23-refused-update").await;
+            let (sender, _receiver) = raw_draft23_request(&client, |id| request.encode(id)).await;
+            let _event = next_event(&server).await;
+            let update_id = match update_id {
+                Some(used) => used,
+                None => {
+                    client
+                        .publisher()
+                        .session
+                        .connection()
+                        .control
+                        .take_request_id()
+                        .await
+                }
+            };
+
+            // Act
+            sender.send(&refused_update(update_id)).await.unwrap();
+
+            // Assert: §6.4.2.1 INVALID_REQUEST_ID, §9.5 UNEXPECTED_MESSAGE
+            assert_eq!(
+                close_code(&client, DISCONNECT_TIMEOUT).await,
+                Some(Some(code)),
+                "{request:?}"
+            );
+        }
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    enum RawRequest {
+        Subscribe,
+        TrackStatus,
+        PublishNamespace,
+        SubscribeNamespace,
+        SubscribeTracks,
+        Fetch,
+    }
+
+    impl RawRequest {
+        fn encode(self, request_id: u64) -> anyhow::Result<BytesMut> {
+            let revision = Revision::Draft23;
+            let namespaces = SubscribeNamespace {
+                request_id,
+                track_namespace_prefix: TrackNamespace::from(["ns"]),
+                authorization_token: vec![],
+                trace_context: None,
+            };
+            match self {
+                Self::Subscribe => {
+                    messages::encode_subscribe(revision, &raw_track_request(request_id))
+                }
+                Self::TrackStatus => {
+                    messages::encode_track_status(revision, &raw_track_request(request_id))
+                }
+                Self::PublishNamespace => messages::encode_publish_namespace(
+                    revision,
+                    &PublishNamespace {
+                        request_id,
+                        track_namespace: TrackNamespace::from(["ns"]),
+                        authorization_token: vec![],
+                        trace_context: None,
+                    },
+                ),
+                Self::SubscribeNamespace => {
+                    messages::encode_subscribe_namespace(revision, &namespaces)
+                }
+                Self::SubscribeTracks => {
+                    messages::encode_subscribe_tracks(revision, &namespaces, true)
+                }
+                Self::Fetch => messages::encode_fetch(
+                    revision,
+                    &FetchMessage {
+                        request_id,
+                        subscriber_priority: 128,
+                        group_order: GroupOrder::Ascending,
+                        fetch_params: FetchParams::Standalone {
+                            track_namespace: TrackNamespace::from(["ns"]),
+                            track_name: TrackName::from("track"),
+                            start_location: Location {
+                                group_id: 0,
+                                object_id: 0,
+                            },
+                            end_location: Location {
+                                group_id: 1,
+                                object_id: 0,
+                            },
+                        },
+                        authorization_tokens: vec![],
+                        fill_timeout: None,
+                        trace_context: None,
+                    },
+                ),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_draft23_requester_fin_leaves_its_request_open_until_stop_sending() {
+        use RawRequest::{
+            PublishNamespace as Announce, Subscribe as Track, SubscribeNamespace as Namespaces,
+            SubscribeTracks as Tracks, TrackStatus as Status,
+        };
+        let (fin_read, _logging) = requester_fin_read();
+        for request in [Track, Status, Announce, Namespaces, Tracks] {
+            // Arrange
+            let (client, server) = draft23_sessions("draft23-requester-fin").await;
+            let (sender, mut receiver) =
+                raw_draft23_request(&client, |id| request.encode(id)).await;
+
+            // Act: FIN, then the answer once the FIN was read
+            sender.close().await.unwrap();
+            let event = next_event(&server).await;
+            within(fin_read.notified()).await;
+            match event {
+                SessionEvent::Subscribe(handler) => {
+                    handler.ok(0, ContentExists::False).await.map(drop).unwrap();
+                }
+                SessionEvent::TrackStatus(handler) => {
+                    handler
+                        .error(RequestErrorCode::TrackDoesNotExist, "no".into())
+                        .await
+                        .unwrap();
+                }
+                SessionEvent::PublishNamespace(handler) => handler.ok().await.unwrap(),
+                SessionEvent::SubscribeNameSpace(handler) => handler.ok().await.unwrap(),
+                event => panic!("{request:?}: {event:?}"),
+            }
+            let response = within(receiver.receive()).await;
+
+            // Assert: §6.4.2.2 the FIN cancels nothing
+            assert!(matches!(response, Ok(Some(_))), "{request:?}: {response:?}");
+            if let RawRequest::TrackStatus = request {
+                continue;
+            }
+
+            // Act: §6.4.2.3 STOP_SENDING is what still cancels
+            receiver.stop(super::cancelled());
+            let ended = next_event(&server).await;
+
+            // Assert
+            assert!(
+                matches!(
+                    (request, &ended),
+                    (Track, SessionEvent::Unsubscribe(_))
+                        | (Announce, SessionEvent::PublishNamespaceDone(_))
+                        | (Namespaces | Tracks, SessionEvent::UnsubscribeNamespace(_))
+                ),
+                "{request:?}: {ended:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_draft23_publisher_fin_before_publish_done_fails_its_publish() {
+        // Arrange
+        let (client, server) = draft23_sessions("draft23-publish-early-fin").await;
+        let (sender, mut receiver) = raw_publish(&client, 4, &[]).await;
+        let SessionEvent::Publish(_handler) = next_event(&server).await else {
+            panic!("expected PUBLISH");
+        };
+
+        // Act
+        sender.close().await.unwrap();
+        let event = next_event(&server).await;
+        let ended = within(receiver.receive()).await;
+
+        // Assert: §6.4.2.2; the subscriber cancels it rather than finishing its half
+        assert!(matches!(event, SessionEvent::PublishDone(_)), "{event:?}");
+        assert!(
+            matches!(
+                ended,
+                Err(StreamReceiveError::Closed(ReadError::Reset(code))) if code == super::cancelled()
+            ),
+            "{ended:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_draft23_subscriber_fin_leaves_its_publish_open_until_stop_sending() {
+        // Arrange
+        let (client, server) = draft23_sessions("draft23-publish-subscriber-fin").await;
+        let track = published_track_between(client, server).await;
+        let request_id = track.published.request_id();
+        let subscriber_stream = incoming_stream(&track.server, request_id);
+
+        let (fin_read, _logging) = logged("subscriber finished its PUBLISH stream");
+
+        // Act: the subscriber FINs, then STOP_SENDING once the publisher read the FIN
+        subscriber_stream.sender.close().await.unwrap();
+        within(fin_read.notified()).await;
+        subscriber_stream.reader_stop.notify_one();
+        let event = next_event(&track.client).await;
+
+        // Assert: §6.4.2.2, §3.1.2; the FIN was read and ended nothing
+        assert!(matches!(event, SessionEvent::Unsubscribe(_)), "{event:?}");
+    }
+
+    #[tokio::test]
+    async fn a_draft23_publisher_fin_without_publish_done_fails_the_subscription_with_a_reset() {
+        // Arrange
+        let (client, server) = draft23_sessions("draft23-subscribe-early-fin").await;
+        let (request, handler) =
+            subscribe_requested(&client, &server, SubscribeOption::default()).await;
+        let request_id = handler.request_id();
+        handler.ok(0, ContentExists::False).await.unwrap();
+        let _subscription = request.await.unwrap().unwrap();
+
+        // Act
+        incoming_stream(&server, request_id)
+            .sender
+            .close()
+            .await
+            .unwrap();
+        let failed = next_event(&client).await;
+        let cancelled = next_event(&server).await;
+
+        // Assert: the server reads a reset, as a FIN would cancel nothing
+        assert!(matches!(failed, SessionEvent::PublishDone(_)), "{failed:?}");
+        assert!(
+            matches!(cancelled, SessionEvent::Unsubscribe(_)),
+            "{cancelled:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn draft23_ending_a_namespace_already_accepted_resets_its_stream() {
+        // Arrange
+        let (client, server) = draft23_sessions("draft23-namespace-cancel").await;
+        let (_sender, mut receiver) =
+            raw_draft23_request(&client, |id| RawRequest::PublishNamespace.encode(id)).await;
+        let SessionEvent::PublishNamespace(handler) = next_event(&server).await else {
+            panic!("expected PUBLISH_NAMESPACE");
+        };
+        handler.ok().await.unwrap();
+        let accepted = within(receiver.receive()).await;
+
+        // Act
+        server
+            .publisher()
+            .publish_namespace_cancel(
+                TrackNamespace::from(["ns"]),
+                RequestErrorCode::Unauthorized,
+                "no longer".to_string(),
+            )
+            .await
+            .unwrap();
+        let ended = within(receiver.receive()).await;
+
+        // Assert: §6.4.2.3
+        assert!(
+            matches!(accepted, Ok(Some(messages::Message::RequestOk(_)))),
+            "{accepted:?}"
+        );
+        assert!(
+            matches!(ended, Err(StreamReceiveError::Closed(ReadError::Reset(_)))),
+            "{ended:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn draft23_each_request_this_side_ends_reaches_the_peer() {
+        // Arrange
+        let (client, server) = draft23_sessions("draft23-local-ends").await;
+        let namespace = TrackNamespace::from(["ns"]);
+
+        // Act / Assert: SUBSCRIBE, dropped before its response
+        let (request, _handler) =
+            subscribe_requested(&client, &server, SubscribeOption::default()).await;
+        request.abort();
+        let dropped = next_event(&server).await;
+        assert!(
+            matches!(dropped, SessionEvent::Unsubscribe(_)),
+            "{dropped:?}"
+        );
+
+        // Act / Assert: SUBSCRIBE, unsubscribed
+        let subscription = subscribed(&client, &server, SubscribeOption::default()).await;
+        within(client.subscriber().unsubscribe(&subscription))
+            .await
+            .unwrap();
+        let unsubscribed = next_event(&server).await;
+        assert!(
+            matches!(unsubscribed, SessionEvent::Unsubscribe(_)),
+            "{unsubscribed:?}"
+        );
+
+        // Act / Assert: PUBLISH_NAMESPACE, withdrawn
+        let publisher = client.publisher();
+        within(async {
+            tokio::join!(
+                publisher.publish_namespace(namespace.clone()),
+                accept_namespace(&server)
+            )
+        })
+        .await
+        .0
+        .unwrap();
+        within(client.publisher().publish_namespace_done(namespace.clone()))
+            .await
+            .unwrap();
+        let withdrawn = next_event(&server).await;
+        assert!(
+            matches!(withdrawn, SessionEvent::PublishNamespaceDone(_)),
+            "{withdrawn:?}"
+        );
+
+        // Act / Assert: SUBSCRIBE_NAMESPACE and SUBSCRIBE_TRACKS, unsubscribed
+        for interest in [NamespaceInterest::Namespaces, NamespaceInterest::Tracks] {
+            within(subscribe_namespace_accepted(
+                &client,
+                &server,
+                &["ns"],
+                interest,
+            ))
+            .await;
+            within(client.subscriber().unsubscribe_namespace(namespace.clone()))
+                .await
+                .unwrap();
+            let ended = next_event(&server).await;
+            assert!(
+                matches!(ended, SessionEvent::UnsubscribeNamespace(_)),
+                "{ended:?}"
+            );
+        }
+
+        // Act / Assert: FETCH, its receiver dropped
+        let (_subscriber, receiver, _handler, _sender) =
+            fetch_with_open_response(&client, &server).await;
+        drop(receiver);
+        let cancelled = next_event(&server).await;
+        assert!(
+            matches!(cancelled, SessionEvent::FetchCancel(_)),
+            "{cancelled:?}"
+        );
+
+        // Act / Assert: PUBLISH, unsubscribed by its subscriber
+        let track = published_track_between(client, server).await;
+        within(track.server.subscriber().unsubscribe(&track.accepted))
+            .await
+            .unwrap();
+        let ended = next_event(&track.client).await;
+        assert!(matches!(ended, SessionEvent::Unsubscribe(_)), "{ended:?}");
+    }
+
+    #[tokio::test]
+    async fn a_draft23_subscribe_waiting_behind_its_predecessor_outlives_its_fin() {
+        // Arrange: a second SUBSCRIBE of the track, finished while it waits
+        let (client, server) = draft23_sessions("draft23-waiting-subscribe-fin").await;
+        let (_first, mut first_receiver) =
+            raw_draft23_request(&client, |id| RawRequest::Subscribe.encode(id)).await;
+        let SessionEvent::Subscribe(_handler) = next_event(&server).await else {
+            panic!("expected SUBSCRIBE");
+        };
+        let (second, mut second_receiver) =
+            raw_draft23_request(&client, |id| RawRequest::Subscribe.encode(id)).await;
+        second.close().await.unwrap();
+
+        // Act: the first is cancelled, which admits the second
+        first_receiver.stop(super::cancelled());
+        _first.reset(super::cancelled()).await.unwrap();
+        let ended = next_event(&server).await;
+        let SessionEvent::Subscribe(handler) = next_event(&server).await else {
+            panic!("expected the waiting SUBSCRIBE; the first ended with {ended:?}");
+        };
+        handler.ok(0, ContentExists::False).await.unwrap();
+        let response = within(second_receiver.receive()).await;
+
+        // Assert
+        assert!(
+            matches!(response, Ok(Some(messages::Message::SubscribeOk(_)))),
+            "{response:?}"
+        );
+    }
+
     struct LoggedMessage {
         message: &'static str,
         seen: Arc<tokio::sync::Notify>,
@@ -2122,18 +3146,24 @@ mod tests {
         }
     }
 
-    fn requester_fin_read() -> (Arc<tokio::sync::Notify>, tracing::subscriber::DefaultGuard) {
-        let fin_read = Arc::new(tokio::sync::Notify::new());
+    fn logged(
+        message: &'static str,
+    ) -> (Arc<tokio::sync::Notify>, tracing::subscriber::DefaultGuard) {
+        let seen = Arc::new(tokio::sync::Notify::new());
         let logging = crate::modules::test_support::set_default_subscriber(
             tracing_subscriber::layer::SubscriberExt::with(
                 tracing_subscriber::registry(),
                 LoggedMessage {
-                    message: "FETCH requester finished its request stream",
-                    seen: fin_read.clone(),
+                    message,
+                    seen: seen.clone(),
                 },
             ),
         );
-        (fin_read, logging)
+        (seen, logging)
+    }
+
+    fn requester_fin_read() -> (Arc<tokio::sync::Notify>, tracing::subscriber::DefaultGuard) {
+        logged("requester finished its request stream")
     }
 
     #[tokio::test]
@@ -4109,6 +5139,72 @@ mod tests {
         assert_eq!(close.code, Some(0x3), "{close:?}");
     }
 
+    #[tokio::test]
+    async fn a_draft23_redirect_naming_a_track_for_a_subscribe_tracks_closes_the_session() {
+        // Arrange
+        let (client, server) = draft23_sessions("draft23-redirect-tracks-track").await;
+        let (_request, handlers) =
+            namespace_requests(&client, &server, NamespaceInterest::Tracks, 1).await;
+        let redirect = Redirect {
+            track_name: TrackName::from("track"),
+            ..Redirect::default()
+        };
+
+        // Act
+        incoming_stream(&server, handlers[0].request_id())
+            .sender
+            .send(&messages::encode_redirect(Revision::Draft23, &redirect, "").unwrap())
+            .await
+            .unwrap();
+        let closed = close_code(&server, DISCONNECT_TIMEOUT).await;
+
+        // Assert: §9.4.2.1 INVALID_FIELD
+        assert_eq!(closed, Some(Some(0x301)));
+    }
+
+    #[tokio::test]
+    async fn a_draft23_update_with_a_parameter_its_request_does_not_take_closes_the_session() {
+        for (rule, request, parameter) in [
+            (
+                "PAUSED for a PUBLISH_NAMESPACE",
+                RawRequest::PublishNamespace,
+                parameters::Parameter::Forward(true),
+            ),
+            (
+                "PAUSED for a FETCH",
+                RawRequest::Fetch,
+                parameters::Parameter::Forward(true),
+            ),
+            (
+                "TRACK_NAMESPACE_PREFIX for a subscription",
+                RawRequest::Subscribe,
+                parameters::Parameter::TrackNamespacePrefix(TrackNamespace::from(["ns"])),
+            ),
+        ] {
+            // Arrange
+            let (client, server) = draft23_sessions("draft23-update-parameters").await;
+            let (sender, _receiver) = raw_draft23_request(&client, |id| request.encode(id)).await;
+            let _event = next_event(&server).await;
+            let mut payload = BytesMut::new();
+            let connection = client.publisher().session.connection();
+            codec::put_vi64(&mut payload, connection.control.take_request_id().await);
+            parameters::put_parameters(Revision::Draft23, &mut payload, &[parameter]).unwrap();
+
+            // Act
+            sender
+                .send(
+                    &messages::frame(Revision::Draft23, messages::REQUEST_UPDATE, &payload)
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let closed = close_code(&client, DISCONNECT_TIMEOUT).await;
+
+            // Assert: §9.19.1 INVALID_PARAMETER
+            assert_eq!(closed, Some(Some(0x305)), "{rule}");
+        }
+    }
+
     fn default_priority_property(priority: u64) -> KeyValuePair {
         KeyValuePair {
             key: 0x0E,
@@ -4158,6 +5254,7 @@ mod tests {
         track_properties: &[KeyValuePair],
     ) -> (StreamSender, MessageReceiver) {
         let connection = publisher.publisher().session.connection();
+        let revision = ControlChannel::of(&connection).revision();
         let (send_stream, receive_stream) = connection.transport.open_bi().await.unwrap();
         let mut payload = BytesMut::new();
         codec::put_vi64(&mut payload, connection.control.take_request_id().await);
@@ -4168,16 +5265,16 @@ mod tests {
         )
         .unwrap();
         codec::put_vi64(&mut payload, track_alias);
-        parameters::put_parameters(Revision::Draft18, &mut payload, &[]).unwrap();
+        parameters::put_parameters(revision, &mut payload, &[]).unwrap();
         codec::put_key_value_pairs(&mut payload, track_properties).unwrap();
         let sender = StreamSender::new(send_stream);
         sender
-            .send(&messages::frame(Revision::Draft18, messages::PUBLISH, &payload).unwrap())
+            .send(&messages::frame(revision, messages::PUBLISH, &payload).unwrap())
             .await
             .unwrap();
         (
             sender,
-            MessageReceiver::new(receive_stream, MessageDecoder(Revision::Draft18)),
+            MessageReceiver::new(receive_stream, MessageDecoder(revision)),
         )
     }
 
@@ -4408,6 +5505,45 @@ mod tests {
         assert_eq!(error.code, RequestErrorCode::UnsupportedExtension);
     }
 
+    fn greased_mandatory_range_property() -> [KeyValuePair; 1] {
+        [KeyValuePair {
+            key: 0x401D,
+            value: VariantType::Odd(Bytes::from_static(b"grease")),
+        }]
+    }
+
+    #[tokio::test]
+    async fn a_draft18_publish_with_a_greased_mandatory_track_property_is_refused() {
+        // Arrange
+        let (client, _server) =
+            spawn_connected_draft18_sessions("draft18-greased-mandatory-publish", "moqt").await;
+
+        // Act
+        let (_sender, mut receiver) =
+            raw_publish(&client, 6, &greased_mandatory_range_property()).await;
+        let response = within(receiver.receive()).await.unwrap();
+
+        // Assert: draft-18 exempts no value in the Mandatory range
+        let Some(messages::Message::RequestError(error)) = response else {
+            panic!("expected REQUEST_ERROR, got {response:?}");
+        };
+        assert_eq!(error.code, RequestErrorCode::UnsupportedExtension);
+    }
+
+    #[tokio::test]
+    async fn a_draft23_publish_with_a_greased_mandatory_track_property_is_accepted() {
+        // Arrange
+        let (client, server) = draft23_sessions("draft23-greased-mandatory-publish").await;
+
+        // Act
+        let (_sender, _receiver) =
+            raw_publish(&client, 6, &greased_mandatory_range_property()).await;
+
+        // Assert: draft-23 §3.7, a grease value is not a Mandatory Track Property
+        let event = next_event(&server).await;
+        assert!(matches!(event, SessionEvent::Publish(_)), "{event:?}");
+    }
+
     #[tokio::test]
     async fn a_publish_with_malformed_immutable_properties_is_refused_before_the_application() {
         // Arrange: Immutable Properties holding Type 0x04 without its value
@@ -4603,7 +5739,7 @@ mod tests {
         messages::frame(Revision::Draft18, messages::REQUEST_UPDATE, &payload).unwrap()
     }
 
-    fn raw_request_ok(
+    fn raw_draft18_request_ok(
         parameters: &[parameters::Parameter],
         track_properties: &[KeyValuePair],
     ) -> BytesMut {
@@ -4682,7 +5818,7 @@ mod tests {
             key: 0x30,
             value: VariantType::Even(1),
         }];
-        let request_ok = raw_request_ok(&[], &properties);
+        let request_ok = raw_draft18_request_ok(&[], &properties);
         for answering in [
             "PUBLISH_OK",
             "PUBLISH_NAMESPACE_OK",
@@ -4713,7 +5849,7 @@ mod tests {
             ("REQUEST_UPDATE_OK", &priority),
             ("REQUEST_UPDATE_OK on a PUBLISH", &forward),
         ] {
-            let request_ok = raw_request_ok(std::slice::from_ref(parameter), &[]);
+            let request_ok = raw_draft18_request_ok(std::slice::from_ref(parameter), &[]);
 
             // Act
             let code = close_code_over_request_ok(answering, &request_ok, DISCONNECT_TIMEOUT).await;
@@ -4735,7 +5871,7 @@ mod tests {
             ("REQUEST_UPDATE_OK", &expires),
             ("REQUEST_UPDATE_OK on a PUBLISH", &largest),
         ] {
-            let request_ok = raw_request_ok(std::slice::from_ref(parameter), &[]);
+            let request_ok = raw_draft18_request_ok(std::slice::from_ref(parameter), &[]);
 
             // Act
             let code =
@@ -6537,6 +7673,54 @@ mod tests {
             panic!("expected REQUEST_ERROR, got {answer:?}");
         };
         assert_eq!(error.code, RequestErrorCode::NotSupported);
+        assert!(end.is_none(), "{end:?}");
+    }
+
+    #[tokio::test]
+    async fn a_refused_draft23_namespace_prefix_update_is_answered_before_the_stream_ends() {
+        // Arrange
+        let (client, server) = draft23_sessions("draft23-namespace-update-refused").await;
+        let (sender, mut receiver) = raw_draft23_request(&client, |request_id| {
+            let request =
+                SubscribeNamespace::new(request_id, TrackNamespace::from(["live"]), vec![]);
+            messages::encode_subscribe_namespace(Revision::Draft23, &request)
+        })
+        .await;
+        let SessionEvent::SubscribeNameSpace(handler) = next_event(&server).await else {
+            panic!("expected SUBSCRIBE_NAMESPACE");
+        };
+        handler.ok().await.unwrap();
+        within(receiver.receive()).await.unwrap();
+        let connection = client.publisher().session.connection();
+        let mut payload = BytesMut::new();
+        codec::put_vi64(&mut payload, connection.control.take_request_id().await);
+        parameters::put_parameters(
+            Revision::Draft23,
+            &mut payload,
+            &[parameters::Parameter::TrackNamespacePrefix(
+                TrackNamespace::from(["live", "room"]),
+            )],
+        )
+        .unwrap();
+        let update =
+            messages::frame(Revision::Draft23, messages::REQUEST_UPDATE, &payload).unwrap();
+
+        // Act
+        sender.send(&update).await.unwrap();
+        let SessionEvent::SubscribeNamespaceUpdate(handler) = next_event(&server).await else {
+            panic!("expected SubscribeNamespaceUpdate");
+        };
+        handler
+            .error(RequestErrorCode::Unauthorized, "refused".to_string())
+            .await;
+        let answer = within(receiver.receive()).await.unwrap();
+        let end = within(receiver.receive()).await.unwrap();
+
+        // Assert: §9.5, REQUEST_ERROR and then FIN
+        let Some(messages::Message::RequestError(error)) = answer else {
+            panic!("expected REQUEST_ERROR, got {answer:?}");
+        };
+        assert_eq!(error.code, RequestErrorCode::Unauthorized);
         assert!(end.is_none(), "{end:?}");
     }
 

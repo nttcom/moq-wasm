@@ -99,7 +99,7 @@ async function throwIfSessionLost(session: MoqSession, closedByCaller: () => boo
   throw new SessionClosedError(closeInfo)
 }
 
-export type MoqVersion = 'draft-14' | 'draft-18'
+export type MoqVersion = 'draft-14' | 'draft-18' | 'draft-23'
 
 export type TransportStats = {
   readonly sentBytes: number
@@ -113,6 +113,7 @@ export type MoqConnectOptions = {
   /// reconnecting.
   token?: string | (() => Promise<string>)
   /// The drafts offered to the relay, most preferred first; draft-18, then draft-14, when omitted.
+  /// draft-23 is offered only when listed.
   versions?: MoqVersion[]
 }
 

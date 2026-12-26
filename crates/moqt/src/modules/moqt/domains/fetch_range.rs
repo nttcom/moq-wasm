@@ -1,6 +1,6 @@
 use thiserror::Error;
 
-use crate::{RequestErrorCode, object::Location, subscribe::FilterType};
+use crate::{RequestErrorCode, Version, object::Location, subscribe::FilterType};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[non_exhaustive]
@@ -13,12 +13,20 @@ pub enum FetchRangeError {
     StartAfterLargest,
 }
 
-/// Whether draft-18 can mark an unknown range that ends at `last` when `prior`
-/// is the location a FETCH response wrote before it. A marker after the first
-/// item always names a later group (§11.4.4.2), so a range ending in the group
-/// of `prior` has none.
-pub fn can_mark_unknown_range(prior: Option<Location>, last: Location) -> bool {
-    prior.is_none_or(|prior| prior.group_id != last.group_id)
+/// Whether a FETCH response can mark a range that ends at `last` when `prior`
+/// is the location it wrote before it. A draft-18 marker after the first item
+/// always names a later group (§11.4.4.2), so a range ending in the group of
+/// `prior` has none; draft-23 also names a later Object of that group
+/// (§11.4.2.1). draft-14 has no marker.
+pub fn can_mark_unknown_range(version: Version, prior: Option<Location>, last: Location) -> bool {
+    let later_group = |prior: Location| prior.group_id != last.group_id;
+    match version {
+        Version::Draft14 => false,
+        Version::Draft18 => prior.is_none_or(later_group),
+        Version::Draft23 => {
+            prior.is_none_or(|prior| later_group(prior) || prior.object_id < last.object_id)
+        }
+    }
 }
 
 /// The End Location a FETCH_OK answers to a Standalone FETCH for
@@ -126,7 +134,7 @@ pub fn resolve_joining_fetch(
     Ok((start, largest.end_after()))
 }
 
-fn response_end_location(requested_end: Location, largest: Location) -> Location {
+pub(crate) fn response_end_location(requested_end: Location, largest: Location) -> Location {
     if last_object(requested_end) > largest {
         largest.end_after()
     } else {
@@ -134,7 +142,7 @@ fn response_end_location(requested_end: Location, largest: Location) -> Location
     }
 }
 
-fn last_object(end: Location) -> Location {
+pub(crate) fn last_object(end: Location) -> Location {
     Location {
         group_id: end.group_id,
         object_id: end.object_id.wrapping_sub(1),

@@ -6,8 +6,8 @@ use tokio_util::codec::Decoder;
 use super::{
     Revision,
     codec::{
-        DecodeError, get_declared_length, get_key_value_pairs, get_length_prefixed, get_u8,
-        get_vi64, put_key_value_pairs, put_vi64,
+        CloseCode, DecodeError, get_declared_length, get_key_value_pairs, get_length_prefixed,
+        get_u8, get_vi64, put_key_value_pairs, put_vi64,
     },
     messages::DEFAULT_PUBLISHER_PRIORITY,
 };
@@ -27,6 +27,7 @@ use crate::modules::moqt::{
         },
         stream::{
             fetch_data_receiver::{Fetch, FetchDataReceiver},
+            fetch_data_sender::RangeStatus,
             stream_data_receiver::{StreamDataReceiver, SubgroupPart},
             stream_receiver::{StreamReceiveError, StreamReceiver},
         },
@@ -45,9 +46,10 @@ const PADDING_DATAGRAM: u64 = 0x132B_3E29;
 fn get_properties(buf: &mut impl Buf) -> Result<ExtensionHeaders, DecodeError> {
     let mut bytes = get_length_prefixed(buf)?;
     let pairs = get_key_value_pairs(&mut bytes).map_err(|error| match error {
-        DecodeError::NeedMoreData => {
-            DecodeError::protocol_violation("object properties overrun their length")
-        }
+        DecodeError::NeedMoreData => DecodeError::violation(
+            CloseCode::MalformedObject,
+            "object properties overrun their length",
+        ),
         violation => violation,
     })?;
     Ok(ExtensionHeaders::new(pairs))
@@ -78,7 +80,8 @@ fn status_with_properties(
     properties: &ExtensionHeaders,
 ) -> Result<ObjectStatus, DecodeError> {
     if code != 0x0 && !properties.key_value_pairs.is_empty() {
-        return Err(DecodeError::protocol_violation(
+        return Err(DecodeError::violation(
+            CloseCode::InvalidObjectStatus,
             "properties on an object that is not Normal",
         ));
     }
@@ -123,7 +126,12 @@ fn get_subgroup_header(
         0b00 => Some(0),
         0b01 => None,
         0b10 => Some(get_vi64(buf)?),
-        _ => return Err(DecodeError::protocol_violation("reserved subgroup id mode")),
+        _ => {
+            return Err(DecodeError::violation(
+                CloseCode::InvalidStreamHeader,
+                "reserved subgroup id mode",
+            ));
+        }
     };
     let publisher_priority = if stream_type & SUBGROUP_DEFAULT_PRIORITY == 0 {
         Some(get_u8(buf)?)
@@ -177,6 +185,11 @@ const FETCH_PROPERTIES: u64 = 0x20;
 const FETCH_DATAGRAM: u64 = 0x40;
 const END_OF_NON_EXISTENT_RANGE: u64 = 0x8C;
 const END_OF_UNKNOWN_RANGE: u64 = 0x10C;
+// draft-23 §11.4.1 only.
+const END_OF_TIMED_OUT_RANGE: u64 = 0x20C;
+const END_OF_GONE_RANGE: u64 = 0x40C;
+const END_OF_GROUP_INDICATOR: u64 = 0x80;
+const END_OF_TRACK_INDICATOR: u64 = 0x81;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum FetchField {
@@ -190,24 +203,43 @@ pub(crate) enum FetchField {
         payload: Bytes,
     },
     EndOfRange {
-        unknown: bool,
+        /// `None` for a range of objects that do not exist.
+        status: Option<RangeStatus>,
         group_id_delta: u64,
         object_id_delta: u64,
     },
+    /// draft-23 End of Group and End of Track: the prior Object is the last
+    /// one of its Group.
+    EndOfGroup,
 }
 
-fn get_fetch_field(buf: &mut impl Buf) -> Result<FetchField, DecodeError> {
+fn get_fetch_field(revision: Revision, buf: &mut impl Buf) -> Result<FetchField, DecodeError> {
     let flags = get_vi64(buf)?;
     match flags {
+        END_OF_TIMED_OUT_RANGE | END_OF_GONE_RANGE if revision == Revision::Draft23 => {
+            return Ok(FetchField::EndOfRange {
+                status: Some(if flags == END_OF_GONE_RANGE {
+                    RangeStatus::Gone
+                } else {
+                    RangeStatus::TimedOut
+                }),
+                group_id_delta: get_vi64(buf)?,
+                object_id_delta: get_vi64(buf)?,
+            });
+        }
+        END_OF_GROUP_INDICATOR | END_OF_TRACK_INDICATOR if revision == Revision::Draft23 => {
+            return Ok(FetchField::EndOfGroup);
+        }
         END_OF_NON_EXISTENT_RANGE | END_OF_UNKNOWN_RANGE => {
             return Ok(FetchField::EndOfRange {
-                unknown: flags == END_OF_UNKNOWN_RANGE,
+                status: (flags == END_OF_UNKNOWN_RANGE).then_some(RangeStatus::Unknown),
                 group_id_delta: get_vi64(buf)?,
                 object_id_delta: get_vi64(buf)?,
             });
         }
         flags if flags >= 0x80 => {
-            return Err(DecodeError::protocol_violation(
+            return Err(DecodeError::violation(
+                CloseCode::MalformedObject,
                 "unknown serialization flags",
             ));
         }
@@ -315,8 +347,8 @@ impl SubgroupDecoder {
     }
 }
 
-/// Whether a unidirectional stream of `stream_type` carries Objects (§3.4),
-/// as opposed to control messages.
+/// Whether a unidirectional stream of `stream_type` carries Objects (draft-18
+/// §3.4), as opposed to control messages.
 pub(super) fn is_data_stream_type(stream_type: u64) -> bool {
     is_subgroup_type(stream_type) || matches!(stream_type, FETCH_HEADER | PADDING_STREAM)
 }
@@ -348,7 +380,8 @@ impl StreamDecoder {
                     return Ok(StreamFrame::FetchHeader { request_id });
                 }
                 if !is_subgroup_type(stream_type) {
-                    return Err(DecodeError::protocol_violation(
+                    return Err(DecodeError::violation(
+                        CloseCode::InvalidStreamHeader,
                         "unknown unidirectional stream type",
                     ));
                 }
@@ -360,9 +393,10 @@ impl StreamDecoder {
                 Ok(StreamFrame::SubgroupHeader(header))
             }
             DecoderState::Subgroup(_) => unreachable!("decode reads subgroup objects itself"),
-            DecoderState::Fetch => Ok(StreamFrame::FetchField(match self.revision {
-                Revision::Draft18 => get_fetch_field(buf)?,
-            })),
+            DecoderState::Fetch => Ok(StreamFrame::FetchField(get_fetch_field(
+                self.revision,
+                buf,
+            )?)),
         }
     }
 }
@@ -395,7 +429,11 @@ impl Decoder for StreamDecoder {
             {
                 Ok(None)
             }
-            None => Err(std::io::Error::other("bytes remaining on stream")),
+            None => Err(DecodeError::violation(
+                CloseCode::TruncatedObject,
+                "bytes remaining on stream",
+            )
+            .into()),
         }
     }
 }
@@ -432,14 +470,16 @@ impl SubgroupState {
     }
 
     pub(crate) fn object(&mut self, field: SubgroupObjectField) -> Result<Object, DecodeError> {
-        let object_id = object_id_from_delta(field.object_id_delta, self.prev_object_id)
-            .ok_or(DecodeError::protocol_violation("object id overflows"))?;
+        let object_id = object_id_from_delta(field.object_id_delta, self.prev_object_id).ok_or(
+            DecodeError::violation(CloseCode::DeltaEncodingOverflow, "object id overflows"),
+        )?;
         self.prev_object_id = Some(object_id);
         let subgroup_id = *self.header.subgroup_id.get_or_insert(object_id);
         let status = match field.status {
             Some(code) => status_with_properties(code, &field.properties)?,
             None => ObjectStatus::Normal,
         };
+
         Ok(Object {
             location: Location {
                 group_id: self.header.group_id,
@@ -490,12 +530,14 @@ impl FetchState {
                     group_id,
                     object_id,
                 }),
-                _ => Err(DecodeError::protocol_violation(
+                _ => Err(DecodeError::violation(
+                    CloseCode::MalformedObject,
                     "first fetch object refers to a prior object",
                 )),
             };
         };
-        let overflow = || DecodeError::protocol_violation("fetch location overflows");
+        let overflow =
+            || DecodeError::violation(CloseCode::DeltaEncodingOverflow, "fetch location overflows");
         let group_id = match group_id_delta {
             Some(delta) => {
                 let step = delta.checked_add(1).ok_or_else(overflow)?;
@@ -509,7 +551,12 @@ impl FetchState {
         };
         let object_id = match (group_id_delta, object_id_delta) {
             (Some(_), Some(object_id)) => Some(object_id),
-            (None, Some(delta)) => prior.object_id.checked_add(delta),
+            (None, Some(delta)) => match self.revision {
+                Revision::Draft18 => prior.object_id.checked_add(delta),
+                Revision::Draft23 => delta
+                    .checked_add(2)
+                    .and_then(|step| prior.object_id.checked_add(step)),
+            },
             (_, None) => prior.object_id.checked_add(1),
         }
         .ok_or_else(overflow)?;
@@ -519,16 +566,56 @@ impl FetchState {
         })
     }
 
+    /// The Location an End of Range indicator names. draft-23 delta encodes
+    /// it apart from the Objects: a Group ID Delta of 0 stays in the Group.
+    fn resolve_range_end(
+        &self,
+        group_id_delta: u64,
+        object_id_delta: u64,
+    ) -> Result<Location, DecodeError> {
+        let (Revision::Draft23, Some(prior)) = (self.revision, self.location) else {
+            return self.resolve_location(Some(group_id_delta), Some(object_id_delta));
+        };
+        let overflow =
+            || DecodeError::violation(CloseCode::DeltaEncodingOverflow, "fetch location overflows");
+        let group_id = match self.group_order {
+            GroupOrder::Descending => prior.group_id.checked_sub(group_id_delta),
+            _ => prior.group_id.checked_add(group_id_delta),
+        }
+        .ok_or_else(overflow)?;
+        let object_id = match group_id_delta {
+            0 => object_id_delta
+                .checked_add(1)
+                .and_then(|step| prior.object_id.checked_add(step))
+                .ok_or_else(overflow)?,
+            _ => object_id_delta,
+        };
+        Ok(Location {
+            group_id,
+            object_id,
+        })
+    }
+
     pub(crate) fn object(&mut self, field: FetchField) -> Result<Option<Fetch>, DecodeError> {
         match field {
+            FetchField::EndOfGroup => {
+                let Some(location) = &mut self.location else {
+                    return Err(DecodeError::violation(
+                        CloseCode::MalformedObject,
+                        "End of Group before any fetch object",
+                    ));
+                };
+                location.object_id = u64::MAX;
+                Ok(None)
+            }
             FetchField::EndOfRange {
-                unknown,
+                status,
                 group_id_delta,
                 object_id_delta,
             } => {
-                let last = self.resolve_location(Some(group_id_delta), Some(object_id_delta))?;
+                let last = self.resolve_range_end(group_id_delta, object_id_delta)?;
                 self.location = Some(last);
-                Ok(unknown.then_some(Fetch::UnknownRange { last }))
+                Ok(status.map(|status| Fetch::UnknownRange { last, status }))
             }
             FetchField::Object {
                 flags,
@@ -542,7 +629,10 @@ impl FetchState {
                 let location = self.resolve_location(group_id_delta, object_id_delta)?;
                 let prior = self.object;
                 let needs_prior = || {
-                    DecodeError::protocol_violation("fetch object refers to a missing prior object")
+                    DecodeError::violation(
+                        CloseCode::MalformedObject,
+                        "fetch object refers to a missing prior object",
+                    )
                 };
                 let forwarding = if flags & FETCH_DATAGRAM != 0 {
                     ForwardingPreference::Datagram
@@ -557,7 +647,10 @@ impl FetchState {
                         0x01 => prior_subgroup()?,
                         0x02 => prior_subgroup()?
                             .checked_add(1)
-                            .ok_or(DecodeError::protocol_violation("subgroup id overflows"))?,
+                            .ok_or(DecodeError::violation(
+                                CloseCode::DeltaEncodingOverflow,
+                                "subgroup id overflows",
+                            ))?,
                         _ => subgroup_id.expect("the decoder reads the field for mode 0x03"),
                     };
                     ForwardingPreference::Subgroup { subgroup_id }
@@ -595,6 +688,7 @@ type UniStreamReceiver = StreamReceiver<{ 64 * 1024 }, StreamDecoder>;
 struct DataStream {
     frames: UniStreamReceiver,
     connection: Weak<Connection>,
+    revision: Revision,
     /// The one of the two its header names, for the log.
     track_alias: Option<u64>,
     request_id: Option<u64>,
@@ -603,34 +697,60 @@ struct DataStream {
 impl DataStream {
     async fn receive(&mut self) -> Result<Option<StreamFrame>, StreamReceiveError> {
         let frame = self.frames.receive().await;
-        if let Err(StreamReceiveError::Decode(reason)) = &frame
-            && let Some(code) = self.frames.violation_code()
-        {
-            self.close_session(code, reason);
+        if let Err(StreamReceiveError::Decode(reason)) = &frame {
+            let close_code = self.frames.close_code();
+            match (self.revision, self.frames.violation_code()) {
+                (Revision::Draft18, Some(code)) => self.close_session(code, close_code, reason),
+                (Revision::Draft18, None) => {}
+                // §11.3 only says SHOULD for a FIN inside an Object
+                (Revision::Draft23, _)
+                    if self.frames.over_local_limit()
+                        || close_code == Some(CloseCode::TruncatedObject) => {}
+                (Revision::Draft23, code) => self.close_session(
+                    code.unwrap_or(TerminationErrorCode::ProtocolViolation),
+                    close_code,
+                    reason,
+                ),
+            }
         }
         frame
     }
 
-    /// A rule broken by an Object that decoded.
+    /// A rule broken by an Object that decoded. An unknown Object Status is
+    /// only a SHOULD on draft-18 (§11.2.1.1).
     fn violation(&self, error: DecodeError) -> StreamReceiveError {
-        if let DecodeError::Violation { code, reason } = &error {
-            self.close_session(*code, reason);
+        let reason = error.to_string();
+        match (&error, self.revision) {
+            (DecodeError::Violation { code, .. }, _) => {
+                self.close_session(*code, error.close_code(), &reason)
+            }
+            (_, Revision::Draft23) => self.close_session(
+                TerminationErrorCode::ProtocolViolation,
+                error.close_code(),
+                &reason,
+            ),
+            _ => {}
         }
-        StreamReceiveError::ProtocolViolation(error.to_string())
+        StreamReceiveError::ProtocolViolation(reason)
     }
 
-    /// The rules are those of draft-18 §1.4.3, §11.2.1.2, §11.4.2 and §11.4.4.
-    /// A FIN inside an Object (§11.4, SHOULD) and a length over the local limit
-    /// name no code.
-    fn close_session(&self, code: TerminationErrorCode, reason: &str) {
+    /// The rules are those of draft-18 §1.4.3, §11.2.1.2, §11.4.2 and §11.4.4,
+    /// and draft-23 §8.3 and §11. A FIN inside an Object and a length over the
+    /// local limit close nothing.
+    fn close_session(
+        &self,
+        code: TerminationErrorCode,
+        close_code: Option<CloseCode>,
+        reason: &str,
+    ) {
         if let Some(connection) = self.connection.upgrade() {
             tracing::error!(
                 track_alias = self.track_alias,
                 request_id = self.request_id,
                 error_reason = reason,
-                "Protocol violation on a draft-18 data stream; closing session"
+                "Protocol violation on a data stream; closing session"
             );
-            connection.close_with_error(code, reason);
+            connection.close_for_violation(close_code, code, reason);
         }
     }
 }
@@ -645,6 +765,7 @@ pub(crate) async fn accept_uni_stream(
     let stream = DataStream {
         frames,
         connection,
+        revision,
         track_alias: None,
         request_id: None,
     };
@@ -914,15 +1035,32 @@ pub(crate) fn decode_datagram(
     revision: Revision,
     data: &mut impl Buf,
 ) -> Result<Option<(u64, IncomingDatagram)>, DecodeError> {
+    get_datagram(revision, data).map_err(|error| match error {
+        // A datagram arrives whole.
+        DecodeError::NeedMoreData => {
+            DecodeError::violation(CloseCode::MalformedObject, "datagram is cut short")
+        }
+        violation => violation,
+    })
+}
+
+fn get_datagram(
+    revision: Revision,
+    data: &mut impl Buf,
+) -> Result<Option<(u64, IncomingDatagram)>, DecodeError> {
     let datagram_type = get_vi64(data)?;
     if datagram_type == PADDING_DATAGRAM {
         return Ok(None);
     }
     if datagram_type & !0x2F != 0 {
-        return Err(DecodeError::protocol_violation("unknown datagram type"));
+        return Err(DecodeError::violation(
+            CloseCode::InvalidStreamHeader,
+            "unknown datagram type",
+        ));
     }
     if datagram_type & DATAGRAM_STATUS != 0 && datagram_type & DATAGRAM_END_OF_GROUP != 0 {
-        return Err(DecodeError::protocol_violation(
+        return Err(DecodeError::violation(
+            CloseCode::InvalidStreamHeader,
             "a status datagram cannot end its group",
         ));
     }
@@ -942,7 +1080,8 @@ pub(crate) fn decode_datagram(
     let properties = if datagram_type & DATAGRAM_PROPERTIES != 0 {
         let properties = get_properties(data)?;
         if properties.key_value_pairs.is_empty() {
-            return Err(DecodeError::protocol_violation(
+            return Err(DecodeError::violation(
+                CloseCode::MalformedObject,
                 "datagram properties bit with no properties",
             ));
         }
@@ -988,6 +1127,9 @@ pub(crate) struct FetchEncoder {
     revision: Revision,
     location: Option<Location>,
     object: Option<PriorObject>,
+    /// The prior entry is an Object and no gap was written after it, so an
+    /// End of Group or End of Track indicator may follow (§11.4.2.2).
+    may_end_group: bool,
 }
 
 impl FetchEncoder {
@@ -996,28 +1138,81 @@ impl FetchEncoder {
             revision,
             location: None,
             object: None,
+            may_end_group: false,
         }
     }
 
-    pub(crate) fn end_of_unknown_range(&mut self, last: Location) -> Option<BytesMut> {
-        if !can_mark_unknown_range(self.location, last) {
-            return None;
-        }
-        let group_id_delta = match (self.revision, self.location) {
-            (_, None) => last.group_id,
-            (Revision::Draft18, Some(prior)) => last.group_id.abs_diff(prior.group_id) - 1,
+    /// The End of Range entries of one gap. draft-18 has no status but
+    /// Unknown, so it writes the gap as one entry.
+    pub(crate) fn gap(&mut self, ranges: &[(Location, RangeStatus)]) -> Option<BytesMut> {
+        let ranges = match self.revision {
+            Revision::Draft18 => &ranges[ranges.len().checked_sub(1)?..],
+            Revision::Draft23 => ranges,
         };
         let mut buf = BytesMut::new();
-        put_vi64(&mut buf, END_OF_UNKNOWN_RANGE);
+        for &(last, status) in ranges {
+            buf.extend_from_slice(&self.end_of_range(last, status)?);
+        }
+        Some(buf)
+    }
+
+    fn end_of_range(&mut self, last: Location, status: RangeStatus) -> Option<BytesMut> {
+        if !can_mark_unknown_range(self.revision.version(), self.location, last) {
+            return None;
+        }
+        let (group_id_delta, object_id_delta) = match (self.revision, self.location) {
+            (_, None) => (last.group_id, last.object_id),
+            (Revision::Draft18, Some(prior)) => {
+                (last.group_id.abs_diff(prior.group_id) - 1, last.object_id)
+            }
+            (Revision::Draft23, Some(prior)) if prior.group_id == last.group_id => {
+                (0, last.object_id - prior.object_id - 1)
+            }
+            (Revision::Draft23, Some(prior)) => {
+                (last.group_id.abs_diff(prior.group_id), last.object_id)
+            }
+        };
+        let flags = match (self.revision, status) {
+            (Revision::Draft23, RangeStatus::TimedOut) => END_OF_TIMED_OUT_RANGE,
+            (Revision::Draft23, RangeStatus::Gone) => END_OF_GONE_RANGE,
+            _ => END_OF_UNKNOWN_RANGE,
+        };
+        let mut buf = BytesMut::new();
+        put_vi64(&mut buf, flags);
         put_vi64(&mut buf, group_id_delta);
-        put_vi64(&mut buf, last.object_id);
+        put_vi64(&mut buf, object_id_delta);
         self.location = Some(last);
+        self.may_end_group = false;
+        Some(buf)
+    }
+
+    /// The draft-23 indicator an End of Group or End of Track status writes,
+    /// when the prior entry is an Object of that Group and none was
+    /// unknown since.
+    fn end_of_group(&mut self, object: &Object) -> Option<BytesMut> {
+        let indicator = match object.status {
+            ObjectStatus::EndOfGroup => END_OF_GROUP_INDICATOR,
+            ObjectStatus::EndOfTrack => END_OF_TRACK_INDICATOR,
+            ObjectStatus::Normal | ObjectStatus::DoesNotExist => return None,
+        };
+        let prior = self.location.as_mut()?;
+        if self.revision != Revision::Draft23
+            || !self.may_end_group
+            || prior.group_id != object.location.group_id
+            || prior.object_id >= object.location.object_id
+        {
+            return None;
+        }
+        prior.object_id = u64::MAX;
+        self.may_end_group = false;
+        let mut buf = BytesMut::new();
+        put_vi64(&mut buf, indicator);
         Some(buf)
     }
 
     pub(crate) fn object(&mut self, object: &Object) -> anyhow::Result<Option<BytesMut>> {
         if object.status != ObjectStatus::Normal {
-            return Ok(None);
+            return Ok(self.end_of_group(object));
         }
         let Location {
             group_id,
@@ -1034,7 +1229,14 @@ impl FetchEncoder {
                         prior.object_id
                     )
                 })?;
-                (None, (delta != 1).then_some(delta))
+                let field = match (self.revision, delta) {
+                    (_, 1) => None,
+                    (Revision::Draft18, delta) => Some(delta),
+                    (Revision::Draft23, delta) => Some(delta.checked_sub(2).ok_or_else(|| {
+                        anyhow::anyhow!("object {object_id} repeats in its group")
+                    })?),
+                };
+                (None, field)
             }
             Some(prior) => {
                 let distance = group_id.abs_diff(prior.group_id);
@@ -1080,6 +1282,7 @@ impl FetchEncoder {
         put_vi64(&mut fields, object.payload.len() as u64);
         fields.put_slice(&object.payload);
         self.location = Some(object.location);
+        self.may_end_group = true;
         self.object = Some(PriorObject {
             subgroup_id: subgroup_id.or(self.object.and_then(|prior| prior.subgroup_id)),
             publisher_priority: object.publisher_priority,
@@ -1100,6 +1303,7 @@ mod tests {
         Fetch, FetchEncoder, FetchState, PADDING_STREAM, Revision, StreamDecoder, StreamFrame,
         SubgroupState, decode_datagram, encode_datagram, encode_fetch_header, get_fetch_field,
     };
+    use crate::modules::moqt::data_plane::stream::fetch_data_sender::RangeStatus;
     use crate::modules::moqt::{
         control_plane::{
             constants::TerminationErrorCode,
@@ -1122,6 +1326,106 @@ mod tests {
         },
     };
     use crate::modules::test_support::{decode_stream, wire_noise};
+
+    #[test]
+    fn draft23_fetch_objects_and_ranges_decode_from_their_bytes() {
+        // Arrange: written from draft-23 §11.4. FETCH_HEADER of request 6, then
+        // {1, 0}; {1, 2} as delta 0 (+2); {1, 3} with no delta; {3, 1} as
+        // Group ID Delta 1 (+1); Objects through {3, 4} do not exist; {3, 5};
+        // End of Group; {4, 0}
+        let stream = [
+            0x05, 0x06, //
+            0x1C, 0x01, 0x00, 0x09, 0x01, b'a', //
+            0x04, 0x00, 0x01, b'b', //
+            0x00, 0x01, b'c', //
+            0x0C, 0x01, 0x01, 0x01, b'd', //
+            0x80, 0x8C, 0x00, 0x02, //
+            0x00, 0x01, b'e', //
+            0x80, 0x80, //
+            0x0C, 0x00, 0x00, 0x01, b'f',
+        ];
+        let object = |group_id, object_id, payload: &'static [u8]| {
+            Fetch::Object(Object {
+                location: Location {
+                    group_id,
+                    object_id,
+                },
+                forwarding: ForwardingPreference::Subgroup { subgroup_id: 0 },
+                publisher_priority: 9,
+                status: ObjectStatus::Normal,
+                extension_headers: ExtensionHeaders::default(),
+                payload: Bytes::from_static(payload),
+                ends_group: false,
+            })
+        };
+        let mut decoder = StreamDecoder::new(Revision::Draft23);
+        let mut bytes = BytesMut::from(&stream[..]);
+        let mut state = FetchState::new(Revision::Draft23);
+
+        // Act
+        let header = decoder.decode(&mut bytes).unwrap();
+        let mut decoded = Vec::new();
+        while let Some(frame) = decoder.decode(&mut bytes).unwrap() {
+            let StreamFrame::FetchField(field) = frame else {
+                panic!("expected a fetch field, got {frame:?}");
+            };
+            decoded.extend(state.object(field).unwrap());
+        }
+
+        // Assert
+        assert_eq!(header, Some(StreamFrame::FetchHeader { request_id: 6 }));
+        assert_eq!(
+            decoded,
+            [
+                object(1, 0, b"a"),
+                object(1, 2, b"b"),
+                object(1, 3, b"c"),
+                object(3, 1, b"d"),
+                object(3, 5, b"e"),
+                object(4, 0, b"f"),
+            ]
+        );
+        assert!(bytes.is_empty());
+    }
+
+    #[test]
+    fn draft23_ends_a_group_only_right_after_its_last_object() {
+        let status = |status, object_id| {
+            let mut object = object(1, object_id, subgroup(0), b"");
+            object.status = status;
+            object
+        };
+        for (before_status, end_status, indicator) in [
+            ("nothing", ObjectStatus::EndOfGroup, Some(0x80)),
+            ("nothing", ObjectStatus::EndOfTrack, Some(0x81)),
+            ("an unknown range", ObjectStatus::EndOfGroup, None),
+            ("an unknown range", ObjectStatus::EndOfTrack, None),
+        ] {
+            // Arrange
+            let mut encoder = FetchEncoder::new(Revision::Draft23);
+            encoder.object(&object(1, 0, subgroup(0), b"a")).unwrap();
+            if before_status == "an unknown range" {
+                let last = Location {
+                    group_id: 1,
+                    object_id: 2,
+                };
+                encoder.gap(&[(last, RangeStatus::Unknown)]).unwrap();
+            }
+
+            // Act
+            let written = encoder.object(&status(end_status, 3)).unwrap();
+
+            // Assert: §11.4.2.2, the indicator as a 2-byte §8.1 integer
+            assert_eq!(
+                written.as_deref(),
+                indicator
+                    .map(|code| [0x80, code])
+                    .as_ref()
+                    .map(|code| &code[..]),
+                "{before_status}, {end_status:?}"
+            );
+        }
+    }
 
     #[test]
     fn a_stream_of_any_bytes_yields_no_more_frames_than_bytes() {
@@ -1161,8 +1465,12 @@ mod tests {
         ForwardingPreference::Subgroup { subgroup_id }
     }
 
-    fn frames(mut buf: BytesMut) -> Vec<StreamFrame> {
-        let mut decoder = StreamDecoder::new(Revision::Draft18);
+    fn frames(buf: BytesMut) -> Vec<StreamFrame> {
+        frames_of(Revision::Draft18, buf)
+    }
+
+    fn frames_of(revision: Revision, mut buf: BytesMut) -> Vec<StreamFrame> {
+        let mut decoder = StreamDecoder::new(revision);
         let mut frames = Vec::new();
         while let Some(frame) = decoder.decode(&mut buf).unwrap() {
             frames.push(frame);
@@ -1433,7 +1741,7 @@ mod tests {
         put_vi64(&mut field, 0x80);
 
         // Act
-        let result = get_fetch_field(&mut field.freeze());
+        let result = get_fetch_field(Revision::Draft18, &mut field.freeze());
 
         // Assert
         assert!(
@@ -1599,6 +1907,57 @@ mod tests {
             .collect()
     }
 
+    fn unknown(last: Location) -> Fetch {
+        Fetch::UnknownRange {
+            last,
+            status: RangeStatus::Unknown,
+        }
+    }
+
+    #[test]
+    fn a_gap_keeps_its_statuses_on_draft23_and_is_one_unknown_range_on_draft18() {
+        // Arrange: one gap after an Object, in three statuses
+        let location = |group_id, object_id| Location {
+            group_id,
+            object_id,
+        };
+        let prior = object(1, 0, subgroup(0), b"a");
+        let gap = [
+            (location(1, 4), RangeStatus::Gone),
+            (location(2, 3), RangeStatus::TimedOut),
+            (location(2, 9), RangeStatus::Unknown),
+        ];
+
+        for (revision, expected) in [
+            (
+                Revision::Draft23,
+                gap.map(|(last, status)| Fetch::UnknownRange { last, status })
+                    .to_vec(),
+            ),
+            (Revision::Draft18, vec![unknown(location(2, 9))]),
+        ] {
+            let mut encoder = FetchEncoder::new(revision);
+            let mut stream = encode_fetch_header(6);
+            stream.extend_from_slice(&encoder.object(&prior).unwrap().unwrap());
+
+            // Act
+            stream.extend_from_slice(&encoder.gap(&gap).unwrap());
+
+            // Assert: draft-23 §11.4.2, draft-18 §11.4.4.2
+            let mut state = FetchState::new(revision);
+            let decoded: Vec<Fetch> = frames_of(revision, stream)
+                .into_iter()
+                .skip(1)
+                .filter_map(|frame| match frame {
+                    StreamFrame::FetchField(field) => state.object(field).unwrap(),
+                    other => panic!("unexpected {other:?}"),
+                })
+                .skip(1)
+                .collect();
+            assert_eq!(decoded, expected, "{revision:?}");
+        }
+    }
+
     #[test]
     fn an_end_of_unknown_range_round_trips_first_and_between_objects_in_either_order() {
         let location = |group_id, object_id| Location {
@@ -1609,13 +1968,9 @@ mod tests {
             (
                 GroupOrder::Ascending,
                 vec![
-                    Fetch::UnknownRange {
-                        last: location(0, 3),
-                    },
+                    unknown(location(0, 3)),
                     Fetch::Object(object(1, 0, subgroup(2), b"a")),
-                    Fetch::UnknownRange {
-                        last: location(3, u64::MAX),
-                    },
+                    unknown(location(3, u64::MAX)),
                     Fetch::Object(object(4, 0, subgroup(2), b"b")),
                     Fetch::Object(object(4, 1, subgroup(2), b"c")),
                 ],
@@ -1624,9 +1979,7 @@ mod tests {
                 GroupOrder::Descending,
                 vec![
                     Fetch::Object(object(9, 0, subgroup(0), b"x")),
-                    Fetch::UnknownRange {
-                        last: location(7, 4),
-                    },
+                    unknown(location(7, 4)),
                     Fetch::Object(object(7, 5, subgroup(0), b"y")),
                 ],
             ),
@@ -1637,7 +1990,7 @@ mod tests {
             for item in &items {
                 let bytes = match item {
                     Fetch::Object(object) => encoder.object(object).unwrap(),
-                    Fetch::UnknownRange { last } => encoder.end_of_unknown_range(*last),
+                    Fetch::UnknownRange { last, status } => encoder.gap(&[(*last, *status)]),
                     Fetch::End => unreachable!("not encoded"),
                 };
                 stream.extend_from_slice(&bytes.unwrap());
@@ -1683,7 +2036,7 @@ mod tests {
             encoder.object(&prior).unwrap();
 
             // Act
-            let marker = encoder.end_of_unknown_range(last).unwrap();
+            let marker = encoder.gap(&[(last, RangeStatus::Unknown)]).unwrap();
 
             // Assert: §11.4.4.2 type 0x10C (a 2-byte §1.4.1 integer), then
             // the §11.4.4.1 Group ID Delta 1 and the Object ID
@@ -1698,10 +2051,13 @@ mod tests {
         encoder.object(&object(1, 0, subgroup(0), b"a")).unwrap();
 
         // Act
-        let marker = encoder.end_of_unknown_range(Location {
-            group_id: 1,
-            object_id: 4,
-        });
+        let marker = encoder.gap(&[(
+            Location {
+                group_id: 1,
+                object_id: 4,
+            },
+            RangeStatus::Unknown,
+        )]);
 
         // Assert: §11.4.4.1, a Group ID Delta moves to another group
         assert!(marker.is_none());
@@ -1810,12 +2166,10 @@ mod tests {
             fetched,
             vec![
                 Fetch::Object(object(1, 0, subgroup(0), b"a")),
-                Fetch::UnknownRange {
-                    last: Location {
-                        group_id: 3,
-                        object_id: 4,
-                    },
-                },
+                unknown(Location {
+                    group_id: 3,
+                    object_id: 4,
+                }),
                 Fetch::Object(object(3, 5, subgroup(0), b"b")),
             ]
         );
@@ -1852,7 +2206,7 @@ mod tests {
         };
         use crate::modules::moqt::{
             data_plane::object::canonical_object::{Object, SubgroupStart},
-            version::{SubgroupEncoder, Version},
+            version::SubgroupEncoder,
         };
         use crate::modules::test_support::{cuts, decode_in_chunks, object_strategies};
 
@@ -1890,18 +2244,19 @@ mod tests {
         proptest! {
             #[test]
             fn subgroup_objects_read_back_however_the_stream_is_chunked(
+                revision in prop_oneof![Just(Revision::Draft18), Just(Revision::Draft23)],
                 (start, objects) in object_strategies::draft18_subgroup(),
                 cuts in cuts(),
             ) {
                 // Arrange
-                let mut encoder = SubgroupEncoder::new(Version::Draft18, 9);
+                let mut encoder = SubgroupEncoder::new(revision.version(), 9);
                 let mut stream = encoder.header(start).unwrap();
                 for object in &objects {
                     stream.extend_from_slice(&encoder.object(object).unwrap());
                 }
 
                 // Act
-                let frames = decode_in_chunks(StreamDecoder::new(Revision::Draft18), &stream, &cuts);
+                let frames = decode_in_chunks(StreamDecoder::new(revision), &stream, &cuts);
 
                 // Assert
                 prop_assert_eq!(subgroup_objects(frames), (Some(start), objects));
@@ -1909,22 +2264,23 @@ mod tests {
 
             #[test]
             fn fetch_objects_read_back_however_the_stream_is_chunked(
+                revision in prop_oneof![Just(Revision::Draft18), Just(Revision::Draft23)],
                 (group_order, objects) in object_strategies::draft18_fetch(),
                 cuts in cuts(),
             ) {
                 // Arrange
-                let mut encoder = FetchEncoder::new(Revision::Draft18);
+                let mut encoder = FetchEncoder::new(revision);
                 let mut stream = encode_fetch_header(6);
                 for object in &objects {
                     stream.extend_from_slice(&encoder.object(object).unwrap().unwrap());
                 }
 
                 // Act
-                let mut frames = decode_in_chunks(StreamDecoder::new(Revision::Draft18), &stream, &cuts).into_iter();
+                let mut frames = decode_in_chunks(StreamDecoder::new(revision), &stream, &cuts).into_iter();
 
                 // Assert
                 prop_assert_eq!(frames.next(), Some(StreamFrame::FetchHeader { request_id: 6 }));
-                let mut state = FetchState::new(Revision::Draft18);
+                let mut state = FetchState::new(revision);
                 state.group_order = group_order;
                 let decoded: Vec<Object> = frames
                     .map(|frame| match frame {
@@ -1935,7 +2291,7 @@ mod tests {
                         other => panic!("unexpected {other:?}"),
                     })
                     .collect();
-                prop_assert_eq!(decoded, objects);
+                prop_assert_eq!(decoded, objects, "{:?}", revision);
             }
         }
     }

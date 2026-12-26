@@ -56,6 +56,9 @@ pub struct FetchHandler {
     pub fetch: Fetch,
     /// Sent in the FETCH_OK.
     pub track_properties: TrackProperties,
+    /// The track's Largest Object. Set it before `ok`, so that a draft-23
+    /// FETCH_OK names it when the requested range holds it (§3.2).
+    pub largest_object: Option<Location>,
     guard: ResponseGuard,
 }
 
@@ -78,6 +81,7 @@ impl FetchHandler {
             group_order,
             fetch,
             track_properties: TrackProperties::default(),
+            largest_object: None,
             guard,
         }
     }
@@ -89,14 +93,19 @@ impl FetchHandler {
         self.fetch.fill_timeout.map(Duration::from_millis)
     }
 
+    /// The draft of the fetcher's session, as `can_mark_unknown_range` takes.
+    pub fn version(&self) -> Version {
+        self.guard.connection().control.version()
+    }
+
     /// Whether the response can mark a range of objects unknown and go on
-    /// (draft-18 §11.4.4.2 End of Unknown Range), except for a range ending
-    /// in the group of the last object sent. Where it cannot,
-    /// `FetchDataSender::report_unknown_range` resets the response instead.
+    /// (draft-18 §11.4.4.2 End of Unknown Range), where
+    /// `can_mark_unknown_range` allows. Where it cannot,
+    /// `FetchDataSender::report_gap` resets the response instead.
     pub fn marks_unknown_ranges(&self) -> bool {
         match self.guard.connection().control.version() {
             Version::Draft14 => false,
-            Version::Draft18 => true,
+            Version::Draft18 | Version::Draft23 => true,
         }
     }
 
@@ -122,8 +131,10 @@ impl FetchHandler {
             Version::Draft14 if subscription.filter_type != FilterType::LargestObject => {
                 Err(JoiningFetchRefusal::NotLargestObjectFilter)
             }
-            Version::Draft18 if !subscription.forward => Err(JoiningFetchRefusal::NotForwarding),
-            Version::Draft14 | Version::Draft18 => Ok(()),
+            Version::Draft18 | Version::Draft23 if !subscription.forward => {
+                Err(JoiningFetchRefusal::NotForwarding)
+            }
+            Version::Draft14 | Version::Draft18 | Version::Draft23 => Ok(()),
         }
     }
 
@@ -143,7 +154,7 @@ impl FetchHandler {
             track_properties: self.track_properties.clone(),
         };
         self.guard
-            .accept(OutgoingResponse::FetchOk(fetch_ok))
+            .accept(OutgoingResponse::FetchOk(fetch_ok, self.largest_object))
             .await?;
         if self.session_context.follows_go_away() {
             self.guard
