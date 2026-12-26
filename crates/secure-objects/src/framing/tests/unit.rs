@@ -3,12 +3,15 @@ use moqt::object::{ExtensionHeaders, KeyValuePair, VariantType};
 use moqt::wire::draft18;
 use moqt::{TrackName, TrackNamespace};
 
-use super::super::{FullTrackName, PlainObject, key_id as parse_key_id, partition_loc_headers};
+use super::super::{
+    FullTrackName, MAX_ENCRYPTED_PROPERTIES_LENGTH, PlainObject, key_id as parse_key_id,
+    partition_loc_headers,
+};
 use super::{
     base_key, keys_for, metadata, plaintext_with_inner, seal_plaintext_with_immutable, track,
 };
 use crate::cipher::{self, TrackMaterial, protect, unprotect};
-use crate::error::UnprotectError;
+use crate::error::{ProtectError, UnprotectError};
 use crate::keys::KeyId;
 
 #[test]
@@ -321,6 +324,68 @@ fn unprotect_rejects_malformed_plaintext() {
         let error = unprotect(&track, &keys, metadata, &protected).unwrap_err();
         assert_eq!(error, UnprotectError::MalformedPlaintext);
     }
+}
+
+#[test]
+fn unprotect_refuses_an_encrypted_properties_list_over_the_limit() {
+    // Arrange: 0x0C Audio Level 5 repeated, 2 bytes each
+    let track = track();
+    let key_id = KeyId::new(7);
+    let base_key = base_key(9);
+    let metadata = metadata(42, 1, 128);
+    let keys = keys_for(key_id, &base_key);
+    let sealed = |length: usize| {
+        let mut inner = [0x00, 0x05].repeat(length / 2);
+        inner[0] = 0x0C;
+        let plaintext = plaintext_with_inner(b"abc", &inner);
+        seal_plaintext_with_immutable(&track, key_id, &base_key, metadata, plaintext)
+    };
+
+    // Act
+    let longest = unprotect(
+        &track,
+        &keys,
+        metadata,
+        &sealed(MAX_ENCRYPTED_PROPERTIES_LENGTH),
+    );
+    let too_long = unprotect(
+        &track,
+        &keys,
+        metadata,
+        &sealed(MAX_ENCRYPTED_PROPERTIES_LENGTH + 2),
+    );
+
+    // Assert
+    assert_eq!(
+        longest.unwrap().encrypted_properties.len(),
+        MAX_ENCRYPTED_PROPERTIES_LENGTH / 2
+    );
+    assert_eq!(too_long.unwrap_err(), UnprotectError::MalformedPlaintext);
+}
+
+#[test]
+fn protect_refuses_an_encrypted_properties_list_over_the_limit() {
+    // Arrange
+    let track = track();
+    let key_id = KeyId::new(7);
+    let base_key = base_key(9);
+    let video_configs = |last: usize| PlainObject {
+        encrypted_properties: [usize::from(u16::MAX), last]
+            .map(|length| KeyValuePair {
+                key: 0x0D,
+                value: VariantType::Odd(Bytes::from(vec![0; length])),
+            })
+            .to_vec(),
+        ..PlainObject::plain(Bytes::from_static(b"abc"))
+    };
+    let protect = |plain| protect(&track, key_id, &base_key, metadata(42, 1, 128), &plain);
+
+    // Act / Assert
+    assert!(protect(video_configs(65_000)).is_ok());
+    assert!(matches!(
+        protect(video_configs(usize::from(u16::MAX))),
+        Err(ProtectError::InvalidProperty { key: 0x0A, .. })
+    ));
 }
 
 #[test]
