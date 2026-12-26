@@ -416,6 +416,7 @@ impl ScriptedPeer {
     }
 
     pub(crate) fn unsubscribe_namespace(&self, prefix: &str, interest: NamespaceInterest) {
+        // A prefix never subscribed to names a Request ID nothing holds.
         let request_id = self.state.namespace_subscription_id(&ns(prefix), interest);
         if let Some(request_id) = request_id {
             self.state
@@ -425,7 +426,7 @@ impl ScriptedPeer {
             UnsubscribeNamespaceHandler {
                 track_namespace_prefix: ns(prefix),
                 interest,
-                request_id,
+                request_id: request_id.unwrap_or(u64::MAX),
             },
         ));
     }

@@ -4653,7 +4653,7 @@ mod tests {
             withdrawn.track_namespace_prefix,
             TrackNamespace::from(["live"])
         );
-        assert_eq!(withdrawn.request_id, Some(accepted_request_id));
+        assert_eq!(withdrawn.request_id, accepted_request_id);
     }
 
     #[tokio::test]
@@ -4695,7 +4695,7 @@ mod tests {
         );
         for (interest, request_id) in accepted {
             assert!(
-                withdrawn.contains(&(interest, Some(request_id))),
+                withdrawn.contains(&(interest, request_id)),
                 "{interest:?} withdrew as {withdrawn:?}"
             );
         }
@@ -4736,7 +4736,7 @@ mod tests {
         );
         for (interest, request_id) in subscribed {
             assert!(
-                withdrawn.contains(&(interest, Some(request_id))),
+                withdrawn.contains(&(interest, request_id)),
                 "{interest:?} withdrew as {withdrawn:?}"
             );
         }
@@ -7680,7 +7680,6 @@ mod tests {
             TrackNamespace::from(["live"])
         );
         assert_eq!(unsubscribed.interest, NamespaceInterest::Tracks);
-        assert!(unsubscribed.request_id.is_some());
     }
 
     #[tokio::test]

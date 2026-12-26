@@ -102,7 +102,7 @@ enum Operation {
         session: SessionId,
         prefix: usize,
         interest: usize,
-        request_id: Option<u64>,
+        request_id: u64,
     },
     Decide {
         session: SessionId,
@@ -215,7 +215,7 @@ fn operation() -> impl Strategy<Value = Operation> {
             session(),
             prefix(),
             interest(),
-            prop::option::of(0..REQUEST_IDS),
+            0..REQUEST_IDS,
         )
             .prop_map(|(session, prefix, interest, request_id)| {
                 Operation::Unsubscribe {
@@ -634,7 +634,7 @@ impl Model {
                 let Some(subscription) = self.subscriptions.get(&key) else {
                     return Output::Unsubscribed(PeerRemoval::NotRegistered);
                 };
-                if request_id.is_some_and(|id| id != subscription.1) {
+                if *request_id != subscription.1 {
                     return Output::Unsubscribed(PeerRemoval::NotRegistered);
                 }
                 self.subscriptions.remove(&key);

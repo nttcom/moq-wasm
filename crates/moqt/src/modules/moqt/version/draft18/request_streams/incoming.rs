@@ -830,14 +830,14 @@ impl IncomingRequestTask {
                 SessionEvent::UnsubscribeNamespace(UnsubscribeNamespaceHandler::new(
                     UnsubscribeNamespace::new(prefix),
                     NamespaceInterest::Namespaces,
-                    Some(request_id),
+                    request_id,
                 ))
             }
             RequestStreamKind::SubscribeTracks(prefix) => {
                 SessionEvent::UnsubscribeNamespace(UnsubscribeNamespaceHandler::new(
                     UnsubscribeNamespace::new(prefix),
                     NamespaceInterest::Tracks,
-                    Some(request_id),
+                    request_id,
                 ))
             }
             RequestStreamKind::Publish => SessionEvent::PublishDone(PublishDoneHandler::new(

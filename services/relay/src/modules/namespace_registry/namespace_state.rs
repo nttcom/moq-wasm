@@ -483,15 +483,14 @@ impl NamespaceState {
             .is_some_and(has_client_subscription)
     }
 
-    /// Removes the subscription of `request_id`, or of whichever matches the
-    /// prefix and interest when `request_id` is `None` (draft-14). Returns
+    /// Removes the subscription of `request_id`. Returns
     /// `PeerRemoval::NotRegistered` when no matching subscription was held.
     pub(crate) fn unsubscribe(
         &mut self,
         session_id: SessionId,
         track_namespace_prefix: &TrackNamespace,
         interest: NamespaceInterest,
-        request_id: Option<u64>,
+        request_id: u64,
     ) -> PeerRemoval {
         let Some(subscriptions) = self.subscriptions.get_mut(track_namespace_prefix) else {
             return PeerRemoval::NotRegistered;
@@ -499,7 +498,7 @@ impl NamespaceState {
         let key = (session_id, interest);
         let matches = subscriptions
             .get(&key)
-            .is_some_and(|subscription| request_id.is_none_or(|id| subscription.request_id == id));
+            .is_some_and(|subscription| subscription.request_id == request_id);
         if !matches {
             return PeerRemoval::NotRegistered;
         }
