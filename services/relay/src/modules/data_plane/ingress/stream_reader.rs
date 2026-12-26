@@ -527,7 +527,7 @@ mod tests {
 
     #[tokio::test]
     async fn end_of_group_header_type_does_not_synthesize_on_reset() {
-        // Arrange: a reset stream cannot tell where the group ended (§10.4.2)
+        // Arrange: a reset stream cannot tell where the group ended (§11.4.2)
         let harness = RelayHarness::new();
         let mut upstream_stream = harness.open_upstream_stream();
         // Act

@@ -1212,7 +1212,7 @@ mod tests {
         )
         .await;
 
-        // Assert: draft-18 §12.7 / draft-18 §12.7 make the track malformed, so
+        // Assert: draft-18 §12.7 makes the track malformed, so
         // the fill fails and nothing reaches the cache
         assert!(ingested.result.is_err());
         assert!(ingested.cache.is_malformed());

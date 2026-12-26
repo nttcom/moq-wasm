@@ -378,7 +378,7 @@ impl Fetch {
             }
             // Joining Fetches go upstream as Standalone: the target is
             // already resolved to the absolute range whose end is the
-            // equivalent Standalone Fetch encoding (§9.16.2.1, largest + 1).
+            // equivalent Standalone Fetch encoding (§10.12.2.1, largest + 1).
             FetchSource::Upstream => {
                 let _upstream_fetch = UpstreamFetchTask::run(UpstreamFetchStart {
                     session_id,
@@ -2155,7 +2155,7 @@ mod tests {
             )
             .unwrap();
 
-        // Assert: start = {joining_start, 0}, end = largest + 1 (Standalone encoding, §9.16.2.1)
+        // Assert: start = {joining_start, 0}, end = largest + 1 (Standalone encoding, §10.12.2.1)
         match source {
             FetchSource::Upstream => {
                 assert_eq!(target.start_location, location(1, 0));

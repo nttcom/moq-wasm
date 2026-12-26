@@ -54,8 +54,8 @@ use logical_ids::ConnectionIds;
 pub(crate) use logical_ids::{Lineage, LogicalId};
 
 /// One transport connection of a session and the state scoped to
-/// it: the control streams and its request ids (§9.1) with their logical ids,
-/// whether the peer sent GOAWAY (§9.4), the objects arriving per track alias
+/// it: the control streams and its request ids (§10.1) with their logical ids,
+/// whether the peer sent GOAWAY (§10.4), the objects arriving per track alias
 /// and the FETCH streams arriving per request id.
 pub(crate) struct Connection {
     pub(crate) transport: BoxedConnection,

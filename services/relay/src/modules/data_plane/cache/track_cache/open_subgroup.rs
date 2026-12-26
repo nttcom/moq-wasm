@@ -1068,7 +1068,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_first_publisher_to_finish_a_subgroup_finishes_it_for_all() {
-        // Arrange: two publishers deliver the same subgroup (§8.2)
+        // Arrange: two publishers deliver the same subgroup (§9.3)
         let cache = TrackCache::new();
         let first = open_group(&cache, 0, &[0]);
         let _second = cache.open_subgroup(stream_key(0));
@@ -1272,7 +1272,7 @@ mod tests {
         // Act
         drop(aborted);
         finished.finish();
-        // Assert: the tail of the group stays unknown (§10.4.3)
+        // Assert: the tail of the group stays unknown (§11.4.3)
         assert!(!cache.covers(location(0, 1), location(0, 0)));
         assert!(cache.covers(location(0, 0), location(0, 1)));
     }

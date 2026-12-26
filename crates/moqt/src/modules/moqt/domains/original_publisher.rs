@@ -504,10 +504,10 @@ impl OriginalPublisher {
 
     /// Sends every object of the track in its own datagram (Object Forwarding
     /// Preference Datagram, draft-18 §11.3) when `datagrams`, and on subgroup
-    /// streams otherwise. A track has one forwarding preference (§10), so once
+    /// streams otherwise. This API gives a track one forwarding preference, so once
     /// the track has an object, asking for the other one fails with
     /// `PublishTrackError::OtherDelivery`. Also fails for a track that is not
-    /// registered. A FETCH is answered on a stream either way (§9.16).
+    /// registered. A FETCH is answered on a stream either way (§10.12).
     pub async fn set_delivery(
         &self,
         namespace: &TrackNamespace,

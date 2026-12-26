@@ -30,7 +30,7 @@ pub fn can_mark_unknown_range(version: Version, prior: Option<Location>, last: L
 
 /// The End Location a FETCH_OK answers to a Standalone FETCH for
 /// `[start, requested_end)` on a track whose largest object is `largest`.
-/// draft-18 §10.12.1: an end object id of 0 requests the whole group. §9.17: the
+/// draft-18 §10.12.1: an end object id of 0 requests the whole group. §10.13: the
 /// response ends after the largest object when the request reaches past it, at
 /// the whole group when a group below the largest was requested in full, and
 /// at the request otherwise.

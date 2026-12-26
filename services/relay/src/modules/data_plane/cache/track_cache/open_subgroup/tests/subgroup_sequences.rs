@@ -368,7 +368,7 @@ impl<'a> Harness<'a> {
             .find(|(_, run)| run.first_object_id <= ObjectCursor::At(object_id))
             .map_or(0, |(generation, _)| generation);
         subgroup.runs[generation].delivered.insert(object_id);
-        // A live object proves only its own position (§10.4.2).
+        // A live object proves only its own position (§11.4.2).
         self.known.insert((group_id, object_id));
         if let Some(frontier) = self.live_frontiers.get_mut(&group_id) {
             *frontier = (*frontier).max(ObjectCursor::after(object_id));
