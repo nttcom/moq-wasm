@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use moqt::subscribe::UpdateAnswer;
+use moqt::{fetch::Fill, subscribe::UpdateAnswer};
 
 use super::subscribe::{SubscribeWait, TakenAt};
 use crate::modules::{
@@ -8,7 +8,7 @@ use crate::modules::{
     directory::{InMemoryLocalPubSubDirectory, ResumeDemand, track::DeliveryUpdate},
     domain::{
         delivery_control::ResumingDelivery, publish_done_reason::PublishDoneReason,
-        session_id::SessionId, session_peer::SessionPeer,
+        session_id::SessionId, session_peer::SessionPeer, track_key::TrackKey,
     },
     session::handler::subscribe_update::SubscribeUpdateHandler,
 };
@@ -17,6 +17,8 @@ pub(crate) struct SubscribeUpdate;
 
 pub(crate) enum UpdateVerdict {
     Done,
+    /// The update was accepted and asks for a fill of the track.
+    Fill(TrackKey, Fill),
     /// Nothing is applied yet; [`SubscribeUpdate::answer`] is to be called
     /// once the wait ends.
     AwaitResume(ResumingUpdate, Box<SubscribeWait>),
@@ -144,7 +146,7 @@ impl SubscribeUpdate {
                     Some(taken_at) => taken_at.largest(cache_store, &track_key),
                     None => TakenAt::now(cache_store, &track_key).largest(cache_store, &track_key),
                 };
-                let requested = current
+                let mut requested = current
                     .requested(
                         handler.subscriber_priority(),
                         handler.forward(),
@@ -167,6 +169,10 @@ impl SubscribeUpdate {
                     verdict = too_late(session_id, subscription_request_id);
                     return None;
                 };
+                if let (Some(fill), Some(largest)) = (handler.fill(largest), largest) {
+                    requested = requested.with_fill_up_to(current, largest);
+                    verdict = UpdateVerdict::Fill(track_key.clone(), fill);
+                }
                 applied = Some(requested.clone());
                 Some(DeliveryUpdate {
                     requested,

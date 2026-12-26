@@ -92,6 +92,7 @@ impl UpstreamFetchTask {
                             let cached = CachedFetch {
                                 session_id: start.session_id,
                                 track_key: start.target.track_key,
+                                known_largest: start.target.context.known_largest,
                                 start_location: start.target.start_location,
                                 source,
                                 fill_budget: start.fill_budget,
@@ -129,6 +130,7 @@ impl UpstreamFetchTask {
             .ok(
                 prepared.handle.end_of_track,
                 prepared.handle.end_location,
+                prepared.handle.largest_object,
                 prepared.handle.track_properties.clone(),
             )
             .await
@@ -151,6 +153,7 @@ impl UpstreamFetchTask {
             end_location: prepared.handle.end_location,
             group_order: start.handler.group_order(),
             wait: FetchWait::Unlimited,
+            upstream_gaps: Vec::new(),
             range_filters: start.handler.range_filters(),
         };
         let _fetch_ingest = FetchIngest::run(

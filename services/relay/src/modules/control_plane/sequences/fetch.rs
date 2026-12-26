@@ -9,6 +9,7 @@ use moqt::fetch::{
     FetchParams, JoinPoint, JoinedSubscription, JoiningFetchError, JoiningFetchRefusal,
     JoiningStart, resolve_joining_fetch,
 };
+use tracing::Instrument;
 
 use crate::modules::{
     control_plane::{
@@ -70,6 +71,8 @@ struct CachedFetch {
     track_key: TrackKey,
     start_location: moqt::object::Location,
     source: CacheTarget,
+    /// The Largest Object as the FETCH arrived.
+    known_largest: Option<moqt::object::Location>,
     fill_budget: FillBudget,
     running_fetch: RunningFetch,
 }
@@ -114,7 +117,16 @@ impl CachedFetch {
                 .await;
             return;
         }
-        if let Err(e) = handler.ok(false, end_location, track_properties).await {
+        // An object that arrived after the range was resolved is not in the
+        // response.
+        let largest_object = self
+            .known_largest
+            .or_else(|| cache.largest_known())
+            .filter(|largest| holds(end_location, *largest));
+        if let Err(e) = handler
+            .ok(false, end_location, largest_object, track_properties)
+            .await
+        {
             tracing::error!(error = ?e, "Failed to send FETCH_OK");
             return;
         }
@@ -127,6 +139,7 @@ impl CachedFetch {
             end_location,
             group_order: handler.group_order(),
             wait,
+            upstream_gaps: Vec::new(),
             range_filters: handler.range_filters(),
         };
         super::start_fetch_delivery(&ctx.forwarder, fetch_request, self.running_fetch).await;
@@ -271,6 +284,13 @@ impl FetchError {
     }
 }
 
+/// Whether a FETCH response with this End Location reaches `location`; Object
+/// ID 0 means the whole group (draft-14 §9.17).
+fn holds(end_location: moqt::object::Location, location: moqt::object::Location) -> bool {
+    location < end_location
+        || (end_location.object_id == 0 && location.group_id == end_location.group_id)
+}
+
 /// Whether an upstream FETCH_ERROR says that the publisher has nothing of the
 /// range to add to the cache, rather than that it failed to answer: it lost the
 /// track or its objects, or serves no FETCH.
@@ -323,6 +343,21 @@ impl Fetch {
             Err(err) => {
                 let reason = err.reason().to_string();
                 match err.code() {
+                    // A fill is refused on its data stream, and opening that
+                    // waits for stream credit: not on the session worker.
+                    Some(code) if handler.fill_of().is_some() => {
+                        let running_fetch =
+                            running_fetches.register_fill(request_id, handler.fill_of());
+                        tokio::spawn(
+                            async move {
+                                tokio::select! {
+                                    _ = running_fetch.cancellation().cancelled_owned() => {}
+                                    _ = handler.error(code, reason) => {}
+                                }
+                            }
+                            .in_current_span(),
+                        );
+                    }
                     Some(code) => {
                         let _ = handler.error(code, reason).await;
                     }
@@ -345,13 +380,14 @@ impl Fetch {
             source => source,
         };
 
-        let running_fetch = running_fetches.register(request_id);
+        let running_fetch = running_fetches.register_fill(request_id, handler.fill_of());
         match source {
             FetchSource::Cache(source) => {
                 let cached = CachedFetch {
                     session_id,
                     start_location: target.start_location,
                     track_key: target.track_key,
+                    known_largest: target.context.known_largest,
                     source,
                     fill_budget,
                     running_fetch,
@@ -547,7 +583,11 @@ impl Fetch {
         if super::subscribe::is_latched_malformed(cache_store, &target.track_key) {
             return Err(FetchError::MalformedTrack);
         }
-        let source = self.resolve_fetch_source(&target, cache_store)?;
+        // draft-23 §3.2.1, draft-18 §10.12.3 answer a range that holds no
+        // object with an empty response; draft-14 has NO_OBJECTS for it. Both
+        // arrived with draft-18, as unknown ranges did.
+        let answers_empty_range = handler.marks_unknown_ranges();
+        let source = self.resolve_fetch_source(&target, cache_store, answers_empty_range)?;
         Ok((target, source))
     }
 
@@ -625,6 +665,7 @@ impl Fetch {
         &self,
         target: &FetchTarget,
         cache_store: &TrackCacheStore,
+        answers_empty_range: bool,
     ) -> Result<FetchSource, FetchError> {
         let start_location = target.start_location;
         let end_location = target.end_location;
@@ -644,6 +685,10 @@ impl Fetch {
                 }));
             }
             FetchRangeResolution::InvalidRange => return Err(FetchError::InvalidRange),
+            FetchRangeResolution::NoObjects if answers_empty_range => {
+                return Ok(Self::serve_at_hand(target, cache_store)
+                    .map_or(FetchSource::Upstream, FetchSource::Cache));
+            }
             FetchRangeResolution::NoObjects => return Err(FetchError::NoObjects),
             FetchRangeResolution::NotCovered => {}
         };
@@ -691,8 +736,8 @@ impl Fetch {
     }
 
     /// A FETCH with FILL_TIMEOUT 0 whose range the cache does not cover is
-    /// served with the cached objects and the rest reported as unknown
-    /// (draft-18 §10.2.5 MUST NOT wait). Only a cache holding an object at
+    /// served with the cached objects and the rest reported as Timed-Out
+    /// gaps, or unknown on draft-18 (draft-23 §9.19.5 MUST NOT wait). Only a cache holding an object at
     /// or after the start knows the FETCH_OK End Location; otherwise the
     /// upstream FETCH_OK gives it and no object is waited for.
     fn serve_at_hand(target: &FetchTarget, cache_store: &TrackCacheStore) -> Option<CacheTarget> {
@@ -1772,6 +1817,34 @@ mod tests {
     }
 
     #[test]
+    fn a_draft18_fetch_of_a_covered_empty_range_is_served_from_cache() {
+        // Arrange
+        let cache_store = Arc::new(TrackCacheStore::new());
+        let cache = cache_store.get_or_create(&TrackKey::new(ns("ns"), "track"));
+        let _open_g0 = open_group(&cache, 0, &[0]);
+        insert_closed_group(&cache, 1, &[]);
+        let _open_g2 = open_group(&cache, 2, &[0]);
+        let handler = MockFetchHandler {
+            marks_unknown_ranges: true,
+            ..MockFetchHandler::fetching(standalone_fetch_params(location(1, 0), location(1, 0)))
+        };
+
+        // Act
+        let result = Fetch.resolve_target_and_source(
+            2,
+            &handler,
+            &InMemoryLocalPubSubDirectory::new(),
+            &cache_store,
+        );
+
+        // Assert: draft-18 §10.12.3, FETCH_OK and an empty response
+        assert!(matches!(
+            result,
+            Ok((_, FetchSource::Cache(CacheTarget { end_location, .. }))) if end_location == location(1, 0)
+        ));
+    }
+
+    #[test]
     fn fetch_source_is_cache_when_standalone_cache_covers_range() {
         // Arrange
         let cache_store = Arc::new(TrackCacheStore::new());
@@ -1854,6 +1927,61 @@ mod tests {
             vec![RequestErrorCode::UnsupportedExtension]
         );
         assert!(!handled.delivered);
+    }
+
+    #[tokio::test]
+    async fn a_fetch_served_from_cache_names_the_largest_object_only_when_it_holds_it() {
+        for (end, largest) in [
+            (location(0, 1), None),
+            (location(0, 2), Some(location(0, 1))),
+            (location(0, 0), Some(location(0, 1))),
+        ] {
+            // Arrange: objects 0 and 1 of group 0
+            let cache_store = Arc::new(TrackCacheStore::new());
+            let cache = cache_store.get_or_create(&TrackKey::new(ns("ns"), "track"));
+            insert_closed_group(&cache, 0, &[0, 1]);
+            let handler = MockFetchHandler::fetching(standalone_fetch_params(location(0, 0), end));
+            let largest_objects = handler.largest_objects.clone();
+
+            // Act
+            handle_fetch(handler, cache_store, FetchAnswer::Never).await;
+
+            // Assert: draft-23 §3.2
+            assert_eq!(*largest_objects.lock().unwrap(), vec![largest], "{end:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_known_largest_past_the_end_is_not_replaced_by_a_smaller_cached_one() {
+        // Arrange: the track was at {5, 0} as the FETCH arrived, and the cache holds {0, 1}
+        let cache_store = Arc::new(TrackCacheStore::new());
+        let track_key = TrackKey::new(ns("ns"), "track");
+        let cache = cache_store.get_or_create(&track_key);
+        insert_closed_group(&cache, 0, &[0, 1]);
+        let handler =
+            MockFetchHandler::fetching(standalone_fetch_params(location(0, 0), location(0, 2)));
+        let largest_objects = handler.largest_objects.clone();
+        let ctx = RelayContext::for_test(
+            session_repository_with_sessions(Vec::new(), VerifiedToken::full_access()).await,
+        );
+        let cached = CachedFetch {
+            session_id: 2,
+            track_key,
+            start_location: location(0, 0),
+            source: CacheTarget {
+                cache,
+                end_location: location(0, 2),
+            },
+            known_largest: Some(location(5, 0)),
+            fill_budget: FillBudget::new(None, std::time::Duration::from_secs(1)),
+            running_fetch: Arc::new(RunningFetches::default()).register(0),
+        };
+
+        // Act
+        cached.serve(&ctx, &handler).await;
+
+        // Assert: draft-23 §3.2
+        assert_eq!(*largest_objects.lock().unwrap(), vec![None]);
     }
 
     #[tokio::test]

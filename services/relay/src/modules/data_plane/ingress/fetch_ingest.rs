@@ -1,4 +1,7 @@
-use moqt::object::{DataStreamResetCode, StreamReceiveError};
+use moqt::{
+    fetch::RangeStatus,
+    object::{DataStreamResetCode, StreamReceiveError},
+};
 use std::{ops::Range, sync::Arc, time::Duration};
 
 use tokio::{task::JoinHandle, time::Instant};
@@ -10,7 +13,10 @@ use crate::modules::{
             cached_object::{CacheStamp, CachedObject},
             track_cache::TrackCache,
         },
-        egress::fetch_delivery::{EgressFetchRequest, FetchDeliveryTask, FetchWait},
+        egress::{
+            fetch_delivery::{EgressFetchRequest, FetchDeliveryTask, FetchWait},
+            gap_split::ReportedGaps,
+        },
     },
     domain::{location_cursor::LocationCursor, session_id::SessionId, track_key::TrackKey},
     session::{
@@ -75,7 +81,7 @@ struct FillProgress {
     known: Vec<Range<LocationCursor>>,
     known_from: LocationCursor,
     next: LocationCursor,
-    unknown_seen: bool,
+    reported: ReportedGaps,
 }
 
 impl FillProgress {
@@ -84,7 +90,7 @@ impl FillProgress {
             known: Vec::new(),
             known_from: LocationCursor::At(start),
             next: LocationCursor::At(start),
-            unknown_seen: false,
+            reported: Vec::new(),
         }
     }
 
@@ -92,13 +98,14 @@ impl FillProgress {
         self.next = self.next.max(LocationCursor::after(at));
     }
 
-    /// draft-18 §11.4.4.2: the positions from `next` through `last` may hold
+    /// draft-23 §11.4.2: the positions from `next` through `last` may hold
     /// objects.
-    fn unknown(&mut self, last: moqt::object::Location) {
+    fn unknown(&mut self, last: moqt::object::Location, status: RangeStatus) {
         self.known.push(self.known_from..self.next);
+        let from = self.next;
         self.next = self.next.max(LocationCursor::after(last));
         self.known_from = self.next;
-        self.unknown_seen = true;
+        self.reported.push((from..self.next, status));
     }
 
     fn into_known(mut self, end: Option<LocationCursor>) -> Vec<Range<LocationCursor>> {
@@ -263,9 +270,12 @@ impl FetchIngest {
             }
         };
         let mut egress_start = start.egress_start;
-        if end.is_none() || progress.unknown_seen {
+        if end.is_none() {
             egress_start.wait = FetchWait::Never;
+        } else if !progress.reported.is_empty() {
+            egress_start.wait = FetchWait::UpstreamEnded;
         }
+        egress_start.upstream_gaps = std::mem::take(&mut progress.reported);
         if !Self::record_known_ranges(&cache, progress, start_eviction_generation, end) {
             tracing::warn!(
                 request_id = egress_start.request_id,
@@ -324,7 +334,7 @@ impl FetchIngest {
                     object.forwarding_inferred = !receiver.carries_forwarding_preference();
                     Self::append_fetch_object(cache, object)?;
                 }
-                moqt::fetch::Fetch::UnknownRange { last, .. } => progress.unknown(last),
+                moqt::fetch::Fetch::UnknownRange { last, status } => progress.unknown(last, status),
                 moqt::fetch::Fetch::End => return Ok(()),
             }
         }
@@ -396,14 +406,19 @@ impl FetchIngest {
 
 #[cfg(test)]
 mod tests {
+    use tokio_util::sync::CancellationToken;
+
     use super::*;
     use crate::config::DEFAULT_FETCH_FILL_TIMEOUT;
     use crate::modules::test_support::ns;
     use crate::modules::{
         auth::verified_token::VerifiedToken,
-        data_plane::cache::{
-            subgroup_key::SubgroupKey,
-            track_cache::{FetchContext, FetchRangeResolution},
+        data_plane::{
+            cache::{
+                subgroup_key::SubgroupKey,
+                track_cache::{FetchContext, FetchRangeResolution},
+            },
+            egress::fetch_delivery::deliver_fetch,
         },
         session::{running_fetches::RunningFetches, session_event::SessionEvent},
         test_support::{
@@ -413,7 +428,8 @@ mod tests {
                 session_repository_with_upstream_session_and_mailbox,
             },
             relay_harness::{
-                EgressRunnerHandle, RelayHarness, Sent,
+                EgressRunnerHandle, FetchSent, MockFetchSender, RelayHarness, Sent,
+                UnknownRangeDraft,
                 fixtures::{
                     cached_object::{
                         datagram_object, status_object, stream_object, stream_object_in_subgroup,
@@ -477,6 +493,7 @@ mod tests {
                 end_location: location(0, 1),
                 group_order: moqt::object::GroupOrder::Ascending,
                 wait: FetchWait::Unlimited,
+                upstream_gaps: Vec::new(),
                 range_filters: Default::default(),
             },
             fill_budget: FillBudget::new(None, DEFAULT_FETCH_FILL_TIMEOUT),
@@ -624,6 +641,7 @@ mod tests {
                 end_location: location(0, 3),
                 group_order: moqt::object::GroupOrder::Ascending,
                 wait: FetchWait::Unlimited,
+                upstream_gaps: Vec::new(),
                 range_filters: Default::default(),
             },
             fill_budget,
@@ -754,7 +772,7 @@ mod tests {
                 fetched(0),
                 moqt::fetch::Fetch::UnknownRange {
                     last: location(0, 1),
-                    status: moqt::fetch::RangeStatus::Unknown,
+                    status: RangeStatus::Unknown,
                 },
                 fetched(2),
                 moqt::fetch::Fetch::End,
@@ -781,9 +799,43 @@ mod tests {
         assert!(
             ingested
                 .handed_over()
-                .is_some_and(|request| request.wait == FetchWait::Never)
+                .is_some_and(|request| request.wait == FetchWait::UpstreamEnded)
         );
         assert_eq!(ingested.served(), vec![Ok((0, 0)), Err((0, 1)), Ok((0, 2))]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_gap_the_upstream_reported_keeps_its_status_when_the_fill_timeout_runs_out() {
+        // Arrange: the upstream reports {0, 0} gone and {0, 1} timed out, then
+        // stalls before {0, 2}
+        let range = |object_id, status| moqt::fetch::Fetch::UnknownRange {
+            last: location(0, object_id),
+            status,
+        };
+        let mut ingested = ingest(
+            vec![range(0, RangeStatus::Gone), range(1, RangeStatus::Unknown)],
+            FillBudget::new(Some(Duration::from_millis(50)), DEFAULT_FETCH_FILL_TIMEOUT),
+        )
+        .await;
+        let request = ingested.handed_over().expect("a delivery");
+        let (sender, mut sent) = MockFetchSender::new(UnknownRangeDraft::AnyRange);
+
+        // Act
+        deliver_fetch(&request, &sender, &CancellationToken::new()).await;
+
+        // Assert: draft-23 §3.2.3
+        let mut statuses = Vec::new();
+        while let Ok(FetchSent::UnknownRange(last, status)) = sent.try_recv() {
+            statuses.push((last.object_id, status));
+        }
+        assert_eq!(
+            statuses,
+            vec![
+                (0, RangeStatus::Gone),
+                (1, RangeStatus::Unknown),
+                (2, RangeStatus::TimedOut)
+            ]
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -820,6 +872,7 @@ mod tests {
                 group_order: moqt::object::GroupOrder::Ascending,
                 wait: FetchWait::Unlimited,
                 range_filters: Default::default(),
+                upstream_gaps: Vec::new(),
             },
             fill_budget: unlimited(),
             running_fetch: running_fetches.register(3),
@@ -896,6 +949,7 @@ mod tests {
                 group_order: moqt::object::GroupOrder::Ascending,
                 wait: FetchWait::Unlimited,
                 range_filters: Default::default(),
+                upstream_gaps: Vec::new(),
             },
             fill_budget: unlimited(),
             running_fetch: running_fetches.register(3),
@@ -929,8 +983,8 @@ mod tests {
         )
         .await;
 
-        // Assert: draft-18 §10.2.5, the plan reports the rest as unknown; as it
-        // ends in group 0 of the last object, the sender resets there (§10.12)
+        // Assert: draft-23 §9.19.5, the plan leaves the rest as a gap; as it ends
+        // in group 0 of the last object, a draft-18 sender resets there (§10.12)
         assert!(
             ingested.result.is_ok(),
             "{:?}",
@@ -1296,7 +1350,7 @@ mod tests {
                 let mut previous = None;
                 for (&at, &is_unknown) in &steps {
                     if is_unknown {
-                        progress.unknown(at);
+                        progress.unknown(at, RangeStatus::Unknown);
                         unknown.extend(groups.positions().into_iter().filter(|p| {
                             previous.is_none_or(|previous| previous < *p) && *p <= at
                         }));

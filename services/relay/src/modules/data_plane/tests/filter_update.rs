@@ -1,5 +1,5 @@
 //! Objects arriving while an update changes a subscription's filters are each
-//! judged by the filters before or after it, and none is lost.
+//! left to the fill or sent live (draft-23 §3.4).
 
 use std::{
     sync::{Arc, Mutex},
@@ -7,12 +7,15 @@ use std::{
 };
 
 use moqt::{
-    object::SubgroupPart,
-    subscribe::{FilterTarget, FilterType, RangeFilter, RangeFilters},
+    object::{GroupOrder, SubgroupPart},
+    subscribe::{
+        FilterKind, FilterTarget, FilterType, RangeFilter, RangeFilterChange, RangeFilterUpdate,
+        RangeFilters,
+    },
 };
 
 use crate::modules::{
-    control_plane::sequences::subscribe_update::SubscribeUpdate,
+    control_plane::sequences::subscribe_update::{SubscribeUpdate, UpdateVerdict},
     data_plane::cache::{cached_object::CacheStamp, store::TrackCacheStore},
     directory::{InMemoryLocalPubSubDirectory, track::SubscriptionInitiator},
     domain::{
@@ -59,6 +62,24 @@ fn object_ids(sets: &[u64]) -> RangeFilters {
     .unwrap()
 }
 
+/// An update that removes the Object ID filter and asks for a fill.
+fn removing_the_object_filter() -> MockSubscribeUpdateHandler {
+    let mut handler =
+        MockSubscribeUpdateHandler::new(UpdateDraft::Draft18, SUBSCRIPTION, true, None);
+    handler.range_filter_update =
+        RangeFilterUpdate::new(vec![RangeFilterChange::Remove(FilterKind::ObjectId)]).unwrap();
+    handler.fill = Some(moqt::fetch::Fill {
+        request_id: 2,
+        start_location: location(0, 0),
+        end_location: location(0, 0),
+        subscriber_priority: 128,
+        group_order: GroupOrder::Ascending,
+        fill_timeout: None,
+        range_filters: RangeFilters::default(),
+    });
+    handler
+}
+
 struct Subscribed {
     table: Arc<InMemoryLocalPubSubDirectory>,
     cache_store: TrackCacheStore,
@@ -94,6 +115,45 @@ fn from_the_start() -> FilterType {
     FilterType::AbsoluteStart {
         location: location(0, 0),
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_object_arriving_as_an_update_loosens_the_filters_is_delivered() {
+    // Arrange: Objects 0 and 5 pass, and object 0 went out
+    let Subscribed {
+        table,
+        cache_store,
+        harness,
+        signals,
+    } = Subscribed::with(from_the_start(), object_ids(&[0, 5]));
+    let stats = signals.delivery_stats.clone();
+    let mut egress = harness.start_registered_egress(signals).await;
+    let open = open_group(harness.cache(), 0, &[0]);
+    egress.expect_sent_object().await;
+    egress.expect_sent_object().await;
+    let two_payloads = 2 * stream_object(0, 0).object.payload.len() as u64;
+    let handler = removing_the_object_filter();
+    let cache = harness.cache().clone();
+    // Object 1 arrives between the read of the Largest Object and the update;
+    // object 5 behind it shows whether the egress got past it meanwhile.
+    *handler.on_answer.lock().unwrap() = Some(Box::new(move || {
+        for object_id in [1, 5] {
+            cache.insert(stream_object(0, object_id)).unwrap();
+        }
+        give_egress_until(|| stats.counters().bytes_sent >= two_payloads);
+    }));
+
+    // Act
+    let verdict =
+        SubscribeUpdate.handle(SESSION, SessionPeer::Client, &table, &cache_store, &handler);
+    open.finish();
+
+    // Assert: the fill ends at object 0, so both follow live
+    assert!(matches!(verdict, UpdateVerdict::Fill(..)));
+    assert_eq!(*handler.answers.lock().unwrap(), vec![Some(location(0, 0))]);
+    let (objects, end) = receive_objects_until_end(&mut egress).await;
+    assert_eq!(downstream_object_ids(&objects), vec![1, 5]);
+    assert!(matches!(end, Sent::Closed), "got {end:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -169,6 +229,30 @@ async fn an_object_past_the_old_end_group_arriving_as_an_update_widens_it_is_del
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_object_the_fill_covers_is_not_sent_live_as_well() {
+    // Arrange: objects 0 and 1 are cached and the egress has not judged them
+    let Subscribed {
+        table,
+        cache_store,
+        harness,
+        signals,
+    } = Subscribed::with(from_the_start(), object_ids(&[0]));
+    let open = open_group(harness.cache(), 0, &[0, 1]);
+    let handler = removing_the_object_filter();
+
+    // Act
+    SubscribeUpdate.handle(SESSION, SessionPeer::Client, &table, &cache_store, &handler);
+    let mut egress = harness.start_registered_egress(signals).await;
+    let _ = open.insert(stream_object(0, 2));
+    open.finish();
+
+    // Assert: object 1, the Largest Object of the update, is the fill's
+    let (objects, end) = receive_objects_until_end(&mut egress).await;
+    assert_eq!(downstream_object_ids(&objects), vec![0, 2]);
+    assert!(matches!(end, Sent::Closed), "got {end:?}");
+}
+
+#[tokio::test(start_paused = true)]
 async fn an_object_still_arriving_as_the_filters_are_loosened_is_delivered() {
     // Arrange: object 1 is arriving and was left out
     let harness = RelayHarness::new();
@@ -185,7 +269,7 @@ async fn an_object_still_arriving_as_the_filters_are_loosened_is_delivered() {
         .assert_nothing_sent_within(Duration::from_secs(1))
         .await;
 
-    // Act
+    // Act: the Largest Object does not count it yet, so no fill covers it
     egress.set_range_filters(RangeFilters::default());
     arriving.append(object.object.payload.clone());
     let _ = open.insert(object);

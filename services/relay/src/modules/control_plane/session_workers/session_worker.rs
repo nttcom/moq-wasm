@@ -1,7 +1,7 @@
 use moqt::RequestErrorCode;
 use std::sync::Arc;
 
-use moqt::object::ContentExists;
+use moqt::{fetch::Fill, object::ContentExists};
 use tokio::sync::mpsc;
 use tracing::{Instrument, Span};
 
@@ -23,6 +23,7 @@ use crate::modules::{
         sequences::{
             drain_release::ReleaseUnwatchedPublishes,
             fetch::Fetch,
+            fill,
             go_away::GoAway,
             malformed_track::MalformedTrackCleanup,
             new_group_request::NewGroupRequest,
@@ -42,7 +43,7 @@ use crate::modules::{
         },
     },
     data_plane::ingress::ingest_task::UpstreamEnd,
-    domain::{session_id::SessionId, track_key::TrackKey},
+    domain::{publish_done_reason::PublishDoneReason, session_id::SessionId, track_key::TrackKey},
     session::{
         Session,
         handler::{
@@ -185,16 +186,16 @@ impl SessionWorker {
                         update,
                     )
                 });
-                if let UpdateVerdict::EndSubscription(end) = verdict {
-                    Unsubscribe {}
-                        .handle(
-                            &self.ctx,
-                            self.session_id,
-                            handler.subscription_request_id(),
-                            Some(end),
-                        )
-                        .instrument(span)
-                        .await;
+                match verdict {
+                    UpdateVerdict::Fill(track_key, fill) => {
+                        self.serve_fill(&track_key, handler.as_ref(), fill, span)
+                            .await;
+                    }
+                    UpdateVerdict::EndSubscription(end) => {
+                        self.end_updated_subscription(handler.as_ref(), end, span)
+                            .await;
+                    }
+                    _ => {}
                 }
                 self.handle_follow_ups(follow_ups).await;
             }
@@ -307,6 +308,19 @@ impl SessionWorker {
                     .instrument(event_span)
                     .await;
             }
+            SessionEvent::FillRequested { track_key, fill } => {
+                fill::serve(
+                    &self.ctx,
+                    session_id,
+                    &track_key,
+                    // A SUBSCRIBE's own fill runs under its Request ID.
+                    fill.request_id,
+                    fill,
+                    &self.running_fetches,
+                )
+                .instrument(self.session_span.clone())
+                .await;
+            }
             SessionEvent::UpstreamForwardChanged(track_key) => {
                 UpstreamForward
                     .handle(
@@ -333,6 +347,8 @@ impl SessionWorker {
                     request_id,
                 );
                 link_span(&event_span, &self.session_span);
+                // The fills go on: draft-23 §3.4.1 resets them only when the
+                // subscription is cancelled.
                 Unsubscribe {}
                     .handle(&self.ctx, session_id, request_id, None)
                     .instrument(event_span)
@@ -464,6 +480,8 @@ impl SessionWorker {
                 self.settle_subscribe(step, event_span, Vec::new()).await;
             }
             MoqtSessionEvent::Unsubscribe { request_id } => {
+                // draft-23 §3.4.1: a cancelled subscription resets its fills.
+                self.running_fetches.cancel_fills_of(request_id);
                 match self.pending_subscribes.take_subscribe(request_id) {
                     Some(Pending {
                         held: HeldRequest::Subscribe(subscribe),
@@ -588,19 +606,27 @@ impl SessionWorker {
         event_span: Span,
     ) {
         let session_id = self.session_id;
-        let ctx = &self.ctx;
-        let requester = session_peer(session_id, &ctx.forwarder).await;
+        let requester = session_peer(session_id, &self.ctx.forwarder).await;
         let verdict = event_span.in_scope(|| {
             SubscribeUpdate.handle(
                 session_id,
                 requester,
-                &ctx.directory,
-                &ctx.cache_store,
+                &self.ctx.directory,
+                &self.ctx.cache_store,
                 handler.as_ref(),
             )
         });
+        if let UpdateVerdict::Fill(track_key, fill) = &verdict {
+            self.serve_fill(
+                track_key,
+                handler.as_ref(),
+                fill.clone(),
+                event_span.clone(),
+            )
+            .await;
+        }
         match verdict {
-            UpdateVerdict::Done => {
+            UpdateVerdict::Done | UpdateVerdict::Fill(..) => {
                 self.request_new_group(handler.as_ref(), event_span).await;
             }
             UpdateVerdict::AwaitResume(update, wait) => {
@@ -614,22 +640,48 @@ impl SessionWorker {
                 );
             }
             UpdateVerdict::EndSubscription(end) => {
-                Unsubscribe {}
-                    .handle(
-                        ctx,
-                        session_id,
-                        handler.subscription_request_id(),
-                        Some(end),
-                    )
-                    .instrument(event_span)
+                self.end_updated_subscription(handler.as_ref(), end, event_span)
                     .await;
             }
             UpdateVerdict::CloseSession(reason) => {
-                let repository = ctx.forwarder.repository.lock().await;
+                let repository = self.ctx.forwarder.repository.lock().await;
                 event_span
                     .in_scope(|| repository.close_with_protocol_violation(session_id, reason));
             }
         }
+    }
+
+    async fn serve_fill(
+        &self,
+        track_key: &TrackKey,
+        handler: &dyn SubscribeUpdateHandler,
+        fill: Fill,
+        span: Span,
+    ) {
+        fill::serve(
+            &self.ctx,
+            self.session_id,
+            track_key,
+            handler.subscription_request_id(),
+            fill,
+            &self.running_fetches,
+        )
+        .instrument(span)
+        .await;
+    }
+
+    async fn end_updated_subscription(
+        &self,
+        handler: &dyn SubscribeUpdateHandler,
+        end: PublishDoneReason,
+        span: Span,
+    ) {
+        let request_id = handler.subscription_request_id();
+        self.running_fetches.cancel_fills_of(request_id);
+        Unsubscribe {}
+            .handle(&self.ctx, self.session_id, request_id, Some(end))
+            .instrument(span)
+            .await;
     }
 
     async fn request_new_group(&self, handler: &dyn SubscribeUpdateHandler, span: Span) {
