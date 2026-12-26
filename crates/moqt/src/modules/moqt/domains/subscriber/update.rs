@@ -21,7 +21,10 @@ use crate::{
     subscribe::FilterType,
 };
 
-use std::sync::{Arc, Weak};
+use std::{
+    sync::{Arc, Weak},
+    time::Duration,
+};
 
 use futures::FutureExt;
 
@@ -381,12 +384,19 @@ impl Subscriber {
     }
 }
 
+/// How long a failed answer waits to be told that its connection closed.
+const CUT_OFF_CLOSE_WAIT: Duration = Duration::from_millis(100);
+
 /// One update as written to the connections of its subscription. The first
 /// write, to the current connection, alone decides it.
 struct SentUpdate {
     /// Weak, as a pending answer must not keep a dropped session open.
     session: Weak<SessionContext>,
     logical_id: LogicalId,
+    /// The session's current generation as the update was written. A move
+    /// commits under the carried write lock, and the writes hold the read
+    /// lock, so only connections above it got the update from a move.
+    written_in: u64,
     /// That connection, its generation and its answer. Weak, as the answer is
     /// cut off only once the move that closes the connection has dropped it.
     current: Option<(Weak<Connection>, u64, UpdateAnswer)>,
@@ -397,6 +407,7 @@ impl SentUpdate {
         Self {
             session: Arc::downgrade(session),
             logical_id,
+            written_in: session.connection().generation,
             current: None,
         }
     }
@@ -435,9 +446,12 @@ impl SentUpdate {
             Err(error) => error,
         };
         // A closed connection fails its updates before the session has moved.
-        let closed = connection
-            .upgrade()
-            .is_none_or(|connection| connection.transport.closed().now_or_never().is_some());
+        // The connection is held for this wait alone: its answer has already
+        // failed, so holding it keeps none waiting.
+        let closed = match connection.upgrade() {
+            Some(connection) => connection.closed_within(CUT_OFF_CLOSE_WAIT).await.is_some(),
+            None => true,
+        };
         if closed {
             SessionContext::moved_past_unheld(&self.session, generation).await;
         }
@@ -447,7 +461,7 @@ impl SentUpdate {
         // Not only the current one: it may have refused the subscription, which
         // then stays on the one before it.
         let taken_over = session.live_connections().iter().any(|newer| {
-            newer.generation > generation && newer.wire_request_id(self.logical_id).is_some()
+            newer.generation > self.written_in && newer.wire_request_id(self.logical_id).is_some()
         });
         if taken_over {
             return Ok(None);

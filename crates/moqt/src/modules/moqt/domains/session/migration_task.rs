@@ -1357,8 +1357,9 @@ mod tests {
             },
             test_support::{
                 DISCONNECT_TIMEOUT, DRAFTS, HANDSHAKE_TIMEOUT, accept_namespace, accept_publish,
-                client_with_config, connected_sessions_following_go_away, data_receiver,
-                datagram_object, in_memory_connection, live_filter, location,
+                client_with_config, connect_in_memory, connected_sessions_following_go_away,
+                connection_wrapper::ConnectionWrapper, data_receiver, datagram_object,
+                in_memory_connection, in_memory_transports, live_filter, location,
                 native_client_with_config, next_datagram, next_event, next_subgroup, open_subgroup,
                 scripted_endpoint::ScriptedEndpoint, self_signed_server_config, send_payload,
                 send_without_waiting, sent_update, slow_udp_path, spawn_native_server,
@@ -1383,6 +1384,24 @@ mod tests {
     const NO_EVENT_TIMEOUT: Duration = Duration::from_millis(500);
 
     use super::*;
+    use crate::modules::transport::transport_connection::{BoxedConnection, TransportClose};
+
+    /// A transport whose `closed` is not ready on its first poll, as in a
+    /// browser.
+    #[derive(Debug)]
+    struct ClosedOnASecondPoll(BoxedConnection);
+
+    #[async_trait::async_trait]
+    impl ConnectionWrapper for ClosedOnASecondPoll {
+        fn inner(&self) -> &BoxedConnection {
+            &self.0
+        }
+
+        async fn closed(&self) -> TransportClose {
+            tokio::task::yield_now().await;
+            self.0.closed().await
+        }
+    }
 
     #[test]
     fn the_first_whole_group_follows_a_largest_object_with_the_largest_object_id() {
@@ -4693,12 +4712,7 @@ mod tests {
                 let resubscribed = serve_subscribe(&second).await;
                 (second, resubscribed, unanswered)
             };
-            // Longer than the wait for an answer, which draft-18 runs out.
-            let (updated, _second) = tokio::time::timeout(RECONNECT_LIMIT, async {
-                tokio::join!(updating, reconnecting)
-            })
-            .await
-            .unwrap();
+            let (updated, _second) = within(async { tokio::join!(updating, reconnecting) }).await;
 
             // Assert
             updated.unwrap();
@@ -4883,6 +4897,87 @@ mod tests {
 
             // Assert
             assert!(sent.unwrap(), "{version:?}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_update_cut_off_by_a_close_one_poll_does_not_see_waits_for_the_move() {
+        for version in answering_drafts() {
+            // Arrange
+            let (client, server_a, endpoint) = in_memory_migration_over(version, |transport| {
+                Box::new(ClosedOnASecondPoll(transport))
+            })
+            .await;
+            let (subscription, _served) = subscribe_track(&client, &server_a, "track").await;
+
+            // Act: the old server is gone before the new one answers the SUBSCRIBE
+            let subscriber = client.subscriber();
+            let updating = subscriber.update_forward(&subscription, false);
+            let moving = async {
+                let unanswered = next_event(&server_a).await;
+                let server_b = go_to_next_server(&server_a, &endpoint, version).await;
+                let SessionEvent::Subscribe(resubscribe) = next_event(&server_b).await else {
+                    panic!("{version:?}: expected SUBSCRIBE");
+                };
+                server_a.close_with_error(TerminationErrorCode::GoawayTimeout, "drained");
+                // Lets the client see the close first.
+                for _ in 0..1000 {
+                    tokio::task::yield_now().await;
+                }
+                resubscribe.ok(0, ContentExists::False).await.unwrap();
+                (server_b, unanswered)
+            };
+            let (updated, _servers) = within(async { tokio::join!(updating, moving) }).await;
+
+            // Assert
+            updated.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn an_update_only_the_previous_server_got_fails_when_it_closes() {
+        for version in answering_drafts() {
+            // Arrange: B ends the subscription while A, still sending, is open
+            let name = format!("migration-update-ended-{version:?}");
+            let (port_a, accept_a) = spawn_server(&format!("{name}-a"), version);
+            let (port_b, accept_b) = spawn_server(&format!("{name}-b"), version);
+            let client = connect(port_a, version).await;
+            let server_a = accept_a.await.unwrap();
+            let (subscription, sender, _served) = subscribe(&client, &server_a).await;
+            let mut reader = client.subscriber().track_reader(&subscription);
+            let mut group = open_subgroup(&sender, 5).await;
+            send_payload(&mut group, b"old").await;
+            next_payload(&mut reader).await;
+            server_a
+                .go_away(format!("moqt://127.0.0.1:{port_b}"))
+                .await
+                .unwrap();
+            let server_b = accept_b.await.unwrap();
+            let (_sender_b, _, served_b) = serve_subscribe(&server_b).await;
+            assert!(within(client.moved_past(0)).await);
+            server_b
+                .publisher()
+                .publish_done(&served_b, PublishDoneCode::TrackEnded, 0, String::new())
+                .await
+                .unwrap();
+            let SessionEvent::PublishDone(_) = next_event(&client).await else {
+                panic!("{version:?}: expected PublishDone");
+            };
+
+            // Act
+            let subscriber = client.subscriber();
+            let updating = subscriber.update_forward(&subscription, false);
+            let closing = async {
+                let SessionEvent::SubscribeUpdate(unanswered) = next_event(&server_a).await else {
+                    panic!("{version:?}: expected REQUEST_UPDATE on the previous connection");
+                };
+                server_a.close_with_error(TerminationErrorCode::InternalError, "gone");
+                unanswered
+            };
+            let (updated, _unanswered) = within(async { tokio::join!(updating, closing) }).await;
+
+            // Assert: B never got the update
+            assert!(updated.is_err(), "{version:?}");
         }
     }
 
@@ -5446,10 +5541,22 @@ mod tests {
     /// A session following GOAWAY whose connections are in memory, so that a
     /// paused clock drives it.
     async fn in_memory_migration(version: Version) -> (Session, Session, Arc<ScriptedEndpoint>) {
+        in_memory_migration_over(version, |transport| transport).await
+    }
+
+    /// `in_memory_migration` over the client transport `wrap` makes.
+    async fn in_memory_migration_over(
+        version: Version,
+        wrap: impl FnOnce(BoxedConnection) -> BoxedConnection,
+    ) -> (Session, Session, Arc<ScriptedEndpoint>) {
         let endpoint = Arc::new(ScriptedEndpoint::default());
         let (to_router, connection_events) = session_events::channel();
-        let (connection, control_receiver, server_a) =
-            in_memory_connection(version, |inner| inner, Lineage::first(true), to_router).await;
+        let (transport, server_transport) = in_memory_transports(version, |inner| inner).await;
+        let transport = wrap(transport);
+        let ((control, control_receiver), server_a) =
+            within(connect_in_memory(&transport, server_transport, version)).await;
+        let connection =
+            Connection::new(transport, control, false, Lineage::first(true), to_router);
         let (event_sender, event_receiver) = session_events::channel();
         let client = Session::new(
             control_receiver,
