@@ -14,7 +14,7 @@ use moqt::{
     executor::{AbortOnDrop, spawn},
     object::{DataStreamResetCode, GroupOrder, Location},
     publish::Retention,
-    subscribe::FilterType,
+    subscribe::{FilterType, RangeFilters},
     wire::request_error_code_to_wire,
 };
 use wasm_bindgen::{JsCast, prelude::*};
@@ -209,6 +209,7 @@ impl Session {
                     delivery_timeout: delivery.delivery_timeout,
                     rendezvous_timeout: delivery.rendezvous_timeout,
                     group_order: delivery.group_order,
+                    range_filters: delivery.range_filters,
                 };
                 let subscription = self
                     .session
@@ -1053,6 +1054,7 @@ fn group_start_options(
             Some("descending") => GroupOrder::Descending,
             Some(other) => return Err(js_error(format!("unknown group order: {other}"))),
         },
+        range_filters: RangeFilters::default(),
     })
 }
 

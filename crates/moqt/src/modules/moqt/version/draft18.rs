@@ -257,6 +257,10 @@ pub(crate) struct ControlChannel {
     pub(super) peer_reads_trace_context: bool,
     /// The peer's MAX_REQUEST_UPDATES, 0 for no limit.
     max_request_updates: u64,
+    /// The MAX_FILTER_RANGES this side declared and the peer declared (§9.1.6),
+    /// both 0 outside draft-23.
+    max_filter_ranges: u64,
+    peer_max_filter_ranges: u64,
     namespace_writes: tokio::sync::Mutex<()>,
     binding: std::sync::OnceLock<Binding>,
     #[cfg(test)]
@@ -318,6 +322,8 @@ impl ControlChannel {
             control,
             peer_reads_trace_context,
             max_request_updates: 0,
+            max_filter_ranges: 0,
+            peer_max_filter_ranges: 0,
             next_request_id: tokio::sync::Mutex::new(first_request_id),
             written_request_id_end: AtomicU64::new(first_request_id),
             synthetic_request_id: AtomicU64::new(u64::MAX - 1 + first_request_id),
@@ -335,6 +341,23 @@ impl ControlChannel {
 
     pub(crate) fn revision(&self) -> Revision {
         self.revision
+    }
+
+    /// `declared` is sent to the peer only on draft-23, so another revision
+    /// enforces 0.
+    fn limit_filter_ranges(&mut self, declared: u64, peer: u64) {
+        if self.revision == Revision::Draft23 {
+            self.max_filter_ranges = declared;
+        }
+        self.peer_max_filter_ranges = peer;
+    }
+
+    pub(crate) fn max_filter_ranges(&self) -> u64 {
+        self.max_filter_ranges
+    }
+
+    pub(crate) fn peer_max_filter_ranges(&self) -> u64 {
+        self.peer_max_filter_ranges
     }
 
     fn of(connection: &Connection) -> &Self {
@@ -2436,6 +2459,7 @@ mod tests {
             rendezvous_timeout: None,
             trace_context: None,
             new_group_request: None,
+            range_filters: Default::default(),
         }
     }
 
@@ -2832,6 +2856,7 @@ mod tests {
                         authorization_tokens: vec![],
                         fill_timeout: None,
                         trace_context: None,
+                        range_filters: Default::default(),
                     },
                 ),
             }
@@ -3771,6 +3796,7 @@ mod tests {
                 authorization_tokens: vec![],
                 fill_timeout: None,
                 trace_context: None,
+                range_filters: Default::default(),
             },
         )
         .unwrap();
@@ -3797,6 +3823,7 @@ mod tests {
                 rendezvous_timeout: None,
                 trace_context: None,
                 new_group_request: None,
+                range_filters: Default::default(),
             },
         )
         .unwrap();
@@ -3830,6 +3857,7 @@ mod tests {
                 authorization_tokens: vec![],
                 fill_timeout: None,
                 trace_context: None,
+                range_filters: Default::default(),
             },
         )
         .unwrap();
@@ -3985,6 +4013,7 @@ mod tests {
                 authorization_tokens: vec![],
                 fill_timeout: None,
                 trace_context: None,
+                range_filters: Default::default(),
             },
         )
         .unwrap();
@@ -4029,6 +4058,7 @@ mod tests {
                 authorization_tokens: vec![],
                 fill_timeout: Some(0),
                 trace_context: None,
+                range_filters: Default::default(),
             },
         )
         .unwrap();
@@ -5577,6 +5607,14 @@ mod tests {
                 parameters::Parameter::Forward(true),
             ),
             (
+                "FILL_PARAMETERS for a PUBLISH_NAMESPACE",
+                RawRequest::PublishNamespace,
+                parameters::Parameter::RangeFilter {
+                    kind: parameters::FILL_PARAMETERS,
+                    value: Bytes::from_static(&[0]),
+                },
+            ),
+            (
                 "PAUSED for a FETCH",
                 RawRequest::Fetch,
                 parameters::Parameter::Forward(true),
@@ -6408,6 +6446,7 @@ mod tests {
                 rendezvous_timeout: None,
                 trace_context: None,
                 new_group_request: None,
+                range_filters: Default::default(),
             },
         )
         .unwrap();
@@ -7349,6 +7388,7 @@ mod tests {
                 rendezvous_timeout: None,
                 trace_context: None,
                 new_group_request: None,
+                range_filters: Default::default(),
             },
         )
         .unwrap();

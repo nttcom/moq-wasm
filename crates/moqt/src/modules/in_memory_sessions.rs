@@ -71,7 +71,7 @@ pub(crate) async fn connect_in_memory(
     let target = ConnectTarget::parse("moqt://localhost").unwrap();
     let versions = [version];
     let (connected, server) = tokio::join!(
-        version::connect(client, &versions, None, &target),
+        version::connect(client, &versions, None, &target, 0),
         accept_in_memory(server, version)
     );
     (connected.unwrap(), server)
@@ -109,6 +109,7 @@ async fn accept_in_memory(transport_connection: BoxedConnection, version: Versio
     Handshake {
         transport_connection,
         setup,
+        max_filter_ranges: 0,
     }
     .accept(&Span::current())
     .await

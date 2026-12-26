@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use bytes::{Bytes, BytesMut};
 
+use crate::modules::moqt::control_plane::error_codes::DataStreamResetCode;
 use crate::modules::moqt::{
     data_plane::{
         immutable_properties,
@@ -12,8 +13,10 @@ use crate::modules::moqt::{
             stream_receiver::StreamReceiveError,
         },
     },
+    domains::subscription::LastSubscribeUpdate,
     version::{SubgroupReader, Version},
 };
+use crate::modules::transport::read_error::ReadError;
 
 #[derive(Debug)]
 pub enum Subgroup {
@@ -60,6 +63,8 @@ pub struct StreamDataReceiver {
     /// An error ended the read. A later read returns the same error instead
     /// of reading whatever remains of the object the reader stopped inside.
     failed: Option<StreamReceiveError>,
+    /// The subscription the stream serves, when this side reads one.
+    subscription: Option<LastSubscribeUpdate>,
 }
 
 impl StreamDataReceiver {
@@ -74,6 +79,7 @@ impl StreamDataReceiver {
             arriving: None,
             pending: None,
             failed: None,
+            subscription: None,
         }
     }
 
@@ -93,12 +99,34 @@ impl StreamDataReceiver {
         self.reader.inherit_priority(default_publisher_priority);
     }
 
+    pub(crate) fn filtered_by(&mut self, subscription: LastSubscribeUpdate) {
+        self.subscription = Some(subscription);
+    }
+
+    /// A publisher resets, with CANCELLED, a subgroup stream it left filtered
+    /// objects out of (draft-23 §11.3.2): between two objects that is the
+    /// subgroup's end for this subscription.
+    fn ends_filtered_subgroup(&self, error: &StreamReceiveError) -> bool {
+        let StreamReceiveError::Closed(ReadError::Reset(code)) = error else {
+            return false;
+        };
+        self.pending.is_none()
+            && self
+                .subscription
+                .as_ref()
+                .is_some_and(LastSubscribeUpdate::was_filtered)
+            && self.version().data_stream_reset_code_from_wire(*code)
+                == DataStreamResetCode::Cancelled
+    }
+
     pub(crate) fn count_in(&mut self, open_subgroups: &OpenSubgroups) {
         self.open = Some(open_subgroups.open());
     }
 
     /// Returns the header first, then each object with absolute ids and its
-    /// whole payload. `Ok(None)` means the peer finished the stream (FIN). A
+    /// whole payload. `Ok(None)` means the peer finished the stream (FIN), or,
+    /// on a subscription with Range Filters, reset it with CANCELLED between
+    /// two objects. A
     /// header whose subgroup id comes from the first object is returned only
     /// after that object starts to arrive, so a stream that ends before it
     /// returns `Ok(None)` without a header. An object that repeats one
@@ -110,6 +138,13 @@ impl StreamDataReceiver {
     /// next `receive` resumes it and returns the whole object. Any error ends
     /// the receiver, and a later `receive` returns the same error.
     pub async fn receive(&mut self) -> Result<Option<Subgroup>, StreamReceiveError> {
+        match self.receive_whole().await {
+            Err(error) if self.ends_filtered_subgroup(&error) => Ok(None),
+            received => received,
+        }
+    }
+
+    async fn receive_whole(&mut self) -> Result<Option<Subgroup>, StreamReceiveError> {
         if let Some(error) = self.failed.clone() {
             return Err(error);
         }

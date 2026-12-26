@@ -2,10 +2,13 @@
 use crate::modules::test_support::update_steps::{UpdateOption, UpdateStep};
 use crate::modules::transport::transport_send_stream::TransportSendError;
 use crate::{
-    Subscription,
+    RequestFailure, Subscription,
     modules::moqt::{
         control_plane::{
-            control_messages::messages::subscribe_update::SubscribeUpdate,
+            control_messages::messages::{
+                parameters::range_filter::{FilterKind, RangeFilterUpdate},
+                subscribe_update::SubscribeUpdate,
+            },
             options::SubscribeUpdateOption,
         },
         domains::{
@@ -57,7 +60,7 @@ impl Subscriber {
             }))
             .await;
         let logical_id = LogicalId::new(subscription.request_id());
-        let (carried, admitted) = self.admit_then_lock(logical_id).await?;
+        let (carried, admitted) = self.admit_then_lock(logical_id, |_| Ok(())).await?;
         *recorded = Some(option);
         #[cfg(test)]
         self.session.update_steps.before(UpdateStep::Recorded).await;
@@ -108,6 +111,7 @@ impl Subscriber {
                     authorization_tokens: vec![],
                     delivery_timeout: None,
                     new_group_request: None,
+                    range_filters: RangeFilterUpdate::default(),
                 };
                 Ok::<_, anyhow::Error>(
                     connection
@@ -124,27 +128,32 @@ impl Subscriber {
     /// Waits until each connection with the subscription open takes another
     /// update of it, then locks `carried`: in that order, so that a move does
     /// not wait for the peer and an update given up on records nothing. Waits
-    /// again when a move changed the connections meanwhile.
+    /// again when a move changed the connections meanwhile. `check` can refuse
+    /// the current connection before the wait; a previous one it refuses is
+    /// left out.
     ///
     /// Fails when the first connection, the current one, takes no update. A
     /// previous one is returned only if it takes one at once.
     async fn admit_then_lock(
         &self,
         logical_id: LogicalId,
+        check: impl Fn(&Connection) -> Result<(), RequestFailure>,
     ) -> anyhow::Result<(Option<CarriedGuard<'_>>, Vec<Admitted>)> {
         loop {
             let connections = self.on_open_subscription_connections(logical_id);
             let mut admitted: Vec<Admitted> = Vec::with_capacity(connections.len());
             for (index, (connection, subscription_request_id)) in connections.iter().enumerate() {
                 let credit = if index == 0 {
+                    check(connection)?;
                     connection
                         .control
                         .admit_update(*subscription_request_id)
                         .await
-                } else if let Some(Ok(credit)) = connection
-                    .control
-                    .admit_update(*subscription_request_id)
-                    .now_or_never()
+                } else if check(connection).is_ok()
+                    && let Some(Ok(credit)) = connection
+                        .control
+                        .admit_update(*subscription_request_id)
+                        .now_or_never()
                 {
                     Ok(credit)
                 } else {
@@ -223,6 +232,62 @@ impl Subscriber {
             }
         }
         Ok(sent)
+    }
+
+    /// Changes the subscription's Range Filters with a REQUEST_UPDATE
+    /// (draft-23 §9.5): each kind the update names is replaced or removed, the
+    /// others stay. Waits for the peer's answer; a publisher that refuses the
+    /// update ends the subscription. Fails with
+    /// `RequestFailure::RangeFiltersUnsupported`, writing nothing, when the
+    /// peer does not allow the filters then in force.
+    pub async fn update_range_filters(
+        &self,
+        subscription: &Subscription,
+        update: RangeFilterUpdate,
+    ) -> anyhow::Result<()> {
+        if update.is_empty() {
+            return Ok(());
+        }
+        if update.kinds().contains(&FilterKind::TrackProperty) {
+            return Err(RequestFailure::TrackPropertyFilterNotAllowed.into());
+        }
+        let last_update = subscription.last_update().clone();
+        let recorded = last_update.lock().await;
+        let mut filters = last_update.range_filters().clone();
+        filters.apply(update.clone());
+        let logical_id = LogicalId::new(subscription.request_id());
+        let (carried, admitted) = self
+            .admit_then_lock(logical_id, |connection| {
+                connection
+                    .control
+                    .check_filter_ranges(filters.range_count())
+            })
+            .await?;
+        last_update.set_range_filters(filters.clone());
+        if let Some(carried) = &carried {
+            carried.update(|carried| {
+                if let Some(carried) = carried.subscriptions.get_mut(&logical_id) {
+                    carried.option.range_filters = filters;
+                }
+            });
+        }
+        let mut sent_update = SentUpdate::new(&self.session, logical_id);
+        for (connection, _, credit) in admitted {
+            let sent = async {
+                let credit = credit?;
+                let reservation = connection.reserve_request_id().await?;
+                Ok::<_, anyhow::Error>(
+                    connection
+                        .control
+                        .send_range_filter_update(credit, reservation, &update)
+                        .await?,
+                )
+            };
+            sent_update.written(&connection, sent.await)?;
+        }
+        drop(carried);
+        drop(recorded);
+        sent_update.wait().await.map(drop)
     }
 
     /// Flips Forward and repeats the subscription's current Start Location,

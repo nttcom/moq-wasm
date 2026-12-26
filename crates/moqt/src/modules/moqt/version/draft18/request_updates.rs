@@ -6,7 +6,8 @@ use crate::modules::{
     moqt::{
         control_plane::{
             control_messages::messages::{
-                publish_ok::PublishOk, subscribe_update::SubscribeUpdate,
+                parameters::range_filter::RangeFilterUpdate, publish_ok::PublishOk,
+                subscribe_update::SubscribeUpdate,
             },
             enums::RequestId,
         },
@@ -114,6 +115,18 @@ impl ControlChannel {
         self.send_request_update(credit, reservation, message)
             .await
             .map(drop)
+    }
+
+    pub(crate) async fn send_range_filter_update(
+        &self,
+        credit: UpdateCredit,
+        reservation: RequestIdReservation<'_>,
+        update: &RangeFilterUpdate,
+    ) -> Result<UpdateAnswer, TransportSendError> {
+        let message =
+            messages::encode_range_filter_update(self.revision, reservation.request_id(), update)
+                .map_err(encode_error)?;
+        self.send_request_update(credit, reservation, message).await
     }
 
     pub(super) async fn send_request_update(

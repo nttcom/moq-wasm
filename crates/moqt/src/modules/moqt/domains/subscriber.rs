@@ -96,6 +96,7 @@ impl Subscriber {
             rendezvous_timeout: None,
             new_group_request: None,
             trace_context: None,
+            range_filters: Default::default(),
         };
         let pending = connection
             .send_request(reservation, OutgoingRequest::TrackStatus(track_status))
@@ -173,13 +174,15 @@ impl Subscriber {
             .await
             .remove(&LogicalId::new(track_alias))
             .ok_or_else(|| anyhow::anyhow!("No receiver for track_alias: {}", track_alias))?;
-        Ok(DataReceiver::new(
+        let mut receiver = DataReceiver::new(
             track_alias,
             channel.receiver,
             channel.version,
             self.session
                 .object_ledger(subscription.track_namespace(), subscription.track_name()),
-        ))
+        );
+        receiver.filtered_by(subscription.last_update().clone());
+        Ok(receiver)
     }
 }
 
@@ -232,7 +235,10 @@ mod tests {
             ContentExists, DataStreamResetCode, ExtensionHeaders, ForwardingPreference, Location,
             Object, ObjectStatus,
         },
-        subscribe::{FilterType, SubscribeHandler, SubscribeOption, SubscribeUpdateHandler},
+        subscribe::{
+            FilterKind, FilterType, RangeFilterChange, RangeFilterUpdate, SubscribeHandler,
+            SubscribeOption, SubscribeUpdateHandler,
+        },
     };
 
     const START: Location = Location {
@@ -2177,6 +2183,29 @@ mod tests {
                 joining_request_id: subscribe.request_id(),
                 joining_start: 0,
             }
+        );
+    }
+
+    #[tokio::test]
+    async fn an_update_of_a_track_property_filter_is_refused_unsent() {
+        // Arrange
+        let track = subscribed_track("subscriber-track-filter", Version::Draft23).await;
+        let update =
+            RangeFilterUpdate::new(vec![RangeFilterChange::Remove(FilterKind::TrackProperty)])
+                .unwrap();
+
+        // Act
+        let updated = track
+            .client
+            .subscriber()
+            .update_range_filters(&track.subscription, update)
+            .await;
+
+        // Assert: only SUBSCRIBE_TRACKS takes one (draft-23 §9.19.14)
+        let failure = updated.unwrap_err().downcast::<RequestFailure>().unwrap();
+        assert!(
+            matches!(failure, RequestFailure::TrackPropertyFilterNotAllowed),
+            "{failure:?}"
         );
     }
 

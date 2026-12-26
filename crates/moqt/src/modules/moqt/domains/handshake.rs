@@ -20,6 +20,7 @@ use crate::{
 pub struct Handshake {
     pub(crate) transport_connection: BoxedConnection,
     pub(crate) setup: ServerHandshake,
+    pub(crate) max_filter_ranges: u64,
 }
 
 impl Handshake {
@@ -43,7 +44,10 @@ impl Handshake {
     /// under `session_span`, so the current span can close once SERVER_SETUP
     /// is sent.
     pub async fn accept(self, session_span: &Span) -> anyhow::Result<Session> {
-        let (control, control_receiver) = self.setup.accept(&self.transport_connection).await?;
+        let (control, control_receiver) = self
+            .setup
+            .accept(&self.transport_connection, self.max_filter_ranges)
+            .await?;
         let (event_sender, event_receiver) = session_events::channel();
         let context = SessionContext::new(
             Connection::new(

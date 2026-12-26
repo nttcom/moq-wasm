@@ -218,6 +218,7 @@ impl RelayServer {
             keep_alive_interval_sec: 15,
             versions: self.versions.clone(),
             max_concurrent_bidi_streams,
+            max_filter_ranges: 0,
         };
 
         SessionHandler::run::<T>(

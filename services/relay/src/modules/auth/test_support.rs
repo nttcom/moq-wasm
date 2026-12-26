@@ -239,6 +239,7 @@ fn client_endpoint_offering(
         follow_go_away: false,
         versions: versions.to_vec(),
         max_concurrent_bidi_streams: moqt::DEFAULT_MAX_CONCURRENT_BIDI_STREAMS,
+        max_filter_ranges: 0,
     })
     .unwrap()
 }

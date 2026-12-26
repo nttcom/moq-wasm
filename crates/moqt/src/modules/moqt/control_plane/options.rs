@@ -2,7 +2,9 @@ use std::time::Duration;
 
 use crate::{
     TrackProperties,
-    modules::moqt::control_plane::control_messages::messages::parameters::content_exists::ContentExists,
+    modules::moqt::control_plane::control_messages::messages::parameters::{
+        content_exists::ContentExists, range_filter::RangeFilters,
+    },
     object::{GroupOrder, Location},
     subscribe::FilterType,
 };
@@ -33,6 +35,11 @@ pub struct FetchOption {
     /// `ZERO` asking for only what it holds. Millisecond precision; draft-14
     /// has no such parameter and sends none.
     pub fill_timeout: Option<Duration>,
+    /// Range Filters on the fetched objects (draft-23 §3.3.2). The FETCH
+    /// fails with `RequestFailure::RangeFiltersUnsupported` unless the peer
+    /// allows their ranges. A gap in the response then means the object is
+    /// unknown, not that it does not exist (§3.2.2).
+    pub range_filters: RangeFilters,
 }
 
 impl Default for FetchOption {
@@ -41,6 +48,7 @@ impl Default for FetchOption {
             subscriber_priority: 128,
             group_order: GroupOrder::Ascending,
             fill_timeout: None,
+            range_filters: RangeFilters::default(),
         }
     }
 }
@@ -74,6 +82,11 @@ pub struct SubscribeOption {
     /// for an immediate answer. `None` sends no parameter, which also means 0.
     /// Draft-14 has no such parameter and sends none.
     pub rendezvous_timeout: Option<u64>,
+    /// Range Filters on the objects the publisher sends (draft-23 §3.3.2).
+    /// The SUBSCRIBE fails with `RequestFailure::RangeFiltersUnsupported`
+    /// unless the peer allows their ranges.
+    /// `Subscriber::update_range_filters` changes them.
+    pub range_filters: RangeFilters,
 }
 
 impl Default for SubscribeOption {
@@ -86,6 +99,7 @@ impl Default for SubscribeOption {
             new_group_request: None,
             delivery_timeout: None,
             rendezvous_timeout: None,
+            range_filters: RangeFilters::default(),
         }
     }
 }

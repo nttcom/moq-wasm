@@ -748,6 +748,7 @@ mod tests {
             authorization_tokens: vec![],
             delivery_timeout: None,
             new_group_request: None,
+            range_filters: Default::default(),
         };
 
         // Act: the subscriber sends nothing more for it, so write it directly

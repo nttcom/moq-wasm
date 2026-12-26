@@ -8,12 +8,12 @@ use tracing::Instrument;
 
 use super::{
     super::{RequestTerms, Revision, codec::CloseCode},
-    CloseUpdates, accept_request_error, accept_request_go_away, accept_request_id,
-    accept_request_ok, accept_update_parameters, close_on_bad_message, close_on_violation, emit,
-    refuse_update, refused_track, room_for_event,
+    CloseUpdates, TOO_MANY_FILTER_RANGES, accept_request_error, accept_request_go_away,
+    accept_request_id, accept_request_ok, accept_update_parameters, close_on_bad_message,
+    close_on_violation, emit, refuse_update, refused_track, room_for_event,
     updates::{
-        DueUpdate, UpdateAnswers, UpdateReply, after_answer, apply_update, due_refusal,
-        emit_update, namespace_prefix_answer, send_update_answer, subscription_answer,
+        DueUpdate, UpdateAnswers, UpdateReply, after_answer, apply_range_filters, apply_update,
+        due_refusal, emit_update, namespace_prefix_answer, send_update_answer, subscription_answer,
         update_baseline,
     },
 };
@@ -28,6 +28,7 @@ use crate::{
             control_plane::{
                 control_messages::messages::{
                     fetch::FetchParams, fetch_cancel::FetchCancel,
+                    parameters::range_filter::RangeFilters,
                     publish_namespace_done::PublishNamespaceDone,
                     subscribe_update::SubscribeUpdate, unsubscribe_namespace::UnsubscribeNamespace,
                 },
@@ -75,6 +76,12 @@ use crate::{
 /// the old request stream. The limit bounds the wait when both stay open.
 const DUPLICATE_SUBSCRIPTION_WAIT: Duration = Duration::from_secs(1);
 
+/// What a REQUEST_UPDATE of an incoming SUBSCRIBE changes.
+struct Subscribed {
+    baseline: SubscribeUpdate,
+    range_filters: RangeFilters,
+}
+
 pub(super) struct IncomingRequestTask;
 
 impl IncomingRequestTask {
@@ -113,7 +120,7 @@ impl IncomingRequestTask {
             Ok(None) | Err(StreamReceiveError::Closed(_)) => return,
         };
         let mut prefetched = VecDeque::new();
-        let Some((request_id, stream, mut baseline)) =
+        let Some((request_id, stream, mut subscribed)) =
             Self::accept_request(&context, &sender, message, &mut receiver, &mut prefetched).await
         else {
             return;
@@ -236,7 +243,7 @@ impl IncomingRequestTask {
                         &context,
                         request_id,
                         &updated_kind,
-                        &mut baseline,
+                        &mut subscribed,
                         message,
                     ) {
                         FollowUp::Continue => {}
@@ -313,7 +320,7 @@ impl IncomingRequestTask {
         message: Message,
         receiver: &mut MessageReceiver,
         prefetched: &mut VecDeque<Option<Message>>,
-    ) -> Option<(RequestId, RequestStream, Option<SubscribeUpdate>)> {
+    ) -> Option<(RequestId, RequestStream, Option<Subscribed>)> {
         let channel = scope.channel();
         let request_id = match &message {
             Message::Subscribe(m) | Message::TrackStatus(m) => m.request_id,
@@ -337,6 +344,22 @@ impl IncomingRequestTask {
         }
         if let Message::Refused { code, reason, .. } = &message {
             Self::reject(scope.revision(), sender, *code, reason).await;
+            return None;
+        }
+        let requested_ranges = match &message {
+            Message::Subscribe(subscribe) => subscribe.range_filters.range_count(),
+            Message::Fetch(fetch) => fetch.range_filters.range_count(),
+            Message::SubscribeTracks { range_filters, .. } => range_filters.range_count(),
+            _ => 0,
+        };
+        if requested_ranges as u64 > channel.max_filter_ranges() {
+            Self::reject(
+                scope.revision(),
+                sender,
+                RequestErrorCode::InvalidFilter,
+                TOO_MANY_FILTER_RANGES,
+            )
+            .await;
             return None;
         }
         let subscription = match &message {
@@ -412,16 +435,19 @@ impl IncomingRequestTask {
             },
             _ => RequestTerms::default(),
         };
-        let mut baseline = None;
+        let mut subscribed = None;
         let (kind, event) = match message {
             Message::Subscribe(subscribe) => {
-                baseline = Some(update_baseline(
-                    subscribe.request_id,
-                    subscribe.subscriber_priority,
-                    subscribe.forward,
-                    subscribe.filter_type,
-                    subscribe.delivery_timeout,
-                ));
+                subscribed = Some(Subscribed {
+                    baseline: update_baseline(
+                        subscribe.request_id,
+                        subscribe.subscriber_priority,
+                        subscribe.forward,
+                        subscribe.filter_type,
+                        subscribe.delivery_timeout,
+                    ),
+                    range_filters: subscribe.range_filters.clone(),
+                });
                 (
                     RequestStreamKind::Subscribe,
                     SessionEvent::Subscribe(SubscribeHandler::new(
@@ -485,15 +511,22 @@ impl IncomingRequestTask {
                     true,
                 )),
             ),
-            Message::SubscribeTracks { request, forward } => (
-                RequestStreamKind::SubscribeTracks(request.track_namespace_prefix.clone()),
-                SessionEvent::SubscribeNameSpace(SubscribeNamespaceHandler::with_interest(
+            Message::SubscribeTracks {
+                request,
+                forward,
+                range_filters,
+            } => {
+                let kind =
+                    RequestStreamKind::SubscribeTracks(request.track_namespace_prefix.clone());
+                let mut handler = SubscribeNamespaceHandler::with_interest(
                     scope.connection.clone(),
                     request,
                     NamespaceInterest::Tracks,
                     forward,
-                )),
-            ),
+                );
+                handler.range_filters = range_filters;
+                (kind, SessionEvent::SubscribeNameSpace(handler))
+            }
             _ => unreachable!("non-request messages returned above"),
         };
         let stream = RequestStream {
@@ -507,7 +540,7 @@ impl IncomingRequestTask {
             return None;
         }
         channel.deliver_request(request_id, stream.clone(), || emit(scope, event));
-        Some((request_id, stream, baseline))
+        Some((request_id, stream, subscribed))
     }
 
     async fn reject(
@@ -542,7 +575,7 @@ impl IncomingRequestTask {
         scope: &Scope,
         request_id: RequestId,
         kind: &RequestStreamKind,
-        baseline: &mut Option<SubscribeUpdate>,
+        subscribed: &mut Option<Subscribed>,
         message: Message,
     ) -> FollowUp {
         if let Message::RequestUpdate(RequestUpdateMessage { request_id, .. })
@@ -595,17 +628,47 @@ impl IncomingRequestTask {
                 FollowUp::Done
             }
             (RequestStreamKind::Subscribe, Message::RequestUpdate(update)) => {
-                let Some(baseline) = baseline else {
+                let Some(subscribed) = subscribed else {
                     unreachable!("a SUBSCRIBE stream keeps its baseline")
                 };
-                let (update, filter) = apply_update(baseline, update.request_id, update.parameters);
-                FollowUp::AnswerUpdate(emit_update(scope, update, filter))
+                if !apply_range_filters(
+                    &mut subscribed.range_filters,
+                    &update.range_filters,
+                    scope.channel().max_filter_ranges(),
+                ) {
+                    return FollowUp::RefuseUpdate(
+                        RequestErrorCode::InvalidFilter,
+                        TOO_MANY_FILTER_RANGES,
+                    );
+                }
+                let (mut applied, filter) = apply_update(
+                    &mut subscribed.baseline,
+                    update.request_id,
+                    update.parameters,
+                );
+                applied.range_filters = update.range_filters;
+                FollowUp::AnswerUpdate(emit_update(scope, applied, filter))
             }
             (
                 RequestStreamKind::SubscribeNamespace(prefix)
                 | RequestStreamKind::SubscribeTracks(prefix),
                 Message::RequestUpdate(update),
             ) => {
+                // A SUBSCRIBE_TRACKS hands its filters to the application
+                // once: a change would not reach it.
+                let limit = scope.channel().max_filter_ranges();
+                if update.range_filters.range_count() as u64 > limit {
+                    return FollowUp::RefuseUpdate(
+                        RequestErrorCode::InvalidFilter,
+                        TOO_MANY_FILTER_RANGES,
+                    );
+                }
+                if !update.range_filters.is_empty() && limit != 0 {
+                    return FollowUp::RefuseUpdate(
+                        RequestErrorCode::NotSupported,
+                        "changing the filters of a SUBSCRIBE_TRACKS is not supported",
+                    );
+                }
                 let new_prefix = update
                     .parameters
                     .into_iter()
@@ -827,4 +890,555 @@ async fn finish_incoming(scope: &Scope, request_id: RequestId, end: StreamEnd) -
         tracing::debug!(%error, "could not end the stream of a request the peer ended");
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(
+        clippy::single_range_in_vec_init,
+        reason = "a filter may hold one range"
+    )]
+
+    use bytes::BytesMut;
+
+    use crate::{
+        RequestErrorCode, RequestFailure, Session, SessionEvent, Subscription,
+        fetch::FetchOption,
+        modules::{
+            moqt::{
+                control_plane::control_messages::messages::{
+                    parameters::{
+                        filter_type::FilterType,
+                        group_order::GroupOrder,
+                        range_filter::{
+                            FilterKind, FilterTarget, RangeFilter, RangeFilterChange,
+                            RangeFilterUpdate, RangeFilters,
+                        },
+                    },
+                    subscribe::Subscribe,
+                    subscribe_namespace::SubscribeNamespace,
+                },
+                data_plane::stream::stream_sender::StreamSender,
+                version::{
+                    Version,
+                    draft18::{
+                        ControlChannel, Revision,
+                        codec::CloseCode,
+                        message_stream::{MessageDecoder, MessageReceiver},
+                        messages::{
+                            Message, RequestErrorMessage, encode_range_filter_update,
+                            encode_subscribe, encode_subscribe_tracks,
+                        },
+                    },
+                },
+            },
+            test_support::{
+                connected_sessions_advertising, location, next_event, published_track_between,
+                sent_update, subscribe_requested, within,
+            },
+        },
+        object::ContentExists,
+        subscribe::{SubscribeOption, SubscribeUpdateHandler},
+    };
+    use crate::{TrackName, TrackNamespace};
+
+    fn objects(set_id: u8, ranges: &[std::ops::RangeInclusive<u64>]) -> RangeFilter {
+        RangeFilter::new(set_id, FilterTarget::ObjectId, ranges.to_vec()).unwrap()
+    }
+
+    fn filters(filters: &[RangeFilter]) -> RangeFilters {
+        RangeFilters::new(filters.to_vec()).unwrap()
+    }
+
+    fn update(changes: Vec<RangeFilterChange>) -> RangeFilterUpdate {
+        RangeFilterUpdate::new(changes).unwrap()
+    }
+
+    fn option(range_filters: RangeFilters) -> SubscribeOption {
+        SubscribeOption {
+            range_filters,
+            ..SubscribeOption::default()
+        }
+    }
+
+    fn subgroup_set() -> RangeFilterChange {
+        RangeFilterChange::Set(RangeFilter::new(0, FilterTarget::SubgroupId, vec![0..=0]).unwrap())
+    }
+
+    fn subscribe_message(request_id: u64, range_filters: RangeFilters) -> BytesMut {
+        let subscribe = Subscribe {
+            request_id,
+            track_namespace: TrackNamespace::from(["ns"]),
+            track_name: TrackName::from("raw"),
+            subscriber_priority: 128,
+            group_order: GroupOrder::Publisher,
+            forward: true,
+            filter_type: FilterType::LargestObject,
+            authorization_tokens: vec![],
+            delivery_timeout: None,
+            rendezvous_timeout: None,
+            trace_context: None,
+            new_group_request: None,
+            range_filters,
+        };
+        encode_subscribe(Revision::Draft23, &subscribe).unwrap()
+    }
+
+    /// A SUBSCRIBE written past the sender's own limit check.
+    async fn raw_subscribe(
+        session: &Session,
+        range_filters: RangeFilters,
+    ) -> (u64, StreamSender, MessageReceiver) {
+        let connection = session.context().connection();
+        let request_id = connection.control.take_request_id().await;
+        let (send_stream, receive_stream) = connection.transport.open_bi().await.unwrap();
+        let sender = StreamSender::new(send_stream);
+        sender
+            .send(&subscribe_message(request_id, range_filters))
+            .await
+            .unwrap();
+        let receiver = MessageReceiver::new(receive_stream, MessageDecoder(Revision::Draft23));
+        (request_id, sender, receiver)
+    }
+
+    async fn assert_invalid_filter(receiver: &mut MessageReceiver) {
+        let answer = within(receiver.receive()).await;
+        assert!(
+            matches!(
+                answer,
+                Ok(Some(Message::RequestError(RequestErrorMessage {
+                    code: RequestErrorCode::InvalidFilter,
+                    ..
+                })))
+            ),
+            "{answer:?}"
+        );
+    }
+
+    async fn served_subscription(
+        client: &Session,
+        server: &Session,
+        range_filters: RangeFilters,
+    ) -> Subscription {
+        let (request, handler) = subscribe_requested(client, server, option(range_filters)).await;
+        handler.ok(0, ContentExists::False).await.unwrap();
+        request.await.unwrap().unwrap()
+    }
+
+    async fn update_received(
+        client: &Session,
+        server: &Session,
+        subscription: &Subscription,
+        change: RangeFilterUpdate,
+    ) -> SubscribeUpdateHandler {
+        let subscriber = client.subscriber();
+        sent_update(
+            subscriber.update_range_filters(subscription, change),
+            server,
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn subscribe_and_fetch_filters_reach_the_handlers() {
+        // Arrange
+        let (client, server) =
+            connected_sessions_advertising("filters-surfaced", Version::Draft23, 0, 8).await;
+        let wanted = filters(&[objects(0, &[0..=0])]);
+
+        // Act
+        let (_request, subscribe) =
+            subscribe_requested(&client, &server, option(wanted.clone())).await;
+        let mut subscriber = client.subscriber();
+        let fetched = wanted.clone();
+        let _fetch = tokio::spawn(async move {
+            let option = FetchOption {
+                range_filters: fetched,
+                ..FetchOption::default()
+            };
+            subscriber
+                .fetch(
+                    TrackNamespace::from(["ns"]),
+                    "track".into(),
+                    location(0, 0),
+                    location(1, 0),
+                    option,
+                )
+                .await
+                .map(|_| ())
+        });
+        let SessionEvent::Fetch(fetch) = next_event(&server).await else {
+            panic!("expected FETCH");
+        };
+
+        // Assert
+        assert_eq!(subscribe.range_filters, wanted);
+        assert_eq!(fetch.fetch.range_filters, wanted);
+    }
+
+    #[tokio::test]
+    async fn a_request_over_the_advertised_limit_is_refused_without_surfacing() {
+        // Arrange: the server takes one range
+        let (client, server) =
+            connected_sessions_advertising("filters-over-limit", Version::Draft23, 0, 1).await;
+        let two_ranges = filters(&[objects(0, &[0..=0, 2..=2])]);
+
+        // Act
+        let (_, _sender, mut answers) = raw_subscribe(&client, two_ranges).await;
+        assert_invalid_filter(&mut answers).await;
+        let (_request, next) =
+            subscribe_requested(&client, &server, SubscribeOption::default()).await;
+
+        // Assert: the first event is the request that follows
+        assert_eq!(next.range_filters, RangeFilters::default());
+    }
+
+    #[tokio::test]
+    async fn filters_fail_locally_without_draft23_or_over_the_peers_limit() {
+        for (version, server_limit, peer_limit) in [
+            (Version::Draft14, 8, 0),
+            (Version::Draft18, 8, 0),
+            (Version::Draft23, 0, 0),
+            (Version::Draft23, 1, 1),
+        ] {
+            // Arrange
+            let name = format!("filters-local-{version:?}-{server_limit}");
+            let (client, server) =
+                connected_sessions_advertising(&name, version, 0, server_limit).await;
+            let two_ranges = filters(&[objects(0, &[0..=0, 2..=2])]);
+            let mut subscriber = client.subscriber();
+
+            // Act
+            let subscribed = subscriber
+                .subscribe(
+                    TrackNamespace::from(["ns"]),
+                    "refused".into(),
+                    option(two_ranges.clone()),
+                )
+                .await;
+            let fetched = subscriber
+                .fetch(
+                    TrackNamespace::from(["ns"]),
+                    "refused".into(),
+                    location(0, 0),
+                    location(1, 0),
+                    FetchOption {
+                        range_filters: two_ranges,
+                        ..FetchOption::default()
+                    },
+                )
+                .await;
+            let (_request, next) =
+                subscribe_requested(&client, &server, SubscribeOption::default()).await;
+
+            // Assert: nothing was written before the request that follows
+            let expected = |failure: &RequestFailure| {
+                matches!(
+                    failure,
+                    RequestFailure::RangeFiltersUnsupported { requested: 2, peer_limit: limit }
+                        if *limit == peer_limit
+                )
+            };
+            assert!(
+                subscribed.is_err_and(|failure| expected(&failure)),
+                "{name}"
+            );
+            assert!(fetched.is_err_and(|failure| expected(&failure)), "{name}");
+            assert_eq!(next.track_name, TrackName::from("track"), "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_update_replaces_and_removes_filters_and_counts_those_kept() {
+        // Arrange: two ranges of the two the server takes
+        let (client, server) =
+            connected_sessions_advertising("filters-update", Version::Draft23, 0, 2).await;
+        let start = filters(&[objects(0, &[0..=0, 2..=2])]);
+        let subscription = served_subscription(&client, &server, start).await;
+        let subscriber = client.subscriber();
+
+        // Act: a third range on top of the two kept, then the same in place of them
+        let over = subscriber
+            .update_range_filters(&subscription, update(vec![subgroup_set()]))
+            .await;
+        let replacing = update(vec![
+            RangeFilterChange::Remove(FilterKind::ObjectId),
+            subgroup_set(),
+        ]);
+        let received = update_received(&client, &server, &subscription, replacing.clone()).await;
+        let after = update(vec![RangeFilterChange::Set(objects(0, &[1..=1]))]);
+        let received_after = update_received(&client, &server, &subscription, after.clone()).await;
+
+        // Assert
+        let over = over.unwrap_err().downcast::<RequestFailure>().unwrap();
+        assert!(
+            matches!(
+                over,
+                RequestFailure::RangeFiltersUnsupported {
+                    requested: 3,
+                    peer_limit: 2
+                }
+            ),
+            "{over:?}"
+        );
+        assert_eq!(received.range_filter_update(), &replacing);
+        assert_eq!(received_after.range_filter_update(), &after);
+    }
+
+    #[tokio::test]
+    async fn an_update_given_up_before_its_credit_leaves_the_filters_in_force() {
+        // Arrange: the subscription's update credit is taken
+        let (client, server) =
+            connected_sessions_advertising("filters-no-credit", Version::Draft23, 0, 2).await;
+        let start = filters(&[objects(0, &[0..=0])]);
+        let subscription = served_subscription(&client, &server, start.clone()).await;
+        let subscriber = client.subscriber();
+        let connection = subscriber.session.connection();
+        let _credit = within(connection.control.admit_update(subscription.request_id()))
+            .await
+            .unwrap();
+
+        // Act: the update waits for the credit and is given up there
+        {
+            let updating =
+                subscriber.update_range_filters(&subscription, update(vec![subgroup_set()]));
+            tokio::pin!(updating);
+            assert!(futures::poll!(&mut updating).is_pending());
+        }
+
+        // Assert: nothing was sent, so nothing changed
+        assert_eq!(*subscription.last_update().range_filters(), start);
+    }
+
+    #[tokio::test]
+    async fn an_update_going_over_the_limit_with_the_filters_in_force_is_refused() {
+        // Arrange: one range in force of the two the server takes
+        let (client, server) =
+            connected_sessions_advertising("filters-update-limit", Version::Draft23, 0, 2).await;
+        let (_, sender, mut answers) =
+            raw_subscribe(&client, filters(&[objects(0, &[0..=0])])).await;
+        let SessionEvent::Subscribe(handler) = next_event(&server).await else {
+            panic!("expected SUBSCRIBE");
+        };
+        handler.ok(0, ContentExists::False).await.unwrap();
+        within(answers.receive()).await.unwrap();
+        let two_more = update(vec![RangeFilterChange::Set(
+            RangeFilter::new(0, FilterTarget::SubgroupId, vec![0..=0, 2..=2]).unwrap(),
+        )]);
+
+        // Act: two more ranges, alone within the limit
+        let update_id = client
+            .context()
+            .connection()
+            .control
+            .take_request_id()
+            .await;
+        let message = encode_range_filter_update(Revision::Draft23, update_id, &two_more).unwrap();
+        sender.send(&message).await.unwrap();
+
+        // Assert
+        assert_invalid_filter(&mut answers).await;
+    }
+
+    #[tokio::test]
+    async fn a_range_filter_update_from_the_publisher_of_a_publish_closes_the_session() {
+        // Arrange
+        let (client, server) =
+            connected_sessions_advertising("filters-from-publisher", Version::Draft23, 8, 8).await;
+        let track = published_track_between(client, server).await;
+        let request_id = track.published.request_id();
+        let change = update(vec![subgroup_set()]);
+
+        // Act: the publisher writes it on the PUBLISH stream
+        let connection = track.client.publisher().session.connection();
+        let update_id = connection.control.take_request_id().await;
+        let message = encode_range_filter_update(Revision::Draft23, update_id, &change).unwrap();
+        let stream = ControlChannel::of(&connection)
+            .requests()
+            .outgoing
+            .get(&request_id)
+            .cloned()
+            .unwrap();
+        stream.sender.send(&message).await.unwrap();
+        let closed = within(track.client.closed()).await;
+
+        // Assert: the peer closed the session with INVALID_PARAMETER
+        assert_eq!(closed.code, Some(CloseCode::InvalidParameter as u32));
+    }
+
+    #[tokio::test]
+    async fn a_track_property_filter_on_a_subscription_fails_locally() {
+        // Arrange
+        let (client, server) =
+            connected_sessions_advertising("filters-track-local", Version::Draft23, 0, 8).await;
+        let track =
+            filters(&[RangeFilter::new(0, FilterTarget::TrackProperty(6), vec![0..=0]).unwrap()]);
+        let mut subscriber = client.subscriber();
+
+        // Act
+        let subscribed = subscriber
+            .subscribe(
+                TrackNamespace::from(["ns"]),
+                "refused".into(),
+                option(track),
+            )
+            .await;
+        let (_request, next) =
+            subscribe_requested(&client, &server, SubscribeOption::default()).await;
+
+        // Assert
+        assert!(matches!(
+            subscribed,
+            Err(RequestFailure::TrackPropertyFilterNotAllowed)
+        ));
+        assert_eq!(next.track_name, TrackName::from("track"));
+    }
+
+    #[tokio::test]
+    async fn a_track_filter_update_of_subscribe_tracks_is_not_supported() {
+        // Arrange
+        let (client, server) =
+            connected_sessions_advertising("filters-tracks-update", Version::Draft23, 0, 8).await;
+        let connection = client.context().connection();
+        let request_id = connection.control.take_request_id().await;
+        let (send_stream, receive_stream) = connection.transport.open_bi().await.unwrap();
+        let sender = StreamSender::new(send_stream);
+        let mut answers = MessageReceiver::new(receive_stream, MessageDecoder(Revision::Draft23));
+        let request = SubscribeNamespace::new(request_id, TrackNamespace::from(["ns"]), vec![]);
+        let message = encode_subscribe_tracks(Revision::Draft23, &request, true).unwrap();
+        sender.send(&message).await.unwrap();
+        let SessionEvent::SubscribeNameSpace(handler) = next_event(&server).await else {
+            panic!("expected SUBSCRIBE_TRACKS");
+        };
+        handler.ok().await.unwrap();
+        within(answers.receive()).await.unwrap();
+
+        // Act
+        let update_id = connection.control.take_request_id().await;
+        let change = update(vec![RangeFilterChange::Set(
+            RangeFilter::new(0, FilterTarget::TrackProperty(6), vec![0..=0]).unwrap(),
+        )]);
+        let message = encode_range_filter_update(Revision::Draft23, update_id, &change).unwrap();
+        sender.send(&message).await.unwrap();
+        let answer = within(answers.receive()).await;
+
+        // Assert
+        assert!(
+            matches!(
+                answer,
+                Ok(Some(Message::RequestError(RequestErrorMessage {
+                    code: RequestErrorCode::NotSupported,
+                    ..
+                })))
+            ),
+            "{answer:?}"
+        );
+    }
+
+    fn two_updates(too_many_ranges: u64, accepted: u64) -> [BytesMut; 2] {
+        let one = update(vec![subgroup_set()]);
+        let two = update(vec![RangeFilterChange::Set(objects(0, &[0..=0, 2..=2]))]);
+        [(accepted, one), (too_many_ranges, two)].map(|(request_id, change)| {
+            encode_range_filter_update(Revision::Draft23, request_id, &change).unwrap()
+        })
+    }
+
+    /// Returns once `channel` has read the peer's request `request_id`.
+    async fn read_request(channel: &ControlChannel, request_id: u64) {
+        within(async {
+            while channel.next_peer_request_id() <= request_id {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn an_accepted_update_is_answered_before_a_refused_one_behind_it() {
+        // Arrange: the server takes one range
+        let (client, server) =
+            connected_sessions_advertising("filters-answer-order", Version::Draft23, 0, 1).await;
+        let (_, sender, mut answers) = raw_subscribe(&client, RangeFilters::default()).await;
+        let SessionEvent::Subscribe(handler) = next_event(&server).await else {
+            panic!("expected SUBSCRIBE");
+        };
+        handler.ok(0, ContentExists::False).await.unwrap();
+        within(answers.receive()).await.unwrap();
+        let control = &client.context().connection().control;
+        let accepted = control.take_request_id().await;
+        let refused = control.take_request_id().await;
+
+        // Act: the application answers the first once the second was read
+        for message in two_updates(refused, accepted) {
+            sender.send(&message).await.unwrap();
+        }
+        let SessionEvent::SubscribeUpdate(first) = next_event(&server).await else {
+            panic!("expected REQUEST_UPDATE");
+        };
+        read_request(ControlChannel::of(&server.context().connection()), refused).await;
+        let _ = first.ok(None);
+
+        // Assert
+        let first_answer = within(answers.receive()).await;
+        assert!(
+            matches!(first_answer, Ok(Some(Message::RequestOk(_)))),
+            "{first_answer:?}"
+        );
+        assert_invalid_filter(&mut answers).await;
+    }
+
+    #[tokio::test]
+    async fn an_accepted_update_of_a_publish_is_answered_before_a_refused_one_behind_it() {
+        // Arrange: the publisher takes one range
+        let (client, server) =
+            connected_sessions_advertising("filters-publish-order", Version::Draft23, 1, 8).await;
+        let track = published_track_between(client, server).await;
+        let connection = track.server.context().connection();
+        let stream = ControlChannel::of(&connection)
+            .requests()
+            .incoming
+            .get(&track.published.request_id())
+            .cloned()
+            .unwrap();
+        let accepted = connection.control.take_request_id().await;
+        let refused = connection.control.take_request_id().await;
+        let answers = [(); 2].map(|_| stream.update_waiters.enqueue().written());
+
+        // Act: the publisher answers the first once the second was read
+        for message in two_updates(refused, accepted) {
+            stream.sender.send(&message).await.unwrap();
+        }
+        let SessionEvent::SubscribeUpdate(first) = next_event(&track.client).await else {
+            panic!("expected REQUEST_UPDATE");
+        };
+        let publisher = track.client.context().connection();
+        read_request(ControlChannel::of(&publisher), refused).await;
+        let _ = first.ok(None);
+
+        // Assert
+        let [first_answer, second_answer] = answers;
+        within(first_answer.wait()).await.unwrap();
+        let refusal = within(second_answer.wait()).await.unwrap_err();
+        assert!(refusal.to_string().contains("InvalidFilter"), "{refusal}");
+    }
+
+    #[tokio::test]
+    async fn the_subscriber_of_a_publish_updates_its_filters() {
+        // Arrange
+        let (client, server) =
+            connected_sessions_advertising("filters-publish-update", Version::Draft23, 8, 8).await;
+        let track = published_track_between(client, server).await;
+        let change = update(vec![RangeFilterChange::Set(objects(0, &[0..=0]))]);
+        let subscriber = track.server.subscriber();
+
+        // Act
+        let received = sent_update(
+            subscriber.update_range_filters(&track.accepted, change.clone()),
+            &track.client,
+        )
+        .await;
+
+        // Assert
+        assert_eq!(received.range_filter_update(), &change);
+    }
 }

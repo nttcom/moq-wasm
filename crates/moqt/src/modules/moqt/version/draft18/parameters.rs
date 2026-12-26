@@ -11,7 +11,7 @@ use crate::modules::moqt::control_plane::{
     constants::TerminationErrorCode,
     control_messages::messages::parameters::{
         authorization_token::AuthorizationToken, filter_type::FilterType, group_order::GroupOrder,
-        location::Location, trace_context::TraceContext,
+        location::Location, range_filter::RangeFilterChange, trace_context::TraceContext,
     },
 };
 use crate::modules::moqt::names::TrackNamespace;
@@ -63,10 +63,12 @@ pub(crate) enum Parameter {
     TraceContext(Option<TraceContext>),
     LocationFilter(LocationFilter),
     FillParameters(Vec<Parameter>),
-    /// A range filter of the given type; `empty` asks for no filtering.
+    /// A range filter of the given type, its value from Length on. It is
+    /// read by the message that carries it, and left unread inside
+    /// FILL_PARAMETERS.
     RangeFilter {
         kind: u64,
-        empty: bool,
+        value: Bytes,
     },
     IncludeProperties(bool),
     SubscribeTracksId(u64),
@@ -92,6 +94,15 @@ pub(crate) enum LocationFilter {
 }
 
 impl Parameter {
+    pub(crate) fn range_filter(change: &RangeFilterChange) -> Self {
+        let mut value = BytesMut::new();
+        change.encode_value(&mut value);
+        Self::RangeFilter {
+            kind: change.kind() as u64,
+            value: value.freeze(),
+        }
+    }
+
     pub(crate) fn kind(&self) -> u64 {
         match self {
             Self::ObjectDeliveryTimeout(_) => OBJECT_DELIVERY_TIMEOUT,
@@ -162,9 +173,8 @@ impl Parameter {
             Self::LocationFilter(filter) => put_location_filter(buf, filter),
             Self::SubscribeTracksId(value) => put_vi64(buf, *value),
             Self::IncludeProperties(include) => buf.put_u8(u8::from(*include)),
-            Self::FillParameters(_) | Self::RangeFilter { .. } => {
-                anyhow::bail!("fill and range filter parameters are not sent")
-            }
+            Self::RangeFilter { value, .. } => buf.put_slice(value),
+            Self::FillParameters(_) => anyhow::bail!("fill parameters are not sent"),
         }
         Ok(())
     }
@@ -209,10 +219,16 @@ fn get_draft23_parameter(kind: u64, buf: &mut impl Buf) -> Result<Parameter, Dec
             buf,
             FILL_PARAMETER_TYPES,
         )?),
-        SUBGROUP_FILTER..=TRACK_PROPERTY_FILTER => Parameter::RangeFilter {
-            kind,
-            empty: get_length_prefixed(buf)?.is_empty(),
-        },
+        SUBGROUP_FILTER..=TRACK_PROPERTY_FILTER => {
+            let value = get_length_prefixed(buf)?;
+            let mut prefixed = BytesMut::new();
+            put_vi64(&mut prefixed, value.len() as u64);
+            prefixed.put_slice(&value);
+            Parameter::RangeFilter {
+                kind,
+                value: prefixed.freeze(),
+            }
+        }
         INCLUDE_PROPERTIES => {
             Parameter::IncludeProperties(get_flag(buf, "INCLUDE_PROPERTIES other than 0 or 1")?)
         }

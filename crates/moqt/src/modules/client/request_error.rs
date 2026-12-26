@@ -22,6 +22,17 @@ pub enum FetchError {
     Stream(anyhow::Error),
 }
 
+/// A REQUEST_UPDATE that did not succeed: it was not sent (`Request`), or the
+/// peer rejected or did not answer it (`Update`).
+#[derive(Debug, Error)]
+#[non_exhaustive]
+pub enum UpdateError {
+    #[error(transparent)]
+    Request(#[from] RequestError),
+    #[error(transparent)]
+    Update(anyhow::Error),
+}
+
 impl RequestError {
     pub(super) fn of(kind: RequestKind) -> impl FnOnce(RequestFailure) -> Self {
         move |failure| Self { kind, failure }

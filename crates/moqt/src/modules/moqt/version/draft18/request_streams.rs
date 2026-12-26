@@ -49,6 +49,8 @@ use crate::{
     },
 };
 
+pub(super) const TOO_MANY_FILTER_RANGES: &str = "more filter ranges than MAX_FILTER_RANGES";
+
 /// Fails the updates still waiting once the task reading their stream ends.
 struct CloseUpdates(Arc<UpdateWaiters>);
 
@@ -497,12 +499,15 @@ mod tests {
     use super::{RequestStreamKind, messages, receive_unless_cancelled, update_parameters};
     use crate::modules::{
         moqt::{
-            control_plane::control_messages::messages::parameters::authorization_token::AuthorizationToken,
+            control_plane::control_messages::messages::parameters::{
+                authorization_token::AuthorizationToken,
+                range_filter::{FilterKind, RangeFilterChange},
+            },
             names::TrackNamespace,
             version::draft18::{
                 Revision, codec,
                 message_stream::{MessageDecoder, MessageReceiver},
-                parameters::{LocationFilter, Parameter, put_parameters},
+                parameters::{FILL_PARAMETERS, LocationFilter, Parameter, put_parameters},
             },
         },
         transport::transport_receive_stream::MockTransportReceiveStream,
@@ -531,6 +536,7 @@ mod tests {
 
     #[test]
     fn a_draft23_update_is_taken_with_every_parameter_listed_for_its_request() {
+        let remove = |kind| Parameter::range_filter(&RangeFilterChange::Remove(kind));
         let token = || {
             Parameter::AuthorizationToken(AuthorizationToken::UseValue {
                 token_type: 1,
@@ -538,7 +544,7 @@ mod tests {
             })
         };
         let prefix = || Parameter::TrackNamespacePrefix(TrackNamespace::from(["ns"]));
-        let subscription = || {
+        let publisher = || {
             vec![
                 Parameter::ObjectDeliveryTimeout(1),
                 token(),
@@ -546,15 +552,31 @@ mod tests {
                 Parameter::Forward(true),
                 Parameter::SubscriberPriority(1),
                 Parameter::LocationFilter(LocationFilter::NextObject),
+                // FILL_PARAMETERS holding no parameter; `put_parameters`
+                // writes none itself
+                Parameter::RangeFilter {
+                    kind: FILL_PARAMETERS,
+                    value: Bytes::from_static(&[0]),
+                },
                 Parameter::NewGroupRequest(1),
             ]
+        };
+        let subscriber = || {
+            let mut parameters = publisher();
+            parameters.extend([
+                remove(FilterKind::SubgroupId),
+                remove(FilterKind::ObjectId),
+                remove(FilterKind::PublisherPriority),
+                remove(FilterKind::ObjectProperty),
+            ]);
+            parameters
         };
         let namespace = TrackNamespace::from(["ns"]);
         // draft-23 §9.5
         for (kind, from_subscriber, listed) in [
-            (RequestStreamKind::Subscribe, true, subscription()),
-            (RequestStreamKind::Publish, true, subscription()),
-            (RequestStreamKind::Publish, false, subscription()),
+            (RequestStreamKind::Subscribe, true, subscriber()),
+            (RequestStreamKind::Publish, true, subscriber()),
+            (RequestStreamKind::Publish, false, publisher()),
             (
                 RequestStreamKind::Fetch,
                 true,
@@ -573,7 +595,12 @@ mod tests {
             (
                 RequestStreamKind::SubscribeTracks(namespace.clone()),
                 true,
-                vec![token(), Parameter::Forward(true), prefix()],
+                vec![
+                    token(),
+                    Parameter::Forward(true),
+                    remove(FilterKind::TrackProperty),
+                    prefix(),
+                ],
             ),
         ] {
             for parameter in listed {
