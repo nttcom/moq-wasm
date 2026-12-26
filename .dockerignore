@@ -13,8 +13,11 @@ node_modules
 **/.venv
 sdk/js/pkg
 
-.env
-.env.*
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
+services/vts/apps.json
 
 coverage
 dist
