@@ -242,7 +242,8 @@ mod tests {
             Object, ObjectStatus,
         },
         subscribe::{
-            FilterTarget, FilterType, RangeFilter, RangeFilters, SubscribeHandler, SubscribeOption,
+            FilterKind, FilterTarget, FilterType, RangeFilter, RangeFilterChange,
+            RangeFilterUpdate, RangeFilters, SubscribeHandler, SubscribeOption,
             SubscribeUpdateHandler,
         },
     };
@@ -2254,6 +2255,29 @@ mod tests {
             };
             assert_eq!(fetch.fetch.range_filters, range_filters);
         }
+    }
+
+    #[tokio::test]
+    async fn an_update_of_a_track_property_filter_is_refused_unsent() {
+        // Arrange
+        let track = subscribed_track("subscriber-track-filter", Version::Draft23).await;
+        let update =
+            RangeFilterUpdate::new(vec![RangeFilterChange::Remove(FilterKind::TrackProperty)])
+                .unwrap();
+
+        // Act
+        let updated = track
+            .client
+            .subscriber()
+            .update_range_filters(&track.subscription, update)
+            .await;
+
+        // Assert: only SUBSCRIBE_TRACKS takes one (draft-23 §9.19.14)
+        let failure = updated.unwrap_err().downcast::<RequestFailure>().unwrap();
+        assert!(
+            matches!(failure, RequestFailure::TrackPropertyFilterNotAllowed),
+            "{failure:?}"
+        );
     }
 
     #[tokio::test]

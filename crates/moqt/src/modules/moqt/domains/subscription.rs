@@ -334,3 +334,31 @@ impl PublisherInitiatedSubscription {
         self
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::LastSubscribeUpdate;
+    use crate::modules::moqt::control_plane::control_messages::messages::parameters::range_filter::{
+        FilterTarget, RangeFilter, RangeFilters,
+    };
+
+    #[test]
+    fn a_subscription_stays_known_as_filtered_once_it_was() {
+        // Arrange
+        let update = LastSubscribeUpdate::with_range_filters(RangeFilters::default());
+        let filters = RangeFilters::new(vec![
+            RangeFilter::new(0, FilterTarget::ObjectId, std::iter::once(0..=0).collect()).unwrap(),
+        ])
+        .unwrap();
+
+        // Act
+        let mut filtered = Vec::new();
+        for filters in [RangeFilters::default(), filters, RangeFilters::default()] {
+            update.set_range_filters(filters);
+            filtered.push(update.was_filtered());
+        }
+
+        // Assert
+        assert_eq!(filtered, [false, true, true]);
+    }
+}

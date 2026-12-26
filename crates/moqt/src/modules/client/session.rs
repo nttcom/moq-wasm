@@ -647,9 +647,9 @@ mod tests {
             client::subscription::ReceivedObject,
             test_support::{
                 DRAFTS, TEST_VERSIONS, connect_sessions_from, connected_client_sessions,
-                connected_sessions, data_receiver, insecure_client_config,
-                native_client_with_config, next_datagram, next_event, next_subgroup,
-                object_with_extensions, spawn_native_server,
+                connected_sessions, connected_sessions_advertising, data_receiver,
+                insecure_client_config, native_client_with_config, next_datagram, next_event,
+                next_subgroup, object_with_extensions, spawn_native_server,
                 spawn_native_server_handshake_offering, spawn_native_server_offering, within,
             },
         },
@@ -658,6 +658,7 @@ mod tests {
             DataReceiver, DataStreamResetCode, ExtensionHeaders, ForwardingPreference, Subgroup,
         },
         publish::PublishDoneCode,
+        subscribe::{FilterTarget, RangeFilter, RangeFilters},
     };
 
     const NAMESPACE: &[&str] = &["room", "alice"];
@@ -704,8 +705,10 @@ mod tests {
     #[test]
     fn group_start_options_send_the_rendezvous_timeout_in_milliseconds() {
         // Arrange
+        let range_filters = keyframes();
         let options = GroupStartOptions {
             rendezvous_timeout: Some(Duration::from_secs(5)),
+            range_filters: range_filters.clone(),
             ..GroupStartOptions::default()
         };
 
@@ -714,6 +717,74 @@ mod tests {
 
         // Assert
         assert_eq!(option.rendezvous_timeout, Some(5_000));
+        assert_eq!(option.range_filters, range_filters);
+    }
+
+    fn keyframes() -> RangeFilters {
+        let filter =
+            RangeFilter::new(0, FilterTarget::ObjectId, std::iter::once(0..=0).collect()).unwrap();
+        RangeFilters::new(vec![filter]).unwrap()
+    }
+
+    #[tokio::test]
+    async fn range_filters_given_to_a_fetch_and_to_an_update_reach_the_publisher() {
+        // Arrange: a publisher that allows filters
+        let (client, server) =
+            connected_sessions_advertising("client-range-filters", Version::Draft23, 0, 4).await;
+        let client = Session::new(client);
+        let location = Location {
+            group_id: 0,
+            object_id: 0,
+        };
+
+        // Act: a filtered FETCH, which the publisher rejects
+        let (_failed, fetched) = tokio::join!(
+            within(client.fetch_filtered(NAMESPACE, "chat", location, location, keyframes())),
+            async {
+                let SessionEvent::Fetch(handler) = next_event(&server).await else {
+                    panic!("expected the FETCH");
+                };
+                let filters = handler.fetch.range_filters.clone();
+                handler
+                    .error(RequestErrorCode::NoObjects, String::new())
+                    .await
+                    .unwrap();
+                filters
+            }
+        );
+
+        // Act: an update of an unfiltered subscription
+        let (subscription, ()) = tokio::join!(
+            within(client.subscribe(NAMESPACE, "chat", SubscribeOptions::default())),
+            async {
+                let SessionEvent::Subscribe(handler) = next_event(&server).await else {
+                    panic!("expected the SUBSCRIBE");
+                };
+                handler
+                    .ok(0, crate::object::ContentExists::False)
+                    .await
+                    .unwrap();
+            }
+        );
+        let subscription = subscription.unwrap();
+        let (updated, update) = tokio::join!(
+            within(subscription.update_range_filters(keyframes())),
+            async {
+                let SessionEvent::SubscribeUpdate(handler) = next_event(&server).await else {
+                    panic!("expected the REQUEST_UPDATE");
+                };
+                let update = handler.range_filter_update().clone();
+                let _ = handler.ok(None);
+                update
+            }
+        );
+
+        // Assert
+        updated.unwrap();
+        let mut in_force = RangeFilters::default();
+        in_force.apply(update);
+        assert_eq!(fetched, keyframes());
+        assert_eq!(in_force, keyframes());
     }
 
     #[tokio::test]
