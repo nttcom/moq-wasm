@@ -35,7 +35,7 @@ use crate::modules::{
     },
     session::{
         data_receiver::receiver::DataReceiver, running_fetches::RunningFetches,
-        session_event::SessionEvent,
+        session_event::SessionEvent, subscription::DownstreamSubscription,
     },
 };
 
@@ -71,7 +71,8 @@ pub(crate) struct EgressRunnerHandle {
     sent: mpsc::UnboundedReceiver<Sent>,
     priorities: mpsc::UnboundedReceiver<moqt::object::StreamPriority>,
     publish_done: mpsc::UnboundedReceiver<SentPublishDone>,
-    delivery_control_sender: watch::Sender<DeliveryControl>,
+    /// `None` when the directory controls the runner.
+    delivery_control_sender: Option<watch::Sender<DeliveryControl>>,
     stop_sender: Option<oneshot::Sender<PublishDoneReason>>,
     delivery_stats: Arc<DeliveryStats>,
     join_handle: tokio::task::JoinHandle<()>,
@@ -82,19 +83,25 @@ impl EgressRunnerHandle {
         self.delivery_stats.counters()
     }
 
+    fn control(&self) -> &watch::Sender<DeliveryControl> {
+        self.delivery_control_sender
+            .as_ref()
+            .expect("the harness controls this egress")
+    }
+
     pub(crate) fn end_upstream(&mut self, end: PublishDoneReason) {
         let stop_sender = self.stop_sender.take().expect("upstream ends once");
         let _ = stop_sender.send(end);
     }
 
     pub(crate) fn apply_subscribe_update(&self, update: DeliveryControl) {
-        self.delivery_control_sender.send_modify(|control| {
+        self.control().send_modify(|control| {
             control.apply_update(update);
         });
     }
 
     pub(crate) fn pause(&self) {
-        self.delivery_control_sender.send_modify(|control| {
+        self.control().send_modify(|control| {
             control.apply_update(control.requested(control.subscriber_priority, false, None, None));
         });
     }
@@ -102,12 +109,12 @@ impl EgressRunnerHandle {
     /// As when the relay has taken an update that turns Forward on and has not
     /// applied it yet, and, with `false`, when it gives the update up.
     pub(crate) fn set_resuming(&self, resuming: bool) {
-        self.delivery_control_sender
+        self.control()
             .send_modify(|control| control.resuming = resuming);
     }
 
     pub(crate) fn resume(&self, largest: Option<moqt::object::Location>) {
-        self.delivery_control_sender.send_modify(|control| {
+        self.control().send_modify(|control| {
             control.apply_update(control.requested(
                 control.subscriber_priority,
                 true,
@@ -118,7 +125,7 @@ impl EgressRunnerHandle {
     }
 
     pub(crate) fn update_subscriber_priority(&self, subscriber_priority: u8) {
-        self.delivery_control_sender.send_modify(|control| {
+        self.control().send_modify(|control| {
             control.apply_update(control.requested(
                 subscriber_priority,
                 control.forward,
@@ -525,7 +532,6 @@ impl RelayHarness {
         filter_type: moqt::subscribe::FilterType,
         largest_location: Option<moqt::object::Location>,
     ) -> EgressRunnerHandle {
-        let (ready_sender, ready_receiver) = oneshot::channel();
         let subscription = make_subscription(filter_type);
         let (delivery_control_sender, delivery_control_receiver) =
             watch::channel(DeliveryControl::new(
@@ -535,8 +541,54 @@ impl RelayHarness {
                 largest_location,
             ));
         let (stop_sender, stop_receiver) = oneshot::channel();
-        let (subscribe_ok_sender, subscribe_ok_receiver) = oneshot::channel();
         let delivery_stats = Arc::new(DeliveryStats::default());
+        let signals = DownstreamRunnerSignals {
+            stop_receiver,
+            delivery_control_receiver,
+            delivery_stats: delivery_stats.clone(),
+            ending_subscription: oneshot::channel().1,
+        };
+        let join_handle = self.spawn_runner(publisher, subscription, signals).await;
+        EgressRunnerHandle {
+            sent: observers.sent,
+            priorities: observers.priorities,
+            publish_done: observers.publish_done,
+            delivery_control_sender: Some(delivery_control_sender),
+            stop_sender: Some(stop_sender),
+            delivery_stats,
+            join_handle,
+        }
+    }
+
+    /// An egress runner the directory controls through `signals`, as it does a
+    /// registered downstream subscription's.
+    pub(crate) async fn start_registered_egress(
+        &self,
+        signals: DownstreamRunnerSignals,
+    ) -> EgressRunnerHandle {
+        let (publisher, observers) = MockPublisher::channel();
+        let subscription = make_subscription(moqt::subscribe::FilterType::LargestObject);
+        let delivery_stats = signals.delivery_stats.clone();
+        let join_handle = self.spawn_runner(publisher, subscription, signals).await;
+        EgressRunnerHandle {
+            sent: observers.sent,
+            priorities: observers.priorities,
+            publish_done: observers.publish_done,
+            delivery_control_sender: None,
+            stop_sender: None,
+            delivery_stats,
+            join_handle,
+        }
+    }
+
+    async fn spawn_runner(
+        &self,
+        publisher: MockPublisher,
+        subscription: DownstreamSubscription,
+        signals: DownstreamRunnerSignals,
+    ) -> tokio::task::JoinHandle<()> {
+        let (ready_sender, ready_receiver) = oneshot::channel();
+        let (subscribe_ok_sender, subscribe_ok_receiver) = oneshot::channel();
         let runner = EgressRunner::new(
             self.ingest.track_key.clone(),
             self.ingest.cache.clone(),
@@ -547,12 +599,7 @@ impl RelayHarness {
                 subscription,
             },
             ready_sender,
-            DownstreamRunnerSignals {
-                stop_receiver,
-                delivery_control_receiver,
-                delivery_stats: delivery_stats.clone(),
-                ending_subscription: oneshot::channel().1,
-            },
+            signals,
         );
         let join_handle = tokio::spawn(async move {
             runner.run(subscribe_ok_receiver).await;
@@ -562,15 +609,7 @@ impl RelayHarness {
             .expect("egress runner should signal readiness")
             .expect("egress readiness should not be dropped");
         let _ = subscribe_ok_sender.send(());
-        EgressRunnerHandle {
-            sent: observers.sent,
-            priorities: observers.priorities,
-            publish_done: observers.publish_done,
-            delivery_control_sender,
-            stop_sender: Some(stop_sender),
-            delivery_stats,
-            join_handle,
-        }
+        join_handle
     }
 
     pub(crate) fn start_fetch(

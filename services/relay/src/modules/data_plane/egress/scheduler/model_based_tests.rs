@@ -10,7 +10,7 @@ use tokio::task::JoinHandle;
 
 use super::*;
 use crate::modules::{
-    directory::track::{Consumer, DownstreamSubscription},
+    directory::track::{Consumer, DeliveryUpdate, DownstreamSubscription},
     domain::{delivery_control::ResumingDelivery, session_peer::SessionPeer},
     test_support::{
         directory_fixtures::track_key,
@@ -290,7 +290,12 @@ impl Driver {
             Some(filter_to(start, end)),
             largest,
         );
-        self.consumer().update_delivery(requested, None);
+        self.consumer().update_delivery(|_| {
+            Some(DeliveryUpdate {
+                requested,
+                told_largest: None,
+            })
+        });
     }
 
     fn consumer(&mut self) -> &mut Consumer {

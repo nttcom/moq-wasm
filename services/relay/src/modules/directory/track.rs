@@ -141,23 +141,35 @@ impl Producer {
     }
 }
 
-/// Applies an update to a subscription's delivery. An update that turns
+/// What an update changes of a downstream subscription's delivery.
+pub(crate) struct DeliveryUpdate {
+    pub(crate) requested: DeliveryControl,
+    /// The Largest Location the subscriber was told, if it was.
+    pub(crate) told_largest: Option<Option<Location>>,
+}
+
+/// Applies the update `decide` returns for the current control. The egress
+/// runner cannot read the control while `decide` runs. An update that turns
 /// Forward on makes the Largest Object the subscriber was told the Joining
 /// Location (draft-18 §5.1).
 pub(crate) fn apply_delivery(
     delivery_control_sender: &watch::Sender<DeliveryControl>,
     subscription: &mut DownstreamSubscription,
-    requested: DeliveryControl,
-    told_largest: Option<Option<Location>>,
+    decide: impl FnOnce(&DeliveryControl) -> Option<DeliveryUpdate>,
 ) {
-    let mut forward_turned_on = false;
+    let mut joining_location = None;
     delivery_control_sender.send_if_modified(|control| {
+        let Some(update) = decide(control) else {
+            return false;
+        };
         let previous = *control;
-        control.apply_update(requested);
-        forward_turned_on = !previous.forward && control.forward;
+        control.apply_update(update.requested);
+        if !previous.forward && control.forward {
+            joining_location = update.told_largest;
+        }
         *control != previous
     });
-    if forward_turned_on && let Some(largest_location) = told_largest {
+    if let Some(largest_location) = joining_location {
         subscription.joining_location = largest_location;
     }
 }
@@ -204,16 +216,16 @@ impl Consumer {
         let _ = self.runner_stop_sender.send(reason);
     }
 
+    /// Applies the update `decide` returns for the current control. The egress
+    /// runner cannot read the control while `decide` runs.
     pub(crate) fn update_delivery(
         &mut self,
-        requested: DeliveryControl,
-        told_largest: Option<Option<Location>>,
+        decide: impl FnOnce(&DeliveryControl) -> Option<DeliveryUpdate>,
     ) {
         apply_delivery(
             &self.delivery_control_sender,
             &mut self.subscription,
-            requested,
-            told_largest,
+            decide,
         );
     }
 

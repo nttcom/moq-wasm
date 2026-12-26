@@ -5,7 +5,7 @@ use moqt::subscribe::UpdateAnswer;
 use super::subscribe::{SubscribeWait, TakenAt};
 use crate::modules::{
     data_plane::cache::store::TrackCacheStore,
-    directory::{InMemoryLocalPubSubDirectory, ResumeDemand},
+    directory::{InMemoryLocalPubSubDirectory, ResumeDemand, track::DeliveryUpdate},
     domain::{
         delivery_control::ResumingDelivery, publish_done_reason::PublishDoneReason,
         session_id::SessionId, session_peer::SessionPeer,
@@ -67,8 +67,7 @@ impl SubscribeUpdate {
             .then(|| table.demand_resume(track_key, requester))
             .flatten();
         let Some((demand, waits)) = resume else {
-            let taken_at = TakenAt::now(cache_store, track_key);
-            return self.apply(session_id, table, cache_store, handler, &taken_at);
+            return self.apply(session_id, table, cache_store, handler, None);
         };
         // Marked before the take: what arrives after it may be past the
         // Largest Object told, so no send task may leave with it.
@@ -93,7 +92,8 @@ impl SubscribeUpdate {
         handler: &dyn SubscribeUpdateHandler,
         update: ResumingUpdate,
     ) -> UpdateVerdict {
-        let verdict = self.apply(session_id, table, cache_store, handler, &update.taken_at);
+        let taken_at = Some(&update.taken_at);
+        let verdict = self.apply(session_id, table, cache_store, handler, taken_at);
         // Only now does the subscription itself keep the publisher asked.
         drop(update.demand);
         verdict
@@ -114,49 +114,67 @@ impl SubscribeUpdate {
     /// The subscription ends with UPDATE_FAILED, nothing applied, when `ok`
     /// reports the update failed: moqt answered it REQUEST_ERROR for coming
     /// too late, and draft-18 §10.9.1 then requires UPDATE_FAILED.
+    /// `taken_at` is when an update that waited was taken.
     fn apply(
         &self,
         session_id: SessionId,
         table: &InMemoryLocalPubSubDirectory,
         cache_store: &TrackCacheStore,
         handler: &dyn SubscribeUpdateHandler,
-        taken_at: &TakenAt,
+        taken_at: Option<&TakenAt>,
     ) -> UpdateVerdict {
         let subscription_request_id = handler.subscription_request_id();
         // The subscription may have ended during the wait, its egress still
         // waiting to send what it holds.
-        let Some((subscription, current)) =
+        let Some((subscription, _)) =
             table.updatable_subscription(session_id, subscription_request_id)
         else {
             handler.ok(None);
             return UpdateVerdict::Done;
         };
-        let largest = taken_at.largest(cache_store, &subscription.track_key);
-        let requested = current.requested(
-            handler.subscriber_priority(),
-            handler.forward(),
-            handler.filter(),
-            largest,
-        );
-        if current.widens_to(&requested) && !handler.may_widen() {
-            tracing::warn!(
-                session_id,
-                subscription_request_id,
-                current_delivery_control = ?current,
-                requested_delivery_control = ?requested,
-                "SUBSCRIBE_UPDATE widens the subscription"
-            );
-            return UpdateVerdict::CloseSession("the update widens the subscription");
+        let track_key = subscription.track_key;
+        let mut verdict = UpdateVerdict::Done;
+        let mut applied = None;
+        // The egress cannot read the control until the update is applied, so
+        // the objects it judges under the old one all count in the Largest
+        // Object read here, and every later one is judged under the new one.
+        let found =
+            table.update_downstream_delivery(session_id, subscription_request_id, |current| {
+                let largest = match taken_at {
+                    Some(taken_at) => taken_at.largest(cache_store, &track_key),
+                    None => TakenAt::now(cache_store, &track_key).largest(cache_store, &track_key),
+                };
+                let requested = current.requested(
+                    handler.subscriber_priority(),
+                    handler.forward(),
+                    handler.filter(),
+                    largest,
+                );
+                if current.widens_to(&requested) && !handler.may_widen() {
+                    tracing::warn!(
+                        session_id,
+                        subscription_request_id,
+                        current_delivery_control = ?current,
+                        requested_delivery_control = ?requested,
+                        "SUBSCRIBE_UPDATE widens the subscription"
+                    );
+                    verdict = UpdateVerdict::CloseSession("the update widens the subscription");
+                    return None;
+                }
+                let UpdateAnswer::Accepted { largest_told } = handler.ok(largest) else {
+                    verdict = too_late(session_id, subscription_request_id);
+                    return None;
+                };
+                applied = Some(requested);
+                Some(DeliveryUpdate {
+                    requested,
+                    told_largest: largest_told.then_some(largest),
+                })
+            });
+        if !found {
+            handler.ok(None);
         }
-        let UpdateAnswer::Accepted { largest_told } = handler.ok(largest) else {
-            return too_late(session_id, subscription_request_id);
-        };
-        if table.update_downstream_delivery(
-            session_id,
-            subscription_request_id,
-            requested,
-            largest_told.then_some(largest),
-        ) {
+        if let Some(requested) = applied {
             tracing::info!(
                 session_id,
                 subscription_request_id,
@@ -164,7 +182,7 @@ impl SubscribeUpdate {
                 "downstream subscription updated"
             );
         }
-        UpdateVerdict::Done
+        verdict
     }
 }
 
