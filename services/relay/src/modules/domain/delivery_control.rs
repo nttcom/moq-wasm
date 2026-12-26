@@ -11,6 +11,10 @@ use crate::modules::domain::object_cursor::ObjectCursor;
 pub(crate) struct DeliveryControl {
     pub(crate) subscriber_priority: u8,
     pub(crate) forward: bool,
+    /// An update that turns Forward on was taken and is not applied yet.
+    /// Nothing is sent, as with Forward 0, and a send task that holds unsent
+    /// objects stays for them.
+    pub(crate) resuming: bool,
     pub(crate) start: Option<Location>,
     /// The first group past the subscription; `None` is open-ended.
     pub(crate) end_group: Option<u64>,
@@ -45,6 +49,7 @@ impl DeliveryControl {
         Self {
             subscriber_priority,
             forward,
+            resuming: false,
             start: filter_type.start_location(largest),
             end_group,
             largest_at_restart: largest,
@@ -71,6 +76,7 @@ impl DeliveryControl {
         Self {
             subscriber_priority: 128,
             forward,
+            resuming: false,
             start: Some(start),
             end_group: (end_group != 0).then_some(end_group),
             largest_at_restart: None,
@@ -94,6 +100,7 @@ impl DeliveryControl {
         Self {
             subscriber_priority,
             forward,
+            resuming: false,
             largest_at_restart: largest,
             restarts: self.restarts,
             resumes: self.resumes,

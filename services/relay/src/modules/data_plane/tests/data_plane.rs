@@ -3,9 +3,10 @@ use std::time::Duration;
 use moqt::object::{DataStreamResetCode, SubgroupPart};
 
 use crate::modules::data_plane::cache::track_cache::NextObject;
-use crate::modules::domain::object_cursor::ObjectCursor;
+use crate::modules::domain::{object_cursor::ObjectCursor, publish_done_reason::PublishDoneReason};
 use crate::modules::test_support::relay_harness::{
-    OBJECT_COUNT, RelayHarness, Sent, assert_full_ordered_delivery, downstream_object_ids,
+    EgressRunnerHandle, OBJECT_COUNT, RelayHarness, Sent, assert_full_ordered_delivery,
+    downstream_object_ids,
     fixtures::{
         cached_object::{FIXTURE_PRIORITY, stream_key, stream_object},
         data_object::{make_object_start, make_payload_piece},
@@ -897,4 +898,88 @@ async fn a_reader_resumed_where_a_joining_stream_starts_ends_with_its_fin() {
     // Assert
     let objects = receive_objects_until_close(&mut egress).await;
     assert_eq!(downstream_object_ids(&objects), vec![2]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_resume_applied_late_delivers_what_arrived_at_forward_0_once() {
+    // Arrange: groups 0 and 3 are being sent when Forward turns off
+    let harness = RelayHarness::new();
+    let mut egress = harness.start_egress(None).await;
+    let before_pause = harness.open_upstream_stream();
+    before_pause.header(0);
+    before_pause.object(0);
+    let ends_while_paused = harness.open_upstream_stream();
+    ends_while_paused.header(3);
+    ends_while_paused.object(0);
+    let mut sent_before_pause = received_until_quiet(&mut egress).await;
+    sent_before_pause.sort_unstable();
+    assert_eq!(sent_before_pause, [(0, 0), (3, 0)]);
+    egress.pause();
+
+    // Act: the update is taken, objects arrive, then it is applied with an
+    // older Largest
+    egress.set_resuming(true);
+    before_pause.object(1);
+    ends_while_paused.object(1);
+    ends_while_paused.fin();
+    let closed_while_paused = harness.open_upstream_stream();
+    closed_while_paused.header(1);
+    closed_while_paused.object(0);
+    closed_while_paused.fin();
+    let open_while_paused = harness.open_upstream_stream();
+    open_while_paused.header(2);
+    open_while_paused.object(0);
+    let while_paused = received_until_quiet(&mut egress).await;
+    egress.resume(Some(location(0, 0)));
+    before_pause.object(2);
+    before_pause.fin();
+    open_while_paused.fin();
+
+    // Assert
+    let mut resumed = received_until_quiet(&mut egress).await;
+    resumed.sort_unstable();
+    assert_eq!(while_paused, []);
+    assert_eq!(resumed, [(0, 1), (0, 2), (1, 0), (2, 0), (3, 1)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_resume_given_up_stays_paused_and_ends_the_held_send_tasks() {
+    // Arrange: a group being sent, paused, with a resume taken
+    let harness = RelayHarness::new();
+    let mut egress = harness.start_egress(None).await;
+    let stream = harness.open_upstream_stream();
+    stream.header(0);
+    stream.object(0);
+    assert_eq!(received_until_quiet(&mut egress).await, [(0, 0)]);
+    egress.pause();
+    egress.set_resuming(true);
+    stream.object(1);
+    stream.fin();
+
+    // Act: the upstream ends, and only then is the resume given up
+    egress.end_upstream(PublishDoneReason::publisher_session_closed());
+    let held = tokio::time::timeout(Duration::from_secs(1), egress.expect_publish_done()).await;
+    egress.set_resuming(false);
+
+    // Assert
+    assert!(held.is_err(), "the task left with an object unsent");
+    assert_eq!(egress.expect_publish_done().await.stream_count, 1);
+    let objects_sent = egress
+        .sent_so_far()
+        .iter()
+        .filter(|sent| matches!(sent, Sent::Object(SubgroupPart::Object(_))))
+        .count();
+    assert_eq!(objects_sent, 0);
+}
+
+async fn received_until_quiet(egress: &mut EgressRunnerHandle) -> Vec<(u64, u64)> {
+    let mut locations = Vec::new();
+    while let Ok(sent) =
+        tokio::time::timeout(Duration::from_millis(300), egress.expect_sent()).await
+    {
+        if let Sent::Object(SubgroupPart::Object(object)) = sent {
+            locations.push((object.location.group_id, object.location.object_id));
+        }
+    }
+    locations
 }

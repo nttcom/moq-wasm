@@ -87,6 +87,8 @@ async fn run(steps: Vec<Step>) -> Result<(), TestCaseError> {
     let mut open = HashMap::new();
     let mut model = Model::default();
     let mut taken = Vec::new();
+    // What was held at each take since the last publisher left.
+    let mut held_when_taken: Vec<(u64, Option<Location>)> = Vec::new();
     for step in steps {
         match step {
             Step::LiveArrival(at) => {
@@ -111,6 +113,7 @@ async fn run(steps: Vec<Step>) -> Result<(), TestCaseError> {
                 model.stated = None;
                 model.evicted = None;
                 model.since_left = None;
+                held_when_taken.clear();
             }
             Step::Purge => {
                 tokio::time::advance(PUBLISHER_GONE_GRACE).await;
@@ -121,7 +124,17 @@ async fn run(steps: Vec<Step>) -> Result<(), TestCaseError> {
                 model.stated = model.stated.max(Some(at));
                 model.since_left = model.since_left.max(Some(at));
             }
-            Step::SubscribeTaken => taken.push(cache.arrivals()),
+            Step::SubscribeTaken => {
+                taken.push(cache.arrivals());
+                // Copies from before a publisher left are forgotten with their
+                // subscriptions, so no egress holds them.
+                let held = model
+                    .held
+                    .iter()
+                    .rev()
+                    .find(|(_, (arrival, _))| *arrival > model.forgotten_at);
+                held_when_taken.push((cache.arrivals(), held.map(|(at, _)| *at)));
+            }
         }
         model.forget_what_left(&cache);
 
@@ -132,6 +145,11 @@ async fn run(steps: Vec<Step>) -> Result<(), TestCaseError> {
         prop_assert_eq!(cache.largest_known(), model.since_left.max(held));
         for &taken in &taken {
             prop_assert_eq!(cache.largest_before(taken), model.largest_before(taken));
+        }
+        // A send task that ended before the take holds nothing above what is
+        // told for it: egress relies on this when a resume is taken.
+        for &(taken, held) in &held_when_taken {
+            prop_assert!(cache.largest_before(taken) >= held);
         }
     }
     Ok(())
