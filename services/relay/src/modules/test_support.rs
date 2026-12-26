@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 pub(crate) mod closed_spans;
+pub(crate) mod dialed_relay;
 pub(crate) mod directory_fixtures;
 pub(crate) mod drain_steps;
 pub(crate) mod in_memory_route_registry;
