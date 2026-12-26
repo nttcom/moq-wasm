@@ -529,7 +529,16 @@ fn decode_setup(revision: Revision, buf: &mut Bytes) -> Result<SetupMessage, Dec
             (MAX_CONTROL_MESSAGE_SIZE_OPTION, VariantType::Odd(mut value))
                 if revision == Revision::Draft23 =>
             {
-                if get_vi64(&mut value).map_or(true, |size| size < u64::from(u16::MAX)) {
+                let size = match get_vi64(&mut value) {
+                    Ok(size) if value.is_empty() => size,
+                    _ => {
+                        return Err(DecodeError::violation(
+                            CloseCode::MalformedKeyValue,
+                            "MAX_CONTROL_MESSAGE_SIZE is not one integer",
+                        ));
+                    }
+                };
+                if size < u64::from(u16::MAX) {
                     return Err(DecodeError::violation(
                         CloseCode::InvalidField,
                         "MAX_CONTROL_MESSAGE_SIZE below 65535",
