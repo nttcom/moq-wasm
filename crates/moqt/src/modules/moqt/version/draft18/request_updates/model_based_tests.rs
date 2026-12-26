@@ -342,6 +342,7 @@ impl Outbound {
                 track_properties: Default::default(),
                 trace_context: None,
             },
+            None,
         )
         .unwrap();
         peer_sender.send(&publish).await.unwrap();

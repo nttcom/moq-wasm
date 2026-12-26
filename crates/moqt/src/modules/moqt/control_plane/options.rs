@@ -103,3 +103,35 @@ impl Default for SubscribeOption {
         }
     }
 }
+
+/// The Subscription parameters a SUBSCRIBE_TRACKS asks its PUBLISHes to start
+/// with (draft-23 §3.6.2), and its filters. Draft-18 sends only `forward`, and
+/// draft-14 none.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SubscribeTracksOption {
+    pub forward: bool,
+    pub subscriber_priority: Option<u8>,
+    /// `GroupOrder::Publisher` asks for none.
+    pub group_order: GroupOrder,
+    pub filter_type: Option<FilterType>,
+    /// OBJECT_DELIVERY_TIMEOUT in milliseconds.
+    pub delivery_timeout: Option<u64>,
+    /// The Track Property filters pick the tracks (§3.6.1); the others filter
+    /// the objects of each subscription. Fails with
+    /// `RequestFailure::RangeFiltersUnsupported` unless the peer allows their
+    /// ranges.
+    pub range_filters: RangeFilters,
+}
+
+impl Default for SubscribeTracksOption {
+    fn default() -> Self {
+        Self {
+            forward: true,
+            subscriber_priority: None,
+            group_order: GroupOrder::Publisher,
+            filter_type: None,
+            delivery_timeout: None,
+            range_filters: RangeFilters::default(),
+        }
+    }
+}

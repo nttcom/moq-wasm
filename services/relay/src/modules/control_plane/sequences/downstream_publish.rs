@@ -138,8 +138,8 @@ impl DownstreamPublish {
                 tracing::debug!("PUBLISH_BLOCKED went to the subscriber instead of the PUBLISH");
                 return Ok(());
             }
-            // The subscriber's SUBSCRIBE of the track crossed this PUBLISH and
-            // delivers it.
+            // The subscriber's SUBSCRIBE of the track delivers it: it crossed
+            // this PUBLISH, or (draft-23 §3.1) came before it.
             Err(moqt::RequestFailure::DuplicateSubscription) => {
                 tracing::debug!(
                     "the subscriber's SUBSCRIBE of the track takes the PUBLISH's place"
