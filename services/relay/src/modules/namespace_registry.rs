@@ -157,7 +157,7 @@ impl NamespaceRegistry {
         true
     }
 
-    /// draft-14 §6.2: a subscriber's refusal forgets the announcement it
+    /// draft-14 §6.2: a subscriber's refusal declines the announcement it
     /// answers, unless the namespace was announced anew meanwhile.
     pub(crate) async fn publish_namespace_refused(
         &self,
@@ -167,7 +167,7 @@ impl NamespaceRegistry {
     ) {
         let _turn = self.announcing.lock(session_id).await;
         self.state()
-            .forget_announcement(session_id, track_namespace, announcement);
+            .decline_announcement(session_id, track_namespace, announcement);
     }
 
     /// draft-14 §6.2: after PUBLISH_NAMESPACE_CANCEL the publisher sends no
@@ -179,6 +179,6 @@ impl NamespaceRegistry {
         track_namespace: &TrackNamespace,
     ) {
         let _turn = self.announcing.lock(session_id).await;
-        self.state().forget_one(session_id, track_namespace);
+        self.state().decline(session_id, track_namespace);
     }
 }
