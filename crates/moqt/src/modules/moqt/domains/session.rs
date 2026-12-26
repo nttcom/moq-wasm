@@ -601,9 +601,26 @@ mod tests {
         }
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn dropping_the_session_on_a_violation_keeps_its_code_over_quic() {
-        assert_drop_on_violation_keeps_the_code("moqt", "").await;
+    #[tokio::test]
+    async fn a_violation_is_not_reported_before_the_close() {
+        for version in DRAFTS {
+            // Arrange
+            let (_client, server) = connected_sessions("session-violation-order", version).await;
+            let connection = server.inner.connection();
+
+            // Act
+            connection.close_with_error(TerminationErrorCode::ProtocolViolation, "bad peer");
+            let unread_at_close = connection.event_sender.unread();
+
+            // Assert: nothing to read, and drop the session over, until the
+            // disconnect watcher has run
+            assert_eq!(unread_at_close, 0, "{version:?}");
+            let event = within(server.receive_event()).await.unwrap();
+            assert!(
+                matches!(event, SessionEvent::ProtocolViolation()),
+                "{version:?}: {event:?}"
+            );
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
