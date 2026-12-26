@@ -1087,15 +1087,16 @@ fn group_start_options(
     })
 }
 
-/// `undefined` asks for none.
+/// `undefined` asks for none. A filter that is refused throws a `RangeError`.
 fn parse_range_filters(filters: JsValue) -> Result<RangeFilters, JsValue> {
     if filters.is_undefined() {
         return Ok(RangeFilters::default());
     }
-    let inputs = serde_wasm_bindgen::from_value(filters)
-        .map_err(|error| js_error(format!("invalid range filters: {error}")))?;
-    range_filters::range_filters(inputs)
-        .map_err(|error| js_error(format!("invalid range filters: {error}")))
+    let refused = |error: &dyn std::fmt::Display| -> JsValue {
+        js_sys::RangeError::new(&format!("invalid range filters: {error}")).into()
+    };
+    let inputs = serde_wasm_bindgen::from_value(filters).map_err(|error| refused(&error))?;
+    range_filters::range_filters(inputs).map_err(|error| refused(&error))
 }
 
 fn group_read_error(error: GroupReadError) -> JsValue {
