@@ -127,7 +127,7 @@ export function validateKeyRing(session: MoqSession, keys: KeyRing | undefined):
   if (keys !== undefined && !(keys instanceof KeyRing)) {
     throw new TypeError('keys must be a KeyRing')
   }
-  if (keys !== undefined && session.version !== 'draft-18') {
+  if (keys !== undefined && session.version === 'draft-14') {
     throw new Error(`end-to-end encryption requires MoQT draft-18; the session negotiated ${session.version}`)
   }
 }

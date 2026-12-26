@@ -347,7 +347,7 @@ async fn send_fetch(
     session: &Session,
     tracks: &ReplayTracks,
     track: ReplayTrack,
-    handler: FetchHandler,
+    mut handler: FetchHandler,
     start: Location,
     end: Location,
 ) -> Result<()> {
@@ -372,6 +372,7 @@ async fn send_fetch(
             return Err(error);
         }
     };
+    handler.largest_object = Some(track.last());
     handler.ok(end == track.last().end_after(), end).await?;
     let sender = session
         .publisher()

@@ -15,6 +15,9 @@ pub struct FetchHandle {
     pub end_of_track: bool,
     pub end_location: Location,
     pub track_properties: TrackProperties,
+    /// The LARGEST_OBJECT of a draft-23 FETCH_OK (§3.2); `None` when it names
+    /// none, as on draft-14 and draft-18.
+    pub largest_object: Option<Location>,
     /// Set by a session that follows GOAWAY for a FETCH it can send again;
     /// `None` for a handle built outside a session.
     pub remainder: Option<FetchRemainder>,
@@ -63,6 +66,7 @@ impl FetchHandle {
             end_of_track: fetch_ok.end_of_track,
             end_location: fetch_ok.end_location,
             track_properties: fetch_ok.track_properties,
+            largest_object: None,
             remainder: None,
         }
     }

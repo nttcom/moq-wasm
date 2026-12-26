@@ -89,11 +89,12 @@ async fn cancel_delivery(sender: &dyn FetchSender) {
     }
 }
 
-/// Whether a draft-18 response served without waiting can mark every gap of
-/// the cache as unknown. A gap ending in the group of the object before it has
-/// no marker (§11.4.4.2), and the reset sent instead can overtake the stream's
+/// Whether a response served without waiting can mark every gap of the
+/// cache. A draft-18 gap ending in the group of the object before it has no
+/// marker (§11.4.4.2), and the reset sent instead can overtake the stream's
 /// header, so that the subscriber waits for a stream it cannot identify.
 pub(crate) fn marks_every_gap(
+    version: moqt::Version,
     cache: &TrackCache,
     start: moqt::object::Location,
     end: moqt::object::Location,
@@ -110,7 +111,7 @@ pub(crate) fn marks_every_gap(
                 }
             }
             PlannedFetch::Unknown { last } => {
-                if !can_mark_unknown_range(prior, last) {
+                if !can_mark_unknown_range(version, prior, last) {
                     return false;
                 }
                 prior = Some(last);

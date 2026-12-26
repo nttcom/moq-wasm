@@ -655,7 +655,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_publisher_subscribed_to_its_namespace_is_told_done_and_then_its_next_publisher() {
-        for version in [Version::Draft14, Version::Draft18] {
+        for version in [Version::Draft14, Version::Draft18, Version::Draft23] {
             // Arrange
             let relay = spawn_relay_offering(
                 app_token(Some(""), Some("")),

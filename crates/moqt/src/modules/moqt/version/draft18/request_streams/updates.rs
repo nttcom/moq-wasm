@@ -79,7 +79,14 @@ pub(super) enum DueUpdate {
         decision: PrefixUpdateDecision,
         moved_sender: Option<oneshot::Sender<()>>,
     },
+    /// An update this side refuses, which ends the request once every update
+    /// before it is answered (draft-23 §9.5).
+    Refusal(RequestErrorCode, &'static str),
     Silent,
+}
+
+pub(super) fn due_refusal(code: RequestErrorCode, reason: &'static str) -> BoxFuture<DueUpdate> {
+    Box::pin(std::future::ready(DueUpdate::Refusal(code, reason)))
 }
 
 /// Request-stream answers go out in request order: an update's answer and

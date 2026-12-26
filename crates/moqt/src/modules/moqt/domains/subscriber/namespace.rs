@@ -312,7 +312,7 @@ fn keeps_wire_subscription(
             carried_namespace == namespace
                 && match connection.control.version() {
                     Version::Draft14 => true,
-                    Version::Draft18 => {
+                    Version::Draft18 | Version::Draft23 => {
                         (wire_interest.includes_namespaces()
                             && carried_interest.includes_namespaces())
                             || (wire_interest.includes_tracks()

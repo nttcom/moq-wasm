@@ -65,10 +65,14 @@ fn crosses_both_ways<M: PartialEq + Debug>(
     message: &M,
     draft14: Draft<M>,
     draft18: Draft<M>,
+    draft23: Draft<M>,
 ) -> Result<(), TestCaseError> {
-    for (from, to) in [(&draft14, &draft18), (&draft18, &draft14)] {
+    let drafts = [draft14, draft18, draft23];
+    for from in &drafts {
         if let Some(received) = hop(from, message)? {
-            hop(to, &received)?;
+            for to in drafts.iter().filter(|to| to.name != from.name) {
+                hop(to, &received)?;
+            }
         }
     }
     Ok(())
@@ -143,12 +147,25 @@ fn draft14_decode<M>(
     Ok(message)
 }
 
-fn draft18_decode(bytes: Bytes) -> anyhow::Result<Message> {
+/// The request stream codec's revision for the const argument of its drafts.
+const fn revision(draft23: bool) -> Revision {
+    if draft23 {
+        Revision::Draft23
+    } else {
+        Revision::Draft18
+    }
+}
+
+const fn name(draft23: bool) -> &'static str {
+    if draft23 { "draft-23" } else { "draft-18" }
+}
+
+fn request_stream_decode<const DRAFT23: bool>(bytes: Bytes) -> anyhow::Result<Message> {
     let mut framed = BytesMut::from(&bytes[..]);
     let (message_type, payload) =
-        take_message(Revision::Draft18, &mut framed).map_err(anyhow::Error::msg)?;
+        take_message(revision(DRAFT23), &mut framed).map_err(anyhow::Error::msg)?;
     anyhow::ensure!(framed.is_empty(), "bytes after the message");
-    decode_message(Revision::Draft18, message_type, payload).map_err(anyhow::Error::msg)
+    decode_message(revision(DRAFT23), message_type, payload).map_err(anyhow::Error::msg)
 }
 
 fn filter_integers(filter: &FilterType) -> Vec<u64> {
@@ -186,11 +203,11 @@ fn draft14_subscribe() -> Draft<Subscribe> {
     }
 }
 
-fn draft18_subscribe() -> Draft<Subscribe> {
+fn request_stream_subscribe<const DRAFT23: bool>() -> Draft<Subscribe> {
     Draft {
-        name: "draft-18",
-        encode: |subscribe| Ok(encode_subscribe(Revision::Draft18, subscribe)?.freeze()),
-        decode: |bytes| match draft18_decode(bytes)? {
+        name: name(DRAFT23),
+        encode: |subscribe| Ok(encode_subscribe(revision(DRAFT23), subscribe)?.freeze()),
+        decode: |bytes| match request_stream_decode::<DRAFT23>(bytes)? {
             Message::Subscribe(subscribe) => Ok(subscribe),
             message => anyhow::bail!("decoded {message:?}"),
         },
@@ -206,11 +223,11 @@ fn draft18_subscribe() -> Draft<Subscribe> {
     }
 }
 
-fn draft18_track_status() -> Draft<Subscribe> {
+fn request_stream_track_status<const DRAFT23: bool>() -> Draft<Subscribe> {
     Draft {
-        name: "draft-18",
-        encode: |track_status| Ok(encode_track_status(Revision::Draft18, track_status)?.freeze()),
-        decode: |bytes| match draft18_decode(bytes)? {
+        name: name(DRAFT23),
+        encode: |track_status| Ok(encode_track_status(revision(DRAFT23), track_status)?.freeze()),
+        decode: |bytes| match request_stream_decode::<DRAFT23>(bytes)? {
             Message::TrackStatus(track_status) => Ok(track_status),
             message => anyhow::bail!("decoded {message:?}"),
         },
@@ -255,11 +272,11 @@ fn draft14_subscribe_namespace() -> Draft<SubscribeNamespace> {
     }
 }
 
-fn draft18_subscribe_namespace() -> Draft<SubscribeNamespace> {
+fn request_stream_subscribe_namespace<const DRAFT23: bool>() -> Draft<SubscribeNamespace> {
     Draft {
-        name: "draft-18",
-        encode: |message| Ok(encode_subscribe_namespace(Revision::Draft18, message)?.freeze()),
-        decode: |bytes| match draft18_decode(bytes)? {
+        name: name(DRAFT23),
+        encode: |message| Ok(encode_subscribe_namespace(revision(DRAFT23), message)?.freeze()),
+        decode: |bytes| match request_stream_decode::<DRAFT23>(bytes)? {
             Message::SubscribeNamespace(message) => Ok(message),
             message => anyhow::bail!("decoded {message:?}"),
         },
@@ -282,11 +299,11 @@ fn draft14_publish_namespace() -> Draft<PublishNamespace> {
     }
 }
 
-fn draft18_publish_namespace() -> Draft<PublishNamespace> {
+fn request_stream_publish_namespace<const DRAFT23: bool>() -> Draft<PublishNamespace> {
     Draft {
-        name: "draft-18",
-        encode: |message| Ok(encode_publish_namespace(Revision::Draft18, message)?.freeze()),
-        decode: |bytes| match draft18_decode(bytes)? {
+        name: name(DRAFT23),
+        encode: |message| Ok(encode_publish_namespace(revision(DRAFT23), message)?.freeze()),
+        decode: |bytes| match request_stream_decode::<DRAFT23>(bytes)? {
             Message::PublishNamespace(message) => Ok(message),
             message => anyhow::bail!("decoded {message:?}"),
         },
@@ -329,12 +346,12 @@ fn draft14_publish() -> Draft<Publish> {
     }
 }
 
-fn draft18_publish() -> Draft<Publish> {
+fn request_stream_publish<const DRAFT23: bool>() -> Draft<Publish> {
     Draft {
-        name: "draft-18",
-        encode: |publish| Ok(encode_publish(Revision::Draft18, publish)?.freeze()),
-        decode: |bytes| match draft18_decode(bytes)? {
-            Message::Publish { publish } => Ok(publish),
+        name: name(DRAFT23),
+        encode: |publish| Ok(encode_publish(revision(DRAFT23), publish)?.freeze()),
+        decode: |bytes| match request_stream_decode::<DRAFT23>(bytes)? {
+            Message::Publish { publish, .. } => Ok(publish),
             message => anyhow::bail!("decoded {message:?}"),
         },
         expresses: |publish| {
@@ -376,18 +393,25 @@ fn draft14_publish_done() -> Draft<Done> {
     }
 }
 
-fn draft18_publish_done() -> Draft<Done> {
+fn request_stream_publish_done<const DRAFT23: bool>() -> Draft<Done> {
     Draft {
-        name: "draft-18",
+        name: name(DRAFT23),
         encode: |(code, stream_count, reason)| {
-            Ok(encode_publish_done(Revision::Draft18, *code, *stream_count, reason)?.freeze())
+            Ok(encode_publish_done(revision(DRAFT23), *code, *stream_count, reason)?.freeze())
         },
-        decode: |bytes| match draft18_decode(bytes)? {
+        decode: |bytes| match request_stream_decode::<DRAFT23>(bytes)? {
             Message::PublishDone(done) => Ok((done.code, done.stream_count, done.reason)),
             message => anyhow::bail!("decoded {message:?}"),
         },
         expresses: |_| true,
-        carries: |(code, stream_count, reason)| (*code, *stream_count, cut_reason(reason)),
+        carries: |(code, stream_count, reason)| {
+            // draft-23 has no SUBSCRIPTION_ENDED.
+            let code = match code {
+                PublishDoneCode::SubscriptionEnded if DRAFT23 => PublishDoneCode::TrackEnded,
+                code => *code,
+            };
+            (code, *stream_count, cut_reason(reason))
+        },
     }
 }
 
@@ -441,11 +465,11 @@ fn draft14_fetch() -> Draft<Fetch> {
     }
 }
 
-fn draft18_fetch() -> Draft<Fetch> {
+fn request_stream_fetch<const DRAFT23: bool>() -> Draft<Fetch> {
     Draft {
-        name: "draft-18",
-        encode: |fetch| Ok(encode_fetch(Revision::Draft18, fetch)?.freeze()),
-        decode: |bytes| match draft18_decode(bytes)? {
+        name: name(DRAFT23),
+        encode: |fetch| Ok(encode_fetch(revision(DRAFT23), fetch)?.freeze()),
+        decode: |bytes| match request_stream_decode::<DRAFT23>(bytes)? {
             Message::Fetch(fetch) => Ok(fetch),
             message => anyhow::bail!("decoded {message:?}"),
         },
@@ -453,7 +477,16 @@ fn draft18_fetch() -> Draft<Fetch> {
             let (namespace, name) = fetch_name(fetch)
                 .map(|(namespace, name)| (namespace.clone(), name.clone()))
                 .unwrap_or_default();
-            draft18_expresses_namespace(&namespace) && full_track_name_fits(&namespace, &name)
+            draft18_expresses_namespace(&namespace)
+                && full_track_name_fits(&namespace, &name)
+                // draft-23 has no Joining FETCH, and no range that ends in a
+                // group before the one it starts in.
+                && (!DRAFT23
+                    || matches!(
+                        fetch.fetch_params,
+                        FetchParams::Standalone { start_location, end_location, .. }
+                            if end_location.group_id >= start_location.group_id
+                    ))
         },
         carries: |fetch| Fetch {
             group_order: match fetch.group_order {
@@ -471,42 +504,42 @@ proptest! {
     #[test]
     fn a_subscribe_crosses_between_drafts(message in cross_draft_subscribe()) {
         // Act / Assert
-        crosses_both_ways(&message, draft14_subscribe(), draft18_subscribe())?;
+        crosses_both_ways(&message, draft14_subscribe(), request_stream_subscribe::<false>(), request_stream_subscribe::<true>())?;
     }
 
     #[test]
     fn a_track_status_crosses_between_drafts(message in cross_draft_subscribe()) {
         // Act / Assert
-        crosses_both_ways(&message, draft14_subscribe(), draft18_track_status())?;
+        crosses_both_ways(&message, draft14_subscribe(), request_stream_track_status::<false>(), request_stream_track_status::<true>())?;
     }
 
     #[test]
     fn a_subscribe_namespace_crosses_between_drafts(message in cross_draft_subscribe_namespace()) {
         // Act / Assert
-        crosses_both_ways(&message, draft14_subscribe_namespace(), draft18_subscribe_namespace())?;
+        crosses_both_ways(&message, draft14_subscribe_namespace(), request_stream_subscribe_namespace::<false>(), request_stream_subscribe_namespace::<true>())?;
     }
 
     #[test]
     fn a_publish_namespace_crosses_between_drafts(message in cross_draft_publish_namespace()) {
         // Act / Assert
-        crosses_both_ways(&message, draft14_publish_namespace(), draft18_publish_namespace())?;
+        crosses_both_ways(&message, draft14_publish_namespace(), request_stream_publish_namespace::<false>(), request_stream_publish_namespace::<true>())?;
     }
 
     #[test]
     fn a_publish_crosses_between_drafts(message in cross_draft_publish()) {
         // Act / Assert
-        crosses_both_ways(&message, draft14_publish(), draft18_publish())?;
+        crosses_both_ways(&message, draft14_publish(), request_stream_publish::<false>(), request_stream_publish::<true>())?;
     }
 
     #[test]
     fn a_publish_done_crosses_between_drafts(message in cross_draft_publish_done()) {
         // Act / Assert
-        crosses_both_ways(&message, draft14_publish_done(), draft18_publish_done())?;
+        crosses_both_ways(&message, draft14_publish_done(), request_stream_publish_done::<false>(), request_stream_publish_done::<true>())?;
     }
 
     #[test]
     fn a_fetch_crosses_between_drafts(message in cross_draft_fetch()) {
         // Act / Assert
-        crosses_both_ways(&message, draft14_fetch(), draft18_fetch())?;
+        crosses_both_ways(&message, draft14_fetch(), request_stream_fetch::<false>(), request_stream_fetch::<true>())?;
     }
 }

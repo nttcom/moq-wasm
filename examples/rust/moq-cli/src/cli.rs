@@ -83,7 +83,8 @@ pub struct RelayArgs {
     #[arg(long, env = "MOQT_AUTH_TOKEN_FILE")]
     pub auth_token_file: Option<PathBuf>,
     /// MoQT drafts offered to the relay, comma-separated and most preferred
-    /// first, each draft-14 or draft-18; draft-18, then draft-14, when omitted
+    /// first, each draft-14, draft-18 or draft-23; draft-18, then draft-14, when
+    /// omitted
     #[arg(long, env = "MOQT_VERSIONS", value_delimiter = ',')]
     pub versions: Vec<Version>,
 }
@@ -128,7 +129,7 @@ pub struct SubscribeArgs {
 
 #[cfg(test)]
 mod tests {
-    use clap::Parser;
+    use clap::{CommandFactory, Parser};
     use moq_wasm::Version;
     use url::Url;
 
@@ -161,6 +162,21 @@ mod tests {
             offered_versions(&["--versions", "draft-18,draft-14"]),
             [Version::Draft18, Version::Draft14]
         );
+    }
+
+    #[test]
+    fn the_help_names_every_draft_that_can_be_offered() {
+        // Act
+        let help = Cli::command()
+            .find_subcommand_mut("subscribe")
+            .unwrap()
+            .render_long_help()
+            .to_string();
+
+        // Assert
+        for draft in ["draft-14", "draft-18", "draft-23"] {
+            assert!(help.contains(draft), "{draft} is missing from: {help}");
+        }
     }
 
     fn server_url(telemetry: Option<&str>, no_telemetry: bool, relay: &str) -> Option<String> {

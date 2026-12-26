@@ -13,7 +13,7 @@ use moqt::{
 use crate::modules::{
     auth::test_support::{
         RunningRelay, app_token, connect_draft14_client, connect_draft18_client,
-        spawn_relay_offering,
+        connect_draft23_client, spawn_relay_offering,
     },
     cascading::route_registry::NoopRelayRouteRegistry,
     domain::track_key::{TrackKey, TrackName},
@@ -37,11 +37,15 @@ async fn write_object(publisher: &TrackPublisher, group: GroupBoundary, payload:
         .unwrap();
 }
 
-fn spawn_relay_for_both_drafts() -> RunningRelay {
+fn spawn_relay_for_every_draft() -> RunningRelay {
     spawn_relay_offering(
         app_token(Some(""), Some("")),
         Arc::new(NoopRelayRouteRegistry),
-        &[moqt::Version::Draft18, moqt::Version::Draft14],
+        &[
+            moqt::Version::Draft23,
+            moqt::Version::Draft18,
+            moqt::Version::Draft14,
+        ],
     )
 }
 
@@ -111,7 +115,7 @@ async fn a_rejoined_viewer_fetches_the_whole_group(
     connect: impl AsyncFn(&RunningRelay) -> moqt::Session,
 ) {
     // Arrange
-    let relay = spawn_relay_for_both_drafts();
+    let relay = spawn_relay_for_every_draft();
     let publisher = leave_in_the_middle_of_a_group(&relay, &connect).await;
     let second = Viewer::join(&relay, &connect).await;
 
@@ -137,7 +141,7 @@ async fn a_rejoined_viewer_fetches_the_group_still_being_written(
     connect: impl AsyncFn(&RunningRelay) -> moqt::Session,
 ) {
     // Arrange: the relay receives the group again from `group-e` on
-    let relay = spawn_relay_for_both_drafts();
+    let relay = spawn_relay_for_every_draft();
     let publisher = leave_in_the_middle_of_a_group(&relay, &connect).await;
     let mut second = Viewer::join(&relay, &connect).await;
     write_object(&publisher, GroupBoundary::Within, "group-e").await;
@@ -165,7 +169,7 @@ async fn a_viewer_fetches_past_the_prefix_an_earlier_fetch_cached(
 ) {
     // Arrange: a first viewer's Joining FETCH brings only `group-a` and
     // `group-b` into the cache, then the publisher writes on
-    let relay = spawn_relay_for_both_drafts();
+    let relay = spawn_relay_for_every_draft();
     let mut publisher = TrackPublisher::retaining_every_object(&relay).await;
     write_object(&publisher, GroupBoundary::Next, "group-a").await;
     write_object(&publisher, GroupBoundary::Within, "group-b").await;
@@ -199,7 +203,7 @@ async fn a_viewer_joining_a_live_track_is_served_from_the_cache(
 ) {
     // Arrange: the relay fetched `group-a`, written before it subscribed,
     // and received `group-b` live
-    let relay = spawn_relay_for_both_drafts();
+    let relay = spawn_relay_for_every_draft();
     let publisher = TrackPublisher::retaining_every_object(&relay).await;
     write_object(&publisher, GroupBoundary::Next, "group-a").await;
     let mut first = Viewer::join(&relay, &connect).await;
@@ -242,7 +246,7 @@ async fn a_standalone_fetch_of_an_unwatched_track_reaches_the_publisher(
     connect: impl AsyncFn(&RunningRelay) -> moqt::Session,
 ) {
     // Arrange
-    let relay = spawn_relay_for_both_drafts();
+    let relay = spawn_relay_for_every_draft();
     let publisher = leave_in_the_middle_of_a_group(&relay, &connect).await;
     let viewer = connect(&relay).await;
 
@@ -312,7 +316,7 @@ async fn a_joining_fetch_reaches_the_publisher_that_is_ahead(
     connect: impl AsyncFn(&RunningRelay) -> moqt::Session,
 ) {
     // Arrange: the newer publisher holds only a prefix of what the older one does
-    let relay = spawn_relay_for_both_drafts();
+    let relay = spawn_relay_for_every_draft();
     let _ahead = publisher_holding(&relay, &WHOLE_GROUP).await;
     let _behind = publisher_holding(&relay, &WHOLE_GROUP[..2]).await;
     let first = connect(&relay).await;
@@ -332,7 +336,7 @@ async fn a_joining_fetch_of_objects_only_a_gone_publisher_had_is_an_error(
 ) {
     // Arrange: a viewer is told (0, 3), which only the publisher that then
     // leaves holds
-    let relay = spawn_relay_for_both_drafts();
+    let relay = spawn_relay_for_every_draft();
     let behind = publisher_holding(&relay, &[]).await;
     let mut first = Viewer::join(&relay, &connect).await;
     write_object(&behind, GroupBoundary::Next, "group-a").await;
@@ -368,7 +372,7 @@ async fn a_joining_fetch_reads_an_object_evicted_from_the_middle_of_the_open_gro
     connect: impl AsyncFn(&RunningRelay) -> moqt::Session,
 ) {
     // Arrange: the eviction leaves (0, 0), (0, 1) and (0, 3) of the open group
-    let relay = spawn_relay_for_both_drafts();
+    let relay = spawn_relay_for_every_draft();
     let publisher = publisher_holding(&relay, &[]).await;
     let mut first = Viewer::join(&relay, &connect).await;
     for (group, payload) in [
@@ -427,7 +431,7 @@ async fn a_viewer_resuming_a_paused_track_fetches_what_was_published_meanwhile(
     connect: impl AsyncFn(&RunningRelay) -> moqt::Session,
 ) {
     // Arrange
-    let relay = spawn_relay_for_both_drafts();
+    let relay = spawn_relay_for_every_draft();
     let mut publisher = pause_in_the_middle_of_a_group(&relay, &connect).await;
     let mut second = Viewer::join(&relay, &connect).await;
     publisher.demand(true).await;
@@ -445,7 +449,7 @@ async fn a_viewer_joining_after_a_resume_fetches_what_was_published_while_paused
     connect: impl AsyncFn(&RunningRelay) -> moqt::Session,
 ) {
     // Arrange
-    let relay = spawn_relay_for_both_drafts();
+    let relay = spawn_relay_for_every_draft();
     let mut publisher = pause_in_the_middle_of_a_group(&relay, &connect).await;
     let mut second = Viewer::join(&relay, &connect).await;
     publisher.demand(true).await;
@@ -467,7 +471,7 @@ async fn a_standalone_fetch_of_a_paused_track_reads_what_was_published_meanwhile
     connect: impl AsyncFn(&RunningRelay) -> moqt::Session,
 ) {
     // Arrange
-    let relay = spawn_relay_for_both_drafts();
+    let relay = spawn_relay_for_every_draft();
     let _publisher = pause_in_the_middle_of_a_group(&relay, &connect).await;
     let viewer = connect(&relay).await;
 
@@ -483,7 +487,7 @@ async fn a_fetch_reads_a_group_newer_than_the_on_demand_publish_reported(
 ) {
     // Arrange: the PUBLISH reports (0, 0); group 1 is written while nobody
     // watches
-    let relay = spawn_relay_for_both_drafts();
+    let relay = spawn_relay_for_every_draft();
     let publisher = TrackPublisher::on_demand_holding(connect(&relay).await, &["old"]).await;
     producers(&relay, 1).await;
     write_object(&publisher, GroupBoundary::Next, "group-a").await;
@@ -501,7 +505,7 @@ async fn a_reconnected_publisher_is_fetched_from(
     connect: impl AsyncFn(&RunningRelay) -> moqt::Session,
 ) {
     // Arrange: the publisher leaves and returns with two more objects
-    let relay = spawn_relay_for_both_drafts();
+    let relay = spawn_relay_for_every_draft();
     let publisher = publisher_holding(&relay, &[]).await;
     let mut first = Viewer::join(&relay, &connect).await;
     write_object(&publisher, GroupBoundary::Next, "group-a").await;
@@ -564,4 +568,23 @@ on_both_drafts! {
     a_reconnected_publisher_is_fetched_from:
         draft14_reconnected_publisher_is_fetched_from,
         draft18_reconnected_publisher_is_fetched_from;
+}
+
+/// draft-23 has no Joining FETCH, so only the Standalone behaviours.
+macro_rules! on_draft23 {
+    ($($behaviour:ident: $draft23:ident;)*) => {$(
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn $draft23() {
+            $behaviour(connect_draft23_client).await;
+        }
+    )*};
+}
+
+on_draft23! {
+    a_standalone_fetch_of_an_unwatched_track_reaches_the_publisher:
+        draft23_standalone_fetch_of_an_unwatched_track_reaches_the_publisher;
+    a_standalone_fetch_of_a_paused_track_reads_what_was_published_meanwhile:
+        draft23_standalone_fetch_of_a_paused_track_reads_what_was_published_meanwhile;
+    a_fetch_reads_a_group_newer_than_the_on_demand_publish_reported:
+        draft23_fetch_reads_a_group_newer_than_the_on_demand_publish_reported;
 }

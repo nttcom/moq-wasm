@@ -219,7 +219,14 @@ fn relay_server_authenticating(
 }
 
 pub(crate) fn client_endpoint(authorization_token: Option<String>) -> Endpoint<QUIC> {
-    client_endpoint_offering(authorization_token, moqt::DEFAULT_VERSIONS)
+    client_endpoint_offering(
+        authorization_token,
+        &[
+            moqt::Version::Draft18,
+            moqt::Version::Draft14,
+            moqt::Version::Draft23,
+        ],
+    )
 }
 
 fn client_endpoint_offering(
@@ -250,6 +257,11 @@ pub(crate) async fn connect_client(relay: &RunningRelay) -> Session {
 
 pub(crate) async fn connect_draft18_client(relay: &RunningRelay) -> Session {
     let endpoint = client_endpoint_offering(Some("jwt".to_string()), &[moqt::Version::Draft18]);
+    connect(relay.port, endpoint).await
+}
+
+pub(crate) async fn connect_draft23_client(relay: &RunningRelay) -> Session {
+    let endpoint = client_endpoint_offering(Some("jwt".to_string()), &[moqt::Version::Draft23]);
     connect(relay.port, endpoint).await
 }
 

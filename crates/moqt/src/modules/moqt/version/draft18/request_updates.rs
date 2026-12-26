@@ -5,7 +5,10 @@ use super::{ControlChannel, RequestStream, encode_error, messages};
 use crate::modules::{
     moqt::{
         control_plane::{
-            control_messages::messages::subscribe_update::SubscribeUpdate, enums::RequestId,
+            control_messages::messages::{
+                publish_ok::PublishOk, subscribe_update::SubscribeUpdate,
+            },
+            enums::RequestId,
         },
         version::{RequestIdReservation, UpdateAnswer, update_answer::UpdateOutcome},
     },
@@ -45,6 +48,43 @@ impl ControlChannel {
             stream,
             _admission: admission,
         })
+    }
+
+    /// draft-23 has no subscription parameters in PUBLISH_OK: the ones that
+    /// differ from the PUBLISH and the defaults follow in a REQUEST_UPDATE.
+    /// Call it after writing PUBLISH_OK: a subscription that ended meanwhile
+    /// takes no update and is no failure.
+    pub(super) async fn update_after_publish_ok(
+        &self,
+        publish_ok: &PublishOk,
+    ) -> Result<(), TransportSendError> {
+        let (published_forward, published) = self
+            .requests()
+            .incoming
+            .get(&publish_ok.request_id)
+            .map_or((true, Default::default()), |stream| {
+                (stream.terms.publish_forward, stream.terms.publish_settings)
+            });
+        let changes = messages::publish_ok_changes(publish_ok, published_forward, published);
+        // A Request ID and an update credit are only for an update to send.
+        if changes.is_empty() {
+            return Ok(());
+        }
+        let sent = async {
+            let credit = self.admit_update(publish_ok.request_id).await?;
+            let reservation = self.reserve_request_id().await;
+            let message = messages::encode_publish_ok_update(reservation.request_id(), &changes)
+                .map_err(encode_error)?;
+            self.send_request_update(credit, reservation, message)
+                .await
+                .map(drop)
+        }
+        .await;
+        match sent {
+            // The publisher ended the subscription.
+            Err(TransportSendError::ClosedStream | TransportSendError::Stopped { .. }) => Ok(()),
+            sent => sent,
+        }
     }
 
     pub(crate) async fn send_subscribe_update(

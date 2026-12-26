@@ -69,7 +69,7 @@ impl KeyRotationNeeded {
 }
 
 pub fn ensure_draft18(version: Version) -> Result<(), E2eeError> {
-    if version == Version::Draft18 {
+    if matches!(version, Version::Draft18 | Version::Draft23) {
         Ok(())
     } else {
         Err(E2eeError::UnsupportedMoqtVersion(version))

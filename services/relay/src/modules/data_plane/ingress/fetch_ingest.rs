@@ -324,7 +324,7 @@ impl FetchIngest {
                     object.forwarding_inferred = !receiver.carries_forwarding_preference();
                     Self::append_fetch_object(cache, object)?;
                 }
-                moqt::fetch::Fetch::UnknownRange { last } => progress.unknown(last),
+                moqt::fetch::Fetch::UnknownRange { last, .. } => progress.unknown(last),
                 moqt::fetch::Fetch::End => return Ok(()),
             }
         }
@@ -466,6 +466,7 @@ mod tests {
                 end_of_track: false,
                 end_location: location(0, 1),
                 track_properties: moqt::TrackProperties::default(),
+                largest_object: None,
                 remainder: None,
             },
             egress_start: EgressFetchRequest {
@@ -611,6 +612,7 @@ mod tests {
                 end_of_track,
                 end_location: location(0, 3),
                 track_properties,
+                largest_object: None,
                 remainder: None,
             },
             egress_start: EgressFetchRequest {
@@ -750,6 +752,7 @@ mod tests {
                 fetched(0),
                 moqt::fetch::Fetch::UnknownRange {
                     last: location(0, 1),
+                    status: moqt::fetch::RangeStatus::Unknown,
                 },
                 fetched(2),
                 moqt::fetch::Fetch::End,
@@ -802,6 +805,7 @@ mod tests {
                 group_order: moqt::object::GroupOrder::Ascending,
                 end_of_track: false,
                 end_location: location(0, 3),
+                largest_object: None,
                 track_properties: moqt::TrackProperties::default(),
                 remainder: None,
             },
@@ -876,6 +880,7 @@ mod tests {
                 group_order: moqt::object::GroupOrder::Ascending,
                 end_of_track: false,
                 end_location: location(0, 3),
+                largest_object: None,
                 track_properties: moqt::TrackProperties::default(),
                 remainder: None,
             },

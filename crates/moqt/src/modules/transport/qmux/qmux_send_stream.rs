@@ -277,4 +277,24 @@ mod tests {
         // Assert
         assert_eq!(stopped, None);
     }
+
+    #[tokio::test]
+    async fn losing_the_connection_ends_the_wait_for_stop_sending() {
+        // Arrange
+        let (commands_sender, _commands) = tokio::sync::mpsc::unbounded_channel();
+        let session = Arc::new(SessionState::new(
+            Role::Client,
+            TransportParameters::default(),
+            commands_sender,
+        ));
+        let quota = session.register_send_stream(2);
+        let sender = StreamSender::new(Box::new(QmuxSendStream::new(2, session, quota.clone())));
+
+        // Act
+        quota.connection_lost();
+        let stopped = within(sender.stopped()).await;
+
+        // Assert
+        assert_eq!(stopped, None);
+    }
 }

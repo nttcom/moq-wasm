@@ -146,7 +146,9 @@ async fn fetch_catalog_track_names(
                     return Ok(catalog.tracks.into_iter().map(|track| track.name).collect());
                 }
             }
-            Fetch::UnknownRange { last } => bail!("catalog FETCH: unknown range through {last:?}"),
+            Fetch::UnknownRange { last, .. } => {
+                bail!("catalog FETCH: unknown range through {last:?}")
+            }
             Fetch::End => bail!("catalog FETCH returned no object"),
         }
     }

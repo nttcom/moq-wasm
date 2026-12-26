@@ -1,12 +1,12 @@
 # moqt
 
-Core **Media over QUIC Transport (MoQT)** library in Rust supporting `draft-ietf-moq-transport-18` and `draft-ietf-moq-transport-14` over QUIC, WebTransport, and QMux over WebSocket.
+Core **Media over QUIC Transport (MoQT)** library in Rust supporting `draft-ietf-moq-transport-18` and `draft-ietf-moq-transport-14` (and `draft-ietf-moq-transport-23` on request) over QUIC, WebTransport, and QMux over WebSocket.
 
 > **Building an application, AI bot, or robot?** Start with the [`moq-wasm` Rust SDK](https://github.com/nttcom/moq-wasm/blob/master/sdk/rust/README.md) (or the [JavaScript](https://github.com/nttcom/moq-wasm/blob/master/sdk/js/README.md) / [Python](https://github.com/nttcom/moq-wasm/blob/master/sdk/python/README.md) SDKs) for automatic reconnects, token refresh, and MSF broadcasts. Use `moqt` directly for relays, servers, or low-level protocol control.
 
 ## What it provides
 
-- **Dual-draft negotiation**: Clients offer draft-18 first, then fall back to draft-14 (`DEFAULT_VERSIONS`).
+- **Dual-draft negotiation**: Clients offer draft-18 first, then fall back to draft-14 (`DEFAULT_VERSIONS`); draft-23 is offered only when `versions` lists it.
 - **Multi-transport**: Native (`moqt::NATIVE`) supports QUIC (`moqt://`), WebTransport (`https://`), and a Happy Eyeballs-style QMux over WebSocket (`wss://`) fallback (200 ms head start native, 500 ms browser); `moqt::QUIC` restricts to raw QUIC. Browser (`wasm32`, `moqt::BROWSER`) supports WebTransport and WebSocket clients.
 - **Managed client (`moqt::client`)**: Owns the event loop and routes subscriptions via `OriginalPublisher` (`Session::connect`, `publish_track`, `subscribe`, `fetch`, `announce`, `watch_namespaces`).
 - **Low-level primitives (`moqt::*`, `moqt::server`)**: `Endpoint`, `Handshake`, `Session`, `Publisher`, `Subscriber`, and `OriginalPublisher` for relays and custom event loops.

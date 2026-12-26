@@ -48,7 +48,7 @@ impl Session {
     /// session lives, or `undefined`. The session follows GOAWAY and
     /// reconnects by itself. `wasm_load_wait_ms` is how long the caller waited
     /// for this module to load. `versions` names the drafts to offer, most
-    /// preferred first, each `draft-14` or `draft-18`; `undefined` offers
+    /// preferred first, each `draft-14`, `draft-18` or `draft-23`; `undefined` offers
     /// draft-18, then draft-14, and an unknown name rejects.
     pub async fn connect(
         url: String,
@@ -152,7 +152,7 @@ impl Session {
         self.scope.token()
     }
 
-    /// `"draft-14"` or `"draft-18"`, the draft the session negotiated.
+    /// `"draft-14"`, `"draft-18"` or `"draft-23"`, the draft the session negotiated.
     #[wasm_bindgen(getter)]
     pub fn version(&self) -> String {
         e2ee::version_name(self.session.version()).to_string()

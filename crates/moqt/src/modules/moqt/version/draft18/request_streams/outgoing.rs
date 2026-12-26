@@ -1,16 +1,17 @@
 use std::sync::Weak;
 
+use futures::FutureExt;
 use tokio::sync::{Notify, watch};
 use tracing::Instrument;
 
 use super::{
-    super::Revision,
+    super::{RequestTerms, Revision, codec::CloseCode},
     CloseUpdates, accept_request_error, accept_request_go_away, accept_request_id,
-    accept_request_ok, close_on_bad_message, close_on_violation, emit, receive_unless_cancelled,
-    refused_track, room_for_event,
+    accept_request_ok, accept_update_parameters, close_on_bad_message, close_on_violation, emit,
+    receive_unless_cancelled, refuse_update, refused_track, room_for_event,
     updates::{
-        UpdateAnswers, apply_update, emit_update, send_update_answer, subscription_answer,
-        update_baseline,
+        DueUpdate, UpdateAnswers, apply_update, due_refusal, emit_update, send_update_answer,
+        subscription_answer, update_baseline,
     },
 };
 use crate::modules::moqt::names::TrackNamespace;
@@ -38,7 +39,7 @@ use crate::{
             data_plane::stream::stream_receiver::StreamReceiveError,
             domains::connection::Connection,
             version::draft18::{
-                AnnouncedNamespaces, RequestEnd, RequestStream, RequestStreamKind, Scope,
+                AnnouncedNamespaces, RequestEnd, RequestStream, RequestStreamKind, Scope, abandon,
                 cancelled, error_codes,
                 message_stream::MessageReceiver,
                 messages::{self, Message},
@@ -125,7 +126,14 @@ fn reset_rejection(revision: Revision, wire_code: u64) -> messages::RequestError
     };
     messages::RequestErrorMessage {
         code,
-        reason: format!("request stream reset with code {wire_code:#x}"),
+        ..internal_rejection(format!("request stream reset with code {wire_code:#x}"))
+    }
+}
+
+fn internal_rejection(reason: String) -> messages::RequestErrorMessage {
+    messages::RequestErrorMessage {
+        code: RequestErrorCode::InternalError,
+        reason,
         redirect: None,
     }
 }
@@ -162,6 +170,7 @@ impl OutgoingRequestTask {
             group_order,
         } = self;
         let RequestStream {
+            terms,
             kind,
             sender,
             reader_stop,
@@ -171,7 +180,7 @@ impl OutgoingRequestTask {
             update_waiters,
             ..
         } = stream;
-        let _updates = CloseUpdates(update_waiters);
+        let _updates = CloseUpdates(update_waiters.clone());
         let _peer_ended = SignalPeerEnded(peer_ended);
         let mut draining = drain.subscribe();
         let no_wait = std::future::ready(());
@@ -203,12 +212,19 @@ impl OutgoingRequestTask {
             FirstMessage::Reset(code) => {
                 (Message::RequestError(reset_rejection(revision, code)), true)
             }
+            // draft-23 §6.4.2.2 fails the request; draft-18 closes the session.
+            FirstMessage::Finished if revision == Revision::Draft23 => (
+                Message::RequestError(internal_rejection(
+                    "request stream ended before its response".to_string(),
+                )),
+                true,
+            ),
             FirstMessage::Closed => {
                 Self::end_unanswered(&context, request_id).await;
                 return;
             }
             FirstMessage::Finished => {
-                close_on_violation(&context, "request stream ended before its response");
+                close_on_violation(&context, None, "request stream ended before its response");
                 return;
             }
             FirstMessage::Malformed(reason) => {
@@ -232,9 +248,14 @@ impl OutgoingRequestTask {
                 messages::default_publisher_priority(&ok.track_properties),
             );
         }
-        let Some(first_response) = Self::first_response(request_id, &kind, message, group_order)
+        let Some(first_response) =
+            Self::first_response(revision, terms, request_id, &kind, message, group_order)
         else {
-            close_on_violation(&context, "the first response does not match the request");
+            close_on_violation(
+                &context,
+                CloseCode::UnexpectedMessage,
+                "the first response does not match the request",
+            );
             return;
         };
         let succeeded = is_success(&first_response);
@@ -274,7 +295,14 @@ impl OutgoingRequestTask {
         if subscribed {
             let _ = released.await;
         }
-        let mut update_answers = UpdateAnswers::default();
+        let mut update_answers = UpdateAnswers::<DueUpdate>::default();
+        // A draft-23 subscriber's FIN ends only its messages (§6.4.2.2): the
+        // PUBLISH stays Established until PUBLISH_DONE, and after the FIN its
+        // STOP_SENDING is what cancels it (§3.1.2).
+        let fin_leaves_publish_open =
+            kind == RequestStreamKind::Publish && revision == Revision::Draft23;
+        let mut watching_stop = fin_leaves_publish_open;
+        let mut reading = true;
         loop {
             let received = tokio::select! {
                 biased;
@@ -289,10 +317,38 @@ impl OutgoingRequestTask {
                     &mut receiver,
                     &reader_stop,
                     room_for_event(&connection),
-                ) => received,
-                answer = update_answers.next() => {
-                    send_update_answer(revision, &sender, answer).await;
+                ), if reading => received,
+                () = reader_stop.notified(), if !reading => return,
+                stopped = sender.stopped(), if watching_stop => {
+                    // `None`: this side ended its half itself.
+                    watching_stop = false;
+                    if stopped.is_some() && let Some(context) = Scope::of(&connection) {
+                        Self::peer_ended(&context, request_id, kind, PeerEnd::Closed).await;
+                        return;
+                    }
+                    if !reading {
+                        return;
+                    }
                     continue;
+                }
+                answer = update_answers.next() => {
+                    match answer {
+                        DueUpdate::Subscription(answer) => {
+                            send_update_answer(revision, &sender, answer).await;
+                            continue;
+                        }
+                        DueUpdate::Refusal(code, reason) => {
+                            refuse_update(revision, &sender, true, code, reason).await;
+                            if let Some(context) = Scope::of(&connection) {
+                                Self::peer_ended(&context, request_id, kind, PeerEnd::PublishDone)
+                                    .await;
+                            }
+                            return;
+                        }
+                        DueUpdate::NamespacePrefix { .. } | DueUpdate::Silent => {
+                            unreachable!("a PUBLISH stream takes no prefix and gates no answer")
+                        }
+                    }
                 }
             };
             let Some(context) = Scope::of(&connection) else {
@@ -324,11 +380,41 @@ impl OutgoingRequestTask {
                     let Some(baseline) = &mut baseline else {
                         unreachable!("an accepted PUBLISH keeps its baseline")
                     };
-                    let (update, filter) =
+                    if !accept_update_parameters(&context, &kind, true, &update.parameter_types) {
+                        return;
+                    }
+                    let (applied, filter) =
                         apply_update(baseline, update.request_id, update.parameters);
-                    update_answers.push(Box::pin(subscription_answer(emit_update(
-                        &context, update, filter,
-                    ))));
+                    update_answers.push(Box::pin(
+                        subscription_answer(emit_update(&context, applied, filter))
+                            .map(DueUpdate::Subscription),
+                    ));
+                }
+                Ok(Some(Message::RefusedUpdate {
+                    request_id: update_id,
+                    code,
+                    reason,
+                    parameter_types,
+                })) if kind == RequestStreamKind::Publish => {
+                    if !accept_request_id(&context, update_id) {
+                        return;
+                    }
+                    if !accept_update_parameters(&context, &kind, true, &parameter_types) {
+                        return;
+                    }
+                    update_answers.push(due_refusal(code, reason));
+                    reading = false;
+                    watching_stop = true;
+                    update_waiters.close();
+                }
+                Ok(Some(Message::PublishStateNotify)) if kind == RequestStreamKind::Subscribe => {}
+                Ok(Some(Message::PublishStateNotify)) if kind == RequestStreamKind::Publish => {
+                    close_on_violation(
+                        &context,
+                        CloseCode::RoleViolation,
+                        "a publisher received PUBLISH_STATE_NOTIFY",
+                    );
+                    return;
                 }
                 Ok(Some(Message::RequestOk(ok))) => {
                     if !accept_request_ok(&context, None, &ok) {
@@ -348,7 +434,11 @@ impl OutgoingRequestTask {
                 }
                 Ok(Some(Message::PublishBlocked(blocked))) => {
                     let RequestStreamKind::SubscribeTracks(prefix) = &kind else {
-                        close_on_violation(&context, "PUBLISH_BLOCKED outside SUBSCRIBE_TRACKS");
+                        close_on_violation(
+                            &context,
+                            CloseCode::UnexpectedMessage,
+                            "PUBLISH_BLOCKED outside SUBSCRIBE_TRACKS",
+                        );
                         return;
                     };
                     tracing::info!(request_id, "PUBLISH_BLOCKED on a SUBSCRIBE_TRACKS stream");
@@ -363,7 +453,11 @@ impl OutgoingRequestTask {
                 }
                 Ok(Some(Message::Namespace(suffix))) => {
                     let RequestStreamKind::SubscribeNamespace(prefix) = &kind else {
-                        close_on_violation(&context, "NAMESPACE outside SUBSCRIBE_NAMESPACE");
+                        close_on_violation(
+                            &context,
+                            CloseCode::UnexpectedMessage,
+                            "NAMESPACE outside SUBSCRIBE_NAMESPACE",
+                        );
                         return;
                     };
                     let namespace = prefix.concat(&suffix);
@@ -373,7 +467,11 @@ impl OutgoingRequestTask {
                 }
                 Ok(Some(Message::NamespaceDone(suffix))) => {
                     let RequestStreamKind::SubscribeNamespace(prefix) = &kind else {
-                        close_on_violation(&context, "NAMESPACE_DONE outside SUBSCRIBE_NAMESPACE");
+                        close_on_violation(
+                            &context,
+                            CloseCode::UnexpectedMessage,
+                            "NAMESPACE_DONE outside SUBSCRIBE_NAMESPACE",
+                        );
                         return;
                     };
                     let namespace = prefix.concat(&suffix);
@@ -381,7 +479,7 @@ impl OutgoingRequestTask {
                         Self::namespace_withdrawn(&context, namespace.clone(), request_id)
                     });
                     if withdrawn == Some(false) {
-                        close_on_violation(&context, "NAMESPACE_DONE before its NAMESPACE");
+                        close_on_violation(&context, None, "NAMESPACE_DONE before its NAMESPACE");
                         return;
                     }
                 }
@@ -399,7 +497,11 @@ impl OutgoingRequestTask {
                     return;
                 }
                 Ok(Some(_)) => {
-                    close_on_violation(&context, "unexpected message on a request stream");
+                    close_on_violation(
+                        &context,
+                        CloseCode::UnexpectedMessage,
+                        "unexpected message on a request stream",
+                    );
                     return;
                 }
                 Err(
@@ -413,6 +515,14 @@ impl OutgoingRequestTask {
                     unreachable!("only object streams report a malformed track")
                 }
                 Err(StreamReceiveError::Closed(ReadError::ConnectionLost)) => return,
+                Ok(None) if fin_leaves_publish_open => {
+                    tracing::debug!(request_id, "subscriber finished its PUBLISH stream");
+                    reading = false;
+                    update_waiters.close();
+                    if !watching_stop {
+                        return;
+                    }
+                }
                 Ok(None) | Err(StreamReceiveError::Closed(_)) => {
                     Self::withdraw_namespaces(&context, &announced);
                     Self::peer_ended(&context, request_id, kind, PeerEnd::Closed).await;
@@ -426,7 +536,7 @@ impl OutgoingRequestTask {
         if let Some(stream) = scope
             .channel()
             .take_outgoing(request_id, RequestEnd::Closed)
-            && let Err(error) = stream.sender.close().await
+            && let Err(error) = abandon(scope.revision(), &stream.sender).await
         {
             tracing::debug!(%error, "could not end the stream of an unanswered request");
         }
@@ -466,6 +576,8 @@ impl OutgoingRequestTask {
     }
 
     fn first_response(
+        revision: Revision,
+        terms: RequestTerms,
         request_id: RequestId,
         kind: &RequestStreamKind,
         message: Message,
@@ -473,7 +585,7 @@ impl OutgoingRequestTask {
     ) -> Option<ResponseMessage> {
         Some(match (kind, message) {
             (RequestStreamKind::Subscribe, Message::SubscribeOk(ok)) => {
-                match refused_track(request_id, &ok.track_properties) {
+                match refused_track(revision, request_id, &ok.track_properties) {
                     Some(rejection) => ResponseMessage::SubscribeError(rejection),
                     None => ResponseMessage::SubscribeOk(ok.into_subscribe_ok(request_id)),
                 }
@@ -488,16 +600,32 @@ impl OutgoingRequestTask {
                 ResponseMessage::TrackStatusError(error.into_rejection(request_id))
             }
             (RequestStreamKind::Fetch, Message::FetchOk(ok)) => {
-                match refused_track(request_id, &ok.track_properties) {
+                match refused_track(revision, request_id, &ok.track_properties) {
                     Some(rejection) => ResponseMessage::FetchError(rejection),
-                    None => ResponseMessage::FetchOk(ok.into_fetch_ok(request_id, group_order)),
+                    None => {
+                        ResponseMessage::FetchOk(ok.into_fetch_ok(request_id, group_order), None)
+                    }
                 }
             }
             (RequestStreamKind::Fetch, Message::RequestError(error)) => {
                 ResponseMessage::FetchError(error.into_rejection(request_id))
             }
+            (RequestStreamKind::Fetch, Message::RequestOk(ok)) if revision == Revision::Draft23 => {
+                match refused_track(revision, request_id, &ok.track_properties) {
+                    Some(rejection) => ResponseMessage::FetchError(rejection),
+                    None => {
+                        let largest = ok.largest_object();
+                        let fetch_ok = ok.into_fetch_ok(request_id, group_order, terms.fetch_end?);
+                        ResponseMessage::FetchOk(fetch_ok, largest)
+                    }
+                }
+            }
             (RequestStreamKind::Publish, Message::RequestOk(ok)) => {
-                ResponseMessage::PublishOk(ok.into_publish_ok(request_id))
+                let mut publish_ok = ok.into_publish_ok(request_id);
+                if revision == Revision::Draft23 {
+                    publish_ok.forward = terms.publish_forward;
+                }
+                ResponseMessage::PublishOk(publish_ok)
             }
             (RequestStreamKind::Publish, Message::RequestError(error)) => {
                 ResponseMessage::PublishError(error.into_rejection(request_id))
@@ -533,6 +661,13 @@ impl OutgoingRequestTask {
             return;
         };
         let going_away = end == PeerEnd::GoAway;
+        // The publisher ended a subscription without PUBLISH_DONE, or the
+        // subscriber cancelled one: neither side's FIN may follow.
+        let without_publish_done = end == PeerEnd::Closed
+            && matches!(
+                kind,
+                RequestStreamKind::Subscribe | RequestStreamKind::Publish
+            );
         let (publish_done_code, request_error_code, reason) = if going_away {
             (
                 PublishDoneCode::GoingAway,
@@ -588,6 +723,8 @@ impl OutgoingRequestTask {
                     DataStreamResetCode::GoingAway,
                 ))
                 .await
+        } else if without_publish_done {
+            abandon(scope.revision(), &stream.sender).await
         } else {
             stream.sender.close().await
         };

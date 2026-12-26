@@ -99,6 +99,7 @@ impl CachedFetch {
         if wait == FetchWait::Never
             && handler.marks_unknown_ranges()
             && !marks_every_gap(
+                handler.version(),
                 &cache,
                 self.start_location,
                 end_location,

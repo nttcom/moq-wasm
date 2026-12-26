@@ -13,6 +13,7 @@ pub(crate) fn version_name(version: Version) -> &'static str {
     match version {
         Version::Draft14 => "draft-14",
         Version::Draft18 => "draft-18",
+        Version::Draft23 => "draft-23",
         _ => "unknown",
     }
 }

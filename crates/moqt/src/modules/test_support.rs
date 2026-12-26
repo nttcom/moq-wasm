@@ -313,11 +313,11 @@ pub(crate) struct Drafts;
 
 impl IntoIterator for Drafts {
     type Item = Version;
-    type IntoIter = std::iter::Inspect<std::array::IntoIter<Version, 2>, fn(&Version)>;
+    type IntoIter = std::iter::Inspect<std::array::IntoIter<Version, 3>, fn(&Version)>;
 
     fn into_iter(self) -> Self::IntoIter {
         let announce: fn(&Version) = |version| eprintln!("running over {version:?}");
-        [Version::Draft14, Version::Draft18]
+        [Version::Draft14, Version::Draft18, Version::Draft23]
             .into_iter()
             .inspect(announce)
     }
@@ -917,7 +917,11 @@ pub(crate) async fn in_memory_connection<S: MessageSource>(
     (connection, control_receiver, server)
 }
 
-async fn connected_sessions_over(name: &str, version: Version, scheme: &str) -> (Session, Session) {
+pub(crate) async fn connected_sessions_over(
+    name: &str,
+    version: Version,
+    scheme: &str,
+) -> (Session, Session) {
     let (port, accept) = spawn_server(name, version);
     let client = client_with_config(insecure_client_config(), version);
     let path = if scheme == "https" { "/moq" } else { "" };
@@ -1012,12 +1016,26 @@ pub(crate) async fn subscribe_namespace_accepted(
     subscribed.unwrap();
 }
 
+/// The filter that accepts a PUBLISH live. A draft-23 PUBLISH_OK carries none,
+/// and any other than unfiltered reaches the publisher as a further update.
+pub(crate) fn live_filter(version: Version) -> FilterType {
+    match version {
+        Version::Draft14 | Version::Draft18 => FilterType::LargestObject,
+        Version::Draft23 => FilterType::AbsoluteStart {
+            location: Location {
+                group_id: 0,
+                object_id: 0,
+            },
+        },
+    }
+}
+
 pub(crate) async fn accept_publish(server: &Session) -> Subscription {
     let SessionEvent::Publish(handler) = next_event(server).await else {
         panic!("expected PUBLISH from the client");
     };
     let subscription = handler
-        .ok(128, FilterType::LargestObject, true)
+        .ok(128, live_filter(server.version()), true)
         .await
         .unwrap();
     handler.accept_data_receiver().await;
@@ -1350,7 +1368,7 @@ pub(crate) async fn read_fetch_objects(
     loop {
         match receiver.receive().await.unwrap() {
             Fetch::Object(object) => objects.push(object),
-            Fetch::UnknownRange { last } => panic!("unexpected unknown range through {last:?}"),
+            Fetch::UnknownRange { last, .. } => panic!("unexpected unknown range through {last:?}"),
             Fetch::End => return objects,
         }
     }
