@@ -48,6 +48,7 @@ use crate::modules::moqt::version::draft18::{
         SUBSCRIBE_TRACKS_ID, SUBSCRIBER_PRIORITY, SUBSCRIPTION_FILTER, TRACE_CONTEXT,
         TRACK_NAMESPACE_PREFIX, TRACK_PROPERTY_FILTER, get_parameters, put_parameters,
     },
+    served_fill::FillRequest,
 };
 
 const PUBLISH_STATE_NOTIFY: u64 = 0x22;
@@ -181,15 +182,19 @@ fn in_force(update: RangeFilterUpdate) -> RangeFilters {
     filters
 }
 
-/// Turns the draft-23 parameters into the ones the runtime reads, the Range
-/// Filters apart.
-fn served_parameters(
+/// The parameters of one message as the runtime reads them.
+struct Served {
     parameters: Vec<Parameter>,
-) -> Result<Result<(Vec<Parameter>, RangeFilterUpdate), Refusal>, DecodeError> {
+    range_filters: RangeFilterUpdate,
+    fill: Option<Box<FillRequest>>,
+}
+
+fn served_parameters(parameters: Vec<Parameter>) -> Result<Result<Served, Refusal>, DecodeError> {
     let range_filters = match range_filters(&parameters)? {
         Ok(range_filters) => range_filters,
         Err(refusal) => return Ok(Err(refusal)),
     };
+    let mut fill = None;
     let mut served = Vec::with_capacity(parameters.len());
     for parameter in parameters {
         match parameter {
@@ -197,16 +202,21 @@ fn served_parameters(
                 Ok(filter) => served.push(Parameter::SubscriptionFilter(filter)),
                 Err(refusal) => return Ok(Err(refusal)),
             },
-            Parameter::FillParameters(_) => {
-                tracing::debug!("a fill was requested; fill fetch streams are not served");
-            }
+            Parameter::FillParameters(inner) => match self::range_filters(&inner)? {
+                Ok(range_filters) => fill = Some(Box::new(FillRequest::new(inner, range_filters))),
+                Err(refusal) => return Ok(Err(refusal)),
+            },
             Parameter::RangeFilter { .. }
             | Parameter::IncludeProperties(_)
             | Parameter::SubscribeTracksId(_) => {}
             parameter => served.push(parameter),
         }
     }
-    Ok(Ok((served, range_filters)))
+    Ok(Ok(Served {
+        parameters: served,
+        range_filters,
+        fill,
+    }))
 }
 
 pub(super) fn subscription_filter(filter: LocationFilter) -> Result<FilterType, Refusal> {
@@ -255,13 +265,17 @@ pub(super) fn decode_payload(message_type: u64, buf: &mut Bytes) -> Result<Messa
             };
             let request_id = head.0;
             match served_parameters(get_parameters(REVISION, buf, allowed)?)? {
-                Ok((parameters, range_filters)) => {
+                Ok(Served {
+                    parameters,
+                    range_filters,
+                    fill,
+                }) => {
                     let subscribe = Subscribe {
                         range_filters: in_force(range_filters),
                         ..subscribe_from(head, parameters)
                     };
                     if message_type == SUBSCRIBE {
-                        Message::Subscribe(subscribe)
+                        Message::Subscribe(subscribe, fill)
                     } else {
                         Message::TrackStatus(subscribe)
                     }
@@ -282,10 +296,15 @@ pub(super) fn decode_payload(message_type: u64, buf: &mut Bytes) -> Result<Messa
                 .map(|parameter| parameter.wire_kind(REVISION))
                 .collect();
             match served_parameters(parameters)? {
-                Ok((parameters, range_filters)) => Message::RequestUpdate(RequestUpdateMessage {
+                Ok(Served {
+                    parameters,
+                    range_filters,
+                    fill,
+                }) => Message::RequestUpdate(RequestUpdateMessage {
                     request_id,
                     parameters,
                     range_filters,
+                    fill,
                     parameter_types,
                 }),
                 Err((code, reason)) => Message::RefusedUpdate {
@@ -315,7 +334,11 @@ pub(super) fn decode_payload(message_type: u64, buf: &mut Bytes) -> Result<Messa
             let (request_id, track_namespace_prefix, parameters) =
                 decode_namespace_request(REVISION, buf, SUBSCRIBE_TRACKS_PARAMETERS)?;
             match served_parameters(parameters)? {
-                Ok((parameters, range_filters)) => Message::SubscribeTracks {
+                Ok(Served {
+                    parameters,
+                    range_filters,
+                    ..
+                }) => Message::SubscribeTracks {
                     range_filters: in_force(range_filters),
                     forward: !parameters.contains(&Parameter::Forward(false)),
                     request: SubscribeNamespace {
@@ -436,7 +459,9 @@ fn decode_fetch(buf: &mut Bytes) -> Result<Message, DecodeError> {
 }
 
 /// The Start Location and the End Location as `FetchParams` writes them.
-fn fetch_range(filter: LocationFilter) -> Result<(Location, Location), Refusal> {
+pub(in crate::modules::moqt::version::draft18) fn fetch_range(
+    filter: LocationFilter,
+) -> Result<(Location, Location), Refusal> {
     let location = |group_id, object_id| Location {
         group_id,
         object_id,
@@ -668,7 +693,7 @@ mod tests {
         ];
 
         // Act
-        let Message::Subscribe(subscribe) = decode(&bytes) else {
+        let Message::Subscribe(subscribe, _) = decode(&bytes) else {
             panic!("expected SUBSCRIBE");
         };
 
@@ -720,7 +745,7 @@ mod tests {
 
         // Assert
         assert_eq!(&encoded[..], bytes);
-        assert_eq!(decode(&bytes), Message::Subscribe(subscribe));
+        assert_eq!(decode(&bytes), Message::Subscribe(subscribe, None));
     }
 
     #[test]
@@ -749,6 +774,7 @@ mod tests {
                 request_id: 2,
                 parameters: vec![],
                 range_filters: update,
+                fill: None,
                 parameter_types: vec![PRIORITY_FILTER, OBJECT_PROPERTY_FILTER],
             })
         );

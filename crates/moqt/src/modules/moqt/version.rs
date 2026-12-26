@@ -832,12 +832,29 @@ impl RequestIdReservation<'_> {
     }
 }
 
+/// What a FETCH response stream answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ResponseOwner {
+    Fetch,
+    /// A fill fetch stream, which ends and is cancelled apart from the
+    /// subscription that asked for it (draft-23 §3.4.1).
+    Fill,
+    /// The request is no longer open.
+    Gone,
+}
+
 pub(crate) enum ControlChannel {
     Draft14(Box<draft14::ControlChannel>),
     Draft18(Box<draft18::ControlChannel>),
 }
 
 impl ControlChannel {
+    /// draft-23 has no Joining FETCH: a subscription is joined with a
+    /// Standalone FETCH once SUBSCRIBE_OK has told the Largest Object.
+    pub(crate) fn has_joining_fetch(&self) -> bool {
+        self.version() != Version::Draft23
+    }
+
     pub(crate) fn version(&self) -> Version {
         match self {
             Self::Draft14(_) => Version::Draft14,
@@ -931,10 +948,17 @@ impl ControlChannel {
         &self,
         request_id: RequestId,
         response: &Arc<StreamSender>,
-    ) -> bool {
+    ) -> ResponseOwner {
         match self {
-            Self::Draft14(_) => true,
+            Self::Draft14(_) => ResponseOwner::Fetch,
             Self::Draft18(channel) => channel.attach_fetch_response(request_id, response),
+        }
+    }
+
+    pub(crate) fn release_fill(&self, request_id: RequestId) {
+        match self {
+            Self::Draft14(_) => {}
+            Self::Draft18(channel) => channel.release_fill(request_id),
         }
     }
 

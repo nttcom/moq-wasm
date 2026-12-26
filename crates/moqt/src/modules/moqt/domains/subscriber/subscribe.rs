@@ -61,7 +61,7 @@ impl Subscriber {
         track_name: TrackName,
         option: SubscribeOption,
         joining: bool,
-    ) -> Result<(Subscription, Option<SentFetch>), RequestFailure> {
+    ) -> Result<(Subscription, Option<Option<SentFetch>>), RequestFailure> {
         let (carried, connection, message, response, joining_fetch) = loop {
             let carried = self.session.read_carried().await;
             let connection = self.session.connection();
@@ -70,19 +70,21 @@ impl Subscriber {
                     send_subscribe_request(&connection, &track_namespace, &track_name, &option)
                         .await?;
                 tracing::Span::current().record("request_id", sent.request_id);
-                let joining_fetch = if joining {
-                    self.send_joining_fetch(
-                        &connection,
-                        sent.request_id,
-                        &track_namespace,
-                        &track_name,
-                        option.subscriber_priority,
+                let joining_fetch = if joining && connection.control.has_joining_fetch() {
+                    Some(
+                        self.send_joining_fetch(
+                            &connection,
+                            sent.request_id,
+                            &track_namespace,
+                            &track_name,
+                            option.subscriber_priority,
+                        )
+                        .await
+                        .inspect_err(|error| {
+                            tracing::debug!(%error, "joining FETCH could not be sent");
+                        })
+                        .ok(),
                     )
-                    .await
-                    .inspect_err(|error| {
-                        tracing::debug!(%error, "joining FETCH could not be sent");
-                    })
-                    .ok()
                 } else {
                     None
                 };
@@ -234,7 +236,8 @@ impl Subscriber {
 
     /// Subscribes with Largest Object and reads the group that object is in from
     /// its first object, through a Relative Joining FETCH with offset 0
-    /// (draft-14 §9.16.2). The reader yields the fetched objects before the live
+    /// (draft-14 §9.16.2), or on draft-23 a Standalone FETCH of the same
+    /// objects sent after SUBSCRIBE_OK. The reader yields the fetched objects before the live
     /// ones. A track without content, or a FETCH that fails, yields the live
     /// objects only. `option`'s `filter_type`, `forward` and
     /// `new_group_request` are replaced by Largest Object, Forward 1 and none.
@@ -253,13 +256,15 @@ impl Subscriber {
         let (subscription, joining_fetch) = self
             .subscribe_joining(track_namespace, track_name, option, true)
             .await?;
-        let reader = TrackReader::joining_current_group(
-            Subscriber {
-                session: self.session.clone(),
-            },
-            subscription.clone(),
-            joining_fetch,
-        );
+        let subscriber = Subscriber {
+            session: self.session.clone(),
+        };
+        let reader = match joining_fetch {
+            Some(sent) => {
+                TrackReader::joining_current_group(subscriber, subscription.clone(), sent)
+            }
+            None => TrackReader::fetching_current_group(subscriber, subscription.clone()),
+        };
         Ok((subscription, reader))
     }
 

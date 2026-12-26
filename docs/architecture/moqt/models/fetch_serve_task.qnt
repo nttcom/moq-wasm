@@ -1,6 +1,6 @@
 // A model of the `OriginState.fetches` entry of `OriginalPublisher`
 // (crates/moqt/src/modules/moqt/domains/original_publisher.rs `serve_fetch`,
-// `cancel_fetch`) and its `FetchServeTask`
+// `cancel_fetch`; `serve_fill` also starts the task) and its `FetchServeTask`
 // (crates/moqt/src/modules/moqt/domains/original_publisher/fetch_serve_task.rs).
 //
 // One action is one state-lock hold (`serveStart`, `serveInsert`, `cancel`,
