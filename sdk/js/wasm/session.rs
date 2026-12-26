@@ -9,7 +9,7 @@ use moqt::{
     Version,
     client::{
         self, FetchError, FetchReadError, GroupReadError, GroupStartOptions, PublishTrackOptions,
-        ReceivedObject, RequestError, SubscribeOptions, SubscriptionEvent,
+        ReceivedObject, RequestError, SubscribeOptions, SubscriptionEvent, UpdateError,
     },
     executor::{AbortOnDrop, spawn},
     object::{DataStreamResetCode, GroupOrder, Location},
@@ -28,6 +28,7 @@ use crate::{
     media_broadcast::MediaBroadcast,
     mp4::Mp4Index,
     mp4_broadcast::Mp4Broadcast,
+    range_filters,
 };
 
 /// Requests reject with an `Error` whose `code` is the draft-14 request error
@@ -180,6 +181,7 @@ impl Session {
     /// how long the relay holds the SUBSCRIBE for a publisher to appear before
     /// it answers TIMEOUT; without it the relay answers at once. Draft-14
     /// sends none. `keys` decrypts objects; requires MoQT draft-18.
+    /// `range_filters` is a `MoqRangeFilter[]`; requires draft-23.
     #[allow(clippy::too_many_arguments)]
     pub async fn subscribe(
         &self,
@@ -192,6 +194,7 @@ impl Session {
         rendezvous_timeout_ms: Option<u32>,
         group_order: Option<String>,
         keys: Option<KeyRing>,
+        range_filters: JsValue,
     ) -> Result<Subscription, JsValue> {
         let decryption = e2ee::decryption(keys.as_ref(), &self.session, &namespace, &track)?;
         self.scope
@@ -201,6 +204,7 @@ impl Session {
                     delivery_timeout_ms,
                     rendezvous_timeout_ms,
                     group_order.as_deref(),
+                    range_filters,
                 )?;
                 let options = SubscribeOptions {
                     filter: filter_type(filter.as_deref())?,
@@ -236,6 +240,7 @@ impl Session {
         rendezvous_timeout_ms: Option<u32>,
         group_order: Option<String>,
         keys: Option<KeyRing>,
+        range_filters: JsValue,
     ) -> Result<Subscription, JsValue> {
         let decryption = e2ee::decryption(keys.as_ref(), &self.session, &namespace, &track)?;
         self.scope
@@ -245,6 +250,7 @@ impl Session {
                     delivery_timeout_ms,
                     rendezvous_timeout_ms,
                     group_order.as_deref(),
+                    range_filters,
                 )?;
                 let subscription = self
                     .session
@@ -276,6 +282,7 @@ impl Session {
         rendezvous_timeout_ms: Option<u32>,
         group_order: Option<String>,
         keys: Option<KeyRing>,
+        range_filters: JsValue,
     ) -> Result<Subscription, JsValue> {
         let decryption = e2ee::decryption(keys.as_ref(), &self.session, &namespace, &track)?;
         self.scope
@@ -285,6 +292,7 @@ impl Session {
                     delivery_timeout_ms,
                     rendezvous_timeout_ms,
                     group_order.as_deref(),
+                    range_filters,
                 )?;
                 let subscription = self
                     .session
@@ -309,13 +317,14 @@ impl Session {
         end_group: u64,
         end_object: u64,
         keys: Option<KeyRing>,
+        range_filters: JsValue,
     ) -> Result<FetchStream, JsValue> {
         let decryption = e2ee::decryption(keys.as_ref(), &self.session, &namespace, &track)?;
         self.scope
             .scoped(async {
                 let fetch = self
                     .session
-                    .fetch(
+                    .fetch_filtered(
                         &namespace,
                         &track,
                         Location {
@@ -326,6 +335,7 @@ impl Session {
                             group_id: end_group,
                             object_id: end_object,
                         },
+                        parse_range_filters(range_filters)?,
                     )
                     .await
                     .map_err(|error| match error {
@@ -725,6 +735,24 @@ impl Subscription {
             .await
     }
 
+    /// Replaces the subscription's Range Filters with a `MoqRangeFilter[]`;
+    /// rejects as `subscribe` when the peer allows no filters.
+    #[wasm_bindgen(js_name = updateRangeFilters)]
+    pub async fn update_range_filters(&self, range_filters: JsValue) -> Result<(), JsValue> {
+        let filters = parse_range_filters(range_filters)?;
+        self.scope
+            .scoped(async {
+                self.subscription
+                    .update_range_filters(filters)
+                    .await
+                    .map_err(|error| match error {
+                        UpdateError::Request(error) => request_error(error),
+                        error => anyhow_error(error.into()),
+                    })
+            })
+            .await
+    }
+
     pub async fn close(&self) -> Result<(), JsValue> {
         self.scope.run(self.subscription.close()).await
     }
@@ -1043,6 +1071,7 @@ fn group_start_options(
     delivery_timeout_ms: Option<u32>,
     rendezvous_timeout_ms: Option<u32>,
     group_order: Option<&str>,
+    range_filters: JsValue,
 ) -> Result<GroupStartOptions, JsValue> {
     let defaults = GroupStartOptions::default();
     Ok(GroupStartOptions {
@@ -1054,8 +1083,20 @@ fn group_start_options(
             Some("descending") => GroupOrder::Descending,
             Some(other) => return Err(js_error(format!("unknown group order: {other}"))),
         },
-        range_filters: RangeFilters::default(),
+        range_filters: parse_range_filters(range_filters)?,
     })
+}
+
+/// `undefined` asks for none. A filter that is refused throws a `RangeError`.
+fn parse_range_filters(filters: JsValue) -> Result<RangeFilters, JsValue> {
+    if filters.is_undefined() {
+        return Ok(RangeFilters::default());
+    }
+    let refused = |error: &dyn std::fmt::Display| -> JsValue {
+        js_sys::RangeError::new(&format!("invalid range filters: {error}")).into()
+    };
+    let inputs = serde_wasm_bindgen::from_value(filters).map_err(|error| refused(&error))?;
+    range_filters::range_filters(inputs).map_err(|error| refused(&error))
 }
 
 fn group_read_error(error: GroupReadError) -> JsValue {
