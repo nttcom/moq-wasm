@@ -653,7 +653,9 @@ impl NamespaceState {
         let covering = self.covering_subscription(session_id, track_namespace);
         // A relay is told of client publications only (split horizon), so a
         // newer relay one gives it nothing it has not refused.
-        let to_relay = covering.is_some_and(|covering| covering.peer == SessionPeer::Relay);
+        let to_relay = covering
+            .as_ref()
+            .is_some_and(|covering| covering.peer == SessionPeer::Relay);
         match self
             .announced
             .get(&session_id)
@@ -783,7 +785,10 @@ impl NamespaceState {
         else {
             return None;
         };
-        if covering.is_some_and(|covering| Some(covering.request_id) == subscription) {
+        if covering
+            .as_ref()
+            .is_some_and(|covering| Some(covering.request_id) == subscription)
+        {
             *record = Announced::Declined(announcement);
         } else {
             self.forget_one(session_id, track_namespace);
