@@ -37,6 +37,7 @@ type LivePlayerOptions = {
   keepLiveWhileReviewing?: boolean
   deliveryTimeoutMs?: number | null   // default 2000; null disables
   groupOrder?: 'ascending' | 'descending'
+  keyframesOnly?: boolean
   source?: LiveSource
   audioContext?: AudioContext
   latencyTolerance?: LatencyTolerance
@@ -51,6 +52,7 @@ class LivePlayer {
   setAdaptiveVideo(enabled: boolean): void
   setLatencyTolerance(tolerance: LatencyTolerance): void
   setDeliveryTimeout(deliveryTimeoutMs: number | null): Promise<void>  // resubscribes selected video/audio
+  setKeyframesOnly(enabled: boolean): Promise<void>  // resubscribes the video
   addAudioTrack(name: string, listener?: AddedAudioTrackListener): Promise<AddedAudioTrack>
   addTextTrack(name: string, listener: AddedTextTrackListener): Promise<AddedTextTrack>
   setVideoEnabled(enabled: boolean): Promise<void>
@@ -186,6 +188,15 @@ stateDiagram-v2
 - Runs over `altGroup` tracks with bitrates, capped at the smallest rendition ≥ container height in CSS pixels (waits for non-zero container height under `Auto`).
 - Steps down when 1 s min capture-to-arrival lag exceeds baseline min lag by > `latencyTolerance` (400 ms default, 2 s `'high'`; ignores idle gaps and 3 s post-switch settling) to highest rendition ≤ 80% of 2 s throughput.
 - Trials step-up after 10 s calm; failing within 20 s doubles cooldown up to 120 s (halved per calm minute).
+
+### Keyframes only (live LOC thumbnails)
+`keyframesOnly` / `setKeyframesOnly` receive Object 0 of each video group through a draft-23 §3.3.2 Range Filter; audio and review FETCHes are unfiltered.
+- **Subscribed again, not updated**: turning the filter off with `updateRangeFilters` mid-group would deliver frames whose references were left out, so the video is subscribed again (from a group start when full).
+- **No new group**: the video joins with `subscribeCurrentGroup`, and Forward resume, a cut group and a rendition switch send no `NEW_GROUP_REQUEST`, so a thumbnail never makes the publisher encode a keyframe. A rendition switch resubscribes instead of splicing.
+- **Sparse frames**: automatic quality does not run (one keyframe a group says nothing about the path), and `stalled` stays off (the group length is unknown). The starting rendition still follows the container height. `maxArrivalGapMs.video` is the group length, and `viewerDelayMs` without audio is reported only for 1 s after each frame.
+- **Failure**: without filters the video SUBSCRIBE fails with `NOT_SUPPORTED` and no full video replaces it.
+- **One subscription per track**: a session cannot subscribe to a track twice, so a thumbnail and a full view of one track need one player that switches, or two sessions.
+- CMAF is refused both ways; VOD (FETCH only) ignores the option.
 
 ### Audio / Video Synchronisation (LOC)
 - **Adaptive jitter buffer**: Target = audio and video capture-to-arrival jitter over last 10 s (peak-to-peak, or 95th percentile via `arrivalQuantile` in meeting) + `AudioContext` output latency + 20 ms concealment margin, clamped to `[Min buffer, Max buffer]`. When the audio track is sent in datagrams (`datagram: true`), video arrivals are still recorded for the arrival-delay stat but do not shape the target while audio plays, so video delayed by QUIC retransmission neither raises the target nor holds the sound back; a late frame is shown at now without moving the clock. Video arrivals pace the buffer when `lateSamples: 'drop'` and again once no audio plays. While audio plays, a `Max buffer` too small for it gives way to the least the output plays without running out: how far the fastest audio arrives behind the fastest sample + output latency + 20 ms + one audio chunk (a lower target makes every chunk miss its time, so the sound is concealed and shed in turns).
