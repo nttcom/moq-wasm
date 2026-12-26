@@ -44,11 +44,18 @@ struct Model {
     forgotten_at: u64,
     stated: Option<Location>,
     evicted: Option<Location>,
+    /// The largest of what arrived or was stated since the last leave.
+    since_left: Option<Location>,
 }
 
 impl Model {
     fn cache(&mut self, at: Location, live: bool) {
-        if !self.held.contains_key(&at) {
+        self.since_left = self.since_left.max(Some(at));
+        if self
+            .held
+            .get(&at)
+            .is_none_or(|(arrival, _)| *arrival <= self.forgotten_at)
+        {
             self.arrivals += 1;
             self.held.insert(at, (self.arrivals, live));
         }
@@ -103,6 +110,7 @@ async fn run(steps: Vec<Step>) -> Result<(), TestCaseError> {
                 model.forgotten_at = model.arrivals;
                 model.stated = None;
                 model.evicted = None;
+                model.since_left = None;
             }
             Step::Purge => {
                 tokio::time::advance(PUBLISHER_GONE_GRACE).await;
@@ -111,6 +119,7 @@ async fn run(steps: Vec<Step>) -> Result<(), TestCaseError> {
             Step::Stated(at) => {
                 cache.note_largest(at);
                 model.stated = model.stated.max(Some(at));
+                model.since_left = model.since_left.max(Some(at));
             }
             Step::SubscribeTaken => taken.push(cache.arrivals()),
         }
@@ -118,6 +127,9 @@ async fn run(steps: Vec<Step>) -> Result<(), TestCaseError> {
 
         prop_assert_eq!(cache.arrivals(), model.arrivals);
         prop_assert_eq!(cache.largest_known(), model.largest_before(model.arrivals));
+        // Nothing that arrived since the last leave is forgotten with its copy.
+        let held = model.held.keys().next_back().copied();
+        prop_assert_eq!(cache.largest_known(), model.since_left.max(held));
         for &taken in &taken {
             prop_assert_eq!(cache.largest_before(taken), model.largest_before(taken));
         }
