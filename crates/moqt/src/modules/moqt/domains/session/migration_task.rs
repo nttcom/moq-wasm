@@ -3967,6 +3967,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_pending_update_answer_keeps_no_dropped_session_open() {
+        for version in answering_drafts() {
+            // Arrange: the answer of an update is waited for elsewhere
+            let (port, accept) =
+                spawn_server(&format!("migration-update-dropped-{version:?}"), version);
+            let client = connect(port, version).await;
+            let server = accept.await.unwrap();
+            let (subscription, _sender, _served) = subscribe(&client, &server).await;
+            let answer = client
+                .subscriber()
+                .send_forward_update(&subscription, false)
+                .await
+                .unwrap();
+            let answer = tokio::spawn(answer);
+            let _unanswered = next_event(&server).await;
+
+            // Act
+            drop(client);
+
+            // Assert
+            within(server.closed()).await;
+            assert!(within(answer).await.unwrap().is_err(), "{version:?}");
+        }
+    }
+
+    #[tokio::test]
     async fn a_subscription_made_after_migration_gets_logical_ids() {
         for version in DRAFTS {
             // Arrange
