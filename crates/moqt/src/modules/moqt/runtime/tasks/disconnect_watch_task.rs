@@ -5,6 +5,7 @@ use tracing::{Instrument, Span};
 use crate::{
     SessionEvent,
     modules::executor::{self, JoinHandle},
+    modules::extensions::mutex::lock_ignoring_poison,
     modules::moqt::domains::connection::Connection,
 };
 
@@ -17,6 +18,7 @@ impl DisconnectWatchTask {
             async move {
                 connection.transport.closed().await;
                 connection.end_pending_fetches();
+                drop(lock_ignoring_poison(&connection.violation_report));
 
                 if connection
                     .event_sender

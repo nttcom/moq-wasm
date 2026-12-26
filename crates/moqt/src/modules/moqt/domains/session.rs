@@ -287,6 +287,12 @@ impl Drop for Session {
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        future::Future,
+        sync::{Arc, Mutex, mpsc},
+        task::{Context, Wake, Waker},
+    };
+
     use crate::object::StreamPriority;
     use crate::{
         CertificateVerification, ClientConfig, SessionEvent, TerminationErrorCode,
@@ -534,7 +540,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn closing_for_a_protocol_violation_reports_it_locally() {
         for version in DRAFTS {
             // Arrange
@@ -552,6 +558,56 @@ mod tests {
                 matches!(event, SessionEvent::ProtocolViolation()),
                 "{event:?}"
             );
+        }
+    }
+
+    /// Wakes the reader of the session events, then holds the sender of the
+    /// event until the reader is done.
+    struct HoldSender {
+        woken: mpsc::Sender<()>,
+        done: Mutex<mpsc::Receiver<()>>,
+    }
+
+    impl Wake for HoldSender {
+        fn wake(self: Arc<Self>) {
+            self.woken.send(()).unwrap();
+            self.done.lock().unwrap().recv().unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn dropping_the_session_on_a_violation_keeps_its_close_code() {
+        for version in DRAFTS {
+            // Arrange
+            let (client, server) = connected_sessions("session-violation-drop", version).await;
+            let connection = server.inner.connection();
+            let (woken, on_woken) = mpsc::channel();
+            let (done, on_done) = mpsc::channel();
+            let waker = Waker::from(Arc::new(HoldSender {
+                woken,
+                done: Mutex::new(on_done),
+            }));
+            let mut event = Box::pin(server.receive_event());
+            assert!(
+                event
+                    .as_mut()
+                    .poll(&mut Context::from_waker(&waker))
+                    .is_pending()
+            );
+
+            // Act: the session is dropped as soon as the event is sent
+            let closer = std::thread::spawn(move || {
+                connection.close_with_error(TerminationErrorCode::ProtocolViolation, "bad peer");
+            });
+            on_woken.recv().unwrap();
+            drop(event);
+            drop(server);
+            done.send(()).unwrap();
+            closer.join().unwrap();
+
+            // Assert
+            let close = within(client.closed()).await;
+            assert_eq!(close.code, Some(0x3), "{version:?}");
         }
     }
 

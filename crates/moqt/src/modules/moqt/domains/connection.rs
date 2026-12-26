@@ -62,6 +62,9 @@ pub(crate) struct Connection {
     is_server: bool,
     go_away_received: AtomicBool,
     closed_locally: AtomicBool,
+    /// Held from closing for a protocol violation until it is reported, so
+    /// that `Disconnected` is not reported first.
+    pub(crate) violation_report: std::sync::Mutex<()>,
     /// Its wire request ids and track aliases as the session's logical ids.
     ids: std::sync::Mutex<ConnectionIds>,
     /// The requests the peer sent here that this side is serving, by logical
@@ -414,6 +417,7 @@ impl Connection {
             is_server,
             go_away_received: AtomicBool::new(false),
             closed_locally: AtomicBool::new(false),
+            violation_report: std::sync::Mutex::new(()),
             ids: std::sync::Mutex::new(ConnectionIds::new(lineage)),
             served: std::sync::Mutex::default(),
             ended_subscriptions: watch::Sender::default(),
@@ -680,12 +684,15 @@ impl Connection {
     }
 
     pub(crate) fn close_with_error(&self, code: TerminationErrorCode, reason: &str) {
+        // Closes before reporting: whoever reads the event may drop the
+        // session at once, which closes with NO_ERROR.
+        let _violation_report = lock_ignoring_poison(&self.violation_report);
+        self.close(code, reason);
         if code == TerminationErrorCode::ProtocolViolation
             && let Err(error) = self.event_sender.send(SessionEvent::ProtocolViolation())
         {
             tracing::error!(?error, "failed to send protocol violation event");
         }
-        self.close(code, reason);
     }
 
     pub(crate) fn close(&self, code: TerminationErrorCode, reason: &str) {
