@@ -62,6 +62,8 @@ pub(crate) struct Connection {
     is_server: bool,
     go_away_received: AtomicBool,
     closed_locally: AtomicBool,
+    /// Read by `DisconnectWatchTask`, which reports the violation.
+    pub(crate) closed_for_violation: AtomicBool,
     /// Its wire request ids and track aliases as the session's logical ids.
     ids: std::sync::Mutex<ConnectionIds>,
     /// The requests the peer sent here that this side is serving, by logical
@@ -414,6 +416,7 @@ impl Connection {
             is_server,
             go_away_received: AtomicBool::new(false),
             closed_locally: AtomicBool::new(false),
+            closed_for_violation: AtomicBool::new(false),
             ids: std::sync::Mutex::new(ConnectionIds::new(lineage)),
             served: std::sync::Mutex::default(),
             ended_subscriptions: watch::Sender::default(),
@@ -680,10 +683,10 @@ impl Connection {
     }
 
     pub(crate) fn close_with_error(&self, code: TerminationErrorCode, reason: &str) {
-        if code == TerminationErrorCode::ProtocolViolation
-            && let Err(error) = self.event_sender.send(SessionEvent::ProtocolViolation())
-        {
-            tracing::error!(?error, "failed to send protocol violation event");
+        // Not reported here: whoever reads the event may drop the session at
+        // once, and WebTransport sends the code only after `close` returns.
+        if code == TerminationErrorCode::ProtocolViolation {
+            self.closed_for_violation.store(true, Ordering::SeqCst);
         }
         self.close(code, reason);
     }

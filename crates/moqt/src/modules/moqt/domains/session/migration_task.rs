@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, VecDeque},
     future::Future,
-    sync::Arc,
+    sync::{Arc, atomic::Ordering},
     time::Duration,
 };
 
@@ -245,6 +245,7 @@ impl Router {
     async fn route(mut self, mut current: Live) {
         let mut previous: Option<Previous> = None;
         let mut moving: Option<Move> = None;
+        let mut violation_reported = false;
         loop {
             tokio::select! {
                 event = current.events.recv(), if moving.as_ref().is_none_or(Move::reads_current) => match event {
@@ -297,7 +298,10 @@ impl Router {
                         }
                         _ => unsubscribed(&self.session, &current.connection, handler),
                     },
-                    Some(event) => forward_from(&self.session, &current.connection, event),
+                    Some(event) => {
+                        violation_reported |= matches!(event, SessionEvent::ProtocolViolation());
+                        forward_from(&self.session, &current.connection, event);
+                    }
                 },
                 signal = previous_signal(previous.as_mut()) => match signal {
                     PreviousSignal::Released => {
@@ -357,6 +361,13 @@ impl Router {
                             self.unsubscribe_held(&moved_from.live.connection, ended.held_unsubscribes);
                             if moved_from.live.connection.closed_locally() {
                                 current.connection.close(TerminationErrorCode::NoError, "");
+                                // Its watcher may not have reported the violation
+                                // yet, and nothing reads it from here on.
+                                if !violation_reported
+                                    && moved_from.live.connection.closed_for_violation.load(Ordering::SeqCst)
+                                {
+                                    forward(&self.session, SessionEvent::ProtocolViolation());
+                                }
                                 self.retire(moved_from).await;
                                 self.finish(&current, None).await;
                                 return;
@@ -1242,7 +1253,7 @@ mod tests {
                 datagram_object, in_memory_connection, location, native_client_with_config,
                 next_datagram, next_event, next_subgroup, open_subgroup,
                 scripted_endpoint::ScriptedEndpoint, self_signed_server_config, send_payload,
-                send_without_waiting, sent_update, spawn_native_server,
+                send_without_waiting, sent_update, slow_udp_path, spawn_native_server,
                 spawn_native_server_handshake, spawn_native_server_handshake_offering,
                 spawn_server, subscribe_namespace_accepted, subscribed_track_reader, within,
             },
@@ -4869,6 +4880,73 @@ mod tests {
             panic!("expected the SUBSCRIBE sent again");
         };
         (server_b, handler)
+    }
+
+    #[tokio::test]
+    async fn a_violation_of_the_connection_being_left_is_reported_when_the_move_ends_first() {
+        for version in DRAFTS {
+            // Arrange: WebTransport has closed only once the peer answers, and
+            // the old server answers late
+            let (port_a, accept_a) = spawn_server("migration-violation-a", version);
+            let (port, accept) = spawn_server("migration-violation-b", version);
+            let slow = slow_udp_path(port_a, Duration::from_millis(200)).await;
+            let endpoint = client_with_config(following_go_away(), version);
+            let url = format!("https://127.0.0.1:{}/moq", slow.port);
+            let client = within(async { endpoint.connect(&url).await?.await })
+                .await
+                .unwrap();
+            let server_a = accept_a.await.unwrap();
+            let server_b = NextServer { port, accept };
+            let (server_b, resubscribe) =
+                hold_go_away_at_the_resubscribe(&client, &server_a, server_b).await;
+
+            // Act
+            client.close_with_error(TerminationErrorCode::ProtocolViolation, "bad peer");
+            resubscribe.ok(0, ContentExists::False).await.unwrap();
+
+            // Assert
+            let first = next_event(&client).await;
+            assert!(
+                matches!(first, SessionEvent::ProtocolViolation()),
+                "{version:?}: {first:?}"
+            );
+            let second = next_event(&client).await;
+            assert!(
+                matches!(second, SessionEvent::Disconnected()),
+                "{version:?}: {second:?}"
+            );
+            assert_eq!(within(server_b.closed()).await.code, Some(0));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_violation_reported_before_the_move_ends_is_not_reported_again() {
+        for version in DRAFTS {
+            // Arrange
+            let Migration {
+                client,
+                server_a,
+                server_b,
+            } = Migration::connect("migration-violation-once", Hop::within(version)).await;
+            let (_server_b, resubscribe) =
+                hold_go_away_at_the_resubscribe(&client, &server_a, server_b).await;
+            client.close_with_error(TerminationErrorCode::ProtocolViolation, "bad peer");
+            let first = next_event(&client).await;
+
+            // Act
+            resubscribe.ok(0, ContentExists::False).await.unwrap();
+
+            // Assert
+            assert!(
+                matches!(first, SessionEvent::ProtocolViolation()),
+                "{version:?}: {first:?}"
+            );
+            let second = next_event(&client).await;
+            assert!(
+                matches!(second, SessionEvent::Disconnected()),
+                "{version:?}: {second:?}"
+            );
+        }
     }
 
     #[tokio::test]

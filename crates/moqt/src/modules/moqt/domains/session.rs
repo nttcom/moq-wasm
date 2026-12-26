@@ -127,8 +127,9 @@ impl Session {
 
     /// Terminates the session (draft-14 §3.4): the peer receives `code` and
     /// `reason` on the transport close, and this side observes
-    /// `SessionEvent::ProtocolViolation` when `code` is `ProtocolViolation` or
-    /// `SessionEvent::Disconnected` otherwise.
+    /// `SessionEvent::Disconnected` once the transport has closed, preceded by
+    /// `SessionEvent::ProtocolViolation` when `code` is `ProtocolViolation`. A
+    /// violation found after that is not reported.
     pub fn close_with_error(&self, code: TerminationErrorCode, reason: &str) {
         self.inner.close_with_error(code, reason);
     }
@@ -291,9 +292,10 @@ mod tests {
     use crate::{
         CertificateVerification, ClientConfig, SessionEvent, TerminationErrorCode,
         modules::test_support::{
-            DISCONNECT_TIMEOUT, DRAFTS, connect_sessions, connected_sessions,
+            DISCONNECT_TIMEOUT, DRAFTS, client_with_config, connect_sessions,
+            connect_sessions_from, connected_sessions, insecure_client_config,
             native_client_with_config, next_event, published_track_over, receive_disconnected,
-            spawn_native_server, within,
+            spawn_native_server, spawn_server, within,
         },
     };
 
@@ -534,7 +536,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn closing_for_a_protocol_violation_reports_it_locally() {
         for version in DRAFTS {
             // Arrange
@@ -552,7 +554,74 @@ mod tests {
                 matches!(event, SessionEvent::ProtocolViolation()),
                 "{event:?}"
             );
+            receive_disconnected(&server).await.unwrap();
         }
+    }
+
+    /// Closes for a violation from one task while another drops the session on
+    /// the event, which must not replace the code with NO_ERROR.
+    async fn assert_drop_on_violation_keeps_the_code(scheme: &str, path: &str) {
+        for version in DRAFTS {
+            // Arrange
+            let (port, accept) = spawn_server("session-violation-drop", version);
+            let endpoint = client_with_config(insecure_client_config(), version);
+            let url = format!("{scheme}://127.0.0.1:{port}{path}");
+            let (client, server) = connect_sessions_from(&endpoint, &url, accept)
+                .await
+                .unwrap();
+            let connection = server.inner.connection();
+            let application = tokio::spawn(async move {
+                let event = server.receive_event().await;
+                drop(server);
+                event
+            });
+
+            // Act
+            tokio::spawn(async move {
+                connection.close_with_error(TerminationErrorCode::ProtocolViolation, "bad peer");
+            });
+
+            // Assert
+            let event = within(application).await.unwrap().unwrap();
+            assert!(
+                matches!(event, SessionEvent::ProtocolViolation()),
+                "{event:?}"
+            );
+            let close = within(client.closed()).await;
+            assert_eq!(close.code, Some(0x3), "{version:?}: {}", close.reason);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_violation_is_not_reported_before_the_close() {
+        for version in DRAFTS {
+            // Arrange
+            let (_client, server) = connected_sessions("session-violation-order", version).await;
+            let connection = server.inner.connection();
+
+            // Act
+            connection.close_with_error(TerminationErrorCode::ProtocolViolation, "bad peer");
+            let unread_at_close = connection.event_sender.unread();
+
+            // Assert: nothing to read, and drop the session over, until the
+            // disconnect watcher has run
+            assert_eq!(unread_at_close, 0, "{version:?}");
+            let event = within(server.receive_event()).await.unwrap();
+            assert!(
+                matches!(event, SessionEvent::ProtocolViolation()),
+                "{version:?}: {event:?}"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn dropping_the_session_on_a_violation_keeps_its_code_over_webtransport() {
+        assert_drop_on_violation_keeps_the_code("https", "/moq").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn dropping_the_session_on_a_violation_keeps_its_code_over_websocket() {
+        assert_drop_on_violation_keeps_the_code("wss", "").await;
     }
 
     #[tokio::test]
