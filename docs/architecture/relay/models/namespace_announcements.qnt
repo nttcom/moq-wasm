@@ -693,8 +693,8 @@ module namespace_announcements {
   // The announcement a refusal or cancellation left to make, decided only
   // while a subscription of the session covers the namespace
   // (`AnnouncementKind::PublishedAfterDecline`). Only a session sent
-  // PUBLISH_NAMESPACE refuses, and the relay sends the PUBLISH_NAMESPACE also when the client has unsubscribed and the
-  // relay has not handled that yet.
+  // PUBLISH_NAMESPACE refuses, and the relay sends it the PUBLISH_NAMESPACE
+  // also when it has unsubscribed and the relay has not handled that yet.
   action offerAgain(x: str): bool = all {
     s.again.get(x) != Set(),
     val n = first(s.again.get(x))
