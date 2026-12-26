@@ -1,10 +1,11 @@
 import asyncio
 import weakref
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from typing import TYPE_CHECKING, Generic, TypeVar
 
 from moq_wasm import _native
 from moq_wasm._once import Once, retrieve
+from moq_wasm._range_filter import RangeFilter
 from moq_wasm._wait import wait
 
 if TYPE_CHECKING:
@@ -144,6 +145,10 @@ class Subscription(AsyncIterator[_native.Object]):
     def request_new_group(self, largest_group: int | None = None) -> asyncio.Future[bool]:
         """`_native.Subscription.request_new_group`."""
         return self._native.request_new_group(largest_group)
+
+    def update_range_filters(self, range_filters: Sequence[RangeFilter]) -> asyncio.Future[None]:
+        """`_native.Subscription.update_range_filters`."""
+        return self._native.update_range_filters(list(range_filters))
 
     def end_before_group(self, group_id: int) -> asyncio.Future[None]:
         """`_native.Subscription.end_before_group`."""

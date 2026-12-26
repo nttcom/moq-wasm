@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test'
 import { setSdkLogSink } from './log'
 import { RequestError } from './requestError'
 import {
+  type MoqRangeFilter,
   MoqFetch,
   MoqNamespaceWatch,
   MoqSession,
@@ -934,4 +935,84 @@ test('a fetch the publisher reset throws a StreamResetError with the code after 
   expect(received).toEqual([0n])
   expect(error).toBeInstanceOf(StreamResetError)
   expect((error as StreamResetError).code).toBe('INTERNAL_ERROR')
+})
+
+test('range filters of a subscribe, a fetch and an update reach wasm with their set id', async () => {
+  // Arrange
+  const sent: unknown[] = []
+  const inner = wasmSubscription({
+    updateRangeFilters: async (filters: unknown) => {
+      sent.push(filters)
+    }
+  })
+  const session = new MoqSession({
+    closed: new Promise(() => {}),
+    subscribe: async (...args: unknown[]) => {
+      sent.push(args.at(-1))
+      return inner
+    },
+    fetch: async (...args: unknown[]) => {
+      sent.push(args.at(-1))
+      return { next: sequence([]), free: () => {} }
+    }
+  } as unknown as ConstructorParameters<typeof MoqSession>[0])
+  const keyframes = [{ on: 'objectId' as const, ranges: [[0, 0] as const] }]
+  const loud = [{ on: { objectProperty: 0x0c }, ranges: [[0, 40] as const, [128] as const], setId: 1 }]
+  const location = { groupId: 0n, objectId: 0n }
+
+  // Act
+  const subscription = await session.subscribe(['live'], 'video', { rangeFilters: keyframes })
+  await session.fetch(['live'], 'video', location, location, { rangeFilters: keyframes })
+  await subscription.updateRangeFilters(loud)
+  await subscription.updateRangeFilters([])
+
+  // Assert
+  const sentKeyframes = [{ on: 'objectId', ranges: [[0, 0]], setId: 0 }]
+  expect(sent).toEqual([
+    sentKeyframes,
+    sentKeyframes,
+    [
+      {
+        on: { objectProperty: 0x0c },
+        ranges: [
+          [0, 40],
+          [128, undefined]
+        ],
+        setId: 1
+      }
+    ],
+    []
+  ])
+})
+
+test('a range filter wasm would misread or refuse is a RangeError and sends nothing', async () => {
+  // Arrange
+  let requests = 0
+  const session = new MoqSession({
+    closed: new Promise(() => {}),
+    subscribe: async () => {
+      requests += 1
+      return wasmSubscription({})
+    }
+  } as unknown as ConstructorParameters<typeof MoqSession>[0])
+  const invalid = [
+    { on: 'objectId', ranges: [[5, 3]] },
+    { on: 'objectId', ranges: [[-1]] },
+    { on: 'objectId', ranges: [[0.5]] },
+    { on: 'objectId', ranges: [[Number.MAX_SAFE_INTEGER + 1]] },
+    { on: 'objectId', ranges: [[0, 0]], setId: 256 },
+    { on: { objectProperty: Number.MAX_SAFE_INTEGER + 1 }, ranges: [[0, 0]] },
+    { on: 'groupId', ranges: [[0, 0]] }
+  ] as unknown as MoqRangeFilter[]
+
+  // Act
+  const errors = await Promise.all(
+    invalid.map((filter) =>
+      session.subscribe(['live'], 'video', { rangeFilters: [filter] }).catch((error: unknown) => error)
+    )
+  )
+
+  // Assert
+  expect(errors.map((error) => error instanceof RangeError)).toEqual(invalid.map(() => true))
+  expect(requests).toBe(0)
 })

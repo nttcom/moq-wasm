@@ -41,10 +41,13 @@ Rust readers that need low-level subscription options can take a `moqt::Subscrib
 | `subscribeCurrentGroup(ns, track, options?)` | `subscribe_current_group(ns, name, …)` | `subscribe_current_group` |
 | `subscribeGroupStart(ns, track, newGroupAfter, options?)` / `requestNewGroup(largestGroup)` | `subscribe_group_start(ns, name, new_group_after, …)` / `request_new_group` | `subscribe_group_start` / `Subscription::request_new_group` |
 | `fetch(ns, track, start, end)` → `MoqFetch` | `fetch(ns, name, start, end)` → `Fetch` | `fetch` → `Fetch` |
+| `rangeFilters` option（`subscribe*` / `fetch`）/ `updateRangeFilters(list)` | `range_filters=` / `update_range_filters(list)` | `SubscribeOptions` / `GroupStartOptions::range_filters`・`fetch_filtered` / `Subscription::update_range_filters` |
 | `trackStatus(ns, track)` → `MoqLocation \| undefined` | `track_status(ns, name)` → `Location \| None` | `track_status` |
 | `MoqSubscription` async iteration / `groups()` → `MoqGroup` | `Subscription` async iteration / `groups()` → `Group` | `Subscription::next` / `next_group` → `Group` |
 | `largest` / `done` (`PUBLISH_DONE`) / `close()` (`UNSUBSCRIBE`) | `largest` / `done()` / `close()` | `largest` / `done` / `close` |
 | `setForward` / `setPriority` / `endBeforeGroup` | `set_forward` / `set_priority` / `end_before_group` | `set_forward` / `set_priority` / `end_before_group` |
+
+Range Filters は draft-23 と、filter を許可する relay が必要で、どの SDK も使えないときは `NOT_SUPPORTED`（Rust は `RequestFailure::RangeFiltersUnsupported`）で失敗する。更新は有効にする filter の全量を渡し、含まれない種類は外れる。
 
 ### 配信・namespace・型
 

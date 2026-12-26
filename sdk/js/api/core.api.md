@@ -90,6 +90,7 @@ export class MoqFetch implements AsyncIterable<ReceivedObject> {
 // @public (undocumented)
 export type MoqFetchOptions = {
     keys?: KeyRing;
+    rangeFilters?: MoqRangeFilter[];
 };
 
 // @public (undocumented)
@@ -119,6 +120,15 @@ export class MoqNamespaceWatch implements AsyncIterable<NamespaceEvent> {
     // (undocumented)
     close(): Promise<void>;
 }
+
+// @public (undocumented)
+export type MoqRangeFilter = {
+    readonly on: 'subgroupId' | 'objectId' | 'priority' | {
+        readonly objectProperty: number;
+    };
+    readonly ranges: ReadonlyArray<readonly [start: number, end?: number]>;
+    readonly setId?: number;
+};
 
 // @public (undocumented)
 export class MoqSession {
@@ -166,6 +176,7 @@ export type MoqSubscribeOptions = {
     rendezvousTimeoutMs?: number;
     groupOrder?: 'ascending' | 'descending';
     keys?: KeyRing;
+    rangeFilters?: MoqRangeFilter[];
 };
 
 // @public (undocumented)
@@ -192,6 +203,8 @@ export class MoqSubscription implements AsyncIterable<ReceivedObject> {
     setForward(forward: boolean): Promise<void>;
     // (undocumented)
     setPriority(priority: number): Promise<void>;
+    // (undocumented)
+    updateRangeFilters(filters: MoqRangeFilter[]): Promise<void>;
 }
 
 // @public (undocumented)
@@ -349,7 +362,7 @@ export type TransportStats = {
 
 // Warnings were encountered during analysis:
 //
-// types/core/session.d.ts:81:5 - (ae-forgotten-export) The symbol "KeyRing" needs to be exported by the entry point index.d.ts
+// types/core/session.d.ts:89:5 - (ae-forgotten-export) The symbol "KeyRing" needs to be exported by the entry point index.d.ts
 
 // (No @packageDocumentation comment for this package)
 

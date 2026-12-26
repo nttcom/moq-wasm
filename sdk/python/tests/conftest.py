@@ -271,6 +271,17 @@ def shared_draft18_relay(relay_auth) -> Relay:
         yield relay
 
 
+@pytest.fixture(scope="session")
+def shared_draft23_relay(relay_auth) -> Relay:
+    with started_relay(relay_auth, "relay-draft23", {"RELAY_MOQT_VERSIONS": "draft-23,draft-18"}) as relay:
+        yield relay
+
+
+@pytest.fixture
+def draft23_relay_url(shared_draft23_relay, closes_sessions) -> str:
+    return running(shared_draft23_relay)
+
+
 @pytest.fixture
 def draft18_relay_url(shared_draft18_relay, closes_sessions) -> str:
     return running(shared_draft18_relay)
