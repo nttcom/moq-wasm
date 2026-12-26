@@ -49,7 +49,10 @@ use crate::modules::{
     test_support::{
         mock_session::{MockSubscribeUpdateHandler, UpdateDraft},
         ns, ns_path,
-        relay_harness::mocks::downstream_client::{self as data, MockPublisher, SentPublishDone},
+        relay_harness::{
+            UpstreamTrack,
+            mocks::downstream_client::{self as data, MockPublisher, SentPublishDone},
+        },
     },
 };
 
@@ -174,6 +177,7 @@ struct PeerState {
         mpsc::UnboundedReceiver<moqt::object::StreamPriority>,
         mpsc::UnboundedReceiver<SentPublishDone>,
     )>,
+    data_receiver: Mutex<Option<Box<dyn DataReceiver>>>,
 }
 
 impl PeerState {
@@ -243,6 +247,7 @@ impl ScriptedPeer {
             namespace_subscriptions: Mutex::default(),
             takes_subscriptions: AtomicBool::new(true),
             receiver_of_objects: OnceLock::new(),
+            data_receiver: Mutex::default(),
         });
         let new_session = NewSession {
             session_id,
@@ -274,6 +279,14 @@ impl ScriptedPeer {
             "receive_objects is called once"
         );
         observers.sent
+    }
+
+    /// The data the peer sends on the next subscription the relay ingests from
+    /// it. Without it the peer sends none.
+    pub(crate) fn feed_next_subscription(&self) -> UpstreamTrack {
+        let (track, receiver) = UpstreamTrack::channel();
+        *self.state.data_receiver.lock().unwrap() = Some(receiver);
+        track
     }
 
     pub(crate) fn sent(&self) -> Vec<Sent> {
@@ -898,7 +911,8 @@ impl Subscriber for Arc<PeerState> {
         &mut self,
         _subscription: &UpstreamSubscription,
     ) -> anyhow::Result<Box<dyn DataReceiver>> {
-        Ok(Box::new(NoData))
+        let fed = self.data_receiver.lock().unwrap().take();
+        Ok(fed.unwrap_or_else(|| Box::new(NoData)))
     }
 
     async fn send_fetch(

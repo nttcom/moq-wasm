@@ -8,13 +8,14 @@ use crate::modules::{
     domain::{
         delivery_control::DeliveryControl, delivery_stats::DeliveryStats,
         ending_subscription::EndingSubscriptionGuard, publish_done_reason::PublishDoneReason,
-        runner_signals::DownstreamRunnerSignals, session_id::SessionId, track_key::TrackKey,
+        runner_signals::DownstreamRunnerSignals, session_id::SessionId, session_peer::SessionPeer,
+        track_key::TrackKey,
     },
     session::{publisher::Publisher, subscription::DownstreamSubscription},
 };
 
 use super::{
-    group_sender::{GroupSender, subscriber_left_reason},
+    group_sender::{DeliverySignals, GroupSender, subscriber_left_reason},
     preemptible_streams::PreemptibleStreams,
     scheduler::{EgressScheduler, SchedulerExit},
 };
@@ -27,6 +28,7 @@ pub(crate) enum RunnerExit {
 #[derive(Clone)]
 pub(crate) struct Downstream {
     pub(crate) session_id: SessionId,
+    pub(crate) peer: SessionPeer,
     pub(crate) publisher: Arc<dyn Publisher>,
     pub(crate) preemptible_streams: Arc<PreemptibleStreams>,
     pub(crate) subscription: DownstreamSubscription,
@@ -231,7 +233,7 @@ impl Delivery {
             group_order,
             sender,
             delivery_control_receiver.clone(),
-            upstream_end_receiver,
+            upstream_end_receiver.clone(),
         );
         let group_sender = GroupSender::new(
             track_key.clone(),
@@ -239,7 +241,10 @@ impl Delivery {
             downstream,
             receiver,
             delivery_stats,
-            delivery_control_receiver,
+            DeliverySignals {
+                delivery_control_receiver,
+                upstream_end_receiver,
+            },
             subscription_end_sender,
         );
 

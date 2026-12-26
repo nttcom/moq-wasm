@@ -12,7 +12,7 @@ use crate::modules::control_plane::sequences::subscribe::pending_producer_task::
 use crate::modules::{
     auth::verified_token::VerifiedToken,
     data_plane::PUBLISH_DONE_GRACE_PERIOD,
-    domain::{session_id::SessionId, session_peer::SessionPeer, track_key::TrackKey},
+    domain::{session_id::SessionId, track_key::TrackKey},
     test_support::{
         in_memory_route_registry::InMemoryRouteRegistry,
         running_session_workers::RunningSessionWorkers,
@@ -76,13 +76,6 @@ impl Relay {
             workers: RunningSessionWorkers::start_with_route_registry(route_registry.clone()),
             route_registry,
         }
-    }
-
-    async fn connect_relay(&self, session_id: SessionId) -> ScriptedPeer {
-        let (mut new_session, peer) = ScriptedPeer::new_session(session_id);
-        new_session.peer = SessionPeer::Relay;
-        self.workers.repo.lock().await.add(new_session);
-        peer
     }
 }
 
@@ -1305,7 +1298,10 @@ fn a_publish_done_overtaking_the_subscribe_ok_does_not_wait_for_a_prefix_publish
         // Arrange: the prefix publisher never answers its SUBSCRIBE
         let relay = Relay::start();
         let publisher = relay.workers.connect(1).await;
-        let subscribers = [relay.workers.connect(2).await, relay.connect_relay(3).await];
+        let subscribers = [
+            relay.workers.connect(2).await,
+            relay.workers.connect_relay(3).await,
+        ];
         let ancestor = relay.workers.connect(4).await;
         publisher.publish_namespace("room/translated");
         ancestor.publish_namespace("room");
@@ -1681,8 +1677,8 @@ fn a_relay_subscriber_left_alone_does_not_keep_a_relay_publishers_upstream_alive
         // relay answers the relay's SUBSCRIBE
         let relay = Relay::start();
         let client = relay.workers.connect(1).await;
-        let relay_subscriber = relay.connect_relay(2).await;
-        let relay_publisher = relay.connect_relay(3).await;
+        let relay_subscriber = relay.workers.connect_relay(2).await;
+        let relay_publisher = relay.workers.connect_relay(3).await;
         let track_key = TrackKey::new(ns("room"), "video");
         relay
             .route_registry
