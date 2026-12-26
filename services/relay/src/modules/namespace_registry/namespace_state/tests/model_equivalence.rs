@@ -251,6 +251,7 @@ enum Output {
     PrefixMove(PrefixMove),
     Unsubscribed(PeerRemoval),
     Decision(Result<Delivery, Skipped>),
+    Declined(Option<Announcement>),
     Namespaces(Vec<String>),
     Replaced(Option<Vec<String>>),
     Removed(RemovedNamespaces),
@@ -444,10 +445,14 @@ impl Model {
         if self.announced.contains(&key) {
             return Err(Skipped::AlreadyAnnounced);
         }
+        let to_relay = self.covering(session, track_namespace).is_some()
+            && peer_of(session) == SessionPeer::Relay;
         if self.declined.get(&key).is_some_and(|declined| {
-            self.publishers(track_namespace)
-                .all(|(publisher, request_id)| {
-                    self.numbers[&(track_namespace.to_string(), publisher, request_id)] < *declined
+            !self
+                .publishers(track_namespace)
+                .any(|(publisher, request_id)| {
+                    self.numbers[&(track_namespace.to_string(), publisher, request_id)] > *declined
+                        && (!to_relay || peer_of(publisher) == SessionPeer::Client)
                 })
         }) {
             return Err(Skipped::Declined);
@@ -646,14 +651,22 @@ impl Model {
             Operation::Decline { session, namespace } => {
                 let track_namespace = NAMESPACES[*namespace];
                 let key = (*session, track_namespace.to_string());
+                let mut next = None;
                 if let Some(&(number, subscription)) = self.sent.get(&key) {
                     let covering = self.covering(*session, track_namespace);
                     self.forget(*session, track_namespace);
                     if covering.is_some() && covering == subscription {
                         self.declined.insert(key, number);
                     }
+                    next = covering.map(|_| Announcement {
+                        session_id: *session,
+                        track_namespace: ns(track_namespace),
+                        kind: AnnouncementKind::Published {
+                            subscriber_peer: peer_of(*session),
+                        },
+                    });
                 }
-                Output::None
+                Output::Declined(next)
             }
             Operation::ForgetAnnounced {
                 session,
@@ -935,8 +948,7 @@ fn apply(state: &mut NamespaceState, operation: &Operation) -> Output {
             Output::None
         }
         Operation::Decline { session, namespace } => {
-            state.decline(*session, &ns(NAMESPACES[*namespace]));
-            Output::None
+            Output::Declined(state.decline(*session, &ns(NAMESPACES[*namespace])))
         }
         Operation::ForgetAnnounced {
             session,

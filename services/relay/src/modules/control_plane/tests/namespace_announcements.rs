@@ -193,6 +193,8 @@ where
     };
     answer(watcher.clone(), announced).await;
     wait_until_announced_is_forgotten(&relay, &ns("APP/room/cam1")).await;
+    // The refused namespace is offered once more and `decide` skips it.
+    release_step(&relay, |step| matches!(step, NamespaceStep::Deliver(_))).await;
 
     release_step(&relay, |step| matches!(step, NamespaceStep::Reconcile(_))).await;
     release_step(&relay, |step| matches!(step, NamespaceStep::Deliver(_))).await;
@@ -406,6 +408,96 @@ async fn a_refusal_without_a_subscription_does_not_count_against_one_made_before
     release_step(&relay, |step| matches!(step, NamespaceStep::Reconcile(_))).await;
     subscribing.await.unwrap();
     release_step(&relay, |step| matches!(step, NamespaceStep::Deliver(_))).await;
+    let announced = next_announcement(&watcher).await;
+
+    // Assert
+    assert_eq!(announced.track_namespace, ns("APP/room/cam1"));
+}
+
+#[tokio::test]
+async fn a_refusal_that_crosses_a_new_subscription_announces_to_it() {
+    // Arrange: the new subscription's offer is skipped, the refused announcement still standing
+    let relay = spawn_relay_with_verifier(app_token(Some(""), Some(""))).await;
+    let watcher = Arc::new(connect_draft14_client(&relay).await);
+    let publisher = Arc::new(connect_draft14_client(&relay).await);
+    let announced = announced_without_a_subscription(&relay, &watcher, &publisher).await;
+    let subscribing = tokio::spawn({
+        let watcher = watcher.clone();
+        async move {
+            subscribe_namespace(&watcher, "APP/room").await;
+            subscribe_namespace(&watcher, "APP/other").await;
+        }
+    });
+    release_step(&relay, |step| matches!(step, NamespaceStep::Reconcile(_))).await;
+    release_step(&relay, |step| matches!(step, NamespaceStep::Deliver(_))).await;
+    // The watcher's next request is handled once that offer ended.
+    wait_until_held(&relay, 1).await;
+
+    // Act
+    refuse_and_wait(&relay, announced).await;
+    release_step(&relay, |step| matches!(step, NamespaceStep::Deliver(_))).await;
+    let announced = next_announcement(&watcher).await;
+
+    // Assert
+    assert_eq!(announced.track_namespace, ns("APP/room/cam1"));
+    release_step(&relay, |step| matches!(step, NamespaceStep::Reconcile(_))).await;
+    subscribing.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_refusing_subscriber_is_announced_each_publication_once() {
+    // Arrange: a second publisher publishes the namespace while the first's announcement stands
+    let relay = spawn_relay_with_verifier(app_token(Some(""), Some(""))).await;
+    let watcher = connect_draft14_client(&relay).await;
+    let first = connect_draft14_client(&relay).await;
+    let second = connect_draft14_client(&relay).await;
+    subscribe_namespace(&watcher, "APP/room").await;
+    publish_namespace(&first, "APP/room/cam1").await;
+    let offered = next_announcement(&watcher).await;
+    publish_namespace(&second, "APP/room/cam1").await;
+    // The publisher's next request is handled once that notification ended.
+    publish_namespace(&second, "APP/other").await;
+
+    // Act: the watcher refuses both
+    offered
+        .error(RequestErrorCode::Unauthorized, "not interested".to_string())
+        .await
+        .unwrap();
+    let again = next_announcement(&watcher).await;
+    assert_eq!(again.track_namespace, ns("APP/room/cam1"));
+    refuse_and_wait(&relay, again).await;
+    publish_namespace(&second, "APP/room/cam2").await;
+    let next = next_announcement(&watcher).await;
+
+    // Assert: nothing more of the first namespace came before the next one
+    assert_eq!(next.track_namespace, ns("APP/room/cam2"));
+}
+
+#[tokio::test]
+async fn a_cancel_announces_what_was_published_while_the_announcement_stood() {
+    // Arrange
+    let relay = spawn_relay_with_verifier(app_token(Some(""), Some(""))).await;
+    let watcher = connect_draft14_client(&relay).await;
+    let first = connect_draft14_client(&relay).await;
+    let second = connect_draft14_client(&relay).await;
+    subscribe_namespace(&watcher, "APP/room").await;
+    publish_namespace(&first, "APP/room/cam1").await;
+    let offered = next_announcement(&watcher).await;
+    offered.ok().await.unwrap();
+    publish_namespace(&second, "APP/room/cam1").await;
+    // The publisher's next request is handled once that notification ended.
+    publish_namespace(&second, "APP/other").await;
+
+    // Act
+    watcher
+        .publisher()
+        .publish_namespace_cancel(
+            ns("APP/room/cam1"),
+            RequestErrorCode::Uninterested,
+            "no longer interested".into(),
+        )
+        .await
+        .unwrap();
     let announced = next_announcement(&watcher).await;
 
     // Assert
