@@ -1,8 +1,11 @@
 use bytes::{Buf, BufMut, Bytes, BytesMut};
 
-use super::codec::{
-    DecodeError, get_length_prefixed, get_location, get_track_namespace, get_u8, get_vi64,
-    put_location, put_track_namespace, put_vi64,
+use super::{
+    Revision,
+    codec::{
+        DecodeError, get_length_prefixed, get_location, get_track_namespace, get_u8, get_vi64,
+        put_location, put_track_namespace, put_vi64,
+    },
 };
 use crate::modules::moqt::control_plane::{
     constants::TerminationErrorCode,
@@ -107,7 +110,17 @@ impl Parameter {
     }
 }
 
-fn get_parameter(kind: u64, buf: &mut impl Buf) -> Result<Parameter, DecodeError> {
+fn get_parameter(
+    revision: Revision,
+    kind: u64,
+    buf: &mut impl Buf,
+) -> Result<Parameter, DecodeError> {
+    match revision {
+        Revision::Draft18 => get_draft18_parameter(kind, buf),
+    }
+}
+
+fn get_draft18_parameter(kind: u64, buf: &mut impl Buf) -> Result<Parameter, DecodeError> {
     Ok(match kind {
         OBJECT_DELIVERY_TIMEOUT => Parameter::ObjectDeliveryTimeout(get_vi64(buf)?),
         AUTHORIZATION_TOKEN => {
@@ -144,6 +157,7 @@ fn get_parameter(kind: u64, buf: &mut impl Buf) -> Result<Parameter, DecodeError
 }
 
 pub(crate) fn get_parameters(
+    revision: Revision,
     buf: &mut impl Buf,
     allowed: &[u64],
 ) -> Result<Vec<Parameter>, DecodeError> {
@@ -167,19 +181,25 @@ pub(crate) fn get_parameters(
                 "message parameter not allowed in this message",
             ));
         }
-        parameters.push(get_parameter(kind, buf)?);
+        parameters.push(get_parameter(revision, kind, buf)?);
     }
     Ok(parameters)
 }
 
-pub(crate) fn put_parameters(buf: &mut BytesMut, parameters: &[Parameter]) -> anyhow::Result<()> {
+pub(crate) fn put_parameters(
+    revision: Revision,
+    buf: &mut BytesMut,
+    parameters: &[Parameter],
+) -> anyhow::Result<()> {
     let mut sorted: Vec<&Parameter> = parameters.iter().collect();
     sorted.sort_by_key(|parameter| parameter.kind());
     put_vi64(buf, sorted.len() as u64);
     let mut prev = 0u64;
     for parameter in sorted {
         put_vi64(buf, parameter.kind() - prev);
-        parameter.put_value(buf)?;
+        match revision {
+            Revision::Draft18 => parameter.put_value(buf)?,
+        }
         prev = parameter.kind();
     }
     Ok(())
@@ -314,6 +334,7 @@ fn encode_filter(filter: &FilterType) -> anyhow::Result<BytesMut> {
 #[cfg(test)]
 mod tests {
     use crate::modules::moqt::names::TrackNamespace;
+    use crate::modules::moqt::version::draft18::Revision;
     use bytes::{Bytes, BytesMut};
     use proptest::prelude::*;
 
@@ -338,9 +359,9 @@ mod tests {
 
     fn round_trip(parameters: &[Parameter]) -> Vec<Parameter> {
         let mut buf = BytesMut::new();
-        put_parameters(&mut buf, parameters).unwrap();
+        put_parameters(Revision::Draft18, &mut buf, parameters).unwrap();
         let allowed: Vec<u64> = parameters.iter().map(Parameter::kind).collect();
-        get_parameters(&mut buf.freeze(), &allowed).unwrap()
+        get_parameters(Revision::Draft18, &mut buf.freeze(), &allowed).unwrap()
     }
 
     #[test]
@@ -392,7 +413,11 @@ mod tests {
 
         // Act / Assert
         assert_eq!(
-            violation(get_parameters(&mut buf.freeze(), &[0x05])),
+            violation(get_parameters(
+                Revision::Draft18,
+                &mut buf.freeze(),
+                &[0x05]
+            )),
             TerminationErrorCode::ProtocolViolation
         );
     }
@@ -409,7 +434,11 @@ mod tests {
 
         // Act / Assert
         assert_eq!(
-            violation(get_parameters(&mut buf.freeze(), &[FORWARD])),
+            violation(get_parameters(
+                Revision::Draft18,
+                &mut buf.freeze(),
+                &[FORWARD]
+            )),
             TerminationErrorCode::ProtocolViolation
         );
     }
@@ -425,7 +454,11 @@ mod tests {
 
             // Act / Assert
             assert_eq!(
-                violation(get_parameters(&mut buf.freeze(), &[kind])),
+                violation(get_parameters(
+                    Revision::Draft18,
+                    &mut buf.freeze(),
+                    &[kind]
+                )),
                 TerminationErrorCode::ProtocolViolation,
                 "{kind:#x}"
             );
@@ -443,7 +476,11 @@ mod tests {
 
         // Act / Assert
         assert_eq!(
-            violation(get_parameters(&mut buf.freeze(), &[AUTHORIZATION_TOKEN])),
+            violation(get_parameters(
+                Revision::Draft18,
+                &mut buf.freeze(),
+                &[AUTHORIZATION_TOKEN]
+            )),
             TerminationErrorCode::KeyValueFormattingError
         );
     }
@@ -455,9 +492,10 @@ mod tests {
         let mut buf = BytesMut::new();
 
         // Act
-        put_parameters(&mut buf, std::slice::from_ref(&delete)).unwrap();
+        put_parameters(Revision::Draft18, &mut buf, std::slice::from_ref(&delete)).unwrap();
         let wire = buf.freeze();
-        let decoded = get_parameters(&mut wire.clone(), &[AUTHORIZATION_TOKEN]).unwrap();
+        let decoded =
+            get_parameters(Revision::Draft18, &mut wire.clone(), &[AUTHORIZATION_TOKEN]).unwrap();
 
         // Assert: count, type, length, §10.2.2 Alias Type DELETE (0x0), Token Alias 128 as a 2-byte vi64
         assert_eq!(
@@ -491,7 +529,7 @@ mod tests {
         let mut buf = BytesMut::new();
 
         // Act
-        put_parameters(&mut buf, &[filter]).unwrap();
+        put_parameters(Revision::Draft18, &mut buf, &[filter]).unwrap();
 
         // Assert: count, type, length, filter type, start {10, 0}, delta 2
         assert_eq!(
@@ -504,11 +542,15 @@ mod tests {
     fn a_parameter_the_message_does_not_allow_is_a_protocol_violation() {
         // Arrange
         let mut buf = BytesMut::new();
-        put_parameters(&mut buf, &[Parameter::Expires(1)]).unwrap();
+        put_parameters(Revision::Draft18, &mut buf, &[Parameter::Expires(1)]).unwrap();
 
         // Act / Assert
         assert_eq!(
-            violation(get_parameters(&mut buf.freeze(), &[FORWARD])),
+            violation(get_parameters(
+                Revision::Draft18,
+                &mut buf.freeze(),
+                &[FORWARD]
+            )),
             TerminationErrorCode::ProtocolViolation
         );
     }
@@ -523,7 +565,8 @@ mod tests {
         buf.extend_from_slice(b"abc");
 
         // Act
-        let parameters = get_parameters(&mut buf.freeze(), &[TRACE_CONTEXT]).unwrap();
+        let parameters =
+            get_parameters(Revision::Draft18, &mut buf.freeze(), &[TRACE_CONTEXT]).unwrap();
 
         // Assert
         assert_eq!(parameters, [Parameter::TraceContext(None)]);

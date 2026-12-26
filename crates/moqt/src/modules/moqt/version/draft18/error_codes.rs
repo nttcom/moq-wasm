@@ -1,9 +1,10 @@
+use super::Revision;
 use crate::modules::moqt::control_plane::error_codes::{
     DataStreamResetCode, PublishDoneCode, RequestErrorCode,
 };
 
 wire_codes! {
-    RequestErrorCode: request_error_code_to_wire, request_error_code_from_wire {
+    RequestErrorCode: draft18_request_error_to_wire, draft18_request_error_from_wire {
         InternalError | UnknownStatusInRange = 0x0,
         Unauthorized = 0x1,
         Timeout = 0x2,
@@ -26,7 +27,7 @@ wire_codes! {
 }
 
 wire_codes! {
-    PublishDoneCode: publish_done_code_to_wire, publish_done_code_from_wire {
+    PublishDoneCode: draft18_publish_done_to_wire, draft18_publish_done_from_wire {
         InternalError = 0x0,
         Unauthorized = 0x1,
         TrackEnded = 0x2,
@@ -41,7 +42,7 @@ wire_codes! {
 }
 
 wire_codes! {
-    DataStreamResetCode: stream_reset_code_to_wire, stream_reset_code_from_wire {
+    DataStreamResetCode: draft18_stream_reset_to_wire, draft18_stream_reset_from_wire {
         InternalError = 0x0,
         Cancelled = 0x1,
         DeliveryTimeout = 0x2,
@@ -55,11 +56,48 @@ wire_codes! {
     }
 }
 
+pub(crate) fn request_error_code_to_wire(revision: Revision, code: RequestErrorCode) -> u64 {
+    match revision {
+        Revision::Draft18 => draft18_request_error_to_wire(code),
+    }
+}
+
+pub(crate) fn request_error_code_from_wire(revision: Revision, value: u64) -> RequestErrorCode {
+    match revision {
+        Revision::Draft18 => draft18_request_error_from_wire(value),
+    }
+}
+
+pub(crate) fn publish_done_code_to_wire(revision: Revision, code: PublishDoneCode) -> u64 {
+    match revision {
+        Revision::Draft18 => draft18_publish_done_to_wire(code),
+    }
+}
+
+pub(crate) fn publish_done_code_from_wire(revision: Revision, value: u64) -> PublishDoneCode {
+    match revision {
+        Revision::Draft18 => draft18_publish_done_from_wire(value),
+    }
+}
+
+pub(crate) fn stream_reset_code_to_wire(revision: Revision, code: DataStreamResetCode) -> u64 {
+    match revision {
+        Revision::Draft18 => draft18_stream_reset_to_wire(code),
+    }
+}
+
+pub(crate) fn stream_reset_code_from_wire(revision: Revision, value: u64) -> DataStreamResetCode {
+    match revision {
+        Revision::Draft18 => draft18_stream_reset_from_wire(value),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        publish_done_code_from_wire, publish_done_code_to_wire, request_error_code_from_wire,
-        request_error_code_to_wire, stream_reset_code_from_wire, stream_reset_code_to_wire,
+        Revision, publish_done_code_from_wire, publish_done_code_to_wire,
+        request_error_code_from_wire, request_error_code_to_wire, stream_reset_code_from_wire,
+        stream_reset_code_to_wire,
     };
     use crate::modules::moqt::control_plane::error_codes::{
         DataStreamResetCode, PublishDoneCode, RequestErrorCode,
@@ -69,17 +107,24 @@ mod tests {
     fn a_value_reads_as_the_code_it_is_sent_for() {
         // Act / Assert
         assert_eq!(
-            request_error_code_from_wire(request_error_code_to_wire(RequestErrorCode::Redirect)),
+            request_error_code_from_wire(
+                Revision::Draft18,
+                request_error_code_to_wire(Revision::Draft18, RequestErrorCode::Redirect)
+            ),
             RequestErrorCode::Redirect
         );
         assert_eq!(
-            publish_done_code_from_wire(publish_done_code_to_wire(PublishDoneCode::UpdateFailed)),
+            publish_done_code_from_wire(
+                Revision::Draft18,
+                publish_done_code_to_wire(Revision::Draft18, PublishDoneCode::UpdateFailed)
+            ),
             PublishDoneCode::UpdateFailed
         );
         assert_eq!(
-            stream_reset_code_from_wire(stream_reset_code_to_wire(
-                DataStreamResetCode::MalformedTrack
-            )),
+            stream_reset_code_from_wire(
+                Revision::Draft18,
+                stream_reset_code_to_wire(Revision::Draft18, DataStreamResetCode::MalformedTrack)
+            ),
             DataStreamResetCode::MalformedTrack
         );
     }
@@ -92,12 +137,12 @@ mod tests {
             RequestErrorCode::NoObjects,
             RequestErrorCode::UnknownStatusInRange,
         ]
-        .map(request_error_code_to_wire);
+        .map(|code| request_error_code_to_wire(Revision::Draft18, code));
 
         // Assert
         assert_eq!(sent, [0x10, 0x11, 0x0]);
         assert_eq!(
-            sent.map(request_error_code_from_wire),
+            sent.map(|value| request_error_code_from_wire(Revision::Draft18, value)),
             [
                 RequestErrorCode::TrackDoesNotExist,
                 RequestErrorCode::InvalidRange,
@@ -110,11 +155,11 @@ mod tests {
     fn unknown_values_read_as_internal_error() {
         // Act / Assert
         assert_eq!(
-            request_error_code_from_wire(0x7),
+            request_error_code_from_wire(Revision::Draft18, 0x7),
             RequestErrorCode::InternalError
         );
         assert_eq!(
-            publish_done_code_from_wire(0x7),
+            publish_done_code_from_wire(Revision::Draft18, 0x7),
             PublishDoneCode::InternalError
         );
     }

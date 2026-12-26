@@ -18,8 +18,8 @@ impl ControlChannel {
         update: SubscribeUpdate,
     ) -> Result<UpdateAnswer, TransportSendError> {
         debug_assert_eq!(update.request_id, reservation.request_id());
-        let message =
-            messages::encode_request_update(update.request_id, &update).map_err(encode_error)?;
+        let message = messages::encode_request_update(self.revision, update.request_id, &update)
+            .map_err(encode_error)?;
         self.send_request_update(reservation, update.subscription_request_id, message)
             .await
     }
@@ -30,9 +30,12 @@ impl ControlChannel {
         subscription_request_id: RequestId,
         new_group_request: u64,
     ) -> Result<(), TransportSendError> {
-        let message =
-            messages::encode_new_group_request(reservation.request_id(), new_group_request)
-                .map_err(encode_error)?;
+        let message = messages::encode_new_group_request(
+            self.revision,
+            reservation.request_id(),
+            new_group_request,
+        )
+        .map_err(encode_error)?;
         self.send_request_update(reservation, subscription_request_id, message)
             .await
             .map(drop)
