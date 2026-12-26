@@ -17,18 +17,30 @@ use crate::modules::{
 
 type NamespacePublication = (SessionId, u64);
 
-type NamespacePublishers = BTreeMap<NamespacePublication, SessionPeer>;
+type NamespacePublishers = BTreeMap<NamespacePublication, Publication>;
+
+#[derive(Debug)]
+struct Publication {
+    peer: SessionPeer,
+    /// From the counter that also numbers announcements: an announcement was
+    /// decided for the publications numbered below it. Publishing again gives
+    /// a new number.
+    number: u64,
+}
 
 /// What the relay keeps about a namespace it announced to a session.
 #[derive(Debug)]
 enum Announced {
-    /// The session is owed a PUBLISH_NAMESPACE_DONE. Holds the publications
-    /// the namespace had when the announcement was decided: a refusal or
-    /// cancel declines those only.
-    Sent(AnnouncementId, BTreeSet<NamespacePublication>),
-    /// The session refused or cancelled it. These publications are not
-    /// announced again; a later one is (draft-14 §6.2).
-    Declined(BTreeSet<NamespacePublication>),
+    /// The session is owed a PUBLISH_NAMESPACE_DONE. `subscription` is the
+    /// Request ID of its subscription that covered the namespace when the
+    /// announcement was decided.
+    Sent {
+        announcement: AnnouncementId,
+        subscription: Option<u64>,
+    },
+    /// The session refused or cancelled this announcement: only a publication
+    /// made after it is announced (draft-14 §6.2).
+    Declined(AnnouncementId),
 }
 
 /// The subscriptions to one prefix, one per session and interest: a draft-18
@@ -79,13 +91,16 @@ pub(crate) struct NamespaceState {
     publications: BTreeMap<TrackNamespace, NamespacePublishers>,
     subscriptions: BTreeMap<TrackNamespacePrefix, PrefixSubscriptions>,
     announced: HashMap<SessionId, BTreeMap<TrackNamespace, Announced>>,
-    next_announcement: u64,
+    /// The number the next publication or announcement takes.
+    next_number: u64,
     pub(crate) relay_subscriptions: RelaySubscriptions,
     held_routes: HashSet<NamespaceRoute>,
 }
 
 fn has_client(publishers: &NamespacePublishers) -> bool {
-    publishers.values().any(|peer| *peer == SessionPeer::Client)
+    publishers
+        .values()
+        .any(|publication| publication.peer == SessionPeer::Client)
 }
 
 fn has_client_subscription(subscriptions: &PrefixSubscriptions) -> bool {
@@ -113,11 +128,11 @@ fn remove_session_publications(
     session_id: SessionId,
 ) -> Option<SessionPeer> {
     let mut removed = None;
-    publishers.retain(|&(publisher_session_id, _), peer| {
+    publishers.retain(|&(publisher_session_id, _), publication| {
         if publisher_session_id != session_id {
             return true;
         }
-        removed = Some(*peer);
+        removed = Some(publication.peer);
         false
     });
     removed
@@ -138,10 +153,11 @@ impl NamespaceState {
         {
             return false;
         }
+        let number = self.next_number();
         self.publications
             .entry(track_namespace.clone())
             .or_default()
-            .insert((session_id, request_id), peer);
+            .insert((session_id, request_id), Publication { peer, number });
         true
     }
 
@@ -226,7 +242,7 @@ impl NamespaceState {
             .map(|announced| {
                 announced
                     .iter()
-                    .filter(|(_, record)| matches!(record, Announced::Sent(..)))
+                    .filter(|(_, record)| matches!(record, Announced::Sent { .. }))
                     .map(|(track_namespace, _)| track_namespace.clone())
                     .collect()
             })
@@ -237,7 +253,7 @@ impl NamespaceState {
     pub(crate) fn any_session_announced(&self, track_namespace: &TrackNamespace) -> bool {
         self.announced
             .values()
-            .any(|announced| matches!(announced.get(track_namespace), Some(Announced::Sent(..))))
+            .any(|announced| matches!(announced.get(track_namespace), Some(Announced::Sent { .. })))
     }
 
     pub(crate) fn has_client_publisher(&self, track_namespace: &TrackNamespace) -> bool {
@@ -266,7 +282,7 @@ impl NamespaceState {
         let mut others = publishers
             .iter()
             .filter(|(publication, _)| publication.0 != session_id)
-            .map(|(_, peer)| *peer);
+            .map(|(_, publication)| publication.peer);
         let first = others.next()?;
         if first == SessionPeer::Client || others.any(|peer| peer == SessionPeer::Client) {
             return Some(SessionPeer::Client);
@@ -301,7 +317,7 @@ impl NamespaceState {
             .flat_map(|publishers| {
                 publishers
                     .iter()
-                    .filter(|(_, peer)| **peer == SessionPeer::Client)
+                    .filter(|(_, publication)| publication.peer == SessionPeer::Client)
                     .map(|(publication, _)| publication.0)
             })
             .collect()
@@ -332,8 +348,8 @@ impl NamespaceState {
             let Some(publishers) = self.publications.get_mut(&track_namespace) else {
                 continue;
             };
-            publishers.retain(|&(relay_session_id, request_id), peer| {
-                if *peer != SessionPeer::Relay {
+            publishers.retain(|&(relay_session_id, request_id), publication| {
+                if publication.peer != SessionPeer::Relay {
                     return true;
                 }
                 tracing::info!(
@@ -622,34 +638,45 @@ impl NamespaceState {
             .get(&session_id)
             .and_then(|announced| announced.get(track_namespace))
         {
-            Some(Announced::Sent(..)) => return Err(Skipped::AlreadyAnnounced),
+            Some(Announced::Sent { .. }) => return Err(Skipped::AlreadyAnnounced),
             Some(Announced::Declined(declined))
                 if self
-                    .publications_of(track_namespace)
-                    .all(|publication| declined.contains(&publication)) =>
+                    .publications
+                    .get(track_namespace)
+                    .into_iter()
+                    .flat_map(BTreeMap::values)
+                    .all(|publication| publication.number < declined.0) =>
             {
                 return Err(Skipped::Declined);
             }
             Some(Announced::Declined(_)) | None => {}
         }
-        let publications = self.publications_of(track_namespace).collect();
-        let announcement = AnnouncementId(self.next_announcement);
-        self.next_announcement += 1;
+        let subscription = self.covering_subscription(session_id, track_namespace);
+        let announcement = AnnouncementId(self.next_number());
         self.announced.entry(session_id).or_default().insert(
             track_namespace.clone(),
-            Announced::Sent(announcement, publications),
+            Announced::Sent {
+                announcement,
+                subscription,
+            },
         );
         Ok(announcement)
     }
 
-    fn publications_of(
+    fn next_number(&mut self) -> u64 {
+        let number = self.next_number;
+        self.next_number += 1;
+        number
+    }
+
+    fn covering_subscription(
         &self,
+        session_id: SessionId,
         track_namespace: &TrackNamespace,
-    ) -> impl Iterator<Item = NamespacePublication> {
-        self.publications
-            .get(track_namespace)
-            .into_iter()
-            .flat_map(|publishers| publishers.keys().copied())
+    ) -> Option<u64> {
+        self.subscribers(track_namespace, NamespaceInterest::Namespaces)
+            .get(&session_id)
+            .map(|subscription| subscription.request_id)
     }
 
     fn record_withdrawn(
@@ -676,7 +703,10 @@ impl NamespaceState {
         let Some(announced) = self.announced.get_mut(&session_id) else {
             return false;
         };
-        let removed = matches!(announced.remove(track_namespace), Some(Announced::Sent(..)));
+        let removed = matches!(
+            announced.remove(track_namespace),
+            Some(Announced::Sent { .. })
+        );
         if announced.is_empty() {
             self.announced.remove(&session_id);
         }
@@ -695,7 +725,7 @@ impl NamespaceState {
             self.announced
                 .get(&session_id)
                 .and_then(|announced| announced.get(track_namespace)),
-            Some(Announced::Sent(current, _)) if *current == announcement
+            Some(Announced::Sent { announcement: current, .. }) if *current == announcement
         );
         if is_current {
             self.decline(session_id, track_namespace);
@@ -704,17 +734,11 @@ impl NamespaceState {
 
     /// Records that the session refused or cancelled the namespace: it is
     /// owed no PUBLISH_NAMESPACE_DONE (draft-14 §6.2), and the publications
-    /// its announcement was decided for are not announced to it again. With
-    /// no subscription of the session covering the namespace, the record is
-    /// forgotten, so a new subscription is told of it.
+    /// its announcement was decided for are not announced to it again. Unless
+    /// the subscription that covered the namespace then still does, the record
+    /// is forgotten, so a new subscription is told of it.
     pub(crate) fn decline(&mut self, session_id: SessionId, track_namespace: &TrackNamespace) {
-        if !self
-            .subscribers(track_namespace, NamespaceInterest::Namespaces)
-            .contains_key(&session_id)
-        {
-            self.forget_one(session_id, track_namespace);
-            return;
-        }
+        let covering = self.covering_subscription(session_id, track_namespace);
         let Some(record) = self
             .announced
             .get_mut(&session_id)
@@ -722,9 +746,17 @@ impl NamespaceState {
         else {
             return;
         };
-        if let Announced::Sent(_, publications) = record {
-            let publications = std::mem::take(publications);
-            *record = Announced::Declined(publications);
+        let Announced::Sent {
+            announcement,
+            subscription,
+        } = *record
+        else {
+            return;
+        };
+        if covering.is_some() && covering == subscription {
+            *record = Announced::Declined(announcement);
+        } else {
+            self.forget_one(session_id, track_namespace);
         }
     }
 

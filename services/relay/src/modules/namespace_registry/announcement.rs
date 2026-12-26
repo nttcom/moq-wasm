@@ -41,7 +41,7 @@ pub(crate) enum Delivery {
 }
 
 /// Identifies one recorded announcement of a namespace to a session, so a
-/// late refusal forgets only the announcement it answers (draft-14 §6.2).
+/// late refusal declines only the announcement it answers (draft-14 §6.2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct AnnouncementId(pub(super) u64);
 

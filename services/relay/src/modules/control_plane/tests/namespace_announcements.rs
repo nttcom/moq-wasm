@@ -278,24 +278,36 @@ async fn wait_until_held(relay: &RunningRelay, count: usize) {
         .unwrap();
 }
 
-#[tokio::test]
-async fn a_refusal_without_a_subscription_does_not_hide_the_namespace_from_a_new_one() {
-    // Arrange: the watcher unsubscribes just before the announcement goes out, then refuses it
-    let relay = spawn_relay_with_verifier(app_token(Some(""), Some(""))).await;
-    let watcher = Arc::new(connect_draft14_client(&relay).await);
-    let publisher = Arc::new(connect_draft14_client(&relay).await);
-    subscribe_namespace(&watcher, "APP/room").await;
+/// The watcher subscribes to `APP/room` and unsubscribes just before the
+/// relay announces `APP/room/cam1` to it, which draft-14 still sends. Returns
+/// that announcement, with the relay's steps held.
+async fn announced_without_a_subscription(
+    relay: &RunningRelay,
+    watcher: &Session,
+    publisher: &Arc<Session>,
+) -> moqt::namespace::PublishNamespaceHandler {
+    subscribe_namespace(watcher, "APP/room").await;
     relay.server.namespaces().steps.hold();
-    let announcing = spawn_publish_namespace(&publisher);
-    release_step(&relay, |step| matches!(step, NamespaceStep::Reconcile(_))).await;
-    wait_until_held(&relay, 1).await;
+    let announcing = spawn_publish_namespace(publisher);
+    release_step(relay, |step| matches!(step, NamespaceStep::Reconcile(_))).await;
+    wait_until_held(relay, 1).await;
     within(watcher.subscriber().unsubscribe_namespace(ns("APP/room")))
         .await
         .unwrap();
-    release_step(&relay, |step| matches!(step, NamespaceStep::Reconcile(_))).await;
-    release_step(&relay, |step| matches!(step, NamespaceStep::Deliver(_))).await;
+    release_step(relay, |step| matches!(step, NamespaceStep::Reconcile(_))).await;
+    release_step(relay, |step| matches!(step, NamespaceStep::Deliver(_))).await;
     announcing.await.unwrap();
-    refuse_and_wait(&relay, next_announcement(&watcher).await).await;
+    next_announcement(watcher).await
+}
+
+#[tokio::test]
+async fn a_refusal_without_a_subscription_does_not_hide_the_namespace_from_a_new_one() {
+    // Arrange
+    let relay = spawn_relay_with_verifier(app_token(Some(""), Some(""))).await;
+    let watcher = Arc::new(connect_draft14_client(&relay).await);
+    let publisher = Arc::new(connect_draft14_client(&relay).await);
+    let announced = announced_without_a_subscription(&relay, &watcher, &publisher).await;
+    refuse_and_wait(&relay, announced).await;
 
     // Act: the watcher subscribes again
     let subscribing = tokio::spawn({
@@ -370,6 +382,30 @@ async fn a_cancel_after_a_refusal_does_not_hide_a_later_publication() {
     subscribing.await.unwrap();
     release_step(&relay, |step| matches!(step, NamespaceStep::Deliver(_))).await;
     announcing.await.unwrap();
+    let announced = next_announcement(&watcher).await;
+
+    // Assert
+    assert_eq!(announced.track_namespace, ns("APP/room/cam1"));
+}
+
+#[tokio::test]
+async fn a_refusal_without_a_subscription_does_not_count_against_one_made_before_it_arrives() {
+    // Arrange
+    let relay = spawn_relay_with_verifier(app_token(Some(""), Some(""))).await;
+    let watcher = Arc::new(connect_draft14_client(&relay).await);
+    let publisher = Arc::new(connect_draft14_client(&relay).await);
+    let announced = announced_without_a_subscription(&relay, &watcher, &publisher).await;
+
+    // Act: the relay handles the refusal after it registered the new subscription and before it offers
+    let subscribing = tokio::spawn({
+        let watcher = watcher.clone();
+        async move { subscribe_namespace(&watcher, "APP/room").await }
+    });
+    wait_until_held(&relay, 1).await;
+    refuse_and_wait(&relay, announced).await;
+    release_step(&relay, |step| matches!(step, NamespaceStep::Reconcile(_))).await;
+    subscribing.await.unwrap();
+    release_step(&relay, |step| matches!(step, NamespaceStep::Deliver(_))).await;
     let announced = next_announcement(&watcher).await;
 
     // Assert

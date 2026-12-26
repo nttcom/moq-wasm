@@ -262,11 +262,14 @@ struct Model {
     publications: BTreeSet<(String, SessionId, u64)>,
     subscriptions: BTreeMap<(String, SessionId, usize), (bool, u64)>,
     announced: BTreeSet<(SessionId, String)>,
-    /// The publications each announced namespace had when it was announced.
-    sent: BTreeMap<(SessionId, String), BTreeSet<(SessionId, u64)>>,
-    /// The publications each declined namespace had when it was declined.
-    declined: BTreeMap<(SessionId, String), BTreeSet<(SessionId, u64)>>,
-    next_announcement: u64,
+    /// The number of each announced namespace's announcement, and the Request
+    /// ID of the subscription covering it then.
+    sent: BTreeMap<(SessionId, String), (u64, Option<u64>)>,
+    /// The number of each declined announcement.
+    declined: BTreeMap<(SessionId, String), u64>,
+    /// The number each publication got when it was last published.
+    numbers: BTreeMap<(String, SessionId, u64), u64>,
+    next_number: u64,
     relay_subscribed: BTreeSet<(SessionId, String)>,
     superseded: BTreeSet<(SessionId, u64)>,
     replacing: BTreeMap<SessionId, (Vec<String>, Vec<String>)>,
@@ -443,17 +446,30 @@ impl Model {
         }
         if self.declined.get(&key).is_some_and(|declined| {
             self.publishers(track_namespace)
-                .all(|publication| declined.contains(&publication))
+                .all(|(publisher, request_id)| {
+                    self.numbers[&(track_namespace.to_string(), publisher, request_id)] < *declined
+                })
         }) {
             return Err(Skipped::Declined);
         }
         self.declined.remove(&key);
-        let publications = self.publishers(track_namespace).collect();
-        self.sent.insert(key.clone(), publications);
+        let subscription = self.covering(session, track_namespace);
+        let number = self.take_number();
+        self.sent.insert(key.clone(), (number, subscription));
         self.announced.insert(key);
-        let announcement = AnnouncementId(self.next_announcement);
-        self.next_announcement += 1;
-        Ok(announcement)
+        Ok(AnnouncementId(number))
+    }
+
+    fn take_number(&mut self) -> u64 {
+        let number = self.next_number;
+        self.next_number += 1;
+        number
+    }
+
+    fn covering(&self, session: SessionId, track_namespace: &str) -> Option<u64> {
+        self.subscribers(track_namespace, NamespaceInterest::Namespaces)
+            .get(&session)
+            .map(|subscription| subscription.request_id)
     }
 
     fn decide(
@@ -518,11 +534,10 @@ impl Model {
                 let superseded = peer_of(*session) == SessionPeer::Relay
                     && self.superseded.contains(&(*session, *request_id));
                 if !superseded {
-                    self.publications.insert((
-                        NAMESPACES[*namespace].to_string(),
-                        *session,
-                        *request_id,
-                    ));
+                    let publication = (NAMESPACES[*namespace].to_string(), *session, *request_id);
+                    let number = self.take_number();
+                    self.numbers.insert(publication.clone(), number);
+                    self.publications.insert(publication);
                 }
                 Output::Bool(!superseded)
             }
@@ -631,14 +646,12 @@ impl Model {
             Operation::Decline { session, namespace } => {
                 let track_namespace = NAMESPACES[*namespace];
                 let key = (*session, track_namespace.to_string());
-                let covered = self
-                    .subscribers(track_namespace, NamespaceInterest::Namespaces)
-                    .contains_key(session);
-                if !covered {
+                if let Some(&(number, subscription)) = self.sent.get(&key) {
+                    let covering = self.covering(*session, track_namespace);
                     self.forget(*session, track_namespace);
-                } else if self.announced.remove(&key) {
-                    let publications = self.sent.remove(&key).unwrap();
-                    self.declined.insert(key, publications);
+                    if covering.is_some() && covering == subscription {
+                        self.declined.insert(key, number);
+                    }
                 }
                 Output::None
             }
@@ -989,12 +1002,15 @@ fn check(state: &NamespaceState, model: &Model) -> Result<(), TestCaseError> {
         for (namespace, record) in namespaces {
             let key = (*session, ns_path(namespace));
             match record {
-                Announced::Sent(_, publications) => {
+                Announced::Sent {
+                    announcement,
+                    subscription,
+                } => {
                     announced.insert(key.clone());
-                    sent.insert(key, publications.clone());
+                    sent.insert(key, (announcement.0, *subscription));
                 }
-                Announced::Declined(publications) => {
-                    declined.insert(key, publications.clone());
+                Announced::Declined(announcement) => {
+                    declined.insert(key, announcement.0);
                 }
             }
         }

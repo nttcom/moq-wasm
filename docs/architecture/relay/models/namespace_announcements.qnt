@@ -117,6 +117,9 @@ module namespace_announcements {
     rec: str -> Set[str],
     // The publications each announcement was decided for (`Announced::Sent`).
     recPubs: str -> Set[Publication],
+    // The announcements decided under a subscription of the session that
+    // still holds (`Announced::Sent::subscription`).
+    recCovered: str -> Set[str],
     // The publications of a refused or cancelled announcement
     // (`Announced::Declined`): they are not announced to the subscriber again.
     refusedPubs: str -> Set[Publication],
@@ -134,9 +137,13 @@ module namespace_announcements {
     strayAnnounced: bool,
     // History the properties read and no guard does. `seenPubs`: the
     // publications of the namespace at each announcement sent or skipped as
-    // already announced. `refusedAnnounced`: those of an announcement the
-    // subscriber then refused. `refusedSeen`: `seenPubs` at that refusal.
+    // already announced, `skippedPubs` at each skipped one only.
+    // `refusedAnnounced`: those of an announcement the subscriber then
+    // refused. `refusedSeen`: `seenPubs` at that refusal. An announcement sent
+    // without a subscription counts for neither; of it, `refusedSeen` takes
+    // `skippedPubs` only.
     seenPubs: str -> Set[Publication],
+    skippedPubs: str -> Set[Publication],
     refusedAnnounced: str -> Set[Publication],
     refusedSeen: str -> Set[Publication],
     reoffered: bool,
@@ -154,6 +161,7 @@ module namespace_announcements {
     pubs: Set(),
     subs: Set(),
     rec: SUBSCRIBERS.mapBy(_ => Set()),
+    recCovered: SUBSCRIBERS.mapBy(_ => Set()),
     recPubs: SUBSCRIBERS.mapBy(_ => Set()),
     refusedPubs: SUBSCRIBERS.mapBy(_ => Set()),
     pubRoutes: Set(),
@@ -166,6 +174,7 @@ module namespace_announcements {
     untoldDone: false,
     strayAnnounced: false,
     seenPubs: SUBSCRIBERS.mapBy(_ => Set()),
+    skippedPubs: SUBSCRIBERS.mapBy(_ => Set()),
     refusedAnnounced: SUBSCRIBERS.mapBy(_ => Set()),
     refusedSeen: SUBSCRIBERS.mapBy(_ => Set()),
     reoffered: false,
@@ -208,6 +217,7 @@ module namespace_announcements {
       recPubs: keptOf(st.recPubs, x, keep),
       refusedPubs: keptOf(st.refusedPubs, x, keep),
       seenPubs: keptOf(st.seenPubs, x, keep),
+      skippedPubs: keptOf(st.skippedPubs, x, keep),
       refusedAnnounced: keptOf(st.refusedAnnounced, x, keep),
       refusedSeen: keptOf(st.refusedSeen, x, keep),
     }
@@ -243,6 +253,10 @@ module namespace_announcements {
       recPubs: setOf(st.recPubs, x, n, publicationsOf(st, n)),
       refusedPubs: setOf(st.refusedPubs, x, n, Set()),
       seenPubs: setOf(st.seenPubs, x, n, publicationsOf(st, n)),
+      skippedPubs: setOf(st.skippedPubs, x, n, Set()),
+      recCovered: st.recCovered.set(x,
+        if (subscribersOf(st, n).contains(x)) st.recCovered.get(x).union(Set(n))
+        else st.recCovered.get(x).exclude(Set(n))),
     }
 
   // `NamespaceState::forget_one`.
@@ -255,7 +269,11 @@ module namespace_announcements {
 
   // An announcement skipped as already announced.
   pure def noteSkipped(st: State, x: str, n: str): State =
-    if (st.rec.get(x).contains(n)) { ...st, seenPubs: addTo(st.seenPubs, x, publicationsOf(st, n)) }
+    if (st.rec.get(x).contains(n))
+      { ...st,
+        seenPubs: addTo(st.seenPubs, x, publicationsOf(st, n)),
+        skippedPubs: addTo(st.skippedPubs, x, publicationsOf(st, n)),
+      }
     else st
 
   pure def reofferedBy(st: State, x: str, n: str): bool =
@@ -318,26 +336,30 @@ module namespace_announcements {
   // draft-14 §6.2: the subscriber refuses a forwarded PUBLISH_NAMESPACE or
   // cancels one it accepted; the relay sends no DONE and does not announce
   // the publications that announcement was decided for again
-  // (`NamespaceState::decline`). With no subscription of the session covering
-  // the namespace, it forgets the record instead.
+  // (`NamespaceState::decline`). Unless the subscription the announcement was
+  // decided under still covers the namespace, it forgets the record instead.
   pure def decline(st: State, x: str, n: str): State = {
     val m = st.moqt.get(x)
-    val covered = subscribersOf(st, n).contains(x)
     val recorded = st.rec.get(x).contains(n)
+    val holds = st.recCovered.get(x).contains(n) and subscribersOf(st, n).contains(x)
+    val unsubscribed = st.stray.get(x).contains(n)
     val told = { ...st,
       moqt: st.moqt.set(x, { ...m, told: m.told.exclude(Set(n)), held: m.held.exclude(Set(n)) }),
       stray: st.stray.set(x, st.stray.get(x).exclude(Set(n))),
       refusedAnnounced:
-        if (covered and recorded) addTo(st.refusedAnnounced, x, st.recPubs.get(x).filter(q => q.ns == n))
+        if (recorded and not(unsubscribed) and subscribersOf(st, n).contains(x))
+          addTo(st.refusedAnnounced, x, st.recPubs.get(x).filter(q => q.ns == n))
         else st.refusedAnnounced,
       refusedSeen:
-        if (covered and recorded) addTo(st.refusedSeen, x, st.seenPubs.get(x).filter(q => q.ns == n))
+        if (recorded and subscribersOf(st, n).contains(x))
+          addTo(st.refusedSeen, x,
+            (if (unsubscribed) st.skippedPubs else st.seenPubs).get(x).filter(q => q.ns == n))
         else st.refusedSeen,
     }
-    if (not(covered)) forget(told, x, n)
-    else if (recorded)
+    if (not(recorded)) told
+    else if (holds)
       { ...forget(told, x, n), refusedPubs: setOf(told.refusedPubs, x, n, st.recPubs.get(x).filter(q => q.ns == n)) }
-    else told
+    else forget(told, x, n)
   }
 
   // --- Publishers -------------------------------------------------------
@@ -379,6 +401,7 @@ module namespace_announcements {
         recPubs: without(s.recPubs, mine),
         refusedPubs: without(s.refusedPubs, mine),
         seenPubs: without(s.seenPubs, mine),
+        skippedPubs: without(s.skippedPubs, mine),
         refusedAnnounced: without(s.refusedAnnounced, mine),
         refusedSeen: without(s.refusedSeen, mine),
       }
@@ -528,6 +551,7 @@ module namespace_announcements {
       ...s,
       moqt: s.moqt.set(x, { state: MHeld, prefix: f, held: Set(), told: Set() }),
       subs: s.subs.union(Set({ sub: x, prefix: f })),
+      recCovered: s.recCovered.set(x, Set()),
     }, x, { ...idleSub, phase: SRouting, prefix: f }),
   }
 
