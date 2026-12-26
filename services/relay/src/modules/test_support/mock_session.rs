@@ -1385,7 +1385,7 @@ pub(crate) struct MockSubscribeUpdateHandler {
     forward: bool,
     filter: Option<FilterType>,
     draft: UpdateDraft,
-    pub(crate) answers: Mutex<Vec<Option<moqt::object::Location>>>,
+    pub(crate) answers: Arc<Mutex<Vec<Option<moqt::object::Location>>>>,
 }
 
 #[derive(Clone, Copy)]
@@ -1410,7 +1410,7 @@ impl MockSubscribeUpdateHandler {
             forward,
             filter,
             draft,
-            answers: Mutex::new(Vec::new()),
+            answers: Arc::default(),
         }
     }
 

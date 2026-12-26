@@ -153,6 +153,7 @@ pub(crate) enum PublishAnswer {
 struct PeerState {
     told: Mutex<Vec<Option<moqt::object::Location>>>,
     sent: Mutex<Vec<Sent>>,
+    publish_done_statuses: Mutex<Vec<(PublishDoneCode, u64)>>,
     pending_subscribes: Mutex<BTreeMap<u64, oneshot::Sender<SubscribeAnswer>>>,
     pending_publishes: Mutex<BTreeMap<u64, oneshot::Sender<PublishAnswer>>>,
     forward_updates: Mutex<Vec<(u64, bool)>>,
@@ -226,6 +227,7 @@ impl ScriptedPeer {
         let state = Arc::new(PeerState {
             told: Mutex::default(),
             sent: Mutex::default(),
+            publish_done_statuses: Mutex::default(),
             pending_subscribes: Mutex::default(),
             pending_publishes: Mutex::default(),
             forward_updates: Mutex::default(),
@@ -511,7 +513,7 @@ impl ScriptedPeer {
     }
 
     pub(crate) fn subscribe(&self, track_key: &TrackKey) -> u64 {
-        self.send_subscribe(track_key, None)
+        self.send_subscribe(track_key, true, None)
     }
 
     pub(crate) fn subscribe_awaiting(
@@ -519,12 +521,22 @@ impl ScriptedPeer {
         track_key: &TrackKey,
         rendezvous_timeout: std::time::Duration,
     ) -> u64 {
-        self.send_subscribe(track_key, Some(rendezvous_timeout))
+        self.send_subscribe(track_key, true, Some(rendezvous_timeout))
+    }
+
+    /// A SUBSCRIBE in Forward State 0.
+    pub(crate) fn subscribe_paused_awaiting(
+        &self,
+        track_key: &TrackKey,
+        rendezvous_timeout: std::time::Duration,
+    ) -> u64 {
+        self.send_subscribe(track_key, false, Some(rendezvous_timeout))
     }
 
     fn send_subscribe(
         &self,
         track_key: &TrackKey,
+        forward: bool,
         rendezvous_timeout: Option<std::time::Duration>,
     ) -> u64 {
         let request_id = self.request_id();
@@ -532,6 +544,7 @@ impl ScriptedPeer {
             state: self.state.clone(),
             request_id,
             track_key: track_key.clone(),
+            forward,
             rendezvous_timeout,
         })));
         request_id
@@ -555,15 +568,32 @@ impl ScriptedPeer {
         self.send(MoqtSessionEvent::Unsubscribe { request_id });
     }
 
-    pub(crate) fn update_forward(&self, subscription_request_id: u64, forward: bool) {
-        self.send(MoqtSessionEvent::SubscribeUpdate(Box::new(
-            MockSubscribeUpdateHandler::new(
-                UpdateDraft::Draft18,
-                subscription_request_id,
-                forward,
-                None,
-            ),
-        )));
+    /// The status code and Stream Count of each PUBLISH_DONE the peer got.
+    pub(crate) fn publish_done_statuses(&self) -> Vec<(PublishDoneCode, u64)> {
+        self.state.publish_done_statuses.lock().unwrap().clone()
+    }
+
+    /// Returns the Largest Objects the update is answered with.
+    pub(crate) fn update_forward(
+        &self,
+        subscription_request_id: u64,
+        forward: bool,
+    ) -> Arc<Mutex<Vec<Option<moqt::object::Location>>>> {
+        self.update(MockSubscribeUpdateHandler::new(
+            UpdateDraft::Draft18,
+            subscription_request_id,
+            forward,
+            None,
+        ))
+    }
+
+    pub(crate) fn update(
+        &self,
+        handler: MockSubscribeUpdateHandler,
+    ) -> Arc<Mutex<Vec<Option<moqt::object::Location>>>> {
+        let answers = handler.answers.clone();
+        self.send(MoqtSessionEvent::SubscribeUpdate(Box::new(handler)));
+        answers
     }
 
     pub(crate) fn disconnect(&self) {
@@ -705,10 +735,14 @@ impl Publisher for Arc<PeerState> {
     async fn send_publish_done(
         &self,
         subscription: &DownstreamSubscription,
-        _status_code: PublishDoneCode,
-        _stream_count: u64,
+        status_code: PublishDoneCode,
+        stream_count: u64,
         _error_reason: String,
     ) -> anyhow::Result<()> {
+        self.publish_done_statuses
+            .lock()
+            .unwrap()
+            .push((status_code, stream_count));
         self.log(Sent::PublishDone {
             request_id: subscription.request_id(),
         });
@@ -1057,6 +1091,7 @@ struct ScriptedSubscribe {
     state: Arc<PeerState>,
     request_id: u64,
     track_key: TrackKey,
+    forward: bool,
     rendezvous_timeout: Option<std::time::Duration>,
 }
 
@@ -1087,7 +1122,7 @@ impl SubscribeHandler for ScriptedSubscribe {
     }
 
     fn forward(&self) -> bool {
-        true
+        self.forward
     }
 
     fn _filter_type(&self) -> FilterType {

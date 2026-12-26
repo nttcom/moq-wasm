@@ -99,6 +99,13 @@ impl EgressRunnerHandle {
         });
     }
 
+    /// As when the relay has taken an update that turns Forward on and has not
+    /// applied it yet, and, with `false`, when it gives the update up.
+    pub(crate) fn set_resuming(&self, resuming: bool) {
+        self.delivery_control_sender
+            .send_modify(|control| control.resuming = resuming);
+    }
+
     pub(crate) fn resume(&self, largest: Option<moqt::object::Location>) {
         self.delivery_control_sender.send_modify(|control| {
             control.apply_update(control.requested(

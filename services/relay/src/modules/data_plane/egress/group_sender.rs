@@ -299,12 +299,22 @@ impl SubgroupSource {
         let group_id = self.key.group_id();
         let releases = |control: &DeliveryControl| control.releases_held(group_id);
         let schedule_over = self.schedule_over_receiver.wait_for(|over| *over);
+        let mut resuming_receiver = self.delivery_control_receiver.clone();
+        let over = async {
+            tokio::select! {
+                () = ended => {}
+                _ = schedule_over => {}
+            }
+            // What the task holds is still to send if delivery resumes.
+            let _ = resuming_receiver
+                .wait_for(|control| !control.resuming)
+                .await;
+        };
         let released = self.delivery_control_receiver.wait_for(releases);
         let released = tokio::select! {
             biased;
             released = released => Some(*released.ok()?),
-            () = ended => None,
-            _ = schedule_over => None,
+            () = over => None,
         };
         let control =
             released.or_else(|| Some(*self.delivery_control_receiver.borrow()).filter(releases))?;

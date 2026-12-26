@@ -5,7 +5,10 @@ use tokio::task::{AbortHandle, JoinSet};
 use tracing::{Instrument, Span};
 
 use crate::modules::{
-    control_plane::sequences::subscribe::{PendingSubscribe, SubscribeWait, WaitEnd},
+    control_plane::sequences::{
+        subscribe::{PendingSubscribe, SubscribeWait, WaitEnd},
+        subscribe_update::ResumingUpdate,
+    },
     directory::publisher_search::CreationFailure,
     domain::session_id::SessionId,
     session::handler::{fetch::FetchHandler, subscribe_update::SubscribeUpdateHandler},
@@ -35,8 +38,24 @@ impl FollowUp {
     }
 }
 
+/// A request whose answer waits.
+pub(super) enum HeldRequest {
+    Subscribe(PendingSubscribe),
+    Update(Box<dyn SubscribeUpdateHandler>, ResumingUpdate),
+}
+
+impl HeldRequest {
+    /// The Request ID of the subscription the request is, or is about.
+    fn subscribe_request_id(&self) -> u64 {
+        match self {
+            Self::Subscribe(subscribe) => subscribe.request_id(),
+            Self::Update(handler, _) => handler.subscription_request_id(),
+        }
+    }
+}
+
 pub(super) struct Pending {
-    pub(super) subscribe: PendingSubscribe,
+    pub(super) held: HeldRequest,
     pub(super) span: Span,
     pub(super) follow_ups: Vec<FollowUp>,
     wait: AbortHandle,
@@ -51,19 +70,19 @@ pub(super) struct PendingSubscribes {
 impl PendingSubscribes {
     pub(super) fn wait(
         &mut self,
-        subscribe: PendingSubscribe,
+        held: HeldRequest,
         wait: Box<SubscribeWait>,
         span: Span,
         follow_ups: Vec<FollowUp>,
     ) {
-        let request_id = subscribe.request_id();
+        let request_id = held.subscribe_request_id();
         let wait = self
             .waits
             .spawn(async move { (request_id, wait.run().await) }.instrument(span.clone()));
         self.by_request.insert(
             request_id,
             Pending {
-                subscribe,
+                held,
                 span,
                 follow_ups,
                 wait,
@@ -82,7 +101,20 @@ impl PendingSubscribes {
         None
     }
 
-    pub(super) fn take(&mut self, request_id: u64) -> Option<Pending> {
+    /// Takes out the SUBSCRIBE `request_id` still waiting to be answered.
+    pub(super) fn take_subscribe(&mut self, request_id: u64) -> Option<Pending> {
+        self.take_if(request_id, |held| matches!(held, HeldRequest::Subscribe(_)))
+    }
+
+    /// Takes out the unanswered update of the subscription `request_id`.
+    pub(super) fn take_update(&mut self, request_id: u64) -> Option<Pending> {
+        self.take_if(request_id, |held| matches!(held, HeldRequest::Update(..)))
+    }
+
+    fn take_if(&mut self, request_id: u64, wanted: fn(&HeldRequest) -> bool) -> Option<Pending> {
+        if !wanted(&self.by_request.get(&request_id)?.held) {
+            return None;
+        }
         let pending = self.by_request.remove(&request_id)?;
         pending.wait.abort();
         Some(pending)
@@ -135,8 +167,10 @@ impl PendingSubscribes {
                     )
                 }
             };
-            // A Request ID is never reused within a session (draft-14 §9.1,
-            // draft-18 §10.1).
+            // An update waits under its subscription's Request ID, so a key
+            // does come back, but only once the wait before it was joined
+            // here. A wait dropped by UNSUBSCRIBE is never followed by one:
+            // the updates of a removed subscription wait for nothing.
             if let Some(pending) = self.by_request.remove(&request_id) {
                 return Some((pending, end));
             }
@@ -466,11 +500,16 @@ mod tests {
         };
         let request_id = subscribe.request_id();
         let mut pending = PendingSubscribes::default();
-        pending.wait(subscribe, wait, Span::none(), Vec::new());
+        pending.wait(
+            HeldRequest::Subscribe(subscribe),
+            wait,
+            Span::none(),
+            Vec::new(),
+        );
         tokio::time::sleep(Duration::from_millis(200)).await;
 
         // Act
-        let taken = pending.take(request_id);
+        let taken = pending.take_subscribe(request_id);
         let resumed = pending.next_wait_end(SUBSCRIBER).await;
 
         // Assert

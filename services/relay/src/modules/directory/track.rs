@@ -16,7 +16,7 @@ use crate::modules::{
         AttemptId, CreationFailure, CreationState, Decision, PublisherSearch, Waiters,
     },
     domain::{
-        delivery_control::DeliveryControl,
+        delivery_control::{DeliveryControl, ResumingDelivery},
         delivery_stats::{DeliveryCounters, DeliveryStats},
         ending_subscription::EndingSubscriptionGuard,
         new_group_request_gate::NewGroupRequestGate,
@@ -141,6 +141,27 @@ impl Producer {
     }
 }
 
+/// Applies an update to a subscription's delivery. An update that turns
+/// Forward on makes the Largest Object the subscriber was told the Joining
+/// Location (draft-18 §5.1).
+pub(crate) fn apply_delivery(
+    delivery_control_sender: &watch::Sender<DeliveryControl>,
+    subscription: &mut DownstreamSubscription,
+    requested: DeliveryControl,
+    told_largest: Option<Option<Location>>,
+) {
+    let mut forward_turned_on = false;
+    delivery_control_sender.send_if_modified(|control| {
+        let previous = *control;
+        control.apply_update(requested);
+        forward_turned_on = !previous.forward && control.forward;
+        *control != previous
+    });
+    if forward_turned_on && let Some(largest_location) = told_largest {
+        subscription.joining_location = largest_location;
+    }
+}
+
 pub(crate) struct Consumer {
     pub(crate) subscription: DownstreamSubscription,
     pub(crate) peer: SessionPeer,
@@ -188,16 +209,25 @@ impl Consumer {
         requested: DeliveryControl,
         told_largest: Option<Option<Location>>,
     ) {
-        let mut forward_turned_on = false;
-        self.delivery_control_sender.send_if_modified(|control| {
-            let previous = *control;
-            control.apply_update(requested);
-            forward_turned_on = !previous.forward && control.forward;
-            *control != previous
-        });
-        if forward_turned_on && let Some(largest_location) = told_largest {
-            self.subscription.joining_location = largest_location;
-        }
+        apply_delivery(
+            &self.delivery_control_sender,
+            &mut self.subscription,
+            requested,
+            told_largest,
+        );
+    }
+
+    /// The delivery control of a subscription whose resume is taken and not
+    /// yet applied.
+    pub(crate) fn resuming_delivery(&self) -> Option<watch::Sender<DeliveryControl>> {
+        self.delivery_control_sender
+            .borrow()
+            .resuming
+            .then(|| self.delivery_control_sender.clone())
+    }
+
+    pub(crate) fn mark_resuming(&self) -> ResumingDelivery {
+        ResumingDelivery::mark(self.delivery_control_sender.clone())
     }
 
     pub(crate) fn delivery_counters(&self) -> DeliveryCounters {
