@@ -433,6 +433,14 @@ impl TrackCache {
                 return Err(TrackMalformed);
             }
             Entry::Occupied(mut existing) => {
+                // A copy from before the last publisher left: the track may
+                // have started over, so this is the object's first arrival.
+                if existing.get().arrival <= ledger.forgotten_at {
+                    let cached = Arc::make_mut(existing.get_mut());
+                    ledger.arrivals += 1;
+                    cached.arrival = ledger.arrivals;
+                    cached.arrived_live = live;
+                }
                 let cached = existing.get();
                 let first_arrival =
                     allocated_arrival.filter(|_| cached.datagram_arrival_seq.is_none());
@@ -2391,6 +2399,79 @@ mod fetch_tests {
             cache.resolve_fetch_range(location(0, 0), location(1, 1), FetchContext::default());
 
         // Assert
+        assert_eq!(
+            resolution,
+            FetchRangeResolution::Serve {
+                end_location: location(1, 1)
+            }
+        );
+    }
+
+    #[test]
+    fn resolve_fetch_range_does_not_wait_for_what_was_published_while_paused() {
+        // Arrange: the publisher left the stream of group 0 open when it was
+        // paused, and named (0, 3) as its Largest Object when it resumed
+        for (held, next_group_arrived) in
+            [(&[0, 1][..], false), (&[0, 1], true), (&[0, 1, 2], true)]
+        {
+            let cache = TrackCache::new();
+            cache.begin_live_ingest();
+            let _abandoned = open_group(&cache, 0, held);
+            cache.note_largest(location(0, 3));
+            // A late statement of an older Largest Object takes nothing back.
+            cache.note_largest(location(0, 0));
+            let _newer = next_group_arrived.then(|| open_group(&cache, 1, &[0]));
+
+            // Act
+            let resolution =
+                cache.resolve_fetch_range(location(0, 0), location(0, 4), FetchContext::default());
+
+            // Assert: what is missing up to (0, 3) is asked of the publisher
+            assert_eq!(
+                resolution,
+                FetchRangeResolution::NotCovered,
+                "{held:?} {next_group_arrived}"
+            );
+        }
+    }
+
+    #[test]
+    fn resolve_fetch_range_waits_past_the_stated_largest_on_an_older_group() {
+        // Arrange: the publisher stated (0, 1) and went on to group 1
+        let cache = TrackCache::new();
+        cache.begin_live_ingest();
+        let _older = open_group(&cache, 0, &[0, 1]);
+        cache.note_largest(location(0, 1));
+        let _newer = open_group(&cache, 1, &[0]);
+
+        // Act
+        let resolution =
+            cache.resolve_fetch_range(location(0, 0), location(1, 1), FetchContext::default());
+
+        // Assert: the tail of group 0 is still on its way
+        assert_eq!(
+            resolution,
+            FetchRangeResolution::Serve {
+                end_location: location(1, 1)
+            }
+        );
+    }
+
+    #[test]
+    fn resolve_fetch_range_waits_past_what_a_departed_publisher_stated() {
+        // Arrange: the track started over after a publisher stated (0, 3)
+        let cache = TrackCache::new();
+        cache.begin_live_ingest();
+        cache.note_largest(location(0, 3));
+        cache.publisher_left();
+        let _older = open_group(&cache, 0, &[0, 1]);
+        let _newer = open_group(&cache, 1, &[0]);
+
+        // Act
+        let resolution =
+            cache.resolve_fetch_range(location(0, 0), location(1, 1), FetchContext::default());
+
+        // Assert: the tail of group 0 is still on its way
         assert_eq!(
             resolution,
             FetchRangeResolution::Serve {

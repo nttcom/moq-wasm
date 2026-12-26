@@ -596,15 +596,18 @@ impl Ledger {
     }
 
     /// Whether the object at `at` can still arrive on a live subscription.
-    /// While a publisher `can_ask` for it, only an object under way or one of
-    /// an older group with nothing held after it counts.
+    /// While a publisher `can_ask` for it, only an object under way counts, or
+    /// one of an older group with nothing held after it that is past what a
+    /// publisher stated as Largest Object: what it published up to there while
+    /// paused is never sent live, whatever stream of the group is still open.
     pub(super) fn can_arrive_live(&self, at: moqt::object::Location, can_ask: bool) -> bool {
         self.partial_objects.contains_key(&at)
             || (self.has_open_subgroup_in_group(at.group_id)
                 && (!can_ask
-                    || (self
-                        .largest_known()
-                        .is_some_and(|largest| at.group_id < largest.group_id)
+                    || (self.stated_largest.is_none_or(|stated| stated < at)
+                        && self
+                            .largest_known()
+                            .is_some_and(|largest| at.group_id < largest.group_id)
                         && self
                             .group_objects(at.group_id, ObjectCursor::At(at.object_id))
                             .next()

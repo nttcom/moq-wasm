@@ -426,3 +426,36 @@ async fn what_was_cached_before_a_retried_subscribe_is_before_the_subscription()
     assert_eq!(viewer.told(), [Some(location(2, 1))]);
     assert_eq!(received(&mut objects), [location(3, 0)]);
 }
+
+/// The next publisher sends an object again that the cache still holds from
+/// the one that left.
+#[tokio::test(start_paused = true)]
+async fn an_object_sent_again_after_the_publisher_left_is_delivered_once() {
+    for delivery in [Delivery::Stream, Delivery::Datagram] {
+        // Arrange: (2, 2) is cached from a publisher that left, and the viewer
+        // is held for the next one
+        let relay = RunningSessionWorkers::start();
+        let first = relay.connect(3).await;
+        first.publish(&track_key());
+        settle().await;
+        let cache = relay.cache_store.get_or_create(&track_key());
+        drop(arrive(&cache, delivery, location(2, 2)));
+        first.disconnect();
+        settle().await;
+        let second = paused_publisher(&relay).await;
+        let viewer = relay.connect(2).await;
+        let mut objects = viewer.receive_objects();
+        viewer.subscribe(&track_key());
+        settle().await;
+
+        // Act
+        let _again = arrive(&cache, delivery, location(2, 2));
+        settle().await;
+        second.answer_updates_with(None);
+        settle().await;
+
+        // Assert
+        assert_eq!(viewer.told(), [None], "{delivery:?}");
+        assert_eq!(received(&mut objects), [location(2, 2)], "{delivery:?}");
+    }
+}
