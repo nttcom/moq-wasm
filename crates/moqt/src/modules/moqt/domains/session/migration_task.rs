@@ -4444,6 +4444,117 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_update_the_move_cuts_off_on_the_old_server_succeeds() {
+        // Arrange
+        let Migration {
+            client,
+            server_a,
+            server_b,
+        } = Migration::connect("migration-update-cut-off", Hop::within(Version::Draft18)).await;
+        let (subscription, _sender, _served) = subscribe(&client, &server_a).await;
+        let subscriber = client.subscriber();
+
+        // Act: the old server moves the session without answering
+        let updating = subscriber.update_forward(&subscription, false);
+        let moving = async {
+            let SessionEvent::SubscribeUpdate(unanswered) = next_event(&server_a).await else {
+                panic!("expected REQUEST_UPDATE");
+            };
+            let server_b = server_b.named_by(&server_a).await;
+            let _resubscribed = serve_subscribe(&server_b).await;
+            assert!(within(client.moved_past(0)).await);
+            // Dropped, it would answer.
+            (server_a, server_b, unanswered)
+        };
+        let (updating, moving) = (Box::pin(updating), Box::pin(moving));
+        let (updated, _) = within(async { tokio::join!(updating, moving) }).await;
+
+        // Assert: the new server took the subscription over with the update
+        updated.unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_update_the_previous_server_leaves_unanswered_succeeds() {
+        // Arrange: a receiver keeps the previous connection until its track
+        // goes quiet, so the update goes to both
+        let Migration {
+            client,
+            server_a,
+            server_b,
+        } = Migration::connect("migration-update-previous", Hop::within(Version::Draft18)).await;
+        let (subscription, _sender, _served) = subscribe(&client, &server_a).await;
+        let _receiver = client
+            .subscriber()
+            .accept_data_receiver(&subscription)
+            .await
+            .unwrap();
+        let server_b = server_b.named_by(&server_a).await;
+        let _resubscribed = serve_subscribe(&server_b).await;
+        assert!(within(client.moved_past(0)).await);
+
+        // Act
+        let subscriber = client.subscriber();
+        let updating = subscriber.update_forward(&subscription, false);
+        let answering = async {
+            let SessionEvent::SubscribeUpdate(unanswered) = next_event(&server_a).await else {
+                panic!("expected REQUEST_UPDATE on the previous connection");
+            };
+            let SessionEvent::SubscribeUpdate(handler) = next_event(&server_b).await else {
+                panic!("expected REQUEST_UPDATE on the new connection");
+            };
+            handler.ok(None);
+            // Dropped, it would answer.
+            unanswered
+        };
+        let (updated, _unanswered) = within(async { tokio::join!(updating, answering) }).await;
+
+        // Assert
+        updated.unwrap();
+    }
+
+    /// The previous connection closes between the snapshot of the connections
+    /// and the write to it.
+    #[tokio::test]
+    async fn an_update_the_retired_connection_takes_no_longer_succeeds() {
+        for version in DRAFTS {
+            // Arrange
+            let Migration {
+                client,
+                server_a,
+                server_b,
+            } = Migration::connect("migration-update-unsent", Hop::within(version)).await;
+            let (subscription, _sender, _served) = subscribe(&client, &server_a).await;
+            let _receiver = client
+                .subscriber()
+                .accept_data_receiver(&subscription)
+                .await
+                .unwrap();
+            let server_b = server_b.named_by(&server_a).await;
+            let _resubscribed = serve_subscribe(&server_b).await;
+            assert!(within(client.moved_past(0)).await);
+            let previous = client.context().live_connections()[1].clone();
+            client.context().update_steps.hold_all();
+
+            // Act
+            let subscriber = client.subscriber();
+            let updating = tokio::spawn({
+                let subscription = subscription.clone();
+                async move { subscriber.update_forward(&subscription, false).await }
+            });
+            release_until(&client, |step| step == UpdateStep::Send { generation: 0 }).await;
+            within(previous.transport.closed()).await;
+            client.context().update_steps.pass();
+            let SessionEvent::SubscribeUpdate(handler) = next_event(&server_b).await else {
+                panic!("{version:?}: expected the update on the new connection");
+            };
+            handler.ok(None);
+
+            // Assert
+            within(updating).await.unwrap().unwrap();
+        }
+    }
+
+    #[tokio::test]
     async fn a_subscription_made_after_migration_gets_logical_ids() {
         for version in DRAFTS {
             // Arrange

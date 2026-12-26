@@ -29,7 +29,9 @@ use crate::modules::moqt::control_plane::control_messages::messages::parameters:
     FilterKind, RangeFilterUpdate, RangeFilters,
 };
 use crate::modules::moqt::control_plane::options::SubscribeTracksOption;
-pub(crate) use update_answer::UpdateAnswer;
+#[cfg(test)]
+pub(crate) use update_answer::UpdateWaiters;
+pub(crate) use update_answer::{UpdateAnswer, UpdateFailure};
 
 /// What one REQUEST_UPDATE holds before it takes its Request ID; `None` on
 /// draft-14, which limits no updates.

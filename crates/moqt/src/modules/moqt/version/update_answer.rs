@@ -6,7 +6,6 @@ use std::{
     },
 };
 
-use anyhow::bail;
 use tokio::sync::oneshot;
 
 use crate::{
@@ -22,6 +21,17 @@ use crate::{
 
 /// REQUEST_OK with its LARGEST_OBJECT, or REQUEST_ERROR.
 pub(crate) type UpdateOutcome = Result<Option<Location>, (RequestErrorCode, String)>;
+
+/// Why an update got no REQUEST_OK.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum UpdateFailure {
+    #[error("the peer rejected the update with {0:?}: {1}")]
+    Refused(RequestErrorCode, String),
+    #[error("the subscription ended before the peer answered the update")]
+    Ended,
+    #[error("the peer did not answer the update in time")]
+    TimedOut,
+}
 
 #[derive(Debug, Default)]
 pub(crate) struct UpdateWaiters {
@@ -125,17 +135,15 @@ impl QueuedUpdate {
 pub(crate) struct UpdateAnswer(pub(super) Option<oneshot::Receiver<UpdateOutcome>>);
 
 impl UpdateAnswer {
-    pub(crate) async fn wait(self) -> anyhow::Result<Option<Location>> {
+    pub(crate) async fn wait(self) -> Result<Option<Location>, UpdateFailure> {
         let Some(receiver) = self.0 else {
             return Ok(None);
         };
         match executor::timeout(CONTROL_MESSAGE_RESPONSE_TIMEOUT, receiver).await {
             Ok(Ok(Ok(largest))) => Ok(largest),
-            Ok(Ok(Err((code, reason)))) => {
-                bail!("the peer rejected the update with {code:?}: {reason}")
-            }
-            Ok(Err(_)) => bail!("the subscription ended before the peer answered the update"),
-            Err(()) => bail!("the peer did not answer the update in time"),
+            Ok(Ok(Err((code, reason)))) => Err(UpdateFailure::Refused(code, reason)),
+            Ok(Err(_)) => Err(UpdateFailure::Ended),
+            Err(()) => Err(UpdateFailure::TimedOut),
         }
     }
 }
