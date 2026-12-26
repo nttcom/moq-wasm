@@ -193,7 +193,7 @@ impl SubscribeNameSpace {
             session_id,
             released_prefix,
             interest,
-            Some(subscription.request_id),
+            subscription.request_id,
         );
         if removal == PeerRemoval::NoClientsRemain && subscription.peer == SessionPeer::Client {
             UnsubscribeNamespace::cleanup_empty_namespace_subscription(ctx, released_prefix).await;
@@ -260,7 +260,7 @@ impl SubscribeNameSpace {
             session_id,
             track_namespace_prefix,
             subscription.interest,
-            Some(subscription.request_id),
+            subscription.request_id,
         );
         if let Err(error) = ctx
             .namespace_routes

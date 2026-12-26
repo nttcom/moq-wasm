@@ -99,7 +99,7 @@ fn a_session_ends_its_namespace_and_track_subscriptions_apart() {
     }
 
     // Act
-    let removal = state.unsubscribe(1, &ns("room"), NamespaceInterest::Tracks, None);
+    let removal = state.unsubscribe(1, &ns("room"), NamespaceInterest::Tracks, 0);
 
     // Assert
     assert_eq!(removal, PeerRemoval::ClientsRemain);
@@ -235,9 +235,9 @@ fn unsubscribe_reports_when_last_client_leaves() {
 
     // Act
     let still_has_clients =
-        state.unsubscribe(1, &ns("room"), NamespaceInterest::NamespacesAndTracks, None);
+        state.unsubscribe(1, &ns("room"), NamespaceInterest::NamespacesAndTracks, 0);
     let clients_became_empty =
-        state.unsubscribe(2, &ns("room"), NamespaceInterest::NamespacesAndTracks, None);
+        state.unsubscribe(2, &ns("room"), NamespaceInterest::NamespacesAndTracks, 0);
 
     // Assert
     assert_eq!(still_has_clients, PeerRemoval::ClientsRemain);
@@ -264,7 +264,7 @@ fn unsubscribe_ignores_remaining_relay_subscribers() {
 
     // Act
     let clients_became_empty =
-        state.unsubscribe(1, &ns("room"), NamespaceInterest::NamespacesAndTracks, None);
+        state.unsubscribe(1, &ns("room"), NamespaceInterest::NamespacesAndTracks, 0);
 
     // Assert
     assert_eq!(clients_became_empty, PeerRemoval::NoClientsRemain);
@@ -296,7 +296,7 @@ fn a_namespace_subscription_is_moved_and_unsubscribed_only_by_its_request_id() {
         NamespaceInterest::Namespaces,
         8,
     );
-    let unsubscribed = state.unsubscribe(1, &ns("room"), NamespaceInterest::Namespaces, Some(8));
+    let unsubscribed = state.unsubscribe(1, &ns("room"), NamespaceInterest::Namespaces, 8);
 
     // Assert: the subscription stays where it was
     assert_eq!(moved, PrefixMove::NotHeld);
@@ -317,7 +317,7 @@ fn a_namespace_subscription_is_moved_and_unsubscribed_only_by_its_request_id() {
         NamespaceInterest::Namespaces,
         7,
     );
-    let unsubscribed = state.unsubscribe(1, &ns("room"), NamespaceInterest::Namespaces, Some(7));
+    let unsubscribed = state.unsubscribe(1, &ns("room"), NamespaceInterest::Namespaces, 7);
 
     // Assert
     assert!(matches!(
@@ -337,7 +337,7 @@ fn a_namespace_subscription_is_moved_and_unsubscribed_only_by_its_request_id() {
         Some(7)
     );
     assert_eq!(
-        state.unsubscribe(1, &ns("lobby"), NamespaceInterest::Namespaces, Some(7)),
+        state.unsubscribe(1, &ns("lobby"), NamespaceInterest::Namespaces, 7),
         PeerRemoval::NoClientsRemain
     );
     assert!(state.subscriptions.is_empty());
@@ -844,7 +844,7 @@ fn a_refused_namespace_is_not_announced_again_to_a_session_that_unsubscribed_mea
         .unwrap();
 
     // Act: UNSUBSCRIBE_NAMESPACE is handled before the next announcement turn
-    state.unsubscribe(2, &ns("room"), NamespaceInterest::NamespacesAndTracks, None);
+    state.unsubscribe(2, &ns("room"), NamespaceInterest::NamespacesAndTracks, 0);
     state.forget_announced(2, &ns("room"), None);
     let decision = state.decide(&next);
 

@@ -536,7 +536,7 @@ impl Harness {
                     session_id,
                     &ns(PREFIXES[prefix]),
                     INTERESTS[interest],
-                    None,
+                    0,
                 );
                 self.namespace_subscriptions
                     .remove(&(session_id, prefix, interest));
