@@ -9,6 +9,7 @@ mod fetch_gaps;
 mod filter_update;
 mod largest_object_id;
 mod malformed_track;
+mod mixed_forwarding;
 mod range_filters;
 mod stream_violations;
 mod subscription_crossing;
