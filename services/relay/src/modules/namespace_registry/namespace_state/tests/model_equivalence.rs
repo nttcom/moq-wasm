@@ -262,6 +262,8 @@ struct Model {
     publications: BTreeSet<(String, SessionId, u64)>,
     subscriptions: BTreeMap<(String, SessionId, usize), (bool, u64)>,
     announced: BTreeSet<(SessionId, String)>,
+    /// The publications each announced namespace had when it was announced.
+    sent: BTreeMap<(SessionId, String), BTreeSet<(SessionId, u64)>>,
     /// The publications each declined namespace had when it was declined.
     declined: BTreeMap<(SessionId, String), BTreeSet<(SessionId, u64)>>,
     next_announcement: u64,
@@ -422,6 +424,7 @@ impl Model {
     fn forget(&mut self, session: SessionId, track_namespace: &str) -> bool {
         let key = (session, track_namespace.to_string());
         self.declined.remove(&key);
+        self.sent.remove(&key);
         self.announced.remove(&key)
     }
 
@@ -445,6 +448,8 @@ impl Model {
             return Err(Skipped::Declined);
         }
         self.declined.remove(&key);
+        let publications = self.publishers(track_namespace).collect();
+        self.sent.insert(key.clone(), publications);
         self.announced.insert(key);
         let announcement = AnnouncementId(self.next_announcement);
         self.next_announcement += 1;
@@ -626,8 +631,13 @@ impl Model {
             Operation::Decline { session, namespace } => {
                 let track_namespace = NAMESPACES[*namespace];
                 let key = (*session, track_namespace.to_string());
-                if self.announced.remove(&key) || self.declined.contains_key(&key) {
-                    let publications = self.publishers(track_namespace).collect();
+                let covered = self
+                    .subscribers(track_namespace, NamespaceInterest::Namespaces)
+                    .contains_key(session);
+                if !covered {
+                    self.forget(*session, track_namespace);
+                } else if self.announced.remove(&key) {
+                    let publications = self.sent.remove(&key).unwrap();
                     self.declined.insert(key, publications);
                 }
                 Output::None
@@ -646,6 +656,7 @@ impl Model {
                 };
                 self.announced.retain(keeps);
                 self.declined.retain(|key, _| keeps(key));
+                self.sent.retain(|key, _| keeps(key));
                 Output::None
             }
             Operation::Purge { prefix } => {
@@ -701,6 +712,7 @@ impl Model {
                     .collect();
                 self.announced.retain(|(held, _)| held != session);
                 self.declined.retain(|(held, _), _| held != session);
+                self.sent.retain(|(held, _), _| held != session);
                 self.relay_subscribed.retain(|(held, _)| held != session);
                 self.superseded.retain(|(held, _)| held != session);
                 self.replacing.remove(session);
@@ -971,13 +983,15 @@ fn apply(state: &mut NamespaceState, operation: &Operation) -> Output {
 
 fn check(state: &NamespaceState, model: &Model) -> Result<(), TestCaseError> {
     let mut announced = BTreeSet::new();
+    let mut sent = BTreeMap::new();
     let mut declined = BTreeMap::new();
     for (session, namespaces) in &state.announced {
         for (namespace, record) in namespaces {
             let key = (*session, ns_path(namespace));
             match record {
-                Announced::Sent(_) => {
-                    announced.insert(key);
+                Announced::Sent(_, publications) => {
+                    announced.insert(key.clone());
+                    sent.insert(key, publications.clone());
                 }
                 Announced::Declined(publications) => {
                     declined.insert(key, publications.clone());
@@ -987,6 +1001,7 @@ fn check(state: &NamespaceState, model: &Model) -> Result<(), TestCaseError> {
     }
     prop_assert_eq!(&announced, &model.announced);
     prop_assert_eq!(&declined, &model.declined);
+    prop_assert_eq!(&sent, &model.sent);
     let held_routes: BTreeSet<(bool, String)> = state
         .held_routes
         .iter()

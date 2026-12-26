@@ -746,10 +746,16 @@ fn no_done_follows_a_refused_announcement() {
     );
 }
 
+fn state_subscribed_by_session_2() -> NamespaceState {
+    let mut state = NamespaceState::default();
+    state.subscribe(2, &ns("room"), namespaces_and_tracks(SessionPeer::Client));
+    state
+}
+
 #[test]
 fn a_refused_namespace_is_announced_again_only_for_a_later_publication() {
     // Arrange: the subscriber refused the announcement of session 1's publication
-    let mut state = NamespaceState::default();
+    let mut state = state_subscribed_by_session_2();
     state.publish(1, SessionPeer::Client, 0, &ns("room/alice"));
     let announcement = namespace_announcement_to_client("room/alice");
     let Delivery::SubscribedNamespace(answered) = state.decide(&announcement).unwrap() else {
@@ -768,6 +774,69 @@ fn a_refused_namespace_is_announced_again_only_for_a_later_publication() {
         later_publication,
         Ok(Delivery::SubscribedNamespace(_))
     ));
+}
+
+#[test]
+fn a_publication_made_after_the_announcement_was_decided_is_not_declined() {
+    // Arrange: session 3 publishes before session 2's refusal arrives
+    let mut state = state_subscribed_by_session_2();
+    state.publish(1, SessionPeer::Client, 0, &ns("room/alice"));
+    let announcement = namespace_announcement_to_client("room/alice");
+    let Delivery::SubscribedNamespace(answered) = state.decide(&announcement).unwrap() else {
+        panic!("expected SUBSCRIBED_NAMESPACE");
+    };
+    state.publish(3, SessionPeer::Client, 0, &ns("room/alice"));
+
+    // Act
+    state.decline_announcement(2, &ns("room/alice"), answered);
+
+    // Assert
+    assert!(matches!(
+        state.decide(&announcement),
+        Ok(Delivery::SubscribedNamespace(_))
+    ));
+}
+
+#[test]
+fn a_cancel_after_a_refusal_keeps_the_declined_publications() {
+    // Arrange: session 3 publishes after session 2's refusal
+    let mut state = state_subscribed_by_session_2();
+    state.publish(1, SessionPeer::Client, 0, &ns("room/alice"));
+    let announcement = namespace_announcement_to_client("room/alice");
+    state.decide(&announcement).unwrap();
+    state.decline(2, &ns("room/alice"));
+    state.publish(3, SessionPeer::Client, 0, &ns("room/alice"));
+
+    // Act
+    state.decline(2, &ns("room/alice"));
+
+    // Assert
+    assert!(matches!(
+        state.decide(&announcement),
+        Ok(Delivery::SubscribedNamespace(_))
+    ));
+}
+
+#[test]
+fn a_declined_namespace_with_no_publisher_left_is_not_announced_to_a_relay() {
+    // Arrange: session 2 refused, then the publisher withdrew
+    let mut state = state_subscribed_by_session_2();
+    state.publish(1, SessionPeer::Client, 0, &ns("room/alice"));
+    state
+        .decide(&namespace_announcement_to_client("room/alice"))
+        .unwrap();
+    state.decline(2, &ns("room/alice"));
+    state.unpublish(1, None, &ns("room/alice"));
+
+    // Act: an announcement to relays still in flight is decided
+    let decision = state.decide(&Announcement {
+        session_id: 2,
+        track_namespace: ns("room/alice"),
+        kind: AnnouncementKind::ToRelay,
+    });
+
+    // Assert
+    assert_eq!(decision, Err(Skipped::Declined));
 }
 
 #[test]
