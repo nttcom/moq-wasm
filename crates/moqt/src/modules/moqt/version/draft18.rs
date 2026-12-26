@@ -883,7 +883,7 @@ impl ControlChannel {
             let mut requests = self.requests();
             kinds
                 .iter()
-                .filter_map(|kind| Self::take_by_kind(&mut requests.outgoing, kind))
+                .flat_map(|kind| Self::take_all_by_kind(&mut requests.outgoing, kind))
                 .collect()
         };
         let mut ended = Vec::new();
