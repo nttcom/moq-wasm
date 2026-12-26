@@ -167,8 +167,10 @@ impl PendingSubscribes {
                     )
                 }
             };
-            // A Request ID is never reused within a session (draft-14 §9.1,
-            // draft-18 §10.1).
+            // An update waits under its subscription's Request ID, so a key
+            // does come back, but only once the wait before it was joined
+            // here. A wait dropped by UNSUBSCRIBE is never followed by one:
+            // the updates of a removed subscription wait for nothing.
             if let Some(pending) = self.by_request.remove(&request_id) {
                 return Some((pending, end));
             }

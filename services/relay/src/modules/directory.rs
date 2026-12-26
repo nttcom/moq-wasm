@@ -25,7 +25,7 @@ use crate::modules::{
         },
     },
     domain::{
-        delivery_control::DeliveryControl,
+        delivery_control::{DeliveryControl, ResumingDelivery},
         delivery_stats::DeliveryCounters,
         ending_subscription::{EndingSubscriptionGuard, JoinableSubscription},
         publish_done_reason::PublishDoneReason,
@@ -1184,21 +1184,17 @@ impl InMemoryLocalPubSubDirectory {
         true
     }
 
-    pub(crate) fn set_joining_location(
+    /// `None` when there is no such downstream subscription.
+    pub(crate) fn mark_resuming_delivery(
         &self,
         downstream_session_id: SessionId,
         downstream_subscribe_id: u64,
-        joining_location: Option<Location>,
-    ) {
-        let key = (downstream_session_id, downstream_subscribe_id);
-        let Some(track_key) = self.consumer_tracks.get(&key).map(|entry| entry.clone()) else {
-            return;
-        };
-        if let Some(mut track) = self.upstream_tracks.get_mut(&track_key)
-            && let Some(consumer) = track.consumers.get_mut(&key)
-        {
-            consumer.set_joining_location(joining_location);
-        }
+    ) -> Option<ResumingDelivery> {
+        self.with_consumer(
+            downstream_session_id,
+            downstream_subscribe_id,
+            Consumer::mark_resuming,
+        )
     }
 
     pub(crate) fn remove_downstream_subscription(

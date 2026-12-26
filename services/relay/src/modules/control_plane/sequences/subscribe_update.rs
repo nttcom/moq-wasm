@@ -7,7 +7,7 @@ use crate::modules::{
     data_plane::cache::store::TrackCacheStore,
     directory::{InMemoryLocalPubSubDirectory, ResumeDemand, track::DeliveryUpdate},
     domain::{
-        delivery_control::DeliveryControl, publish_done_reason::PublishDoneReason,
+        delivery_control::ResumingDelivery, publish_done_reason::PublishDoneReason,
         session_id::SessionId, session_peer::SessionPeer, track_key::TrackKey,
     },
     session::handler::subscribe_update::SubscribeUpdateHandler,
@@ -19,41 +19,29 @@ pub(crate) enum UpdateVerdict {
     Done,
     /// The update was accepted and asks for a fill of the track.
     Fill(TrackKey, Fill),
-    /// The update is applied; [`SubscribeUpdate::answer`] is to be called
+    /// Nothing is applied yet; [`SubscribeUpdate::answer`] is to be called
     /// once the wait ends.
     AwaitResume(ResumingUpdate, Box<SubscribeWait>),
     EndSubscription(PublishDoneReason),
     CloseSession(&'static str),
 }
 
-/// An applied update that waits for a paused publisher before it is answered.
+/// An update that waits for a paused publisher before it is applied.
 pub(crate) struct ResumingUpdate {
     taken_at: TakenAt,
-    /// The delivery the update changed.
-    before: DeliveryControl,
-    /// Keeps the publisher asked for the track until the answer.
+    /// Keeps the publisher asked for the track until the update is applied.
     demand: ResumeDemand,
+    /// Keeps the send tasks that hold what arrived at Forward State 0.
+    _resuming: Option<ResumingDelivery>,
 }
 
 impl SubscribeUpdate {
-    /// Applies the Subscriber Priority, the Forward State and the range of
-    /// the update's filter. An update that widens the range is applied only
-    /// if the session's draft allows it (`may_widen`); otherwise the session
-    /// is closed with PROTOCOL_VIOLATION (draft-14 §9.10). The update is
-    /// accepted with the track's Largest Object (draft-18 §10.2.11); only
-    /// when `ok` reports that the subscriber was given it does an update
-    /// that turns Forward on make it the subscription's Joining Location
-    /// (draft-18 §5.1).
-    ///
-    /// An answered update that turns Forward on while the publisher is paused
-    /// is applied at once and answered by [`Self::answer`]: an answer before
-    /// the publisher resumed would name a Largest Object older than what it
+    /// Takes an update: applies and answers it at once, unless it turns
+    /// Forward on while the publisher is paused. Then it is returned to be
+    /// applied by [`Self::answer`] once the publisher resumed: an answer
+    /// before that would name a Largest Object older than what the publisher
     /// published meanwhile, which is never sent live. draft-14's update has no
     /// answer to hold back.
-    ///
-    /// The subscription ends with UPDATE_FAILED when `ok` reports the update
-    /// failed: moqt answered it REQUEST_ERROR for coming too late, and
-    /// draft-18 §10.9.1 then requires UPDATE_FAILED.
     pub(crate) fn handle(
         &self,
         session_id: SessionId,
@@ -63,9 +51,10 @@ impl SubscribeUpdate {
         handler: &dyn SubscribeUpdateHandler,
     ) -> UpdateVerdict {
         let subscription_request_id = handler.subscription_request_id();
-        let Some(subscription) =
-            table.get_downstream_subscription(session_id, subscription_request_id)
-        else {
+        let (Some(subscription), Some(current)) = (
+            table.get_downstream_subscription(session_id, subscription_request_id),
+            table.downstream_delivery_control(session_id, subscription_request_id),
+        ) else {
             tracing::warn!(
                 session_id,
                 subscription_request_id,
@@ -74,28 +63,87 @@ impl SubscribeUpdate {
             handler.ok(None);
             return UpdateVerdict::Done;
         };
-        let track_key = subscription.track_key;
-        // Asked before the update is applied: the directory is locked while
-        // it is. Only draft-14 forbids widening, and only its update has no
-        // answer.
-        let turns_forward_on = handler.forward()
-            && table
-                .downstream_delivery_control(session_id, subscription_request_id)
-                .is_some_and(|current| !current.forward);
-        let resume = (handler.may_widen() && turns_forward_on)
-            .then(|| table.demand_resume(&track_key, requester))
+        let track_key = &subscription.track_key;
+        // Only draft-14 forbids widening, and only its update has no answer.
+        let resume = (handler.may_widen() && !current.forward && handler.forward())
+            .then(|| table.demand_resume(track_key, requester))
             .flatten();
+        let Some((demand, waits)) = resume else {
+            return self.apply(session_id, table, cache_store, handler, None);
+        };
+        // Marked before the take: what arrives after it may be past the
+        // Largest Object told, so no send task may leave with it.
+        let resuming = table.mark_resuming_delivery(session_id, subscription_request_id);
+        UpdateVerdict::AwaitResume(
+            ResumingUpdate {
+                taken_at: TakenAt::now(cache_store, track_key),
+                demand,
+                _resuming: resuming,
+            },
+            Box::new(SubscribeWait::Resume(waits)),
+        )
+    }
+
+    /// Applies and answers an update once its publisher resumed, was waited
+    /// for long enough, or left.
+    pub(crate) fn answer(
+        &self,
+        session_id: SessionId,
+        table: &InMemoryLocalPubSubDirectory,
+        cache_store: &TrackCacheStore,
+        handler: &dyn SubscribeUpdateHandler,
+        update: ResumingUpdate,
+    ) -> UpdateVerdict {
+        let taken_at = Some(&update.taken_at);
+        let verdict = self.apply(session_id, table, cache_store, handler, taken_at);
+        // Only now does the subscription itself keep the publisher asked.
+        drop(update.demand);
+        verdict
+    }
+
+    /// Applies the Subscriber Priority, the Forward State and the range of
+    /// the update's filter. An update that widens the range is applied only
+    /// if the session's draft allows it (`may_widen`); otherwise the session
+    /// is closed with PROTOCOL_VIOLATION (draft-14 §9.10).
+    ///
+    /// The update is accepted with the track's Largest Object (draft-18
+    /// §10.2.11), which takes in what the publisher reported since the update
+    /// was taken but nothing that arrived live since: that is sent to the
+    /// subscriber. The filter is resolved against it, and when `ok` reports
+    /// that the subscriber was given it, an update that turns Forward on makes
+    /// it the subscription's Joining Location (draft-18 §5.1).
+    ///
+    /// The subscription ends with UPDATE_FAILED, nothing applied, when `ok`
+    /// reports the update failed: moqt answered it REQUEST_ERROR for coming
+    /// too late, and draft-18 §10.9.1 then requires UPDATE_FAILED.
+    /// `taken_at` is when an update that waited was taken.
+    fn apply(
+        &self,
+        session_id: SessionId,
+        table: &InMemoryLocalPubSubDirectory,
+        cache_store: &TrackCacheStore,
+        handler: &dyn SubscribeUpdateHandler,
+        taken_at: Option<&TakenAt>,
+    ) -> UpdateVerdict {
+        let subscription_request_id = handler.subscription_request_id();
+        let Some(subscription) =
+            table.get_downstream_subscription(session_id, subscription_request_id)
+        else {
+            handler.ok(None);
+            return UpdateVerdict::Done;
+        };
+        let track_key = subscription.track_key;
         let mut verdict = UpdateVerdict::Done;
         let mut applied = None;
-        let mut unanswered = None;
         // The egress cannot read the control until the update is applied, so
         // the objects it judges under the old one all count in the Largest
         // Object read here, and every later one is judged under the new one.
         let found =
             table.update_downstream_delivery(session_id, subscription_request_id, |current| {
-                let taken_at = TakenAt::now(cache_store, &track_key);
-                // What arrives from here on is not before `largest`.
-                let largest = taken_at.largest(cache_store, &track_key);
+                let largest = match taken_at {
+                    Some(taken_at) => taken_at.largest(cache_store, &track_key),
+                    None => TakenAt::now(cache_store, &track_key).largest(cache_store, &track_key),
+                };
                 let mut requested = current
                     .requested(
                         handler.subscriber_priority(),
@@ -115,24 +163,18 @@ impl SubscribeUpdate {
                     verdict = UpdateVerdict::CloseSession("the update widens the subscription");
                     return None;
                 }
-                let told_largest = if resume.is_some() {
-                    unanswered = Some((taken_at, current.clone()));
-                    Some(largest)
-                } else {
-                    let UpdateAnswer::Accepted { largest_told } = handler.ok(largest) else {
-                        verdict = too_late(session_id, subscription_request_id);
-                        return None;
-                    };
-                    if let (Some(fill), Some(largest)) = (handler.fill(largest), largest) {
-                        requested = requested.with_fill_up_to(current, largest);
-                        verdict = UpdateVerdict::Fill(track_key.clone(), fill);
-                    }
-                    largest_told.then_some(largest)
+                let UpdateAnswer::Accepted { largest_told } = handler.ok(largest) else {
+                    verdict = too_late(session_id, subscription_request_id);
+                    return None;
                 };
+                if let (Some(fill), Some(largest)) = (handler.fill(largest), largest) {
+                    requested = requested.with_fill_up_to(current, largest);
+                    verdict = UpdateVerdict::Fill(track_key.clone(), fill);
+                }
                 applied = Some(requested.clone());
                 Some(DeliveryUpdate {
                     requested,
-                    told_largest,
+                    told_largest: largest_told.then_some(largest),
                 })
             });
         if !found {
@@ -146,58 +188,7 @@ impl SubscribeUpdate {
                 "downstream subscription updated"
             );
         }
-        match (resume, unanswered) {
-            (Some((demand, waits)), Some((taken_at, before))) => UpdateVerdict::AwaitResume(
-                ResumingUpdate {
-                    taken_at,
-                    before,
-                    demand,
-                },
-                Box::new(SubscribeWait::Resume(waits)),
-            ),
-            _ => verdict,
-        }
-    }
-
-    /// Answers an applied update once its publisher resumed, was waited for
-    /// long enough, or left. The Largest Object told, and the Joining
-    /// Location, take in what the publisher reported since the update but
-    /// nothing that arrived live since, which the subscriber is sent.
-    pub(crate) fn answer(
-        &self,
-        session_id: SessionId,
-        table: &InMemoryLocalPubSubDirectory,
-        cache_store: &TrackCacheStore,
-        handler: &dyn SubscribeUpdateHandler,
-        update: ResumingUpdate,
-    ) -> UpdateVerdict {
-        let subscription_request_id = handler.subscription_request_id();
-        let Some(subscription) =
-            table.get_downstream_subscription(session_id, subscription_request_id)
-        else {
-            handler.ok(None);
-            return UpdateVerdict::Done;
-        };
-        let largest = update
-            .taken_at
-            .largest(cache_store, &subscription.track_key);
-        let UpdateAnswer::Accepted { largest_told } = handler.ok(largest) else {
-            return too_late(session_id, subscription_request_id);
-        };
-        if largest_told {
-            table.set_joining_location(session_id, subscription_request_id, largest);
-        }
-        drop(update.demand);
-        let (Some(fill), Some(largest)) = (handler.fill(largest), largest) else {
-            return UpdateVerdict::Done;
-        };
-        table.update_downstream_delivery(session_id, subscription_request_id, |current| {
-            Some(DeliveryUpdate {
-                requested: current.clone().with_fill_up_to(&update.before, largest),
-                told_largest: None,
-            })
-        });
-        UpdateVerdict::Fill(subscription.track_key, fill)
+        verdict
     }
 }
 
@@ -216,14 +207,15 @@ mod tests {
 
     use super::*;
     use crate::modules::{
-        directory::track::SubscriptionInitiator,
+        directory::track::{ProducerState, SubscriptionInitiator},
         domain::{
             delivery_control::DeliveryControl, runner_signals::DownstreamRunnerSignals,
             session_peer::SessionPeer,
         },
         test_support::{
             directory_fixtures::{
-                delivery_control, downstream_subscription, register_downstream, table_with_upstream,
+                PUBLISHER_SESSION, active_upstream, delivery_control, downstream_subscription,
+                producer_with, register_downstream, table_with_upstream, track_key,
             },
             mock_session::{MockSubscribeUpdateHandler, UpdateDraft},
             relay_harness::fixtures::{cached_object::insert_closed_group, location},
@@ -308,6 +300,49 @@ mod tests {
 
     fn starting_at(location: Location) -> DeliveryControl {
         DeliveryControl::new(128, true, &FilterType::AbsoluteStart { location }, None)
+    }
+
+    #[tokio::test]
+    async fn an_update_keeping_forward_on_waits_for_no_resume() {
+        // Arrange: a subscription in Forward State 1 whose publisher is still
+        // to be resumed
+        let table = InMemoryLocalPubSubDirectory::new();
+        table.register_upstream_subscription(
+            track_key(),
+            PUBLISHER_SESSION,
+            producer_with(ProducerState {
+                on_demand: true,
+                ..active_upstream(SubscriptionInitiator::Publisher)
+            }),
+        );
+        let _signals = register_downstream(
+            &table,
+            SUBSCRIBER_SESSION,
+            SUBSCRIPTION,
+            SessionPeer::Client,
+            downstream_subscription(track_key(), Some(location(1, 0))),
+            delivery_control(true),
+        )
+        .unwrap();
+        let table = Arc::new(table);
+        let handler =
+            MockSubscribeUpdateHandler::new(UpdateDraft::Draft18, SUBSCRIPTION, true, None);
+
+        // Act
+        let verdict = SubscribeUpdate.handle(
+            SUBSCRIBER_SESSION,
+            SessionPeer::Client,
+            &table,
+            &TrackCacheStore::new(),
+            &handler,
+        );
+
+        // Assert
+        assert!(matches!(verdict, UpdateVerdict::Done));
+        let subscription = table
+            .get_downstream_subscription(SUBSCRIBER_SESSION, SUBSCRIPTION)
+            .unwrap();
+        assert_eq!(subscription.joining_location, Some(location(1, 0)));
     }
 
     #[tokio::test]
