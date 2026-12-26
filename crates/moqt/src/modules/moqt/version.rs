@@ -1502,6 +1502,7 @@ mod tests {
         // Act / Assert
         assert_eq!("draft-14".parse::<Version>().unwrap(), Version::Draft14);
         assert_eq!("draft-18".parse::<Version>().unwrap(), Version::Draft18);
+        assert_eq!("draft-23".parse::<Version>().unwrap(), Version::Draft23);
         assert!("draft-99".parse::<Version>().is_err());
     }
 
@@ -1580,15 +1581,24 @@ mod tests {
 
     #[test]
     fn an_unsupported_alpn_selects_no_version() {
-        // Act
-        let version = Version::negotiated(
-            &NegotiatedProtocol::Quic {
-                alpn: "moqt-99".to_string(),
-            },
-            BOTH,
-        );
+        // Arrange: an endpoint that accepts every draft
+        let drafts = [Version::Draft14, Version::Draft18, Version::Draft23];
+        let unknown = || "moqt-99".to_string();
 
-        // Assert
-        assert!(version.is_err());
+        for protocol in [
+            NegotiatedProtocol::Quic { alpn: unknown() },
+            NegotiatedProtocol::WebSocket {
+                alpn: Some(unknown()),
+            },
+            NegotiatedProtocol::WebTransport {
+                protocol: Some(unknown()),
+            },
+        ] {
+            // Act
+            let version = Version::negotiated(&protocol, &drafts);
+
+            // Assert
+            assert!(version.is_err(), "{protocol:?}: {version:?}");
+        }
     }
 }

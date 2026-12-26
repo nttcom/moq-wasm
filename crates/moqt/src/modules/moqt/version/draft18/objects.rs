@@ -1745,25 +1745,47 @@ mod tests {
     }
 
     #[test]
+    fn a_status_at_or_before_the_prior_object_writes_no_draft23_indicator() {
+        for object_id in [2, 3] {
+            // Arrange
+            let mut encoder = FetchEncoder::new(Revision::Draft23);
+            encoder.object(&object(1, 3, subgroup(0), b"a")).unwrap();
+            let mut ending = object(1, object_id, subgroup(0), b"");
+            ending.status = ObjectStatus::EndOfGroup;
+
+            // Act
+            let written = encoder.object(&ending).unwrap();
+
+            // Assert
+            assert_eq!(written, None, "Object {object_id}");
+        }
+    }
+
+    #[test]
     fn unknown_fetch_serialization_flags_are_rejected() {
-        // Arrange
-        let mut field = BytesMut::new();
-        put_vi64(&mut field, 0x80);
+        // draft-23 gives 0x80, 0x20C and 0x40C a meaning, draft-18 none
+        for flags in [0x80, 0x20C, 0x40C] {
+            // Arrange
+            let mut field = BytesMut::new();
+            put_vi64(&mut field, flags);
+            put_vi64(&mut field, 1);
+            put_vi64(&mut field, 1);
 
-        // Act
-        let result = get_fetch_field(Revision::Draft18, &mut field.freeze());
+            // Act
+            let result = get_fetch_field(Revision::Draft18, &mut field.freeze());
 
-        // Assert
-        assert!(
-            matches!(
-                result,
-                Err(DecodeError::Violation {
-                    code: TerminationErrorCode::ProtocolViolation,
-                    ..
-                })
-            ),
-            "{result:?}"
-        );
+            // Assert
+            assert!(
+                matches!(
+                    result,
+                    Err(DecodeError::Violation {
+                        code: TerminationErrorCode::ProtocolViolation,
+                        ..
+                    })
+                ),
+                "{flags:#x}: {result:?}"
+            );
+        }
     }
 
     #[test]
@@ -1974,7 +1996,7 @@ mod tests {
             group_id,
             object_id,
         };
-        for (group_order, items) in [
+        for (revision, (group_order, items)) in [
             (
                 GroupOrder::Ascending,
                 vec![
@@ -1993,9 +2015,12 @@ mod tests {
                     Fetch::Object(object(7, 5, subgroup(0), b"y")),
                 ],
             ),
-        ] {
+        ]
+        .into_iter()
+        .flat_map(|case| [(Revision::Draft18, case.clone()), (Revision::Draft23, case)])
+        {
             // Arrange
-            let mut encoder = FetchEncoder::new(Revision::Draft18);
+            let mut encoder = FetchEncoder::new(revision);
             let mut stream = encode_fetch_header(6);
             for item in &items {
                 let bytes = match item {
@@ -2005,11 +2030,11 @@ mod tests {
                 };
                 stream.extend_from_slice(&bytes.unwrap());
             }
-            let mut state = FetchState::new(Revision::Draft18);
+            let mut state = FetchState::new(revision);
             state.group_order = group_order;
 
             // Act
-            let decoded: Vec<Fetch> = frames(stream)
+            let decoded: Vec<Fetch> = frames_of(revision, stream)
                 .into_iter()
                 .skip(1)
                 .filter_map(|frame| match frame {
@@ -2018,8 +2043,8 @@ mod tests {
                 })
                 .collect();
 
-            // Assert: §11.4.4.2
-            assert_eq!(decoded, items, "{group_order:?}");
+            // Assert: §11.4.4.2, draft-23 §11.4.2
+            assert_eq!(decoded, items, "{revision:?} {group_order:?}");
         }
     }
 

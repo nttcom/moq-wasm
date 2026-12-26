@@ -207,6 +207,7 @@ mod tests {
 
     use tokio::task::JoinHandle;
 
+    use crate::modules::test_support::subscribe_requested;
     use crate::{
         RequestErrorCode, RequestFailure, Session, SessionEvent, Subscription,
         TerminationErrorCode, TrackEvent, TrackReader, Version,
@@ -2253,6 +2254,32 @@ mod tests {
             };
             assert_eq!(fetch.fetch.range_filters, range_filters);
         }
+    }
+
+    #[tokio::test]
+    async fn request_new_group_waits_for_the_update_credit() {
+        // Arrange: a track with DYNAMIC_GROUPS, and the update credit taken
+        let (client, server) =
+            connected_sessions("subscriber-new-group-credit", Version::Draft23).await;
+        let (request, mut handler) =
+            subscribe_requested(&client, &server, SubscribeOption::default()).await;
+        handler.track_properties.set_dynamic_groups(true);
+        handler.ok(0, ContentExists::False).await.unwrap();
+        let subscription = within(request).await.unwrap().unwrap();
+        let connection = client.subscriber().session.connection();
+        let credit = within(connection.control.admit_update(subscription.request_id()))
+            .await
+            .unwrap();
+        let subscriber = client.subscriber();
+        let mut sending = std::pin::pin!(subscriber.request_new_group(&subscription, None));
+        assert!(futures::poll!(&mut sending).is_pending());
+
+        // Act
+        drop(credit);
+        let sent = within(sending).await;
+
+        // Assert
+        assert!(sent.unwrap());
     }
 
     #[tokio::test]

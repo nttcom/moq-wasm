@@ -854,6 +854,65 @@ mod tests {
     }
 
     #[test]
+    fn only_a_draft23_setup_reads_the_draft23_setup_options() {
+        // Arrange: MAX_FILTER_RANGES (0x06) = 8 and MAX_REQUEST_UPDATES (0x08)
+        // = 2 in a SETUP, whose length is a vi64 on draft-23 and two bytes on
+        // draft-18
+        let options = [0x06, 0x08, 0x02, 0x02];
+
+        for (revision, length, limits) in [
+            (Revision::Draft23, &[0x04][..], (8, 2)),
+            (Revision::Draft18, &[0x00, 0x04][..], (0, 0)),
+        ] {
+            let mut buf = BytesMut::from(&[&[0xAF, 0x00][..], length, &options].concat()[..]);
+            let (message_type, payload) = take_message(revision, &mut buf).unwrap();
+
+            // Act
+            let decoded = decode_message(revision, message_type, payload).unwrap();
+
+            // Assert: draft-18 §10.3 ignores an option it does not define
+            let Message::Setup(setup) = decoded else {
+                panic!("expected SETUP, got {decoded:?}");
+            };
+            assert_eq!(
+                (setup.max_filter_ranges, setup.max_request_updates),
+                limits,
+                "{revision:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn max_control_message_size_is_checked_only_on_draft23() {
+        // Arrange: MAX_CONTROL_MESSAGE_SIZE (0x09) holding 65534 and 65535
+        for (size, revision, accepted) in [
+            ([0xC0, 0xFF, 0xFF], Revision::Draft23, true),
+            ([0xC0, 0xFF, 0xFE], Revision::Draft23, false),
+            ([0xC0, 0xFF, 0xFE], Revision::Draft18, true),
+        ] {
+            let payload = [&[0x09, 0x03][..], &size].concat();
+            // Its length is a vi64 on draft-23 and two bytes on draft-18.
+            let length: &[u8] = match revision {
+                Revision::Draft23 => &[0x05],
+                _ => &[0x00, 0x05],
+            };
+            let framed = [&[0xAF, 0x00][..], length, &payload].concat();
+            let mut buf = BytesMut::from(&framed[..]);
+            let (message_type, payload) = take_message(revision, &mut buf).unwrap();
+
+            // Act
+            let decoded = decode_message(revision, message_type, payload);
+
+            // Assert: draft-23 §9.1.5
+            assert_eq!(
+                decoded.is_ok(),
+                accepted,
+                "{revision:?} {size:?}: {decoded:?}"
+            );
+        }
+    }
+
+    #[test]
     fn an_invalid_or_repeated_range_filter_refuses_the_request() {
         // Arrange: SUBSCRIBE 2 with SUBGROUP_FILTER holding a SetID and no
         // range, a property filter of the odd type 0x07, and the same

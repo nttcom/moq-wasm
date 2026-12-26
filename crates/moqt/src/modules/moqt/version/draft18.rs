@@ -1156,6 +1156,7 @@ mod tests {
                 },
                 version::{CONTROL_MESSAGE_RESPONSE_TIMEOUT, Notification, Version},
             },
+            raw_peer::RawPeer,
             test_support::{
                 DISCONNECT_TIMEOUT, HANDSHAKE_TIMEOUT, StallingSendStream, accept_namespace,
                 accept_publish,
@@ -1166,7 +1167,7 @@ mod tests {
                 holding_close::in_memory_draft18_sessions_holding_accepted_close,
                 in_memory_draft18_sessions, location, mandatory_track_properties, next_datagram,
                 next_event, next_subgroup, notify_datagram, published_track_between,
-                read_fetch_objects, sent_update, spawn_connected_draft18_sessions,
+                read_fetch_objects, sent_update, spawn_connected_draft18_sessions, spawn_server,
                 subscribe_namespace_accepted, subscribe_requested, subscribed_track_reader,
                 subscription, unread_events_at_the_limit, use_up_bidi_streams, within,
             },
@@ -3240,6 +3241,356 @@ mod tests {
         );
     }
 
+    /// Request ID 0, Full Track Name ("ns", "track").
+    const RAW_TRACK: &[u8] = b"\x00\x01\x02ns\x05track";
+
+    async fn draft23_raw_peer(name: &str) -> (RawPeer, crate::Session) {
+        let (port, session) = spawn_server(name, Version::Draft23);
+        let peer = RawPeer::connect(port, Version::Draft23, None).await;
+        (peer, session.await.unwrap())
+    }
+
+    /// A REQUEST_UPDATE of Request ID `request_id` with a relative start group
+    /// (LOCATION_FILTER Relative Start 2), which is refused.
+    fn refused_update_payload(request_id: u8) -> [u8; 5] {
+        [request_id, 0x01, 0x21, 0x01, 0x02]
+    }
+
+    /// PUBLISH_STATE_NOTIFY with PAUSED=1.
+    const STATE_NOTIFY: (u64, &[u8]) = (0x22, &[0x01, 0x11, 0x01]);
+    const RAW_REQUEST_ERROR: u64 = 0x5;
+    const RAW_REQUEST_OK: u64 = 0x7;
+    const RAW_PUBLISH_DONE: u64 = 0xB;
+
+    #[tokio::test]
+    async fn a_refused_draft23_update_of_a_subscribe_is_answered_and_ends_it() {
+        // Arrange
+        let (peer, session) = draft23_raw_peer("draft23-subscribe-refused-update").await;
+        let mut request = peer.request(0x3, &[RAW_TRACK, &[0x00]].concat()).await;
+        let SessionEvent::Subscribe(handler) = next_event(&session).await else {
+            panic!("expected SUBSCRIBE");
+        };
+        handler.ok(0, ContentExists::False).await.unwrap();
+        request.response().await;
+
+        // Act
+        request.send(0x2, &refused_update_payload(2)).await;
+        let types = request
+            .rest()
+            .await
+            .into_iter()
+            .map(|(kind, _)| kind)
+            .collect::<Vec<_>>();
+
+        // Assert: draft-23 §9.5
+        assert_eq!(types, [RAW_REQUEST_ERROR, RAW_PUBLISH_DONE]);
+    }
+
+    #[tokio::test]
+    async fn a_refused_draft23_update_of_a_publish_is_answered_on_its_stream() {
+        // Arrange: the publisher sent the PUBLISH, the peer is its subscriber
+        let (peer, session) = draft23_raw_peer("draft23-publish-refused-update").await;
+        let publisher = session.publisher();
+        let publishing = tokio::spawn(async move {
+            publisher
+                .publish(
+                    TrackNamespace::from(["ns"]),
+                    "track".into(),
+                    PublishOption::default(),
+                )
+                .await
+        });
+        let mut request = peer.accept_request().await;
+        request.response().await;
+        request.send(RAW_REQUEST_OK, &[0x00]).await;
+        let _published = within(publishing).await.unwrap().unwrap();
+
+        // Act
+        request.send(0x2, &refused_update_payload(0)).await;
+        let (kind, _) = request.response().await;
+
+        // Assert
+        assert_eq!(kind, RAW_REQUEST_ERROR);
+    }
+
+    #[tokio::test]
+    async fn an_update_from_the_publisher_of_a_subscribe_that_cannot_be_accepted_closes_the_session()
+     {
+        // Arrange
+        let (peer, session) = draft23_raw_peer("draft23-publisher-refused-update").await;
+        let mut subscriber = session.subscriber();
+        let subscribing = tokio::spawn(async move {
+            subscriber
+                .subscribe(
+                    TrackNamespace::from(["ns"]),
+                    "track".into(),
+                    SubscribeOption::default(),
+                )
+                .await
+        });
+        let mut request = peer.accept_request().await;
+        request.response().await;
+        // Track Alias 1, no parameters
+        request.send(0x4, &[0x01, 0x00]).await;
+        let _subscription = within(subscribing).await.unwrap().unwrap();
+
+        // Act: an even Request ID is the peer's, as a client
+        request.send(0x2, &refused_update_payload(0)).await;
+
+        // Assert: UNEXPECTED_MESSAGE
+        assert_eq!(peer.closed_code().await, Some(0x303));
+    }
+
+    #[tokio::test]
+    async fn publish_state_notify_from_the_publisher_keeps_its_subscription() {
+        for publishes in [false, true] {
+            // Arrange: the peer publishes by answering a SUBSCRIBE, or by PUBLISH
+            let (peer, session) = draft23_raw_peer("draft23-state-notify").await;
+            let mut request = if publishes {
+                // Track Alias 1, no parameters
+                let request = peer
+                    .request(0x1D, &[RAW_TRACK, &[0x01, 0x00]].concat())
+                    .await;
+                let SessionEvent::Publish(handler) = next_event(&session).await else {
+                    panic!("expected PUBLISH");
+                };
+                handler
+                    .ok(128, FilterType::LargestObject, true)
+                    .await
+                    .unwrap();
+                request
+            } else {
+                let mut subscriber = session.subscriber();
+                let subscribing = tokio::spawn(async move {
+                    subscriber
+                        .subscribe(
+                            TrackNamespace::from(["ns"]),
+                            "track".into(),
+                            SubscribeOption::default(),
+                        )
+                        .await
+                });
+                let mut request = peer.accept_request().await;
+                request.response().await;
+                request.send(0x4, &[0x01, 0x00]).await;
+                within(subscribing).await.unwrap().unwrap();
+                request
+            };
+
+            // Act: PUBLISH_DONE TRACK_ENDED, no streams, follows it
+            request.send(STATE_NOTIFY.0, STATE_NOTIFY.1).await;
+            request.send(RAW_PUBLISH_DONE, &[0x02, 0x00, 0x00]).await;
+            let event = next_event(&session).await;
+
+            // Assert
+            assert!(
+                matches!(event, SessionEvent::PublishDone(_)),
+                "publishes {publishes}: {event:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn publish_state_notify_from_a_subscriber_closes_the_session() {
+        for publishes in [false, true] {
+            // Arrange: the peer subscribes by SUBSCRIBE, or by answering a PUBLISH
+            let (peer, session) = draft23_raw_peer("draft23-state-notify-subscriber").await;
+            let mut request = if publishes {
+                let publisher = session.publisher();
+                let publishing = tokio::spawn(async move {
+                    publisher
+                        .publish(
+                            TrackNamespace::from(["ns"]),
+                            "track".into(),
+                            PublishOption::default(),
+                        )
+                        .await
+                });
+                let mut request = peer.accept_request().await;
+                request.response().await;
+                request.send(RAW_REQUEST_OK, &[0x00]).await;
+                within(publishing).await.unwrap().unwrap();
+                request
+            } else {
+                let request = peer.request(0x3, &[RAW_TRACK, &[0x00]].concat()).await;
+                let SessionEvent::Subscribe(_handler) = next_event(&session).await else {
+                    panic!("expected SUBSCRIBE");
+                };
+                request
+            };
+
+            // Act
+            request.send(STATE_NOTIFY.0, STATE_NOTIFY.1).await;
+
+            // Assert: ROLE_VIOLATION
+            assert_eq!(
+                peer.closed_code().await,
+                Some(0x304),
+                "publishes {publishes}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn publish_state_notify_on_a_namespace_subscription_closes_the_session() {
+        // Arrange
+        let (peer, session) = draft23_raw_peer("draft23-state-notify-namespace").await;
+        let subscriber = session.subscriber();
+        let _subscribing = tokio::spawn(async move {
+            subscriber
+                .subscribe_namespace(TrackNamespace::from(["ns"]), NamespaceInterest::Namespaces)
+                .await
+        });
+        let mut request = peer.accept_request().await;
+        request.response().await;
+        request.send(RAW_REQUEST_OK, &[0x00]).await;
+
+        // Act
+        request.send(STATE_NOTIFY.0, STATE_NOTIFY.1).await;
+
+        // Assert: UNEXPECTED_MESSAGE
+        assert_eq!(peer.closed_code().await, Some(0x303));
+    }
+
+    #[tokio::test]
+    async fn a_draft23_publish_with_a_mandatory_property_names_it_in_its_refusal() {
+        // Arrange: PUBLISH with Track Alias 1, no parameters, property 0x4000
+        let (peer, _session) = draft23_raw_peer("draft23-mandatory-property").await;
+        let mut payload = BytesMut::from(&[RAW_TRACK, &[0x01, 0x00]].concat()[..]);
+        codec::put_key_value_pairs(
+            &mut payload,
+            &mandatory_track_properties()
+                .iter()
+                .cloned()
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        let mut request = peer.request(0x1D, &payload).await;
+
+        // Act
+        let (kind, error) = request.response().await;
+
+        // Assert: draft-23 §9.4, the UNSUPPORTED_PROPERTY detail (0x02)
+        let mut detail = BytesMut::new();
+        codec::put_vi64(&mut detail, 0x02);
+        codec::put_vi64(&mut detail, 0x4000);
+        assert_eq!(kind, RAW_REQUEST_ERROR);
+        assert!(error.ends_with(&detail), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn a_redirect_sent_to_a_draft23_server_closes_with_the_code_its_rule_names() {
+        for (redirect, code) in [
+            // Only the client may name a Connect URI: ROLE_VIOLATION
+            (
+                Redirect {
+                    connect_uri: "moqt://elsewhere".to_string(),
+                    ..Redirect::default()
+                },
+                0x304,
+            ),
+            // A namespace request names no track: INVALID_FIELD
+            (
+                Redirect {
+                    track_name: TrackName::from("track"),
+                    ..Redirect::default()
+                },
+                0x301,
+            ),
+        ] {
+            // Arrange: the server requests, the client redirects
+            let (client, server) = draft23_sessions("draft23-redirect-to-server").await;
+            let (_request, handlers) =
+                namespace_requests(&server, &client, NamespaceInterest::Namespaces, 1).await;
+
+            // Act
+            incoming_stream(&client, handlers[0].request_id())
+                .sender
+                .send(&messages::encode_redirect(Revision::Draft23, &redirect, "").unwrap())
+                .await
+                .unwrap();
+
+            // Assert: §9.4.2.1
+            assert_eq!(
+                close_code(&client, DISCONNECT_TIMEOUT).await,
+                Some(Some(code)),
+                "{redirect:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_draft23_fetch_ok_names_the_largest_object_only_within_the_requested_range() {
+        // A FETCH of Groups 0 and 1, answered with the track's Largest Object
+        // past the range, within it, and unknown with the whole range served
+        for (largest, end, named) in [
+            (Some(location(2, 0)), location(1, 0), None),
+            (Some(location(0, 4)), location(0, 5), Some(location(0, 4))),
+            (None, location(1, 0), None),
+        ] {
+            // Arrange
+            let (client, server) = draft23_sessions("draft23-fetch-largest").await;
+            let (_sender, mut receiver) =
+                raw_draft23_request(&client, |id| RawRequest::Fetch.encode(id)).await;
+            let SessionEvent::Fetch(mut handler) = next_event(&server).await else {
+                panic!("expected FETCH");
+            };
+            handler.largest_object = largest;
+
+            // Act
+            handler.ok(false, end).await.unwrap();
+            let response = within(receiver.receive()).await;
+
+            // Assert: draft-23 §3.2
+            let Ok(Some(messages::Message::RequestOk(ok))) = response else {
+                panic!("expected REQUEST_OK, got {response:?}");
+            };
+            assert_eq!(ok.largest_object(), named, "{largest:?} {end:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_finished_subscribe_waiting_behind_another_is_refused_on_draft23_only() {
+        for (revision, refused) in [(Revision::Draft23, true), (Revision::Draft18, false)] {
+            // Arrange: a SUBSCRIBE of the track is unanswered
+            let (client, server) =
+                connected_sessions_over("waiting-subscribe-fin", revision.version(), "moqt").await;
+            let connection = client.publisher().session.connection();
+            let mut requests = Vec::new();
+            let mut unanswered = None;
+            for _ in 0..2 {
+                let (send_stream, receive_stream) = connection.transport.open_bi().await.unwrap();
+                let sender = StreamSender::new(send_stream);
+                let request = raw_track_request(connection.control.take_request_id().await);
+                sender
+                    .send(&messages::encode_subscribe(revision, &request).unwrap())
+                    .await
+                    .unwrap();
+                requests.push((
+                    sender,
+                    MessageReceiver::new(receive_stream, MessageDecoder(revision)),
+                ));
+                if requests.len() == 1 {
+                    unanswered = Some(next_event(&server).await);
+                }
+            }
+            assert!(matches!(unanswered, Some(SessionEvent::Subscribe(_))));
+            let (second, mut second_receiver) = requests.pop().unwrap();
+
+            // Act: the second finishes while it waits for the first
+            second.close().await.unwrap();
+            let response = within(second_receiver.receive()).await;
+
+            // Assert: draft-23 §6.4.2.2 the FIN cancels nothing, so it is
+            // answered as a duplicate; draft-18 §3.3.2 it cancels the request
+            assert_eq!(
+                matches!(response, Ok(Some(messages::Message::RequestError(_)))),
+                refused,
+                "{revision:?}: {response:?}"
+            );
+        }
+    }
+
     struct LoggedMessage {
         message: &'static str,
         seen: Arc<tokio::sync::Notify>,
@@ -4960,6 +5311,41 @@ mod tests {
         assert!(subscribed.unwrap().unwrap().is_err());
     }
 
+    #[tokio::test]
+    async fn a_draft18_fetch_answered_by_request_ok_closes_the_session() {
+        // Arrange
+        let (client, server) =
+            spawn_connected_draft18_sessions("draft18-fetch-request-ok", "moqt").await;
+        let mut subscriber = client.subscriber();
+        let _request = tokio::spawn(async move {
+            subscriber
+                .fetch(
+                    TrackNamespace::from(["ns"]),
+                    "track".into(),
+                    location(0, 0),
+                    location(1, 0),
+                    FetchOption::default(),
+                )
+                .await
+        });
+        let SessionEvent::Fetch(handler) = next_event(&server).await else {
+            panic!("expected FETCH");
+        };
+
+        // Act: draft-18 answers a FETCH with FETCH_OK (§10.13)
+        incoming_stream(&server, handler.request_id)
+            .sender
+            .send(&messages::encode_empty_request_ok(Revision::Draft18).unwrap())
+            .await
+            .unwrap();
+
+        // Assert: PROTOCOL_VIOLATION
+        assert_eq!(
+            close_code(&server, DISCONNECT_TIMEOUT).await,
+            Some(Some(0x3))
+        );
+    }
+
     async fn subscribe_ended_unanswered(
         name: &str,
         end: impl AsyncFnOnce(&StreamSender),
@@ -5105,6 +5491,26 @@ mod tests {
             },
         )
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_draft18_goaway_from_the_sender_of_a_request_keeps_the_session() {
+        // Arrange
+        let (client, server) =
+            spawn_connected_draft18_sessions("draft18-requester-goaway", "moqt").await;
+        let (sender, mut receiver) = raw_subscription(&client, &server).await;
+
+        // Act: an update follows it on the same stream
+        sender.send(&request_go_away("")).await.unwrap();
+        let handler = requested_update(&client, &server, &sender).await;
+        handler.ok(None);
+        let response = within(receiver.receive()).await;
+
+        // Assert
+        assert!(
+            matches!(response, Ok(Some(messages::Message::RequestOk(_)))),
+            "{response:?}"
+        );
     }
 
     #[tokio::test]

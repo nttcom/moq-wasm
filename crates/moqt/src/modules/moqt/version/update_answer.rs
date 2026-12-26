@@ -164,6 +164,21 @@ mod tests {
         assert!(within(answer.wait()).await.is_err());
     }
 
+    #[tokio::test]
+    async fn an_update_is_admitted_while_fewer_than_the_limit_are_unanswered() {
+        // Arrange
+        let waiters = Arc::new(UpdateWaiters::default());
+
+        // Act
+        let admitted = within(waiters.admit(1)).await;
+        drop(admitted.unwrap());
+        let _unanswered = waiters.enqueue();
+        let next = std::pin::pin!(waiters.admit(1));
+
+        // Assert: draft-23 §9.1.5
+        assert!(futures::poll!(next).is_pending());
+    }
+
     mod properties {
         use std::{collections::VecDeque, sync::Arc};
 

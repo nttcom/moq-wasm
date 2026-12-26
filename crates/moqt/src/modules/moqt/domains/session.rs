@@ -478,24 +478,33 @@ mod tests {
     #[tokio::test]
     async fn second_go_away_is_a_protocol_violation() {
         for version in DRAFTS {
-            // Arrange
-            let (client, server) = connected_sessions("session-go-away-twice", version).await;
-            server.go_away(String::new()).await.unwrap();
-            assert!(matches!(next_event(&client).await, SessionEvent::GoAway(_)));
+            for from_client in [false, true] {
+                // Arrange
+                let (client, server) = connected_sessions("session-go-away-twice", version).await;
+                let (sender, receiver) = match from_client {
+                    true => (client, server),
+                    false => (server, client),
+                };
+                sender.go_away(String::new()).await.unwrap();
+                assert!(matches!(
+                    next_event(&receiver).await,
+                    SessionEvent::GoAway(_)
+                ));
 
-            // Act
-            server.go_away(String::new()).await.unwrap();
+                // Act
+                sender.go_away(String::new()).await.unwrap();
 
-            // Assert: the client closes the session
-            let close = tokio::time::timeout(DISCONNECT_TIMEOUT, server.closed())
-                .await
-                .unwrap();
-            let code = match version {
-                Version::Draft14 | Version::Draft18 => 0x3,
-                Version::Draft23 => 0x303,
-            };
-            assert_eq!(close.code, Some(code), "{version:?}");
-            assert_eq!(close.reason, "received a second GOAWAY");
+                // Assert: the receiver closes the session
+                let close = tokio::time::timeout(DISCONNECT_TIMEOUT, sender.closed())
+                    .await
+                    .unwrap();
+                let code = match version {
+                    Version::Draft14 | Version::Draft18 => 0x3,
+                    Version::Draft23 => 0x303,
+                };
+                assert_eq!(close.code, Some(code), "{version:?} {from_client}");
+                assert_eq!(close.reason, "received a second GOAWAY");
+            }
         }
     }
 

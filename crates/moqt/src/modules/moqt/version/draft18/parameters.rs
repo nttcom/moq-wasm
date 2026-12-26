@@ -578,8 +578,9 @@ mod tests {
     use proptest::prelude::*;
 
     use super::{
-        AUTHORIZATION_TOKEN, FORWARD, GROUP_ORDER, Parameter, SUBSCRIPTION_FILTER, TRACE_CONTEXT,
-        decode_token, encode_token, get_parameters, put_parameters,
+        AUTHORIZATION_TOKEN, FORWARD, GROUP_ORDER, LocationFilter, Parameter, SUBSCRIBER_PRIORITY,
+        SUBSCRIPTION_FILTER, TRACE_CONTEXT, decode_token, encode_token, get_parameters,
+        put_parameters,
     };
     use crate::modules::moqt::{
         control_plane::{
@@ -601,6 +602,49 @@ mod tests {
         put_parameters(Revision::Draft18, &mut buf, parameters).unwrap();
         let allowed: Vec<u64> = parameters.iter().map(Parameter::kind).collect();
         get_parameters(Revision::Draft18, &mut buf.freeze(), &allowed).unwrap()
+    }
+
+    #[test]
+    fn the_draft23_only_parameter_values_round_trip() {
+        // Arrange
+        let parameters = vec![
+            Parameter::LocationFilter(LocationFilter::None),
+            Parameter::IncludeProperties(true),
+        ];
+        let allowed: Vec<u64> = parameters.iter().map(Parameter::kind).collect();
+        let mut buf = BytesMut::new();
+        put_parameters(Revision::Draft23, &mut buf, &parameters).unwrap();
+
+        // Act
+        let mut decoded = get_parameters(Revision::Draft23, &mut buf.freeze(), &allowed).unwrap();
+
+        // Assert
+        decoded.sort_by_key(Parameter::kind);
+        let mut expected = parameters;
+        expected.sort_by_key(Parameter::kind);
+        assert_eq!(decoded, expected);
+    }
+
+    #[test]
+    fn a_repeated_parameter_is_refused_on_both_revisions() {
+        // Arrange: SUBSCRIBER_PRIORITY (0x20) twice
+        let repeated = [0x02, 0x20, 0x07, 0x00, 0x07];
+
+        for revision in [Revision::Draft18, Revision::Draft23] {
+            // Act
+            let decoded = get_parameters(
+                revision,
+                &mut Bytes::copy_from_slice(&repeated),
+                &[SUBSCRIBER_PRIORITY],
+            );
+
+            // Assert: draft-23 §9.19 repeats only tokens and Range Filters
+            assert_eq!(
+                violation(decoded),
+                TerminationErrorCode::ProtocolViolation,
+                "{revision:?}"
+            );
+        }
     }
 
     #[test]
