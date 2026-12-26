@@ -32,7 +32,9 @@ use crate::{
             },
             version::{ControlChannel, OutgoingRequest, PendingResponse, RequestIdReservation},
         },
-        transport::transport_connection::{BoxedConnection, BoxedReceiveStream, BoxedSendStream},
+        transport::transport_connection::{
+            BoxedConnection, BoxedReceiveStream, BoxedSendStream, TransportClose,
+        },
     },
 };
 
@@ -702,8 +704,13 @@ impl Connection {
     }
 
     pub(crate) async fn session_closed(&self) -> RequestFailure {
-        let close = executor::timeout(TRANSPORT_CLOSE_WAIT, self.transport.closed()).await;
-        RequestFailure::SessionClosed(close.ok())
+        RequestFailure::SessionClosed(self.closed_within(TRANSPORT_CLOSE_WAIT).await)
+    }
+
+    /// How the transport closed, if it tells within `wait`. One poll cannot
+    /// say: a browser's `closed` is never ready on its first.
+    pub(crate) async fn closed_within(&self, wait: Duration) -> Option<TransportClose> {
+        executor::timeout(wait, self.transport.closed()).await.ok()
     }
 }
 
