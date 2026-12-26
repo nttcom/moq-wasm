@@ -25,9 +25,7 @@ pub(crate) mod setup_uri;
 pub(crate) mod track_subscriptions;
 mod update_answer;
 
-#[cfg(test)]
-pub(crate) use update_answer::UpdateWaiters;
-pub(crate) use update_answer::{UpdateAnswer, UpdateFailure};
+pub(crate) use update_answer::UpdateAnswer;
 
 use std::{
     sync::{Arc, Weak, atomic::Ordering},

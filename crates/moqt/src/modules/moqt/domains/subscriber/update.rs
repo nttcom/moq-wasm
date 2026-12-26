@@ -11,7 +11,7 @@ use crate::{
             connection::{Connection, LogicalId},
             session_context::SessionContext,
         },
-        version::{UpdateAnswer, UpdateFailure},
+        version::UpdateAnswer,
     },
     object::Location,
     subscribe::FilterType,
@@ -31,7 +31,7 @@ impl Subscriber {
         option: SubscribeUpdateOption,
         mut recorded: tokio::sync::MutexGuard<'_, Option<SubscribeUpdateOption>>,
         start_on: impl Fn(&Connection) -> Location,
-    ) -> anyhow::Result<SentUpdates> {
+    ) -> anyhow::Result<SentUpdate> {
         #[cfg(test)]
         self.session
             .update_steps
@@ -76,8 +76,9 @@ impl Subscriber {
                 .before(UpdateStep::Acquired { connections: mask })
                 .await;
         }
-        let mut answers = Vec::new();
-        for (index, (connection, subscription_request_id)) in connections.into_iter().enumerate() {
+        let logical_id = LogicalId::new(subscription.request_id());
+        let mut sent_update = SentUpdate::new(self.session.clone(), logical_id);
+        for (connection, subscription_request_id) in connections {
             #[cfg(test)]
             self.session
                 .update_steps
@@ -105,21 +106,9 @@ impl Subscriber {
                         .await?,
                 )
             };
-            match sent.await {
-                Ok(answer) => answers.push((connection.generation, answer)),
-                // A previous connection the move is closing; only the current
-                // one, written first, decides.
-                Err(error) if index > 0 => {
-                    tracing::debug!(%error, "the previous connection took no update");
-                }
-                Err(error) => return Err(error),
-            }
+            sent_update.written(connection.generation, sent.await)?;
         }
-        Ok(SentUpdates {
-            session: self.session.clone(),
-            logical_id: LogicalId::new(subscription.request_id()),
-            answers,
-        })
+        Ok(sent_update)
     }
 
     /// Asks the Original Publisher to start a new group, with a REQUEST_UPDATE
@@ -235,7 +224,7 @@ impl Subscriber {
         &self,
         subscription: &Subscription,
         patch: impl FnOnce(SubscribeUpdateOption) -> SubscribeUpdateOption,
-    ) -> anyhow::Result<SentUpdates> {
+    ) -> anyhow::Result<SentUpdate> {
         let last_update = subscription.last_update().clone();
         let recorded = last_update.lock().await;
         let option = patch(repeated_update(subscription, &recorded));
@@ -249,49 +238,60 @@ impl Subscriber {
     }
 }
 
-/// One update as written to the connections of its subscription, the current
-/// one first.
-struct SentUpdates {
+/// One update as written to the connections of its subscription. The first
+/// write, to the current connection, alone decides it.
+struct SentUpdate {
     session: Arc<SessionContext>,
     logical_id: LogicalId,
-    /// Each answer with its connection's generation. Not the connection, which
-    /// would then outlive the move that closes it, and the answer with it.
-    answers: Vec<(u64, UpdateAnswer)>,
+    /// The generation of that connection and its answer. Not the connection,
+    /// which would then outlive the move that closes it, and the answer with it.
+    current: Option<(u64, UpdateAnswer)>,
 }
 
-impl SentUpdates {
-    /// The largest of the Largest Objects the answers told. After a move only
-    /// the current connection's answer decides: the move sent the update there,
-    /// and closes the previous connection whether or not that one has answered.
-    async fn wait(self) -> anyhow::Result<Option<Location>> {
-        let (generations, answers): (Vec<_>, Vec<_>) = self.answers.into_iter().unzip();
-        largest_told(answers, |index| {
-            let current = self.session.connection();
-            current.generation > generations[index]
-                && current.wire_request_id(self.logical_id).is_some()
-        })
-        .await
-    }
-}
-
-/// `moved_off` says whether the session has since moved off the connection of
-/// `answers[index]`, to one that took the subscription over with this update.
-async fn largest_told(
-    answers: Vec<UpdateAnswer>,
-    moved_off: impl Fn(usize) -> bool,
-) -> anyhow::Result<Option<Location>> {
-    let mut largest = None;
-    for (index, answer) in answers.into_iter().enumerate() {
-        match answer.wait().await {
-            Ok(told) => largest = largest.max(told),
-            // A previous connection.
-            Err(_) if index > 0 => {}
-            // Cut off by the move, not refused.
-            Err(UpdateFailure::Ended) if moved_off(index) => {}
-            Err(error) => return Err(error.into()),
+impl SentUpdate {
+    fn new(session: Arc<SessionContext>, logical_id: LogicalId) -> Self {
+        Self {
+            session,
+            logical_id,
+            current: None,
         }
     }
-    Ok(largest)
+
+    /// Takes what writing to the next connection gave. After the first one,
+    /// those are previous connections the move closes, which nothing waits for.
+    fn written(
+        &mut self,
+        generation: u64,
+        sent: anyhow::Result<UpdateAnswer>,
+    ) -> anyhow::Result<()> {
+        match sent {
+            Ok(answer) if self.current.is_none() => self.current = Some((generation, answer)),
+            Ok(_) => {}
+            Err(error) if self.current.is_some() => {
+                tracing::debug!(%error, "the previous connection took no update");
+            }
+            Err(error) => return Err(error),
+        }
+        Ok(())
+    }
+
+    /// The Largest Object the answer told. An update whose answer fails once
+    /// the session moved to a connection that took the subscription over
+    /// succeeds: the move sent it there.
+    async fn wait(self) -> anyhow::Result<Option<Location>> {
+        let Some((generation, answer)) = self.current else {
+            return Ok(None);
+        };
+        let error = match answer.wait().await {
+            Ok(largest) => return Ok(largest),
+            Err(error) => error,
+        };
+        let current = self.session.connection();
+        if current.generation > generation && current.wire_request_id(self.logical_id).is_some() {
+            return Ok(None);
+        }
+        Err(error)
+    }
 }
 
 fn repeated_update(
@@ -308,78 +308,5 @@ fn repeated_update(
         end_group: filter_type.update_end_group(),
         subscriber_priority: subscription.subscriber_priority(),
         forward: subscription.forward(),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use super::largest_told;
-    use crate::{
-        modules::moqt::{
-            control_plane::error_codes::RequestErrorCode,
-            version::{UpdateAnswer, UpdateWaiters},
-        },
-        object::Location,
-    };
-
-    /// An answer that came as REQUEST_OK with a Largest Group or as
-    /// REQUEST_ERROR, or that was cut off (`None`).
-    fn answer(outcome: Option<Result<u64, ()>>) -> UpdateAnswer {
-        let waiters = Arc::new(UpdateWaiters::default());
-        let answer = waiters.enqueue().written();
-        if let Some(outcome) = outcome {
-            waiters.answer_front(match outcome {
-                Ok(group_id) => Ok(Some(Location {
-                    group_id,
-                    object_id: 0,
-                })),
-                Err(()) => Err((RequestErrorCode::InternalError, "refused".to_string())),
-            });
-        }
-        answer
-    }
-
-    const ACCEPTED: Option<Result<u64, ()>> = Some(Ok(1));
-    const REFUSED: Option<Result<u64, ()>> = Some(Err(()));
-    const CUT_OFF: Option<Result<u64, ()>> = None;
-
-    #[tokio::test]
-    async fn only_the_current_connection_decides_whether_an_update_failed() {
-        // Arrange: the answers, the current connection's first, whether the
-        // session has moved off a connection since, and whether it succeeds
-        let cases: [(&[_], bool, bool); 8] = [
-            (&[ACCEPTED, REFUSED], false, true),
-            (&[ACCEPTED, CUT_OFF], false, true),
-            (&[REFUSED, ACCEPTED], false, false),
-            (&[CUT_OFF, ACCEPTED], false, false),
-            (&[REFUSED], false, false),
-            (&[CUT_OFF], false, false),
-            (&[CUT_OFF], true, true),
-            // Refused before the move.
-            (&[REFUSED], true, false),
-        ];
-        for (outcomes, moved_off, succeeds) in cases {
-            let answers = outcomes.iter().copied().map(answer).collect();
-
-            // Act
-            let told = largest_told(answers, |_| moved_off).await;
-
-            // Assert
-            assert_eq!(told.is_ok(), succeeds, "{outcomes:?}, moved: {moved_off}");
-        }
-    }
-
-    #[tokio::test]
-    async fn an_update_tells_the_largest_object_of_the_answers_that_came() {
-        // Arrange
-        let answers = vec![answer(Some(Ok(2))), answer(Some(Ok(5))), answer(CUT_OFF)];
-
-        // Act
-        let told = largest_told(answers, |_| false).await.unwrap();
-
-        // Assert
-        assert_eq!(told.map(|location| location.group_id), Some(5));
     }
 }
