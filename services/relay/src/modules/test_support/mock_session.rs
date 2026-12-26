@@ -80,6 +80,7 @@ pub(crate) struct RecordedControlMessages {
     pub(crate) fetch_cancelled_request_ids: Arc<Mutex<Vec<u64>>>,
     fetch_fill_timeouts: Arc<Mutex<Vec<Option<std::time::Duration>>>>,
     fetch_senders_opened: Arc<Mutex<Vec<u64>>>,
+    fetch_sender_gate: Arc<Mutex<Option<Arc<tokio::sync::Notify>>>>,
     new_group_requests: Arc<std::sync::Mutex<Vec<u64>>>,
     subscribed_track_names: Arc<Mutex<Vec<String>>>,
     closes: Arc<Mutex<Vec<(TerminationErrorCode, String)>>>,
@@ -109,6 +110,7 @@ impl Default for RecordedControlMessages {
             fetch_cancelled_request_ids: Arc::default(),
             fetch_fill_timeouts: Arc::default(),
             fetch_senders_opened: Arc::default(),
+            fetch_sender_gate: Arc::default(),
             subscribed_track_names: Arc::default(),
             closes: Arc::default(),
             go_aways: Arc::default(),
@@ -152,6 +154,14 @@ impl RecordedControlMessages {
     pub(crate) fn hold_unsubscribes(&self) -> Arc<tokio::sync::Notify> {
         let gate = Arc::new(tokio::sync::Notify::new());
         *self.unsubscribe_gate.lock().unwrap() = Some(gate.clone());
+        gate
+    }
+
+    /// Makes every later fetch sender wait, as one without stream credit does.
+    /// The gate, the mock and each waiting call hold the returned value.
+    pub(crate) fn hold_fetch_senders(&self) -> Arc<tokio::sync::Notify> {
+        let gate = Arc::new(tokio::sync::Notify::new());
+        *self.fetch_sender_gate.lock().unwrap() = Some(gate.clone());
         gate
     }
 
@@ -832,6 +842,10 @@ impl Publisher for MockUpstreamPublisher {
             .lock()
             .unwrap()
             .push(request_id);
+        let gate = self.recorded.fetch_sender_gate.lock().unwrap().clone();
+        if let Some(gate) = gate {
+            gate.notified().await;
+        }
         let (sender, _sent) = crate::modules::test_support::relay_harness::MockFetchSender::new(
             crate::modules::test_support::relay_harness::UnknownRangeDraft::Draft18,
         );

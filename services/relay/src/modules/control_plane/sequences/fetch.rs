@@ -9,6 +9,7 @@ use moqt::fetch::{
     FetchParams, JoinPoint, JoinedSubscription, JoiningFetchError, JoiningFetchRefusal,
     JoiningStart, resolve_joining_fetch,
 };
+use tracing::Instrument;
 
 use crate::modules::{
     control_plane::{
@@ -342,6 +343,21 @@ impl Fetch {
             Err(err) => {
                 let reason = err.reason().to_string();
                 match err.code() {
+                    // A fill is refused on its data stream, and opening that
+                    // waits for stream credit: not on the session worker.
+                    Some(code) if handler.fill_of().is_some() => {
+                        let running_fetch =
+                            running_fetches.register_fill(request_id, handler.fill_of());
+                        tokio::spawn(
+                            async move {
+                                tokio::select! {
+                                    _ = running_fetch.cancellation().cancelled_owned() => {}
+                                    _ = handler.error(code, reason) => {}
+                                }
+                            }
+                            .in_current_span(),
+                        );
+                    }
                     Some(code) => {
                         let _ = handler.error(code, reason).await;
                     }
