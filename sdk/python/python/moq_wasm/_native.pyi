@@ -4,8 +4,10 @@ Awaitable methods return `asyncio.Future` (use `await` or `asyncio.ensure_future
 """
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from typing import Literal
+
+from moq_wasm._range_filter import RangeFilter
 
 def connect(
     url: str,
@@ -102,6 +104,7 @@ class Session:
         rendezvous_timeout: float | None = None,
         group_order: Literal["ascending", "descending"] = "ascending",
         keys: KeyRing | None = None,
+        range_filters: Sequence[RangeFilter] = (),
     ) -> asyncio.Future[Subscription]:
         """Send `SUBSCRIBE` (`largest_object`: after largest object; `next_group_start`: next group).
 
@@ -112,7 +115,9 @@ class Session:
           capped by the relay) before rejecting it with `RequestErrorCode.TIMEOUT`. `None`, or on draft-14, rejects a track
           without a publisher at once with `TRACK_DOES_NOT_EXIST`.
 
-        Raises `ValueError` for unknown `filter` or `group_order`.
+        - `range_filters`: the relay sends only the objects that pass them (`moq_wasm.RangeFilter`, draft-23).
+
+        Raises `ValueError` for unknown `filter` or `group_order` and for invalid `range_filters`.
         """
     def subscribe_group_start(
         self,
@@ -125,12 +130,14 @@ class Session:
         rendezvous_timeout: float | None = None,
         group_order: Literal["ascending", "descending"] = "ascending",
         keys: KeyRing | None = None,
+        range_filters: Sequence[RangeFilter] = (),
     ) -> asyncio.Future[Subscription]:
         """Subscribe from group start: joins the current group via joining `FETCH`, or sends `NEW_GROUP_REQUEST`
         when a dynamic-group track's largest object ID is >= `new_group_after`. Options match `subscribe`.
         """
     def fetch(
-        self, namespace: list[str], name: str, start: Location, end: Location, *, keys: KeyRing | None = None
+        self, namespace: list[str], name: str, start: Location, end: Location, *, keys: KeyRing | None = None,
+        range_filters: Sequence[RangeFilter] = ()
     ) -> asyncio.Future[Fetch]:
         """Standalone `FETCH` from `start` to `end` (`end.object_id` is exclusive; `0` means the whole group).
 
@@ -148,6 +155,7 @@ class Session:
         rendezvous_timeout: float | None = None,
         group_order: Literal["ascending", "descending"] = "ascending",
         keys: KeyRing | None = None,
+        range_filters: Sequence[RangeFilter] = (),
     ) -> asyncio.Future[Subscription]:
         """Deliver the relay's current group via joining `FETCH`, then continue live. Options match `subscribe`."""
     def announce(self, namespace: list[str]) -> asyncio.Future[None]: ...
@@ -279,6 +287,10 @@ class Subscription(AsyncIterator[Object]):
         """Send `SUBSCRIBE_UPDATE` for Subscriber Priority (same completion/error semantics as `set_forward`)."""
     def request_new_group(self, largest_group: int | None = None) -> asyncio.Future[bool]:
         """Send `NEW_GROUP_REQUEST` for `largest_group + 1` (or `0` when `None`); `largest_group` is the largest group already seen. Returns `False` without sending for non-dynamic tracks."""
+    def update_range_filters(self, range_filters: Sequence[RangeFilter]) -> asyncio.Future[None]:
+        """Replace the Range Filters with the whole list to be in force (`REQUEST_UPDATE`): a kind of filter
+        missing from it is removed, and an empty list removes every filter. Raises `RequestError` with
+        `RequestErrorCode.NOT_SUPPORTED`, also for an empty list, when the session allows no filters."""
     def end_before_group(self, group_id: int) -> asyncio.Future[None]:
         """Send `SUBSCRIBE_UPDATE` ending the subscription before `group_id`; the publisher sends `PUBLISH_DONE` after earlier groups finish."""
     def close(self) -> asyncio.Future[None]:

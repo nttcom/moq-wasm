@@ -4,6 +4,7 @@
 
 from moq_wasm._errors import RequestErrorCode, SessionEnded
 from moq_wasm._log import init, report_log
+from moq_wasm._range_filter import ObjectProperty, RangeFilter
 from moq_wasm._telemetry import TelemetryOptions
 from moq_wasm._native import (
     CloseInfo,
@@ -37,7 +38,9 @@ __all__ = [
     "NamespaceEvent",
     "NamespaceWatch",
     "Object",
+    "ObjectProperty",
     "PublishDone",
+    "RangeFilter",
     "RequestError",
     "RequestErrorCode",
     "Session",
