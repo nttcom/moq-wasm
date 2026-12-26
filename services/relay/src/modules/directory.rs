@@ -10,7 +10,7 @@ use std::{
 };
 
 use dashmap::{DashMap, Entry, OccupiedEntry, mapref::one::RefMut};
-use moqt::{namespace::NamespaceInterest, object::Location};
+use moqt::{namespace::NamespaceInterest, object::Location, subscribe::RangeFilters};
 
 #[cfg(test)]
 use crate::modules::test_support::{steps::Steps, track_steps::TrackStep};
@@ -430,6 +430,14 @@ impl InMemoryLocalPubSubDirectory {
             && subscription.interest.includes_tracks()
             && (subscription.interest == NamespaceInterest::NamespacesAndTracks
                 || !self.publishes_track(session_id, track_key))
+            && self.passes_track_filters(&subscription.range_filters, track_key)
+    }
+
+    fn passes_track_filters(&self, filters: &RangeFilters, track_key: &TrackKey) -> bool {
+        filters.is_empty()
+            || self
+                .track_state(track_key)
+                .is_some_and(|track| filters.matches_track(&track.track_properties()))
     }
 
     fn publishes_track(&self, session_id: SessionId, track_key: &TrackKey) -> bool {
@@ -1172,7 +1180,7 @@ impl InMemoryLocalPubSubDirectory {
             let ending = self
                 .ending_subscriptions
                 .get(&(downstream_session_id, downstream_subscribe_id))?;
-            let control = *ending.resuming_delivery.as_ref()?.borrow();
+            let control = ending.resuming_delivery.as_ref()?.borrow().clone();
             Some((ending.joinable().subscription.clone(), control))
         })
     }

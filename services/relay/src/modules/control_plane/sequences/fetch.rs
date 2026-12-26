@@ -127,6 +127,7 @@ impl CachedFetch {
             end_location,
             group_order: handler.group_order(),
             wait,
+            range_filters: handler.range_filters(),
         };
         super::start_fetch_delivery(&ctx.forwarder, fetch_request, self.running_fetch).await;
     }

@@ -441,6 +441,7 @@ mod tests {
                     interest: NamespaceInterest::Namespaces,
                     peer: SessionPeer::Relay,
                     forward: true,
+                    range_filters: Default::default(),
                     request_id: 0,
                 },
             );

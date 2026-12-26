@@ -6,7 +6,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use moqt::{object::SubgroupPart, subscribe::FilterType};
+use moqt::{
+    object::SubgroupPart,
+    subscribe::{FilterTarget, FilterType, RangeFilter, RangeFilters},
+};
 
 use crate::modules::{
     control_plane::sequences::subscribe_update::SubscribeUpdate,
@@ -43,6 +46,19 @@ fn give_egress_until(judged: impl Fn() -> bool) {
     }
 }
 
+fn object_ids(sets: &[u64]) -> RangeFilters {
+    RangeFilters::new(
+        sets.iter()
+            .zip(0..)
+            .map(|(&id, set_id)| {
+                let only = id..=id;
+                RangeFilter::new(set_id, FilterTarget::ObjectId, vec![only]).unwrap()
+            })
+            .collect(),
+    )
+    .unwrap()
+}
+
 struct Subscribed {
     table: Arc<InMemoryLocalPubSubDirectory>,
     cache_store: TrackCacheStore,
@@ -51,7 +67,7 @@ struct Subscribed {
 }
 
 impl Subscribed {
-    fn with(filter: FilterType) -> Self {
+    fn with(filter: FilterType, range_filters: RangeFilters) -> Self {
         let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
         let cache_store = TrackCacheStore::new();
         let harness =
@@ -62,7 +78,7 @@ impl Subscribed {
             SUBSCRIPTION,
             SessionPeer::Client,
             downstream_subscription(track_key, None),
-            DeliveryControl::new(128, true, &filter, None),
+            DeliveryControl::new(128, true, &filter, None).with_range_filters(range_filters),
         )
         .unwrap();
         Self {
@@ -88,10 +104,13 @@ async fn an_object_past_the_old_end_group_arriving_as_an_update_widens_it_is_del
         cache_store,
         harness,
         signals,
-    } = Subscribed::with(FilterType::AbsoluteRange {
-        location: location(0, 0),
-        end_group: 0,
-    });
+    } = Subscribed::with(
+        FilterType::AbsoluteRange {
+            location: location(0, 0),
+            end_group: 0,
+        },
+        RangeFilters::default(),
+    );
     let egress = Arc::new(Mutex::new(harness.start_registered_egress(signals).await));
     open_group(harness.cache(), 0, &[0]).finish();
     let handler = MockSubscribeUpdateHandler::new(
@@ -150,6 +169,37 @@ async fn an_object_past_the_old_end_group_arriving_as_an_update_widens_it_is_del
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_object_still_arriving_as_the_filters_are_loosened_is_delivered() {
+    // Arrange: object 1 is arriving and was left out
+    let harness = RelayHarness::new();
+    let mut egress = harness.start_draft18_egress().await;
+    egress.set_range_filters(object_ids(&[0]));
+    let open = open_group(harness.cache(), 0, &[0]);
+    let object = stream_object(0, 1);
+    let arriving = open.begin_object(object.object.clone(), object.object.payload.len(), false);
+    let mut objects = vec![
+        egress.expect_sent_object().await,
+        egress.expect_sent_object().await,
+    ];
+    egress
+        .assert_nothing_sent_within(Duration::from_secs(1))
+        .await;
+
+    // Act
+    egress.set_range_filters(RangeFilters::default());
+    arriving.append(object.object.payload.clone());
+    let _ = open.insert(object);
+    arriving.finish();
+    open.finish();
+
+    // Assert
+    let (more, end) = receive_objects_until_end(&mut egress).await;
+    objects.extend(more);
+    assert_eq!(downstream_object_ids(&objects), vec![0, 1]);
+    assert!(matches!(end, Sent::Closed), "got {end:?}");
+}
+
+#[tokio::test(start_paused = true)]
 async fn an_object_after_the_largest_object_is_delivered_once_the_start_moves_back() {
     // Arrange: the subscription starts at object 5 of the open group 0, whose
     // stream is already waiting for it
@@ -158,9 +208,12 @@ async fn an_object_after_the_largest_object_is_delivered_once_the_start_moves_ba
         cache_store,
         harness,
         signals,
-    } = Subscribed::with(FilterType::AbsoluteStart {
-        location: location(0, 5),
-    });
+    } = Subscribed::with(
+        FilterType::AbsoluteStart {
+            location: location(0, 5),
+        },
+        RangeFilters::default(),
+    );
     let open = open_group(harness.cache(), 0, &[0, 1]);
     let mut egress = harness.start_registered_egress(signals).await;
     egress

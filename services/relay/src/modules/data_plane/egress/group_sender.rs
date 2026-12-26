@@ -16,7 +16,7 @@ use tracing::{Instrument, Span};
 
 use crate::modules::{
     data_plane::cache::{
-        cached_object::CachedObject,
+        cached_object::{CachedObject, passes_filters},
         subgroup_key::SubgroupKey,
         track_cache::{
             GroupRunsToken, NextDatagram, NextObject, PartialEnd, PartialObject, TrackCache,
@@ -203,11 +203,25 @@ async fn position_moved(
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LeftOut {
+    BeforeStart,
+    Filtered,
+}
+
 impl SubgroupSource {
-    /// Whether `object` is at or after the Start Location.
-    fn passes(&self, object: &moqt::object::Object) -> bool {
-        let start = self.delivery_control_receiver.borrow().start;
-        start.is_none_or(|start| object.location >= start)
+    fn passes(&self, object: &moqt::object::Object, status_may_change: bool) -> bool {
+        self.left_out(object, status_may_change).is_none()
+    }
+
+    /// Why `object` is not sent live, if it is not.
+    fn left_out(&self, object: &moqt::object::Object, status_may_change: bool) -> Option<LeftOut> {
+        let control = self.delivery_control_receiver.borrow();
+        if control.start.is_some_and(|start| object.location < start) {
+            return Some(LeftOut::BeforeStart);
+        }
+        let live = passes_filters(object, status_may_change, &control.range_filters);
+        (!live).then_some(LeftOut::Filtered)
     }
 
     /// The instant after which an object received at `received_at` is not sent
@@ -333,11 +347,11 @@ impl SubgroupSource {
         let released = self.delivery_control_receiver.wait_for(releases);
         let released = tokio::select! {
             biased;
-            released = released => Some(*released.ok()?),
+            released = released => Some(released.ok()?.clone()),
             () = over => None,
         };
-        let control =
-            released.or_else(|| Some(*self.delivery_control_receiver.borrow()).filter(releases))?;
+        let control = released
+            .or_else(|| Some(self.delivery_control_receiver.borrow().clone()).filter(releases))?;
         if control.is_past_end(group_id) {
             return None;
         }
@@ -405,7 +419,7 @@ impl ArrivingDatagrams {
     }
 
     fn admitted(&mut self, location: moqt::object::Location) -> bool {
-        let control = *self.source.delivery_control_receiver.borrow();
+        let control = self.source.delivery_control_receiver.borrow().clone();
         if control.restarts != self.source.restarts {
             self.source.restarts = control.restarts;
             let restarted = resolve_start_location(control.start, &control.largest_at_restart);
@@ -423,7 +437,9 @@ impl ArrivingDatagrams {
             match self.source.next_datagram(self.from_seq).await {
                 DatagramNext::Cache(NextDatagram::Object { seq, object }) => {
                     self.from_seq = seq.saturating_add(1);
-                    if self.admitted(object.object.location) && self.source.passes(&object.object) {
+                    if self.admitted(object.object.location)
+                        && self.source.passes(&object.object, object.status_may_change)
+                    {
                         return Some(object);
                     }
                 }
@@ -656,12 +672,22 @@ impl GroupSender {
             let next = task.source.next(sent.unsent, stream_priority).await;
             match &next {
                 SubgroupNext::Cache(NextObject::Object(cached))
-                    if !task.source.passes(&cached.object) =>
+                    if let Some(left_out) = task
+                        .source
+                        .left_out(&cached.object, cached.status_may_change) =>
                 {
-                    stream_priority = None;
-                    last_deadline = None;
-                    Self::abandon_stream(&mut task, &mut sender, DataStreamResetCode::Cancelled)
+                    // A Range Filter may leave a gap on the stream (draft-23
+                    // §11.4.3); moving the Start Location resets it (§11.3.2).
+                    if left_out == LeftOut::BeforeStart {
+                        stream_priority = None;
+                        last_deadline = None;
+                        Self::abandon_stream(
+                            &mut task,
+                            &mut sender,
+                            DataStreamResetCode::Cancelled,
+                        )
                         .await;
+                    }
                     let object_id = cached.object.location.object_id;
                     sent.unsent = ObjectCursor::after(object_id);
                     // Left out on purpose, so not one the reader missed.
@@ -672,9 +698,11 @@ impl GroupSender {
                 }
                 // Largest Object does not count an object still arriving, so no
                 // fill covers it: it is judged again once whole, by the Start
-                // Location then in force.
+                // Location and filters then in force.
                 SubgroupNext::Cache(NextObject::Partial(partial))
-                    if !task.source.passes(&partial.object) =>
+                    if !task
+                        .source
+                        .passes(&partial.object, partial.status_may_change) =>
                 {
                     let at = partial.object.location;
                     task.source.cache.arrival_settled(task.source.key, at).await;
@@ -723,6 +751,9 @@ impl GroupSender {
                     continue;
                 }
                 SubgroupNext::Cache(NextObject::Finished) => {
+                    // A FIN also when Range Filters left objects out, though draft-23
+                    // §11.3.2 asks for a reset: without RESET_STREAM_AT a reset
+                    // discards the objects that did pass and are still in flight.
                     if let Some(mut sender) = sender {
                         if let Err(error) = sender.close().await {
                             tracing::warn!(?error, "failed to close egress stream sender");
@@ -1312,7 +1343,7 @@ impl GroupSender {
             };
             let object_id = object.object.location.object_id;
             cursor = ObjectCursor::after(object_id);
-            if !source.passes(&object.object) {
+            if !source.passes(&object.object, object.status_may_change) {
                 continue;
             }
             if !Self::send_datagram_object(

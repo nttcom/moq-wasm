@@ -1,6 +1,9 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    sync::Arc,
+};
 
-use moqt::namespace::NamespaceInterest;
+use moqt::{namespace::NamespaceInterest, subscribe::RangeFilters};
 
 use crate::modules::{
     domain::{
@@ -47,11 +50,15 @@ enum Announced {
 /// session holds its SUBSCRIBE_NAMESPACE and SUBSCRIBE_TRACKS apart.
 type PrefixSubscriptions = HashMap<(SessionId, NamespaceInterest), NamespaceSubscription>;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct NamespaceSubscription {
     pub(crate) interest: NamespaceInterest,
     pub(crate) peer: SessionPeer,
     pub(crate) forward: bool,
+    /// The Range Filters of a draft-23 SUBSCRIBE_TRACKS (§3.6.1): the Track
+    /// Property filters pick the tracks to PUBLISH and the object filters are
+    /// those the subscriptions start with.
+    pub(crate) range_filters: Arc<RangeFilters>,
     /// The Request ID of the SUBSCRIBE_NAMESPACE or SUBSCRIBE_TRACKS that made
     /// the subscription.
     pub(crate) request_id: u64,
@@ -72,7 +79,7 @@ pub(crate) enum Withdrawal {
     Withdrawn(PeerRemoval),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PrefixMove {
     NotHeld,
     Unchanged,
@@ -428,7 +435,7 @@ impl NamespaceState {
         ) {
             return PrefixMove::Overlaps;
         }
-        self.add_subscription(session_id, new_track_namespace_prefix, subscription);
+        self.add_subscription(session_id, new_track_namespace_prefix, subscription.clone());
         PrefixMove::Added(subscription)
     }
 
@@ -468,7 +475,7 @@ impl NamespaceState {
             .find(|((subscriber, interest), _)| {
                 *subscriber == session_id && interest.includes_tracks()
             })
-            .map(|(_, subscription)| *subscription)
+            .map(|(_, subscription)| subscription.clone())
     }
 
     pub(crate) fn subscription(
@@ -480,7 +487,7 @@ impl NamespaceState {
         self.subscriptions
             .get(track_namespace_prefix)?
             .get(&(session_id, interest))
-            .copied()
+            .cloned()
     }
 
     pub(crate) fn has_client_subscriber(&self, track_namespace_prefix: &TrackNamespace) -> bool {
@@ -531,7 +538,7 @@ impl NamespaceState {
             .filter(|(prefix, _)| track_namespace.starts_with(prefix))
             .flat_map(|(_, subscriptions)| subscriptions.iter())
             .filter(|((_, interest), _)| covers(*interest, wanted))
-            .map(|((session_id, _), subscription)| (*session_id, *subscription))
+            .map(|((session_id, _), subscription)| (*session_id, subscription.clone()))
             .collect()
     }
 
@@ -646,7 +653,9 @@ impl NamespaceState {
         let covering = self.covering_subscription(session_id, track_namespace);
         // A relay is told of client publications only (split horizon), so a
         // newer relay one gives it nothing it has not refused.
-        let to_relay = covering.is_some_and(|covering| covering.peer == SessionPeer::Relay);
+        let to_relay = covering
+            .as_ref()
+            .is_some_and(|covering| covering.peer == SessionPeer::Relay);
         match self
             .announced
             .get(&session_id)
@@ -776,7 +785,10 @@ impl NamespaceState {
         else {
             return None;
         };
-        if covering.is_some_and(|covering| Some(covering.request_id) == subscription) {
+        if covering
+            .as_ref()
+            .is_some_and(|covering| Some(covering.request_id) == subscription)
+        {
             *record = Announced::Declined(announcement);
         } else {
             self.forget_one(session_id, track_namespace);

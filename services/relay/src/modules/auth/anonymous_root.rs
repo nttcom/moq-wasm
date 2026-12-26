@@ -130,6 +130,10 @@ impl SubscribeNamespaceHandler for AnonymousRootSubscribeNamespace {
         self.inner.forward()
     }
 
+    fn range_filters(&self) -> moqt::subscribe::RangeFilters {
+        self.inner.range_filters()
+    }
+
     async fn ok(&self) -> Result<(), moqt::TransportSendError> {
         self.inner.ok().await
     }
