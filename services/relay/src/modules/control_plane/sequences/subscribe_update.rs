@@ -123,10 +123,11 @@ impl SubscribeUpdate {
         taken_at: &TakenAt,
     ) -> UpdateVerdict {
         let subscription_request_id = handler.subscription_request_id();
-        let (Some(subscription), Some(current)) = (
-            table.get_downstream_subscription(session_id, subscription_request_id),
-            table.downstream_delivery_control(session_id, subscription_request_id),
-        ) else {
+        // The subscription may have ended during the wait, its egress still
+        // waiting to send what it holds.
+        let Some((subscription, current)) =
+            table.updatable_subscription(session_id, subscription_request_id)
+        else {
             handler.ok(None);
             return UpdateVerdict::Done;
         };
