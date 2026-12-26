@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use bytes::{BufMut, Bytes, BytesMut};
 
 use crate::{
@@ -19,8 +19,14 @@ pub enum NalKind {
     Other,
 }
 
+/// What the parameter sets kept for one stream may total. Real ones are tens to
+/// hundreds of bytes, and every keyframe that lacks them gets a copy of all.
+const MAX_PARAMETER_SET_BYTES: usize = 64 * 1024;
+
 pub trait NalDecoderConfig: Clone + PartialEq + Into<VideoConfig> {
-    const PARAMETER_SET_KINDS: usize;
+    /// The most sets of each kind, in the order `parameter_sets` gives: the
+    /// IDs the codec has, or fewer where the record's count field holds fewer.
+    const MAX_PARAMETER_SETS: &'static [usize];
     /// The index, in `parameter_sets`, of the kind a keyframe that can be
     /// decoded on its own carries.
     const SEQUENCE_PARAMETER_SET: usize;
@@ -92,18 +98,40 @@ pub trait NalDecoderConfig: Clone + PartialEq + Into<VideoConfig> {
     }
 }
 
+/// Fails on more parameter sets than may be kept for one stream. `sets` holds
+/// one list per kind, in the order of `C::MAX_PARAMETER_SETS`.
+pub(crate) fn ensure_parameter_set_limits<'a, C: NalDecoderConfig>(
+    sets: impl IntoIterator<Item = &'a [Bytes]>,
+) -> Result<()> {
+    let mut bytes = 0;
+    for (sets, &max_count) in sets.into_iter().zip(C::MAX_PARAMETER_SETS) {
+        ensure!(
+            sets.len() <= max_count,
+            "more than {max_count} parameter sets of one kind"
+        );
+        bytes += sets.iter().map(Bytes::len).sum::<usize>();
+    }
+    ensure!(
+        bytes <= MAX_PARAMETER_SET_BYTES,
+        "parameter sets exceed {MAX_PARAMETER_SET_BYTES} bytes"
+    );
+    Ok(())
+}
+
 pub(crate) fn read_parameter_sets(
     data: &[u8],
     offset: &mut usize,
     count: usize,
 ) -> Result<Vec<Bytes>> {
     (0..count)
-        .map(|_| {
-            let length = read_record(data, offset, 2)?;
-            let length = usize::from(u16::from_be_bytes([length[0], length[1]]));
-            Ok(Bytes::copy_from_slice(read_record(data, offset, length)?))
-        })
+        .map(|_| Ok(Bytes::copy_from_slice(read_parameter_set(data, offset)?)))
         .collect()
+}
+
+pub(crate) fn read_parameter_set<'a>(data: &'a [u8], offset: &mut usize) -> Result<&'a [u8]> {
+    let length = read_record(data, offset, 2)?;
+    let length = usize::from(u16::from_be_bytes([length[0], length[1]]));
+    read_record(data, offset, length)
 }
 
 pub(crate) fn put_parameter_sets(out: &mut BytesMut, sets: &[Bytes]) {
@@ -156,7 +184,7 @@ impl<C: NalDecoderConfig> TrackedAccessUnit<C> {
 impl<C: NalDecoderConfig> Default for ParameterSetTracker<C> {
     fn default() -> Self {
         Self {
-            sets: vec![Vec::new(); C::PARAMETER_SET_KINDS],
+            sets: vec![Vec::new(); C::MAX_PARAMETER_SETS.len()],
             config: None,
         }
     }
@@ -190,15 +218,28 @@ impl<C: NalDecoderConfig> ParameterSetTracker<C> {
         let nals: Vec<&[u8]> = nal_units(annexb).collect();
         let mut has_slice = false;
         let mut is_keyframe = false;
-        let mut inline = vec![Vec::new(); C::PARAMETER_SET_KINDS];
+        let mut inline: Vec<Vec<Bytes>> = vec![Vec::new(); C::MAX_PARAMETER_SETS.len()];
         for nal in &nals {
             has_slice |= C::is_slice(nal);
             match C::nal_kind(nal) {
                 NalKind::KeyframeSlice => is_keyframe = true,
-                NalKind::ParameterSet(kind) => inline[kind].push(Bytes::copy_from_slice(nal)),
+                NalKind::ParameterSet(kind) => {
+                    // Some encoders repeat the sets before every slice.
+                    if inline[kind].iter().any(|set| set.as_ref() == *nal) {
+                        continue;
+                    }
+                    inline[kind].push(Bytes::copy_from_slice(nal));
+                    // Checked here too, which bounds what is collected and compared.
+                    ensure_parameter_set_limits::<C>(inline.iter().map(Vec::as_slice))?;
+                }
                 NalKind::AccessUnitDelimiter | NalKind::Other => {}
             }
         }
+        // A kind `annexb` carries replaces what was known of it.
+        let merged = self.sets.iter().zip(&inline);
+        ensure_parameter_set_limits::<C>(
+            merged.map(|(known, inline)| if inline.is_empty() { known } else { inline }.as_slice()),
+        )?;
         for (known, inline) in self.sets.iter_mut().zip(inline) {
             if !inline.is_empty() {
                 *known = inline;
