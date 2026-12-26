@@ -679,7 +679,7 @@ impl GroupSender {
                         .passes(&partial.object, partial.status_may_change) =>
                 {
                     let at = partial.object.location;
-                    task.source.cache.arrival_settled(at).await;
+                    task.source.cache.arrival_settled(task.source.key, at).await;
                     continue;
                 }
                 _ => {}

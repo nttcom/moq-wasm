@@ -1,3 +1,4 @@
+mod arrival_in_two_subgroups;
 mod data_plane;
 mod datagram_reorder;
 mod datagram_sequences;

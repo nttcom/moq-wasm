@@ -297,15 +297,22 @@ impl TrackCache {
         self.insert_copy(object, false)
     }
 
-    /// Returns once the object arriving at `at` is cached whole or was given up.
-    pub(crate) async fn arrival_settled(&self, at: moqt::object::Location) {
+    /// Returns once the object arriving at `at` in subgroup `key` is cached
+    /// whole or was given up. A whole copy in another subgroup leaves the
+    /// reader of `key` with the arriving one.
+    pub(crate) async fn arrival_settled(&self, key: SubgroupKey, at: moqt::object::Location) {
         loop {
             let notified = self.notify.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
             {
                 let ledger = self.read();
-                if ledger.objects.contains_key(&at) || !ledger.partial_objects.contains_key(&at) {
+                if ledger
+                    .objects
+                    .get(&at)
+                    .is_some_and(|object| object.subgroup_key() == key)
+                    || !ledger.partial_objects.contains_key(&at)
+                {
                     return;
                 }
             }
