@@ -4162,6 +4162,67 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_new_group_request_the_previous_connection_takes_no_longer_succeeds() {
+        for version in answering_drafts() {
+            // Arrange: both servers publish a track with DYNAMIC_GROUPS
+            let Migration {
+                client,
+                server_a,
+                server_b,
+            } = Migration::connect("migration-new-group", Hop::within(version)).await;
+            let mut origins = Vec::new();
+            for _ in 0..2 {
+                let origin = OriginalPublisher::default();
+                let (namespace, track) = (TrackNamespace::from(["ns"]), TrackName::from("track"));
+                origin
+                    .ensure_track(&namespace, &track, 0, Retention::NewestOnly)
+                    .await
+                    .unwrap();
+                origin
+                    .accept_new_group_requests(&namespace, &track, Default::default())
+                    .await
+                    .unwrap();
+                origins.push(origin);
+            }
+            let mut subscriber = client.subscriber();
+            let (subscription, ()) = within(async {
+                tokio::join!(
+                    subscriber.subscribe(
+                        TrackNamespace::from(["ns"]),
+                        "track".into(),
+                        SubscribeOption::default()
+                    ),
+                    async {
+                        let event = next_event(&server_a).await;
+                        origins[0].handle(event).await;
+                    }
+                )
+            })
+            .await;
+            let subscription = subscription.unwrap();
+            let _receiver = client
+                .subscriber()
+                .accept_data_receiver(&subscription)
+                .await
+                .unwrap();
+            let server_b = server_b.named_by(&server_a).await;
+            let event = next_event(&server_b).await;
+            origins[1].handle(event).await;
+            assert!(within(client.moved_past(0)).await);
+            client.context().live_connections()[1].close(TerminationErrorCode::NoError, "");
+
+            // Act
+            let sent = client
+                .subscriber()
+                .request_new_group(&subscription, None)
+                .await;
+
+            // Assert
+            assert!(sent.unwrap(), "{version:?}");
+        }
+    }
+
+    #[tokio::test]
     async fn a_subscription_made_after_migration_gets_logical_ids() {
         for version in DRAFTS {
             // Arrange
