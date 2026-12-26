@@ -16,6 +16,10 @@ use crate::modules::transport::{
 };
 use futures::FutureExt;
 
+/// Objects are written in pieces of this size, so that a large one on a slow
+/// link shows progress.
+const SEND_CHUNK: usize = 16 * 1024;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum UnknownRange {
@@ -98,10 +102,14 @@ impl FetchDataSender {
     /// object's fields.
     pub async fn send_object(&self, object: &Object) -> anyhow::Result<()> {
         let mut encoder = self.encoder.lock().await;
-        let Some(bytes) = encoder.object(object)? else {
+        let Some(mut bytes) = encoder.object(object)? else {
             return Ok(());
         };
-        let sent = self.stream_sender.send(&bytes).await;
+        let mut sent = Ok(());
+        while sent.is_ok() && !bytes.is_empty() {
+            let chunk = bytes.split_to(bytes.len().min(SEND_CHUNK));
+            sent = self.stream_sender.send(&chunk).await;
+        }
         drop(encoder);
         if let Err(TransportSendError::Stopped { .. }) = &sent {
             self.stopped_by_peer().await;
