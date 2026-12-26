@@ -4,4 +4,4 @@ Next: in `crates/moqt/src/modules/moqt/domains/original_publisher.rs:725`, store
 
 ## Goal
 
-Late joiners and FETCH learn that a group ended: draft-18 §11.2.1.1 say the End of Group status object SHOULD be cached. Today `end_group` closes `ObjectNumbering` but caches no End of Group, so FETCH serves only the normal objects and a joining subscription waits for the next group.
+Late joiners and FETCH learn that a group ended: draft-18 §11.2.1.1 says the End of Group status object SHOULD be cached. Today `end_group` closes `ObjectNumbering` but caches no End of Group, so FETCH serves only the normal objects and a joining subscription waits for the next group.

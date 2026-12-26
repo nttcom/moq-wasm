@@ -1468,7 +1468,7 @@ mod tests {
         subscribe_namespace(&ctx, &handler).await;
         tokio::time::sleep(NO_PUBLISH_TIMEOUT).await;
 
-        // Assert: draft-18 §10.18 / draft-18 §10.18
+        // Assert: draft-18 §10.18
         assert_eq!(*handler.sent.lock().unwrap(), ["SUBSCRIBE_NAMESPACE_ERROR"]);
         assert_eq!(
             *handler.error_codes.lock().unwrap(),
@@ -1487,7 +1487,7 @@ mod tests {
         // Act
         subscribe_namespace(&ctx, &handler).await;
 
-        // Assert: draft-18 §10.18 / draft-18 §10.18
+        // Assert: draft-18 §10.18
         assert_eq!(*handler.sent.lock().unwrap(), ["SUBSCRIBE_NAMESPACE_ERROR"]);
         assert_eq!(
             *handler.error_codes.lock().unwrap(),

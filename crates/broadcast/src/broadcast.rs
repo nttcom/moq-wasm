@@ -511,7 +511,7 @@ pub enum AudioDelivery {
     /// packet holds up the audio behind it.
     #[default]
     Subgroup,
-    /// Each object in a datagram of its own (§10.3): a lost one stays lost
+    /// Each object in a datagram of its own (§11.3): a lost one stays lost
     /// and holds up nothing. The objects carry the same groups and LOC
     /// properties. A session that cannot send datagrams, such as a browser
     /// without a WebTransport datagram writer, stops the source at the first

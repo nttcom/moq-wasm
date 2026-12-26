@@ -25,7 +25,7 @@ pub struct Object {
     pub extension_headers: ExtensionHeaders,
     pub payload: Bytes,
     /// Set when a datagram with a payload has an End of Group type (draft-18
-    /// §11.3.1). Not a §10.2.1 property: FETCH and subgroup objects never carry
+    /// §11.3.1). Not a §11.2.1 property: FETCH and subgroup objects never carry
     /// it, and a subgroup announces the end of its group on
     /// `SubgroupStart::ends_group`.
     pub ends_group: bool,

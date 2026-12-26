@@ -47,7 +47,7 @@ pub(crate) struct DeliveryControl {
 }
 
 impl DeliveryControl {
-    /// An AbsoluteRange End Group is the last group included (§9.7).
+    /// An AbsoluteRange End Group is the last group included (§5.1.2).
     pub(crate) fn new(
         subscriber_priority: u8,
         forward: bool,

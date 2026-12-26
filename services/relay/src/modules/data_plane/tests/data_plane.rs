@@ -381,7 +381,7 @@ async fn while_forward_is_0_no_object_is_sent_even_on_a_stream_open_before_the_p
     upstream_stream.object(1);
     upstream_stream.fin();
 
-    // Assert: draft-18 §5.1 / draft-18 §5.1, the open stream is reset (draft-18 §11.4.3)
+    // Assert: draft-18 §5.1, the open stream is reset (draft-18 §11.4.3)
     let (objects, end) = receive_objects_until_end(&mut egress).await;
     assert!(
         objects.is_empty(),

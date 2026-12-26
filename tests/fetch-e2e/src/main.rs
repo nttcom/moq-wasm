@@ -254,7 +254,7 @@ async fn bob(
     // Drain every group's stream to completion. QUIC gives no cross-stream
     // ordering, so fetching on first sight of g2 can race streams that have
     // not even reached the relay; a fetch for an un-arrived group is unknown
-    // status and correctly goes upstream (spec §9.16), which this topology's
+    // status and correctly goes upstream (draft-18 §10.12), which this topology's
     // FETCH-less publisher cannot serve. The in-flight race itself is covered
     // by relay unit tests (resolve + delivery wait).
     let mut closed_groups = std::collections::HashSet::new();

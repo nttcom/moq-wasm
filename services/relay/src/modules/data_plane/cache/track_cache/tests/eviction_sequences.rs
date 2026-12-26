@@ -70,7 +70,7 @@ fn operation() -> impl Strategy<Value = Operation> {
 struct ModelObject {
     received_at: Instant,
     expires_at: Option<Instant>,
-    /// Live ingest delivered it, so its position is known (§10.4.2).
+    /// Live ingest delivered it, so its position is known (§11.4.2).
     live: bool,
 }
 
@@ -174,7 +174,7 @@ impl<'a> Harness<'a> {
     fn evict(&mut self) {
         let now = Instant::now();
         let live = self.live_ingests > 0;
-        // A late subscriber joins a live track at its newest object (§9.8).
+        // A late subscriber joins a live track at its newest object (§10.8).
         let newest_of_live_track = live
             .then(|| self.objects.last_key_value().map(|(at, _)| *at))
             .flatten();
@@ -191,7 +191,7 @@ impl<'a> Harness<'a> {
             .filter(|(at, object)| {
                 purge
                     || match object.expires_at {
-                        // MAX_CACHE_DURATION replaces the TTL (§9.2.1.3).
+                        // MAX_CACHE_DURATION replaces the TTL (§12.3).
                         Some(expires_at) => now >= expires_at,
                         None => {
                             now.duration_since(object.received_at) > TTL

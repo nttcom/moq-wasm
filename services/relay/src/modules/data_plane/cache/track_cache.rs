@@ -1018,7 +1018,7 @@ mod tests {
         let cache = TrackCache::new();
         // Act
         let _ = cache.insert_live(stream_object(3, 2));
-        // Assert: §10.4.2 — the skipped ids 0 and 1 stay undecided
+        // Assert: §11.4.2 — the skipped ids 0 and 1 stay undecided
         assert!(cache.covers(location(3, 2), location(3, 3)));
         assert!(!cache.covers(location(3, 0), location(3, 3)));
     }
@@ -1909,7 +1909,7 @@ mod tests {
         cache.evict(ttl);
         // Act: the group keeps going
         let _ = open.insert(stream_object(0, 1));
-        // Assert: the evicted position stays unknown (§9.2.1.3), the new one is known
+        // Assert: the evicted position stays unknown (§12.3), the new one is known
         assert!(!cache.covers(location(0, 0), location(0, 1)));
         assert!(cache.covers(location(0, 1), location(0, 2)));
     }
@@ -2333,7 +2333,7 @@ mod fetch_tests {
     #[test]
     fn resolve_fetch_range_is_not_covered_across_a_skipped_object_id() {
         // Arrange: object 1 was skipped by the publisher, so its existence is
-        // undecided (§10.4.2) and the relay must not FIN a range spanning it
+        // undecided (§11.4.2) and the relay must not FIN a range spanning it
         let cache = TrackCache::new();
         let _open = open_group(&cache, 0, &[0, 2]);
         // Act / Assert
@@ -2543,7 +2543,7 @@ mod fetch_tests {
 
     #[test]
     fn resolve_fetch_range_serves_a_fetch_starting_at_the_largest_location() {
-        // Arrange: live g0's largest location, where a late subscriber starts (§9.8), is (0, 1)
+        // Arrange: live g0's largest location, where a late subscriber starts (§10.8), is (0, 1)
         let cache = TrackCache::new();
         cache.begin_live_ingest();
         let _open = open_group(&cache, 0, &[0, 1]);
@@ -2719,8 +2719,8 @@ mod fetch_tests {
         let _ = cache.insert_live(datagram_object(0, 1));
         // Act
         let objects = fetch(&cache, location(0, 0), location(0, 2)).await;
-        // Assert: the cache keeps the datagram preference; moqt gives it its object id as
-        // subgroup id when encoding (§10.4.4)
+        // Assert: the cache keeps the datagram preference; moqt marks it with the
+        // Datagram flag when encoding (§11.4.4.1)
         assert_eq!(object_ids(&objects), vec![(0, 0), (0, 1)]);
         assert_eq!(
             objects[1].forwarding,
