@@ -13,8 +13,8 @@ use tracing::Instrument;
 use super::{
     super::{RequestTerms, Revision, codec::CloseCode},
     CloseUpdates, TOO_MANY_FILTER_RANGES, accept_request_error, accept_request_go_away,
-    accept_request_id, accept_request_ok, close_on_bad_message, close_on_violation, emit,
-    refuse_update, refused_track, room_for_event,
+    accept_request_id, accept_request_ok, accept_update_parameters, close_on_bad_message,
+    close_on_violation, emit, refuse_update, refused_track, room_for_event,
     updates::{
         DueUpdate, UpdateAnswers, UpdateReply, after_answer, apply_range_filters, apply_update,
         due_refusal, emit_update, namespace_prefix_answer, send_update_answer, subscription_answer,
@@ -627,18 +627,21 @@ impl IncomingRequestTask {
             }
             scope.channel().mark_delivered(*request_id);
         }
-        if let Message::RequestUpdate(update) = &message
-            && !update
-                .range_filters
-                .kinds()
-                .iter()
-                .all(|filter| takes_range_filter(kind, *filter))
-        {
-            close_on_violation(
+        // A TRACK_STATUS stream takes no update at all, closed below.
+        if let Message::RequestUpdate(RequestUpdateMessage {
+            parameter_types, ..
+        })
+        | Message::RefusedUpdate {
+            parameter_types, ..
+        } = &message
+            && *kind != RequestStreamKind::TrackStatus
+            && !accept_update_parameters(
                 scope,
-                CloseCode::InvalidParameter,
-                "a range filter the updated request does not take",
-            );
+                kind,
+                *kind != RequestStreamKind::Publish,
+                parameter_types,
+            )
+        {
             return FollowUp::Done;
         }
         match (kind, message) {
@@ -845,17 +848,6 @@ impl IncomingRequestTask {
             RequestStreamKind::TrackStatus => return,
         };
         emit(scope, event);
-    }
-}
-
-/// Whether a REQUEST_UPDATE on the stream of this side's peer's request may
-/// change `filter` (draft-23 §3.3.2, §9.5). On a PUBLISH stream the peer is
-/// the publisher, which changes none.
-fn takes_range_filter(kind: &RequestStreamKind, filter: FilterKind) -> bool {
-    match kind {
-        RequestStreamKind::Subscribe => filter != FilterKind::TrackProperty,
-        RequestStreamKind::SubscribeTracks(_) => filter == FilterKind::TrackProperty,
-        _ => false,
     }
 }
 

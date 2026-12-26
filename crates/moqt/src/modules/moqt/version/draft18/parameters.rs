@@ -129,7 +129,7 @@ impl Parameter {
 
     /// The Parameter Type on the wire: draft-23 carries the forward state as
     /// PAUSED.
-    fn wire_kind(&self, revision: Revision) -> u64 {
+    pub(super) fn wire_kind(&self, revision: Revision) -> u64 {
         match (revision, self) {
             (Revision::Draft23, Self::Forward(_)) => PAUSED,
             _ => self.kind(),

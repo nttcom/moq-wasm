@@ -7,8 +7,9 @@ use tracing::Instrument;
 use super::{
     super::{RequestTerms, Revision, codec::CloseCode},
     CloseUpdates, TOO_MANY_FILTER_RANGES, accept_request_error, accept_request_go_away,
-    accept_request_id, accept_request_ok, close_on_bad_message, close_on_violation, emit,
-    receive_unless_cancelled, refuse_update, refused_track, room_for_event,
+    accept_request_id, accept_request_ok, accept_update_parameters, close_on_bad_message,
+    close_on_violation, emit, receive_unless_cancelled, refuse_update, refused_track,
+    room_for_event,
     updates::{
         DueUpdate, UpdateAnswers, apply_range_filters, apply_update, due_refusal, emit_update,
         send_update_answer, subscription_answer, update_baseline,
@@ -22,8 +23,7 @@ use crate::{
         moqt::{
             control_plane::{
                 control_messages::messages::{
-                    parameters::{group_order::GroupOrder, range_filter::FilterKind},
-                    publish_namespace::PublishNamespace,
+                    parameters::group_order::GroupOrder, publish_namespace::PublishNamespace,
                     publish_namespace_done::PublishNamespaceDone,
                 },
                 enums::{RequestId, ResponseMessage},
@@ -397,16 +397,7 @@ impl OutgoingRequestTask {
                     let Some((baseline, defaults)) = &mut baseline else {
                         unreachable!("an accepted PUBLISH keeps its baseline")
                     };
-                    if update
-                        .range_filters
-                        .kinds()
-                        .contains(&FilterKind::TrackProperty)
-                    {
-                        close_on_violation(
-                            &context,
-                            CloseCode::InvalidParameter,
-                            "a range filter the updated request does not take",
-                        );
+                    if !accept_update_parameters(&context, &kind, true, &update.parameter_types) {
                         return;
                     }
                     if !apply_range_filters(
@@ -450,8 +441,12 @@ impl OutgoingRequestTask {
                     request_id: update_id,
                     code,
                     reason,
+                    parameter_types,
                 })) if kind == RequestStreamKind::Publish => {
                     if !accept_request_id(&context, update_id) {
+                        return;
+                    }
+                    if !accept_update_parameters(&context, &kind, true, &parameter_types) {
                         return;
                     }
                     update_answers.push(due_refusal(code, reason));

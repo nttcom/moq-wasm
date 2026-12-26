@@ -254,6 +254,9 @@ pub(crate) struct RequestUpdateMessage {
     pub(crate) parameters: Vec<Parameter>,
     pub(crate) range_filters: RangeFilterUpdate,
     pub(crate) fill: Option<Box<super::served_fill::FillRequest>>,
+    /// The draft-23 Parameter Types as sent, which the updated request must
+    /// take (§9.5). Empty on draft-18.
+    pub(crate) parameter_types: Vec<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -302,6 +305,7 @@ pub(crate) enum Message {
         request_id: u64,
         code: RequestErrorCode,
         reason: &'static str,
+        parameter_types: Vec<u64>,
     },
     RequestOk(RequestOkMessage),
     RequestError(RequestErrorMessage),
@@ -355,6 +359,7 @@ fn decode_payload(message_type: u64, buf: &mut Bytes) -> Result<Message, DecodeE
             parameters: get_parameters(revision, buf, REQUEST_UPDATE_PARAMETERS)?,
             range_filters: RangeFilterUpdate::default(),
             fill: None,
+            parameter_types: Vec::new(),
         }),
         PUBLISH => decode_publish(revision, buf, PUBLISH_PARAMETERS)?,
         PUBLISH_DONE => Message::PublishDone(PublishDoneMessage {
@@ -2705,10 +2710,9 @@ mod tests {
         use proptest::prelude::*;
 
         use super::super::{
-            DecodeError, MAX_URI_LENGTH, Message, RequestErrorMessage, RequestUpdateMessage,
-            decode_message, encode_fetch, encode_publish, encode_publish_done,
-            encode_range_filter_update, encode_redirect, encode_subscribe,
-            encode_subscribe_namespace, take_message,
+            DecodeError, MAX_URI_LENGTH, Message, RequestErrorMessage, decode_message,
+            encode_fetch, encode_publish, encode_publish_done, encode_range_filter_update,
+            encode_redirect, encode_subscribe, encode_subscribe_namespace, take_message,
         };
         use crate::modules::extensions::name_reader::MAX_REASON_PHRASE_LENGTH;
         use crate::modules::moqt::control_plane::control_messages::messages::parameters::{
@@ -2837,15 +2841,12 @@ mod tests {
                 );
 
                 // Assert
-                prop_assert_eq!(
-                    decoded,
-                    Ok(Message::RequestUpdate(RequestUpdateMessage {
-                        request_id,
-                        parameters: vec![],
-                        range_filters: update,
-                        fill: None,
-                    }))
-                );
+                let Ok(Message::RequestUpdate(decoded)) = decoded else {
+                    return Err(TestCaseError::fail(format!("decoded {decoded:?}")));
+                };
+                prop_assert_eq!(decoded.request_id, request_id);
+                prop_assert!(decoded.parameters.is_empty() && decoded.fill.is_none());
+                prop_assert_eq!(decoded.range_filters, update);
             }
 
             #[test]

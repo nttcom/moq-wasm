@@ -2900,6 +2900,7 @@ mod tests {
         PublishNamespace,
         SubscribeNamespace,
         SubscribeTracks,
+        Fetch,
     }
 
     impl RawRequest {
@@ -2933,6 +2934,30 @@ mod tests {
                 Self::SubscribeTracks => {
                     messages::encode_subscribe_tracks(revision, &namespaces, &Default::default())
                 }
+                Self::Fetch => messages::encode_fetch(
+                    revision,
+                    &FetchMessage {
+                        request_id,
+                        subscriber_priority: 128,
+                        group_order: GroupOrder::Ascending,
+                        fetch_params: FetchParams::Standalone {
+                            track_namespace: TrackNamespace::from(["ns"]),
+                            track_name: TrackName::from("track"),
+                            start_location: Location {
+                                group_id: 0,
+                                object_id: 0,
+                            },
+                            end_location: Location {
+                                group_id: 1,
+                                object_id: 0,
+                            },
+                        },
+                        authorization_tokens: vec![],
+                        fill_timeout: None,
+                        trace_context: None,
+                        range_filters: Default::default(),
+                    },
+                ),
             }
         }
     }
@@ -5272,6 +5297,57 @@ mod tests {
 
         // Assert: §9.4.2.1 INVALID_FIELD
         assert_eq!(closed, Some(Some(0x301)));
+    }
+
+    #[tokio::test]
+    async fn a_draft23_update_with_a_parameter_its_request_does_not_take_closes_the_session() {
+        for (rule, request, parameter) in [
+            (
+                "PAUSED for a PUBLISH_NAMESPACE",
+                RawRequest::PublishNamespace,
+                parameters::Parameter::Forward(true),
+            ),
+            (
+                "FILL_PARAMETERS for a PUBLISH_NAMESPACE",
+                RawRequest::PublishNamespace,
+                parameters::Parameter::RangeFilter {
+                    kind: parameters::FILL_PARAMETERS,
+                    value: Bytes::from_static(&[0]),
+                },
+            ),
+            (
+                "PAUSED for a FETCH",
+                RawRequest::Fetch,
+                parameters::Parameter::Forward(true),
+            ),
+            (
+                "TRACK_NAMESPACE_PREFIX for a subscription",
+                RawRequest::Subscribe,
+                parameters::Parameter::TrackNamespacePrefix(TrackNamespace::from(["ns"])),
+            ),
+        ] {
+            // Arrange
+            let (client, server) = draft23_sessions("draft23-update-parameters").await;
+            let (sender, _receiver) = raw_draft23_request(&client, |id| request.encode(id)).await;
+            let _event = next_event(&server).await;
+            let mut payload = BytesMut::new();
+            let connection = client.publisher().session.connection();
+            codec::put_vi64(&mut payload, connection.control.take_request_id().await);
+            parameters::put_parameters(Revision::Draft23, &mut payload, &[parameter]).unwrap();
+
+            // Act
+            sender
+                .send(
+                    &messages::frame(Revision::Draft23, messages::REQUEST_UPDATE, &payload)
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let closed = close_code(&client, DISCONNECT_TIMEOUT).await;
+
+            // Assert: §9.19.1 INVALID_PARAMETER
+            assert_eq!(closed, Some(Some(0x305)), "{rule}");
+        }
     }
 
     fn default_priority_property(priority: u64) -> KeyValuePair {
