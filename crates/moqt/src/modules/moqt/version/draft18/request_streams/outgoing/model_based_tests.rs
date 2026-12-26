@@ -1,3 +1,4 @@
+use crate::modules::moqt::version::draft18::Revision;
 use std::{
     collections::BTreeMap,
     fmt,
@@ -313,7 +314,8 @@ impl Subscribing {
                 let _ = sender.reset(cancelled()).await;
             }
             Peer::Garbage => {
-                let undecodable = messages::frame(messages::SUBSCRIBE_OK, &[]).unwrap();
+                let undecodable =
+                    messages::frame(Revision::Draft18, messages::SUBSCRIBE_OK, &[]).unwrap();
                 let _ = sender.send(&undecodable).await;
             }
         }

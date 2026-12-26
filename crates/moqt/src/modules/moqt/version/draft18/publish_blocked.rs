@@ -83,8 +83,12 @@ impl ControlChannel {
             })
             .max_by_key(|(_, _, prefix_len)| *prefix_len)?;
         Some(
-            messages::encode_publish_blocked(&track_namespace.fields_from(prefix_len), track_name)
-                .map(|message| (request_id, sender, message)),
+            messages::encode_publish_blocked(
+                self.revision,
+                &track_namespace.fields_from(prefix_len),
+                track_name,
+            )
+            .map(|message| (request_id, sender, message)),
         )
     }
 }

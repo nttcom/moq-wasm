@@ -1,6 +1,7 @@
 use bytes::{Buf, BufMut, Bytes, BytesMut};
 
 use super::{
+    Revision,
     codec::{
         DecodeError, get_full_track_name, get_key_value_pairs, get_location, get_reason_phrase,
         get_track_namespace, get_u8, get_vi64, put_full_track_name, put_key_value_pairs,
@@ -127,23 +128,31 @@ const MANDATORY_TRACK_PROPERTIES: std::ops::RangeInclusive<u64> = 0x4000..=0x7FF
 
 const MAX_URI_LENGTH: u64 = 8192;
 
-pub(crate) fn frame(message_type: u64, payload: &[u8]) -> anyhow::Result<BytesMut> {
+pub(crate) fn frame(
+    revision: Revision,
+    message_type: u64,
+    payload: &[u8],
+) -> anyhow::Result<BytesMut> {
     let length = u16::try_from(payload.len())
         .map_err(|_| anyhow::anyhow!("control message longer than 2^16-1 bytes"))?;
     let mut buf = BytesMut::new();
     put_vi64(&mut buf, message_type);
-    buf.put_u16(length);
+    match revision {
+        Revision::Draft18 => buf.put_u16(length),
+    }
     buf.put_slice(payload);
     Ok(buf)
 }
 
-pub(crate) fn take_message(buf: &mut BytesMut) -> Result<(u64, Bytes), DecodeError> {
+pub(crate) fn take_message(
+    revision: Revision,
+    buf: &mut BytesMut,
+) -> Result<(u64, Bytes), DecodeError> {
     let mut peek = &buf[..];
     let message_type = get_vi64(&mut peek)?;
-    if peek.remaining() < 2 {
-        return Err(DecodeError::NeedMoreData);
-    }
-    let length = peek.get_u16() as usize;
+    let length = match revision {
+        Revision::Draft18 => peek.try_get_u16().map_err(|_| DecodeError::NeedMoreData)? as usize,
+    };
     if peek.remaining() < length {
         return Err(DecodeError::NeedMoreData);
     }
@@ -263,14 +272,19 @@ pub(crate) enum Message {
     RequestError(RequestErrorMessage),
 }
 
-pub(crate) fn decode_message(message_type: u64, payload: Bytes) -> Result<Message, DecodeError> {
+pub(crate) fn decode_message(
+    revision: Revision,
+    message_type: u64,
+    payload: Bytes,
+) -> Result<Message, DecodeError> {
     let mut buf = payload;
-    let message = decode_payload(message_type, &mut buf).map_err(|error| match error {
-        DecodeError::NeedMoreData => {
-            DecodeError::protocol_violation("control message length does not match")
-        }
-        violation => violation,
-    })?;
+    let message =
+        decode_payload(revision, message_type, &mut buf).map_err(|error| match error {
+            DecodeError::NeedMoreData => {
+                DecodeError::protocol_violation("control message length does not match")
+            }
+            violation => violation,
+        })?;
     if buf.has_remaining() {
         return Err(DecodeError::protocol_violation(
             "control message length does not match",
@@ -279,30 +293,36 @@ pub(crate) fn decode_message(message_type: u64, payload: Bytes) -> Result<Messag
     Ok(message)
 }
 
-fn decode_payload(message_type: u64, buf: &mut Bytes) -> Result<Message, DecodeError> {
+fn decode_payload(
+    revision: Revision,
+    message_type: u64,
+    buf: &mut Bytes,
+) -> Result<Message, DecodeError> {
     Ok(match message_type {
         SETUP => Message::Setup(decode_setup(buf)?),
-        GOAWAY => Message::GoAway(decode_go_away(buf)?),
-        SUBSCRIBE => Message::Subscribe(decode_subscribe(buf, SUBSCRIBE_PARAMETERS)?),
-        TRACK_STATUS => Message::TrackStatus(decode_subscribe(buf, TRACK_STATUS_PARAMETERS)?),
+        GOAWAY => Message::GoAway(decode_go_away(revision, buf)?),
+        SUBSCRIBE => Message::Subscribe(decode_subscribe(revision, buf, SUBSCRIBE_PARAMETERS)?),
+        TRACK_STATUS => {
+            Message::TrackStatus(decode_subscribe(revision, buf, TRACK_STATUS_PARAMETERS)?)
+        }
         SUBSCRIBE_OK => Message::SubscribeOk(SubscribeOkMessage {
             track_alias: get_vi64(buf)?,
-            parameters: get_parameters(buf, SUBSCRIBE_OK_PARAMETERS)?,
+            parameters: get_parameters(revision, buf, SUBSCRIBE_OK_PARAMETERS)?,
             track_properties: get_track_properties(buf)?,
         }),
         REQUEST_UPDATE => Message::RequestUpdate(RequestUpdateMessage {
             request_id: get_vi64(buf)?,
-            parameters: get_parameters(buf, REQUEST_UPDATE_PARAMETERS)?,
+            parameters: get_parameters(revision, buf, REQUEST_UPDATE_PARAMETERS)?,
         }),
         PUBLISH => Message::Publish {
-            publish: decode_publish(buf)?,
+            publish: decode_publish(revision, buf)?,
         },
         PUBLISH_DONE => Message::PublishDone(PublishDoneMessage {
-            code: publish_done_code_from_wire(get_vi64(buf)?),
+            code: publish_done_code_from_wire(revision, get_vi64(buf)?),
             stream_count: get_vi64(buf)?,
             reason: get_reason_phrase(buf)?,
         }),
-        FETCH => Message::Fetch(decode_fetch(buf)?),
+        FETCH => Message::Fetch(decode_fetch(revision, buf)?),
         FETCH_OK => Message::FetchOk(FetchOkMessage {
             end_of_track: match get_u8(buf)? {
                 0 => false,
@@ -314,12 +334,12 @@ fn decode_payload(message_type: u64, buf: &mut Bytes) -> Result<Message, DecodeE
                 }
             },
             end_location: get_location(buf)?,
-            parameters: get_parameters(buf, &[])?,
+            parameters: get_parameters(revision, buf, &[])?,
             track_properties: get_track_properties(buf)?,
         }),
         PUBLISH_NAMESPACE => {
             let (request_id, track_namespace, parameters) =
-                decode_namespace_request(buf, NAMESPACE_PARAMETERS)?;
+                decode_namespace_request(revision, buf, NAMESPACE_PARAMETERS)?;
             Message::PublishNamespace(PublishNamespace {
                 request_id,
                 track_namespace,
@@ -329,7 +349,7 @@ fn decode_payload(message_type: u64, buf: &mut Bytes) -> Result<Message, DecodeE
         }
         SUBSCRIBE_NAMESPACE => {
             let (request_id, track_namespace_prefix, parameters) =
-                decode_namespace_request(buf, NAMESPACE_PARAMETERS)?;
+                decode_namespace_request(revision, buf, NAMESPACE_PARAMETERS)?;
             Message::SubscribeNamespace(SubscribeNamespace {
                 request_id,
                 track_namespace_prefix,
@@ -339,7 +359,7 @@ fn decode_payload(message_type: u64, buf: &mut Bytes) -> Result<Message, DecodeE
         }
         SUBSCRIBE_TRACKS => {
             let (request_id, track_namespace_prefix, parameters) =
-                decode_namespace_request(buf, SUBSCRIBE_TRACKS_PARAMETERS)?;
+                decode_namespace_request(revision, buf, SUBSCRIBE_TRACKS_PARAMETERS)?;
             let forward = !parameters
                 .iter()
                 .any(|parameter| *parameter == Parameter::Forward(false));
@@ -363,10 +383,10 @@ fn decode_payload(message_type: u64, buf: &mut Bytes) -> Result<Message, DecodeE
             })
         }
         REQUEST_OK | PUBLISH_OK => Message::RequestOk(RequestOkMessage {
-            parameters: get_parameters(buf, REQUEST_OK_PARAMETERS)?,
+            parameters: get_parameters(revision, buf, REQUEST_OK_PARAMETERS)?,
             track_properties: get_track_properties(buf)?,
         }),
-        REQUEST_ERROR => Message::RequestError(decode_request_error(buf)?),
+        REQUEST_ERROR => Message::RequestError(decode_request_error(revision, buf)?),
         _ => {
             return Err(DecodeError::protocol_violation(
                 "unknown control message type",
@@ -393,12 +413,13 @@ fn trace_context(parameters: &[Parameter]) -> Option<TraceContext> {
 }
 
 fn decode_namespace_request(
+    revision: Revision,
     buf: &mut Bytes,
     allowed: &[u64],
 ) -> Result<(u64, TrackNamespace, Vec<Parameter>), DecodeError> {
     let request_id = get_vi64(buf)?;
     let track_namespace = get_track_namespace(buf)?;
-    let parameters = get_parameters(buf, allowed)?;
+    let parameters = get_parameters(revision, buf, allowed)?;
     Ok((request_id, track_namespace, parameters))
 }
 
@@ -458,7 +479,7 @@ fn decode_setup(buf: &mut Bytes) -> Result<SetupMessage, DecodeError> {
     Ok(setup)
 }
 
-pub(crate) fn encode_setup(setup: &SetupMessage) -> anyhow::Result<BytesMut> {
+pub(crate) fn encode_setup(revision: Revision, setup: &SetupMessage) -> anyhow::Result<BytesMut> {
     let mut options = Vec::new();
     let bytes_option = |key, value: &str| KeyValuePair {
         key,
@@ -485,27 +506,32 @@ pub(crate) fn encode_setup(setup: &SetupMessage) -> anyhow::Result<BytesMut> {
     }
     let mut payload = BytesMut::new();
     put_key_value_pairs(&mut payload, &options)?;
-    frame(SETUP, &payload)
+    frame(revision, SETUP, &payload)
 }
 
-fn decode_go_away(buf: &mut Bytes) -> Result<GoAwayMessage, DecodeError> {
+fn decode_go_away(revision: Revision, buf: &mut Bytes) -> Result<GoAwayMessage, DecodeError> {
     let new_session_uri = get_uri(buf)?;
     get_vi64(buf)?;
-    let request_id = buf.has_remaining().then(|| get_vi64(buf)).transpose()?;
+    let request_id = match revision {
+        Revision::Draft18 => buf.has_remaining().then(|| get_vi64(buf)).transpose()?,
+    };
     Ok(GoAwayMessage {
         new_session_uri,
         request_id,
     })
 }
 
-pub(crate) fn encode_go_away(go_away: &GoAwayMessage) -> anyhow::Result<BytesMut> {
+pub(crate) fn encode_go_away(
+    revision: Revision,
+    go_away: &GoAwayMessage,
+) -> anyhow::Result<BytesMut> {
     let mut payload = BytesMut::new();
     put_string(&mut payload, &go_away.new_session_uri);
     put_vi64(&mut payload, 0);
     if let Some(request_id) = go_away.request_id {
         put_vi64(&mut payload, request_id);
     }
-    frame(GOAWAY, &payload)
+    frame(revision, GOAWAY, &payload)
 }
 
 const UNFILTERED: FilterType = FilterType::AbsoluteStart {
@@ -516,7 +542,11 @@ const UNFILTERED: FilterType = FilterType::AbsoluteStart {
 };
 const DEFAULT_SUBSCRIBER_PRIORITY: u8 = 128;
 
-fn decode_subscribe(buf: &mut Bytes, allowed: &[u64]) -> Result<Subscribe, DecodeError> {
+fn decode_subscribe(
+    revision: Revision,
+    buf: &mut Bytes,
+    allowed: &[u64],
+) -> Result<Subscribe, DecodeError> {
     let request_id = get_vi64(buf)?;
     let (track_namespace, track_name) = get_full_track_name(buf)?;
     let mut subscribe = Subscribe {
@@ -533,7 +563,7 @@ fn decode_subscribe(buf: &mut Bytes, allowed: &[u64]) -> Result<Subscribe, Decod
         new_group_request: None,
         trace_context: None,
     };
-    for parameter in get_parameters(buf, allowed)? {
+    for parameter in get_parameters(revision, buf, allowed)? {
         match parameter {
             Parameter::SubscriberPriority(priority) => subscribe.subscriber_priority = priority,
             Parameter::GroupOrder(order) => subscribe.group_order = order,
@@ -578,6 +608,7 @@ fn subscribe_parameters(subscribe: &Subscribe) -> Vec<Parameter> {
 }
 
 fn encode_full_track_name_request(
+    revision: Revision,
     message_type: u64,
     request_id: u64,
     namespace: &TrackNamespace,
@@ -587,12 +618,16 @@ fn encode_full_track_name_request(
     let mut payload = BytesMut::new();
     put_vi64(&mut payload, request_id);
     put_full_track_name(&mut payload, namespace, name)?;
-    put_parameters(&mut payload, parameters)?;
-    frame(message_type, &payload)
+    put_parameters(revision, &mut payload, parameters)?;
+    frame(revision, message_type, &payload)
 }
 
-pub(crate) fn encode_subscribe(subscribe: &Subscribe) -> anyhow::Result<BytesMut> {
+pub(crate) fn encode_subscribe(
+    revision: Revision,
+    subscribe: &Subscribe,
+) -> anyhow::Result<BytesMut> {
     encode_full_track_name_request(
+        revision,
         SUBSCRIBE,
         subscribe.request_id,
         &subscribe.track_namespace,
@@ -601,8 +636,12 @@ pub(crate) fn encode_subscribe(subscribe: &Subscribe) -> anyhow::Result<BytesMut
     )
 }
 
-pub(crate) fn encode_track_status(track_status: &Subscribe) -> anyhow::Result<BytesMut> {
+pub(crate) fn encode_track_status(
+    revision: Revision,
+    track_status: &Subscribe,
+) -> anyhow::Result<BytesMut> {
     encode_full_track_name_request(
+        revision,
         TRACK_STATUS,
         track_status.request_id,
         &track_status.track_namespace,
@@ -689,11 +728,11 @@ fn largest_object(content_exists: &ContentExists) -> Option<Parameter> {
     }
 }
 
-fn decode_publish(buf: &mut Bytes) -> Result<Publish, DecodeError> {
+fn decode_publish(revision: Revision, buf: &mut Bytes) -> Result<Publish, DecodeError> {
     let request_id = get_vi64(buf)?;
     let (track_namespace_tuple, track_name) = get_full_track_name(buf)?;
     let track_alias = get_vi64(buf)?;
-    let parameters = get_parameters(buf, PUBLISH_PARAMETERS)?;
+    let parameters = get_parameters(revision, buf, PUBLISH_PARAMETERS)?;
     let properties = get_track_properties(buf)?;
     let forward = parameters
         .iter()
@@ -715,7 +754,7 @@ fn decode_publish(buf: &mut Bytes) -> Result<Publish, DecodeError> {
     })
 }
 
-pub(crate) fn encode_publish(publish: &Publish) -> anyhow::Result<BytesMut> {
+pub(crate) fn encode_publish(revision: Revision, publish: &Publish) -> anyhow::Result<BytesMut> {
     let mut parameters = vec![Parameter::Forward(publish.forward)];
     parameters.extend(largest_object(&publish.content_exists));
     parameters.extend(token_parameters(&publish.authorization_tokens));
@@ -728,16 +767,16 @@ pub(crate) fn encode_publish(publish: &Publish) -> anyhow::Result<BytesMut> {
         &publish.track_name,
     )?;
     put_vi64(&mut payload, publish.track_alias);
-    put_parameters(&mut payload, &parameters)?;
+    put_parameters(revision, &mut payload, &parameters)?;
     put_track_properties(&mut payload, &publish.track_properties)?;
-    frame(PUBLISH, &payload)
+    frame(revision, PUBLISH, &payload)
 }
 
 const STANDALONE: u64 = 0x1;
 const RELATIVE_JOINING: u64 = 0x2;
 const ABSOLUTE_JOINING: u64 = 0x3;
 
-fn decode_fetch(buf: &mut Bytes) -> Result<Fetch, DecodeError> {
+fn decode_fetch(revision: Revision, buf: &mut Bytes) -> Result<Fetch, DecodeError> {
     let request_id = get_vi64(buf)?;
     let fetch_params = match get_vi64(buf)? {
         STANDALONE => {
@@ -768,7 +807,7 @@ fn decode_fetch(buf: &mut Bytes) -> Result<Fetch, DecodeError> {
         fill_timeout: None,
         trace_context: None,
     };
-    for parameter in get_parameters(buf, FETCH_PARAMETERS)? {
+    for parameter in get_parameters(revision, buf, FETCH_PARAMETERS)? {
         match parameter {
             Parameter::SubscriberPriority(priority) => fetch.subscriber_priority = priority,
             Parameter::GroupOrder(order) => fetch.group_order = order,
@@ -789,7 +828,7 @@ fn decode_fetch(buf: &mut Bytes) -> Result<Fetch, DecodeError> {
     Ok(fetch)
 }
 
-pub(crate) fn encode_fetch(fetch: &Fetch) -> anyhow::Result<BytesMut> {
+pub(crate) fn encode_fetch(revision: Revision, fetch: &Fetch) -> anyhow::Result<BytesMut> {
     let mut payload = BytesMut::new();
     put_vi64(&mut payload, fetch.request_id);
     match &fetch.fetch_params {
@@ -828,11 +867,12 @@ pub(crate) fn encode_fetch(fetch: &Fetch) -> anyhow::Result<BytesMut> {
     parameters.extend(fetch.fill_timeout.map(Parameter::FillTimeout));
     parameters.extend(token_parameters(&fetch.authorization_tokens));
     parameters.extend(trace_context_parameter(&fetch.trace_context));
-    put_parameters(&mut payload, &parameters)?;
-    frame(FETCH, &payload)
+    put_parameters(revision, &mut payload, &parameters)?;
+    frame(revision, FETCH, &payload)
 }
 
 fn encode_namespace_request(
+    revision: Revision,
     message_type: u64,
     request_id: u64,
     namespace: &TrackNamespace,
@@ -848,12 +888,16 @@ fn encode_namespace_request(
     let mut payload = BytesMut::new();
     put_vi64(&mut payload, request_id);
     put_track_namespace(&mut payload, namespace)?;
-    put_parameters(&mut payload, &parameters)?;
-    frame(message_type, &payload)
+    put_parameters(revision, &mut payload, &parameters)?;
+    frame(revision, message_type, &payload)
 }
 
-pub(crate) fn encode_publish_namespace(message: &PublishNamespace) -> anyhow::Result<BytesMut> {
+pub(crate) fn encode_publish_namespace(
+    revision: Revision,
+    message: &PublishNamespace,
+) -> anyhow::Result<BytesMut> {
     encode_namespace_request(
+        revision,
         PUBLISH_NAMESPACE,
         message.request_id,
         &message.track_namespace,
@@ -863,8 +907,12 @@ pub(crate) fn encode_publish_namespace(message: &PublishNamespace) -> anyhow::Re
     )
 }
 
-pub(crate) fn encode_subscribe_namespace(message: &SubscribeNamespace) -> anyhow::Result<BytesMut> {
+pub(crate) fn encode_subscribe_namespace(
+    revision: Revision,
+    message: &SubscribeNamespace,
+) -> anyhow::Result<BytesMut> {
     encode_namespace_request(
+        revision,
         SUBSCRIBE_NAMESPACE,
         message.request_id,
         &message.track_namespace_prefix,
@@ -875,10 +923,12 @@ pub(crate) fn encode_subscribe_namespace(message: &SubscribeNamespace) -> anyhow
 }
 
 pub(crate) fn encode_subscribe_tracks(
+    revision: Revision,
     message: &SubscribeNamespace,
     forward: bool,
 ) -> anyhow::Result<BytesMut> {
     encode_namespace_request(
+        revision,
         SUBSCRIBE_TRACKS,
         message.request_id,
         &message.track_namespace_prefix,
@@ -889,24 +939,29 @@ pub(crate) fn encode_subscribe_tracks(
 }
 
 pub(crate) fn encode_publish_blocked(
+    revision: Revision,
     suffix: &TrackNamespace,
     track_name: &TrackName,
 ) -> anyhow::Result<BytesMut> {
     let mut payload = BytesMut::new();
     put_full_track_name(&mut payload, suffix, track_name)?;
-    frame(PUBLISH_BLOCKED, &payload)
+    frame(revision, PUBLISH_BLOCKED, &payload)
 }
 
 pub(crate) fn encode_namespace(
+    revision: Revision,
     message_type: u64,
     suffix: &TrackNamespace,
 ) -> anyhow::Result<BytesMut> {
     let mut payload = BytesMut::new();
     put_track_namespace(&mut payload, suffix)?;
-    frame(message_type, &payload)
+    frame(revision, message_type, &payload)
 }
 
-pub(crate) fn encode_subscribe_ok(subscribe_ok: &SubscribeOk) -> anyhow::Result<BytesMut> {
+pub(crate) fn encode_subscribe_ok(
+    revision: Revision,
+    subscribe_ok: &SubscribeOk,
+) -> anyhow::Result<BytesMut> {
     let mut parameters = Vec::new();
     if subscribe_ok.expires != 0 {
         parameters.push(Parameter::Expires(subscribe_ok.expires));
@@ -914,9 +969,9 @@ pub(crate) fn encode_subscribe_ok(subscribe_ok: &SubscribeOk) -> anyhow::Result<
     parameters.extend(largest_object(&subscribe_ok.content_exists));
     let mut payload = BytesMut::new();
     put_vi64(&mut payload, subscribe_ok.track_alias);
-    put_parameters(&mut payload, &parameters)?;
+    put_parameters(revision, &mut payload, &parameters)?;
     put_track_properties(&mut payload, &subscribe_ok.track_properties)?;
-    frame(SUBSCRIBE_OK, &payload)
+    frame(revision, SUBSCRIBE_OK, &payload)
 }
 
 impl SubscribeOkMessage {
@@ -944,27 +999,35 @@ impl SubscribeOkMessage {
 }
 
 fn encode_request_ok(
+    revision: Revision,
     parameters: &[Parameter],
     properties: &TrackProperties,
 ) -> anyhow::Result<BytesMut> {
     let mut payload = BytesMut::new();
-    put_parameters(&mut payload, parameters)?;
+    put_parameters(revision, &mut payload, parameters)?;
     put_track_properties(&mut payload, properties)?;
-    frame(REQUEST_OK, &payload)
+    frame(revision, REQUEST_OK, &payload)
 }
 
-pub(crate) fn encode_empty_request_ok() -> anyhow::Result<BytesMut> {
-    encode_request_ok(&[], &TrackProperties::default())
+pub(crate) fn encode_empty_request_ok(revision: Revision) -> anyhow::Result<BytesMut> {
+    encode_request_ok(revision, &[], &TrackProperties::default())
 }
 
-pub(crate) fn encode_request_update_ok(largest: Option<Location>) -> anyhow::Result<BytesMut> {
+pub(crate) fn encode_request_update_ok(
+    revision: Revision,
+    largest: Option<Location>,
+) -> anyhow::Result<BytesMut> {
     encode_request_ok(
+        revision,
         largest.map(Parameter::LargestObject).as_slice(),
         &TrackProperties::default(),
     )
 }
 
-pub(crate) fn encode_publish_ok(publish_ok: &PublishOk) -> anyhow::Result<BytesMut> {
+pub(crate) fn encode_publish_ok(
+    revision: Revision,
+    publish_ok: &PublishOk,
+) -> anyhow::Result<BytesMut> {
     let mut parameters = vec![
         Parameter::Forward(publish_ok.forward),
         Parameter::SubscriberPriority(publish_ok.subscriber_priority),
@@ -979,11 +1042,15 @@ pub(crate) fn encode_publish_ok(publish_ok: &PublishOk) -> anyhow::Result<BytesM
     if let Some(new_group_request) = publish_ok.new_group_request {
         parameters.push(Parameter::NewGroupRequest(new_group_request));
     }
-    encode_request_ok(&parameters, &TrackProperties::default())
+    encode_request_ok(revision, &parameters, &TrackProperties::default())
 }
 
-pub(crate) fn encode_track_status_ok(track_status_ok: &SubscribeOk) -> anyhow::Result<BytesMut> {
+pub(crate) fn encode_track_status_ok(
+    revision: Revision,
+    track_status_ok: &SubscribeOk,
+) -> anyhow::Result<BytesMut> {
     encode_request_ok(
+        revision,
         largest_object(&track_status_ok.content_exists).as_slice(),
         &track_status_ok.track_properties,
     )
@@ -1035,13 +1102,13 @@ impl RequestOkMessage {
     }
 }
 
-pub(crate) fn encode_fetch_ok(fetch_ok: &FetchOk) -> anyhow::Result<BytesMut> {
+pub(crate) fn encode_fetch_ok(revision: Revision, fetch_ok: &FetchOk) -> anyhow::Result<BytesMut> {
     let mut payload = BytesMut::new();
     payload.put_u8(u8::from(fetch_ok.end_of_track));
     put_location(&mut payload, &fetch_ok.end_location);
-    put_parameters(&mut payload, &[])?;
+    put_parameters(revision, &mut payload, &[])?;
     put_track_properties(&mut payload, &fetch_ok.track_properties)?;
-    frame(FETCH_OK, &payload)
+    frame(revision, FETCH_OK, &payload)
 }
 
 impl FetchOkMessage {
@@ -1067,8 +1134,11 @@ impl RequestErrorMessage {
     }
 }
 
-fn decode_request_error(buf: &mut Bytes) -> Result<RequestErrorMessage, DecodeError> {
-    let code = request_error_code_from_wire(get_vi64(buf)?);
+fn decode_request_error(
+    revision: Revision,
+    buf: &mut Bytes,
+) -> Result<RequestErrorMessage, DecodeError> {
+    let code = request_error_code_from_wire(revision, get_vi64(buf)?);
     get_vi64(buf)?;
     let reason = get_reason_phrase(buf)?;
     let redirect = match code {
@@ -1085,6 +1155,7 @@ fn decode_request_error(buf: &mut Bytes) -> Result<RequestErrorMessage, DecodeEr
 /// REDIRECT goes as INTERNAL_ERROR: only `encode_redirect` has the Redirect
 /// structure it needs.
 pub(crate) fn encode_request_error(
+    revision: Revision,
     code: RequestErrorCode,
     reason: &str,
 ) -> anyhow::Result<BytesMut> {
@@ -1092,22 +1163,35 @@ pub(crate) fn encode_request_error(
         RequestErrorCode::Redirect => RequestErrorCode::InternalError,
         code => code,
     };
-    frame(REQUEST_ERROR, &request_error_payload(code, 0, reason))
+    frame(
+        revision,
+        REQUEST_ERROR,
+        &request_error_payload(revision, code, 0, reason),
+    )
 }
 
 /// A REQUEST_ERROR with REDIRECT, sent with Retry Interval 1: the requester
 /// retries at once at the redirect's target (§10.6). Fails, writing nothing,
 /// on a Connect URI over 8192 bytes or a Full Track Name
 /// `put_full_track_name` refuses.
-pub(crate) fn encode_redirect(redirect: &Redirect, reason: &str) -> anyhow::Result<BytesMut> {
-    let mut payload = request_error_payload(RequestErrorCode::Redirect, 1, reason);
+pub(crate) fn encode_redirect(
+    revision: Revision,
+    redirect: &Redirect,
+    reason: &str,
+) -> anyhow::Result<BytesMut> {
+    let mut payload = request_error_payload(revision, RequestErrorCode::Redirect, 1, reason);
     put_redirect(&mut payload, redirect)?;
-    frame(REQUEST_ERROR, &payload)
+    frame(revision, REQUEST_ERROR, &payload)
 }
 
-fn request_error_payload(code: RequestErrorCode, retry_interval: u64, reason: &str) -> BytesMut {
+fn request_error_payload(
+    revision: Revision,
+    code: RequestErrorCode,
+    retry_interval: u64,
+    reason: &str,
+) -> BytesMut {
     let mut payload = BytesMut::new();
-    put_vi64(&mut payload, request_error_code_to_wire(code));
+    put_vi64(&mut payload, request_error_code_to_wire(revision, code));
     put_vi64(&mut payload, retry_interval);
     put_reason_phrase(&mut payload, reason);
     payload
@@ -1134,18 +1218,20 @@ fn put_redirect(buf: &mut BytesMut, redirect: &Redirect) -> anyhow::Result<()> {
 }
 
 pub(crate) fn encode_publish_done(
+    revision: Revision,
     code: PublishDoneCode,
     stream_count: u64,
     reason: &str,
 ) -> anyhow::Result<BytesMut> {
     let mut payload = BytesMut::new();
-    put_vi64(&mut payload, publish_done_code_to_wire(code));
+    put_vi64(&mut payload, publish_done_code_to_wire(revision, code));
     put_vi64(&mut payload, stream_count);
     put_reason_phrase(&mut payload, reason);
-    frame(PUBLISH_DONE, &payload)
+    frame(revision, PUBLISH_DONE, &payload)
 }
 
 pub(crate) fn encode_request_update(
+    revision: Revision,
     request_id: u64,
     update: &SubscribeUpdate,
 ) -> anyhow::Result<BytesMut> {
@@ -1169,21 +1255,23 @@ pub(crate) fn encode_request_update(
     parameters.extend(token_parameters(&update.authorization_tokens));
     let mut payload = BytesMut::new();
     put_vi64(&mut payload, request_id);
-    put_parameters(&mut payload, &parameters)?;
-    frame(REQUEST_UPDATE, &payload)
+    put_parameters(revision, &mut payload, &parameters)?;
+    frame(revision, REQUEST_UPDATE, &payload)
 }
 
 pub(crate) fn encode_new_group_request(
+    revision: Revision,
     request_id: u64,
     new_group_request: u64,
 ) -> anyhow::Result<BytesMut> {
     let mut payload = BytesMut::new();
     put_vi64(&mut payload, request_id);
     put_parameters(
+        revision,
         &mut payload,
         &[Parameter::NewGroupRequest(new_group_request)],
     )?;
-    frame(REQUEST_UPDATE, &payload)
+    frame(revision, REQUEST_UPDATE, &payload)
 }
 
 #[cfg(test)]
@@ -1225,9 +1313,9 @@ mod tests {
 
     fn decode(framed: BytesMut) -> Message {
         let mut buf = framed;
-        let (message_type, payload) = take_message(&mut buf).unwrap();
+        let (message_type, payload) = take_message(Revision::Draft18, &mut buf).unwrap();
         assert!(buf.is_empty());
-        decode_message(message_type, payload).unwrap()
+        decode_message(Revision::Draft18, message_type, payload).unwrap()
     }
 
     fn subscribe() -> Subscribe {
@@ -1263,7 +1351,7 @@ mod tests {
         };
 
         // Act
-        let decoded = decode(encode_setup(&setup).unwrap());
+        let decoded = decode(encode_setup(Revision::Draft18, &setup).unwrap());
 
         // Assert
         assert_eq!(decoded, Message::Setup(setup));
@@ -1288,7 +1376,7 @@ mod tests {
         put_key_value_pairs(&mut payload, &options).unwrap();
 
         // Act
-        let decoded = decode(frame(SETUP, &payload).unwrap());
+        let decoded = decode(frame(Revision::Draft18, SETUP, &payload).unwrap());
 
         // Assert: §10.3
         assert_eq!(
@@ -1364,32 +1452,35 @@ mod tests {
 
         // Act / Assert
         assert_eq!(
-            decode(encode_subscribe(&traced_subscribe).unwrap()),
+            decode(encode_subscribe(Revision::Draft18, &traced_subscribe).unwrap()),
             Message::Subscribe(traced_subscribe)
         );
         let Message::Publish {
             publish: decoded_publish,
             ..
-        } = decode(encode_publish(&publish).unwrap())
+        } = decode(encode_publish(Revision::Draft18, &publish).unwrap())
         else {
             panic!("expected PUBLISH");
         };
         assert_eq!(decoded_publish, publish);
-        assert_eq!(decode(encode_fetch(&fetch).unwrap()), Message::Fetch(fetch));
         assert_eq!(
-            decode(encode_fetch(&joining).unwrap()),
+            decode(encode_fetch(Revision::Draft18, &fetch).unwrap()),
+            Message::Fetch(fetch)
+        );
+        assert_eq!(
+            decode(encode_fetch(Revision::Draft18, &joining).unwrap()),
             Message::Fetch(joining)
         );
         assert_eq!(
-            decode(encode_fetch(&absolute_joining).unwrap()),
+            decode(encode_fetch(Revision::Draft18, &absolute_joining).unwrap()),
             Message::Fetch(absolute_joining)
         );
         assert_eq!(
-            decode(encode_publish_namespace(&publish_namespace).unwrap()),
+            decode(encode_publish_namespace(Revision::Draft18, &publish_namespace).unwrap()),
             Message::PublishNamespace(publish_namespace)
         );
         assert_eq!(
-            decode(encode_subscribe_namespace(&subscribe_namespace).unwrap()),
+            decode(encode_subscribe_namespace(Revision::Draft18, &subscribe_namespace).unwrap()),
             Message::SubscribeNamespace(subscribe_namespace)
         );
     }
@@ -1398,8 +1489,12 @@ mod tests {
     fn publish_blocked_round_trips_with_its_full_track_name() {
         // Act
         let decoded = decode(
-            encode_publish_blocked(&TrackNamespace::from(["room"]), &TrackName::from("video"))
-                .unwrap(),
+            encode_publish_blocked(
+                Revision::Draft18,
+                &TrackNamespace::from(["room"]),
+                &TrackName::from("video"),
+            )
+            .unwrap(),
         );
 
         // Assert: §10.20
@@ -1424,7 +1519,8 @@ mod tests {
             };
 
             // Act
-            let decoded = decode(encode_subscribe_tracks(&request, forward).unwrap());
+            let decoded =
+                decode(encode_subscribe_tracks(Revision::Draft18, &request, forward).unwrap());
 
             // Assert
             assert_eq!(decoded, Message::SubscribeTracks { request, forward });
@@ -1451,7 +1547,7 @@ mod tests {
             };
 
             // Act
-            let decoded = decode(encode_fetch(&fetch).unwrap());
+            let decoded = decode(encode_fetch(Revision::Draft18, &fetch).unwrap());
 
             // Assert: §10.2.5
             assert_eq!(decoded, Message::Fetch(fetch), "{fill_timeout:?}");
@@ -1461,7 +1557,7 @@ mod tests {
     #[test]
     fn track_status_carries_only_its_tokens() {
         // Act
-        let decoded = decode(encode_track_status(&subscribe()).unwrap());
+        let decoded = decode(encode_track_status(Revision::Draft18, &subscribe()).unwrap());
 
         // Assert: defaults stand in for the parameters TRACK_STATUS omits
         let Message::TrackStatus(track_status) = decoded else {
@@ -1478,11 +1574,11 @@ mod tests {
     #[test]
     fn track_status_with_a_subscribe_delivery_parameter_is_a_protocol_violation() {
         // Arrange: a SUBSCRIBE payload, which carries SUBSCRIBER_PRIORITY
-        let mut framed = encode_subscribe(&subscribe()).unwrap();
-        let (_, payload) = take_message(&mut framed).unwrap();
+        let mut framed = encode_subscribe(Revision::Draft18, &subscribe()).unwrap();
+        let (_, payload) = take_message(Revision::Draft18, &mut framed).unwrap();
 
         // Act
-        let result = decode_message(TRACK_STATUS, payload);
+        let result = decode_message(Revision::Draft18, TRACK_STATUS, payload);
 
         // Assert: §10.2.1, §10.2.7
         assert!(
@@ -1529,21 +1625,23 @@ mod tests {
 
         // Act
         let Message::SubscribeOk(decoded_subscribe_ok) =
-            decode(encode_subscribe_ok(&subscribe_ok).unwrap())
+            decode(encode_subscribe_ok(Revision::Draft18, &subscribe_ok).unwrap())
         else {
             panic!("expected SUBSCRIBE_OK");
         };
         let Message::RequestOk(decoded_publish_ok) =
-            decode(encode_publish_ok(&publish_ok).unwrap())
+            decode(encode_publish_ok(Revision::Draft18, &publish_ok).unwrap())
         else {
             panic!("expected REQUEST_OK");
         };
         let Message::RequestOk(decoded_track_status_ok) =
-            decode(encode_track_status_ok(&subscribe_ok).unwrap())
+            decode(encode_track_status_ok(Revision::Draft18, &subscribe_ok).unwrap())
         else {
             panic!("expected REQUEST_OK");
         };
-        let Message::FetchOk(decoded_fetch_ok) = decode(encode_fetch_ok(&fetch_ok).unwrap()) else {
+        let Message::FetchOk(decoded_fetch_ok) =
+            decode(encode_fetch_ok(Revision::Draft18, &fetch_ok).unwrap())
+        else {
             panic!("expected FETCH_OK");
         };
 
@@ -1570,9 +1668,18 @@ mod tests {
     #[test]
     fn request_error_and_publish_done_carry_draft18_codes() {
         // Act
-        let error =
-            decode(encode_request_error(RequestErrorCode::TrackDoesNotExist, "gone").unwrap());
-        let done = decode(encode_publish_done(PublishDoneCode::UpdateFailed, 0, "bye").unwrap());
+        let error = decode(
+            encode_request_error(
+                Revision::Draft18,
+                RequestErrorCode::TrackDoesNotExist,
+                "gone",
+            )
+            .unwrap(),
+        );
+        let done = decode(
+            encode_publish_done(Revision::Draft18, PublishDoneCode::UpdateFailed, 0, "bye")
+                .unwrap(),
+        );
 
         // Assert
         let Message::RequestError(error) = error else {
@@ -1597,7 +1704,7 @@ mod tests {
     #[test]
     fn a_redirect_is_written_after_the_reason_with_retry_interval_1() {
         // Act
-        let sent = encode_redirect(&redirect(), "moved").unwrap();
+        let sent = encode_redirect(Revision::Draft18, &redirect(), "moved").unwrap();
 
         // Assert: §10.6.2, REDIRECT (0x34), Retry Interval 1, then §10.6.1
         let mut expected = vec![0x05, 0x00, 0x22, 0x34, 0x01, 0x05];
@@ -1616,7 +1723,7 @@ mod tests {
     #[test]
     fn a_received_redirect_carries_its_target() {
         // Act
-        let decoded = decode(encode_redirect(&redirect(), "moved").unwrap());
+        let decoded = decode(encode_redirect(Revision::Draft18, &redirect(), "moved").unwrap());
 
         // Assert
         assert_eq!(
@@ -1632,7 +1739,9 @@ mod tests {
     #[test]
     fn a_request_error_without_a_redirect_structure_does_not_send_redirect() {
         // Act
-        let decoded = decode(encode_request_error(RequestErrorCode::Redirect, "moved").unwrap());
+        let decoded = decode(
+            encode_request_error(Revision::Draft18, RequestErrorCode::Redirect, "moved").unwrap(),
+        );
 
         // Assert
         let Message::RequestError(error) = decoded else {
@@ -1655,8 +1764,8 @@ mod tests {
         };
 
         // Act / Assert
-        assert!(encode_redirect(&long_uri, "").is_err());
-        assert!(encode_redirect(&long_name, "").is_err());
+        assert!(encode_redirect(Revision::Draft18, &long_uri, "").is_err());
+        assert!(encode_redirect(Revision::Draft18, &long_name, "").is_err());
     }
 
     #[test]
@@ -1675,7 +1784,7 @@ mod tests {
         };
 
         // Act
-        let decoded = decode(encode_request_update(12, &update).unwrap());
+        let decoded = decode(encode_request_update(Revision::Draft18, 12, &update).unwrap());
 
         // Assert: end_group 8 (last + 1) is the inclusive end group 7
         let Message::RequestUpdate(decoded) = decoded else {
@@ -1693,7 +1802,7 @@ mod tests {
     #[test]
     fn a_new_group_request_update_carries_only_that_parameter() {
         // Act
-        let decoded = decode(encode_new_group_request(12, 4).unwrap());
+        let decoded = decode(encode_new_group_request(Revision::Draft18, 12, 4).unwrap());
 
         // Assert: §10.9, the parameters it omits keep their values
         let Message::RequestUpdate(decoded) = decoded else {
@@ -1714,7 +1823,7 @@ mod tests {
 
             // Act / Assert
             assert_eq!(
-                decode(encode_go_away(&go_away).unwrap()),
+                decode(encode_go_away(Revision::Draft18, &go_away).unwrap()),
                 Message::GoAway(go_away)
             );
         }
@@ -1729,9 +1838,9 @@ mod tests {
         };
 
         let decoded = |len| {
-            let mut framed = encode_go_away(&go_away(len)).unwrap();
-            let (message_type, payload) = take_message(&mut framed).unwrap();
-            decode_message(message_type, payload)
+            let mut framed = encode_go_away(Revision::Draft18, &go_away(len)).unwrap();
+            let (message_type, payload) = take_message(Revision::Draft18, &mut framed).unwrap();
+            decode_message(Revision::Draft18, message_type, payload)
         };
 
         // Act
@@ -1749,7 +1858,8 @@ mod tests {
     #[test]
     fn the_legacy_publish_ok_type_reads_as_request_ok() {
         // Act
-        let decoded = decode_message(PUBLISH_OK, Bytes::from_static(&[0])).unwrap();
+        let decoded =
+            decode_message(Revision::Draft18, PUBLISH_OK, Bytes::from_static(&[0])).unwrap();
 
         // Assert
         assert_eq!(
@@ -1764,11 +1874,11 @@ mod tests {
     #[test]
     fn a_partial_frame_needs_more_data_and_leaves_the_buffer() {
         // Arrange
-        let framed = frame(REQUEST_UPDATE, &[1, 2, 3]).unwrap();
+        let framed = frame(Revision::Draft18, REQUEST_UPDATE, &[1, 2, 3]).unwrap();
         let mut partial = BytesMut::from(&framed[..framed.len() - 1]);
 
         // Act
-        let result = take_message(&mut partial);
+        let result = take_message(Revision::Draft18, &mut partial);
 
         // Assert
         assert_eq!(result, Err(DecodeError::NeedMoreData));
@@ -1790,7 +1900,7 @@ mod tests {
         ];
         for (message_type, payload) in cases {
             // Act
-            let result = decode_message(message_type, payload);
+            let result = decode_message(Revision::Draft18, message_type, payload);
 
             // Assert
             assert!(
@@ -1815,9 +1925,9 @@ mod tests {
         subscribe.filter_type = FilterType::AbsoluteStart {
             location: location(0x2a, 0x2b),
         };
-        let mut framed = encode_subscribe(&subscribe).unwrap();
-        let (message_type, payload) = take_message(&mut framed).unwrap();
-        assert!(decode_message(message_type, payload.clone()).is_ok());
+        let mut framed = encode_subscribe(Revision::Draft18, &subscribe).unwrap();
+        let (message_type, payload) = take_message(Revision::Draft18, &mut framed).unwrap();
+        assert!(decode_message(Revision::Draft18, message_type, payload.clone()).is_ok());
         let at = payload
             .windows(absolute_start.len())
             .position(|window| window == absolute_start)
@@ -1830,7 +1940,7 @@ mod tests {
             patched.extend_from_slice(&payload[at + absolute_start.len()..]);
 
             // Act
-            let result = decode_message(message_type, Bytes::from(patched));
+            let result = decode_message(Revision::Draft18, message_type, Bytes::from(patched));
 
             // Assert
             assert!(
@@ -1866,11 +1976,11 @@ mod tests {
         // Arrange
         let mut payload = BytesMut::new();
         put_vi64(&mut payload, 1);
-        put_parameters(&mut payload, &[]).unwrap();
+        put_parameters(Revision::Draft18, &mut payload, &[]).unwrap();
         put_key_value_pairs(&mut payload, &[varint_property(0x0E, 255)]).unwrap();
 
         // Act
-        let result = decode_message(SUBSCRIBE_OK, payload.freeze());
+        let result = decode_message(Revision::Draft18, SUBSCRIBE_OK, payload.freeze());
 
         // Assert
         let Ok(Message::SubscribeOk(subscribe_ok)) = result else {
@@ -1897,11 +2007,11 @@ mod tests {
         for properties in cases {
             let mut payload = BytesMut::new();
             put_vi64(&mut payload, 1);
-            put_parameters(&mut payload, &[]).unwrap();
+            put_parameters(Revision::Draft18, &mut payload, &[]).unwrap();
             put_key_value_pairs(&mut payload, &properties).unwrap();
 
             // Act
-            let result = decode_message(SUBSCRIBE_OK, payload.freeze());
+            let result = decode_message(Revision::Draft18, SUBSCRIBE_OK, payload.freeze());
 
             // Assert: §12.4
             assert!(
@@ -1928,11 +2038,11 @@ mod tests {
         for properties in cases {
             let mut payload = BytesMut::new();
             put_vi64(&mut payload, 1);
-            put_parameters(&mut payload, &[]).unwrap();
+            put_parameters(Revision::Draft18, &mut payload, &[]).unwrap();
             put_key_value_pairs(&mut payload, &properties).unwrap();
 
             // Act
-            let result = decode_message(SUBSCRIBE_OK, payload.freeze());
+            let result = decode_message(Revision::Draft18, SUBSCRIBE_OK, payload.freeze());
 
             // Assert: §12.6
             assert!(
@@ -1964,11 +2074,11 @@ mod tests {
         for properties in cases {
             let mut payload = BytesMut::new();
             put_vi64(&mut payload, 1);
-            put_parameters(&mut payload, &[]).unwrap();
+            put_parameters(Revision::Draft18, &mut payload, &[]).unwrap();
             put_key_value_pairs(&mut payload, &properties).unwrap();
 
             // Act
-            let result = decode_message(SUBSCRIBE_OK, payload.freeze());
+            let result = decode_message(Revision::Draft18, SUBSCRIBE_OK, payload.freeze());
 
             // Assert: §12.5
             assert!(
@@ -2009,7 +2119,7 @@ mod tests {
     fn messages_ending_with(properties: &[u8]) -> [BytesMut; 3] {
         let mut subscribe_ok = BytesMut::new();
         put_vi64(&mut subscribe_ok, 1);
-        put_parameters(&mut subscribe_ok, &[]).unwrap();
+        put_parameters(Revision::Draft18, &mut subscribe_ok, &[]).unwrap();
         subscribe_ok.put_slice(properties);
         let mut publish = BytesMut::new();
         put_vi64(&mut publish, 1);
@@ -2020,17 +2130,17 @@ mod tests {
         )
         .unwrap();
         put_vi64(&mut publish, 2);
-        put_parameters(&mut publish, &[Parameter::Forward(true)]).unwrap();
+        put_parameters(Revision::Draft18, &mut publish, &[Parameter::Forward(true)]).unwrap();
         publish.put_slice(properties);
         let mut fetch_ok = BytesMut::new();
         fetch_ok.put_u8(0);
         put_location(&mut fetch_ok, &location(1, 0));
-        put_parameters(&mut fetch_ok, &[]).unwrap();
+        put_parameters(Revision::Draft18, &mut fetch_ok, &[]).unwrap();
         fetch_ok.put_slice(properties);
         [
-            frame(SUBSCRIBE_OK, &subscribe_ok).unwrap(),
-            frame(PUBLISH, &publish).unwrap(),
-            frame(FETCH_OK, &fetch_ok).unwrap(),
+            frame(Revision::Draft18, SUBSCRIBE_OK, &subscribe_ok).unwrap(),
+            frame(Revision::Draft18, PUBLISH, &publish).unwrap(),
+            frame(Revision::Draft18, FETCH_OK, &fetch_ok).unwrap(),
         ]
     }
 
@@ -2045,9 +2155,14 @@ mod tests {
 
     fn sent_again(framed: BytesMut) -> BytesMut {
         match decode(framed) {
-            Message::SubscribeOk(ok) => encode_subscribe_ok(&ok.into_subscribe_ok(1)),
-            Message::Publish { publish, .. } => encode_publish(&publish),
-            Message::FetchOk(ok) => encode_fetch_ok(&ok.into_fetch_ok(1, GroupOrder::Ascending)),
+            Message::SubscribeOk(ok) => {
+                encode_subscribe_ok(Revision::Draft18, &ok.into_subscribe_ok(1))
+            }
+            Message::Publish { publish, .. } => encode_publish(Revision::Draft18, &publish),
+            Message::FetchOk(ok) => encode_fetch_ok(
+                Revision::Draft18,
+                &ok.into_fetch_ok(1, GroupOrder::Ascending),
+            ),
             message => panic!("expected a message with Track Properties, got {message:?}"),
         }
         .unwrap()
@@ -2176,7 +2291,7 @@ mod tests {
         };
         let mut subscribe_ok = ok.into_subscribe_ok(1);
         change(&mut subscribe_ok);
-        encode_subscribe_ok(&subscribe_ok).unwrap()
+        encode_subscribe_ok(Revision::Draft18, &subscribe_ok).unwrap()
     }
 
     #[test]
@@ -2211,6 +2326,7 @@ mod tests {
     }
 
     mod properties {
+        use crate::modules::moqt::version::draft18::Revision;
         use bytes::BytesMut;
         use proptest::prelude::*;
 
@@ -2233,11 +2349,11 @@ mod tests {
         use crate::modules::test_support::object_strategies::vi64;
 
         fn decode(mut framed: BytesMut) -> Result<Message, DecodeError> {
-            let (message_type, payload) = take_message(&mut framed)?;
+            let (message_type, payload) = take_message(Revision::Draft18, &mut framed)?;
             if !framed.is_empty() {
                 return Err(DecodeError::protocol_violation("bytes after the message"));
             }
-            decode_message(message_type, payload)
+            decode_message(Revision::Draft18, message_type, payload)
         }
 
         /// §2.4.1 and the 8,192 bytes `get_uri` reads: a Redirect beyond them
@@ -2261,7 +2377,7 @@ mod tests {
                 let unsendable = ends_before_start(&subscribe.filter_type);
 
                 // Act
-                let encoded = encode_subscribe(&subscribe);
+                let encoded = encode_subscribe(Revision::Draft18, &subscribe);
 
                 // Assert
                 prop_assert_eq!(encoded.is_err(), unsendable);
@@ -2275,7 +2391,7 @@ mod tests {
                 message in draft18_subscribe_namespace(),
             ) {
                 // Act
-                let decoded = decode(encode_subscribe_namespace(&message).unwrap());
+                let decoded = decode(encode_subscribe_namespace(Revision::Draft18, &message).unwrap());
 
                 // Assert
                 prop_assert_eq!(decoded, Ok(Message::SubscribeNamespace(message)));
@@ -2284,7 +2400,7 @@ mod tests {
             #[test]
             fn a_publish_decodes_to_itself(publish in draft18_publish()) {
                 // Act
-                let decoded = decode(encode_publish(&publish).unwrap());
+                let decoded = decode(encode_publish(Revision::Draft18, &publish).unwrap());
 
                 // Assert
                 prop_assert_eq!(decoded, Ok(Message::Publish { publish }));
@@ -2301,7 +2417,7 @@ mod tests {
                 }
 
                 // Act
-                let decoded = decode(encode_fetch(&fetch).unwrap());
+                let decoded = decode(encode_fetch(Revision::Draft18, &fetch).unwrap());
 
                 // Assert
                 prop_assert_eq!(decoded, Ok(Message::Fetch(expected)));
@@ -2315,7 +2431,7 @@ mod tests {
                 let unsendable = exceeds_limits(&redirect);
 
                 // Act
-                let encoded = encode_redirect(&redirect, "");
+                let encoded = encode_redirect(Revision::Draft18, &redirect, "");
 
                 // Assert
                 prop_assert_eq!(encoded.is_err(), unsendable);
@@ -2338,7 +2454,7 @@ mod tests {
                 reason in reason_phrase(),
             ) {
                 // Act
-                let decoded = decode(encode_publish_done(code, stream_count, &reason).unwrap());
+                let decoded = decode(encode_publish_done(Revision::Draft18, code, stream_count, &reason).unwrap());
 
                 // Assert: §1.4.4, the longest prefix within 1,024 bytes that ends on a character
                 let Ok(Message::PublishDone(done)) = decoded else {

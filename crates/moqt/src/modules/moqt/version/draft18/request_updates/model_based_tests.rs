@@ -1,3 +1,4 @@
+use crate::modules::moqt::version::draft18::Revision;
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
@@ -160,8 +161,8 @@ impl Wire {
     fn received(&self) -> (Vec<u64>, bool) {
         let mut bytes = BytesMut::from(&self.bytes.lock().unwrap()[..]);
         let mut request_ids = Vec::new();
-        while let Ok((message_type, payload)) = take_message(&mut bytes) {
-            match decode_message(message_type, payload) {
+        while let Ok((message_type, payload)) = take_message(Revision::Draft18, &mut bytes) {
+            match decode_message(Revision::Draft18, message_type, payload) {
                 Ok(Message::RequestUpdate(update)) => request_ids.push(update.request_id),
                 other => panic!("the peer read {other:?} on the PUBLISH stream"),
             }
@@ -327,17 +328,20 @@ impl Outbound {
         let publish_request_id = server_connection.control.take_request_id().await;
         let (send_stream, peer_receiver) = server_connection.transport.open_bi().await.unwrap();
         let peer_sender = StreamSender::new(send_stream);
-        let publish = messages::encode_publish(&Publish {
-            request_id: publish_request_id,
-            track_namespace_tuple: TrackNamespace::from(["ns"]),
-            track_name: TrackName::from("track"),
-            track_alias: 1,
-            content_exists: ContentExists::False,
-            forward: true,
-            authorization_tokens: vec![],
-            track_properties: Default::default(),
-            trace_context: None,
-        })
+        let publish = messages::encode_publish(
+            Revision::Draft18,
+            &Publish {
+                request_id: publish_request_id,
+                track_namespace_tuple: TrackNamespace::from(["ns"]),
+                track_name: TrackName::from("track"),
+                track_alias: 1,
+                content_exists: ContentExists::False,
+                forward: true,
+                authorization_tokens: vec![],
+                track_properties: Default::default(),
+                trace_context: None,
+            },
+        )
         .unwrap();
         peer_sender.send(&publish).await.unwrap();
         let SessionEvent::Publish(handler) = next_event(&client).await else {
@@ -446,9 +450,12 @@ impl Outbound {
     async fn deliver_answer(&mut self) {
         let (request_ids, _) = self.wire.received();
         let update = self.update_of[&request_ids[self.delivered]];
-        let answer =
-            messages::encode_request_error(RequestErrorCode::InternalError, &update.to_string())
-                .unwrap();
+        let answer = messages::encode_request_error(
+            Revision::Draft18,
+            RequestErrorCode::InternalError,
+            &update.to_string(),
+        )
+        .unwrap();
         self.peer_sender.send(&answer).await.unwrap();
         self.delivered += 1;
         settle().await;
@@ -576,6 +583,7 @@ impl Inbound {
         tokio::time::sleep(ARRIVAL_GAPS[usize::try_from(j - 1).unwrap()]).await;
         let request_id = self.server_connection.control.take_request_id().await;
         let update = messages::encode_request_update(
+            Revision::Draft18,
             request_id,
             &request_update(request_id, self.subscribe.request_id()),
         )
