@@ -260,18 +260,18 @@ test('records participants, screen share, chat and transcript and replays them i
     // Act
     await page.locator('#play').click()
 
-    // Assert: every participant's pictures play from the position
-    for (const tile of [aliceCamera, bobCamera, aliceShare]) {
-      await expect.poll(() => shownMicros(tile), { timeout: 20_000 }).toBeGreaterThan(transcriptMicros)
-    }
-    // Both are read before either wait, and polled often: less than 2 s are left, and an ended tile shows no time.
-    const cameras = [aliceCamera, bobCamera]
-    const shown = await Promise.all(cameras.map(shownMicros))
+    // Assert: every participant's pictures play from the position. Polled together and often: about 2 s are left, and
+    // an ended tile shows no time.
+    const playedOn = transcriptMicros + 1_500_000
     await Promise.all(
-      cameras.map((tile, index) =>
-        expect
-          .poll(() => shownMicros(tile), { timeout: 5_000, intervals: [100] })
-          .toBeGreaterThan(shown[index] + 500_000)
+      (
+        [
+          [aliceCamera, playedOn],
+          [bobCamera, playedOn],
+          [aliceShare, transcriptMicros]
+        ] as const
+      ).map(([tile, micros]) =>
+        expect.poll(() => shownMicros(tile), { timeout: 20_000, intervals: [100] }).toBeGreaterThan(micros)
       )
     )
 
