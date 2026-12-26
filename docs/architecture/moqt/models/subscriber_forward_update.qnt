@@ -9,10 +9,10 @@
 //   With `FIX_SERIALIZED_UPDATES` on, a caller slot that starts while another
 //   update holds `last_update` parks in `SWaiting(request)` and computes when
 //   the lock is released; off, it computes at once from the stale state.
-// - `setLastUpdate`: `last_update().set(option)`.
-// - `acquireCarried`: `read_carried().await` (waits while a migration holds or
-//   waits for the carried write lock), updates the carried option, and
-//   snapshots open connections.
+// - `setLastUpdate`: `read_carried().await` (waits while a migration holds or
+//   waits for the carried write lock), then `last_update().set(option)`.
+// - `acquireCarried`: updates the carried option and snapshots open
+//   connections.
 // - `sendOne`: one connection's SUBSCRIBE_UPDATE write; the read guard is held
 //   until the last connection is sent.
 // - `migrateBegin` / `migrateAcquire` / `migrateRead` / `migrateResubscribe` /
@@ -35,7 +35,8 @@
 // Limits: at most MAX_UPDATES computed options and two caller slots; one
 // migration creates connection `b`; answer waits, connection loss, failed
 // writes, NEW_GROUP_REQUEST and unsubscribe racing an in-flight update are not
-// modeled.
+// modeled, nor is the wait for the update credit, which holds no lock and comes
+// before `read_carried`.
 //
 // From docs/architecture/moqt/models (Java 21+ for TLC):
 //   npx -y @informalsystems/quint@0.34.0 typecheck subscriber_forward_update.qnt
@@ -199,7 +200,7 @@ module subscriber_forward_update {
   pure def stageHoldsRead(stage: Stage): bool =
     match stage {
       | Sending(_) => true
-      | _ => false
+      | NeedCarried => true
     }
 
   pure def slotHoldsRead(sl: Slot): bool =
@@ -302,7 +303,10 @@ module subscriber_forward_update {
     }
   }
 
+  // Blocked while a migration holds or waits for the carried write lock; the
+  // read guard is kept until the last send.
   action setLastUpdate(c) = all {
+    s.migration == MIdle,
     match s.slots.get(c) {
       | SComputed(opt) =>
         all {
@@ -316,10 +320,7 @@ module subscriber_forward_update {
     },
   }
 
-  // `read_carried().await` + step 3: blocked while a migration holds or waits
-  // for the carried write lock; the read guard is kept during all sends.
   action acquireCarried(c) = all {
-    s.migration == MIdle,
     match s.slots.get(c) {
       | SWriter(w) =>
         match w.stage {
@@ -678,19 +679,19 @@ module subscriber_forward_update_tests {
       s.connConfig.get("b").forward == false and
       s.wireLog.get("b")[0].start == 1 and s.wireLog.get("a")[0].start == 0))
 
-  // An update computed while migration holds the carried write lock sets
-  // last_update immediately, waits for the lock, then updates carried and
-  // sends to the new connection too.
+  // An update computed while migration holds the carried write lock waits for
+  // it, records nothing meanwhile, then updates carried and sends to the new
+  // connection too.
   run blockedByMigrationTest = init
     .then(migrateBegin)
     .then(migrateAcquire)
     .then(computeForward(0, false))
-    .then(setLastUpdate(0))
-    .then(check(safety and s.slots.get(0) == SWriter({
-      opt: effectiveOpt(s), stage: NeedCarried }) and s.migration == MHolding))
+    .then(check(safety and s.lastUpdate == NoUpdate and
+      s.migration == MHolding))
     .then(migrateRead)
     .then(migrateResubscribe)
     .then(migrateFinish)
+    .then(setLastUpdate(0))
     .then(acquireCarried(0))
     .then(sendOne(0, "b"))
     .then(sendOne(0, "a"))

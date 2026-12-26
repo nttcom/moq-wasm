@@ -1775,6 +1775,128 @@ mod tests {
         go_away_from_a_subscribe_tracks_with_filters("migration-tracks-18", Version::Draft18).await;
     }
 
+    #[derive(Debug, Clone, Copy)]
+    enum Update {
+        Forward,
+        Priority,
+        EndBeforeGroup,
+        RangeFilters,
+    }
+
+    async fn send_update(
+        subscriber: &crate::Subscriber,
+        subscription: &Subscription,
+        update: Update,
+    ) -> anyhow::Result<()> {
+        match update {
+            Update::Forward => subscriber.update_forward(subscription, false).await,
+            Update::Priority => subscriber.update_priority(subscription, 7).await,
+            Update::EndBeforeGroup => subscriber.end_before_group(subscription, 9).await,
+            Update::RangeFilters => {
+                let objects = RangeFilter::new(0, FilterTarget::ObjectId, vec![0..=0]).unwrap();
+                let change = RangeFilterUpdate::new(vec![RangeFilterChange::Set(objects)]);
+                subscriber
+                    .update_range_filters(subscription, change.unwrap())
+                    .await
+            }
+        }
+    }
+
+    /// An update waiting for its credit: given up there it changes nothing,
+    /// and a GOAWAY move does not wait for it.
+    async fn an_update_waiting_for_its_credit(update: Update) {
+        // Arrange: the subscription's update credit is taken
+        let name = format!("migration-credit-{update:?}");
+        let (port_a, accept_a) =
+            spawn_server_advertising(&format!("{name}-a"), Version::Draft23, 8);
+        let (port_b, accept_b) =
+            spawn_server_advertising(&format!("{name}-b"), Version::Draft23, 8);
+        let client = connect(port_a, Version::Draft23).await;
+        let server_a = accept_a.await.unwrap();
+        let (subscription, _, _served) = subscribe(&client, &server_a).await;
+        let subscriber = client.subscriber();
+        let connection = subscriber.session.connection();
+        let credit = within(connection.control.admit_update(subscription.request_id()))
+            .await
+            .unwrap();
+
+        // Act: an update is given up while it waits
+        {
+            let given_up = send_update(&subscriber, &subscription, update);
+            tokio::pin!(given_up);
+            assert!(futures::poll!(&mut given_up).is_pending());
+        }
+        let recorded = subscription.last_update().lock().await.is_some();
+        let filters = subscription.last_update().range_filters().clone();
+
+        // Act: the server moves the session while another one waits
+        let waiting = send_update(&subscriber, &subscription, update);
+        let moving = async {
+            server_a
+                .go_away(format!("moqt://127.0.0.1:{port_b}"))
+                .await
+                .unwrap();
+            let server_b = accept_b.await.unwrap();
+            let SessionEvent::Subscribe(resubscribe) = next_event(&server_b).await else {
+                panic!("expected SUBSCRIBE");
+            };
+            let resubscribed = (
+                resubscribe.forward,
+                resubscribe.subscriber_priority,
+                resubscribe.filter_type.update_end_group(),
+                resubscribe.range_filters.clone(),
+            );
+            resubscribe.ok(0, ContentExists::False).await.unwrap();
+            assert!(within(client.moved_past(0)).await);
+            drop(credit);
+            let SessionEvent::SubscribeUpdate(handler) = next_event(&server_b).await else {
+                panic!("expected REQUEST_UPDATE on the new connection");
+            };
+            handler.ok(None);
+            let SessionEvent::SubscribeUpdate(previous) = next_event(&server_a).await else {
+                panic!("expected REQUEST_UPDATE on the previous connection");
+            };
+            previous.ok(None);
+            resubscribed
+        };
+        let (sent, resubscribed) = within(async { tokio::join!(waiting, moving) }).await;
+
+        // Assert
+        assert!(!recorded, "{update:?}");
+        assert!(filters.is_empty(), "{update:?}");
+        sent.unwrap();
+        assert_eq!(
+            resubscribed,
+            (
+                true,
+                SubscribeOption::default().subscriber_priority,
+                0,
+                RangeFilters::default()
+            ),
+            "{update:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_forward_update_waiting_for_its_credit_changes_nothing_and_holds_no_move() {
+        an_update_waiting_for_its_credit(Update::Forward).await;
+    }
+
+    #[tokio::test]
+    async fn a_priority_update_waiting_for_its_credit_changes_nothing_and_holds_no_move() {
+        an_update_waiting_for_its_credit(Update::Priority).await;
+    }
+
+    #[tokio::test]
+    async fn an_end_before_group_waiting_for_its_credit_changes_nothing_and_holds_no_move() {
+        an_update_waiting_for_its_credit(Update::EndBeforeGroup).await;
+    }
+
+    #[tokio::test]
+    async fn a_filter_update_waiting_for_its_credit_changes_nothing_and_holds_no_move() {
+        an_update_waiting_for_its_credit(Update::RangeFilters).await;
+    }
+
     #[tokio::test]
     async fn go_away_moves_a_subscription_to_the_named_server_at_a_group_boundary() {
         for version in DRAFTS {

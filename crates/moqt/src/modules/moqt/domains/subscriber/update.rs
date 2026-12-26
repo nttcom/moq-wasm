@@ -1,5 +1,6 @@
 #[cfg(test)]
 use crate::modules::test_support::update_steps::{UpdateOption, UpdateStep};
+use crate::modules::transport::transport_send_stream::TransportSendError;
 use crate::{
     RequestFailure, Subscription,
     modules::moqt::{
@@ -10,8 +11,11 @@ use crate::{
             },
             options::SubscribeUpdateOption,
         },
-        domains::connection::{Connection, LogicalId},
-        version::UpdateAnswer,
+        domains::{
+            connection::{Connection, LogicalId},
+            session_context::CarriedGuard,
+        },
+        version::{UpdateAnswer, UpdateCredit},
     },
     object::Location,
     subscribe::FilterType,
@@ -23,6 +27,14 @@ use super::Subscriber;
 
 #[cfg(test)]
 mod model_based_tests;
+
+/// A connection, the subscription's Request ID there, and the credit for one
+/// update of it.
+type Admitted = (
+    Arc<Connection>,
+    u64,
+    Result<UpdateCredit, TransportSendError>,
+);
 
 impl Subscriber {
     async fn write_update(
@@ -42,16 +54,14 @@ impl Subscriber {
                 start: option.start_location.group_id,
             }))
             .await;
+        let logical_id = LogicalId::new(subscription.request_id());
+        let (carried, admitted) = self.admit_then_lock(logical_id, |_| Ok(())).await?;
         *recorded = Some(option);
         #[cfg(test)]
         self.session.update_steps.before(UpdateStep::Recorded).await;
-        let carried = self.session.read_carried().await;
         if let Some(carried) = &carried {
             carried.update(|carried| {
-                let Some(carried) = carried
-                    .subscriptions
-                    .get_mut(&LogicalId::new(subscription.request_id()))
-                else {
+                let Some(carried) = carried.subscriptions.get_mut(&logical_id) else {
                     return;
                 };
                 carried.option.forward = option.forward;
@@ -64,11 +74,9 @@ impl Subscriber {
                 }
             });
         }
-        let connections =
-            self.on_open_subscription_connections(LogicalId::new(subscription.request_id()));
         #[cfg(test)]
         {
-            let mask = connections.iter().fold(0u8, |mask, (connection, _)| {
+            let mask = admitted.iter().fold(0u8, |mask, (connection, ..)| {
                 mask | (1 << connection.generation)
             });
             self.session
@@ -77,7 +85,7 @@ impl Subscriber {
                 .await;
         }
         let mut answers = Vec::new();
-        for (connection, subscription_request_id) in connections {
+        for (connection, subscription_request_id, credit) in admitted {
             #[cfg(test)]
             self.session
                 .update_steps
@@ -85,10 +93,7 @@ impl Subscriber {
                     generation: connection.generation,
                 })
                 .await;
-            let credit = connection
-                .control
-                .admit_update(subscription_request_id)
-                .await?;
+            let credit = credit?;
             let reservation = connection.reserve_request_id().await?;
             let subscribe_update = SubscribeUpdate {
                 request_id: reservation.request_id(),
@@ -110,6 +115,52 @@ impl Subscriber {
             );
         }
         Ok(answers)
+    }
+
+    /// Waits until each connection with the subscription open takes another
+    /// update of it, then locks `carried`: in that order, so that a move does
+    /// not wait for the peer and an update given up on records nothing. Waits
+    /// again when a move changed the connections meanwhile. `check` can refuse
+    /// a connection before the wait.
+    ///
+    /// Fails when the first connection, the current one, takes no update. A
+    /// later one's failure is returned in its place, to be reported once the
+    /// ones before it are sent.
+    async fn admit_then_lock(
+        &self,
+        logical_id: LogicalId,
+        check: impl Fn(&Connection) -> Result<(), RequestFailure>,
+    ) -> anyhow::Result<(Option<CarriedGuard<'_>>, Vec<Admitted>)> {
+        loop {
+            let connections = self.on_open_subscription_connections(logical_id);
+            for (connection, _) in &connections {
+                check(connection)?;
+            }
+            let mut admitted: Vec<Admitted> = Vec::with_capacity(connections.len());
+            for (connection, subscription_request_id) in connections {
+                let credit = connection
+                    .control
+                    .admit_update(subscription_request_id)
+                    .await;
+                admitted.push((connection, subscription_request_id, credit));
+            }
+            let carried = self.session.read_carried().await;
+            let current = self.on_open_subscription_connections(logical_id);
+            let unchanged = current.len() == admitted.len()
+                && current
+                    .iter()
+                    .zip(&admitted)
+                    .all(|(now, then)| Arc::ptr_eq(&now.0, &then.0) && now.1 == then.1);
+            if !unchanged {
+                continue;
+            }
+            if matches!(admitted.first(), Some((.., Err(_))))
+                && let Some((.., Err(error))) = admitted.drain(..).next()
+            {
+                return Err(error.into());
+            }
+            return Ok((carried, admitted));
+        }
     }
 
     /// Asks the Original Publisher to start a new group, with a REQUEST_UPDATE
@@ -172,36 +223,13 @@ impl Subscriber {
         let mut filters = last_update.range_filters().clone();
         filters.apply(update.clone());
         let logical_id = LogicalId::new(subscription.request_id());
-        let (carried, connections, credits) = loop {
-            let connections = self.on_open_subscription_connections(logical_id);
-            for (connection, _) in &connections {
+        let (carried, admitted) = self
+            .admit_then_lock(logical_id, |connection| {
                 connection
                     .control
-                    .check_filter_ranges(filters.range_count())?;
-            }
-            // Waited for before `carried` is locked: a move must not wait for
-            // the peer, and filters given up on here were never in force.
-            let credits = async {
-                let mut credits = Vec::with_capacity(connections.len());
-                for (connection, subscription_request_id) in &connections {
-                    let admitted = connection.control.admit_update(*subscription_request_id);
-                    credits.push(admitted.await?);
-                }
-                anyhow::Ok(credits)
-            }
-            .await;
-            let carried = self.session.read_carried().await;
-            // A move may have changed them during the wait.
-            let current = self.on_open_subscription_connections(logical_id);
-            if current.len() == connections.len()
-                && current
-                    .iter()
-                    .zip(&connections)
-                    .all(|(now, then)| Arc::ptr_eq(&now.0, &then.0) && now.1 == then.1)
-            {
-                break (carried, connections, credits?);
-            }
-        };
+                    .check_filter_ranges(filters.range_count())
+            })
+            .await?;
         last_update.set_range_filters(filters.clone());
         if let Some(carried) = &carried {
             carried.update(|carried| {
@@ -211,7 +239,8 @@ impl Subscriber {
             });
         }
         let mut answers = Vec::new();
-        for ((connection, _), credit) in connections.into_iter().zip(credits) {
+        for (connection, _, credit) in admitted {
+            let credit = credit?;
             let reservation = connection.reserve_request_id().await?;
             answers.push(
                 connection
