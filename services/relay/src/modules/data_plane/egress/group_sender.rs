@@ -29,6 +29,7 @@ use crate::modules::{
         object_cursor::ObjectCursor,
         publish_done_reason::PublishDoneReason,
         session_id::SessionId,
+        session_peer::SessionPeer,
         single_preference::{SinglePreference, converted_datagram_subgroup},
         track_key::TrackKey,
     },
@@ -57,12 +58,18 @@ const STREAM_CREDIT_TIMEOUT: Duration = Duration::from_secs(10);
 
 type SharedStreamSenderFactory = Arc<dyn StreamSenderFactory>;
 
+pub(crate) struct DeliverySignals {
+    pub(crate) delivery_control_receiver: watch::Receiver<DeliveryControl>,
+    pub(crate) upstream_end_receiver: watch::Receiver<bool>,
+}
+
 pub(crate) struct GroupSender {
     cache: Arc<TrackCache>,
     downstream: Downstream,
     receiver: mpsc::Receiver<GroupSendTask>,
     delivery_stats: Arc<DeliveryStats>,
     delivery_control_receiver: watch::Receiver<DeliveryControl>,
+    upstream_end_receiver: watch::Receiver<bool>,
     group_positions: GroupPositions,
     schedule_over_sender: watch::Sender<bool>,
     unencodable: Unencodable,
@@ -145,7 +152,9 @@ struct SubgroupSource {
     key: SubgroupKey,
     generation: usize,
     cache: Arc<TrackCache>,
+    subscriber_peer: SessionPeer,
     delivery_control_receiver: watch::Receiver<DeliveryControl>,
+    upstream_end_receiver: watch::Receiver<bool>,
     resumes: u64,
     restarts: u64,
     schedule_over_receiver: watch::Receiver<bool>,
@@ -206,6 +215,24 @@ async fn position_moved(
     }
 }
 
+/// Two relays that feed each other a group would each wait for the other to end
+/// it, so once its subscription ended a relay does not wait for what only
+/// relays still send.
+async fn read_until_end<Read: Future>(
+    subscriber_peer: SessionPeer,
+    upstream_end_receiver: &mut watch::Receiver<bool>,
+    read: impl Fn(SessionPeer) -> Read,
+) -> Read::Output {
+    if subscriber_peer == SessionPeer::Relay {
+        tokio::select! {
+            biased;
+            read = read(SessionPeer::Client) => return read,
+            Ok(_) = upstream_end_receiver.wait_for(|ended| *ended) => {}
+        }
+    }
+    read(subscriber_peer).await
+}
+
 impl SubgroupSource {
     /// The instant after which an object received at `received_at` is not sent
     /// (draft-14 §9.2.1.2); `None` without a DELIVERY TIMEOUT.
@@ -253,11 +280,17 @@ impl SubgroupSource {
                 None => std::future::pending().await,
             }
         };
+        let (cache, key, generation) = (&self.cache, self.key, self.generation);
+        let next = read_until_end(
+            self.subscriber_peer,
+            &mut self.upstream_end_receiver,
+            |peer| cache.next_subgroup_object_for(key, generation, from, peer),
+        );
         tokio::select! {
             biased;
             interruption = interrupted => interruption,
             () = moved => SubgroupNext::Reprioritized,
-            next = self.cache.next_subgroup_object_or_wait(self.key, self.generation, from) => {
+            next = next => {
                 match next {
                     Ok(next) => {
                         let control = self.delivery_control_receiver.borrow();
@@ -304,10 +337,16 @@ impl SubgroupSource {
                 std::future::pending().await
             }
         };
+        let (cache, key, generation) = (&self.cache, self.key, self.generation);
+        let next = read_until_end(
+            self.subscriber_peer,
+            &mut self.upstream_end_receiver,
+            |peer| cache.next_datagram_for(key, generation, from_seq, peer),
+        );
         tokio::select! {
             biased;
             () = past_end => DatagramNext::End,
-            next = self.cache.next_datagram_or_wait(self.key, self.generation, from_seq) => {
+            next = next => {
                 match next {
                     Ok(next) => match interruption(
                         &self.delivery_control_receiver.borrow(),
@@ -486,9 +525,13 @@ impl GroupSender {
         downstream: Downstream,
         receiver: mpsc::Receiver<GroupSendTask>,
         delivery_stats: Arc<DeliveryStats>,
-        delivery_control_receiver: watch::Receiver<DeliveryControl>,
+        signals: DeliverySignals,
         subscription_end_sender: mpsc::Sender<PublishDoneReason>,
     ) -> Self {
+        let DeliverySignals {
+            delivery_control_receiver,
+            upstream_end_receiver,
+        } = signals;
         Self {
             group_positions: GroupPositions::new(downstream.subscription.group_order()),
             unencodable: Unencodable {
@@ -502,6 +545,7 @@ impl GroupSender {
             receiver,
             delivery_stats,
             delivery_control_receiver,
+            upstream_end_receiver,
             schedule_over_sender: watch::channel(false).0,
         }
     }
@@ -511,7 +555,9 @@ impl GroupSender {
             key: task.key,
             generation: task.generation,
             cache: self.cache.clone(),
+            subscriber_peer: self.downstream.peer,
             delivery_control_receiver: self.delivery_control_receiver.clone(),
+            upstream_end_receiver: self.upstream_end_receiver.clone(),
             resumes: task.resumes,
             restarts: task.restarts,
             schedule_over_receiver: self.schedule_over_sender.subscribe(),
@@ -1480,8 +1526,9 @@ mod tests {
     use tokio::sync::{mpsc, watch};
 
     use super::{
-        Downstream, GroupSendTask, GroupSender, MAX_CONCURRENT_SEND_TASKS, NextObject,
-        PreemptibleStreams, STREAM_CREDIT_TIMEOUT, StreamSendTask, send_failure_reason,
+        DeliverySignals, Downstream, GroupSendTask, GroupSender, MAX_CONCURRENT_SEND_TASKS,
+        NextObject, PreemptibleStreams, STREAM_CREDIT_TIMEOUT, SessionPeer, StreamSendTask,
+        send_failure_reason,
     };
     use crate::modules::test_support::ns;
     use crate::modules::{
@@ -1614,13 +1661,17 @@ mod tests {
             cache.clone(),
             Downstream {
                 session_id: 2,
+                peer: SessionPeer::Client,
                 publisher: Arc::new(publisher),
                 preemptible_streams,
                 subscription: make_subscription(moqt::subscribe::FilterType::LargestObject),
             },
             task_receiver,
             Arc::default(),
-            control_receiver,
+            DeliverySignals {
+                delivery_control_receiver: control_receiver,
+                upstream_end_receiver: watch::channel(false).1,
+            },
             subscription_end_sender,
         )
     }

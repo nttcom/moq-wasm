@@ -206,6 +206,14 @@ impl SessionRepository {
             .is_some_and(|entry| entry.peer == SessionPeer::Client)
     }
 
+    pub(crate) fn session_peer(&self, session_id: SessionId) -> SessionPeer {
+        if self.is_client_session(session_id) {
+            SessionPeer::Client
+        } else {
+            SessionPeer::Relay
+        }
+    }
+
     pub(crate) fn subscriber(&self, session_id: SessionId) -> Option<Box<dyn Subscriber>> {
         self.sessions
             .get(&session_id)
