@@ -1256,7 +1256,8 @@ mod tests {
                 scripted_endpoint::ScriptedEndpoint, self_signed_server_config, send_payload,
                 send_without_waiting, sent_update, slow_udp_path, spawn_native_server,
                 spawn_native_server_handshake, spawn_native_server_handshake_offering,
-                spawn_server, subscribe_namespace_accepted, subscribed_track_reader, within,
+                spawn_server, subscribe_namespace_accepted, subscribed_track_reader,
+                try_open_subgroup, try_send_payload, within,
             },
         },
         namespace::{NamespaceInterest, PublishNamespaceHandler, SubscribeNamespaceHandler},
@@ -1967,14 +1968,18 @@ mod tests {
             let group_1_ended = tokio::time::Instant::now();
             let keep_publishing = async {
                 for group_id in 2..100 {
-                    let mut refused = open_subgroup(&sender_a, group_id).await;
-                    send_payload(&mut refused, b"a").await;
+                    let mut refused = try_open_subgroup(&sender_a, group_id).await?;
+                    try_send_payload(&mut refused, b"a").await?;
                     tokio::time::sleep(PREVIOUS_CONNECTION_QUIET / 4).await;
                 }
+                anyhow::Ok(())
             };
             tokio::select! {
                 _ = server_a.closed() => {}
-                () = keep_publishing => panic!("A stayed open for 98 groups: {version:?}"),
+                published = keep_publishing => {
+                    assert!(published.is_err(), "A stayed open for 98 groups: {version:?}");
+                    within(server_a.closed()).await;
+                }
             }
 
             // Assert
