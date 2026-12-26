@@ -10,6 +10,7 @@ pub(crate) mod parameters;
 mod publish_blocked;
 pub(crate) mod request_streams;
 mod request_updates;
+pub(crate) use request_updates::UpdateCredit;
 pub(crate) mod sent_requests;
 mod served_fetch;
 pub(crate) mod setup;
@@ -203,6 +204,8 @@ pub(crate) struct ControlChannel {
     requests: std::sync::Mutex<Requests>,
     request_delivered: tokio::sync::Notify,
     pub(super) peer_reads_trace_context: bool,
+    /// The peer's MAX_REQUEST_UPDATES, 0 for no limit.
+    max_request_updates: u64,
     namespace_writes: tokio::sync::Mutex<()>,
     binding: std::sync::OnceLock<Binding>,
     #[cfg(test)]
@@ -251,6 +254,7 @@ impl ControlChannel {
             revision,
             control,
             peer_reads_trace_context,
+            max_request_updates: 0,
             next_request_id: tokio::sync::Mutex::new(first_request_id),
             written_request_id_end: AtomicU64::new(first_request_id),
             synthetic_request_id: AtomicU64::new(u64::MAX - 1 + first_request_id),
@@ -1085,8 +1089,8 @@ mod tests {
         let message =
             messages::encode_new_group_request(Revision::Draft18, reservation.request_id(), 1)
                 .unwrap();
-        let mut send =
-            Box::pin(channel.send_new_group_request(reservation, SUBSCRIPTION_REQUEST_ID, 1));
+        let credit = channel.admit_update(SUBSCRIPTION_REQUEST_ID).await.unwrap();
+        let mut send = Box::pin(channel.send_new_group_request(credit, reservation, 1));
         tokio::select! {
             _ = &mut send => panic!("wrote past the stalled stream"),
             () = stream.half_written.notified() => {}
@@ -1114,19 +1118,22 @@ mod tests {
             .sender
             .clone();
         let held = sender.lock().await;
+        let credit = channel.admit_update(SUBSCRIPTION_REQUEST_ID).await.unwrap();
         let reservation = channel.reserve_request_id().await;
-        let cancelled = channel.send_new_group_request(reservation, SUBSCRIPTION_REQUEST_ID, 1);
+        let cancelled = channel.send_new_group_request(credit, reservation, 1);
         assert!(cancelled.now_or_never().is_none());
         drop(held);
         stream.release.notify_one();
+        let credit = within(channel.admit_update(SUBSCRIPTION_REQUEST_ID))
+            .await
+            .unwrap();
         let reservation = within(channel.reserve_request_id()).await;
         let message =
             messages::encode_new_group_request(Revision::Draft18, reservation.request_id(), 1)
                 .unwrap();
-        let update =
-            within(channel.send_request_update(reservation, SUBSCRIPTION_REQUEST_ID, message))
-                .await
-                .unwrap();
+        let update = within(channel.send_request_update(credit, reservation, message))
+            .await
+            .unwrap();
 
         // Act
         channel.answer_update(SUBSCRIPTION_REQUEST_ID, Ok(None));

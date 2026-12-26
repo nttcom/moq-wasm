@@ -9,8 +9,9 @@ use tracing::Instrument;
 
 use super::{
     super::Revision,
-    accept_request_error, accept_request_go_away, accept_request_id, accept_request_ok,
-    close_on_bad_message, close_on_violation, emit, refused_track, room_for_event,
+    CloseUpdates, accept_request_error, accept_request_go_away, accept_request_id,
+    accept_request_ok, close_on_bad_message, close_on_violation, emit, refused_track,
+    room_for_event,
     updates::{
         DueUpdate, UpdateAnswers, UpdateReply, after_answer, apply_update, emit_update,
         namespace_prefix_answer, send_update_answer, subscription_answer, update_baseline,
@@ -117,6 +118,7 @@ impl IncomingRequestTask {
         else {
             return;
         };
+        let _updates = CloseUpdates(stream.update_waiters.clone());
         let reader_stop = stream.reader_stop.clone();
         let answer_written = stream.answer_written.subscribe();
         let mut kind = stream.kind.clone();

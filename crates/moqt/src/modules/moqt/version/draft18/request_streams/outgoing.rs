@@ -5,9 +5,9 @@ use tracing::Instrument;
 
 use super::{
     super::Revision,
-    accept_request_error, accept_request_go_away, accept_request_id, accept_request_ok,
-    close_on_bad_message, close_on_violation, emit, receive_unless_cancelled, refused_track,
-    room_for_event,
+    CloseUpdates, accept_request_error, accept_request_go_away, accept_request_id,
+    accept_request_ok, close_on_bad_message, close_on_violation, emit, receive_unless_cancelled,
+    refused_track, room_for_event,
     updates::{
         UpdateAnswers, apply_update, emit_update, send_update_answer, subscription_answer,
         update_baseline,
@@ -168,8 +168,10 @@ impl OutgoingRequestTask {
             drain,
             peer_ended,
             announced,
+            update_waiters,
             ..
         } = stream;
+        let _updates = CloseUpdates(update_waiters);
         let _peer_ended = SignalPeerEnded(peer_ended);
         let mut draining = drain.subscribe();
         let no_wait = std::future::ready(());

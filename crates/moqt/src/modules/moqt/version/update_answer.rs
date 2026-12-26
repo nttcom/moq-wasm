@@ -1,4 +1,10 @@
-use std::{collections::VecDeque, sync::Arc};
+use std::{
+    collections::VecDeque,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use anyhow::bail;
 use tokio::sync::oneshot;
@@ -9,6 +15,7 @@ use crate::{
         moqt::{
             control_plane::error_codes::RequestErrorCode, version::CONTROL_MESSAGE_RESPONSE_TIMEOUT,
         },
+        transport::transport_send_stream::TransportSendError,
     },
     object::Location,
 };
@@ -17,12 +24,55 @@ use crate::{
 pub(crate) type UpdateOutcome = Result<Option<Location>, (RequestErrorCode, String)>;
 
 #[derive(Debug, Default)]
-pub(crate) struct UpdateWaiters(std::sync::Mutex<VecDeque<oneshot::Sender<UpdateOutcome>>>);
+pub(crate) struct UpdateWaiters {
+    pending: std::sync::Mutex<VecDeque<oneshot::Sender<UpdateOutcome>>>,
+    admission: Arc<tokio::sync::Mutex<()>>,
+    answered: tokio::sync::Notify,
+    closed: AtomicBool,
+}
 
 impl UpdateWaiters {
+    /// Waits until fewer than `limit` updates are unanswered (draft-23
+    /// MAX_REQUEST_UPDATES, 0 for no limit). Fails when none is answered in
+    /// time, or once the stream ended.
+    pub(crate) async fn admit(
+        &self,
+        limit: u64,
+    ) -> Result<tokio::sync::OwnedMutexGuard<()>, TransportSendError> {
+        let admission = self.admission.clone().lock_owned().await;
+        loop {
+            if self.closed.load(Ordering::Acquire) {
+                return Err(TransportSendError::ClosedStream);
+            }
+            if limit == 0 || (self.lock().len() as u64) < limit {
+                return Ok(admission);
+            }
+            executor::timeout(CONTROL_MESSAGE_RESPONSE_TIMEOUT, self.answered.notified())
+                .await
+                .map_err(|_| TransportSendError::SessionError {
+                    reason: "the peer answered none of its MAX_REQUEST_UPDATES updates in time"
+                        .to_string(),
+                })?;
+        }
+    }
+
+    /// No answer can arrive any more: fails the updates that wait for one and
+    /// those that wait for credit.
+    pub(crate) fn close(&self) {
+        let mut pending = self.lock();
+        self.closed.store(true, Ordering::Release);
+        pending.clear();
+        drop(pending);
+        self.answered.notify_one();
+    }
+
     pub(crate) fn enqueue(self: &Arc<Self>) -> QueuedUpdate {
         let (answer_sender, answer) = oneshot::channel();
-        self.lock().push_back(answer_sender);
+        let mut pending = self.lock();
+        if !self.closed.load(Ordering::Acquire) {
+            pending.push_back(answer_sender);
+        }
+        drop(pending);
         QueuedUpdate {
             waiters: self.clone(),
             answer,
@@ -33,6 +83,7 @@ impl UpdateWaiters {
         let waiter = self.lock().pop_front();
         if let Some(waiter) = waiter {
             let _ = waiter.send(outcome);
+            self.answered.notify_one();
         }
     }
 
@@ -49,7 +100,9 @@ impl UpdateWaiters {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, VecDeque<oneshot::Sender<UpdateOutcome>>> {
-        self.0.lock().expect("draft-18 update waiters poisoned")
+        self.pending
+            .lock()
+            .expect("draft-18 update waiters poisoned")
     }
 }
 
@@ -89,6 +142,28 @@ impl UpdateAnswer {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use super::UpdateWaiters;
+    use crate::modules::test_support::within;
+
+    #[tokio::test]
+    async fn closing_fails_the_update_waiting_for_an_answer_and_the_one_waiting_for_credit() {
+        // Arrange
+        let waiters = Arc::new(UpdateWaiters::default());
+        let answer = waiters.enqueue().written();
+        let admitting = waiters.admit(1);
+        tokio::pin!(admitting);
+        assert!(futures::poll!(&mut admitting).is_pending());
+
+        // Act
+        waiters.close();
+
+        // Assert
+        assert!(within(admitting).await.is_err());
+        assert!(within(answer.wait()).await.is_err());
+    }
+
     mod properties {
         use std::{collections::VecDeque, sync::Arc};
 

@@ -4022,10 +4022,6 @@ mod tests {
             let server_a = accept_a.await.unwrap();
             let (subscription, _sender, _served) = subscribe(&client, &server_a).await;
             let previous = client.context().connection();
-            // A task, as a held connection would keep the answer waiting.
-            let previous_closed = tokio::spawn(async move {
-                previous.transport.closed().await;
-            });
 
             // Act: it is gone before the new server answers the SUBSCRIBE
             let subscriber = client.subscriber();
@@ -4041,7 +4037,7 @@ mod tests {
                     panic!("{version:?}: expected SUBSCRIBE");
                 };
                 server_a.close_with_error(TerminationErrorCode::GoawayTimeout, "drained");
-                previous_closed.await.unwrap();
+                previous.transport.closed().await;
                 resubscribe.ok(0, ContentExists::False).await.unwrap();
                 (server_b, unanswered)
             };
@@ -4268,49 +4264,6 @@ mod tests {
             // Assert
             updated.unwrap();
         }
-    }
-
-    /// draft-18 cuts no answer off with its connection here, so one can time
-    /// out on a closed connection before the session has moved.
-    #[tokio::test(start_paused = true)]
-    async fn an_update_whose_answer_times_out_on_a_closed_connection_waits_for_the_move() {
-        // Arrange: an update the old server leaves unanswered
-        let version = Version::Draft18;
-        let (client, server_a, endpoint) = in_memory_migration_over(version, |transport| {
-            Box::new(ClosedOnASecondPoll(transport))
-        })
-        .await;
-        let (subscription, _served) = subscribe_track(&client, &server_a, "track").await;
-        let subscriber = client.subscriber();
-        let updating =
-            tokio::spawn(async move { subscriber.update_forward(&subscription, false).await });
-        let _unanswered = next_event(&server_a).await;
-
-        // Act: 9 s in, the old server moves the session and closes, and the
-        // answer times out before the new connection is up
-        tokio::time::advance(Duration::from_secs(9)).await;
-        server_a
-            .go_away("moqt://localhost".to_string())
-            .await
-            .unwrap();
-        let attempt = endpoint.attempt().await;
-        server_a.close_with_error(TerminationErrorCode::GoawayTimeout, "drained");
-        tokio::time::advance(Duration::from_millis(1500)).await;
-        for _ in 0..1000 {
-            tokio::task::yield_now().await;
-        }
-        let (connection, control_receiver, server_b) =
-            in_memory_connection(version, |inner| inner, attempt.lineage, attempt.to_router).await;
-        assert!(
-            attempt
-                .answer
-                .send(Ok((connection, control_receiver)))
-                .is_ok()
-        );
-        let _resubscribed = serve_subscribe(&server_b).await;
-
-        // Assert
-        within(updating).await.unwrap().unwrap();
     }
 
     #[tokio::test]
