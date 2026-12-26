@@ -1,4 +1,5 @@
 use moqt::{
+    fetch::Fill,
     object::Location,
     subscribe::{FilterType, RangeFilterUpdate, UpdateAnswer},
 };
@@ -13,6 +14,8 @@ pub(crate) trait SubscribeUpdateHandler: 'static + Send + Sync {
     fn may_widen(&self) -> bool;
     fn range_filter_update(&self) -> &RangeFilterUpdate;
     fn ok(&self, largest: Option<Location>) -> UpdateAnswer;
+    /// The fill the accepted update asks for.
+    fn fill(&self, largest: Option<Location>) -> Option<Fill>;
 }
 
 impl SubscribeUpdateHandler for moqt::subscribe::SubscribeUpdateHandler {
@@ -50,5 +53,9 @@ impl SubscribeUpdateHandler for moqt::subscribe::SubscribeUpdateHandler {
 
     fn ok(&self, largest: Option<Location>) -> UpdateAnswer {
         self.ok(largest)
+    }
+
+    fn fill(&self, largest: Option<Location>) -> Option<Fill> {
+        self.fill(largest)
     }
 }

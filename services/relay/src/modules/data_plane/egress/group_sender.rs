@@ -220,7 +220,10 @@ impl SubgroupSource {
         if control.start.is_some_and(|start| object.location < start) {
             return Some(LeftOut::BeforeStart);
         }
-        let live = passes_filters(object, status_may_change, &control.range_filters);
+        let live = passes_filters(object, status_may_change, &control.range_filters)
+            && control.filled.as_ref().is_none_or(|(largest, before)| {
+                object.location > *largest || passes_filters(object, status_may_change, before)
+            });
         (!live).then_some(LeftOut::Filtered)
     }
 

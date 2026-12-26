@@ -18,7 +18,7 @@ use crate::modules::{
         delivery_control::DeliveryControl, session_id::SessionId, session_peer::SessionPeer,
         track_key::TrackKey,
     },
-    session::handler::subscribe::SubscribeHandler,
+    session::{handler::subscribe::SubscribeHandler, session_event::SessionEvent},
 };
 
 use moqt::object::{ContentExists, Location};
@@ -689,7 +689,6 @@ impl Subscribe {
             super::remove_downstream_subscription(ctx, session_id, handler.subscribe_id()).await;
             return Acceptance::Answered;
         }
-        let _ = subscribe_ok_sender.send(());
         tracing::info!(
             session_id = %session_id,
             request_id = handler.subscribe_id(),
@@ -698,6 +697,20 @@ impl Subscribe {
             track_alias = subscriber_track_alias,
             "SUBSCRIBE accepted"
         );
+        if let Some(fill) = handler.fill(largest_location) {
+            let event = SessionEvent::FillRequested {
+                track_key: track_key.clone(),
+                fill,
+            };
+            ctx.forwarder
+                .repository
+                .lock()
+                .await
+                .send_event(session_id, event);
+        }
+        // Releases PUBLISH_DONE, after which the egress reports that it ended the
+        // subscription: the worker must have the fill before that to cancel it.
+        let _ = subscribe_ok_sender.send(());
         if let Some(new_group_request) = handler.new_group_request() {
             NewGroupRequest
                 .handle(ctx, session_id, &track_key, new_group_request)
@@ -788,7 +801,7 @@ mod tests {
     use crate::modules::auth::test_support::{app_token, spawn_relay_and_connect_client};
     use crate::modules::auth::verified_token::VerifiedToken;
     use crate::modules::data_plane::cache::store::TrackCacheStore;
-    use crate::modules::data_plane::cache::track_cache::TrackCache;
+    use crate::modules::data_plane::cache::track_cache::{TrackCache, location};
     use crate::modules::domain::track_key::{TrackName, TrackNamespace};
     use crate::modules::session::session_repository::SessionRepository;
     use crate::modules::test_support::directory_fixtures::delivery_control;
@@ -1375,6 +1388,76 @@ mod tests {
                 },
             }
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_subscribe_fill_is_queued_before_the_egress_may_end_the_subscription() {
+        // Arrange: the publisher ends the track as SUBSCRIBE_OK is sent, and the repository
+        // stays locked, so the worker's event cannot be queued yet
+        let table = Arc::new(InMemoryLocalPubSubDirectory::new());
+        table.register_upstream_subscription(
+            track_key(),
+            PUBLISHER_SESSION,
+            producer(SubscriptionInitiator::Subscriber),
+        );
+        let (repository, subscriber, mut mailbox_receiver) =
+            session_repository_with_upstream_session_and_mailbox(2);
+        let locked = Arc::new(std::sync::Mutex::new(None));
+        let handler = MockSubscribeHandler {
+            fill: Some(moqt::fetch::Fill {
+                request_id: 100,
+                start_location: location(0, 0),
+                end_location: location(1, 0),
+                subscriber_priority: 128,
+                group_order: moqt::object::GroupOrder::Ascending,
+                fill_timeout: None,
+                range_filters: Default::default(),
+            }),
+            on_subscribe_ok: Some(Arc::new({
+                let table = table.clone();
+                let repository = repository.clone();
+                let locked = locked.clone();
+                move || {
+                    *locked.lock().unwrap() = repository.clone().try_lock_owned().ok();
+                    table.remove_upstream_track(&track_key());
+                }
+            })),
+            ..MockSubscribeHandler::default()
+        };
+        let ctx = relay_context(&table, repository, &Arc::new(TrackCacheStore::new()));
+        let entry = table.track_entry(&track_key()).unwrap();
+
+        // Act: every other task runs as far as it can while the lock is held
+        let accept = tokio::spawn(async move {
+            Subscribe
+                .accept_downstream_subscription(
+                    &ctx,
+                    2,
+                    SessionPeer::Client,
+                    &entry,
+                    upstream_track(SubscriptionInitiator::Subscriber),
+                    None,
+                    &handler,
+                )
+                .await
+        });
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        let publish_dones_before_the_fill = subscriber.publish_dones().len();
+        drop(
+            locked
+                .lock()
+                .unwrap()
+                .take()
+                .expect("the repository was locked"),
+        );
+        within(accept).await.unwrap();
+
+        // Assert: PUBLISH_DONE, and the end it reports to the worker, come after the fill
+        assert_eq!(publish_dones_before_the_fill, 0);
+        assert!(matches!(
+            mailbox_receiver.try_recv(),
+            Ok(SessionEvent::FillRequested { .. })
+        ));
     }
 
     async fn accept_downstream(

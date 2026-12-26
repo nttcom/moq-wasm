@@ -16,6 +16,7 @@ use moqt::{
 };
 use tokio::sync::{mpsc, oneshot};
 
+use crate::modules::test_support::relay_harness::{FetchSent, MockFetchSender, UnknownRangeDraft};
 use crate::modules::{
     auth::verified_token::VerifiedToken,
     domain::{
@@ -157,6 +158,8 @@ struct PeerState {
     pending_subscribes: Mutex<BTreeMap<u64, oneshot::Sender<SubscribeAnswer>>>,
     pending_publishes: Mutex<BTreeMap<u64, oneshot::Sender<PublishAnswer>>>,
     forward_updates: Mutex<Vec<(u64, bool)>>,
+    /// What the relay wrote on each fetch stream it opened to the peer.
+    fetch_streams: Mutex<Vec<mpsc::UnboundedReceiver<FetchSent>>>,
     holds_update_answers: AtomicBool,
     stalls_update_writes: AtomicBool,
     fails_update_writes: AtomicBool,
@@ -231,6 +234,7 @@ impl ScriptedPeer {
             pending_subscribes: Mutex::default(),
             pending_publishes: Mutex::default(),
             forward_updates: Mutex::default(),
+            fetch_streams: Mutex::default(),
             holds_update_answers: AtomicBool::new(false),
             stalls_update_writes: AtomicBool::new(false),
             fails_update_writes: AtomicBool::new(false),
@@ -574,6 +578,19 @@ impl ScriptedPeer {
     }
 
     /// Returns the Largest Objects the update is answered with.
+    /// The objects the relay wrote on its fetch streams since the last call.
+    pub(crate) fn fetched(&self) -> Vec<moqt::object::Location> {
+        let mut locations = Vec::new();
+        for stream in self.state.fetch_streams.lock().unwrap().iter_mut() {
+            while let Ok(sent) = stream.try_recv() {
+                if let FetchSent::Object(object) = sent {
+                    locations.push(object.location);
+                }
+            }
+        }
+        locations
+    }
+
     pub(crate) fn update_forward(
         &self,
         subscription_request_id: u64,
@@ -770,7 +787,9 @@ impl Publisher for Arc<PeerState> {
     }
 
     async fn new_fetch_sender(&self, _request_id: u64) -> anyhow::Result<Box<dyn FetchSender>> {
-        unimplemented!("a scripted peer sends no FETCH")
+        let (sender, sent) = MockFetchSender::new(UnknownRangeDraft::AnyRange);
+        self.fetch_streams.lock().unwrap().push(sent);
+        Ok(Box::new(sender))
     }
 }
 
@@ -1101,6 +1120,10 @@ struct ScriptedSubscribe {
 
 #[async_trait::async_trait]
 impl SubscribeHandler for ScriptedSubscribe {
+    fn fill(&self, _largest: Option<moqt::object::Location>) -> Option<moqt::fetch::Fill> {
+        None
+    }
+
     fn range_filters(&self) -> moqt::subscribe::RangeFilters {
         Default::default()
     }
@@ -1269,6 +1292,7 @@ impl FetchHandler for ScriptedFetch {
         &self,
         _end_of_track: bool,
         _end_location: moqt::object::Location,
+        _largest_object: Option<moqt::object::Location>,
         _track_properties: TrackProperties,
     ) -> anyhow::Result<()> {
         self.state.log(Sent::FetchOk {
