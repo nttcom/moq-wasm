@@ -1391,6 +1391,9 @@ pub(crate) struct MockSubscribeUpdateHandler {
     filter: Option<FilterType>,
     draft: UpdateDraft,
     pub(crate) answers: Arc<Mutex<Vec<Option<moqt::object::Location>>>>,
+    /// Runs as the update is answered, between the read of the Largest Object
+    /// and the application of the update.
+    pub(crate) on_answer: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 #[derive(Clone, Copy)]
@@ -1416,6 +1419,7 @@ impl MockSubscribeUpdateHandler {
             filter,
             draft,
             answers: Arc::default(),
+            on_answer: Mutex::new(None),
         }
     }
 
@@ -1458,6 +1462,9 @@ impl SubscribeUpdateHandler for MockSubscribeUpdateHandler {
 
     fn ok(&self, largest: Option<moqt::object::Location>) -> moqt::subscribe::UpdateAnswer {
         self.answers.lock().unwrap().push(largest);
+        if let Some(on_answer) = self.on_answer.lock().unwrap().take() {
+            on_answer();
+        }
         match self.draft {
             UpdateDraft::Draft14 => moqt::subscribe::UpdateAnswer::Accepted {
                 largest_told: false,

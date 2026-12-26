@@ -4,6 +4,7 @@ mod datagram_sequences;
 mod delivery_stats;
 mod disk_cache;
 mod fetch;
+mod filter_update;
 mod largest_object_id;
 mod malformed_track;
 mod mixed_forwarding;

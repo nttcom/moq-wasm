@@ -1,0 +1,149 @@
+//! Objects arriving while an update changes a subscription's filters are each
+//! judged by the filters before or after it, and none is lost.
+
+use std::{
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use moqt::{object::SubgroupPart, subscribe::FilterType};
+
+use crate::modules::{
+    control_plane::sequences::subscribe_update::SubscribeUpdate,
+    data_plane::cache::{cached_object::CacheStamp, store::TrackCacheStore},
+    directory::{InMemoryLocalPubSubDirectory, track::SubscriptionInitiator},
+    domain::{
+        delivery_control::DeliveryControl, runner_signals::DownstreamRunnerSignals,
+        session_id::SessionId, session_peer::SessionPeer,
+    },
+    test_support::{
+        directory_fixtures::{downstream_subscription, register_downstream, table_with_upstream},
+        mock_session::{MockSubscribeUpdateHandler, UpdateDraft},
+        relay_harness::{
+            RelayHarness, Sent,
+            fixtures::{
+                cached_object::{open_group, stream_key, stream_object},
+                location,
+            },
+        },
+    },
+};
+
+const SESSION: SessionId = 2;
+const SUBSCRIPTION: u64 = 100;
+/// How long the egress is given to judge an object while an update is being
+/// applied; it takes all of it when the egress cannot read the filters then.
+const JUDGING_WINDOW: Duration = Duration::from_millis(500);
+
+fn give_egress_until(judged: impl Fn() -> bool) {
+    let deadline = Instant::now() + JUDGING_WINDOW;
+    while !judged() && Instant::now() < deadline {
+        std::thread::yield_now();
+    }
+}
+
+struct Subscribed {
+    table: Arc<InMemoryLocalPubSubDirectory>,
+    cache_store: TrackCacheStore,
+    harness: RelayHarness,
+    signals: DownstreamRunnerSignals,
+}
+
+impl Subscribed {
+    fn with(filter: FilterType) -> Self {
+        let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
+        let cache_store = TrackCacheStore::new();
+        let harness =
+            RelayHarness::with_cache(cache_store.get_or_create(&track_key), CacheStamp::default());
+        let signals = register_downstream(
+            &table,
+            SESSION,
+            SUBSCRIPTION,
+            SessionPeer::Client,
+            downstream_subscription(track_key, None),
+            DeliveryControl::new(128, true, &filter, None),
+        )
+        .unwrap();
+        Self {
+            table: Arc::new(table),
+            cache_store,
+            harness,
+            signals,
+        }
+    }
+}
+
+fn from_the_start() -> FilterType {
+    FilterType::AbsoluteStart {
+        location: location(0, 0),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_object_past_the_old_end_group_arriving_as_an_update_widens_it_is_delivered() {
+    // Arrange: a subscription of group 0 alone
+    let Subscribed {
+        table,
+        cache_store,
+        harness,
+        signals,
+    } = Subscribed::with(FilterType::AbsoluteRange {
+        location: location(0, 0),
+        end_group: 0,
+    });
+    let egress = Arc::new(Mutex::new(harness.start_registered_egress(signals).await));
+    open_group(harness.cache(), 0, &[0]).finish();
+    let handler = MockSubscribeUpdateHandler::new(
+        UpdateDraft::Draft18,
+        SUBSCRIPTION,
+        true,
+        Some(from_the_start()),
+    );
+    let cache = harness.cache().clone();
+    let ended = egress.clone();
+    *handler.on_answer.lock().unwrap() = Some(Box::new(move || {
+        let open = cache.open_subgroup(stream_key(1));
+        open.insert(stream_object(1, 0)).unwrap();
+        open.finish();
+        let published = std::cell::Cell::new(false);
+        give_egress_until(|| {
+            published.set(published.get() || ended.lock().unwrap().publish_done_so_far().is_some());
+            published.get()
+        });
+    }));
+
+    // Act
+    SubscribeUpdate.handle(SESSION, SessionPeer::Client, &table, &cache_store, &handler);
+
+    // Assert: both groups are sent. Their two streams interleave in the mock's
+    // one channel, and group 0's is reprioritised as group 1 starts.
+    let mut egress = Arc::into_inner(egress)
+        .expect("the handler ran")
+        .into_inner()
+        .unwrap();
+    let mut parts = Vec::new();
+    let mut finished_streams = 0;
+    while finished_streams < 2 {
+        match egress.expect_sent().await {
+            Sent::Object(part) => parts.push(part),
+            Sent::Closed => finished_streams += 1,
+            Sent::Reprioritized(_) => {}
+            other => panic!("unexpected downstream step {other:?}"),
+        }
+    }
+    let mut groups = Vec::new();
+    let mut objects = Vec::new();
+    for part in &parts {
+        match part {
+            SubgroupPart::Header(header) => groups.push(header.group_id),
+            SubgroupPart::Object(object) => {
+                objects.push((object.location.group_id, object.location.object_id));
+            }
+            other => panic!("unexpected part {other:?}"),
+        }
+    }
+    groups.sort_unstable();
+    objects.sort_unstable();
+    assert_eq!(groups, vec![0, 1]);
+    assert_eq!(objects, vec![(0, 0), (1, 0)]);
+}
