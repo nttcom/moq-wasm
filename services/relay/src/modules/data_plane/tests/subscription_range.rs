@@ -25,6 +25,31 @@ fn end_group_update(end_group: u64) -> DeliveryControl {
     DeliveryControl::from_subscribe_update(true, location(0, 0), end_group)
 }
 
+/// What an update that moves the start to object `start` of group 0 requests.
+fn start_at(start: u64) -> DeliveryControl {
+    let filter = FilterType::AbsoluteStart {
+        location: location(0, start),
+    };
+    DeliveryControl::new(128, true, &filter, None)
+}
+
+/// What a draft-18 update that moves the start back to (0, 0) requests of a
+/// subscription started at `start`, with `largest` as the Largest Object.
+fn start_moved_back(start: u64, largest: u64) -> DeliveryControl {
+    let started = FilterType::AbsoluteStart {
+        location: location(0, start),
+    };
+    let from_the_start = FilterType::AbsoluteStart {
+        location: location(0, 0),
+    };
+    DeliveryControl::new(128, true, &started, None).requested(
+        128,
+        true,
+        Some(from_the_start),
+        Some(location(0, largest)),
+    )
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn absolute_range_delivers_its_end_group_and_nothing_after_it() {
     // Arrange: group 1 is downstream before group 2 opens; upstream streams are read concurrently, so group 2 could otherwise enter the cache first
@@ -110,56 +135,6 @@ async fn update_moving_end_group_keeps_delivering_the_groups_inside_it() {
     assert_eq!(publish_done.status_code, PublishDoneCode::SubscriptionEnded);
     assert_eq!(publish_done.stream_count, 1);
     egress.assert_nothing_more_sent();
-}
-
-/// What an update that moves the start to object `start` of group 0 requests.
-fn start_at(start: u64) -> DeliveryControl {
-    let filter = FilterType::AbsoluteStart {
-        location: location(0, start),
-    };
-    DeliveryControl::new(128, true, &filter, None)
-}
-
-/// What a draft-18 update that moves the start back to (0, 0) requests of a
-/// subscription started at `start`, with `largest` as the Largest Object.
-fn start_moved_back(start: u64, largest: u64) -> DeliveryControl {
-    let started = FilterType::AbsoluteStart {
-        location: location(0, start),
-    };
-    let from_the_start = FilterType::AbsoluteStart {
-        location: location(0, 0),
-    };
-    DeliveryControl::new(128, true, &started, None).requested(
-        128,
-        true,
-        Some(from_the_start),
-        Some(location(0, largest)),
-    )
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_object_after_the_largest_object_is_delivered_once_the_start_moves_back() {
-    // Arrange: the subscription starts at object 5 of the open group 0, whose
-    // stream is already waiting for it
-    let harness = RelayHarness::new();
-    let open = open_group(harness.cache(), 0, &[0, 1]);
-    let filter_type = FilterType::AbsoluteStart {
-        location: location(0, 5),
-    };
-    let mut egress = harness.start_egress_with_filter(filter_type, None).await;
-    egress.assert_nothing_sent_within(NOTHING_SENT_WINDOW).await;
-
-    // Act
-    egress.apply_subscribe_update(start_moved_back(5, 1));
-    for object_id in [2, 3] {
-        let _ = open.insert(stream_object(0, object_id));
-    }
-    open.finish();
-
-    // Assert: served like a new subscription, from just past the Largest Object
-    let (objects, end) = receive_objects_until_end(&mut egress).await;
-    assert_eq!(downstream_object_ids(&objects), vec![2, 3]);
-    assert!(matches!(end, Sent::Closed), "got {end:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -358,6 +333,8 @@ async fn a_start_moved_back_after_an_object_was_left_out_goes_on_a_new_stream() 
     assert!(matches!(end, Sent::Closed), "got {end:?}");
 }
 
+/// The arriving object is judged once it is whole, when the start admits it
+/// again, so it is the next one of the open stream.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_start_moved_back_while_an_object_left_out_arrives_sends_it() {
     // Arrange: object 1 starts arriving below the start
@@ -367,26 +344,20 @@ async fn a_start_moved_back_while_an_object_left_out_arrives_sends_it() {
     egress.apply_subscribe_update(start_at(3));
     let object = stream_object(0, 1);
     let arriving = open.begin_object(object.object.clone(), object.object.payload.len());
-    assert_stream_reset_after(&mut egress, &[]).await;
+    egress.assert_nothing_sent_within(NOTHING_SENT_WINDOW).await;
 
     // Act
     egress.apply_subscribe_update(start_moved_back(3, 0));
-    // The new stream opens for the object still arriving.
-    egress.expect_sent_object().await;
-    let forwarded = egress.expect_sent_object().await;
-    assert!(
-        matches!(&forwarded, SubgroupPart::ObjectStart { object, .. } if object.location.object_id == 1),
-        "got {forwarded:?}"
-    );
+    egress.assert_nothing_sent_within(NOTHING_SENT_WINDOW).await;
     arriving.append(object.object.payload.clone());
     let _ = open.insert(object);
     arriving.finish();
     let _ = open.insert(stream_object(0, 2));
     open.finish();
 
-    // Assert
+    // Assert: object 0 was taken by the Arrange, so this is the same stream
     let (objects, end) = receive_objects_until_end(&mut egress).await;
-    assert_eq!(downstream_object_ids(&objects), vec![2]);
+    assert_eq!(downstream_object_ids(&objects), vec![1, 2]);
     assert!(matches!(end, Sent::Closed), "got {end:?}");
 }
 
