@@ -1,3 +1,4 @@
+use crate::modules::moqt::version::draft18::Revision;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -214,26 +215,29 @@ impl Driver {
         ))
         .await;
         let (mut request_sender, request_receiver) = transport.open_bi().await.unwrap();
-        let fetch = messages::encode_fetch(&Fetch {
-            request_id: control.0.take_request_id().await,
-            subscriber_priority: 128,
-            group_order: GroupOrder::Ascending,
-            fetch_params: FetchParams::Standalone {
-                track_namespace: TrackNamespace::from(["ns"]),
-                track_name: TrackName::from("track"),
-                start_location: Location {
-                    group_id: 0,
-                    object_id: 0,
+        let fetch = messages::encode_fetch(
+            Revision::Draft18,
+            &Fetch {
+                request_id: control.0.take_request_id().await,
+                subscriber_priority: 128,
+                group_order: GroupOrder::Ascending,
+                fetch_params: FetchParams::Standalone {
+                    track_namespace: TrackNamespace::from(["ns"]),
+                    track_name: TrackName::from("track"),
+                    start_location: Location {
+                        group_id: 0,
+                        object_id: 0,
+                    },
+                    end_location: Location {
+                        group_id: 1,
+                        object_id: 0,
+                    },
                 },
-                end_location: Location {
-                    group_id: 1,
-                    object_id: 0,
-                },
+                authorization_tokens: vec![],
+                fill_timeout: None,
+                trace_context: None,
             },
-            authorization_tokens: vec![],
-            fill_timeout: None,
-            trace_context: None,
-        })
+        )
         .unwrap();
         request_sender.send(&fetch).await.unwrap();
         let SessionEvent::Fetch(handler) = next_event(&server).await else {

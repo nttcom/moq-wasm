@@ -27,6 +27,7 @@ mod update_answer;
 
 pub(crate) use update_answer::UpdateAnswer;
 
+use crate::modules::moqt::version::draft18::Revision;
 use std::{
     sync::{Arc, Weak, atomic::Ordering},
     time::Duration,
@@ -252,14 +253,18 @@ impl Version {
     pub(crate) fn data_stream_reset_code(self, code: DataStreamResetCode) -> u64 {
         match self {
             Self::Draft14 => draft14::error_codes::data_stream_reset_code_to_wire(code),
-            Self::Draft18 => draft18::error_codes::stream_reset_code_to_wire(code),
+            Self::Draft18 => {
+                draft18::error_codes::stream_reset_code_to_wire(Revision::Draft18, code)
+            }
         }
     }
 
     pub(crate) fn data_stream_reset_code_from_wire(self, value: u64) -> DataStreamResetCode {
         match self {
             Self::Draft14 => draft14::error_codes::data_stream_reset_code_from_wire(value),
-            Self::Draft18 => draft18::error_codes::stream_reset_code_from_wire(value),
+            Self::Draft18 => {
+                draft18::error_codes::stream_reset_code_from_wire(Revision::Draft18, value)
+            }
         }
     }
 
@@ -315,7 +320,7 @@ impl Version {
                     Some((track_alias, IncomingDatagram::new(object, Self::Draft14)))
                 })
             }
-            Self::Draft18 => Ok(draft18::objects::decode_datagram(data)?),
+            Self::Draft18 => Ok(draft18::objects::decode_datagram(Revision::Draft18, data)?),
         }
     }
 
@@ -328,7 +333,9 @@ impl Version {
     ) -> Result<Option<IncomingStream>, StreamReceiveError> {
         match self {
             Self::Draft14 => draft14::objects::accept_uni_stream(stream).await,
-            Self::Draft18 => draft18::objects::accept_uni_stream(stream, connection).await,
+            Self::Draft18 => {
+                draft18::objects::accept_uni_stream(Revision::Draft18, stream, connection).await
+            }
         }
     }
 }
@@ -359,7 +366,7 @@ impl SubgroupReader {
     pub(crate) fn version(&self) -> Version {
         match self {
             Self::Draft14(_) => Version::Draft14,
-            Self::Draft18(_) => Version::Draft18,
+            Self::Draft18(reader) => reader.revision().version(),
         }
     }
 
@@ -402,7 +409,7 @@ impl FetchReader {
     pub(crate) fn version(&self) -> Version {
         match self {
             Self::Draft14(_) => Version::Draft14,
-            Self::Draft18(_) => Version::Draft18,
+            Self::Draft18(reader) => reader.revision().version(),
         }
     }
 
@@ -440,14 +447,17 @@ impl SubgroupEncoder {
     pub(crate) fn new(version: Version, track_alias: u64) -> Self {
         match version {
             Version::Draft14 => Self::Draft14(draft14::objects::SubgroupEncoder::new(track_alias)),
-            Version::Draft18 => Self::Draft18(draft18::objects::SubgroupEncoder::new(track_alias)),
+            Version::Draft18 => Self::Draft18(draft18::objects::SubgroupEncoder::new(
+                Revision::Draft18,
+                track_alias,
+            )),
         }
     }
 
     pub(crate) fn version(&self) -> Version {
         match self {
             Self::Draft14(_) => Version::Draft14,
-            Self::Draft18(_) => Version::Draft18,
+            Self::Draft18(encoder) => encoder.revision().version(),
         }
     }
 
@@ -499,7 +509,9 @@ impl FetchEncoder {
     pub(crate) fn new(version: Version) -> Self {
         match version {
             Version::Draft14 => Self::Draft14,
-            Version::Draft18 => Self::Draft18(draft18::objects::FetchEncoder::default()),
+            Version::Draft18 => {
+                Self::Draft18(draft18::objects::FetchEncoder::new(Revision::Draft18))
+            }
         }
     }
 
@@ -1138,8 +1150,13 @@ pub(crate) async fn connect(
             ))
         }
         Version::Draft18 => {
-            let (channel, receiver) =
-                draft18::setup::connect(transport_connection, authorization_token, target).await?;
+            let (channel, receiver) = draft18::setup::connect(
+                Revision::Draft18,
+                transport_connection,
+                authorization_token,
+                target,
+            )
+            .await?;
             Ok((
                 ControlChannel::Draft18(Box::new(channel)),
                 ControlReceiver::Draft18(receiver),
@@ -1157,7 +1174,7 @@ pub(crate) async fn accept(
             draft14::setup::accept(transport_connection).await?,
         ))),
         Version::Draft18 => Ok(ServerHandshake::Draft18(Box::new(
-            draft18::setup::accept(transport_connection).await?,
+            draft18::setup::accept(Revision::Draft18, transport_connection).await?,
         ))),
     }
 }
@@ -1171,7 +1188,7 @@ impl ServerHandshake {
     pub(crate) fn version(&self) -> Version {
         match self {
             Self::Draft14(_) => Version::Draft14,
-            Self::Draft18(_) => Version::Draft18,
+            Self::Draft18(handshake) => handshake.revision().version(),
         }
     }
 

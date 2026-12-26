@@ -8,6 +8,7 @@ use tokio::sync::Notify;
 use tracing::Instrument;
 
 use super::{
+    super::Revision,
     accept_request_error, accept_request_go_away, accept_request_id, accept_request_ok,
     close_on_bad_message, close_on_violation, emit, refused_track, room_for_event,
     updates::{
@@ -145,7 +146,7 @@ impl IncomingRequestTask {
             let received = match next {
                 Next::Received(received) => received,
                 Next::UpdateAnswer(DueUpdate::Subscription(answer)) => {
-                    send_update_answer(&sender, answer).await;
+                    send_update_answer(context.revision(), &sender, answer).await;
                     continue;
                 }
                 Next::UpdateAnswer(DueUpdate::NamespacePrefix {
@@ -163,7 +164,7 @@ impl IncomingRequestTask {
                         }
                         continue;
                     };
-                    Self::reject(&sender, code, &reason).await;
+                    Self::reject(context.revision(), &sender, code, &reason).await;
                     Self::peer_ended(&context, request_id, kind).await;
                     return;
                 }
@@ -300,7 +301,7 @@ impl IncomingRequestTask {
         let mut default_publisher_priority = messages::DEFAULT_PUBLISHER_PRIORITY;
         if let Message::Publish { publish } = &message {
             if let Some(rejection) = refused_track(request_id, &publish.track_properties) {
-                Self::reject(sender, rejection.code, &rejection.reason).await;
+                Self::reject(scope.revision(), sender, rejection.code, &rejection.reason).await;
                 return None;
             }
             default_publisher_priority =
@@ -430,8 +431,13 @@ impl IncomingRequestTask {
         Some((request_id, stream, baseline))
     }
 
-    async fn reject(sender: &StreamSender, code: RequestErrorCode, reason: &str) {
-        let Ok(message) = messages::encode_request_error(code, reason) else {
+    async fn reject(
+        revision: Revision,
+        sender: &StreamSender,
+        code: RequestErrorCode,
+        reason: &str,
+    ) {
+        let Ok(message) = messages::encode_request_error(revision, code, reason) else {
             return;
         };
         if sender.send(&message).await.is_ok() {
