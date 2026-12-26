@@ -351,7 +351,7 @@ impl ControlChannel {
                 },
             ),
             OutgoingRequest::SubscribeNamespace(subscribe_namespace)
-            | OutgoingRequest::SubscribeTracks(subscribe_namespace) => (
+            | OutgoingRequest::SubscribeTracks(subscribe_namespace, _) => (
                 subscribe_namespace.request_id,
                 ControlMessageType::SubscribeNamespace,
                 subscribe_namespace.encode(),

@@ -8,6 +8,7 @@ mod largest_object_id;
 mod malformed_track;
 mod mixed_forwarding;
 mod stream_violations;
+mod subscription_crossing;
 mod subscription_range;
 mod unencodable_object;
 mod upstream_end;

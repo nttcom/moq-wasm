@@ -7,6 +7,7 @@ use std::{
     },
 };
 
+use crate::modules::moqt::control_plane::options::SubscribeTracksOption;
 use tokio::sync::watch;
 
 use crate::modules::extensions::mutex::lock_ignoring_poison;
@@ -177,7 +178,8 @@ impl Connections {
 
 #[derive(Default)]
 pub(crate) struct CarriedRequests {
-    pub(crate) namespaces: BTreeMap<LogicalId, (TrackNamespace, NamespaceInterest)>,
+    pub(crate) namespaces:
+        BTreeMap<LogicalId, (TrackNamespace, NamespaceInterest, SubscribeTracksOption)>,
     published_namespaces: BTreeMap<LogicalId, TrackNamespace>,
     pub(crate) subscriptions: HashMap<LogicalId, CarriedSubscription>,
 }

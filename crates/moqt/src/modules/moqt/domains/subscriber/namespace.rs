@@ -1,3 +1,4 @@
+use crate::modules::moqt::control_plane::options::SubscribeTracksOption;
 use crate::modules::moqt::names::TrackNamespace;
 use crate::modules::telemetry::current_trace_context;
 #[cfg(test)]
@@ -13,7 +14,8 @@ use crate::{
             namespace_interest::NamespaceInterest,
         },
         domains::{
-            connection::Connection, request_failure::record_outcome,
+            connection::{Connection, LogicalId},
+            request_failure::record_outcome,
             session_context::CarriedRequests,
         },
         version::{OutgoingRequest, PendingResponse, RequestIdReservation, Version},
@@ -46,6 +48,36 @@ impl Subscriber {
         record_outcome(self.subscribe_namespace_answered(namespace, interest).await)
     }
 
+    /// Sends a draft-18 SUBSCRIBE_TRACKS asking for `option` (draft-23
+    /// §3.6.2) and returns its session-wide Request ID, which each PUBLISH it
+    /// leads to names in `PublishHandler::subscribe_tracks_id` on draft-23,
+    /// also after a session that follows GOAWAY sent it again. Such a move
+    /// sends identical ones once, and PUBLISHes then name the latest. A move
+    /// that drops it, as its Range Filters are not taken, gives a
+    /// `PublishDone` event with this ID. Draft-14 sends
+    /// SUBSCRIBE_NAMESPACE without the option. Withdraw it with
+    /// `unsubscribe_namespace`.
+    #[tracing::instrument(
+        level = "info",
+        name = "moqt.subscriber.subscribe_tracks",
+        skip_all,
+        fields(
+            track_namespace_prefix = %namespace,
+            request_id = tracing::field::Empty,
+            outcome = tracing::field::Empty,
+        )
+    )]
+    pub async fn subscribe_tracks(
+        &self,
+        namespace: TrackNamespace,
+        option: SubscribeTracksOption,
+    ) -> Result<u64, RequestFailure> {
+        record_outcome(
+            self.subscribe_namespace_request(namespace, NamespaceInterest::Tracks, option)
+                .await,
+        )
+    }
+
     async fn subscribe_namespace_answered(
         &self,
         namespace: TrackNamespace,
@@ -56,11 +88,13 @@ impl Subscriber {
             .connection()
             .control
             .namespace_requests(interest);
-        let results = futures::future::join_all(
-            requests
-                .iter()
-                .map(|&request| self.subscribe_namespace_request(namespace.clone(), request)),
-        )
+        let results = futures::future::join_all(requests.iter().map(|&request| {
+            self.subscribe_namespace_request(
+                namespace.clone(),
+                request,
+                SubscribeTracksOption::default(),
+            )
+        }))
         .await;
         let (accepted, failed): (Vec<_>, Vec<_>) = requests
             .into_iter()
@@ -81,7 +115,8 @@ impl Subscriber {
         &self,
         namespace: TrackNamespace,
         interest: NamespaceInterest,
-    ) -> Result<(), RequestFailure> {
+        option: SubscribeTracksOption,
+    ) -> Result<u64, RequestFailure> {
         let (connection, request_id, pending) = loop {
             let carried = self.session.read_carried().await;
             let connection = self.session.connection();
@@ -101,11 +136,17 @@ impl Subscriber {
                 carried.update(|carried| {
                     carried
                         .namespaces
-                        .insert(logical_id, (namespace.clone(), interest));
+                        .insert(logical_id, (namespace.clone(), interest, option.clone()));
                 });
             }
-            match send_subscribe_namespace_request(&connection, reservation, &namespace, interest)
-                .await
+            match send_subscribe_namespace_request(
+                &connection,
+                reservation,
+                &namespace,
+                interest,
+                &option,
+            )
+            .await
             {
                 Ok(pending) => break (connection, request_id, pending),
                 Err(error) => {
@@ -122,11 +163,13 @@ impl Subscriber {
             }
         };
         tracing::Span::current().record("request_id", request_id);
+        let logical_id = connection.logical_request_id(request_id);
         match subscribe_namespace_ok(request_id, &namespace, pending).await {
-            Ok(()) => Ok(()),
-            Err(error) if self.session.moved_after_loss(&connection, &error).await => Ok(()),
+            Ok(()) => Ok(logical_id.get()),
+            Err(error) if self.session.moved_after_loss(&connection, &error).await => {
+                Ok(logical_id.get())
+            }
             Err(error) => {
-                let logical_id = connection.logical_request_id(request_id);
                 let withdrawn = self
                     .forget_and_withdraw(&namespace, |carried, live| {
                         let Some(carried) = carried else {
@@ -168,7 +211,7 @@ impl Subscriber {
             if let Some(carried) = carried {
                 carried
                     .namespaces
-                    .retain(|_, (carried, _)| *carried != namespace);
+                    .retain(|_, (carried, ..)| *carried != namespace);
             }
             live.into_iter()
                 .map(|connection| (connection, NamespaceInterest::NamespacesAndTracks))
@@ -184,9 +227,11 @@ impl Subscriber {
     ) -> anyhow::Result<()> {
         self.forget_and_withdraw(namespace, |carried, live| {
             let carried = carried.map(|carried| {
-                carried.namespaces.retain(|_, (carried, carried_interest)| {
-                    !(carried == namespace && *carried_interest == interest)
-                });
+                carried
+                    .namespaces
+                    .retain(|_, (carried, carried_interest, _)| {
+                        !(carried == namespace && *carried_interest == interest)
+                    });
                 &*carried
             });
             namespace_withdrawals(live, namespace, interest, carried)
@@ -308,7 +353,7 @@ fn keeps_wire_subscription(
     carried
         .namespaces
         .values()
-        .any(|(carried_namespace, carried_interest)| {
+        .any(|(carried_namespace, carried_interest, _)| {
             carried_namespace == namespace
                 && match connection.control.version() {
                     Version::Draft14 => true,
@@ -322,15 +367,21 @@ fn keeps_wire_subscription(
         })
 }
 
+/// Sends the carried subscription `logical_id` again on `connection`.
 pub(crate) async fn send_subscribe_namespace(
     connection: &Arc<Connection>,
+    logical_id: LogicalId,
     namespace: TrackNamespace,
     interest: NamespaceInterest,
+    option: &SubscribeTracksOption,
 ) -> Result<(), RequestFailure> {
     let reservation = connection.reserve_request_id().await?;
     let request_id = reservation.request_id();
+    // Before the write: a PUBLISH naming the request can overtake its answer.
+    connection.carry(logical_id, request_id);
     let pending =
-        send_subscribe_namespace_request(connection, reservation, &namespace, interest).await?;
+        send_subscribe_namespace_request(connection, reservation, &namespace, interest, option)
+            .await?;
     subscribe_namespace_ok(request_id, &namespace, pending).await
 }
 
@@ -339,6 +390,7 @@ async fn send_subscribe_namespace_request(
     reservation: RequestIdReservation<'_>,
     namespace: &TrackNamespace,
     interest: NamespaceInterest,
+    option: &SubscribeTracksOption,
 ) -> Result<PendingResponse, RequestFailure> {
     let request_id = reservation.request_id();
     let message = SubscribeNamespace {
@@ -346,7 +398,7 @@ async fn send_subscribe_namespace_request(
         ..SubscribeNamespace::new(request_id, namespace.clone(), vec![])
     };
     let request = match interest {
-        NamespaceInterest::Tracks => OutgoingRequest::SubscribeTracks(message),
+        NamespaceInterest::Tracks => OutgoingRequest::SubscribeTracks(message, option.clone()),
         NamespaceInterest::Namespaces | NamespaceInterest::NamespacesAndTracks => {
             OutgoingRequest::SubscribeNamespace(message)
         }

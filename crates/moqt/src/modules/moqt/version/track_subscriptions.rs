@@ -38,10 +38,19 @@ enum Standing {
     Held,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct Holders {
-    request: SubscriptionRequest,
-    standings: BTreeMap<RequestId, Standing>,
+    requests: BTreeMap<RequestId, (SubscriptionRequest, Standing)>,
+}
+
+impl Holders {
+    fn has(&self, kind: SubscriptionRequest) -> bool {
+        self.requests.values().any(|(request, _)| *request == kind)
+    }
+
+    fn has_other_than(&self, kind: SubscriptionRequest) -> bool {
+        self.requests.values().any(|(request, _)| *request != kind)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,12 +73,25 @@ pub(crate) struct TrackSubscriptions {
     tracks: HashMap<RequestId, (Role, FullTrackName)>,
     /// Tracks a migration is about to send a request for on this connection,
     /// by the logical id of that request; an incoming request of the same role
-    /// is refused meanwhile.
+    /// is refused meanwhile, except a draft-23 SUBSCRIBE: it survives the
+    /// crossing whether the PUBLISH is sent or not.
     reserved: HashMap<RequestId, (Role, FullTrackName)>,
     released: Arc<Notify>,
+    /// draft-23 §3.1 lets a SUBSCRIBE and a PUBLISH of a track coexist.
+    concurrent: bool,
 }
 
 impl TrackSubscriptions {
+    /// Follows draft-23, where the SUBSCRIBE of a crossing is the survivor:
+    /// its subscriber declines the PUBLISH and its publisher serves the
+    /// SUBSCRIBE.
+    pub(crate) fn concurrent() -> Self {
+        Self {
+            concurrent: true,
+            ..Self::default()
+        }
+    }
+
     /// Reserves `track` for the request `request` that a migration will send
     /// for the request with the logical id `logical_id`.
     pub(crate) fn reserve(
@@ -101,7 +123,7 @@ impl TrackSubscriptions {
         if self
             .holders
             .get(&key)
-            .is_some_and(|holders| holders.request != request)
+            .is_some_and(|holders| holders.has_other_than(request))
         {
             return false;
         }
@@ -121,26 +143,39 @@ impl TrackSubscriptions {
             SubscriptionRequest::Publish => Role::Subscriber,
         };
         let key = (role, track);
-        if self.reserved.values().any(|reserved| *reserved == key) {
+        // Of a draft-23 crossing the SUBSCRIBE survives, so the peer declines
+        // our PUBLISH, even one it reads before this refusal would reach it:
+        // refusing its SUBSCRIBE too would leave neither.
+        let survives_crossing = self.concurrent && request == SubscriptionRequest::Subscribe;
+        if !survives_crossing && self.reserved.values().any(|reserved| *reserved == key) {
             return Admission::Duplicate;
         }
         let admission = match self.holders.get(&key) {
-            Some(holders) if holders.request != request => {
-                if holders
-                    .standings
-                    .values()
-                    .any(|standing| *standing == Standing::Held)
+            // Our own SUBSCRIBE, or the PUBLISH we serve beside the peer's.
+            Some(holders) if holders.has_other_than(request) && !self.concurrent => {
+                if request == SubscriptionRequest::Subscribe
+                    || holders
+                        .requests
+                        .values()
+                        .any(|(_, standing)| *standing == Standing::Held)
                 {
                     return Admission::Duplicate;
                 }
-                let replaced: Vec<RequestId> = holders.standings.keys().copied().collect();
+                let replaced: Vec<RequestId> = holders.requests.keys().copied().collect();
                 self.holders.remove(&key);
                 for subscribe_id in &replaced {
                     self.tracks.remove(subscribe_id);
                 }
                 Admission::Replaces(replaced)
             }
-            Some(_) if same_kind == SameKind::Deferred => return Admission::Waiting,
+            Some(holders)
+                if request == SubscriptionRequest::Publish && holders.has_other_than(request) =>
+            {
+                return Admission::Duplicate;
+            }
+            Some(holders) if holders.has(request) && same_kind == SameKind::Deferred => {
+                return Admission::Waiting;
+            }
             _ => Admission::Admitted,
         };
         self.hold(request, request_id, key, Standing::Held);
@@ -167,11 +202,11 @@ impl TrackSubscriptions {
         let Some(standing) = self
             .holders
             .get_mut(key)
-            .and_then(|holders| holders.standings.get_mut(&request_id))
+            .and_then(|holders| holders.requests.get_mut(&request_id))
         else {
             return false;
         };
-        *standing = Standing::Held;
+        standing.1 = Standing::Held;
         true
     }
 
@@ -182,8 +217,8 @@ impl TrackSubscriptions {
         };
         let mut freed = false;
         if let Some(holders) = self.holders.get_mut(&key) {
-            holders.standings.remove(&request_id);
-            if holders.standings.is_empty() {
+            holders.requests.remove(&request_id);
+            if holders.requests.is_empty() {
                 self.holders.remove(&key);
                 freed = true;
             }
@@ -196,7 +231,10 @@ impl TrackSubscriptions {
 
     #[cfg(test)]
     pub(crate) fn clear(&mut self) {
-        *self = Self::default();
+        *self = Self {
+            concurrent: self.concurrent,
+            ..Self::default()
+        };
     }
 
     fn hold(
@@ -209,12 +247,9 @@ impl TrackSubscriptions {
         self.tracks.insert(request_id, key.clone());
         self.holders
             .entry(key)
-            .or_insert_with(|| Holders {
-                request,
-                standings: BTreeMap::new(),
-            })
-            .standings
-            .insert(request_id, standing);
+            .or_default()
+            .requests
+            .insert(request_id, (request, standing));
     }
 }
 
@@ -228,9 +263,14 @@ pub(crate) fn log_withdrawn(request_id: RequestId, track: &FullTrackName) {
     );
 }
 
+/// The reason phrase of a refused duplicate. draft-23 has no
+/// DUPLICATE_SUBSCRIPTION, so it also tells a declined PUBLISH from another
+/// NOT_SUPPORTED.
+pub(crate) const DUPLICATE_REASON: &str = "duplicate subscription";
+
 pub(crate) async fn refuse_duplicate(event: SessionEvent) {
     let code = RequestErrorCode::DuplicateSubscription;
-    let reason = "duplicate subscription".to_string();
+    let reason = DUPLICATE_REASON.to_string();
     let refused = match event {
         SessionEvent::Subscribe(handler) => handler.error(code, reason).await,
         SessionEvent::Publish(handler) => handler.error(code, reason).await,
@@ -280,6 +320,29 @@ mod tests {
         assert_eq!(while_pending, Admission::Replaces(vec![0, 2]));
         assert!(!pending.subscribe_answered(0, true));
         assert_eq!(once_answered, Admission::Duplicate);
+    }
+
+    #[test]
+    fn a_draft23_publish_reservation_never_refuses_a_subscribe() {
+        for publish_sent in [false, true] {
+            // Arrange: this side is about to PUBLISH `a`, or has
+            let mut subscriptions = TrackSubscriptions::concurrent();
+            subscriptions.reserve(0, SubscriptionRequest::Publish, track("a"));
+            if publish_sent {
+                subscriptions.sent(SubscriptionRequest::Publish, 0, track("a"));
+            }
+
+            // Act
+            let admission = subscriptions.received(
+                SubscriptionRequest::Subscribe,
+                1,
+                track("a"),
+                SameKind::Deferred,
+            );
+
+            // Assert: draft-23 §3.1
+            assert_eq!(admission, Admission::Admitted, "{publish_sent}");
+        }
     }
 
     #[test]
@@ -493,12 +556,12 @@ mod tests {
             modules::test_support::{
                 DRAFTS, accept_publish, connected_sessions,
                 deferred_send::{DeferredSendKind, in_memory_draft18_sessions_deferring},
-                in_memory_draft18_sessions, next_event, published_track_over,
+                in_memory_draft18_sessions, live_filter, next_event, published_track_over,
                 raw_draft18_subscribe, subscribed_track, within,
             },
             object::ContentExists,
             publish::{PublishDoneCode, PublishOption},
-            subscribe::{FilterType, SubscribeOption},
+            subscribe::SubscribeOption,
         };
 
         fn forget_subscriptions(session: &Session) {
@@ -582,15 +645,17 @@ mod tests {
             let expected = match version {
                 Version::Draft14 => RequestErrorCode::InternalError,
                 Version::Draft18 => RequestErrorCode::DuplicateSubscription,
-                // draft-23 has no DUPLICATE_SUBSCRIPTION.
-                Version::Draft23 => RequestErrorCode::NotSupported,
+                // Only a declined PUBLISH fails on draft-23.
+                Version::Draft23 => {
+                    return matches!(result, Err(RequestFailure::DuplicateSubscription));
+                }
             };
             matches!(result, Err(RequestFailure::Rejected { code, .. }) if *code == expected)
         }
 
         #[tokio::test]
         async fn a_subscribe_arriving_while_a_publish_of_its_track_is_pending_is_refused() {
-            for version in DRAFTS {
+            for version in [Version::Draft14, Version::Draft18] {
                 // Arrange
                 let (client, server) = connected_sessions("p1-pending-publish", version).await;
                 let publisher = client.publisher();
@@ -614,7 +679,7 @@ mod tests {
                 // Assert: the PUBLISH goes on
                 assert!(refused_as_duplicate(&subscribed, version), "{subscribed:?}");
                 unanswered
-                    .ok(128, FilterType::LargestObject, true)
+                    .ok(128, live_filter(version), true)
                     .await
                     .unwrap();
                 within(publishing).await.unwrap().unwrap();
@@ -623,7 +688,7 @@ mod tests {
 
         #[tokio::test]
         async fn a_subscribe_of_a_track_the_session_publishes_is_refused() {
-            for version in DRAFTS {
+            for version in [Version::Draft14, Version::Draft18] {
                 // Arrange
                 let track = published_track_over("p2-established-publish", version).await;
                 forget_subscriptions(&track.server);
@@ -1001,7 +1066,7 @@ mod tests {
         #[tokio::test]
         async fn a_publish_arriving_while_a_subscribe_of_its_track_is_pending_withdraws_the_subscribe()
          {
-            for version in DRAFTS {
+            for version in [Version::Draft14, Version::Draft18] {
                 // Arrange
                 let (client, server) = connected_sessions("s1-pending-subscribe", version).await;
                 let mut subscriber = client.subscriber();
@@ -1260,6 +1325,77 @@ mod tests {
                 published.unwrap();
             }
         }
+
+        #[tokio::test]
+        async fn a_publish_crossing_a_pending_subscribe_is_declined_on_draft23() {
+            // Arrange: the peer has not answered the SUBSCRIBE, and PUBLISHes the track as if it had not read it
+            let (client, server) =
+                connected_sessions("draft23-publish-crossing", Version::Draft23).await;
+            let mut subscriber = client.subscriber();
+            let subscribing = tokio::spawn(async move {
+                subscriber
+                    .subscribe(
+                        TrackNamespace::from(["ns"]),
+                        "track".into(),
+                        SubscribeOption::default(),
+                    )
+                    .await
+            });
+            let SessionEvent::Subscribe(unanswered) = next_event(&server).await else {
+                panic!("expected SUBSCRIBE");
+            };
+            forget_subscriptions(&server);
+
+            // Act
+            let published = publish(&server).await;
+            unanswered.ok(0, ContentExists::False).await.unwrap();
+            let subscribed = within(subscribing).await.unwrap();
+
+            // Assert: draft-23 §3.1 allows both, and the SUBSCRIBE delivers the track
+            subscribed.unwrap();
+            assert!(
+                matches!(published, Err(RequestFailure::DuplicateSubscription)),
+                "{published:?}"
+            );
+            let event = tokio::time::timeout(Duration::ZERO, client.receive_event()).await;
+            assert!(event.is_err(), "the client got {event:?}");
+        }
+
+        #[tokio::test]
+        async fn a_subscribe_crossing_a_pending_publish_is_served_on_draft23() {
+            // Arrange: the peer's PUBLISH is unanswered, and this side SUBSCRIBEs as if it had not read it
+            let (client, server) =
+                connected_sessions("draft23-subscribe-crossing", Version::Draft23).await;
+            let publisher = server.publisher();
+            let publishing = tokio::spawn(async move {
+                publisher
+                    .publish(
+                        TrackNamespace::from(["ns"]),
+                        "track".into(),
+                        PublishOption::default(),
+                    )
+                    .await
+            });
+            let SessionEvent::Publish(unanswered) = next_event(&client).await else {
+                panic!("expected PUBLISH");
+            };
+            forget_subscriptions(&client);
+
+            // Act
+            let (subscribed, ()) =
+                within(async { tokio::join!(subscribe(&client), accept_subscribe(&server)) }).await;
+
+            // Assert
+            subscribed.unwrap();
+            unanswered
+                .error(
+                    RequestErrorCode::Uninterested,
+                    "already subscribed".to_string(),
+                )
+                .await
+                .unwrap();
+            assert!(within(publishing).await.unwrap().is_err());
+        }
     }
 
     mod crossed_subscribe_answer {
@@ -1330,6 +1466,8 @@ mod tests {
     }
 
     mod properties {
+        use std::collections::HashMap;
+
         use crate::modules::moqt::names::{TrackName, TrackNamespace};
         use proptest::{collection::vec, prelude::*};
 
@@ -1346,6 +1484,8 @@ mod tests {
             SubscribeOk(prop::sample::Index),
             Refused(prop::sample::Index),
             Ended(prop::sample::Index),
+            Reserve(SubscriptionRequest, u64, u8),
+            Release(u64),
         }
 
         #[derive(Debug, Clone, PartialEq)]
@@ -1358,7 +1498,12 @@ mod tests {
         }
 
         #[derive(Default)]
-        struct Model(Vec<Live>);
+        struct Model {
+            lives: Vec<Live>,
+            /// The requests this side is about to send, by logical id.
+            reserved: HashMap<u64, (SubscriptionRequest, u8)>,
+            concurrent: bool,
+        }
 
         impl Model {
             fn crossing(
@@ -1368,7 +1513,7 @@ mod tests {
                 track: u8,
             ) -> (Vec<u64>, bool) {
                 let crossing: Vec<&Live> = self
-                    .0
+                    .lives
                     .iter()
                     .filter(|live| {
                         live.subscribes == subscribes
@@ -1388,7 +1533,7 @@ mod tests {
                 if !self.crossing(request, subscribes, track).0.is_empty() {
                     return false;
                 }
-                self.0.push(Live {
+                self.lives.push(Live {
                     request_id,
                     request,
                     subscribes,
@@ -1407,8 +1552,18 @@ mod tests {
             ) -> Admission {
                 let subscribes = request == SubscriptionRequest::Publish;
                 let (crossing, pending) = self.crossing(request, subscribes, track);
-                let admission = if crossing.is_empty() {
-                    let same_kind_holding = self.0.iter().any(|live| {
+                // draft-23: a SUBSCRIBE is served beside our PUBLISH.
+                let coexists = self.concurrent && request == SubscriptionRequest::Subscribe;
+                // A reservation is for the request that would cross this one.
+                let reserved = self
+                    .reserved
+                    .values()
+                    .any(|&(kind, reserved)| reserved == track && kind != request);
+                if reserved && !coexists {
+                    return Admission::Duplicate;
+                }
+                let admission = if crossing.is_empty() || coexists {
+                    let same_kind_holding = self.lives.iter().any(|live| {
                         live.subscribes == subscribes
                             && live.track == track
                             && live.request == request
@@ -1417,7 +1572,7 @@ mod tests {
                         return Admission::Waiting;
                     }
                     Admission::Admitted
-                } else if request == SubscriptionRequest::Publish && pending {
+                } else if request == SubscriptionRequest::Publish && pending && !self.concurrent {
                     Admission::Replaces(crossing)
                 } else {
                     return Admission::Duplicate;
@@ -1427,7 +1582,7 @@ mod tests {
                         self.ended(subscribe_id);
                     }
                 }
-                self.0.push(Live {
+                self.lives.push(Live {
                     request_id,
                     request,
                     subscribes,
@@ -1438,15 +1593,18 @@ mod tests {
             }
 
             fn subscribe_ok_received(&mut self, request_id: u64) -> bool {
-                let live = self.0.iter_mut().find(|live| live.request_id == request_id);
+                let live = self
+                    .lives
+                    .iter_mut()
+                    .find(|live| live.request_id == request_id);
                 live.map(|live| live.awaiting_subscribe_ok = false)
                     .is_some()
             }
 
             fn ended(&mut self, request_id: u64) -> bool {
-                let before = self.0.len();
-                self.0.retain(|live| live.request_id != request_id);
-                self.0.len() != before
+                let before = self.lives.len();
+                self.lives.retain(|live| live.request_id != request_id);
+                self.lives.len() != before
             }
         }
 
@@ -1470,6 +1628,10 @@ mod tests {
                 any::<prop::sample::Index>().prop_map(Step::SubscribeOk),
                 any::<prop::sample::Index>().prop_map(Step::Refused),
                 any::<prop::sample::Index>().prop_map(Step::Ended),
+                (request(), 0..3u64, 0..TRACKS).prop_map(|(request, logical_id, track)| {
+                    Step::Reserve(request, logical_id, track)
+                }),
+                (0..3u64).prop_map(Step::Release),
             ]
         }
 
@@ -1483,10 +1645,17 @@ mod tests {
         proptest! {
             #[test]
             fn the_registry_answers_as_a_search_of_the_live_subscriptions(
-                steps in vec(step(), 1..40)
+                steps in vec(step(), 1..40),
+                concurrent in any::<bool>()
             ) {
-                let mut registry = TrackSubscriptions::default();
-                let mut model = Model::default();
+                let mut registry = match concurrent {
+                    true => TrackSubscriptions::concurrent(),
+                    false => TrackSubscriptions::default(),
+                };
+                let mut model = Model {
+                    concurrent,
+                    ..Model::default()
+                };
                 for (request_id, step) in (0u64..).zip(steps) {
                     match step {
                         Step::Sent(request, id) => prop_assert_eq!(
@@ -1511,6 +1680,14 @@ mod tests {
                         Step::Ended(earlier) => {
                             let earlier = earlier.index(request_id.max(1) as usize) as u64;
                             prop_assert_eq!(registry.ended(earlier), model.ended(earlier));
+                        }
+                        Step::Reserve(request, logical_id, id) => {
+                            registry.reserve(logical_id, request, track(id));
+                            model.reserved.insert(logical_id, (request, id));
+                        }
+                        Step::Release(logical_id) => {
+                            registry.release(logical_id);
+                            model.reserved.remove(&logical_id);
                         }
                     }
                 }

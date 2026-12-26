@@ -23,8 +23,7 @@ use crate::{
         moqt::{
             control_plane::{
                 control_messages::messages::{
-                    parameters::{group_order::GroupOrder, range_filter::RangeFilters},
-                    publish_namespace::PublishNamespace,
+                    parameters::group_order::GroupOrder, publish_namespace::PublishNamespace,
                     publish_namespace_done::PublishNamespaceDone,
                 },
                 enums::{RequestId, ResponseMessage},
@@ -301,7 +300,7 @@ impl OutgoingRequestTask {
             return;
         }
         drop(context);
-        let mut range_filters = RangeFilters::default();
+        let mut range_filters = stream.tracks.range_filters.clone();
         if subscribed {
             let _ = released.await;
         }
@@ -672,6 +671,7 @@ impl OutgoingRequestTask {
                 let mut publish_ok = ok.into_publish_ok(request_id);
                 if revision == Revision::Draft23 {
                     publish_ok.forward = terms.publish_forward;
+                    terms.publish_settings.apply_to(&mut publish_ok);
                 }
                 ResponseMessage::PublishOk(publish_ok)
             }
