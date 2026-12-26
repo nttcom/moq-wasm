@@ -59,7 +59,8 @@ export type StreamResetCode =
   | 'EXCESSIVE_LOAD'
 
 /// A `reset` event means the publisher reset a subgroup stream of the group;
-/// its remaining objects are lost.
+/// its remaining objects are lost. A stream reset for objects that did not pass
+/// `rangeFilters` is not reported.
 export type SubscriptionEvent =
   | { readonly kind: 'object'; readonly object: ReceivedObject }
   | { readonly kind: 'reset'; readonly groupId: bigint; readonly code: StreamResetCode }
@@ -130,6 +131,23 @@ export type PublishTrackOptions = {
   priority?: number
 }
 
+/// A Range Filter (draft-23 §3.3.2): an object passes it when one of `ranges` holds the value
+/// named by `on`, both ends included; an omitted end means no upper bound. Filters with one
+/// `setId` (default 0) must all pass (AND); an object is sent when one set passes (OR).
+/// `priority` is the Publisher Priority (0–255). An object without the property does not pass an
+/// `objectProperty` filter, whose property type is even.
+///
+/// - Keyframes only, for a thumbnail: `[{ on: 'objectId', ranges: [[0, 0]] }]`.
+/// - Only audio at least `-L` dBov loud: one filter on the LOC AUDIO_LEVEL property, whose low 7
+///   bits are the level (0 loudest) and 0x80 the voice bit:
+///   `[{ on: { objectProperty: 0x0c }, ranges: [[0, L], [0x80, 0x80 + L]] }]`.
+///   A relay cannot see AUDIO_LEVEL on an end-to-end encrypted track.
+export type MoqRangeFilter = {
+  readonly on: 'subgroupId' | 'objectId' | 'priority' | { readonly objectProperty: number }
+  readonly ranges: ReadonlyArray<readonly [start: number, end?: number]>
+  readonly setId?: number
+}
+
 export type MoqSubscribeOptions = {
   filter?: 'largestObject' | 'nextGroupStart'
   forward?: boolean
@@ -144,6 +162,10 @@ export type MoqSubscribeOptions = {
   /// Decrypts the track with these keys; requires MoQT draft-18. Undecryptable
   /// objects are dropped without ending the subscription.
   keys?: KeyRing
+  /// The relay sends only the objects that pass these filters. Requires draft-23 (offer it with
+  /// `versions`) and a relay that allows filters: otherwise the request throws a `RequestError`
+  /// with `RequestErrorCode.NotSupported`. `MoqSubscription.updateRangeFilters` changes them.
+  rangeFilters?: MoqRangeFilter[]
 }
 
 /// `subscribeGroupStart` chooses the filter itself and always asks for Forward 1.
@@ -153,6 +175,8 @@ export type MoqFetchOptions = {
   /// Decrypts the fetched track with these keys; requires MoQT draft-18.
   /// Undecryptable objects are dropped.
   keys?: KeyRing
+  /// As `MoqSubscribeOptions.rangeFilters`.
+  rangeFilters?: MoqRangeFilter[]
 }
 
 /// wasm takes these numbers as `Option<u32>` or `Option<u8>`, which wrap a
@@ -166,6 +190,23 @@ export function checkInteger(name: string, value: number | undefined, min: numbe
 
 export function checkDeliveryTimeout(timeout: number | undefined): void {
   checkInteger('delivery timeout', timeout, 1, 0xffff_ffff)
+}
+
+/// The filters as wasm reads them. Throws a `RangeError` for what it would misread or refuse.
+function rangeFilterArgument(filters: MoqRangeFilter[] | undefined): MoqRangeFilter[] | undefined {
+  return filters?.map(({ on, ranges, setId = 0 }) => {
+    if (typeof on === 'object' && on !== null && 'objectProperty' in on) {
+      checkInteger('object property', on.objectProperty, 0, Number.MAX_SAFE_INTEGER)
+    } else if (on !== 'subgroupId' && on !== 'objectId' && on !== 'priority') {
+      throw new RangeError(`unknown range filter target: ${String(on)}`)
+    }
+    checkInteger('set id', setId, 0, 0xff)
+    for (const [start, end] of ranges) {
+      checkInteger('range start', start, 0, Number.MAX_SAFE_INTEGER)
+      checkInteger('range end', end, start, Number.MAX_SAFE_INTEGER)
+    }
+    return { on, ranges: ranges.map(([start, end]) => [start, end] as const), setId }
+  })
 }
 
 /// The numbers a `SUBSCRIBE` carries stay within the wasm argument types.
@@ -208,6 +249,7 @@ type WasmSubscription = Pick<
   | 'setPriority'
   | 'requestNewGroup'
   | 'endBeforeGroup'
+  | 'updateRangeFilters'
   | 'close'
   | 'free'
 >
@@ -275,6 +317,7 @@ export class MoqSession {
 
   async subscribe(namespace: string[], track: string, options: MoqSubscribeOptions = {}): Promise<MoqSubscription> {
     checkSubscribeNumbers(options)
+    const rangeFilters = rangeFilterArgument(options.rangeFilters)
     const subscription = await request('SUBSCRIBE', () =>
       this.inner.subscribe(
         namespace,
@@ -285,7 +328,8 @@ export class MoqSession {
         options.deliveryTimeoutMs,
         options.rendezvousTimeoutMs,
         options.groupOrder,
-        options.keys?.handle.share()
+        options.keys?.handle.share(),
+        rangeFilters
       )
     )
     return new MoqSubscription(subscription, this)
@@ -299,6 +343,7 @@ export class MoqSession {
     options: MoqSubscribeGroupStartOptions = {}
   ): Promise<MoqSubscription> {
     checkSubscribeNumbers(options)
+    const rangeFilters = rangeFilterArgument(options.rangeFilters)
     const subscription = await request('SUBSCRIBE', () =>
       this.inner.subscribeCurrentGroup(
         namespace,
@@ -307,7 +352,8 @@ export class MoqSession {
         options.deliveryTimeoutMs,
         options.rendezvousTimeoutMs,
         options.groupOrder,
-        options.keys?.handle.share()
+        options.keys?.handle.share(),
+        rangeFilters
       )
     )
     return new MoqSubscription(subscription, this)
@@ -323,6 +369,7 @@ export class MoqSession {
   ): Promise<MoqSubscription> {
     checkSubscribeNumbers(options)
     checkInteger('new group after', newGroupAfter, 0, 0xffff_ffff)
+    const rangeFilters = rangeFilterArgument(options.rangeFilters)
     const subscription = await request('SUBSCRIBE', () =>
       this.inner.subscribeGroupStart(
         namespace,
@@ -332,7 +379,8 @@ export class MoqSession {
         options.deliveryTimeoutMs,
         options.rendezvousTimeoutMs,
         options.groupOrder,
-        options.keys?.handle.share()
+        options.keys?.handle.share(),
+        rangeFilters
       )
     )
     return new MoqSubscription(subscription, this)
@@ -347,6 +395,7 @@ export class MoqSession {
     end: MoqLocation,
     options: MoqFetchOptions = {}
   ): Promise<MoqFetch> {
+    const rangeFilters = rangeFilterArgument(options.rangeFilters)
     const stream = await request('FETCH', () =>
       this.inner.fetch(
         namespace,
@@ -355,7 +404,8 @@ export class MoqSession {
         start.objectId,
         end.groupId,
         end.objectId,
-        options.keys?.handle.share()
+        options.keys?.handle.share(),
+        rangeFilters
       )
     )
     return new MoqFetch(stream)
@@ -513,6 +563,15 @@ export class MoqSubscription implements AsyncIterable<ReceivedObject> {
   /// subscription.
   async endBeforeGroup(groupId: bigint): Promise<void> {
     await this.call(() => this.inner.endBeforeGroup(groupId))
+  }
+
+  /// Replaces the range filters with `filters`, the whole list to be in force: a kind of filter
+  /// missing from it is removed, and `[]` removes every filter. Objects not sent yet are judged
+  /// by the new ones. Throws a `RequestError` with `RequestErrorCode.NotSupported`, also for
+  /// `[]`, when the session allows no filters.
+  async updateRangeFilters(filters: MoqRangeFilter[]): Promise<void> {
+    const rangeFilters = rangeFilterArgument(filters)
+    await this.call(() => request('SUBSCRIBE', () => this.inner.updateRangeFilters(rangeFilters)))
   }
 
   /// UNSUBSCRIBE. Reads end once the publisher stops the streams.

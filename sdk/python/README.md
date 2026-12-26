@@ -108,6 +108,27 @@ async def main():
 
 Token refresh runs 5 minutes before `exp` (or halfway through shorter lifetimes) and retries until expiry. `connect` reads `appId` and `exp` from the JWT without verifying the signature and rejects a refreshed token from a different `appId`.
 
+## Receive only some objects (Range Filters)
+
+On draft-23 (offer it with `versions`) the relay sends a subscriber only the objects that pass its `range_filters`. Filters with one `set_id` must all pass; an object is sent when one set passes.
+
+```python
+from moq_wasm import ObjectProperty, RangeFilter, connect
+
+async with connect(RELAY, versions=["draft-23", "draft-18"]) as session:
+    # A thumbnail: only keyframes, which are Object 0 of their group.
+    video = await session.subscribe_current_group(
+        namespace, "video", range_filters=[RangeFilter(on="object_id", ranges=[(0, 0)])]
+    )
+    # Only audio at -40 dBov or louder: LOC AUDIO_LEVEL (0x0C) is -dBov in the low 7 bits and 0x80 for voice.
+    audio = await session.subscribe(
+        namespace, "audio", range_filters=[RangeFilter(on=ObjectProperty(0x0C), ranges=[(0, 40), (0x80, 0x80 + 40)])]
+    )
+    await video.update_range_filters([])  # the whole list to be in force: now every frame
+```
+
+A relay cannot see AUDIO_LEVEL on an end-to-end encrypted track. Without draft-23, or against a relay that allows no filters, the calls raise `RequestError` with `RequestErrorCode.NOT_SUPPORTED`; nothing is received unfiltered instead.
+
 ## End-to-end encryption
 
 Attach a `KeyRing` to a broadcast to encrypt every object (catalog, media, raw tracks, and event timelines) and to a `RemoteBroadcast` to decrypt one. Both require MoQT draft-18. Rotate by adding the new key on every endpoint before switching the publisher's send key:
