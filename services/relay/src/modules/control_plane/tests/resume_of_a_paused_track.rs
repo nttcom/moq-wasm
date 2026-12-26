@@ -662,16 +662,18 @@ async fn an_update_resuming_a_paused_track_is_told_what_was_published_while_paus
     let told = paused.viewer.update_forward(paused.request_id, true);
     settle().await;
     let told_early = answered(&told);
+    let asked = paused.publisher.forward_updates();
     paused.publisher.answer_updates(location(0, 1));
     settle().await;
 
-    // Assert
+    // Assert: the publisher stays asked for the track once it is answered
     assert_eq!(told_early, []);
     assert_eq!(answered(&told), [Some(location(0, 1))]);
     assert_eq!(
         joining_location(&relay, paused.request_id),
         Some(location(0, 1))
     );
+    assert_eq!(paused.publisher.forward_updates(), asked);
 }
 
 #[tokio::test(start_paused = true)]
@@ -698,6 +700,36 @@ async fn an_object_arriving_while_the_update_waits_is_sent_once_after_the_answer
         Some(location(0, 1))
     );
     assert_eq!(received(&mut paused.objects), [location(1, 0)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_a_group_open_before_the_pause_got_while_the_update_waits_is_sent() {
+    // Arrange: a group being sent to the viewer, then both paused
+    let relay = RunningSessionWorkers::start();
+    let mut paused = paused_viewer(&relay).await;
+    paused.viewer.update_forward(paused.request_id, true);
+    settle().await;
+    paused.publisher.answer_updates(location(0, 0));
+    let group = arrive(&paused.cache, Delivery::Stream, location(1, 0));
+    settle().await;
+    paused.viewer.update_forward(paused.request_id, false);
+    settle().await;
+    paused.publisher.answer_updates(location(1, 0));
+    settle().await;
+    assert_eq!(received(&mut paused.objects), [location(1, 0)]);
+    let told = paused.viewer.update_forward(paused.request_id, true);
+    settle().await;
+
+    // Act: the group ends before the publisher states what it published
+    let _ = group.insert(stream_object(1, 1));
+    drop(group);
+    settle().await;
+    paused.publisher.answer_updates(location(1, 0));
+    settle().await;
+
+    // Assert
+    assert_eq!(answered(&told), [Some(location(1, 0))]);
+    assert_eq!(received(&mut paused.objects), [location(1, 1)]);
 }
 
 #[tokio::test(start_paused = true)]

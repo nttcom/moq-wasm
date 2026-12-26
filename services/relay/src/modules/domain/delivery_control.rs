@@ -200,6 +200,21 @@ mod tests {
         location_strategies::id_near_bounds, relay_harness::fixtures::location,
     };
 
+    #[test]
+    fn a_resume_given_up_leaves_the_delivery_paused() {
+        // Arrange
+        let paused = DeliveryControl::new(128, false, &FilterType::LargestObject, None);
+        let sender = watch::Sender::new(paused);
+        let resuming = ResumingDelivery::mark(sender.clone());
+        assert!(sender.borrow().resuming);
+
+        // Act
+        drop(resuming);
+
+        // Assert
+        assert_eq!(*sender.borrow(), paused);
+    }
+
     fn location_near_bounds() -> impl Strategy<Value = Location> {
         (id_near_bounds(), id_near_bounds())
             .prop_map(|(group_id, object_id)| location(group_id, object_id))
