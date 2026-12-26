@@ -289,7 +289,6 @@ impl Drop for Session {
 
 #[cfg(test)]
 mod tests {
-    use crate::Version;
     use crate::object::StreamPriority;
     use crate::{
         CertificateVerification, ClientConfig, Session, SessionEvent, TerminationErrorCode,
