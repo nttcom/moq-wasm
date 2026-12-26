@@ -6,19 +6,41 @@ use tokio_util::sync::{CancellationToken, DropGuard};
 /// The FETCHes a session worker is running, keyed by downstream Request ID.
 #[derive(Default)]
 pub(crate) struct RunningFetches {
-    /// Removing an entry cancels its token.
-    entries: Mutex<HashMap<u64, DropGuard>>,
+    entries: Mutex<HashMap<u64, Entry>>,
+}
+
+struct Entry {
+    /// The Request ID of the subscription a fill was asked on.
+    fill_of: Option<u64>,
+    /// Removing the entry cancels the token.
+    _cancel: DropGuard,
 }
 
 impl RunningFetches {
-    /// Registers a FETCH; the entry is removed when the last clone of the
-    /// returned guard is dropped or when the FETCH is cancelled.
+    #[cfg(test)]
     pub(crate) fn register(self: &Arc<Self>, request_id: u64) -> RunningFetch {
+        self.register_fill(request_id, None)
+    }
+
+    /// Registers a FETCH, or a fill of the subscription `fill_of`; the entry
+    /// is removed when the last clone of the returned guard is dropped or when
+    /// the FETCH is cancelled.
+    pub(crate) fn register_fill(
+        self: &Arc<Self>,
+        request_id: u64,
+        fill_of: Option<u64>,
+    ) -> RunningFetch {
         let cancellation = CancellationToken::new();
         self.entries
             .lock()
             .expect("running fetches poisoned")
-            .insert(request_id, cancellation.clone().drop_guard());
+            .insert(
+                request_id,
+                Entry {
+                    fill_of,
+                    _cancel: cancellation.clone().drop_guard(),
+                },
+            );
         RunningFetch {
             _guard: Arc::new(RunningFetchGuard {
                 running: self.clone(),
@@ -35,6 +57,14 @@ impl RunningFetches {
             .expect("running fetches poisoned")
             .remove(&request_id)
             .is_some()
+    }
+
+    /// Cancels every fill asked on the subscription `request_id`.
+    pub(crate) fn cancel_fills_of(&self, request_id: u64) {
+        self.entries
+            .lock()
+            .expect("running fetches poisoned")
+            .retain(|_, entry| entry.fill_of != Some(request_id));
     }
 
     pub(crate) fn cancel_all(&self) {

@@ -1,7 +1,8 @@
 use async_trait::async_trait;
 use moqt::{RequestErrorCode, TrackProperties};
 use moqt::{
-    object::{ContentExists, GroupOrder},
+    fetch::Fill,
+    object::{ContentExists, GroupOrder, Location},
     subscribe::{FilterType, RangeFilters},
 };
 use std::time::Duration;
@@ -26,6 +27,9 @@ pub(crate) trait SubscribeHandler: 'static + Send + Sync {
     fn cancelled(&self);
     fn allocate_track_alias(&self) -> u64;
     fn understands(&self, track_properties: &TrackProperties) -> bool;
+    /// The fill the SUBSCRIBE asks for, given the Largest Object its
+    /// response reports.
+    fn fill(&self, largest: Option<Location>) -> Option<Fill>;
     async fn ok_with_track_alias(
         &self,
         track_alias: u64,
@@ -87,6 +91,9 @@ impl SubscribeHandler for moqt::subscribe::SubscribeHandler {
     }
     fn understands(&self, track_properties: &TrackProperties) -> bool {
         moqt::subscribe::SubscribeHandler::understands(self, track_properties)
+    }
+    fn fill(&self, largest: Option<Location>) -> Option<Fill> {
+        moqt::subscribe::SubscribeHandler::fill(self, largest)
     }
 
     async fn ok_with_track_alias(

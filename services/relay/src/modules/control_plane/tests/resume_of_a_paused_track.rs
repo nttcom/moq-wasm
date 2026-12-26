@@ -761,6 +761,41 @@ async fn what_one_publisher_sent_live_and_another_states_is_left_to_the_joining_
 }
 
 #[tokio::test(start_paused = true)]
+async fn what_one_publisher_sent_live_and_another_states_is_left_to_the_fill() {
+    // Arrange: two paused publishers, one of which resumes and sends
+    let relay = RunningSessionWorkers::start();
+    let mut paused = paused_viewer(&relay).await;
+    let other = relay.connect(3).await;
+    other.hold_update_answers();
+    other.publish_on_demand(&track_key());
+    settle().await;
+    let mut update = resuming(paused.request_id);
+    update.fill = Some(moqt::fetch::Fill {
+        request_id: 0,
+        start_location: location(1, 0),
+        end_location: location(1, 1),
+        subscriber_priority: 128,
+        group_order: moqt::object::GroupOrder::Ascending,
+        fill_timeout: None,
+        range_filters: Default::default(),
+    });
+    let told = paused.viewer.update(update);
+    settle().await;
+    paused.publisher.answer_updates(location(0, 0));
+    let _live = arrive(&paused.cache, Delivery::Stream, location(1, 0));
+    settle().await;
+
+    // Act
+    other.answer_updates(location(1, 0));
+    settle().await;
+
+    // Assert
+    assert_eq!(answered(&told), [Some(location(1, 0))]);
+    assert_eq!(paused.viewer.fetched(), [location(1, 0)]);
+    assert_eq!(received(&mut paused.objects), []);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_relative_filter_is_resolved_against_what_the_resumed_publisher_states() {
     // Arrange
     let relay = RunningSessionWorkers::start();
@@ -1234,6 +1269,40 @@ async fn an_update_answered_too_late_for_an_ended_subscription_sends_nothing() {
     assert_eq!(
         paused.viewer.publish_done_statuses(),
         [(PublishDoneCode::TrackEnded, 0)]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_fill_of_an_update_is_served_after_the_publisher_ended_the_track_during_the_wait() {
+    // Arrange: an update asking to be filled with what the viewer had got
+    let relay = RunningSessionWorkers::start();
+    let mut paused = paused_viewer(&relay).await;
+    let mut update = resuming(paused.request_id);
+    update.fill = Some(moqt::fetch::Fill {
+        request_id: 0,
+        start_location: location(0, 0),
+        end_location: location(0, 1),
+        subscriber_priority: 128,
+        group_order: moqt::object::GroupOrder::Ascending,
+        fill_timeout: None,
+        range_filters: Default::default(),
+    });
+    let told = paused.viewer.update(update);
+    settle().await;
+    drop(arrive(&paused.cache, Delivery::Stream, location(1, 0)));
+    settle().await;
+
+    // Act
+    paused.publisher.publish_done(paused.publish);
+    settle().await;
+
+    // Assert
+    assert_eq!(answered(&told), [Some(location(0, 0))]);
+    assert_eq!(paused.viewer.fetched(), [location(0, 0)]);
+    assert_eq!(received(&mut paused.objects), [location(1, 0)]);
+    assert_eq!(
+        paused.viewer.publish_done_statuses(),
+        [(PublishDoneCode::TrackEnded, 1)]
     );
 }
 

@@ -209,8 +209,8 @@ fn sent_steps(sent: Vec<FetchSent>) -> Vec<String> {
             FetchSent::Object(object) => {
                 format!("{}/{}", object.location.group_id, object.location.object_id)
             }
-            FetchSent::UnknownRange(last) => {
-                format!("unknown..{}/{}", last.group_id, last.object_id)
+            FetchSent::UnknownRange(last, status) => {
+                format!("{status:?}..{}/{}", last.group_id, last.object_id)
             }
             FetchSent::Closed => "fin".to_string(),
             FetchSent::Reset(code) => format!("reset {code:?}"),
@@ -236,7 +236,7 @@ async fn a_fetch_reporting_unknown_marks_what_the_cache_lacks_and_ends_with_fin(
         vec![
             "0/0".to_string(),
             "0/1".to_string(),
-            format!("unknown..1/{}", u64::MAX),
+            format!("Unknown..1/{}", u64::MAX),
             "2/0".to_string(),
             "fin".to_string(),
         ]

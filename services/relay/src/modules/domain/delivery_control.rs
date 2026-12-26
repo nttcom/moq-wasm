@@ -39,6 +39,11 @@ pub(crate) struct DeliveryControl {
     /// The subscription's Range Filters (draft-23 §3.3.2). A change applies to
     /// the objects not yet sent and restarts nothing.
     pub(crate) range_filters: Arc<RangeFilters>,
+    /// Set by an update that changes the Range Filters and asks for a fill:
+    /// the objects at or before its Largest Object are the fill's to deliver,
+    /// so one not yet judged goes live only if the filters before the update
+    /// pass it too.
+    pub(crate) filled: Option<(Location, Arc<RangeFilters>)>,
 }
 
 impl DeliveryControl {
@@ -64,6 +69,7 @@ impl DeliveryControl {
             resumes: 0,
             delivery_timeout: None,
             range_filters: Arc::default(),
+            filled: None,
         }
     }
 
@@ -79,6 +85,14 @@ impl DeliveryControl {
     pub(crate) fn with_range_filter_update(mut self, update: &RangeFilterUpdate) -> Self {
         if !update.is_empty() {
             Arc::make_mut(&mut self.range_filters).apply(update.clone());
+        }
+        self
+    }
+
+    /// The update `self` of `current`, whose fill ends at `largest`.
+    pub(crate) fn with_fill_up_to(mut self, current: &Self, largest: Location) -> Self {
+        if self.range_filters != current.range_filters {
+            self.filled = Some((largest, current.range_filters.clone()));
         }
         self
     }
@@ -108,6 +122,7 @@ impl DeliveryControl {
             resumes: 0,
             delivery_timeout: None,
             range_filters: Arc::default(),
+            filled: None,
         }
     }
 
@@ -131,6 +146,7 @@ impl DeliveryControl {
             resumes: self.resumes,
             delivery_timeout: self.delivery_timeout,
             range_filters: self.range_filters.clone(),
+            filled: self.filled.clone(),
             ..range
         }
     }

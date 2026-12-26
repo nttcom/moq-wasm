@@ -80,6 +80,7 @@ pub(crate) struct RecordedControlMessages {
     pub(crate) fetch_cancelled_request_ids: Arc<Mutex<Vec<u64>>>,
     fetch_fill_timeouts: Arc<Mutex<Vec<Option<std::time::Duration>>>>,
     fetch_senders_opened: Arc<Mutex<Vec<u64>>>,
+    fetch_sender_gate: Arc<Mutex<Option<Arc<tokio::sync::Notify>>>>,
     new_group_requests: Arc<std::sync::Mutex<Vec<u64>>>,
     subscribed_track_names: Arc<Mutex<Vec<String>>>,
     closes: Arc<Mutex<Vec<(TerminationErrorCode, String)>>>,
@@ -109,6 +110,7 @@ impl Default for RecordedControlMessages {
             fetch_cancelled_request_ids: Arc::default(),
             fetch_fill_timeouts: Arc::default(),
             fetch_senders_opened: Arc::default(),
+            fetch_sender_gate: Arc::default(),
             subscribed_track_names: Arc::default(),
             closes: Arc::default(),
             go_aways: Arc::default(),
@@ -152,6 +154,14 @@ impl RecordedControlMessages {
     pub(crate) fn hold_unsubscribes(&self) -> Arc<tokio::sync::Notify> {
         let gate = Arc::new(tokio::sync::Notify::new());
         *self.unsubscribe_gate.lock().unwrap() = Some(gate.clone());
+        gate
+    }
+
+    /// Makes every later fetch sender wait, as one without stream credit does.
+    /// The gate, the mock and each waiting call hold the returned value.
+    pub(crate) fn hold_fetch_senders(&self) -> Arc<tokio::sync::Notify> {
+        let gate = Arc::new(tokio::sync::Notify::new());
+        *self.fetch_sender_gate.lock().unwrap() = Some(gate.clone());
         gate
     }
 
@@ -832,6 +842,10 @@ impl Publisher for MockUpstreamPublisher {
             .lock()
             .unwrap()
             .push(request_id);
+        let gate = self.recorded.fetch_sender_gate.lock().unwrap().clone();
+        if let Some(gate) = gate {
+            gate.notified().await;
+        }
         let (sender, _sent) = crate::modules::test_support::relay_harness::MockFetchSender::new(
             crate::modules::test_support::relay_harness::UnknownRangeDraft::Draft18,
         );
@@ -1150,6 +1164,9 @@ pub(crate) struct MockSubscribeHandler {
     pub(crate) cancelled: Arc<std::sync::atomic::AtomicBool>,
     pub(crate) rendezvous_timeout: Option<std::time::Duration>,
     pub(crate) new_group_request: Option<u64>,
+    pub(crate) fill: Option<moqt::fetch::Fill>,
+    /// Runs as the SUBSCRIBE_OK is sent.
+    pub(crate) on_subscribe_ok: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl Default for MockSubscribeHandler {
@@ -1165,12 +1182,18 @@ impl Default for MockSubscribeHandler {
             cancelled: Arc::default(),
             rendezvous_timeout: None,
             new_group_request: None,
+            fill: None,
+            on_subscribe_ok: None,
         }
     }
 }
 
 #[async_trait::async_trait]
 impl SubscribeHandler for MockSubscribeHandler {
+    fn fill(&self, _largest: Option<moqt::object::Location>) -> Option<moqt::fetch::Fill> {
+        self.fill.clone()
+    }
+
     fn range_filters(&self) -> moqt::subscribe::RangeFilters {
         Default::default()
     }
@@ -1243,6 +1266,9 @@ impl SubscribeHandler for MockSubscribeHandler {
         _content_exists: ContentExists,
         track_properties: TrackProperties,
     ) -> anyhow::Result<()> {
+        if let Some(hook) = &self.on_subscribe_ok {
+            hook();
+        }
         if !self.understands_track_properties {
             self.subscribe_errors
                 .lock()
@@ -1286,6 +1312,7 @@ pub(crate) struct MockFetchHandler {
     pub(crate) fetch_oks: Arc<Mutex<Vec<TrackProperties>>>,
     pub(crate) errors: Arc<Mutex<Vec<RequestErrorCode>>>,
     pub(crate) oks: Arc<Mutex<Vec<moqt::object::Location>>>,
+    pub(crate) largest_objects: Arc<Mutex<Vec<Option<moqt::object::Location>>>>,
 }
 
 impl MockFetchHandler {
@@ -1299,6 +1326,7 @@ impl MockFetchHandler {
             fetch_oks: Arc::default(),
             errors: Arc::default(),
             oks: Arc::default(),
+            largest_objects: Arc::default(),
         }
     }
 }
@@ -1368,9 +1396,11 @@ impl FetchHandler for MockFetchHandler {
         &self,
         _end_of_track: bool,
         end_location: moqt::object::Location,
+        largest_object: Option<moqt::object::Location>,
         track_properties: TrackProperties,
     ) -> anyhow::Result<()> {
         self.oks.lock().unwrap().push(end_location);
+        self.largest_objects.lock().unwrap().push(largest_object);
         if !self.understands_track_properties {
             self.errors
                 .lock()
@@ -1400,6 +1430,8 @@ pub(crate) struct MockSubscribeUpdateHandler {
     draft: UpdateDraft,
     pub(crate) range_filter_update: moqt::subscribe::RangeFilterUpdate,
     pub(crate) answers: Arc<Mutex<Vec<Option<moqt::object::Location>>>>,
+    /// The fill the update asks for.
+    pub(crate) fill: Option<moqt::fetch::Fill>,
     /// Runs as the update is answered, between the read of the Largest Object
     /// and the application of the update.
     pub(crate) on_answer: Mutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -1429,6 +1461,7 @@ impl MockSubscribeUpdateHandler {
             range_filter_update: Default::default(),
             draft,
             answers: Arc::default(),
+            fill: None,
             on_answer: Mutex::new(None),
         }
     }
@@ -1442,6 +1475,10 @@ impl MockSubscribeUpdateHandler {
 }
 
 impl SubscribeUpdateHandler for MockSubscribeUpdateHandler {
+    fn fill(&self, _largest: Option<moqt::object::Location>) -> Option<moqt::fetch::Fill> {
+        self.fill.clone()
+    }
+
     fn range_filter_update(&self) -> &moqt::subscribe::RangeFilterUpdate {
         &self.range_filter_update
     }
