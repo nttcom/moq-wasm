@@ -4,6 +4,10 @@ use std::{
     time::Duration,
 };
 
+use crate::modules::moqt::control_plane::control_messages::messages::parameters::range_filter::{
+    RangeFilterChange, RangeFilterUpdate,
+};
+use crate::modules::moqt::control_plane::options::SubscribeTracksOption;
 use tracing::Instrument;
 
 use super::{
@@ -27,10 +31,12 @@ use crate::{
         moqt::{
             control_plane::{
                 control_messages::messages::{
-                    fetch::FetchParams, fetch_cancel::FetchCancel,
-                    parameters::range_filter::RangeFilters,
+                    fetch::FetchParams,
+                    fetch_cancel::FetchCancel,
+                    parameters::range_filter::{FilterKind, RangeFilters},
                     publish_namespace_done::PublishNamespaceDone,
-                    subscribe_update::SubscribeUpdate, unsubscribe_namespace::UnsubscribeNamespace,
+                    subscribe_update::SubscribeUpdate,
+                    unsubscribe_namespace::UnsubscribeNamespace,
                 },
                 enums::RequestId,
                 error_codes::{PublishDoneCode, RequestErrorCode},
@@ -362,7 +368,7 @@ impl IncomingRequestTask {
                     .max(filled.map_or(0, |filters| filters.range_count()))
             }
             Message::Fetch(fetch) => fetch.range_filters.range_count(),
-            Message::SubscribeTracks { range_filters, .. } => range_filters.range_count(),
+            Message::SubscribeTracks { option, .. } => option.range_filters.range_count(),
             _ => 0,
         };
         if requested_ranges as u64 > channel.max_filter_ranges() {
@@ -449,6 +455,7 @@ impl IncomingRequestTask {
             _ => RequestTerms::default(),
         };
         let mut subscribed = None;
+        let mut tracks = SubscribeTracksOption::default();
         let (kind, event) = match message {
             Message::Subscribe(subscribe, fill_request) => {
                 let defaults = FillDefaults {
@@ -517,14 +524,16 @@ impl IncomingRequestTask {
                     )),
                 )
             }
-            Message::Publish { publish, .. } => (
-                RequestStreamKind::Publish,
-                SessionEvent::Publish(PublishHandler::new(
-                    scope.session.clone(),
-                    scope.connection.clone(),
-                    publish,
-                )),
-            ),
+            Message::Publish { publish, settings } => {
+                let mut handler =
+                    PublishHandler::new(scope.session.clone(), scope.connection.clone(), publish);
+                // The application knows its SUBSCRIBE_TRACKS by the
+                // session-wide ID `subscribe_tracks` returned.
+                handler.subscribe_tracks_id = settings
+                    .subscribe_tracks_id
+                    .map(|id| scope.connection.logical_request_id(id).get());
+                (RequestStreamKind::Publish, SessionEvent::Publish(handler))
+            }
             Message::PublishNamespace(publish_namespace) => (
                 RequestStreamKind::PublishNamespace(publish_namespace.track_namespace.clone()),
                 SessionEvent::PublishNamespace(PublishNamespaceHandler::new(
@@ -543,26 +552,30 @@ impl IncomingRequestTask {
                     true,
                 )),
             ),
-            Message::SubscribeTracks {
-                request,
-                forward,
-                range_filters,
-            } => {
+            Message::SubscribeTracks { request, option } => {
                 let kind =
                     RequestStreamKind::SubscribeTracks(request.track_namespace_prefix.clone());
                 let mut handler = SubscribeNamespaceHandler::with_interest(
                     scope.connection.clone(),
                     request,
                     NamespaceInterest::Tracks,
-                    forward,
+                    option.forward,
                 );
-                handler.range_filters = range_filters;
+                handler.range_filters = option.range_filters.clone();
+                tracks = *option;
+                // §3.6.2: that filter is the SUBSCRIBE_TRACKS's own.
+                if let Ok(removal) = RangeFilterUpdate::new(vec![RangeFilterChange::Remove(
+                    FilterKind::TrackProperty,
+                )]) {
+                    tracks.range_filters.apply(removal);
+                }
                 (kind, SessionEvent::SubscribeNameSpace(handler))
             }
             _ => unreachable!("non-request messages returned above"),
         };
         let stream = RequestStream {
             terms,
+            tracks,
             default_publisher_priority,
             ..RequestStream::new(kind, sender.clone())
         };
@@ -709,6 +722,21 @@ impl IncomingRequestTask {
                         RequestErrorCode::NotSupported,
                         "changing the filters of a SUBSCRIBE_TRACKS is not supported",
                     );
+                }
+                // §9.19.18: PAUSED sets the state of later PUBLISHes. Draft-18
+                // takes no FORWARD here (§10.2.12).
+                if scope.revision() == Revision::Draft23
+                    && let Some(forward) =
+                        update
+                            .parameters
+                            .iter()
+                            .find_map(|parameter| match parameter {
+                                Parameter::Forward(forward) => Some(*forward),
+                                _ => None,
+                            })
+                    && let Some(stream) = scope.channel().requests().incoming.get_mut(&request_id)
+                {
+                    stream.forward_update = Some(forward);
                 }
                 let new_prefix = update
                     .parameters
@@ -943,6 +971,7 @@ mod tests {
 
     use bytes::BytesMut;
 
+    use crate::modules::moqt::control_plane::control_messages::messages::publish_ok::PublishOk;
     use crate::{
         RequestErrorCode, RequestFailure, Session, SessionEvent, Subscription,
         fetch::FetchOption,
@@ -968,8 +997,9 @@ mod tests {
                         codec::CloseCode,
                         message_stream::{MessageDecoder, MessageReceiver},
                         messages::{
-                            Message, RequestErrorMessage, encode_range_filter_update,
-                            encode_subscribe, encode_subscribe_tracks,
+                            Message, RequestErrorMessage, encode_publish_ok_update,
+                            encode_range_filter_update, encode_subscribe, encode_subscribe_tracks,
+                            publish_ok_changes,
                         },
                     },
                 },
@@ -979,7 +1009,9 @@ mod tests {
                 sent_update, subscribe_requested, within,
             },
         },
+        namespace::{SubscribeNamespaceHandler, SubscribeTracksOption},
         object::ContentExists,
+        publish::{PublishDoneCode, PublishHandler, PublishOption},
         subscribe::{SubscribeOption, SubscribeUpdateHandler},
     };
     use crate::{TrackName, TrackNamespace};
@@ -1309,6 +1341,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_object_filter_in_an_update_of_subscribe_tracks_closes_the_session() {
+        // Arrange
+        let (client, server) =
+            connected_sessions_advertising("tracks-object-filter", Version::Draft23, 0, 8).await;
+        let (request_id, _interest) =
+            accepted_subscribe_tracks(&client, &server, SubscribeTracksOption::default()).await;
+        let connection = client.context().connection();
+        let update_id = connection.control.take_request_id().await;
+        let change = update(vec![subgroup_set()]);
+        let message = encode_range_filter_update(Revision::Draft23, update_id, &change).unwrap();
+        let stream = ControlChannel::of(&connection)
+            .requests()
+            .outgoing
+            .get(&request_id)
+            .cloned()
+            .unwrap();
+
+        // Act
+        stream.sender.send(&message).await.unwrap();
+        let closed = within(client.closed()).await;
+
+        // Assert: §9.5 allows only TRACK_PROPERTY_FILTER there
+        assert_eq!(closed.code, Some(CloseCode::InvalidParameter as u32));
+    }
+
+    #[tokio::test]
     async fn a_track_property_filter_on_a_subscription_fails_locally() {
         // Arrange
         let (client, server) =
@@ -1347,7 +1405,8 @@ mod tests {
         let sender = StreamSender::new(send_stream);
         let mut answers = MessageReceiver::new(receive_stream, MessageDecoder(Revision::Draft23));
         let request = SubscribeNamespace::new(request_id, TrackNamespace::from(["ns"]), vec![]);
-        let message = encode_subscribe_tracks(Revision::Draft23, &request, true).unwrap();
+        let message =
+            encode_subscribe_tracks(Revision::Draft23, &request, &Default::default()).unwrap();
         sender.send(&message).await.unwrap();
         let SessionEvent::SubscribeNameSpace(handler) = next_event(&server).await else {
             panic!("expected SUBSCRIBE_TRACKS");
@@ -1482,5 +1541,188 @@ mod tests {
 
         // Assert
         assert_eq!(received.range_filter_update(), &change);
+    }
+
+    async fn accepted_subscribe_tracks(
+        client: &Session,
+        server: &Session,
+        option: SubscribeTracksOption,
+    ) -> (u64, SubscribeNamespaceHandler) {
+        let subscriber = client.subscriber();
+        let (request_id, handler) = within(async {
+            tokio::join!(
+                subscriber.subscribe_tracks(TrackNamespace::from(["ns"]), option),
+                async {
+                    let SessionEvent::SubscribeNameSpace(handler) = next_event(server).await else {
+                        panic!("expected SUBSCRIBE_TRACKS");
+                    };
+                    handler.ok().await.unwrap();
+                    handler
+                }
+            )
+        })
+        .await;
+        (request_id.unwrap(), handler)
+    }
+
+    /// PUBLISHes `ns/track` from `server`, which `client` accepts with `answer`.
+    async fn publish_under_subscribe_tracks(
+        client: &Session,
+        server: &Session,
+        option: PublishOption,
+        answer: (u8, FilterType, bool),
+    ) -> (PublishHandler, Subscription, Subscription) {
+        let publisher = server.publisher();
+        let (published, (handler, accepted)) = within(async {
+            tokio::join!(
+                publisher.publish(TrackNamespace::from(["ns"]), "track".into(), option),
+                async {
+                    let SessionEvent::Publish(handler) = next_event(client).await else {
+                        panic!("expected PUBLISH");
+                    };
+                    let (priority, filter, forward) = answer;
+                    let accepted = handler.ok(priority, filter, forward).await.unwrap();
+                    (handler, accepted)
+                }
+            )
+        })
+        .await;
+        (handler, published.unwrap(), accepted)
+    }
+
+    #[tokio::test]
+    async fn the_parameters_of_subscribe_tracks_start_the_publish_it_leads_to() {
+        // Arrange
+        let (client, server) =
+            connected_sessions_advertising("tracks-parameters", Version::Draft23, 0, 8).await;
+        let wanted = filters(&[
+            objects(0, &[0..=0]),
+            RangeFilter::new(0, FilterTarget::TrackProperty(0x06), vec![1..=2]).unwrap(),
+        ]);
+        let option = SubscribeTracksOption {
+            forward: false,
+            subscriber_priority: Some(5),
+            group_order: GroupOrder::Descending,
+            filter_type: Some(FilterType::NextGroupStart),
+            delivery_timeout: Some(100),
+            range_filters: wanted.clone(),
+        };
+        let (request_id, interest) = accepted_subscribe_tracks(&client, &server, option).await;
+
+        // Act
+        let (handler, published, _accepted) = publish_under_subscribe_tracks(
+            &client,
+            &server,
+            PublishOption::default(),
+            (5, FilterType::NextGroupStart, false),
+        )
+        .await;
+
+        // Assert: draft-23 §3.6.2
+        assert!(!interest.forward);
+        assert_eq!(interest.range_filters, wanted);
+        assert_eq!(handler.subscribe_tracks_id, Some(request_id));
+        assert!(!handler.forward);
+        let Subscription::PublisherInitiated(published) = published else {
+            panic!("expected a publisher-initiated subscription");
+        };
+        assert_eq!(published.subscriber_priority, 5);
+        assert_eq!(published.group_order, GroupOrder::Descending);
+        assert_eq!(published.filter_type, FilterType::NextGroupStart);
+        assert_eq!(published.delivery_timeout, Some(100));
+        assert!(!published.forward);
+    }
+
+    #[tokio::test]
+    async fn the_filters_of_subscribe_tracks_count_against_the_limit_of_its_publish() {
+        // Arrange: the publisher takes one range, which SUBSCRIBE_TRACKS uses
+        let (client, server) =
+            connected_sessions_advertising("tracks-filter-limit", Version::Draft23, 0, 1).await;
+        let option = SubscribeTracksOption {
+            range_filters: filters(&[objects(0, &[0..=0])]),
+            ..SubscribeTracksOption::default()
+        };
+        accepted_subscribe_tracks(&client, &server, option).await;
+        let (_, _published, accepted) = publish_under_subscribe_tracks(
+            &client,
+            &server,
+            PublishOption::default(),
+            (128, FilterType::LargestObject, true),
+        )
+        .await;
+        let subscriber = client.subscriber();
+        // The update PUBLISH_OK leads to: dropped, so answered before the next.
+        drop(next_event(&server).await);
+
+        // Act: one range of another kind makes two
+        let _ =
+            within(subscriber.update_range_filters(&accepted, update(vec![subgroup_set()]))).await;
+        let event = next_event(&client).await;
+
+        // Assert
+        assert!(
+            matches!(&event, SessionEvent::PublishDone(done) if done.status_code() == PublishDoneCode::UpdateFailed),
+            "{event:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_paused_update_of_subscribe_tracks_sets_the_state_of_later_publishes() {
+        // Arrange: a paused SUBSCRIBE_TRACKS
+        let (client, server) =
+            connected_sessions_advertising("tracks-unpause", Version::Draft23, 0, 0).await;
+        let connection = client.context().connection();
+        let request_id = connection.control.take_request_id().await;
+        let (send_stream, receive_stream) = connection.transport.open_bi().await.unwrap();
+        let sender = StreamSender::new(send_stream);
+        let mut answers = MessageReceiver::new(receive_stream, MessageDecoder(Revision::Draft23));
+        let request = SubscribeNamespace::new(request_id, TrackNamespace::from(["ns"]), vec![]);
+        let paused = SubscribeTracksOption {
+            forward: false,
+            ..SubscribeTracksOption::default()
+        };
+        let message = encode_subscribe_tracks(Revision::Draft23, &request, &paused).unwrap();
+        sender.send(&message).await.unwrap();
+        let SessionEvent::SubscribeNameSpace(handler) = next_event(&server).await else {
+            panic!("expected SUBSCRIBE_TRACKS");
+        };
+        handler.ok().await.unwrap();
+        within(answers.receive()).await.unwrap();
+
+        // Act: PAUSED alone, then a PUBLISH whose sender still has the first state
+        let unpause = PublishOk {
+            request_id,
+            forward: true,
+            subscriber_priority: 128,
+            group_order: GroupOrder::Publisher,
+            filter_type: FilterType::AbsoluteStart {
+                location: location(0, 0),
+            },
+            delivery_timeout: None,
+            new_group_request: None,
+        };
+        let update_id = connection.control.take_request_id().await;
+        let changes = publish_ok_changes(&unpause, false, Default::default());
+        let message = encode_publish_ok_update(update_id, &changes).unwrap();
+        sender.send(&message).await.unwrap();
+        within(answers.receive()).await.unwrap();
+        let stale = PublishOption {
+            forward: false,
+            ..PublishOption::default()
+        };
+        let (publish, published, _accepted) = publish_under_subscribe_tracks(
+            &client,
+            &server,
+            stale,
+            (128, FilterType::LargestObject, true),
+        )
+        .await;
+
+        // Assert: draft-23 §9.19.18
+        assert!(publish.forward);
+        assert!(matches!(
+            published,
+            Subscription::PublisherInitiated(published) if published.forward
+        ));
     }
 }

@@ -36,7 +36,7 @@ use crate::{
             },
             subscription::{PublisherInitiatedSubscription, Subscription},
         },
-        version::{Notification, OutgoingRequest},
+        version::{Notification, OutgoingRequest, Version, track_subscriptions::DUPLICATE_REASON},
     },
     object::DatagramSender,
 };
@@ -438,6 +438,12 @@ pub(crate) async fn send_publish(
                 duration_ms = elapsed_ms(sent_at),
                 "PUBLISH_ERROR received"
             );
+            if connection.control.version() == Version::Draft23
+                && rejection.code == RequestErrorCode::NotSupported
+                && rejection.reason == DUPLICATE_REASON
+            {
+                return Err(RequestFailure::DuplicateSubscription);
+            }
             Err(rejection.into())
         }
         _ => Err(RequestFailure::mismatched_response()),

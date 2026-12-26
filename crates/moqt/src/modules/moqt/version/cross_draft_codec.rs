@@ -350,7 +350,7 @@ fn draft14_publish() -> Draft<Publish> {
 fn request_stream_publish<const DRAFT23: bool>() -> Draft<Publish> {
     Draft {
         name: name(DRAFT23),
-        encode: |publish| Ok(encode_publish(revision(DRAFT23), publish)?.freeze()),
+        encode: |publish| Ok(encode_publish(revision(DRAFT23), publish, None)?.freeze()),
         decode: |bytes| match request_stream_decode::<DRAFT23>(bytes)? {
             Message::Publish { publish, .. } => Ok(publish),
             message => anyhow::bail!("decoded {message:?}"),

@@ -1,5 +1,6 @@
 //! The control messages whose bytes or allowed parameters draft-23 changes.
 
+use crate::modules::moqt::control_plane::options::SubscribeTracksOption;
 use bytes::{Buf, BufMut, Bytes, BytesMut};
 
 use super::{
@@ -182,6 +183,24 @@ fn in_force(update: RangeFilterUpdate) -> RangeFilters {
     filters
 }
 
+fn tracks_option(parameters: &[Parameter], range_filters: RangeFilters) -> SubscribeTracksOption {
+    let mut option = SubscribeTracksOption {
+        range_filters,
+        ..SubscribeTracksOption::default()
+    };
+    for parameter in parameters {
+        match parameter {
+            Parameter::Forward(forward) => option.forward = *forward,
+            Parameter::SubscriberPriority(priority) => option.subscriber_priority = Some(*priority),
+            Parameter::GroupOrder(order) => option.group_order = *order,
+            Parameter::SubscriptionFilter(filter) => option.filter_type = Some(*filter),
+            Parameter::ObjectDeliveryTimeout(timeout) => option.delivery_timeout = Some(*timeout),
+            _ => {}
+        }
+    }
+    option
+}
+
 /// The parameters of one message as the runtime reads them.
 struct Served {
     parameters: Vec<Parameter>,
@@ -339,8 +358,7 @@ pub(super) fn decode_payload(message_type: u64, buf: &mut Bytes) -> Result<Messa
                     range_filters,
                     ..
                 }) => Message::SubscribeTracks {
-                    range_filters: in_force(range_filters),
-                    forward: !parameters.contains(&Parameter::Forward(false)),
+                    option: Box::new(tracks_option(&parameters, in_force(range_filters))),
                     request: SubscribeNamespace {
                         request_id,
                         track_namespace_prefix,
@@ -654,6 +672,7 @@ mod tests {
     };
     use crate::modules::moqt::names::{TrackName, TrackNamespace};
     use crate::modules::moqt::version::draft18::Revision;
+    use crate::modules::moqt::version::draft18::parameters::Parameter;
     use crate::modules::test_support::location;
 
     fn decode(bytes: &[u8]) -> Message {
@@ -792,12 +811,15 @@ mod tests {
         let decoded = decode(&bytes);
 
         // Assert
-        let Message::SubscribeTracks { range_filters, .. } = decoded else {
+        let Message::SubscribeTracks { option, .. } = decoded else {
             panic!("decoded {decoded:?}");
         };
         let expected =
             RangeFilter::new(0, FilterTarget::TrackProperty(0x06), vec![1..=u64::MAX]).unwrap();
-        assert_eq!(range_filters, RangeFilters::new(vec![expected]).unwrap());
+        assert_eq!(
+            option.range_filters,
+            RangeFilters::new(vec![expected]).unwrap()
+        );
     }
 
     #[test]
@@ -830,57 +852,6 @@ mod tests {
             draft18,
             encode_setup(Revision::Draft18, &SetupMessage::default()).unwrap()
         );
-    }
-
-    #[test]
-    fn an_invalid_or_repeated_range_filter_refuses_the_request() {
-        // Arrange: SUBSCRIBE 2 with SUBGROUP_FILTER holding a SetID and no
-        // range, a property filter of the odd type 0x07, and the same
-        // (0x26, SetID 0) twice
-        let head = [0x02, 0x01, 0x02, b'n', b's', 0x01, b't'];
-        let parameters: [&[u8]; 3] = [
-            &[0x01, 0x25, 0x01, 0x00],
-            &[0x01, 0x28, 0x03, 0x00, 0x07, 0x00],
-            &[0x02, 0x26, 0x02, 0x00, 0x01, 0x00, 0x02, 0x00, 0x02],
-        ];
-
-        for parameters in parameters {
-            let payload = [&head[..], parameters].concat();
-            let bytes = [&[0x03, payload.len() as u8][..], &payload].concat();
-
-            // Act
-            let decoded = decode(&bytes);
-
-            // Assert
-            assert!(
-                matches!(
-                    decoded,
-                    Message::Refused {
-                        request_id: 2,
-                        code: RequestErrorCode::InvalidFilter,
-                        ..
-                    }
-                ),
-                "{parameters:?} decoded as {decoded:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_malformed_range_filter_is_a_decode_error() {
-        // Arrange: SUBGROUP_FILTER whose Length 2 goes past the message
-        let mut buf = BytesMut::from(
-            &[
-                0x03, 0x0A, 0x02, 0x01, 0x02, b'n', b's', 0x01, b't', 0x01, 0x25, 0x02,
-            ][..],
-        );
-        let (message_type, payload) = take_message(Revision::Draft23, &mut buf).unwrap();
-
-        // Act
-        let decoded = decode_message(Revision::Draft23, message_type, payload);
-
-        // Assert
-        assert!(decoded.is_err());
     }
 
     #[test]
@@ -940,6 +911,57 @@ mod tests {
                 "{revision:?} {size:?}: {decoded:?}"
             );
         }
+    }
+
+    #[test]
+    fn an_invalid_or_repeated_range_filter_refuses_the_request() {
+        // Arrange: SUBSCRIBE 2 with SUBGROUP_FILTER holding a SetID and no
+        // range, a property filter of the odd type 0x07, and the same
+        // (0x26, SetID 0) twice
+        let head = [0x02, 0x01, 0x02, b'n', b's', 0x01, b't'];
+        let parameters: [&[u8]; 3] = [
+            &[0x01, 0x25, 0x01, 0x00],
+            &[0x01, 0x28, 0x03, 0x00, 0x07, 0x00],
+            &[0x02, 0x26, 0x02, 0x00, 0x01, 0x00, 0x02, 0x00, 0x02],
+        ];
+
+        for parameters in parameters {
+            let payload = [&head[..], parameters].concat();
+            let bytes = [&[0x03, payload.len() as u8][..], &payload].concat();
+
+            // Act
+            let decoded = decode(&bytes);
+
+            // Assert
+            assert!(
+                matches!(
+                    decoded,
+                    Message::Refused {
+                        request_id: 2,
+                        code: RequestErrorCode::InvalidFilter,
+                        ..
+                    }
+                ),
+                "{parameters:?} decoded as {decoded:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_malformed_range_filter_is_a_decode_error() {
+        // Arrange: SUBGROUP_FILTER whose Length 2 goes past the message
+        let mut buf = BytesMut::from(
+            &[
+                0x03, 0x0A, 0x02, 0x01, 0x02, b'n', b's', 0x01, b't', 0x01, 0x25, 0x02,
+            ][..],
+        );
+        let (message_type, payload) = take_message(Revision::Draft23, &mut buf).unwrap();
+
+        // Act
+        let decoded = decode_message(Revision::Draft23, message_type, payload);
+
+        // Assert
+        assert!(decoded.is_err());
     }
 
     #[test]
@@ -1072,6 +1094,39 @@ mod tests {
         // Assert: §3.2
         assert_eq!(&encode(location(8, 4))[..], named);
         assert_eq!(&encode(location(8, 5))[..], omitted);
+    }
+
+    #[test]
+    fn a_publish_keeps_its_settings_and_publish_ok_repeats_none_of_them() {
+        // Arrange: a PUBLISH of ("ns"), "t", alias 4 with
+        // OBJECT_DELIVERY_TIMEOUT 100 and GROUP_ORDER Descending
+        let bytes = [
+            0x1D, 0x0D, 0x00, 0x01, 0x02, b'n', b's', 0x01, b't', 0x04, 0x02, 0x02, 0x64, 0x20,
+            0x02,
+        ];
+
+        // Act
+        let Message::Publish { settings, .. } = decode(&bytes) else {
+            panic!("expected PUBLISH");
+        };
+        let publish_ok = PublishOk {
+            request_id: 0,
+            forward: true,
+            subscriber_priority: 128,
+            group_order: GroupOrder::Descending,
+            filter_type: FilterType::LargestObject,
+            delivery_timeout: Some(100),
+            new_group_request: None,
+        };
+        let changes = publish_ok_changes(&publish_ok, true, *settings);
+
+        // Assert: draft-23 §9.8, only the filter differs from the PUBLISH
+        assert_eq!(settings.delivery_timeout, Some(100));
+        assert_eq!(settings.group_order, Some(GroupOrder::Descending));
+        assert_eq!(
+            changes,
+            vec![Parameter::SubscriptionFilter(FilterType::LargestObject)]
+        );
     }
 
     #[test]

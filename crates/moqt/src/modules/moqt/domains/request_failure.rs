@@ -64,6 +64,10 @@ pub enum RequestFailure {
     /// SUBSCRIBE for a PUBLISH), which draft-18 §5.1 forbids (applied to
     /// draft-14 as well), so the request was not sent. The session stays
     /// open.
+    ///
+    /// draft-23 allows both, and a subscriber declines the PUBLISH of a track
+    /// it has sent a SUBSCRIBE for: `publish()` fails with this after the
+    /// PUBLISH_ERROR, and the SUBSCRIBE delivers the track.
     #[error("the other kind of request holds the track in this role")]
     DuplicateSubscription,
     /// The Range Filters ask for more ranges than the peer's
