@@ -174,7 +174,7 @@ impl EgressScheduler {
             self.schedule_cached_objects(&position, &control, &mut scheduled)
                 .await;
         }
-        let range_ended = self.range_ended(&position, &control);
+        let range_ended = self.range_ended(&position, &control, &delivery_control_receiver);
         let _ = ready_sender.send(());
         if range_ended {
             return SchedulerExit::EndGroupReached;
@@ -183,20 +183,32 @@ impl EgressScheduler {
         let mut upstream_end_receiver = self.upstream_end_receiver.clone();
         let mut upstream_ended = false;
         let mut delivery_control_open = true;
+        // A run past the End Group arrived under a control that has been
+        // replaced, so the cache is to be scanned again.
+        let mut missed = false;
         loop {
-            if upstream_ended && receiver.is_empty() {
+            // A resume not yet applied, or a change not yet seen, can still
+            // give what the cache holds to be sent.
+            if upstream_ended
+                && receiver.is_empty()
+                && !delivery_control_receiver.has_changed().unwrap_or(false)
+                && !delivery_control_receiver.borrow().resuming
+            {
                 return SchedulerExit::UpstreamEnded;
             }
             #[cfg(test)]
-            let (opened_may_wake, update_may_wake) = self.steps.before_wake().await;
+            let may_wake = self.steps.before_wake().await;
+            #[cfg(test)]
+            let (opened_may_wake, update_may_wake, end_may_wake) =
+                (may_wake.opened, may_wake.updated, may_wake.upstream_ended);
             #[cfg(not(test))]
-            let (opened_may_wake, update_may_wake) = (true, true);
+            let (opened_may_wake, update_may_wake, end_may_wake) = (true, true, true);
             let wake = tokio::select! {
                 () = async {
                     if upstream_end_receiver.wait_for(|ended| *ended).await.is_err() {
                         std::future::pending::<()>().await;
                     }
-                }, if !upstream_ended => {
+                }, if !upstream_ended && end_may_wake => {
                     upstream_ended = true;
                     continue;
                 }
@@ -219,50 +231,57 @@ impl EgressScheduler {
                 }
             };
             let control = delivery_control_receiver.borrow().clone();
+            // Where delivery starts and ends is not known until the resume is
+            // applied or given up. Applying it restarts delivery, which scans
+            // for what the wakes dropped here announced.
+            if control.resuming {
+                continue;
+            }
             let restarted = position.follow(&control);
-            let rescan = match wake {
-                Wake::Opened(run) => {
-                    let group_id = run.key.group_id();
-                    if control.is_past_end(group_id) {
+            let rescan = std::mem::take(&mut missed) | restarted | matches!(wake, Wake::Lagged);
+            if !rescan && let Wake::Opened(run) = wake {
+                let group_id = run.key.group_id();
+                if control.is_past_end(group_id) {
+                    if *delivery_control_receiver.borrow() == control {
                         return SchedulerExit::EndGroupReached;
                     }
-                    if !restarted {
-                        if control.forward
-                            && let Some(object_id) = position.first_object_id(group_id)
-                        {
-                            self.schedule(
-                                run,
-                                ObjectCursor::At(object_id),
-                                &control,
-                                &mut scheduled,
-                            )
-                            .await;
-                        }
-                        continue;
-                    }
-                    true
+                    missed = true;
+                } else if control.forward
+                    && let Some(object_id) = position.first_object_id(group_id)
+                {
+                    self.schedule(run, ObjectCursor::At(object_id), &control, &mut scheduled)
+                        .await;
                 }
-                Wake::Lagged => true,
-                Wake::Updated => restarted,
-            };
+                continue;
+            }
             if rescan && control.forward {
                 self.schedule_cached_objects(&position, &control, &mut scheduled)
                     .await;
             }
-            if self.range_ended(&position, &control) {
+            if self.range_ended(&position, &control, &delivery_control_receiver) {
                 return SchedulerExit::EndGroupReached;
             }
         }
     }
 
-    fn range_ended(&self, position: &SchedulePosition, control: &DeliveryControl) -> bool {
+    /// Whether the subscription reached the End Group of `control`, and
+    /// `control` is still the one to decide by: not so while a resume is taken,
+    /// which may move the End Group out.
+    fn range_ended(
+        &self,
+        position: &SchedulePosition,
+        control: &DeliveryControl,
+        current: &watch::Receiver<DeliveryControl>,
+    ) -> bool {
         let Some(end_group) = control.end_group else {
             return false;
         };
-        position
+        let ended = position
             .start
             .is_none_or(|start| start.group_id >= end_group)
-            || !self.cache.groups_at_or_after(end_group).is_empty()
+            || !self.cache.groups_at_or_after(end_group).is_empty();
+        // Read after the cache: what arrived after the take is seen with it.
+        ended && !control.resuming && *current.borrow() == *control
     }
 
     /// The Start Location is a lower bound (§9.7), not a group that has to
@@ -780,6 +799,30 @@ mod tests {
         let mut scheduler = start_scheduler(cache, filter_type, Some(location(3, 0))).await;
 
         // Assert
+        assert_eq!(scheduler.exit().await, SchedulerExit::EndGroupReached);
+    }
+
+    #[tokio::test]
+    async fn a_resume_taken_before_the_scheduler_started_leaves_the_end_undecided() {
+        // Arrange: a group past the End Group is cached
+        let cache = Arc::new(TrackCache::new());
+        insert_closed_group(&cache, 2, &[0]);
+        let filter_type = FilterType::AbsoluteRange {
+            location: location(0, 0),
+            end_group: 1,
+        };
+        let mut control = DeliveryControl::new(128, false, &filter_type, None);
+        control.resuming = true;
+        let mut scheduler = start_scheduler_controlled(cache, control, GroupOrder::Ascending).await;
+        let ran_while_resuming = !scheduler.handle.is_finished();
+
+        // Act: the resume is given up
+        scheduler
+            .delivery_control_sender
+            .send_modify(|control| control.resuming = false);
+
+        // Assert
+        assert!(ran_while_resuming);
         assert_eq!(scheduler.exit().await, SchedulerExit::EndGroupReached);
     }
 

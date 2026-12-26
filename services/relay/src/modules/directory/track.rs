@@ -16,7 +16,7 @@ use crate::modules::{
         AttemptId, CreationFailure, CreationState, Decision, PublisherSearch, Waiters,
     },
     domain::{
-        delivery_control::DeliveryControl,
+        delivery_control::{DeliveryControl, ResumingDelivery},
         delivery_stats::{DeliveryCounters, DeliveryStats},
         ending_subscription::EndingSubscriptionGuard,
         new_group_request_gate::NewGroupRequestGate,
@@ -148,6 +148,32 @@ pub(crate) struct DeliveryUpdate {
     pub(crate) told_largest: Option<Option<Location>>,
 }
 
+/// Applies the update `decide` returns for the current control. The egress
+/// runner cannot read the control while `decide` runs. An update that turns
+/// Forward on makes the Largest Object the subscriber was told the Joining
+/// Location (draft-18 §5.1).
+pub(crate) fn apply_delivery(
+    delivery_control_sender: &watch::Sender<DeliveryControl>,
+    subscription: &mut DownstreamSubscription,
+    decide: impl FnOnce(&DeliveryControl) -> Option<DeliveryUpdate>,
+) {
+    let mut joining_location = None;
+    delivery_control_sender.send_if_modified(|control| {
+        let Some(update) = decide(control) else {
+            return false;
+        };
+        let previous = control.clone();
+        control.apply_update(update.requested);
+        if !previous.forward && control.forward {
+            joining_location = update.told_largest;
+        }
+        *control != previous
+    });
+    if let Some(largest_location) = joining_location {
+        subscription.joining_location = largest_location;
+    }
+}
+
 pub(crate) struct Consumer {
     pub(crate) subscription: DownstreamSubscription,
     pub(crate) peer: SessionPeer,
@@ -196,21 +222,24 @@ impl Consumer {
         &mut self,
         decide: impl FnOnce(&DeliveryControl) -> Option<DeliveryUpdate>,
     ) {
-        let mut joining_location = None;
-        self.delivery_control_sender.send_if_modified(|control| {
-            let Some(update) = decide(control) else {
-                return false;
-            };
-            let previous = control.clone();
-            control.apply_update(update.requested);
-            if !previous.forward && control.forward {
-                joining_location = update.told_largest;
-            }
-            *control != previous
-        });
-        if let Some(largest_location) = joining_location {
-            self.subscription.joining_location = largest_location;
-        }
+        apply_delivery(
+            &self.delivery_control_sender,
+            &mut self.subscription,
+            decide,
+        );
+    }
+
+    /// The delivery control of a subscription whose resume is taken and not
+    /// yet applied.
+    pub(crate) fn resuming_delivery(&self) -> Option<watch::Sender<DeliveryControl>> {
+        self.delivery_control_sender
+            .borrow()
+            .resuming
+            .then(|| self.delivery_control_sender.clone())
+    }
+
+    pub(crate) fn mark_resuming(&self) -> ResumingDelivery {
+        ResumingDelivery::mark(self.delivery_control_sender.clone())
     }
 
     pub(crate) fn delivery_counters(&self) -> DeliveryCounters {

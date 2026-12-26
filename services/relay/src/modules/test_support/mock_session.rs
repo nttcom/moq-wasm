@@ -1415,7 +1415,7 @@ pub(crate) struct MockSubscribeUpdateHandler {
     filter: Option<FilterType>,
     draft: UpdateDraft,
     pub(crate) range_filter_update: moqt::subscribe::RangeFilterUpdate,
-    pub(crate) answers: Mutex<Vec<Option<moqt::object::Location>>>,
+    pub(crate) answers: Arc<Mutex<Vec<Option<moqt::object::Location>>>>,
     /// The fill the update asks for.
     pub(crate) fill: Option<moqt::fetch::Fill>,
     /// Runs as the update is answered, between the read of the Largest Object
@@ -1446,7 +1446,7 @@ impl MockSubscribeUpdateHandler {
             filter,
             range_filter_update: Default::default(),
             draft,
-            answers: Mutex::new(Vec::new()),
+            answers: Arc::default(),
             fill: None,
             on_answer: Mutex::new(None),
         }
