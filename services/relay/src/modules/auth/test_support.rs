@@ -16,6 +16,7 @@ use crate::{
             token_verifier::{TokenVerifier, VerifyError},
             verified_token::{VerifiedToken, parse_namespace_path},
         },
+        cascading::inter_relay_connection_manager::InterRelayClientConfig,
         cascading::route_registry::{NoopRelayRouteRegistry, RelayRouteRegistry},
         session::session_repository::SessionRepository,
         test_support::{
@@ -169,7 +170,34 @@ pub(crate) fn relay_server_offering(
         verifier: Arc::new(StubVerifier(StubOutcome::Verified(token))),
         disabled: false,
     };
-    relay_server_authenticating(authenticator, route_registry, versions, rendezvous_timeout)
+    relay_server_authenticating(
+        authenticator,
+        route_registry,
+        versions,
+        rendezvous_timeout,
+        unused_inter_relay_client_config(),
+    )
+}
+
+/// A relay that dials other relays without checking their certificates.
+pub(crate) fn spawn_relay_dialing(
+    token: VerifiedToken,
+    route_registry: Arc<dyn RelayRouteRegistry>,
+) -> RunningRelay {
+    let authenticator = SessionAuthenticator {
+        verifier: Arc::new(StubVerifier(StubOutcome::Verified(token))),
+        disabled: false,
+    };
+    serve_clients(relay_server_authenticating(
+        authenticator,
+        route_registry,
+        TEST_VERSIONS,
+        DEFAULT_RENDEZVOUS_TIMEOUT,
+        InterRelayClientConfig {
+            certificate_verification: CertificateVerification::Disabled,
+            ..unused_inter_relay_client_config()
+        },
+    ))
 }
 
 pub(crate) fn spawn_relay_without_authentication() -> RunningRelay {
@@ -178,6 +206,7 @@ pub(crate) fn spawn_relay_without_authentication() -> RunningRelay {
         Arc::new(NoopRelayRouteRegistry),
         TEST_VERSIONS,
         DEFAULT_RENDEZVOUS_TIMEOUT,
+        unused_inter_relay_client_config(),
     ))
 }
 
@@ -186,6 +215,7 @@ fn relay_server_authenticating(
     route_registry: Arc<dyn RelayRouteRegistry>,
     versions: &[moqt::Version],
     rendezvous_timeout: Duration,
+    inter_relay_client: InterRelayClientConfig,
 ) -> OfferingRelay {
     let cert_dir = TempDir::new("auth-test");
     let CertificateFiles {
@@ -201,7 +231,7 @@ fn relay_server_authenticating(
             session_added_receiver,
             route_registry,
             authenticator,
-            inter_relay_client: unused_inter_relay_client_config(),
+            inter_relay_client,
             versions: versions.to_vec(),
             data_plane: DataPlaneConfig {
                 cache: CacheConfig::default(),
