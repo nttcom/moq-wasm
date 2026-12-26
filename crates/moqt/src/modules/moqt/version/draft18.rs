@@ -5350,6 +5350,49 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_publish_names_the_latest_of_two_subscribe_tracks_with_its_prefix() {
+        // Arrange: many prefixes, so that picking either of a pair by HashMap
+        // order cannot pass for all of them
+        let (client, server) = draft23_sessions("draft23-subscribe-tracks-twice").await;
+        let mut latest = Vec::new();
+        for index in 0..20 {
+            let namespace = TrackNamespace::from([format!("ns{index}").as_str()]);
+            let mut request_id = 0;
+            for _ in 0..2 {
+                let subscriber = client.subscriber();
+                let namespace = namespace.clone();
+                let subscribing = tokio::spawn(async move {
+                    subscriber
+                        .subscribe_tracks(namespace, SubscribeTracksOption::default())
+                        .await
+                });
+                let SessionEvent::SubscribeNameSpace(handler) = next_event(&server).await else {
+                    panic!("expected SUBSCRIBE_TRACKS");
+                };
+                handler.ok().await.unwrap();
+                request_id = within(subscribing).await.unwrap().unwrap();
+            }
+            latest.push((namespace, request_id));
+        }
+
+        for (namespace, request_id) in latest {
+            // Act
+            let publisher = server.publisher();
+            let _publishing = tokio::spawn(async move {
+                publisher
+                    .publish(namespace, "track".into(), PublishOption::default())
+                    .await
+            });
+            let SessionEvent::Publish(handler) = next_event(&client).await else {
+                panic!("expected PUBLISH");
+            };
+
+            // Assert
+            assert_eq!(handler.subscribe_tracks_id, Some(request_id));
+        }
+    }
+
     fn default_priority_property(priority: u64) -> KeyValuePair {
         KeyValuePair {
             key: 0x0E,

@@ -106,7 +106,7 @@ impl ControlChannel {
                 }
                 _ => None,
             })
-            .max_by_key(|(_, _, prefix_len)| *prefix_len)
+            .max_by_key(|(request_id, _, prefix_len)| (*prefix_len, *request_id))
             .map(|(request_id, stream, prefix_len)| CoveringSubscribeTracks {
                 request_id,
                 sender: stream.sender.clone(),
