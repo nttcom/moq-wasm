@@ -191,7 +191,7 @@ async fn a_namespace_no_subscription_covers_is_neither_sent_nor_recorded() {
     let (new_session, peer) = ScriptedPeer::new_session(SUBSCRIBER);
     let (mut repository, _session_added_receiver) = session_repository();
     repository.add(new_session);
-    let sessions = tokio::sync::Mutex::new(repository);
+    let sessions = Arc::new(tokio::sync::Mutex::new(repository));
     let registry = Arc::new(NamespaceRegistry::default());
     registry
         .state()
@@ -224,6 +224,7 @@ async fn a_client_that_never_answers_an_announcement_is_told_when_the_namespace_
     // Act: the response times out, and the publisher then withdraws
     let _response_task = PublishNamespaceResponseTask::run(
         registry.clone(),
+        sessions.clone(),
         SUBSCRIBER,
         ns(NAMESPACE),
         announcement_id,

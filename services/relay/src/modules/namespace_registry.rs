@@ -61,7 +61,7 @@ impl NamespaceRegistry {
 
     pub(crate) async fn deliver(
         self: &Arc<Self>,
-        sessions: &tokio::sync::Mutex<SessionRepository>,
+        sessions: &Arc<tokio::sync::Mutex<SessionRepository>>,
         announcement: Announcement,
     ) -> bool {
         #[cfg(test)]
@@ -76,7 +76,7 @@ impl NamespaceRegistry {
 
     async fn deliver_in_turn(
         self: &Arc<Self>,
-        sessions: &tokio::sync::Mutex<SessionRepository>,
+        sessions: &Arc<tokio::sync::Mutex<SessionRepository>>,
         announcement: Announcement,
     ) -> bool {
         let Announcement {
@@ -86,8 +86,8 @@ impl NamespaceRegistry {
         } = announcement;
         let _turn = self.announcing.lock(session_id).await;
         let (publisher, delivery) = {
-            let sessions = sessions.lock().await;
-            let Some(publisher) = sessions.publisher(session_id) else {
+            let repository = sessions.lock().await;
+            let Some(publisher) = repository.publisher(session_id) else {
                 if announcement.kind.is_withdrawal() {
                     tracing::warn!(subscriber_session_id = %session_id, %track_namespace, "PUBLISH_NAMESPACE_DONE not forwarded: no publisher");
                 } else {
@@ -113,6 +113,7 @@ impl NamespaceRegistry {
                     Ok(Some(response)) => {
                         let _response_task = PublishNamespaceResponseTask::run(
                             self.clone(),
+                            sessions.clone(),
                             session_id,
                             track_namespace,
                             announcement_id,
@@ -137,6 +138,7 @@ impl NamespaceRegistry {
                     Ok(response) => {
                         let _response_task = PublishNamespaceResponseTask::run(
                             self.clone(),
+                            sessions.clone(),
                             session_id,
                             track_namespace,
                             announcement_id,
@@ -160,25 +162,37 @@ impl NamespaceRegistry {
     /// draft-14 §6.2: a subscriber's refusal declines the announcement it
     /// answers, unless the namespace was announced anew meanwhile.
     pub(crate) async fn publish_namespace_refused(
-        &self,
+        self: &Arc<Self>,
+        sessions: &Arc<tokio::sync::Mutex<SessionRepository>>,
         session_id: SessionId,
         track_namespace: &TrackNamespace,
         announcement: AnnouncementId,
     ) {
-        let _turn = self.announcing.lock(session_id).await;
-        self.state()
-            .decline_announcement(session_id, track_namespace, announcement);
+        let next = {
+            let _turn = self.announcing.lock(session_id).await;
+            self.state()
+                .decline_announcement(session_id, track_namespace, announcement)
+        };
+        if let Some(next) = next {
+            self.deliver(sessions, next).await;
+        }
     }
 
     /// draft-14 §6.2: after PUBLISH_NAMESPACE_CANCEL the publisher sends no
     /// PUBLISH_NAMESPACE_DONE and announces the namespace again when published
     /// anew.
     pub(crate) async fn publish_namespace_cancelled(
-        &self,
+        self: &Arc<Self>,
+        sessions: &Arc<tokio::sync::Mutex<SessionRepository>>,
         session_id: SessionId,
         track_namespace: &TrackNamespace,
     ) {
-        let _turn = self.announcing.lock(session_id).await;
-        self.state().decline(session_id, track_namespace);
+        let next = {
+            let _turn = self.announcing.lock(session_id).await;
+            self.state().decline(session_id, track_namespace)
+        };
+        if let Some(next) = next {
+            self.deliver(sessions, next).await;
+        }
     }
 }
