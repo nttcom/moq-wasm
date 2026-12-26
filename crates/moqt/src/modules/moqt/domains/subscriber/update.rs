@@ -199,18 +199,34 @@ impl Subscriber {
         }
         let new_group_request = largest_group.map_or(0, |group_id| group_id + 1);
         let mut sent = false;
-        for (connection, subscription_request_id) in
-            self.on_open_subscription_connections(LogicalId::new(subscription.request_id()))
-        {
-            let credit = connection
-                .control
-                .admit_update(subscription_request_id)
-                .await?;
-            let reservation = connection.reserve_request_id().await?;
-            sent |= connection
-                .control
-                .send_new_group_request(credit, reservation, new_group_request)
-                .await?;
+        let connections =
+            self.on_open_subscription_connections(LogicalId::new(subscription.request_id()));
+        for (index, (connection, subscription_request_id)) in connections.into_iter().enumerate() {
+            let request = async {
+                let admitting = connection.control.admit_update(subscription_request_id);
+                // A previous connection holds up no one.
+                let credit = if index == 0 {
+                    admitting.await?
+                } else if let Some(credit) = admitting.now_or_never() {
+                    credit?
+                } else {
+                    return Ok(false);
+                };
+                let reservation = connection.reserve_request_id().await?;
+                Ok::<_, anyhow::Error>(
+                    connection
+                        .control
+                        .send_new_group_request(credit, reservation, new_group_request)
+                        .await?,
+                )
+            };
+            match request.await {
+                Ok(written) => sent |= written,
+                Err(error) if index > 0 => {
+                    tracing::debug!(%error, "the previous connection took no NEW_GROUP_REQUEST");
+                }
+                Err(error) => return Err(error),
+            }
         }
         Ok(sent)
     }
