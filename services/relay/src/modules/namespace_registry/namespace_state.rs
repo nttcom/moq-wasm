@@ -250,13 +250,6 @@ impl NamespaceState {
             .unwrap_or_default()
     }
 
-    #[cfg(test)]
-    pub(crate) fn any_session_announced(&self, track_namespace: &TrackNamespace) -> bool {
-        self.announced
-            .values()
-            .any(|announced| matches!(announced.get(track_namespace), Some(Announced::Sent { .. })))
-    }
-
     pub(crate) fn has_client_publisher(&self, track_namespace: &TrackNamespace) -> bool {
         self.publications
             .get(track_namespace)
