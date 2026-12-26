@@ -168,9 +168,6 @@ enum SubgroupNext {
     /// A Start Location moved back since the task last looked (draft-18
     /// §10.9.1); see `SubgroupSource::follow_restart`.
     Restarted,
-    /// The object with this ID lies before the Start Location, so it is not
-    /// sent.
-    BelowStart(u64),
 }
 
 enum DatagramNext {
@@ -207,6 +204,12 @@ async fn position_moved(
 }
 
 impl SubgroupSource {
+    /// Whether `object` is at or after the Start Location.
+    fn passes(&self, object: &moqt::object::Object) -> bool {
+        let start = self.delivery_control_receiver.borrow().start;
+        start.is_none_or(|start| object.location >= start)
+    }
+
     /// The instant after which an object received at `received_at` is not sent
     /// (draft-14 §9.2.1.2); `None` without a DELIVERY TIMEOUT.
     fn delivery_deadline(&self, received_at: Instant) -> Option<Instant> {
@@ -259,21 +262,8 @@ impl SubgroupSource {
             () = moved => SubgroupNext::Reprioritized,
             next = self.cache.next_subgroup_object_or_wait(self.key, self.generation, from) => {
                 match next {
-                    Ok(next) => {
-                        let control = self.delivery_control_receiver.borrow();
-                        of(&control).unwrap_or_else(|| {
-                            let location = match &next {
-                                NextObject::Object(cached) => cached.object.location,
-                                NextObject::Partial(partial) => partial.object.location,
-                                _ => return SubgroupNext::Cache(next),
-                            };
-                            if control.start.is_some_and(|start| location < start) {
-                                SubgroupNext::BelowStart(location.object_id)
-                            } else {
-                                SubgroupNext::Cache(next)
-                            }
-                        })
-                    }
+                    Ok(next) => of(&self.delivery_control_receiver.borrow())
+                        .unwrap_or(SubgroupNext::Cache(next)),
                     Err(TrackMalformed) => SubgroupNext::Malformed,
                 }
             }
@@ -433,7 +423,7 @@ impl ArrivingDatagrams {
             match self.source.next_datagram(self.from_seq).await {
                 DatagramNext::Cache(NextDatagram::Object { seq, object }) => {
                     self.from_seq = seq.saturating_add(1);
-                    if self.admitted(object.object.location) {
+                    if self.admitted(object.object.location) && self.source.passes(&object.object) {
                         return Some(object);
                     }
                 }
@@ -664,6 +654,34 @@ impl GroupSender {
         let mut given_until = task.object_id;
         loop {
             let next = task.source.next(sent.unsent, stream_priority).await;
+            match &next {
+                SubgroupNext::Cache(NextObject::Object(cached))
+                    if !task.source.passes(&cached.object) =>
+                {
+                    stream_priority = None;
+                    last_deadline = None;
+                    Self::abandon_stream(&mut task, &mut sender, DataStreamResetCode::Cancelled)
+                        .await;
+                    let object_id = cached.object.location.object_id;
+                    sent.unsent = ObjectCursor::after(object_id);
+                    // Left out on purpose, so not one the reader missed.
+                    if given_until == ObjectCursor::At(object_id) {
+                        given_until = sent.unsent;
+                    }
+                    continue;
+                }
+                // Largest Object does not count an object still arriving, so no
+                // fill covers it: it is judged again once whole, by the Start
+                // Location then in force.
+                SubgroupNext::Cache(NextObject::Partial(partial))
+                    if !task.source.passes(&partial.object) =>
+                {
+                    let at = partial.object.location;
+                    task.source.cache.arrival_settled(task.source.key, at).await;
+                    continue;
+                }
+                _ => {}
+            }
             let next = match next {
                 // `given_until` stops at the first object the reader missed.
                 SubgroupNext::Cache(NextObject::Aborted)
@@ -763,18 +781,6 @@ impl GroupSender {
                     {
                         sent.unsent = sent.unsent.min(first);
                         given_until = given_until.min(first);
-                    }
-                    continue;
-                }
-                SubgroupNext::BelowStart(object_id) => {
-                    stream_priority = None;
-                    last_deadline = None;
-                    Self::abandon_stream(&mut task, &mut sender, DataStreamResetCode::Cancelled)
-                        .await;
-                    sent.unsent = ObjectCursor::after(object_id);
-                    // Left out on purpose, so not one the reader missed.
-                    if given_until == ObjectCursor::At(object_id) {
-                        given_until = sent.unsent;
                     }
                     continue;
                 }
@@ -1292,10 +1298,6 @@ impl GroupSender {
                     cursor = resume_from;
                     continue;
                 }
-                SubgroupNext::BelowStart(object_id) => {
-                    cursor = ObjectCursor::after(object_id);
-                    continue;
-                }
                 SubgroupNext::Held => match source.held(cursor).await {
                     Some(object_id) => {
                         cursor = object_id;
@@ -1310,6 +1312,9 @@ impl GroupSender {
             };
             let object_id = object.object.location.object_id;
             cursor = ObjectCursor::after(object_id);
+            if !source.passes(&object.object) {
+                continue;
+            }
             if !Self::send_datagram_object(
                 track_alias,
                 object,
