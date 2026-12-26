@@ -601,18 +601,20 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_subscription_the_relay_ends_cancels_its_running_fill() {
+    async fn a_subscription_the_relay_ends_keeps_its_running_fill() {
         // Arrange
         let (workers, upstream, _subscriber) = running_fill().await;
 
-        // Act
+        // Act: the clock is paused, so the sleep lets every task run
         workers.repo.lock().await.send_event(
             2,
             SessionEvent::DownstreamSubscriptionEnded { request_id: 0 },
         );
+        tokio::time::sleep(Duration::from_secs(1)).await;
 
-        // Assert
-        fetch_cancelled(&upstream).await;
+        // Assert: draft-23 §3.4.1 resets fills only of a cancelled subscription
+        let cancelled = upstream.fetch_cancelled_request_ids.lock().unwrap();
+        assert!(cancelled.is_empty(), "{cancelled:?}");
     }
 
     #[tokio::test(start_paused = true)]

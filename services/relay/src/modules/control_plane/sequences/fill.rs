@@ -180,6 +180,7 @@ mod tests {
             mock_session::wait_until,
             ns,
             relay_clients::{NAMESPACE, TRACK, TrackPublisher, next_event, publish_namespace},
+            within,
         },
     };
 
@@ -684,5 +685,117 @@ mod tests {
                 .count();
             assert_eq!(copies, 1, "{received:?}");
         }
+    }
+
+    /// LOCATION_FILTER Range group 0 on the SUBSCRIBE and in its fill.
+    const FIRST_GROUP_ONLY: &[u8] = &[2, 0x21, 0x03, 0, 0, 0, 2, 1, 0x21, 0x03, 0, 0, 0];
+
+    #[tokio::test]
+    async fn a_fill_of_a_subscription_past_its_end_group_is_delivered() {
+        // Arrange: the subscription's range ended before it began
+        let retention = Retention::For(Duration::from_secs(60));
+        let (_relay, _publisher, peer) =
+            published_retaining(retention, &[b"first", b"current"]).await;
+
+        // Act: the egress ends the subscription as the fill starts, so repeat
+        let mut results = Vec::new();
+        for _ in 0..10 {
+            let peer = RawPeer::connect(_relay.port, Version::Draft23, Some("jwt")).await;
+            let _subscription = subscribe(&peer, FIRST_GROUP_ONLY).await;
+            let mut fill = peer.accept_data_stream().await;
+            results.push(
+                fill.read_to_end()
+                    .await
+                    .map(|objects| objects.windows(5).any(|window| window == b"first")),
+            );
+        }
+        drop(peer);
+
+        // Assert
+        assert!(
+            results.iter().all(|result| *result == Ok(true)),
+            "{results:?}"
+        );
+    }
+
+    /// Starts the track's next group, which ends a subscription to its first
+    /// one. Dropping the returned stream would reset it.
+    async fn start_group_1(track: &Subscribed) -> impl Sized + use<> {
+        let mut sender = track
+            .publisher
+            .publisher()
+            .create_stream(&track.subscription)
+            .next(moqt::object::StreamPriority::NEUTRAL)
+            .await
+            .unwrap()
+            .start(moqt::object::SubgroupStart {
+                group_id: 1,
+                subgroup_id: 0,
+                publisher_priority: 128,
+                ends_group: false,
+            })
+            .await
+            .unwrap();
+        sender
+            .send_object(&moqt::object::Object {
+                location: Location {
+                    group_id: 1,
+                    object_id: 0,
+                },
+                forwarding: moqt::object::ForwardingPreference::Subgroup { subgroup_id: 0 },
+                publisher_priority: 128,
+                status: moqt::object::ObjectStatus::Normal,
+                extension_headers: Default::default(),
+                payload: "live".into(),
+                ends_group: false,
+            })
+            .await
+            .unwrap();
+        sender
+    }
+
+    async fn fetch_cancelled(publisher: &moqt::Session) {
+        loop {
+            if let SessionEvent::FetchCancel(_) = publisher.receive_event().await.unwrap() {
+                return;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_running_fill_outlives_the_end_group_until_the_viewer_leaves() {
+        // Arrange: the publisher holds the fill's FETCH
+        let track = subscribed_through_the_relay(FIRST_GROUP_ONLY).await;
+        let SessionEvent::Fetch(_fetch) = next_event(&track.publisher).await else {
+            panic!("expected FETCH");
+        };
+
+        // Act
+        let _group = start_group_1(&track).await;
+        let cancelled_by_the_end_group =
+            tokio::time::timeout(Duration::from_secs(1), fetch_cancelled(&track.publisher)).await;
+        drop(track.viewer);
+        drop(track._peer);
+
+        // Assert: draft-23 §3.4.1 resets fills only of a cancelled subscription
+        assert!(cancelled_by_the_end_group.is_err());
+        within(fetch_cancelled(&track.publisher)).await;
+    }
+
+    #[tokio::test]
+    async fn a_fill_whose_publisher_leaves_is_reset() {
+        // Arrange: the publisher holds the fill's FETCH
+        let mut track = subscribed_through_the_relay(FILL_CURRENT_GROUP).await;
+        let SessionEvent::Fetch(_fetch) = next_event(&track.publisher).await else {
+            panic!("expected FETCH");
+        };
+
+        // Act
+        track.publisher.close().await;
+        let mut fill = track._peer.accept_data_stream().await;
+
+        // Assert
+        assert_eq!(fill.read_to_end().await, Err(INTERNAL_ERROR));
+        assert_eq!(stream_count(&mut track.viewer).await, 1);
     }
 }
