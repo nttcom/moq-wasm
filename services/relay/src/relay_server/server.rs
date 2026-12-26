@@ -59,6 +59,9 @@ pub(crate) struct RelayServerDeps {
     pub(crate) rendezvous_timeout: Duration,
 }
 
+/// The MAX_FILTER_RANGES (draft-23 §9.1.6) the relay declares to its clients.
+const CLIENT_MAX_FILTER_RANGES: u64 = 64;
+
 pub struct RelayServer {
     ctx: RelayContext,
     authenticator: Arc<SessionAuthenticator>,
@@ -218,7 +221,12 @@ impl RelayServer {
             keep_alive_interval_sec: 15,
             versions: self.versions.clone(),
             max_concurrent_bidi_streams,
-            max_filter_ranges: 0,
+            // The relay filters what it sends its clients and never what
+            // another relay asks of it: the cache there serves every viewer.
+            max_filter_ranges: match accepted_peer {
+                SessionPeer::Client => CLIENT_MAX_FILTER_RANGES,
+                SessionPeer::Relay => 0,
+            },
         };
 
         SessionHandler::run::<T>(

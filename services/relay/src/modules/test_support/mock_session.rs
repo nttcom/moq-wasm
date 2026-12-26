@@ -1171,6 +1171,10 @@ impl Default for MockSubscribeHandler {
 
 #[async_trait::async_trait]
 impl SubscribeHandler for MockSubscribeHandler {
+    fn range_filters(&self) -> moqt::subscribe::RangeFilters {
+        Default::default()
+    }
+
     fn trace_context(&self) -> Option<&moqt::TraceContext> {
         self.trace_context.as_ref()
     }
@@ -1318,6 +1322,10 @@ impl Default for MockFetchHandler {
 
 #[async_trait::async_trait]
 impl FetchHandler for MockFetchHandler {
+    fn range_filters(&self) -> moqt::subscribe::RangeFilters {
+        Default::default()
+    }
+
     fn trace_context(&self) -> Option<&moqt::TraceContext> {
         None
     }
@@ -1390,7 +1398,11 @@ pub(crate) struct MockSubscribeUpdateHandler {
     forward: bool,
     filter: Option<FilterType>,
     draft: UpdateDraft,
+    pub(crate) range_filter_update: moqt::subscribe::RangeFilterUpdate,
     pub(crate) answers: Arc<Mutex<Vec<Option<moqt::object::Location>>>>,
+    /// Runs as the update is answered, between the read of the Largest Object
+    /// and the application of the update.
+    pub(crate) on_answer: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 #[derive(Clone, Copy)]
@@ -1414,8 +1426,10 @@ impl MockSubscribeUpdateHandler {
             subscriber_priority: 128,
             forward,
             filter,
+            range_filter_update: Default::default(),
             draft,
             answers: Arc::default(),
+            on_answer: Mutex::new(None),
         }
     }
 
@@ -1428,6 +1442,10 @@ impl MockSubscribeUpdateHandler {
 }
 
 impl SubscribeUpdateHandler for MockSubscribeUpdateHandler {
+    fn range_filter_update(&self) -> &moqt::subscribe::RangeFilterUpdate {
+        &self.range_filter_update
+    }
+
     fn request_id(&self) -> u64 {
         0
     }
@@ -1458,6 +1476,9 @@ impl SubscribeUpdateHandler for MockSubscribeUpdateHandler {
 
     fn ok(&self, largest: Option<moqt::object::Location>) -> moqt::subscribe::UpdateAnswer {
         self.answers.lock().unwrap().push(largest);
+        if let Some(on_answer) = self.on_answer.lock().unwrap().take() {
+            on_answer();
+        }
         match self.draft {
             UpdateDraft::Draft14 => moqt::subscribe::UpdateAnswer::Accepted {
                 largest_told: false,
@@ -1668,6 +1689,7 @@ pub(crate) struct MockSubscribeNamespaceHandler {
     pub(crate) track_namespace_prefix: TrackNamespace,
     pub(crate) interest: NamespaceInterest,
     pub(crate) forward: bool,
+    pub(crate) range_filters: moqt::subscribe::RangeFilters,
     pub(crate) request_id: u64,
     pub(crate) sent: SentMessages,
     pub(crate) error_codes: Arc<Mutex<Vec<RequestErrorCode>>>,
@@ -1679,6 +1701,7 @@ impl MockSubscribeNamespaceHandler {
             track_namespace_prefix: ns(track_namespace_prefix),
             interest: NamespaceInterest::NamespacesAndTracks,
             forward: true,
+            range_filters: Default::default(),
             request_id: 0,
             sent: SentMessages::default(),
             error_codes: Arc::default(),
@@ -1692,6 +1715,10 @@ impl MockSubscribeNamespaceHandler {
 
 #[async_trait::async_trait]
 impl SubscribeNamespaceHandler for MockSubscribeNamespaceHandler {
+    fn range_filters(&self) -> moqt::subscribe::RangeFilters {
+        self.range_filters.clone()
+    }
+
     fn trace_context(&self) -> Option<&moqt::TraceContext> {
         None
     }

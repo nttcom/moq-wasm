@@ -1,6 +1,9 @@
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
-use moqt::{object::Location, subscribe::FilterType};
+use moqt::{
+    object::Location,
+    subscribe::{FilterType, RangeFilterUpdate, RangeFilters},
+};
 use tokio::sync::watch;
 
 use crate::modules::domain::object_cursor::ObjectCursor;
@@ -8,7 +11,7 @@ use crate::modules::domain::object_cursor::ObjectCursor;
 /// The part of a downstream subscription a SUBSCRIBE_UPDATE / REQUEST_UPDATE
 /// can change (draft-14 §9.10, draft-18 §10.9.1), shared by its registration
 /// and its egress runner.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DeliveryControl {
     pub(crate) subscriber_priority: u8,
     pub(crate) forward: bool,
@@ -33,6 +36,9 @@ pub(crate) struct DeliveryControl {
     /// the relay received an object it is still worth sending. `None` sends
     /// every object.
     pub(crate) delivery_timeout: Option<Duration>,
+    /// The subscription's Range Filters (draft-23 §3.3.2). A change applies to
+    /// the objects not yet sent and restarts nothing.
+    pub(crate) range_filters: Arc<RangeFilters>,
 }
 
 impl DeliveryControl {
@@ -57,7 +63,24 @@ impl DeliveryControl {
             restarts: 0,
             resumes: 0,
             delivery_timeout: None,
+            range_filters: Arc::default(),
         }
+    }
+
+    pub(crate) fn with_range_filters(self, range_filters: RangeFilters) -> Self {
+        Self {
+            range_filters: Arc::new(range_filters),
+            ..self
+        }
+    }
+
+    /// The control with the filters a REQUEST_UPDATE sets or removes; those it
+    /// does not name stay.
+    pub(crate) fn with_range_filter_update(mut self, update: &RangeFilterUpdate) -> Self {
+        if !update.is_empty() {
+            Arc::make_mut(&mut self.range_filters).apply(update.clone());
+        }
+        self
     }
 
     /// `millis` is the DELIVERY TIMEOUT value; 0 sets no timeout (draft-18 §8).
@@ -84,6 +107,7 @@ impl DeliveryControl {
             restarts: 0,
             resumes: 0,
             delivery_timeout: None,
+            range_filters: Arc::default(),
         }
     }
 
@@ -96,7 +120,7 @@ impl DeliveryControl {
     ) -> Self {
         let range = match filter {
             Some(filter) => Self::new(subscriber_priority, forward, &filter, largest),
-            None => *self,
+            None => self.clone(),
         };
         Self {
             subscriber_priority,
@@ -106,6 +130,7 @@ impl DeliveryControl {
             restarts: self.restarts,
             resumes: self.resumes,
             delivery_timeout: self.delivery_timeout,
+            range_filters: self.range_filters.clone(),
             ..range
         }
     }
@@ -204,7 +229,7 @@ mod tests {
     fn a_resume_given_up_leaves_the_delivery_paused() {
         // Arrange
         let paused = DeliveryControl::new(128, false, &FilterType::LargestObject, None);
-        let sender = watch::Sender::new(paused);
+        let sender = watch::Sender::new(paused.clone());
         let resuming = ResumingDelivery::mark(sender.clone());
         assert!(sender.borrow().resuming);
 
@@ -303,9 +328,9 @@ mod tests {
             },
             None,
         );
-        let mut paused = inside;
+        let mut paused = inside.clone();
         paused.forward = false;
-        let mut past_end = inside;
+        let mut past_end = inside.clone();
         past_end.end_group = Some(2);
 
         // Act / Assert

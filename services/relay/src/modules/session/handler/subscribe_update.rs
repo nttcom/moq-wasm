@@ -1,6 +1,6 @@
 use moqt::{
     object::Location,
-    subscribe::{FilterType, UpdateAnswer},
+    subscribe::{FilterType, RangeFilterUpdate, UpdateAnswer},
 };
 
 pub(crate) trait SubscribeUpdateHandler: 'static + Send + Sync {
@@ -11,6 +11,7 @@ pub(crate) trait SubscribeUpdateHandler: 'static + Send + Sync {
     fn filter(&self) -> Option<FilterType>;
     fn new_group_request(&self) -> Option<u64>;
     fn may_widen(&self) -> bool;
+    fn range_filter_update(&self) -> &RangeFilterUpdate;
     fn ok(&self, largest: Option<Location>) -> UpdateAnswer;
 }
 
@@ -41,6 +42,10 @@ impl SubscribeUpdateHandler for moqt::subscribe::SubscribeUpdateHandler {
 
     fn may_widen(&self) -> bool {
         self.may_widen()
+    }
+
+    fn range_filter_update(&self) -> &RangeFilterUpdate {
+        self.range_filter_update()
     }
 
     fn ok(&self, largest: Option<Location>) -> UpdateAnswer {

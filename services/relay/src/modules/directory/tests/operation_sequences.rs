@@ -509,6 +509,7 @@ impl Harness {
                     interest: INTERESTS[interest],
                     peer,
                     forward: true,
+                    range_filters: Default::default(),
                     request_id: 0,
                 };
                 if !self

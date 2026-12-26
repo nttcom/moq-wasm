@@ -1,5 +1,5 @@
 use async_trait::async_trait;
-use moqt::{RequestErrorCode, namespace::NamespaceInterest};
+use moqt::{RequestErrorCode, namespace::NamespaceInterest, subscribe::RangeFilters};
 
 use crate::logging::mark_current_span_failed;
 
@@ -10,6 +10,7 @@ pub(crate) trait SubscribeNamespaceHandler: 'static + Send + Sync {
     fn track_namespace_prefix(&self) -> &moqt::TrackNamespace;
     fn interest(&self) -> NamespaceInterest;
     fn forward(&self) -> bool;
+    fn range_filters(&self) -> RangeFilters;
     async fn ok(&self) -> Result<(), moqt::TransportSendError>;
     async fn error(
         &self,
@@ -36,6 +37,10 @@ impl SubscribeNamespaceHandler for moqt::namespace::SubscribeNamespaceHandler {
 
     fn forward(&self) -> bool {
         self.forward
+    }
+
+    fn range_filters(&self) -> RangeFilters {
+        self.range_filters.clone()
     }
 
     async fn ok(&self) -> Result<(), moqt::TransportSendError> {

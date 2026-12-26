@@ -473,6 +473,8 @@ impl FetchSender for MockFetchSender {
         self.record(FetchSent::Object(object))
     }
 
+    async fn omit(&self) {}
+
     async fn report_unknown_range(
         &self,
         last: moqt::object::Location,

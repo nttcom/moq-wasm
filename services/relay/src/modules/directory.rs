@@ -10,7 +10,7 @@ use std::{
 };
 
 use dashmap::{DashMap, Entry, OccupiedEntry, mapref::one::RefMut};
-use moqt::{namespace::NamespaceInterest, object::Location};
+use moqt::{namespace::NamespaceInterest, object::Location, subscribe::RangeFilters};
 
 #[cfg(test)]
 use crate::modules::test_support::{steps::Steps, track_steps::TrackStep};
@@ -19,7 +19,7 @@ use crate::modules::{
     directory::{
         publisher_search::{Attempt, AttemptId, CreationFailure, CreationState, Decision},
         track::{
-            Consumer, DownstreamSubscription, Producer, PublishWaitId,
+            Consumer, DeliveryUpdate, DownstreamSubscription, Producer, PublishWaitId,
             ReleasedUpstreamSubscription, RemovedDownstreamSubscription,
             RemovedSessionSubscriptions, ResumeWait, SubscriptionInitiator, Track, TrackState,
             apply_delivery,
@@ -430,6 +430,14 @@ impl InMemoryLocalPubSubDirectory {
             && subscription.interest.includes_tracks()
             && (subscription.interest == NamespaceInterest::NamespacesAndTracks
                 || !self.publishes_track(session_id, track_key))
+            && self.passes_track_filters(&subscription.range_filters, track_key)
+    }
+
+    fn passes_track_filters(&self, filters: &RangeFilters, track_key: &TrackKey) -> bool {
+        filters.is_empty()
+            || self
+                .track_state(track_key)
+                .is_some_and(|track| filters.matches_track(&track.track_properties()))
     }
 
     fn publishes_track(&self, session_id: SessionId, track_key: &TrackKey) -> bool {
@@ -1172,26 +1180,26 @@ impl InMemoryLocalPubSubDirectory {
             let ending = self
                 .ending_subscriptions
                 .get(&(downstream_session_id, downstream_subscribe_id))?;
-            let control = *ending.resuming_delivery.as_ref()?.borrow();
+            let control = ending.resuming_delivery.as_ref()?.borrow().clone();
             Some((ending.joinable().subscription.clone(), control))
         })
     }
 
-    /// Applies an update to what `updatable_subscription` names; `false` when
-    /// there is none.
+    /// Runs `decide` on the `DeliveryControl` of what `updatable_subscription`
+    /// names and applies what it returns; the egress cannot read the control
+    /// meanwhile. `false` when there is none, and `decide` did not run.
     pub(crate) fn update_downstream_delivery(
         &self,
         downstream_session_id: SessionId,
         downstream_subscribe_id: u64,
-        requested: DeliveryControl,
-        told_largest: Option<Option<Location>>,
+        decide: impl FnOnce(&DeliveryControl) -> Option<DeliveryUpdate>,
     ) -> bool {
         let key = (downstream_session_id, downstream_subscribe_id);
         if let Some(track_key) = self.consumer_tracks.get(&key).map(|entry| entry.clone())
             && let Some(mut track) = self.upstream_tracks.get_mut(&track_key)
             && let Some(consumer) = track.consumers.get_mut(&key)
         {
-            consumer.update_delivery(requested, told_largest);
+            consumer.update_delivery(decide);
             track.report_upstream_forward(&track_key);
             return true;
         }
@@ -1202,12 +1210,7 @@ impl InMemoryLocalPubSubDirectory {
             return false;
         };
         let mut joinable = ending.joinable();
-        apply_delivery(
-            delivery_control_sender,
-            &mut joinable.subscription,
-            requested,
-            told_largest,
-        );
+        apply_delivery(delivery_control_sender, &mut joinable.subscription, decide);
         joinable.forward = delivery_control_sender.borrow().forward;
         true
     }
@@ -1722,7 +1725,12 @@ mod tests {
         .unwrap();
 
         // Act
-        let registered = table.update_downstream_delivery(2, 100, delivery_control(false), None);
+        let registered = table.update_downstream_delivery(2, 100, |_| {
+            Some(DeliveryUpdate {
+                requested: delivery_control(false),
+                told_largest: None,
+            })
+        });
 
         // Assert
         assert!(registered);
@@ -1752,8 +1760,12 @@ mod tests {
         let requested = control.requested(128, true, None, Some(location(4, 2)));
 
         // Act
-        let applied =
-            table.update_downstream_delivery(2, 100, requested, Some(Some(location(4, 2))));
+        let applied = table.update_downstream_delivery(2, 100, |_| {
+            Some(DeliveryUpdate {
+                requested,
+                told_largest: Some(Some(location(4, 2))),
+            })
+        });
 
         // Assert: a Joining FETCH finds what the update changed
         assert!(applied);
@@ -1854,7 +1866,7 @@ mod tests {
         );
 
         // Act
-        let registered = table.update_downstream_delivery(2, 101, delivery_control(false), None);
+        let registered = table.update_downstream_delivery(2, 101, |_| None);
 
         // Assert
         assert!(!registered);
