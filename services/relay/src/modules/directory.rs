@@ -25,7 +25,7 @@ use crate::modules::{
         },
     },
     domain::{
-        delivery_control::DeliveryControl,
+        delivery_control::{DeliveryControl, ResumingDelivery},
         delivery_stats::DeliveryCounters,
         ending_subscription::{EndingSubscriptionGuard, JoinableSubscription},
         publish_done_reason::PublishDoneReason,
@@ -1182,6 +1182,19 @@ impl InMemoryLocalPubSubDirectory {
         consumer.update_delivery(decide);
         track.report_upstream_forward(&track_key);
         true
+    }
+
+    /// `None` when there is no such downstream subscription.
+    pub(crate) fn mark_resuming_delivery(
+        &self,
+        downstream_session_id: SessionId,
+        downstream_subscribe_id: u64,
+    ) -> Option<ResumingDelivery> {
+        self.with_consumer(
+            downstream_session_id,
+            downstream_subscribe_id,
+            Consumer::mark_resuming,
+        )
     }
 
     pub(crate) fn remove_downstream_subscription(

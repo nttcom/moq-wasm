@@ -81,7 +81,7 @@ fn removing_the_object_filter() -> MockSubscribeUpdateHandler {
 }
 
 struct Subscribed {
-    table: InMemoryLocalPubSubDirectory,
+    table: Arc<InMemoryLocalPubSubDirectory>,
     cache_store: TrackCacheStore,
     harness: RelayHarness,
     signals: DownstreamRunnerSignals,
@@ -103,7 +103,7 @@ impl Subscribed {
         )
         .unwrap();
         Self {
-            table,
+            table: Arc::new(table),
             cache_store,
             harness,
             signals,
@@ -144,11 +144,12 @@ async fn an_object_arriving_as_an_update_loosens_the_filters_is_delivered() {
     }));
 
     // Act
-    let verdict = SubscribeUpdate.handle(SESSION, &table, &cache_store, &handler);
+    let verdict =
+        SubscribeUpdate.handle(SESSION, SessionPeer::Client, &table, &cache_store, &handler);
     open.finish();
 
     // Assert: the fill ends at object 0, so both follow live
-    assert!(matches!(verdict, UpdateVerdict::Fill(..)), "{verdict:?}");
+    assert!(matches!(verdict, UpdateVerdict::Fill(..)));
     assert_eq!(*handler.answers.lock().unwrap(), vec![Some(location(0, 0))]);
     let (objects, end) = receive_objects_until_end(&mut egress).await;
     assert_eq!(downstream_object_ids(&objects), vec![1, 5]);
@@ -192,7 +193,7 @@ async fn an_object_past_the_old_end_group_arriving_as_an_update_widens_it_is_del
     }));
 
     // Act
-    SubscribeUpdate.handle(SESSION, &table, &cache_store, &handler);
+    SubscribeUpdate.handle(SESSION, SessionPeer::Client, &table, &cache_store, &handler);
 
     // Assert: both groups are sent. Their two streams interleave in the mock's
     // one channel, and group 0's is reprioritised as group 1 starts.
@@ -240,7 +241,7 @@ async fn an_object_the_fill_covers_is_not_sent_live_as_well() {
     let handler = removing_the_object_filter();
 
     // Act
-    SubscribeUpdate.handle(SESSION, &table, &cache_store, &handler);
+    SubscribeUpdate.handle(SESSION, SessionPeer::Client, &table, &cache_store, &handler);
     let mut egress = harness.start_registered_egress(signals).await;
     let _ = open.insert(stream_object(0, 2));
     open.finish();
@@ -310,7 +311,7 @@ async fn an_object_after_the_largest_object_is_delivered_once_the_start_moves_ba
     );
 
     // Act
-    SubscribeUpdate.handle(SESSION, &table, &cache_store, &handler);
+    SubscribeUpdate.handle(SESSION, SessionPeer::Client, &table, &cache_store, &handler);
     for object_id in [2, 3] {
         let _ = open.insert(stream_object(0, object_id));
     }

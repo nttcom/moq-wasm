@@ -628,4 +628,61 @@ mod tests {
         // Assert
         assert_eq!(stream_count(&mut subscription).await, 1);
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_update_fill_resuming_a_paused_track_holds_what_was_published_while_paused() {
+        // Arrange: PAUSED = 1, then a group the relay asks nobody for
+        let relay = spawn_relay_offering(
+            app_token(Some(""), Some("")),
+            Arc::new(NoopRelayRouteRegistry),
+            &[Version::Draft23],
+        );
+        let session = connect_draft23_client(&relay).await;
+        let mut publisher = TrackPublisher::on_demand_holding(session, &["older", "current"]).await;
+        wait_until(|| {
+            relay
+                .server
+                .directory()
+                .track_state(&TrackKey::new(ns(NAMESPACE), TRACK))
+                .is_some()
+        })
+        .await
+        .expect("the PUBLISH");
+        let peer = RawPeer::connect(relay.port, Version::Draft23, Some("jwt")).await;
+        let mut subscription = subscribe(&peer, &[1, 0x11, 1]).await;
+        let (namespace, track) = (ns(NAMESPACE), TrackName::from(TRACK));
+        publisher
+            .origin
+            .write_group(&namespace, &track, Bytes::from_static(b"missed"))
+            .await
+            .unwrap();
+
+        // Act: PAUSED = 0, with a fill of the current group
+        subscription
+            .send(REQUEST_UPDATE, &[2, 2, 0x11, 0, 0x12, 1, 0x21, 0x01, 1])
+            .await;
+        let (response, _) = subscription.response().await;
+        publisher.demand(true).await;
+        publisher
+            .origin
+            .write_group(&namespace, &track, Bytes::from_static(b"live"))
+            .await
+            .unwrap();
+        let mut received = Vec::new();
+        for _ in 0..2 {
+            let mut stream = peer.accept_data_stream().await;
+            stream.header().await;
+            received.extend(stream.read_to_end().await.unwrap());
+        }
+
+        // Assert
+        assert_eq!(response, REQUEST_OK);
+        for payload in [&b"missed"[..], b"live"] {
+            let copies = received
+                .windows(payload.len())
+                .filter(|window| window == &payload)
+                .count();
+            assert_eq!(copies, 1, "{received:?}");
+        }
+    }
 }

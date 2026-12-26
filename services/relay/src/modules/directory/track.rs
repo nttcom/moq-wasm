@@ -16,7 +16,7 @@ use crate::modules::{
         AttemptId, CreationFailure, CreationState, Decision, PublisherSearch, Waiters,
     },
     domain::{
-        delivery_control::DeliveryControl,
+        delivery_control::{DeliveryControl, ResumingDelivery},
         delivery_stats::{DeliveryCounters, DeliveryStats},
         ending_subscription::EndingSubscriptionGuard,
         new_group_request_gate::NewGroupRequestGate,
@@ -211,6 +211,10 @@ impl Consumer {
         if let Some(largest_location) = joining_location {
             self.subscription.joining_location = largest_location;
         }
+    }
+
+    pub(crate) fn mark_resuming(&self) -> ResumingDelivery {
+        ResumingDelivery::mark(self.delivery_control_sender.clone())
     }
 
     pub(crate) fn delivery_counters(&self) -> DeliveryCounters {
