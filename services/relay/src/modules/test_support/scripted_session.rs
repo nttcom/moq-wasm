@@ -359,8 +359,7 @@ impl ScriptedPeer {
         self.state.told.lock().unwrap().clone()
     }
 
-    /// With `false`, the peer understands no track's properties and a
-    /// SUBSCRIBE_OK to it cannot be sent.
+    /// With `false`, a SUBSCRIBE_OK to the peer cannot be sent.
     pub(crate) fn take_subscriptions(&self, takes: bool) {
         self.state
             .takes_subscriptions
@@ -377,20 +376,20 @@ impl ScriptedPeer {
         self.next_request_id.fetch_add(2, Ordering::Relaxed)
     }
 
-    pub(crate) fn publish_namespace(&self, track_namespace: &str) {
+    pub(crate) fn publish_namespace(&self, track_namespace: &str) -> u64 {
+        let request_id = self.request_id();
         self.send(MoqtSessionEvent::PublishNamespace(Box::new(
             ScriptedPublishNamespace {
                 state: self.state.clone(),
-                request_id: self.request_id(),
+                request_id,
                 track_namespace: ns(track_namespace),
             },
         )));
+        request_id
     }
 
-    /// Withdraws the PUBLISH_NAMESPACE `request_id`, as a draft-18 peer does.
-    /// `None` withdraws the namespace, as a draft-14 peer does: its
-    /// PUBLISH_NAMESPACE_DONE names no request.
-    pub(crate) fn publish_namespace_done(&self, track_namespace: &str, request_id: Option<u64>) {
+    /// Withdraws the PUBLISH_NAMESPACE `request_id`.
+    pub(crate) fn publish_namespace_done(&self, track_namespace: &str, request_id: u64) {
         self.send(MoqtSessionEvent::PublishNamespaceDone(
             PublishNamespaceDoneHandler {
                 track_namespace: ns(track_namespace),
@@ -417,6 +416,7 @@ impl ScriptedPeer {
     }
 
     pub(crate) fn unsubscribe_namespace(&self, prefix: &str, interest: NamespaceInterest) {
+        // A prefix never subscribed to names a Request ID nothing holds.
         let request_id = self.state.namespace_subscription_id(&ns(prefix), interest);
         if let Some(request_id) = request_id {
             self.state
@@ -426,7 +426,7 @@ impl ScriptedPeer {
             UnsubscribeNamespaceHandler {
                 track_namespace_prefix: ns(prefix),
                 interest,
-                request_id,
+                request_id: request_id.unwrap_or(u64::MAX),
             },
         ));
     }
@@ -766,10 +766,6 @@ impl Publisher for Arc<PeerState> {
         Ok(())
     }
 
-    fn mixes_forwarding_preferences(&self) -> bool {
-        true
-    }
-
     fn new_stream_factory(
         &self,
         downstream_subscription: &DownstreamSubscription,
@@ -930,10 +926,6 @@ struct NoData;
 impl DataReceiver for NoData {
     async fn next(&mut self) -> Result<Option<UpstreamData>, moqt::object::MalformedTrackError> {
         std::future::pending().await
-    }
-
-    fn compares_duplicate_status(&self) -> bool {
-        true
     }
 }
 
@@ -1178,10 +1170,6 @@ impl SubscribeHandler for ScriptedSubscribe {
         self.request_id
     }
 
-    fn understands(&self, _track_properties: &TrackProperties) -> bool {
-        self.state.takes_subscriptions.load(Ordering::Relaxed)
-    }
-
     async fn ok_with_track_alias(
         &self,
         _track_alias: u64,
@@ -1272,18 +1260,9 @@ impl FetchHandler for ScriptedFetch {
         None
     }
 
-    fn marks_unknown_ranges(&self) -> bool {
-        true
-    }
-
     fn version(&self) -> moqt::Version {
         moqt::Version::Draft18
     }
-
-    fn understands(&self, _track_properties: &TrackProperties) -> bool {
-        true
-    }
-
     fn check_joining(&self, _subscription: JoinedSubscription) -> Result<(), JoiningFetchRefusal> {
         Ok(())
     }
@@ -1340,7 +1319,6 @@ impl crate::modules::session::handler::track_status::TrackStatusHandler for Scri
 
     async fn ok(
         &self,
-        _expires: u64,
         _content_exists: ContentExists,
         _track_properties: TrackProperties,
     ) -> Result<(), moqt::TransportSendError> {

@@ -7,7 +7,7 @@ use crate::modules::{
         disk_cache::{DiskCache, DiskSink},
         track_cache::TrackCache,
     },
-    domain::{session_id::SessionId, track_key::TrackKey},
+    domain::track_key::TrackKey,
 };
 
 pub(crate) struct TrackCacheStore {
@@ -59,12 +59,6 @@ impl TrackCacheStore {
                 })
             })
             .clone()
-    }
-
-    pub(crate) fn forget_downstream_session(&self, session_id: SessionId) {
-        for cache in self.caches.iter() {
-            cache.forget_downstream_session(session_id);
-        }
     }
 
     pub(crate) fn publisher_left(&self, track_key: &TrackKey) {
@@ -161,7 +155,6 @@ mod tests {
             cached_object::{CacheStamp, RETENTION_LIMIT},
             track_cache::{CacheOccupancy, FetchContext, FetchRangeResolution, location},
         },
-        domain::single_preference::SinglePreference,
         test_support::relay_harness::fixtures::cached_object::{
             insert_closed_group, status_object, stream_object_with_payload,
         },
@@ -169,28 +162,6 @@ mod tests {
     use bytes::Bytes;
     use moqt::object::ObjectStatus;
     use std::time::Duration;
-
-    #[test]
-    fn an_ended_session_leaves_no_single_preference_behind() {
-        // Arrange
-        let store = TrackCacheStore::new();
-        let cache = store.get_or_create(&TrackKey::new(ns("ns"), "track"));
-        cache.fix_single_preference(2, SinglePreference::Datagrams);
-        cache.fix_single_preference(3, SinglePreference::Datagrams);
-
-        // Act
-        store.forget_downstream_session(2);
-
-        // Assert: session 2's preference is gone; session 3 keeps its own
-        assert_eq!(
-            cache.fix_single_preference(2, SinglePreference::Subgroups),
-            SinglePreference::Subgroups
-        );
-        assert_eq!(
-            cache.fix_single_preference(3, SinglePreference::Subgroups),
-            SinglePreference::Datagrams
-        );
-    }
 
     #[tokio::test(start_paused = true)]
     async fn evict_removes_unreferenced_track() {
@@ -294,7 +265,6 @@ mod tests {
         let stamp = CacheStamp {
             max_cache_duration: Some(RETENTION_LIMIT),
             persist: false,
-            status_may_change: false,
         };
         let store = TrackCacheStore::with_disk(None, 10);
         let cache = store.get_or_create(&TrackKey::new(ns("ns"), "track"));

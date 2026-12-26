@@ -119,8 +119,8 @@ impl Routes {
         }
     }
 
-    /// Draft-14 UNSUBSCRIBE_NAMESPACE names only the prefix, so one sent after a
-    /// new SUBSCRIBE_NAMESPACE of the same prefix would end the new one.
+    /// `unsubscribe_namespace` names only the prefix, so one run after a new
+    /// SUBSCRIBE_NAMESPACE of the same prefix would end the new one.
     pub(super) fn unsubscribing(self: &Arc<Self>, prefix: TrackNamespace) -> Unsubscribing {
         self.unsubscribing
             .send_modify(|prefixes| prefixes.push(prefix.clone()));

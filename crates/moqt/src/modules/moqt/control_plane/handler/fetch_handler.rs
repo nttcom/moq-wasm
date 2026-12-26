@@ -5,7 +5,7 @@ use std::{sync::Arc, time::Duration};
 use thiserror::Error;
 
 use crate::{
-    Redirect, TrackProperties,
+    Redirect, TrackProperties, Version,
     modules::{
         moqt::{
             control_plane::{
@@ -23,7 +23,6 @@ use crate::{
                 fetch_range::JoiningStart,
                 session_context::SessionContext,
             },
-            version::Version,
         },
         transport::transport_send_stream::TransportSendError,
     },
@@ -39,10 +38,6 @@ pub struct JoinedSubscription {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[non_exhaustive]
 pub enum JoiningFetchRefusal {
-    /// draft-14 §9.16.2: the publisher closes the session with
-    /// PROTOCOL_VIOLATION.
-    #[error("the joined subscription does not use the Largest Object filter")]
-    NotLargestObjectFilter,
     /// draft-18 §10.12.2: the publisher answers REQUEST_ERROR INVALID_RANGE.
     #[error("the joined subscription has Forward State 0")]
     NotForwarding,
@@ -88,7 +83,7 @@ impl FetchHandler {
 
     /// draft-18 §10.2.5 FILL_TIMEOUT: how long a relay may wait for objects
     /// it must fetch upstream before reporting them unknown; `ZERO` forbids
-    /// waiting. Always `None` on draft-14.
+    /// waiting.
     pub fn fill_timeout(&self) -> Option<Duration> {
         self.fetch.fill_timeout.map(Duration::from_millis)
     }
@@ -97,55 +92,21 @@ impl FetchHandler {
     pub fn version(&self) -> Version {
         self.guard.connection().control.version()
     }
-
-    /// Whether the response can mark a range of objects unknown and go on
-    /// (draft-18 §11.4.4.2 End of Unknown Range), where
-    /// `can_mark_unknown_range` allows. Where it cannot,
-    /// `FetchDataSender::report_gap` resets the response instead.
-    pub fn marks_unknown_ranges(&self) -> bool {
-        match self.guard.connection().control.version() {
-            Version::Draft14 => false,
-            Version::Draft18 | Version::Draft23 => true,
-        }
-    }
-
-    /// Whether the fetcher's draft can be sent a track with
-    /// `track_properties`; `ok` refuses the FETCH when it cannot (draft-18
-    /// §2.5.1).
-    pub fn understands(&self, track_properties: &TrackProperties) -> bool {
-        self.guard
-            .connection()
-            .control
-            .version()
-            .understands(track_properties)
-    }
-
     /// Whether this Joining FETCH may join `subscription` under the session's
-    /// draft (draft-14 §9.16.2, draft-18 §10.12.2); each refusal names the
-    /// answer its draft requires. Not meaningful for a Standalone FETCH.
+    /// draft (draft-18 §10.12.2); the refusal names the answer the
+    /// draft requires. Not meaningful for a Standalone FETCH.
     pub fn check_joining(
         &self,
         subscription: JoinedSubscription,
     ) -> Result<(), JoiningFetchRefusal> {
-        match self.guard.connection().control.version() {
-            Version::Draft14 if subscription.filter_type != FilterType::LargestObject => {
-                Err(JoiningFetchRefusal::NotLargestObjectFilter)
-            }
-            Version::Draft18 | Version::Draft23 if !subscription.forward => {
-                Err(JoiningFetchRefusal::NotForwarding)
-            }
-            Version::Draft14 | Version::Draft18 | Version::Draft23 => Ok(()),
+        if !subscription.forward {
+            return Err(JoiningFetchRefusal::NotForwarding);
         }
+        Ok(())
     }
 
-    /// Fails when FETCH_OK cannot be sent, or when `track_properties` hold a
-    /// Mandatory Track Property the peer's draft does not understand: the
-    /// FETCH is then refused with UNSUPPORTED_EXTENSION, NOT_SUPPORTED on
-    /// draft-14 (draft-18 §2.5.1).
+    /// Fails when FETCH_OK cannot be sent.
     pub async fn ok(&self, end_of_track: bool, end_location: Location) -> anyhow::Result<()> {
-        self.guard
-            .refuse_unless_understood(&self.track_properties)
-            .await?;
         let fetch_ok = FetchOk {
             request_id: self.guard.request_id(),
             group_order: self.group_order.delivered(),
@@ -173,8 +134,7 @@ impl FetchHandler {
     }
 
     /// Rejects the FETCH with REDIRECT (draft-18 §10.6.1), sending the
-    /// requester to `redirect`; draft-14 has no REDIRECT and gets
-    /// INTERNAL_ERROR. Answers at most once like `error`. A `redirect` this
+    /// requester to `redirect`. Answers at most once like `error`. A `redirect` this
     /// side may not send (see [`Redirect`]) or too long to encode is answered
     /// with INTERNAL_ERROR instead, returning `TransportSendError::Unencodable`.
     pub async fn redirect(
@@ -191,7 +151,7 @@ impl FetchHandler {
 
     /// The SUBSCRIBE a Joining Fetch joins, by the request id
     /// `SubscribeHandler::request_id` gave it, with the fetch's Joining Start
-    /// (draft-14 §9.16.2); `None` for a Standalone Fetch.
+    /// (draft-18 §10.12.2); `None` for a Standalone Fetch.
     pub fn joining(&self) -> Option<(u64, JoiningStart)> {
         let (joining_request_id, joining_start) = match &self.fetch.fetch_params {
             FetchParams::Standalone { .. } => return None,
@@ -226,9 +186,8 @@ mod tests {
         fetch::{FetchOption, JoiningStart},
         modules::moqt::version::Version,
         modules::test_support::{
-            DRAFTS, connect_sessions, connected_sessions, mandatory_track_properties, next_event,
-            spawn_connected_draft18_sessions, spawn_connected_native_sessions, spawn_native_server,
-            within,
+            DRAFTS, connect_sessions, connected_sessions, next_event,
+            spawn_connected_draft18_sessions, spawn_native_server, within,
         },
         object::{ContentExists, GroupOrder, Location},
         subscribe::{FilterType, SubscribeOption},
@@ -304,103 +263,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_draft14_fetch_ok_with_a_mandatory_track_property_is_sent_as_a_refusal() {
+    async fn a_fetch_option_fill_timeout_is_sent() {
         // Arrange
-        let (client, server) = spawn_connected_native_sessions("fetch-handler-mandatory").await;
-        let mut subscriber = client.subscriber();
-        let request = tokio::spawn(async move {
-            subscriber
-                .fetch(
-                    TrackNamespace::from(["ns"]),
-                    TrackName::from("track"),
-                    START,
-                    END,
-                    FetchOption::default(),
-                )
-                .await
-        });
-        let SessionEvent::Fetch(mut handler) = next_event(&server).await else {
-            panic!("expected FETCH from the client");
-        };
-        handler.track_properties = mandatory_track_properties();
-
-        // Act
-        let answered = handler.ok(false, END).await;
-
-        // Assert: draft-18 §2.5.1; draft-14 refuses with NOT_SUPPORTED
-        assert!(answered.is_err());
-        assert!(matches!(
-            request.await.unwrap(),
-            Err(RequestFailure::Rejected {
-                code: RequestErrorCode::NotSupported,
-                ..
-            })
-        ));
-    }
-
-    #[tokio::test]
-    async fn a_draft14_fetch_has_no_fill_timeout() {
-        // Arrange
-        let (client, server) = spawn_connected_native_sessions("fetch-handler-fill-14").await;
-
-        // Act
-        let handler = received_fetch(&client, &server).await;
-
-        // Assert: draft-14 §9.16 defines no FILL_TIMEOUT
-        assert_eq!(handler.fill_timeout(), None);
-    }
-
-    #[tokio::test]
-    async fn a_fetch_option_fill_timeout_is_sent_on_draft18_only() {
+        let (client, server) = spawn_connected_draft18_sessions("fetch-option-fill", "moqt").await;
         let fill_timeout = Duration::from_millis(1500);
-        for (version, (client, server), expected) in [
-            (
-                Version::Draft14,
-                spawn_connected_native_sessions("fetch-option-fill-14").await,
-                None,
-            ),
-            (
-                Version::Draft18,
-                spawn_connected_draft18_sessions("fetch-option-fill-18", "moqt").await,
-                Some(fill_timeout),
-            ),
-        ] {
-            // Act
-            let handler = received_fetch_with(
-                &client,
-                &server,
-                FetchOption {
-                    fill_timeout: Some(fill_timeout),
-                    ..FetchOption::default()
-                },
-            )
-            .await;
 
-            // Assert: draft-18 §10.2.5 FILL_TIMEOUT; draft-14 §9.16 has none
-            assert_eq!(handler.fill_timeout(), expected, "{version:?}");
-        }
-    }
+        // Act
+        let handler = received_fetch_with(
+            &client,
+            &server,
+            FetchOption {
+                fill_timeout: Some(fill_timeout),
+                ..FetchOption::default()
+            },
+        )
+        .await;
 
-    #[tokio::test]
-    async fn only_a_draft18_fetch_response_can_mark_objects_unknown() {
-        for (version, (client, server), expected) in [
-            (
-                Version::Draft14,
-                spawn_connected_native_sessions("fetch-marks-unknown-14").await,
-                false,
-            ),
-            (
-                Version::Draft18,
-                spawn_connected_draft18_sessions("fetch-marks-unknown-18", "moqt").await,
-                true,
-            ),
-        ] {
-            // Act
-            let handler = received_fetch(&client, &server).await;
-
-            // Assert: draft-18 §11.4.4.2 End of Unknown Range; draft-14 §10.4.4 has no such marker
-            assert_eq!(handler.marks_unknown_ranges(), expected, "{version:?}");
-        }
+        // Assert: draft-18 §10.2.5 FILL_TIMEOUT
+        assert_eq!(handler.fill_timeout(), Some(fill_timeout));
     }
 
     #[tokio::test]
@@ -442,16 +322,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_fetch_refused_with_malformed_track_fails_as_malformed_track() {
-        for (version, (client, server)) in [
-            (
-                Version::Draft14,
-                spawn_connected_native_sessions("fetch-malformed-track-14").await,
-            ),
-            (
-                Version::Draft18,
-                spawn_connected_draft18_sessions("fetch-malformed-track-18", "moqt").await,
-            ),
-        ] {
+        for (version, name) in DRAFTS
+            .into_iter()
+            .zip(["fetch-malformed-18", "fetch-malformed-23"])
+        {
+            let (client, server) = connected_sessions(name, version).await;
             // Arrange
             let mut subscriber = client.subscriber();
             let request = tokio::spawn(async move {
@@ -475,7 +350,7 @@ mod tests {
                 .await
                 .unwrap();
 
-            // Assert: draft-14 §9.18 FETCH_ERROR 0x9, draft-18 §10.6 0x12
+            // Assert: draft-18 §10.6 MALFORMED_TRACK (0x12)
             let result = request.await.unwrap();
             assert!(
                 matches!(
@@ -488,30 +363,6 @@ mod tests {
                 "{version:?}: {result:?}"
             );
         }
-    }
-
-    #[tokio::test]
-    async fn a_draft14_joining_fetch_joins_only_a_largest_object_subscription() {
-        // Arrange
-        let (client, server) = spawn_connected_native_sessions("fetch-handler-join-14").await;
-        let handler = received_fetch(&client, &server).await;
-
-        // Act
-        let next_group_start = handler.check_joining(JoinedSubscription {
-            filter_type: FilterType::NextGroupStart,
-            forward: true,
-        });
-        let not_forwarding = handler.check_joining(JoinedSubscription {
-            filter_type: FilterType::LargestObject,
-            forward: false,
-        });
-
-        // Assert: draft-14 §9.16.2 sets no Forward State condition
-        assert_eq!(
-            next_group_start,
-            Err(JoiningFetchRefusal::NotLargestObjectFilter)
-        );
-        assert_eq!(not_forwarding, Ok(()));
     }
 
     #[tokio::test]

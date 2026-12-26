@@ -55,8 +55,8 @@
 //   `receiver_map` insert). `RequestCancel` dropped in `AwaitingResponse`
 //   or `Delivered` runs `end_outgoing`: takes the entry and resets the
 //   stream, notifying `reader_stop`. With
-//   CLEAN_ABANDONED_ALIAS it also does what draft-14's `handle_late_response`
-//   does: `cancel_unclaimed_track_alias` and `cancel_subscription`
+//   CLEAN_ABANDONED_ALIAS it also runs `cancel_unclaimed_track_alias` and
+//   `cancel_subscription`
 //   (`abandon_track_alias`, for a SUBSCRIBE_OK `Delivered` or left in the
 //   oneshot when `PendingResponse` is dropped).
 // - `callerInstall` / `callerAccept`: `register_data_receiver`

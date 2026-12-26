@@ -57,8 +57,8 @@ use object_cache::{CachedObject, FetchRange, ObjectCache};
 use object_numbering::ObjectNumbering;
 use outlet_send_task::{OutletSendTask, Payload};
 
-/// An OriginalPublisher never ends a subscription on a timer (draft-ietf-moq-transport-14
-/// §9.8). Relays forward this value, and some subscribers (moq-ffi before
+/// An OriginalPublisher never ends a subscription on a timer (draft-ietf-moq-transport-18
+/// §10.2.10). Relays forward this value, and some subscribers (moq-ffi before
 /// 0.4.5) reject a non-zero one.
 const SUBSCRIBE_NEVER_EXPIRES: u64 = 0;
 
@@ -88,14 +88,14 @@ pub enum WriteOutcome {
     Sent(Placement),
     /// Peer stopped the subgroup stream and no other session sent the object; cached, resumes next group.
     Stopped(Placement),
-    /// Dropped (no open group for `Within`), cached only (no writer, every writer starts after the object, or all wait for the next group after a stopped stream), or for datagram tracks, larger than every session's max datagram size (draft-14 §10.3).
+    /// Dropped (no open group for `Within`), cached only (no writer, every writer starts after the object, or all wait for the next group after a stopped stream), or for datagram tracks, larger than every session's max datagram size (draft-18 §11.3).
     NotSent,
 }
 
-/// The Original Publisher (draft-ietf-moq-transport-14 §2) of the tracks it registers; relays do not use it.
+/// The Original Publisher (draft-ietf-moq-transport-18 §1.2) of the tracks it registers; relays do not use it.
 /// Manages published tracks, numbering and caching objects from the first write (even with no subscribers) so cache and live streams share IDs.
 /// Each subscription (`SUBSCRIBE` or `PUBLISH`) gets an outlet and writes fan out to every outlet (during migration, old and new servers subscribe independently).
-/// Each subscription starts at its filter's Start Location (`SUBSCRIBE` or `PUBLISH_OK`, draft-14 §9.7, §9.14; Largest Object takes the remainder of the open group), and `Content Exists` reports the largest cached object (`FETCH`able).
+/// Each subscription starts at its filter's Start Location (`SUBSCRIBE` or `PUBLISH_OK`, draft-18 §10.7, §10.5; Largest Object takes the remainder of the open group), and `Content Exists` reports the largest cached object (`FETCH`able).
 #[derive(Clone, Default)]
 pub struct OriginalPublisher {
     state: Arc<Mutex<OriginState>>,
@@ -203,7 +203,7 @@ struct OriginTrack {
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum PublishTrackError {
-    /// The track sent objects with the other Object Forwarding Preference (draft-14 §10).
+    /// The track sent objects with the other Object Forwarding Preference (draft-18 §11).
     #[error("track {namespace}--{track} sends its objects {}", if *datagram { "in datagrams" } else { "on subgroup streams" })]
     OtherDelivery {
         namespace: TrackNamespace,
@@ -503,11 +503,11 @@ impl OriginalPublisher {
     }
 
     /// Sends every object of the track in its own datagram (Object Forwarding
-    /// Preference Datagram, draft-14 §10.3) when `datagrams`, and on subgroup
-    /// streams otherwise. A track has one forwarding preference (§10), so once
+    /// Preference Datagram, draft-18 §11.3) when `datagrams`, and on subgroup
+    /// streams otherwise. This API gives a track one forwarding preference, so once
     /// the track has an object, asking for the other one fails with
     /// `PublishTrackError::OtherDelivery`. Also fails for a track that is not
-    /// registered. A FETCH is answered on a stream either way (§9.16).
+    /// registered. A FETCH is answered on a stream either way (§10.12).
     pub async fn set_delivery(
         &self,
         namespace: &TrackNamespace,
@@ -528,7 +528,7 @@ impl OriginalPublisher {
     }
 
     /// Sets the Publisher Priority the track's subgroups, datagrams and FETCH
-    /// responses carry (draft-14 §7.1). A new priority applies from the next
+    /// responses carry (draft-18 §7.1). A new priority applies from the next
     /// group; the open group and cached objects keep the priority they were
     /// written with. Fails for a track that is not registered.
     pub async fn set_publisher_priority(
@@ -687,7 +687,7 @@ impl OriginalPublisher {
     }
 
     /// Sends an object built from its assigned `Location` and its group's
-    /// Publisher Priority (draft-14 §7.1), with the same delivery semantics as
+    /// Publisher Priority (draft-18 §7.1), with the same delivery semantics as
     /// `write`. `build` runs before committing the placement: an `Err` leaves
     /// numbering and cache untouched and returns `Ok(Err(error))`.
     pub async fn write_transform<E>(
@@ -726,7 +726,7 @@ impl OriginalPublisher {
     }
 
     /// Sends a single-object group built from its assigned `Location` and its
-    /// group's Publisher Priority (draft-14 §7.1), closing the group as
+    /// group's Publisher Priority (draft-18 §7.1), closing the group as
     /// `write_group` does. A failed `build` leaves numbering and cache
     /// untouched and returns `Ok(Err(error))`.
     pub async fn write_group_transform<E>(
@@ -1084,7 +1084,7 @@ impl OriginalPublisher {
     }
 
     /// Ends every subscription to the track with PUBLISH_DONE (TRACK_ENDED,
-    /// draft-ietf-moq-transport-14 §9.12). Does nothing for a track that is
+    /// draft-ietf-moq-transport-18 §10.11). Does nothing for a track that is
     /// not registered. Withdraws the track's PUBLISH still unanswered, as
     /// `withdraw_publish` does; one answered meanwhile is ended too. A new
     /// SUBSCRIBE or TRACK_STATUS then finds no track until `ensure_track` or
@@ -1248,7 +1248,7 @@ impl OriginalPublisher {
         match largest {
             Some(largest) => {
                 handler
-                    .ok(0, content_exists(largest), TrackProperties::default())
+                    .ok(content_exists(largest), TrackProperties::default())
                     .await?
             }
             None => {
@@ -1408,7 +1408,7 @@ fn track_key(namespace: &TrackNamespace, track_name: &TrackName) -> TrackKey {
 }
 
 /// An even type carries an integer, an odd one at most 2^16-1 bytes
-/// (draft-14 §1.4.2, draft-18 §1.4.3).
+/// (draft-18 §1.4.3).
 fn check_extension_headers(headers: &ExtensionHeaders) -> Result<()> {
     for pair in &headers.key_value_pairs {
         match (&pair.value, pair.key % 2) {
@@ -1448,7 +1448,7 @@ mod tests {
     use super::new_group_requests::MIN_GROUP_DURATION;
     use super::*;
     use crate::modules::moqt::control_plane::error_codes::PublishDoneCode;
-    use crate::modules::moqt::domains::session_events::MAX_UNREAD_EVENTS;
+
     use crate::modules::moqt::version::draft18::messages::{Message, RequestErrorMessage};
     use crate::modules::test_support::location;
     use crate::{
@@ -1457,8 +1457,7 @@ mod tests {
         modules::test_support::{
             DRAFTS, accept_publish, connected_sessions, data_receiver, is_notified, live_filter,
             next_datagram, next_event, next_subgroup, raw_draft18_subscribe, read_fetch_objects,
-            receive_disconnected, rejection, subscribed_track_reader, unread_events_at_the_limit,
-            within,
+            receive_disconnected, rejection, subscribed_track_reader, within,
         },
         object::{
             DataReceiver, DataStreamResetCode, GroupOrder, KeyValuePair, Object, ObjectStatus,
@@ -1551,7 +1550,7 @@ mod tests {
     #[tokio::test]
     async fn the_track_of_an_unsubscribe_is_read_without_releasing_it() {
         // Arrange
-        let peers = origin_with_track("subscribed-track", RETENTION, Version::Draft14).await;
+        let peers = origin_with_track("subscribed-track", RETENTION, Version::Draft18).await;
         let subscription = publish(&peers).await;
         let handler = unsubscribe_unreleased(&peers, &subscription).await;
 
@@ -1772,26 +1771,18 @@ mod tests {
 
     #[tokio::test]
     async fn the_joining_location_stays_unless_an_update_resumes_and_tells_the_largest_object() {
-        for (name, version, paused) in [
-            ("origin-update-kept-forwarding", Version::Draft18, false),
-            ("origin-update-kept-untold", Version::Draft14, true),
-        ] {
-            // Arrange: two more objects are published after the SUBSCRIBE
-            let peers = origin_with_track(name, RETENTION, version).await;
-            write_objects(&peers, GroupBoundary::Next, 2).await;
-            let subscription = subscribe(&peers, FilterType::LargestObject).await;
-            if paused {
-                update_forward(&peers, &subscription, false).await;
-            }
-            write_objects(&peers, GroupBoundary::Within, 2).await;
+        // Arrange: two more objects are published after the SUBSCRIBE
+        let peers = origin_with_track("origin-update-kept", RETENTION, Version::Draft18).await;
+        write_objects(&peers, GroupBoundary::Next, 2).await;
+        let subscription = subscribe(&peers, FilterType::LargestObject).await;
+        write_objects(&peers, GroupBoundary::Within, 2).await;
 
-            // Act
-            update_forward(&peers, &subscription, true).await;
-            let (_, fetched) = joining_fetch(&peers, &subscription, 0).await.unwrap();
+        // Act
+        update_forward(&peers, &subscription, true).await;
+        let (_, fetched) = joining_fetch(&peers, &subscription, 0).await.unwrap();
 
-            // Assert: draft-18 §5.1, the SUBSCRIBE_OK's Largest Object stays
-            assert_eq!(ids(&fetched), [0, 1].map(|id| (FIRST_GROUP_ID, id)));
-        }
+        // Assert: draft-18 §5.1, the SUBSCRIBE_OK's Largest Object stays
+        assert_eq!(ids(&fetched), [0, 1].map(|id| (FIRST_GROUP_ID, id)));
     }
 
     #[tokio::test]
@@ -2321,7 +2312,7 @@ mod tests {
     async fn a_write_does_not_wait_for_an_unanswered_publish() {
         // Arrange
         let peers =
-            origin_with_track("origin-publish-unanswered", RETENTION, Version::Draft14).await;
+            origin_with_track("origin-publish-unanswered", RETENTION, Version::Draft18).await;
         let origin = &peers.origin;
 
         // Act
@@ -2603,7 +2594,7 @@ mod tests {
     #[tokio::test]
     async fn end_track_finishes_the_open_group_and_counts_every_stream_in_publish_done() {
         // Arrange: two groups were sent, the second one is still open
-        let peers = origin_with_track("origin-end-track", RETENTION, Version::Draft14).await;
+        let peers = origin_with_track("origin-end-track", RETENTION, Version::Draft18).await;
         let subscription = subscribe(&peers, FilterType::NextGroupStart).await;
         let mut streams = None;
         let mut subgroups = Vec::new();
@@ -3268,7 +3259,7 @@ mod tests {
             ];
             let done = end_track(&peers).await;
 
-            // Assert: draft-14 §9.12 sets Stream Count to 0 for a datagram track
+            // Assert: draft-18 §10.11 sets Stream Count to 0 for a datagram track
             assert_eq!(first, sent(FIRST_GROUP_ID, 0, true));
             assert_eq!(second, sent(FIRST_GROUP_ID, 1, false));
             assert_eq!(
@@ -3317,14 +3308,13 @@ mod tests {
                 .await
                 .unwrap();
 
-                // Assert: draft-18 §11.4.4.1 marks a datagram object; draft-14
-                // §10.4.4 sends its Object ID as the Subgroup ID.
-                let expected = [0, 1].map(|object_id| match (datagrams, version) {
-                    (true, Version::Draft18 | Version::Draft23) => ForwardingPreference::Datagram,
-                    (true, Version::Draft14) => ForwardingPreference::Subgroup {
-                        subgroup_id: object_id,
-                    },
-                    (false, _) => ForwardingPreference::Subgroup { subgroup_id: 0 },
+                // Assert: draft-18 §11.4.4.1 marks a datagram object
+                let expected = [0, 1].map(|_| {
+                    if datagrams {
+                        ForwardingPreference::Datagram
+                    } else {
+                        ForwardingPreference::Subgroup { subgroup_id: 0 }
+                    }
                 });
                 let forwarding: Vec<_> = fetched.iter().map(|object| object.forwarding).collect();
                 assert_eq!(forwarding, expected, "{version:?}, datagrams: {datagrams}");
@@ -3455,7 +3445,7 @@ mod tests {
     #[tokio::test]
     async fn a_datagram_track_that_sent_an_object_cannot_switch_to_streams() {
         // Arrange
-        let peers = origin_with_track("origin-stream-switch", RETENTION, Version::Draft14).await;
+        let peers = origin_with_track("origin-stream-switch", RETENTION, Version::Draft18).await;
         peers
             .origin
             .set_delivery(&NAMESPACE, &TRACK, true)
@@ -3470,7 +3460,7 @@ mod tests {
         // Act
         let switched = peers.origin.set_delivery(&NAMESPACE, &TRACK, false).await;
 
-        // Assert: draft-14 §10 gives a track one forwarding preference
+        // Assert: a track keeps one forwarding preference once it sent an object
         let error = switched.unwrap_err();
         assert!(
             matches!(
@@ -3484,7 +3474,7 @@ mod tests {
     #[tokio::test]
     async fn a_stream_track_that_sent_an_object_cannot_switch_to_datagrams() {
         // Arrange
-        let peers = origin_with_track("origin-datagram-switch", RETENTION, Version::Draft14).await;
+        let peers = origin_with_track("origin-datagram-switch", RETENTION, Version::Draft18).await;
         peers
             .origin
             .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"a"))
@@ -3494,7 +3484,7 @@ mod tests {
         // Act
         let switched = peers.origin.set_delivery(&NAMESPACE, &TRACK, true).await;
 
-        // Assert: draft-14 §10 gives a track one forwarding preference
+        // Assert: a track keeps one forwarding preference once it sent an object
         let error = switched.unwrap_err();
         assert!(
             matches!(
@@ -3544,7 +3534,7 @@ mod tests {
     async fn an_ended_track_is_published_again_and_continues_its_group_ids() {
         // Arrange
         let peers =
-            origin_with_track("origin-end-track-republish", RETENTION, Version::Draft14).await;
+            origin_with_track("origin-end-track-republish", RETENTION, Version::Draft18).await;
         publish(&peers).await;
         peers
             .origin
@@ -3822,11 +3812,7 @@ mod tests {
             );
             assert_eq!(descending.end_location, location(9, 1));
             assert_eq!(rejection(unknown).code, RequestErrorCode::TrackDoesNotExist);
-            let no_objects = match version {
-                Version::Draft14 => RequestErrorCode::NoObjects,
-                Version::Draft18 | Version::Draft23 => RequestErrorCode::InvalidRange,
-            };
-            assert_eq!(rejection(empty).code, no_objects);
+            assert_eq!(rejection(empty).code, RequestErrorCode::InvalidRange);
             assert_eq!(rejection(invalid).code, RequestErrorCode::InvalidRange);
         }
     }
@@ -3838,7 +3824,7 @@ mod tests {
         let peers = origin_with_track(
             "origin-idle-expiry",
             Retention::For(retention),
-            Version::Draft14,
+            Version::Draft18,
         )
         .await;
         let origin = &peers.origin;
@@ -3867,7 +3853,7 @@ mod tests {
 
         // Assert: the cache is gone without a read, and the numbering goes on
         assert!(reclaimed);
-        assert_eq!(rejection(expired).code, RequestErrorCode::NoObjects);
+        assert_eq!(rejection(expired).code, RequestErrorCode::InvalidRange);
         assert_eq!(next, WriteOutcome::NotSent);
         assert_eq!(
             origin.state.lock().await.tracks[&track_key(&NAMESPACE, &TRACK)]
@@ -4255,7 +4241,7 @@ mod tests {
     #[tokio::test]
     async fn a_joining_fetch_ends_at_the_largest_object_its_subscribe_ok_reported() {
         // Arrange
-        let peers = origin_with_track("origin-joining-fetch", RETENTION, Version::Draft14).await;
+        let peers = origin_with_track("origin-joining-fetch", RETENTION, Version::Draft18).await;
         let origin = &peers.origin;
         for group in [
             GroupBoundary::Next,
@@ -4290,7 +4276,7 @@ mod tests {
     async fn a_joining_fetch_of_a_subscription_answered_without_content_is_an_invalid_range() {
         // Arrange
         let peers =
-            origin_with_track("origin-joining-fetch-empty", RETENTION, Version::Draft14).await;
+            origin_with_track("origin-joining-fetch-empty", RETENTION, Version::Draft18).await;
         let subscription = subscribe(&peers, FilterType::LargestObject).await;
         peers
             .origin
@@ -4309,7 +4295,7 @@ mod tests {
     async fn a_joining_fetch_of_a_released_subscription_names_an_invalid_request_id() {
         // Arrange
         let peers =
-            origin_with_track("origin-joining-fetch-released", RETENTION, Version::Draft14).await;
+            origin_with_track("origin-joining-fetch-released", RETENTION, Version::Draft18).await;
         peers
             .origin
             .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"a"))
@@ -4334,7 +4320,7 @@ mod tests {
         let peers = origin_with_track(
             "origin-joining-fetch-violation",
             RETENTION,
-            Version::Draft14,
+            Version::Draft18,
         )
         .await;
         peers
@@ -4459,65 +4445,6 @@ mod tests {
             }
         })
         .abort_on_drop()
-    }
-
-    #[tokio::test]
-    async fn a_draft14_subscribe_crossing_the_publish_of_its_track_is_withdrawn_for_the_publish() {
-        // Arrange: the origin's session reads no control message while its
-        // events wait unread, so the peer's SUBSCRIBE goes out unseen
-        const SUBSCRIBE_REQUEST_ID: u64 = 1;
-        let peers = origin_with_track("origin-crossing-draft14", RETENTION, Version::Draft14).await;
-        let peer_publisher = peers.server.publisher();
-        for _ in 0..=MAX_UNREAD_EVENTS {
-            peer_publisher
-                .publish_namespace_done(TrackNamespace::from(["other"]))
-                .await
-                .unwrap();
-        }
-        unread_events_at_the_limit(&peers.client).await;
-        let mut subscriber = peers.server.subscriber();
-        let subscribed = tokio::spawn(async move {
-            let option = SubscribeOption::default();
-            subscriber
-                .subscribe(NAMESPACE.clone(), TRACK.clone(), option)
-                .await
-        });
-        let peer_control = &peers.server.context().connection().control;
-        within(async {
-            while !peer_control.wrote_request_id(SUBSCRIBE_REQUEST_ID) {
-                tokio::time::sleep(Duration::from_millis(1)).await;
-            }
-        })
-        .await;
-
-        // Act: the peer accepts the PUBLISH before the origin reads the
-        // SUBSCRIBE
-        let mut published = pin!(peers.origin.publish(&peers.client, &NAMESPACE, &TRACK));
-        let accepted = within(async {
-            tokio::select! {
-                _ = &mut published => panic!("publish returned before PUBLISH_OK was read"),
-                accepted = accept_publish(&peers.server) => accepted,
-            }
-        })
-        .await;
-        let _serving = serve(&peers);
-        let published = within(published).await;
-        let subscribed = within(subscribed).await.unwrap();
-        peers
-            .origin
-            .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"a"))
-            .await
-            .unwrap();
-        let received = next_object(&peers, &accepted).await;
-
-        // Assert: draft-18 §5.1, the PUBLISH carries the track and the
-        // SUBSCRIBE, ended before PUBLISH_OK, takes none of it
-        published.unwrap();
-        assert!(
-            matches!(subscribed, Err(RequestFailure::Withdrawn)),
-            "{subscribed:?}"
-        );
-        assert_eq!(received.payload, Bytes::from_static(b"a"));
     }
 
     #[tokio::test]
@@ -4854,7 +4781,7 @@ mod tests {
     async fn an_ended_track_registered_again_is_subscribed_to_from_the_next_group() {
         // Arrange
         let peers =
-            origin_with_track("origin-ended-registered-again", RETENTION, Version::Draft14).await;
+            origin_with_track("origin-ended-registered-again", RETENTION, Version::Draft18).await;
         peers
             .origin
             .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"a"))
@@ -4887,7 +4814,7 @@ mod tests {
     async fn track_status_of_an_ended_track_is_track_does_not_exist() {
         // Arrange
         let peers =
-            origin_with_track("origin-ended-track-status", RETENTION, Version::Draft14).await;
+            origin_with_track("origin-ended-track-status", RETENTION, Version::Draft18).await;
         peers.origin.end_track(&NAMESPACE, &TRACK).await.unwrap();
 
         // Act

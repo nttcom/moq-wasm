@@ -17,22 +17,22 @@ use crate::e2ee::{E2eeError, NamespaceKeys, TrackDecryption};
 /// ends or a `SUBSCRIBE` fails.
 pub const RESUBSCRIBE_DELAY: Duration = Duration::from_secs(1);
 
-/// The default DELIVERY TIMEOUT (draft-14 §9.2.1.2) of a followed track: the
+/// The default DELIVERY TIMEOUT (draft-18 §10.2.4) of a followed track: the
 /// relay drops an object that would arrive later.
 pub const DEFAULT_DELIVERY_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// How a followed track starts its `SUBSCRIBE`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrackStart {
-    /// A plain `SUBSCRIBE` from the largest object (draft-14 §9.7).
+    /// A plain `SUBSCRIBE` from the largest object (draft-18 §10.7).
     LargestObject {
-        /// The Subscriber Priority (draft-14 §7.2).
+        /// The Subscriber Priority (draft-18 §7.2).
         priority: u8,
-        /// The DELIVERY TIMEOUT (draft-14 §9.2.1.2); `None` has every object
+        /// The DELIVERY TIMEOUT (draft-18 §10.2.4); `None` has every object
         /// sent.
         delivery_timeout: Option<Duration>,
     },
-    /// A joining `FETCH` of the current group (draft-14 §9.16.2).
+    /// A joining `FETCH` of the current group (draft-18 §10.12.2).
     CurrentGroup {
         priority: u8,
         delivery_timeout: Option<Duration>,
@@ -69,11 +69,10 @@ impl TrackFollower {
         }
     }
 
-    /// Requires MoQT draft-18 and a track name accepted by Secure Objects.
+    /// Requires a track name accepted by Secure Objects.
     pub fn with_keys(mut self, keys: NamespaceKeys) -> Result<Self, E2eeError> {
         self.decryption = TrackDecryption::for_track(
             Some(&keys),
-            self.client.version(),
             TrackNamespace::from(self.namespace.as_slice()),
             TrackName::from(self.track_name.as_str()),
         )?;
@@ -160,8 +159,8 @@ impl CatalogStream {
     /// Subscribes to the broadcast's catalog track from its current group,
     /// skipping catalogs from groups older than `newest_group` (the newest
     /// group an earlier stream yielded) and from groups older than the newest
-    /// one yielded here. With `keys`, decrypts with them; requires MoQT
-    /// draft-18 and a namespace accepted by Secure Objects.
+    /// one yielded here. With `keys`, decrypts with them; requires a
+    /// namespace accepted by Secure Objects.
     pub async fn open(
         client: &client::Session,
         namespace: &[String],
@@ -170,7 +169,6 @@ impl CatalogStream {
     ) -> Result<Self, E2eeError> {
         let decryption = TrackDecryption::for_track(
             keys.as_ref(),
-            client.version(),
             TrackNamespace::from(namespace),
             TrackName::from(msf::CATALOG_TRACK_NAME),
         )?;
@@ -236,7 +234,7 @@ pub struct EventTimelineFollower {
 
 impl EventTimelineFollower {
     /// Follows `track_name` in `namespace` with `priority` and
-    /// `delivery_timeout` (draft-14 §7.2, §9.2.1.2) on its joining FETCH.
+    /// `delivery_timeout` (draft-18 §7.2, §10.2.4) on its joining FETCH.
     pub fn new(
         client: Arc<client::Session>,
         namespace: Vec<String>,
@@ -262,7 +260,7 @@ impl EventTimelineFollower {
         }
     }
 
-    /// Requires MoQT draft-18 and a track name accepted by Secure Objects.
+    /// Requires a track name accepted by Secure Objects.
     pub fn with_keys(mut self, keys: NamespaceKeys) -> Result<Self, E2eeError> {
         self.follower = self.follower.with_keys(keys)?;
         Ok(self)

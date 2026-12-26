@@ -10,7 +10,7 @@ use crate::modules::{
 pub(crate) struct GoAway;
 
 impl GoAway {
-    /// draft-14 §3.5: an upstream relay that is going away will close its
+    /// draft-18 §3.6: an upstream relay that is going away will close its
     /// session.
     pub(crate) async fn handle(&self, ctx: &RelayContext, session_id: SessionId) {
         let RelayContext {

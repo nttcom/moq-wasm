@@ -75,7 +75,7 @@ export type MediaCatalogTrack = {
   stillFrameRepeat?: number
   /// Not a draft field: the `io.skyway.research.moqt.datagram` this SDK lists
   /// on an audio track whose publisher sends each object in a datagram of its
-  /// own (draft-14 §10.3), read object by object.
+  /// own (draft-18 §11.3), read object by object.
   datagram?: boolean
   /// Not a draft field: the `io.skyway.research.moqt.dred` this SDK lists on
   /// an Opus audio track whose packets carry Deep REDundancy (DRED, Opus

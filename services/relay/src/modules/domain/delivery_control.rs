@@ -9,7 +9,7 @@ use tokio::sync::watch;
 use crate::modules::domain::object_cursor::ObjectCursor;
 
 /// The part of a downstream subscription a SUBSCRIBE_UPDATE / REQUEST_UPDATE
-/// can change (draft-14 §9.10, draft-18 §10.9.1), shared by its registration
+/// can change (draft-18 §10.9.1), shared by its registration
 /// and its egress runner.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DeliveryControl {
@@ -30,9 +30,9 @@ pub(crate) struct DeliveryControl {
     pub(crate) restarts: u64,
     /// Counts the updates that turned Forward from 0 to 1. A stream opened
     /// before the latest one is not continued: Forward 0 sends no object
-    /// (draft-14 §5.1, draft-18 §5.1), even when egress never saw it.
+    /// (draft-18 §5.1), even when egress never saw it.
     pub(crate) resumes: u64,
-    /// The subscriber's DELIVERY TIMEOUT (draft-14 §9.2.1.2): how long after
+    /// The subscriber's DELIVERY TIMEOUT (draft-18 §10.2.4): how long after
     /// the relay received an object it is still worth sending. `None` sends
     /// every object.
     pub(crate) delivery_timeout: Option<Duration>,
@@ -47,7 +47,7 @@ pub(crate) struct DeliveryControl {
 }
 
 impl DeliveryControl {
-    /// An AbsoluteRange End Group is the last group included (§9.7).
+    /// An AbsoluteRange End Group is the last group included (§5.1.2).
     pub(crate) fn new(
         subscriber_priority: u8,
         forward: bool,
@@ -149,15 +149,6 @@ impl DeliveryControl {
             filled: self.filled.clone(),
             ..range
         }
-    }
-
-    pub(crate) fn widens_to(&self, requested: &Self) -> bool {
-        let end_moves_out = match (self.end_group, requested.end_group) {
-            (Some(current), Some(requested)) => requested > current,
-            (Some(_), None) => true,
-            (None, _) => false,
-        };
-        starts_before(requested.start, self.start) || end_moves_out
     }
 
     pub(crate) fn contains_group(&self, group_id: u64) -> bool {
@@ -312,8 +303,7 @@ mod tests {
         let requested = empty.requested(128, true, Some(last), Some(Location::MAX));
 
         // Assert: a start at the last Location moves back, which restarts delivery from past the Largest Object
-        assert!(empty.widens_to(&requested));
-        assert!(!requested.widens_to(&empty));
+        assert!(starts_before(requested.start, empty.start));
     }
 
     #[test]
@@ -402,33 +392,10 @@ mod tests {
         let requested = control.requested(128, true, Some(filter), None);
 
         // Act
-        let widens = control.widens_to(&requested);
         control.apply_update(requested);
 
         // Assert
-        assert!(!widens);
         assert_eq!(control, bounded(location(3, 1), 8));
-    }
-
-    #[test]
-    fn moving_the_start_back_or_the_end_out_widens() {
-        // Arrange
-        let control = bounded(location(3, 0), 8);
-        let earlier_start = FilterType::AbsoluteRange {
-            location: location(2, 0),
-            end_group: 6,
-        };
-        let open_end = FilterType::AbsoluteStart {
-            location: location(3, 0),
-        };
-
-        // Act
-        let start_back = control.requested(128, true, Some(earlier_start), None);
-        let end_out = control.requested(128, true, Some(open_end), None);
-
-        // Assert
-        assert!(control.widens_to(&start_back));
-        assert!(control.widens_to(&end_out));
     }
 
     #[test]
@@ -569,7 +536,6 @@ mod tests {
         let requested = control.requested(128, false, None, Some(location(5, 2)));
 
         // Assert
-        assert!(!control.widens_to(&requested));
         assert_eq!(
             (requested.forward, requested.start, requested.end_group),
             (false, Some(location(3, 0)), Some(8))

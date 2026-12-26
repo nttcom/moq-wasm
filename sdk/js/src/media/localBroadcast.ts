@@ -40,7 +40,7 @@ export type EventTimelineOffer = {
   name: string
   /// Defines the structure of the records' `data` (§5.2.6), such as `io.example.events.v1`.
   eventType: string
-  /// The track's Publisher Priority (draft-14 §7.1), 0 to 255, 128 by default.
+  /// The track's Publisher Priority (draft-18 §7.1), 0 to 255, 128 by default.
   priority?: number
   /// How long the track keeps each object for `FETCH` (60000 by default; `0`
   /// keeps only the newest object).
@@ -49,7 +49,7 @@ export type EventTimelineOffer = {
 
 export type LocalBroadcastOptions = {
   /// Encrypts every object of the broadcast (catalog, media, event timelines,
-  /// and tracks published with `publishTrack`); requires MoQT draft-18.
+  /// and tracks published with `publishTrack`).
   keys?: KeyRing
   /// Lists the `chat` track in the catalog; write it with
   /// `broadcast.eventTimeline('chat')`.
@@ -180,7 +180,7 @@ export async function createBroadcast(
   namespace: string[],
   options: LocalBroadcastOptions = {}
 ): Promise<LocalBroadcast> {
-  validateKeyRing(session, options.keys)
+  validateKeyRing(options.keys)
   for (const timeline of options.eventTimelines ?? []) {
     checkInteger('publisher priority', timeline.priority, 0, 0xff)
   }

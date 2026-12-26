@@ -438,7 +438,7 @@ mod tests {
             )
             .await;
 
-        // Assert: draft-18 §9.5, draft-14 §8.4; both receive the SUBSCRIBE, only the exact match holds the track
+        // Assert: draft-18 §9.5; both receive the SUBSCRIBE, only the exact match holds the track
         assert_eq!(session_ids(&resolved), vec![5, 3]);
         assert_eq!(
             resolved

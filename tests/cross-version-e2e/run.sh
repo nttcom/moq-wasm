@@ -50,7 +50,7 @@ VTS_PID=$!
 wait_until vts "$VTS_PID" curl -fsS "http://127.0.0.1:$VTS_PORT/healthz" -o /dev/null
 
 RELAY_PORT="$RELAY_PORT" \
-RELAY_MOQT_VERSIONS="draft-14,draft-18" \
+RELAY_MOQT_VERSIONS="draft-23,draft-18" \
 RELAY_CERT_DIR="$WORK_DIR/keys" \
 AUTH_VTS_URL="http://127.0.0.1:$VTS_PORT/verify" \
 AUTH_RELAY_TOKEN="${AUTH_RELAY_TOKEN:-$DEFAULT_RELAY_TOKEN}" \

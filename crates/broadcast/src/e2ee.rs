@@ -10,7 +10,7 @@ use std::{
 use anyhow::Result;
 use bytes::Bytes;
 use moqt::{
-    TrackName, TrackNamespace, Version, client, executor,
+    TrackName, TrackNamespace, client, executor,
     object::{ExtensionHeaders, Location, ObjectStatus},
     publish::{GroupBoundary, OutgoingObject, WriteOutcome},
 };
@@ -29,8 +29,6 @@ type DecryptionFailureMark = (Option<KeyId>, std::mem::Discriminant<UnprotectErr
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum E2eeError {
-    #[error("end-to-end encryption requires MoQT draft-18; the session negotiated {0:?}")]
-    UnsupportedMoqtVersion(Version),
     #[error("an end-to-end encrypted broadcast does not accept GroupBoundary::At")]
     GroupBoundaryAt,
     #[error("with_keys must be called before the broadcast registers a track")]
@@ -65,14 +63,6 @@ impl KeyRotationNeeded {
     /// Track name as text; invalid UTF-8 is replaced.
     pub fn track_name(&self) -> String {
         String::from_utf8_lossy(self.track.track_name().as_bytes()).into_owned()
-    }
-}
-
-pub fn ensure_draft18(version: Version) -> Result<(), E2eeError> {
-    if matches!(version, Version::Draft18 | Version::Draft23) {
-        Ok(())
-    } else {
-        Err(E2eeError::UnsupportedMoqtVersion(version))
     }
 }
 
@@ -428,17 +418,15 @@ pub struct TrackDecryption {
 
 impl TrackDecryption {
     /// Builds a decryptor for `(namespace, track_name)` when `keys` is present;
-    /// `None` leaves the track plaintext. Requires MoQT draft-18 with keys.
+    /// `None` leaves the track plaintext.
     pub fn for_track(
         keys: Option<&NamespaceKeys>,
-        version: Version,
         namespace: TrackNamespace,
         track_name: TrackName,
     ) -> Result<Option<Self>, E2eeError> {
         let Some(keys) = keys else {
             return Ok(None);
         };
-        ensure_draft18(version)?;
         Ok(Some(Self {
             keys: keys.clone(),
             track: FullTrackName::new(namespace, track_name)?,
@@ -654,7 +642,7 @@ mod tests {
         vp8::Vp8Config,
     };
     use moqt::{
-        TrackName, Version,
+        TrackName,
         client::{self, GroupStartOptions, PublishTrackOptions, ReceivedObject, SubscribeOptions},
         fetch::{Fetch, FetchOption},
         object::{ExtensionHeaders, KeyValuePair, Location, ObjectStatus, VariantType},
@@ -706,7 +694,6 @@ mod tests {
     fn track_decryption(keys: &NamespaceKeys, namespace: &str, track: &str) -> TrackDecryption {
         TrackDecryption::for_track(
             Some(keys),
-            Version::Draft18,
             parse_namespace_path(namespace),
             TrackName::from(track),
         )
@@ -820,7 +807,7 @@ mod tests {
         keys: &NamespaceKeys,
     ) -> (Arc<client::Session>, Broadcast) {
         let session = relay.connect().await;
-        let broadcast = Broadcast::with_keys(&session, namespace(), keys.clone()).unwrap();
+        let broadcast = Broadcast::with_keys(&session, namespace(), keys.clone());
         (session, broadcast)
     }
 
@@ -890,33 +877,6 @@ mod tests {
             priority: SubscribeOptions::default().priority,
             delivery_timeout: Some(DEFAULT_DELIVERY_TIMEOUT),
         }
-    }
-
-    #[tokio::test]
-    async fn with_keys_rejects_draft14_and_accepts_draft18() {
-        // Arrange
-        let draft14 = FakeRelay::spawn("e2ee-draft14");
-        let session14 = draft14.connect().await;
-        let keys = keys_with_send_key(1, 1);
-
-        // Act
-        let refused = Broadcast::with_keys(&session14, namespace(), keys.clone());
-
-        // Assert
-        assert!(matches!(
-            refused,
-            Err(E2eeError::UnsupportedMoqtVersion(Version::Draft14))
-        ));
-
-        // Arrange
-        let draft18 = FakeRelay::spawn_draft18("e2ee-draft18");
-        let session18 = draft18.connect().await;
-
-        // Act
-        let accepted = Broadcast::with_keys(&session18, namespace(), keys);
-
-        // Assert
-        assert!(accepted.is_ok(), "{:?}", accepted.err());
     }
 
     #[test]
@@ -1473,7 +1433,7 @@ mod tests {
     async fn encrypted_broadcast_debug_logs_omit_the_catalog() {
         // Arrange: a DEBUG log subscriber installed before the broadcast is created
         let (logs, _guard) = capture_logs(tracing::Level::DEBUG);
-        let mut relay = FakeRelay::spawn_draft18("e2ee-catalog-log");
+        let mut relay = FakeRelay::spawn("e2ee-catalog-log");
         let keys = keys_with_send_key(1, 1);
         let (_session, broadcast) = encrypted_broadcast(&relay, &keys).await;
 
@@ -1493,7 +1453,7 @@ mod tests {
     #[tokio::test]
     async fn encrypted_broadcast_serves_catalog_and_audio_to_broadcast_reader() {
         // Arrange
-        let mut relay = FakeRelay::spawn_draft18("e2ee-reader");
+        let mut relay = FakeRelay::spawn("e2ee-reader");
         let keys = keys_with_send_key(1, 1);
         let (_session, broadcast) = encrypted_broadcast(&relay, &keys).await;
         broadcast
@@ -1547,7 +1507,7 @@ mod tests {
         );
 
         // Arrange: a draft-18 publisher serves the relay's ciphertext unchanged
-        let publisher = FakePublisher::spawn_draft18("e2ee-reader-subscriber");
+        let publisher = FakePublisher::spawn("e2ee-reader-subscriber");
         let ns = parse_namespace_path(NAMESPACE);
         let audio_track = TrackName::from("audio");
         publisher
@@ -1613,7 +1573,7 @@ mod tests {
     #[tokio::test]
     async fn encrypted_broadcast_catalog_is_read_by_following_catalog_stream() {
         // Arrange
-        let mut relay = FakeRelay::spawn_draft18("e2ee-follow-catalog");
+        let mut relay = FakeRelay::spawn("e2ee-follow-catalog");
         let keys = keys_with_send_key(1, 1);
         let (_session, broadcast) = encrypted_broadcast(&relay, &keys).await;
         broadcast
@@ -1628,7 +1588,7 @@ mod tests {
         assert!(secure_objects::key_id(&wire.extension_headers).is_ok());
 
         // Arrange: a draft-18 publisher serves the relay's ciphertext unchanged
-        let publisher = FakePublisher::spawn_draft18("e2ee-follow-catalog-reader");
+        let publisher = FakePublisher::spawn("e2ee-follow-catalog-reader");
         publish_wire_objects(&publisher, "catalog", Retention::NewestOnly, &[wire]).await;
         let session = client_session(&publisher).await;
 
@@ -1649,7 +1609,7 @@ mod tests {
     #[tokio::test]
     async fn a_send_key_change_resends_the_catalog_under_the_new_key() {
         // Arrange
-        let mut relay = FakeRelay::spawn_draft18("e2ee-rotation-catalog");
+        let mut relay = FakeRelay::spawn("e2ee-rotation-catalog");
         let keys = NamespaceKeys::new(KeyId::new(1), base_key(1));
         keys.add_key(KeyId::new(2), base_key(2));
         let (_session, broadcast) = encrypted_broadcast(&relay, &keys).await;
@@ -1682,7 +1642,7 @@ mod tests {
         .expect("a catalog sealed with the new send key must arrive");
         let receiver = NamespaceKeys::receive_only();
         receiver.add_key(KeyId::new(2), base_key(2));
-        let publisher = FakePublisher::spawn_draft18("e2ee-rotation-catalog-reader");
+        let publisher = FakePublisher::spawn("e2ee-rotation-catalog-reader");
         publish_wire_objects(&publisher, "catalog", Retention::NewestOnly, &[resent]).await;
         let session = client_session(&publisher).await;
         let mut stream = CatalogStream::open(&session, &namespace(), None, Some(receiver))
@@ -1730,7 +1690,7 @@ mod tests {
     #[tokio::test]
     async fn encrypted_broadcast_media_is_read_by_following_track_follower() {
         // Arrange
-        let mut relay = FakeRelay::spawn_draft18("e2ee-follow-track");
+        let mut relay = FakeRelay::spawn("e2ee-follow-track");
         let keys = keys_with_send_key(1, 1);
         let (_session, broadcast) = encrypted_broadcast(&relay, &keys).await;
         broadcast
@@ -1766,7 +1726,7 @@ mod tests {
         );
 
         // Arrange: replay the captured ciphertext to a draft-18 publisher
-        let publisher = FakePublisher::spawn_draft18("e2ee-follow-track-reader");
+        let publisher = FakePublisher::spawn("e2ee-follow-track-reader");
         let ns = parse_namespace_path(NAMESPACE);
         let track = TrackName::from(VIDEO_TRACK_NAME);
         publisher
@@ -1819,7 +1779,7 @@ mod tests {
     #[tokio::test]
     async fn encrypted_broadcast_event_timeline_is_read_by_following_event_timeline_follower() {
         // Arrange
-        let mut relay = FakeRelay::spawn_draft18("e2ee-follow-events");
+        let mut relay = FakeRelay::spawn("e2ee-follow-events");
         let keys = keys_with_send_key(1, 1);
         let (_session, broadcast) = encrypted_broadcast(&relay, &keys).await;
         let retention = Retention::For(TEST_TIMEOUT);
@@ -1866,7 +1826,7 @@ mod tests {
         );
 
         // Arrange: replay ciphertext to a draft-18 publisher
-        let publisher = FakePublisher::spawn_draft18("e2ee-follow-events-reader");
+        let publisher = FakePublisher::spawn("e2ee-follow-events-reader");
         publish_wire_objects(&publisher, "events", retention, &wire_objects).await;
         let session = client_session(&publisher).await;
         let mut follower = EventTimelineFollower::new(
@@ -1891,7 +1851,7 @@ mod tests {
     #[tokio::test]
     async fn an_offered_priority_change_decrypts_on_an_open_subscription() {
         // Arrange
-        let mut relay = FakeRelay::spawn_draft18("e2ee-offer-priority-live");
+        let mut relay = FakeRelay::spawn("e2ee-offer-priority-live");
         let keys = keys_with_send_key(1, 1);
         let (_session, broadcast) = encrypted_broadcast(&relay, &keys).await;
         let retention = Retention::For(TEST_TIMEOUT);
@@ -1934,7 +1894,7 @@ mod tests {
     #[tokio::test]
     async fn an_offered_priority_change_decrypts_on_fetched_objects() {
         // Arrange
-        let mut relay = FakeRelay::spawn_draft18("e2ee-offer-priority-fetch");
+        let mut relay = FakeRelay::spawn("e2ee-offer-priority-fetch");
         let keys = keys_with_send_key(1, 1);
         let (_session, broadcast) = encrypted_broadcast(&relay, &keys).await;
         let retention = Retention::For(TEST_TIMEOUT);
@@ -2013,7 +1973,7 @@ mod tests {
     #[tokio::test]
     async fn encrypted_send_group_protects_its_payload() {
         // Arrange
-        let mut relay = FakeRelay::spawn_draft18("e2ee-send-group");
+        let mut relay = FakeRelay::spawn("e2ee-send-group");
         let keys = keys_with_send_key(1, 1);
         let (_session, broadcast) = encrypted_broadcast(&relay, &keys).await;
         broadcast
@@ -2046,7 +2006,7 @@ mod tests {
     async fn sequential_publishers_with_the_same_key_do_not_reuse_locations() {
         // Arrange
         let keys = keys_with_send_key(1, 1);
-        let mut first_relay = FakeRelay::spawn_draft18("e2ee-sequential-a");
+        let mut first_relay = FakeRelay::spawn("e2ee-sequential-a");
         let (_first_session, first_broadcast) = encrypted_broadcast(&first_relay, &keys).await;
         first_broadcast
             .update_video_catalog(VIDEO_TRACK_NAME, video_track_info())
@@ -2071,7 +2031,7 @@ mod tests {
             .unwrap();
 
         // Act: a second publisher session with the same key and namespace
-        let mut second_relay = FakeRelay::spawn_draft18("e2ee-sequential-b");
+        let mut second_relay = FakeRelay::spawn("e2ee-sequential-b");
         let (_second_session, second_broadcast) = encrypted_broadcast(&second_relay, &keys).await;
         second_broadcast
             .update_video_catalog(VIDEO_TRACK_NAME, video_track_info())
@@ -2118,7 +2078,7 @@ mod tests {
     #[tokio::test]
     async fn public_send_object_rejects_at_while_aligned_send_encrypts_it() {
         // Arrange
-        let mut relay = FakeRelay::spawn_draft18("e2ee-at");
+        let mut relay = FakeRelay::spawn("e2ee-at");
         let keys = keys_with_send_key(1, 1);
         let (_session, broadcast) = encrypted_broadcast(&relay, &keys).await;
         broadcast
@@ -2186,7 +2146,7 @@ mod tests {
     #[tokio::test]
     async fn broadcast_track_writer_rolls_over_past_u32_max() {
         // Arrange
-        let mut relay = FakeRelay::spawn_draft18("e2ee-rollover");
+        let mut relay = FakeRelay::spawn("e2ee-rollover");
         let keys = keys_with_send_key(1, 1);
         let (_session, broadcast) = encrypted_broadcast(&relay, &keys).await;
         broadcast.announce().await.unwrap();
@@ -2235,7 +2195,7 @@ mod tests {
     #[tokio::test]
     async fn a_write_after_end_does_not_revive_the_track() {
         // Arrange
-        let mut relay = FakeRelay::spawn_draft18("e2ee-writer-after-end");
+        let mut relay = FakeRelay::spawn("e2ee-writer-after-end");
         let keys = keys_with_send_key(1, 1);
         let (_session, broadcast) = encrypted_broadcast(&relay, &keys).await;
         let writer = broadcast
@@ -2281,7 +2241,7 @@ mod tests {
     #[tokio::test]
     async fn broadcast_track_writer_writes_do_not_grow_the_stream_ledger() {
         // Arrange
-        let mut relay = FakeRelay::spawn_draft18("e2ee-writer-ledger");
+        let mut relay = FakeRelay::spawn("e2ee-writer-ledger");
         let keys = keys_with_send_key(1, 1);
         let (_session, broadcast) = encrypted_broadcast(&relay, &keys).await;
         broadcast.announce().await.unwrap();
@@ -2330,7 +2290,7 @@ mod tests {
     #[tokio::test]
     async fn dropping_the_session_ends_a_publish_track_writers_waits() {
         // Arrange
-        let relay = FakeRelay::spawn_draft18("e2ee-writer-drop-session");
+        let relay = FakeRelay::spawn("e2ee-writer-drop-session");
         let session = relay.connect().await;
         let broadcast = Broadcast::new(&session, namespace());
         let options = PublishTrackOptions {
@@ -2411,7 +2371,7 @@ mod tests {
     #[tokio::test]
     async fn key_rotation_encrypts_in_flight_objects_under_the_new_key_id() {
         // Arrange
-        let mut relay = FakeRelay::spawn_draft18("e2ee-rotation");
+        let mut relay = FakeRelay::spawn("e2ee-rotation");
         let keys = NamespaceKeys::new(KeyId::new(1), base_key(1));
         keys.add_key(KeyId::new(2), base_key(2));
         let (_session, broadcast) = encrypted_broadcast(&relay, &keys).await;
@@ -2481,7 +2441,7 @@ mod tests {
     #[tokio::test]
     async fn unknown_key_drop_keeps_the_followed_stream_open() {
         // Arrange
-        let publisher = FakePublisher::spawn_draft18("e2ee-follow-unknown-key");
+        let publisher = FakePublisher::spawn("e2ee-follow-unknown-key");
         let ns = parse_namespace_path(NAMESPACE);
         let track_name = TrackName::from(VIDEO_TRACK_NAME);
         publisher
@@ -2572,7 +2532,7 @@ mod tests {
     #[tokio::test]
     async fn encrypted_cmaf_fragments_are_protected_on_the_wire() {
         // Arrange
-        let mut relay = FakeRelay::spawn_draft18("e2ee-cmaf");
+        let mut relay = FakeRelay::spawn("e2ee-cmaf");
         let keys = keys_with_send_key(1, 1);
         let (_session, broadcast) = encrypted_broadcast(&relay, &keys).await;
         broadcast.announce().await.unwrap();
@@ -2645,7 +2605,7 @@ mod tests {
             .protect(&track, metadata(42, 0), &PlainObject::plain(payload))
             .unwrap()
             .object;
-        let publisher = FakePublisher::spawn_draft18("e2ee-catalog-reader");
+        let publisher = FakePublisher::spawn("e2ee-catalog-reader");
         let ns = parse_namespace_path(NAMESPACE);
         let catalog_track = TrackName::from(msf::CATALOG_TRACK_NAME);
         publisher
@@ -2681,79 +2641,6 @@ mod tests {
 
         // Assert
         assert_eq!(catalog, Catalog::new(Vec::new(), 7));
-    }
-
-    #[tokio::test]
-    async fn with_keys_subscribers_reject_draft14() {
-        // Arrange
-        let keys = keys_with_send_key(1, 1);
-        let relay = FakeRelay::spawn("e2ee-sub-draft14");
-        let session = relay.connect().await;
-
-        // Act
-        let catalog = CatalogReader::open_with_subscriber(
-            session.subscriber(),
-            NAMESPACE,
-            Some(keys.clone()),
-        )
-        .await;
-        let reader = BroadcastReader::run_with_subscriber(
-            session.subscriber(),
-            NAMESPACE,
-            TrackChoice::default(),
-            Some(keys.clone()),
-        )
-        .await;
-
-        // Assert
-        assert_draft14_rejected(catalog);
-        assert_draft14_rejected(reader);
-
-        // Arrange: following on a draft-14 publisher
-        let publisher = FakePublisher::spawn("e2ee-follow-draft14");
-        let follow_session = client_session(&publisher).await;
-
-        // Act / Assert
-        let follower = TrackFollower::new(
-            follow_session.clone(),
-            namespace(),
-            "status",
-            follow_start(),
-        );
-        assert!(matches!(
-            follower.with_keys(keys.clone()),
-            Err(E2eeError::UnsupportedMoqtVersion(Version::Draft14))
-        ));
-        let timeline = EventTimelineFollower::new(
-            follow_session.clone(),
-            namespace(),
-            "events",
-            GroupStartOptions::default().priority,
-            None,
-        );
-        assert!(matches!(
-            timeline.with_keys(keys.clone()),
-            Err(E2eeError::UnsupportedMoqtVersion(Version::Draft14))
-        ));
-        let catalog_stream =
-            CatalogStream::open(&follow_session, &namespace(), None, Some(keys)).await;
-        assert!(matches!(
-            catalog_stream,
-            Err(E2eeError::UnsupportedMoqtVersion(Version::Draft14))
-        ));
-    }
-
-    fn assert_draft14_rejected<T>(result: anyhow::Result<T>) {
-        let Err(error) = result else {
-            panic!("draft-14 must be rejected");
-        };
-        assert!(
-            matches!(
-                error.downcast_ref::<E2eeError>(),
-                Some(E2eeError::UnsupportedMoqtVersion(Version::Draft14))
-            ),
-            "{error:?}"
-        );
     }
 
     #[test]

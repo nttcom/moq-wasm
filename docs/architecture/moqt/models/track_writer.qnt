@@ -1,7 +1,7 @@
 // A model of the group state of one `TrackWriter`
 // (crates/moqt/src/modules/moqt/domains/track_writer.rs) as an OriginalPublisher outlet
 // drives it (original_publisher/outlet_send_task.rs), and of the Prior Group ID Gap
-// (draft-ietf-moq-transport-14 §11.1, draft-18 §12.8) it puts on objects.
+// (draft-18 §12.8) it puts on objects.
 //
 // One action is one `OriginalPublisher::write` / `OriginalPublisher::write_group` (original_publisher.rs
 // :504-570): the numbering places the object (original_publisher/object_numbering.rs

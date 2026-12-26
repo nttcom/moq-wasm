@@ -139,10 +139,7 @@ mod tests {
     use crate::modules::domain::track_key::TrackName;
     use crate::modules::test_support::ns;
     use crate::modules::{
-        auth::test_support::{
-            app_token, connect_client, connect_draft18_client, spawn_draft18_relay,
-            spawn_relay_with_verifier,
-        },
+        auth::test_support::{app_token, connect_draft18_client, spawn_draft18_relay},
         test_support::{
             relay_clients::{NAMESPACE, TRACK, next_event, subscribe_track},
             within,
@@ -210,20 +207,6 @@ mod tests {
         let relay = spawn_draft18_relay(app_token(Some(""), Some("")));
         let publisher = connect_draft18_client(&relay).await;
         let subscriber = connect_draft18_client(&relay).await;
-
-        // Act
-        let forward = forward_states(&publisher, &subscriber).await;
-
-        // Assert
-        assert_eq!(forward, [false, true, false]);
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_draft14_track_published_on_demand_is_forwarded_only_while_a_subscriber_takes_it() {
-        // Arrange
-        let relay = spawn_relay_with_verifier(app_token(Some(""), Some(""))).await;
-        let publisher = connect_client(&relay).await;
-        let subscriber = connect_client(&relay).await;
 
         // Act
         let forward = forward_states(&publisher, &subscriber).await;

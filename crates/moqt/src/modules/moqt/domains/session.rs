@@ -114,7 +114,7 @@ impl Session {
     /// elements joined by `/`, matched whole) and has neither withdrawn it,
     /// dropped its `PendingPublishNamespace` unanswered, nor had it refused
     /// or cancelled. A relay echoes such a namespace to this side's own
-    /// SUBSCRIBE_NAMESPACE (draft-14 §6.1).
+    /// SUBSCRIBE_NAMESPACE (draft-18 §6.1).
     pub fn publishes_namespace(&self, namespace: &TrackNamespace) -> bool {
         self.inner.publishes_namespace(namespace)
     }
@@ -125,7 +125,7 @@ impl Session {
         }
     }
 
-    /// Terminates the session (draft-14 §3.4): the peer receives `code` and
+    /// Terminates the session (draft-18 §3.5): the peer receives `code` and
     /// `reason` on the transport close, and this side observes
     /// `SessionEvent::Disconnected` once the transport has closed, preceded by
     /// `SessionEvent::ProtocolViolation` when `code` is `ProtocolViolation`. A
@@ -209,7 +209,7 @@ impl Session {
 
     /// The URL scheme `Endpoint::connect` takes for this session's transport:
     /// `moqt` for raw QUIC, `https` for WebTransport, `wss` for WebSocket. A
-    /// server names a GOAWAY's New Session URI in it (draft-14 §9.4).
+    /// server names a GOAWAY's New Session URI in it (draft-18 §10.4).
     pub fn url_scheme(&self) -> &'static str {
         match self.inner.connection().transport.negotiated_protocol() {
             NegotiatedProtocol::Quic { .. } => "moqt",
@@ -267,7 +267,7 @@ impl Session {
             .context("the session was connected without a token")
     }
 
-    /// draft-14 §9.4. A client sends an empty URI; only a server names a new
+    /// draft-18 §10.4. A client sends an empty URI; only a server names a new
     /// session. Fire-and-forget: the draft defines no response.
     pub async fn go_away(&self, new_session_uri: String) -> anyhow::Result<()> {
         self.inner
@@ -491,7 +491,7 @@ mod tests {
                 .await
                 .unwrap();
             let code = match version {
-                Version::Draft14 | Version::Draft18 => 0x3,
+                Version::Draft18 => 0x3,
                 Version::Draft23 => 0x303,
             };
             assert_eq!(close.code, Some(code), "{version:?}");
@@ -516,7 +516,7 @@ mod tests {
                 .await
                 .unwrap();
             let code = match version {
-                Version::Draft14 | Version::Draft18 => 0x3,
+                Version::Draft18 => 0x3,
                 Version::Draft23 => 0x304,
             };
             assert_eq!(close.code, Some(code), "{version:?}");

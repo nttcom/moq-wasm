@@ -5,7 +5,6 @@ Next: add a test that narrows End Group while a send task waits on an open subgr
 ## Goal
 
 An update that brings objects back into range gets them delivered. Today the send task ends as past End Group (`SubgroupNext::PastEnd` in `group_sender.rs`) and the run is not scheduled again, so the rest of the group is lost while the subscription stays open.
-draft-14 cannot widen (§9.10).
 
 ## Plan
 

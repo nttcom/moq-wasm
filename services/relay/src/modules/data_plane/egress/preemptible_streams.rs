@@ -12,7 +12,7 @@ type StreamRank = (i32, u64);
 
 /// The open subgroup streams a session's subscriptions with a DELIVERY
 /// TIMEOUT send, by transport priority. Such a stream may stop before its
-/// timeout (draft-14 §9.2.1.2), so an open of a higher priority that waits
+/// timeout (draft-18 §10.2.4), so an open of a higher priority that waits
 /// for the subscriber's stream credit resets the lowest-priority one to free
 /// its credit.
 #[derive(Default)]

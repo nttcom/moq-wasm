@@ -250,7 +250,7 @@ async fn an_arriving_object_below_the_start_opens_no_stream() {
 
     // Act
     let object = stream_object(0, 5);
-    let arriving = open.begin_object(object.object.clone(), object.object.payload.len(), false);
+    let arriving = open.begin_object(object.object.clone(), object.object.payload.len());
     egress.assert_nothing_sent_within(NOTHING_SENT_WINDOW).await;
     arriving.append(object.object.payload.clone());
     let _ = open.insert(object);
@@ -343,7 +343,7 @@ async fn a_start_moved_back_while_an_object_left_out_arrives_sends_it() {
     let mut egress = egress_that_sent(&harness, &[0]).await;
     egress.apply_subscribe_update(start_at(3));
     let object = stream_object(0, 1);
-    let arriving = open.begin_object(object.object.clone(), object.object.payload.len(), false);
+    let arriving = open.begin_object(object.object.clone(), object.object.payload.len());
     egress.assert_nothing_sent_within(NOTHING_SENT_WINDOW).await;
 
     // Act

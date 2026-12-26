@@ -291,7 +291,6 @@ pub(crate) async fn start_ingest(
     let stamp = CacheStamp {
         max_cache_duration: subscription.max_cache_duration(),
         persist,
-        status_may_change: false,
     };
     Some(IngestTask::run(
         IngestStart {

@@ -4,9 +4,7 @@ use crate::modules::{
     extensions::{buf_get_ext::BufGetExt, buf_put_ext::BufPutExt},
     moqt::{
         control_plane::control_messages::key_value_pair::{KeyValuePair, VariantType},
-        data_plane::object::{
-            declared_length, decode_error::DecodeError, unencodable_object::UnencodableObject,
-        },
+        data_plane::object::{declared_length, decode_error::DecodeError},
     },
 };
 
@@ -16,7 +14,7 @@ pub enum ExtensionHeaderType {
 }
 
 /// Preserves Key-Value-Pairs in order so unsupported headers forward unmodified
-/// (draft-14 §10.2.1.2).
+/// (draft-18 §11.2.1.2).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ExtensionHeaders {
     pub key_value_pairs: Vec<KeyValuePair>,
@@ -53,15 +51,12 @@ impl ExtensionHeaders {
         Ok(Self { key_value_pairs })
     }
 
-    /// The draft-14 Extension Headers Length and Key-Value-Pairs. Fails with
-    /// `UnencodableObject::ExtensionHeaders` when a key or value exceeds a
-    /// draft-14 varint.
+    /// The Extension Headers Length and Key-Value-Pairs in QUIC
+    /// variable-length integers, as the recorder's archive stores them.
     pub fn encode(&self) -> anyhow::Result<bytes::BytesMut> {
         let mut kv_buf = bytes::BytesMut::new();
         for kv_pair in &self.key_value_pairs {
-            let encoded = kv_pair
-                .encode()
-                .map_err(|_| UnencodableObject::ExtensionHeaders { key: kv_pair.key })?;
+            let encoded = kv_pair.encode()?;
             kv_buf.unsplit(encoded);
         }
         let mut buf = bytes::BytesMut::new();

@@ -106,7 +106,7 @@ impl PublishNamespace {
         );
     }
 
-    /// draft-14 §8.4: a publisher announcing a namespace whose tracks other
+    /// draft-18 §9.5: a publisher announcing a namespace whose tracks other
     /// publishers already feed is subscribed to each of them.
     fn join_tracks_wanting_publishers(
         announcing_session_id: SessionId,
@@ -192,7 +192,7 @@ impl PublishNamespace {
         ctx.namespaces.steps.before(NamespaceStep::RollBack).await;
         ctx.namespaces
             .state()
-            .unpublish(session_id, Some(handler.request_id()), track_namespace);
+            .unpublish(session_id, handler.request_id(), track_namespace);
         PublishNamespaceDone::notify_local_subscribers(ctx, session_id, true, track_namespace)
             .await;
         PublishNamespaceDone::withdraw_namespace_publication(ctx, track_namespace).await;
@@ -229,8 +229,8 @@ mod tests {
     use crate::modules::{
         auth::{
             test_support::{
-                app_token, connect_client, connect_draft14_client, connect_draft18_client,
-                spawn_relay_offering, spawn_relay_with_verifier,
+                app_token, connect_client, connect_draft18_client, spawn_relay_offering,
+                spawn_relay_with_verifier,
             },
             verified_token::VerifiedToken,
         },
@@ -349,13 +349,13 @@ mod tests {
 
     #[tokio::test]
     async fn a_namespace_and_a_track_name_outside_utf8_are_routed_by_their_bytes() {
-        // Arrange: a draft-14 publisher serves the track to a draft-18 subscriber
+        // Arrange: a publisher serves the track to a subscriber
         let relay = spawn_relay_offering(
             app_token(Some(""), Some("")),
             Arc::new(NoopRelayRouteRegistry),
-            &[moqt::Version::Draft14, moqt::Version::Draft18],
+            &[moqt::Version::Draft18],
         );
-        let publisher = connect_draft14_client(&relay).await;
+        let publisher = connect_draft18_client(&relay).await;
         let subscriber = connect_draft18_client(&relay).await;
         let namespace = TrackNamespace::from_fields([&b"APP"[..], b"\xff", b"\xc3\x28"]);
         let one_byte_apart = TrackNamespace::from_fields([&b"APP"[..], b"\xfe", b"\xc3\x28"]);

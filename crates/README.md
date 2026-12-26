@@ -13,7 +13,7 @@ Arrows point to dependencies (`crates/` protocol and media layers only):
 
 ```mermaid
 flowchart BT
-    moqt["moqt<br/>MoQT transport (draft-14 / draft-18)"]
+    moqt["moqt<br/>MoQT transport (draft-18 / draft-23)"]
     msf["msf<br/>MSF catalog & timelines"]
     mediapack["mediapack<br/>TS / FLV / fMP4 / LOC / RTP"]
     broadcast["broadcast<br/>MSF broadcasts over MoQT"]
@@ -34,7 +34,7 @@ flowchart BT
 
 | Crate | Audience | Targets | Role |
 | --- | --- | --- | --- |
-| [`moqt`](moqt/README.md) | External / Via SDK | native, `wasm32` | Core MoQT transport over QUIC, WebTransport, and QMux over WebSocket (draft-18 & draft-14) |
+| [`moqt`](moqt/README.md) | External / Via SDK | native, `wasm32` | Core MoQT transport over QUIC, WebTransport, and QMux over WebSocket (draft-18 & draft-23) |
 | [`msf`](msf/README.md) | External | native, `wasm32` | Pure-Rust MSF catalog (`draft-ietf-moq-msf-02`) and CMSF (`draft-ietf-moq-cmsf-01`) types and validation |
 | [`mediapack`](mediapack/README.md) | External | native, `wasm32` | Pure-Rust container demuxers/muxers (MPEG-TS, FLV, fMP4, LOC, RTP) and bitstream helpers |
 | [`broadcast`](broadcast/README.md) | Via SDK / External | native, `wasm32` | Publishes and reads MSF broadcasts (`catalog`, LOC/CMAF tracks, timelines) over `moqt` |

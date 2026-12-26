@@ -8,7 +8,7 @@ export const RequestErrorCode = {
   UnknownStatusInRange: 0x8n
 } as const
 
-/// A request the relay rejected, with the draft-14 error code.
+/// A request the relay rejected, with its error code.
 export class RequestError extends Error {
   readonly errorCode: bigint
   readonly reasonPhrase: string

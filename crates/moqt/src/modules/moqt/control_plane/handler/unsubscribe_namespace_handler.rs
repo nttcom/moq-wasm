@@ -12,16 +12,15 @@ pub struct UnsubscribeNamespaceHandler {
     /// can end without the other.
     pub interest: NamespaceInterest,
     /// The Request ID of the SUBSCRIBE_NAMESPACE or SUBSCRIBE_TRACKS that made
-    /// the subscription; `None` on draft-14, whose UNSUBSCRIBE_NAMESPACE names
-    /// only the prefix.
-    pub request_id: Option<u64>,
+    /// the subscription.
+    pub request_id: u64,
 }
 
 impl UnsubscribeNamespaceHandler {
     pub(crate) fn new(
         unsubscribe_namespace: UnsubscribeNamespace,
         interest: NamespaceInterest,
-        request_id: Option<u64>,
+        request_id: u64,
     ) -> Self {
         Self {
             track_namespace_prefix: unsubscribe_namespace.track_namespace_prefix,

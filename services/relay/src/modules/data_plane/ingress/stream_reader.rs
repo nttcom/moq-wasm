@@ -105,7 +105,7 @@ pub(crate) async fn read_stream(
                     return;
                 };
                 header.prev_object_id = Some(object.location.object_id);
-                partial = Some(current.begin_object(object, payload_len, stamp.status_may_change));
+                partial = Some(current.begin_object(object, payload_len));
             }
             Ok(Some(SubgroupPart::Payload { data, last })) => {
                 let (Some(writer), Some(current)) = (partial.as_ref(), ingest.as_ref()) else {
@@ -506,7 +506,7 @@ mod tests {
 
     #[tokio::test]
     async fn unknown_object_status_terminates_the_publisher_session() {
-        // Arrange: moqt rejects a status draft-14 §10.2.1.1 does not define
+        // Arrange: moqt rejects a status draft-18 §11.2.1.1 does not define
         let mut harness = RelayHarness::new();
         let mut upstream_stream = harness.open_upstream_stream();
         // Act
@@ -527,7 +527,7 @@ mod tests {
 
     #[tokio::test]
     async fn end_of_group_header_type_does_not_synthesize_on_reset() {
-        // Arrange: a reset stream cannot tell where the group ended (§10.4.2)
+        // Arrange: a reset stream cannot tell where the group ended (§11.4.2)
         let harness = RelayHarness::new();
         let mut upstream_stream = harness.open_upstream_stream();
         // Act

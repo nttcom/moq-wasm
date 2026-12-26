@@ -52,7 +52,7 @@ impl WireStream {
     ) -> Self {
         Self {
             stream_sender: StreamSender::held_until_acknowledged(send_stream, unacknowledged),
-            encoder: SubgroupEncoder::new(version, track_alias),
+            encoder: SubgroupEncoder::new(version.revision(), track_alias),
         }
     }
 }
@@ -156,14 +156,14 @@ impl StreamDataSender<Uninitialized> {
     }
 
     /// Sends the header of the subgroup `start` describes and returns the
-    /// sender for its objects. Fails with `UnencodableObject` in its chain
-    /// when the session's draft cannot carry the Group ID or Subgroup ID.
+    /// sender for its objects.
     pub async fn start(
         mut self,
         start: SubgroupStart,
     ) -> anyhow::Result<StreamDataSender<HeaderSent>> {
         tracing::debug!(?start, "Sending new subgroup header");
-        self.send_encoded(|encoder| encoder.header(start)).await?;
+        self.send_encoded(|encoder| Ok(encoder.header(start)))
+            .await?;
         Ok(self.into_header_sent())
     }
 
@@ -171,14 +171,11 @@ impl StreamDataSender<Uninitialized> {
     pub(crate) async fn start_raw(
         mut self,
         group_id: u64,
-        subgroup_id: crate::modules::moqt::data_plane::object::subgroup::SubgroupId,
+        subgroup_id: crate::modules::moqt::version::draft18::objects::SubgroupId,
         publisher_priority: u8,
     ) -> anyhow::Result<StreamDataSender<HeaderSent>> {
         self.send_encoded(|encoder| {
-            let SubgroupEncoder::Draft14(encoder) = encoder else {
-                panic!("raw draft-14 fields need a draft-14 session");
-            };
-            encoder.raw_header(group_id, subgroup_id.clone(), publisher_priority)
+            Ok(encoder.raw_header(group_id, subgroup_id, publisher_priority))
         })
         .await?;
         Ok(self.into_header_sent())
@@ -194,9 +191,9 @@ impl StreamDataSender<Uninitialized> {
 }
 
 impl StreamDataSender<HeaderSent> {
-    /// Fails while a payload `begin_object` announced is incomplete, and with
-    /// `UnencodableObject` in its chain, having written nothing, when the
-    /// session's draft cannot carry one of the object's fields.
+    /// Fails while a payload `begin_object` announced is incomplete, and,
+    /// having written nothing, when a field of the object cannot be encoded
+    /// (an extension header whose value does not match its key's parity).
     pub async fn send_object(&mut self, object: &Object) -> anyhow::Result<()> {
         self.ensure_no_open_payload()?;
         self.send_encoded(|encoder| encoder.object(object)).await
@@ -205,8 +202,8 @@ impl StreamDataSender<HeaderSent> {
     /// Sends `object` up to its payload; `send_payload` then delivers its
     /// `payload_len` bytes. `object.payload` must be empty. Fails while the
     /// previous object's payload is incomplete, when `payload_len` is zero
-    /// (send such an object with `send_object`), or like `send_object` when
-    /// the session's draft cannot carry one of the object's fields.
+    /// (send such an object with `send_object`), or like `send_object` when a
+    /// field of the object cannot be encoded.
     pub async fn begin_object(
         &mut self,
         object: &Object,
@@ -247,13 +244,16 @@ impl StreamDataSender<HeaderSent> {
     pub(crate) async fn send_raw(
         &mut self,
         object_id_delta: u64,
-        subgroup_object: crate::modules::moqt::data_plane::object::subgroup::SubgroupObject,
+        subgroup_object: crate::modules::moqt::version::draft18::objects::SubgroupObject,
     ) -> anyhow::Result<()> {
-        self.send_encoded(|encoder| {
-            let SubgroupEncoder::Draft14(encoder) = encoder else {
-                panic!("raw draft-14 fields need a draft-14 session");
-            };
-            Ok(encoder.raw_object_field(object_id_delta, subgroup_object.clone()))
+        self.send_encoded(|_| {
+            Ok(
+                crate::modules::moqt::version::draft18::objects::SubgroupEncoder::raw_object(
+                    object_id_delta,
+                    &Default::default(),
+                    &subgroup_object,
+                ),
+            )
         })
         .await
     }
@@ -268,7 +268,7 @@ mod tests {
     use bytes::Bytes;
 
     use crate::{
-        modules::moqt::data_plane::object::subgroup::SubgroupId,
+        modules::moqt::version::draft18::objects::SubgroupId,
         modules::test_support::{
             PublishedTrack, first_subgroup_stream, object_with_extensions, published_track,
             published_track_between, spawn_connected_draft18_sessions, within,
@@ -298,6 +298,11 @@ mod tests {
             },
             publisher_priority: START.publisher_priority,
             status,
+            // draft-18 §11.2.1.1: only a Normal object has properties.
+            extension_headers: match status {
+                ObjectStatus::Normal => object_with_extensions().extension_headers,
+                _ => Default::default(),
+            },
             payload: Bytes::from_static(payload),
             ..object_with_extensions()
         }

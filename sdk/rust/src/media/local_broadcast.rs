@@ -31,7 +31,7 @@ pub struct BroadcastBuilder {
 }
 
 impl BroadcastBuilder {
-    /// Encrypts every object of this broadcast; requires MoQT draft-18.
+    /// Encrypts every object of this broadcast.
     /// Call before `publish_track` and `event_timeline`; returns
     /// `E2eeError::TracksRegistered` once a track is registered.
     pub fn with_keys(self, keys: NamespaceKeys) -> Result<Self, E2eeError> {
@@ -43,7 +43,7 @@ impl BroadcastBuilder {
                 self.broadcast.session(),
                 self.broadcast.namespace().to_vec(),
                 keys,
-            )?,
+            ),
             tracks_registered: self.tracks_registered,
         })
     }
@@ -74,7 +74,7 @@ impl BroadcastBuilder {
         event_timeline(&self.broadcast, name, retention).await
     }
 
-    /// PUBLISH_NAMESPACE (draft-14 §9.23). Fails when the relay refuses it.
+    /// PUBLISH_NAMESPACE (draft-18 §10.15). Fails when the relay refuses it.
     pub async fn announce(self) -> anyhow::Result<LocalBroadcast> {
         self.broadcast.announce().await?;
         Ok(LocalBroadcast {
@@ -115,7 +115,7 @@ impl LocalBroadcast {
     /// Ends the broadcast as MSF draft-02 §11.4 does
     /// (`broadcast::Broadcast::close`): the media sources send the media they
     /// queued, then PUBLISH_DONE ends their tracks, the other tracks and then
-    /// the catalog, and PUBLISH_NAMESPACE_DONE (draft-14 §9.26) follows. The
+    /// the catalog, and PUBLISH_NAMESPACE_DONE (draft-18 §6.2) follows. The
     /// sources' pushes fail from the call on. Every step runs even when one
     /// fails, as once the session ended; the first failure is returned.
     pub async fn close(self) -> anyhow::Result<()> {

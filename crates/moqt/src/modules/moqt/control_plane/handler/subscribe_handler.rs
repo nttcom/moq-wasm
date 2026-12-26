@@ -42,8 +42,7 @@ pub struct SubscribeHandler {
     /// The SUBSCRIBE's NEW_GROUP_REQUEST (draft-18 §10.2.13): the largest
     /// Group ID the subscriber knows plus 1, 0 when it knows none.
     pub new_group_request: Option<u64>,
-    /// The SUBSCRIBE's DELIVERY TIMEOUT in milliseconds (draft-14 §9.2.1.2,
-    /// draft-18 §10.2.4 OBJECT_DELIVERY_TIMEOUT).
+    /// The SUBSCRIBE's DELIVERY TIMEOUT in milliseconds (draft-18 §10.2.4 OBJECT_DELIVERY_TIMEOUT).
     pub delivery_timeout: Option<u64>,
     pub(crate) rendezvous_timeout: Option<u64>,
     /// The SUBSCRIBE's Range Filters (draft-23 §3.3.2), within this side's
@@ -88,7 +87,7 @@ impl SubscribeHandler {
 
     /// The SUBSCRIBE's RENDEZVOUS_TIMEOUT (draft-18 §10.2.6), which asks a
     /// relay to hold the subscription for a publisher to appear. `None` when
-    /// the subscriber sent none, always so on draft-14; absent means 0.
+    /// the subscriber sent none; absent means 0.
     pub fn rendezvous_timeout(&self) -> Option<Duration> {
         self.rendezvous_timeout.map(Duration::from_millis)
     }
@@ -172,10 +171,7 @@ impl SubscribeHandler {
     }
 
     /// `track_alias` comes from this handler's `allocate_track_alias`. Fails
-    /// when SUBSCRIBE_OK cannot be sent, or when `track_properties` hold a
-    /// Mandatory Track Property the peer's draft does not understand: the
-    /// SUBSCRIBE is then refused with UNSUPPORTED_EXTENSION, NOT_SUPPORTED
-    /// on draft-14 (draft-18 §2.5.1).
+    /// when SUBSCRIBE_OK cannot be sent.
     pub async fn ok_with_track_alias(
         &self,
         track_alias: u64,
@@ -198,9 +194,6 @@ impl SubscribeHandler {
         expires: u64,
         content_exists: ContentExists,
     ) -> anyhow::Result<()> {
-        self.guard
-            .refuse_unless_understood(&self.track_properties)
-            .await?;
         let subscribe_ok = SubscribeOk {
             request_id: self.guard.request_id(),
             track_alias,
@@ -213,17 +206,6 @@ impl SubscribeHandler {
             .accept(OutgoingResponse::SubscribeOk(subscribe_ok))
             .await?;
         Ok(())
-    }
-
-    /// Whether the subscriber's draft can be sent a track with
-    /// `track_properties`; `ok*` refuses the SUBSCRIBE when it cannot
-    /// (draft-18 §2.5.1).
-    pub fn understands(&self, track_properties: &TrackProperties) -> bool {
-        self.guard
-            .connection()
-            .control
-            .version()
-            .understands(track_properties)
     }
 
     /// The track alias to pass to `ok_with_track_alias` and `into_subscription`.
@@ -245,8 +227,7 @@ impl SubscribeHandler {
     }
 
     /// Rejects the SUBSCRIBE with REDIRECT (draft-18 §10.6.1), sending the
-    /// requester to `redirect`; draft-14 has no REDIRECT and gets
-    /// INTERNAL_ERROR. Answers at most once like `error`. A `redirect` this
+    /// requester to `redirect`. Answers at most once like `error`. A `redirect` this
     /// side may not send (see [`Redirect`]) or too long to encode is answered
     /// with INTERNAL_ERROR instead, returning `TransportSendError::Unencodable`.
     pub async fn redirect(
@@ -304,7 +285,7 @@ mod tests {
     use super::SubscribeHandler;
     use crate::subscribe::SubscribeOption;
     use crate::{
-        Redirect, RequestErrorCode, RequestFailure, Session, SessionEvent, Version,
+        Redirect, RequestErrorCode, Session, SessionEvent, Version,
         modules::{
             moqt::{
                 control_plane::control_messages::messages::unsubscribe::Unsubscribe,
@@ -312,7 +293,7 @@ mod tests {
             },
             test_support::{
                 DRAFTS, capture_telemetry, connected_sessions,
-                connected_sessions_following_go_away, mandatory_track_properties, next_event,
+                connected_sessions_following_go_away, next_event, spawn_connected_draft18_sessions,
                 spawn_connected_native_sessions, subscribe_requested,
             },
             transport::transport_send_stream::TransportSendError,
@@ -343,19 +324,11 @@ mod tests {
                 .await;
             let failure = request.await.unwrap().unwrap_err();
 
-            // Assert: draft-18 §10.6.1; draft-14 has no REDIRECT
+            // Assert: draft-18 §10.6.1
             sent.unwrap();
-            match version {
-                Version::Draft14 => {
-                    assert_eq!(failure.code(), RequestErrorCode::InternalError, "{failure}");
-                    assert_eq!(failure.redirect(), None);
-                }
-                Version::Draft18 | Version::Draft23 => {
-                    assert_eq!(failure.code(), RequestErrorCode::Redirect);
-                    assert_eq!(failure.reason(), "moved");
-                    assert_eq!(failure.redirect(), Some(&redirect_target()));
-                }
-            }
+            assert_eq!(failure.code(), RequestErrorCode::Redirect);
+            assert_eq!(failure.reason(), "moved");
+            assert_eq!(failure.redirect(), Some(&redirect_target()));
         }
     }
 
@@ -414,107 +387,6 @@ mod tests {
         assert!(late_ok.is_ok());
         assert!(telemetry.events("SUBSCRIBE_OK sent").is_empty());
         assert!(telemetry.events("SUBSCRIBE_ERROR sent").is_empty());
-    }
-
-    #[tokio::test]
-    async fn a_draft14_subscribe_ok_with_a_mandatory_track_property_is_sent_as_a_refusal() {
-        // Arrange
-        let (client, server) = spawn_connected_native_sessions("subscribe-handler-mandatory").await;
-        let request = tokio::spawn(async move {
-            client
-                .subscriber()
-                .subscribe(
-                    TrackNamespace::from(["ns"]),
-                    TrackName::from("track"),
-                    SubscribeOption::default(),
-                )
-                .await
-        });
-        let SessionEvent::Subscribe(mut handler) = next_event(&server).await else {
-            panic!("expected SUBSCRIBE from the client");
-        };
-        handler.track_properties = mandatory_track_properties();
-
-        // Act
-        let answered = handler.ok(0, ContentExists::False).await;
-
-        // Assert: draft-18 §2.5.1; draft-14 refuses with NOT_SUPPORTED
-        assert!(answered.is_err());
-        assert!(matches!(
-            request.await.unwrap(),
-            Err(RequestFailure::Rejected {
-                code: RequestErrorCode::NotSupported,
-                ..
-            })
-        ));
-    }
-
-    #[tokio::test]
-    async fn a_draft14_subscribe_ok_with_a_value_of_2_62_is_sent_as_an_internal_error() {
-        // Arrange
-        let (client, server) = spawn_connected_native_sessions("subscribe-handler-2-62").await;
-        let request = tokio::spawn(async move {
-            client
-                .subscriber()
-                .subscribe(
-                    TrackNamespace::from(["ns"]),
-                    TrackName::from("track"),
-                    SubscribeOption::default(),
-                )
-                .await
-        });
-        let SessionEvent::Subscribe(handler) = server.receive_event().await.unwrap() else {
-            panic!("expected SUBSCRIBE from the client");
-        };
-
-        // Act
-        let answered = handler.ok(1 << 62, ContentExists::False).await;
-
-        // Assert
-        assert!(answered.is_err());
-        assert!(matches!(
-            request.await.unwrap(),
-            Err(RequestFailure::Rejected {
-                code: RequestErrorCode::InternalError,
-                ..
-            })
-        ));
-    }
-
-    #[tokio::test]
-    async fn a_draft14_refusal_with_unsupported_extension_reaches_the_subscriber_as_not_supported()
-    {
-        // Arrange
-        let (client, server) =
-            spawn_connected_native_sessions("subscribe-handler-unsupported-extension").await;
-        let request = tokio::spawn(async move {
-            client
-                .subscriber()
-                .subscribe(
-                    TrackNamespace::from(["ns"]),
-                    TrackName::from("track"),
-                    SubscribeOption::default(),
-                )
-                .await
-        });
-        let SessionEvent::Subscribe(handler) = next_event(&server).await else {
-            panic!("expected SUBSCRIBE from the client");
-        };
-
-        // Act
-        handler
-            .error(RequestErrorCode::UnsupportedExtension, String::new())
-            .await
-            .unwrap();
-
-        // Assert: draft-18 §2.5.1 relays UNSUPPORTED_EXTENSION, which draft-14 SUBSCRIBE_ERROR (§9.9) lacks; NOT_SUPPORTED stands in
-        assert!(matches!(
-            request.await.unwrap(),
-            Err(RequestFailure::Rejected {
-                code: RequestErrorCode::NotSupported,
-                ..
-            })
-        ));
     }
 
     #[tokio::test]
@@ -614,45 +486,40 @@ mod tests {
 
     #[tokio::test]
     async fn exposes_the_rendezvous_timeout_received() {
-        for (version, expected) in [
-            (
-                Version::Draft18,
-                Some(std::time::Duration::from_millis(500)),
-            ),
-            (Version::Draft14, None),
-        ] {
-            // Arrange
-            let (client, server) =
-                connected_sessions("subscribe-handler-rendezvous-timeout", version).await;
-            let request = tokio::spawn(async move {
-                client
-                    .subscriber()
-                    .subscribe(
-                        TrackNamespace::from(["ns"]),
-                        TrackName::from("track"),
-                        SubscribeOption {
-                            rendezvous_timeout: Some(500),
-                            ..SubscribeOption::default()
-                        },
-                    )
-                    .await
-            });
+        // Arrange
+        let (client, server) =
+            spawn_connected_draft18_sessions("subscribe-handler-rendezvous-timeout", "moqt").await;
+        let request = tokio::spawn(async move {
+            client
+                .subscriber()
+                .subscribe(
+                    TrackNamespace::from(["ns"]),
+                    TrackName::from("track"),
+                    SubscribeOption {
+                        rendezvous_timeout: Some(500),
+                        ..SubscribeOption::default()
+                    },
+                )
+                .await
+        });
 
-            // Act
-            let SessionEvent::Subscribe(handler) = next_event(&server).await else {
-                panic!("expected SUBSCRIBE from the client");
-            };
+        // Act
+        let SessionEvent::Subscribe(handler) = next_event(&server).await else {
+            panic!("expected SUBSCRIBE from the client");
+        };
 
-            // Assert: §10.2.6, absent on draft-14
-            assert_eq!(handler.rendezvous_timeout(), expected);
-            request.abort();
-        }
+        // Assert: draft-18 §10.2.6 RENDEZVOUS_TIMEOUT
+        assert_eq!(
+            handler.rendezvous_timeout(),
+            Some(std::time::Duration::from_millis(500))
+        );
+        request.abort();
     }
 
     async fn subscribe_received_following_go_away(
         name: &str,
     ) -> (Session, Session, SubscribeHandler) {
-        let (client, server) = connected_sessions_following_go_away(name, Version::Draft14).await;
+        let (client, server) = connected_sessions_following_go_away(name, Version::Draft18).await;
         let mut subscriber = server.subscriber();
         tokio::spawn(async move {
             subscriber
@@ -691,10 +558,11 @@ mod tests {
             panic!("expected UNSUBSCRIBE from the server");
         };
 
-        // Act
-        handler.ok(0, ContentExists::False).await.unwrap();
+        // Act: the cancelled request stream takes no SUBSCRIBE_OK
+        let answered = handler.ok(0, ContentExists::False).await;
 
         // Assert: a migration need not wait for an UNSUBSCRIBE that already came
+        assert!(answered.is_err());
         assert!(!serves(&client));
     }
 

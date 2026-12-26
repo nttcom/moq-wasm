@@ -277,39 +277,6 @@ async def test_a_subscriber_without_the_key_receives_nothing_decodable(relay_url
         await close_all(subscriber, raw, publisher)
 
 
-async def test_draft14_sessions_refuse_e2ee_keys(relay_url):
-    # Arrange: a session that negotiates draft-14 only
-    session = await moq_wasm.connect(relay_url, verify_certificate=False, versions=["draft-14"])
-    keys = KeyRing.with_send_key(1, KEY1)
-    ns = namespace()
-    try:
-        # Act / Assert: broadcasts and watchers reject keys immediately
-        with pytest.raises(ValueError, match="draft-18"):
-            LocalBroadcast(session, ns, keys=keys)
-        with pytest.raises(ValueError, match="draft-18"):
-            create_broadcast(session, ns, keys=keys)
-        with pytest.raises(ValueError, match="draft-18"):
-            RemoteBroadcast(session, ns, keys=keys)
-
-        async def handler(_: RemoteBroadcast) -> None:
-            pass
-
-        with pytest.raises(ValueError, match="draft-18"):
-            await watch_broadcasts(session, ns, handler, keys=keys)
-
-        # Act / Assert: subscriptions and FETCH reject keys as well
-        with pytest.raises(ValueError, match="draft-18"):
-            await session.subscribe(ns, "track", keys=keys)
-        with pytest.raises(ValueError, match="draft-18"):
-            await session.subscribe_current_group(ns, "track", keys=keys)
-        with pytest.raises(ValueError, match="draft-18"):
-            await session.subscribe_group_start(ns, "track", 0, keys=keys)
-        with pytest.raises(ValueError, match="draft-18"):
-            await session.fetch(ns, "track", moq_wasm.Location(0, 0), moq_wasm.Location(0, 0), keys=keys)
-    finally:
-        await session.close()
-
-
 async def test_watch_broadcasts_decrypts_with_keys(relay_url):
     # Arrange: an encrypted publisher and a watcher given the key ring
     room = ["anon", f"e2ee-{uuid.uuid4().hex[:8]}"]

@@ -1,4 +1,3 @@
-pub(crate) mod bi_stream_sender;
 pub(crate) mod fetch_data_receiver;
 pub(crate) mod fetch_data_sender;
 pub(crate) mod open_subgroups;

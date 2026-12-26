@@ -401,10 +401,8 @@ impl Driver {
     async fn publish_namespace_done(&mut self, name: &str, namespace: &str, slot: i64) {
         self.retire_publisher_task(name);
         let publisher = self.publishers.get_mut(name).unwrap();
-        let request_id = (slot != -1).then(|| publisher.request_ids[&(namespace.to_owned(), slot)]);
-        publisher
-            .request_ids
-            .retain(|(published, k), _| published != namespace || (slot != -1 && *k != slot));
+        let request_id = publisher.request_ids[&(namespace.to_owned(), slot)];
+        publisher.request_ids.remove(&(namespace.to_owned(), slot));
         publisher
             .scripted
             .publish_namespace_done(namespace, request_id);

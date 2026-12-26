@@ -31,7 +31,7 @@ use crate::{
     range_filters,
 };
 
-/// Requests reject with an `Error` whose `code` is the draft-14 request error
+/// Requests reject with an `Error` whose `code` is the SDK's request error
 /// code.
 #[wasm_bindgen]
 pub struct Session {
@@ -49,8 +49,8 @@ impl Session {
     /// session lives, or `undefined`. The session follows GOAWAY and
     /// reconnects by itself. `wasm_load_wait_ms` is how long the caller waited
     /// for this module to load. `versions` names the drafts to offer, most
-    /// preferred first, each `draft-14`, `draft-18` or `draft-23`; `undefined` offers
-    /// draft-18, then draft-14, and an unknown name rejects.
+    /// preferred first, each `draft-18` or `draft-23`; `undefined` offers
+    /// draft-18, and an unknown name rejects.
     pub async fn connect(
         url: String,
         token: JsValue,
@@ -153,7 +153,7 @@ impl Session {
         self.scope.token()
     }
 
-    /// `"draft-14"`, `"draft-18"` or `"draft-23"`, the draft the session negotiated.
+    /// `"draft-18"` or `"draft-23"`, the draft the session negotiated.
     #[wasm_bindgen(getter)]
     pub fn version(&self) -> String {
         e2ee::version_name(self.session.version()).to_string()
@@ -172,15 +172,15 @@ impl Session {
     }
 
     /// `filter` is `"largestObject"` (the default) or `"nextGroupStart"`.
-    /// `priority` is the Subscriber Priority (draft-14 §7.2), 128 by default:
+    /// `priority` is the Subscriber Priority (draft-18 §7.2), 128 by default:
     /// the relay sends a lower value first. `delivery_timeout_ms` is the
-    /// DELIVERY TIMEOUT (draft-14 §9.2.1.2): the relay stops sending an object that
+    /// DELIVERY TIMEOUT (draft-18 §10.2.4): the relay stops sending an object that
     /// many milliseconds after receiving it; without it every object is sent.
     /// `group_order` is `"ascending"` (the default) or `"descending"` (§7).
     /// `rendezvous_timeout_ms` is the RENDEZVOUS_TIMEOUT (draft-18 §10.2.6):
     /// how long the relay holds the SUBSCRIBE for a publisher to appear before
-    /// it answers TIMEOUT; without it the relay answers at once. Draft-14
-    /// sends none. `keys` decrypts objects; requires MoQT draft-18.
+    /// it answers TIMEOUT; without it the relay answers at once. `keys`
+    /// decrypts objects.
     /// `range_filters` is a `MoqRangeFilter[]`; requires draft-23.
     #[allow(clippy::too_many_arguments)]
     pub async fn subscribe(
@@ -196,7 +196,7 @@ impl Session {
         keys: Option<KeyRing>,
         range_filters: JsValue,
     ) -> Result<Subscription, JsValue> {
-        let decryption = e2ee::decryption(keys.as_ref(), &self.session, &namespace, &track)?;
+        let decryption = e2ee::decryption(keys.as_ref(), &namespace, &track)?;
         self.scope
             .scoped(async {
                 let delivery = group_start_options(
@@ -226,9 +226,9 @@ impl Session {
     }
 
     /// Subscribes and reads the group the largest object is in from its first
-    /// object, through a joining FETCH (draft-14 §9.16.2). `priority`,
+    /// object, through a joining FETCH (draft-18 §10.12.2). `priority`,
     /// `delivery_timeout_ms`, `rendezvous_timeout_ms` and `group_order` are as
-    /// in `subscribe`. `keys` decrypts objects; requires MoQT draft-18.
+    /// in `subscribe`. `keys` decrypts objects.
     #[wasm_bindgen(js_name = subscribeCurrentGroup)]
     #[allow(clippy::too_many_arguments)]
     pub async fn subscribe_current_group(
@@ -242,7 +242,7 @@ impl Session {
         keys: Option<KeyRing>,
         range_filters: JsValue,
     ) -> Result<Subscription, JsValue> {
-        let decryption = e2ee::decryption(keys.as_ref(), &self.session, &namespace, &track)?;
+        let decryption = e2ee::decryption(keys.as_ref(), &namespace, &track)?;
         self.scope
             .scoped(async {
                 let options = group_start_options(
@@ -268,8 +268,7 @@ impl Session {
     /// dynamic groups and its largest object ID is `new_group_after` or
     /// more, a new group it asks the publisher to start (NEW_GROUP_REQUEST,
     /// §10.2.13). `priority`, `delivery_timeout_ms`, `rendezvous_timeout_ms`
-    /// and `group_order` are as in `subscribe`; `keys` decrypts objects;
-    /// requires MoQT draft-18.
+    /// and `group_order` are as in `subscribe`; `keys` decrypts objects.
     #[wasm_bindgen(js_name = subscribeGroupStart)]
     #[allow(clippy::too_many_arguments)]
     pub async fn subscribe_group_start(
@@ -284,7 +283,7 @@ impl Session {
         keys: Option<KeyRing>,
         range_filters: JsValue,
     ) -> Result<Subscription, JsValue> {
-        let decryption = e2ee::decryption(keys.as_ref(), &self.session, &namespace, &track)?;
+        let decryption = e2ee::decryption(keys.as_ref(), &namespace, &track)?;
         self.scope
             .scoped(async {
                 let options = group_start_options(
@@ -304,9 +303,9 @@ impl Session {
             .await
     }
 
-    /// A Standalone FETCH (draft-14 §9.16.1). `end_object` is the End
+    /// A Standalone FETCH (draft-18 §10.12.1). `end_object` is the End
     /// Location's Object: the last object plus 1, and 0 means the whole group.
-    /// `keys` decrypts objects; requires MoQT draft-18.
+    /// `keys` decrypts objects.
     #[allow(clippy::too_many_arguments)]
     pub async fn fetch(
         &self,
@@ -319,7 +318,7 @@ impl Session {
         keys: Option<KeyRing>,
         range_filters: JsValue,
     ) -> Result<FetchStream, JsValue> {
-        let decryption = e2ee::decryption(keys.as_ref(), &self.session, &namespace, &track)?;
+        let decryption = e2ee::decryption(keys.as_ref(), &namespace, &track)?;
         self.scope
             .scoped(async {
                 let fetch = self
@@ -351,7 +350,7 @@ impl Session {
             .await
     }
 
-    /// TRACK_STATUS (draft-14 §9.20). Resolves to the track's largest
+    /// TRACK_STATUS (draft-18 §10.14). Resolves to the track's largest
     /// location, or `undefined` while it has none.
     #[wasm_bindgen(js_name = trackStatus)]
     pub async fn track_status(
@@ -388,7 +387,7 @@ impl Session {
             .await
     }
 
-    /// PUBLISH_NAMESPACE (draft-14 §9.23).
+    /// PUBLISH_NAMESPACE (draft-18 §10.15).
     pub async fn announce(&self, namespace: Vec<String>) -> Result<Announcement, JsValue> {
         self.scope
             .scoped(async {
@@ -407,13 +406,13 @@ impl Session {
 
     /// Registers a track to publish. The cache keeps objects for `retention_ms`
     /// (60 s by default), or only the newest one when it is 0. With `publish`,
-    /// the track is also sent with PUBLISH (draft-14 §9.13); announce the
+    /// the track is also sent with PUBLISH (draft-18 §10.10); announce the
     /// namespace first. With `datagram`, each object is sent in its own
-    /// datagram (draft-14 §10.3) instead of on subgroup streams. A track
+    /// datagram (draft-18 §11.3) instead of on subgroup streams. A track
     /// registered again keeps its objects and its retention, so registering
     /// it with another `retention_ms`, or with the other `datagram` once it
     /// has an object, rejects and changes nothing. `priority` is the
-    /// Publisher Priority (draft-14 §7.1), 128 by default.
+    /// Publisher Priority (draft-18 §7.1), 128 by default.
     #[wasm_bindgen(js_name = publishTrack)]
     pub async fn publish_track(
         &self,
@@ -438,7 +437,7 @@ impl Session {
     }
 
     /// Publishes an MSF broadcast (LOC tracks, optional CMAF siblings, and timelines) under `namespace`.
-    /// `keys` encrypts every object; requires MoQT draft-18.
+    /// `keys` encrypts every object.
     pub fn broadcast(
         &self,
         namespace: Vec<String>,
@@ -475,7 +474,7 @@ pub struct Announcement {
 
 #[wasm_bindgen]
 impl Announcement {
-    /// PUBLISH_NAMESPACE_DONE (draft-14 §9.26).
+    /// PUBLISH_NAMESPACE_DONE (draft-18 §6.2).
     pub async fn close(&self) -> Result<(), JsValue> {
         self.scope.run(self.announcement.close()).await
     }
@@ -567,8 +566,8 @@ impl TrackWriter {
         }
     }
 
-    /// Ends every subscription to the track with PUBLISH_DONE (draft-14
-    /// §9.12, Track Ended) and has a SUBSCRIBE find no track, until a later
+    /// Ends every subscription to the track with PUBLISH_DONE (draft-18
+    /// §10.11, Track Ended) and has a SUBSCRIBE find no track, until a later
     /// `publishTrack` of the same track makes it subscribable again. Rejects
     /// when sending a PUBLISH_DONE fails, after every subscription was ended.
     pub async fn end(&self) -> Result<(), JsValue> {
@@ -583,7 +582,7 @@ impl TrackWriter {
     }
 }
 
-/// One SUBSCRIBE (draft-14 §9.7).
+/// One SUBSCRIBE (draft-18 §10.7).
 #[wasm_bindgen]
 pub struct Subscription {
     subscription: client::Subscription,
@@ -701,13 +700,13 @@ impl Subscription {
             })
     }
 
-    /// SUBSCRIBE_UPDATE with the Forward flag (draft-14 §9.10).
+    /// SUBSCRIBE_UPDATE with the Forward flag (draft-18 §10.9).
     #[wasm_bindgen(js_name = setForward)]
     pub async fn set_forward(&self, forward: bool) -> Result<(), JsValue> {
         self.scope.run(self.subscription.set_forward(forward)).await
     }
 
-    /// SUBSCRIBE_UPDATE with the Subscriber Priority (draft-14 §7.1), by
+    /// SUBSCRIBE_UPDATE with the Subscriber Priority (draft-18 §7.1), by
     /// which the relay orders what it has not sent yet.
     #[wasm_bindgen(js_name = setPriority)]
     pub async fn set_priority(&self, priority: u8) -> Result<(), JsValue> {
@@ -727,7 +726,7 @@ impl Subscription {
             .await
     }
 
-    /// SUBSCRIBE_UPDATE (draft-14 §9.10).
+    /// SUBSCRIBE_UPDATE (draft-18 §10.9).
     #[wasm_bindgen(js_name = endBeforeGroup)]
     pub async fn end_before_group(&self, group_id: u64) -> Result<(), JsValue> {
         self.scope
@@ -813,7 +812,7 @@ impl FetchStream {
     }
 }
 
-/// One subgroup stream of a subscription (draft-14 §10.4).
+/// One subgroup stream of a subscription (draft-18 §11.4).
 #[wasm_bindgen]
 pub struct Group {
     group: client::Group,
@@ -909,7 +908,7 @@ impl MoqObject {
         self.0.object_id
     }
 
-    /// The draft-14 Object Status (§10.2.1.1); `undefined` for an object with a
+    /// The Object Status (draft-18 §11.2.1.1); `undefined` for an object with a
     /// payload.
     #[wasm_bindgen(getter)]
     pub fn status(&self) -> Option<u8> {

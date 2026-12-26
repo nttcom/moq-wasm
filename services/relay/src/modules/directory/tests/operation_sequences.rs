@@ -495,7 +495,7 @@ impl Harness {
                     return Ok(Vec::new());
                 }
                 self.namespaces
-                    .unpublish(session_id, None, &ns(NAMESPACES[namespace]));
+                    .unpublish(session_id, 0, &ns(NAMESPACES[namespace]));
             }
             Operation::SubscribeNamespace {
                 slot,
@@ -536,7 +536,7 @@ impl Harness {
                     session_id,
                     &ns(PREFIXES[prefix]),
                     INTERESTS[interest],
-                    None,
+                    0,
                 );
                 self.namespace_subscriptions
                     .remove(&(session_id, prefix, interest));

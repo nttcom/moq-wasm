@@ -28,7 +28,7 @@
 // Two generations, one fresh reservation each, same wire ID 0. Index c
 // represents (connection c, 0). Logical IDs are distinct opaque tokens.
 // Assume stable ConnectionIds, authentic handles and correlated one-shot
-// replies (draft14 by request ID, draft18 by outgoing request stream).
+// replies (by outgoing request stream).
 // No forged IDs, reissue, object reads or SessionContext destruction.
 // The older connection can drain while the newer one serves requests.
 // Each mutex operation is separate. Synchronous code can overlap another
@@ -43,7 +43,7 @@
 // after removal); no recv can read it unless take already won the race.
 //
 // Model-based test (domains/subscriber/fetch/model_based_tests.rs): mbt.sh
-// replays `traceStep` on a draft-14 client session that moved from its first
+// replays `traceStep` on a draft-18 client session that moved from its first
 // in-memory connection to a second one, each with a server session as the
 // peer. The requester, the notifier and the taker wait at each
 // `PendingFetchStep` (test_support/pending_fetch_steps.rs) until the test

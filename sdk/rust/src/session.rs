@@ -26,8 +26,7 @@ pub struct ConnectOptions {
     /// until the token expires; see `moqt::TokenKeeper`. Needs `token`.
     pub refresh_token: Option<RefreshToken>,
     pub certificate_verification: CertificateVerification,
-    /// The drafts offered, most preferred first; draft-18, then draft-14,
-    /// when empty.
+    /// The drafts offered, most preferred first; draft-18 when empty.
     pub versions: Vec<Version>,
 }
 

@@ -30,8 +30,8 @@ pub(crate) trait Subscriber: 'static + Send + Sync {
         subscription: &UpstreamSubscription,
         new_group_request: u64,
     ) -> anyhow::Result<bool>;
-    /// Sets the Forward State of `subscription`, with a SUBSCRIBE_UPDATE
-    /// (draft-14 §9.10) or REQUEST_UPDATE (draft-18 §10.9.1); returns once
+    /// Sets the Forward State of `subscription`, with a REQUEST_UPDATE
+    /// (draft-18 §10.9.1); returns once
     /// it is written, without waiting for the publisher's REQUEST_OK, which
     /// the returned future waits for.
     async fn send_forward_update(

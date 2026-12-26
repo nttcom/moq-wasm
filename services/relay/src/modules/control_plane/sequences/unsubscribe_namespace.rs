@@ -16,7 +16,7 @@ impl UnsubscribeNamespace {
         session_id: SessionId,
         track_namespace_prefix: &TrackNamespace,
         interest: NamespaceInterest,
-        request_id: Option<u64>,
+        request_id: u64,
     ) {
         tracing::info!(
             session_id = %session_id,
@@ -181,13 +181,7 @@ mod tests {
 
         // Act: Request ID 2 is a refused stream's event for the same prefix
         UnsubscribeNamespace {}
-            .handle(
-                &ctx,
-                SUBSCRIBER,
-                &prefix,
-                NamespaceInterest::Namespaces,
-                Some(2),
-            )
+            .handle(&ctx, SUBSCRIBER, &prefix, NamespaceInterest::Namespaces, 2)
             .await;
 
         // Assert: no subscription, announcement, route or relay subscription changed
@@ -209,13 +203,7 @@ mod tests {
 
         // Act: the held subscription's own Request ID withdraws it
         UnsubscribeNamespace {}
-            .handle(
-                &ctx,
-                SUBSCRIBER,
-                &prefix,
-                NamespaceInterest::Namespaces,
-                Some(1),
-            )
+            .handle(&ctx, SUBSCRIBER, &prefix, NamespaceInterest::Namespaces, 1)
             .await;
 
         // Assert

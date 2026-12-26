@@ -55,6 +55,17 @@ impl InMemoryRouteRegistry {
         }
     }
 
+    pub(crate) fn with_namespace_subscriber_relay_at(host: &str, port: u16) -> Self {
+        Self {
+            namespace_subscriber_relay: Some(RelayInfo {
+                relay_id: host.to_string(),
+                host: host.to_string(),
+                port,
+            }),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn hold_next_subscriber_lookup(&self) -> Arc<Notify> {
         let released = Arc::new(Notify::new());
         *self.held_subscriber_lookup.lock().unwrap() = Some(released.clone());

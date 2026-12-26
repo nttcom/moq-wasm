@@ -131,7 +131,7 @@ A relay cannot see AUDIO_LEVEL on an end-to-end encrypted track. Without draft-2
 
 ## End-to-end encryption
 
-Attach a `KeyRing` to a broadcast to encrypt every object (catalog, media, raw tracks, and event timelines) and to a `RemoteBroadcast` to decrypt one. Both require MoQT draft-18. Rotate by adding the new key on every endpoint before switching the publisher's send key:
+Attach a `KeyRing` to a broadcast to encrypt every object (catalog, media, raw tracks, and event timelines) and to a `RemoteBroadcast` to decrypt one. Rotate by adding the new key on every endpoint before switching the publisher's send key:
 
 ```python
 from moq_wasm.media import KeyRing, LocalBroadcast, RemoteBroadcast

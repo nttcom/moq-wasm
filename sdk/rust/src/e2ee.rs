@@ -67,12 +67,12 @@ mod tests {
     use super::{CipherSuite, KeyId, NamespaceKeys, TrackBaseKey};
     use crate::{
         ExtensionHeaders, GroupStartOptions, PublishTrackOptions, ReceivedObject, Retention,
-        Session, Version,
+        Session,
         media::{
             self, AudioLevel, Catalog, EventTimelineOptions, FollowOptions, MediaSourceOptions,
             RemoteBroadcast, WatchOptions, watch_broadcasts,
         },
-        test_support::{LocalRelay, TEST_TIMEOUT, TestRelay},
+        test_support::{LocalRelay, TEST_TIMEOUT},
     };
 
     const NAMESPACE: [&str; 2] = ["anon", "room"];
@@ -198,7 +198,7 @@ mod tests {
             .await
             .unwrap();
         let remote = next_remote(&mut remotes).await;
-        let remote = remote.with_keys(subscriber_keys.clone()).unwrap();
+        let remote = remote.with_keys(subscriber_keys.clone());
 
         // Act: the subscriber decrypts the catalog, LOC media and event timeline
         let mut catalogs = remote.catalogs().await.unwrap();
@@ -402,7 +402,7 @@ mod tests {
             .await
             .unwrap();
         let remote = next_remote(&mut remotes).await;
-        let remote = remote.with_keys(NamespaceKeys::receive_only()).unwrap();
+        let remote = remote.with_keys(NamespaceKeys::receive_only());
 
         // Act
         let mut catalogs = remote.catalogs().await.unwrap();
@@ -432,24 +432,5 @@ mod tests {
         assert!(catalog.is_err(), "{catalog:?}");
         assert!(record.is_err(), "{record:?}");
         assert!(audio_object.is_err(), "{audio_object:?}");
-    }
-
-    #[tokio::test]
-    async fn with_keys_refuses_draft14_on_a_broadcast_builder() {
-        // Arrange: TestRelay speaks draft-14 only
-        let relay = TestRelay::spawn("e2ee-draft14-builder");
-        let session = relay.connect().await;
-        let keys = NamespaceKeys::new(KeyId::new(1), base_key(1));
-
-        // Act
-        let result = media::create_broadcast(&session, &NAMESPACE).with_keys(keys);
-
-        // Assert
-        assert!(matches!(
-            result,
-            Err(crate::e2ee::E2eeError::UnsupportedMoqtVersion(
-                Version::Draft14
-            ))
-        ));
     }
 }

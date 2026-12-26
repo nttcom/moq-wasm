@@ -267,13 +267,13 @@ mod tests {
             .await
             .unwrap();
         let registered = registry.routes().namespace_publishers;
-        namespaces.state().unpublish(1, None, &ns("ns"));
+        namespaces.state().unpublish(1, 0, &ns("ns"));
         let one_left = routes
             .reconcile_publisher(&ns("ns"), &namespaces)
             .await
             .unwrap()
             .withdrawn;
-        namespaces.state().unpublish(2, None, &ns("ns"));
+        namespaces.state().unpublish(2, 0, &ns("ns"));
         let none_left = routes
             .reconcile_publisher(&ns("ns"), &namespaces)
             .await

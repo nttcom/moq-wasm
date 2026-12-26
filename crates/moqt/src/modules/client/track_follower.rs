@@ -337,15 +337,13 @@ mod model_based_tests;
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use bytes::Bytes;
     use tokio::sync::Notify;
 
     use super::*;
     use crate::{
         client::{PublishTrackOptions, Session as ClientSession, TrackWriter},
-        modules::test_support::{connected_client_sessions, within},
+        modules::test_support::{DRAFTS, connected_client_sessions, connected_sessions, within},
         object::ExtensionHeaders,
     };
 
@@ -649,48 +647,64 @@ mod tests {
 
     #[tokio::test]
     async fn an_announcement_while_following_takes_over_only_after_the_followed_publisher_leaves() {
-        // Arrange
-        let (_session, follower, publisher) = follower_and_publisher("follow-handover").await;
-        let mut subscribes = record_subscribes(&publisher);
-        let writer = publisher
-            .publish_track(NAMESPACE, TRACK, PublishTrackOptions::default())
+        for version in DRAFTS {
+            // Arrange
+            let (client, server) = connected_sessions("follow-handover", version).await;
+            let follower_session = ClientSession::new(client);
+            let publisher = ClientSession::new(server);
+            let follower = within(follower_session.follow_track(NAMESPACE, TRACK))
+                .await
+                .unwrap();
+            let steps = follower_session.routes().steps.clone();
+            let mut subscribes = record_subscribes(&publisher);
+            let writer = publisher
+                .publish_track(NAMESPACE, TRACK, PublishTrackOptions::default())
+                .await
+                .unwrap();
+            let first = within(publisher.announce(NAMESPACE)).await.unwrap();
+            assert!(within(writer.next_subscriber()).await);
+            within(subscribes.recv()).await.unwrap();
+            write(&writer, b"first", true).await;
+            assert_eq!(
+                payload(within(follower.next()).await),
+                Some(Bytes::from_static(b"first"))
+            );
+
+            // Act: the namespace is withdrawn and announced again while the track is followed, as
+            // draft-18 §10.16 tells a namespace only once while it stays announced
+            within(first.close()).await.unwrap();
+            let _second = within(publisher.announce(NAMESPACE)).await.unwrap();
+            within(async {
+                while steps.follower() != Some(FollowerKind::FollowingWithHandover) {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await;
+            let early_subscribe = subscribes.try_recv();
+            within(
+                publisher
+                    .original_publisher()
+                    .end_track(&TrackNamespace::from(NAMESPACE), &TrackName::from(TRACK)),
+            )
             .await
             .unwrap();
-        let _first = within(publisher.announce(NAMESPACE)).await.unwrap();
-        assert!(within(writer.next_subscriber()).await);
-        within(subscribes.recv()).await.unwrap();
-        write(&writer, b"first", true).await;
-        assert_eq!(
-            payload(within(follower.next()).await),
-            Some(Bytes::from_static(b"first"))
-        );
+            // The track is registered again as soon as it ends, for the second announcement.
+            let writer = publisher
+                .publish_track(NAMESPACE, TRACK, PublishTrackOptions::default())
+                .await
+                .unwrap();
+            let left = within(follower.next()).await;
+            let handover_subscribe = within(subscribes.recv()).await;
+            assert!(within(writer.next_subscriber()).await);
+            write(&writer, b"second", true).await;
+            let next_object = within(follower.next()).await;
 
-        // Act: the track is registered again as soon as it ends, for the second announcement
-        let _second = within(publisher.announce(NAMESPACE)).await.unwrap();
-        let early_subscribe =
-            tokio::time::timeout(Duration::from_millis(200), subscribes.recv()).await;
-        within(
-            publisher
-                .original_publisher()
-                .end_track(&TrackNamespace::from(NAMESPACE), &TrackName::from(TRACK)),
-        )
-        .await
-        .unwrap();
-        let writer = publisher
-            .publish_track(NAMESPACE, TRACK, PublishTrackOptions::default())
-            .await
-            .unwrap();
-        let left = within(follower.next()).await;
-        let handover_subscribe = within(subscribes.recv()).await;
-        assert!(within(writer.next_subscriber()).await);
-        write(&writer, b"second", true).await;
-        let next_object = within(follower.next()).await;
-
-        // Assert
-        assert!(early_subscribe.is_err());
-        assert_eq!(left, Some(FollowEvent::PublisherLeft));
-        assert_eq!(handover_subscribe, Some(TrackNamespace::from(NAMESPACE)));
-        assert_eq!(payload(next_object), Some(Bytes::from_static(b"second")));
+            // Assert
+            assert!(early_subscribe.is_err());
+            assert_eq!(left, Some(FollowEvent::PublisherLeft));
+            assert_eq!(handover_subscribe, Some(TrackNamespace::from(NAMESPACE)));
+            assert_eq!(payload(next_object), Some(Bytes::from_static(b"second")));
+        }
     }
 
     #[tokio::test]

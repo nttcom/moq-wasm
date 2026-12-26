@@ -22,7 +22,7 @@ use msf::{
 use tokio::sync::{Notify, mpsc, watch};
 
 use crate::{
-    e2ee::{BroadcastTrackWriter, E2eeError, NamespaceKeys, TrackDecryption, ensure_draft18},
+    e2ee::{BroadcastTrackWriter, E2eeError, NamespaceKeys, TrackDecryption},
     media_source::SourceEnding,
     relay_connection::ConnectedRelay,
     stream_ledger::StreamRecord,
@@ -114,18 +114,13 @@ impl Broadcast {
         Self::from_relay(ConnectedRelay::new(session, namespace, None))
     }
 
-    /// Like [`Self::new`], encrypting every object; requires MoQT draft-18.
+    /// Like [`Self::new`], encrypting every object.
     pub fn with_keys(
         session: &Arc<client::Session>,
         namespace: Vec<String>,
         keys: NamespaceKeys,
-    ) -> Result<Self, E2eeError> {
-        ensure_draft18(session.version())?;
-        Ok(Self::from_relay(ConnectedRelay::new(
-            session,
-            namespace,
-            Some(keys),
-        )))
+    ) -> Self {
+        Self::from_relay(ConnectedRelay::new(session, namespace, Some(keys)))
     }
 
     // The browser session is !Send, but wasm32 runs on one thread.
@@ -161,12 +156,7 @@ impl Broadcast {
         namespace: TrackNamespace,
         track_name: TrackName,
     ) -> Result<Option<TrackDecryption>, E2eeError> {
-        TrackDecryption::for_track(
-            self.relay.keys(),
-            self.session().version(),
-            namespace,
-            track_name,
-        )
+        TrackDecryption::for_track(self.relay.keys(), namespace, track_name)
     }
 
     /// The group streams sent to the relay that are open or finished less
@@ -510,7 +500,7 @@ pub struct SourceTracks {
     pub audio_dred: bool,
 }
 
-/// How the audio track of a source carries its objects (draft-14 §10). The
+/// How the audio track of a source carries its objects (draft-18 §11). The
 /// catalog lists a datagram track with `io.skyway.research.moqt.datagram`,
 /// so a player reads it object by object; its CMAF sibling stays on subgroup
 /// streams.
@@ -521,7 +511,7 @@ pub enum AudioDelivery {
     /// packet holds up the audio behind it.
     #[default]
     Subgroup,
-    /// Each object in a datagram of its own (§10.3): a lost one stays lost
+    /// Each object in a datagram of its own (§11.3): a lost one stays lost
     /// and holds up nothing. The objects carry the same groups and LOC
     /// properties. A session that cannot send datagrams, such as a browser
     /// without a WebTransport datagram writer, stops the source at the first

@@ -15,15 +15,14 @@
 //   connection keeps the record. Dropping the handle while `Recorded` drops
 //   the `PublishedNamespaceRecord`, whose `Drop` removes the
 //   `published_namespaces` entry and spawns the carried removal.
-// - The draft-14 late-response path (version/draft14.rs `handle_late_response`):
-//   a PUBLISH_NAMESPACE_OK for a dropped `PendingPublishNamespace` is answered
-//   with PUBLISH_NAMESPACE_DONE.
+// - Dropping a `PendingPublishNamespace` before `accepted` cancels its request
+//   stream, which ends the announcement at the peer of that connection; the
+//   answer still in flight is never read.
 // - `Publisher::publish_namespace_done` (domains/publisher.rs):
 //   `SessionContext::withdraw_published_namespace` removes every local record
 //   of the namespace, awaits the `carried` read lock and removes the carried
-//   ones; then it sends PUBLISH_NAMESPACE_DONE on every live connection.
-// - An incoming PUBLISH_NAMESPACE_CANCEL (version/draft14/
-//   control_message_receive_task.rs) or the end of a draft-18 request stream
+//   ones; then it ends the namespace's request on every live connection.
+// - The peer ending the request stream
 //   (`peer_ended` in version/draft18/request_streams/outgoing.rs, unless it
 //   follows a GOAWAY) raises `SessionEvent::PublishNamespaceCancel` to the
 //   application and removes the `published_namespaces` entries
@@ -39,15 +38,16 @@
 //
 // One action is one critical section: one `std::sync::Mutex` hold, or one
 // stretch of a task between two `.await`s. The peer of each connection
-// answers a PUBLISH_NAMESPACE when it receives it, and a control stream is
-// FIFO, so a message's effect at the peer is applied when it is sent.
+// answers a PUBLISH_NAMESPACE when it receives it, and a message's effect at
+// the peer is applied when it is sent.
 //
 // Switches (`publish_namespace_current` turns on the fixes the code
 // implements; `DONE_DURING_BEGIN` is a misuse `publish_namespace_done`'s doc
 // rules out):
 // - FORGET_ON_DROP: dropping a `PendingPublishNamespace` unanswered forgets
 //   its record, as a rejection does.
-// - FORGET_ON_CANCEL: an incoming PUBLISH_NAMESPACE_CANCEL forgets the
+// - FORGET_ON_CANCEL: an incoming end of the request by the peer
+//   forgets the
 //   records of the namespace.
 // - WITHDRAW_ELSEWHERE: `forget`, once it holds the `carried` lock, sends
 //   PUBLISH_NAMESPACE_DONE on the other live connections, where a migration
@@ -63,7 +63,7 @@
 //
 // Model-based test (domains/pending_publish_namespace/model_based_tests.rs):
 // replays `publish_namespace_current` on a real session that follows GOAWAY
-// and its router, both connections on draft-14, and compares the state after
+// and its router, both connections on draft-18, and compares the state after
 // every step. `NamespaceStep` (crates/moqt/src/modules/test_support/
 // namespace_steps.rs) stops `announce` before `record`, each forget and
 // `publish_namespace_done` before the `carried` read lock, and `migrate`
@@ -93,6 +93,7 @@ module publish_namespace {
     | Accepted // `accepted` returned Ok
     | Lost     // `accepted` returned SessionClosed; the record stays for the migration
     | Refused  // `accepted` returned Rejected
+    | WithdrawnRequest // `accepted` returned Withdrawn
     | Dropped  // dropped without `accepted`
 
   // What else the application did or heard about the namespace.
@@ -103,7 +104,12 @@ module publish_namespace {
     | Withdrawn      // `publish_namespace_done` returned
 
   // The answer to the application's PUBLISH_NAMESPACE, sent and not yet taken.
-  type Answer = NoAnswer | OkInFlight | ErrorInFlight | ClosedInFlight
+  type Answer =
+    | NoAnswer
+    | OkInFlight
+    | ErrorInFlight
+    | ClosedInFlight
+    | WithdrawnInFlight // `publish_namespace_done` cancelled the request
 
   // `PublishedNamespaceRecord::forget` between its two steps, with the
   // connection whose answer or cancel started it.
@@ -174,31 +180,28 @@ module publish_namespace {
   def forgetting(from: str): State =
     { ...s, published: false, forget: AwaitCarried(from) }
 
-  // `accepted` takes the answer; or, for a dropped handle, the draft-14
-  // late-response path does.
+  // `accepted` takes the answer.
   action takeAnswer = all {
     s.answer != NoAnswer,
-    Set(Pending, Dropped).contains(s.handle),
+    s.handle == Pending,
     val taken = { ...s, answer: NoAnswer }
-    if (s.handle == Dropped)
-      // A late PUBLISH_NAMESPACE_OK is withdrawn; anything else is dropped.
-      s' = if (s.answer == OkInFlight) { ...taken, peer: withdrawnOn(Set(s.conn)) } else taken
-    else match s.answer {
+    match s.answer {
       | OkInFlight => s' = { ...taken, handle: Accepted }
       | ErrorInFlight =>
         s' = { ...taken, handle: Refused, published: false, forget: AwaitCarried(s.conn) }
       | ClosedInFlight => s' = { ...taken, handle: Lost }
+      | WithdrawnInFlight => s' = { ...taken, handle: WithdrawnRequest }
       | NoAnswer => s' = s
     },
   }
 
-  // The application drops its `PendingPublishNamespace`.
+  // The application drops its `PendingPublishNamespace`, which cancels the
+  // request.
   action dropHandle = all {
     s.handle == Pending,
-    if (FORGET_ON_DROP and s.forget == NoForget)
-      s' = { ...forgetting(s.conn), handle: Dropped }
-    else
-      s' = { ...s, handle: Dropped },
+    val kept =
+      if (FORGET_ON_DROP and s.forget == NoForget) forgetting(s.conn) else s
+    s' = { ...kept, handle: Dropped, answer: NoAnswer, peer: withdrawnOn(Set(s.conn)) },
   }
 
   // The connection `forget` started from, or "" when it is not running.
@@ -232,7 +235,15 @@ module publish_namespace {
   action doneFinish = all {
     s.intent == Withdrawing,
     s.migration != Locked,
-    s' = { ...s, intent: Withdrawn, carried: false, peer: withdrawnOn(s.live) },
+    s' = {
+      ...s,
+      intent: Withdrawn,
+      carried: false,
+      peer: withdrawnOn(s.live),
+      answer:
+        if (s.live.contains(s.conn) and s.answer != NoAnswer) WithdrawnInFlight
+        else s.answer,
+    },
   }
 
   // The peer of `c` sends PUBLISH_NAMESPACE_CANCEL; on the connection of the
@@ -279,7 +290,9 @@ module publish_namespace {
       ...s,
       live: Set(C2),
       peer: s.peer.set(C1, false),
-      answer: if (s.conn == C1 and s.answer != NoAnswer) ClosedInFlight else s.answer,
+      answer:
+        if (s.conn == C1 and Set(OkInFlight, ErrorInFlight).contains(s.answer)) ClosedInFlight
+        else s.answer,
     },
   }
 

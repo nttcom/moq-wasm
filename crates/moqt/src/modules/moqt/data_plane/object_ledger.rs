@@ -8,12 +8,8 @@ use crate::modules::moqt::{
     control_plane::control_messages::messages::parameters::location::Location,
     data_plane::{
         malformed_track_error::MalformedTrackError,
-        object::{
-            canonical_object::{ForwardingPreference, Object},
-            object_status::ObjectStatus,
-        },
+        object::canonical_object::{ForwardingPreference, Object},
     },
-    version::Version,
 };
 
 pub(crate) struct ObjectLedger {
@@ -29,10 +25,8 @@ struct Recorded {
 
 const PAYLOAD_HASH: u64 = (1 << 51) - 1;
 const PRIORITY_SHIFT: u32 = 51;
-const STATUS_SHIFT: u32 = 59;
 /// A flag, not a Subgroup ID: draft-18 §1.4.1 / §11.4.2 use all 64 bits.
 const DATAGRAM: u64 = 1 << 62;
-const FORWARDING_INFERRED: u64 = 1 << 63;
 
 impl std::fmt::Debug for ObjectLedger {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -52,23 +46,18 @@ impl ObjectLedger {
         PayloadHasher(self.hasher.build_hasher())
     }
 
-    pub(crate) fn check(
-        &self,
-        object: &Object,
-        source: CopySource,
-    ) -> Result<(), MalformedTrackError> {
+    pub(crate) fn check(&self, object: &Object) -> Result<(), MalformedTrackError> {
         let mut payload = self.payload_hasher();
         payload.update(&object.payload);
-        self.check_hashed(object, payload, source)
+        self.check_hashed(object, payload)
     }
 
     pub(crate) fn check_hashed(
         &self,
         object: &Object,
         payload: PayloadHasher,
-        source: CopySource,
     ) -> Result<(), MalformedTrackError> {
-        let received = Recorded::new(object, payload.0.finish(), source.forwarding_inferred());
+        let received = Recorded::new(object, payload.0.finish());
         let mut objects = lock_ignoring_poison(&self.objects);
         match objects.entry(object.location) {
             Entry::Vacant(slot) => {
@@ -76,46 +65,14 @@ impl ObjectLedger {
             }
             Entry::Occupied(mut recorded) => {
                 let recorded = recorded.get_mut();
-                if recorded.conflicts_with(received, object.location.object_id, source) {
+                if recorded.conflicts_with(received) {
                     return Err(MalformedTrackError::ConflictingDuplicate {
                         location: object.location,
                     });
                 }
-                let forwarding = if received.forwarding_inferred() {
-                    *recorded
-                } else {
-                    received
-                };
-                if recorded.status() == ObjectStatus::DoesNotExist {
-                    *recorded = received;
-                }
-                recorded.subgroup = forwarding.subgroup;
-                recorded.packed = (recorded.packed & !(DATAGRAM | FORWARDING_INFERRED))
-                    | (forwarding.packed & (DATAGRAM | FORWARDING_INFERRED));
             }
         }
         Ok(())
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum CopySource {
-    Subscription(Version),
-    Fetch(Version),
-}
-
-impl CopySource {
-    fn version(self) -> Version {
-        match self {
-            Self::Subscription(version) | Self::Fetch(version) => version,
-        }
-    }
-
-    /// A draft-14 FETCH carries no forwarding preference, so a datagram
-    /// object arrives as a subgroup object whose Subgroup ID is its Object
-    /// ID (§10.4.4).
-    fn forwarding_inferred(self) -> bool {
-        matches!(self, Self::Fetch(version) if !version.fetch_carries_forwarding_preference())
     }
 }
 
@@ -129,10 +86,9 @@ impl PayloadHasher {
 }
 
 impl Recorded {
-    fn new(object: &Object, payload_hash: u64, forwarding_inferred: bool) -> Self {
+    fn new(object: &Object, payload_hash: u64) -> Self {
         let mut packed = (payload_hash & PAYLOAD_HASH)
-            | (u64::from(object.publisher_priority) << PRIORITY_SHIFT)
-            | (u64::from(u8::from(object.status)) << STATUS_SHIFT);
+            | (u64::from(object.publisher_priority) << PRIORITY_SHIFT);
         let subgroup = match object.forwarding {
             ForwardingPreference::Subgroup { subgroup_id } => subgroup_id,
             ForwardingPreference::Datagram => {
@@ -140,19 +96,11 @@ impl Recorded {
                 0
             }
         };
-        if forwarding_inferred {
-            packed |= FORWARDING_INFERRED;
-        }
         Self { subgroup, packed }
     }
 
     fn priority(self) -> u8 {
         (self.packed >> PRIORITY_SHIFT) as u8
-    }
-
-    fn status(self) -> ObjectStatus {
-        let code = (self.packed >> STATUS_SHIFT) as u8 & 0x7;
-        ObjectStatus::try_from(code).expect("`new` packs a valid status")
     }
 
     fn payload_hash(self) -> u64 {
@@ -163,28 +111,17 @@ impl Recorded {
         self.packed & DATAGRAM != 0
     }
 
-    fn forwarding_inferred(self) -> bool {
-        self.packed & FORWARDING_INFERRED != 0
-    }
-
-    fn conflicts_with(self, other: Self, object_id: u64, source: CopySource) -> bool {
-        if self.forwarding_conflicts_with(other, object_id) || self.priority() != other.priority() {
-            return true;
-        }
-        let (status, other_status) = (self.status(), other.status());
-        if status == ObjectStatus::DoesNotExist || other_status == ObjectStatus::DoesNotExist {
-            return false;
-        }
-        (source.version().compares_duplicate_status() && status != other_status)
+    fn conflicts_with(self, other: Self) -> bool {
+        self.forwarding_conflicts_with(other)
+            || self.priority() != other.priority()
             || self.payload_hash() != other.payload_hash()
     }
 
-    fn forwarding_conflicts_with(self, other: Self, object_id: u64) -> bool {
+    fn forwarding_conflicts_with(self, other: Self) -> bool {
         match (self.datagram(), other.datagram()) {
             (true, true) => false,
-            (true, false) => !(other.forwarding_inferred() && other.subgroup == object_id),
-            (false, true) => !(self.forwarding_inferred() && self.subgroup == object_id),
             (false, false) => self.subgroup != other.subgroup,
+            _ => true,
         }
     }
 }
@@ -197,7 +134,7 @@ mod tests {
     use crate::object::StreamPriority;
     use bytes::Bytes;
 
-    use super::{CopySource, ObjectLedger, Recorded};
+    use super::{ObjectLedger, Recorded};
     use crate::{
         Version,
         fetch::Fetch,
@@ -227,23 +164,10 @@ mod tests {
         }
     }
 
-    const LIVE: CopySource = CopySource::Subscription(Version::Draft14);
-    const DRAFT18: CopySource = CopySource::Subscription(Version::Draft18);
-    const DRAFT14_FETCH: CopySource = CopySource::Fetch(Version::Draft14);
-    const DRAFT18_FETCH: CopySource = CopySource::Fetch(Version::Draft18);
-
     fn check_both(first: &Object, second: &Object) -> Result<(), MalformedTrackError> {
-        check_both_from(first, second, LIVE)
-    }
-
-    fn check_both_from(
-        first: &Object,
-        second: &Object,
-        source: CopySource,
-    ) -> Result<(), MalformedTrackError> {
         let ledger = ObjectLedger::new();
-        ledger.check(first, source).unwrap();
-        ledger.check(second, source)
+        ledger.check(first).unwrap();
+        ledger.check(second)
     }
 
     #[test]
@@ -251,14 +175,14 @@ mod tests {
         // Arrange
         let ledger = ObjectLedger::new();
         let object = object_with_extensions();
-        ledger.check(&object, LIVE).unwrap();
+        ledger.check(&object).unwrap();
         let mut pieces = ledger.payload_hasher();
         let (first, rest) = object.payload.split_at(1);
         pieces.update(first);
         pieces.update(rest);
 
         // Act
-        let result = ledger.check_hashed(&object, pieces, LIVE);
+        let result = ledger.check_hashed(&object, pieces);
 
         // Assert: the same object, however its payload arrived
         assert_eq!(result, Ok(()));
@@ -374,45 +298,12 @@ mod tests {
         };
 
         // Act
-        let subgroup_first = check_both_from(&in_subgroup, &datagram, DRAFT18);
-        let datagram_first = check_both_from(&datagram, &in_subgroup, DRAFT18);
+        let subgroup_first = check_both(&in_subgroup, &datagram);
+        let datagram_first = check_both(&datagram, &in_subgroup);
 
         // Assert: draft-18 §9.1, in both orders
         assert_eq!(subgroup_first, conflict(&in_subgroup));
         assert_eq!(datagram_first, conflict(&in_subgroup));
-    }
-
-    #[test]
-    fn a_draft14_status_moving_between_normal_end_of_group_and_end_of_track_is_a_conflict() {
-        let statuses = [
-            ObjectStatus::Normal,
-            ObjectStatus::EndOfGroup,
-            ObjectStatus::EndOfTrack,
-        ];
-        for first in statuses {
-            for second in statuses.into_iter().filter(|second| *second != first) {
-                // Arrange
-                let (first, second) = (status_object(first), status_object(second));
-                // Act / Assert: draft-14 §8.1 item 1
-                assert_eq!(
-                    check_both(&first, &second),
-                    conflict(&first),
-                    "{:?} then {:?}",
-                    first.status,
-                    second.status
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn a_draft14_status_moving_to_or_from_does_not_exist_passes() {
-        // Arrange
-        let normal = object_with_extensions();
-        let missing = status_object(ObjectStatus::DoesNotExist);
-        // Act / Assert: draft-14 §8.1 item 1, both orders
-        assert_eq!(check_both(&normal, &missing), Ok(()));
-        assert_eq!(check_both(&missing, &normal), Ok(()));
     }
 
     #[test]
@@ -428,7 +319,7 @@ mod tests {
                 let (first, second) = (status_object(first), status_object(second));
                 // Act / Assert: draft-18 §9.1 compares no status
                 assert_eq!(
-                    check_both_from(&first, &second, DRAFT18),
+                    check_both(&first, &second),
                     Ok(()),
                     "{:?} then {:?}",
                     first.status,
@@ -462,29 +353,8 @@ mod tests {
         ];
         for copy in copies {
             // Act / Assert: draft-18 §9.1
-            assert_eq!(
-                check_both_from(&first, &copy, DRAFT18),
-                conflict(&first),
-                "{copy:?}"
-            );
+            assert_eq!(check_both(&first, &copy), conflict(&first), "{copy:?}");
         }
-    }
-
-    #[test]
-    fn an_object_found_missing_is_still_compared_with_its_first_copy() {
-        // Arrange
-        let ledger = ObjectLedger::new();
-        let normal = object_with_extensions();
-        ledger.check(&normal, LIVE).unwrap();
-        ledger
-            .check(&status_object(ObjectStatus::DoesNotExist), LIVE)
-            .unwrap();
-        let other = Object {
-            payload: Bytes::from_static(b"other"),
-            ..normal.clone()
-        };
-        // Act / Assert
-        assert_eq!(ledger.check(&other, LIVE), conflict(&normal));
     }
 
     fn datagram() -> Object {
@@ -502,72 +372,14 @@ mod tests {
     }
 
     #[test]
-    fn a_draft14_fetched_copy_of_a_datagram_in_the_subgroup_of_its_object_id_passes() {
-        // Arrange
-        let live = datagram();
-        let fetched = fetched_in(&live, live.location.object_id);
-        let (live_first, fetched_first) = (ObjectLedger::new(), ObjectLedger::new());
-        live_first.check(&live, LIVE).unwrap();
-        fetched_first.check(&fetched, DRAFT14_FETCH).unwrap();
-        // Act / Assert: both orders
-        assert_eq!(live_first.check(&fetched, DRAFT14_FETCH), Ok(()));
-        assert_eq!(fetched_first.check(&live, LIVE), Ok(()));
-    }
-
-    #[test]
-    fn a_draft14_fetched_copy_of_a_datagram_in_another_subgroup_is_a_conflict() {
-        // Arrange
-        let live = datagram();
-        let ledger = ObjectLedger::new();
-        ledger.check(&live, LIVE).unwrap();
-        // Act / Assert
-        assert_eq!(
-            ledger.check(
-                &fetched_in(&live, live.location.object_id + 1),
-                DRAFT14_FETCH
-            ),
-            conflict(&live)
-        );
-    }
-
-    #[test]
-    fn a_draft14_fetched_copy_is_compared_exactly_once_the_live_object_arrives() {
-        // Arrange: the live datagram tells the preference the FETCH copy lacked
-        let live = datagram();
-        let fetched = fetched_in(&live, live.location.object_id);
-        let ledger = ObjectLedger::new();
-        ledger.check(&fetched, DRAFT14_FETCH).unwrap();
-        ledger.check(&live, LIVE).unwrap();
-        // Act / Assert: a subgroup copy with a known preference
-        assert_eq!(ledger.check(&fetched, LIVE), conflict(&live));
-    }
-
-    #[test]
-    fn a_draft14_fetched_copy_of_a_missing_datagram_keeps_it_a_datagram() {
-        // Arrange: the FETCH copy replaces the Does Not Exist one
-        let live = datagram();
-        let missing = Object {
-            status: ObjectStatus::DoesNotExist,
-            payload: Bytes::new(),
-            ..live.clone()
-        };
-        let in_subgroup = fetched_in(&live, live.location.object_id);
-        let ledger = ObjectLedger::new();
-        ledger.check(&missing, LIVE).unwrap();
-        ledger.check(&in_subgroup, DRAFT14_FETCH).unwrap();
-        // Act / Assert
-        assert_eq!(ledger.check(&in_subgroup, LIVE), conflict(&live));
-    }
-
-    #[test]
     fn a_subgroup_copy_of_a_datagram_with_a_known_preference_is_a_conflict() {
-        // Arrange: draft-18 FETCH carries the preference
+        // Arrange: FETCH carries the preference
         let live = datagram();
         let ledger = ObjectLedger::new();
-        ledger.check(&live, LIVE).unwrap();
+        ledger.check(&live).unwrap();
         // Act / Assert
         assert_eq!(
-            ledger.check(&fetched_in(&live, live.location.object_id), DRAFT18_FETCH),
+            ledger.check(&fetched_in(&live, live.location.object_id)),
             conflict(&live)
         );
     }
@@ -672,25 +484,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_status_change_of_a_received_object_is_a_malformed_track_on_draft14() {
-        // Arrange
-        let track = published_track("ledger-status-change").await;
-        let location = status_object(ObjectStatus::EndOfGroup).location;
-        // Act
-        let second_copy = receive_status_change(track).await;
-        // Assert: draft-14 §8.1 item 1
-        assert!(
-            matches!(
-                second_copy,
-                Err(StreamReceiveError::MalformedTrack(
-                    MalformedTrackError::ConflictingDuplicate { location: conflicting }
-                )) if conflicting == location
-            ),
-            "{second_copy:?}"
-        );
-    }
-
-    #[tokio::test]
     async fn a_status_change_of_a_received_object_is_accepted_on_draft18() {
         // Arrange
         let track = published_track_over("ledger-status-change-draft18", Version::Draft18).await;
@@ -760,7 +553,7 @@ mod tests {
             .unwrap();
         let last_piece = within(second_stream.receive()).await;
 
-        // Assert: draft-14 §8.1 / draft-18 §9.1, checked once the payload is
+        // Assert: draft-18 §9.1, checked once the payload is
         // complete
         assert!(
             matches!(start, Ok(Some(SubgroupPart::ObjectStart { .. }))),
@@ -790,9 +583,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_draft18_copy_arriving_in_pieces_with_another_payload_is_a_malformed_track() {
+    async fn a_draft23_copy_arriving_in_pieces_with_another_payload_is_a_malformed_track() {
         assert_copy_arriving_in_pieces(
-            published_track_over("ledger-copy-in-pieces-draft18", Version::Draft18).await,
+            published_track_over("ledger-copy-in-pieces-draft23", Version::Draft23).await,
         )
         .await;
     }
@@ -835,9 +628,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_draft18_datagram_repeated_with_another_priority_is_a_malformed_track() {
+    async fn a_draft23_datagram_repeated_with_another_priority_is_a_malformed_track() {
         assert_datagram_copies(
-            published_track_over("ledger-datagram-copies-draft18", Version::Draft18).await,
+            published_track_over("ledger-datagram-copies-draft23", Version::Draft23).await,
         )
         .await;
     }
@@ -881,10 +674,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_draft18_fetched_copy_of_a_subscribed_object_with_another_payload_is_a_malformed_track()
+    async fn a_draft23_fetched_copy_of_a_subscribed_object_with_another_payload_is_a_malformed_track()
      {
         assert_fetched_copy_of_a_subscribed_object(
-            published_track_over("ledger-fetch-copy-draft18", Version::Draft18).await,
+            published_track_over("ledger-fetch-copy-draft23", Version::Draft23).await,
         )
         .await;
     }
@@ -900,26 +693,6 @@ mod tests {
             .unwrap();
         within(receiver.next()).await.unwrap();
         receiver
-    }
-
-    #[tokio::test]
-    async fn a_draft14_fetched_copy_of_a_datagram_matches_it() {
-        // Arrange: draft-14 FETCH sends it in the subgroup of its Object ID
-        let track = published_track("ledger-fetched-datagram").await;
-        let live = datagram();
-        let _receiver = receive_datagram(&track, &live).await;
-
-        // Act
-        let fetched = fetch_answered_with(&track, &live).await;
-
-        // Assert
-        assert!(
-            matches!(&fetched, Ok(Fetch::Object(object))
-            if object.forwarding == ForwardingPreference::Subgroup {
-                subgroup_id: live.location.object_id
-            }),
-            "{fetched:?}"
-        );
     }
 
     #[tokio::test]
@@ -954,48 +727,16 @@ mod tests {
         use bytes::Bytes;
         use proptest::{collection::vec, prelude::*, sample::select};
 
-        use super::super::{CopySource, ObjectLedger};
-        use crate::{
-            Version,
-            object::{
-                ExtensionHeaders, ForwardingPreference, Location, MalformedTrackError, Object,
-                ObjectStatus,
-            },
+        use super::super::ObjectLedger;
+        use crate::object::{
+            ExtensionHeaders, ForwardingPreference, Location, MalformedTrackError, Object,
+            ObjectStatus,
         };
 
-        #[derive(Debug, Clone)]
-        struct ReceivedCopy {
-            object: Object,
-            source: CopySource,
-        }
-
-        impl ReceivedCopy {
-            fn preferences(&self) -> Vec<ForwardingPreference> {
-                let mut preferences = vec![self.object.forwarding];
-                if matches!(self.source, CopySource::Fetch(Version::Draft14))
-                    && self.object.forwarding
-                        == (ForwardingPreference::Subgroup {
-                            subgroup_id: self.object.location.object_id,
-                        })
-                {
-                    preferences.push(ForwardingPreference::Datagram);
-                }
-                preferences
-            }
-
-            fn conflicts_with(&self, other: &Self, version: Version) -> bool {
-                let (status, other_status) = (self.object.status, other.object.status);
-                let both_exist = status != ObjectStatus::DoesNotExist
-                    && other_status != ObjectStatus::DoesNotExist;
-                !self
-                    .preferences()
-                    .iter()
-                    .any(|preference| other.preferences().contains(preference))
-                    || self.object.publisher_priority != other.object.publisher_priority
-                    || (both_exist
-                        && (self.object.payload != other.object.payload
-                            || (version == Version::Draft14 && status != other_status)))
-            }
+        fn conflicts(first: &Object, second: &Object) -> bool {
+            first.forwarding != second.forwarding
+                || first.publisher_priority != second.publisher_priority
+                || first.payload != second.payload
         }
 
         fn usually<T: Clone + std::fmt::Debug + 'static>(
@@ -1005,21 +746,14 @@ mod tests {
             prop_oneof![6 => Just(usual), 1 => Just(other)]
         }
 
-        fn copy(version: Version) -> impl Strategy<Value = ReceivedCopy> {
-            let source = select(vec![
-                CopySource::Subscription(version),
-                CopySource::Fetch(version),
-            ]);
+        fn copy() -> impl Strategy<Value = Object> {
             let status = select(vec![
-                ObjectStatus::DoesNotExist,
-                ObjectStatus::DoesNotExist,
                 ObjectStatus::Normal,
                 ObjectStatus::Normal,
                 ObjectStatus::EndOfGroup,
                 ObjectStatus::EndOfTrack,
             ]);
             (
-                source,
                 0..2u64,
                 any::<bool>(),
                 select(vec![0u64, 1, u64::MAX]),
@@ -1028,71 +762,58 @@ mod tests {
                 usually(Bytes::from_static(b"payload"), Bytes::from_static(b"other")),
             )
                 .prop_map(
-                    |(source, object_id, datagram, subgroup_id, priority, status, payload)| {
-                        let forwarding =
-                            if datagram && !matches!(source, CopySource::Fetch(Version::Draft14)) {
-                                ForwardingPreference::Datagram
-                            } else {
-                                ForwardingPreference::Subgroup { subgroup_id }
-                            };
+                    |(object_id, datagram, subgroup_id, priority, status, payload)| {
+                        let forwarding = if datagram {
+                            ForwardingPreference::Datagram
+                        } else {
+                            ForwardingPreference::Subgroup { subgroup_id }
+                        };
                         let payload = if status == ObjectStatus::Normal {
                             payload
                         } else {
                             Bytes::new()
                         };
-                        ReceivedCopy {
-                            object: Object {
-                                location: Location {
-                                    group_id: 0,
-                                    object_id,
-                                },
-                                forwarding,
-                                publisher_priority: priority,
-                                status,
-                                extension_headers: ExtensionHeaders::default(),
-                                payload,
-                                ends_group: false,
+                        Object {
+                            location: Location {
+                                group_id: 0,
+                                object_id,
                             },
-                            source,
+                            forwarding,
+                            publisher_priority: priority,
+                            status,
+                            extension_headers: ExtensionHeaders::default(),
+                            payload,
+                            ends_group: false,
                         }
                     },
                 )
         }
 
-        fn arrivals() -> impl Strategy<Value = (Version, Vec<ReceivedCopy>, Vec<ReceivedCopy>)> {
-            select(vec![Version::Draft14, Version::Draft18]).prop_flat_map(|version| {
-                vec(copy(version), 1..16).prop_flat_map(move |copies| {
-                    (
-                        Just(version),
-                        Just(copies.clone()),
-                        Just(copies).prop_shuffle(),
-                    )
-                })
-            })
+        fn arrivals() -> impl Strategy<Value = (Vec<Object>, Vec<Object>)> {
+            vec(copy(), 1..16)
+                .prop_flat_map(|copies| (Just(copies.clone()), Just(copies).prop_shuffle()))
         }
 
-        fn malformed_in_model(copies: &[ReceivedCopy], version: Version) -> BTreeSet<Location> {
+        fn malformed_in_model(copies: &[Object]) -> BTreeSet<Location> {
             copies
                 .iter()
                 .enumerate()
                 .filter(|(index, copy)| {
-                    copies[index + 1..].iter().any(|other| {
-                        other.object.location == copy.object.location
-                            && copy.conflicts_with(other, version)
-                    })
+                    copies[index + 1..]
+                        .iter()
+                        .any(|other| other.location == copy.location && conflicts(copy, other))
                 })
-                .map(|(_, copy)| copy.object.location)
+                .map(|(_, copy)| copy.location)
                 .collect()
         }
 
-        fn rejected_in_model(copies: &[ReceivedCopy], version: Version) -> Vec<bool> {
-            let mut accepted: Vec<&ReceivedCopy> = Vec::new();
+        fn rejected_in_model(copies: &[Object]) -> Vec<bool> {
+            let mut accepted: Vec<&Object> = Vec::new();
             copies
                 .iter()
                 .map(|copy| {
                     let rejected = accepted.iter().any(|earlier| {
-                        earlier.object.location == copy.object.location
-                            && earlier.conflicts_with(copy, version)
+                        earlier.location == copy.location && conflicts(earlier, copy)
                     });
                     if !rejected {
                         accepted.push(copy);
@@ -1102,14 +823,14 @@ mod tests {
                 .collect()
         }
 
-        fn rejected_by_ledger(copies: &[ReceivedCopy]) -> Vec<bool> {
+        fn rejected_by_ledger(copies: &[Object]) -> Vec<bool> {
             let ledger = ObjectLedger::new();
             copies
                 .iter()
-                .map(|copy| match ledger.check(&copy.object, copy.source) {
+                .map(|copy| match ledger.check(copy) {
                     Ok(()) => false,
                     Err(MalformedTrackError::ConflictingDuplicate { location }) => {
-                        assert_eq!(location, copy.object.location);
+                        assert_eq!(location, copy.location);
                         true
                     }
                     Err(error) => panic!("{error:?}"),
@@ -1117,22 +838,22 @@ mod tests {
                 .collect()
         }
 
-        fn rejected_locations(copies: &[ReceivedCopy], rejected: &[bool]) -> BTreeSet<Location> {
+        fn rejected_locations(copies: &[Object], rejected: &[bool]) -> BTreeSet<Location> {
             copies
                 .iter()
                 .zip(rejected)
                 .filter(|(_, rejected)| **rejected)
-                .map(|(copy, _)| copy.object.location)
+                .map(|(copy, _)| copy.location)
                 .collect()
         }
 
         proptest! {
             #[test]
             fn a_copy_is_rejected_when_it_conflicts_with_any_accepted_copy(
-                (version, copies, shuffled) in arrivals()
+                (copies, shuffled) in arrivals()
             ) {
                 // Arrange
-                let malformed = malformed_in_model(&copies, version);
+                let malformed = malformed_in_model(&copies);
 
                 // Act
                 let in_order = rejected_by_ledger(&copies);
@@ -1140,8 +861,8 @@ mod tests {
 
                 // Assert: an object is malformed when any two of its copies
                 // conflict, whichever arrived first
-                prop_assert_eq!(&in_order, &rejected_in_model(&copies, version));
-                prop_assert_eq!(&reordered, &rejected_in_model(&shuffled, version));
+                prop_assert_eq!(&in_order, &rejected_in_model(&copies));
+                prop_assert_eq!(&reordered, &rejected_in_model(&shuffled));
                 prop_assert_eq!(rejected_locations(&copies, &in_order), malformed.clone());
                 prop_assert_eq!(rejected_locations(&shuffled, &reordered), malformed);
             }

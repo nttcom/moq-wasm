@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use broadcast::{E2eeError, KeyRotationNeeded, NamespaceKeys, TrackDecryption};
 use js_sys::Function;
-use moqt::{TrackName, TrackNamespace, Version, client};
+use moqt::{TrackName, TrackNamespace, Version};
 use secure_objects::{CipherSuite, KeyError, KeyId, TrackBaseKey};
 use tokio::sync::{Mutex, Notify, broadcast::error::RecvError};
 use wasm_bindgen::prelude::*;
@@ -11,7 +11,6 @@ use crate::js_error;
 
 pub(crate) fn version_name(version: Version) -> &'static str {
     match version {
-        Version::Draft14 => "draft-14",
         Version::Draft18 => "draft-18",
         Version::Draft23 => "draft-23",
         _ => "unknown",
@@ -19,13 +18,7 @@ pub(crate) fn version_name(version: Version) -> &'static str {
 }
 
 pub(crate) fn e2ee_error(error: E2eeError) -> JsValue {
-    match error {
-        E2eeError::UnsupportedMoqtVersion(version) => js_error(format!(
-            "end-to-end encryption requires MoQT draft-18; the session negotiated {}",
-            version_name(version)
-        )),
-        error => js_error(error.to_string()),
-    }
+    js_error(error.to_string())
 }
 
 fn base_key(bytes: &[u8]) -> Result<TrackBaseKey, JsValue> {
@@ -157,13 +150,11 @@ impl KeyRotationWatch {
 
 pub(crate) fn decryption(
     keys: Option<&KeyRing>,
-    session: &client::Session,
     namespace: &[String],
     name: &str,
 ) -> Result<Option<TrackDecryption>, JsValue> {
     TrackDecryption::for_track(
         keys.map(KeyRing::keys).as_ref(),
-        session.version(),
         TrackNamespace::from(namespace),
         TrackName::from(name),
     )

@@ -21,7 +21,7 @@ pub struct FetchHandle {
     pub end_location: Location,
     pub track_properties: TrackProperties,
     /// The LARGEST_OBJECT of a draft-23 FETCH_OK (§3.2); `None` when it names
-    /// none, as on draft-14 and draft-18.
+    /// none, as on draft-18.
     pub largest_object: Option<Location>,
     /// Set by a session that follows GOAWAY for a FETCH it can send again;
     /// `None` for a handle built outside a session.

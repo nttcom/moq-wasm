@@ -100,7 +100,7 @@ impl Subscriber {
         skip_all,
         fields(joining_request_id = %subscription.request_id(), joining_start = %joining_start)
     )]
-    /// Sends a Relative Joining FETCH for `subscription` (draft-14 §9.16.2):
+    /// Sends a Relative Joining FETCH for `subscription` (draft-18 §10.12.2):
     /// the range starts at object 0 of the group `joining_start` groups
     /// before the subscription's Largest Location. The same range goes as a
     /// Standalone FETCH instead on draft-23, which has no Joining FETCH, for
@@ -180,7 +180,7 @@ impl Subscriber {
         option: &FetchOption,
         (track_namespace, track_name): (TrackNamespace, TrackName),
     ) -> Result<SentFetch, RequestFailure> {
-        let reservation = connection.reserve_request_id().await?;
+        let reservation = connection.reserve_request_id().await;
         let request_id = reservation.request_id();
         #[cfg(test)]
         self.session

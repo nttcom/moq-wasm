@@ -40,21 +40,20 @@ type ClientTransport = crate::BROWSER;
 
 const DEFAULT_RETENTION: Duration = Duration::from_secs(60);
 
-/// How `Session::subscribe` subscribes (draft-14 §9.7).
+/// How `Session::subscribe` subscribes (draft-18 §10.7).
 #[derive(Debug, Clone, PartialEq)]
 pub struct SubscribeOptions {
     pub filter: FilterType,
     pub forward: bool,
-    /// The Subscriber Priority (draft-14 §7.2): the relay sends a lower value
+    /// The Subscriber Priority (draft-18 §7.2): the relay sends a lower value
     /// first.
     pub priority: u8,
-    /// The DELIVERY TIMEOUT (draft-14 §9.2.1.2): the relay stops sending an
+    /// The DELIVERY TIMEOUT (draft-18 §10.2.4): the relay stops sending an
     /// object this long after receiving it. `None` has every object sent.
     pub delivery_timeout: Option<Duration>,
     /// The RENDEZVOUS_TIMEOUT (draft-18 §10.2.6): how long the relay holds the
     /// SUBSCRIBE for a publisher to appear and answers TIMEOUT when none does.
     /// `None` sends no parameter, which asks for an immediate answer.
-    /// Draft-14 has no such parameter and sends none.
     pub rendezvous_timeout: Option<Duration>,
     pub group_order: GroupOrder,
     /// The Range Filters (draft-23 §3.3.2): the relay sends an object only when
@@ -135,17 +134,17 @@ impl GroupStartOptions {
 pub struct PublishTrackOptions {
     /// How long the cache keeps objects to answer FETCH; 60 s by default.
     pub retention: Retention,
-    /// Also sends the track with PUBLISH (draft-14 §9.13); announce the
+    /// Also sends the track with PUBLISH (draft-18 §10.10); announce the
     /// namespace first.
     pub publish: bool,
-    /// Sends each object in its own datagram (draft-14 §10.3) instead of on
+    /// Sends each object in its own datagram (draft-18 §11.3) instead of on
     /// subgroup streams.
     pub datagram: bool,
-    /// The Publisher Priority (draft-14 §7.1), 128 by default: among the
+    /// The Publisher Priority (draft-18 §7.1), 128 by default: among the
     /// session's tracks a lower value is sent first.
     pub priority: u8,
     /// Sends the track only while a subscription to it is in Forward State 1
-    /// (draft-18 §10.10, draft-14 §5.1), as `TrackWriter::demand_change`
+    /// (draft-18 §10.10), as `TrackWriter::demand_change`
     /// reports; `false` by default. A PUBLISH then asks for Forward State 0.
     pub on_demand: bool,
 }
@@ -236,7 +235,7 @@ impl Session {
         self.routes.remove_handler(id);
     }
 
-    /// SUBSCRIBE (draft-14 §9.7).
+    /// SUBSCRIBE (draft-18 §10.7).
     pub async fn subscribe(
         &self,
         namespace: &[impl AsRef<[u8]>],
@@ -265,7 +264,7 @@ impl Session {
     }
 
     /// Subscribes and reads the group the largest object is in from its
-    /// first object, through a Joining FETCH (draft-14 §9.16.2).
+    /// first object, through a Joining FETCH (draft-18 §10.12.2).
     pub async fn subscribe_current_group(
         &self,
         namespace: &[impl AsRef<[u8]>],
@@ -316,7 +315,7 @@ impl Session {
         Subscription::new(self.session.clone(), subscription, reader)
     }
 
-    /// A Standalone FETCH (draft-14 §9.16.1). `end`'s object is the last
+    /// A Standalone FETCH (draft-18 §10.12.1). `end`'s object is the last
     /// object plus 1, and 0 means the whole group. Returns once the response
     /// stream has arrived.
     pub async fn fetch(
@@ -362,7 +361,7 @@ impl Session {
         Ok(Fetch::new(receiver))
     }
 
-    /// TRACK_STATUS (draft-14 §9.20): the track's largest location, or
+    /// TRACK_STATUS (draft-18 §10.14): the track's largest location, or
     /// `None` while it has none.
     pub async fn track_status(
         &self,
@@ -378,7 +377,7 @@ impl Session {
         Ok(status.content_exists.largest())
     }
 
-    /// `SUBSCRIBE_NAMESPACE` (draft-14 §9.28) for namespaces under `prefix`.
+    /// `SUBSCRIBE_NAMESPACE` (draft-18 §10.18) for namespaces under `prefix`.
     /// Fails on rejection (e.g. `NAMESPACE_PREFIX_OVERLAP` with another `watch_namespaces`, `watch_tracks`, or `follow_track` on this session).
     pub async fn watch_namespaces(
         &self,
@@ -396,7 +395,7 @@ impl Session {
         ))
     }
 
-    /// `SUBSCRIBE_NAMESPACE` (draft-14 §9.28) for namespaces and tracks under `prefix`: reports each namespace and hands over each matching `PUBLISH`, which nothing else on the session then sees.
+    /// `SUBSCRIBE_NAMESPACE` (draft-18 §10.18) for namespaces and tracks under `prefix`: reports each namespace and hands over each matching `PUBLISH`, which nothing else on the session then sees.
     /// Fails on rejection (e.g. `NAMESPACE_PREFIX_OVERLAP` with another `watch_namespaces`, `watch_tracks`, or `follow_track` on this session).
     pub async fn watch_tracks(
         &self,
@@ -410,7 +409,7 @@ impl Session {
     }
 
     /// Follows `track` in `namespace` as peers publish it one after another,
-    /// through a SUBSCRIBE_NAMESPACE (draft-14 §9.28) for the namespace and
+    /// through a SUBSCRIBE_NAMESPACE (draft-18 §10.18) for the namespace and
     /// its tracks; see `TrackFollower`. Fails when the SUBSCRIBE_NAMESPACE
     /// is rejected, as one whose namespace overlaps another
     /// `watch_namespaces`, `watch_tracks` or `follow_track` of this session
@@ -452,7 +451,7 @@ impl Session {
             .map_err(RequestError::of(RequestKind::SubscribeNamespace))
     }
 
-    /// PUBLISH_NAMESPACE (draft-14 §9.23).
+    /// PUBLISH_NAMESPACE (draft-18 §10.15).
     pub async fn announce(
         &self,
         namespace: &[impl AsRef<[u8]>],
@@ -466,7 +465,7 @@ impl Session {
         Ok(Announcement::new(self.session.clone(), namespace))
     }
 
-    /// PUBLISH_NAMESPACE_DONE (draft-14 §9.26) for `namespace`, also one this
+    /// PUBLISH_NAMESPACE_DONE (draft-18 §6.2) for `namespace`, also one this
     /// session announced other than with `announce`, as through a
     /// `broadcast::Broadcast`.
     pub async fn unannounce(&self, namespace: &[impl AsRef<[u8]>]) -> anyhow::Result<()> {
@@ -538,7 +537,7 @@ impl Session {
         ))
     }
 
-    /// PUBLISH (draft-14 §9.13) of a track the `original_publisher` holds,
+    /// PUBLISH (draft-18 §10.10) of a track the `original_publisher` holds,
     /// as `PublishTrackOptions::publish` sends; see
     /// `OriginalPublisher::publish`.
     pub async fn publish(
@@ -623,7 +622,7 @@ impl Session {
     }
 
     /// `close` without waiting: closes the session at once with `code` and
-    /// `reason` (draft-14 §3.4), dropping what the peer has not acknowledged.
+    /// `reason` (draft-18 §3.5), dropping what the peer has not acknowledged.
     pub fn close_with_error(&self, code: TerminationErrorCode, reason: &str) {
         self.event_loop.stop();
         self.routes.end();
@@ -1350,7 +1349,7 @@ mod tests {
         let group = within(subscription.next_group()).await.unwrap().unwrap();
         within(group.next()).await.unwrap().unwrap();
 
-        // Act: UNSUBSCRIBE has the publisher reset the open group (draft-14 §10.4.3)
+        // Act: UNSUBSCRIBE has the publisher reset the open group (draft-18 §11.4.3)
         within(subscription.close()).await.unwrap();
         let result = within(group.next()).await;
 
@@ -1385,7 +1384,7 @@ mod tests {
             panic!("expected the first object");
         };
 
-        // Act: UNSUBSCRIBE has the publisher reset the open group (draft-14 §10.4.3)
+        // Act: UNSUBSCRIBE has the publisher reset the open group (draft-18 §11.4.3)
         within(subscription.close()).await.unwrap();
         let event = within(subscription.next_event()).await.unwrap();
 
@@ -1882,9 +1881,9 @@ mod tests {
 
     #[tokio::test]
     async fn dropping_a_closed_namespace_watch_sends_nothing() {
-        // Arrange: draft-14 names only the prefix in UNSUBSCRIBE_NAMESPACE, so a second one would reach the peer
+        // Arrange
         let (client, server) =
-            connected_sessions("client-drop-closed-watch", Version::Draft14).await;
+            connected_sessions("client-drop-closed-watch", Version::Draft18).await;
         let (client, server) = (Session::new(client), Session::new(server));
         let watch = within(client.watch_namespaces(&["room"])).await.unwrap();
         let mut requests = record_requests(&server);
@@ -1902,8 +1901,8 @@ mod tests {
 
     #[tokio::test]
     async fn watching_a_prefix_right_after_dropping_its_watch_unsubscribes_first() {
-        // Arrange: draft-14 names only the prefix in UNSUBSCRIBE_NAMESPACE, so one sent after the new SUBSCRIBE_NAMESPACE would end the new watch at the peer
-        let (client, server) = connected_sessions("client-drop-rewatch", Version::Draft14).await;
+        // Arrange
+        let (client, server) = connected_sessions("client-drop-rewatch", Version::Draft18).await;
         let (client, server) = (Session::new(client), Session::new(server));
         let watch = within(client.watch_namespaces(&["room"])).await.unwrap();
         let mut requests = record_requests(&server);
@@ -1928,7 +1927,7 @@ mod tests {
     async fn watching_tracks_under_a_prefix_right_after_dropping_its_watch_unsubscribes_first() {
         // Arrange
         let (client, server) =
-            connected_sessions("client-watch-tracks-rewatch", Version::Draft14).await;
+            connected_sessions("client-watch-tracks-rewatch", Version::Draft18).await;
         let (client, server) = (Session::new(client), Session::new(server));
         let watch = within(client.watch_namespaces(&["room"])).await.unwrap();
         let mut requests = record_requests(&server);
@@ -1953,7 +1952,7 @@ mod tests {
     async fn following_a_track_right_after_dropping_its_watch_unsubscribes_first() {
         // Arrange
         let (client, server) =
-            connected_sessions("client-follow-track-rewatch", Version::Draft14).await;
+            connected_sessions("client-follow-track-rewatch", Version::Draft18).await;
         let (client, server) = (Session::new(client), Session::new(server));
         let watch = within(client.watch_namespaces(&["room"])).await.unwrap();
         let mut requests = record_requests(&server);

@@ -168,7 +168,7 @@ impl Session {
             group_order,
             &range_filters,
         )?;
-        let decryption = e2ee::decryption(keys.as_deref(), &self.session, &namespace, &name)?;
+        let decryption = e2ee::decryption(keys.as_deref(), &namespace, &name)?;
         let options = SubscribeOptions {
             filter: filter_type(filter)?,
             forward,
@@ -215,7 +215,7 @@ impl Session {
             group_order,
             &range_filters,
         )?;
-        let decryption = e2ee::decryption(keys.as_deref(), &self.session, &namespace, &name)?;
+        let decryption = e2ee::decryption(keys.as_deref(), &namespace, &name)?;
         let session = self.session.clone();
         let scope = self.scope;
         self.scope.future_into_py(py, async move {
@@ -239,7 +239,7 @@ impl Session {
         keys: Option<PyRef<'_, e2ee::KeyRing>>,
         range_filters: Vec<Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        let decryption = e2ee::decryption(keys.as_deref(), &self.session, &namespace, &name)?;
+        let decryption = e2ee::decryption(keys.as_deref(), &namespace, &name)?;
         let range_filters = parse_range_filters(&range_filters)?;
         let session = self.session.clone();
         let scope = self.scope;
@@ -295,7 +295,7 @@ impl Session {
             group_order,
             &range_filters,
         )?;
-        let decryption = e2ee::decryption(keys.as_deref(), &self.session, &namespace, &name)?;
+        let decryption = e2ee::decryption(keys.as_deref(), &namespace, &name)?;
         let session = self.session.clone();
         let scope = self.scope;
         self.scope.future_into_py(py, async move {
@@ -328,9 +328,8 @@ impl Session {
         let keys = keys.map(|keys| keys.keys());
         let broadcast = self.scope.spawning(|| match keys {
             Some(keys) => Broadcast::with_keys(&self.session, namespace, keys),
-            None => Ok(Broadcast::new(&self.session, namespace)),
+            None => Broadcast::new(&self.session, namespace),
         });
-        let broadcast = broadcast.map_err(e2ee::py_error)?;
         Ok(MediaBroadcast::new(broadcast, self.scope))
     }
 

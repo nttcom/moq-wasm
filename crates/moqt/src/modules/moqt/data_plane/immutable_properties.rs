@@ -43,13 +43,12 @@ mod tests {
 
     const NESTED: &[u8] = &[0x0B, 0x00];
     const UNPARSABLE: &[u8] = &[0x0D, 0x05];
-    const WELL_FORMED_DRAFT14: &[u8] = &[0x02, 0x05, 0x0D, 0x02, b'a', b'b'];
     const WELL_FORMED_DRAFT18: &[u8] = &[0x02, 0x05, 0x0B, 0x02, b'a', b'b'];
 
     #[test]
     fn immutable_properties_that_hold_immutable_properties_are_malformed() {
-        for version in [Version::Draft14, Version::Draft18] {
-            // Act / Assert: draft-14 §11.2, draft-18 §12.7
+        for version in [Version::Draft18, Version::Draft23] {
+            // Act / Assert: draft-18 §12.7
             assert!(
                 version.has_malformed_immutable_properties(&with_immutable(NESTED)),
                 "{version:?}"
@@ -59,8 +58,8 @@ mod tests {
 
     #[test]
     fn immutable_properties_whose_key_value_pair_does_not_parse_are_malformed() {
-        for version in [Version::Draft14, Version::Draft18] {
-            // Act / Assert: draft-14 §11.2, draft-18 §12.7
+        for version in [Version::Draft18, Version::Draft23] {
+            // Act / Assert: draft-18 §12.7
             assert!(
                 version.has_malformed_immutable_properties(&with_immutable(UNPARSABLE)),
                 "{version:?}"
@@ -70,21 +69,12 @@ mod tests {
 
     #[test]
     fn well_formed_immutable_properties_pass() {
-        for (version, contents) in [
-            (Version::Draft14, WELL_FORMED_DRAFT14),
-            (Version::Draft18, WELL_FORMED_DRAFT18),
+        for contents in [
+            with_immutable(WELL_FORMED_DRAFT18),
+            object_with_extensions().extension_headers,
         ] {
             // Act / Assert
-            assert!(
-                !version.has_malformed_immutable_properties(&with_immutable(contents)),
-                "{version:?}"
-            );
-            assert!(
-                !version.has_malformed_immutable_properties(
-                    &object_with_extensions().extension_headers
-                ),
-                "{version:?}"
-            );
+            assert!(!Version::Draft18.has_malformed_immutable_properties(&contents));
         }
     }
 
@@ -119,7 +109,7 @@ mod tests {
         // Act
         let received = within(stream.receive()).await;
 
-        // Assert: draft-14 §11.2, draft-18 §12.7
+        // Assert: draft-18 §12.7
         assert!(
             matches!(&received, Err(StreamReceiveError::MalformedTrack(error))
                 if is_malformed_immutable(error, &object)),
@@ -150,7 +140,7 @@ mod tests {
         sender.send_object(&object).await.unwrap();
         let received = within(receiver.next()).await;
 
-        // Assert: draft-14 §11.2, draft-18 §12.7
+        // Assert: draft-18 §12.7
         let error = received.unwrap_err();
         assert!(is_malformed_immutable(&error, &object), "{error}");
     }
@@ -175,7 +165,7 @@ mod tests {
         // Act
         let received = fetch_answered_with(&track, &object).await;
 
-        // Assert: draft-14 §11.2, draft-18 §12.7
+        // Assert: draft-18 §12.7
         assert!(
             matches!(&received, Err(StreamReceiveError::MalformedTrack(error))
                 if is_malformed_immutable(error, &object)),
@@ -229,7 +219,7 @@ mod tests {
     #[tokio::test]
     async fn an_object_with_well_formed_immutable_properties_is_delivered() {
         let track = published_track("immutable-well-formed").await;
-        assert_well_formed_object_is_delivered(track, WELL_FORMED_DRAFT14).await;
+        assert_well_formed_object_is_delivered(track, WELL_FORMED_DRAFT18).await;
     }
 
     #[tokio::test]

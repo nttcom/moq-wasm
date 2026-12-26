@@ -108,18 +108,9 @@ impl FetchHandler for FillFetch {
         self.fill.fill_timeout
     }
 
-    fn marks_unknown_ranges(&self) -> bool {
-        true
-    }
-
     fn version(&self) -> moqt::Version {
         moqt::Version::Draft23
     }
-
-    fn understands(&self, _track_properties: &TrackProperties) -> bool {
-        true
-    }
-
     fn check_joining(&self, _subscription: JoinedSubscription) -> Result<(), JoiningFetchRefusal> {
         Ok(())
     }

@@ -1,5 +1,5 @@
 //! Scenarios where a subscriber must keep receiving a track while its
-//! publishers come and go (draft-14 §8.4).
+//! publishers come and go (draft-18 §9.5).
 //!
 //! Every namespace publisher here sends the same objects at the same time: one
 //! group every `GROUP_INTERVAL`, its id taken from the wall clock, so any two

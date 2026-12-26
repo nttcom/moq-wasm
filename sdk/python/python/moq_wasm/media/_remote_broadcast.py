@@ -6,7 +6,7 @@ from collections import deque
 from collections.abc import Awaitable, Callable
 from functools import partial
 
-from moq_wasm._e2ee import KeyRing, validate_key_ring
+from moq_wasm._e2ee import KeyRing, key_handle
 from moq_wasm._following import Following
 from moq_wasm._native import Object
 from moq_wasm._once import retrieve, wait_through_cancellation
@@ -278,7 +278,7 @@ class RemoteBroadcast:
     `catalogs()`, `follow()`, and `event_timeline()` iterators); republishing yields a new `RemoteBroadcast`."""
 
     def __init__(self, session: Session, namespace: list[str], *, keys: KeyRing | None = None):
-        validate_key_ring(session, keys)
+        key_handle(keys)
         self.namespace = list(namespace)
         self._session = session
         self._keys = keys
@@ -402,7 +402,7 @@ async def watch_broadcasts(
     exceptions. Raises `SessionEnded` if the session ends, returns if `empty_timeout` elapses with no active
     broadcasts, and raises `RuntimeError` if `SUBSCRIBE_NAMESPACE` fails.
     """
-    validate_key_ring(session, keys)
+    key_handle(keys)
     watch = await session.watch_namespaces(prefix)
     await follow_watch(session, watch, handler, filter=filter, empty_timeout=empty_timeout, keys=keys)
 
@@ -416,7 +416,7 @@ async def follow_watch(
     empty_timeout: float | None = None,
     keys: KeyRing | None = None,
 ) -> None:
-    validate_key_ring(session, keys)
+    key_handle(keys)
     running: dict[tuple[str, ...], asyncio.Task] = {}
     leaving: dict[tuple[str, ...], asyncio.Task] = {}
     loop = asyncio.get_running_loop()

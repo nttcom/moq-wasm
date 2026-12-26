@@ -102,16 +102,12 @@ pub(crate) struct Scope {
 
 impl Scope {
     fn revision(&self) -> Revision {
-        ControlChannel::of(&self.connection).revision
+        self.connection.control.revision
     }
 
     pub(crate) fn of(connection: &Weak<Connection>) -> Option<Self> {
         let connection = connection.upgrade()?;
-        let session = ControlChannel::of(&connection)
-            .binding
-            .get()?
-            .session
-            .upgrade()?;
+        let session = connection.control.binding.get()?.session.upgrade()?;
         Some(Self {
             session,
             connection,
@@ -119,7 +115,7 @@ impl Scope {
     }
 
     fn channel(&self) -> &ControlChannel {
-        ControlChannel::of(&self.connection)
+        &self.connection.control
     }
 }
 
@@ -436,10 +432,7 @@ impl ControlChannel {
     }
 
     fn of(connection: &Connection) -> &Self {
-        let version::ControlChannel::Draft18(channel) = &connection.control else {
-            unreachable!("draft-18 tasks run only on draft-18 connections")
-        };
-        channel
+        &connection.control
     }
 
     fn bind(
@@ -469,7 +462,7 @@ impl ControlChannel {
             .expect("draft-18 request registry poisoned")
     }
 
-    pub(super) async fn reserve_request_id(&self) -> RequestIdReservation<'_> {
+    pub(crate) async fn reserve_request_id(&self) -> RequestIdReservation<'_> {
         RequestIdReservation(tokio::sync::MutexGuard::map(
             self.next_request_id.lock().await,
             |next| next,
@@ -547,7 +540,7 @@ impl ControlChannel {
         self.synthetic_request_id.fetch_sub(2, Ordering::Relaxed)
     }
 
-    pub(super) fn default_publisher_priority(&self, request_id: RequestId) -> u8 {
+    pub(crate) fn default_publisher_priority(&self, request_id: RequestId) -> u8 {
         let requests = self.requests();
         requests
             .outgoing
@@ -583,7 +576,7 @@ impl ControlChannel {
         }
     }
 
-    pub(super) fn reserve_sent_track(
+    pub(crate) fn reserve_sent_track(
         &self,
         logical_id: RequestId,
         request: track_subscriptions::SubscriptionRequest,
@@ -594,12 +587,24 @@ impl ControlChannel {
             .reserve(logical_id, request, track);
     }
 
-    pub(super) fn release_sent_track(&self, logical_id: RequestId) {
+    pub(crate) fn release_sent_track(&self, logical_id: RequestId) {
         self.requests().subscriptions.release(logical_id);
     }
 
+    /// The stream of an open request, for a test that holds its writes back.
     #[cfg(test)]
-    pub(super) fn forget_track_subscriptions(&self) {
+    pub(crate) fn request_stream_sender(&self, request_id: RequestId) -> Arc<StreamSender> {
+        let requests = self.requests();
+        let stream = requests
+            .incoming
+            .get(&request_id)
+            .or_else(|| requests.outgoing.get(&request_id))
+            .expect("an open request stream");
+        stream.sender.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn forget_track_subscriptions(&self) {
         self.requests().subscriptions.clear();
     }
 
@@ -623,7 +628,7 @@ impl ControlChannel {
     // On wasm32 the browser transport is !Send, but the context is shared with
     // the native build, where the tasks run on a multi-threaded executor.
     #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
-    pub(super) async fn send_request(
+    pub(crate) async fn write_request(
         &self,
         connection: &Arc<Connection>,
         reservation: RequestIdReservation<'_>,
@@ -823,7 +828,7 @@ impl ControlChannel {
         Ok(())
     }
 
-    pub(super) async fn respond(
+    pub(crate) async fn respond(
         &self,
         response: OutgoingResponse,
     ) -> Result<(), TransportSendError> {
@@ -917,7 +922,7 @@ impl ControlChannel {
         }
     }
 
-    pub(super) async fn unsubscribe_namespace(
+    pub(crate) async fn unsubscribe_namespace(
         &self,
         track_namespace_prefix: TrackNamespace,
         interest: NamespaceInterest,
@@ -964,7 +969,7 @@ impl ControlChannel {
         })
     }
 
-    pub(super) async fn notify(
+    pub(crate) async fn notify(
         &self,
         notification: Notification,
     ) -> Result<(), TransportSendError> {
@@ -1039,7 +1044,7 @@ impl ControlChannel {
                 }
                 Ok(())
             }
-            Notification::PublishNamespaceCancel { namespace, .. } => {
+            Notification::PublishNamespaceCancel { namespace } => {
                 let kind = RequestStreamKind::PublishNamespace(namespace);
                 let stream = Self::take_by_kind(&mut self.requests().incoming, &kind);
                 cancel_incoming(self.revision, stream).await
@@ -1055,7 +1060,6 @@ impl ControlChannel {
                 .map_err(encode_error)?;
                 self.control.send(&message).await
             }
-            Notification::MaxRequestId(_) | Notification::RequestsBlocked(_) => Ok(()),
         }
     }
 }
@@ -1485,10 +1489,7 @@ mod tests {
             RequestStreamKind::Subscribe,
             Arc::new(StreamSender::new(send_stream)),
         );
-        ControlChannel::of(&connection)
-            .requests()
-            .outgoing
-            .insert(0, stream);
+        connection.control.requests().outgoing.insert(0, stream);
         let cancel = RequestCancel(CallerState::AwaitingResponse(SentRequest {
             connection: Arc::downgrade(&connection),
             request_id: 0,
@@ -1497,10 +1498,7 @@ mod tests {
     }
 
     fn is_open(connection: &Connection) -> bool {
-        ControlChannel::of(connection)
-            .requests()
-            .outgoing
-            .contains_key(&0)
+        connection.control.requests().outgoing.contains_key(&0)
     }
 
     #[tokio::test]
@@ -2425,9 +2423,7 @@ mod tests {
         // Act
         send_raw_stream(
             &server,
-            &Version::Draft18
-                .encode_fetch_header(handler.request_id())
-                .unwrap(),
+            &super::objects::encode_fetch_header(handler.request_id()),
         )
         .await;
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
@@ -2477,7 +2473,7 @@ mod tests {
         let (client, server) = draft23_sessions("draft23-publish-ok-unchanged").await;
         let (publishing, handler) = draft23_pending_publish(&client, &server).await;
         let connection = server.subscriber().session.connection();
-        let _held = connection.control.reserve_request_id().await.unwrap();
+        let _held = connection.control.reserve_request_id().await;
 
         // Act
         let accepted = within(handler.ok(
@@ -2499,7 +2495,7 @@ mod tests {
         let (client, server) = draft23_sessions("draft23-publish-ok-ended").await;
         let (publishing, handler) = draft23_pending_publish(&client, &server).await;
         let connection = server.subscriber().session.connection();
-        let held = connection.control.reserve_request_id().await.unwrap();
+        let held = connection.control.reserve_request_id().await;
         let ending = async {
             let published = publishing.await.unwrap().unwrap();
             client
@@ -3105,11 +3101,7 @@ mod tests {
         // Act
         server
             .publisher()
-            .publish_namespace_cancel(
-                TrackNamespace::from(["ns"]),
-                RequestErrorCode::Unauthorized,
-                "no longer".to_string(),
-            )
+            .publish_namespace_cancel(TrackNamespace::from(["ns"]))
             .await
             .unwrap();
         let ended = within(receiver.receive()).await;
@@ -3925,7 +3917,7 @@ mod tests {
             .unwrap();
         let withdrawn = next_event(&client).await;
 
-        // Assert: NAMESPACE / NAMESPACE_DONE arrive as draft-14's events
+        // Assert: NAMESPACE / NAMESPACE_DONE arrive as PUBLISH_NAMESPACE events
         let SessionEvent::PublishNamespace(announced) = announced else {
             panic!("expected PUBLISH_NAMESPACE, got {announced:?}");
         };
@@ -4018,7 +4010,7 @@ mod tests {
             let SessionEvent::PublishNamespaceDone(done) = next_event(&server).await else {
                 panic!("expected PUBLISH_NAMESPACE_DONE");
             };
-            withdrawn.push(done.request_id.unwrap());
+            withdrawn.push(done.request_id);
         }
 
         // Assert
@@ -4070,7 +4062,7 @@ mod tests {
         let SessionEvent::PublishNamespaceDone(withdrawn) = withdrawn else {
             panic!("expected PUBLISH_NAMESPACE_DONE, got {withdrawn:?}");
         };
-        assert_eq!(withdrawn.request_id, Some(announced[0]));
+        assert_eq!(withdrawn.request_id, announced[0]);
     }
 
     #[tokio::test]
@@ -4118,9 +4110,7 @@ mod tests {
         {
             match event {
                 SessionEvent::PublishNamespace(handler) => announced.push(handler.request_id()),
-                SessionEvent::PublishNamespaceDone(done) => {
-                    withdrawn.push(done.request_id.unwrap())
-                }
+                SessionEvent::PublishNamespaceDone(done) => withdrawn.push(done.request_id),
                 event => panic!("unexpected event {event:?}"),
             }
         }
@@ -4663,7 +4653,7 @@ mod tests {
             withdrawn.track_namespace_prefix,
             TrackNamespace::from(["live"])
         );
-        assert_eq!(withdrawn.request_id, Some(accepted_request_id));
+        assert_eq!(withdrawn.request_id, accepted_request_id);
     }
 
     #[tokio::test]
@@ -4705,7 +4695,7 @@ mod tests {
         );
         for (interest, request_id) in accepted {
             assert!(
-                withdrawn.contains(&(interest, Some(request_id))),
+                withdrawn.contains(&(interest, request_id)),
                 "{interest:?} withdrew as {withdrawn:?}"
             );
         }
@@ -4746,7 +4736,7 @@ mod tests {
         );
         for (interest, request_id) in subscribed {
             assert!(
-                withdrawn.contains(&(interest, Some(request_id))),
+                withdrawn.contains(&(interest, request_id)),
                 "{interest:?} withdrew as {withdrawn:?}"
             );
         }
@@ -5442,7 +5432,7 @@ mod tests {
         track_properties: &[KeyValuePair],
     ) -> (StreamSender, MessageReceiver) {
         let connection = publisher.publisher().session.connection();
-        let revision = ControlChannel::of(&connection).revision();
+        let revision = connection.control.revision();
         let (send_stream, receive_stream) = connection.transport.open_bi().await.unwrap();
         let mut payload = BytesMut::new();
         codec::put_vi64(&mut payload, connection.control.take_request_id().await);
@@ -6825,7 +6815,6 @@ mod tests {
         // Act
         handler
             .ok(
-                0,
                 ContentExists::True { location: largest },
                 TrackProperties::default(),
             )
@@ -7022,11 +7011,7 @@ mod tests {
         // Act
         server
             .publisher()
-            .publish_namespace_cancel(
-                TrackNamespace::from(["live", "room"]),
-                RequestErrorCode::Uninterested,
-                "gone".into(),
-            )
+            .publish_namespace_cancel(TrackNamespace::from(["live", "room"]))
             .await
             .unwrap();
         let answer = within(pending.accepted()).await;
@@ -7255,7 +7240,7 @@ mod tests {
             .await
             .unwrap();
         let connection = client.publisher().session.connection();
-        let steps = &ControlChannel::of(&connection).namespace_advertise_steps;
+        let steps = &connection.control.namespace_advertise_steps;
         steps.hold();
 
         // Act: the server ends the request after the NAMESPACE write but before the client records it
@@ -7302,7 +7287,7 @@ mod tests {
         let namespace = TrackNamespace::from(["live", "hall"]);
         let publisher = client.publisher();
         let connection = client.publisher().session.connection();
-        let steps = &ControlChannel::of(&connection).namespace_advertise_steps;
+        let steps = &connection.control.namespace_advertise_steps;
         steps.hold();
 
         // Act: the server ends the request after the NAMESPACE write but before the client records it
@@ -7695,7 +7680,6 @@ mod tests {
             TrackNamespace::from(["live"])
         );
         assert_eq!(unsubscribed.interest, NamespaceInterest::Tracks);
-        assert!(unsubscribed.request_id.is_some());
     }
 
     #[tokio::test]

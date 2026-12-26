@@ -18,7 +18,7 @@ use crate::{
             request_failure::record_outcome,
             session_context::CarriedRequests,
         },
-        version::{OutgoingRequest, PendingResponse, RequestIdReservation, Version},
+        version::{OutgoingRequest, PendingResponse, RequestIdReservation},
     },
 };
 
@@ -54,8 +54,7 @@ impl Subscriber {
     /// also after a session that follows GOAWAY sent it again. Such a move
     /// sends identical ones once, and PUBLISHes then name the latest. A move
     /// that drops it, as its Range Filters are not taken, gives a
-    /// `PublishDone` event with this ID. Draft-14 sends
-    /// SUBSCRIBE_NAMESPACE without the option. Withdraw it with
+    /// `PublishDone` event with this ID. Withdraw it with
     /// `unsubscribe_namespace`.
     #[tracing::instrument(
         level = "info",
@@ -120,15 +119,7 @@ impl Subscriber {
         let (connection, request_id, pending) = loop {
             let carried = self.session.read_carried().await;
             let connection = self.session.connection();
-            let reservation = match connection.reserve_request_id().await {
-                Ok(reservation) => reservation,
-                Err(error) => {
-                    self.session
-                        .resend_after(carried, &connection, error)
-                        .await?;
-                    continue;
-                }
-            };
+            let reservation = connection.reserve_request_id().await;
             let request_id = reservation.request_id();
             let logical_id = connection.logical_request_id(request_id);
             let namespace_writes = self.session.namespace_writes.lock().await;
@@ -194,9 +185,9 @@ impl Subscriber {
 
     /// Withdraws every namespace subscription for `namespace`, whatever its
     /// interest. Returns the Request IDs of the PUBLISH_NAMESPACEs this
-    /// ended: on draft-18 those the subscription still announced (§10.18),
-    /// each followed by a `PublishNamespaceDone` event unless the connection
-    /// is lost; on draft-14 none, as announcements outlive it.
+    /// ended: those the subscription still announced (draft-18
+    /// §10.18), each followed by a `PublishNamespaceDone` event unless the
+    /// connection is lost.
     #[tracing::instrument(
         level = "debug",
         name = "moqt.subscriber.unsubscribe_namespace",
@@ -235,32 +226,6 @@ impl Subscriber {
                 &*carried
             });
             namespace_withdrawals(live, namespace, interest, carried)
-        })
-        .await
-        .map(drop)
-    }
-
-    /// Withdraws the abandoned SUBSCRIBE_NAMESPACE `request_id` that the peer
-    /// accepted late on `connection`, unless a carried record still keeps
-    /// that wire subscription: draft-14 withdraws by prefix alone.
-    pub(crate) async fn withdraw_late_subscribe_namespace(
-        &self,
-        connection: &Arc<Connection>,
-        request_id: RequestId,
-        namespace: &TrackNamespace,
-    ) -> anyhow::Result<()> {
-        let logical_id = connection.logical_request_id(request_id);
-        self.forget_and_withdraw(namespace, |carried, _| {
-            let carried = carried.map(|carried| {
-                carried.namespaces.remove(&logical_id);
-                &*carried
-            });
-            namespace_withdrawals(
-                vec![connection.clone()],
-                namespace,
-                NamespaceInterest::NamespacesAndTracks,
-                carried,
-            )
         })
         .await
         .map(drop)
@@ -323,7 +288,7 @@ impl Subscriber {
 /// The live connections and wire interests from which a subscription for
 /// `namespace` must be withdrawn after its record was removed: a live
 /// connection keeps its wire subscription when a carried record still covers
-/// it, by namespace alone on draft-14 or by namespace and kind on draft-18.
+/// it by namespace and kind.
 fn namespace_withdrawals(
     live: Vec<Arc<Connection>>,
     namespace: &TrackNamespace,
@@ -333,9 +298,8 @@ fn namespace_withdrawals(
     let mut withdrawals = Vec::new();
     for connection in live {
         for wire_interest in connection.control.namespace_requests(interest) {
-            let kept = carried.is_some_and(|carried| {
-                keeps_wire_subscription(&connection, namespace, wire_interest, carried)
-            });
+            let kept = carried
+                .is_some_and(|carried| keeps_wire_subscription(namespace, wire_interest, carried));
             if !kept {
                 withdrawals.push((connection.clone(), wire_interest));
             }
@@ -345,7 +309,6 @@ fn namespace_withdrawals(
 }
 
 fn keeps_wire_subscription(
-    connection: &Connection,
     namespace: &TrackNamespace,
     wire_interest: NamespaceInterest,
     carried: &CarriedRequests,
@@ -355,15 +318,8 @@ fn keeps_wire_subscription(
         .values()
         .any(|(carried_namespace, carried_interest, _)| {
             carried_namespace == namespace
-                && match connection.control.version() {
-                    Version::Draft14 => true,
-                    Version::Draft18 | Version::Draft23 => {
-                        (wire_interest.includes_namespaces()
-                            && carried_interest.includes_namespaces())
-                            || (wire_interest.includes_tracks()
-                                && carried_interest.includes_tracks())
-                    }
-                }
+                && ((wire_interest.includes_namespaces() && carried_interest.includes_namespaces())
+                    || (wire_interest.includes_tracks() && carried_interest.includes_tracks()))
         })
 }
 
@@ -375,7 +331,7 @@ pub(crate) async fn send_subscribe_namespace(
     interest: NamespaceInterest,
     option: &SubscribeTracksOption,
 ) -> Result<(), RequestFailure> {
-    let reservation = connection.reserve_request_id().await?;
+    let reservation = connection.reserve_request_id().await;
     let request_id = reservation.request_id();
     // Before the write: a PUBLISH naming the request can overtake its answer.
     connection.carry(logical_id, request_id);

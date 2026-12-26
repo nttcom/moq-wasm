@@ -24,7 +24,7 @@ pub(crate) enum AnnouncementKind {
     ToRelay,
     /// PUBLISH_NAMESPACE_DONE once `publisher` withdrew the namespace, unless
     /// another publisher keeps it for the subscriber: a client publisher for
-    /// everyone, a relay one for clients (draft-14 §9.28). A relay subscriber
+    /// everyone, a relay one for clients (draft-18 §10.18). A relay subscriber
     /// was told of client publishers only (split horizon).
     PublisherWithdrew {
         subscriber_peer: SessionPeer,
@@ -45,7 +45,7 @@ pub(crate) enum Delivery {
 }
 
 /// Identifies one recorded announcement of a namespace to a session, so a
-/// late refusal declines only the announcement it answers (draft-14 §6.2).
+/// late refusal declines only the announcement it answers (draft-18 §6.2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct AnnouncementId(pub(super) u64);
 

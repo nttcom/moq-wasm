@@ -8,7 +8,7 @@ use crate::{
     object::{DataStreamResetCode, ReadError, StreamReceiveError},
 };
 
-/// The response to one Standalone FETCH (draft-14 §9.16.1).
+/// The response to one Standalone FETCH (draft-18 §10.12.1).
 pub struct Fetch {
     receiver: Mutex<FetchDataReceiver>,
 }
@@ -53,8 +53,7 @@ fn read_error(receiver: &FetchDataReceiver, error: StreamReceiveError) -> FetchR
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum FetchReadError {
-    /// The publisher reset the stream with this code (draft-14 §13.1.8,
-    /// draft-18 §15.10.4).
+    /// The publisher reset the stream with this code (draft-18 §15.10.4).
     #[error("fetch stream reset with {}", .0.name())]
     Reset(DataStreamResetCode),
     #[error(transparent)]
@@ -65,31 +64,9 @@ pub enum FetchReadError {
 mod tests {
     use super::{Fetch, FetchReadError};
     use crate::{
-        modules::test_support::{fetched_draft18_stream, fetched_stream, within},
+        modules::test_support::{fetched_draft18_stream, within},
         object::DataStreamResetCode,
     };
-
-    #[tokio::test]
-    async fn a_draft14_fetch_the_publisher_resets_fails_with_the_reset_code() {
-        // Arrange
-        let stream = fetched_stream("client-fetch-draft14-reset").await;
-        let fetch = Fetch::new(stream.receiver);
-
-        // Act
-        within(stream.sender.reset(DataStreamResetCode::MalformedTrack))
-            .await
-            .unwrap();
-        let result = within(fetch.next()).await;
-
-        // Assert
-        assert!(
-            matches!(
-                result,
-                Err(FetchReadError::Reset(DataStreamResetCode::MalformedTrack))
-            ),
-            "{result:?}"
-        );
-    }
 
     #[tokio::test]
     async fn a_draft18_fetch_the_publisher_resets_fails_with_the_reset_code() {
@@ -107,7 +84,7 @@ mod tests {
         .unwrap();
         let result = within(fetch.next()).await;
 
-        // Assert: draft-18 has its own code for it (§15.10.4), draft-14 none
+        // Assert: draft-18 has its own code for it (§15.10.4)
         assert!(
             matches!(
                 result,

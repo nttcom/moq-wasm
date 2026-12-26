@@ -1,9 +1,6 @@
 use moqt::{
     TransportSendError,
-    object::{
-        DataStreamResetCode, DatagramDelivery, ForwardingPreference, SubgroupPart,
-        UnencodableObject,
-    },
+    object::{DataStreamResetCode, DatagramDelivery, ForwardingPreference, SubgroupPart},
 };
 use std::{sync::Arc, time::Duration};
 
@@ -29,7 +26,6 @@ use crate::modules::{
         object_cursor::ObjectCursor,
         publish_done_reason::PublishDoneReason,
         session_id::SessionId,
-        single_preference::{SinglePreference, converted_datagram_subgroup},
         track_key::TrackKey,
     },
     session::{
@@ -50,7 +46,7 @@ use super::{
 const MAX_CONCURRENT_SEND_TASKS: usize = 256;
 /// How long a group waits for stream credit. Past it:
 /// - without a DELIVERY TIMEOUT, the subscription must deliver every object
-///   (draft-14 §9.2.1.2), so it ends with TOO_FAR_BEHIND; the reset of its
+///   (draft-18 §10.2.4), so it ends with TOO_FAR_BEHIND; the reset of its
 ///   open streams returns their credit to the session's other subscriptions.
 /// - with a DELIVERY TIMEOUT, only the group drops.
 const STREAM_CREDIT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -65,80 +61,16 @@ pub(crate) struct GroupSender {
     delivery_control_receiver: watch::Receiver<DeliveryControl>,
     group_positions: GroupPositions,
     schedule_over_sender: watch::Sender<bool>,
-    unencodable: Unencodable,
+    subscription: EgressSubscription,
 }
 
+/// What a send task names and ends its subscription by.
 #[derive(Clone)]
-struct Unencodable {
+struct EgressSubscription {
     track_key: TrackKey,
     session_id: SessionId,
     request_id: u64,
     subscription_end_sender: mpsc::Sender<PublishDoneReason>,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum Refusal {
-    Object,
-    Stream,
-    /// Only this object is skipped and the stream stays open.
-    Nothing,
-}
-
-impl Unencodable {
-    fn refuse(&self, field: UnencodableObject, group_id: u64, object_id: Option<u64>) -> Refusal {
-        let (track_namespace, track_name) =
-            (&self.track_key.track_namespace, &self.track_key.track_name);
-        match field {
-            UnencodableObject::ExtensionHeaders { .. } => {
-                tracing::warn!(
-                    session_id = %self.session_id, request_id = self.request_id,
-                    %track_namespace, %track_name, group_id, object_id, error = %field,
-                    "object skipped: the subscriber's draft cannot carry its extension headers"
-                );
-                Refusal::Object
-            }
-            UnencodableObject::DoesNotExistStatus => {
-                tracing::warn!(
-                    session_id = %self.session_id, request_id = self.request_id,
-                    %track_namespace, %track_name, group_id, object_id, error = %field,
-                    "object skipped: the subscriber's draft cannot carry its status"
-                );
-                Refusal::Nothing
-            }
-            UnencodableObject::SubgroupId { subgroup_id } => {
-                tracing::warn!(
-                    session_id = %self.session_id, request_id = self.request_id,
-                    %track_namespace, %track_name, group_id, subgroup_id, error = %field,
-                    "subgroup not sent: the subscriber's draft cannot carry its Subgroup ID"
-                );
-                Refusal::Stream
-            }
-            _ => {
-                tracing::warn!(
-                    session_id = %self.session_id, request_id = self.request_id,
-                    %track_namespace, %track_name, group_id, object_id, error = %field,
-                    "subscription ended: the subscriber's draft cannot carry an object's location"
-                );
-                let _ = self
-                    .subscription_end_sender
-                    .try_send(PublishDoneReason::unencodable_object());
-                Refusal::Stream
-            }
-        }
-    }
-
-    async fn refuse_and_reset(
-        &self,
-        field: UnencodableObject,
-        group_id: u64,
-        object_id: Option<u64>,
-        sender: Option<Box<dyn DataSender>>,
-        delivery_stats: &DeliveryStats,
-    ) -> Refusal {
-        let refusal = self.refuse(field, group_id, object_id);
-        GroupSender::reset(sender, delivery_stats, DataStreamResetCode::InternalError).await;
-        refusal
-    }
 }
 
 struct SubgroupSource {
@@ -156,7 +88,7 @@ struct SubgroupSource {
 enum SubgroupNext {
     Cache(NextObject),
     Malformed,
-    /// draft-14 §10.4.3: the group lies at or past the End Group, so an open
+    /// draft-18 §11.4.3: the group lies at or past the End Group, so an open
     /// stream is reset and the subgroup is not delivered any more.
     PastEnd,
     /// The group lies before the Start Location, or Forward is 0 or has been
@@ -210,25 +142,25 @@ enum LeftOut {
 }
 
 impl SubgroupSource {
-    fn passes(&self, object: &moqt::object::Object, status_may_change: bool) -> bool {
-        self.left_out(object, status_may_change).is_none()
+    fn passes(&self, object: &moqt::object::Object) -> bool {
+        self.left_out(object).is_none()
     }
 
     /// Why `object` is not sent live, if it is not.
-    fn left_out(&self, object: &moqt::object::Object, status_may_change: bool) -> Option<LeftOut> {
+    fn left_out(&self, object: &moqt::object::Object) -> Option<LeftOut> {
         let control = self.delivery_control_receiver.borrow();
         if control.start.is_some_and(|start| object.location < start) {
             return Some(LeftOut::BeforeStart);
         }
-        let live = passes_filters(object, status_may_change, &control.range_filters)
+        let live = passes_filters(object, &control.range_filters)
             && control.filled.as_ref().is_none_or(|(largest, before)| {
-                object.location > *largest || passes_filters(object, status_may_change, before)
+                object.location > *largest || passes_filters(object, before)
             });
         (!live).then_some(LeftOut::Filtered)
     }
 
     /// The instant after which an object received at `received_at` is not sent
-    /// (draft-14 §9.2.1.2); `None` without a DELIVERY TIMEOUT.
+    /// (draft-18 §10.2.4); `None` without a DELIVERY TIMEOUT.
     fn delivery_deadline(&self, received_at: Instant) -> Option<Instant> {
         let timeout = self.delivery_control_receiver.borrow().delivery_timeout?;
         Some(received_at + timeout)
@@ -440,9 +372,7 @@ impl ArrivingDatagrams {
             match self.source.next_datagram(self.from_seq).await {
                 DatagramNext::Cache(NextDatagram::Object { seq, object }) => {
                     self.from_seq = seq.saturating_add(1);
-                    if self.admitted(object.object.location)
-                        && self.source.passes(&object.object, object.status_may_change)
-                    {
+                    if self.admitted(object.object.location) && self.source.passes(&object.object) {
                         return Some(object);
                     }
                 }
@@ -483,9 +413,7 @@ struct StreamSendTask {
     preemptible_streams: Arc<PreemptibleStreams>,
     preemptible: Option<PreemptibleStream>,
     delivery_stats: Arc<DeliveryStats>,
-    unencodable: Unencodable,
-    /// The session then keeps the track on subgroups.
-    keeps_one_preference: bool,
+    subscription: EgressSubscription,
 }
 
 impl GroupSender {
@@ -500,7 +428,7 @@ impl GroupSender {
     ) -> Self {
         Self {
             group_positions: GroupPositions::new(downstream.subscription.group_order()),
-            unencodable: Unencodable {
+            subscription: EgressSubscription {
                 track_key,
                 session_id: downstream.session_id,
                 request_id: downstream.subscription.request_id(),
@@ -548,10 +476,6 @@ impl GroupSender {
         let mut stream_factory: Option<SharedStreamSenderFactory> = None;
         let mut joinset = JoinSet::<()>::new();
         let track_alias = self.downstream.subscription.track_alias();
-        // draft-14 §10 gives a track one forwarding preference; a draft-18
-        // upstream may mix them (§11).
-        let keeps_one_preference = !self.downstream.publisher.mixes_forwarding_preferences();
-        let mut single_preference: Option<SinglePreference> = None;
 
         loop {
             tokio::select! {
@@ -561,22 +485,7 @@ impl GroupSender {
                         self.schedule_over_sender.send_replace(true);
                         continue;
                     };
-                    let arrived_as_datagram = matches!(task.key, SubgroupKey::Datagram { .. });
-                    let as_datagram = if keeps_one_preference {
-                        let preference = *single_preference.get_or_insert_with(|| {
-                            let first = if arrived_as_datagram {
-                                SinglePreference::Datagrams
-                            } else {
-                                SinglePreference::Subgroups
-                            };
-                            self.cache
-                                .fix_single_preference(self.downstream.session_id, first)
-                        });
-                        preference == SinglePreference::Datagrams
-                    } else {
-                        arrived_as_datagram
-                    };
-                    if as_datagram {
+                    if matches!(task.key, SubgroupKey::Datagram { .. }) {
                         let send = DatagramSendTask {
                             track_alias,
                             source: self.source(&task, None),
@@ -586,13 +495,8 @@ impl GroupSender {
                                 .publisher
                                 .new_datagram(&self.downstream.subscription),
                             delivery_stats: self.delivery_stats.clone(),
-                            unencodable: self.unencodable.clone(),
                         };
-                        if arrived_as_datagram {
-                            joinset.spawn(Self::send_arriving_datagrams(send));
-                        } else {
-                            joinset.spawn(Self::send_datagram_task(send));
-                        }
+                        joinset.spawn(Self::send_arriving_datagrams(send));
                         continue;
                     }
                     let factory = self.stream_factory(&mut stream_factory);
@@ -604,14 +508,13 @@ impl GroupSender {
                         preemptible_streams: self.downstream.preemptible_streams.clone(),
                         preemptible: None,
                         delivery_stats: self.delivery_stats.clone(),
-                        unencodable: self.unencodable.clone(),
-                        keeps_one_preference,
+                        subscription: self.subscription.clone(),
                     };
                     match task.key {
                         SubgroupKey::Stream { group_id, subgroup_id } => {
                             let span = tracing::debug_span!(
                                 "relay.dataplane.egress.stream",
-                                track_namespace = %self.unencodable.track_key.track_namespace, track_name = %self.unencodable.track_key.track_name,
+                                track_namespace = %self.subscription.track_key.track_namespace, track_name = %self.subscription.track_key.track_name,
                                 track_alias = track_alias,
                                 group_id = group_id,
                                 subgroup_id = subgroup_id,
@@ -628,7 +531,7 @@ impl GroupSender {
                             );
                         }
                         SubgroupKey::Datagram { .. } => {
-                            joinset.spawn(Self::send_datagrams_on_streams(send));
+                            unreachable!("datagrams were handed to send_arriving_datagrams")
                         }
                     }
                 }
@@ -675,9 +578,7 @@ impl GroupSender {
             let next = task.source.next(sent.unsent, stream_priority).await;
             match &next {
                 SubgroupNext::Cache(NextObject::Object(cached))
-                    if let Some(left_out) = task
-                        .source
-                        .left_out(&cached.object, cached.status_may_change) =>
+                    if let Some(left_out) = task.source.left_out(&cached.object) =>
                 {
                     // A Range Filter may leave a gap on the stream (draft-23
                     // §11.4.3); moving the Start Location resets it (§11.3.2).
@@ -703,9 +604,7 @@ impl GroupSender {
                 // fill covers it: it is judged again once whole, by the Start
                 // Location and filters then in force.
                 SubgroupNext::Cache(NextObject::Partial(partial))
-                    if !task
-                        .source
-                        .passes(&partial.object, partial.status_may_change) =>
+                    if !task.source.passes(&partial.object) =>
                 {
                     let at = partial.object.location;
                     task.source.cache.arrival_settled(task.source.key, at).await;
@@ -773,7 +672,7 @@ impl GroupSender {
                     return sent;
                 }
                 SubgroupNext::Cache(NextObject::Aborted) => {
-                    // draft-14 §10.4.3: a subgroup that ended upstream without a FIN
+                    // draft-18 §11.4.3: a subgroup that ended upstream without a FIN
                     // may be missing objects, so the downstream stream is reset.
                     if sender.is_some() {
                         sent.end_reason = "upstream_aborted";
@@ -839,31 +738,8 @@ impl GroupSender {
                 }
             };
             if sender.is_none() {
-                // Every object of a subgroup has this priority (draft-14 §10.4.2).
+                // Every object of a subgroup has this priority (draft-18 §11.4.2).
                 drop(next);
-                if task.keeps_one_preference
-                    && task
-                        .source
-                        .cache
-                        .subgroup_id_for_subgroups_only_session(
-                            moqt::object::Location {
-                                group_id,
-                                object_id,
-                            },
-                            ForwardingPreference::Subgroup { subgroup_id },
-                        )
-                        .is_none()
-                {
-                    let unencodable = &task.unencodable;
-                    tracing::warn!(
-                        session_id = %unencodable.session_id, request_id = unencodable.request_id,
-                        track_namespace = %unencodable.track_key.track_namespace,
-                        track_name = %unencodable.track_key.track_name, group_id, subgroup_id,
-                        "subgroup skipped: its Subgroup ID is reserved for converted datagrams"
-                    );
-                    sent.end_reason = "reserved_subgroup_id";
-                    return sent;
-                }
                 match Self::open_stream(&task, group_id, subgroup_id, publisher_priority, deadline)
                     .await
                 {
@@ -938,19 +814,11 @@ impl GroupSender {
                     }
                 }
                 Some(Err(ObjectSendFailure::SendFailed(error))) => {
-                    if let Some(end_reason) =
-                        Self::object_send_failed(&task, &mut sender, &error, object_id).await
-                    {
-                        sent.end_reason = end_reason;
-                        return sent;
-                    }
-                    if sender.is_none() {
-                        stream_priority = None;
-                    }
-                    sent.unsent = ObjectCursor::after(object_id);
-                    continue;
+                    sent.end_reason =
+                        send_failure_reason(&error, Some(object_id), "send_object_failed");
+                    return sent;
                 }
-                // draft-14 §10.4.3: the upstream stream ended inside the
+                // draft-18 §11.4.3: the upstream stream ended inside the
                 // payload, so the downstream stream is reset.
                 Some(Err(ObjectSendFailure::UpstreamAborted)) => {
                     Self::reset(
@@ -972,7 +840,7 @@ impl GroupSender {
         }
     }
 
-    /// draft-14 §10.4.3, draft-18 §11.4.3: an object after one that was lost or
+    /// draft-18 §11.4.3: an object after one that was lost or
     /// left out is not the next object of the stream, so it goes on a new one.
     async fn abandon_stream(
         task: &mut StreamSendTask,
@@ -981,40 +849,6 @@ impl GroupSender {
     ) {
         task.preemptible = None;
         Self::reset(sender.take(), &task.delivery_stats, code).await;
-    }
-
-    /// `None` when the subscriber's draft cannot carry only that object: an
-    /// extension header resets the stream, so a later object of the subgroup
-    /// goes on a new stream as it is no longer the next one of the reset stream
-    /// (draft-14 §10.4.3); a `DoesNotExist` status skips the object on the same
-    /// stream, as draft-18 allows the Object ID gap.
-    async fn object_send_failed(
-        task: &StreamSendTask,
-        sender: &mut Option<Box<dyn DataSender>>,
-        error: &anyhow::Error,
-        object_id: u64,
-    ) -> Option<&'static str> {
-        let Some(field) = UnencodableObject::in_chain(error) else {
-            return Some(send_failure_reason(
-                error,
-                Some(object_id),
-                "send_object_failed",
-            ));
-        };
-        let group_id = task.source.key.group_id();
-        let refusal = task.unencodable.refuse(field, group_id, Some(object_id));
-        if refusal != Refusal::Nothing {
-            GroupSender::reset(
-                sender.take(),
-                &task.delivery_stats,
-                DataStreamResetCode::InternalError,
-            )
-            .await;
-        }
-        match refusal {
-            Refusal::Object | Refusal::Nothing => None,
-            Refusal::Stream => Some("unencodable_object"),
-        }
     }
 
     async fn drained(
@@ -1064,7 +898,7 @@ impl GroupSender {
     }
 
     /// Resets the stream of a subgroup whose object passed its delivery
-    /// deadline (draft-14 §9.2.1.2) and returns the subgroup's end reason.
+    /// deadline (draft-18 §10.2.4) and returns the subgroup's end reason.
     async fn timed_out(sender: Option<Box<dyn DataSender>>, task: &StreamSendTask) -> &'static str {
         Self::reset(
             sender,
@@ -1120,14 +954,14 @@ impl GroupSender {
                 return Err("delivery_timeout");
             }
             None if deadline.is_none() => {
-                let unencodable = &task.unencodable;
+                let subscription = &task.subscription;
                 tracing::warn!(
-                    session_id = %unencodable.session_id, request_id = unencodable.request_id,
-                    track_namespace = %unencodable.track_key.track_namespace,
-                    track_name = %unencodable.track_key.track_name, group_id,
+                    session_id = %subscription.session_id, request_id = subscription.request_id,
+                    track_namespace = %subscription.track_key.track_namespace,
+                    track_name = %subscription.track_key.track_name, group_id,
                     "subscription too far behind: no stream credit for a group"
                 );
-                let _ = unencodable
+                let _ = subscription
                     .subscription_end_sender
                     .try_send(PublishDoneReason::too_far_behind());
                 return Err("too_far_behind");
@@ -1147,13 +981,7 @@ impl GroupSender {
         };
         tracing::debug!("egress sending subgroup header");
         if let Err(error) = sender.send_object(SubgroupPart::Header(start)).await {
-            let Some(field) = UnencodableObject::in_chain(&error) else {
-                return Err(send_failure_reason(&error, None, "send_header_failed"));
-            };
-            task.unencodable
-                .refuse_and_reset(field, group_id, None, Some(sender), &task.delivery_stats)
-                .await;
-            return Err("unencodable_object");
+            return Err(send_failure_reason(&error, None, "send_header_failed"));
         }
         Ok((sender, priority))
     }
@@ -1172,113 +1000,11 @@ impl GroupSender {
         }
     }
 
-    async fn send_datagrams_on_streams(task: StreamSendTask) {
-        let StreamSendTask {
-            source,
-            object_id,
-            factory,
-            delivery_stats,
-            unencodable,
-            ..
-        } = task;
-        let group_id = source.key.group_id();
-        let mut datagrams = ArrivingDatagrams::new(source, object_id);
-        while let Some(object) = datagrams.next().await {
-            let object_id = object.object.location.object_id;
-            let Some(subgroup_id) = datagrams
-                .source
-                .cache
-                .subgroup_id_for_subgroups_only_session(
-                    object.object.location,
-                    ForwardingPreference::Datagram,
-                )
-            else {
-                if converted_datagram_subgroup(object_id).is_none() {
-                    tracing::debug!(
-                        object_id,
-                        "dropping a datagram past the converted subgroups"
-                    );
-                } else {
-                    tracing::warn!(
-                        session_id = %unencodable.session_id, request_id = unencodable.request_id,
-                        track_namespace = %unencodable.track_key.track_namespace,
-                        track_name = %unencodable.track_key.track_name, group_id, object_id,
-                        "datagram skipped: no Subgroup ID is free to send it on"
-                    );
-                }
-                continue;
-            };
-            let mut loaded = match object.load().await {
-                Ok(loaded) => loaded,
-                Err(error) => {
-                    tracing::debug!(object_id, ?error, "skipping unloadable object");
-                    continue;
-                }
-            };
-            loaded.forwarding = ForwardingPreference::Subgroup { subgroup_id };
-            let priority = datagrams
-                .source
-                .stream_priority(loaded.publisher_priority, subgroup_id);
-            let pending_open = delivery_stats.begin_open();
-            let opened = factory.next(priority).await;
-            pending_open.completed();
-            let mut sender = match opened {
-                Ok(sender) => sender,
-                Err(error) => {
-                    tracing::error!(?error, "failed to open stream sender");
-                    return;
-                }
-            };
-            delivery_stats.record_stream_opened();
-            let start = moqt::object::SubgroupStart {
-                group_id,
-                subgroup_id,
-                publisher_priority: loaded.publisher_priority,
-                ends_group: loaded.ends_group,
-            };
-            loaded.ends_group = false;
-            tracing::debug!(
-                group_id,
-                object_id,
-                "egress sending datagram object on a stream"
-            );
-            let sent = async {
-                sender.send_object(SubgroupPart::Header(start)).await?;
-                sender.send_object(SubgroupPart::Object(loaded)).await?;
-                sender.close().await
-            };
-            if let Err(error) = sent.await {
-                let Some(field) = UnencodableObject::in_chain(&error) else {
-                    tracing::error!(
-                        ?error,
-                        object_id,
-                        "failed to send datagram object on a stream"
-                    );
-                    return;
-                };
-                let refusal = unencodable
-                    .refuse_and_reset(
-                        field,
-                        group_id,
-                        Some(object_id),
-                        Some(sender),
-                        &delivery_stats,
-                    )
-                    .await;
-                if refusal == Refusal::Stream {
-                    return;
-                }
-            }
-            delivery_stats.record_object_sent(object.payload_len(), object.received_at);
-        }
-    }
-
     async fn send_datagram_object(
         track_alias: u64,
         object: Arc<CachedObject>,
         sender: &mut dyn DatagramSender,
         delivery_stats: &DeliveryStats,
-        unencodable: &Unencodable,
     ) -> bool {
         let object_id = object.object.location.object_id;
         let group_id = object.object.location.group_id;
@@ -1306,59 +1032,8 @@ impl GroupSender {
                 true
             }
             Err(error) => {
-                let Some(field) = UnencodableObject::in_chain(&error) else {
-                    send_failure_reason(&error, Some(object_id), "send_datagram_failed");
-                    return false;
-                };
-                unencodable.refuse(field, group_id, Some(object_id)) != Refusal::Stream
-            }
-        }
-    }
-
-    async fn send_datagram_task(task: DatagramSendTask) {
-        let DatagramSendTask {
-            track_alias,
-            mut source,
-            object_id,
-            mut sender,
-            delivery_stats,
-            unencodable,
-        } = task;
-        let mut cursor = object_id;
-        loop {
-            let object = match source.next(cursor, None).await {
-                SubgroupNext::Cache(NextObject::Object(object)) => object,
-                SubgroupNext::Cache(NextObject::Evicted { resume_from }) => {
-                    cursor = resume_from;
-                    continue;
-                }
-                SubgroupNext::Held => match source.held(cursor).await {
-                    Some(object_id) => {
-                        cursor = object_id;
-                        continue;
-                    }
-                    None => return,
-                },
-                // `Restarted` cannot happen: only draft-14 sends a subgroup as
-                // datagrams, and its update that moves a start back closes the
-                // session.
-                _ => return,
-            };
-            let object_id = object.object.location.object_id;
-            cursor = ObjectCursor::after(object_id);
-            if !source.passes(&object.object, object.status_may_change) {
-                continue;
-            }
-            if !Self::send_datagram_object(
-                track_alias,
-                object,
-                sender.as_mut(),
-                &delivery_stats,
-                &unencodable,
-            )
-            .await
-            {
-                return;
+                send_failure_reason(&error, Some(object_id), "send_datagram_failed");
+                false
             }
         }
     }
@@ -1370,18 +1045,11 @@ impl GroupSender {
             object_id,
             mut sender,
             delivery_stats,
-            unencodable,
         } = task;
         let mut datagrams = ArrivingDatagrams::new(source, object_id);
         while let Some(object) = datagrams.next().await {
-            if !Self::send_datagram_object(
-                track_alias,
-                object,
-                sender.as_mut(),
-                &delivery_stats,
-                &unencodable,
-            )
-            .await
+            if !Self::send_datagram_object(track_alias, object, sender.as_mut(), &delivery_stats)
+                .await
             {
                 return;
             }
@@ -1395,7 +1063,6 @@ struct DatagramSendTask {
     object_id: ObjectCursor,
     sender: Box<dyn DatagramSender>,
     delivery_stats: Arc<DeliveryStats>,
-    unencodable: Unencodable,
 }
 
 struct SentSubgroup {
@@ -1685,8 +1352,7 @@ mod tests {
             preemptible_streams: Arc::default(),
             preemptible: None,
             delivery_stats: Arc::default(),
-            unencodable: group_sender.unencodable.clone(),
-            keeps_one_preference: false,
+            subscription: group_sender.subscription.clone(),
         }))
         .await;
         (sent.object_count, sent.end_reason)
@@ -2219,7 +1885,6 @@ mod tests {
         let stamp = CacheStamp {
             max_cache_duration: None,
             persist: true,
-            status_may_change: false,
         };
         let open = cache.open_subgroup(stream_key(0));
         let _ = open.insert(stamp.apply(stream_object_with_payload(

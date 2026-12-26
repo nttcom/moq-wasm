@@ -127,7 +127,7 @@ impl<'a> FetchCursor<'a> {
                     .await?
             };
             match found {
-                // draft-14 §9.2.1.3: an expired object must not start to be
+                // draft-18 §12.3: an expired object must not start to be
                 // forwarded, so the FETCH cannot be completed from cache.
                 Some(object) if object.is_expired(Instant::now()) => {
                     return Err(FetchInterrupted::Incomplete);

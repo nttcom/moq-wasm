@@ -24,7 +24,7 @@ pub(crate) trait Session: 'static + Send + Sync {
     fn as_subscriber(&self) -> Box<dyn Subscriber>;
     async fn receive_moqt_session_event(&self) -> anyhow::Result<MoqtSessionEvent>;
     fn close(&self, code: moqt::TerminationErrorCode, reason: &str);
-    /// draft-14 §9.4; an empty URI tells the peer to reuse the current one.
+    /// draft-18 §10.4; an empty URI tells the peer to reuse the current one.
     async fn go_away(&self, new_session_uri: String) -> anyhow::Result<()>;
     fn transport_stats(&self) -> moqt::TransportStats;
     fn transport_addresses(&self) -> moqt::server::TransportAddresses;

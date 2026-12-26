@@ -291,7 +291,7 @@ mod tests {
     #[tokio::test]
     async fn a_new_group_request_for_a_rendition_reaches_its_source() {
         // Arrange
-        let mut relay = FakeRelay::spawn_draft18("rendition-new-group");
+        let mut relay = FakeRelay::spawn("rendition-new-group");
         let broadcast = relay.broadcast(&["live"]).await;
         let requested = Arc::new(Notify::new());
         let writer = BroadcastWriter::run(

@@ -25,8 +25,7 @@ pub struct SubscribeNamespaceHandler {
     pub track_namespace_prefix: TrackNamespace,
     pub interest: NamespaceInterest,
     /// The Forward State of the PUBLISH requests this subscription leads to:
-    /// the FORWARD parameter of a draft-18 SUBSCRIBE_TRACKS (§10.19), always
-    /// `true` for draft-14.
+    /// the FORWARD parameter of a draft-18 SUBSCRIBE_TRACKS (§10.19).
     pub forward: bool,
     /// The Range Filters of a draft-23 SUBSCRIBE_TRACKS (§3.6.1), within
     /// this side's `max_filter_ranges`. The application applies them.
@@ -43,18 +42,6 @@ impl SubscribeNamespaceHandler {
 
     pub fn trace_context(&self) -> Option<&TraceContext> {
         self.trace_context.as_ref()
-    }
-
-    pub(crate) fn new(
-        connection: Arc<Connection>,
-        subscribe_namespace: SubscribeNamespace,
-    ) -> Self {
-        Self::with_interest(
-            connection,
-            subscribe_namespace,
-            NamespaceInterest::NamespacesAndTracks,
-            true,
-        )
     }
 
     pub(crate) fn with_interest(
@@ -101,8 +88,7 @@ impl SubscribeNamespaceHandler {
     }
 
     /// Rejects the SUBSCRIBE_NAMESPACE with REDIRECT (draft-18 §10.6.1), sending the
-    /// requester to `redirect`, whose `track_name` must stay empty; draft-14
-    /// has no REDIRECT and gets INTERNAL_ERROR. Answers at most once like
+    /// requester to `redirect`, whose `track_name` must stay empty. Answers at most once like
     /// `error`. A `redirect` this side may not send (see [`Redirect`]) or too
     /// long to encode is answered with INTERNAL_ERROR instead, returning
     /// `TransportSendError::Unencodable`.
@@ -189,33 +175,5 @@ mod tests {
             TrackNamespace::from(["a", "b", "c"])
         );
         request.abort();
-    }
-
-    #[tokio::test]
-    async fn a_draft14_subscribe_namespace_asks_for_namespaces_and_tracks_whatever_the_interest() {
-        for interest in [NamespaceInterest::Namespaces, NamespaceInterest::Tracks] {
-            // Arrange
-            let (port, accept) = spawn_native_server("subscribe-namespace-handler-interest");
-            let (client, server) = connect_sessions(&format!("moqt://127.0.0.1:{port}"), accept)
-                .await
-                .unwrap();
-            let request = tokio::spawn(async move {
-                client
-                    .subscriber()
-                    .subscribe_namespace(TrackNamespace::from(["room"]), interest)
-                    .await
-            });
-
-            // Act
-            let SessionEvent::SubscribeNameSpace(handler) = next_event(&server).await else {
-                panic!("expected SUBSCRIBE_NAMESPACE from the client");
-            };
-
-            // Assert: draft-14 §6.1 has one SUBSCRIBE_NAMESPACE, echoing PUBLISH back too
-            assert_eq!(handler.interest, NamespaceInterest::NamespacesAndTracks);
-            assert!(handler.forward);
-            handler.ok().await.unwrap();
-            assert!(request.await.unwrap().is_ok());
-        }
     }
 }

@@ -81,7 +81,7 @@ impl Subscriber {
         authorization_tokens: Vec<AuthorizationToken>,
     ) -> Result<TrackStatusOk, RequestFailure> {
         let connection = self.session.connection();
-        let reservation = connection.reserve_request_id().await?;
+        let reservation = connection.reserve_request_id().await;
         let request_id = reservation.request_id();
         let track_status = Subscribe {
             request_id,
@@ -177,7 +177,6 @@ impl Subscriber {
         let mut receiver = DataReceiver::new(
             track_alias,
             channel.receiver,
-            channel.version,
             self.session
                 .object_ledger(subscription.track_namespace(), subscription.track_name()),
         );
@@ -215,24 +214,21 @@ mod tests {
             FetchHandler, FetchOption, FetchParams,
         },
         modules::{
-            moqt::{
-                control_plane::options::SubscribeUpdateOption,
-                domains::connection::{IncomingObjectNotification, LogicalId},
-            },
+            moqt::{control_plane::options::SubscribeUpdateOption, domains::connection::LogicalId},
             test_support::{
                 DISCONNECT_TIMEOUT, DRAFTS, HANDSHAKE_TIMEOUT, NEW_GROUP_AFTER,
                 SUBSCRIBER_PRIORITY, capture_telemetry, connected_sessions,
                 connected_sessions_advertising, data_receiver,
                 deferred_send::{DeferredSendKind, in_memory_draft18_sessions_deferring},
                 first_subgroup_stream, in_memory_draft18_sessions, largest, location, next_event,
-                next_subgroup, notify_datagram, object_with_extensions, open_subgroup,
-                read_fetch_objects, read_subgroup_objects, receive_disconnected,
-                send_subgroup_object, send_until_stopped, send_without_waiting, sent_update,
+                next_subgroup, object_with_extensions, open_subgroup, read_fetch_objects,
+                read_subgroup_objects, receive_disconnected, send_subgroup_object,
+                send_until_stopped, send_without_waiting, sent_update,
                 spawn_connected_draft18_sessions, spawn_connected_native_sessions,
                 spawn_connected_native_sessions_following_go_away, start_subscribe_group_start,
                 subscribe_namespace_accepted, subscribed_track,
                 update_steps::{UpdateOption, UpdateStep},
-                wait_for_control_delivery, wait_for_draft14_response, within,
+                wait_for_closed_spans, wait_for_control_delivery, within,
             },
             transport::transport_send_stream::TransportSendError,
         },
@@ -682,7 +678,7 @@ mod tests {
 
             // Assert
             assert_eq!(cancel.request_id(), handler.request_id);
-            assert!(failed_for_the_cancel(version, &stopped), "{stopped:#}");
+            assert!(failed_for_the_cancel(&stopped), "{stopped:#}");
             assert!(!has_pending_fetch(&client, handler.request_id));
             assert_eq!(later, later_objects);
         }
@@ -726,7 +722,7 @@ mod tests {
                 assert_eq!(handle.request_id, request_id, "{}", tracks[index]);
                 // A draft-23 FETCH_OK only shortens the requested range.
                 let end = match version {
-                    Version::Draft14 | Version::Draft18 => end_of(index),
+                    Version::Draft18 => end_of(index),
                     Version::Draft23 => END,
                 };
                 assert_eq!(handle.end_location, end, "{}", tracks[index]);
@@ -764,7 +760,7 @@ mod tests {
 
             // Assert
             assert_eq!(cancel.request_id(), cancelled.handler.request_id);
-            assert!(failed_for_the_cancel(version, &stopped), "{stopped:#}");
+            assert!(failed_for_the_cancel(&stopped), "{stopped:#}");
             assert_eq!(received_a, [firsts[0].clone(), seconds[0].clone()]);
             assert_eq!(received_c, [firsts[2].clone(), seconds[1].clone()]);
         }
@@ -1082,6 +1078,22 @@ mod tests {
         (request.await.unwrap().unwrap(), handler)
     }
 
+    /// Runs `update` to its end, accepting it at the peer.
+    async fn answered_update(
+        update: impl Future<Output = anyhow::Result<()>>,
+        server: &Session,
+    ) -> SubscribeUpdateHandler {
+        let mut update = std::pin::pin!(update);
+        let SessionEvent::SubscribeUpdate(handler) =
+            send_without_waiting(&mut update, server).await
+        else {
+            panic!("expected SUBSCRIBE_UPDATE from the client");
+        };
+        handler.ok(None);
+        within(update).await.unwrap();
+        handler
+    }
+
     async fn receive_subscribe_update(server: &Session) -> SubscribeUpdateHandler {
         let SessionEvent::SubscribeUpdate(update) = next_event(server).await else {
             panic!("expected SUBSCRIBE_UPDATE from the client");
@@ -1099,16 +1111,13 @@ mod tests {
         (request.await.unwrap().unwrap(), handler)
     }
 
-    fn failed_for_the_cancel(version: Version, error: &anyhow::Error) -> bool {
-        match version {
-            Version::Draft14 => TransportSendError::is_stopped_by_peer(error),
-            Version::Draft18 | Version::Draft23 => error.chain().any(|cause| {
-                matches!(
-                    cause.downcast_ref::<TransportSendError>(),
-                    Some(TransportSendError::ClosedStream)
-                )
-            }),
-        }
+    fn failed_for_the_cancel(error: &anyhow::Error) -> bool {
+        error.chain().any(|cause| {
+            matches!(
+                cause.downcast_ref::<TransportSendError>(),
+                Some(TransportSendError::ClosedStream)
+            )
+        })
     }
 
     #[tokio::test]
@@ -1159,46 +1168,45 @@ mod tests {
     #[tokio::test]
     async fn a_relative_joining_fetch_names_its_subscription_and_delivers_the_joined_objects() {
         // draft-23 has no Joining FETCH.
-        for version in [Version::Draft14, Version::Draft18] {
-            // Arrange: the subscription's Largest is {3, 1}
-            let (client, server) = connected_sessions("subscriber-relative-joining", version).await;
-            let (subscription, subscribe_handler) = subscribed(&client, &server).await;
-            let joined = [
-                fetch_object(location(2, 0), b"joined-2"),
-                fetch_object(location(3, 0), b"joined-3"),
-            ];
+        let version = Version::Draft18;
+        // Arrange: the subscription's Largest is {3, 1}
+        let (client, server) = connected_sessions("subscriber-relative-joining", version).await;
+        let (subscription, subscribe_handler) = subscribed(&client, &server).await;
+        let joined = [
+            fetch_object(location(2, 0), b"joined-2"),
+            fetch_object(location(3, 0), b"joined-3"),
+        ];
 
-            // Act
-            let mut subscriber = client.subscriber();
-            let (handle, fetch_params) = within(async {
-                tokio::join!(
-                    subscriber.fetch_relative_joining(&subscription, 1, FetchOption::default()),
-                    async {
-                        let SessionEvent::Fetch(handler) = next_event(&server).await else {
-                            panic!("expected FETCH from the client");
-                        };
-                        serve_fetch(&server, &handler, location(3, 2), &joined).await;
-                        handler.fetch.fetch_params.clone()
-                    }
-                )
-            })
-            .await;
-            let mut receiver = subscriber
-                .accept_fetch_receiver(&handle.unwrap())
-                .await
-                .unwrap();
-            let fetched = within(read_fetch_objects(&mut receiver)).await;
-
-            // Assert
-            assert_eq!(
-                fetch_params,
-                FetchParams::RelativeJoining {
-                    joining_request_id: subscribe_handler.request_id(),
-                    joining_start: 1,
+        // Act
+        let mut subscriber = client.subscriber();
+        let (handle, fetch_params) = within(async {
+            tokio::join!(
+                subscriber.fetch_relative_joining(&subscription, 1, FetchOption::default()),
+                async {
+                    let SessionEvent::Fetch(handler) = next_event(&server).await else {
+                        panic!("expected FETCH from the client");
+                    };
+                    serve_fetch(&server, &handler, location(3, 2), &joined).await;
+                    handler.fetch.fetch_params.clone()
                 }
-            );
-            assert_eq!(fetched, joined);
-        }
+            )
+        })
+        .await;
+        let mut receiver = subscriber
+            .accept_fetch_receiver(&handle.unwrap())
+            .await
+            .unwrap();
+        let fetched = within(read_fetch_objects(&mut receiver)).await;
+
+        // Assert
+        assert_eq!(
+            fetch_params,
+            FetchParams::RelativeJoining {
+                joining_request_id: subscribe_handler.request_id(),
+                joining_start: 1,
+            }
+        );
+        assert_eq!(fetched, joined);
     }
 
     #[tokio::test]
@@ -1292,22 +1300,20 @@ mod tests {
         let (client, server) =
             spawn_connected_native_sessions("subscriber-update-forward-after-priority").await;
         let (subscription, _handler) = subscribe_after_group_3(&client, &server).await;
-        client
-            .subscriber()
-            .update_priority(&subscription, 7)
-            .await
-            .unwrap();
-        receive_subscribe_update(&server).await;
+        answered_update(
+            client.subscriber().update_priority(&subscription, 7),
+            &server,
+        )
+        .await;
 
         // Act
-        client
-            .subscriber()
-            .update_forward(&subscription, false)
-            .await
-            .unwrap();
+        let update = answered_update(
+            client.subscriber().update_forward(&subscription, false),
+            &server,
+        )
+        .await;
 
         // Assert: repeating the SUBSCRIBE's priority would undo the update
-        let update = receive_subscribe_update(&server).await;
         assert!(!update.forward());
         assert_eq!(update.subscriber_priority(), 7);
     }
@@ -1386,7 +1392,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_answer_of_a_forward_update_tells_the_largest_object_except_on_draft14() {
+    async fn the_answer_of_a_forward_update_tells_the_largest_object() {
         for version in DRAFTS {
             // Arrange
             let (client, server) = connected_sessions("subscriber-forward-largest", version).await;
@@ -1401,16 +1407,13 @@ mod tests {
                 .ok(Some(location(3, 1)));
             let told = within(answered).await.unwrap();
 
-            // Assert: a draft-14 update has no answer
-            assert_eq!(
-                told,
-                (version != Version::Draft14).then_some(location(3, 1))
-            );
+            // Assert
+            assert_eq!(told, Some(location(3, 1)));
         }
     }
 
     #[tokio::test]
-    async fn accepting_an_update_tells_the_subscriber_the_largest_object_except_on_draft14() {
+    async fn accepting_an_update_tells_the_subscriber_the_largest_object() {
         for version in DRAFTS {
             // Arrange
             let (client, server) = connected_sessions("subscriber-update-largest", version).await;
@@ -1421,13 +1424,10 @@ mod tests {
             // Act
             let told = update.ok(Some(location(3, 1)));
 
-            // Assert: draft-18 §10.2.11 REQUEST_OK, and draft-23 alike; draft-14
-            // SUBSCRIBE_UPDATE has no answer
+            // Assert: draft-18 §10.2.11 REQUEST_OK, and draft-23 alike
             assert_eq!(
                 told,
-                crate::subscribe::UpdateAnswer::Accepted {
-                    largest_told: version != Version::Draft14
-                },
+                crate::subscribe::UpdateAnswer::Accepted { largest_told: true },
                 "{version:?}"
             );
         }
@@ -1489,22 +1489,21 @@ mod tests {
         let (client, server) =
             spawn_connected_native_sessions("subscriber-end-after-update-forward").await;
         let (subscription, _handler) = subscribe_after_group_3(&client, &server).await;
-        client
-            .subscriber()
-            .update_forward(&subscription, false)
-            .await
-            .unwrap();
-        receive_subscribe_update(&server).await;
+        answered_update(
+            client.subscriber().update_forward(&subscription, false),
+            &server,
+        )
+        .await;
 
         // Act
-        client
-            .subscriber()
-            .end_before_group(&subscription, 7)
-            .await
-            .unwrap();
+        let update = answered_update(
+            client.subscriber().end_before_group(&subscription, 7),
+            &server,
+        )
+        .await;
 
         // Assert
-        assert!(!receive_subscribe_update(&server).await.forward());
+        assert!(!update.forward());
     }
 
     #[tokio::test]
@@ -1513,22 +1512,22 @@ mod tests {
         let (client, server) =
             spawn_connected_native_sessions("subscriber-update-forward-after-end").await;
         let (subscription, _handler) = subscribe_after_group_3(&client, &server).await;
-        client
-            .subscriber()
-            .end_before_group(&subscription.clone(), 7)
-            .await
-            .unwrap();
-        receive_subscribe_update(&server).await;
+        answered_update(
+            client
+                .subscriber()
+                .end_before_group(&subscription.clone(), 7),
+            &server,
+        )
+        .await;
 
         // Act
-        client
-            .subscriber()
-            .update_forward(&subscription, false)
-            .await
-            .unwrap();
+        let update = answered_update(
+            client.subscriber().update_forward(&subscription, false),
+            &server,
+        )
+        .await;
 
         // Assert: an End Group of 0 would widen the range back to open-ended
-        let update = receive_subscribe_update(&server).await;
         assert!(!update.forward());
         assert_eq!(
             update.filter(),
@@ -1578,14 +1577,14 @@ mod tests {
                 let (task, _) = pending.remove(0);
                 client.context().update_steps.release(task);
                 let update = receive_subscribe_update(&server).await;
-                // Draft-18 tasks wait for REQUEST_OK; draft-14 has no answer.
+                // The tasks wait for REQUEST_OK.
                 update.ok(None);
                 seen.push(update);
             }
             within(narrow).await.unwrap();
             within(forward).await.unwrap();
 
-            // Assert: draft-14 §9.10 End Group MUST NOT increase, and the peer's last update is last_update
+            // Assert: draft-18 §10.9 End Group MUST NOT increase, and the peer's last update is last_update
             let mut previous = None;
             for update in &seen {
                 let end_group = exclusive_end(update.filter().expect("the update states a range"));
@@ -1743,72 +1742,6 @@ mod tests {
             // Assert
             assert!(unsubscribed.is_ok(), "{version:?}: {unsubscribed:?}");
         }
-    }
-
-    #[tokio::test]
-    async fn subscribe_dropped_after_its_subscribe_ok_arrived_unsubscribes() {
-        // Arrange
-        let (client, server) = spawn_connected_native_sessions("subscriber-drop-after-ok").await;
-        let session = client.subscriber().session;
-        let mut subscriber = client.subscriber();
-        let mut request = Box::pin(subscriber.subscribe(
-            TrackNamespace::from(["ns"]),
-            TrackName::from(TRACK),
-            SubscribeOption::default(),
-        ));
-        let SessionEvent::Subscribe(handler) = send_without_waiting(&mut request, &server).await
-        else {
-            panic!("expected SUBSCRIBE from the client");
-        };
-        handler.ok(0, ContentExists::False).await.unwrap();
-        wait_for_draft14_response(&session, handler.request_id()).await;
-
-        // Act
-        drop(request);
-        let event = next_event(&server).await;
-
-        // Assert
-        let SessionEvent::Unsubscribe(unsubscribe) = event else {
-            panic!("expected UNSUBSCRIBE, got {event:?}");
-        };
-        assert_eq!(unsubscribe.subscribe_id(), handler.request_id());
-    }
-
-    #[tokio::test]
-    async fn subscribe_dropped_while_registering_its_receiver_unsubscribes() {
-        // Arrange
-        let (client, server) = spawn_connected_native_sessions("subscriber-drop-registering").await;
-        let session = client.subscriber().session;
-        let mut subscriber = client.subscriber();
-        let mut request = Box::pin(subscriber.subscribe(
-            TrackNamespace::from(["ns"]),
-            TrackName::from(TRACK),
-            SubscribeOption::default(),
-        ));
-        let SessionEvent::Subscribe(handler) = send_without_waiting(&mut request, &server).await
-        else {
-            panic!("expected SUBSCRIBE from the client");
-        };
-        let track_alias = handler.ok(0, ContentExists::False).await.unwrap();
-        wait_for_draft14_response(&session, handler.request_id()).await;
-        let receiver_map = session.receiver_map.lock().await;
-        assert!(request.as_mut().now_or_never().is_none());
-
-        // Act
-        drop(request);
-        drop(receiver_map);
-        let event = next_event(&server).await;
-        let notification = notify_datagram(&session, track_alias).await;
-
-        // Assert: the receiver installed before the drop no longer takes objects
-        let SessionEvent::Unsubscribe(unsubscribe) = event else {
-            panic!("expected UNSUBSCRIBE, got {event:?}");
-        };
-        assert_eq!(unsubscribe.subscribe_id(), handler.request_id());
-        assert!(
-            matches!(notification, IncomingObjectNotification::Discarded),
-            "{notification:?}"
-        );
     }
 
     #[tokio::test]
@@ -2421,7 +2354,7 @@ mod tests {
             panic!("expected the joining FETCH");
         };
 
-        // Act: refused with INVALID_RANGE, as draft-14 §9.16.2 requires for a track without content
+        // Act: refused with INVALID_RANGE, as draft-18 §10.12.2 requires for a track without content
         fetch
             .error(RequestErrorCode::InvalidRange, String::new())
             .await
@@ -2442,7 +2375,7 @@ mod tests {
             &client,
             &server,
             &["room", "a"],
-            NamespaceInterest::NamespacesAndTracks,
+            NamespaceInterest::Namespaces,
         )
         .await;
 
@@ -2490,10 +2423,7 @@ mod tests {
         let subscriber = client.subscriber();
         let first = tokio::spawn(async move {
             subscriber
-                .subscribe_namespace(
-                    TrackNamespace::from(["a"]),
-                    NamespaceInterest::NamespacesAndTracks,
-                )
+                .subscribe_namespace(TrackNamespace::from(["a"]), NamespaceInterest::Namespaces)
                 .await
         });
         let SessionEvent::SubscribeNameSpace(_first_handler) = next_event(&server).await else {
@@ -2519,10 +2449,7 @@ mod tests {
         let session = subscriber.session.clone();
         let subscribed = tokio::spawn(async move {
             subscriber
-                .subscribe_namespace(
-                    TrackNamespace::from(["a"]),
-                    NamespaceInterest::NamespacesAndTracks,
-                )
+                .subscribe_namespace(TrackNamespace::from(["a"]), NamespaceInterest::Namespaces)
                 .await
         });
         let SessionEvent::SubscribeNameSpace(handler) = next_event(&server).await else {
@@ -2537,8 +2464,12 @@ mod tests {
         )
         .await
         .unwrap();
-        handler.ok().await.unwrap();
-        within(subscribed).await.unwrap().unwrap();
+        assert!(handler.ok().await.is_err());
+        let result = within(subscribed).await.unwrap();
+        assert!(
+            matches!(result, Err(RequestFailure::Withdrawn)),
+            "{result:?}"
+        );
 
         // Assert
         let carried = session
@@ -2558,10 +2489,7 @@ mod tests {
         let session = subscriber.session.clone();
         let subscribed = tokio::spawn(async move {
             subscriber
-                .subscribe_namespace(
-                    TrackNamespace::from(["a"]),
-                    NamespaceInterest::NamespacesAndTracks,
-                )
+                .subscribe_namespace(TrackNamespace::from(["a"]), NamespaceInterest::Namespaces)
                 .await
         });
         let SessionEvent::SubscribeNameSpace(handler) = next_event(&server).await else {
@@ -2598,10 +2526,7 @@ mod tests {
         let subscribe = |subscriber: super::Subscriber| {
             tokio::spawn(async move {
                 subscriber
-                    .subscribe_namespace(
-                        TrackNamespace::from(["a"]),
-                        NamespaceInterest::NamespacesAndTracks,
-                    )
+                    .subscribe_namespace(TrackNamespace::from(["a"]), NamespaceInterest::Namespaces)
                     .await
             })
         };
@@ -2625,10 +2550,12 @@ mod tests {
         };
 
         // Act
-        first
-            .error(RequestErrorCode::InternalError, "rejected".to_string())
-            .await
-            .unwrap();
+        assert!(
+            first
+                .error(RequestErrorCode::InternalError, "rejected".to_string())
+                .await
+                .is_err()
+        );
         within(rejected).await.unwrap().unwrap_err();
 
         // Assert
@@ -2641,10 +2568,7 @@ mod tests {
         });
         assert_eq!(
             carried,
-            [(
-                TrackNamespace::from(["a"]),
-                NamespaceInterest::NamespacesAndTracks
-            )]
+            [(TrackNamespace::from(["a"]), NamespaceInterest::Namespaces)]
         );
     }
 
@@ -2682,7 +2606,9 @@ mod tests {
 
         // Assert
         let logged = telemetry.events("SUBSCRIBE_OK received");
-        let spans = telemetry.closed_spans("moqt.subscriber.subscribe");
+        client.close().await;
+        server.close().await;
+        let spans = wait_for_closed_spans(&telemetry, "moqt.subscriber.subscribe").await;
         assert_eq!(logged.len(), 1);
         assert_eq!(spans.len(), 1);
         assert_eq!(spans[0].field("request_id"), logged[0].field("request_id"));
@@ -2709,11 +2635,6 @@ mod tests {
         let spans = telemetry.closed_spans("moqt.subscriber.subscribe");
         assert_eq!(spans.len(), 1);
         assert_eq!(spans[0].field("outcome"), Some("rejected"));
-    }
-
-    #[tokio::test]
-    async fn unanswered_subscribe_logs_timed_out_and_marks_the_span_timeout_on_draft14() {
-        unanswered_subscribe_logs_timed_out_and_marks_the_span_timeout(Version::Draft14).await;
     }
 
     #[tokio::test]
