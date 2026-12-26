@@ -1,12 +1,15 @@
+mod arrival_in_two_subgroups;
 mod data_plane;
 mod datagram_reorder;
 mod datagram_sequences;
 mod delivery_stats;
 mod disk_cache;
 mod fetch;
+mod filter_update;
 mod largest_object_id;
 mod malformed_track;
 mod mixed_forwarding;
+mod range_filters;
 mod stream_violations;
 mod subscription_crossing;
 mod subscription_range;

@@ -1,7 +1,9 @@
 pub(crate) mod downstream_publish_task;
 
+use std::sync::Arc;
+
 use anyhow::{anyhow, bail};
-use moqt::object::ContentExists;
+use moqt::{object::ContentExists, subscribe::RangeFilters};
 use tokio::sync::oneshot;
 
 use crate::modules::directory::{
@@ -40,7 +42,11 @@ pub(crate) enum PublishOffer {
 
 impl DownstreamPublish {
     /// moqt refuses a PUBLISH of a track the subscriber's SUBSCRIBE_TRACKS
-    /// got PUBLISH_BLOCKED for (draft-18 §6.1).
+    /// got PUBLISH_BLOCKED for (draft-18 §6.1). The PUBLISH asks for the
+    /// Forward State `offer` resolves to (draft-18 §10.19: its
+    /// SUBSCRIBE_TRACKS's FORWARD; `moqt` applies a later draft-23 PAUSED over
+    /// it), and the subscription starts with that SUBSCRIBE_TRACKS's Range
+    /// Filters (draft-23 §3.6.2).
     #[tracing::instrument(
         level = "info",
         name = "relay.sequence.downstream_publish",
@@ -101,6 +107,7 @@ impl DownstreamPublish {
             ContentExists::True { location }
         });
 
+        let mut range_filters = Arc::<RangeFilters>::default();
         let published = ctx
             .forwarder
             .publish(
@@ -115,9 +122,13 @@ impl DownstreamPublish {
                             subscriber_session_id,
                             &track_key.track_namespace,
                         )?;
-                        ctx.directory
-                            .offers_track(subscriber_session_id, &subscription, track_key)
-                            .then_some(subscription.forward)
+                        let offered = ctx.directory.offers_track(
+                            subscriber_session_id,
+                            &subscription,
+                            track_key,
+                        );
+                        range_filters = subscription.range_filters;
+                        offered.then_some(subscription.forward)
                     }
                     PublishOffer::RemoteRelay { forward } => Some(forward),
                 },
@@ -181,7 +192,8 @@ impl DownstreamPublish {
                 &filter_type,
                 largest_location,
             )
-            .with_delivery_timeout(downstream_subscription.publish_ok_delivery_timeout_ms()),
+            .with_delivery_timeout(downstream_subscription.publish_ok_delivery_timeout_ms())
+            .with_range_filters(Arc::unwrap_or_clone(range_filters)),
         ) else {
             // The relay no longer knows why the track went, and this reason
             // makes a downstream relay look publishers up again before it

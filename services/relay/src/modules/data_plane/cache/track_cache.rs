@@ -297,6 +297,29 @@ impl TrackCache {
         self.insert_copy(object, false)
     }
 
+    /// Returns once the object arriving at `at` in subgroup `key` is cached
+    /// whole or was given up. A whole copy in another subgroup leaves the
+    /// reader of `key` with the arriving one.
+    pub(crate) async fn arrival_settled(&self, key: SubgroupKey, at: moqt::object::Location) {
+        loop {
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            {
+                let ledger = self.read();
+                if ledger
+                    .objects
+                    .get(&at)
+                    .is_some_and(|object| object.subgroup_key() == key)
+                    || !ledger.partial_objects.contains_key(&at)
+                {
+                    return;
+                }
+            }
+            notified.await;
+        }
+    }
+
     fn insert_live(&self, object: CachedObject) -> Result<(), TrackMalformed> {
         self.ingress_stats.record_live_arrival(object.received_at);
         self.latest_live_datagram
@@ -1107,7 +1130,7 @@ mod tests {
         });
         let mut arriving = arriving_object(0, 0);
         arriving.forwarding = ForwardingPreference::Subgroup { subgroup_id };
-        let _writer = open.begin_object(arriving, 8);
+        let _writer = open.begin_object(arriving, 8, false);
 
         // Act
         let _ = cache.insert_live(datagram_object(0, 3));
@@ -2293,7 +2316,7 @@ mod fetch_tests {
         let cache = TrackCache::new();
         cache.begin_live_ingest();
         let open = open_group(&cache, 0, &[0]);
-        let _writer = open.begin_object(arriving_object(0, 2), 8);
+        let _writer = open.begin_object(arriving_object(0, 2), 8, false);
         let context = FetchContext {
             known_largest: Some(location(0, 2)),
             ..FetchContext::default()
