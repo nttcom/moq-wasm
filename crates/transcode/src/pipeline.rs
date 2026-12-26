@@ -1,7 +1,9 @@
 use anyhow::{Context, Result, anyhow};
 use gstreamer::{self as gst, prelude::*};
 use gstreamer_app::{AppSink, AppSrc};
-use mediapack::{Timestamp, VideoSample};
+use mediapack::{MediaEvent, Timestamp, VideoSample};
+
+use crate::compositor::EventSource;
 
 /// Converts a timeline timestamp to a GStreamer clock time, rejecting values
 /// whose nanosecond form cannot be added to safely.
@@ -12,6 +14,18 @@ pub(crate) fn clock_time(timestamp: Timestamp) -> Result<gst::ClockTime> {
         .filter(|nanos| *nanos <= i64::MAX as u64)
         .context("timestamp out of range")?;
     Ok(gst::ClockTime::from_nseconds(nanos))
+}
+
+/// `events` without the samples whose timestamps [`clock_time`] rejects, which
+/// would fail the rest of the source with them.
+pub(crate) fn within_clock(events: EventSource) -> EventSource {
+    Box::new(events.filter(|event| match event {
+        Ok(MediaEvent::Video(sample)) => {
+            clock_time(sample.pts).is_ok() && clock_time(sample.dts).is_ok()
+        }
+        Ok(MediaEvent::Audio(sample)) => clock_time(sample.pts).is_ok(),
+        _ => true,
+    }))
 }
 
 /// Runs a feeder's work, turning a panic into an error so the pull loop ends

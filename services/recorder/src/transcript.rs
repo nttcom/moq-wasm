@@ -50,9 +50,10 @@ pub(crate) fn records_from_transcript(transcript: &Transcript, room: &str) -> Ve
 }
 
 /// A recording's transcript records (`{"M": <ms>, "data": {"speaker", "text", ...}}`), deduplicated and sorted by `M`.
-pub(crate) async fn records(recording: &StoredRecording) -> Result<Vec<(u64, Value)>> {
+/// `None` when a track was left out as too large and no record is left.
+pub(crate) async fn records(recording: &StoredRecording) -> Result<Option<Vec<(u64, Value)>>> {
     if let Some(transcript) = recording.transcript().await? {
-        return Ok(records_from_transcript(&transcript, &recording.room));
+        return Ok(Some(records_from_transcript(&transcript, &recording.room)));
     }
     let members: HashSet<&str> = recording
         .tracks
@@ -60,14 +61,19 @@ pub(crate) async fn records(recording: &StoredRecording) -> Result<Vec<(u64, Val
         .map(|track| track.source_namespace.as_str())
         .collect();
     let mut records = BTreeMap::new();
+    let mut left_out = false;
     for track in recording
         .transcriber
         .iter()
         .filter(|track| track.name == TRANSCRIPT_TRACK_NAME)
     {
-        let documents: Vec<Vec<Value>> = recording
+        let documents: Option<Vec<Vec<Value>>> = recording
             .documents(track, |payload| serde_json::from_slice(payload))
             .await?;
+        let Some(documents) = documents else {
+            left_out = true;
+            continue;
+        };
         for record in documents.into_iter().flatten() {
             if let (Some(m), Some(speaker)) =
                 (record["M"].as_u64(), record["data"]["speaker"].as_str())
@@ -77,10 +83,15 @@ pub(crate) async fn records(recording: &StoredRecording) -> Result<Vec<(u64, Val
             }
         }
     }
-    Ok(records
-        .into_iter()
-        .map(|((m, _), record)| (m, record))
-        .collect())
+    if records.is_empty() && left_out {
+        return Ok(None);
+    }
+    Ok(Some(
+        records
+            .into_iter()
+            .map(|((m, _), record)| (m, record))
+            .collect(),
+    ))
 }
 
 #[cfg(test)]
@@ -166,7 +177,7 @@ mod tests {
             .unwrap();
 
         // Act
-        let records = records(&recording).await.unwrap();
+        let records = records(&recording).await.unwrap().unwrap();
 
         // Assert: the batch segments become live-shaped records, sorted by M, with the speaker's last path element
         assert_eq!(
@@ -228,7 +239,7 @@ mod tests {
         .await;
 
         // Act
-        let records = records(&recording).await.unwrap();
+        let records = records(&recording).await.unwrap().unwrap();
 
         // Assert: the live records are returned sorted by M
         assert_eq!(
@@ -244,5 +255,31 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn a_transcript_track_too_large_to_read_is_not_an_empty_transcript() {
+        // Arrange: the only transcriber track holds 12 MiB
+        let document = " ".repeat(4 * 1024 * 1024);
+        let objects = (0..3)
+            .map(|group| crate::test_support::stored_object(group, 0, document.clone()))
+            .collect();
+        let (_, recording) = crate::test_support::stored_room(vec![
+            (
+                "anon/room/alice",
+                vec![crate::test_support::recorded_audio_archive(0)],
+            ),
+            (
+                "anon/room/bots/transcriber",
+                vec![vec![(TRANSCRIPT_TRACK_NAME, objects)]],
+            ),
+        ])
+        .await;
+
+        // Act
+        let records = records(&recording).await;
+
+        // Assert
+        assert!(records.unwrap().is_none());
     }
 }

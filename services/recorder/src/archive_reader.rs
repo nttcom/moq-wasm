@@ -26,6 +26,10 @@ use crate::{
 };
 
 const MAX_MANIFEST_BYTES: usize = 4 * 1024 * 1024;
+/// The JSON documents of one track are held in memory together.
+const MAX_DOCUMENT_BYTES: u64 = 8 * 1024 * 1024;
+/// The chunk indexes read for one range are held in memory together.
+const MAX_RANGE_INDEX_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_TRACKS: usize = 256;
 
 pub(crate) struct StoredTrack {
@@ -452,10 +456,14 @@ impl StoredRecording {
             .collect()
     }
 
-    pub(crate) async fn catalogs(&self, tracks: &[Arc<StoredTrack>]) -> Result<Vec<Catalog>> {
+    /// `None` when the catalog track is left out, as [`Self::documents`] does.
+    pub(crate) async fn catalogs(
+        &self,
+        tracks: &[Arc<StoredTrack>],
+    ) -> Result<Option<Vec<Catalog>>> {
         let Some(catalog_track) = tracks.iter().find(|track| track.name == CATALOG_TRACK_NAME)
         else {
-            return Ok(Vec::new());
+            return Ok(Some(Vec::new()));
         };
         self.documents(catalog_track, |payload| serde_json::from_slice(payload))
             .await
@@ -477,23 +485,31 @@ impl StoredRecording {
             .collect()
     }
 
-    pub(crate) async fn payloads(&self, track: &StoredTrack) -> Result<Vec<Bytes>> {
-        Ok(self
-            .track_objects(track)
-            .await?
-            .into_iter()
-            .map(|object| object.payload)
-            .collect())
-    }
-
-    pub(crate) async fn track_objects(&self, track: &StoredTrack) -> Result<Vec<Object>> {
+    /// `None`, before any payload is read, when the track holds more than
+    /// [`MAX_DOCUMENT_BYTES`] or its indexes more than
+    /// [`MAX_RANGE_INDEX_BYTES`].
+    pub(crate) async fn track_objects(&self, track: &StoredTrack) -> Result<Option<Vec<Object>>> {
+        let mut index_bytes = 0u64;
+        for chunk in &track.chunks {
+            index_bytes = index_bytes.saturating_add(integer(chunk, "index_size")?);
+        }
+        if index_bytes > MAX_RANGE_INDEX_BYTES {
+            return Ok(None);
+        }
         let mut objects = Vec::new();
         let mut cached_chunk = None;
         let mut data = Bytes::new();
-        for entry in self
+        let entries = self
             .entries(track, track.first, track.last.end_after())
-            .await?
-        {
+            .await?;
+        let mut bytes = 0u64;
+        for entry in &entries {
+            bytes = bytes.saturating_add(integer(&entry.value, "length")?);
+        }
+        if bytes > MAX_DOCUMENT_BYTES {
+            return Ok(None);
+        }
+        for entry in entries {
             if cached_chunk != Some(entry.chunk) {
                 data = self.data(&track.chunks[entry.chunk]).await?;
                 cached_chunk = Some(entry.chunk);
@@ -503,7 +519,7 @@ impl StoredRecording {
                 objects.push(object);
             }
         }
-        Ok(objects)
+        Ok(Some(objects))
     }
 
     /// Writes the track's chunk data and indexes under `dir`, one chunk at a
@@ -558,12 +574,18 @@ impl StoredRecording {
         &self,
         track: &StoredTrack,
         parse: impl Fn(&[u8]) -> serde_json::Result<T>,
-    ) -> Result<Vec<T>> {
-        Ok(self
-            .payloads(track)
-            .await?
+    ) -> Result<Option<Vec<T>>> {
+        let Some(objects) = self.track_objects(track).await? else {
+            tracing::warn!(
+                track_namespace = %track.namespace,
+                track_name = %track.name,
+                "stored track holds more JSON than is read at once; left out"
+            );
+            return Ok(None);
+        };
+        let documents = objects
             .iter()
-            .filter_map(|payload| match parse(payload) {
+            .filter_map(|object| match parse(&object.payload) {
                 Ok(document) => Some(document),
                 Err(error) => {
                     tracing::warn!(
@@ -575,7 +597,8 @@ impl StoredRecording {
                     None
                 }
             })
-            .collect())
+            .collect();
+        Ok(Some(documents))
     }
 
     pub(crate) async fn entries(
@@ -585,7 +608,7 @@ impl StoredRecording {
         end: Location,
     ) -> Result<Vec<StoredEntry>> {
         let mut entries = Vec::new();
-        let mut index_bytes = 0usize;
+        let mut index_bytes = 0u64;
         for (chunk_index, chunk) in track.chunks.iter().enumerate() {
             let Some((first, last)) = chunk_range(chunk)? else {
                 continue;
@@ -595,10 +618,10 @@ impl StoredRecording {
             }
             let index = self.checked_bytes(chunk, "index").await?;
             index_bytes = index_bytes
-                .checked_add(index.len())
+                .checked_add(index.len() as u64)
                 .context("archive index size overflow")?;
             ensure!(
-                index_bytes <= 32 * 1024 * 1024,
+                index_bytes <= MAX_RANGE_INDEX_BYTES,
                 "FETCH range indexes exceed 32 MiB; request a smaller range"
             );
             for (at, value) in ranged_entries(&index, (first, last), start, end)? {
@@ -917,6 +940,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_catalog_track_with_too_much_json_is_left_out() {
+        // Arrange
+        let (_, recording) = crate::test_support::stored_room(vec![(
+            "anon/room/alice",
+            vec![crate::test_support::oversized_catalog_archive()],
+        )])
+        .await;
+
+        // Act
+        let catalogs = recording.catalogs(&recording.tracks).await;
+
+        // Assert
+        assert!(catalogs.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_catalog_track_with_too_large_indexes_is_left_out() {
+        // Arrange: 3 chunks of 12 MiB of index each, without the bytes
+        let catalog = crate::test_support::stored_object(0, 0, "{}");
+        let (_, mut recording) = crate::test_support::stored_room(vec![(
+            "anon/room/alice",
+            vec![vec![(CATALOG_TRACK_NAME, vec![catalog])]],
+        )])
+        .await;
+        let mut track = Arc::into_inner(recording.tracks.pop().unwrap()).unwrap();
+        track.chunks[0]["index_size"] = json!((12 * 1024 * 1024).to_string());
+        track.chunks = vec![track.chunks[0].clone(); 3];
+
+        // Act
+        let catalogs = recording.catalogs(&[Arc::new(track)]).await;
+
+        // Assert
+        assert!(catalogs.unwrap().is_none());
+    }
+
+    #[tokio::test]
     async fn streaming_track_objects_match_track_objects_for_a_multi_chunk_track() {
         // Arrange: more objects than one chunk holds, so the track spans two chunks
         let objects: Vec<Object> = (0..4097)
@@ -934,7 +993,7 @@ mod tests {
         // Act
         let chunks = recording.download_track_chunks(&track, &dir).await.unwrap();
         let streamed: Vec<Object> = chunks.objects().collect::<Result<_>>().unwrap();
-        let loaded = recording.track_objects(&track).await.unwrap();
+        let loaded = recording.track_objects(&track).await.unwrap().unwrap();
 
         // Assert
         assert_eq!(streamed, loaded);
@@ -961,7 +1020,7 @@ mod tests {
         // Act
         let chunks = recording.download_track_chunks(&track, &dir).await.unwrap();
         let streamed: Vec<Object> = chunks.objects().collect::<Result<_>>().unwrap();
-        let loaded = recording.track_objects(&track).await.unwrap();
+        let loaded = recording.track_objects(&track).await.unwrap().unwrap();
 
         // Assert: the late group-5 object is yielded before group 6
         assert_eq!(streamed, loaded);

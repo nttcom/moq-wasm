@@ -9,6 +9,7 @@ use mediapack::MediaEvent;
 use crate::compositor::{EventSource, push, source_properties, video_caps, with_samples};
 use crate::pipeline::{
     app_sink, app_source, check_failure, end_of_stream, launch, run_feeder, video_buffer,
+    within_clock,
 };
 
 const PULL_TIMEOUT: gst::ClockTime = gst::ClockTime::from_mseconds(100);
@@ -30,7 +31,9 @@ pub struct SampledFrame {
 
 /// Decodes a video event source and returns one frame per non-empty `interval` slot.
 /// For each interval slot it takes the first decoded frame at or after the slot
-/// start (slot k starts at first_pts + k*interval); slots with no frames get no frame.
+/// start (slot k starts at first_pts + k*interval); slots with no frames get no frame,
+/// and no more than 2,160 frames are returned. Samples whose timestamps do
+/// not fit GStreamer's clock are left out.
 /// Output ignores pixel aspect ratio.
 /// The luma thumbnail is stretched to 64x36.
 /// Blocks until the whole source is read. Returns an empty Vec for a source
@@ -43,7 +46,7 @@ pub fn sample_frames(
     let interval_us = interval.as_micros();
     ensure!(interval_us > 0, "sampling interval must be at least 1 us");
     ensure!(max_side > 0, "max_side must be positive");
-    let Some(events) = with_samples(events)? else {
+    let Some(events) = with_samples(within_clock(events))? else {
         return Ok(Vec::new());
     };
     let pipeline = launch(
@@ -271,7 +274,12 @@ fn sampled_frame(jpeg: &gst::Sample, luma: &gst::Sample) -> Result<SampledFrame>
     })
 }
 
+/// Frames taken from one source, 6 hours at 10 s intervals: they are all held
+/// in memory, and the publisher's timestamps decide how many slots there are.
+const MAX_FRAMES: usize = 2_160;
+
 struct SlotSelector {
+    accepted: usize,
     first_pts: Option<u64>,
     next_slot_us: u128,
     interval_us: u128,
@@ -280,6 +288,7 @@ struct SlotSelector {
 impl SlotSelector {
     fn new(interval_us: u128) -> Self {
         Self {
+            accepted: 0,
             first_pts: None,
             next_slot_us: 0,
             interval_us,
@@ -287,9 +296,13 @@ impl SlotSelector {
     }
 
     fn accepts(&mut self, pts_us: u64) -> bool {
+        if self.accepted == MAX_FRAMES {
+            return false;
+        }
         let Some(first) = self.first_pts else {
             self.first_pts = Some(pts_us);
             self.next_slot_us = u128::from(pts_us) + self.interval_us;
+            self.accepted += 1;
             return true;
         };
         if u128::from(pts_us) < self.next_slot_us {
@@ -298,6 +311,7 @@ impl SlotSelector {
         let elapsed = u128::from(pts_us) - u128::from(first);
         let slot = elapsed / self.interval_us + 1;
         self.next_slot_us = u128::from(first) + slot * self.interval_us;
+        self.accepted += 1;
         true
     }
 }
@@ -438,6 +452,18 @@ mod tests {
     }
 
     #[test]
+    fn a_source_yields_no_more_than_the_frame_limit() {
+        // Arrange: 3,000 frames, each in its own 10 s slot
+        let pts: Vec<u64> = (0..3_000).map(|index| index * 10_000_000).collect();
+
+        // Act
+        let selected = select_slot_frames(&pts, 10_000_000);
+
+        // Assert
+        assert_eq!(selected, (0..2_160).collect::<Vec<_>>());
+    }
+
+    #[test]
     fn samples_h264_at_two_second_intervals() {
         // Arrange
         decode_in_software();
@@ -502,16 +528,15 @@ mod tests {
     }
 
     #[test]
-    fn rejects_a_timestamp_out_of_range() {
-        // Arrange: every frame at a timestamp whose nanosecond form overflows
+    fn rejects_a_source_that_fails_after_its_samples() {
+        // Arrange
         decode_in_software();
-        let events = shifted(
-            synthetic_video_events(VideoCodec::H264, 1),
-            Timestamp::from_micros(u64::MAX / 2),
-        );
+        let failure = std::iter::once(Err(anyhow!("broken file")));
+        let events = synthetic_video_events(VideoCodec::H264, 1);
+        let events: EventSource = Box::new(events.into_iter().map(Ok).chain(failure));
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let _ = sender.send(sample_frames(source(events).unwrap(), INTERVAL, MAX_SIDE));
+            let _ = sender.send(sample_frames(events, INTERVAL, MAX_SIDE));
         });
 
         // Act / Assert: fails quickly instead of hanging
@@ -522,7 +547,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_a_jump_out_of_range_inside_a_video_track() {
+    fn a_sample_out_of_the_clock_range_is_left_out() {
         // Arrange: the second frame jumps to a timestamp whose nanosecond form overflows
         decode_in_software();
         let mut seen = 0;
@@ -540,16 +565,12 @@ mod tests {
                 other => other,
             })
             .collect();
-        let (sender, receiver) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = sender.send(sample_frames(source(events).unwrap(), INTERVAL, MAX_SIDE));
-        });
 
-        // Act / Assert: fails quickly instead of hanging
-        let result = receiver
-            .recv_timeout(Duration::from_secs(5))
-            .expect("sample_frames did not finish");
-        assert!(result.is_err());
+        // Act
+        let frames = sample_frames(source(events).unwrap(), INTERVAL, MAX_SIDE).unwrap();
+
+        // Assert
+        assert_eq!(frames.len(), 1);
     }
 
     fn pts_and_interval() -> impl Strategy<Value = (u64, Vec<u64>)> {

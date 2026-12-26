@@ -185,6 +185,12 @@ pub(crate) struct ServeArgs {
     #[arg(long, default_value_t = 4)]
     pub(crate) max_replays: usize,
 
+    /// Recordings of one app that may be replayed at once; half of
+    /// `--max-replays`, rounded up, when not set; all temporary apps count as
+    /// one app
+    #[arg(long)]
+    pub(crate) max_replays_per_app: Option<usize>,
+
     /// Object store holding the recordings and their state, e.g.
     /// gs://bucket/prefix or file:///directory
     #[arg(long, env = "RECORDER_STORE_URL", value_name = "URL")]

@@ -75,6 +75,7 @@ The `bot-recordings` routes below are served only on `--bot-listen ADDR`, which 
 | `--insecure-skip-auth` | off | Skip auth (local dev only) |
 | `--temporary-apps-url` (`TEMPORARY_APPS_URL`) | — | Service URL for renewing temporary-app tokens |
 | `--max-replays` | `4` | Max concurrent replays |
+| `--max-replays-per-app` | half of `--max-replays`, rounded up | Max concurrent replays of one app's recordings, from 1 to `--max-replays`; all temporary apps count as one app |
 | `--launcher` | `local` | How follow-up jobs run: `local` child processes, `cloud-run` or `kubernetes` |
 | `--composite-job` (`RECORDER_COMPOSITE_JOB`) | — | Cloud Run job or Kubernetes Job manifest file of `recorder composite` (required unless `local`) |
 | `--transcribe-job` (`RECORDER_TRANSCRIBE_JOB`) | — | The same for `recorder transcribe` |
