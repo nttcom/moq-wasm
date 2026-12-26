@@ -313,7 +313,7 @@ impl LocalRelay {
             disk_cache: None,
             fetch_fill_timeout: TEST_TIMEOUT,
             rendezvous_timeout: TEST_TIMEOUT,
-            moqt_versions: moqt::DEFAULT_VERSIONS.to_vec(),
+            moqt_versions: vec![Version::Draft18, Version::Draft14, Version::Draft23],
         };
         let server = RelayServer::new_with_config(&key_path, &cert_path, config)
             .await
@@ -325,6 +325,10 @@ impl LocalRelay {
             std::future::pending::<()>().await
         });
         Self { url }
+    }
+
+    pub(crate) fn url(&self) -> &str {
+        &self.url
     }
 
     pub(crate) async fn connect(&self) -> Session {
