@@ -8,7 +8,6 @@ pub enum TerminationErrorCode {
     InvalidRequestId,
     DuplicateTrackAlias,
     KeyValueFormattingError,
-    TooManyRequests,
     InvalidPath,
     MalformedPath,
     GoawayTimeout,

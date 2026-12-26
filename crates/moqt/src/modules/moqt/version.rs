@@ -163,8 +163,6 @@ impl Version {
         match code {
             TerminationErrorCode::NoError => 0x0,
             TerminationErrorCode::InternalError => 0x1,
-            // Neither draft defines it; it closes as INTERNAL_ERROR.
-            TerminationErrorCode::TooManyRequests => 0x1,
             TerminationErrorCode::Unauthorized => 0x2,
             TerminationErrorCode::ProtocolViolation => 0x3,
             TerminationErrorCode::InvalidRequestId => 0x4,
