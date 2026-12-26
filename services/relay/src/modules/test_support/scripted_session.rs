@@ -1241,6 +1241,10 @@ impl FetchHandler for ScriptedFetch {
         true
     }
 
+    fn version(&self) -> moqt::Version {
+        moqt::Version::Draft18
+    }
+
     fn understands(&self, _track_properties: &TrackProperties) -> bool {
         true
     }

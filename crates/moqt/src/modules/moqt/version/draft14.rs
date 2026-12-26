@@ -417,7 +417,7 @@ impl ControlChannel {
             OutgoingResponse::SubscribeOk(ok) => (ControlMessageType::SubscribeOk, ok.encode()),
             OutgoingResponse::TrackStatusOk(ok) => (ControlMessageType::TrackStatusOk, ok.encode()),
             OutgoingResponse::PublishOk(ok) => (ControlMessageType::PublishOk, ok.encode()),
-            OutgoingResponse::FetchOk(ok) => (ControlMessageType::FetchOk, ok.encode()),
+            OutgoingResponse::FetchOk(ok, _) => (ControlMessageType::FetchOk, ok.encode()),
             OutgoingResponse::PublishNamespaceOk(ok) => {
                 (ControlMessageType::PublishNamespaceOk, ok.encode())
             }
@@ -877,7 +877,7 @@ async fn handle_late_response(
             }
             _ => close_on_mismatched_late_response(connection, request_id, &response),
         },
-        ResponseMessage::FetchOk(_) => match &action {
+        ResponseMessage::FetchOk(..) => match &action {
             LateResponseAction::FetchCancel => {
                 tracing::warn!(
                     request_id,
@@ -1045,16 +1045,19 @@ mod tests {
     }
 
     fn late_fetch_ok() -> ResponseMessage {
-        ResponseMessage::FetchOk(FetchOk {
-            request_id: REQUEST_ID,
-            group_order: GroupOrder::Ascending,
-            end_of_track: false,
-            end_location: Location {
-                group_id: 0,
-                object_id: 0,
+        ResponseMessage::FetchOk(
+            FetchOk {
+                request_id: REQUEST_ID,
+                group_order: GroupOrder::Ascending,
+                end_of_track: false,
+                end_location: Location {
+                    group_id: 0,
+                    object_id: 0,
+                },
+                track_properties: Default::default(),
             },
-            track_properties: Default::default(),
-        })
+            None,
+        )
     }
 
     #[tokio::test]

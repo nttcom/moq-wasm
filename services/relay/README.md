@@ -47,7 +47,7 @@ Empty values are treated as unset.
 | `RELAY_DISK_CACHE_DIR` | unset | Disk cache directory (retains client payloads up to 1 h; unset = memory only) |
 | `RELAY_DISK_CACHE_BYTES` | `10737418240` (10 GiB) | Disk cache size cap (evicts oldest segments first) |
 | `RELAY_CACHE_EVICT_INTERVAL_SECS` | `5` | Expired-object eviction interval |
-| `RELAY_MOQT_VERSIONS` | `draft-18,draft-14` | Accepted drafts in preference order (cross-version relaying supported) |
+| `RELAY_MOQT_VERSIONS` | `draft-18,draft-14` | Accepted drafts in preference order: `draft-14`, `draft-18`, `draft-23` (cross-version relaying supported) |
 | `MOQT_FETCH_FILL_TIMEOUT_SECS` | `20` | Timeout waiting for an upstream `FETCH` |
 | `RELAY_RENDEZVOUS_TIMEOUT_SECS` | `10` | Longest wait for a publisher when a `SUBSCRIBE` asks to rendezvous |
 | `RELAY_STDOUT_FILTER`, `RELAY_OTEL_FILTER`, `RELAY_LOG_FILTER` | `relay=info,moqt=info` | `tracing` filters for stdout, OTLP traces, and OTLP logs |

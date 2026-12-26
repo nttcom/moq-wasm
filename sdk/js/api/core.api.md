@@ -195,7 +195,7 @@ export class MoqSubscription implements AsyncIterable<ReceivedObject> {
 }
 
 // @public (undocumented)
-export type MoqVersion = 'draft-14' | 'draft-18';
+export type MoqVersion = 'draft-14' | 'draft-18' | 'draft-23';
 
 // @public (undocumented)
 export type NamespaceEvent = {

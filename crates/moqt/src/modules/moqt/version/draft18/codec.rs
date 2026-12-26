@@ -21,6 +21,27 @@ use crate::modules::{
     },
 };
 
+/// The session termination codes draft-23 §12.2 adds. draft-18 sessions
+/// close with PROTOCOL_VIOLATION instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CloseCode {
+    MalformedKeyValue = 0x6,
+    MalformedAuthToken = 0x16,
+    InvalidStreamHeader = 0x200,
+    MalformedObject = 0x201,
+    InvalidObjectStatus = 0x202,
+    TruncatedObject = 0x203,
+    MalformedMessage = 0x300,
+    InvalidField = 0x301,
+    InvalidTrackNamespace = 0x302,
+    UnexpectedMessage = 0x303,
+    RoleViolation = 0x304,
+    InvalidParameter = 0x305,
+    ClosedControlStream = 0x306,
+    DeltaEncodingOverflow = 0x400,
+    FieldLengthExceeded = 0x401,
+}
+
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub(crate) enum DecodeError {
     #[error("need more data to decode")]
@@ -29,6 +50,9 @@ pub(crate) enum DecodeError {
     Violation {
         code: TerminationErrorCode,
         reason: &'static str,
+        /// The draft-23 session close code naming this violation, when one is
+        /// more specific than `code`.
+        close_code: Option<CloseCode>,
     },
     /// Not a `Violation`: draft-18 §11.2.1.1 only says SHOULD close.
     #[error("unknown object status {0}")]
@@ -42,6 +66,31 @@ impl DecodeError {
         Self::Violation {
             code: TerminationErrorCode::ProtocolViolation,
             reason,
+            close_code: None,
+        }
+    }
+
+    pub(crate) fn violation(close_code: CloseCode, reason: &'static str) -> Self {
+        Self::Violation {
+            code: TerminationErrorCode::ProtocolViolation,
+            reason,
+            close_code: Some(close_code),
+        }
+    }
+
+    pub(crate) fn close_code(&self) -> Option<CloseCode> {
+        match self {
+            Self::Violation {
+                close_code: Some(close_code),
+                ..
+            } => Some(*close_code),
+            Self::Violation {
+                code: TerminationErrorCode::KeyValueFormattingError,
+                ..
+            } => Some(CloseCode::MalformedKeyValue),
+            Self::LengthOverLimit(_) => Some(CloseCode::FieldLengthExceeded),
+            Self::UnknownObjectStatus(_) => Some(CloseCode::InvalidObjectStatus),
+            Self::Violation { .. } | Self::NeedMoreData => None,
         }
     }
 }
@@ -149,7 +198,8 @@ pub(crate) fn get_track_properties(buf: &mut Bytes) -> Result<TrackProperties, D
 fn next_key(previous: u64, delta_type: u64) -> Result<u64, DecodeError> {
     previous
         .checked_add(delta_type)
-        .ok_or(DecodeError::protocol_violation(
+        .ok_or(DecodeError::violation(
+            CloseCode::DeltaEncodingOverflow,
             "key-value pair type overflows",
         ))
 }
@@ -160,7 +210,8 @@ fn get_value(buf: &mut impl Buf, key: u64) -> Result<VariantType, DecodeError> {
     } else {
         let len = get_vi64(buf)?;
         if len > MAX_KEY_VALUE_LENGTH {
-            return Err(DecodeError::protocol_violation(
+            return Err(DecodeError::violation(
+                CloseCode::FieldLengthExceeded,
                 "key-value pair value longer than 2^16-1 bytes",
             ));
         }
@@ -232,7 +283,10 @@ impl From<NameError> for DecodeError {
     fn from(error: NameError) -> Self {
         match error {
             NameError::NeedMoreData => Self::NeedMoreData,
-            NameError::ProtocolViolation(reason) => Self::protocol_violation(reason),
+            NameError::FieldCount(reason) => {
+                Self::violation(CloseCode::InvalidTrackNamespace, reason)
+            }
+            NameError::TooLong(reason) => Self::violation(CloseCode::FieldLengthExceeded, reason),
         }
     }
 }
@@ -256,7 +310,8 @@ const TRACK_NAMESPACE_FIELDS: RangeInclusive<u64> = 0..=name_reader::MAX_TRACK_N
 pub(crate) fn get_track_namespace(buf: &mut impl Buf) -> Result<TrackNamespace, DecodeError> {
     let namespace = name_reader::get_track_namespace(buf, get_name_length, TRACK_NAMESPACE_FIELDS)?;
     if namespace.fields().iter().any(Bytes::is_empty) {
-        return Err(DecodeError::protocol_violation(
+        return Err(DecodeError::violation(
+            CloseCode::InvalidTrackNamespace,
             "empty track namespace field",
         ));
     }

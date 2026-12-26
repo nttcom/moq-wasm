@@ -39,6 +39,15 @@ pub enum RequestErrorCode {
     /// A received REDIRECT fails the request with
     /// `RequestFailure::Redirected`.
     Redirect,
+    /// The request cannot be served for now (draft-23). Sent as
+    /// INTERNAL_ERROR on the earlier drafts.
+    Unavailable,
+    /// The filters of SUBSCRIBE_TRACKS conflict (draft-23). Sent as
+    /// INTERNAL_ERROR on the earlier drafts.
+    ConflictingFilters,
+    /// A filter parameter is invalid (draft-23). Sent as INTERNAL_ERROR on
+    /// the earlier drafts.
+    InvalidFilter,
 }
 
 /// PUBLISH_DONE status codes (draft-ietf-moq-transport-14 §13.1.3).
@@ -54,6 +63,9 @@ pub enum PublishDoneCode {
     MalformedTrack,
     UpdateFailed,
     ExcessiveLoad,
+    /// The token of the subscription expired (draft-23). Sent as
+    /// INTERNAL_ERROR on the earlier drafts.
+    ExpiredAuthToken,
 }
 
 impl PublishDoneCode {
@@ -72,6 +84,7 @@ impl PublishDoneCode {
             Self::MalformedTrack => "MALFORMED_TRACK",
             Self::UpdateFailed => "UPDATE_FAILED",
             Self::ExcessiveLoad => "EXCESSIVE_LOAD",
+            Self::ExpiredAuthToken => "EXPIRED_AUTH_TOKEN",
         }
     }
 }

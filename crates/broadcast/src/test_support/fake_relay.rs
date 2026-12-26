@@ -264,6 +264,7 @@ impl FakeRelay {
     pub(crate) async fn connect(&self) -> Arc<client::Session> {
         let config = ClientConfig {
             certificate_verification: CertificateVerification::Disabled,
+            versions: vec![Version::Draft18, Version::Draft14, Version::Draft23],
             ..ClientConfig::default()
         };
         Arc::new(client::Session::connect(&self.url, &config).await.unwrap())

@@ -349,7 +349,7 @@ impl ControlMessageReceiveTask {
             }
             ReceivedMessage::FetchOk(fetch_ok) => {
                 let request_id = fetch_ok.request_id;
-                let response = ResponseMessage::FetchOk(fetch_ok);
+                let response = ResponseMessage::FetchOk(fetch_ok, None);
                 DepacketizeResult::ResponseMessage(request_id, response)
             }
             ReceivedMessage::FetchError(error) => {
@@ -751,9 +751,14 @@ mod tests {
         };
 
         // Act: the subscriber sends nothing more for it, so write it directly
+        let credit = connection
+            .control
+            .admit_update(update.subscription_request_id)
+            .await
+            .unwrap();
         connection
             .control
-            .send_subscribe_update(reservation, update)
+            .send_subscribe_update(credit, reservation, update)
             .await
             .unwrap();
 

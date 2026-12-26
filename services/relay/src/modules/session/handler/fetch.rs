@@ -14,6 +14,7 @@ pub(crate) trait FetchHandler: 'static + Send + Sync {
     fn fetch_params(&self) -> moqt::fetch::FetchParams;
     fn fill_timeout(&self) -> Option<std::time::Duration>;
     fn marks_unknown_ranges(&self) -> bool;
+    fn version(&self) -> moqt::Version;
     fn understands(&self, track_properties: &TrackProperties) -> bool;
     fn check_joining(&self, subscription: JoinedSubscription) -> Result<(), JoiningFetchRefusal>;
     async fn ok(
@@ -52,6 +53,10 @@ impl FetchHandler for moqt::fetch::FetchHandler {
 
     fn marks_unknown_ranges(&self) -> bool {
         moqt::fetch::FetchHandler::marks_unknown_ranges(self)
+    }
+
+    fn version(&self) -> moqt::Version {
+        moqt::fetch::FetchHandler::version(self)
     }
 
     fn understands(&self, track_properties: &TrackProperties) -> bool {
