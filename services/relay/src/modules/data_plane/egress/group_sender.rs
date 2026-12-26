@@ -165,6 +165,12 @@ enum SubgroupNext {
     /// `SubgroupSource::held`).
     Held,
     Reprioritized,
+    /// A Start Location moved back since the task last looked (draft-18
+    /// §10.9.1); see `SubgroupSource::follow_restart`.
+    Restarted,
+    /// The object with this ID lies before the Start Location, so it is not
+    /// sent.
+    BelowStart(u64),
 }
 
 enum DatagramNext {
@@ -228,13 +234,15 @@ impl SubgroupSource {
     ) -> SubgroupNext {
         let group_id = self.key.group_id();
         let resumes = self.resumes;
+        let restarts = self.restarts;
         let moved = position_moved(self.position.as_mut(), stream_priority);
         let stream_priority = stream_priority.map(|priority| priority.subscriber_priority);
+        let of = |control: &DeliveryControl| {
+            interruption(control, group_id, resumes, stream_priority)
+                .or_else(|| (control.restarts != restarts).then_some(SubgroupNext::Restarted))
+        };
         let receiver = &mut self.delivery_control_receiver;
         let interrupted = async {
-            let of = |control: &DeliveryControl| {
-                interruption(control, group_id, resumes, stream_priority)
-            };
             let interruption = receiver
                 .wait_for(|control| of(control).is_some())
                 .await
@@ -251,16 +259,38 @@ impl SubgroupSource {
             () = moved => SubgroupNext::Reprioritized,
             next = self.cache.next_subgroup_object_or_wait(self.key, self.generation, from) => {
                 match next {
-                    Ok(next) => interruption(
-                        &self.delivery_control_receiver.borrow(),
-                        group_id,
-                        resumes,
-                        stream_priority,
-                    )
-                    .unwrap_or(SubgroupNext::Cache(next)),
+                    Ok(next) => {
+                        let control = self.delivery_control_receiver.borrow();
+                        of(&control).unwrap_or_else(|| {
+                            let location = match &next {
+                                NextObject::Object(cached) => cached.object.location,
+                                NextObject::Partial(partial) => partial.object.location,
+                                _ => return SubgroupNext::Cache(next),
+                            };
+                            if control.start.is_some_and(|start| location < start) {
+                                SubgroupNext::BelowStart(location.object_id)
+                            } else {
+                                SubgroupNext::Cache(next)
+                            }
+                        })
+                    }
                     Err(TrackMalformed) => SubgroupNext::Malformed,
                 }
             }
+        }
+    }
+
+    /// Takes in the latest restart and returns where this group is served
+    /// from since then: like a new subscription, past the Largest Object at
+    /// that update.
+    fn follow_restart(&mut self) -> Option<ObjectCursor> {
+        let control = self.delivery_control_receiver.borrow();
+        self.restarts = control.restarts;
+        let start = resolve_start_location(control.start, &control.largest_at_restart)?;
+        match self.key.group_id().cmp(&start.group_id) {
+            std::cmp::Ordering::Less => None,
+            std::cmp::Ordering::Equal => Some(ObjectCursor::At(start.object_id)),
+            std::cmp::Ordering::Greater => Some(ObjectCursor::At(0)),
         }
     }
 
@@ -662,7 +692,12 @@ impl GroupSender {
                     (NextObject::Partial(partial), first, deadline)
                 }
                 SubgroupNext::Cache(NextObject::Evicted { resume_from }) => {
-                    Self::reset_after_loss(&mut task, &mut sender).await;
+                    Self::abandon_stream(
+                        &mut task,
+                        &mut sender,
+                        DataStreamResetCode::InternalError,
+                    )
+                    .await;
                     stream_priority = None;
                     last_deadline = None;
                     sent.end_reason = "evicted";
@@ -718,18 +753,38 @@ impl GroupSender {
                     }
                     continue;
                 }
+                SubgroupNext::Restarted => {
+                    // A stream cannot go back to a lower Object ID, so only a
+                    // task without one does. A stream opened after the Largest
+                    // Object was read for this update leaves out what lies
+                    // between.
+                    if let Some(first) = task.source.follow_restart()
+                        && sender.is_none()
+                    {
+                        sent.unsent = sent.unsent.min(first);
+                        given_until = given_until.min(first);
+                    }
+                    continue;
+                }
+                SubgroupNext::BelowStart(object_id) => {
+                    stream_priority = None;
+                    last_deadline = None;
+                    Self::abandon_stream(&mut task, &mut sender, DataStreamResetCode::Cancelled)
+                        .await;
+                    sent.unsent = ObjectCursor::after(object_id);
+                    // Left out on purpose, so not one the reader missed.
+                    if given_until == ObjectCursor::At(object_id) {
+                        given_until = sent.unsent;
+                    }
+                    continue;
+                }
                 SubgroupNext::Held => {
                     stream_priority = None;
-                    task.preemptible = None;
                     if sender.is_some() {
                         tracing::debug!("subgroup held by an update; resetting egress stream");
                     }
-                    Self::reset(
-                        sender.take(),
-                        &task.delivery_stats,
-                        DataStreamResetCode::Cancelled,
-                    )
-                    .await;
+                    Self::abandon_stream(&mut task, &mut sender, DataStreamResetCode::Cancelled)
+                        .await;
                     match task.source.held(sent.unsent).await {
                         Some(object_id) => {
                             sent.unsent = object_id;
@@ -809,7 +864,12 @@ impl GroupSender {
                             ?error,
                             "unloadable object lost; resetting egress stream"
                         );
-                        Self::reset_after_loss(&mut task, &mut sender).await;
+                        Self::abandon_stream(
+                            &mut task,
+                            &mut sender,
+                            DataStreamResetCode::InternalError,
+                        )
+                        .await;
                         stream_priority = None;
                         last_deadline = None;
                         sent.end_reason = "unloadable";
@@ -872,16 +932,15 @@ impl GroupSender {
         }
     }
 
-    /// draft-14 §10.4.3: an object after a lost one is not the next object of the
-    /// stream, so it goes on a new one.
-    async fn reset_after_loss(task: &mut StreamSendTask, sender: &mut Option<Box<dyn DataSender>>) {
+    /// draft-14 §10.4.3, draft-18 §11.4.3: an object after one that was lost or
+    /// left out is not the next object of the stream, so it goes on a new one.
+    async fn abandon_stream(
+        task: &mut StreamSendTask,
+        sender: &mut Option<Box<dyn DataSender>>,
+        code: DataStreamResetCode,
+    ) {
         task.preemptible = None;
-        Self::reset(
-            sender.take(),
-            &task.delivery_stats,
-            DataStreamResetCode::InternalError,
-        )
-        .await;
+        Self::reset(sender.take(), &task.delivery_stats, code).await;
     }
 
     /// `None` when the subscriber's draft cannot carry only that object: an
@@ -1233,6 +1292,10 @@ impl GroupSender {
                     cursor = resume_from;
                     continue;
                 }
+                SubgroupNext::BelowStart(object_id) => {
+                    cursor = ObjectCursor::after(object_id);
+                    continue;
+                }
                 SubgroupNext::Held => match source.held(cursor).await {
                     Some(object_id) => {
                         cursor = object_id;
@@ -1240,6 +1303,9 @@ impl GroupSender {
                     }
                     None => return,
                 },
+                // `Restarted` cannot happen: only draft-14 sends a subgroup as
+                // datagrams, and its update that moves a start back closes the
+                // session.
                 _ => return,
             };
             let object_id = object.object.location.object_id;

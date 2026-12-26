@@ -147,6 +147,18 @@ impl EgressRunnerHandle {
         );
     }
 
+    /// Everything the egress sends before it has nothing left to do. Needs a
+    /// paused clock, which advances only once no task can run.
+    pub(crate) async fn sent_until_idle(&mut self) -> Vec<Sent> {
+        let mut sent = Vec::new();
+        while let Ok(Some(next)) =
+            tokio::time::timeout(Duration::from_millis(1), self.sent.recv()).await
+        {
+            sent.push(next);
+        }
+        sent
+    }
+
     pub(crate) fn sent_so_far(&mut self) -> Vec<Sent> {
         std::iter::from_fn(|| self.sent.try_recv().ok()).collect()
     }
