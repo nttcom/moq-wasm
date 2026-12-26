@@ -22,6 +22,8 @@ pub struct ObservabilityConfig {
     pub http_port: u16,
     pub otlp: OtlpEndpoints,
     pub vts_verify_url: Option<String>,
+    /// Proxies in front of the server that append to `X-Forwarded-For`.
+    pub trusted_proxy_hops: usize,
 }
 
 impl ObservabilityConfig {
@@ -31,6 +33,12 @@ impl ObservabilityConfig {
             .transpose()
             .context("OBSERVABILITY_HTTP_PORT must be a port number")?
             .unwrap_or(8095);
+        // The Google Cloud load balancer appends `<client>, <load balancer>`, hence 2.
+        let trusted_proxy_hops = non_empty_env("OBSERVABILITY_TRUSTED_PROXY_HOPS")
+            .map(|hops| hops.parse())
+            .transpose()
+            .context("OBSERVABILITY_TRUSTED_PROXY_HOPS must be a number")?
+            .unwrap_or(2);
         Ok(Self {
             clickhouse: ClickHouseConfig {
                 url: non_empty_env("CLICKHOUSE_URL")
@@ -47,6 +55,7 @@ impl ObservabilityConfig {
                 traces: non_empty_env("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"),
             },
             vts_verify_url: non_empty_env("AUTH_VTS_URL"),
+            trusted_proxy_hops,
         })
     }
 }

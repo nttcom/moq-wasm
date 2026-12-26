@@ -109,6 +109,10 @@ To keep a collector you already run, leave `observability.enabled` off and set `
 
 `ingress.enabled` renders one Ingress with a rule per host under `ingress.hosts`. Browsers call `recorder`, `temporaryApps` and `observability`; app servers outside the cluster call `botDispatcher`.
 
+`temporaryApps` limits tokens and bot launches per client address. Behind a proxy it reads that address from `X-Forwarded-For`, so set `temporaryApps.trustedProxyHops` to the number of proxies that append to the header (GKE Ingress: 2). With `ingress.hosts.temporaryApps` set, the chart does not render while the value is below 1.
+
+`observability` limits browser telemetry per client address the same way. Set `observability.trustedProxyHops` to the number of proxies in front of it (default 2, GKE Ingress).
+
 ## Limitations
 
 - The Secrets the chart generates (inner certificate, temporary-app secret, ClickHouse password, HyperDX secret) are read back from the cluster on upgrade. A tool that renders the chart without reaching the cluster makes new ones every time.
