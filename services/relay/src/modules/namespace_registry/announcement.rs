@@ -50,6 +50,7 @@ pub(crate) enum Skipped {
     NotWanted,
     AlreadyAnnounced,
     NotAnnounced,
+    Declined,
 }
 
 impl AnnouncementKind {

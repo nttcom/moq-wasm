@@ -1,14 +1,18 @@
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
-use moqt::{RequestErrorCode, SessionEvent, TrackNamespace};
+use moqt::{RequestErrorCode, Session, SessionEvent, TrackNamespace, namespace::NamespaceInterest};
 
 use crate::modules::{
     auth::test_support::{
         RunningRelay, app_token, connect_draft14_client, spawn_relay_with_verifier,
     },
+    namespace_registry::routes::NamespaceRoute,
     test_support::{
+        mock_session::wait_until,
+        namespace_steps::NamespaceStep,
         ns, ns_path,
         relay_clients::{next_event, publish_namespace, subscribe_namespace},
+        within,
     },
 };
 
@@ -130,6 +134,115 @@ async fn no_publish_namespace_done_follows_a_publish_namespace_dropped_unanswere
     let event = next_event(&watcher).await;
 
     // Assert: the dropped handler refused PUBLISH_NAMESPACE, so no PUBLISH_NAMESPACE_DONE follows
+    assert!(
+        matches!(&event, SessionEvent::PublishNamespace(announced) if announced.track_namespace == ns("APP/room/cam2")),
+        "the relay sent {event:?} instead of the next PUBLISH_NAMESPACE"
+    );
+}
+
+async fn release_step(relay: &RunningRelay, wanted: impl Fn(&NamespaceStep) -> bool) {
+    let steps = &relay.server.namespaces().steps;
+    let held = || steps.held().into_iter().find(|(_, step)| wanted(step));
+    wait_until(|| held().is_some()).await.unwrap();
+    steps.release(held().unwrap().0);
+}
+
+/// `publisher` announces `APP/room/cam1` before `watcher` subscribes to it,
+/// and the relay notifies of that PUBLISH_NAMESPACE only after `answer` has
+/// run on the one the SUBSCRIBE_NAMESPACE brought the watcher. Then the
+/// publisher announces `APP/room/cam2`. Returns what the watcher gets next.
+async fn offered_before_the_publishers_notification<F>(
+    answer: impl FnOnce(Arc<Session>, moqt::namespace::PublishNamespaceHandler) -> F,
+) -> SessionEvent
+where
+    F: Future<Output = ()>,
+{
+    let relay = spawn_relay_with_verifier(app_token(Some(""), Some(""))).await;
+    let watcher = Arc::new(connect_draft14_client(&relay).await);
+    let publisher = Arc::new(connect_draft14_client(&relay).await);
+    relay.server.namespaces().steps.hold();
+    let announcing = tokio::spawn({
+        let publisher = publisher.clone();
+        async move { publish_namespace(&publisher, "APP/room/cam1").await }
+    });
+    let publisher_route = NamespaceRoute::Publisher(ns("APP/room/cam1"));
+    wait_until(|| !relay.server.namespaces().steps.held().is_empty())
+        .await
+        .unwrap();
+    let subscribing = tokio::spawn({
+        let watcher = watcher.clone();
+        async move {
+            within(
+                watcher
+                    .subscriber()
+                    .subscribe_namespace(ns("APP/room"), NamespaceInterest::Namespaces),
+            )
+            .await
+            .unwrap();
+        }
+    });
+    release_step(
+        &relay,
+        |step| matches!(step, NamespaceStep::Reconcile(route) if *route != publisher_route),
+    )
+    .await;
+    release_step(&relay, |step| matches!(step, NamespaceStep::Deliver(_))).await;
+    subscribing.await.unwrap();
+    let SessionEvent::PublishNamespace(announced) = next_event(&watcher).await else {
+        panic!("expected PUBLISH_NAMESPACE");
+    };
+    answer(watcher.clone(), announced).await;
+    wait_until_announced_is_forgotten(&relay, &ns("APP/room/cam1")).await;
+
+    release_step(&relay, |step| matches!(step, NamespaceStep::Reconcile(_))).await;
+    release_step(&relay, |step| matches!(step, NamespaceStep::Deliver(_))).await;
+    announcing.await.unwrap();
+    let announcing = tokio::spawn(async move {
+        publish_namespace(&publisher, "APP/room/cam2").await;
+        publisher
+    });
+    release_step(&relay, |step| matches!(step, NamespaceStep::Reconcile(_))).await;
+    release_step(&relay, |step| matches!(step, NamespaceStep::Deliver(_))).await;
+    let _publisher = announcing.await.unwrap();
+    next_event(&watcher).await
+}
+
+#[tokio::test]
+async fn a_refused_publish_namespace_is_not_sent_again_for_the_same_publication() {
+    // Act
+    let event = offered_before_the_publishers_notification(|_, announced| async move {
+        announced
+            .error(RequestErrorCode::Unauthorized, "not interested".to_string())
+            .await
+            .unwrap();
+    })
+    .await;
+
+    // Assert
+    assert!(
+        matches!(&event, SessionEvent::PublishNamespace(announced) if announced.track_namespace == ns("APP/room/cam2")),
+        "the relay sent {event:?} instead of the next PUBLISH_NAMESPACE"
+    );
+}
+
+#[tokio::test]
+async fn a_cancelled_publish_namespace_is_not_sent_again_for_the_same_publication() {
+    // Act
+    let event = offered_before_the_publishers_notification(|watcher, announced| async move {
+        announced.ok().await.unwrap();
+        watcher
+            .publisher()
+            .publish_namespace_cancel(
+                announced.track_namespace.clone(),
+                RequestErrorCode::Uninterested,
+                "no longer interested".into(),
+            )
+            .await
+            .unwrap();
+    })
+    .await;
+
+    // Assert
     assert!(
         matches!(&event, SessionEvent::PublishNamespace(announced) if announced.track_namespace == ns("APP/room/cam2")),
         "the relay sent {event:?} instead of the next PUBLISH_NAMESPACE"

@@ -117,6 +117,9 @@ module namespace_announcements {
     // Namespaces the subscriber refused or cancelled; a new announcement
     // clears them.
     declined: str -> Set[str],
+    // The publications a refused or cancelled namespace had then
+    // (`Announced::Declined`): they are not announced to the subscriber again.
+    refusedPubs: str -> Set[Publication],
     // The routes of namespaces and prefixes the relay holds.
     pubRoutes: Set[str],
     subRoutes: Set[str],
@@ -129,6 +132,7 @@ module namespace_announcements {
     duplicate: bool,
     untoldDone: bool,
     strayAnnounced: bool,
+    reoffered: bool,
   }
 
   var s: State
@@ -144,6 +148,7 @@ module namespace_announcements {
     subs: Set(),
     rec: SUBSCRIBERS.mapBy(_ => Set()),
     declined: SUBSCRIBERS.mapBy(_ => Set()),
+    refusedPubs: SUBSCRIBERS.mapBy(_ => Set()),
     pubRoutes: Set(),
     subRoutes: Set(),
     moqt: SUBSCRIBERS.mapBy(_ => noMoqtSub),
@@ -153,6 +158,7 @@ module namespace_announcements {
     duplicate: false,
     untoldDone: false,
     strayAnnounced: false,
+    reoffered: false,
   }
 
   // --- Directory --------------------------------------------------------
@@ -165,6 +171,18 @@ module namespace_announcements {
 
   pure def publishedUnder(st: State, f: str): Set[str] =
     NAMESPACES.filter(n => under(n, f) and published(st, n))
+
+  pure def publicationsOf(st: State, n: str): Set[Publication] = st.pubs.filter(q => q.ns == n)
+
+  // Every publication of `n` is one the subscriber refused.
+  pure def refusedBy(st: State, x: str, n: str): bool = and {
+    st.refusedPubs.get(x).exists(q => q.ns == n),
+    publicationsOf(st, n).subseteq(st.refusedPubs.get(x)),
+  }
+
+  // The refusals of the subscriber's namespaces that `keep` holds of.
+  pure def keepRefused(st: State, x: str, keep: (str) => bool): str -> Set[Publication] =
+    st.refusedPubs.set(x, st.refusedPubs.get(x).filter(q => keep(q.ns)))
 
   // --- Routes -----------------------------------------------------------
 
@@ -201,10 +219,11 @@ module namespace_announcements {
     val covered = m.state != MNone and under(n, m.prefix)
     match kind {
       | Announcement =>
-        if (announced or not(covered)) { st: st, sent: false }
+        if (announced or not(covered) or refusedBy(st, x, n)) { st: st, sent: false }
         else { st: { ...st, rec: st.rec.set(x, st.rec.get(x).union(Set(n))) }, sent: true }
       | Withdrawal =>
-        { st: { ...st, rec: st.rec.set(x, st.rec.get(x).exclude(Set(n))) }, sent: announced }
+        val forgotten = { ...st, rec: st.rec.set(x, st.rec.get(x).exclude(Set(n))), refusedPubs: keepRefused(st, x, m => m != n) }
+        { st: forgotten, sent: announced }
     }
 
   // What the subscriber's application was told, net: by NAMESPACE on its
@@ -221,7 +240,11 @@ module namespace_announcements {
     val covered = m.state != MNone and under(n, m.prefix)
     match kind {
       | Announcement =>
-        val flagged = { ...st, duplicate: st.duplicate or toldTo(st, x).union(m.held).contains(n) }
+        val flagged = {
+          ...st,
+          duplicate: st.duplicate or toldTo(st, x).union(m.held).contains(n),
+          reoffered: st.reoffered or refusedBy(st, x, n),
+        }
         val cleared = { ...flagged, declined: st.declined.set(x, st.declined.get(x).exclude(Set(n))) }
         if (not(covered))
           { ...cleared, stray: st.stray.set(x, st.stray.get(x).union(Set(n))), strayAnnounced: true }
@@ -240,10 +263,14 @@ module namespace_announcements {
     }
 
   // draft-14 §6.2: the subscriber refuses a forwarded PUBLISH_NAMESPACE or
-  // cancels one it accepted; the relay forgets the record and sends no DONE.
+  // cancels one it accepted; the relay forgets the record, sends no DONE and
+  // does not announce the publications the namespace has now again.
   pure def decline(st: State, x: str, n: str): State =
     val m = st.moqt.get(x)
+    val others = st.refusedPubs.get(x).filter(q => q.ns != n)
+    val refused = if (st.rec.get(x).contains(n)) others.union(publicationsOf(st, n)) else st.refusedPubs.get(x)
     { ...st,
+      refusedPubs: st.refusedPubs.set(x, refused),
       rec: st.rec.set(x, st.rec.get(x).exclude(Set(n))),
       moqt: st.moqt.set(x, { ...m, told: m.told.exclude(Set(n)), held: m.held.exclude(Set(n)) }),
       stray: st.stray.set(x, st.stray.get(x).exclude(Set(n))),
@@ -280,7 +307,10 @@ module namespace_announcements {
     val mine = { pub: p, ns: n, slot: k }
     all {
       not(s.pubs.contains(mine)),
-      s' = setPub({ ...s, pubs: s.pubs.union(Set(mine)) }, p, { ...idlePub, phase: PRouting, ns: n, slot: k }),
+      // A PUBLISH_NAMESPACE has a new Request ID, so no refusal covers it.
+      val fresh = s.refusedPubs.keys().mapBy(x => s.refusedPubs.get(x).exclude(Set(mine)))
+      val added = { ...s, pubs: s.pubs.union(Set(mine)), refusedPubs: fresh }
+      s' = setPub(added, p, { ...idlePub, phase: PRouting, ns: n, slot: k }),
     },
   }
 
@@ -423,7 +453,10 @@ module namespace_announcements {
 
   // `forget_refused_announcements` after the error.
   pure def forgetUnder(st: State, x: str, f: str): State =
-    { ...st, rec: st.rec.set(x, st.rec.get(x).filter(n => not(under(n, f)))) }
+    { ...st,
+      rec: st.rec.set(x, st.rec.get(x).filter(n => not(under(n, f)))),
+      refusedPubs: keepRefused(st, x, n => not(under(n, f))),
+    }
 
   action subscribeRouteFailed(x: str): bool = all {
     val t = s.subTasks.get(x)
@@ -505,7 +538,8 @@ module namespace_announcements {
       t.phase == UForgetting,
       val kept = s.rec.get(x).filter(n => not(under(n, t.prefix)) or under(n, t.target))
       val offered = publishedUnder(s, t.target).filter(n => not(under(n, t.prefix)))
-      s' = advanceSub(setSub({ ...s, rec: s.rec.set(x, kept) }, x,
+      val refused = keepRefused(s, x, n => not(under(n, t.prefix)) or under(n, t.target))
+      s' = advanceSub(setSub({ ...s, rec: s.rec.set(x, kept), refusedPubs: refused }, x,
         { ...t, phase: SOffering, prefix: t.target, target: "", todo: offered }), x),
     },
   }
@@ -527,7 +561,7 @@ module namespace_announcements {
     all {
       t.phase == UnReleasing,
       val released = releaseSub(s, x, t.prefix)
-      s' = setSub({ ...released, rec: s.rec.set(x, s.rec.get(x).filter(n => not(under(n, t.prefix)))) }, x, idleSub),
+      s' = setSub(forgetUnder(released, x, t.prefix), x, idleSub),
     },
   }
 
@@ -637,12 +671,17 @@ module namespace_announcements {
   // otherwise moqt sends it as a PUBLISH_NAMESPACE request outside any.
   val noStrayAnnouncement: bool = not(s.strayAnnounced)
 
+  // A publication the subscriber refused or cancelled is not announced to it
+  // again, though SUBSCRIBE_NAMESPACE and PUBLISH_NAMESPACE both offer it.
+  val noRefusedReoffer: bool = not(s.reoffered)
+
   val safety: bool = and {
     quiescentToldMatchesDirectory,
     quiescentRecordMatchesTold,
     noDuplicateAnnouncement,
     noDoneForUntold,
     noStrayAnnouncement,
+    noRefusedReoffer,
   }
 }
 
