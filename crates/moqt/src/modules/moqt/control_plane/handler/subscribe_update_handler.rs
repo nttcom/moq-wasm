@@ -4,7 +4,8 @@ use crate::{
     modules::moqt::{
         control_plane::{
             control_messages::messages::{
-                parameters::filter_type::FilterType, subscribe_update::SubscribeUpdate,
+                parameters::{filter_type::FilterType, range_filter::RangeFilterUpdate},
+                subscribe_update::SubscribeUpdate,
             },
             handler::update_answer::{self, SlotOutcome, UpdateAnswerSlot},
         },
@@ -43,6 +44,7 @@ pub struct SubscribeUpdateHandler {
     forward: bool,
     delivery_timeout: Option<u64>,
     new_group_request: Option<u64>,
+    range_filters: RangeFilterUpdate,
 }
 
 impl SubscribeUpdateHandler {
@@ -96,6 +98,7 @@ impl SubscribeUpdateHandler {
             forward: subscribe_update.forward,
             delivery_timeout: subscribe_update.delivery_timeout,
             new_group_request: subscribe_update.new_group_request,
+            range_filters: subscribe_update.range_filters,
         }
     }
 
@@ -149,6 +152,13 @@ impl SubscribeUpdateHandler {
     /// update does not ask for a new group; always `None` for draft-14.
     pub fn new_group_request(&self) -> Option<u64> {
         self.new_group_request
+    }
+
+    /// What the update changes of the subscription's Range Filters (draft-23
+    /// §9.5); `RangeFilters::apply` gives the filters then in force, which
+    /// are within this side's `max_filter_ranges`.
+    pub fn range_filter_update(&self) -> &RangeFilterUpdate {
+        &self.range_filters
     }
 
     /// Whether the session's draft lets the update move the Start Location

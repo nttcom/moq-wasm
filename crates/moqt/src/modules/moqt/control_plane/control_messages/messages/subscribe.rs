@@ -1,3 +1,4 @@
+use crate::modules::moqt::control_plane::control_messages::messages::parameters::range_filter::RangeFilters;
 use crate::modules::moqt::control_plane::control_messages::messages::parameters::trace_context::TraceContext;
 use crate::modules::moqt::names::{FullTrackName, TrackName, TrackNamespace};
 use crate::modules::{
@@ -35,6 +36,8 @@ pub struct Subscribe {
     /// parameter and sends none.
     pub new_group_request: Option<u64>,
     pub trace_context: Option<TraceContext>,
+    /// draft-23 §3.3.2; other drafts have none.
+    pub range_filters: RangeFilters,
 }
 
 impl Subscribe {
@@ -72,6 +75,7 @@ impl Subscribe {
             rendezvous_timeout: None,
             new_group_request: None,
             trace_context,
+            range_filters: Default::default(),
         })
     }
 
@@ -142,6 +146,7 @@ mod tests {
                 rendezvous_timeout: None,
                 trace_context: None,
                 new_group_request: None,
+                range_filters: Default::default(),
             };
 
             let buf = subscribe.encode().unwrap();
@@ -181,6 +186,7 @@ mod tests {
                 rendezvous_timeout: None,
                 trace_context: None,
                 new_group_request: None,
+                range_filters: Default::default(),
             };
 
             let buf = subscribe.encode().unwrap();
@@ -221,6 +227,7 @@ mod tests {
                 rendezvous_timeout: None,
                 trace_context: None,
                 new_group_request: None,
+                range_filters: Default::default(),
             };
 
             let buf = subscribe.encode().unwrap();
@@ -263,6 +270,7 @@ mod tests {
                 rendezvous_timeout: None,
                 trace_context: None,
                 new_group_request: None,
+                range_filters: Default::default(),
             };
 
             assert_eq!(depacketized_subscribe, expected_subscribe);
@@ -304,6 +312,7 @@ mod tests {
                 rendezvous_timeout: None,
                 trace_context: None,
                 new_group_request: None,
+                range_filters: Default::default(),
             };
 
             assert_eq!(depacketized_subscribe, expected_subscribe);
@@ -353,6 +362,7 @@ mod tests {
                 rendezvous_timeout: None,
                 trace_context: None,
                 new_group_request: None,
+                range_filters: Default::default(),
             };
             assert_eq!(depacketized_subscribe, expected_subscribe);
         }
@@ -375,6 +385,7 @@ mod tests {
                 rendezvous_timeout: None,
                 trace_context: None,
                 new_group_request: None,
+                range_filters: Default::default(),
             };
 
             let buf = subscribe.encode().unwrap();
@@ -400,6 +411,7 @@ mod tests {
                 rendezvous_timeout: None,
                 trace_context: TraceContext::parse(TEST_TRACEPARENT.as_bytes()),
                 new_group_request: None,
+                range_filters: Default::default(),
             };
 
             // Act

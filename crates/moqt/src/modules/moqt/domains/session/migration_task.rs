@@ -1230,7 +1230,15 @@ mod model_based_tests;
 
 #[cfg(test)]
 mod tests {
+    #![allow(
+        clippy::single_range_in_vec_init,
+        reason = "a filter may hold one range"
+    )]
+
     use crate::TrackName;
+    use crate::modules::moqt::control_plane::control_messages::messages::parameters::range_filter::{
+        FilterTarget, RangeFilter, RangeFilterChange, RangeFilterUpdate, RangeFilters,
+    };
     use bytes::Bytes;
 
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -1257,7 +1265,8 @@ mod tests {
                 scripted_endpoint::ScriptedEndpoint, self_signed_server_config, send_payload,
                 send_without_waiting, sent_update, slow_udp_path, spawn_native_server,
                 spawn_native_server_handshake, spawn_native_server_handshake_offering,
-                spawn_server, subscribe_namespace_accepted, subscribed_track_reader, within,
+                spawn_server, spawn_server_advertising, subscribe_namespace_accepted,
+                subscribed_track_reader, within,
             },
         },
         namespace::{NamespaceInterest, PublishNamespaceHandler, SubscribeNamespaceHandler},
@@ -1580,11 +1589,51 @@ mod tests {
         assert_eq!(filter, Some(START_ON_B));
     }
 
+    #[tokio::test]
+    async fn go_away_carries_the_range_filters_in_force() {
+        // Arrange: the filters of the SUBSCRIBE, one of them replaced since
+        let objects = |range| RangeFilter::new(0, FilterTarget::ObjectId, vec![range]).unwrap();
+        let subgroups = RangeFilter::new(0, FilterTarget::SubgroupId, vec![0..=0]).unwrap();
+        let (port_a, accept_a) =
+            spawn_server_advertising("migration-filters-a", Version::Draft23, 8);
+        let (port_b, accept_b) =
+            spawn_server_advertising("migration-filters-b", Version::Draft23, 8);
+        let client = connect(port_a, Version::Draft23).await;
+        let server_a = accept_a.await.unwrap();
+        let option = SubscribeOption {
+            range_filters: RangeFilters::new(vec![subgroups.clone(), objects(0..=0)]).unwrap(),
+            ..SubscribeOption::default()
+        };
+        let (subscription, _, _) = subscribe_with(&client, &server_a, option).await;
+        let change = RangeFilterUpdate::new(vec![RangeFilterChange::Set(objects(1..=1))]).unwrap();
+        let subscriber = client.subscriber();
+        sent_update(
+            subscriber.update_range_filters(&subscription, change),
+            &server_a,
+        )
+        .await;
+
+        // Act
+        server_a
+            .go_away(format!("moqt://127.0.0.1:{port_b}"))
+            .await
+            .unwrap();
+        let server_b = accept_b.await.unwrap();
+        let SessionEvent::Subscribe(resubscribe) = next_event(&server_b).await else {
+            panic!("expected SUBSCRIBE");
+        };
+
+        // Assert
+        let expected = RangeFilters::new(vec![subgroups, objects(1..=1)]).unwrap();
+        assert_eq!(resubscribe.range_filters, expected);
+    }
+
     #[derive(Debug, Clone, Copy)]
     enum Update {
         Forward,
         Priority,
         EndBeforeGroup,
+        RangeFilters,
     }
 
     async fn send_update(
@@ -1596,6 +1645,13 @@ mod tests {
             Update::Forward => subscriber.update_forward(subscription, false).await,
             Update::Priority => subscriber.update_priority(subscription, 7).await,
             Update::EndBeforeGroup => subscriber.end_before_group(subscription, 9).await,
+            Update::RangeFilters => {
+                let objects = RangeFilter::new(0, FilterTarget::ObjectId, vec![0..=0]).unwrap();
+                let change = RangeFilterUpdate::new(vec![RangeFilterChange::Set(objects)]);
+                subscriber
+                    .update_range_filters(subscription, change.unwrap())
+                    .await
+            }
         }
     }
 
@@ -1604,8 +1660,10 @@ mod tests {
     async fn an_update_waiting_for_its_credit(update: Update) {
         // Arrange: the subscription's update credit is taken
         let name = format!("migration-credit-{update:?}");
-        let (port_a, accept_a) = spawn_server(&format!("{name}-a"), Version::Draft23);
-        let (port_b, accept_b) = spawn_server(&format!("{name}-b"), Version::Draft23);
+        let (port_a, accept_a) =
+            spawn_server_advertising(&format!("{name}-a"), Version::Draft23, 8);
+        let (port_b, accept_b) =
+            spawn_server_advertising(&format!("{name}-b"), Version::Draft23, 8);
         let client = connect(port_a, Version::Draft23).await;
         let server_a = accept_a.await.unwrap();
         let (subscription, _, _served) = subscribe(&client, &server_a).await;
@@ -1622,6 +1680,7 @@ mod tests {
             assert!(futures::poll!(&mut given_up).is_pending());
         }
         let recorded = subscription.last_update().lock().await.is_some();
+        let filters = subscription.last_update().range_filters().clone();
 
         // Act: the server moves the session while another one waits
         let waiting = send_update(&subscriber, &subscription, update);
@@ -1638,6 +1697,7 @@ mod tests {
                 resubscribe.forward,
                 resubscribe.subscriber_priority,
                 resubscribe.filter_type.update_end_group(),
+                resubscribe.range_filters.clone(),
             );
             resubscribe.ok(0, ContentExists::False).await.unwrap();
             assert!(within(client.moved_past(0)).await);
@@ -1656,10 +1716,16 @@ mod tests {
 
         // Assert
         assert!(!recorded, "{update:?}");
+        assert!(filters.is_empty(), "{update:?}");
         sent.unwrap();
         assert_eq!(
             resubscribed,
-            (true, SubscribeOption::default().subscriber_priority, 0),
+            (
+                true,
+                SubscribeOption::default().subscriber_priority,
+                0,
+                RangeFilters::default()
+            ),
             "{update:?}"
         );
     }
@@ -1677,6 +1743,11 @@ mod tests {
     #[tokio::test]
     async fn an_end_before_group_waiting_for_its_credit_changes_nothing_and_holds_no_move() {
         an_update_waiting_for_its_credit(Update::EndBeforeGroup).await;
+    }
+
+    #[tokio::test]
+    async fn a_filter_update_waiting_for_its_credit_changes_nothing_and_holds_no_move() {
+        an_update_waiting_for_its_credit(Update::RangeFilters).await;
     }
 
     #[tokio::test]
@@ -4210,6 +4281,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_filter_update_the_previous_server_takes_no_filters_of_succeeds() {
+        // Arrange: the previous server allows one filter range, the new one 8
+        let (client, _server_a, server_b, subscription, _kept) = moved_while_a_sends(
+            Version::Draft23,
+            spawn_server_advertising("migration-update-ranges-a", Version::Draft23, 1),
+            spawn_server_advertising("migration-update-ranges-b", Version::Draft23, 8),
+        )
+        .await;
+        let objects = RangeFilter::new(0, FilterTarget::ObjectId, vec![0..=0, 2..=2]).unwrap();
+        let change = RangeFilterUpdate::new(vec![RangeFilterChange::Set(objects)]).unwrap();
+
+        // Act
+        let subscriber = client.subscriber();
+        let updating = subscriber.update_range_filters(&subscription, change);
+        let answering = async {
+            let SessionEvent::SubscribeUpdate(handler) = next_event(&server_b).await else {
+                panic!("expected REQUEST_UPDATE on the new connection");
+            };
+            handler.ok(None);
+        };
+        let (updated, ()) = within(async { tokio::join!(updating, answering) }).await;
+
+        // Assert
+        updated.unwrap();
+    }
+
+    #[tokio::test]
     async fn an_update_cut_off_by_a_second_move_the_next_server_refuses_succeeds() {
         for version in answering_drafts() {
             // Arrange: A still sends a subgroup, so it outlives the first move,
@@ -4756,6 +4854,7 @@ mod tests {
                 authorization_tokens: vec![],
                 delivery_timeout: None,
                 new_group_request: None,
+                range_filters: Default::default(),
             },
             None,
         );

@@ -119,6 +119,7 @@ impl InterRelayConnectionManager {
                 follow_go_away: false,
                 versions: self.client_config.versions.clone(),
                 max_concurrent_bidi_streams: INTER_RELAY_MAX_CONCURRENT_BIDI_STREAMS,
+                max_filter_ranges: 0,
             })
         })?;
         let session = tokio::time::timeout(CONNECT_TIMEOUT, async {

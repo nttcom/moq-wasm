@@ -1,8 +1,11 @@
 use std::ops::RangeInclusive;
 
 use bytes::Bytes;
-use proptest::{collection::vec, option, prelude::*};
+use proptest::{collection::vec, option, prelude::*, sample::select};
 
+use crate::modules::moqt::control_plane::control_messages::messages::parameters::range_filter::{
+    FilterKind, FilterTarget, RangeFilter, RangeFilterChange, RangeFilterUpdate, RangeFilters,
+};
 use crate::modules::moqt::control_plane::{
     control_messages::{
         key_value_pair::{KeyValuePair, VariantType},
@@ -195,6 +198,7 @@ prop_compose! {
             rendezvous_timeout: None,
             new_group_request: None,
             trace_context,
+range_filters: Default::default(),
         }
     }
 }
@@ -220,6 +224,7 @@ prop_compose! {
             authorization_tokens,
             delivery_timeout,
             new_group_request: None,
+range_filters: Default::default(),
         }
     }
 }
@@ -307,6 +312,7 @@ prop_compose! {
             rendezvous_timeout,
             new_group_request,
             trace_context,
+range_filters: Default::default(),
         }
     }
 }
@@ -347,6 +353,7 @@ pub(crate) fn draft18_subscribe_update() -> impl Strategy<Value = SubscribeUpdat
                     authorization_tokens: authorization_tokens.clone(),
                     delivery_timeout,
                     new_group_request,
+                    range_filters: Default::default(),
                 })
             },
         )
@@ -481,6 +488,7 @@ prop_compose! {
             authorization_tokens,
             fill_timeout,
             trace_context,
+range_filters: Default::default(),
         }
     }
 }
@@ -664,6 +672,7 @@ prop_compose! {
             rendezvous_timeout,
             new_group_request,
             trace_context,
+range_filters: Default::default(),
         }
     }
 }
@@ -820,6 +829,103 @@ prop_compose! {
             authorization_tokens,
             fill_timeout,
             trace_context,
+range_filters: Default::default(),
         }
     }
+}
+
+pub(crate) const FILTER_KINDS: [FilterKind; 5] = [
+    FilterKind::SubgroupId,
+    FilterKind::ObjectId,
+    FilterKind::PublisherPriority,
+    FilterKind::ObjectProperty,
+    FilterKind::TrackProperty,
+];
+
+/// Small values so that ranges and objects meet, and the edges.
+pub(crate) fn number() -> impl Strategy<Value = u64> {
+    prop_oneof![
+        4 => 0u64..8,
+        1 => 253u64..258,
+        1 => select(vec![u64::MAX - 1, u64::MAX]),
+        1 => any::<u64>(),
+    ]
+}
+
+fn priority() -> impl Strategy<Value = u64> {
+    prop_oneof![0u64..8, 250u64..=255]
+}
+
+fn target() -> impl Strategy<Value = FilterTarget> {
+    let property_type = || select(vec![2u64, 0x0C, 0x4000]);
+    prop_oneof![
+        Just(FilterTarget::SubgroupId),
+        Just(FilterTarget::ObjectId),
+        Just(FilterTarget::PublisherPriority),
+        property_type().prop_map(FilterTarget::ObjectProperty),
+        property_type().prop_map(FilterTarget::TrackProperty),
+    ]
+}
+
+/// Sorted bounds paired up; a bound left over starts an open range.
+fn ranges(
+    bound: impl Strategy<Value = u64>,
+    open_end: u64,
+) -> impl Strategy<Value = Vec<RangeInclusive<u64>>> {
+    vec(bound, 1..6).prop_map(move |mut bounds| {
+        bounds.sort_unstable();
+        bounds
+            .chunks(2)
+            .map(|pair| pair[0]..=pair.get(1).copied().unwrap_or(open_end))
+            .collect()
+    })
+}
+
+pub(crate) fn range_filter() -> impl Strategy<Value = RangeFilter> {
+    (select(vec![0u8, 1, 2, 255]), target()).prop_flat_map(|(set_id, target)| {
+        let ranges = match target {
+            FilterTarget::PublisherPriority => ranges(priority(), 255).boxed(),
+            _ => ranges(number(), u64::MAX).boxed(),
+        };
+        ranges.prop_map(move |ranges| RangeFilter::new(set_id, target, ranges).unwrap())
+    })
+}
+
+/// Filters no two of which repeat a (SetID, target).
+pub(crate) fn range_filter_list() -> impl Strategy<Value = Vec<RangeFilter>> {
+    vec(range_filter(), 0..5).prop_map(|filters| {
+        let mut unique: Vec<RangeFilter> = Vec::new();
+        for filter in filters {
+            if !unique
+                .iter()
+                .any(|other| (other.set_id(), other.target()) == (filter.set_id(), filter.target()))
+            {
+                unique.push(filter);
+            }
+        }
+        unique
+    })
+}
+
+/// The filters SUBSCRIBE and FETCH take.
+pub(crate) fn object_range_filters() -> impl Strategy<Value = RangeFilters> {
+    range_filter_list().prop_map(|mut filters| {
+        filters.retain(|filter| filter.target().kind() != FilterKind::TrackProperty);
+        RangeFilters::new(filters).unwrap()
+    })
+}
+
+pub(crate) fn range_filter_update() -> impl Strategy<Value = RangeFilterUpdate> {
+    (
+        range_filter_list(),
+        vec(select(FILTER_KINDS.to_vec()), 0..3),
+    )
+        .prop_map(|(filters, removed)| {
+            let changes = removed
+                .into_iter()
+                .map(RangeFilterChange::Remove)
+                .chain(filters.into_iter().map(RangeFilterChange::Set))
+                .collect();
+            RangeFilterUpdate::new(changes).unwrap()
+        })
 }

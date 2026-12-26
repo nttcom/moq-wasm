@@ -112,6 +112,7 @@ impl ControlMessageForwarder {
             // The relay holds the downstream SUBSCRIBE itself (draft-18
             // §10.2.6), so its upstream one asks for no hold.
             rendezvous_timeout: None,
+            range_filters: Default::default(),
         };
         tracing::debug!("forwarding SUBSCRIBE");
         subscriber

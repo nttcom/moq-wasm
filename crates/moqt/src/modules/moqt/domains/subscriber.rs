@@ -96,6 +96,7 @@ impl Subscriber {
             rendezvous_timeout: None,
             new_group_request: None,
             trace_context: None,
+            range_filters: Default::default(),
         };
         let pending = connection
             .send_request(reservation, OutgoingRequest::TrackStatus(track_status))
@@ -173,13 +174,15 @@ impl Subscriber {
             .await
             .remove(&LogicalId::new(track_alias))
             .ok_or_else(|| anyhow::anyhow!("No receiver for track_alias: {}", track_alias))?;
-        Ok(DataReceiver::new(
+        let mut receiver = DataReceiver::new(
             track_alias,
             channel.receiver,
             channel.version,
             self.session
                 .object_ledger(subscription.track_namespace(), subscription.track_name()),
-        ))
+        );
+        receiver.filtered_by(subscription.last_update().clone());
+        Ok(receiver)
     }
 }
 

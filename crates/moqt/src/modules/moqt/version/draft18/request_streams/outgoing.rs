@@ -6,12 +6,13 @@ use tracing::Instrument;
 
 use super::{
     super::{RequestTerms, Revision, codec::CloseCode},
-    CloseUpdates, accept_request_error, accept_request_go_away, accept_request_id,
-    accept_request_ok, accept_update_parameters, close_on_bad_message, close_on_violation, emit,
-    receive_unless_cancelled, refuse_update, refused_track, room_for_event,
+    CloseUpdates, TOO_MANY_FILTER_RANGES, accept_request_error, accept_request_go_away,
+    accept_request_id, accept_request_ok, accept_update_parameters, close_on_bad_message,
+    close_on_violation, emit, receive_unless_cancelled, refuse_update, refused_track,
+    room_for_event,
     updates::{
-        DueUpdate, UpdateAnswers, apply_update, due_refusal, emit_update, send_update_answer,
-        subscription_answer, update_baseline,
+        DueUpdate, UpdateAnswers, apply_range_filters, apply_update, due_refusal, emit_update,
+        send_update_answer, subscription_answer, update_baseline,
     },
 };
 use crate::modules::moqt::names::TrackNamespace;
@@ -22,7 +23,8 @@ use crate::{
         moqt::{
             control_plane::{
                 control_messages::messages::{
-                    parameters::group_order::GroupOrder, publish_namespace::PublishNamespace,
+                    parameters::{group_order::GroupOrder, range_filter::RangeFilters},
+                    publish_namespace::PublishNamespace,
                     publish_namespace_done::PublishNamespaceDone,
                 },
                 enums::{RequestId, ResponseMessage},
@@ -59,7 +61,7 @@ enum PeerEnd {
 
 enum FirstMessage {
     Cancelled,
-    Received(Message),
+    Received(Box<Message>),
     Finished,
     Reset(u64),
     Closed,
@@ -99,7 +101,7 @@ impl FirstMessage {
     fn of(received: Option<Result<Option<Message>, StreamReceiveError>>) -> Self {
         match received {
             None => Self::Cancelled,
-            Some(Ok(Some(message))) => Self::Received(message),
+            Some(Ok(Some(message))) => Self::Received(Box::new(message)),
             Some(Ok(None)) => Self::Finished,
             Some(Err(StreamReceiveError::Closed(ReadError::Reset(code)))) => Self::Reset(code),
             Some(Err(StreamReceiveError::Closed(_))) => Self::Closed,
@@ -208,7 +210,7 @@ impl OutgoingRequestTask {
         let revision = context.revision();
         let (message, reset) = match first {
             FirstMessage::Cancelled => return,
-            FirstMessage::Received(message) => (message, false),
+            FirstMessage::Received(message) => (*message, false),
             FirstMessage::Reset(code) => {
                 (Message::RequestError(reset_rejection(revision, code)), true)
             }
@@ -292,6 +294,7 @@ impl OutgoingRequestTask {
             return;
         }
         drop(context);
+        let mut range_filters = RangeFilters::default();
         if subscribed {
             let _ = released.await;
         }
@@ -383,8 +386,23 @@ impl OutgoingRequestTask {
                     if !accept_update_parameters(&context, &kind, true, &update.parameter_types) {
                         return;
                     }
-                    let (applied, filter) =
+                    if !apply_range_filters(
+                        &mut range_filters,
+                        &update.range_filters,
+                        context.channel().max_filter_ranges(),
+                    ) {
+                        update_answers.push(due_refusal(
+                            RequestErrorCode::InvalidFilter,
+                            TOO_MANY_FILTER_RANGES,
+                        ));
+                        reading = false;
+                        watching_stop = true;
+                        update_waiters.close();
+                        continue;
+                    }
+                    let (mut applied, filter) =
                         apply_update(baseline, update.request_id, update.parameters);
+                    applied.range_filters = update.range_filters;
                     update_answers.push(Box::pin(
                         subscription_answer(emit_update(&context, applied, filter))
                             .map(DueUpdate::Subscription),
