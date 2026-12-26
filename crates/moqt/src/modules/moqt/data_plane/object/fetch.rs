@@ -127,9 +127,10 @@ impl FetchObjectField {
         let subgroup_id = cursor.try_get_varint()?;
         let object_id = cursor.try_get_varint()?;
         let publisher_priority = cursor.try_get_u8()?;
-        let extension_headers = ExtensionHeaders::decode(&mut cursor)?;
+        let extensions_start = cursor.position() as usize;
+        ExtensionHeaders::skip(&mut cursor)?;
         let payload_length = declared_length(cursor.try_get_varint()?)?;
-        let fetch_object = if payload_length == 0 {
+        let status = if payload_length == 0 {
             let status_value = cursor.try_get_varint()?;
             let status = u8::try_from(status_value)
                 .ok()
@@ -137,16 +138,24 @@ impl FetchObjectField {
                 .ok_or_else(|| {
                     DecodeError::Fatal(format!("Invalid Object Status: {status_value:#x}"))
                 })?;
-            let _ = buf.split_to(cursor.position() as usize);
-            FetchObject::Status(status)
+            Some(status)
         } else {
             if cursor.remaining() < payload_length {
                 return Err(DecodeError::NeedMoreData);
             }
-            let _ = buf.split_to(cursor.position() as usize);
-            let payload = Bytes::copy_from_slice(&buf[..payload_length]);
-            buf.advance(payload_length);
-            FetchObject::Payload(payload)
+            None
+        };
+        let header_length = cursor.position() as usize;
+        // Parsed once the object is whole: each partial read starts over.
+        let extension_headers = ExtensionHeaders::decode(&mut &buf[extensions_start..])?;
+        let _ = buf.split_to(header_length);
+        let fetch_object = match status {
+            Some(status) => FetchObject::Status(status),
+            None => {
+                let payload = Bytes::copy_from_slice(&buf[..payload_length]);
+                buf.advance(payload_length);
+                FetchObject::Payload(payload)
+            }
         };
         Ok(Self {
             group_id,
@@ -266,6 +275,24 @@ mod tests {
 
             // Assert
             assert_eq!(result, Err(DecodeError::NeedMoreData));
+        }
+
+        #[test]
+        fn depacketize_parses_extension_headers_only_once_the_object_is_complete() {
+            // Arrange: a block holding only the type of an odd pair, and 1 of 2 payload bytes
+            let mut buf = BytesMut::from(&[1u8, 2, 3, 128, 1, 0x01, 2, b'a'][..]);
+
+            // Act
+            let incomplete = FetchObjectField::decode(&mut buf);
+            buf.extend_from_slice(b"b");
+            let complete = FetchObjectField::decode(&mut buf);
+
+            // Assert
+            assert_eq!(incomplete, Err(DecodeError::NeedMoreData));
+            assert!(
+                matches!(complete, Err(DecodeError::Fatal(_))),
+                "{complete:?}"
+            );
         }
 
         #[test]

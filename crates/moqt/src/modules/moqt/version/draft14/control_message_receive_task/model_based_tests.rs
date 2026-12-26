@@ -1,6 +1,6 @@
 use std::{
     fmt,
-    sync::{Arc, Mutex, atomic::Ordering},
+    sync::{Arc, Mutex},
     task::{Context, Poll},
 };
 
@@ -13,13 +13,15 @@ use tracing::Span;
 
 use super::ControlMessageReceiveTask;
 use crate::{
-    SessionEvent, TerminationErrorCode,
+    RequestErrorCode, SessionEvent, TerminationErrorCode,
     modules::{
         moqt::{
             control_plane::{
                 control_messages::{
                     control_message_type::ControlMessageType,
-                    messages::{go_away::GoAway, subscribe::Subscribe},
+                    messages::{
+                        go_away::GoAway, subscribe::Subscribe, subscribe_update::SubscribeUpdate,
+                    },
                 },
                 enums::RequestId,
                 handler::track_status_handler::TrackStatusHandler,
@@ -33,7 +35,7 @@ use crate::{
             version::{
                 self, Version,
                 draft14::{
-                    ControlChannel, REQUEST_ID_WINDOW,
+                    ControlChannel, PeerRequests, REQUEST_ID_WINDOW,
                     control_message_decoder::{BiStreamReceiver, ControlMessageDecoder},
                     received_message::ReceivedMessage,
                 },
@@ -50,12 +52,13 @@ use crate::{
             transport_send_stream::{TransportSendError, TransportSendStream},
         },
     },
-    object::GroupOrder,
+    object::{GroupOrder, Location},
     subscribe::FilterType,
 };
 
 /// The constants of `draft14_inbound_request_id_current`.
 const WINDOW: u64 = 8;
+const ALLOWED: u64 = 5;
 
 #[derive(Clone, Default)]
 struct RecordingSendStream {
@@ -110,7 +113,11 @@ struct Driver {
 }
 
 impl Driver {
-    async fn new(is_server: bool, first_request_id: RequestId, window: Option<u64>) -> Self {
+    async fn new(
+        is_server: bool,
+        first_request_id: RequestId,
+        peer_requests: Option<PeerRequests>,
+    ) -> Self {
         let (client, server) = in_memory_transports(Version::Draft14, |source| source).await;
         let sent = Arc::new(Mutex::new(Vec::new()));
         let send_stream = RecordingSendStream { sent: sent.clone() };
@@ -121,12 +128,10 @@ impl Driver {
             first_request_id,
             REQUEST_ID_WINDOW,
             false,
+            REQUEST_ID_WINDOW,
         );
-        if let Some(window) = window {
-            channel.request_id_limit.store(window, Ordering::Relaxed);
-            channel
-                .test_request_id_window
-                .store(window, Ordering::Relaxed);
+        if let Some(peer_requests) = peer_requests {
+            *channel.peer_requests() = peer_requests;
         }
         let (to_receive_task, from_peer) = tokio::sync::mpsc::unbounded_channel();
         let receive_stream = BiStreamReceiver::new(
@@ -212,6 +217,23 @@ fn track_status(request_id: RequestId) -> Subscribe {
     }
 }
 
+fn subscribe_update(request_id: RequestId) -> SubscribeUpdate {
+    SubscribeUpdate {
+        request_id,
+        subscription_request_id: 0,
+        start_location: Location {
+            group_id: 0,
+            object_id: 0,
+        },
+        end_group: 0,
+        subscriber_priority: 128,
+        forward: false,
+        authorization_tokens: vec![],
+        delivery_timeout: None,
+        new_group_request: None,
+    }
+}
+
 mod inbound_request_id {
     use super::*;
 
@@ -227,6 +249,8 @@ mod inbound_request_id {
     struct Observed {
         next: i64,
         limit: i64,
+        open: Vec<i64>,
+        refused: Vec<i64>,
         closed: bool,
         violation: Violation,
         raised_sent: Vec<i64>,
@@ -236,8 +260,12 @@ mod inbound_request_id {
     struct ModelState {
         action: String,
         id: Option<i64>,
+        opens: Option<bool>,
+        ending: Option<i64>,
         next: i64,
         limit: i64,
+        open: Vec<i64>,
+        refused: Vec<i64>,
         closed: bool,
         violation: Violation,
         raised_sent: Vec<i64>,
@@ -272,8 +300,12 @@ mod inbound_request_id {
         ModelState {
             action: action(state).to_owned(),
             id: nondet(state, "id").map(int),
+            opens: nondet(state, "opens").map(boolean),
+            ending: nondet(state, "ending").map(int),
             next: int(&s["next"]),
             limit: int(&s["limit"]),
+            open: sorted(list_of_ints(&s["open"]["#set"])),
+            refused: list_of_ints(&s["refused"]),
             closed: boolean(&s["closed"]),
             violation: violation_of(&s["violation"]),
             raised_sent: list_of_ints(&s["raisedSent"]),
@@ -281,28 +313,37 @@ mod inbound_request_id {
         }
     }
 
+    fn sorted(mut ids: Vec<i64>) -> Vec<i64> {
+        ids.sort_unstable();
+        ids
+    }
+
     struct Replay {
         driver: Driver,
         accepted: Vec<(i64, i64)>,
-        /// Keep the delivered handlers alive so their drop does not send a
-        /// TRACK_STATUS_ERROR through the recording stream.
+        refused: Vec<i64>,
+        /// Keep the delivered handlers alive, so a request ends only when the
+        /// model ends it.
         handlers: Vec<TrackStatusHandler>,
     }
 
     impl Replay {
         async fn new() -> Self {
             // The server side receives the client's requests, whose first ID is 0.
+            let driver = Driver::new(true, 1, Some(PeerRequests::new(0, WINDOW, ALLOWED))).await;
+            *driver.channel().max_request_id_sent.lock().await = WINDOW;
             Self {
-                driver: Driver::new(true, 1, Some(WINDOW)).await,
+                driver,
                 accepted: Vec::new(),
+                refused: Vec::new(),
                 handlers: Vec::new(),
             }
         }
 
         fn observe(&self) -> Observed {
             let channel = self.driver.channel();
-            let next = i64::try_from(channel.next_peer_request_id.load(Ordering::Relaxed)).unwrap();
-            let limit = i64::try_from(channel.request_id_limit.load(Ordering::Relaxed)).unwrap();
+            let next = i64::try_from(channel.peer_requests().next).unwrap();
+            let limit = i64::try_from(channel.peer_requests().limit()).unwrap();
             let (closed, violation) = match self.driver.close() {
                 None => (false, Violation::None),
                 Some((code, reason)) => {
@@ -340,18 +381,29 @@ mod inbound_request_id {
                 .driver
                 .sent_messages()
                 .into_iter()
-                .map(
-                    |mut frame| match ControlMessageDecoder.decode(&mut frame).unwrap().unwrap() {
+                .filter_map(|mut frame| {
+                    match ControlMessageDecoder.decode(&mut frame).unwrap().unwrap() {
                         ReceivedMessage::MaxRequestId(max_request_id) => {
-                            i64::try_from(max_request_id.request_id).unwrap()
+                            Some(i64::try_from(max_request_id.request_id).unwrap())
                         }
+                        ReceivedMessage::TrackStatusError(_) => None,
                         other => panic!("unexpected control message sent: {other:?}"),
-                    },
-                )
+                    }
+                })
                 .collect();
+            let open = sorted(
+                channel
+                    .peer_requests()
+                    .open()
+                    .keys()
+                    .map(|id| i64::try_from(*id).unwrap())
+                    .collect(),
+            );
             Observed {
                 next,
                 limit,
+                open,
+                refused: self.refused.clone(),
                 closed,
                 violation,
                 raised_sent,
@@ -360,16 +412,34 @@ mod inbound_request_id {
         }
 
         async fn step(&mut self, after: &ModelState) {
-            let id = after.id.expect("each step receives a request id");
-            let limit_before = self
-                .driver
-                .channel()
-                .request_id_limit
-                .load(Ordering::Relaxed) as i64;
-            let message = encode(
-                ControlMessageType::TrackStatus,
-                track_status(id as RequestId).encode().unwrap(),
-            );
+            let Some(id) = after.id else {
+                let ending = after.ending.expect("a step receives or ends a request");
+                let handler = self
+                    .handlers
+                    .iter()
+                    .find(|handler| handler.request_id() as i64 == ending)
+                    .expect("the model ends an open request");
+                handler
+                    .error(RequestErrorCode::InternalError, "ended".to_string())
+                    .await
+                    .unwrap();
+                settle().await;
+                return;
+            };
+            let limit_before = self.driver.channel().peer_requests().limit() as i64;
+            let opens = after.opens.expect("a receive picks what it opens");
+            let message = if opens {
+                encode(
+                    ControlMessageType::TrackStatus,
+                    track_status(id as RequestId).encode().unwrap(),
+                )
+            } else {
+                encode(
+                    ControlMessageType::SubscribeUpdate,
+                    subscribe_update(id as RequestId).encode().unwrap(),
+                )
+            };
+            let accepted_before = self.accepted.len();
             self.driver.send(message);
             settle().await;
             for event in self.driver.drain_events() {
@@ -379,9 +449,17 @@ mod inbound_request_id {
                         self.accepted
                             .push((handler.request_id() as i64, limit_before));
                     }
+                    SessionEvent::SubscribeUpdate(_) => {
+                        self.accepted.push((id, limit_before));
+                    }
                     SessionEvent::ProtocolViolation() => {}
                     other => panic!("unexpected session event: {other:?}"),
                 }
+            }
+            // A refused request reaches no handler.
+            if self.driver.close().is_none() && self.accepted.len() == accepted_before {
+                self.accepted.push((id, limit_before));
+                self.refused.push(id);
             }
         }
     }
@@ -391,6 +469,8 @@ mod inbound_request_id {
             Observed {
                 next: self.next,
                 limit: self.limit,
+                open: self.open.clone(),
+                refused: self.refused.clone(),
                 closed: self.closed,
                 violation: self.violation,
                 raised_sent: self.raised_sent.clone(),
@@ -412,15 +492,21 @@ mod inbound_request_id {
             let [before, after] = pair else {
                 unreachable!("windows of two states")
             };
-            assert_eq!(after.action, "step");
+            let expected = if after.ending.is_some() {
+                "end"
+            } else {
+                "receive"
+            };
+            assert_eq!(after.action, expected);
             replay.step(after).await;
             assert_eq!(
                 replay.observe(),
                 after.observed(),
-                "{} step {}: receive {:?} (after {:?})",
+                "{} step {}: receive {:?} end {:?} (after {:?})",
                 trace.path.display(),
                 index + 1,
                 after.id,
+                after.ending,
                 before.action
             );
         }
