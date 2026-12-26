@@ -4,13 +4,13 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use broadcast::Broadcast;
 use moqt::{
     TrackName, TrackNamespace,
     client::{self, GroupStartOptions, PublishRequest, TrackWatch, WatchEvent},
     namespace::NamespaceEvent,
-    publish::GroupBoundary,
+    publish::{GroupBoundary, OutgoingObject},
 };
 use tokio::{
     sync::{mpsc, oneshot},
@@ -21,11 +21,12 @@ use tokio::{
 use super::{
     Command,
     driver_track_task::{DriverRecord, DriverTrack, DriverTrackTask},
+    record_task::RecordTask,
 };
 use crate::{
     arbiter::{Arbiter, ArbiterConfig, Output, is_candidate},
     record::{ControlReason, Episode},
-    tracks::{TrackKind, now_ms, write_record},
+    tracks::{TrackKind, now_ms, record_object},
 };
 
 const MAX_TICK_PERIOD_MS: u64 = 50;
@@ -38,7 +39,9 @@ pub(super) enum Request {
     },
     EndEpisode {
         success: bool,
-        reply_sender: oneshot::Sender<Result<()>>,
+        /// Answered with the receiver of the `end` record's write, so that the
+        /// loop does not wait for it.
+        reply_sender: oneshot::Sender<Result<oneshot::Receiver<Result<()>>>>,
     },
 }
 
@@ -63,6 +66,7 @@ impl Drop for RobotTask {
 pub(super) struct RobotLoop {
     session: Arc<client::Session>,
     broadcast: Broadcast,
+    record_task: RecordTask,
     room: Vec<String>,
     config: ArbiterConfig,
     watch: TrackWatch,
@@ -90,6 +94,7 @@ impl RobotLoop {
         let (record_sender, record_receiver) = mpsc::unbounded_channel();
         Self {
             session,
+            record_task: RecordTask::run(broadcast.clone()),
             broadcast,
             room,
             config,
@@ -106,6 +111,11 @@ impl RobotLoop {
         }
     }
 
+    pub(super) fn state_sender(&self) -> mpsc::Sender<OutgoingObject> {
+        self.record_task.state_sender()
+    }
+
+    /// No handler awaits, so nothing the relay does can delay the next tick.
     async fn run(mut self) {
         let mut ticks = tokio::time::interval(tick_period(self.config));
         ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -116,26 +126,26 @@ impl RobotLoop {
             tokio::select! {
                 _ = &mut closed => break,
                 event = self.watch.next() => match event {
-                    Some(WatchEvent::Namespace(event)) => self.namespace(event).await,
-                    Some(WatchEvent::Track(request)) => self.track(request).await,
+                    Some(WatchEvent::Namespace(event)) => self.namespace(event),
+                    Some(WatchEvent::Track(request)) => self.track(request),
                     None => break,
                 },
-                Some(record) = self.record_receiver.recv() => self.record(record).await,
-                Some(request) = self.request_receiver.recv() => self.request(request).await,
+                Some(record) = self.record_receiver.recv() => self.record(record),
+                Some(request) = self.request_receiver.recv() => self.request(request),
                 _ = ticks.tick() => {
                     let outputs = self.arbiter.tick(now_ms());
-                    self.act(outputs).await;
+                    self.act(outputs);
                 }
             }
         }
         self.driver_tracks.clear();
         self.candidates.clear();
         let outputs = self.arbiter.session_lost(now_ms());
-        self.act(outputs).await;
+        self.act(outputs);
         self.episode = None;
     }
 
-    async fn namespace(&mut self, event: NamespaceEvent) {
+    fn namespace(&mut self, event: NamespaceEvent) {
         let Some(sender) = relative_to(&self.room, &event.namespace) else {
             return;
         };
@@ -150,17 +160,15 @@ impl RobotLoop {
             tracing::debug!(track_namespace = %event.namespace, "driver candidate left");
             self.driver_tracks.remove(&sender);
             let outputs = self.arbiter.left(now_ms(), &sender);
-            self.act(outputs).await;
+            self.act(outputs);
         }
     }
 
-    async fn track(&mut self, request: PublishRequest) {
+    fn track(&mut self, request: PublishRequest) {
         let namespace = request.namespace().clone();
         let sender = relative_to(&self.room, &namespace).filter(|sender| is_candidate(sender));
         let Some(sender) = sender.filter(|_| request.track() == TrackKind::Action.name()) else {
-            if let Err(error) = request.reject().await {
-                tracing::debug!(%error, track_namespace = %namespace, "PUBLISH not rejected");
-            }
+            reject(request);
             return;
         };
         let decryption = match self
@@ -170,9 +178,7 @@ impl RobotLoop {
             Ok(decryption) => decryption,
             Err(error) => {
                 tracing::warn!(%error, track_namespace = %namespace, track_name = TrackKind::Action.name(), "driver track not decrypted");
-                if let Err(error) = request.reject().await {
-                    tracing::debug!(%error, track_namespace = %namespace, "PUBLISH not rejected");
-                }
+                reject(request);
                 return;
             }
         };
@@ -181,16 +187,9 @@ impl RobotLoop {
             delivery_timeout: Some(Duration::from_millis(self.config.max_action_age_ms)),
             ..GroupStartOptions::default()
         };
-        let subscription = match request.accept_current_group(options).await {
-            Ok(subscription) => subscription,
-            Err(error) => {
-                tracing::warn!(%error, track_namespace = %namespace, track_name = TrackKind::Action.name(), "driver track not accepted");
-                return;
-            }
-        };
-        tracing::debug!(track_namespace = %namespace, track_name = TrackKind::Action.name(), "driver track read");
         let task = DriverTrackTask::run(DriverTrack {
-            subscription,
+            request,
+            options,
             namespace,
             sender: sender.clone(),
             decryption,
@@ -199,7 +198,7 @@ impl RobotLoop {
         self.driver_tracks.insert(sender, task);
     }
 
-    async fn record(&mut self, record: DriverRecord) {
+    fn record(&mut self, record: DriverRecord) {
         let outputs = self
             .arbiter
             .action(now_ms(), &record.sender, &record.action);
@@ -211,68 +210,61 @@ impl RobotLoop {
                 "action dropped"
             );
         }
-        self.act(outputs).await;
+        self.act(outputs);
     }
 
-    async fn request(&mut self, request: Request) {
+    fn request(&mut self, request: Request) {
         match request {
             Request::StartEpisode {
                 task,
                 policy_enabled,
                 reply_sender,
             } => {
-                let started = self.start_episode(task, policy_enabled).await;
+                let started = self.start_episode(task, policy_enabled);
                 let _ = reply_sender.send(started);
             }
             Request::EndEpisode {
                 success,
                 reply_sender,
             } => {
-                let ended = self.end_episode(success).await;
+                let ended = self.end_episode(success);
                 let _ = reply_sender.send(ended);
             }
         }
     }
 
-    async fn start_episode(&mut self, task: String, policy_enabled: bool) -> Result<u64> {
+    fn start_episode(&mut self, task: String, policy_enabled: bool) -> Result<u64> {
         if let Some(open) = self.episode {
             bail!("episode {open} is open");
         }
         let id = self.next_episode_id;
-        write_record(
-            &self.broadcast,
-            TrackKind::Episode,
-            GroupBoundary::Next,
-            Episode::Start { id, task },
-        )
-        .await?;
+        self.record_task.episode(
+            id,
+            record_object(GroupBoundary::Next, Episode::Start { id, task })?,
+        )?;
         self.next_episode_id += 1;
         self.episode = Some(id);
         tracing::info!(track_namespace = %self.track_namespace(), episode_id = id, "episode started");
         let outputs = self.arbiter.start_episode(now_ms(), policy_enabled);
-        self.act(outputs).await;
+        self.act(outputs);
         Ok(id)
     }
 
-    async fn end_episode(&mut self, success: bool) -> Result<()> {
+    fn end_episode(&mut self, success: bool) -> Result<oneshot::Receiver<Result<()>>> {
         let Some(id) = self.episode else {
             bail!("no episode is open");
         };
-        write_record(
-            &self.broadcast,
-            TrackKind::Episode,
-            GroupBoundary::Within,
-            Episode::End { id, success },
-        )
-        .await?;
+        let end = record_object(GroupBoundary::Within, Episode::End { id, success })?;
+        // The episode ends even if its record is dropped: the policy must stop.
+        let queued = self.record_task.episode(id, end);
         tracing::info!(track_namespace = %self.track_namespace(), episode_id = id, "episode ended");
         let outputs = self.arbiter.end_episode(now_ms());
         self.episode = None;
-        self.act(outputs).await;
-        Ok(())
+        self.act(outputs);
+        queued.with_context(|| format!("episode {id} ended without its end record"))
     }
 
-    async fn act(&mut self, outputs: Vec<Output>) {
+    fn act(&mut self, outputs: Vec<Output>) {
         let has_hold = outputs
             .iter()
             .any(|output| matches!(output, Output::Hold(_)));
@@ -321,15 +313,11 @@ impl RobotLoop {
                             );
                         }
                     }
-                    if let Err(error) = write_record(
-                        &self.broadcast,
-                        TrackKind::Control,
-                        GroupBoundary::Next,
-                        control,
-                    )
-                    .await
-                    {
-                        tracing::warn!(%error, track_namespace = %self.track_namespace(), "control record not sent");
+                    match record_object(GroupBoundary::Next, control) {
+                        Ok(object) => self.record_task.control(object),
+                        Err(error) => {
+                            tracing::warn!(%error, track_namespace = %self.track_namespace(), "control record not sent");
+                        }
                     }
                 }
             }
@@ -339,6 +327,16 @@ impl RobotLoop {
     fn track_namespace(&self) -> TrackNamespace {
         TrackNamespace::from(self.broadcast.namespace())
     }
+}
+
+/// Answered on its own task: the answer waits on the relay.
+fn reject(request: PublishRequest) {
+    tokio::spawn(async move {
+        let namespace = request.namespace().clone();
+        if let Err(error) = request.reject().await {
+            tracing::debug!(%error, track_namespace = %namespace, "PUBLISH not rejected");
+        }
+    });
 }
 
 fn relative_to(room: &[String], namespace: &TrackNamespace) -> Option<String> {

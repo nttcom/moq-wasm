@@ -1,4 +1,5 @@
 mod driver_track_task;
+mod record_task;
 mod robot_task;
 #[cfg(test)]
 mod test_support;
@@ -10,14 +11,17 @@ use std::sync::{
 
 use anyhow::{Context, Result, ensure};
 use broadcast::Broadcast;
-use moqt::{client, publish::GroupBoundary};
+use moqt::{
+    TrackNamespace, client,
+    publish::{GroupBoundary, OutgoingObject},
+};
 use serde_json::{Map, Value};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::{
     arbiter::{ArbiterConfig, HoldReason},
     record::State,
-    tracks::{RETENTION, TrackKind, write_record},
+    tracks::{RETENTION, TrackKind, record_object},
 };
 use robot_task::{Request, RobotLoop, RobotTask};
 
@@ -47,6 +51,7 @@ pub enum Command {
 pub struct Robot {
     broadcast: Broadcast,
     state_seq: AtomicU64,
+    state_sender: mpsc::Sender<OutgoingObject>,
     request_sender: mpsc::UnboundedSender<Request>,
     command_receiver: mpsc::UnboundedReceiver<Command>,
     _task: RobotTask,
@@ -86,7 +91,7 @@ impl Robot {
         let watch = session.watch_tracks(&room).await?;
         let (request_sender, request_receiver) = mpsc::unbounded_channel();
         let (command_sender, command_receiver) = mpsc::unbounded_channel();
-        let task = RobotTask::run(RobotLoop::new(
+        let robot_loop = RobotLoop::new(
             session,
             broadcast.clone(),
             room,
@@ -94,35 +99,47 @@ impl Robot {
             watch,
             request_receiver,
             command_sender,
-        ));
+        );
+        let state_sender = robot_loop.state_sender();
         Ok(Self {
             broadcast: broadcast.clone(),
             state_seq: AtomicU64::new(0),
+            state_sender,
             request_sender,
             command_receiver,
-            _task: task,
+            _task: RobotTask::run(robot_loop),
         })
     }
 
     /// Publishes a `state` record of `fields`, with the next `seq` and `T`
     /// now, as a group of its own. `fields` must not hold `seq`. Fails when
     /// the relay session has ended.
+    ///
+    /// It never waits on the relay, so the loop that calls it still reads
+    /// `next_command`: while too many records wait for the relay, a new one is
+    /// dropped, which leaves a gap in `seq`.
     pub async fn publish_state(&self, fields: Map<String, Value>) -> Result<()> {
         ensure!(!fields.contains_key("seq"), "state fields hold seq");
+        ensure!(
+            !self.request_sender.is_closed(),
+            "the robot's relay session has ended"
+        );
         let seq = self.state_seq.fetch_add(1, Ordering::Relaxed);
-        write_record(
-            &self.broadcast,
-            TrackKind::State,
-            GroupBoundary::Next,
-            State { seq, fields },
-        )
-        .await
+        let object = record_object(GroupBoundary::Next, State { seq, fields })?;
+        if self.state_sender.try_send(object).is_err() {
+            tracing::debug!(track_namespace = %TrackNamespace::from(self.broadcast.namespace()), "state record dropped: too many wait for the relay");
+        }
+        Ok(())
     }
 
     /// Opens an episode with `task` as its instruction and returns its id:
     /// a new `episode` group starts with the record, and with
-    /// `policy_enabled` the policy drives whenever no operator does. Fails
-    /// while an episode is open and once the relay session has ended.
+    /// `policy_enabled` the policy drives whenever no operator does.
+    ///
+    /// `Ok` means the record is queued, not that the relay has it: a send that
+    /// fails later is only logged. Fails, opening no episode, while one is
+    /// open, once the relay session has ended, and when too many episode
+    /// records wait for the relay.
     pub async fn start_episode(&self, task: String, policy_enabled: bool) -> Result<u64> {
         self.request(|reply_sender| Request::StartEpisode {
             task,
@@ -132,14 +149,27 @@ impl Robot {
         .await
     }
 
-    /// Ends the open episode with an `end` record in its group. Fails when
-    /// no episode is open and once the relay session has ended.
+    /// Ends the open episode with an `end` record in its group, and waits
+    /// until that record is written.
+    ///
+    /// The wait is on the relay: a caller that also reads `next_command` reads
+    /// none during it, though the robot's loop keeps queuing them. The episode
+    /// ends before the write, so it has ended even when this fails or is
+    /// dropped. `Ok` does not mean the relay has the record: `Session::close`
+    /// discards what is not yet acknowledged of a group still open.
+    ///
+    /// Fails when no episode is open, once the relay session has ended, when
+    /// too many episode records wait for the relay, and when the write fails.
     pub async fn end_episode(&self, success: bool) -> Result<()> {
-        self.request(|reply_sender| Request::EndEpisode {
-            success,
-            reply_sender,
-        })
-        .await
+        let written = self
+            .request(|reply_sender| Request::EndEpisode {
+                success,
+                reply_sender,
+            })
+            .await?;
+        written
+            .await
+            .context("the robot's relay session has ended")?
     }
 
     /// The next command, in order; `None` once the relay session has ended
@@ -164,19 +194,25 @@ impl Robot {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
+    use std::{
+        future::ready,
+        pin::pin,
+        time::{Duration, Instant},
+    };
 
     use serde_json::json;
 
     use super::*;
     use crate::record::{Control, ControlReason, Episode, decode_object};
     use test_support::{
-        KeyedTestDriver, TestDriver, TestRobot, TestRoom, next_record, test_keys, within,
+        KeyedTestDriver, TestDriver, TestRobot, TestRoom, exhaust_stream_credit, next_record,
+        test_keys, within,
     };
 
     const ROOM: &str = "anon/lab";
     const ALICE: &str = "anon/lab/operators/alice";
     const BOB: &str = "anon/lab/operators/bob";
+    const POLICY: &str = "anon/lab/bots/policy";
 
     const NEVER_STALE: ArbiterConfig = ArbiterConfig {
         max_action_age_ms: 300,
@@ -464,5 +500,131 @@ mod tests {
             Command::Hold(HoldReason::Session)
         );
         assert_eq!(within(robot.robot.next_command()).await, None);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_robot_holds_while_the_relay_grants_no_stream_for_its_records() {
+        // Arrange: the policy drives, then the relay's stream credit runs out
+        let config = ArbiterConfig {
+            max_action_age_ms: 300,
+            hold_timeout_ms: 2_000,
+        };
+        let mut room = TestRoom::spawn("no-credit", ROOM).await;
+        let mut robot = TestRobot::run(&mut room, config).await;
+        let mut policy = TestDriver::join(&room, POLICY).await;
+        let mut alice = TestDriver::join(&room, ALICE).await;
+        let _control = room.robot_track(TrackKind::Control).await;
+        let _state = room.robot_track(TrackKind::State).await;
+        robot
+            .robot
+            .start_episode("put the cup on the tray".to_string(), true)
+            .await
+            .unwrap();
+        drive_until_applied(&mut robot, &mut policy).await;
+        exhaust_stream_credit(&robot.robot).await;
+
+        // Act: the operator takes over and sends nothing more
+        alice.send_fresh_action(vec![1.0]).await;
+
+        // Assert
+        loop {
+            let command = robot.next_command().await;
+            if matches!(&command, Command::Apply { driver, .. } if driver == "operators/alice") {
+                break;
+            }
+        }
+        assert_eq!(robot.next_command().await, Command::Hold(HoldReason::Stale));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn publishing_state_never_waits_for_the_relay() {
+        // Arrange
+        let mut room = TestRoom::spawn("state-queue", ROOM).await;
+        let robot = TestRobot::run(&mut room, NEVER_STALE).await;
+        let _state = room.robot_track(TrackKind::State).await;
+        exhaust_stream_credit(&robot.robot).await;
+
+        // Act / Assert
+        within(async {
+            for _ in 0..1_000 {
+                robot.robot.publish_state(Map::new()).await.unwrap();
+            }
+        })
+        .await;
+    }
+
+    /// The output of `future` if it is ready now.
+    async fn polled_once<T>(future: impl Future<Output = T>) -> Option<T> {
+        tokio::select! {
+            biased;
+            output = future => Some(output),
+            () = ready(()) => None,
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn ending_an_episode_waits_until_its_record_is_written() {
+        // Arrange: the relay grants no stream for the records
+        let mut room = TestRoom::spawn("episode-end", ROOM).await;
+        let robot = TestRobot::run(&mut room, NEVER_STALE).await;
+        let _episodes = room.robot_track(TrackKind::Episode).await;
+        let _state = room.robot_track(TrackKind::State).await;
+        exhaust_stream_credit(&robot.robot).await;
+        robot
+            .robot
+            .start_episode("pick".to_string(), false)
+            .await
+            .unwrap();
+
+        // Act: the robot's loop takes the calls in order, so it has taken the end once the next start is answered
+        let mut end = pin!(robot.robot.end_episode(true));
+        let sent = polled_once(&mut end).await;
+        assert!(sent.is_none(), "returned before the write: {sent:?}");
+        within(robot.robot.start_episode("place".to_string(), false))
+            .await
+            .unwrap();
+        let early = polled_once(&mut end).await;
+        robot.session.close().await;
+
+        // Assert
+        assert!(early.is_none(), "returned before the write: {early:?}");
+        let error = format!("{:#}", within(end).await.unwrap_err());
+        assert!(error.contains("record not sent"), "{error}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn episode_calls_report_the_record_dropped_when_too_many_wait_for_the_relay() {
+        // Arrange
+        let mut room = TestRoom::spawn("episode-queue", ROOM).await;
+        let robot = TestRobot::run(&mut room, NEVER_STALE).await;
+        let _episodes = room.robot_track(TrackKind::Episode).await;
+        let _state = room.robot_track(TrackKind::State).await;
+        exhaust_stream_credit(&robot.robot).await;
+
+        // Act: an `end` that is queued waits for its write, so it is left waiting
+        let (mut start_error, mut end_error, mut last_end) = (None, None, None);
+        within(async {
+            while start_error.is_none() || end_error.is_none() {
+                match robot.robot.start_episode("pick".to_string(), false).await {
+                    Ok(_) => last_end = Some(Box::pin(robot.robot.end_episode(true))),
+                    Err(error) => start_error = Some(error),
+                }
+                if let Some(end) = &mut last_end
+                    && let Some(answer) = polled_once(end).await
+                {
+                    end_error = answer.err();
+                    last_end = None;
+                }
+            }
+        })
+        .await;
+        let ended_again = within(robot.robot.end_episode(true)).await;
+
+        // Assert: no episode stays open behind a dropped end record
+        for error in [start_error, end_error] {
+            let error = format!("{:#}", error.unwrap());
+            assert!(error.contains("wait for the relay"), "{error}");
+        }
+        assert_eq!(ended_again.unwrap_err().to_string(), "no episode is open");
     }
 }

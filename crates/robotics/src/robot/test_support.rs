@@ -10,10 +10,12 @@ use moqt::{
         WatchEvent,
     },
     object::ExtensionHeaders,
+    publish::GroupBoundary,
     server::{CertificateFiles, ServerConfig, write_self_signed_cert},
     subscribe::FilterType,
 };
 use serde::{Serialize, de::DeserializeOwned};
+use serde_json::Map;
 use tokio::{
     sync::{Mutex, mpsc},
     task::JoinHandle,
@@ -22,7 +24,7 @@ use tokio::{
 use crate::{
     arbiter::ArbiterConfig,
     record::{Record, decode_object, encode_object},
-    tracks::TrackKind,
+    tracks::{TrackKind, write_record},
 };
 
 use super::{Command, Robot};
@@ -131,6 +133,34 @@ async fn connected_sessions(name: &str) -> (Arc<client::Session>, Arc<client::Se
         Arc::new(client::Session::new(robot)),
         Arc::new(client::Session::new(peer)),
     )
+}
+
+/// Writes `state` streams, which the peer must not read, until the peer's
+/// unidirectional stream credit is used up and a write blocks.
+pub(super) async fn exhaust_stream_credit(robot: &Robot) {
+    // `moqt` grants 1,000 streams, some of them open already.
+    const NEARLY_ALL: usize = 950;
+    within(async {
+        let blocked_after = Duration::from_millis(200);
+        let mut written = 0;
+        let write = || {
+            write_record(
+                &robot.broadcast,
+                TrackKind::State,
+                GroupBoundary::Next,
+                Map::new(),
+            )
+        };
+        loop {
+            match tokio::time::timeout(blocked_after, write()).await {
+                Ok(_) => written += 1,
+                Err(_) if written >= NEARLY_ALL => return,
+                // A slow machine, not used up credit.
+                Err(_) => {}
+            }
+        }
+    })
+    .await
 }
 
 pub(super) fn elements(path: &str) -> Vec<String> {
