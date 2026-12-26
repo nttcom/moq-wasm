@@ -217,6 +217,45 @@ test('a passphrase room offers no transcription choices', async ({ browser }) =>
   await alice.context.close()
 })
 
+test('a passphrase room shows no captions or transcript from a transcriber without the key', async ({ browser }) => {
+  // Arrange: bob joins alice's passphrase room without the passphrase
+  const asr = await startFakeHaasAsrServer(ASR_PORT)
+  const room = `e2ee keyless captions room ${Date.now() % 100_000}`
+  const token = await newTemporaryApp()
+  const alice = await arrangeAppClient(browser, token)
+  await joinRoom(alice.page, room, 'alice', 'a', { passphrase: 'e2ee-keyless-passphrase' })
+
+  // Act: bob brings the transcriber, which holds no key, and speaks
+  const bob = await joinWithCaptionsOn(browser, token, room, 'bob')
+  await bob.page.toggleMicrophoneButton.click()
+  await expect(alice.page.page.getByTestId('transcriber-badge')).toBeVisible({ timeout: BOT_JOIN_TIMEOUT_MS })
+  const bobRecords = await openTranscript(bob.page)
+  const publishedBefore = await bobRecords.count()
+  await expect
+    .poll(() => bobRecords.count(), { timeout: TRANSCRIPT_TIMEOUT_MS })
+    .toBeGreaterThanOrEqual(publishedBefore + 2)
+
+  // Assert: alice shows none of it, on bob's tile or in the sidebar, and can still stop the transcriber
+  await expect(getMemberCard(alice.page.page, 'bob')).toBeVisible()
+  await expect(alice.page.page.getByTestId('tile-caption')).toHaveCount(0)
+  const aliceRecords = await openTranscript(alice.page)
+  await expect(alice.page.page.getByTestId('transcription-e2ee-unavailable')).toBeVisible()
+  await expect(aliceRecords).toHaveCount(0)
+  await alice.page.page.getByTestId('activities-button').click()
+  await expect(alice.page.page.getByTestId('captions-stop')).toBeVisible()
+  await expect(alice.page.page.getByTestId('captions-show')).toHaveCount(0)
+  await expect(alice.page.page.getByTestId('captions-hide')).toHaveCount(0)
+
+  alice.page.page.once('dialog', (dialog) => void dialog.accept())
+  await alice.page.page.getByTestId('captions-stop').click()
+  await expect(alice.page.page.getByTestId('transcriber-badge')).toBeHidden({ timeout: 15_000 })
+  for (const client of [bob, alice]) {
+    await client.page.leaveButton.click()
+    await client.context.close()
+  }
+  asr.close()
+})
+
 test('a passphrase participant can stop an active recording', async ({ browser }) => {
   // Arrange: the room's recorder bot is running
   const room = `e2ee recording room ${Date.now() % 100_000}`
