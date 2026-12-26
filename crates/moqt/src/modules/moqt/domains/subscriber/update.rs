@@ -17,6 +17,8 @@ use crate::{
     subscribe::FilterType,
 };
 
+use std::sync::Arc;
+
 use super::Subscriber;
 
 #[cfg(test)]
@@ -170,13 +172,36 @@ impl Subscriber {
         let mut filters = last_update.range_filters().clone();
         filters.apply(update.clone());
         let logical_id = LogicalId::new(subscription.request_id());
-        let carried = self.session.read_carried().await;
-        let connections = self.on_open_subscription_connections(logical_id);
-        for (connection, _) in &connections {
-            connection
-                .control
-                .check_filter_ranges(filters.range_count())?;
-        }
+        let (carried, connections, credits) = loop {
+            let connections = self.on_open_subscription_connections(logical_id);
+            for (connection, _) in &connections {
+                connection
+                    .control
+                    .check_filter_ranges(filters.range_count())?;
+            }
+            // Waited for before `carried` is locked: a move must not wait for
+            // the peer, and filters given up on here were never in force.
+            let credits = async {
+                let mut credits = Vec::with_capacity(connections.len());
+                for (connection, subscription_request_id) in &connections {
+                    let admitted = connection.control.admit_update(*subscription_request_id);
+                    credits.push(admitted.await?);
+                }
+                anyhow::Ok(credits)
+            }
+            .await;
+            let carried = self.session.read_carried().await;
+            // A move may have changed them during the wait.
+            let current = self.on_open_subscription_connections(logical_id);
+            if current.len() == connections.len()
+                && current
+                    .iter()
+                    .zip(&connections)
+                    .all(|(now, then)| Arc::ptr_eq(&now.0, &then.0) && now.1 == then.1)
+            {
+                break (carried, connections, credits?);
+            }
+        };
         last_update.set_range_filters(filters.clone());
         if let Some(carried) = &carried {
             carried.update(|carried| {
@@ -186,11 +211,7 @@ impl Subscriber {
             });
         }
         let mut answers = Vec::new();
-        for (connection, subscription_request_id) in connections {
-            let credit = connection
-                .control
-                .admit_update(subscription_request_id)
-                .await?;
+        for ((connection, _), credit) in connections.into_iter().zip(credits) {
             let reservation = connection.reserve_request_id().await?;
             answers.push(
                 connection

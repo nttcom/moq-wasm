@@ -1256,6 +1256,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_update_given_up_before_its_credit_leaves_the_filters_in_force() {
+        // Arrange: the subscription's update credit is taken
+        let (client, server) =
+            connected_sessions_advertising("filters-no-credit", Version::Draft23, 0, 2).await;
+        let start = filters(&[objects(0, &[0..=0])]);
+        let subscription = served_subscription(&client, &server, start.clone()).await;
+        let subscriber = client.subscriber();
+        let connection = subscriber.session.connection();
+        let _credit = within(connection.control.admit_update(subscription.request_id()))
+            .await
+            .unwrap();
+
+        // Act: the update waits for the credit and is given up there
+        {
+            let updating =
+                subscriber.update_range_filters(&subscription, update(vec![subgroup_set()]));
+            tokio::pin!(updating);
+            assert!(futures::poll!(&mut updating).is_pending());
+        }
+
+        // Assert: nothing was sent, so nothing changed
+        assert_eq!(*subscription.last_update().range_filters(), start);
+    }
+
+    #[tokio::test]
     async fn an_update_going_over_the_limit_with_the_filters_in_force_is_refused() {
         // Arrange: one range in force of the two the server takes
         let (client, server) =
