@@ -1184,6 +1184,23 @@ impl InMemoryLocalPubSubDirectory {
         true
     }
 
+    pub(crate) fn set_joining_location(
+        &self,
+        downstream_session_id: SessionId,
+        downstream_subscribe_id: u64,
+        joining_location: Option<Location>,
+    ) {
+        let key = (downstream_session_id, downstream_subscribe_id);
+        let Some(track_key) = self.consumer_tracks.get(&key).map(|entry| entry.clone()) else {
+            return;
+        };
+        if let Some(mut track) = self.upstream_tracks.get_mut(&track_key)
+            && let Some(consumer) = track.consumers.get_mut(&key)
+        {
+            consumer.set_joining_location(joining_location);
+        }
+    }
+
     pub(crate) fn remove_downstream_subscription(
         &self,
         downstream_session_id: SessionId,

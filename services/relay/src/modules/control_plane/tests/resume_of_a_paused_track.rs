@@ -1,9 +1,16 @@
 //! How long a SUBSCRIBE of a track whose on-demand publisher is paused waits
 //! for the publisher's REQUEST_OK (draft-18 §10.2.11).
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
-use moqt::object::{Location, SubgroupPart};
+use moqt::{
+    object::{Location, SubgroupPart},
+    publish::PublishDoneCode,
+    subscribe::FilterType,
+};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::modules::{
@@ -11,9 +18,11 @@ use crate::modules::{
         subgroup_key::SubgroupKey,
         track_cache::{OpenSubgroupGuard, TrackCache},
     },
+    domain::delivery_control::DeliveryControl,
     test_support::{
         directory_fixtures::track_key,
         in_memory_route_registry::InMemoryRouteRegistry,
+        mock_session::{MockSubscribeUpdateHandler, UpdateDraft},
         relay_harness::{
             fixtures::{
                 cached_object::{datagram_object, stream_key, stream_object},
@@ -571,4 +580,411 @@ async fn the_largest_answer_of_a_resume_wins_over_one_that_follows_it() {
 
     // Assert
     assert_eq!(viewer.told(), [Some(location(0, 9))]);
+}
+
+/// A viewer that subscribed, got the track's first object, and paused it.
+struct PausedViewer {
+    publisher: ScriptedPeer,
+    publish: u64,
+    viewer: ScriptedPeer,
+    objects: UnboundedReceiver<data::Sent>,
+    request_id: u64,
+    cache: Arc<TrackCache>,
+}
+
+async fn paused_viewer(relay: &RunningSessionWorkers) -> PausedViewer {
+    let publisher = relay.connect(1).await;
+    publisher.hold_update_answers();
+    let publish = publisher.publish_on_demand(&track_key());
+    settle().await;
+    let viewer = relay.connect(2).await;
+    let mut objects = viewer.receive_objects();
+    let request_id = viewer.subscribe(&track_key());
+    settle().await;
+    let cache = relay.cache_store.get_or_create(&track_key());
+    drop(arrive(&cache, Delivery::Stream, location(0, 0)));
+    publisher.answer_updates(location(0, 0));
+    settle().await;
+    viewer.update_forward(request_id, false);
+    settle().await;
+    publisher.answer_updates(location(0, 0));
+    settle().await;
+    received(&mut objects);
+    PausedViewer {
+        publisher,
+        publish,
+        viewer,
+        objects,
+        request_id,
+        cache,
+    }
+}
+
+type Answers = Arc<Mutex<Vec<Option<Location>>>>;
+
+fn answered(answers: &Answers) -> Vec<Option<Location>> {
+    answers.lock().unwrap().clone()
+}
+
+fn joining_location(relay: &RunningSessionWorkers, request_id: u64) -> Option<Location> {
+    relay
+        .local_pub_sub_directory
+        .get_downstream_subscription(2, request_id)
+        .unwrap()
+        .joining_location
+}
+
+fn delivery_control(relay: &RunningSessionWorkers, request_id: u64) -> DeliveryControl {
+    relay
+        .local_pub_sub_directory
+        .downstream_delivery_control(2, request_id)
+        .unwrap()
+}
+
+fn last_forward(publisher: &ScriptedPeer) -> Option<bool> {
+    publisher
+        .forward_updates()
+        .last()
+        .map(|&(_, forward)| forward)
+}
+
+fn resuming(request_id: u64) -> MockSubscribeUpdateHandler {
+    MockSubscribeUpdateHandler::new(UpdateDraft::Draft18, request_id, true, None)
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_update_resuming_a_paused_track_is_told_what_was_published_while_paused() {
+    // Arrange
+    let relay = RunningSessionWorkers::start();
+    let paused = paused_viewer(&relay).await;
+
+    // Act: the publisher reports what it published while paused
+    let told = paused.viewer.update_forward(paused.request_id, true);
+    settle().await;
+    let told_early = answered(&told);
+    paused.publisher.answer_updates(location(0, 1));
+    settle().await;
+
+    // Assert
+    assert_eq!(told_early, []);
+    assert_eq!(answered(&told), [Some(location(0, 1))]);
+    assert_eq!(
+        joining_location(&relay, paused.request_id),
+        Some(location(0, 1))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_object_arriving_while_the_update_waits_is_sent_once_and_not_before_the_joining_location()
+ {
+    // Arrange
+    let relay = RunningSessionWorkers::start();
+    let mut paused = paused_viewer(&relay).await;
+    let told = paused.viewer.update_forward(paused.request_id, true);
+    settle().await;
+
+    // Act
+    let _live = arrive(&paused.cache, Delivery::Stream, location(1, 0));
+    settle().await;
+    let told_early = answered(&told);
+    paused.publisher.answer_updates(location(0, 1));
+    settle().await;
+
+    // Assert
+    assert_eq!(told_early, []);
+    assert_eq!(answered(&told), [Some(location(0, 1))]);
+    assert_eq!(
+        joining_location(&relay, paused.request_id),
+        Some(location(0, 1))
+    );
+    assert_eq!(received(&mut paused.objects), [location(1, 0)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_update_resuming_a_track_another_publisher_sends_is_answered_at_once() {
+    // Arrange
+    let relay = RunningSessionWorkers::start();
+    let mut paused = paused_viewer(&relay).await;
+    let flowing = relay.connect(3).await;
+    flowing.publish(&track_key());
+    settle().await;
+
+    // Act
+    let told = paused.viewer.update_forward(paused.request_id, true);
+    settle().await;
+    let told_at_once = answered(&told);
+    let _live = arrive(&paused.cache, Delivery::Stream, location(1, 0));
+    settle().await;
+
+    // Assert
+    assert_eq!(told_at_once, [Some(location(0, 0))]);
+    assert_eq!(received(&mut paused.objects), [location(1, 0)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_update_resuming_a_track_another_viewer_keeps_flowing_is_answered_at_once() {
+    // Arrange
+    let relay = RunningSessionWorkers::start();
+    let paused = paused_viewer(&relay).await;
+    let other = relay.connect(3).await;
+    other.subscribe(&track_key());
+    settle().await;
+    paused.publisher.answer_updates(location(0, 1));
+    settle().await;
+
+    // Act
+    let told = paused.viewer.update_forward(paused.request_id, true);
+    settle().await;
+
+    // Assert
+    assert_eq!(answered(&told), [Some(location(0, 1))]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_update_keeping_a_paused_track_paused_does_not_resume_the_publisher() {
+    // Arrange
+    let relay = RunningSessionWorkers::start();
+    let paused = paused_viewer(&relay).await;
+    let asked_before = paused.publisher.forward_updates();
+
+    // Act
+    let told = paused.viewer.update_forward(paused.request_id, false);
+    settle().await;
+
+    // Assert
+    assert_eq!(answered(&told), [Some(location(0, 0))]);
+    assert_eq!(paused.publisher.forward_updates(), asked_before);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_update_waits_one_second_at_most_for_a_resuming_publisher() {
+    // Arrange
+    let relay = RunningSessionWorkers::start();
+    let paused = paused_viewer(&relay).await;
+    let told = paused.viewer.update_forward(paused.request_id, true);
+
+    // Act
+    tokio::time::sleep(RESUME_ANSWER_WAIT - MOMENT).await;
+    settle().await;
+    let told_early = answered(&told);
+    tokio::time::sleep(2 * MOMENT).await;
+    settle().await;
+
+    // Assert
+    assert_eq!(told_early, []);
+    assert_eq!(answered(&told), [Some(location(0, 0))]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_publisher_leaving_ends_the_wait_of_an_update() {
+    // Arrange
+    let relay = RunningSessionWorkers::start();
+    let paused = paused_viewer(&relay).await;
+    let told = paused.viewer.update_forward(paused.request_id, true);
+    settle().await;
+    let told_early = answered(&told);
+
+    // Act
+    paused.publisher.publish_done(paused.publish);
+    settle().await;
+
+    // Assert: without any time passing
+    assert_eq!(told_early, []);
+    assert_eq!(answered(&told).len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_draft14_update_resuming_a_paused_track_does_not_wait() {
+    // Arrange
+    let relay = RunningSessionWorkers::start();
+    let paused = paused_viewer(&relay).await;
+
+    // Act
+    let told = paused.viewer.update(MockSubscribeUpdateHandler::new(
+        UpdateDraft::Draft14,
+        paused.request_id,
+        true,
+        None,
+    ));
+    settle().await;
+
+    // Assert
+    assert_eq!(answered(&told).len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_update_answered_too_late_after_the_wait_ends_the_subscription() {
+    // Arrange
+    let relay = RunningSessionWorkers::start();
+    let mut paused = paused_viewer(&relay).await;
+    paused.viewer.update(MockSubscribeUpdateHandler::new(
+        UpdateDraft::Draft18TimedOut,
+        paused.request_id,
+        true,
+        None,
+    ));
+    settle().await;
+    let _live = arrive(&paused.cache, Delivery::Stream, location(1, 0));
+    settle().await;
+    let done_early = paused.viewer.publish_done_statuses();
+
+    // Act
+    paused.publisher.answer_updates(location(0, 1));
+    settle().await;
+
+    // Assert: draft-18 §10.9.1; what was sent before counts
+    assert_eq!(done_early, []);
+    assert_eq!(received(&mut paused.objects), [location(1, 0)]);
+    assert_eq!(
+        paused.viewer.publish_done_statuses(),
+        [(PublishDoneCode::UpdateFailed, 1)]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_update_changing_the_filter_and_priority_applies_them_before_its_answer() {
+    // Arrange
+    let relay = RunningSessionWorkers::start();
+    let mut paused = paused_viewer(&relay).await;
+    let filter = FilterType::AbsoluteStart {
+        location: location(2, 0),
+    };
+
+    // Act
+    let told = paused.viewer.update(
+        MockSubscribeUpdateHandler::new(
+            UpdateDraft::Draft18,
+            paused.request_id,
+            true,
+            Some(filter),
+        )
+        .with_subscriber_priority(7),
+    );
+    settle().await;
+    let applied = delivery_control(&relay, paused.request_id);
+    let _before_start = arrive(&paused.cache, Delivery::Stream, location(1, 0));
+    let _from_start = arrive(&paused.cache, Delivery::Stream, location(2, 0));
+    settle().await;
+    paused.publisher.answer_updates(location(0, 1));
+    settle().await;
+
+    // Assert
+    assert_eq!(applied.subscriber_priority, 7);
+    assert_eq!(applied.start, Some(location(2, 0)));
+    assert_eq!(answered(&told), [Some(location(0, 1))]);
+    assert_eq!(received(&mut paused.objects), [location(2, 0)]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_second_update_turning_forward_off_is_applied_after_the_first_is_answered() {
+    // Arrange
+    let relay = RunningSessionWorkers::start();
+    let mut paused = paused_viewer(&relay).await;
+    let first = paused.viewer.update(resuming(paused.request_id));
+    let second = paused.viewer.update_forward(paused.request_id, false);
+    settle().await;
+    let _live = arrive(&paused.cache, Delivery::Stream, location(1, 0));
+    settle().await;
+    let second_early = answered(&second);
+
+    // Act
+    paused.publisher.answer_updates(location(0, 1));
+    settle().await;
+
+    // Assert
+    assert_eq!(second_early, []);
+    assert_eq!(answered(&first), [Some(location(0, 1))]);
+    assert_eq!(answered(&second).len(), 1);
+    assert_eq!(received(&mut paused.objects), [location(1, 0)]);
+    assert!(!delivery_control(&relay, paused.request_id).forward);
+    assert_eq!(
+        joining_location(&relay, paused.request_id),
+        Some(location(0, 1))
+    );
+    assert_eq!(last_forward(&paused.publisher), Some(false));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_update_held_with_its_subscribe_holds_back_the_next_while_it_waits() {
+    // Arrange: two updates wait for a SUBSCRIBE in Forward State 0
+    let relay = RunningSessionWorkers::start();
+    let viewer = relay.connect(2).await;
+    let request_id = viewer.subscribe_paused_awaiting(&track_key(), Duration::from_secs(5));
+    settle().await;
+    let first = viewer.update(resuming(request_id));
+    let second = viewer.update_forward(request_id, false);
+    settle().await;
+
+    // Act: the publisher appears paused, so the first update resumes it
+    let publisher = paused_publisher(&relay).await;
+    let early = (answered(&first), answered(&second));
+    publisher.answer_updates(location(0, 1));
+    settle().await;
+
+    // Assert
+    assert_eq!(early, (vec![], vec![]));
+    assert_eq!(answered(&first), [Some(location(0, 1))]);
+    assert_eq!(answered(&second).len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_joining_fetch_during_the_wait_is_held_behind_the_update() {
+    // Arrange
+    let relay = RunningSessionWorkers::start();
+    let paused = paused_viewer(&relay).await;
+    paused.viewer.update(resuming(paused.request_id));
+    let sent_before = paused.viewer.sent();
+
+    // Act
+    paused.viewer.joining_fetch(paused.request_id);
+    settle().await;
+
+    // Assert
+    assert_eq!(paused.viewer.sent(), sent_before);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unsubscribe_during_the_wait_ends_the_subscription_and_pauses_the_publisher() {
+    // Arrange
+    let relay = RunningSessionWorkers::start();
+    let paused = paused_viewer(&relay).await;
+    let first = paused.viewer.update(resuming(paused.request_id));
+    let second = paused.viewer.update_forward(paused.request_id, false);
+    settle().await;
+
+    // Act
+    paused.viewer.unsubscribe(paused.request_id);
+    settle().await;
+    paused.publisher.answer_updates(location(0, 1));
+    settle().await;
+
+    // Assert: the held update is answered as for no subscription
+    assert!(
+        relay
+            .local_pub_sub_directory
+            .get_downstream_subscription(2, paused.request_id)
+            .is_none()
+    );
+    assert_eq!(last_forward(&paused.publisher), Some(false));
+    assert_eq!(answered(&first), []);
+    assert_eq!(answered(&second), [None]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_viewer_leaving_during_the_wait_of_its_update_pauses_the_publisher() {
+    // Arrange
+    let relay = RunningSessionWorkers::start();
+    let paused = paused_viewer(&relay).await;
+    let told = paused.viewer.update(resuming(paused.request_id));
+    settle().await;
+
+    // Act
+    paused.viewer.disconnect();
+    settle().await;
+    paused.publisher.answer_updates(location(0, 1));
+    settle().await;
+
+    // Assert
+    assert_eq!(answered(&told), []);
+    assert_eq!(last_forward(&paused.publisher), Some(false));
 }
