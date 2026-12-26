@@ -13,6 +13,7 @@ mod request_updates;
 pub(crate) use request_updates::UpdateCredit;
 pub(crate) mod sent_requests;
 mod served_fetch;
+pub(crate) mod served_fill;
 pub(crate) mod setup;
 
 use std::{
@@ -55,6 +56,7 @@ use crate::modules::test_support::task_steps::TaskSteps;
 use announced_namespaces::AnnouncedNamespaces;
 use message_stream::{MessageDecoder, MessageReceiver};
 use messages::PublishSettings;
+use served_fill::PublishDone;
 
 use crate::modules::moqt::control_plane::control_messages::messages::{
     fetch::{Fetch, FetchParams},
@@ -87,6 +89,7 @@ impl Revision {
 
 struct Binding {
     session: Weak<SessionContext>,
+    connection: Weak<Connection>,
     publish_done_sender: tokio::sync::mpsc::UnboundedSender<PublishDoneHandler>,
 }
 
@@ -193,6 +196,8 @@ struct RequestStream {
     sender: Arc<StreamSender>,
     default_publisher_priority: u8,
     fetch: ServedFetch,
+    /// The fill fetch streams opened for this subscription.
+    fill_streams: u64,
     reader_stop: Arc<tokio::sync::Notify>,
     drain: watch::Sender<bool>,
     peer_ended: watch::Sender<bool>,
@@ -203,6 +208,12 @@ struct RequestStream {
     /// Whether the request's own answer was written. The channel closes when
     /// the incoming entry goes without one (refused or cancelled).
     answer_written: watch::Sender<bool>,
+    /// PUBLISH_DONE waits for this subscription's fills. The stream stays
+    /// registered so that the subscriber can still cancel them.
+    ending: bool,
+    /// A failed REQUEST_UPDATE writes this subscription's PUBLISH_DONE
+    /// (draft-23 §9.5), so `send_publish_done` does not.
+    update_failed: bool,
 }
 
 impl RequestStream {
@@ -213,6 +224,7 @@ impl RequestStream {
             sender,
             default_publisher_priority: messages::DEFAULT_PUBLISHER_PRIORITY,
             fetch: ServedFetch::default(),
+            fill_streams: 0,
             reader_stop: Arc::default(),
             drain: watch::channel(false).0,
             peer_ended: watch::channel(false).0,
@@ -221,6 +233,8 @@ impl RequestStream {
             blocked_tracks: HashSet::new(),
             announced: Arc::default(),
             answer_written: watch::channel(false).0,
+            ending: false,
+            update_failed: false,
         }
     }
 }
@@ -240,6 +254,32 @@ struct Requests {
     advertised: HashMap<TrackNamespace, RequestId>,
     withdrawn: HashSet<RequestId>,
     subscriptions: TrackSubscriptions,
+    /// By the Request ID of the message that asked for the fill.
+    fills: HashMap<RequestId, served_fill::ServedFill>,
+    /// Notified whenever a fill leaves `fills`.
+    fills_ended: Arc<tokio::sync::Notify>,
+}
+
+impl Requests {
+    fn take_incoming(&mut self, request_id: RequestId, end: RequestEnd) -> Option<RequestStream> {
+        let stream = self.incoming.remove(&request_id)?;
+        self.subscriptions.ended(request_id);
+        ControlChannel::cancel_fills(ControlChannel::take_fills(self, request_id));
+        if end == RequestEnd::PeerWithdrawal && stream.kind == RequestStreamKind::Subscribe {
+            self.withdrawn.insert(request_id);
+        }
+        Some(stream)
+    }
+
+    fn take_outgoing(&mut self, request_id: RequestId, end: RequestEnd) -> Option<RequestStream> {
+        let stream = self.outgoing.remove(&request_id)?;
+        self.subscriptions.ended(request_id);
+        ControlChannel::cancel_fills(ControlChannel::take_fills(self, request_id));
+        if end == RequestEnd::PeerWithdrawal && stream.kind == RequestStreamKind::Publish {
+            self.withdrawn.insert(request_id);
+        }
+        Some(stream)
+    }
 }
 
 pub(crate) struct ControlChannel {
@@ -370,10 +410,12 @@ impl ControlChannel {
     fn bind(
         &self,
         session: Weak<SessionContext>,
+        connection: Weak<Connection>,
         publish_done_sender: tokio::sync::mpsc::UnboundedSender<PublishDoneHandler>,
     ) {
         let _ = self.binding.set(Binding {
             session,
+            connection,
             publish_done_sender,
         });
     }
@@ -488,23 +530,11 @@ impl ControlChannel {
     }
 
     fn take_incoming(&self, request_id: RequestId, end: RequestEnd) -> Option<RequestStream> {
-        let mut requests = self.requests();
-        let stream = requests.incoming.remove(&request_id)?;
-        requests.subscriptions.ended(request_id);
-        if end == RequestEnd::PeerWithdrawal && stream.kind == RequestStreamKind::Subscribe {
-            requests.withdrawn.insert(request_id);
-        }
-        Some(stream)
+        self.requests().take_incoming(request_id, end)
     }
 
     fn take_outgoing(&self, request_id: RequestId, end: RequestEnd) -> Option<RequestStream> {
-        let mut requests = self.requests();
-        let stream = requests.outgoing.remove(&request_id)?;
-        requests.subscriptions.ended(request_id);
-        if end == RequestEnd::PeerWithdrawal && stream.kind == RequestStreamKind::Publish {
-            requests.withdrawn.insert(request_id);
-        }
-        Some(stream)
+        self.requests().take_outgoing(request_id, end)
     }
 
     /// Withdraws this side's SUBSCRIBE `request_id` of `track` for the peer's
@@ -568,12 +598,6 @@ impl ControlChannel {
             tracing::error!(%error, "a request could not be encoded for draft-18");
             RequestFailure::ProtocolViolation("request could not be encoded")
         };
-        if self.revision == Revision::Draft23
-            && let OutgoingRequest::Fetch(fetch) = &request
-            && !matches!(fetch.fetch_params, FetchParams::Standalone { .. })
-        {
-            return Err(RequestFailure::JoiningFetchUnsupported);
-        }
         let terms = match &request {
             OutgoingRequest::Fetch(fetch) => RequestTerms::of_fetch(fetch),
             OutgoingRequest::Publish(publish) => RequestTerms::of_publish(publish),
@@ -805,6 +829,41 @@ impl ControlChannel {
         }
     }
 
+    /// Writes PUBLISH_DONE, which ends the request. No fill may be open.
+    async fn send_publish_done(&self, done: PublishDone) -> Result<(), TransportSendError> {
+        let stream = {
+            let mut requests = self.requests();
+            if requests
+                .stream_mut(done.request_id)
+                .is_some_and(|stream| stream.update_failed)
+            {
+                return Ok(());
+            }
+            requests
+                .take_incoming(done.request_id, RequestEnd::Closed)
+                .or_else(|| requests.take_outgoing(done.request_id, RequestEnd::Closed))
+        };
+        let Some(stream) = stream else {
+            if self.requests().withdrawn.remove(&done.request_id) {
+                return Ok(());
+            }
+            return Err(TransportSendError::ClosedStream);
+        };
+        // §9.9: the Stream Count includes the fill fetch streams.
+        let stream_count = done.stream_count.saturating_add(stream.fill_streams);
+        let message =
+            messages::encode_publish_done(self.revision, done.code, stream_count, &done.reason)
+                .map_err(encode_error)?;
+        let sent = match stream.sender.send(&message).await {
+            Ok(()) => stream.sender.close().await,
+            error => error,
+        };
+        match sent {
+            Err(TransportSendError::Stopped { .. }) => Ok(()),
+            sent => sent,
+        }
+    }
+
     pub(super) async fn unsubscribe_namespace(
         &self,
         track_namespace_prefix: TrackNamespace,
@@ -877,26 +936,13 @@ impl ControlChannel {
                 stream_count,
                 reason,
             } => {
-                let stream = self
-                    .take_incoming(request_id, RequestEnd::Closed)
-                    .or_else(|| self.take_outgoing(request_id, RequestEnd::Closed));
-                let Some(stream) = stream else {
-                    if self.requests().withdrawn.remove(&request_id) {
-                        return Ok(());
-                    }
-                    return Err(TransportSendError::ClosedStream);
-                };
-                let message =
-                    messages::encode_publish_done(self.revision, code, stream_count, &reason)
-                        .map_err(encode_error)?;
-                let sent = match stream.sender.send(&message).await {
-                    Ok(()) => stream.sender.close().await,
-                    error => error,
-                };
-                match sent {
-                    Err(TransportSendError::Stopped { .. }) => Ok(()),
-                    sent => sent,
-                }
+                self.publish_done(PublishDone {
+                    request_id,
+                    code,
+                    stream_count,
+                    reason,
+                })
+                .await
             }
             Notification::FetchCancel(fetch_cancel) => {
                 cancel(self.take_outgoing(fetch_cancel.request_id, RequestEnd::Closed)).await

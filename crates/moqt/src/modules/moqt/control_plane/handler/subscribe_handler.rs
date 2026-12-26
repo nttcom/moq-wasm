@@ -1,5 +1,6 @@
 use crate::modules::moqt::control_plane::control_messages::messages::parameters::trace_context::TraceContext;
 use crate::modules::moqt::names::{TrackName, TrackNamespace};
+use crate::modules::moqt::version::draft18::served_fill::{Fill, PendingFill};
 use crate::modules::moqt::version::{OutgoingResponse, RequestSummary};
 use std::sync::{
     Arc,
@@ -24,7 +25,7 @@ use crate::{
         },
     },
     modules::transport::transport_send_stream::TransportSendError,
-    object::GroupOrder,
+    object::{GroupOrder, Location},
     subscribe::{FilterType, RangeFilters},
 };
 
@@ -53,6 +54,8 @@ pub struct SubscribeHandler {
     trace_context: Option<TraceContext>,
     guard: ResponseGuard,
     served: Option<Arc<ServedSubscribe>>,
+    /// Boxed to keep `SessionEvent` small.
+    fill: Option<Box<PendingFill>>,
 }
 
 #[derive(Debug)]
@@ -136,7 +139,27 @@ impl SubscribeHandler {
             range_filters: subscribe_message.range_filters,
             track_properties: TrackProperties::default(),
             trace_context: subscribe_message.trace_context,
+            fill: None,
         }
+    }
+
+    pub(crate) fn with_fill(self, fill: Option<PendingFill>) -> Self {
+        Self {
+            fill: fill.map(Box::new),
+            ..self
+        }
+    }
+
+    /// The fill the SUBSCRIBE's FILL_PARAMETERS ask for (draft-23 §3.4), on a
+    /// track whose Largest Object is `largest`. Open it with
+    /// `Publisher::create_fetch_stream(fill.request_id)` once the SUBSCRIBE is
+    /// accepted, and reset that stream if the range cannot be served. `None`
+    /// without FILL_PARAMETERS, on a paused subscription and for an empty
+    /// range, which open no stream. A fill counts against the subscription's
+    /// open fills until this handler and its clones are dropped without
+    /// having taken it, or its stream ends.
+    pub fn fill(&self, largest: Option<Location>) -> Option<Fill> {
+        self.fill.as_ref()?.resolve(self.request_id, largest)
     }
 
     /// Returns the track alias to pass to `into_subscription`. Fails like

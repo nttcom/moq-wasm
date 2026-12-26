@@ -160,6 +160,17 @@ impl RawRequestStream {
         )
     }
 
+    /// Every message left up to the stream's FIN.
+    pub async fn rest(&mut self) -> Vec<(u64, Bytes)> {
+        let mut messages = Vec::new();
+        while !self.receive.buffered.is_empty()
+            || within("stream end", self.receive.fill()).await.unwrap()
+        {
+            messages.push(self.response().await);
+        }
+        messages
+    }
+
     /// draft-23 §6.4.2.3: resets the request stream and stops it.
     pub async fn cancel(&mut self) {
         within("cancel", self.send.reset(CANCELLED)).await.unwrap();

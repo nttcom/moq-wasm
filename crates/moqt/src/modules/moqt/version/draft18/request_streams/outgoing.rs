@@ -46,6 +46,7 @@ use crate::{
                 message_stream::MessageReceiver,
                 messages::{self, Message},
                 sent_requests::{abandon_track_alias, is_success},
+                served_fill::FillDefaults,
             },
         },
         transport::read_error::ReadError,
@@ -263,12 +264,18 @@ impl OutgoingRequestTask {
         let succeeded = is_success(&first_response);
         let subscribed = matches!(first_response, ResponseMessage::SubscribeOk(_));
         let mut baseline = match &first_response {
-            ResponseMessage::PublishOk(ok) => Some(update_baseline(
-                request_id,
-                ok.subscriber_priority,
-                ok.forward,
-                ok.filter_type,
-                ok.delivery_timeout,
+            ResponseMessage::PublishOk(ok) => Some((
+                update_baseline(
+                    request_id,
+                    ok.subscriber_priority,
+                    ok.forward,
+                    ok.filter_type,
+                    ok.delivery_timeout,
+                ),
+                FillDefaults {
+                    filter: ok.filter_type,
+                    group_order: ok.group_order,
+                },
             )),
             _ => None,
         };
@@ -341,6 +348,14 @@ impl OutgoingRequestTask {
                             continue;
                         }
                         DueUpdate::Refusal(code, reason) => {
+                            if let Some(context) = Scope::of(&connection) {
+                                // Claimed first, as aborting the fills wakes
+                                // a waiting PUBLISH_DONE.
+                                if !context.channel().claim_publish_done(request_id) {
+                                    return;
+                                }
+                                context.channel().abort_fills(request_id).await;
+                            }
                             refuse_update(revision, &sender, true, code, reason).await;
                             if let Some(context) = Scope::of(&connection) {
                                 Self::peer_ended(&context, request_id, kind, PeerEnd::PublishDone)
@@ -380,7 +395,7 @@ impl OutgoingRequestTask {
                         return;
                     }
                     context.channel().mark_delivered(update.request_id);
-                    let Some(baseline) = &mut baseline else {
+                    let Some((baseline, defaults)) = &mut baseline else {
                         unreachable!("an accepted PUBLISH keeps its baseline")
                     };
                     if !accept_update_parameters(&context, &kind, true, &update.parameter_types) {
@@ -403,10 +418,25 @@ impl OutgoingRequestTask {
                     let (mut applied, filter) =
                         apply_update(baseline, update.request_id, update.parameters);
                     applied.range_filters = update.range_filters;
-                    update_answers.push(Box::pin(
-                        subscription_answer(emit_update(&context, applied, filter))
-                            .map(DueUpdate::Subscription),
-                    ));
+                    let admitted = context.channel().admit_update_fill(
+                        defaults,
+                        &applied,
+                        filter,
+                        update.fill,
+                        &range_filters,
+                    );
+                    match admitted {
+                        Ok(fill) => update_answers.push(Box::pin(
+                            subscription_answer(emit_update(&context, applied, filter, fill))
+                                .map(DueUpdate::Subscription),
+                        )),
+                        Err((code, reason)) => {
+                            update_answers.push(due_refusal(code, reason));
+                            reading = false;
+                            watching_stop = true;
+                            update_waiters.close();
+                        }
+                    }
                 }
                 Ok(Some(Message::RefusedUpdate {
                     request_id: update_id,
@@ -730,7 +760,8 @@ impl OutgoingRequestTask {
             }
             _ => None,
         };
-        if let Some(event) = event {
+        // The application ended an `ending` subscription itself.
+        if let Some(event) = event.filter(|_| !stream.ending) {
             emit(scope, event);
         }
         let ended = if going_away {
