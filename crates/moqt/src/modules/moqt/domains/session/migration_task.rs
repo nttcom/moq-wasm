@@ -4444,6 +4444,449 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_update_the_move_cuts_off_on_the_old_server_succeeds() {
+        // Arrange
+        let Migration {
+            client,
+            server_a,
+            server_b,
+        } = Migration::connect("migration-update-cut-off", Hop::within(Version::Draft18)).await;
+        let (subscription, _sender, _served) = subscribe(&client, &server_a).await;
+        let subscriber = client.subscriber();
+
+        // Act: the old server moves the session without answering
+        let updating = subscriber.update_forward(&subscription, false);
+        let moving = async {
+            let SessionEvent::SubscribeUpdate(unanswered) = next_event(&server_a).await else {
+                panic!("expected REQUEST_UPDATE");
+            };
+            let server_b = server_b.named_by(&server_a).await;
+            let _resubscribed = serve_subscribe(&server_b).await;
+            assert!(within(client.moved_past(0)).await);
+            // Dropped, it would answer.
+            (server_a, server_b, unanswered)
+        };
+        let (updating, moving) = (Box::pin(updating), Box::pin(moving));
+        let (updated, _) = within(async { tokio::join!(updating, moving) }).await;
+
+        // Assert: the new server took the subscription over with the update
+        updated.unwrap();
+    }
+
+    /// The previous connection closes between the snapshot of the connections
+    /// and the write to it.
+    #[tokio::test]
+    async fn an_update_the_retired_connection_takes_no_longer_succeeds() {
+        for version in DRAFTS {
+            // Arrange
+            let Migration {
+                client,
+                server_a,
+                server_b,
+            } = Migration::connect("migration-update-unsent", Hop::within(version)).await;
+            let (subscription, _sender, _served) = subscribe(&client, &server_a).await;
+            let _receiver = client
+                .subscriber()
+                .accept_data_receiver(&subscription)
+                .await
+                .unwrap();
+            let server_b = server_b.named_by(&server_a).await;
+            let _resubscribed = serve_subscribe(&server_b).await;
+            assert!(within(client.moved_past(0)).await);
+            let previous = client.context().live_connections()[1].clone();
+            client.context().update_steps.hold_all();
+
+            // Act
+            let subscriber = client.subscriber();
+            let updating = tokio::spawn({
+                let subscription = subscription.clone();
+                async move { subscriber.update_forward(&subscription, false).await }
+            });
+            release_until(&client, |step| step == UpdateStep::Send { generation: 0 }).await;
+            within(previous.transport.closed()).await;
+            client.context().update_steps.pass();
+            let SessionEvent::SubscribeUpdate(handler) = next_event(&server_b).await else {
+                panic!("{version:?}: expected the update on the new connection");
+            };
+            handler.ok(None);
+
+            // Assert
+            within(updating).await.unwrap().unwrap();
+        }
+    }
+
+    /// The drafts whose peer answers an update.
+    fn answering_drafts() -> impl Iterator<Item = Version> {
+        DRAFTS
+            .into_iter()
+            .filter(|version| *version != Version::Draft14)
+    }
+
+    /// Moves a subscription from `a` to `b` while `a` still sends a subgroup,
+    /// which keeps the previous connection open.
+    async fn moved_while_a_sends(
+        version: Version,
+        a: (u16, tokio::task::JoinHandle<Session>),
+        b: (u16, tokio::task::JoinHandle<Session>),
+    ) -> (Session, Session, Session, Subscription, impl Sized) {
+        let client = connect(a.0, version).await;
+        let server_a = a.1.await.unwrap();
+        let (subscription, sender, served) = subscribe(&client, &server_a).await;
+        let mut reader = client.subscriber().track_reader(&subscription);
+        let mut group = open_subgroup(&sender, 5).await;
+        send_payload(&mut group, b"old").await;
+        next_payload(&mut reader).await;
+        server_a
+            .go_away(format!("moqt://127.0.0.1:{}", b.0))
+            .await
+            .unwrap();
+        let server_b = b.1.await.unwrap();
+        let resubscribed = serve_subscribe(&server_b).await;
+        assert!(within(client.moved_past(0)).await);
+        let kept = (sender, served, reader, group, resubscribed);
+        (client, server_a, server_b, subscription, kept)
+    }
+
+    #[tokio::test]
+    async fn an_update_does_not_wait_for_the_previous_server() {
+        for version in answering_drafts() {
+            // Arrange
+            let name = format!("migration-update-previous-{version:?}");
+            let (client, server_a, server_b, subscription, _kept) = moved_while_a_sends(
+                version,
+                spawn_server(&format!("{name}-a"), version),
+                spawn_server(&format!("{name}-b"), version),
+            )
+            .await;
+
+            // Act: only the new server answers
+            let subscriber = client.subscriber();
+            let updating = subscriber.update_forward(&subscription, false);
+            let answering = async {
+                let unanswered = next_event(&server_a).await;
+                let SessionEvent::SubscribeUpdate(handler) = next_event(&server_b).await else {
+                    panic!("{version:?}: expected REQUEST_UPDATE on the new connection");
+                };
+                handler.ok(None);
+                // Dropped, it would answer.
+                unanswered
+            };
+            let (updated, _unanswered) = within(async { tokio::join!(updating, answering) }).await;
+
+            // Assert
+            updated.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn an_update_does_not_wait_for_the_previous_connection_s_credit() {
+        // Arrange: the previous connection's update credit is taken
+        let (client, _server_a, server_b, subscription, _kept) = moved_while_a_sends(
+            Version::Draft23,
+            spawn_server("migration-update-credit-a", Version::Draft23),
+            spawn_server("migration-update-credit-b", Version::Draft23),
+        )
+        .await;
+        let previous = client.context().live_connections()[1].clone();
+        let _credit = within(previous.control.admit_update(subscription.request_id()))
+            .await
+            .unwrap();
+
+        // Act
+        let subscriber = client.subscriber();
+        let updating = subscriber.update_forward(&subscription, false);
+        let answering = async {
+            let SessionEvent::SubscribeUpdate(handler) = next_event(&server_b).await else {
+                panic!("expected REQUEST_UPDATE on the new connection");
+            };
+            handler.ok(None);
+        };
+        let (updated, ()) = within(async { tokio::join!(updating, answering) }).await;
+
+        // Assert
+        updated.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_pending_update_answer_keeps_no_dropped_session_open() {
+        for version in answering_drafts() {
+            // Arrange: the answer of an update is waited for elsewhere
+            let (port, accept) =
+                spawn_server(&format!("migration-update-dropped-{version:?}"), version);
+            let client = connect(port, version).await;
+            let server = accept.await.unwrap();
+            let (subscription, _sender, _served) = subscribe(&client, &server).await;
+            let answer = client
+                .subscriber()
+                .send_forward_update(&subscription, false)
+                .await
+                .unwrap();
+            let answer = tokio::spawn(answer);
+            let _unanswered = next_event(&server).await;
+
+            // Act
+            drop(client);
+
+            // Assert
+            within(server.closed()).await;
+            assert!(within(answer).await.unwrap().is_err(), "{version:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_update_to_a_server_that_closes_before_the_move_commits_succeeds() {
+        for version in answering_drafts() {
+            // Arrange
+            let name = format!("migration-update-closed-{version:?}");
+            let (port_a, accept_a) = spawn_server(&format!("{name}-a"), version);
+            let (port_b, accept_b) = spawn_server(&format!("{name}-b"), version);
+            let client = connect(port_a, version).await;
+            let server_a = accept_a.await.unwrap();
+            let (subscription, _sender, _served) = subscribe(&client, &server_a).await;
+            let previous = client.context().connection();
+
+            // Act: it is gone before the new server answers the SUBSCRIBE
+            let subscriber = client.subscriber();
+            let updating = subscriber.update_forward(&subscription, false);
+            let moving = async {
+                let unanswered = next_event(&server_a).await;
+                server_a
+                    .go_away(format!("moqt://127.0.0.1:{port_b}"))
+                    .await
+                    .unwrap();
+                let server_b = accept_b.await.unwrap();
+                let SessionEvent::Subscribe(resubscribe) = next_event(&server_b).await else {
+                    panic!("{version:?}: expected SUBSCRIBE");
+                };
+                server_a.close_with_error(TerminationErrorCode::GoawayTimeout, "drained");
+                previous.transport.closed().await;
+                resubscribe.ok(0, ContentExists::False).await.unwrap();
+                (server_b, unanswered)
+            };
+            let (updated, _servers) = within(async { tokio::join!(updating, moving) }).await;
+
+            // Assert: the new server took the subscription over with the update
+            updated.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn an_update_cut_off_by_a_lost_connection_succeeds_once_the_session_reconnects() {
+        for version in answering_drafts() {
+            // Arrange
+            let (port, mut sessions, _accept) = spawn_reconnectable_server_for(
+                &format!("migration-update-lost-{version:?}"),
+                version,
+            );
+            let tokens = numbered_tokens(Arc::new(AtomicU64::new(0)));
+            let client = connect_with_version(port, tokens, version).await;
+            let (_, first) = next_session(&mut sessions).await;
+            let (subscription, _sender, _served) = subscribe(&client, &first).await;
+
+            // Act
+            let subscriber = client.subscriber();
+            let updating = subscriber.update_forward(&subscription, false);
+            let reconnecting = async {
+                let unanswered = next_event(&first).await;
+                first.close_with_error(TerminationErrorCode::ExpiredAuthToken, "expired");
+                let (_, second) = next_session(&mut sessions).await;
+                let resubscribed = serve_subscribe(&second).await;
+                (second, resubscribed, unanswered)
+            };
+            // Longer than the wait for an answer, which draft-18 runs out.
+            let (updated, _second) = tokio::time::timeout(RECONNECT_LIMIT, async {
+                tokio::join!(updating, reconnecting)
+            })
+            .await
+            .unwrap();
+
+            // Assert
+            updated.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_filter_update_the_previous_server_takes_no_filters_of_succeeds() {
+        // Arrange: the previous server allows one filter range, the new one 8
+        let (client, _server_a, server_b, subscription, _kept) = moved_while_a_sends(
+            Version::Draft23,
+            spawn_server_advertising("migration-update-ranges-a", Version::Draft23, 1),
+            spawn_server_advertising("migration-update-ranges-b", Version::Draft23, 8),
+        )
+        .await;
+        let objects = RangeFilter::new(0, FilterTarget::ObjectId, vec![0..=0, 2..=2]).unwrap();
+        let change = RangeFilterUpdate::new(vec![RangeFilterChange::Set(objects)]).unwrap();
+
+        // Act
+        let subscriber = client.subscriber();
+        let updating = subscriber.update_range_filters(&subscription, change);
+        let answering = async {
+            let SessionEvent::SubscribeUpdate(handler) = next_event(&server_b).await else {
+                panic!("expected REQUEST_UPDATE on the new connection");
+            };
+            handler.ok(None);
+        };
+        let (updated, ()) = within(async { tokio::join!(updating, answering) }).await;
+
+        // Assert
+        updated.unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_update_cut_off_by_a_second_move_the_next_server_refuses_succeeds() {
+        for version in answering_drafts() {
+            // Arrange: A still sends a subgroup, so it outlives the first move,
+            // and B sends one of another track, so it outlives the second
+            let name = format!("migration-update-refused-{version:?}");
+            let (port_a, accept_a) = spawn_server(&format!("{name}-a"), version);
+            let (port_b, accept_b) = spawn_server(&format!("{name}-b"), version);
+            let (port_c, accept_c) = spawn_server(&format!("{name}-c"), version);
+            let client = connect(port_a, version).await;
+            let server_a = accept_a.await.unwrap();
+            let (subscription, sender, _served) = subscribe(&client, &server_a).await;
+            let mut reader = client.subscriber().track_reader(&subscription);
+            let mut group = open_subgroup(&sender, 5).await;
+            send_payload(&mut group, b"old").await;
+            next_payload(&mut reader).await;
+            let mut subscriber = client.subscriber();
+            let (other, _served_other) = within(async {
+                tokio::join!(
+                    subscriber.subscribe(
+                        TrackNamespace::from(["ns"]),
+                        "other".into(),
+                        SubscribeOption::default()
+                    ),
+                    serve_subscribe(&server_a)
+                )
+            })
+            .await;
+            let other = other.unwrap();
+            let mut other_reader = client.subscriber().track_reader(&other);
+
+            // Act: B takes the subscription over, C refuses it
+            let subscriber = client.subscriber();
+            let updating = subscriber.update_forward(&subscription, false);
+            let moving = async {
+                let unanswered = next_event(&server_a).await;
+                server_a
+                    .go_away(format!("moqt://127.0.0.1:{port_b}"))
+                    .await
+                    .unwrap();
+                let server_b = accept_b.await.unwrap();
+                let mut served = Vec::new();
+                for _ in 0..2 {
+                    let SessionEvent::Subscribe(handler) = next_event(&server_b).await else {
+                        panic!("{version:?}: expected SUBSCRIBE");
+                    };
+                    let track_name = handler.track_name.clone();
+                    let track_alias = handler.ok(0, ContentExists::False).await.unwrap();
+                    served.push((track_name, handler.into_subscription(track_alias)));
+                }
+                let (_, on_b) = served
+                    .iter()
+                    .find(|(track_name, _)| track_name == "other")
+                    .unwrap();
+                assert!(within(client.moved_past(0)).await);
+                let sender_b = server_b.publisher().create_stream(on_b);
+                let mut group_b = open_subgroup(&sender_b, 6).await;
+                send_payload(&mut group_b, b"new").await;
+                next_payload(&mut other_reader).await;
+                server_b
+                    .go_away(format!("moqt://127.0.0.1:{port_c}"))
+                    .await
+                    .unwrap();
+                let server_c = accept_c.await.unwrap();
+                // The move asks again until its time is up.
+                let refusing = async {
+                    loop {
+                        let SessionEvent::Subscribe(handler) = next_event(&server_c).await else {
+                            continue;
+                        };
+                        if handler.track_name == "other" {
+                            handler.ok(0, ContentExists::False).await.unwrap();
+                        } else {
+                            handler
+                                .error(RequestErrorCode::Unauthorized, "not here".to_string())
+                                .await
+                                .unwrap();
+                        }
+                    }
+                };
+                tokio::select! {
+                    () = refusing => {}
+                    moved = within(client.moved_past(1)) => assert!(moved),
+                }
+                (server_b, server_c, served, sender_b, group_b, unanswered)
+            };
+            let (updated, _servers) = within(async { tokio::join!(updating, moving) }).await;
+
+            // Assert: it goes on at B, which has the update
+            updated.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_new_group_request_the_previous_connection_takes_no_longer_succeeds() {
+        for version in answering_drafts() {
+            // Arrange: both servers publish a track with DYNAMIC_GROUPS
+            let Migration {
+                client,
+                server_a,
+                server_b,
+            } = Migration::connect("migration-new-group", Hop::within(version)).await;
+            let mut origins = Vec::new();
+            for _ in 0..2 {
+                let origin = OriginalPublisher::default();
+                let (namespace, track) = (TrackNamespace::from(["ns"]), TrackName::from("track"));
+                origin
+                    .ensure_track(&namespace, &track, 0, Retention::NewestOnly)
+                    .await
+                    .unwrap();
+                origin
+                    .accept_new_group_requests(&namespace, &track, Default::default())
+                    .await
+                    .unwrap();
+                origins.push(origin);
+            }
+            let mut subscriber = client.subscriber();
+            let (subscription, ()) = within(async {
+                tokio::join!(
+                    subscriber.subscribe(
+                        TrackNamespace::from(["ns"]),
+                        "track".into(),
+                        SubscribeOption::default()
+                    ),
+                    async {
+                        let event = next_event(&server_a).await;
+                        origins[0].handle(event).await;
+                    }
+                )
+            })
+            .await;
+            let subscription = subscription.unwrap();
+            let _receiver = client
+                .subscriber()
+                .accept_data_receiver(&subscription)
+                .await
+                .unwrap();
+            let server_b = server_b.named_by(&server_a).await;
+            let event = next_event(&server_b).await;
+            origins[1].handle(event).await;
+            assert!(within(client.moved_past(0)).await);
+            client.context().live_connections()[1].close(TerminationErrorCode::NoError, "");
+
+            // Act
+            let sent = client
+                .subscriber()
+                .request_new_group(&subscription, None)
+                .await;
+
+            // Assert
+            assert!(sent.unwrap(), "{version:?}");
+        }
+    }
+
+    #[tokio::test]
     async fn a_subscription_made_after_migration_gets_logical_ids() {
         for version in DRAFTS {
             // Arrange

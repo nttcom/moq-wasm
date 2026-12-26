@@ -13,7 +13,7 @@ use crate::{
         },
         domains::{
             connection::{Connection, LogicalId},
-            session_context::CarriedGuard,
+            session_context::{CarriedGuard, SessionContext},
         },
         version::{UpdateAnswer, UpdateCredit},
     },
@@ -21,7 +21,9 @@ use crate::{
     subscribe::FilterType,
 };
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
+
+use futures::FutureExt;
 
 use super::Subscriber;
 
@@ -43,7 +45,7 @@ impl Subscriber {
         option: SubscribeUpdateOption,
         mut recorded: tokio::sync::MutexGuard<'_, Option<SubscribeUpdateOption>>,
         start_on: impl Fn(&Connection) -> Location,
-    ) -> anyhow::Result<Vec<UpdateAnswer>> {
+    ) -> anyhow::Result<SentUpdate> {
         #[cfg(test)]
         self.session
             .update_steps
@@ -84,7 +86,7 @@ impl Subscriber {
                 .before(UpdateStep::Acquired { connections: mask })
                 .await;
         }
-        let mut answers = Vec::new();
+        let mut sent_update = SentUpdate::new(&self.session, logical_id);
         for (connection, subscription_request_id, credit) in admitted {
             #[cfg(test)]
             self.session
@@ -93,39 +95,42 @@ impl Subscriber {
                     generation: connection.generation,
                 })
                 .await;
-            let credit = credit?;
-            let reservation = connection.reserve_request_id().await?;
-            let subscribe_update = SubscribeUpdate {
-                request_id: reservation.request_id(),
-                subscription_request_id,
-                start_location: start_on(&connection),
-                end_group: option.end_group,
-                subscriber_priority: option.subscriber_priority,
-                forward: option.forward,
-                authorization_tokens: vec![],
-                delivery_timeout: None,
-                new_group_request: None,
-                range_filters: RangeFilterUpdate::default(),
+            let sent = async {
+                let credit = credit?;
+                let reservation = connection.reserve_request_id().await?;
+                let subscribe_update = SubscribeUpdate {
+                    request_id: reservation.request_id(),
+                    subscription_request_id,
+                    start_location: start_on(&connection),
+                    end_group: option.end_group,
+                    subscriber_priority: option.subscriber_priority,
+                    forward: option.forward,
+                    authorization_tokens: vec![],
+                    delivery_timeout: None,
+                    new_group_request: None,
+                    range_filters: RangeFilterUpdate::default(),
+                };
+                Ok::<_, anyhow::Error>(
+                    connection
+                        .control
+                        .send_subscribe_update(credit, reservation, subscribe_update)
+                        .await?,
+                )
             };
-            answers.push(
-                connection
-                    .control
-                    .send_subscribe_update(credit, reservation, subscribe_update)
-                    .await?,
-            );
+            sent_update.written(&connection, sent.await)?;
         }
-        Ok(answers)
+        Ok(sent_update)
     }
 
     /// Waits until each connection with the subscription open takes another
     /// update of it, then locks `carried`: in that order, so that a move does
     /// not wait for the peer and an update given up on records nothing. Waits
     /// again when a move changed the connections meanwhile. `check` can refuse
-    /// a connection before the wait.
+    /// the current connection before the wait; a previous one it refuses is
+    /// left out.
     ///
     /// Fails when the first connection, the current one, takes no update. A
-    /// later one's failure is returned in its place, to be reported once the
-    /// ones before it are sent.
+    /// previous one is returned only if it takes one at once.
     async fn admit_then_lock(
         &self,
         logical_id: LogicalId,
@@ -133,23 +138,32 @@ impl Subscriber {
     ) -> anyhow::Result<(Option<CarriedGuard<'_>>, Vec<Admitted>)> {
         loop {
             let connections = self.on_open_subscription_connections(logical_id);
-            for (connection, _) in &connections {
-                check(connection)?;
-            }
             let mut admitted: Vec<Admitted> = Vec::with_capacity(connections.len());
-            for (connection, subscription_request_id) in connections {
-                let credit = connection
-                    .control
-                    .admit_update(subscription_request_id)
-                    .await;
-                admitted.push((connection, subscription_request_id, credit));
+            for (index, (connection, subscription_request_id)) in connections.iter().enumerate() {
+                let credit = if index == 0 {
+                    check(connection)?;
+                    connection
+                        .control
+                        .admit_update(*subscription_request_id)
+                        .await
+                } else if check(connection).is_ok()
+                    && let Some(Ok(credit)) = connection
+                        .control
+                        .admit_update(*subscription_request_id)
+                        .now_or_never()
+                {
+                    Ok(credit)
+                } else {
+                    continue;
+                };
+                admitted.push((connection.clone(), *subscription_request_id, credit));
             }
             let carried = self.session.read_carried().await;
             let current = self.on_open_subscription_connections(logical_id);
-            let unchanged = current.len() == admitted.len()
+            let unchanged = current.len() == connections.len()
                 && current
                     .iter()
-                    .zip(&admitted)
+                    .zip(&connections)
                     .all(|(now, then)| Arc::ptr_eq(&now.0, &then.0) && now.1 == then.1);
             if !unchanged {
                 continue;
@@ -185,18 +199,34 @@ impl Subscriber {
         }
         let new_group_request = largest_group.map_or(0, |group_id| group_id + 1);
         let mut sent = false;
-        for (connection, subscription_request_id) in
-            self.on_open_subscription_connections(LogicalId::new(subscription.request_id()))
-        {
-            let credit = connection
-                .control
-                .admit_update(subscription_request_id)
-                .await?;
-            let reservation = connection.reserve_request_id().await?;
-            sent |= connection
-                .control
-                .send_new_group_request(credit, reservation, new_group_request)
-                .await?;
+        let connections =
+            self.on_open_subscription_connections(LogicalId::new(subscription.request_id()));
+        for (index, (connection, subscription_request_id)) in connections.into_iter().enumerate() {
+            let request = async {
+                let admitting = connection.control.admit_update(subscription_request_id);
+                // A previous connection holds up no one.
+                let credit = if index == 0 {
+                    admitting.await?
+                } else if let Some(credit) = admitting.now_or_never() {
+                    credit?
+                } else {
+                    return Ok(false);
+                };
+                let reservation = connection.reserve_request_id().await?;
+                Ok::<_, anyhow::Error>(
+                    connection
+                        .control
+                        .send_new_group_request(credit, reservation, new_group_request)
+                        .await?,
+                )
+            };
+            match request.await {
+                Ok(written) => sent |= written,
+                Err(error) if index > 0 => {
+                    tracing::debug!(%error, "the previous connection took no NEW_GROUP_REQUEST");
+                }
+                Err(error) => return Err(error),
+            }
         }
         Ok(sent)
     }
@@ -238,20 +268,23 @@ impl Subscriber {
                 }
             });
         }
-        let mut answers = Vec::new();
+        let mut sent_update = SentUpdate::new(&self.session, logical_id);
         for (connection, _, credit) in admitted {
-            let credit = credit?;
-            let reservation = connection.reserve_request_id().await?;
-            answers.push(
-                connection
-                    .control
-                    .send_range_filter_update(credit, reservation, &update)
-                    .await?,
-            );
+            let sent = async {
+                let credit = credit?;
+                let reservation = connection.reserve_request_id().await?;
+                Ok::<_, anyhow::Error>(
+                    connection
+                        .control
+                        .send_range_filter_update(credit, reservation, &update)
+                        .await?,
+                )
+            };
+            sent_update.written(&connection, sent.await)?;
         }
         drop(carried);
         drop(recorded);
-        wait_for(answers).await.map(drop)
+        sent_update.wait().await.map(drop)
     }
 
     /// Flips Forward and repeats the subscription's current Start Location,
@@ -290,7 +323,7 @@ impl Subscriber {
                 ..current
             })
             .await?;
-        Ok(wait_for(answers))
+        Ok(answers.wait())
     }
 
     pub(crate) async fn update_priority(
@@ -327,14 +360,14 @@ impl Subscriber {
         patch: impl FnOnce(SubscribeUpdateOption) -> SubscribeUpdateOption,
     ) -> anyhow::Result<()> {
         let answers = self.write_repeat(subscription, patch).await?;
-        wait_for(answers).await.map(drop)
+        answers.wait().await.map(drop)
     }
 
     async fn write_repeat(
         &self,
         subscription: &Subscription,
         patch: impl FnOnce(SubscribeUpdateOption) -> SubscribeUpdateOption,
-    ) -> anyhow::Result<Vec<UpdateAnswer>> {
+    ) -> anyhow::Result<SentUpdate> {
         let last_update = subscription.last_update().clone();
         let recorded = last_update.lock().await;
         let option = patch(repeated_update(subscription, &recorded));
@@ -348,13 +381,79 @@ impl Subscriber {
     }
 }
 
-/// The largest of the Largest Objects the answers told.
-async fn wait_for(answers: Vec<UpdateAnswer>) -> anyhow::Result<Option<Location>> {
-    let mut largest = None;
-    for answer in answers {
-        largest = largest.max(answer.wait().await?);
+/// One update as written to the connections of its subscription. The first
+/// write, to the current connection, alone decides it.
+struct SentUpdate {
+    /// Weak, as a pending answer must not keep a dropped session open.
+    session: Weak<SessionContext>,
+    logical_id: LogicalId,
+    /// That connection, its generation and its answer. Weak, as the answer is
+    /// cut off only once the move that closes the connection has dropped it.
+    current: Option<(Weak<Connection>, u64, UpdateAnswer)>,
+}
+
+impl SentUpdate {
+    fn new(session: &Arc<SessionContext>, logical_id: LogicalId) -> Self {
+        Self {
+            session: Arc::downgrade(session),
+            logical_id,
+            current: None,
+        }
     }
-    Ok(largest)
+
+    /// Takes what writing to the next connection gave. After the first one,
+    /// those are previous connections the move closes, which nothing waits for.
+    fn written(
+        &mut self,
+        connection: &Arc<Connection>,
+        sent: anyhow::Result<UpdateAnswer>,
+    ) -> anyhow::Result<()> {
+        match sent {
+            Ok(answer) if self.current.is_none() => {
+                let connection_and_answer =
+                    (Arc::downgrade(connection), connection.generation, answer);
+                self.current = Some(connection_and_answer);
+            }
+            Ok(_) => {}
+            Err(error) if self.current.is_some() => {
+                tracing::debug!(%error, "the previous connection took no update");
+            }
+            Err(error) => return Err(error),
+        }
+        Ok(())
+    }
+
+    /// The Largest Object the answer told. An update whose answer fails once
+    /// the session moved to a connection that took the subscription over
+    /// succeeds: the move sent it there.
+    async fn wait(self) -> anyhow::Result<Option<Location>> {
+        let Some((connection, generation, answer)) = self.current else {
+            return Ok(None);
+        };
+        let error = match answer.wait().await {
+            Ok(largest) => return Ok(largest),
+            Err(error) => error,
+        };
+        // A closed connection fails its updates before the session has moved.
+        let closed = connection
+            .upgrade()
+            .is_none_or(|connection| connection.transport.closed().now_or_never().is_some());
+        if closed {
+            SessionContext::moved_past_unheld(&self.session, generation).await;
+        }
+        let Some(session) = self.session.upgrade() else {
+            return Err(error);
+        };
+        // Not only the current one: it may have refused the subscription, which
+        // then stays on the one before it.
+        let taken_over = session.live_connections().iter().any(|newer| {
+            newer.generation > generation && newer.wire_request_id(self.logical_id).is_some()
+        });
+        if taken_over {
+            return Ok(None);
+        }
+        Err(error)
+    }
 }
 
 fn repeated_update(
