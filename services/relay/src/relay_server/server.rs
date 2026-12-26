@@ -295,11 +295,6 @@ impl RelayServer {
         &self.ctx.directory
     }
 
-    #[cfg(test)]
-    pub(crate) fn namespaces(&self) -> &Arc<NamespaceRegistry> {
-        &self.ctx.namespaces
-    }
-
     pub fn spawn_stats_exporter(
         &self,
         relay_id: String,

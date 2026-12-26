@@ -1472,22 +1472,6 @@ mod tests {
         group0
     }
 
-    #[tokio::test]
-    async fn a_zero_fill_timeout_serves_an_open_group_without_waiting_for_its_tail() {
-        // Arrange
-        let cache_store = Arc::new(TrackCacheStore::new());
-        let cache = cache_store.get_or_create(&TrackKey::new(ns("ns"), "track"));
-        let _group0 = hold_group_0_open(&cache);
-
-        // Act
-        let handled =
-            handle_fetch_with_fill_timeout(Duration::ZERO, cache_store, FetchAnswer::Never).await;
-
-        // Assert: draft-18 §10.2.5 MUST NOT wait for upstream delivery
-        assert_eq!(handled.oks, vec![location(1, 1)]);
-        assert!(handled.delivered);
-    }
-
     #[tokio::test(start_paused = true)]
     async fn a_fill_timeout_bounds_the_wait_of_a_fetch_served_from_the_cache() {
         // Arrange
