@@ -22,12 +22,13 @@ use crate::modules::{
             Consumer, DeliveryUpdate, DownstreamSubscription, Producer, PublishWaitId,
             ReleasedUpstreamSubscription, RemovedDownstreamSubscription,
             RemovedSessionSubscriptions, ResumeWait, SubscriptionInitiator, Track, TrackState,
+            apply_delivery,
         },
     },
     domain::{
         delivery_control::{DeliveryControl, ResumingDelivery},
         delivery_stats::DeliveryCounters,
-        ending_subscription::{EndingSubscriptionGuard, JoinableSubscription},
+        ending_subscription::{EndingSubscription, EndingSubscriptionGuard, JoinableSubscription},
         publish_done_reason::PublishDoneReason,
         publisher_id::PublisherId,
         runner_signals::DownstreamRunnerSignals,
@@ -180,7 +181,7 @@ pub(crate) struct InMemoryLocalPubSubDirectory {
     pub(crate) upstream_tracks: DashMap<TrackKey, Track>,
     next_track_generation: AtomicU64,
     consumer_tracks: DashMap<(SessionId, u64), TrackKey>,
-    ending_subscriptions: Arc<DashMap<(SessionId, u64), Arc<JoinableSubscription>>>,
+    ending_subscriptions: Arc<DashMap<(SessionId, u64), Arc<EndingSubscription>>>,
     rendezvous_waiters: DashMap<(SessionId, u64), RendezvousWaiterEntry>,
     draining_since_ms: OnceLock<u64>,
     lost_tracks: OnceLock<mpsc::UnboundedSender<LostTrack>>,
@@ -847,7 +848,7 @@ impl InMemoryLocalPubSubDirectory {
             _ => self
                 .ending_subscriptions
                 .get(&(downstream_session_id, downstream_subscribe_id))
-                .map(|ending| ending.value().as_ref().clone()),
+                .map(|ending| ending.joinable().clone()),
         }
     }
 
@@ -857,11 +858,14 @@ impl InMemoryLocalPubSubDirectory {
     }
 
     fn end_consumer(&self, key: (SessionId, u64), consumer: Consumer, reason: PublishDoneReason) {
-        let ending = Arc::new(JoinableSubscription {
-            subscription: consumer.subscription.clone(),
-            forward: consumer.delivery_control().forward,
-            ended: true,
-        });
+        let ending = Arc::new(EndingSubscription::new(
+            JoinableSubscription {
+                subscription: consumer.subscription.clone(),
+                forward: consumer.delivery_control().forward,
+                ended: true,
+            },
+            consumer.resuming_delivery(),
+        ));
         // In this order a Joining FETCH finds the subscription in one of them.
         self.ending_subscriptions.insert(key, ending.clone());
         self.consumer_tracks.remove(&key);
@@ -1160,9 +1164,30 @@ impl InMemoryLocalPubSubDirectory {
         Some(signals)
     }
 
-    /// Runs `decide` on the subscription's `DeliveryControl` and applies what
-    /// it returns; the egress cannot read the control meanwhile. `false` when
-    /// there is no such subscription, and `decide` did not run.
+    /// The subscription and delivery control an update applies to: of a
+    /// registered subscription, or of an ended one whose egress still waits
+    /// for its resume to be applied.
+    pub(crate) fn updatable_subscription(
+        &self,
+        downstream_session_id: SessionId,
+        downstream_subscribe_id: u64,
+    ) -> Option<(DownstreamSubscription, DeliveryControl)> {
+        let registered =
+            self.with_consumer(downstream_session_id, downstream_subscribe_id, |consumer| {
+                (consumer.subscription.clone(), consumer.delivery_control())
+            });
+        registered.or_else(|| {
+            let ending = self
+                .ending_subscriptions
+                .get(&(downstream_session_id, downstream_subscribe_id))?;
+            let control = ending.resuming_delivery.as_ref()?.borrow().clone();
+            Some((ending.joinable().subscription.clone(), control))
+        })
+    }
+
+    /// Runs `decide` on the `DeliveryControl` of what `updatable_subscription`
+    /// names and applies what it returns; the egress cannot read the control
+    /// meanwhile. `false` when there is none, and `decide` did not run.
     pub(crate) fn update_downstream_delivery(
         &self,
         downstream_session_id: SessionId,
@@ -1170,17 +1195,23 @@ impl InMemoryLocalPubSubDirectory {
         decide: impl FnOnce(&DeliveryControl) -> Option<DeliveryUpdate>,
     ) -> bool {
         let key = (downstream_session_id, downstream_subscribe_id);
-        let Some(track_key) = self.consumer_tracks.get(&key).map(|entry| entry.clone()) else {
+        if let Some(track_key) = self.consumer_tracks.get(&key).map(|entry| entry.clone())
+            && let Some(mut track) = self.upstream_tracks.get_mut(&track_key)
+            && let Some(consumer) = track.consumers.get_mut(&key)
+        {
+            consumer.update_delivery(decide);
+            track.report_upstream_forward(&track_key);
+            return true;
+        }
+        let Some(ending) = self.ending_subscriptions.get(&key) else {
             return false;
         };
-        let Some(mut track) = self.upstream_tracks.get_mut(&track_key) else {
+        let Some(delivery_control_sender) = &ending.resuming_delivery else {
             return false;
         };
-        let Some(consumer) = track.consumers.get_mut(&key) else {
-            return false;
-        };
-        consumer.update_delivery(decide);
-        track.report_upstream_forward(&track_key);
+        let mut joinable = ending.joinable();
+        apply_delivery(delivery_control_sender, &mut joinable.subscription, decide);
+        joinable.forward = delivery_control_sender.borrow().forward;
         true
     }
 
@@ -1704,6 +1735,43 @@ mod tests {
         // Assert
         assert!(registered);
         assert!(!signals.delivery_control_receiver.borrow().forward);
+    }
+
+    #[tokio::test]
+    async fn an_update_waiting_for_a_resume_reaches_the_subscription_that_ended_meanwhile() {
+        // Arrange: a paused subscription with a resume taken, then ended
+        let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
+        let _signals = register_downstream(
+            &table,
+            2,
+            100,
+            SessionPeer::Client,
+            downstream_subscription(track_key, None),
+            delivery_control(false),
+        )
+        .unwrap();
+        let _resuming = table.mark_resuming_delivery(2, 100).unwrap();
+        table.end_downstream_subscription(
+            2,
+            100,
+            Some(PublishDoneReason::publisher_session_closed()),
+        );
+        let (_, control) = table.updatable_subscription(2, 100).unwrap();
+        let requested = control.requested(128, true, None, Some(location(4, 2)));
+
+        // Act
+        let applied = table.update_downstream_delivery(2, 100, |_| {
+            Some(DeliveryUpdate {
+                requested,
+                told_largest: Some(Some(location(4, 2))),
+            })
+        });
+
+        // Assert: a Joining FETCH finds what the update changed
+        assert!(applied);
+        let joinable = table.joinable_subscription(2, 100).unwrap();
+        assert!(joinable.ended && joinable.forward);
+        assert_eq!(joinable.subscription.joining_location, Some(location(4, 2)));
     }
 
     #[tokio::test]

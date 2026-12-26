@@ -11,7 +11,7 @@ use tokio::task::JoinHandle;
 use super::*;
 use crate::modules::{
     directory::track::{Consumer, DeliveryUpdate, DownstreamSubscription},
-    domain::session_peer::SessionPeer,
+    domain::{delivery_control::ResumingDelivery, session_peer::SessionPeer},
     test_support::{
         directory_fixtures::track_key,
         relay_harness::fixtures::{
@@ -63,6 +63,10 @@ struct State {
     #[serde(deserialize_with = "per_group")]
     recorded: [u64; 2],
     observed: BTreeSet<u64>,
+    resuming: bool,
+    /// How many groups are in range: 2 is open-ended.
+    end: u64,
+    exited: bool,
 }
 
 impl State {
@@ -83,6 +87,18 @@ impl State {
                 )
             })
             .collect()
+    }
+}
+
+/// From `start`, open-ended when `end` is 2 and to the end of group 0 when 1.
+fn filter_to(start: u64, end: u64) -> FilterType {
+    let location = location_of(start);
+    match end {
+        2 => FilterType::AbsoluteStart { location },
+        _ => FilterType::AbsoluteRange {
+            location,
+            end_group: end - 1,
+        },
     }
 }
 
@@ -112,7 +128,9 @@ struct Driver {
     consumer: Consumer,
     steps: Arc<SchedulerSteps>,
     task_receiver: mpsc::Receiver<GroupSendTask>,
-    _upstream_end_sender: watch::Sender<bool>,
+    upstream_end_sender: watch::Sender<bool>,
+    /// The take, and the Largest Object then.
+    resuming: Option<(ResumingDelivery, Option<moqt::object::Location>)>,
     scheduler: JoinHandle<SchedulerExit>,
     /// The tasks the scheduler sent that no `send` of the model took yet.
     unsent: Vec<GroupSendTask>,
@@ -127,9 +145,7 @@ impl quint_replay::Driver for Driver {
         if init.runs[0] != 0 {
             arrive(&cache, init.runs[0]);
         }
-        let filter_type = FilterType::AbsoluteStart {
-            location: location_of(init.start),
-        };
+        let filter_type = filter_to(init.start, init.end);
         let control = DeliveryControl::new(PRIORITY, init.forward, &filter_type, None);
         let subscription = DownstreamSubscription {
             track_key: track_key(),
@@ -160,7 +176,8 @@ impl quint_replay::Driver for Driver {
             consumer,
             steps,
             task_receiver,
-            _upstream_end_sender: upstream_end_sender,
+            upstream_end_sender,
+            resuming: None,
             scheduler,
             unsent: Vec::new(),
             observed: BTreeSet::new(),
@@ -173,7 +190,24 @@ impl quint_replay::Driver for Driver {
                 let group_id: u64 = step.pick("k");
                 arrive(&self.cache, step.state.runs[group_id as usize]);
             }
-            "update" => self.update(step.pick("f"), step.pick("at")),
+            "update" => {
+                let largest = self.cache.largest_location();
+                self.update(step.pick("f"), step.pick("at"), step.pick("end"), largest);
+            }
+            "take" => {
+                let largest = self.cache.largest_location();
+                self.resuming = Some((self.consumer.mark_resuming(), largest));
+            }
+            "resume" => {
+                let (resuming, largest) = self.resuming.take().expect("a resume was taken");
+                self.update(true, step.pick("at"), step.pick("end"), largest);
+                drop(resuming);
+            }
+            "giveUp" => drop(self.resuming.take()),
+            "endUpstream" => {
+                self.upstream_end_sender.send_replace(true);
+            }
+            "wakeEnded" => self.wake(SchedulerWake::UpstreamEnded).await,
             "wakeOpened" | "wakeLagged" => self.wake(SchedulerWake::Opened).await,
             "wakeUpdated" => self.wake(SchedulerWake::Updated).await,
             "send" => self.send(step.pick("r")),
@@ -182,9 +216,13 @@ impl quint_replay::Driver for Driver {
     }
 
     fn check(&mut self, model: &State) {
-        assert!(!self.scheduler.is_finished(), "the scheduler runs");
+        assert_eq!(
+            self.scheduler.is_finished(),
+            model.exited,
+            "the scheduler exited"
+        );
         assert!(
-            self.steps.is_waiting(),
+            model.exited || self.steps.is_waiting(),
             "the scheduler stops before its next wake"
         );
         while let Ok(task) = self.task_receiver.try_recv() {
@@ -199,6 +237,7 @@ impl quint_replay::Driver for Driver {
         assert_eq!(unsent, model.unsent(), "the tasks no send took yet");
         assert_eq!(self.observed, model.observed, "the observed runs");
         let control = self.consumer.delivery_control();
+        assert_eq!(control.resuming, model.resuming, "a resume is taken");
         assert_eq!(
             (control.forward, control.start, control.largest_at_restart),
             (
@@ -233,14 +272,18 @@ impl quint_replay::Driver for Driver {
 impl Driver {
     /// As `subscribe_update` does for a SUBSCRIBE_UPDATE with an
     /// AbsoluteStart filter.
-    fn update(&mut self, forward: bool, start: u64) {
+    fn update(
+        &mut self,
+        forward: bool,
+        start: u64,
+        end: u64,
+        largest: Option<moqt::object::Location>,
+    ) {
         let requested = self.consumer.delivery_control().requested(
             PRIORITY,
             forward,
-            Some(FilterType::AbsoluteStart {
-                location: location_of(start),
-            }),
-            self.cache.largest_location(),
+            Some(filter_to(start, end)),
+            largest,
         );
         self.consumer.update_delivery(|_| {
             Some(DeliveryUpdate {

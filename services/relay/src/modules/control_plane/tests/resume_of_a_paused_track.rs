@@ -1110,3 +1110,198 @@ async fn a_viewer_leaving_during_the_wait_of_its_update_pauses_the_publisher() {
     assert_eq!(answered(&told), []);
     assert_eq!(last_forward(&paused.publisher), Some(false));
 }
+
+/// An update whose filter ends the subscription with group `end_group`.
+fn ranged(request_id: u64, forward: bool, end_group: u64) -> MockSubscribeUpdateHandler {
+    MockSubscribeUpdateHandler::new(
+        UpdateDraft::Draft18,
+        request_id,
+        forward,
+        Some(FilterType::AbsoluteRange {
+            location: location(0, 0),
+            end_group,
+        }),
+    )
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_group_past_the_end_arriving_during_the_wait_leaves_the_ones_inside_to_be_sent() {
+    for delivery in DELIVERIES {
+        // Arrange: a paused subscription that ends with group 1
+        let relay = RunningSessionWorkers::start();
+        let mut paused = paused_viewer(&relay).await;
+        paused.viewer.update(ranged(paused.request_id, false, 1));
+        settle().await;
+        paused.viewer.update_forward(paused.request_id, true);
+        settle().await;
+
+        // Act: group 1, then group 2 past the end, before the resume is applied
+        drop(arrive(&paused.cache, delivery, location(1, 0)));
+        let _past = arrive(&paused.cache, delivery, location(2, 0));
+        settle().await;
+        let done_early = paused.viewer.publish_done_statuses();
+        paused.publisher.answer_updates(location(0, 1));
+        settle().await;
+
+        // Assert
+        assert_eq!(done_early, [], "{delivery:?}");
+        assert_eq!(
+            received(&mut paused.objects),
+            [location(1, 0)],
+            "{delivery:?}"
+        );
+        let done = paused.viewer.publish_done_statuses();
+        assert_eq!(done.len(), 1, "{delivery:?}");
+        assert_eq!(done[0].0, PublishDoneCode::SubscriptionEnded);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_update_moving_the_end_out_gets_what_arrived_past_the_old_end_during_the_wait() {
+    for delivery in DELIVERIES {
+        // Arrange: a paused subscription that ends with group 1
+        let relay = RunningSessionWorkers::start();
+        let mut paused = paused_viewer(&relay).await;
+        paused.viewer.update(ranged(paused.request_id, false, 1));
+        settle().await;
+        paused.viewer.update(ranged(paused.request_id, true, 9));
+        settle().await;
+
+        // Act
+        let _past = arrive(&paused.cache, delivery, location(2, 0));
+        settle().await;
+        paused.publisher.answer_updates(location(0, 1));
+        settle().await;
+        let _later = arrive(&paused.cache, delivery, location(3, 0));
+        settle().await;
+
+        // Assert
+        assert_eq!(
+            received(&mut paused.objects),
+            [location(2, 0), location(3, 0)],
+            "{delivery:?}"
+        );
+        assert_eq!(paused.viewer.publish_done_statuses(), [], "{delivery:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_subgroup_opened_during_the_wait_and_filled_after_it_is_sent() {
+    for delivery in DELIVERIES {
+        // Arrange
+        let relay = RunningSessionWorkers::start();
+        let mut paused = paused_viewer(&relay).await;
+        paused.viewer.update_forward(paused.request_id, true);
+        settle().await;
+        let (key, object) = match delivery {
+            Delivery::Stream => (stream_key(1), stream_object(1, 0)),
+            Delivery::Datagram => (SubgroupKey::Datagram { group_id: 1 }, datagram_object(1, 0)),
+        };
+        let group = paused.cache.open_subgroup(key);
+        settle().await;
+
+        // Act: the first object comes after the resume is applied
+        paused.publisher.answer_updates(location(0, 1));
+        settle().await;
+        let _ = group.insert(object);
+        settle().await;
+
+        // Assert
+        assert_eq!(
+            received(&mut paused.objects),
+            [location(1, 0)],
+            "{delivery:?}"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_arrived_before_the_publisher_ended_the_track_during_the_wait_is_sent() {
+    for (delivery, streams) in [(Delivery::Stream, 1), (Delivery::Datagram, 0)] {
+        // Arrange
+        let relay = RunningSessionWorkers::start();
+        let mut paused = paused_viewer(&relay).await;
+        let told = paused.viewer.update_forward(paused.request_id, true);
+        settle().await;
+        drop(arrive(&paused.cache, delivery, location(1, 0)));
+        settle().await;
+
+        // Act: the subscription ends before the resume is applied
+        paused.publisher.publish_done(paused.publish);
+        settle().await;
+
+        // Assert: PUBLISH_DONE counts what the update let be sent
+        assert_eq!(answered(&told), [Some(location(0, 0))], "{delivery:?}");
+        assert_eq!(
+            received(&mut paused.objects),
+            [location(1, 0)],
+            "{delivery:?}"
+        );
+        assert_eq!(
+            paused.viewer.publish_done_statuses(),
+            [(PublishDoneCode::TrackEnded, streams)],
+            "{delivery:?}"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_update_answered_too_late_for_an_ended_subscription_sends_nothing() {
+    // Arrange
+    let relay = RunningSessionWorkers::start();
+    let mut paused = paused_viewer(&relay).await;
+    paused.viewer.update(MockSubscribeUpdateHandler::new(
+        UpdateDraft::Draft18TimedOut,
+        paused.request_id,
+        true,
+        None,
+    ));
+    settle().await;
+    drop(arrive(&paused.cache, Delivery::Stream, location(1, 0)));
+    settle().await;
+
+    // Act
+    paused.publisher.publish_done(paused.publish);
+    settle().await;
+
+    // Assert
+    assert_eq!(received(&mut paused.objects), []);
+    assert_eq!(
+        paused.viewer.publish_done_statuses(),
+        [(PublishDoneCode::TrackEnded, 0)]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_fill_of_an_update_is_served_after_the_publisher_ended_the_track_during_the_wait() {
+    // Arrange: an update asking to be filled with what the viewer had got
+    let relay = RunningSessionWorkers::start();
+    let mut paused = paused_viewer(&relay).await;
+    let mut update = resuming(paused.request_id);
+    update.fill = Some(moqt::fetch::Fill {
+        request_id: 0,
+        start_location: location(0, 0),
+        end_location: location(0, 1),
+        subscriber_priority: 128,
+        group_order: moqt::object::GroupOrder::Ascending,
+        fill_timeout: None,
+        range_filters: Default::default(),
+    });
+    let told = paused.viewer.update(update);
+    settle().await;
+    drop(arrive(&paused.cache, Delivery::Stream, location(1, 0)));
+    settle().await;
+
+    // Act
+    paused.publisher.publish_done(paused.publish);
+    settle().await;
+
+    // Assert
+    assert_eq!(answered(&told), [Some(location(0, 0))]);
+    assert_eq!(paused.viewer.fetched(), [location(0, 0)]);
+    assert_eq!(received(&mut paused.objects), [location(1, 0)]);
+    assert_eq!(
+        paused.viewer.publish_done_statuses(),
+        [(PublishDoneCode::TrackEnded, 1)]
+    );
+}

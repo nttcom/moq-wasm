@@ -14,6 +14,23 @@ pub(crate) enum SchedulerWake {
     /// A subgroup run opened, or the subgroup-opened receiver lagged.
     Opened,
     Updated,
+    UpstreamEnded,
+}
+
+/// Which sources may wake the scheduler next.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct MayWake {
+    pub(crate) opened: bool,
+    pub(crate) updated: bool,
+    pub(crate) upstream_ended: bool,
+}
+
+impl MayWake {
+    pub(crate) const ANY: Self = Self {
+        opened: true,
+        updated: true,
+        upstream_ended: true,
+    };
 }
 
 /// Lets every wake pass until `hold`.
@@ -28,19 +45,21 @@ impl SchedulerSteps {
         self.held.store(true, Ordering::Relaxed);
     }
 
-    /// Whether an opened subgroup run and a delivery control update, in that
-    /// order, may wake the scheduler next. After `hold`, waits for `release`
-    /// and allows only the source it names; otherwise both.
-    pub(crate) async fn before_wake(&self) -> (bool, bool) {
+    /// After `hold`, waits for `release` and allows only the source it names;
+    /// otherwise any.
+    pub(crate) async fn before_wake(&self) -> MayWake {
         if !self.held.load(Ordering::Relaxed) {
-            return (true, true);
+            return MayWake::ANY;
         }
         let (release_sender, released_receiver) = oneshot::channel();
         *self.waiting.lock().unwrap() = Some(release_sender);
-        match released_receiver.await {
-            Ok(SchedulerWake::Opened) => (true, false),
-            Ok(SchedulerWake::Updated) => (false, true),
-            Err(_) => (true, true),
+        let Ok(wake) = released_receiver.await else {
+            return MayWake::ANY;
+        };
+        MayWake {
+            opened: wake == SchedulerWake::Opened,
+            updated: wake == SchedulerWake::Updated,
+            upstream_ended: wake == SchedulerWake::UpstreamEnded,
         }
     }
 
