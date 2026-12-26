@@ -4706,6 +4706,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_filter_update_the_previous_server_takes_no_filters_of_succeeds() {
+        // Arrange: the previous server allows one filter range, the new one 8
+        let (client, _server_a, server_b, subscription, _kept) = moved_while_a_sends(
+            Version::Draft23,
+            spawn_server_advertising("migration-update-ranges-a", Version::Draft23, 1),
+            spawn_server_advertising("migration-update-ranges-b", Version::Draft23, 8),
+        )
+        .await;
+        let objects = RangeFilter::new(0, FilterTarget::ObjectId, vec![0..=0, 2..=2]).unwrap();
+        let change = RangeFilterUpdate::new(vec![RangeFilterChange::Set(objects)]).unwrap();
+
+        // Act
+        let subscriber = client.subscriber();
+        let updating = subscriber.update_range_filters(&subscription, change);
+        let answering = async {
+            let SessionEvent::SubscribeUpdate(handler) = next_event(&server_b).await else {
+                panic!("expected REQUEST_UPDATE on the new connection");
+            };
+            handler.ok(None);
+        };
+        let (updated, ()) = within(async { tokio::join!(updating, answering) }).await;
+
+        // Assert
+        updated.unwrap();
+    }
+
+    #[tokio::test]
     async fn a_subscription_made_after_migration_gets_logical_ids() {
         for version in DRAFTS {
             // Arrange

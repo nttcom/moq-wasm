@@ -126,7 +126,8 @@ impl Subscriber {
     /// update of it, then locks `carried`: in that order, so that a move does
     /// not wait for the peer and an update given up on records nothing. Waits
     /// again when a move changed the connections meanwhile. `check` can refuse
-    /// a connection before the wait.
+    /// the current connection before the wait; a previous one it refuses is
+    /// left out.
     ///
     /// Fails when the first connection, the current one, takes no update. A
     /// previous one is returned only if it takes one at once.
@@ -137,15 +138,20 @@ impl Subscriber {
     ) -> anyhow::Result<(Option<CarriedGuard<'_>>, Vec<Admitted>)> {
         loop {
             let connections = self.on_open_subscription_connections(logical_id);
-            for (connection, _) in &connections {
-                check(connection)?;
-            }
             let mut admitted: Vec<Admitted> = Vec::with_capacity(connections.len());
             for (index, (connection, subscription_request_id)) in connections.iter().enumerate() {
-                let admitting = connection.control.admit_update(*subscription_request_id);
                 let credit = if index == 0 {
-                    admitting.await
-                } else if let Some(Ok(credit)) = admitting.now_or_never() {
+                    check(connection)?;
+                    connection
+                        .control
+                        .admit_update(*subscription_request_id)
+                        .await
+                } else if check(connection).is_ok()
+                    && let Some(Ok(credit)) = connection
+                        .control
+                        .admit_update(*subscription_request_id)
+                        .now_or_never()
+                {
                     Ok(credit)
                 } else {
                     continue;
