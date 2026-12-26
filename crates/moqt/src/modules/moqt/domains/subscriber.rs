@@ -207,6 +207,7 @@ mod tests {
 
     use tokio::task::JoinHandle;
 
+    use crate::modules::test_support::subscribe_requested;
     use crate::{
         RequestErrorCode, RequestFailure, Session, SessionEvent, Subscription,
         TerminationErrorCode, TrackEvent, TrackReader, Version,
@@ -241,7 +242,8 @@ mod tests {
             Object, ObjectStatus,
         },
         subscribe::{
-            FilterTarget, FilterType, RangeFilter, RangeFilters, SubscribeHandler, SubscribeOption,
+            FilterKind, FilterTarget, FilterType, RangeFilter, RangeFilterChange,
+            RangeFilterUpdate, RangeFilters, SubscribeHandler, SubscribeOption,
             SubscribeUpdateHandler,
         },
     };
@@ -2253,6 +2255,55 @@ mod tests {
             };
             assert_eq!(fetch.fetch.range_filters, range_filters);
         }
+    }
+
+    #[tokio::test]
+    async fn an_update_of_a_track_property_filter_is_refused_unsent() {
+        // Arrange
+        let track = subscribed_track("subscriber-track-filter", Version::Draft23).await;
+        let update =
+            RangeFilterUpdate::new(vec![RangeFilterChange::Remove(FilterKind::TrackProperty)])
+                .unwrap();
+
+        // Act
+        let updated = track
+            .client
+            .subscriber()
+            .update_range_filters(&track.subscription, update)
+            .await;
+
+        // Assert: only SUBSCRIBE_TRACKS takes one (draft-23 §9.19.14)
+        let failure = updated.unwrap_err().downcast::<RequestFailure>().unwrap();
+        assert!(
+            matches!(failure, RequestFailure::TrackPropertyFilterNotAllowed),
+            "{failure:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn request_new_group_waits_for_the_update_credit() {
+        // Arrange: a track with DYNAMIC_GROUPS, and the update credit taken
+        let (client, server) =
+            connected_sessions("subscriber-new-group-credit", Version::Draft23).await;
+        let (request, mut handler) =
+            subscribe_requested(&client, &server, SubscribeOption::default()).await;
+        handler.track_properties.set_dynamic_groups(true);
+        handler.ok(0, ContentExists::False).await.unwrap();
+        let subscription = within(request).await.unwrap().unwrap();
+        let connection = client.subscriber().session.connection();
+        let credit = within(connection.control.admit_update(subscription.request_id()))
+            .await
+            .unwrap();
+        let subscriber = client.subscriber();
+        let mut sending = std::pin::pin!(subscriber.request_new_group(&subscription, None));
+        assert!(futures::poll!(&mut sending).is_pending());
+
+        // Act
+        drop(credit);
+        let sent = within(sending).await;
+
+        // Assert
+        assert!(sent.unwrap());
     }
 
     #[tokio::test]

@@ -672,6 +672,7 @@ mod tests {
     };
     use crate::modules::moqt::names::{TrackName, TrackNamespace};
     use crate::modules::moqt::version::draft18::Revision;
+    use crate::modules::moqt::version::draft18::parameters::Parameter;
     use crate::modules::test_support::location;
 
     fn decode(bytes: &[u8]) -> Message {
@@ -851,6 +852,65 @@ mod tests {
             draft18,
             encode_setup(Revision::Draft18, &SetupMessage::default()).unwrap()
         );
+    }
+
+    #[test]
+    fn only_a_draft23_setup_reads_the_draft23_setup_options() {
+        // Arrange: MAX_FILTER_RANGES (0x06) = 8 and MAX_REQUEST_UPDATES (0x08)
+        // = 2 in a SETUP, whose length is a vi64 on draft-23 and two bytes on
+        // draft-18
+        let options = [0x06, 0x08, 0x02, 0x02];
+
+        for (revision, length, limits) in [
+            (Revision::Draft23, &[0x04][..], (8, 2)),
+            (Revision::Draft18, &[0x00, 0x04][..], (0, 0)),
+        ] {
+            let mut buf = BytesMut::from(&[&[0xAF, 0x00][..], length, &options].concat()[..]);
+            let (message_type, payload) = take_message(revision, &mut buf).unwrap();
+
+            // Act
+            let decoded = decode_message(revision, message_type, payload).unwrap();
+
+            // Assert: draft-18 §10.3 ignores an option it does not define
+            let Message::Setup(setup) = decoded else {
+                panic!("expected SETUP, got {decoded:?}");
+            };
+            assert_eq!(
+                (setup.max_filter_ranges, setup.max_request_updates),
+                limits,
+                "{revision:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn max_control_message_size_is_checked_only_on_draft23() {
+        // Arrange: MAX_CONTROL_MESSAGE_SIZE (0x09) holding 65534 and 65535
+        for (size, revision, accepted) in [
+            ([0xC0, 0xFF, 0xFF], Revision::Draft23, true),
+            ([0xC0, 0xFF, 0xFE], Revision::Draft23, false),
+            ([0xC0, 0xFF, 0xFE], Revision::Draft18, true),
+        ] {
+            let payload = [&[0x09, 0x03][..], &size].concat();
+            // Its length is a vi64 on draft-23 and two bytes on draft-18.
+            let length: &[u8] = match revision {
+                Revision::Draft23 => &[0x05],
+                _ => &[0x00, 0x05],
+            };
+            let framed = [&[0xAF, 0x00][..], length, &payload].concat();
+            let mut buf = BytesMut::from(&framed[..]);
+            let (message_type, payload) = take_message(revision, &mut buf).unwrap();
+
+            // Act
+            let decoded = decode_message(revision, message_type, payload);
+
+            // Assert: draft-23 §9.1.5
+            assert_eq!(
+                decoded.is_ok(),
+                accepted,
+                "{revision:?} {size:?}: {decoded:?}"
+            );
+        }
     }
 
     #[test]
@@ -1034,6 +1094,39 @@ mod tests {
         // Assert: §3.2
         assert_eq!(&encode(location(8, 4))[..], named);
         assert_eq!(&encode(location(8, 5))[..], omitted);
+    }
+
+    #[test]
+    fn a_publish_keeps_its_settings_and_publish_ok_repeats_none_of_them() {
+        // Arrange: a PUBLISH of ("ns"), "t", alias 4 with
+        // OBJECT_DELIVERY_TIMEOUT 100 and GROUP_ORDER Descending
+        let bytes = [
+            0x1D, 0x0D, 0x00, 0x01, 0x02, b'n', b's', 0x01, b't', 0x04, 0x02, 0x02, 0x64, 0x20,
+            0x02,
+        ];
+
+        // Act
+        let Message::Publish { settings, .. } = decode(&bytes) else {
+            panic!("expected PUBLISH");
+        };
+        let publish_ok = PublishOk {
+            request_id: 0,
+            forward: true,
+            subscriber_priority: 128,
+            group_order: GroupOrder::Descending,
+            filter_type: FilterType::LargestObject,
+            delivery_timeout: Some(100),
+            new_group_request: None,
+        };
+        let changes = publish_ok_changes(&publish_ok, true, *settings);
+
+        // Assert: draft-23 §9.8, only the filter differs from the PUBLISH
+        assert_eq!(settings.delivery_timeout, Some(100));
+        assert_eq!(settings.group_order, Some(GroupOrder::Descending));
+        assert_eq!(
+            changes,
+            vec![Parameter::SubscriptionFilter(FilterType::LargestObject)]
+        );
     }
 
     #[test]

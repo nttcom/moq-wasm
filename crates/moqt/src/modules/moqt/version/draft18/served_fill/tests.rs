@@ -2,20 +2,23 @@
 //! payload as the draft defines it (§9.5, §9.6, §9.19); every value here is
 //! below 128, where a vi64 is one byte.
 
-use std::{sync::Arc, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use bytes::Bytes;
 use proptest::prelude::*;
 
-use super::{Fill, MAX_OPEN_FILLS, fill_range};
+use super::{ControlChannel, Fill, MAX_OPEN_FILLS, fill_range};
 use crate::{
     Session, SessionEvent, Subscription, TrackName, TrackNamespace, Version,
     modules::{
-        moqt::version::draft18::parameters::LocationFilter,
+        moqt::{
+            data_plane::stream::fetch_data_sender::FetchDataSender,
+            version::draft18::parameters::LocationFilter,
+        },
         raw_peer::{RawDataStream, RawPeer, RawRequestStream},
         test_support::{location, next_event, spawn_server, spawn_server_advertising},
     },
-    object::ContentExists,
+    object::{ContentExists, ForwardingPreference, Object, ObjectStatus},
     publish::{GroupBoundary, OriginalPublisher, OutgoingObject, PublishDoneCode, Retention},
     subscribe::SubscribeHandler,
 };
@@ -566,6 +569,222 @@ async fn a_publish_with_fill_parameters_is_answered() {
     // Assert: the session stays up and answers the request
     let (message_type, _) = request.response().await;
     assert!(matches!(message_type, REQUEST_OK | REQUEST_ERROR));
+}
+
+fn fill_object(object_id: u64, status: ObjectStatus) -> Object {
+    Object {
+        location: location(FIRST_GROUP_ID, object_id),
+        forwarding: ForwardingPreference::Subgroup { subgroup_id: 0 },
+        publisher_priority: 128,
+        status,
+        extension_headers: Default::default(),
+        payload: Bytes::new(),
+        ends_group: false,
+    }
+}
+
+/// The fill of `subscribed`, accepted, with its stream opened by the
+/// application.
+async fn opened_fill(
+    session: &Session,
+    handler: SubscribeHandler,
+) -> (Subscription, FetchDataSender) {
+    let alias = handler.ok(0, ContentExists::False).await.unwrap();
+    let fill = handler.fill(Some(location(3, 1))).unwrap();
+    let response = session
+        .publisher()
+        .create_fetch_stream(fill.request_id)
+        .await
+        .unwrap();
+    (handler.into_subscription(alias), response)
+}
+
+/// A second SUBSCRIBE of `peer`, Request ID 2 of ("ns", "other").
+async fn subscribe_other(
+    peer: &RawPeer,
+    session: &Session,
+    with: &[(u8, Vec<u8>)],
+) -> (RawRequestStream, SubscribeHandler) {
+    let request = peer
+        .request(
+            SUBSCRIBE,
+            &[&[2][..], b"\x01\x02ns\x05other", &parameters(with)].concat(),
+        )
+        .await;
+    let SessionEvent::Subscribe(handler) = next_event(session).await else {
+        panic!("expected SUBSCRIBE");
+    };
+    (request, handler)
+}
+
+#[tokio::test]
+async fn cancelling_one_subscription_leaves_the_fills_of_another_open() {
+    // Arrange: two subscriptions, each with an open fill
+    let (peer, mut first, session, handler) = subscribed("fill-two-cancelled").await;
+    let (_first_subscription, _first_response) = opened_fill(&session, handler).await;
+    let mut first_fill = peer.accept_data_stream().await;
+    let (mut second, handler) = subscribe_other(&peer, &session, &[fill_of(CURRENT_GROUP)]).await;
+    let (_second_subscription, _second_response) = opened_fill(&session, handler).await;
+    let mut second_fill = peer.accept_data_stream().await;
+
+    // Act / Assert: §3.4.1, each cancellation resets the fill of its own
+    first.cancel().await;
+    assert_eq!(first_fill.read_to_end().await, Err(CANCELLED));
+    second.cancel().await;
+    assert_eq!(second_fill.read_to_end().await, Err(CANCELLED));
+}
+
+#[tokio::test]
+async fn publish_done_does_not_wait_for_the_fill_of_another_subscription() {
+    // Arrange: the first subscription's fill stays open
+    let (peer, _first, session, handler) = subscribed("fill-two-done").await;
+    let (_first_subscription, _first_response) = opened_fill(&session, handler).await;
+    let (mut second, handler) = subscribe_other(&peer, &session, &[]).await;
+    let alias = handler.ok(0, ContentExists::False).await.unwrap();
+
+    // Act
+    session
+        .publisher()
+        .publish_done(
+            &handler.into_subscription(alias),
+            PublishDoneCode::TrackEnded,
+            0,
+            String::new(),
+        )
+        .await
+        .unwrap();
+
+    // Assert
+    assert_eq!(second.response().await.0, SUBSCRIBE_OK);
+    assert_eq!(stream_count(&mut second).await, 0);
+}
+
+#[tokio::test]
+async fn a_stalled_fill_the_application_was_not_given_opens_no_stream() {
+    // Arrange: an update asks for a fill the application has not taken yet
+    let (port, session) = spawn_server("fill-not-given", Version::Draft23);
+    let peer = RawPeer::connect(port, Version::Draft23, None).await;
+    let session = session.await.unwrap();
+    let mut request = peer
+        .request(
+            SUBSCRIBE,
+            &[&[0], FULL_TRACK_NAME, &parameters(&[])].concat(),
+        )
+        .await;
+    let SessionEvent::Subscribe(handler) = next_event(&session).await else {
+        panic!("expected SUBSCRIBE");
+    };
+    let alias = handler.ok(0, ContentExists::False).await.unwrap();
+    let subscription = handler.into_subscription(alias);
+    send_update(&mut request, 2, &[fill_of(CURRENT_GROUP)]).await;
+    let SessionEvent::SubscribeUpdate(update) = next_event(&session).await else {
+        panic!("expected REQUEST_UPDATE");
+    };
+    update.ok(None);
+    assert_eq!(request.response().await.0, SUBSCRIBE_OK);
+    assert_eq!(request.response().await.0, REQUEST_OK);
+
+    // Act
+    session
+        .publisher()
+        .publish_done(&subscription, PublishDoneCode::TrackEnded, 0, String::new())
+        .await
+        .unwrap();
+    let count = stream_count(&mut request).await;
+
+    // Assert
+    assert_eq!(count, 0);
+    drop(update);
+}
+
+#[tokio::test]
+async fn a_fill_that_wrote_since_the_last_look_is_not_reset_as_stalled() {
+    // Arrange
+    let (_peer, _request, session, handler) = subscribed("fill-progress").await;
+    let (_subscription, response) = opened_fill(&session, handler).await;
+    let connection = session.publisher().session.connection();
+    let channel = ControlChannel::of(&connection);
+    let written = || {
+        channel
+            .requests()
+            .fills
+            .iter()
+            .map(|(request_id, fill)| (*request_id, fill.written()))
+            .collect::<HashMap<_, _>>()
+    };
+    let before = written();
+    response
+        .send_object(&fill_object(0, ObjectStatus::Normal))
+        .await
+        .unwrap();
+
+    // Act / Assert: it made progress, then none
+    channel.reset_stalled_fills(&before).await;
+    assert_eq!(written().len(), 1);
+    channel.reset_stalled_fills(&written()).await;
+    assert_eq!(written().len(), 0);
+}
+
+#[tokio::test]
+async fn cancelling_a_fill_response_frees_its_place() {
+    // Arrange
+    let (_peer, _request, session, handler) = subscribed("fill-response-cancel").await;
+    let (_subscription, response) = opened_fill(&session, handler).await;
+
+    // Act
+    response.cancel().await.unwrap();
+
+    // Assert: PUBLISH_DONE has no fill left to wait for
+    let connection = session.publisher().session.connection();
+    assert!(ControlChannel::of(&connection).requests().fills.is_empty());
+}
+
+#[tokio::test]
+async fn completed_fills_free_their_places_for_later_ones() {
+    // Arrange
+    let served = served("fill-places", Retention::For(Duration::from_secs(60))).await;
+    write_group(&served, Bytes::from_static(b"current")).await;
+    let mut subscription = subscribe(&served, &[]).await;
+
+    // Act / Assert: more fills than may be open at once, one after the other
+    for request_id in (1..=MAX_OPEN_FILLS as u8 + 2).map(|fill| fill * 2) {
+        update(&mut subscription, request_id, &[fill_of(CURRENT_GROUP)]).await;
+        fill_stream(&served, u64::from(request_id))
+            .await
+            .read_to_end()
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn an_object_left_out_of_a_fill_keeps_the_end_of_group_unwritten() {
+    // draft-23 §11.4.2.2: the indicator would claim the object before it ends
+    // the group
+    for omits in [false, true] {
+        // Arrange
+        let (peer, _request, session, handler) = subscribed("fill-omitted").await;
+        let (_subscription, response) = opened_fill(&session, handler).await;
+        let mut fill = peer.accept_data_stream().await;
+        response
+            .send_object(&fill_object(0, ObjectStatus::Normal))
+            .await
+            .unwrap();
+
+        // Act
+        if omits {
+            response.omit_object().await;
+        }
+        response
+            .send_object(&fill_object(2, ObjectStatus::EndOfGroup))
+            .await
+            .unwrap();
+        response.close().await.unwrap();
+        let bytes = fill.read_to_end().await.unwrap();
+
+        // Assert: End of Group is 0x80 as a two-byte integer
+        assert_eq!(bytes.ends_with(&[0x80, 0x80]), !omits, "{bytes:?}");
+    }
 }
 
 /// Group IDs at both ends of their range, where Relative Start saturates.

@@ -1854,24 +1854,29 @@ mod tests {
 
     #[test]
     fn publish_blocked_round_trips_with_its_full_track_name() {
-        // Act
-        let decoded = decode(
-            encode_publish_blocked(
-                Revision::Draft18,
+        for revision in [Revision::Draft18, Revision::Draft23] {
+            // Arrange
+            let mut framed = encode_publish_blocked(
+                revision,
                 &TrackNamespace::from(["room"]),
                 &TrackName::from("video"),
             )
-            .unwrap(),
-        );
+            .unwrap();
+            let (message_type, payload) = take_message(revision, &mut framed).unwrap();
 
-        // Assert: §10.20
-        assert_eq!(
-            decoded,
-            Message::PublishBlocked(PublishBlockedMessage {
-                track_namespace_suffix: TrackNamespace::from(["room"]),
-                track_name: TrackName::from("video"),
-            })
-        );
+            // Act
+            let decoded = decode_message(revision, message_type, payload).unwrap();
+
+            // Assert: §10.20, draft-23's PUBLISH_SKIPPED
+            assert_eq!(
+                decoded,
+                Message::PublishBlocked(PublishBlockedMessage {
+                    track_namespace_suffix: TrackNamespace::from(["room"]),
+                    track_name: TrackName::from("video"),
+                }),
+                "{revision:?}"
+            );
+        }
     }
 
     #[test]

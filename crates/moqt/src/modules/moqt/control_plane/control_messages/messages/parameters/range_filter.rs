@@ -549,6 +549,22 @@ mod tests {
     }
 
     #[test]
+    fn an_open_bound_ends_at_the_largest_value_of_its_target() {
+        // Act
+        let priority =
+            RangeFilter::from_bounds(7, FilterTarget::PublisherPriority, [(3, None)]).unwrap();
+        let object = RangeFilter::from_bounds(7, FilterTarget::ObjectId, [(3, None)]).unwrap();
+
+        // Assert
+        assert_eq!(
+            priority,
+            filter(7, FilterTarget::PublisherPriority, &[3..=255])
+        );
+        assert_eq!(object, filter(7, FilterTarget::ObjectId, &[3..=u64::MAX]));
+        assert_eq!(priority.set_id(), 7);
+    }
+
+    #[test]
     fn length_zero_removes_the_filter() {
         // Act
         let encoded = encode(&RangeFilterChange::Remove(FilterKind::SubgroupId));

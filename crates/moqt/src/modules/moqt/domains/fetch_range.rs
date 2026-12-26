@@ -155,6 +155,21 @@ mod tests {
     use crate::modules::test_support::location;
 
     #[test]
+    fn a_draft23_marker_names_only_a_later_object_of_the_prior_group() {
+        // Arrange: the response wrote Object 4 of Group 2
+        let prior = Some(location(2, 4));
+
+        for (last, markable) in [(location(2, 4), false), (location(2, 5), true)] {
+            // Act / Assert
+            assert_eq!(
+                can_mark_unknown_range(Version::Draft23, prior, last),
+                markable,
+                "{last:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_range_ending_before_the_largest_object_keeps_its_end() {
         // Act / Assert
         assert_eq!(

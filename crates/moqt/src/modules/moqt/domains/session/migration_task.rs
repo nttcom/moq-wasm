@@ -2849,6 +2849,78 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn go_away_sends_one_subscribe_tracks_for_two_identical_ones() {
+        // Arrange: draft-23
+        let Migration {
+            client,
+            server_a,
+            server_b,
+        } = Migration::connect("migration-identical-tracks", Hop::within(Version::Draft23)).await;
+        for _ in 0..2 {
+            subscribe_tracks_accepted(&client, &server_a, "room", SubscribeTracksOption::default())
+                .await;
+        }
+
+        // Act
+        let server_b = server_b.named_by(&server_a).await;
+        let SessionEvent::SubscribeNameSpace(handler) = next_event(&server_b).await else {
+            panic!("expected SUBSCRIBE_TRACKS on the new connection");
+        };
+        handler.ok().await.unwrap();
+        assert!(within(client.moved_past(0)).await);
+        let after = tokio::time::timeout(NO_EVENT_TIMEOUT, server_b.receive_event()).await;
+
+        // Assert: one request stands for both
+        assert!(after.is_err(), "B got {after:?}");
+    }
+
+    #[tokio::test]
+    async fn an_update_waiting_for_the_credit_of_a_connection_the_move_closed_goes_to_the_new_one()
+    {
+        // Arrange: the update credit of A is taken
+        let Migration {
+            client,
+            server_a,
+            server_b,
+        } = Migration::connect(
+            "migration-update-closed-credit",
+            Hop::within(Version::Draft23),
+        )
+        .await;
+        let (subscription, _sender, _served) = subscribe(&client, &server_a).await;
+        let previous = client.context().connection();
+        let credit = within(previous.control.admit_update(subscription.request_id()))
+            .await
+            .unwrap();
+        let subscriber = client.subscriber();
+        let mut updating = std::pin::pin!(subscriber.update_forward(&subscription, false));
+        assert!(futures::poll!(&mut updating).is_pending());
+
+        // Act: the move ends and A is gone before the update goes on
+        let server_b = server_b.named_by(&server_a).await;
+        let _resubscribed = serve_subscribe(&server_b).await;
+        assert!(within(client.moved_past(0)).await);
+        previous.close(TerminationErrorCode::NoError, "");
+        within(async {
+            while client.context().live_connections().len() > 1 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        drop(credit);
+        let answering = async {
+            let SessionEvent::SubscribeUpdate(handler) = next_event(&server_b).await else {
+                panic!("expected REQUEST_UPDATE on the new connection");
+            };
+            handler.ok(None);
+        };
+        let (updated, ()) = within(async { tokio::join!(updating, answering) }).await;
+
+        // Assert
+        updated.unwrap();
+    }
+
+    #[tokio::test]
     async fn go_away_subscribes_each_namespace_interest_again() {
         // Arrange
         let (port_a, accept_a) = spawn_server("session-migration-interest-a", Version::Draft18);

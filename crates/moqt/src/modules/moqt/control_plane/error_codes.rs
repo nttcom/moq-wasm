@@ -123,3 +123,15 @@ impl DataStreamResetCode {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::PublishDoneCode;
+
+    #[test]
+    fn a_publish_done_code_is_named_as_the_drafts_name_it() {
+        // Act / Assert: draft-18 §15.10.3
+        assert_eq!(PublishDoneCode::TrackEnded.name(), "TRACK_ENDED");
+        assert_eq!(PublishDoneCode::InternalError.name(), "INTERNAL_ERROR");
+    }
+}
