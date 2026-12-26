@@ -294,6 +294,8 @@ export class LivePlayer {
     // (undocumented)
     setDeliveryTimeout(deliveryTimeoutMs: number | null): Promise<void>;
     // (undocumented)
+    setKeyframesOnly(enabled: boolean): Promise<void>;
+    // (undocumented)
     setLatencyTolerance(tolerance: LatencyTolerance): void;
     // (undocumented)
     setLateSamples(lateSamples: LateSamples): void;
@@ -338,6 +340,7 @@ export type LivePlayerOptions = {
     deliveryObserver?: DeliveryObserver;
     keys?: KeyRing;
     livePicture?: LivePictureKind;
+    keyframesOnly?: boolean;
     keepLiveWhileReviewing?: boolean;
     deliveryTimeoutMs?: number | null;
     groupOrder?: 'ascending' | 'descending';

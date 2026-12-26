@@ -29,6 +29,7 @@ BROWSER_JOBS = {
         "tests/browser-e2e/specs/media/media-cmaf-e2e.spec.ts",
         "tests/browser-e2e/specs/media/remote-broadcast-e2e.spec.ts",
         "tests/browser-e2e/specs/media/skip-silence-e2e.spec.ts",
+        "tests/browser-e2e/specs/media/draft23-filters-e2e.spec.ts",
         "tests/browser-e2e/run-e2ee-e2e.mjs",
         "tests/browser-e2e/specs/e2ee/e2ee-e2e.spec.ts",
     ),

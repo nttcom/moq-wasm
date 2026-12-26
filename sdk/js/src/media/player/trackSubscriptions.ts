@@ -20,6 +20,8 @@ import { type MediaCatalogTrack, catalogTrackNamespace } from '../catalog'
 import { AUDIO_PRIORITY, DEFAULT_VIDEO_PRIORITY } from './trackPriority'
 
 const FETCHED_GROUP_OBJECTS = 60
+/// Object 0 of each group, its keyframe (draft-23 §3.3.2).
+const KEYFRAME_FILTERS: MoqSubscribeOptions['rangeFilters'] = [{ on: 'objectId', ranges: [[0, 0]] }]
 
 type Delivery = Pick<MoqSubscribeOptions, 'deliveryTimeoutMs' | 'groupOrder'>
 
@@ -32,6 +34,9 @@ export type TrackSubscription = PlayedTrack & {
 }
 
 export class TrackSubscriptions {
+  /// Video SUBSCRIBEs ask for keyframes only and never for a new group. Read
+  /// by each SUBSCRIBE, so the video is subscribed again after a change.
+  keyframesOnly = false
   private readonly subscriptions = new Map<MediaKind, TrackSubscription>()
   private readonly retiring = new Set<TrackSubscription>()
   private forwardPaused = false
@@ -93,10 +98,19 @@ export class TrackSubscriptions {
     const forward = !this.forwardPaused
     const joining = groupStart && forward
     const priority = this.priorityOf(kind)
-    const options = { priority, ...this.sent, keys: this.context.keys }
-    const handle = joining
-      ? await session.subscribeGroupStart(namespace, wireName, FETCHED_GROUP_OBJECTS, options)
-      : await session.subscribe(namespace, wireName, { forward, ...options })
+    const keyframes = kind === 'video' && this.keyframesOnly
+    const options = {
+      priority,
+      ...this.sent,
+      keys: this.context.keys,
+      ...(keyframes && { rangeFilters: KEYFRAME_FILTERS })
+    }
+    // `subscribeGroupStart` may send NEW_GROUP_REQUEST; keyframes alone take the current group's.
+    const handle = !joining
+      ? await session.subscribe(namespace, wireName, { forward, ...options })
+      : keyframes
+        ? await session.subscribeCurrentGroup(namespace, wireName, options)
+        : await session.subscribeGroupStart(namespace, wireName, FETCHED_GROUP_OBJECTS, options)
     const subscription: TrackSubscription = {
       deliveryId: nextDeliveryId(),
       handle,
@@ -281,7 +295,7 @@ export class TrackSubscriptions {
       return
     }
     subscription.forward = forward
-    if (forward && kind === 'video') {
+    if (forward && kind === 'video' && !this.keyframesOnly) {
       void this.requestNewGroup(subscription)
     }
   }
