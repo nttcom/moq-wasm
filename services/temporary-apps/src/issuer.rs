@@ -1,9 +1,8 @@
 use std::time::Duration;
 
-use anyhow::Context;
 use auth_token::{
-    Claims, TEMPORARY_APP_ID_PREFIX, TemporaryAppTokenError, decode_unverified_claims, sign_token,
-    temporary_app_id, verify_signature,
+    Claims, TEMPORARY_APP_ID_PREFIX, TemporaryAppTokenError, decode_unverified_claims, random_hex,
+    sign_token, temporary_app_id, verify_signature,
 };
 use serde::Serialize;
 
@@ -86,12 +85,7 @@ impl TemporaryApps {
 }
 
 fn random_app_id() -> anyhow::Result<String> {
-    let mut bytes = [0; 16];
-    aws_lc_rs::rand::fill(&mut bytes)
-        .ok()
-        .context("the system random generator failed")?;
-    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
-    Ok(format!("{TEMPORARY_APP_ID_PREFIX}{hex}"))
+    Ok(format!("{TEMPORARY_APP_ID_PREFIX}{}", random_hex::<16>()?))
 }
 
 #[cfg(test)]

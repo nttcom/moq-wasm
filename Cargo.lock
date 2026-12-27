@@ -4995,7 +4995,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "auth-token",
- "aws-lc-rs",
  "http-server",
  "hyper 1.13.1",
  "reqwest",
