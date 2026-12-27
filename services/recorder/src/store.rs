@@ -170,11 +170,12 @@ impl RecordingStore {
     }
 
     pub(crate) async fn write_composite(&self, key: &RecordingKey, state: &JobState) -> Result<()> {
-        self.write_job_state(key, "composite.json", state).await
+        self.put_json(&self.state_key(key, "composite.json"), state)
+            .await
     }
 
     pub(crate) async fn read_composite(&self, key: &RecordingKey) -> Result<Option<JobState>> {
-        self.read_job_state(key, "composite.json").await
+        self.get_json(&self.state_key(key, "composite.json")).await
     }
 
     pub(crate) async fn write_transcript_state(
@@ -182,14 +183,15 @@ impl RecordingStore {
         key: &RecordingKey,
         state: &JobState,
     ) -> Result<()> {
-        self.write_job_state(key, "transcript.json", state).await
+        self.put_json(&self.state_key(key, "transcript.json"), state)
+            .await
     }
 
     pub(crate) async fn read_transcript_state(
         &self,
         key: &RecordingKey,
     ) -> Result<Option<JobState>> {
-        self.read_job_state(key, "transcript.json").await
+        self.get_json(&self.state_key(key, "transcript.json")).await
     }
 
     /// Whether the recording's manifest, which the recording job uploads last,
@@ -231,19 +233,6 @@ impl RecordingStore {
     pub(crate) async fn read_transcript(&self, key: &RecordingKey) -> Result<Option<Transcript>> {
         self.get_json(&self.recording_dir(key).join(TRANSCRIPT_FILE_NAME))
             .await
-    }
-
-    async fn write_job_state(
-        &self,
-        key: &RecordingKey,
-        file: &str,
-        state: &JobState,
-    ) -> Result<()> {
-        self.put_json(&self.state_key(key, file), state).await
-    }
-
-    async fn read_job_state(&self, key: &RecordingKey, file: &str) -> Result<Option<JobState>> {
-        self.get_json(&self.state_key(key, file)).await
     }
 
     /// Refused when it names a file outside the recording's own directory.
