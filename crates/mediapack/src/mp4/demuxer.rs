@@ -457,7 +457,8 @@ mod tests {
         sample::{AudioConfig, AudioSample, VideoConfig},
         test_support::{
             FIXTURE_AV1_IVF, FIXTURE_MP4, FIXTURE_TS, FIXTURE_VP8_IVF, FIXTURE_VP9_IVF,
-            audio_samples, count_events, hevc_events, ivf_events, video_samples,
+            atom_offsets, audio_samples, convert_fragmented_mp4, count_events, hevc_events,
+            ivf_events, video_samples,
         },
     };
 
@@ -468,6 +469,114 @@ mod tests {
             events.extend(demuxer.push(part).unwrap());
         }
         events
+    }
+
+    /// The progressive form of the fixture, as the atoms before its `mdat` and
+    /// the `mdat` payload, with every chunk offset moved forward by `shift`.
+    fn progressive_parts(shift: usize) -> (Vec<u8>, Vec<u8>) {
+        let mut head = convert_fragmented_mp4(FIXTURE_MP4).unwrap();
+        let mdat = atom_offsets(&head, b"mdat")[0];
+        let payload = head.split_off(mdat).split_off(8);
+        for co64 in atom_offsets(&head, b"co64") {
+            let count = u32::from_be_bytes(head[co64 + 12..co64 + 16].try_into().unwrap()) as usize;
+            for entry in head[co64 + 16..co64 + 16 + 8 * count]
+                .as_chunks_mut::<8>()
+                .0
+            {
+                let offset = u64::from_be_bytes(*entry) + shift as u64;
+                entry.copy_from_slice(&offset.to_be_bytes());
+            }
+        }
+        (head, payload)
+    }
+
+    fn atom(kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+        let size = (8 + payload.len()) as u32;
+        [&size.to_be_bytes()[..], kind, payload].concat()
+    }
+
+    #[test]
+    fn skips_the_mdat_bytes_no_sample_uses_however_the_input_is_split() {
+        // Arrange: each case is a file and an offset in the middle of its unused bytes
+        const UNUSED: [u8; 32] = [0; 32];
+        let (head, payload) = progressive_parts(0);
+        let plain = [head.clone(), atom(b"mdat", &payload)].concat();
+        let (gap_head, _) = progressive_parts(UNUSED.len());
+        let (second_head, _) = progressive_parts(8 + UNUSED.len());
+        let cases = [
+            (
+                "before the first sample",
+                [gap_head, atom(b"mdat", &[&UNUSED[..], &payload].concat())].concat(),
+                head.len() + 8 + 16,
+            ),
+            (
+                "after the last sample",
+                [
+                    head.clone(),
+                    atom(b"mdat", &[&payload[..], &UNUSED].concat()),
+                ]
+                .concat(),
+                head.len() + 8 + payload.len() + 16,
+            ),
+            (
+                "a whole mdat",
+                [second_head, atom(b"mdat", &UNUSED), atom(b"mdat", &payload)].concat(),
+                head.len() + 8 + 16,
+            ),
+        ];
+        let (done_sender, done_receiver) = std::sync::mpsc::channel();
+
+        // Act: on a thread, since a demuxer that stops advancing never returns
+        std::thread::spawn(move || {
+            let expected = demux(&plain, plain.len());
+            for (name, file, middle) in cases {
+                for cut in [file.len(), middle] {
+                    let mut demuxer = Demuxer::new();
+                    let mut events = demuxer.push(&file[..cut]).unwrap();
+                    events.extend(demuxer.push(&file[cut..]).unwrap());
+                    events.extend(demuxer.finish().unwrap());
+                    assert_eq!(events, expected, "{name}, split at {cut}");
+                }
+            }
+            done_sender.send(expected).unwrap();
+        });
+        let expected = done_receiver
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the demuxer failed or did not return");
+
+        // Assert
+        assert_eq!(video_samples(&expected).len(), 9);
+        assert_eq!(audio_samples(&expected).len(), 30);
+    }
+
+    #[test]
+    fn a_sample_before_its_mdat_fails_the_push_that_reads_it() {
+        // Arrange: an atom inserted before the mdat leaves the chunk offsets pointing before it
+        let (head, payload) = progressive_parts(0);
+        let mut demuxer = Demuxer::new();
+        demuxer.push(&head).unwrap();
+
+        // Act
+        let result = demuxer.push(&[atom(b"free", &[0; 8]), atom(b"mdat", &payload)].concat());
+
+        // Assert
+        let error = result.expect_err("the push fails at once").to_string();
+        assert!(error.contains("precedes mdat"), "{error}");
+    }
+
+    #[test]
+    fn demuxes_fragments_of_a_movie_without_mvex() {
+        // Arrange
+        let mut file = FIXTURE_MP4.to_vec();
+        let mvex = atom_offsets(&file, b"mvex")[0];
+        file[mvex + 4..mvex + 8].copy_from_slice(b"free");
+
+        // Act
+        let events = demux(&file, file.len());
+
+        // Assert
+        assert_eq!(video_samples(&events).len(), 9);
+        assert_eq!(audio_samples(&events).len(), 30);
     }
 
     #[test]
