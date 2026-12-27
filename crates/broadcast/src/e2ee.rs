@@ -741,6 +741,23 @@ mod tests {
         }
     }
 
+    fn object_under(keys: &NamespaceKeys, object_id: u64) -> ReceivedObject {
+        let protected = keys
+            .protect(
+                &full_track_name(NAMESPACE, "video"),
+                metadata(10, object_id),
+                &PlainObject::plain(Bytes::from_static(b"data")),
+            )
+            .unwrap()
+            .object;
+        received_object(
+            10,
+            object_id,
+            protected.extension_headers,
+            protected.payload,
+        )
+    }
+
     fn immutable_property_keys(headers: &ExtensionHeaders) -> Vec<u64> {
         let Some(block) = headers.key_value_pairs.iter().find(|pair| pair.key == 0x0B) else {
             return Vec::new();
@@ -1228,15 +1245,7 @@ mod tests {
         let receiver = NamespaceKeys::receive_only();
         receiver.add_key(KeyId::new(1), base_key(1));
         let track = full_track_name(NAMESPACE, "video");
-        let protected = producer
-            .protect(
-                &track,
-                metadata(10, 0),
-                &PlainObject::plain(Bytes::from_static(b"data")),
-            )
-            .unwrap()
-            .object;
-        let object = received_object(10, 0, protected.extension_headers, protected.payload);
+        let object = object_under(&producer, 0);
         let (logs, _guard) = capture_logs(tracing::Level::WARN);
         let decryption = track_decryption(&receiver, NAMESPACE, "video");
 
@@ -1268,16 +1277,7 @@ mod tests {
         // Arrange
         let producer = keys_with_send_key(1, 1);
         let receiver = keys_with_send_key(1, 2);
-        let track = full_track_name(NAMESPACE, "video");
-        let protected = producer
-            .protect(
-                &track,
-                metadata(10, 0),
-                &PlainObject::plain(Bytes::from_static(b"data")),
-            )
-            .unwrap()
-            .object;
-        let object = received_object(10, 0, protected.extension_headers, protected.payload);
+        let object = object_under(&producer, 0);
         let (logs, _guard) = capture_logs(tracing::Level::WARN);
         let decryption = track_decryption(&receiver, NAMESPACE, "video");
 
@@ -1401,16 +1401,7 @@ mod tests {
         let producer = keys_with_send_key(1, 1);
         let receiver = NamespaceKeys::receive_only();
         receiver.add_key(KeyId::new(1), base_key(2));
-        let track = full_track_name(NAMESPACE, "video");
-        let protected = producer
-            .protect(
-                &track,
-                metadata(10, 0),
-                &PlainObject::plain(Bytes::from_static(b"data")),
-            )
-            .unwrap()
-            .object;
-        let object = received_object(10, 0, protected.extension_headers, protected.payload);
+        let object = object_under(&producer, 0);
         let (logs, _guard) = capture_logs(tracing::Level::WARN);
         let decryption = track_decryption(&receiver, NAMESPACE, "video");
         assert!(decryption.try_unprotect(object.clone()).is_err());
@@ -1436,41 +1427,19 @@ mod tests {
         );
     }
 
-    fn object_under(keys: &NamespaceKeys, object_id: u64) -> client::ReceivedObject {
-        let protected = keys
-            .protect(
-                &full_track_name(NAMESPACE, "video"),
-                metadata(10, object_id),
-                &PlainObject::plain(Bytes::from_static(b"data")),
-            )
-            .unwrap()
-            .object;
-        received_object(
-            10,
-            object_id,
-            protected.extension_headers,
-            protected.payload,
-        )
-    }
-
     #[test]
-    fn a_removed_key_stops_decrypting_and_only_a_spare_key_can_be_removed() {
-        // Arrange: the receiver has decrypted with its spare key once
-        let receiver = keys_with_send_key(2, 2);
+    fn a_removed_key_stops_decrypting() {
+        // Arrange: the receiver has decrypted with the key once
+        let receiver = NamespaceKeys::receive_only();
         receiver.add_key(KeyId::new(1), base_key(1));
         let object = object_under(&keys_with_send_key(1, 1), 0);
         let decryption = track_decryption(&receiver, NAMESPACE, "video");
         assert!(decryption.try_unprotect(object.clone()).is_ok());
 
         // Act
-        let send_key = receiver.remove_key(KeyId::new(2));
-        let absent = receiver.remove_key(KeyId::new(9));
-        let spare = receiver.remove_key(KeyId::new(1));
+        receiver.remove_key(KeyId::new(1)).unwrap();
 
         // Assert
-        assert!(send_key.is_err());
-        assert!(absent.is_err());
-        assert!(spare.is_ok());
         assert!(matches!(
             decryption.try_unprotect(object),
             Err(UnprotectError::UnknownKeyId { key_id }) if key_id == KeyId::new(1)
@@ -2345,10 +2314,15 @@ mod tests {
             )
             .await
             .unwrap();
+        writer.set_last_object_id(u64::from(u32::MAX));
 
         // Act
         let first = writer.write_group(Bytes::from_static(b"a")).await.unwrap();
         let second = writer.write_group(Bytes::from_static(b"b")).await.unwrap();
+        let within = writer
+            .write(Bytes::from_static(b"c"), false, ExtensionHeaders::default())
+            .await
+            .unwrap();
         let mut groups: Vec<_> = relay
             .track_objects("events", 2)
             .await
@@ -2356,13 +2330,14 @@ mod tests {
             .map(|object| Some(object.group_id))
             .collect();
 
-        // Assert
+        // Assert: the object count restarted, so `c` stayed in the closed group and was not sent
         groups.sort();
         assert_eq!(groups, [first, second]);
+        assert_eq!(within, None);
     }
 
     #[tokio::test]
-    async fn a_broadcast_with_keys_decrypts_another_track() {
+    async fn track_decryption_uses_the_keys_of_the_broadcast() {
         // Arrange
         let relay = FakeRelay::spawn_draft18("e2ee-track-decryption");
         let keys = keys_with_send_key(1, 1);

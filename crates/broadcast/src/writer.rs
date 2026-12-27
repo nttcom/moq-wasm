@@ -203,6 +203,19 @@ mod tests {
         assert_eq!(captured, Some(arrived_at));
     }
 
+    async fn push_until_stopped(writer: &mut BroadcastWriter) -> anyhow::Error {
+        tokio::time::timeout(TEST_TIMEOUT, async {
+            loop {
+                tokio::task::yield_now().await;
+                if let Err(err) = writer.push(keyframe_at(0)) {
+                    return err;
+                }
+            }
+        })
+        .await
+        .expect("the publish task stops")
+    }
+
     #[tokio::test]
     async fn push_reports_the_relay_failure_once_the_publish_task_has_stopped() {
         // Arrange: the relay has closed the session
@@ -217,16 +230,7 @@ mod tests {
 
         // Act
         let queued = writer.push(MediaEvent::VideoConfig(vp8_config()));
-        let err = tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                tokio::task::yield_now().await;
-                if let Err(err) = writer.push(keyframe_at(0)) {
-                    return err;
-                }
-            }
-        })
-        .await
-        .expect("the publish task stops on the failed catalog update");
+        let err = push_until_stopped(&mut writer).await;
 
         // Assert
         assert!(queued.is_ok());
@@ -282,13 +286,7 @@ mod tests {
                 channels: 1,
             }))
             .unwrap();
-        tokio::time::timeout(TEST_TIMEOUT, async {
-            while writer.push(keyframe_at(0)).is_ok() {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("the publish task stops");
+        push_until_stopped(&mut writer).await;
 
         // Assert
         let text = logs.text();
