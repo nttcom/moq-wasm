@@ -55,7 +55,7 @@ pub fn encode_full_track_name(
 mod tests {
     use bytes::Bytes;
 
-    use super::{decode_properties, encode_full_track_name, encode_properties};
+    use super::{decode_properties, encode_full_track_name, encode_properties, get_vi64, put_vi64};
     use crate::object::{KeyValuePair, VariantType};
     use crate::{TrackName, TrackNamespace};
 
@@ -64,6 +64,22 @@ mod tests {
             .step_by(2)
             .map(|index| u8::from_str_radix(&text[index..index + 2], 16).unwrap())
             .collect()
+    }
+
+    #[test]
+    fn vi64_round_trips_in_its_shortest_form() {
+        // Arrange
+        let mut buf = Vec::new();
+
+        // Act
+        put_vi64(&mut buf, 300);
+        let encoded = buf.clone();
+        let decoded = get_vi64(&mut buf.as_slice()).unwrap();
+
+        // Assert
+        assert_eq!(encoded, [0x81, 0x2c]);
+        assert_eq!(decoded, 300);
+        assert!(get_vi64(&mut &encoded[..1]).is_err());
     }
 
     #[test]

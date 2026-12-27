@@ -172,6 +172,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_file_that_cannot_be_read_at_startup_is_named_in_the_error() {
+        // Arrange
+        let mut config = self_signed_server_config("certificate-startup-unreadable");
+        config.cert_path = format!("{}.missing", config.cert_path);
+
+        // Act
+        let error = load(&config).unwrap_err();
+
+        // Assert
+        assert_eq!(
+            error.to_string(),
+            format!("failed to read {}", config.cert_path)
+        );
+    }
+
+    #[tokio::test]
+    async fn unchanged_files_are_not_reloaded() {
+        // Arrange
+        let config = self_signed_server_config("certificate-unchanged");
+        let certificate = load(&config).unwrap();
+        let loaded = certificate.current.read().unwrap().clone();
+
+        // Act: watch for a replacement over several checks
+        let replaced = tokio::time::timeout(CHECK_INTERVAL * 10, async {
+            while Arc::ptr_eq(&loaded, &certificate.current.read().unwrap()) {
+                tokio::time::sleep(CHECK_INTERVAL / 2).await;
+            }
+        })
+        .await;
+
+        // Assert
+        assert!(replaced.is_err());
+    }
+
+    #[tokio::test]
     async fn files_that_are_no_pair_keep_the_old_certificate_until_they_are_one() {
         // Arrange
         let config = self_signed_server_config("certificate-current");
