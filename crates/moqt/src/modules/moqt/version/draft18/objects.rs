@@ -27,7 +27,7 @@ use crate::modules::moqt::{
         stream::{
             fetch_data_receiver::{Fetch, FetchDataReceiver},
             stream_data_receiver::{StreamDataReceiver, SubgroupPart},
-            stream_receiver::{StreamReceiveError, StreamReceiver},
+            stream_receiver::{FrameReceiveError, StreamReceiveError, StreamReceiver},
         },
     },
     domains::connection::Connection,
@@ -590,12 +590,14 @@ struct DataStream {
 impl DataStream {
     async fn receive(&mut self) -> Result<Option<StreamFrame>, StreamReceiveError> {
         let frame = self.frames.receive().await;
-        if let Err(StreamReceiveError::Decode(reason)) = &frame
-            && let Some(code) = self.frames.violation_code()
+        if let Err(FrameReceiveError::Decode {
+            code: Some(code),
+            reason,
+        }) = &frame
         {
-            self.close_session(code, reason);
+            self.close_session(*code, reason);
         }
-        frame
+        Ok(frame?)
     }
 
     /// A rule broken by an Object that decoded.
