@@ -539,10 +539,6 @@ impl SessionContext {
         lock_ignoring_poison(&self.connections).is_migrating(connection)
     }
 
-    fn has_migrating_connection(&self) -> bool {
-        lock_ignoring_poison(&self.connections).migrating.is_some()
-    }
-
     pub(crate) fn forget_connection(&self, connection: &Connection) -> Vec<LogicalId> {
         let mut ended = Vec::new();
         self.publish_subscriptions()
@@ -575,7 +571,7 @@ impl SessionContext {
     ) -> Option<PublishSubscription> {
         let mut publish_subscriptions = self.publish_subscriptions();
         let publish_subscription = publish_subscriptions.active.remove(&request_id)?;
-        if self.has_migrating_connection() {
+        if self.migrating_connection().is_some() {
             publish_subscriptions.ended.insert(request_id, done);
         }
         for target in &publish_subscription.targets {
@@ -657,7 +653,7 @@ impl SessionContext {
             .is_some_and(|publish_subscription| publish_subscription.leave(connection));
         if !still_published
             && publish_subscriptions.active.remove(&request_id).is_some()
-            && self.has_migrating_connection()
+            && self.migrating_connection().is_some()
         {
             publish_subscriptions
                 .ended
