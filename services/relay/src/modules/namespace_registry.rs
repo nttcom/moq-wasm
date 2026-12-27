@@ -104,57 +104,45 @@ impl NamespaceRegistry {
             }
         };
         let track_namespace = track_namespace.clone();
-        match delivery {
-            Delivery::SubscribedNamespace(announcement_id) => {
-                match publisher
+        let (announcement_id, sent) = match delivery {
+            Delivery::SubscribedNamespace(announcement_id) => (
+                announcement_id,
+                publisher
                     .send_subscribed_namespace(track_namespace.clone())
-                    .await
-                {
-                    Ok(Some(response)) => {
-                        let _response_task = PublishNamespaceResponseTask::run(
-                            self.clone(),
-                            sessions.clone(),
-                            session_id,
-                            track_namespace,
-                            announcement_id,
-                            response,
-                        );
-                        tracing::debug!("forwarded PUBLISH_NAMESPACE");
-                    }
-                    Ok(None) => {
-                        tracing::debug!(
-                            "no namespace subscription of the session covers the namespace"
-                        );
-                        self.state().forget_one(session_id, &track_namespace);
-                    }
-                    Err(error) => tracing::error!(?error, "Failed to send publish namespace"),
-                }
-            }
-            Delivery::PublishNamespace(announcement_id) => {
-                match publisher
+                    .await,
+            ),
+            Delivery::PublishNamespace(announcement_id) => (
+                announcement_id,
+                publisher
                     .send_publish_namespace(track_namespace.clone())
                     .await
-                {
-                    Ok(response) => {
-                        let _response_task = PublishNamespaceResponseTask::run(
-                            self.clone(),
-                            sessions.clone(),
-                            session_id,
-                            track_namespace,
-                            announcement_id,
-                            response,
-                        );
-                        tracing::debug!("forwarded PUBLISH_NAMESPACE");
-                    }
-                    Err(error) => tracing::error!(?error, "Failed to send publish namespace"),
-                }
-            }
+                    .map(Some),
+            ),
             Delivery::PublishNamespaceDone => {
                 match publisher.send_publish_namespace_done(track_namespace).await {
                     Ok(()) => tracing::debug!("forwarded PUBLISH_NAMESPACE_DONE"),
                     Err(error) => tracing::error!(?error, "Failed to send publish namespace done"),
                 }
+                return true;
             }
+        };
+        match sent {
+            Ok(Some(response)) => {
+                let _response_task = PublishNamespaceResponseTask::run(
+                    self.clone(),
+                    sessions.clone(),
+                    session_id,
+                    track_namespace,
+                    announcement_id,
+                    response,
+                );
+                tracing::debug!("forwarded PUBLISH_NAMESPACE");
+            }
+            Ok(None) => {
+                tracing::debug!("no namespace subscription of the session covers the namespace");
+                self.state().forget_one(session_id, &track_namespace);
+            }
+            Err(error) => tracing::error!(?error, "Failed to send publish namespace"),
         }
         true
     }
