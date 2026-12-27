@@ -398,19 +398,8 @@ impl ConnectedRelay {
             state.close();
             state.tracks()
         };
-        let (tracks, mut result) = match tracks {
-            Ok(tracks) => (tracks, Ok(())),
-            Err(error) => (Vec::new(), Err(error)),
-        };
-        for track_name in &tracks {
-            result = result.and(
-                self.context
-                    .origin
-                    .end_track(&self.context.track_namespace, &TrackName::from(track_name))
-                    .await,
-            );
-            self.context.ledger.finish(track_name);
-        }
+        let (tracks, mut result) = split_tracks_error(tracks);
+        result = result.and(self.end_tracks(&tracks).await);
         result = result.and(self.catalog.end().await);
         result = result.and(self.withdraw_namespace().await);
         self.stop_answering();
@@ -430,16 +419,20 @@ impl ConnectedRelay {
             state.close();
             state.tracks()
         };
-        let (tracks, mut result) = match tracks {
-            Ok(tracks) => (tracks, Ok(())),
-            Err(error) => (Vec::new(), Err(error)),
-        };
+        let (tracks, mut result) = split_tracks_error(tracks);
         self.withdraw_publishes(&tracks).await;
         self.withdraw_publishes(&[CATALOG_TRACK_NAME.to_string()])
             .await;
         self.stop_answering();
         result = result.and(self.withdraw_namespace().await);
-        for track_name in &tracks {
+        result = result.and(self.end_tracks(&tracks).await);
+        result.and(self.catalog.end().await)
+    }
+
+    /// Ends every track, even after one fails, and returns the first error.
+    async fn end_tracks(&self, track_names: &[String]) -> Result<()> {
+        let mut result = Ok(());
+        for track_name in track_names {
             result = result.and(
                 self.context
                     .origin
@@ -448,7 +441,7 @@ impl ConnectedRelay {
             );
             self.context.ledger.finish(track_name);
         }
-        result.and(self.catalog.end().await)
+        result
     }
 
     /// Waits for an announce still running, then sends PUBLISH_NAMESPACE_DONE
@@ -826,6 +819,14 @@ impl RelayEvents {
 impl Drop for ConnectedRelay {
     fn drop(&mut self) {
         self.stop_answering();
+    }
+}
+
+/// Lets the broadcast finish ending when its tracks cannot be listed.
+fn split_tracks_error(tracks: Result<Vec<String>>) -> (Vec<String>, Result<()>) {
+    match tracks {
+        Ok(tracks) => (tracks, Ok(())),
+        Err(error) => (Vec::new(), Err(error)),
     }
 }
 
