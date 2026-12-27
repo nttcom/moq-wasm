@@ -1436,6 +1436,102 @@ mod tests {
         );
     }
 
+    fn object_under(keys: &NamespaceKeys, object_id: u64) -> client::ReceivedObject {
+        let protected = keys
+            .protect(
+                &full_track_name(NAMESPACE, "video"),
+                metadata(10, object_id),
+                &PlainObject::plain(Bytes::from_static(b"data")),
+            )
+            .unwrap()
+            .object;
+        received_object(
+            10,
+            object_id,
+            protected.extension_headers,
+            protected.payload,
+        )
+    }
+
+    #[test]
+    fn a_removed_key_stops_decrypting_and_only_a_spare_key_can_be_removed() {
+        // Arrange: the receiver has decrypted with its spare key once
+        let receiver = keys_with_send_key(2, 2);
+        receiver.add_key(KeyId::new(1), base_key(1));
+        let object = object_under(&keys_with_send_key(1, 1), 0);
+        let decryption = track_decryption(&receiver, NAMESPACE, "video");
+        assert!(decryption.try_unprotect(object.clone()).is_ok());
+
+        // Act
+        let send_key = receiver.remove_key(KeyId::new(2));
+        let absent = receiver.remove_key(KeyId::new(9));
+        let spare = receiver.remove_key(KeyId::new(1));
+
+        // Assert
+        assert!(send_key.is_err());
+        assert!(absent.is_err());
+        assert!(spare.is_ok());
+        assert!(matches!(
+            decryption.try_unprotect(object),
+            Err(UnprotectError::UnknownKeyId { key_id }) if key_id == KeyId::new(1)
+        ));
+    }
+
+    #[test]
+    fn only_new_key_material_restarts_the_usage_count() {
+        // Arrange: one more object reaches the rotation threshold
+        let track = full_track_name(NAMESPACE, "video");
+        let suite = CipherSuite::Aes128GcmSha256_128;
+        let payload = Bytes::from_static(b"12345678");
+        let threshold = suite.max_encrypted_blocks() / 4 * 3;
+        let almost = threshold - suite.encrypted_blocks(1 + payload.len());
+        let re_added = keys_with_send_key(1, 1);
+        let replaced = keys_with_send_key(1, 1);
+        for keys in [&re_added, &replaced] {
+            keys.seed_usage_for_test(&track, KeyId::new(1), almost);
+        }
+
+        // Act
+        re_added.add_key(KeyId::new(1), base_key(1));
+        replaced.add_key(KeyId::new(1), base_key(2));
+        let [re_added, replaced] = [re_added, replaced].map(|keys| {
+            keys.protect(&track, metadata(1, 0), &PlainObject::plain(payload.clone()))
+                .unwrap()
+                .key_rotation_needed
+        });
+
+        // Assert
+        assert!(re_added);
+        assert!(!replaced);
+    }
+
+    #[test]
+    fn removing_a_key_keeps_the_decryption_failure_marks_of_other_keys() {
+        // Arrange: both keys of the receiver fail to authenticate once
+        let receiver = NamespaceKeys::receive_only();
+        receiver.add_key(KeyId::new(1), base_key(9));
+        receiver.add_key(KeyId::new(2), base_key(9));
+        let first = object_under(&keys_with_send_key(1, 1), 0);
+        let second = object_under(&keys_with_send_key(2, 2), 1);
+        let (logs, _guard) = capture_logs(tracing::Level::WARN);
+        let decryption = track_decryption(&receiver, NAMESPACE, "video");
+        assert!(decryption.try_unprotect(first).is_err());
+        assert!(decryption.try_unprotect(second.clone()).is_err());
+
+        // Act
+        receiver.remove_key(KeyId::new(1)).unwrap();
+        assert!(decryption.try_unprotect(second).is_err());
+
+        // Assert: the second key is not warned about again
+        let text = logs.text();
+        assert_eq!(
+            text.matches("discarded object that could not be decrypted")
+                .count(),
+            2,
+            "{text}"
+        );
+    }
+
     #[tokio::test]
     async fn unknown_key_warnings_stop_at_64_keys_per_track() {
         // Arrange
@@ -2230,6 +2326,60 @@ mod tests {
             let decrypted = decryption.try_unprotect(object.into()).unwrap();
             assert_eq!(decrypted.payload, Bytes::copy_from_slice(expected));
         }
+    }
+
+    #[tokio::test]
+    async fn write_group_returns_the_group_each_payload_reaches_the_relay_in() {
+        // Arrange
+        let mut relay = FakeRelay::spawn_draft18("e2ee-write-group");
+        let keys = keys_with_send_key(1, 1);
+        let (_session, broadcast) = encrypted_broadcast(&relay, &keys).await;
+        broadcast.announce().await.unwrap();
+        let writer = broadcast
+            .publish_track(
+                "events",
+                PublishTrackOptions {
+                    publish: true,
+                    ..PublishTrackOptions::default()
+                },
+            )
+            .await
+            .unwrap();
+
+        // Act
+        let first = writer.write_group(Bytes::from_static(b"a")).await.unwrap();
+        let second = writer.write_group(Bytes::from_static(b"b")).await.unwrap();
+        let mut groups: Vec<_> = relay
+            .track_objects("events", 2)
+            .await
+            .iter()
+            .map(|object| Some(object.group_id))
+            .collect();
+
+        // Assert
+        groups.sort();
+        assert_eq!(groups, [first, second]);
+    }
+
+    #[tokio::test]
+    async fn a_broadcast_with_keys_decrypts_another_track() {
+        // Arrange
+        let relay = FakeRelay::spawn_draft18("e2ee-track-decryption");
+        let keys = keys_with_send_key(1, 1);
+        let (_session, broadcast) = encrypted_broadcast(&relay, &keys).await;
+        let object = object_under(&keys, 0);
+
+        // Act
+        let decryption = broadcast
+            .track_decryption(parse_namespace_path(NAMESPACE), TrackName::from("video"))
+            .unwrap()
+            .expect("the broadcast has keys");
+
+        // Assert
+        assert_eq!(
+            decryption.try_unprotect(object).unwrap().payload,
+            Bytes::from_static(b"data")
+        );
     }
 
     #[tokio::test]

@@ -1315,8 +1315,13 @@ mod tests {
     #[async_trait]
     impl EventHandler for NextHandler {
         async fn handle(&self, event: SessionEvent) -> Option<SessionEvent> {
-            let SessionEvent::Subscribe(handler) = event else {
-                return Some(event);
+            let handler = match event {
+                SessionEvent::Subscribe(handler) => handler,
+                SessionEvent::Unsubscribe(_) => {
+                    let _ = self.passed_on.send("UNSUBSCRIBE".to_string());
+                    return Some(event);
+                }
+                _ => return Some(event),
             };
             let _ = self.passed_on.send(format!(
                 "{}/{}",
@@ -1867,6 +1872,21 @@ mod tests {
         .await
         .expect("the TRACK_STATUS must be answered")
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_unsubscribe_from_a_listed_track_with_nothing_sent_is_not_passed_on() {
+        // Arrange
+        let mut relay = FakeRelay::spawn("unsubscribe-listed-unsent");
+        let (_broadcast, mut passed_on) = broadcast_with_next_handler(&relay).await;
+        relay.received_catalogs().await;
+        let subscription = relay.subscribe("live/cam", "video_cmaf").await;
+
+        // Act
+        unsubscribe_and_wait(&mut relay, &subscription, "live/cam", "video_cmaf").await;
+
+        // Assert
+        assert!(passed_on.try_recv().is_err());
     }
 
     /// Two broadcasts on one session, each sending an open group of the CMAF
