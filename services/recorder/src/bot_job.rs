@@ -107,13 +107,7 @@ async fn prepare(
         Err(error) => {
             // Nothing was recorded, so the recording is not left `starting`.
             let cancel = FinishRequest::new(FinishReport::Cancelled, Vec::new());
-            if let Err(error) = recording.finish(&cancel).await {
-                tracing::error!(
-                    error = format!("{error:#}"),
-                    recording_id = %created.recording_id,
-                    "cannot delete the cancelled recording"
-                );
-            }
+            log_failed_cancel(recording.finish(&cancel).await, &created.recording_id);
             return Err(error);
         }
     };
@@ -173,6 +167,16 @@ async fn open_store(
     RecordingStore::scoped(url, builder, Arc::new(credentials))
 }
 
+fn log_failed_cancel(finished: Result<()>, recording_id: &str) {
+    if let Err(error) = finished {
+        tracing::error!(
+            error = format!("{error:#}"),
+            recording_id = %recording_id,
+            "cannot delete the cancelled recording"
+        );
+    }
+}
+
 impl RecordingJob {
     async fn record(self) -> Result<()> {
         let RoomRecord {
@@ -218,13 +222,7 @@ impl RecordingJob {
         let (result, report) = match recording {
             Ok(RoomRecording::StoppedBeforeJoining) => {
                 let cancel = FinishRequest::new(FinishReport::Cancelled, Vec::new());
-                if let Err(error) = self.finish(&cancel).await {
-                    tracing::error!(
-                        error = format!("{error:#}"),
-                        recording_id = %id,
-                        "cannot delete the cancelled recording"
-                    );
-                }
+                log_failed_cancel(self.finish(&cancel).await, &id);
                 self.dispatcher.clear_recording_id();
                 self.dispatcher.report(BotState::Finished, None).await;
                 tracing::info!(
