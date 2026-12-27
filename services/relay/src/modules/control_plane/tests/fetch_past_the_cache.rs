@@ -17,7 +17,8 @@ use crate::modules::{
     session::running_fetches::RunningFetches,
     test_support::{
         directory_fixtures::{
-            active_upstream, producer_with, standalone_fetch_params, table_with_upstream, track_key,
+            UPSTREAM_REQUEST_ID, active_upstream, producer_with, standalone_fetch_params,
+            table_with_upstream, track_key,
         },
         mock_session::{
             FetchAnswer, MockFetchHandler, MockUpstreamSession, RecordedControlMessages,
@@ -256,7 +257,13 @@ async fn a_track_resumed_while_a_failing_publisher_is_asked_may_still_be_behind(
             let (_, resume) = directory
                 .take_upstream_forward_update(&track_key(), PUBLISHER)
                 .unwrap();
-            directory.resumed(&track_key(), PUBLISHER, &resume.unwrap());
+            directory.forward_update_answered(
+                &track_key(),
+                PUBLISHER,
+                UPSTREAM_REQUEST_ID,
+                None,
+                Some(&resume.unwrap()),
+            );
             assert!(
                 directory
                     .track_state(&track_key())
