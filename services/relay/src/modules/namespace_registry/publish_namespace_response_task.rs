@@ -41,11 +41,11 @@ impl PublishNamespaceResponseTask {
                             RequestFailure::Rejected { .. } | RequestFailure::Redirected { .. }
                         ) {
                             registry
-                                .publish_namespace_refused(
+                                .decline(
                                     &sessions,
                                     session_id,
                                     &track_namespace,
-                                    announcement,
+                                    Some(announcement),
                                 )
                                 .await;
                         }

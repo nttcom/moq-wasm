@@ -20,7 +20,7 @@ impl PublishNamespaceCancel {
             "PUBLISH_NAMESPACE_CANCEL received"
         );
         ctx.namespaces
-            .publish_namespace_cancelled(&ctx.forwarder.repository, session_id, track_namespace)
+            .decline(&ctx.forwarder.repository, session_id, track_namespace, None)
             .await;
     }
 }
