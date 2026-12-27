@@ -29,56 +29,46 @@ const MAX_SEARCH_QUERY_CHARS: usize = 1000;
 const DEFAULT_SEARCH_LIMIT: usize = 10;
 const MAX_SEARCH_LIMIT: usize = 50;
 
-/// A POST from a page outside `allowed_origins` is refused: CORS alone would
-/// only hide the answer from that page, and a form or a `text/plain` fetch
-/// needs no preflight.
-pub(crate) struct ApiServer {
-    pub(crate) http: HttpServer,
-}
-
 struct ApiState {
     recordings: Arc<Recordings>,
     allowed_origins: Vec<String>,
     search: Option<Arc<SearchIndex>>,
 }
 
-impl ApiServer {
-    pub(crate) fn run(
-        listener: TcpListener,
-        recordings: Arc<Recordings>,
-        allowed_origins: Vec<String>,
-        search: Option<Arc<SearchIndex>>,
-    ) -> Self {
-        let state = Arc::new(ApiState {
-            recordings,
-            allowed_origins,
-            search,
-        });
-        Self {
-            http: HttpServer::run(listener, move |request, _peer| {
-                let state = Arc::clone(&state);
-                traced(
-                    request,
-                    |request| async move { route(request, &state).await },
-                )
-            }),
-        }
-    }
+/// A POST from a page outside `allowed_origins` is refused: CORS alone would
+/// only hide the answer from that page, and a form or a `text/plain` fetch
+/// needs no preflight.
+pub(crate) fn run(
+    listener: TcpListener,
+    recordings: Arc<Recordings>,
+    allowed_origins: Vec<String>,
+    search: Option<Arc<SearchIndex>>,
+) -> HttpServer {
+    let state = Arc::new(ApiState {
+        recordings,
+        allowed_origins,
+        search,
+    });
+    HttpServer::run(listener, move |request, _peer| {
+        let state = Arc::clone(&state);
+        traced(
+            request,
+            |request| async move { route(request, &state).await },
+        )
+    })
+}
 
-    /// The routes `recorder bot` calls, on a listener of their own so that no
-    /// Ingress routes to them. No page calls them, so they carry no CORS
-    /// headers.
-    pub(crate) fn run_bot(listener: TcpListener, bots: Arc<BotRecordings>) -> Self {
-        Self {
-            http: HttpServer::run(listener, move |request, _peer| {
-                let bots = Arc::clone(&bots);
-                traced(
-                    request,
-                    |request| async move { bot_route(request, &bots).await },
-                )
-            }),
-        }
-    }
+/// The routes `recorder bot` calls, on a listener of their own so that no
+/// Ingress routes to them. No page calls them, so they carry no CORS
+/// headers.
+pub(crate) fn run_bot(listener: TcpListener, bots: Arc<BotRecordings>) -> HttpServer {
+    HttpServer::run(listener, move |request, _peer| {
+        let bots = Arc::clone(&bots);
+        traced(
+            request,
+            |request| async move { bot_route(request, &bots).await },
+        )
+    })
 }
 
 type ApiResponse = Response<Either<Full<Bytes>, BoxBody<Bytes, Infallible>>>;
@@ -674,7 +664,7 @@ mod tests {
     }
 
     struct ApiClient {
-        _server: ApiServer,
+        _server: HttpServer,
         base_url: String,
         bearer: Option<&'static str>,
         http: reqwest::Client,
@@ -694,7 +684,7 @@ mod tests {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let base_url = format!("http://{}", listener.local_addr().unwrap());
             Self {
-                _server: ApiServer::run(listener, Arc::new(recordings), Vec::new(), search),
+                _server: run(listener, Arc::new(recordings), Vec::new(), search),
                 base_url,
                 bearer,
                 http: reqwest::Client::new(),

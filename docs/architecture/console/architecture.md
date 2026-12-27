@@ -45,7 +45,7 @@ Before projects, each app was owned by one IAP `sub` (`App.sub`). `GET /api/proj
 | `projects.rs` | `Projects`, `Project`, `Member`, `Role`, `Email` | The projects document and its rules (`Projects::new`), `Project::role_of`, and the `app_registry::Document` impl (a missing document reads as `[]`). |
 | `projects/changes.rs` | `Denied` | Pure changes to the projects' rows (create, rename, delete, add member, change role, remove member, find-or-create the legacy project), each authorizing the caller through `role_of` inside `DocumentStore::update` and returning `Denied` instead of changing anything. |
 | `migration.rs` | — | Moves a caller's apps from before projects into their personal project (see above). |
-| `server.rs` | `ConsoleServer` | HTTP/1 server via `http_server::HttpServer`; enforces CSRF checks on writes, identifies caller, and routes API requests. Per-app routes live here. |
+| `server.rs` | `run` | HTTP/1 server via `http_server::HttpServer`; enforces CSRF checks on writes, identifies caller, and routes API requests. Per-app routes live here. |
 | `server/project_routes.rs` | — | Project, project app, and member routes; maps `Denied` to HTTP errors. |
 | `input.rs` | — | Validates request bodies (rejects unknown fields). |
 | `apps.rs` | — | Runs project-scoped app CRUD via `RegistryStore::update` (create, rename, token issue, secret rotate, delete, stream key create and delete); returns `None` for apps outside the caller's projects. |

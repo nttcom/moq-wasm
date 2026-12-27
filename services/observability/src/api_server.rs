@@ -58,29 +58,21 @@ pub struct ApiState {
     pub open_app_permits: Semaphore,
 }
 
-pub struct ApiServer {
-    pub http: HttpServer,
+pub fn run(listener: TcpListener, state: ApiState) -> HttpServer {
+    let read_budget = TokenBucket::new(READ_BURST, READS_PER_SECOND);
+    run_with_read_budget(listener, state, read_budget)
 }
 
-impl ApiServer {
-    pub fn run(listener: TcpListener, state: ApiState) -> Self {
-        let read_budget = TokenBucket::new(READ_BURST, READS_PER_SECOND);
-        Self::run_with_read_budget(listener, state, read_budget)
-    }
-
-    pub(crate) fn run_with_read_budget(
-        listener: TcpListener,
-        state: ApiState,
-        read_budget: TokenBucket,
-    ) -> Self {
-        let state = Arc::new(state);
-        let read_budget = Arc::new(Mutex::new(read_budget));
-        Self {
-            http: HttpServer::run(listener, move |request, peer| {
-                handle(request, peer.ip(), state.clone(), read_budget.clone())
-            }),
-        }
-    }
+pub(crate) fn run_with_read_budget(
+    listener: TcpListener,
+    state: ApiState,
+    read_budget: TokenBucket,
+) -> HttpServer {
+    let state = Arc::new(state);
+    let read_budget = Arc::new(Mutex::new(read_budget));
+    HttpServer::run(listener, move |request, peer| {
+        handle(request, peer.ip(), state.clone(), read_budget.clone())
+    })
 }
 
 async fn handle(

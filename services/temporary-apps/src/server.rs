@@ -21,10 +21,6 @@ use crate::{
     rate_limit::RateLimit,
 };
 
-pub struct TemporaryAppsServer {
-    pub http: HttpServer,
-}
-
 struct ServerState {
     issuer: TemporaryApps,
     issue_limit: RateLimit,
@@ -32,26 +28,22 @@ struct ServerState {
     bots: Option<BotProxy>,
 }
 
-impl TemporaryAppsServer {
-    pub fn run(
-        listener: TcpListener,
-        issuer: TemporaryApps,
-        issue_limit: RateLimit,
-        trusted_proxy_hops: usize,
-        bots: Option<BotProxy>,
-    ) -> Self {
-        let state = Arc::new(ServerState {
-            issuer,
-            issue_limit,
-            trusted_proxy_hops,
-            bots,
-        });
-        Self {
-            http: HttpServer::run(listener, move |request, peer| {
-                handle(request, peer, state.clone())
-            }),
-        }
-    }
+pub fn run(
+    listener: TcpListener,
+    issuer: TemporaryApps,
+    issue_limit: RateLimit,
+    trusted_proxy_hops: usize,
+    bots: Option<BotProxy>,
+) -> HttpServer {
+    let state = Arc::new(ServerState {
+        issuer,
+        issue_limit,
+        trusted_proxy_hops,
+        bots,
+    });
+    HttpServer::run(listener, move |request, peer| {
+        handle(request, peer, state.clone())
+    })
 }
 
 #[derive(Deserialize)]
@@ -237,7 +229,7 @@ mod tests {
 
     struct TestServer {
         base_url: String,
-        _server: TemporaryAppsServer,
+        _server: HttpServer,
     }
 
     async fn start_server(max_issues: u32, bots: Option<BotProxy>) -> TestServer {
@@ -245,7 +237,7 @@ mod tests {
         let base_url = format!("http://{}", listener.local_addr().unwrap());
         TestServer {
             base_url,
-            _server: TemporaryAppsServer::run(
+            _server: run(
                 listener,
                 TemporaryApps::new(SECRET.into()),
                 RateLimit::new(max_issues, Duration::from_secs(3600)),

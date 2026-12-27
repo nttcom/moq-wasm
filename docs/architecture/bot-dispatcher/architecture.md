@@ -161,7 +161,7 @@ Unknown types or type/ID mismatches return `404`. App comes from the launch toke
 | `signer.rs` | `BotTokenSigner` | Signs bot tokens using `app-registry`'s shared signing secret rule, refusing relay apps |
 | `store.rs` | `BotStore` | Persists bot records, stop flags, room holders, active index, start settlement |
 | `bots.rs` | `Bots` | Start/list (all types, one, or active bots)/stop, bot token/heartbeat auth (key or ID token with a binding key) |
-| `server.rs` | `BotDispatcherServer` | HTTP routes on `HttpServer` under `bot_dispatcher.request` span |
+| `server.rs` | `run` | HTTP routes on `HttpServer` under `bot_dispatcher.request` span |
 
 ## Consequences, Alternatives & Open Questions
 

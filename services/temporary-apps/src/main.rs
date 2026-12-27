@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use telemetry_otlp::non_empty_env;
-use temporary_apps::{BotProxy, RateLimit, TemporaryApps, TemporaryAppsServer};
+use temporary_apps::{BotProxy, RateLimit, TemporaryApps};
 use tokio::net::TcpListener;
 
 const MAX_ISSUES_PER_WINDOW: u32 = 30;
@@ -46,7 +46,7 @@ async fn main() -> anyhow::Result<()> {
     });
 
     let listener = TcpListener::bind(("0.0.0.0", port)).await?;
-    let server = TemporaryAppsServer::run(
+    let server = temporary_apps::run(
         listener,
         TemporaryApps::new(secret),
         RateLimit::new(MAX_ISSUES_PER_WINDOW, ISSUE_WINDOW),
@@ -57,6 +57,6 @@ async fn main() -> anyhow::Result<()> {
 
     http_server::shutdown_signal().await?;
     tracing::info!("temporary-apps shutting down");
-    server.http.drain().await;
+    server.drain().await;
     Ok(())
 }
