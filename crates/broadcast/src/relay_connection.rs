@@ -153,7 +153,7 @@ pub(crate) struct BroadcastContext {
     origin: OriginalPublisher,
     namespace: Vec<String>,
     track_namespace: TrackNamespace,
-    state: Arc<Mutex<NamespaceState>>,
+    state: Mutex<NamespaceState>,
     ledger: StreamLedger,
     keys: Option<NamespaceKeys>,
 }
@@ -328,10 +328,7 @@ pub(crate) struct ConnectedRelay {
 /// The session owns this handler, so holding the session here would be a
 /// reference cycle.
 struct RelayEvents {
-    origin: OriginalPublisher,
-    track_namespace: TrackNamespace,
-    state: Arc<Mutex<NamespaceState>>,
-    ledger: StreamLedger,
+    context: Arc<BroadcastContext>,
 }
 
 impl ConnectedRelay {
@@ -346,15 +343,12 @@ impl ConnectedRelay {
             origin: client.original_publisher().clone(),
             track_namespace: TrackNamespace::from(namespace.as_slice()),
             namespace,
-            state: Arc::new(Mutex::new(NamespaceState::default())),
+            state: Mutex::new(NamespaceState::default()),
             ledger: StreamLedger::default(),
             keys,
         });
         let handler = client.add_handler(Arc::new(RelayEvents {
-            origin: context.origin.clone(),
-            track_namespace: context.track_namespace.clone(),
-            state: context.state.clone(),
-            ledger: context.ledger.clone(),
+            context: context.clone(),
         }));
         let catalog = Arc::new(CatalogTrack::new(context.clone(), client.clone()));
         let catalog_refresh = CatalogRefreshTask::run(catalog.clone(), context.keys.as_ref());
@@ -720,7 +714,7 @@ impl EventHandler for RelayEvents {
                 .map(SessionEvent::Subscribe),
             SessionEvent::Unsubscribe(handler) => {
                 let request_id = handler.subscribe_id();
-                let subscribed = self.origin.subscribed_track(&handler).await;
+                let subscribed = self.context.origin.subscribed_track(&handler).await;
                 let owned = match &subscribed {
                     Some((namespace, track_name)) => self.owns(namespace, track_name).await,
                     None => false,
@@ -729,20 +723,21 @@ impl EventHandler for RelayEvents {
                     return Some(SessionEvent::Unsubscribe(handler));
                 }
                 // Released meanwhile, by `end_track` or another handler.
-                let Some((namespace, track_name)) = self.origin.release(&handler).await else {
+                let Some((namespace, track_name)) = self.context.origin.release(&handler).await
+                else {
                     return Some(SessionEvent::Unsubscribe(handler));
                 };
                 if let Some(track_name) = track_name.to_str() {
-                    self.ledger.finish(track_name);
+                    self.context.ledger.finish(track_name);
                 }
                 tracing::info!(request_id, track_namespace = %namespace, %track_name, "UNSUBSCRIBE received; track released");
                 None
             }
             event @ (SessionEvent::Disconnected() | SessionEvent::ProtocolViolation()) => {
-                self.state.lock().await.disconnect();
+                self.context.state.lock().await.disconnect();
                 Some(event)
             }
-            event => self.origin.handle(event).await,
+            event => self.context.origin.handle(event).await,
         }
     }
 }
@@ -752,28 +747,28 @@ impl RelayEvents {
     /// a subscription to the track: it serves it, or has a stream record of it
     /// to finish.
     async fn owns(&self, namespace: &TrackNamespace, track_name: &TrackName) -> bool {
-        if *namespace != self.track_namespace {
+        if *namespace != self.context.track_namespace {
             return false;
         }
         let Some(track_name) = track_name.to_str() else {
             return false;
         };
-        let state = self.state.lock().await;
+        let state = self.context.state.lock().await;
         state.subscribable(track_name)
             || state.published_tracks.contains(track_name)
-            || self.ledger.has_open(track_name)
+            || self.context.ledger.has_open(track_name)
     }
 
     async fn serve_subscribe(&self, handler: SubscribeHandler) -> Option<SubscribeHandler> {
         let namespace = handler.track_namespace.clone();
-        if namespace != self.track_namespace {
+        if namespace != self.context.track_namespace {
             return Some(handler);
         }
         let Some(track_name) = handler.track_name.to_str().map(str::to_string) else {
             return Some(handler);
         };
         let (subscribable, published, retention) = {
-            let state = self.state.lock().await;
+            let state = self.context.state.lock().await;
             (
                 state.subscribable(&track_name),
                 state.published_tracks.contains(&track_name),
@@ -784,7 +779,7 @@ impl RelayEvents {
             return Some(handler);
         }
         let servable = if subscribable {
-            ensure_origin_track(&self.origin, &namespace, &track_name, retention)
+            ensure_origin_track(&self.context.origin, &namespace, &track_name, retention)
                 .await
                 .map_err(|error| (RequestErrorCode::InternalError, error.to_string()))
         } else {
@@ -799,7 +794,7 @@ impl RelayEvents {
             }
             return None;
         }
-        match self.origin.accept_subscribe(handler).await {
+        match self.context.origin.accept_subscribe(handler).await {
             Ok(None) => {}
             Ok(Some(handler)) => return Some(handler),
             Err(err) => {
@@ -807,7 +802,8 @@ impl RelayEvents {
                 return None;
             }
         }
-        self.state
+        self.context
+            .state
             .lock()
             .await
             .subscribed_sender()
