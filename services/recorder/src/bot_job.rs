@@ -42,12 +42,7 @@ async fn run_with_dispatcher(args: BotArgs, dispatcher: Arc<BotDispatcherClient>
         Ok(None) => return Ok(()),
         Err(error) => {
             let message = format!("{error:#}");
-            if let Err(report) = dispatcher.heartbeat(BotState::Failed, Some(&message)).await {
-                tracing::warn!(
-                    error = format!("{report:#}"),
-                    "cannot report the failure to bot-dispatcher"
-                );
-            }
+            dispatcher.report(BotState::Failed, Some(&message)).await;
             return Err(error);
         }
     };
@@ -231,12 +226,7 @@ impl RecordingJob {
                     );
                 }
                 self.dispatcher.clear_recording_id();
-                if let Err(error) = self.dispatcher.heartbeat(BotState::Finished, None).await {
-                    tracing::warn!(
-                        error = format!("{error:#}"),
-                        "cannot report the end to bot-dispatcher"
-                    );
-                }
+                self.dispatcher.report(BotState::Finished, None).await;
                 tracing::info!(
                     recording_id = %id,
                     track_namespace_prefix = %prefix,
@@ -263,12 +253,7 @@ impl RecordingJob {
             (Ok(()), FinishReport::Failed { error }) => (BotState::Failed, Some(error)),
             (Ok(()), _) => (BotState::Finished, None),
         };
-        if let Err(error) = self.dispatcher.heartbeat(state, error.as_deref()).await {
-            tracing::warn!(
-                error = format!("{error:#}"),
-                "cannot report the end to bot-dispatcher"
-            );
-        }
+        self.dispatcher.report(state, error.as_deref()).await;
         tracing::info!(recording_id = %id, bot_state = ?state, error, "recording job finished");
         result.and(finished.map_err(|error| anyhow!("cannot finish the recording: {error:#}")))
     }
@@ -286,12 +271,7 @@ impl RecordingJob {
             tokio::select! {
                 finished = &mut finish => return finished,
                 _ = heartbeat.tick() => {
-                    if let Err(error) = self.dispatcher.heartbeat(BotState::Stopping, None).await {
-                        tracing::warn!(
-                            error = format!("{error:#}"),
-                            "cannot report to bot-dispatcher"
-                        );
-                    }
+                    self.dispatcher.report(BotState::Stopping, None).await;
                 }
             }
         }
