@@ -912,7 +912,7 @@ mod tests {
                 answer_at_withdrawal::{
                     for_each_select_seed, in_memory_draft18_sessions_answering_at_withdrawal,
                 },
-                capture_warnings, data_receiver, datagram_object,
+                capture_telemetry, capture_warnings, data_receiver, datagram_object,
                 holding_close::in_memory_draft18_sessions_holding_accepted_close,
                 in_memory_draft18_sessions, location, mandatory_track_properties, next_datagram,
                 next_event, next_subgroup, notify_datagram, published_track_between,
@@ -2319,6 +2319,7 @@ mod tests {
         let (client, server) =
             spawn_connected_draft18_sessions("draft18-joining-first", "moqt").await;
         let connection = client.publisher().session.connection();
+        connection.control.take_request_id().await; // so the joined ID is not the first
         let subscribe_id = connection.control.take_request_id().await;
         let fetch_id = connection.control.take_request_id().await;
         let (fetch_stream, _fetch_reply) = connection.transport.open_bi().await.unwrap();
@@ -3018,6 +3019,150 @@ mod tests {
         // Assert
         assert_eq!(failure.code(), RequestErrorCode::GoingAway, "{failure}");
     }
+
+    #[tokio::test]
+    async fn a_reset_code_with_a_request_error_namesake_rejects_the_request_with_it() {
+        for (reset_code, expected) in [
+            (
+                DataStreamResetCode::ExpiredAuthToken,
+                RequestErrorCode::ExpiredAuthToken,
+            ),
+            (
+                DataStreamResetCode::ExcessiveLoad,
+                RequestErrorCode::ExcessiveLoad,
+            ),
+            (
+                DataStreamResetCode::MalformedTrack,
+                RequestErrorCode::MalformedTrack,
+            ),
+        ] {
+            // Arrange
+            let (client, server) =
+                spawn_connected_draft18_sessions("draft18-reset-namesake", "moqt").await;
+            let (request, handler) =
+                subscribe_requested(&client, &server, SubscribeOption::default()).await;
+
+            // Act
+            incoming_stream(&server, handler.request_id())
+                .sender
+                .reset(super::error_codes::stream_reset_code_to_wire(reset_code))
+                .await
+                .unwrap();
+            let failure = request.await.unwrap().unwrap_err();
+
+            // Assert
+            assert_eq!(failure.code(), expected, "{failure}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_namespace_prefix_update_names_the_subscription_it_moves() {
+        // Arrange: an earlier request, so the subscription's Request ID is not the first
+        let (client, server) =
+            spawn_connected_draft18_sessions("draft18-namespace-update-id", "moqt").await;
+        let connection = client.publisher().session.connection();
+        connection.control.take_request_id().await;
+        let subscription_request_id = connection.control.take_request_id().await + 2;
+        let (sender, _receiver) = raw_namespace_subscription(&client, &server, false).await;
+
+        // Act
+        let handler =
+            requested_namespace_update(&client, &server, &sender, &["live", "room"]).await;
+
+        // Assert
+        assert_eq!(handler.request_id(), subscription_request_id);
+    }
+
+    #[tokio::test]
+    async fn a_stopped_fetch_receiver_cancels_the_response_stream() {
+        // Arrange
+        let (client, server) =
+            spawn_connected_draft18_sessions("draft18-fetch-receiver-stop", "moqt").await;
+        let (_subscriber, mut receiver, handler, _sender) =
+            fetch_with_open_response(&client, &server).await;
+        let response = incoming_stream(&server, handler.request_id)
+            .fetch
+            .response()
+            .cloned()
+            .unwrap();
+
+        // Act
+        receiver.stop();
+        let stopped = within(response.stopped()).await;
+
+        // Assert: §5.2 STOP_SENDING with CANCELLED
+        assert_eq!(stopped, Some(super::cancelled()));
+    }
+
+    #[tokio::test]
+    async fn a_violation_on_a_subgroup_stream_is_logged_with_its_track_alias() {
+        // Arrange
+        let (telemetry, _guard) = capture_telemetry();
+        let (client, server) =
+            spawn_connected_draft18_sessions("draft18-subgroup-violation-log", "moqt").await;
+        let (subscription, _handler) =
+            subscribed_with_track_properties(&client, &server, 4, &[]).await;
+
+        // Act: a second Object ID Delta that overflows the Object ID
+        let mut bytes = BytesMut::from(&[0x10, 4, 1, 200, 0, 1, b'a'][..]);
+        codec::put_vi64(&mut bytes, u64::MAX);
+        bytes.extend_from_slice(&[1, b'b']);
+        send_raw_stream(&server, &bytes).await;
+        let mut receiver = data_receiver(&client, &subscription).await;
+        let mut stream = next_subgroup(&mut receiver).await;
+        within(stream.receive()).await.unwrap(); // the header
+        within(stream.receive()).await.unwrap(); // the first object
+        let failure = within(stream.receive()).await;
+
+        // Assert
+        assert!(failure.is_err(), "{failure:?}");
+        let logged = telemetry.events(DATA_STREAM_VIOLATION);
+        assert_eq!(logged[0].field("track_alias"), Some("4"));
+    }
+
+    #[tokio::test]
+    async fn a_violation_on_a_fetch_stream_is_logged_with_its_request_id() {
+        // Arrange: a first object whose flags name no Group ID
+        let (telemetry, _guard) = capture_telemetry();
+        let (client, server) =
+            spawn_connected_draft18_sessions("draft18-fetch-violation-log", "moqt").await;
+        let mut subscriber = client.subscriber();
+        let request = tokio::spawn(async move {
+            let handle = subscriber
+                .fetch(
+                    TrackNamespace::from(["ns"]),
+                    "track".into(),
+                    location(0, 0),
+                    location(1, 0),
+                    FetchOption::default(),
+                )
+                .await
+                .unwrap();
+            subscriber.accept_fetch_receiver(&handle).await.unwrap()
+        });
+        let SessionEvent::Fetch(handler) = next_event(&server).await else {
+            panic!("expected FETCH");
+        };
+        handler.ok(false, location(1, 0)).await.unwrap();
+        let mut bytes = super::objects::encode_fetch_header(handler.request_id);
+        bytes.extend_from_slice(&[0x14, 0, 128, 0]);
+
+        // Act
+        send_raw_stream(&server, &bytes).await;
+        let mut receiver = within(request).await.unwrap();
+        let failure = within(receiver.receive()).await;
+
+        // Assert
+        assert!(failure.is_err(), "{failure:?}");
+        let logged = telemetry.events(DATA_STREAM_VIOLATION);
+        assert_eq!(
+            logged[0].field("request_id"),
+            Some(handler.request_id.to_string().as_str())
+        );
+    }
+
+    const DATA_STREAM_VIOLATION: &str =
+        "Protocol violation on a draft-18 data stream; closing session";
 
     #[tokio::test]
     async fn namespaces_announced_as_namespace_each_keep_their_own_request_id() {

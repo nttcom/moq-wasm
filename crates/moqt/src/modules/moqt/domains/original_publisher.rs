@@ -1390,7 +1390,8 @@ mod tests {
     use crate::modules::moqt::version::draft18::messages::{Message, RequestErrorMessage};
     use crate::modules::test_support::location;
     use crate::{
-        RequestFailure, SessionEvent, Subscription, TrackObject, TrackReader, Version,
+        RequestFailure, SessionEvent, Subscription, TerminationErrorCode, TrackObject, TrackReader,
+        Version,
         fetch::{FetchHandle, FetchOption},
         modules::test_support::{
             DRAFTS, accept_publish, connected_sessions, data_receiver, is_notified, next_datagram,
@@ -4776,6 +4777,25 @@ mod tests {
                 .await
                 .unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn a_new_group_request_that_cannot_be_written_to_the_current_connection_fails() {
+        // Arrange
+        let (peers, _requested) = origin_with_dynamic_groups("origin-new-group-closed").await;
+        let accepted = publish(&peers).await;
+        peers
+            .server
+            .publisher()
+            .session
+            .connection()
+            .close_with_error(TerminationErrorCode::NoError, "closing");
+
+        // Act
+        let sent = within(peers.server.subscriber().request_new_group(&accepted, None)).await;
+
+        // Assert
+        assert!(sent.is_err(), "{sent:?}");
     }
 
     #[tokio::test]
