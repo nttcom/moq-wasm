@@ -453,7 +453,7 @@ mod tests {
     use super::*;
     use crate::{
         av1, loc,
-        mp4::Fmp4Muxer,
+        mp4::{Fmp4Muxer, isobmff::plain_box},
         sample::{AudioConfig, AudioSample, VideoConfig},
         test_support::{
             FIXTURE_AV1_IVF, FIXTURE_MP4, FIXTURE_TS, FIXTURE_VP8_IVF, FIXTURE_VP9_IVF,
@@ -478,11 +478,9 @@ mod tests {
         let mdat = atom_offsets(&head, b"mdat")[0];
         let payload = head.split_off(mdat).split_off(8);
         for co64 in atom_offsets(&head, b"co64") {
-            let count = u32::from_be_bytes(head[co64 + 12..co64 + 16].try_into().unwrap()) as usize;
-            for entry in head[co64 + 16..co64 + 16 + 8 * count]
-                .as_chunks_mut::<8>()
-                .0
-            {
+            // Entries follow the 8-byte header, version/flags and entry count.
+            let size = u32::from_be_bytes(head[co64..co64 + 4].try_into().unwrap()) as usize;
+            for entry in head[co64 + 16..co64 + size].as_chunks_mut::<8>().0 {
                 let offset = u64::from_be_bytes(*entry) + shift as u64;
                 entry.copy_from_slice(&offset.to_be_bytes());
             }
@@ -490,63 +488,69 @@ mod tests {
         (head, payload)
     }
 
-    fn atom(kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {
-        let size = (8 + payload.len()) as u32;
-        [&size.to_be_bytes()[..], kind, payload].concat()
-    }
-
     #[test]
     fn skips_the_mdat_bytes_no_sample_uses_however_the_input_is_split() {
         // Arrange: each case is a file and an offset in the middle of its unused bytes
         const UNUSED: [u8; 32] = [0; 32];
+        const MDAT_HEADER: usize = 8;
+        const MIDDLE: usize = UNUSED.len() / 2;
         let (head, payload) = progressive_parts(0);
-        let plain = [head.clone(), atom(b"mdat", &payload)].concat();
+        let mdat = plain_box(b"mdat", &payload);
+        let plain = [&head[..], &mdat].concat();
         let (gap_head, _) = progressive_parts(UNUSED.len());
-        let (second_head, _) = progressive_parts(8 + UNUSED.len());
+        let (second_head, _) = progressive_parts(MDAT_HEADER + UNUSED.len());
         let cases = [
             (
                 "before the first sample",
-                [gap_head, atom(b"mdat", &[&UNUSED[..], &payload].concat())].concat(),
-                head.len() + 8 + 16,
+                [
+                    &gap_head[..],
+                    &plain_box(b"mdat", &[&UNUSED[..], &payload].concat()),
+                ]
+                .concat(),
+                head.len() + MDAT_HEADER + MIDDLE,
             ),
             (
                 "after the last sample",
                 [
-                    head.clone(),
-                    atom(b"mdat", &[&payload[..], &UNUSED].concat()),
+                    &head[..],
+                    &plain_box(b"mdat", &[&payload[..], &UNUSED].concat()),
                 ]
                 .concat(),
-                head.len() + 8 + payload.len() + 16,
+                head.len() + MDAT_HEADER + payload.len() + MIDDLE,
             ),
             (
                 "a whole mdat",
-                [second_head, atom(b"mdat", &UNUSED), atom(b"mdat", &payload)].concat(),
-                head.len() + 8 + 16,
+                [&second_head[..], &plain_box(b"mdat", &UNUSED), &mdat].concat(),
+                head.len() + MDAT_HEADER + MIDDLE,
             ),
         ];
         let (done_sender, done_receiver) = std::sync::mpsc::channel();
 
         // Act: on a thread, since a demuxer that stops advancing never returns
         std::thread::spawn(move || {
-            let expected = demux(&plain, plain.len());
+            let mut results = vec![("plain", plain.len(), demux(&plain, plain.len()))];
             for (name, file, middle) in cases {
                 for cut in [file.len(), middle] {
                     let mut demuxer = Demuxer::new();
                     let mut events = demuxer.push(&file[..cut]).unwrap();
                     events.extend(demuxer.push(&file[cut..]).unwrap());
                     events.extend(demuxer.finish().unwrap());
-                    assert_eq!(events, expected, "{name}, split at {cut}");
+                    results.push((name, cut, events));
                 }
             }
-            done_sender.send(expected).unwrap();
+            done_sender.send(results).unwrap();
         });
-        let expected = done_receiver
+        let results = done_receiver
             .recv_timeout(std::time::Duration::from_secs(10))
             .expect("the demuxer failed or did not return");
 
         // Assert
-        assert_eq!(video_samples(&expected).len(), 9);
-        assert_eq!(audio_samples(&expected).len(), 30);
+        let expected = &results[0].2;
+        assert_eq!(video_samples(expected).len(), 9);
+        assert_eq!(audio_samples(expected).len(), 30);
+        for (name, cut, events) in &results[1..] {
+            assert_eq!(events, expected, "{name}, split at {cut}");
+        }
     }
 
     #[test]
@@ -557,7 +561,8 @@ mod tests {
         demuxer.push(&head).unwrap();
 
         // Act
-        let result = demuxer.push(&[atom(b"free", &[0; 8]), atom(b"mdat", &payload)].concat());
+        let result =
+            demuxer.push(&[plain_box(b"free", &[0; 8]), plain_box(b"mdat", &payload)].concat());
 
         // Assert
         let error = result.expect_err("the push fails at once").to_string();
