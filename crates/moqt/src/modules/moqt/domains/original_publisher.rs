@@ -22,7 +22,7 @@ use crate::{
     modules::{
         executor,
         moqt::domains::{
-            connection::{LogicalId, WireRequestId},
+            connection::{LogicalRequestId, WireRequestId},
             track_writer::{DEFAULT_PRIORITY, SUBGROUP_ID},
         },
     },
@@ -65,7 +65,7 @@ const SUBSCRIBE_NEVER_EXPIRES: u64 = 0;
 
 type TrackKey = (TrackNamespace, TrackName);
 type SessionKey = u64;
-type RequestKey = (SessionKey, LogicalId);
+type RequestKey = (SessionKey, LogicalRequestId);
 
 #[derive(Clone)]
 pub struct OutgoingObject {
@@ -648,7 +648,10 @@ impl OriginalPublisher {
                 failure,
             })?,
         };
-        let request = (key_of_session, LogicalId::new(subscription.request_id()));
+        let request = (
+            key_of_session,
+            LogicalRequestId::new(subscription.request_id()),
+        );
         let track_alias = subscription.track_alias();
         let (forward, new_group_request) = match &subscription {
             Subscription::PublisherInitiated(accepted) => {
@@ -1172,7 +1175,7 @@ impl OriginalPublisher {
                 );
                 let request_key = (
                     handler.session_context.id,
-                    LogicalId::new(handler.request_id),
+                    LogicalRequestId::new(handler.request_id),
                 );
                 let task = FetchServeTask::run(
                     Arc::downgrade(&self.state),

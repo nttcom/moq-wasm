@@ -122,7 +122,7 @@ mod tests {
         SessionEvent, TrackNamespace, Version,
         fetch::FetchOption,
         modules::{
-            moqt::{domains::connection::LogicalId, version::draft18::codec},
+            moqt::{domains::connection::LogicalRequestId, version::draft18::codec},
             test_support::{
                 DISCONNECT_TIMEOUT, DRAFTS, HANDSHAKE_TIMEOUT, PublishedTrack, connected_sessions,
                 data_receiver, location, next_event, next_subgroup, published_track,
@@ -339,7 +339,7 @@ mod tests {
             let (connection, request_id) = server
                 .publisher()
                 .session
-                .connection_of(LogicalId::new(handler.request_id))
+                .connection_of(LogicalRequestId::new(handler.request_id))
                 .unwrap();
             // FETCH_HEADER, then the Object
             let mut bytes = BytesMut::from(&[0x05][..]);

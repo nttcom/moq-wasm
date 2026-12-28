@@ -18,7 +18,7 @@ use crate::{
             },
             data_plane::stream::fetch_data_sender::FetchDataSender,
             domains::{
-                connection::{LogicalId, WireRequestId},
+                connection::{LogicalRequestId, WireRequestId},
                 subscription::Subscription,
             },
             version::Version,
@@ -516,8 +516,9 @@ impl Rounds {
             .expect_poll_stopped()
             .returning(|_| std::task::Poll::Pending);
         let session = self.server.publisher().session;
-        let (connection, wire_request_id) =
-            session.connection_of(LogicalId::new(request_id)).unwrap();
+        let (connection, wire_request_id) = session
+            .connection_of(LogicalRequestId::new(request_id))
+            .unwrap();
         let sender =
             FetchDataSender::new(session, &connection, Box::new(stream), wire_request_id).await;
         match end {

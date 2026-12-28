@@ -17,7 +17,7 @@ use crate::{
         },
         data_plane::data_receiver::DataReceiver,
         domains::{
-            connection::{Connection, LogicalId, WireRequestId},
+            connection::{Connection, LogicalRequestId, LogicalTrackAlias, WireRequestId},
             request_failure::record_outcome,
             session_context::SessionContext,
         },
@@ -129,7 +129,10 @@ impl Subscriber {
         )
     }
 
-    fn on_live_connections(&self, logical_id: LogicalId) -> Vec<(Arc<Connection>, WireRequestId)> {
+    fn on_live_connections(
+        &self,
+        logical_id: LogicalRequestId,
+    ) -> Vec<(Arc<Connection>, WireRequestId)> {
         self.session
             .live_connections()
             .into_iter()
@@ -142,7 +145,7 @@ impl Subscriber {
 
     fn on_open_subscription_connections(
         &self,
-        logical_id: LogicalId,
+        logical_id: LogicalRequestId,
     ) -> Vec<(Arc<Connection>, WireRequestId)> {
         let mut connections = self.on_live_connections(logical_id);
         connections.retain(|(connection, wire_id)| !connection.subscription_ended(*wire_id));
@@ -151,7 +154,7 @@ impl Subscriber {
 
     fn on_live_connection(
         &self,
-        logical_id: LogicalId,
+        logical_id: LogicalRequestId,
     ) -> Option<(Arc<Connection>, WireRequestId)> {
         self.on_live_connections(logical_id).into_iter().next()
     }
@@ -174,7 +177,7 @@ impl Subscriber {
             .receiver_map
             .lock()
             .await
-            .remove(&LogicalId::new(track_alias))
+            .remove(&LogicalTrackAlias::new(track_alias))
             .ok_or_else(|| anyhow::anyhow!("No receiver for track_alias: {}", track_alias))?;
         Ok(DataReceiver::new(
             track_alias,
@@ -212,7 +215,9 @@ mod tests {
         modules::{
             moqt::{
                 control_plane::options::SubscribeUpdateOption,
-                domains::connection::{IncomingObjectNotification, LogicalId, WireRequestId},
+                domains::connection::{
+                    IncomingObjectNotification, LogicalRequestId, WireRequestId,
+                },
             },
             test_support::{
                 DISCONNECT_TIMEOUT, DRAFTS, HANDSHAKE_TIMEOUT, NEW_GROUP_AFTER,
@@ -301,7 +306,7 @@ mod tests {
                 .fetch_receiver_map
                 .lock()
                 .unwrap()
-                .contains_key(&LogicalId::new(request_id))
+                .contains_key(&LogicalRequestId::new(request_id))
     }
 
     async fn serve_fetch(

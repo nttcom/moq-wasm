@@ -20,7 +20,7 @@ use crate::{
                 handler::response_guard::ResponseGuard,
             },
             domains::{
-                connection::{Connection, LogicalId, ServedRequest, WireRequestId},
+                connection::{Connection, LogicalRequestId, ServedRequest, WireRequestId},
                 session_context::SessionContext,
             },
         },
@@ -33,7 +33,7 @@ use crate::{
 #[derive(Debug, Clone)]
 pub struct SubscribeHandler {
     pub(crate) session_context: Arc<SessionContext>,
-    pub(crate) request_id: LogicalId,
+    pub(crate) request_id: LogicalRequestId,
     pub track_namespace: TrackNamespace,
     pub track_name: TrackName,
     pub subscriber_priority: u8,
@@ -58,7 +58,7 @@ pub struct SubscribeHandler {
 struct ServedSubscribe {
     session_context: Arc<SessionContext>,
     connection: Arc<Connection>,
-    request_id: LogicalId,
+    request_id: LogicalRequestId,
     accepted: AtomicBool,
 }
 

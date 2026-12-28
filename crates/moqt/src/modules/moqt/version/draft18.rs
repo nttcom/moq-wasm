@@ -35,7 +35,7 @@ use crate::{
             },
             data_plane::stream::stream_sender::StreamSender,
             domains::{
-                connection::{Connection, LogicalId, WireRequestId},
+                connection::{Connection, LogicalRequestId, WireRequestId},
                 session_context::SessionContext,
             },
             names::{FullTrackName, TrackName, TrackNamespace},
@@ -434,7 +434,7 @@ impl ControlChannel {
 
     pub(super) fn reserve_sent_track(
         &self,
-        logical_id: LogicalId,
+        logical_id: LogicalRequestId,
         request: track_subscriptions::SubscriptionRequest,
         track: FullTrackName,
     ) {
@@ -443,7 +443,7 @@ impl ControlChannel {
             .reserve(logical_id, request, track);
     }
 
-    pub(super) fn release_sent_track(&self, logical_id: LogicalId) {
+    pub(super) fn release_sent_track(&self, logical_id: LogicalRequestId) {
         self.requests().subscriptions.release(logical_id);
     }
 

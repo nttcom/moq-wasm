@@ -35,7 +35,7 @@ use crate::{
             data_plane::stream::open_subgroups::OpenSubgroups,
             domains::{
                 connection::{
-                    Connection, CutoverStart, Lineage, LogicalId, RequestRef, ServedRequest,
+                    Connection, CutoverStart, Lineage, LogicalRequestId, RequestRef, ServedRequest,
                     SinkCutover, SinkReceiver, WireRequestId, WireTrackAlias,
                 },
                 group_cutover::GroupCutover,
@@ -207,13 +207,13 @@ impl Drop for Attempt {
 struct Previous {
     live: Live,
     released: BoxFuture<()>,
-    staying: Vec<LogicalId>,
+    staying: Vec<LogicalRequestId>,
 }
 
 struct Migrated {
     live: Live,
     released: BoxFuture<()>,
-    staying: Vec<LogicalId>,
+    staying: Vec<LogicalRequestId>,
 }
 
 struct Move {
@@ -830,7 +830,7 @@ async fn migrate(
                 ),
             }
         }
-        let subscriptions: Vec<(LogicalId, &CarriedSubscription)> = carried
+        let subscriptions: Vec<(LogicalRequestId, &CarriedSubscription)> = carried
             .subscriptions
             .iter()
             .map(|(request_id, subscription)| (*request_id, subscription))
@@ -1039,10 +1039,10 @@ enum Carried {
 async fn carry_subscription(
     moved_from: &Connection,
     connection: &Arc<Connection>,
-    request_id: LogicalId,
+    request_id: LogicalRequestId,
     subscription: &CarriedSubscription,
     deadline: Duration,
-) -> (LogicalId, Carried) {
+) -> (LogicalRequestId, Carried) {
     let filter_type = subscription.option.filter_type;
     let (previous, filter_type) = match resumption(moved_from, request_id, filter_type).await {
         Ok(resumption) => resumption,
@@ -1149,7 +1149,7 @@ async fn carry_subscription(
 /// subscribed again from, or its outcome when no SUBSCRIBE is sent for it.
 async fn resumption(
     moved_from: &Connection,
-    request_id: LogicalId,
+    request_id: LogicalRequestId,
     filter_type: FilterType,
 ) -> Result<(PreviousSubscription, FilterType), Carried> {
     let previous_request_id = moved_from
@@ -2258,7 +2258,7 @@ mod tests {
                 .update(|carried| {
                     carried
                         .subscriptions
-                        .contains_key(&LogicalId::new(subscription.request_id()))
+                        .contains_key(&LogicalRequestId::new(subscription.request_id()))
                 });
 
             // Assert
@@ -4725,7 +4725,7 @@ mod tests {
         let _server_b = server_b.named_by(&server_a).await;
         assert!(within(client.moved_past(0)).await);
         let connection = client.context().connection();
-        let original = LogicalId::new(2);
+        let original = LogicalRequestId::new(2);
         let wire = 0;
         let (update, _answer) = SubscribeUpdateHandler::answered(
             client.context().clone(),
@@ -5476,7 +5476,7 @@ mod tests {
             assert!(
                 !client
                     .context()
-                    .has_publish_subscription(LogicalId::new(published.request_id()))
+                    .has_publish_subscription(LogicalRequestId::new(published.request_id()))
             );
         }
     }
@@ -5787,14 +5787,14 @@ mod tests {
                 (handle.unwrap(), sender)
             };
             let (old, _sender_a) = within(fetch(&server_a)).await;
-            let old_id = LogicalId::new(old.request_id);
+            let old_id = LogicalRequestId::new(old.request_id);
             let context = client.context();
             let wire = |id| context.connection_of(id).map(|(_, wire)| wire);
             let old_wire = wire(old_id).unwrap();
             let server_b = server_b.named_by(&server_a).await;
             assert!(within(client.moved_past(0)).await);
             let (new, sender_b) = within(fetch(&server_b)).await;
-            assert_eq!(Some(old_wire), wire(LogicalId::new(new.request_id)));
+            assert_eq!(Some(old_wire), wire(LogicalRequestId::new(new.request_id)));
             server_a.close_with_error(TerminationErrorCode::GoawayTimeout, "drained");
             within(async {
                 while wire(old_id).is_some() {
@@ -8078,7 +8078,7 @@ mod tests {
             assert!(
                 client
                     .context()
-                    .publish_subscription_targets(LogicalId::new(published.request_id()))
+                    .publish_subscription_targets(LogicalRequestId::new(published.request_id()))
                     .is_empty(),
                 "{version:?}"
             );
@@ -8789,7 +8789,7 @@ mod tests {
         assert!(
             !client
                 .context()
-                .has_publish_subscription(LogicalId::new(published.request_id()))
+                .has_publish_subscription(LogicalRequestId::new(published.request_id()))
         );
     }
 

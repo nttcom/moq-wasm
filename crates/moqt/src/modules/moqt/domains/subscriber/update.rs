@@ -8,7 +8,7 @@ use crate::{
             options::SubscribeUpdateOption,
         },
         domains::{
-            connection::{Connection, LogicalId},
+            connection::{Connection, LogicalRequestId},
             session_context::SessionContext,
         },
         version::UpdateAnswer,
@@ -53,7 +53,7 @@ impl Subscriber {
             carried.update(|carried| {
                 let Some(carried) = carried
                     .subscriptions
-                    .get_mut(&LogicalId::new(subscription.request_id()))
+                    .get_mut(&LogicalRequestId::new(subscription.request_id()))
                 else {
                     return;
                 };
@@ -68,7 +68,7 @@ impl Subscriber {
             });
         }
         let connections =
-            self.on_open_subscription_connections(LogicalId::new(subscription.request_id()));
+            self.on_open_subscription_connections(LogicalRequestId::new(subscription.request_id()));
         #[cfg(test)]
         {
             let mask = connections.iter().fold(0u8, |mask, (connection, _)| {
@@ -79,7 +79,7 @@ impl Subscriber {
                 .before(UpdateStep::Acquired { connections: mask })
                 .await;
         }
-        let logical_id = LogicalId::new(subscription.request_id());
+        let logical_id = LogicalRequestId::new(subscription.request_id());
         let mut sent_update = SentUpdate::new(&self.session, logical_id);
         for (connection, subscription_request_id) in connections {
             #[cfg(test)]
@@ -142,7 +142,7 @@ impl Subscriber {
         };
         let mut sent = false;
         let connections =
-            self.on_open_subscription_connections(LogicalId::new(subscription.request_id()));
+            self.on_open_subscription_connections(LogicalRequestId::new(subscription.request_id()));
         for (index, (connection, subscription_request_id)) in connections.into_iter().enumerate() {
             let request = async {
                 let reservation = connection.reserve_request_id().await?;
@@ -254,7 +254,7 @@ impl Subscriber {
         let start = option.start_location;
         self.write_update(subscription, option, recorded, |connection| {
             connection
-                .carried_start(LogicalId::new(subscription.request_id()))
+                .carried_start(LogicalRequestId::new(subscription.request_id()))
                 .map_or(start, |carried| carried.unwrap_or(Location::MAX).max(start))
         })
         .await
@@ -269,7 +269,7 @@ const CUT_OFF_CLOSE_WAIT: Duration = Duration::from_millis(100);
 struct SentUpdate {
     /// Weak, as a pending answer must not keep a dropped session open.
     session: Weak<SessionContext>,
-    logical_id: LogicalId,
+    logical_id: LogicalRequestId,
     /// The session's current generation as the update was written. A move
     /// commits under the carried write lock, and the writes hold the read
     /// lock, so only connections above it got the update from a move.
@@ -280,7 +280,7 @@ struct SentUpdate {
 }
 
 impl SentUpdate {
-    fn new(session: &Arc<SessionContext>, logical_id: LogicalId) -> Self {
+    fn new(session: &Arc<SessionContext>, logical_id: LogicalRequestId) -> Self {
         Self {
             session: Arc::downgrade(session),
             logical_id,

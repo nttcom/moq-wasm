@@ -14,7 +14,7 @@ use crate::{
                 error_codes::{RequestErrorCode, RequestKind},
                 handler::response_guard::ResponseGuard,
             },
-            domains::connection::{Connection, LogicalId, WireRequestId},
+            domains::connection::{Connection, LogicalRequestId, WireRequestId},
         },
         transport::transport_send_stream::TransportSendError,
     },
@@ -22,7 +22,7 @@ use crate::{
 
 #[derive(Debug, Clone)]
 pub struct PublishNamespaceHandler {
-    request_id: LogicalId,
+    request_id: LogicalRequestId,
     pub track_namespace: TrackNamespace,
     trace_context: Option<TraceContext>,
     pub(super) guard: ResponseGuard,

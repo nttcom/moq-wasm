@@ -376,7 +376,7 @@ impl ControlMessageReceiveTask {
                 channel.subscription_ended(request_id);
                 channel.end_peer_request(request_id, |request| *request == PeerRequest::Publish);
                 let publish_done_handler = PublishDoneHandler::new(
-                    RequestRef::Wire(WireRequestId::new(publish_done.request_id)),
+                    RequestRef::Wire(request_id),
                     error_codes::publish_done_code_from_wire(publish_done.status_code)
                         .unwrap_or(PublishDoneCode::InternalError),
                     publish_done.stream_count,

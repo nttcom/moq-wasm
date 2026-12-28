@@ -88,7 +88,7 @@ use crate::{
                 },
             },
             domains::{
-                connection::{Connection, LogicalId, WireRequestId, WireTrackAlias},
+                connection::{Connection, LogicalRequestId, WireRequestId, WireTrackAlias},
                 elapsed_ms,
                 session_context::SessionContext,
             },
@@ -913,7 +913,7 @@ impl ControlChannel {
 
     pub(crate) fn reserve_sent_track(
         &self,
-        logical_id: LogicalId,
+        logical_id: LogicalRequestId,
         request: SubscriptionRequest,
         track: FullTrackName,
     ) {
@@ -923,7 +923,7 @@ impl ControlChannel {
         }
     }
 
-    pub(crate) fn release_sent_track(&self, logical_id: LogicalId) {
+    pub(crate) fn release_sent_track(&self, logical_id: LogicalRequestId) {
         match self {
             Self::Draft14(channel) => channel.release_sent_track(logical_id),
             Self::Draft18(channel) => channel.release_sent_track(logical_id),
