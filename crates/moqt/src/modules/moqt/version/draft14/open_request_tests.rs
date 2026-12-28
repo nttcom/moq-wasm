@@ -1,6 +1,7 @@
 //! The bound on the requests a draft-14 peer may have open at once.
 
 use bytes::BytesMut;
+use std::time::Duration;
 
 use super::{ControlChannel, PeerRequest, PeerRequests};
 use crate::{
@@ -221,7 +222,7 @@ async fn a_client_accepts_more_requests_than_its_server_may_keep_open() {
         async {
             let handler = next_matching!(&server, SessionEvent::TrackStatus(handler) => handler);
             handler
-                .ok(0, ContentExists::False, Default::default())
+                .ok(Duration::ZERO, ContentExists::False, Default::default())
                 .await
                 .unwrap();
         }
@@ -342,7 +343,10 @@ impl Rounds {
             async {
                 let handler =
                     next_matching!(&self.server, SessionEvent::Subscribe(handler) => handler);
-                let alias = handler.ok(0, ContentExists::False).await.unwrap();
+                let alias = handler
+                    .ok(Duration::ZERO, ContentExists::False)
+                    .await
+                    .unwrap();
                 handler.into_subscription(alias)
             }
         );
@@ -415,7 +419,7 @@ impl Rounds {
             match end {
                 End::TrackStatusOk => {
                     handler
-                        .ok(0, ContentExists::False, Default::default())
+                        .ok(Duration::ZERO, ContentExists::False, Default::default())
                         .await
                         .unwrap();
                 }

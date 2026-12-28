@@ -565,8 +565,8 @@ mod tests {
 
             // Assert
             assert_eq!(
-                (subscribe.priority, subscribe.delivery_timeout_ms),
-                (7, Some(300)),
+                (subscribe.priority, subscribe.delivery_timeout),
+                (7, Some(Duration::from_millis(300))),
                 "{start:?}"
             );
         }

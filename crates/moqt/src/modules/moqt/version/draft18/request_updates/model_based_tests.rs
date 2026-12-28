@@ -535,7 +535,10 @@ impl Inbound {
         let SessionEvent::Subscribe(subscribe) = next_event(&client).await else {
             panic!("expected the peer's SUBSCRIBE");
         };
-        subscribe.ok(0, ContentExists::False).await.unwrap();
+        subscribe
+            .ok(Duration::ZERO, ContentExists::False)
+            .await
+            .unwrap();
         let peer_read = Arc::new(Mutex::new(Vec::new()));
         tokio::spawn(read_all(peer_receiver, peer_read.clone()));
         settle().await;

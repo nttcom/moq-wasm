@@ -762,7 +762,7 @@ pub(crate) struct TrackState {
 }
 
 impl TrackState {
-    pub(crate) fn expires(&self) -> Option<u64> {
+    pub(crate) fn expires(&self) -> Option<Duration> {
         self.producers
             .values()
             .next_back()
@@ -905,7 +905,7 @@ mod tests {
                 session_id,
                 ProducerState {
                     subscription: upstream_subscription_with(0, |subscription| {
-                        subscription.expires = expires;
+                        subscription.expires = Duration::from_millis(expires);
                     }),
                     ..active_upstream(SubscriptionInitiator::Subscriber)
                 },
@@ -913,6 +913,6 @@ mod tests {
         }
 
         // Act / Assert: session 3 is the newest, not the one with the largest value
-        assert_eq!(upstream_track.expires(), Some(1_000));
+        assert_eq!(upstream_track.expires(), Some(Duration::from_millis(1_000)));
     }
 }

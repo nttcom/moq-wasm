@@ -101,12 +101,8 @@ impl GroupStartOptions {
     pub(super) fn subscribe_option(self) -> SubscribeOption {
         SubscribeOption {
             subscriber_priority: self.priority,
-            delivery_timeout: self
-                .delivery_timeout
-                .map(|timeout| timeout.as_millis() as u64),
-            rendezvous_timeout: self
-                .rendezvous_timeout
-                .map(|timeout| timeout.as_millis() as u64),
+            delivery_timeout: self.delivery_timeout,
+            rendezvous_timeout: self.rendezvous_timeout,
             group_order: self.group_order,
             ..SubscribeOption::default()
         }
@@ -680,8 +676,8 @@ mod tests {
 
         // Assert
         assert_eq!(option.subscriber_priority, 7);
-        assert_eq!(option.delivery_timeout, Some(3_000));
-        assert_eq!(option.rendezvous_timeout, Some(5_000));
+        assert_eq!(option.delivery_timeout, Some(Duration::from_secs(3)));
+        assert_eq!(option.rendezvous_timeout, Some(Duration::from_secs(5)));
     }
 
     #[tokio::test]

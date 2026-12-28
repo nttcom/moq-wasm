@@ -1,6 +1,6 @@
 use crate::modules::moqt::names::{TrackName, TrackNamespace};
 use crate::modules::moqt::version::{OutgoingResponse, RequestSummary};
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use crate::{
     Redirect, TrackProperties,
@@ -14,6 +14,7 @@ use crate::{
                     subscribe::Subscribe,
                     subscribe_ok::SubscribeOk,
                 },
+                control_messages::wire_millis,
                 error_codes::{RequestErrorCode, RequestKind},
                 handler::{
                     response_guard::ResponseGuard, subscribe_handler::delivered_group_order,
@@ -62,14 +63,14 @@ impl TrackStatusHandler {
     /// draft-18 §10.14).
     pub async fn ok(
         &self,
-        expires: u64,
+        expires: Duration,
         content_exists: ContentExists,
         track_properties: TrackProperties,
     ) -> Result<(), TransportSendError> {
         let track_status_ok = SubscribeOk {
             request_id: self.guard.request_id().get(),
             track_alias: 0,
-            expires,
+            expires: wire_millis(expires),
             group_order: delivered_group_order(self.group_order, &track_properties),
             content_exists,
             track_properties,
@@ -131,6 +132,7 @@ mod tests {
     };
     use crate::{TrackName, TrackNamespace};
     use crate::{TrackProperties, modules::test_support::spawn_connected_draft18_sessions};
+    use std::time::Duration;
 
     use super::TrackStatusHandler;
 
@@ -180,7 +182,11 @@ mod tests {
         // Act
         exchange
             .handler
-            .ok(0, ContentExists::False, TrackProperties::default())
+            .ok(
+                Duration::ZERO,
+                ContentExists::False,
+                TrackProperties::default(),
+            )
             .await
             .unwrap();
 
@@ -204,7 +210,11 @@ mod tests {
         // Act
         exchange
             .handler
-            .ok(30, content_exists, TrackProperties::default())
+            .ok(
+                Duration::from_millis(30),
+                content_exists,
+                TrackProperties::default(),
+            )
             .await
             .unwrap();
 
@@ -316,7 +326,7 @@ mod tests {
         // Act
         exchange
             .handler
-            .ok(0, ContentExists::False, track_properties())
+            .ok(Duration::ZERO, ContentExists::False, track_properties())
             .await
             .unwrap();
 
@@ -333,7 +343,7 @@ mod tests {
         // Act
         exchange
             .handler
-            .ok(0, ContentExists::False, track_properties())
+            .ok(Duration::ZERO, ContentExists::False, track_properties())
             .await
             .unwrap();
 
@@ -346,7 +356,7 @@ mod tests {
         );
         assert_eq!(
             track_status_ok.track_properties.delivery_timeout(),
-            Some(200)
+            Some(Duration::from_millis(200))
         );
     }
 }

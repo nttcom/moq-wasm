@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
+    time::Duration,
 };
 
 use futures::FutureExt;
@@ -319,7 +320,9 @@ impl Driver {
             handler.subscriber_priority,
             handler.filter_type,
         );
-        let alias = within(handler.ok(0, ContentExists::False)).await.unwrap();
+        let alias = within(handler.ok(Duration::ZERO, ContentExists::False))
+            .await
+            .unwrap();
         let served = handler.into_subscription(alias);
         let subscription = within(call).await.unwrap().unwrap();
         let factory = server_a.publisher().create_stream(&served);
@@ -966,7 +969,7 @@ impl Driver {
             .map(|location| location.group_id)
             .unwrap_or(u64::MAX);
         self.b_start = Some(start);
-        let alias = within(handler.ok(0, ContentExists::True { location: largest }))
+        let alias = within(handler.ok(Duration::ZERO, ContentExists::True { location: largest }))
             .await
             .unwrap();
         self.served_b = Some(handler.into_subscription(alias));

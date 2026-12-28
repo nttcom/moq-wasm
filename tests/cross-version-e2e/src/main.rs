@@ -328,7 +328,7 @@ async fn refuses_a_track_with_a_mandatory_track_property() -> anyhow::Result<()>
             match publisher.receive_event().await? {
                 SessionEvent::Subscribe(mut handler) => {
                     handler.track_properties = mandatory_track_properties();
-                    handler.ok(0, ContentExists::False).await?;
+                    handler.ok(Duration::ZERO, ContentExists::False).await?;
                 }
                 SessionEvent::Disconnected() => bail!("the publisher was disconnected"),
                 _ => {}

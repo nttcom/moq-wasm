@@ -260,7 +260,11 @@ mod tests {
                         .await;
                 } else {
                     let _ = handler
-                        .ok(0, ContentExists::False, TrackProperties::default())
+                        .ok(
+                            Duration::ZERO,
+                            ContentExists::False,
+                            TrackProperties::default(),
+                        )
                         .await;
                 }
                 let namespace = format!("{}/{}", handler.track_namespace(), handler.track_name());

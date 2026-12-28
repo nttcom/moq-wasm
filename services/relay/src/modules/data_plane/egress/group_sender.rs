@@ -2355,7 +2355,7 @@ mod tests {
     fn run_group_sender_with_priority(
         cache: &Arc<TrackCache>,
         subscriber_priority: u8,
-        delivery_timeout: Option<u64>,
+        delivery_timeout: Option<Duration>,
         publisher: MockPublisher,
         preemptible_streams: Arc<PreemptibleStreams>,
     ) -> mpsc::Sender<GroupSendTask> {
@@ -2546,8 +2546,8 @@ mod tests {
         let _open = open_group(&cache, 0, &[0]);
         let (publisher, MockPublisherObservers { mut priorities, .. }) = MockPublisher::channel();
         let (end_sender, mut end_receiver) = mpsc::channel(1);
-        let long_timeout = delivery_control(true)
-            .with_delivery_timeout(Some(2 * STREAM_CREDIT_TIMEOUT.as_millis() as u64));
+        let long_timeout =
+            delivery_control(true).with_delivery_timeout(Some(2 * STREAM_CREDIT_TIMEOUT));
         let task_sender = run_group_sender_on(
             &cache,
             publisher.stalling_stream_opens(),
@@ -2614,7 +2614,7 @@ mod tests {
         let low_tasks = run_group_sender_with_priority(
             &low_cache,
             200,
-            Some(60_000),
+            Some(Duration::from_millis(60_000)),
             low_publisher.stalling_writes(),
             preemptible_streams.clone(),
         );
@@ -2648,7 +2648,7 @@ mod tests {
         let low_tasks = run_group_sender_with_priority(
             &low_cache,
             200,
-            Some(60_000),
+            Some(Duration::from_millis(60_000)),
             low_publisher,
             preemptible_streams.clone(),
         );
@@ -2684,7 +2684,8 @@ mod tests {
             .push_prior_group_id_gap(DRAFT14_VARINT_LIMIT);
         let _ = skipped_group.insert(unencodable);
         let (skipped_publisher, mut skipped_observers) = MockPublisher::channel();
-        let mut skipped_control = delivery_control(true).with_delivery_timeout(Some(60_000));
+        let mut skipped_control =
+            delivery_control(true).with_delivery_timeout(Some(Duration::from_millis(60_000)));
         skipped_control.subscriber_priority = 255;
         let skipped_tasks = run_group_sender_on(
             &skipped_cache,
@@ -2704,7 +2705,7 @@ mod tests {
         let low_tasks = run_group_sender_with_priority(
             &low_cache,
             200,
-            Some(60_000),
+            Some(Duration::from_millis(60_000)),
             low_publisher.stalling_writes(),
             preemptible_streams.clone(),
         );
@@ -2740,7 +2741,8 @@ mod tests {
         if sent.ends_with(&["fin"]) {
             group.take().unwrap().finish();
         }
-        let mut control = delivery_control(true).with_delivery_timeout(Some(60_000));
+        let mut control =
+            delivery_control(true).with_delivery_timeout(Some(Duration::from_millis(60_000)));
         control.subscriber_priority = subscriber_priority;
         let (tasks, control_sender) = run_group_sender_controlled(
             cache,
@@ -2967,7 +2969,8 @@ mod tests {
             let preemptible_streams = Arc::new(PreemptibleStreams::default());
             let cache = Arc::new(TrackCache::new());
             let _groups = [open_group(&cache, 0, &[0]), open_group(&cache, 1, &[0])];
-            let mut control = delivery_control(true).with_delivery_timeout(Some(60_000));
+            let mut control =
+                delivery_control(true).with_delivery_timeout(Some(Duration::from_millis(60_000)));
             control.subscriber_priority = from;
             let (control_sender, control_receiver) = watch::channel(control);
             let (publisher, mut observers) = MockPublisher::channel();
@@ -3019,7 +3022,8 @@ mod tests {
         let _newer_group = open_group(&cache, 1, &[0]);
         let (publisher, mut observers) = MockPublisher::channel();
         let (tasks, task_receiver) = mpsc::channel(1);
-        let mut control = delivery_control(true).with_delivery_timeout(Some(60_000));
+        let mut control =
+            delivery_control(true).with_delivery_timeout(Some(Duration::from_millis(60_000)));
         control.subscriber_priority = 64;
         let (_control_sender, control_receiver) = watch::channel(control);
         let mut sender = group_sender(
@@ -3091,7 +3095,7 @@ mod tests {
     const DELIVERY_TIMEOUT: Duration = Duration::from_secs(2);
 
     fn delivery_control_with_timeout() -> DeliveryControl {
-        delivery_control(true).with_delivery_timeout(Some(DELIVERY_TIMEOUT.as_millis() as u64))
+        delivery_control(true).with_delivery_timeout(Some(DELIVERY_TIMEOUT))
     }
 
     async fn next_end(sent: &mut mpsc::UnboundedReceiver<Sent>) -> Sent {
