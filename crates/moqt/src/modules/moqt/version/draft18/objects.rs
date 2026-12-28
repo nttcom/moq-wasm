@@ -945,6 +945,11 @@ pub(crate) fn decode_datagram(
     };
     let (status, payload) = if datagram_type & DATAGRAM_STATUS != 0 {
         let status = status_with_properties(get_vi64(data)?, &properties)?;
+        if data.has_remaining() {
+            return Err(DecodeError::protocol_violation(
+                "a status datagram carries no payload",
+            ));
+        }
         (status, Bytes::new())
     } else {
         (ObjectStatus::Normal, data.copy_to_bytes(data.remaining()))
@@ -1560,6 +1565,30 @@ mod tests {
             );
         }
         assert_eq!(decode_datagram(&mut padding.freeze()), Ok(None));
+    }
+
+    #[test]
+    fn a_status_datagram_with_trailing_bytes_is_a_protocol_violation() {
+        // Arrange: a status datagram followed by a payload byte
+        let mut status = object(4, 5, ForwardingPreference::Datagram, b"");
+        status.status = ObjectStatus::EndOfTrack;
+        let mut encoded = encode_datagram(11, &status).unwrap();
+        encoded.extend_from_slice(b"x");
+
+        // Act
+        let decoded = decode_datagram(&mut encoded.freeze());
+
+        // Assert
+        assert!(
+            matches!(
+                decoded,
+                Err(DecodeError::Violation {
+                    code: TerminationErrorCode::ProtocolViolation,
+                    ..
+                })
+            ),
+            "{decoded:?}"
+        );
     }
 
     #[test]

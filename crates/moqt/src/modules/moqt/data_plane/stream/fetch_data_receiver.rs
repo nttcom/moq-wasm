@@ -52,10 +52,11 @@ struct FetchCarry {
 
 impl FetchCarry {
     fn delivered(&mut self, location: Location) {
-        self.remainder.start = Location {
-            group_id: location.group_id,
-            object_id: location.object_id + 1,
-        };
+        match location.next() {
+            Some(next) => self.remainder.start = next,
+            // Nothing follows the last Location: a range from it to itself is empty.
+            None => (self.remainder.start, self.end) = (location, location),
+        }
     }
 
     fn rest_is_empty(&self) -> bool {
@@ -244,16 +245,21 @@ mod tests {
     use bytes::Bytes;
     use tokio::time::timeout;
 
-    use super::Fetch;
+    use super::{Fetch, FetchCarry};
     use crate::{
         modules::{
-            moqt::control_plane::error_codes::DataStreamResetCode,
+            moqt::{
+                control_plane::{error_codes::DataStreamResetCode, options::FetchOption},
+                domains::fetch_handle::FetchRemainder,
+                names::TrackNamespace,
+            },
             test_support::{
-                HANDSHAKE_TIMEOUT, fetched_draft18_stream, fetched_stream, location,
-                object_with_extensions, read_fetch_objects, within,
+                HANDSHAKE_TIMEOUT, fetched_draft18_stream, fetched_stream,
+                in_memory_draft18_sessions, location, object_with_extensions, read_fetch_objects,
+                within,
             },
         },
-        object::{ExtensionHeaders, Object, ObjectStatus, ReadError, StreamReceiveError},
+        object::{ExtensionHeaders, Location, Object, ObjectStatus, ReadError, StreamReceiveError},
     };
 
     #[tokio::test]
@@ -329,6 +335,31 @@ mod tests {
             matches!(result, Err(StreamReceiveError::Closed(ReadError::Reset(0)))),
             "{result:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn the_remainder_of_a_fetch_follows_the_largest_object_id() {
+        // Arrange
+        let (client, _server) = in_memory_draft18_sessions().await;
+        let mut carry = FetchCarry {
+            session: client.context().clone(),
+            remainder: FetchRemainder::new(
+                TrackNamespace::from(["ns"]),
+                "track".into(),
+                location(0, 0),
+                &FetchOption::default(),
+            ),
+            end: Location::MAX,
+        };
+
+        // Act: the last object of group 0, then the last Location
+        carry.delivered(location(0, u64::MAX));
+        let after_group = carry.remainder.start;
+        carry.delivered(Location::MAX);
+
+        // Assert: the next group follows, and nothing follows the last Location
+        assert_eq!(after_group, location(1, 0));
+        assert!(carry.rest_is_empty());
     }
 
     #[tokio::test]

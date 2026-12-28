@@ -1177,8 +1177,14 @@ export class LivePlayer {
         ofSource('audio').filter(isLocTrack),
         'catalog'
       )
-      await this.subscribeMediaTimeline(catalog)
-      await this.subscribeReplacedTracks(changed)
+      for (const result of await Promise.allSettled([
+        this.subscribeMediaTimeline(catalog),
+        this.subscribeReplacedTracks(changed)
+      ])) {
+        if (result.status === 'rejected') {
+          throw result.reason
+        }
+      }
     } catch (error) {
       this.catalogStatus = playerStatus({ key: 'catalogError', message: getErrorMessage(error) })
       this.changed()
@@ -1222,9 +1228,9 @@ export class LivePlayer {
 
   private async subscribeReplacedTracks(changed: boolean, reportAbsent = false): Promise<MediaKind[]> {
     const absent: MediaKind[] = []
-    for (const kind of ['video', 'audio'] as const) {
+    const subscribe = async (kind: MediaKind) => {
       if (!changed && !this.failedKinds.has(kind)) {
-        continue
+        return
       }
       try {
         await this.resubscribe(kind)
@@ -1235,6 +1241,13 @@ export class LivePlayer {
           this.context.log('warn', `${kind} SUBSCRIBE failed: ${getErrorMessage(error)}`)
         }
       }
+    }
+    if (reportAbsent) {
+      // In turn: audio of given tracks that ends without a video subscription means the publisher left.
+      await subscribe('video')
+      await subscribe('audio')
+    } else {
+      await Promise.all([subscribe('video'), subscribe('audio')])
     }
     if (changed) {
       await this.openLiveMse()

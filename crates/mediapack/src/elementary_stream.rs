@@ -14,6 +14,9 @@ const MAX_PENDING_BYTES: usize = 16 * 1024 * 1024;
 /// seen.
 pub struct ElementaryStreamDemuxer<C> {
     pending: BytesMut,
+    /// Bytes of `pending` already scanned; no start code lies in them beyond
+    /// the leading one.
+    scanned: usize,
     access_unit: Vec<Bytes>,
     access_unit_has_slice: bool,
     parameter_sets: ParameterSetTracker<C>,
@@ -23,6 +26,7 @@ impl<C: NalDecoderConfig> Default for ElementaryStreamDemuxer<C> {
     fn default() -> Self {
         Self {
             pending: BytesMut::new(),
+            scanned: 0,
             access_unit: Vec::new(),
             access_unit_has_slice: false,
             parameter_sets: ParameterSetTracker::new(),
@@ -40,10 +44,11 @@ impl<C: NalDecoderConfig> ElementaryStreamDemuxer<C> {
     /// stream of another codec.
     pub fn push(&mut self, data: &[u8]) -> Result<Vec<Bytes>> {
         self.pending.extend_from_slice(data);
-        let complete = match last_start_code(&self.pending) {
+        let complete = match last_start_code(&self.pending, self.scanned.saturating_sub(3)) {
             Some(position) => self.pending.split_to(position).freeze(),
             None => Bytes::new(),
         };
+        self.scanned = self.pending.len();
         if self.pending.len() > MAX_PENDING_BYTES {
             bail!("no Annex-B start code within {MAX_PENDING_BYTES} bytes");
         }
@@ -51,9 +56,9 @@ impl<C: NalDecoderConfig> ElementaryStreamDemuxer<C> {
         for nal in nal_units(&complete) {
             self.push_nal(complete.slice_ref(nal), &mut access_units)?;
         }
-        if let Some(next) = nal_units(&self.pending).next()
+        if self.access_unit_has_slice
+            && let Some(next) = nal_units(&self.pending[..self.pending.len().min(7)]).next()
             && next.len() >= 2
-            && self.access_unit_has_slice
             && C::starts_access_unit(next)
         {
             self.finish_access_unit(&mut access_units)?;
@@ -63,6 +68,7 @@ impl<C: NalDecoderConfig> ElementaryStreamDemuxer<C> {
 
     /// Reports the last access unit, which no further start code completes.
     pub fn finish(&mut self) -> Result<Vec<Bytes>> {
+        self.scanned = 0;
         let rest = std::mem::take(&mut self.pending).freeze();
         let mut access_units = Vec::new();
         for nal in nal_units(&rest) {
@@ -93,8 +99,12 @@ impl<C: NalDecoderConfig> ElementaryStreamDemuxer<C> {
     }
 }
 
-fn last_start_code(data: &[u8]) -> Option<usize> {
-    let position = data.windows(3).rposition(|window| window == [0, 0, 1])?;
+fn last_start_code(data: &[u8], from: usize) -> Option<usize> {
+    let position = from
+        + data
+            .get(from..)?
+            .windows(3)
+            .rposition(|window| window == [0, 0, 1])?;
     Some(if position > 0 && data[position - 1] == 0 {
         position - 1
     } else {
@@ -335,6 +345,17 @@ mod tests {
 
                 // Act
                 let chunked = demux(&cuts);
+                let mut demuxer = ElementaryStreamDemuxer::<HevcDecoderConfigurationRecord>::new();
+                let (mut pushed, mut completed) = (0, Vec::new());
+                push_in_chunks(FIXTURE_HEVC, &cuts, |chunk| {
+                    pushed += chunk.len();
+                    completed.extend(demuxer.push(chunk)?);
+                    let whole_prefix = ElementaryStreamDemuxer::<HevcDecoderConfigurationRecord>::new()
+                        .push(&FIXTURE_HEVC[..pushed])?;
+                    anyhow::ensure!(completed == whole_prefix, "after {pushed} bytes");
+                    Ok(Vec::<Bytes>::new())
+                })
+                .unwrap();
 
                 // Assert
                 prop_assert_eq!(chunked, whole);

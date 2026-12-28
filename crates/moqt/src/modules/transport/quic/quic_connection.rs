@@ -1,3 +1,5 @@
+use std::any::Any;
+
 use crate::modules::transport::transport_connection::{BoxedReceiveStream, BoxedSendStream};
 use async_trait::async_trait;
 use bytes::BytesMut;
@@ -23,9 +25,9 @@ impl QUICConnection {
     }
 }
 
-pub(crate) fn negotiated_alpn(connection: &quinn::Connection) -> Option<String> {
-    let data = connection
-        .handshake_data()?
+/// `handshake_data` is what quinn's `Connection` and `Connecting` report under that name.
+pub(crate) fn negotiated_alpn(handshake_data: Box<dyn Any>) -> Option<String> {
+    let data = handshake_data
         .downcast::<quinn::crypto::rustls::HandshakeData>()
         .ok()?;
     data.protocol
@@ -126,7 +128,11 @@ impl TransportConnection for QUICConnection {
 
     fn negotiated_protocol(&self) -> NegotiatedProtocol {
         NegotiatedProtocol::Quic {
-            alpn: negotiated_alpn(&self.connection).unwrap_or_default(),
+            alpn: self
+                .connection
+                .handshake_data()
+                .and_then(negotiated_alpn)
+                .unwrap_or_default(),
         }
     }
 }

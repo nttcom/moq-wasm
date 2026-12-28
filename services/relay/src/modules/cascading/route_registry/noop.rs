@@ -8,6 +8,10 @@ pub(crate) struct NoopRelayRouteRegistry;
 
 #[async_trait]
 impl RelayRouteRegistry for NoopRelayRouteRegistry {
+    async fn withdraw_as_migration_target(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
+
     async fn mark_draining(&self) -> anyhow::Result<()> {
         Ok(())
     }

@@ -567,29 +567,13 @@ mod tests {
                 Captured, DRAFTS, HANDSHAKE_TIMEOUT, TEST_VERSIONS, WEB_SOCKET_ONLY,
                 capture_telemetry, client_with_config, connect_sessions_from, connected_sessions,
                 insecure_client_config, native_client, native_client_with_config,
-                self_signed_server_config, slow_udp_path, spawn_connected_native_sessions,
-                spawn_native_server, spawn_native_server_handshake,
-                spawn_native_server_handshake_offering, spawn_server, udp_blocked_server, within,
+                self_signed_server_config, silent_quic_peer, slow_udp_path,
+                spawn_connected_native_sessions, spawn_native_server,
+                spawn_native_server_handshake, spawn_native_server_handshake_offering,
+                spawn_server, udp_blocked_server, within,
             },
-            transport::client_crypto::{client_crypto, client_endpoint, quic_client_config},
         },
     };
-
-    async fn silent_quic_peer(port: u16, alpn: &str) -> quinn::Connection {
-        let endpoint = client_endpoint().unwrap();
-        let config = quic_client_config(
-            client_crypto(&CertificateVerification::Disabled).unwrap(),
-            vec![alpn.as_bytes().to_vec()],
-            crate::DEFAULT_MAX_CONCURRENT_BIDI_STREAMS,
-        )
-        .unwrap();
-        let address = (std::net::Ipv4Addr::LOCALHOST, port).into();
-        endpoint
-            .connect_with(config, address, "localhost")
-            .unwrap()
-            .await
-            .unwrap()
-    }
 
     fn falling_back_client() -> Endpoint<NATIVE> {
         native_client_with_config(ClientConfig {

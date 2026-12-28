@@ -212,8 +212,10 @@ async fn flush(store: &Arc<dyn ObjectStore>, prefix: &Path, track: &mut Track) -
         .filter_map(|entry| entry["timestamp_us"].as_str()?.parse::<u64>().ok());
     let timestamp_start = timestamps.clone().min();
     let timestamp_end = timestamps.max();
-    put_new(store, &data_key, data).await?;
-    put_new(store, &index_key, index).await?;
+    tokio::try_join!(
+        put_new(store, &data_key, data),
+        put_new(store, &index_key, index),
+    )?;
     track.entries.clear();
     track.chunks.push(json!({
         "data": data_key.as_ref(), "index": index_key.as_ref(),
@@ -275,10 +277,17 @@ fn object_fingerprint(object: &moqt::object::Object) -> Result<[u8; 32]> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use moqt::object::{ExtensionHeaders, ForwardingPreference, Location, Object, ObjectStatus};
-    use object_store::{ObjectStoreExt, memory::InMemory};
+    use object_store::{
+        ObjectStoreExt,
+        memory::InMemory,
+        throttle::{ThrottleConfig, ThrottledStore},
+    };
 
     use super::*;
+    use crate::test_support::stored_object;
 
     #[tokio::test]
     async fn commits_data_and_index_before_manifest_without_overwriting() {
@@ -354,6 +363,32 @@ mod tests {
             .await
             .unwrap();
         assert!(duplicate.finish().await.is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn writes_a_chunks_data_and_index_at_the_same_time() {
+        // Arrange
+        let delay = Duration::from_millis(100);
+        let store: Arc<dyn ObjectStore> = Arc::new(ThrottledStore::new(
+            InMemory::new(),
+            ThrottleConfig {
+                wait_put_per_call: delay,
+                ..ThrottleConfig::default()
+            },
+        ));
+        let mut writer = ChunkWriter::new(store.clone(), Path::from("flush"), "anon/a".into());
+        writer
+            .push("video", &Event::Object(stored_object(0, 0, "frame")))
+            .await
+            .unwrap();
+
+        // Act
+        let started = tokio::time::Instant::now();
+        writer.finish().await.unwrap();
+        let elapsed = started.elapsed();
+
+        // Assert: the data and index puts wait once, together, then the manifest
+        assert_eq!(elapsed, delay * 2);
     }
 
     #[tokio::test]

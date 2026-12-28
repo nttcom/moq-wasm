@@ -12,7 +12,9 @@
 //   subgroup stream, even one that starts mid-group. Before CUT_FROM_START
 //   `take_current` also took the object ID, `0` for a subgroup stream.
 // - `current_start` is `first_whole_group` (session/migration_task.rs):
-//   the first group the new subscription delivers whole.
+//   the first group the new subscription delivers whole, or an absolute
+//   start the Largest Object has not passed (not modeled with Object ID > 0:
+//   nothing before it counts as part of the group).
 // - `release_when_quiet` (session/migration_task.rs) asks
 //   `previous_owes_group` once no subgroup stream is open on the previous
 //   connection, and releases it only after a quiet period; `releasePrevious`
@@ -213,7 +215,8 @@ module group_cutover {
   // The previous subscription handed out whole groups up to `newest0`
   // before the migration. `first` follows `resumed_filter`: NextGroupStart
   // starts at a group start (the new relay may lag or lead), an
-  // AbsoluteRange after `newest0` (draft-14 §9.7 may push it mid-group).
+  // AbsoluteStart or AbsoluteRange after `newest0` (draft-14 §9.7 may push
+  // it mid-group).
   action init = {
     nondet newest0 = Set(-1, 0, 1).oneOf()
     nondet fg = GROUPS.oneOf()
