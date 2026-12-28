@@ -123,12 +123,10 @@ impl PublishHandler {
         self.guard
             .accept(OutgoingResponse::PublishOk(publish_ok))
             .await?;
-        let connection = self.guard.connection();
-        // A PUBLISH_DONE that overtook this answer was already reported.
-        if self.session_context.follows_go_away()
-            && !connection.subscription_ended(self.guard.request_id())
-        {
-            connection.serve(LogicalId::new(self.request_id), ServedRequest::Publish);
+        if self.session_context.follows_go_away() {
+            self.guard
+                .connection()
+                .serve(LogicalId::new(self.request_id), ServedRequest::Publish);
         }
 
         Ok(Subscription::PublisherInitiated(

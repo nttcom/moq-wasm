@@ -288,7 +288,7 @@ impl Router {
                         if let Some(migrating) = self.session.migrating_connection() {
                             migrating.control.release_sent_track(request_id.get());
                         }
-                        current.connection.stop_serving(request_id);
+                        current.connection.publish_done_told(request_id);
                         self.session.note_served_changed();
                         forward(&self.session, SessionEvent::PublishDone(handler.with_request_id(request_id.get())));
                     }
@@ -322,7 +322,7 @@ impl Router {
                             continue;
                         };
                         let request_id = moved_from.live.connection.logical_request_id(handler.request_id());
-                        moved_from.live.connection.stop_serving(request_id);
+                        moved_from.live.connection.publish_done_told(request_id);
                         self.session.note_served_changed();
                         if current.connection.wire_request_id(request_id).is_none() {
                             forward(&self.session, SessionEvent::PublishDone(handler.with_request_id(request_id.get())));
