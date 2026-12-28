@@ -10,7 +10,7 @@ Add `rustls-platform-verifier` 0.7.1 as a dependency of `moqt` on `target_os = "
 
 `rustls-native-certs` reads well-known CA files, and iOS and Android have none. iOS keeps its trust store in Security.framework, and Android keeps it in the system Trust Manager behind the JVM. `rustls-platform-verifier` asks the operating system to verify the server chain, so the app trusts any CA the OS lets the app trust and follows the same policy as its other TLS clients. The crate is already in `Cargo.lock` at version 0.7.1 through `quinn`'s `platform-verifier` feature.
 
-On Android the crate needs handles to the JVM and an application `Context` before the first verification. The application calls one of `rustls_platform_verifier::android::init_with_env`, `init_with_refs` or `init_with_runtime` once before its first connection, as the Kotlin SDK is designed to ([mobile/sdk.md](../mobile/sdk.md)). `moqt` does not call it because it has no Android context. In 0.7.1 `Verifier::new` returns `Ok` without touching the JVM; the first certificate check reaches `android::global()`, whose `expect` panics when none of the `init_*` functions ran. The crate has no way to query initialization, so `moqt` cannot turn that panic into an error; the required call is documented on `CertificateVerification::NativeRoots`.
+On Android the crate needs handles to the JVM and an application `Context` before the first verification. The application calls one of `rustls_platform_verifier::android::init_with_env`, `init_with_refs` or `init_with_runtime` once before its first connection. `moqt` does not call it because it has no Android context. In 0.7.1 `Verifier::new` returns `Ok` without touching the JVM; the first certificate check reaches `android::global()`, whose `expect` panics when none of the `init_*` functions ran. The crate has no way to query initialization, so `moqt` cannot turn that panic into an error; the required call is documented on `CertificateVerification::NativeRoots`.
 
 ## Alternatives
 
@@ -25,4 +25,4 @@ Use `rustls-platform-verifier` 0.7.1 on iOS and Android. It shares the workspace
 
 ## Usage
 
-- **`moqt`** (2026-12-28): Android builds include the `org.rustls.platformverifier.CertificateVerifier` Kotlin component from `rustls-platform-verifier-android` 0.2.0 through the Maven repository of the crate, and keep it out of ProGuard.
+- **`moqt`** (2026-12-28): an Android application must include the `org.rustls.platformverifier.CertificateVerifier` Kotlin class, which ships in the crate `rustls-platform-verifier-android` 0.2.0 as a Maven repository, and exempt it from R8/ProGuard.
