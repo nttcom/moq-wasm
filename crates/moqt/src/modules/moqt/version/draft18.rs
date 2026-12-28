@@ -3518,6 +3518,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_namespace_unsubscribe_event_is_queued_before_the_peer_sees_the_stream_end() {
+        // Arrange
+        let (client, server, gate) = in_memory_draft18_sessions_holding_accepted_close().await;
+        gate.open();
+        let client = Arc::new(client);
+        let subscriber = server.subscriber();
+        let subscribing = tokio::spawn(async move {
+            subscriber
+                .subscribe_namespace(["live"].into(), NamespaceInterest::Namespaces)
+                .await
+        });
+        let SessionEvent::SubscribeNameSpace(handler) = next_event(&client).await else {
+            panic!("expected SUBSCRIBE_NAMESPACE");
+        };
+        handler.ok().await.unwrap();
+        subscribing.await.unwrap().unwrap();
+        let (queued_sender, queued) = std::sync::mpsc::channel();
+        gate.on_close({
+            let client = client.clone();
+            move || {
+                let event = client.receive_event().now_or_never();
+                queued_sender.send(event).unwrap();
+            }
+        });
+
+        // Act: returns once the client ended the stream
+        server
+            .subscriber()
+            .unsubscribe_namespace(["live"].into())
+            .await
+            .unwrap();
+
+        // Assert
+        let event = queued.try_recv().unwrap();
+        assert!(
+            matches!(event, Some(Ok(SessionEvent::UnsubscribeNamespace(_)))),
+            "{event:?}"
+        );
+    }
+
+    #[tokio::test]
     async fn unsubscribing_a_namespace_gives_up_waiting_after_the_control_timeout() {
         // Arrange
         let (client, server, gate) = in_memory_draft18_sessions_holding_accepted_close().await;

@@ -562,14 +562,20 @@ impl IncomingRequestTask {
         }
     }
 
+    /// Emits the end of the request before it ends our half of the stream:
+    /// the peer may send a new request in place of the old one once it sees
+    /// that half end, and its event must come second.
     async fn peer_ended(scope: &Scope, request_id: RequestId, kind: RequestStreamKind) {
         if kind == RequestStreamKind::Fetch {
             fetch_cancelled(scope, request_id).await;
             return;
         }
-        if !finish_incoming(scope, request_id).await {
+        let Some(stream) = scope
+            .channel()
+            .take_incoming(request_id, RequestEnd::PeerWithdrawal)
+        else {
             return;
-        }
+        };
         let event = match kind {
             RequestStreamKind::Subscribe => SessionEvent::Unsubscribe(UnsubscribeHandler::new(
                 scope.session.clone(),
@@ -603,9 +609,10 @@ impl IncomingRequestTask {
                 0,
                 "publish request stream ended".to_string(),
             )),
-            RequestStreamKind::TrackStatus => return,
+            RequestStreamKind::TrackStatus => return end_stream(&stream).await,
         };
         emit(scope, event);
+        end_stream(&stream).await;
     }
 }
 
@@ -726,18 +733,16 @@ async fn publish_done_received(scope: &Scope, request_id: RequestId) {
             return;
         }
     }
-    finish_incoming(scope, request_id).await;
-}
-
-async fn finish_incoming(scope: &Scope, request_id: RequestId) -> bool {
-    let Some(stream) = scope
+    if let Some(stream) = scope
         .channel()
         .take_incoming(request_id, RequestEnd::PeerWithdrawal)
-    else {
-        return false;
-    };
+    {
+        end_stream(&stream).await;
+    }
+}
+
+async fn end_stream(stream: &RequestStream) {
     if let Err(error) = stream.sender.close().await {
         tracing::debug!(%error, "could not end the stream of a request the peer ended");
     }
-    true
 }
