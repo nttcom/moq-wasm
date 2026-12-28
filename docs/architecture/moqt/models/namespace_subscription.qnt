@@ -1,8 +1,8 @@
 // A model of one incoming SUBSCRIBE_NAMESPACE or SUBSCRIBE_TRACKS request
 // on a draft-18 session and what the publisher does with it
 // (crates/moqt/src/modules/moqt/version/draft18/namespace_subscriptions.rs,
-// publish_blocked.rs; draft18/request_streams/incoming.rs peer_ended /
-// finish_incoming; and the request fields in draft18.rs).
+// publish_blocked.rs; draft18/request_streams/incoming.rs peer_ended;
+// and the request fields in draft18.rs).
 //
 // The request has id 0; ids 0,1,2 stand for namespaces (NAMESPACES = true) or
 // tracks (NAMESPACES = false). A request is `Unanswered` (`accepted = false`,
@@ -38,11 +38,12 @@
 //   REQUEST_UPDATE: updates the kind's prefix and retains only advertised
 //   namespaces under the new prefix. It does not prune `held`; accept skips
 //   stale held namespaces.
-// - `peerEndTake` / `peerEndClose` / `peerEndForget`: `peer_ended` ->
-//   `finish_incoming`: `take_incoming` removes the stream (dropping its
-//   `held_namespaces` and `blocked_tracks`), then `stream.sender.close().await`,
-//   then `forget_advertised` removes `advertised` entries of the request.
-//   `forget_advertised` does not take `namespace_writes`.
+// - `peerEndTake` / `peerEndForget` / `peerEndClose`: `peer_ended`:
+//   `take_incoming` removes the stream (dropping its `held_namespaces` and
+//   `blocked_tracks`), then `forget_advertised` removes `advertised` entries
+//   of the request, then `stream.sender.close().await`, after the event of
+//   the withdrawal is queued. `forget_advertised` does not take
+//   `namespace_writes`.
 // - `blockTrack`: `open_publish_stream`'s `try_open_bi` returning None for a
 //   matching accepted SUBSCRIBE_TRACKS: records the track in
 //   `blocked_tracks` and sends PUBLISH_BLOCKED. `publishTrack`: the same call
@@ -397,23 +398,23 @@ module namespace_subscription {
     },
   }
 
-  action peerEndClose = all {
-    s.delivered,
-    not(s.incoming),
-    not(s.senderClosed),
-    s' = { ...s, senderClosed: true },
-  }
-
   action peerEndForget = all {
     s.delivered,
     not(s.incoming),
-    s.senderClosed,
     not(s.forgotten),
     s' = {
       ...s,
       forgotten: true,
       advertised: Set(),
     },
+  }
+
+  action peerEndClose = all {
+    s.delivered,
+    not(s.incoming),
+    s.forgotten,
+    not(s.senderClosed),
+    s' = { ...s, senderClosed: true },
   }
 
   action step = any {
@@ -442,8 +443,8 @@ module namespace_subscription {
     nondet t = IDS.oneOf()
     publishTrack(t),
     peerEndTake,
-    peerEndClose,
     peerEndForget,
+    peerEndClose,
   }
 
   pure def settled(st: State): bool =
@@ -696,8 +697,8 @@ module namespace_subscription_tests {
     .then(acceptRelease)
     .then(announceNamespace(0))
     .then(peerEndTake)
-    .then(peerEndClose)
     .then(peerEndForget)
+    .then(peerEndClose)
     .then(check(not(s.incoming) and s.forgotten and
                 s.advertised == Set() and safety))
 }
@@ -730,7 +731,7 @@ module namespace_subscription_tracks_tests {
     .then(peerEndTake)
     .then(check(not(s.incoming) and s.blocked == Set() and
                 s.sentBlocked == Set(0) and safety))
-    .then(peerEndClose)
     .then(peerEndForget)
+    .then(peerEndClose)
     .then(check(s.forgotten and safety))
 }
