@@ -114,7 +114,7 @@ While a bot's latest heartbeat reports a type-specific JSON object as `output`, 
 | `401` | `unauthorized` | `/token` or `/heartbeat` without the bot's key or ID token, or for an unknown bot ID |
 | `410` | `ended` | `/token` or `/heartbeat` for a bot that has ended; `/token` also once a bot that has reported was asked to stop or reached its longest run (it still reports `finished` to free its room) |
 | `409` | `conflict` | A bot of this type is already active in the room |
-| `503` | `full` | Global `max_running` limit reached for this type |
+| `503` | `full` | This type's `max_running` limit, or the caller's app's `max_running_per_app` limit, is reached |
 | `500` | `internal_error` | Launch or store failure (query `GET /bots/{type}?namespace_prefix=` before retrying; only a launcher error attempts to mark the bot `failed`) |
 | `503` | `vts_unavailable` | VTS unreachable; retry |
 
@@ -195,6 +195,8 @@ Bots join with a 15-minute token, renewed while they run, that subscribes to `<r
 - `launcher`: `{"kind": "cloud-run", "job": ...}` (requires `run.jobs.runWithOverrides`), `{"kind": "cloud-run-service", "url": "https://<service>"}` (requires `run.routes.invoke`), `{"kind": "kubernetes", "job": <batch/v1 Job manifest>}` or `{"kind": "local", "program": <path>}`.
 - A `cloud-run-service` bot lives inside one HTTP request, so keep `max_seconds` at least 60 s below the service's request timeout (at most 3600 s on Cloud Run). A bot cut off by the timeout may stop without a last report, and its instance answers the next launch with `409` until the bot has ended.
 - A `kubernetes` bot is a Job in `bot-dispatcher`'s own namespace: the manifest with `args` and the arguments below appended to its first container's, named `metadata.generateName` followed by the bot ID (keep the prefix within 31 characters). The service account of `bot-dispatcher` needs to create Jobs and Secrets and to delete Jobs there; [`deploy/helm`](../../deploy/helm) sets this up.
+- `max_running`: how many bots of the type run at once, across all apps.
+- `max_running_per_app` (optional): how many of those one app may run; half of `max_running`, rounded up, when omitted, so that no app takes every one. All temporary apps count as one app. A value of 0 or above `max_running` fails startup.
 - `options` (optional): map from option name to a non-empty array of allowed JSON scalars (string, boolean, number). Malformed tables fail startup.
 - `choices` (optional): non-empty array of `{"id", "label", "options"}` (mutually exclusive with `options`). Malformed lists fail startup.
 - `bot-dispatcher` appends `--bot-type`, `--bot-id`, `--bot-dispatcher-url`, `--namespace-prefix`, `--grace-seconds` (`max_seconds` when `stay_when_empty` is `true`), `--max-seconds`, and (if present) `--options <JSON>` to `args`.
