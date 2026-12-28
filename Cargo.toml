@@ -31,6 +31,7 @@ default-members = [
     'crates/moqt',
     'crates/msf',
     'crates/noise-suppressor',
+    'crates/playout',
     'crates/robotics',
     'crates/secure-objects',
     'crates/telemetry',

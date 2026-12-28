@@ -50,6 +50,18 @@ Verifies wire codecs and protocol state machines.
 
 Shared strategies live in `modules/test_support/control_message_strategies.rs` and `modules/test_support/object_strategies.rs`. They bias toward encoding boundaries that uniform generation rarely hits: varint width edges, and object and group gaps of `0..=3` where deltas are omitted or shortened. `wire_noise()` checks panic and stall safety on malformed bytes, not round-trip fidelity on valid messages, so it does not replace these properties.
 
+### `playout`
+
+Verifies the playback decisions on simulated time.
+
+- `render_audio` fills every sample of `out` with finite values in `[-1, 1]` for any arrival order, including pause, reset, format changes, silence, and gaps.
+- Rendered capture time goes back at most the 100 ms contiguous tolerance across overlapping chunks, skips, silence, and clock shifts.
+- Once a stream is steady again after late chunks and a stall, playback returns to normal speed and stays there.
+- A steady audio stream with jitter below the target hides no loss (`audio_breaks == 0`, `concealed == 0`) after warm-up.
+- Video due times do not decrease for increasing capture times between clock shifts.
+- `JitterBuffer::spread_micros` matches a brute-force sliding-window model.
+- `AdaptiveBitrate` decisions only ever name a rung of the ladder.
+
 ### `mediapack`
 
 Checks two properties of the byte-stream demuxers.

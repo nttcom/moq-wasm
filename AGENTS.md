@@ -60,7 +60,7 @@ Read `.agents/rules/coding-style.md` before your first code edit if not already 
 - Build: `cargo build`
 - Test: `cargo test` (run `cargo test -p <package_name>` after changes to verify no regressions)
 - Lint (Rust): `cargo clippy --workspace --all-targets --all-features -- -D warnings && cargo fmt --all -- --check`
-- Lint (Rust, wasm32): `cargo clippy -p wasm -p moqt -p broadcast -p telemetry -p telemetry-report -p mediapack -p msf -p noise-suppressor -p secure-objects --target wasm32-unknown-unknown -- -D warnings`
+- Lint (Rust, wasm32): `cargo clippy -p wasm -p moqt -p broadcast -p telemetry -p telemetry-report -p mediapack -p msf -p noise-suppressor -p secure-objects -p playout --target wasm32-unknown-unknown -- -D warnings`
 - Lint (JavaScript): `npx --prefix examples/browser prettier --check "examples/browser/**/*.{js,jsx,ts,tsx,json,css,md}" "sdk/js/**/*.{js,ts,json,css,md}" "tests/browser-e2e/**/*.{ts,json,md}" --ignore-path .gitignore --ignore-path examples/browser/.prettierignore --ignore-path sdk/js/.prettierignore`
 - Lint (GitHub Actions): `actionlint`
 - Test (browser unit): `npm test --workspaces --if-present`

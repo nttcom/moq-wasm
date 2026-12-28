@@ -1,0 +1,11 @@
+[package]
+name = "playout"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Pure playback decisions shared by the iOS and Android SDKs: jitter buffer, A/V clock, audio buffer, and bitrate choice"
+
+[dependencies]
+
+[dev-dependencies]
+proptest = { workspace = true, features = ["std"] }
