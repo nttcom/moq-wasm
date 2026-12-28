@@ -44,7 +44,7 @@ Pair with [`examples/browser/examples/phone/`](../../examples/browser/examples/p
 | `SIP_GATEWAY_TLS_CERT_FILE` / `SIP_GATEWAY_TLS_KEY_FILE` | — | PEM certificate chain and private key (required) |
 | `SIP_GATEWAY_TRUNK_HOST` / `SIP_GATEWAY_TRUNK_CA_FILE` | — | Trunk TLS `host[:port]` and trusted CA PEM (required) |
 | `SIP_GATEWAY_TRUNK_USERNAME` / `SIP_GATEWAY_TRUNK_PASSWORD` | — | SIP digest credentials (401/407) |
-| `SIP_GATEWAY_TRUNK_SIGNALLING_ADDRESSES` | empty (refuses all) | Comma-separated IPs/CIDRs allowed to send inbound `INVITE` |
+| `SIP_GATEWAY_TRUNK_SIGNALLING_ADDRESSES` | — | Comma-separated IPs/CIDRs allowed to connect to the SIP listener and to send inbound `INVITE` (required, with at least one address, also for outbound calls only) |
 | `SIP_GATEWAY_MEDIA_ADDRESS` | — | Public media IP advertised in SDP |
 | `SIP_GATEWAY_RELAY_URL` | — | Target MoQT relay URL (required) |
 | `SIP_GATEWAY_RELAY_INSECURE_SKIP_TLS_VERIFY` | `false` | Set `true` to skip relay TLS verification (local dev only) |

@@ -4708,6 +4708,7 @@ dependencies = [
  "moqt",
  "noise-suppressor",
  "proptest",
+ "rcgen",
  "reqwest",
  "rsipstack",
  "rustls",
@@ -4716,6 +4717,7 @@ dependencies = [
  "serde_json",
  "telemetry-otlp",
  "tokio",
+ "tokio-rustls",
  "tokio-util",
  "tracing",
 ]
