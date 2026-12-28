@@ -42,6 +42,9 @@ use crate::{
     },
 };
 
+/// An inter-relay connection carries many tracks.
+const INTER_RELAY_CONNECTION_RECEIVE_WINDOW: u32 = 128 * 1024 * 1024;
+
 pub(crate) struct DataPlaneConfig {
     pub(crate) cache: CacheConfig,
     pub(crate) disk_cache: Option<DiskCacheConfig>,
@@ -202,27 +205,15 @@ impl RelayServer {
 
     fn spawn_transport<T: moqt::TransportProtocol>(
         &self,
-        port: u16,
+        server_config: ServerConfig,
         accepted_peer: SessionPeer,
-        cert_path: &str,
-        key_path: &str,
-        max_concurrent_bidi_streams: u32,
     ) -> anyhow::Result<SessionHandler> {
         tracing::debug!(
-            listen_port = port,
+            listen_port = server_config.port,
             session_peer = accepted_peer.kind(),
             supported_versions = ?self.versions,
             "spawning transport handler"
         );
-        let server_config = ServerConfig {
-            port,
-            cert_path: cert_path.to_string(),
-            key_path: key_path.to_string(),
-            keep_alive_interval_sec: 15,
-            versions: self.versions.clone(),
-            max_concurrent_bidi_streams,
-        };
-
         SessionHandler::run::<T>(
             server_config,
             SessionIntake {
@@ -238,13 +229,7 @@ impl RelayServer {
         &self,
         port: u16,
     ) -> anyhow::Result<SessionHandler> {
-        self.spawn_transport::<T>(
-            port,
-            SessionPeer::Client,
-            &self.cert_path,
-            &self.key_path,
-            moqt::DEFAULT_MAX_CONCURRENT_BIDI_STREAMS,
-        )
+        self.spawn_transport::<T>(self.client_port_config(port), SessionPeer::Client)
     }
 
     /// Fails when the endpoint cannot bind `port` or load the certificate.
@@ -252,17 +237,33 @@ impl RelayServer {
         &self,
         port: u16,
     ) -> anyhow::Result<SessionHandler> {
+        self.spawn_transport::<T>(self.inner_port_config(port), SessionPeer::Relay)
+    }
+
+    fn client_port_config(&self, port: u16) -> ServerConfig {
+        ServerConfig {
+            port,
+            cert_path: self.cert_path.clone(),
+            key_path: self.key_path.clone(),
+            keep_alive_interval_sec: 15,
+            versions: self.versions.clone(),
+            max_concurrent_bidi_streams: moqt::DEFAULT_MAX_CONCURRENT_BIDI_STREAMS,
+            connection_receive_window: moqt::DEFAULT_CONNECTION_RECEIVE_WINDOW,
+        }
+    }
+
+    fn inner_port_config(&self, port: u16) -> ServerConfig {
         let (cert_path, key_path) = match &self.inner_certificate {
             Some(certificate) => (&certificate.cert_path, &certificate.key_path),
             None => (&self.cert_path, &self.key_path),
         };
-        self.spawn_transport::<T>(
-            port,
-            SessionPeer::Relay,
-            cert_path,
-            key_path,
-            INTER_RELAY_MAX_CONCURRENT_BIDI_STREAMS,
-        )
+        ServerConfig {
+            cert_path: cert_path.clone(),
+            key_path: key_path.clone(),
+            max_concurrent_bidi_streams: INTER_RELAY_MAX_CONCURRENT_BIDI_STREAMS,
+            connection_receive_window: INTER_RELAY_CONNECTION_RECEIVE_WINDOW,
+            ..self.client_port_config(port)
+        }
     }
 
     /// Sends GOAWAY to every client session and resolves once they have all
@@ -363,6 +364,22 @@ mod tests {
         .await
         .expect("the handshake should end")
         .is_ok()
+    }
+
+    #[tokio::test]
+    async fn the_inner_port_takes_more_streams_and_unread_data_than_the_client_port() {
+        // Arrange
+        let relay = draft18_relay();
+
+        // Act
+        let client = relay.server.client_port_config(0);
+        let inner = relay.server.inner_port_config(0);
+
+        // Assert
+        assert_eq!(client.max_concurrent_bidi_streams, 1_000);
+        assert_eq!(client.connection_receive_window, 16 * 1024 * 1024);
+        assert_eq!(inner.max_concurrent_bidi_streams, 10_000);
+        assert_eq!(inner.connection_receive_window, 128 * 1024 * 1024);
     }
 
     #[tokio::test]

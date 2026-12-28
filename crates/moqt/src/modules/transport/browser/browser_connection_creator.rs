@@ -7,7 +7,7 @@ use wasm_bindgen_futures::JsFuture;
 use web_sys::{WebTransport, WebTransportOptions};
 
 use super::{browser_connection::BrowserConnection, browser_web_socket, js_value::js_error};
-use crate::modules::moqt::domains::endpoint::CertificateVerification;
+use crate::modules::moqt::domains::endpoint::{CertificateVerification, ServerConfig};
 use crate::modules::transport::{
     accept_error::AcceptError,
     application_protocol::ApplicationProtocols,
@@ -46,14 +46,7 @@ impl TransportConnectionCreator for BrowserConnectionCreator {
         }
     }
 
-    fn server(
-        _cert_path: &str,
-        _key_path: &str,
-        _port_num: u16,
-        _keep_alive_sec: u64,
-        _protocols: ApplicationProtocols,
-        _max_concurrent_bidi_streams: u32,
-    ) -> anyhow::Result<Self> {
+    fn server(_config: &ServerConfig, _protocols: ApplicationProtocols) -> anyhow::Result<Self> {
         anyhow::bail!("the browser cannot accept connections")
     }
 
