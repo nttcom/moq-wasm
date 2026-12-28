@@ -36,7 +36,8 @@ pub trait NalDecoderConfig: Clone + PartialEq + Into<VideoConfig> {
     fn is_slice(nal: &[u8]) -> bool;
 
     /// Whether `nal` starts a new access unit, given that the current one
-    /// already holds a slice.
+    /// already holds a slice. Decided by at most the first three bytes of
+    /// `nal`.
     fn starts_access_unit(nal: &[u8]) -> bool;
 
     /// Rejects a stream of another codec, which reads as NAL units this one

@@ -72,10 +72,7 @@ To renew the certificate, update the Secret. The relays and `ingest-gateway` ser
 
    Do not switch the shared address in an upgrade of its own. The old relays keep running then and send no GOAWAY, while the load balancer stops forwarding the sessions open through that address, so their clients reconnect only after the idle timeout (up to 30 s).
 
-   Update while few clients are connected:
-
-   - For about 10 s after the switch, new connections through the shared address take several seconds or fail.
-   - With several old relays, GOAWAY can name another old relay that is stopping too. Those sessions stop for 30 s or more.
+   Update while few clients are connected: for about 10 s after the switch, new connections through the shared address take several seconds or fail.
 
 Do not add relays to the group that serves the shared address while clients are connected: on GKE this also cuts sessions of the relays that were there before.
 

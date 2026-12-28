@@ -9,6 +9,7 @@ anyhow = { workspace = true }
 app-registry = { path = "../../crates/app-registry" }
 auth-token = { path = "../../crates/auth-token", features = ["vts-client"] }
 bytes = { workspace = true }
+futures-util = { workspace = true }
 http-server = { path = "../../crates/http-server" }
 hyper = { workspace = true, features = ["http1", "server"] }
 job-launcher = { path = "../../crates/job-launcher" }

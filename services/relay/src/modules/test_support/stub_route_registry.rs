@@ -40,9 +40,11 @@ pub(crate) struct StubRouteRegistry {
     namespace_publisher_lookups: Mutex<Vec<String>>,
     namespace_subscriber_calls: Mutex<Vec<String>>,
     unregistered_track_publishers: Mutex<Vec<TrackKey>>,
-    migration_candidates: Vec<MigrationCandidate>,
+    migration_candidates: Mutex<Vec<MigrationCandidate>>,
+    withdrawn: AtomicBool,
+    withdrawal_fails: bool,
     draining: AtomicBool,
-    unreachable: bool,
+    unreachable: AtomicBool,
     namespace_routes: Option<Vec<TrackNamespace>>,
     namespace_subscriber_relay_ids: Option<Vec<&'static str>>,
 }
@@ -55,9 +57,11 @@ impl StubRouteRegistry {
             namespace_publisher_lookups: Mutex::new(Vec::new()),
             namespace_subscriber_calls: Mutex::new(Vec::new()),
             unregistered_track_publishers: Mutex::new(Vec::new()),
-            migration_candidates: Vec::new(),
+            migration_candidates: Mutex::default(),
+            withdrawn: AtomicBool::new(false),
+            withdrawal_fails: false,
             draining: AtomicBool::new(false),
-            unreachable: false,
+            unreachable: AtomicBool::new(false),
             namespace_routes: None,
             namespace_subscriber_relay_ids: None,
         }
@@ -104,16 +108,41 @@ impl StubRouteRegistry {
                     public_host: public_host.to_string(),
                     client_sessions: 0,
                 })
-                .collect(),
+                .collect::<Vec<_>>()
+                .into(),
             ..Self::new(PublisherLookup::MustNotBeCalled)
         }
     }
 
     pub(crate) fn unreachable(public_hosts: &[&str]) -> Self {
+        let registry = Self::with_migration_candidates(public_hosts);
+        registry.become_unreachable();
+        registry
+    }
+
+    pub(crate) fn become_unreachable(&self) {
+        self.unreachable.store(true, Ordering::SeqCst);
+    }
+
+    async fn reach(&self) {
+        if self.unreachable.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
+    }
+
+    pub(crate) fn failing_withdrawal(public_hosts: &[&str]) -> Self {
         Self {
-            unreachable: true,
+            withdrawal_fails: true,
             ..Self::with_migration_candidates(public_hosts)
         }
+    }
+
+    /// The relay at `public_host` withdraws as a migration target.
+    pub(crate) fn remove_migration_candidate(&self, public_host: &str) {
+        self.migration_candidates
+            .lock()
+            .unwrap()
+            .retain(|candidate| candidate.public_host != public_host);
     }
 
     pub(crate) fn watched_namespace_calls(&self) -> Vec<String> {
@@ -130,6 +159,10 @@ impl StubRouteRegistry {
 
     pub(crate) fn unregistered_track_publishers(&self) -> Vec<TrackKey> {
         self.unregistered_track_publishers.lock().unwrap().clone()
+    }
+
+    pub(crate) fn is_withdrawn(&self) -> bool {
+        self.withdrawn.load(Ordering::SeqCst)
     }
 
     pub(crate) fn is_draining(&self) -> bool {
@@ -230,19 +263,22 @@ impl RelayRouteRegistry for StubRouteRegistry {
         }
     }
 
+    async fn withdraw_as_migration_target(&self) -> anyhow::Result<()> {
+        self.reach().await;
+        anyhow::ensure!(!self.withdrawal_fails, "route registry down");
+        self.withdrawn.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
     async fn mark_draining(&self) -> anyhow::Result<()> {
         self.draining.store(true, Ordering::SeqCst);
-        if self.unreachable {
-            std::future::pending::<()>().await;
-        }
+        self.reach().await;
         Ok(())
     }
 
     async fn find_migration_candidates(&self) -> anyhow::Result<Vec<MigrationCandidate>> {
-        if self.unreachable {
-            std::future::pending::<()>().await;
-        }
-        Ok(self.migration_candidates.clone())
+        self.reach().await;
+        Ok(self.migration_candidates.lock().unwrap().clone())
     }
 
     async fn find_namespace_publishers_by_prefix(

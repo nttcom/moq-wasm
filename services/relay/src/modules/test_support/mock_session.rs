@@ -43,7 +43,13 @@ use crate::modules::{
         subscriber::{Subscriber, UpdateAnswered},
         subscription::{DownstreamSubscription, UpstreamSubscription},
     },
-    test_support::{ns, ns_path, relay_harness::fixtures::subscription::make_subscription},
+    test_support::{
+        ns, ns_path,
+        relay_harness::{
+            FetchSent, MockFetchSender, UnknownRangeDraft,
+            fixtures::subscription::make_subscription,
+        },
+    },
 };
 
 pub(crate) const PUBLISH_REQUEST_ID: u64 = 8;
@@ -82,6 +88,7 @@ pub(crate) struct RecordedControlMessages {
     pub(crate) fetch_cancelled_request_ids: Arc<Mutex<Vec<u64>>>,
     fetch_fill_timeouts: Arc<Mutex<Vec<Option<std::time::Duration>>>>,
     fetch_senders_opened: Arc<Mutex<Vec<u64>>>,
+    fetch_response: Arc<Mutex<Option<mpsc::UnboundedReceiver<FetchSent>>>>,
     new_group_requests: Arc<std::sync::Mutex<Vec<u64>>>,
     forward_updates: Arc<Mutex<Vec<bool>>>,
     forward_update_gate: Arc<Mutex<Option<Arc<tokio::sync::Semaphore>>>>,
@@ -114,6 +121,7 @@ impl Default for RecordedControlMessages {
             fetch_cancelled_request_ids: Arc::default(),
             fetch_fill_timeouts: Arc::default(),
             fetch_senders_opened: Arc::default(),
+            fetch_response: Arc::default(),
             subscribed_track_names: Arc::default(),
             closes: Arc::default(),
             go_aways: Arc::default(),
@@ -207,6 +215,22 @@ impl RecordedControlMessages {
 
     pub(crate) fn fetch_senders_opened(&self) -> Vec<u64> {
         self.fetch_senders_opened.lock().unwrap().clone()
+    }
+
+    /// All that the last FETCH response opened on this session sent, once it
+    /// ended.
+    pub(crate) async fn fetch_response(&self) -> Vec<FetchSent> {
+        let mut sent = self
+            .fetch_response
+            .lock()
+            .unwrap()
+            .take()
+            .expect("no FETCH response was opened");
+        let mut response = Vec::new();
+        while let Some(sent) = sent.recv().await {
+            response.push(sent);
+        }
+        response
     }
 
     pub(crate) fn fetch_fill_timeouts(&self) -> Vec<Option<std::time::Duration>> {
@@ -888,9 +912,8 @@ impl Publisher for MockUpstreamPublisher {
             .lock()
             .unwrap()
             .push(request_id);
-        let (sender, _sent) = crate::modules::test_support::relay_harness::MockFetchSender::new(
-            crate::modules::test_support::relay_harness::UnknownRangeDraft::Draft18,
-        );
+        let (sender, sent) = MockFetchSender::new(UnknownRangeDraft::Draft18);
+        *self.recorded.fetch_response.lock().unwrap() = Some(sent);
         Ok(Box::new(sender))
     }
 }

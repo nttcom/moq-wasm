@@ -119,7 +119,8 @@ impl Subscriber {
     /// the largest Group ID of the track the caller knows; a relay passes the
     /// request on only while the track's largest group is not beyond it.
     /// Returns false without sending for a track without DYNAMIC_GROUPS,
-    /// which §10.2.13 forbids asking; no draft-14 track has it.
+    /// which §10.2.13 forbids asking; no draft-14 track has it. Also returns
+    /// false when `largest_group` is `u64::MAX`: no later group can exist.
     #[tracing::instrument(
         level = "debug",
         name = "moqt.subscriber.request_new_group",
@@ -134,7 +135,11 @@ impl Subscriber {
         if !subscription.track_properties().dynamic_groups() {
             return Ok(false);
         }
-        let new_group_request = largest_group.map_or(0, |group_id| group_id + 1);
+        let Some(new_group_request) =
+            largest_group.map_or(Some(0), |group_id| group_id.checked_add(1))
+        else {
+            return Ok(false);
+        };
         let mut sent = false;
         let connections =
             self.on_open_subscription_connections(LogicalId::new(subscription.request_id()));

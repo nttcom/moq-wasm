@@ -70,6 +70,43 @@ async fn draft18_fetch_cancel_of_a_forwarded_fetch_cancels_the_upstream_fetch() 
     fetch_cancel_reaches_upstream(subscriber, publisher).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn draft18_fetch_past_its_fill_timeout_cancels_the_unanswered_upstream_fetch() {
+    use crate::modules::auth::test_support::{connect_draft18_client, spawn_draft18_relay};
+    let relay = spawn_draft18_relay(app_token(Some(""), Some("")));
+    let subscriber = connect_draft18_client(&relay).await;
+    let publisher = connect_draft18_client(&relay).await;
+    publish_namespace(&publisher, NAMESPACE).await;
+    let mut records = record_fetches(publisher, OnFetch::Hold);
+    let mut fetcher = subscriber.subscriber();
+
+    // Act: the publisher holds the upstream FETCH past the FILL_TIMEOUT
+    let answer = tokio::time::timeout(
+        Duration::from_secs(5),
+        fetcher.fetch(
+            ns(NAMESPACE),
+            TrackName::from(TRACK),
+            loc(0, 0),
+            loc(2, 0),
+            FetchOption {
+                fill_timeout: Some(Duration::from_secs(1)),
+                ..FetchOption::default()
+            },
+        ),
+    )
+    .await
+    .expect("the FETCH should be answered at its fill timeout");
+    let upstream_request_id = within(records.fetches.recv()).await.unwrap();
+    let cancelled = tokio::time::timeout(Duration::from_secs(5), records.cancels.recv()).await;
+
+    // Assert: no FETCH_OK can reach the relay once the upstream FETCH is cancelled
+    assert_eq!(answer.unwrap_err().code(), moqt::RequestErrorCode::Timeout);
+    assert!(
+        matches!(cancelled, Ok(Some(id)) if id == upstream_request_id),
+        "the relay kept its upstream FETCH {upstream_request_id} after its fill timeout: {cancelled:?}"
+    );
+}
+
 async fn fetch_cancel_reaches_upstream(subscriber: moqt::Session, publisher: moqt::Session) {
     // Arrange: a publisher that answers FETCH_OK and never sends an object
     publish_namespace(&publisher, NAMESPACE).await;

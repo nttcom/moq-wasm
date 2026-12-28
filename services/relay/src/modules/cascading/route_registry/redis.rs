@@ -20,6 +20,7 @@ use crate::modules::{
 pub(crate) struct RedisRelayRouteRegistry {
     relay: RelayInfo,
     public_host: String,
+    migration_target: AtomicBool,
     draining: AtomicBool,
     client_sessions: watch::Receiver<usize>,
     connection: redis::aio::ConnectionManager,
@@ -46,6 +47,7 @@ impl RedisRelayRouteRegistry {
         let registry = Arc::new(Self {
             relay,
             public_host,
+            migration_target: AtomicBool::new(true),
             draining: AtomicBool::new(false),
             client_sessions,
             connection,
@@ -88,6 +90,12 @@ impl RedisRelayRouteRegistry {
         let mut connection = self.connection.clone();
         let key = Self::relay_key(&relay.relay_id);
         let client_sessions = self.client_sessions.borrow().to_string();
+        // `migration_candidates` leaves out a relay without a public host.
+        let public_host = if self.migration_target.load(Ordering::SeqCst) {
+            self.public_host.as_str()
+        } else {
+            ""
+        };
         let _: () = connection
             .hset_multiple(
                 &key,
@@ -95,7 +103,7 @@ impl RedisRelayRouteRegistry {
                     ("relay_id", relay.relay_id.as_str()),
                     ("host", relay.host.as_str()),
                     ("port", &relay.port.to_string()),
-                    ("public_host", self.public_host.as_str()),
+                    ("public_host", public_host),
                     ("client_sessions", &client_sessions),
                     ("status", self.status()),
                     ("updated_at", &unix_millis_now().to_string()),
@@ -301,6 +309,16 @@ impl RedisRelayRouteRegistry {
 
 #[async_trait]
 impl RelayRouteRegistry for RedisRelayRouteRegistry {
+    async fn withdraw_as_migration_target(&self) -> anyhow::Result<()> {
+        self.migration_target.store(false, Ordering::SeqCst);
+        // The client notices a lost connection, and opens a new one, only when
+        // a command fails.
+        if self.register_relay().await.is_ok() {
+            return Ok(());
+        }
+        self.register_relay().await
+    }
+
     async fn mark_draining(&self) -> anyhow::Result<()> {
         self.draining.store(true, Ordering::SeqCst);
         self.register_relay().await
@@ -481,7 +499,8 @@ mod tests {
                 host: "localhost".to_string(),
                 port: 4433,
             },
-            public_host: String::new(),
+            public_host: "self.example:4433".to_string(),
+            migration_target: true.into(),
             draining: Default::default(),
             client_sessions: watch::channel(0).1,
             connection,
@@ -554,6 +573,31 @@ mod tests {
 
         // Assert
         assert_eq!(find.await.unwrap().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_withdrawal_that_fails_once_still_leaves_the_relay_active_without_a_public_host() {
+        // Arrange
+        let (registry, mut redis) = registry_on_scripted_redis(&[]).await;
+
+        // Act
+        let withdraw = tokio::spawn(async move { registry.withdraw_as_migration_target().await });
+        assert_eq!(redis.command().await[0], "HMSET");
+        redis.reply("-ERR connection lost\r\n");
+        let written = redis.command().await;
+        redis.reply("+OK\r\n");
+        assert_eq!(redis.command().await[0], "EXPIRE");
+        redis.reply(":1\r\n");
+
+        // Assert
+        withdraw.await.unwrap().unwrap();
+        assert_eq!(written[1], "relay:relay-self");
+        let fields: HashMap<_, _> = written[2..]
+            .chunks(2)
+            .map(|field| (field[0].as_str(), field[1].as_str()))
+            .collect();
+        assert_eq!(fields["public_host"], "");
+        assert_eq!(fields["status"], "active");
     }
 
     async fn read_command(read: &mut (impl AsyncBufReadExt + Unpin)) -> Option<Vec<String>> {
