@@ -197,7 +197,7 @@ stateDiagram-v2
 **Concealment & catch-up** (within 20 ms of underrun: NetEq expand repeating last pitch period, fading out over 300 ms; after 10 s settle, shrinks excess buffer):
 - **`Skip (trim + crossfade)`** (default): Drops excess chunks and crossfades at best waveform match within 10 ms.
 - **`Speed up (WSOLA)`**: 10% pitch-preserving speedup when > 20 ms over (falls back to skip > 400 ms over).
-- **`Off`**: Never shrinks, except when a decode backlog is dropped while no audio plays (not with `lateSamples: 'drop'`); `lateSamples: 'drop'` discards late samples for fixed-delay use cases.
+- **`Off`**: Never shrinks, except when a decode backlog is dropped while no audio plays (not with `lateSamples: 'drop'`); `lateSamples: 'drop'` discards late samples for fixed-delay use cases, except one late frame per second of still picture, so a decoder that stays behind does not freeze it.
 
 ### Controls, Seek Bar & MP4 Publisher
 - **Controls**: Auto-hide overlay (and cursor in fullscreen); 500 ms stall spinner; play/pause (pausing review freezes; resuming live re-anchors/jumps to edge); volume slider; `LIVE` status/return button; fullscreen.

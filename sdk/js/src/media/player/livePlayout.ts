@@ -9,7 +9,8 @@ import { VideoPlayout } from './videoPlayout'
 export const DEFAULT_BUFFER_POLICY: BufferPolicy = { minimumMs: 0, maximumMs: Number.POSITIVE_INFINITY }
 export type CatchUp = 'speed-up' | 'skip' | 'off'
 /// What a sample whose time has passed does: moves the clock back by its
-/// miss, or is dropped so a fixed delay never grows.
+/// miss, or is dropped so a fixed delay never grows. A late frame is still
+/// shown, at most once a second, when the picture would otherwise stand still.
 export type LateSamples = 'move-clock' | 'drop'
 /// When a frame is presented: `synced` as the sound captured with it is
 /// heard, `video-ahead` as that sound is handed to the audio output, which is
@@ -91,12 +92,17 @@ export class LivePlayout {
     if (master) {
       this.shedClock(this.clockCatchUpMs((this.excessMs() ?? 0) - leadMs, advancedMs), captureMicros)
     }
-    if (this.lateSamples === 'drop' && this.isLate(captureMicros, nowMs, leadMs)) {
+    const drops = this.lateSamples === 'drop'
+    // The position goes stale 1 s after the last frame shown (`POSITION_STALE_MS`).
+    const standsStill = this.video.positionMicrosAt(nowMs) === undefined
+    // A decoder that stays behind makes every frame late, so one is shown each time the picture stands still.
+    if (drops && !standsStill && this.isLate(captureMicros, nowMs, leadMs)) {
       frame.close()
       this.droppedLateVideo += 1
       return
     }
-    this.video.present(frame, this.playoutTime(captureMicros, nowMs, master, leadMs))
+    // The delay is fixed when late samples are dropped, so the late frame shown must not move the clock.
+    this.video.present(frame, this.playoutTime(captureMicros, nowMs, master && !drops, leadMs))
   }
 
   presentCachedVideo(frame: VideoFrame): void {
