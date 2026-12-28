@@ -1510,7 +1510,8 @@ export class LivePlayer {
       if (this.newestVideoGroup === undefined || groupId > this.newestVideoGroup) {
         this.newestVideoGroup = groupId
       }
-      if (!cached) {
+      // After a switch the outgoing rendition plays on until the next group, and says nothing about the new one.
+      if (!cached && this.subscriptions.get('video')?.name === trackName) {
         this.observeVideoDelivery(object)
       }
       this.videoObjectCount += 1

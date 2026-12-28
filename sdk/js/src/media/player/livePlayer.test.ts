@@ -796,6 +796,27 @@ test('a video decoder reporting a growing backlog switches to the rendition belo
   })
 })
 
+test('the backlog of the rendition being left does not step down the one switched to', async () => {
+  // Arrange: the new rendition starts at group 3, since group 2 of the old one came first
+  await withSlowDecoder(async ({ session, environment, fallBehind }) => {
+    await fallBehind('high', 1n)
+    session.open('high')[0].deliver(2n, 'frame', 0n)
+    await flushMicrotasks()
+    const middle = session.open('middle')[0]
+    middle.deliver(2n, 'frame', 0n)
+    await flushMicrotasks()
+
+    // Act: the old one plays on past the settling of the new one
+    environment.advanceTo(environment.nowMs + 3_000)
+    await fallBehind('high', 2n)
+    middle.deliver(3n, 'frame', 0n)
+    await flushMicrotasks()
+
+    // Assert
+    expect(session.open('low')).toHaveLength(0)
+  })
+})
+
 test('independent sync holds no decoded frame back in the video decoder', async () => {
   // Arrange: a minimum buffer the decoder holds frames for
   const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })
