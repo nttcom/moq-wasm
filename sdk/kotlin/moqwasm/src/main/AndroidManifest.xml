@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Call mode sets the audio mode. -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+
+    <application>
+        <provider
+            android:name="com.nttcom.moqwasm.internal.MoqInitProvider"
+            android:authorities="${applicationId}.moqwasm.init"
+            android:exported="false" />
+    </application>
+</manifest>

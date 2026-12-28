@@ -1,0 +1,26 @@
+name: Set up the Android build
+description: Select JDK 17, install the NDK the Android libraries are built with, and cache Gradle.
+
+runs:
+  using: composite
+  steps:
+    - name: Select JDK 17 and the NDK
+      shell: bash
+      env:
+        NDK_VERSION: 28.2.13676358
+      run: |
+        set -euo pipefail
+        # The runner image has the JDK, the Android SDK, and usually this NDK.
+        "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION" > /dev/null
+        {
+          echo "JAVA_HOME=$JAVA_HOME_17_X64"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION"
+        } >> "$GITHUB_ENV"
+    - name: Cache Gradle
+      # actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 = v6.1.0
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        path: |
+          ~/.gradle/caches
+          ~/.gradle/wrapper
+        key: gradle-${{ runner.os }}-${{ hashFiles('sdk/kotlin/**/*.gradle.kts', 'sdk/kotlin/gradle/**') }}

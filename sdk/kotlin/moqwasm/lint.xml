@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<lint>
+    <!-- The generated UniFFI bindings use java.lang.ref.Cleaner only after Class.forName found it. -->
+    <issue id="NewApi">
+        <ignore path="build/generated-sources/uniffi/com/nttcom/moqwasm/ffi/moq_wasm_mobile.kt" />
+    </issue>
+</lint>
