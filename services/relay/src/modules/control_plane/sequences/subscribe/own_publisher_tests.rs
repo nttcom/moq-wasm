@@ -211,9 +211,7 @@ async fn a_refused_relay_subscribe_unsubscribes_the_client_publisher_that_joined
     settle().await;
     assert!(
         ctx.directory
-            .track_state(&track_key())
-            .unwrap()
-            .has_client_producer()
+            .has_producer_serving(&track_key(), SessionPeer::Relay)
     );
 
     // Act
@@ -228,9 +226,7 @@ async fn a_refused_relay_subscribe_unsubscribes_the_client_publisher_that_joined
     assert_eq!(recorded.unsubscribed_request_ids().len(), 1);
     assert!(
         !ctx.directory
-            .track_state(&track_key())
-            .unwrap()
-            .has_client_producer()
+            .has_producer_serving(&track_key(), SessionPeer::Relay)
     );
 }
 

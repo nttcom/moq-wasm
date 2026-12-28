@@ -762,12 +762,6 @@ pub(crate) struct TrackState {
 }
 
 impl TrackState {
-    pub(crate) fn has_client_producer(&self) -> bool {
-        self.producers
-            .values()
-            .any(|producer| producer.peer == SessionPeer::Client)
-    }
-
     pub(crate) fn expires(&self) -> Option<u64> {
         self.producers
             .values()
