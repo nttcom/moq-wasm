@@ -146,10 +146,14 @@ pub(crate) async fn read_stream(
             }
             Ok(None) => {
                 span.record("end_reason", "fin");
+                // draft-18 §2.4.2: the final object is the last one received before
+                // the FIN. A stream without one ends a group whose objects the
+                // subscription's filter left out, so they stay unknown.
                 if let (Some(header), Some(ingest)) = (&header, &ingest)
                     && header.start.ends_group
+                    && let Some(last_object_id) = header.prev_object_id
+                    && let Some(end_of_group_id) = last_object_id.checked_add(1)
                 {
-                    let end_of_group_id = header.prev_object_id.map_or(0, |id| id + 1);
                     let end_of_group =
                         stamp.apply(CachedObject::end_of_group(&header.start, end_of_group_id));
                     if ingest.insert(end_of_group).is_err() {
@@ -638,6 +642,31 @@ mod tests {
                 (1, ObjectStatus::Normal),
                 (2, ObjectStatus::EndOfGroup)
             ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stream_that_ends_the_group_without_an_object_leaves_its_objects_unknown() {
+        // Arrange
+        let harness = RelayHarness::new();
+        let mut upstream_stream = harness.open_upstream_stream();
+
+        // Act
+        send_all(&upstream_stream, vec![make_header_with(0, 0, true)]);
+        upstream_stream.fin();
+        upstream_stream.wait_reader_end().await;
+
+        // Assert: a FETCH of object 0 goes upstream
+        assert_eq!(
+            harness.cache().resolve_fetch_range(
+                location(0, 0),
+                location(0, 1),
+                FetchContext {
+                    known_largest: Some(location(0, 0)),
+                    ..Default::default()
+                }
+            ),
+            FetchRangeResolution::NotCovered
         );
     }
 

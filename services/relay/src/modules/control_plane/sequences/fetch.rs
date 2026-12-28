@@ -1754,7 +1754,7 @@ mod tests {
         let track_key = TrackKey::new(ns("ns"), "track");
         let cache = cache_store.get_or_create(&track_key);
         let _open_g0 = open_group(&cache, 0, &[0]);
-        insert_closed_group(&cache, 1, &[]);
+        cache.insert_fetch_known_range(location(1, 0), location(1, 0));
         let _open_g2 = open_group(&cache, 2, &[0]);
 
         // Act
