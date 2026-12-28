@@ -1,7 +1,7 @@
 use anyhow::Result;
 use gstreamer as gst;
 
-use super::EventSource;
+use super::{EventSource, within_timeline};
 use crate::pcm::decode_audio;
 
 pub(super) const WINDOW: gst::ClockTime = gst::ClockTime::from_mseconds(100);
@@ -18,18 +18,25 @@ pub struct Loudness {
 impl Loudness {
     /// Decodes an audio source whose timestamps are on the composition's
     /// timeline. Blocks until the whole source is read; fails when it cannot
-    /// be decoded. A source without samples is silent.
+    /// be decoded. A source without samples is silent, and samples 6 hours or
+    /// more into the timeline are left out.
     pub fn measure(events: EventSource) -> Result<Self> {
         let mut levels = Levels::default();
-        decode_audio(events, "F32LE", ANALYSIS_RATE, "loudness", |pts, bytes| {
-            let samples = bytes
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|bytes| f32::from_le_bytes(*bytes));
-            levels.add(pts, samples);
-            Ok(())
-        })?;
+        decode_audio(
+            within_timeline(events),
+            "F32LE",
+            ANALYSIS_RATE,
+            "loudness",
+            |pts, bytes| {
+                let samples = bytes
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|bytes| f32::from_le_bytes(*bytes));
+                levels.add(pts, samples);
+                Ok(())
+            },
+        )?;
         Ok(levels.finish())
     }
 }
@@ -108,6 +115,19 @@ mod tests {
 
         // Act
         let loudness = Loudness::measure(Box::new(events.into_iter().map(Ok))).unwrap();
+
+        // Assert
+        assert!(loudness.rms.is_empty());
+    }
+
+    #[test]
+    fn samples_beyond_the_timeline_limit_are_left_out() {
+        // Arrange: audio placed 56 years into the timeline
+        let shift = Timestamp::from_millis(56 * 365 * 24 * 60 * 60 * 1000);
+        let events = source(shifted(audio_events(), shift)).unwrap();
+
+        // Act
+        let loudness = Loudness::measure(events).unwrap();
 
         // Assert
         assert!(loudness.rms.is_empty());
