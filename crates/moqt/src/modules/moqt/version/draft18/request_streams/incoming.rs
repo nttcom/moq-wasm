@@ -275,6 +275,20 @@ impl IncomingRequestTask {
         if !accept_request_id(scope, request_id) {
             return None;
         }
+        // §3.2.1, §3.2.2: a `.` first field is reserved and `.session` is
+        // MOQT's own; neither is supported.
+        if request_namespace(&message)
+            .and_then(|namespace| namespace.fields().first())
+            .is_some_and(|field| matches!(field.as_ref(), b"." | b".session"))
+        {
+            Self::reject(
+                sender,
+                RequestErrorCode::TrackDoesNotExist,
+                "reserved or session-level namespace",
+            )
+            .await;
+            return None;
+        }
         let subscription = match &message {
             Message::Subscribe(subscribe) => {
                 Some((SubscriptionRequest::Subscribe, subscribe.full_track_name()))
@@ -630,6 +644,24 @@ enum FollowUp {
     AnswerNamespaceUpdate(NamespaceUpdateAnswerReceiver, TrackNamespace),
     Done,
     Finish,
+}
+
+/// The Track Namespace a request names; a Joining FETCH names none.
+fn request_namespace(message: &Message) -> Option<&TrackNamespace> {
+    match message {
+        Message::Subscribe(m) | Message::TrackStatus(m) => Some(&m.track_namespace),
+        Message::Fetch(m) => match &m.fetch_params {
+            FetchParams::Standalone {
+                track_namespace, ..
+            } => Some(track_namespace),
+            FetchParams::RelativeJoining { .. } | FetchParams::AbsoluteJoining { .. } => None,
+        },
+        Message::Publish { publish } => Some(&publish.track_namespace_tuple),
+        Message::PublishNamespace(m) => Some(&m.track_namespace),
+        Message::SubscribeNamespace(m) => Some(&m.track_namespace_prefix),
+        Message::SubscribeTracks { request, .. } => Some(&request.track_namespace_prefix),
+        _ => None,
+    }
 }
 
 async fn finish_incoming(scope: &Scope, request_id: RequestId) -> bool {
