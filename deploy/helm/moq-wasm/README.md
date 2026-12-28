@@ -68,14 +68,18 @@ To renew the certificate, update the Secret. The relays and `ingest-gateway` ser
            loadBalancerIPs: [...]
    ```
 
-2. Set `relay.service.shared.group: next`: the shared address sends new connections to the new relays only.
-3. Set `relayUrl`, whose default names `<release>-relay-0`, and `relay.replicas: 0`. The old relays drain: GOAWAY sends their clients to the new relays.
+2. In one `helm upgrade`, set `relay.service.shared.group: next`, `relay.replicas: 0` and `relayUrl`, whose default names `<release>-relay-0`. The old relays drain: GOAWAY sends their clients to the new relays.
+
+   Do not switch the shared address in an upgrade of its own. The old relays keep running then and send no GOAWAY, while the load balancer stops forwarding the sessions open through that address, so their clients reconnect only after the idle timeout (up to 30 s).
+
+   Update while few clients are connected: for about 10 s after the switch, new connections through the shared address take several seconds or fail.
+
+Do not add relays to the group that serves the shared address while clients are connected: on GKE this also cuts sessions of the relays that were there before.
 
 The next update goes the other way:
 
 1. Set `relay.image.tag` and `relay.replicas`, and wait until the main relays are ready.
-2. Set `relay.service.shared.group: main`.
-3. Set the group's `replicas` to 0.
+2. In one `helm upgrade`, set `relay.service.shared.group: main` and the group's `replicas` to 0.
 
 ## Recording and bots
 

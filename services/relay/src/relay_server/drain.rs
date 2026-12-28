@@ -8,7 +8,7 @@ use tracing::Instrument;
 
 use self::migration_targets::assign_migration_targets;
 use crate::modules::{
-    cascading::route_registry::RelayRouteRegistry,
+    cascading::route_registry::{MigrationCandidate, RelayRouteRegistry},
     domain::session_peer::SessionPeer,
     session::{session_event::SessionEvent, session_repository::SessionRepository},
 };
@@ -18,33 +18,58 @@ use crate::modules::{
 /// GOAWAYs go out without the registry.
 const ROUTE_REGISTRY_TIMEOUT: Duration = Duration::from_secs(1);
 
+/// How much later than this relay another one of a group stopped together may
+/// get its signal; 48 and 181 ms were measured on Kubernetes.
+pub(super) const STOP_SIGNAL_SPREAD: Duration = Duration::from_secs(1);
+
 async fn within_route_registry_timeout<T>(
     call: impl Future<Output = anyhow::Result<T>>,
 ) -> anyhow::Result<T> {
     tokio::time::timeout(ROUTE_REGISTRY_TIMEOUT, call).await?
 }
 
+/// Withdraws this relay as a migration target, gives the relays stopped
+/// together with it the time to do the same, and returns the relays that stay.
+/// A client sent to a relay that is stopping too could not be sent on, as a
+/// second GOAWAY is a protocol violation (draft-14 §9.4). Meanwhile this relay
+/// serves its clients as before.
+pub(crate) async fn withdraw_and_find_staying_relays(
+    repo: &Arc<tokio::sync::Mutex<SessionRepository>>,
+    route_registry: &dyn RelayRouteRegistry,
+) -> Vec<MigrationCandidate> {
+    let all_signalled = tokio::time::Instant::now() + STOP_SIGNAL_SPREAD;
+    let withdrawn =
+        within_route_registry_timeout(route_registry.withdraw_as_migration_target()).await;
+    let client_sessions = *repo.lock().await.client_session_count().borrow();
+    if client_sessions > 0 {
+        tokio::time::sleep_until(all_signalled).await;
+    }
+    if let Err(error) = withdrawn {
+        // The registry may lack the withdrawals of the other relays too.
+        tracing::warn!(%error, "failed to withdraw this relay as a migration target; clients reuse the current URI");
+        return Vec::new();
+    }
+    within_route_registry_timeout(route_registry.find_migration_candidates())
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(%error, "failed to look up a migration target; clients reuse the current URI");
+            Vec::new()
+        })
+}
+
 /// Session migration, draft-14 §3.5: the relay leaves the route registry's
-/// active set, spreads its client sessions over the active relays with GOAWAY
-/// and waits for the clients to close. Clients still connected after `timeout`
+/// active set, spreads its client sessions over `candidates` with GOAWAY and
+/// waits for the clients to close. Clients still connected after `timeout`
 /// are closed with GOAWAY_TIMEOUT.
 pub(crate) async fn drain_client_sessions(
     repo: &Arc<tokio::sync::Mutex<SessionRepository>>,
     route_registry: &dyn RelayRouteRegistry,
+    candidates: &[MigrationCandidate],
     timeout: Duration,
 ) {
     if let Err(error) = within_route_registry_timeout(route_registry.mark_draining()).await {
         tracing::warn!(%error, "failed to mark this relay as draining in the route registry");
     }
-    let candidates = match within_route_registry_timeout(route_registry.find_migration_candidates())
-        .await
-    {
-        Ok(candidates) => candidates,
-        Err(error) => {
-            tracing::warn!(%error, "failed to look up a migration target; clients reuse the current URI");
-            Vec::new()
-        }
-    };
 
     let (sessions, relay_sessions, mut client_session_count) = {
         let repo = repo.lock().await;
@@ -59,7 +84,7 @@ pub(crate) async fn drain_client_sessions(
             repo.client_session_count(),
         )
     };
-    let targets = assign_migration_targets(&candidates, sessions.len());
+    let targets = assign_migration_targets(candidates, sessions.len());
     let migration_targets = targets
         .iter()
         .map(|(host, count)| format!("{host}={count}"))
@@ -140,11 +165,11 @@ mod tests {
 
     use moqt::TerminationErrorCode;
 
-    use super::drain_client_sessions;
+    use super::{STOP_SIGNAL_SPREAD, drain_client_sessions, withdraw_and_find_staying_relays};
     use crate::modules::{
         auth::verified_token::VerifiedToken,
         domain::session_peer::SessionPeer,
-        session::session_event::SessionEvent,
+        session::{session_event::SessionEvent, session_repository::SessionRepository},
         test_support::{
             mock_session::{
                 detached_session_repository, mock_new_session,
@@ -156,7 +181,16 @@ mod tests {
 
     const DRAIN_TIMEOUT: Duration = Duration::from_secs(30);
 
-    #[tokio::test]
+    async fn drain(
+        repository: &Arc<tokio::sync::Mutex<SessionRepository>>,
+        registry: &StubRouteRegistry,
+        timeout: Duration,
+    ) {
+        let candidates = withdraw_and_find_staying_relays(repository, registry).await;
+        drain_client_sessions(repository, registry, &candidates, timeout).await;
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn drain_marks_the_relay_draining_and_returns_once_the_clients_left() {
         // Arrange
         let (repository, recorded, _mailbox_receiver) =
@@ -164,19 +198,17 @@ mod tests {
         let registry = Arc::new(StubRouteRegistry::with_migration_candidates(&[
             "relay-b.example:4433",
         ]));
-        let drain = {
+        let drained = {
             let (repository, registry) = (repository.clone(), registry.clone());
-            tokio::spawn(async move {
-                drain_client_sessions(&repository, registry.as_ref(), DRAIN_TIMEOUT).await
-            })
+            tokio::spawn(async move { drain(&repository, &registry, DRAIN_TIMEOUT).await })
         };
         while recorded.go_aways().is_empty() {
-            tokio::task::yield_now().await;
+            tokio::time::sleep(Duration::from_millis(1)).await;
         }
 
         // Act: the client closes its session after the GOAWAY
         repository.lock().await.remove(1);
-        tokio::time::timeout(Duration::from_secs(1), drain)
+        tokio::time::timeout(Duration::from_secs(1), drained)
             .await
             .expect("drain must return once the last client session is gone")
             .unwrap();
@@ -187,7 +219,7 @@ mod tests {
         assert!(recorded.closes().is_empty());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn drain_closes_the_clients_that_stay_past_the_timeout() {
         // Arrange
         let (repository, recorded, _mailbox_receiver) =
@@ -195,7 +227,7 @@ mod tests {
         let registry = StubRouteRegistry::with_migration_candidates(&[]);
 
         // Act
-        drain_client_sessions(&repository, &registry, Duration::from_millis(50)).await;
+        drain(&repository, &registry, Duration::from_millis(50)).await;
 
         // Assert: no migration target, so the GOAWAY names no URI
         assert_eq!(recorded.go_aways(), vec![""]);
@@ -208,7 +240,7 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_client_sessions_spread_over_the_migration_candidates() {
         // Arrange
         let mut repository = detached_session_repository();
@@ -226,7 +258,7 @@ mod tests {
         ]);
 
         // Act
-        drain_client_sessions(&repository, &registry, Duration::from_millis(10)).await;
+        drain(&repository, &registry, Duration::from_millis(10)).await;
 
         // Assert
         let mut go_aways = recorded_sessions
@@ -245,7 +277,45 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
+    async fn no_client_is_sent_to_a_relay_that_stops_a_little_later() {
+        // Arrange: of two empty relays the first by name takes the session
+        let (repository, recorded, _mailbox_receiver) =
+            session_repository_with_upstream_session_and_mailbox(1);
+        let registry = StubRouteRegistry::with_migration_candidates(&[
+            "a-stopping.example:4433",
+            "b-staying.example:4433",
+        ]);
+
+        // Act
+        tokio::join!(
+            drain(&repository, &registry, Duration::from_millis(10)),
+            async {
+                tokio::time::sleep(STOP_SIGNAL_SPREAD - Duration::from_millis(1)).await;
+                assert!(registry.is_withdrawn() && !registry.is_draining());
+                registry.remove_migration_candidate("a-stopping.example:4433");
+            }
+        );
+
+        // Assert
+        assert_eq!(recorded.go_aways(), vec!["moqt://b-staying.example:4433"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_relay_that_could_not_withdraw_names_no_relay() {
+        // Arrange
+        let (repository, recorded, _mailbox_receiver) =
+            session_repository_with_upstream_session_and_mailbox(1);
+        let registry = StubRouteRegistry::failing_withdrawal(&["relay-b.example:4433"]);
+
+        // Act
+        drain(&repository, &registry, Duration::from_millis(10)).await;
+
+        // Assert
+        assert_eq!(recorded.go_aways(), vec![""]);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn relay_peers_receive_an_empty_go_away_and_are_not_waited_for() {
         // Arrange
         let mut repository = detached_session_repository();
@@ -258,7 +328,7 @@ mod tests {
         // Act
         let drained = tokio::time::timeout(
             Duration::from_secs(1),
-            drain_client_sessions(&repository, &registry, DRAIN_TIMEOUT),
+            drain(&repository, &registry, DRAIN_TIMEOUT),
         )
         .await;
 
@@ -277,11 +347,33 @@ mod tests {
         let started = tokio::time::Instant::now();
 
         // Act
-        drain_client_sessions(&repository, &registry, Duration::from_secs(5)).await;
+        drain(&repository, &registry, Duration::from_secs(5)).await;
 
-        // Assert: 1 s per registry call plus the 5 s drain timeout; no target, so the GOAWAY names no URI
+        // Assert: 1 s for the withdrawal, 1 s for the draining mark, plus the 5 s drain timeout; no target, so the GOAWAY names no URI
         assert_eq!(recorded.go_aways(), vec![""]);
         assert_eq!(started.elapsed(), Duration::from_secs(7));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_route_registry_lost_during_the_wait_does_not_hold_back_the_go_aways() {
+        // Arrange
+        let (repository, recorded, _mailbox_receiver) =
+            session_repository_with_upstream_session_and_mailbox(1);
+        let registry = StubRouteRegistry::with_migration_candidates(&["relay-b.example:4433"]);
+        let started = tokio::time::Instant::now();
+
+        // Act
+        tokio::join!(
+            drain(&repository, &registry, Duration::from_secs(5)),
+            async {
+                tokio::time::sleep(STOP_SIGNAL_SPREAD / 2).await;
+                registry.become_unreachable();
+            }
+        );
+
+        // Assert: 1 s for the wait, 1 s each for the lookup and the draining mark, plus the 5 s drain timeout
+        assert_eq!(recorded.go_aways(), vec![""]);
+        assert_eq!(started.elapsed(), Duration::from_secs(8));
     }
 
     #[tokio::test(start_paused = true)]
@@ -299,7 +391,7 @@ mod tests {
         // Act
         let drained = tokio::time::timeout(
             DRAIN_TIMEOUT * 2,
-            drain_client_sessions(&repository, &registry, DRAIN_TIMEOUT),
+            drain(&repository, &registry, DRAIN_TIMEOUT),
         )
         .await;
 
@@ -315,24 +407,21 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn drain_without_clients_returns_at_once() {
         // Arrange
         let repository = Arc::new(tokio::sync::Mutex::new(detached_session_repository()));
         let registry = StubRouteRegistry::with_migration_candidates(&[]);
+        let started = tokio::time::Instant::now();
 
         // Act
-        let drained = tokio::time::timeout(
-            Duration::from_secs(1),
-            drain_client_sessions(&repository, &registry, DRAIN_TIMEOUT),
-        )
-        .await;
+        drain(&repository, &registry, DRAIN_TIMEOUT).await;
 
         // Assert
-        assert!(drained.is_ok());
+        assert_eq!(started.elapsed(), Duration::ZERO);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn each_client_session_hears_that_its_go_away_was_sent() {
         // Arrange
         let (repository, _recorded, mut mailbox_receiver) =
@@ -340,7 +429,7 @@ mod tests {
         let registry = StubRouteRegistry::with_migration_candidates(&[]);
 
         // Act
-        drain_client_sessions(&repository, &registry, Duration::from_millis(10)).await;
+        drain(&repository, &registry, Duration::from_millis(10)).await;
 
         // Assert
         let event = mailbox_receiver

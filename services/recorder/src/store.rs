@@ -151,6 +151,15 @@ impl RecordingStore {
         Arc::clone(&self.store)
     }
 
+    #[cfg(test)]
+    pub(crate) fn from_object_store(store: Arc<dyn ObjectStore>) -> Self {
+        Self {
+            store,
+            prefix: Path::default(),
+            signer: None,
+        }
+    }
+
     pub(crate) fn recording_dir(&self, key: &RecordingKey) -> Path {
         self.app_dir(&key.app)
             .join("recordings")

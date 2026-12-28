@@ -56,6 +56,7 @@ use crate::modules::transport::{
     DEFAULT_MAX_CONCURRENT_BIDI_STREAMS,
     accept_error::AcceptError,
     application_protocol::ApplicationProtocols,
+    client_crypto::{client_crypto, client_endpoint, quic_client_config},
     connect_target::ConnectTarget,
     connect_timing::ConnectTiming,
     native::native_connection_creator::NativeConnectionCreator,
@@ -507,6 +508,31 @@ async fn forward_late(
         datagram = buffer[..len].to_vec();
     }
     replies.abort();
+}
+
+/// Speaks QUIC and TLS only: it opens no stream.
+pub(crate) async fn quic_peer(
+    crypto: quinn::rustls::ClientConfig,
+    port: u16,
+    alpn: &str,
+) -> Result<quinn::Connection, quinn::ConnectionError> {
+    let config = quic_client_config(
+        crypto,
+        vec![alpn.as_bytes().to_vec()],
+        DEFAULT_MAX_CONCURRENT_BIDI_STREAMS,
+    )
+    .unwrap();
+    let address = (Ipv4Addr::LOCALHOST, port).into();
+    client_endpoint()
+        .unwrap()
+        .connect_with(config, address, "localhost")
+        .unwrap()
+        .await
+}
+
+pub(crate) async fn silent_quic_peer(port: u16, alpn: &str) -> quinn::Connection {
+    let crypto = client_crypto(&CertificateVerification::Disabled).unwrap();
+    quic_peer(crypto, port, alpn).await.unwrap()
 }
 
 pub(crate) fn native_client_with_config(config: ClientConfig) -> Endpoint<NATIVE> {

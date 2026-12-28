@@ -37,7 +37,7 @@ use crate::{
         session::session_repository::{SessionAdded, SessionRepository},
     },
     relay_server::{
-        drain::drain_client_sessions,
+        drain::{drain_client_sessions, withdraw_and_find_staying_relays},
         session_handler::{SessionHandler, SessionIntake},
     },
 };
@@ -267,16 +267,15 @@ impl RelayServer {
 
     /// Sends GOAWAY to every client session and resolves once they have all
     /// left or `timeout` has passed, closing the rest with GOAWAY_TIMEOUT.
+    /// `timeout` counts from the first GOAWAY, sent up to 3 s after the call.
     /// Stop the client transport's accept loop first, so that no session
     /// arrives after the GOAWAYs were sent.
     pub async fn drain(&self, timeout: Duration) {
+        let repository = &self.ctx.forwarder.repository;
+        let route_registry = self.ctx.route_registry.as_ref();
+        let candidates = withdraw_and_find_staying_relays(repository, route_registry).await;
         self.ctx.directory.begin_draining(unix_millis_now());
-        drain_client_sessions(
-            &self.ctx.forwarder.repository,
-            self.ctx.route_registry.as_ref(),
-            timeout,
-        )
-        .await;
+        drain_client_sessions(repository, route_registry, &candidates, timeout).await;
     }
 
     #[cfg(test)]
@@ -331,6 +330,7 @@ mod tests {
             cascading::route_registry::NoopRelayRouteRegistry,
             test_support::relay_harness::fixtures::disk_cache::TempDir,
         },
+        relay_server::drain::STOP_SIGNAL_SPREAD,
     };
 
     const EVENT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -444,10 +444,13 @@ mod tests {
         let (mut relay, client) = spawn_relay_and_connect_client(VerifiedToken::anonymous()).await;
         relay.handler.stop_accepting();
 
+        let started = tokio::time::Instant::now();
+
         // Act
         relay.server.drain(Duration::from_millis(200)).await;
 
         // Assert: no route registry, so the client is told to reuse its URI
+        assert!(started.elapsed() >= STOP_SIGNAL_SPREAD);
         assert_eq!(receive_go_away(&client).await, "");
         let close = tokio::time::timeout(EVENT_TIMEOUT, client.closed())
             .await
