@@ -7,7 +7,7 @@ use url::Url;
 use crate::modules::{
     moqt::version::setup_uri::{escape_authority, escape_path_and_query},
     transport::{
-        client_endpoint::ClientEndpoint,
+        client_endpoint::{ClientEndpoint, check_route},
         connect_timing::{ConnectPhase, ConnectTiming},
     },
 };
@@ -203,12 +203,8 @@ impl ConnectTarget {
             .await
             .with_context(|| format!("failed to resolve {domain}"))?
             .collect();
-        choose_remote_address(&addresses, |address| {
-            std::net::UdpSocket::bind((std::net::Ipv4Addr::UNSPECIFIED, 0))
-                .and_then(|socket| socket.connect(address))
-                .is_ok()
-        })
-        .with_context(|| format!("{domain} resolved to no address"))
+        choose_remote_address(&addresses, |address| check_route(address).is_ok())
+            .with_context(|| format!("{domain} resolved to no address"))
     }
 
     #[cfg(not(target_arch = "wasm32"))]
