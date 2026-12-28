@@ -1,4 +1,4 @@
-use async_trait::async_trait;
+use futures::future::BoxFuture;
 use moqt::{
     RequestErrorCode, TrackProperties,
     fetch::{JoinedSubscription, JoiningFetchRefusal},
@@ -6,7 +6,6 @@ use moqt::{
 
 use crate::logging::mark_current_span_failed;
 
-#[async_trait]
 pub(crate) trait FetchHandler: 'static + Send + Sync {
     fn trace_context(&self) -> Option<&moqt::TraceContext>;
     fn request_id(&self) -> u64;
@@ -16,20 +15,19 @@ pub(crate) trait FetchHandler: 'static + Send + Sync {
     fn marks_unknown_ranges(&self) -> bool;
     fn understands(&self, track_properties: &TrackProperties) -> bool;
     fn check_joining(&self, subscription: JoinedSubscription) -> Result<(), JoiningFetchRefusal>;
-    async fn ok(
+    fn ok(
         &self,
         end_of_track: bool,
         end_location: moqt::object::Location,
         track_properties: TrackProperties,
-    ) -> anyhow::Result<()>;
-    async fn error(
+    ) -> BoxFuture<'_, anyhow::Result<()>>;
+    fn error(
         &self,
         code: RequestErrorCode,
         reason: String,
-    ) -> Result<(), moqt::TransportSendError>;
+    ) -> BoxFuture<'_, Result<(), moqt::TransportSendError>>;
 }
 
-#[async_trait]
 impl FetchHandler for moqt::fetch::FetchHandler {
     fn trace_context(&self) -> Option<&moqt::TraceContext> {
         moqt::fetch::FetchHandler::trace_context(self)
@@ -62,23 +60,27 @@ impl FetchHandler for moqt::fetch::FetchHandler {
         moqt::fetch::FetchHandler::check_joining(self, subscription)
     }
 
-    async fn ok(
+    fn ok(
         &self,
         end_of_track: bool,
         end_location: moqt::object::Location,
         track_properties: TrackProperties,
-    ) -> anyhow::Result<()> {
-        let mut handler = self.clone();
-        handler.track_properties = track_properties;
-        moqt::fetch::FetchHandler::ok(&handler, end_of_track, end_location).await
+    ) -> BoxFuture<'_, anyhow::Result<()>> {
+        Box::pin(async move {
+            let mut handler = self.clone();
+            handler.track_properties = track_properties;
+            moqt::fetch::FetchHandler::ok(&handler, end_of_track, end_location).await
+        })
     }
 
-    async fn error(
+    fn error(
         &self,
         code: RequestErrorCode,
         reason: String,
-    ) -> Result<(), moqt::TransportSendError> {
-        mark_current_span_failed(format!("{code:?}"));
-        self.error(code, reason).await
+    ) -> BoxFuture<'_, Result<(), moqt::TransportSendError>> {
+        Box::pin(async move {
+            mark_current_span_failed(format!("{code:?}"));
+            self.error(code, reason).await
+        })
     }
 }

@@ -3,21 +3,23 @@ pub(crate) mod fetch_sender;
 pub(crate) mod stream_sender;
 pub(crate) mod stream_sender_factory;
 
+use futures::future::BoxFuture;
 use moqt::object::{DataStreamResetCode, StreamPriority, SubgroupPart};
 
-#[async_trait::async_trait]
 pub(crate) trait DataSender: 'static + Send + Sync {
-    async fn send_object(&mut self, object: SubgroupPart) -> anyhow::Result<()>;
+    fn send_object(&mut self, object: SubgroupPart) -> BoxFuture<'_, anyhow::Result<()>>;
 
-    async fn set_priority(&mut self, priority: StreamPriority) -> anyhow::Result<()>;
+    fn set_priority(&mut self, priority: StreamPriority) -> BoxFuture<'_, anyhow::Result<()>>;
 
-    async fn close(&mut self) -> anyhow::Result<()> {
-        Ok(())
+    fn close(&mut self) -> BoxFuture<'_, anyhow::Result<()>> {
+        Box::pin(async move { Ok(()) })
     }
 
-    async fn reset(&mut self, _error_code: DataStreamResetCode) -> anyhow::Result<()> {
-        Ok(())
+    fn reset(&mut self, _error_code: DataStreamResetCode) -> BoxFuture<'_, anyhow::Result<()>> {
+        Box::pin(async move { Ok(()) })
     }
 
-    async fn acknowledged(&mut self) {}
+    fn acknowledged(&mut self) -> BoxFuture<'_, ()> {
+        Box::pin(async move {})
+    }
 }

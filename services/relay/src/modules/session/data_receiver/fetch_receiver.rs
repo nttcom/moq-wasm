@@ -1,8 +1,8 @@
+use futures::future::BoxFuture;
 use moqt::object::StreamReceiveError;
 
-#[async_trait::async_trait]
 pub(crate) trait UpstreamFetchReceiver: Send + 'static {
-    async fn receive(&mut self) -> Result<moqt::fetch::Fetch, StreamReceiveError>;
+    fn receive(&mut self) -> BoxFuture<'_, Result<moqt::fetch::Fetch, StreamReceiveError>>;
 
     /// `false` for a draft-14 response, whose datagram objects arrive in
     /// the subgroup of their Object ID.
@@ -13,10 +13,9 @@ pub(crate) trait UpstreamFetchReceiver: Send + 'static {
     fn compares_duplicate_status(&self) -> bool;
 }
 
-#[async_trait::async_trait]
 impl UpstreamFetchReceiver for moqt::fetch::FetchDataReceiver {
-    async fn receive(&mut self) -> Result<moqt::fetch::Fetch, StreamReceiveError> {
-        self.receive().await
+    fn receive(&mut self) -> BoxFuture<'_, Result<moqt::fetch::Fetch, StreamReceiveError>> {
+        Box::pin(async move { self.receive().await })
     }
 
     fn carries_forwarding_preference(&self) -> bool {

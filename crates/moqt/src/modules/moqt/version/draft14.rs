@@ -37,11 +37,14 @@ use crate::{
                         unsubscribe::Unsubscribe, unsubscribe_namespace::UnsubscribeNamespace,
                     },
                 },
-                enums::{RequestId, ResponseMessage},
+                enums::ResponseMessage,
                 error_codes::{PublishDoneCode, RequestKind},
             },
             data_plane::stream::{bi_stream_sender::BiStreamSender, stream_sender::QueuedMessage},
-            domains::{connection::Connection, session_context::SessionContext},
+            domains::{
+                connection::{Connection, LogicalId, WireRequestId, WireTrackAlias},
+                session_context::SessionContext,
+            },
             version::{
                 self, Notification, OutgoingRequest, OutgoingResponse, RequestIdReservation,
                 track_subscriptions::{self, TrackSubscriptions},
@@ -51,7 +54,7 @@ use crate::{
     },
 };
 
-pub(super) const REQUEST_ID_WINDOW: RequestId = 1000;
+pub(super) const REQUEST_ID_WINDOW: u64 = 1000;
 
 const MAX_ABANDONED_REQUESTS: usize = 100;
 
@@ -79,7 +82,7 @@ enum Entry {
 }
 
 enum InflightRequests {
-    Open(HashMap<RequestId, Entry>),
+    Open(HashMap<WireRequestId, Entry>),
     Closed,
 }
 
@@ -90,20 +93,20 @@ impl Default for InflightRequests {
 }
 
 impl InflightRequests {
-    fn register(&mut self, request_id: RequestId, entry: Entry) {
+    fn register(&mut self, request_id: WireRequestId, entry: Entry) {
         if let Self::Open(requests) = self {
             requests.insert(request_id, entry);
         }
     }
 
-    fn take(&mut self, request_id: RequestId) -> Option<Entry> {
+    fn take(&mut self, request_id: WireRequestId) -> Option<Entry> {
         match self {
             Self::Open(requests) => requests.remove(&request_id),
             Self::Closed => None,
         }
     }
 
-    fn abandon(&mut self, request_id: RequestId, counted: bool) -> Option<bool> {
+    fn abandon(&mut self, request_id: WireRequestId, counted: bool) -> Option<bool> {
         let Self::Open(requests) = self else {
             return None;
         };
@@ -131,12 +134,12 @@ impl InflightRequests {
 }
 
 struct OutgoingRequestIds {
-    next: RequestId,
-    blocked: Option<RequestId>,
+    next: u64,
+    blocked: Option<u64>,
 }
 
 impl OutgoingRequestIds {
-    fn block_on(&mut self, limit: RequestId) -> bool {
+    fn block_on(&mut self, limit: u64) -> bool {
         self.blocked.replace(limit) != Some(limit)
     }
 }
@@ -144,10 +147,10 @@ impl OutgoingRequestIds {
 pub(crate) struct ControlChannel {
     send_stream: BiStreamSender,
     request_ids: tokio::sync::Mutex<OutgoingRequestIds>,
-    peer_request_id_limit: tokio::sync::watch::Sender<RequestId>,
+    peer_request_id_limit: tokio::sync::watch::Sender<u64>,
     peer_requests: std::sync::Mutex<PeerRequests>,
     /// Held while MAX_REQUEST_ID is queued, so the values go out increasing.
-    max_request_id_sent: tokio::sync::Mutex<RequestId>,
+    max_request_id_sent: tokio::sync::Mutex<u64>,
     pub(super) written_request_id_end: AtomicU64,
     inflight_requests: Arc<std::sync::Mutex<InflightRequests>>,
     subscriptions: Arc<std::sync::Mutex<TrackSubscriptions>>,
@@ -157,8 +160,8 @@ pub(crate) struct ControlChannel {
 impl ControlChannel {
     fn new(
         send_stream: BiStreamSender,
-        first_request_id: RequestId,
-        peer_request_id_limit: RequestId,
+        first_request_id: u64,
+        peer_request_id_limit: u64,
         peer_reads_trace_context: bool,
         allowed_open_peer_requests: u64,
     ) -> Self {
@@ -201,14 +204,14 @@ impl ControlChannel {
 
     pub(super) fn reserve_sent_track(
         &self,
-        logical_id: RequestId,
+        logical_id: LogicalId,
         request: track_subscriptions::SubscriptionRequest,
         track: FullTrackName,
     ) {
         self.subscriptions().reserve(logical_id, request, track);
     }
 
-    pub(super) fn release_sent_track(&self, logical_id: RequestId) {
+    pub(super) fn release_sent_track(&self, logical_id: LogicalId) {
         self.subscriptions().release(logical_id);
     }
 
@@ -223,7 +226,8 @@ impl ControlChannel {
         .map_err(|()| RequestFailure::Timeout)
     }
 
-    fn request_id_has_existed(&self, request_id: RequestId) -> bool {
+    fn request_id_has_existed(&self, request_id: WireRequestId) -> bool {
+        let request_id = request_id.get();
         let next_peer_request_id = self.peer_requests().next;
         let next = if request_id % 2 == next_peer_request_id % 2 {
             next_peer_request_id
@@ -265,7 +269,7 @@ impl ControlChannel {
     /// `opens` is `None` for SUBSCRIBE_UPDATE, which opens no request.
     fn accept_peer_request_id(
         &self,
-        request_id: RequestId,
+        request_id: WireRequestId,
         opens: Option<PeerRequest>,
     ) -> Result<Option<RequestKind>, RequestIdViolation> {
         self.peer_requests().accept(request_id, opens)
@@ -275,7 +279,7 @@ impl ControlChannel {
     /// message can end.
     pub(super) fn end_peer_request(
         &self,
-        request_id: RequestId,
+        request_id: WireRequestId,
         is: impl FnOnce(&PeerRequest) -> bool,
     ) {
         self.peer_requests().end(request_id, is);
@@ -287,7 +291,7 @@ impl ControlChannel {
         self.peer_requests().end_matching(ended);
     }
 
-    pub(super) async fn end_peer_fetch(&self, request_id: RequestId) {
+    pub(super) async fn end_peer_fetch(&self, request_id: WireRequestId) {
         self.end_peer_request(request_id, |request| *request == PeerRequest::Fetch);
         self.send_max_request_id().await;
     }
@@ -326,7 +330,7 @@ impl ControlChannel {
         }
     }
 
-    fn raise_peer_request_id_limit(&self, limit: RequestId) -> Result<(), &'static str> {
+    fn raise_peer_request_id_limit(&self, limit: u64) -> Result<(), &'static str> {
         let raised = self.peer_request_id_limit.send_if_modified(|current| {
             let raised = limit > *current;
             if raised {
@@ -346,7 +350,8 @@ impl ControlChannel {
         request: OutgoingRequest,
     ) -> Result<PendingResponse, RequestFailure> {
         let subscription = request.subscription();
-        let (request_id, message_type, payload, on_late_response) = match request {
+        let request_id = reservation.request_id();
+        let (message_request_id, message_type, payload, on_late_response) = match request {
             OutgoingRequest::Subscribe(subscribe) => (
                 subscribe.request_id,
                 ControlMessageType::Subscribe,
@@ -392,7 +397,7 @@ impl ControlChannel {
         };
         let payload = payload
             .map_err(|_| RequestFailure::ProtocolViolation("request could not be encoded"))?;
-        debug_assert_eq!(request_id, reservation.request_id());
+        debug_assert_eq!(message_request_id, request_id.get());
         let (sender, receiver) = tokio::sync::oneshot::channel();
         let mut registered = self.register(connection, request_id, sender, on_late_response);
         let queued = self.send_stream.queue(message_type, payload).await?;
@@ -418,7 +423,7 @@ impl ControlChannel {
         mut reservation: RequestIdReservation<'_>,
         subscribe_update: SubscribeUpdate,
     ) -> Result<(), TransportSendError> {
-        debug_assert_eq!(subscribe_update.request_id, reservation.request_id());
+        debug_assert_eq!(subscribe_update.request_id, reservation.request_id().get());
         let payload = subscribe_update.encode().map_err(encode_error)?;
         let queued = self
             .send_stream
@@ -446,7 +451,7 @@ impl ControlChannel {
         let (message_type, payload) = match response {
             OutgoingResponse::SubscribeOk(ok) => (ControlMessageType::SubscribeOk, ok.encode()),
             OutgoingResponse::TrackStatusOk(ok) => {
-                self.end_peer_request(ok.request_id, |_| true);
+                self.end_peer_request(WireRequestId::new(ok.request_id), |_| true);
                 (ControlMessageType::TrackStatusOk, ok.encode())
             }
             OutgoingResponse::PublishOk(ok) => (ControlMessageType::PublishOk, ok.encode()),
@@ -467,7 +472,7 @@ impl ControlChannel {
                 self.subscription_ended(request_id);
                 self.end_peer_request(request_id, |_| true);
                 let error = RequestError {
-                    request_id,
+                    request_id: request_id.get(),
                     error_code: error_codes::request_error_code_to_wire(code, kind),
                     reason_phrase,
                 };
@@ -485,8 +490,9 @@ impl ControlChannel {
     ) -> Result<(), TransportSendError> {
         let (message_type, payload) = match notification {
             Notification::Unsubscribe(m) => {
-                self.subscription_ended(m.request_id);
-                self.end_peer_request(m.request_id, |request| *request == PeerRequest::Publish);
+                let request_id = WireRequestId::new(m.request_id);
+                self.subscription_ended(request_id);
+                self.end_peer_request(request_id, |request| *request == PeerRequest::Publish);
                 (ControlMessageType::UnSubscribe, m.encode())
             }
             Notification::PublishDone {
@@ -498,7 +504,7 @@ impl ControlChannel {
                 self.subscription_ended(request_id);
                 self.end_peer_request(request_id, |request| *request == PeerRequest::Subscribe);
                 let publish_done = PublishDone::new(
-                    request_id,
+                    request_id.get(),
                     error_codes::publish_done_code_to_wire(code),
                     stream_count,
                     reason,
@@ -565,7 +571,7 @@ impl ControlChannel {
     fn register(
         &self,
         connection: &Arc<Connection>,
-        request_id: RequestId,
+        request_id: WireRequestId,
         sender: tokio::sync::oneshot::Sender<Option<ReceivedResponse>>,
         on_late_response: LateResponseAction,
     ) -> RegisteredSender {
@@ -589,13 +595,13 @@ impl ControlChannel {
         }
     }
 
-    pub(super) fn subscription_ended(&self, request_id: RequestId) {
+    pub(super) fn subscription_ended(&self, request_id: WireRequestId) {
         self.subscriptions().ended(request_id);
     }
 
     pub(super) async fn withdraw_replaced_subscribe(
         &self,
-        request_id: RequestId,
+        request_id: WireRequestId,
         track: &FullTrackName,
     ) {
         let entry = {
@@ -617,9 +623,11 @@ impl ControlChannel {
             let _ = sender.send(None);
         }
         track_subscriptions::log_withdrawn(request_id, track);
-        let unsubscribe = Notification::Unsubscribe(Unsubscribe { request_id });
+        let unsubscribe = Notification::Unsubscribe(Unsubscribe {
+            request_id: request_id.get(),
+        });
         if let Err(error) = self.notify(unsubscribe).await {
-            tracing::debug!(request_id, %error, "failed to send UNSUBSCRIBE");
+            tracing::debug!(request_id = request_id.get(), %error, "failed to send UNSUBSCRIBE");
         }
     }
 
@@ -637,7 +645,7 @@ impl ControlChannel {
     }
 
     #[cfg(test)]
-    pub(super) fn awaits_response(&self, request_id: RequestId) -> bool {
+    pub(super) fn awaits_response(&self, request_id: WireRequestId) -> bool {
         let inflight = self
             .inflight_requests
             .lock()
@@ -645,7 +653,7 @@ impl ControlChannel {
         matches!(&*inflight, InflightRequests::Open(requests) if requests.contains_key(&request_id))
     }
 
-    fn take_inflight_request(&self, request_id: RequestId) -> Option<Entry> {
+    fn take_inflight_request(&self, request_id: WireRequestId) -> Option<Entry> {
         self.inflight_requests
             .lock()
             .expect("inflight_requests poisoned")
@@ -666,7 +674,7 @@ impl ControlChannel {
 /// the abort may drop first.
 struct FailInflightRequests {
     inflight_requests: Arc<std::sync::Mutex<InflightRequests>>,
-    peer_request_id_limit: tokio::sync::watch::Sender<RequestId>,
+    peer_request_id_limit: tokio::sync::watch::Sender<u64>,
 }
 
 impl Drop for FailInflightRequests {
@@ -674,7 +682,7 @@ impl Drop for FailInflightRequests {
         if let Ok(mut inflight) = self.inflight_requests.lock() {
             inflight.close();
         }
-        self.peer_request_id_limit.send_replace(RequestId::MAX);
+        self.peer_request_id_limit.send_replace(u64::MAX);
     }
 }
 
@@ -697,7 +705,7 @@ struct RegisteredSender {
     inflight_requests: Arc<std::sync::Mutex<InflightRequests>>,
     subscriptions: Arc<std::sync::Mutex<TrackSubscriptions>>,
     connection: Weak<Connection>,
-    request_id: RequestId,
+    request_id: WireRequestId,
     write: RequestWrite,
     counted: bool,
 }
@@ -728,7 +736,7 @@ impl Drop for RegisteredSender {
         }
         if too_many && let Some(connection) = self.connection.upgrade() {
             tracing::error!(
-                request_id = self.request_id,
+                request_id = self.request_id.get(),
                 "the peer left too many requests unanswered; closing session"
             );
             connection.close(
@@ -764,7 +772,7 @@ struct UnacceptedResponse {
     message: ResponseMessage,
     session: Weak<SessionContext>,
     connection: Weak<Connection>,
-    request_id: RequestId,
+    request_id: WireRequestId,
     action: LateResponseAction,
 }
 
@@ -773,7 +781,7 @@ impl ReceivedResponse {
         message: ResponseMessage,
         session: &Arc<SessionContext>,
         connection: &Arc<Connection>,
-        request_id: RequestId,
+        request_id: WireRequestId,
         action: LateResponseAction,
         handed_over: tokio::sync::oneshot::Sender<()>,
     ) -> Self {
@@ -833,7 +841,7 @@ impl Drop for ReceivedResponse {
 async fn handle_late_response(
     session: &Arc<SessionContext>,
     connection: &Arc<Connection>,
-    request_id: RequestId,
+    request_id: WireRequestId,
     action: LateResponseAction,
     response: ResponseMessage,
 ) {
@@ -842,20 +850,28 @@ async fn handle_late_response(
         ResponseMessage::SubscribeOk(subscribe_ok) => match &action {
             LateResponseAction::Unsubscribe => {
                 tracing::warn!(
-                    request_id,
+                    request_id = request_id.get(),
                     "SUBSCRIBE_OK of an abandoned request; sending UNSUBSCRIBE"
                 );
                 session
-                    .cancel_unclaimed_track_alias(connection, subscribe_ok.track_alias)
+                    .cancel_unclaimed_track_alias(
+                        connection,
+                        WireTrackAlias::new(subscribe_ok.track_alias),
+                    )
                     .await;
                 session.cancel_subscription(connection, request_id).await;
                 channel
-                    .notify(Notification::Unsubscribe(Unsubscribe { request_id }))
+                    .notify(Notification::Unsubscribe(Unsubscribe {
+                        request_id: request_id.get(),
+                    }))
                     .await
             }
             LateResponseAction::Unsubscribed => {
                 session
-                    .cancel_unclaimed_track_alias(connection, subscribe_ok.track_alias)
+                    .cancel_unclaimed_track_alias(
+                        connection,
+                        WireTrackAlias::new(subscribe_ok.track_alias),
+                    )
                     .await;
                 discard_withdrawn_subscribe_answer(request_id, &response)
             }
@@ -864,7 +880,7 @@ async fn handle_late_response(
         ResponseMessage::SubscribeNameSpaceOk => match action {
             LateResponseAction::UnsubscribeNamespace { namespace } => {
                 tracing::warn!(
-                    request_id,
+                    request_id = request_id.get(),
                     "SUBSCRIBE_NAMESPACE_OK of an abandoned request; withdrawing it"
                 );
                 // Spawned: the withdrawal reads `carried`, which a migration
@@ -879,7 +895,7 @@ async fn handle_late_response(
                         .withdraw_late_subscribe_namespace(&connection, request_id, &namespace)
                         .await
                     {
-                        tracing::warn!(request_id, %error, "failed to withdraw an abandoned request");
+                        tracing::warn!(request_id = request_id.get(), %error, "failed to withdraw an abandoned request");
                     }
                 });
                 Ok(())
@@ -889,7 +905,7 @@ async fn handle_late_response(
         ResponseMessage::PublishNamespaceOk => match &action {
             LateResponseAction::PublishNamespaceDone { namespace } => {
                 tracing::warn!(
-                    request_id,
+                    request_id = request_id.get(),
                     "PUBLISH_NAMESPACE_OK of an abandoned request; sending PUBLISH_NAMESPACE_DONE"
                 );
                 channel
@@ -903,7 +919,7 @@ async fn handle_late_response(
         ResponseMessage::PublishOk(_) => match &action {
             LateResponseAction::PublishDone => {
                 tracing::warn!(
-                    request_id,
+                    request_id = request_id.get(),
                     "PUBLISH_OK of an abandoned request; sending PUBLISH_DONE"
                 );
                 channel
@@ -920,11 +936,13 @@ async fn handle_late_response(
         ResponseMessage::FetchOk(_) => match &action {
             LateResponseAction::FetchCancel => {
                 tracing::warn!(
-                    request_id,
+                    request_id = request_id.get(),
                     "FETCH_OK of an abandoned request; sending FETCH_CANCEL"
                 );
                 channel
-                    .notify(Notification::FetchCancel(FetchCancel::new(request_id)))
+                    .notify(Notification::FetchCancel(FetchCancel::new(
+                        request_id.get(),
+                    )))
                     .await
             }
             _ => close_on_mismatched_late_response(connection, request_id, &response),
@@ -940,7 +958,7 @@ async fn handle_late_response(
     };
     if let Err(error) = send_result {
         tracing::warn!(
-            request_id,
+            request_id = request_id.get(),
             %error,
             "failed to withdraw an abandoned request"
         );
@@ -948,11 +966,11 @@ async fn handle_late_response(
 }
 
 fn discard_late_response(
-    request_id: RequestId,
+    request_id: WireRequestId,
     response: &ResponseMessage,
 ) -> Result<(), TransportSendError> {
     tracing::warn!(
-        request_id,
+        request_id = request_id.get(),
         ?response,
         "discarding the response of an abandoned request"
     );
@@ -960,11 +978,11 @@ fn discard_late_response(
 }
 
 fn discard_withdrawn_subscribe_answer(
-    request_id: RequestId,
+    request_id: WireRequestId,
     response: &ResponseMessage,
 ) -> Result<(), TransportSendError> {
     tracing::debug!(
-        request_id,
+        request_id = request_id.get(),
         ?response,
         "discarding the answer to a SUBSCRIBE withdrawn for a PUBLISH"
     );
@@ -973,11 +991,11 @@ fn discard_withdrawn_subscribe_answer(
 
 fn close_on_mismatched_late_response(
     connection: &Connection,
-    request_id: RequestId,
+    request_id: WireRequestId,
     response: &ResponseMessage,
 ) -> Result<(), TransportSendError> {
     tracing::error!(
-        request_id,
+        request_id = request_id.get(),
         ?response,
         "Protocol violation: response type does not match the request; closing session"
     );
@@ -1013,22 +1031,26 @@ mod tests {
         modules::{
             moqt::{
                 control_plane::{
-                    control_messages::control_message_type::ControlMessageType,
-                    control_messages::messages::{
-                        fetch_ok::FetchOk,
-                        max_request_id::MaxRequestId,
-                        parameters::{content_exists::ContentExists, filter_type::FilterType},
-                        publish_ok::PublishOk,
-                        subscribe::Subscribe,
-                        subscribe_namespace::SubscribeNamespace,
-                        subscribe_ok::SubscribeOk,
-                        subscribe_update::SubscribeUpdate,
+                    control_messages::{
+                        control_message_type::ControlMessageType,
+                        messages::{
+                            fetch_ok::FetchOk,
+                            max_request_id::MaxRequestId,
+                            parameters::{content_exists::ContentExists, filter_type::FilterType},
+                            publish_ok::PublishOk,
+                            subscribe::Subscribe,
+                            subscribe_namespace::SubscribeNamespace,
+                            subscribe_ok::SubscribeOk,
+                            subscribe_update::SubscribeUpdate,
+                        },
                     },
                     enums::ResponseMessage,
                 },
                 data_plane::stream::bi_stream_sender::BiStreamSender,
                 domains::{
-                    connection::{Connection, IncomingObjectNotification},
+                    connection::{
+                        Connection, IncomingObjectNotification, WireRequestId, WireTrackAlias,
+                    },
                     session_events::MAX_UNREAD_EVENTS,
                 },
                 version::Version,
@@ -1106,7 +1128,7 @@ mod tests {
         handle_late_response(
             &context,
             &context.connection(),
-            REQUEST_ID,
+            WireRequestId::new(REQUEST_ID),
             LateResponseAction::Unsubscribe,
             late_subscribe_ok(),
         )
@@ -1134,7 +1156,11 @@ mod tests {
             spawn_connected_native_sessions("sinks-late-subscribe-ok-other").await;
         let context = server.subscriber().session;
         context
-            .register_data_receiver(&context.connection(), OTHER_REQUEST_ID, TRACK_ALIAS)
+            .register_data_receiver(
+                &context.connection(),
+                WireRequestId::new(OTHER_REQUEST_ID),
+                WireTrackAlias::new(TRACK_ALIAS),
+            )
             .await
             .unwrap();
 
@@ -1142,7 +1168,7 @@ mod tests {
         handle_late_response(
             &context,
             &context.connection(),
-            REQUEST_ID,
+            WireRequestId::new(REQUEST_ID),
             LateResponseAction::Unsubscribe,
             late_subscribe_ok(),
         )
@@ -1179,7 +1205,7 @@ mod tests {
         handle_late_response(
             &context,
             &context.connection(),
-            REQUEST_ID,
+            WireRequestId::new(REQUEST_ID),
             LateResponseAction::PublishDone,
             late_publish_ok(),
         )
@@ -1204,7 +1230,7 @@ mod tests {
         handle_late_response(
             &context,
             &context.connection(),
-            REQUEST_ID,
+            WireRequestId::new(REQUEST_ID),
             LateResponseAction::FetchCancel,
             late_fetch_ok(),
         )
@@ -1275,7 +1301,7 @@ mod tests {
         handle_late_response(
             &context,
             &context.connection(),
-            REQUEST_ID,
+            WireRequestId::new(REQUEST_ID),
             LateResponseAction::UnsubscribeNamespace {
                 namespace: TrackNamespace::from(["room", "a"]),
             },
@@ -1304,7 +1330,7 @@ mod tests {
         handle_late_response(
             &context,
             &context.connection(),
-            REQUEST_ID,
+            WireRequestId::new(REQUEST_ID),
             LateResponseAction::PublishNamespaceDone {
                 namespace: TrackNamespace::from(["room", "a"]),
             },
@@ -1329,7 +1355,7 @@ mod tests {
         handle_late_response(
             &context,
             &context.connection(),
-            REQUEST_ID,
+            WireRequestId::new(REQUEST_ID),
             LateResponseAction::Unsubscribe,
             late_track_status_ok(),
         )
@@ -1531,7 +1557,8 @@ mod tests {
         let channel = ControlChannel::of(&connection);
         for _ in 0..count {
             let reservation = channel.reserve_request_id().await.unwrap();
-            let request = OutgoingRequest::TrackStatus(track_status(reservation.request_id()));
+            let request =
+                OutgoingRequest::TrackStatus(track_status(reservation.request_id().get()));
             drop(
                 channel
                     .send_request(&connection, reservation, request)
@@ -1601,7 +1628,7 @@ mod tests {
         let channel = ControlChannel::of(&connection);
         let _held_stream = channel.send_stream.hold().await;
         let reservation = channel.reserve_request_id().await.unwrap();
-        let request = OutgoingRequest::TrackStatus(track_status(reservation.request_id()));
+        let request = OutgoingRequest::TrackStatus(track_status(reservation.request_id().get()));
 
         // Act
         let send = channel
@@ -1611,7 +1638,7 @@ mod tests {
         // Assert
         assert!(send.is_none(), "wrote past the held control stream");
         let next = channel.reserve_request_id().await.unwrap();
-        assert_eq!(next.request_id(), 0);
+        assert_eq!(next.request_id(), WireRequestId::new(0));
     }
 
     #[tokio::test]
@@ -1646,7 +1673,7 @@ mod tests {
         let channel = ControlChannel::of(&connection);
         let held_stream = channel.send_stream.hold().await;
         let reservation = channel.reserve_request_id().await.unwrap();
-        let request = OutgoingRequest::TrackStatus(track_status(reservation.request_id()));
+        let request = OutgoingRequest::TrackStatus(track_status(reservation.request_id().get()));
 
         // Act
         let send = channel
@@ -1676,7 +1703,7 @@ mod tests {
         );
         let reservation = channel.reserve_request_id().await.unwrap();
         let update = SubscribeUpdate {
-            request_id: reservation.request_id(),
+            request_id: reservation.request_id().get(),
             subscription_request_id: REQUEST_ID,
             start_location: Location {
                 group_id: 0,
@@ -1706,7 +1733,7 @@ mod tests {
 
         // Assert
         let next = within(channel.reserve_request_id()).await.unwrap();
-        assert_eq!(next.request_id(), 2);
+        assert_eq!(next.request_id(), WireRequestId::new(2));
         drop(within(channel.send_stream.hold()).await);
         assert_eq!(*stream.written.lock().unwrap(), message[..]);
     }
@@ -1719,7 +1746,7 @@ mod tests {
         let channel = ControlChannel::of(&connection);
         let reservation = channel.reserve_request_id().await.unwrap();
         let request = OutgoingRequest::SubscribeNamespace(SubscribeNamespace {
-            request_id: reservation.request_id(),
+            request_id: reservation.request_id().get(),
             track_namespace_prefix: TrackNamespace::default(),
             authorization_token: vec![],
             trace_context: None,
@@ -1737,7 +1764,7 @@ mod tests {
             refused.err()
         );
         let next = channel.reserve_request_id().await.unwrap();
-        assert_eq!(next.request_id(), 0);
+        assert_eq!(next.request_id(), WireRequestId::new(0));
     }
 
     #[tokio::test]
@@ -1769,7 +1796,7 @@ mod tests {
         let request = OutgoingRequest::Subscribe(Subscribe {
             track_namespace: TrackNamespace::from(["n".repeat(4000)]),
             track_name: TrackName::from("t".repeat(97)),
-            ..track_status(reservation.request_id())
+            ..track_status(reservation.request_id().get())
         });
 
         // Act
@@ -1784,7 +1811,7 @@ mod tests {
             refused.err()
         );
         let next = channel.reserve_request_id().await.unwrap();
-        assert_eq!(next.request_id(), 0);
+        assert_eq!(next.request_id(), WireRequestId::new(0));
     }
 
     #[tokio::test]
@@ -1796,7 +1823,7 @@ mod tests {
         let reservation = channel.reserve_request_id().await.unwrap();
         let request = OutgoingRequest::Subscribe(Subscribe {
             delivery_timeout: Some(1 << 62),
-            ..track_status(reservation.request_id())
+            ..track_status(reservation.request_id().get())
         });
 
         // Act
@@ -1811,7 +1838,7 @@ mod tests {
             refused.err()
         );
         let next = channel.reserve_request_id().await.unwrap();
-        assert_eq!(next.request_id(), 0);
+        assert_eq!(next.request_id(), WireRequestId::new(0));
     }
 
     #[tokio::test]
@@ -2012,7 +2039,7 @@ mod tests {
 
         // Assert
         let reservation = within(reservation).await.unwrap();
-        assert_eq!(reservation.request_id(), 0);
+        assert_eq!(reservation.request_id(), WireRequestId::new(0));
         drop(reservation);
         assert_eq!(client_channel.request_ids.lock().await.blocked, Some(0));
     }
@@ -2033,7 +2060,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(reservation.request_id(), 0);
+        assert_eq!(reservation.request_id(), WireRequestId::new(0));
     }
 
     #[tokio::test]
@@ -2107,13 +2134,13 @@ mod tests {
         use super::super::{
             Entry, InflightRequests, LateResponseAction, MAX_ABANDONED_REQUESTS, OutgoingRequestIds,
         };
-        use crate::modules::moqt::control_plane::enums::RequestId;
+        use crate::modules::moqt::domains::connection::WireRequestId;
 
         #[derive(Debug, Clone)]
         enum Op {
-            Register(RequestId),
-            Take(RequestId),
-            Abandon(RequestId, bool),
+            Register(WireRequestId),
+            Take(WireRequestId),
+            Abandon(WireRequestId, bool),
             Close,
         }
 
@@ -2138,15 +2165,15 @@ mod tests {
             }
         }
 
-        fn registry_ops() -> impl Strategy<Value = (RequestId, Vec<Op>)> {
-            let max = MAX_ABANDONED_REQUESTS as RequestId;
+        fn registry_ops() -> impl Strategy<Value = (u64, Vec<Op>)> {
+            let max = MAX_ABANDONED_REQUESTS as u64;
             prop_oneof![Just(0), Just(max - 1), Just(max), Just(max + 1)].prop_flat_map(
                 |prefilled| {
                     let id = prefilled.saturating_sub(3)..prefilled + 3;
                     let op = prop_oneof![
-                        4 => id.clone().prop_map(Op::Register),
-                        2 => id.clone().prop_map(Op::Take),
-                        4 => (id, any::<bool>()).prop_map(|(id, counted)| Op::Abandon(id, counted)),
+                        4 => id.clone().prop_map(|id| Op::Register(WireRequestId::new(id))),
+                        2 => id.clone().prop_map(|id| Op::Take(WireRequestId::new(id))),
+                        4 => (id, any::<bool>()).prop_map(|(id, counted)| Op::Abandon(WireRequestId::new(id), counted)),
                         1 => Just(Op::Close),
                     ];
                     (Just(prefilled), vec(op, 0..32))
@@ -2159,14 +2186,14 @@ mod tests {
             fn inflight_requests_match_the_model((prefilled, ops) in registry_ops()) {
                 // Arrange
                 let mut registry = InflightRequests::default();
-                let mut model: Option<HashMap<RequestId, Kind>> = Some(HashMap::new());
-                let abandoned = |model: &HashMap<RequestId, Kind>| {
+                let mut model: Option<HashMap<WireRequestId, Kind>> = Some(HashMap::new());
+                let abandoned = |model: &HashMap<WireRequestId, Kind>| {
                     model.values().filter(|kind| **kind == Kind::Abandoned { counted: true }).count()
                 };
                 for id in 0..prefilled {
-                    registry.register(id, waiting());
-                    registry.abandon(id, true);
-                    model.as_mut().unwrap().insert(id, Kind::Abandoned { counted: true });
+                    registry.register(WireRequestId::new(id), waiting());
+                    registry.abandon(WireRequestId::new(id), true);
+                    model.as_mut().unwrap().insert(WireRequestId::new(id), Kind::Abandoned { counted: true });
                 }
 
                 for op in ops {
@@ -2222,7 +2249,7 @@ mod tests {
 
             #[test]
             fn requests_blocked_is_sent_once_per_limit(
-                mut limits in vec(0..6 as RequestId, 0..16),
+                mut limits in vec(0..6_u64, 0..16),
             ) {
                 // Arrange
                 limits.sort_unstable();

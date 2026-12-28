@@ -9,7 +9,7 @@ use crate::{
                 error_codes::{RequestErrorCode, RequestKind},
                 redirect::Redirect,
             },
-            domains::connection::Connection,
+            domains::connection::{Connection, WireRequestId},
             version::{OutgoingResponse, RequestSummary},
         },
         transport::transport_send_stream::TransportSendError,
@@ -63,7 +63,7 @@ impl ResponseGuard {
         &self.inner.connection
     }
 
-    pub(crate) fn request_id(&self) -> u64 {
+    pub(crate) fn request_id(&self) -> WireRequestId {
         self.inner.summary.request_id()
     }
 
@@ -76,7 +76,7 @@ impl ResponseGuard {
             }
             Answer::Answered => {
                 tracing::debug!(
-                    request_id = self.request_id(),
+                    request_id = self.request_id().get(),
                     "request already answered; response not sent"
                 );
                 false
@@ -239,7 +239,7 @@ impl Drop for Request {
             {
                 tracing::warn!(
                     ?error,
-                    request_id = request.request_id(),
+                    request_id = request.request_id().get(),
                     message_type = ?request.kind(),
                     "failed to auto-reject unhandled request"
                 );

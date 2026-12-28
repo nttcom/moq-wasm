@@ -2,15 +2,17 @@ use crate::modules::moqt::names::TrackNamespace;
 use crate::{
     RequestFailure,
     modules::moqt::{
-        control_plane::enums::{RequestId, ResponseMessage},
-        domains::{elapsed_ms, session_context::PublishedNamespaceRecord},
+        control_plane::enums::ResponseMessage,
+        domains::{
+            connection::WireRequestId, elapsed_ms, session_context::PublishedNamespaceRecord,
+        },
         version::PendingResponse,
     },
 };
 
 #[must_use = "dropping this abandons the PUBLISH_NAMESPACE; a late PUBLISH_NAMESPACE_OK is then withdrawn with PUBLISH_NAMESPACE_DONE"]
 pub struct PendingPublishNamespace {
-    pub(crate) request_id: RequestId,
+    pub(crate) request_id: WireRequestId,
     pub(super) track_namespace: TrackNamespace,
     pub(super) pending: PendingResponse,
     pub(super) record: NamespaceRecord,
@@ -51,7 +53,7 @@ impl PendingPublishNamespace {
         match self.pending.response().await?.accept() {
             ResponseMessage::PublishNamespaceOk => {
                 tracing::info!(
-                    request_id,
+                    request_id = request_id.get(),
                     %track_namespace,
                     duration_ms = elapsed_ms(sent_at),
                     "PUBLISH_NAMESPACE_OK received"

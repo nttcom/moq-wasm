@@ -17,7 +17,10 @@ use crate::{
                 handler::{publish_handler::PublishHandler, subscribe_handler::SubscribeHandler},
             },
             data_plane::stream::fetch_data_sender::FetchDataSender,
-            domains::{connection::LogicalId, subscription::Subscription},
+            domains::{
+                connection::{LogicalId, WireRequestId},
+                subscription::Subscription,
+            },
             version::Version,
         },
         test_support::{
@@ -187,7 +190,7 @@ fn the_requests_setup_offers_are_accepted_past_a_smaller_bound() {
 
     // Act
     let refused = [0, 2, 4, 6, 8].map(|request_id| {
-        peer.accept(request_id, Some(PeerRequest::Fetch))
+        peer.accept(WireRequestId::new(request_id), Some(PeerRequest::Fetch))
             .is_ok_and(|refused| refused.is_some())
     });
 
@@ -733,6 +736,8 @@ never_runs_out! {
 mod properties {
     use std::collections::HashMap;
 
+    use crate::modules::moqt::domains::connection::WireRequestId;
+
     use proptest::{collection::vec, prelude::*, sample::Index};
 
     use super::super::{PeerRequest, PeerRequests};
@@ -786,9 +791,9 @@ mod properties {
         ) {
             // Arrange
             let mut peer = PeerRequests::new(0, 2 * allowed, allowed);
-            let mut model: HashMap<u64, PeerRequest> = HashMap::new();
-            let pick = |model: &HashMap<u64, PeerRequest>, index: Index| {
-                let mut open: Vec<u64> = model.keys().copied().collect();
+            let mut model: HashMap<WireRequestId, PeerRequest> = HashMap::new();
+            let pick = |model: &HashMap<WireRequestId, PeerRequest>, index: Index| {
+                let mut open: Vec<WireRequestId> = model.keys().copied().collect();
                 open.sort_unstable();
                 (!open.is_empty()).then(|| *index.get(&open))
             };
@@ -798,7 +803,7 @@ mod properties {
                 // Act
                 match op {
                     Op::Open(opens) => {
-                        let next = peer.next;
+                        let next = WireRequestId::new(peer.next);
                         let full = model.len() as u64 == allowed;
                         let refused = peer.accept(next, opens.clone()).ok();
                         prop_assert_eq!(

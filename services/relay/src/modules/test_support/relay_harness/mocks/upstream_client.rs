@@ -1,5 +1,6 @@
 use std::sync::Mutex;
 
+use futures::future::BoxFuture;
 use moqt::object::{MalformedTrackError, Object, SubgroupPart};
 use tokio::{sync::mpsc, task::JoinHandle};
 
@@ -20,13 +21,14 @@ struct MockStreamReceiver {
     receiver: mpsc::UnboundedReceiver<ReceiveResult>,
 }
 
-#[async_trait::async_trait]
 impl StreamReceiver for MockStreamReceiver {
-    async fn receive_object(&mut self) -> ReceiveResult {
-        match self.receiver.recv().await {
-            Some(item) => item,
-            None => Ok(None),
-        }
+    fn receive_object(&mut self) -> BoxFuture<'_, ReceiveResult> {
+        Box::pin(async move {
+            match self.receiver.recv().await {
+                Some(item) => item,
+                None => Ok(None),
+            }
+        })
     }
 }
 
@@ -144,10 +146,9 @@ struct ChannelDataReceiver {
     compares_duplicate_status: bool,
 }
 
-#[async_trait::async_trait]
 impl DataReceiver for ChannelDataReceiver {
-    async fn next(&mut self) -> Result<Option<UpstreamData>, MalformedTrackError> {
-        Ok(self.receiver.recv().await)
+    fn next(&mut self) -> BoxFuture<'_, Result<Option<UpstreamData>, MalformedTrackError>> {
+        Box::pin(async move { Ok(self.receiver.recv().await) })
     }
 
     fn compares_duplicate_status(&self) -> bool {
@@ -195,10 +196,9 @@ impl UpstreamTrack {
 
 pub(crate) struct FailingUpstream(pub(crate) Option<MalformedTrackError>);
 
-#[async_trait::async_trait]
 impl DataReceiver for FailingUpstream {
-    async fn next(&mut self) -> Result<Option<UpstreamData>, MalformedTrackError> {
-        self.0.clone().map_or(Ok(None), Err)
+    fn next(&mut self) -> BoxFuture<'_, Result<Option<UpstreamData>, MalformedTrackError>> {
+        Box::pin(async move { self.0.clone().map_or(Ok(None), Err) })
     }
 
     fn compares_duplicate_status(&self) -> bool {

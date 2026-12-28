@@ -25,6 +25,7 @@ from pipecat.frames.frames import (
     SpriteFrame,
     StartFrame,
     StopFrame,
+    SystemFrame,
     TTSStoppedFrame,
     UserAudioRawFrame,
     UserImageRawFrame,
@@ -531,11 +532,11 @@ class MoqWasmOutputTransport(_OneRun, BaseOutputTransport):
             if not await self._write_message(frame.message):
                 await self.push_frame(frame, direction)
             return
-        # pipecat passes a message on behind the audio queued, calling `send_message`, which the
-        # media sender skips (`_MediaSender._handle_frame`), or once its `pts` is due, and drops it
-        # when an interruption or a StopFrame comes first: each is written as it comes instead,
-        # timed or not, in frame order, so a group opened by one is the group the next one
-        # continues, and a flush probe or a StopFrame after it finds it written.
+        # pipecat passes a message on behind the audio queued or once its `pts` is due, writing it
+        # then too (`_MediaSender._handle_frame` and `_write_frame` skip that), and drops it when an
+        # interruption or a StopFrame comes first: each is written as it comes instead, timed or
+        # not, in frame order, so a group opened by one is the group the next one continues, and a
+        # flush probe or a StopFrame after it finds it written.
         elif direction == FrameDirection.DOWNSTREAM and isinstance(frame, OutputTransportMessageFrame):
             await self._write_message(frame.message)
         # pipecat's video sender cycles a sprite's pictures and resizes each picture before
@@ -598,9 +599,9 @@ class MoqWasmOutputTransport(_OneRun, BaseOutputTransport):
         # pipecat drops a frame for which it has no media sender, and an output whose room never
         # opened has none, which pipecat's default ProcessorUnusablePolicy.CONTINUE keeps running:
         # such a frame goes on, so a StopFrame still stops the pipeline, but the audio and pictures
-        # the output did not write do not, and an InterruptionFrame went on already.
+        # the output did not write do not, and pipecat passed a system frame on already.
         if frame.transport_destination not in self._media_senders and not isinstance(
-            frame, (InterruptionFrame, OutputAudioRawFrame, OutputImageRawFrame, SpriteFrame)
+            frame, (SystemFrame, OutputAudioRawFrame, OutputImageRawFrame, SpriteFrame)
         ):
             await self.push_frame(frame)
             return
@@ -852,6 +853,13 @@ class _MediaSender(BaseOutputTransport.MediaSender):
         if isinstance(frame, OutputTransportMessageFrame):
             return
         await super()._handle_frame(frame)
+
+    async def _write_frame(self, frame: Frame) -> bool:
+        # pipecat 1.19 and later also writes a timed message once its `pts` is due, from a task
+        # that bypasses `_handle_frame`; earlier releases have no `_write_frame` and only pass it on.
+        if isinstance(frame, OutputTransportMessageFrame):
+            return True
+        return await super()._write_frame(frame)  # pyright: ignore[reportAttributeAccessIssue]
 
     async def _draw_assistant_image(self, queued: "_AssistantImage") -> None:
         image = queued.picture

@@ -33,7 +33,7 @@ use crate::{
     modules::{
         moqt::{
             domains::{
-                connection::{Connection, Lineage},
+                connection::{Connection, Lineage, WireRequestId},
                 session_context::SessionContext,
                 session_events::{self, SessionEventReceiver, SessionEventSender},
             },
@@ -328,7 +328,10 @@ async fn create_connection(
                 end: end_location,
             });
             if ok {
-                let header = version.encode_fetch_header(0).unwrap().to_vec();
+                let header = version
+                    .encode_fetch_header(WireRequestId::new(0))
+                    .unwrap()
+                    .to_vec();
                 let state = ScriptedStreamState::new(header);
                 *server_delivered.lock().unwrap() = Some(state.clone());
                 accept_tx

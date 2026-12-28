@@ -19,7 +19,7 @@ use crate::{
                 handler::response_guard::ResponseGuard,
             },
             domains::{
-                connection::{Connection, LogicalId, ServedRequest},
+                connection::{Connection, LogicalId, ServedRequest, WireRequestId},
                 fetch_range::JoiningStart,
                 session_context::SessionContext,
             },
@@ -71,7 +71,10 @@ impl FetchHandler {
     ) -> Self {
         let group_order = fetch.group_order;
         let guard = ResponseGuard::new(connection, RequestSummary::of_fetch(&fetch));
-        let request_id = guard.connection().register_request(fetch.request_id).get();
+        let request_id = guard
+            .connection()
+            .register_request(guard.request_id())
+            .get();
         Self {
             session_context,
             request_id,
@@ -136,7 +139,7 @@ impl FetchHandler {
             .refuse_unless_understood(&self.track_properties)
             .await?;
         let fetch_ok = FetchOk {
-            request_id: self.guard.request_id(),
+            request_id: self.guard.request_id().get(),
             group_order: self.group_order.delivered(),
             end_of_track,
             end_location,
@@ -174,8 +177,8 @@ impl FetchHandler {
         self.guard.redirect(redirect, reason_phrase).await
     }
 
-    pub(crate) fn logical_request_id(&self, wire_id: u64) -> u64 {
-        self.guard.connection().logical_request_id(wire_id).get()
+    pub(crate) fn logical_request_id(&self, wire_id: WireRequestId) -> LogicalId {
+        self.guard.connection().logical_request_id(wire_id)
     }
 
     /// The SUBSCRIBE a Joining Fetch joins, by the request id
@@ -193,7 +196,11 @@ impl FetchHandler {
                 joining_start,
             } => (*joining_request_id, JoiningStart::Absolute(*joining_start)),
         };
-        Some((self.logical_request_id(joining_request_id), joining_start))
+        Some((
+            self.logical_request_id(WireRequestId::new(joining_request_id))
+                .get(),
+            joining_start,
+        ))
     }
 
     pub(crate) fn close_for_protocol_violation(&self, reason: &str) {

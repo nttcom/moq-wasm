@@ -528,6 +528,8 @@ mod tests {
         time::Duration,
     };
 
+    use futures::future::BoxFuture;
+
     use super::*;
     use crate::modules::{
         cascading::{
@@ -564,7 +566,6 @@ mod tests {
         ctx: DownstreamPublishContext,
     }
 
-    #[async_trait::async_trait]
     impl SubscribeNamespaceHandler for AnnouncingWhileAnswered {
         fn trace_context(&self) -> Option<&moqt::TraceContext> {
             None
@@ -585,23 +586,25 @@ mod tests {
             true
         }
 
-        async fn ok(&self) -> Result<(), moqt::TransportSendError> {
-            PublishNamespace
-                .handle(
-                    &self.ctx.relay_context(),
-                    PUBLISHER_SESSION,
-                    &MockPublishNamespaceHandler::new("ns/alice"),
-                )
-                .await;
-            Ok(())
+        fn ok(&self) -> BoxFuture<'_, Result<(), moqt::TransportSendError>> {
+            Box::pin(async move {
+                PublishNamespace
+                    .handle(
+                        &self.ctx.relay_context(),
+                        PUBLISHER_SESSION,
+                        &MockPublishNamespaceHandler::new("ns/alice"),
+                    )
+                    .await;
+                Ok(())
+            })
         }
 
-        async fn error(
+        fn error(
             &self,
             _code: RequestErrorCode,
             _reason_phrase: String,
-        ) -> Result<(), moqt::TransportSendError> {
-            Ok(())
+        ) -> BoxFuture<'_, Result<(), moqt::TransportSendError>> {
+            Box::pin(async move { Ok(()) })
         }
     }
 

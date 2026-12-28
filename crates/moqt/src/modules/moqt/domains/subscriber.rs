@@ -17,7 +17,7 @@ use crate::{
         },
         data_plane::data_receiver::DataReceiver,
         domains::{
-            connection::{Connection, LogicalId},
+            connection::{Connection, LogicalId, WireRequestId},
             request_failure::record_outcome,
             session_context::SessionContext,
         },
@@ -84,7 +84,7 @@ impl Subscriber {
         let reservation = connection.reserve_request_id().await?;
         let request_id = reservation.request_id();
         let track_status = Subscribe {
-            request_id,
+            request_id: request_id.get(),
             track_namespace,
             track_name,
             subscriber_priority: 128,
@@ -100,11 +100,11 @@ impl Subscriber {
         let pending = connection
             .send_request(reservation, OutgoingRequest::TrackStatus(track_status))
             .await?;
-        tracing::Span::current().record("request_id", request_id);
+        tracing::Span::current().record("request_id", request_id.get());
         let response = pending.response().await?.accept();
         match response {
             ResponseMessage::TrackStatusOk(message) => {
-                tracing::info!(request_id, "TRACK_STATUS_OK received");
+                tracing::info!(request_id = request_id.get(), "TRACK_STATUS_OK received");
                 Ok(message)
             }
             ResponseMessage::TrackStatusError(rejection) => {
@@ -129,7 +129,7 @@ impl Subscriber {
         )
     }
 
-    fn on_live_connections(&self, logical_id: LogicalId) -> Vec<(Arc<Connection>, u64)> {
+    fn on_live_connections(&self, logical_id: LogicalId) -> Vec<(Arc<Connection>, WireRequestId)> {
         self.session
             .live_connections()
             .into_iter()
@@ -143,13 +143,16 @@ impl Subscriber {
     fn on_open_subscription_connections(
         &self,
         logical_id: LogicalId,
-    ) -> Vec<(Arc<Connection>, u64)> {
+    ) -> Vec<(Arc<Connection>, WireRequestId)> {
         let mut connections = self.on_live_connections(logical_id);
         connections.retain(|(connection, wire_id)| !connection.subscription_ended(*wire_id));
         connections
     }
 
-    fn on_live_connection(&self, logical_id: LogicalId) -> Option<(Arc<Connection>, u64)> {
+    fn on_live_connection(
+        &self,
+        logical_id: LogicalId,
+    ) -> Option<(Arc<Connection>, WireRequestId)> {
         self.on_live_connections(logical_id).into_iter().next()
     }
 
@@ -209,7 +212,7 @@ mod tests {
         modules::{
             moqt::{
                 control_plane::options::SubscribeUpdateOption,
-                domains::connection::{IncomingObjectNotification, LogicalId},
+                domains::connection::{IncomingObjectNotification, LogicalId, WireRequestId},
             },
             test_support::{
                 DISCONNECT_TIMEOUT, DRAFTS, HANDSHAKE_TIMEOUT, NEW_GROUP_AFTER,
@@ -293,7 +296,7 @@ mod tests {
             .fetch_notification_map
             .lock()
             .unwrap()
-            .contains_key(&request_id)
+            .contains_key(&WireRequestId::new(request_id))
             || session
                 .fetch_receiver_map
                 .lock()
@@ -514,7 +517,7 @@ mod tests {
                     .fetch_notification_map
                     .lock()
                     .unwrap()
-                    .contains_key(&fetch_handle.request_id)
+                    .contains_key(&WireRequestId::new(fetch_handle.request_id))
             );
             assert!(
                 matches!(&object, Fetch::Object(received) if *received == fetch_object(START, b"object")),
