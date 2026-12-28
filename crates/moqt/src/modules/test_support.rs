@@ -56,7 +56,7 @@ use crate::modules::transport::{
     DEFAULT_MAX_CONCURRENT_BIDI_STREAMS,
     accept_error::AcceptError,
     application_protocol::ApplicationProtocols,
-    client_crypto::{client_crypto, client_endpoint, quic_client_config},
+    client_crypto::{client_crypto, quic_client_config},
     connect_target::ConnectTarget,
     connect_timing::ConnectTiming,
     native::native_connection_creator::NativeConnectionCreator,
@@ -523,7 +523,7 @@ pub(crate) async fn quic_peer(
     )
     .unwrap();
     let address = (Ipv4Addr::LOCALHOST, port).into();
-    client_endpoint()
+    quinn::Endpoint::client((Ipv4Addr::UNSPECIFIED, 0).into())
         .unwrap()
         .connect_with(config, address, "localhost")
         .unwrap()

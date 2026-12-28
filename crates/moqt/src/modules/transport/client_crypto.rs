@@ -1,9 +1,5 @@
 use anyhow::Context;
-use std::{
-    net::{Ipv4Addr, SocketAddr},
-    path::Path,
-    sync::Arc,
-};
+use std::{path::Path, sync::Arc};
 
 use quinn::rustls::{
     self,
@@ -75,9 +71,4 @@ pub(crate) fn quic_client_config(
     transport.max_concurrent_bidi_streams(max_concurrent_bidi_streams.into());
     config.transport_config(Arc::new(transport));
     Ok(config)
-}
-
-pub(crate) fn client_endpoint() -> anyhow::Result<quinn::Endpoint> {
-    let address = SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0));
-    Ok(quinn::Endpoint::client(address)?)
 }

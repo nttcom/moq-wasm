@@ -1,8 +1,6 @@
-use std::net::{Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use tokio::sync::OnceCell;
-
-use crate::modules::transport::client_crypto::client_endpoint;
 
 /// The QUIC sockets of one native client: an IPv4 socket bound when the
 /// client is created, and an IPv6 socket bound on the first IPv6 dial.
@@ -14,7 +12,7 @@ pub(crate) struct ClientEndpoint {
 impl ClientEndpoint {
     pub(crate) fn new() -> anyhow::Result<Self> {
         Ok(Self {
-            ipv4: client_endpoint()?,
+            ipv4: bind(Ipv4Addr::UNSPECIFIED.into())?,
             ipv6: OnceCell::new(),
         })
     }
@@ -29,10 +27,7 @@ impl ClientEndpoint {
             return Ok(&self.ipv4);
         }
         self.ipv6
-            .get_or_try_init(|| async {
-                quinn::Endpoint::client(SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)))
-                    .map_err(anyhow::Error::from)
-            })
+            .get_or_try_init(|| async { bind(Ipv6Addr::UNSPECIFIED.into()) })
             .await
     }
 
@@ -53,4 +48,8 @@ impl ClientEndpoint {
             None => ipv4.await,
         }
     }
+}
+
+fn bind(address: IpAddr) -> anyhow::Result<quinn::Endpoint> {
+    Ok(quinn::Endpoint::client(SocketAddr::new(address, 0))?)
 }
