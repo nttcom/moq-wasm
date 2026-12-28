@@ -531,11 +531,11 @@ class MoqWasmOutputTransport(_OneRun, BaseOutputTransport):
             if not await self._write_message(frame.message):
                 await self.push_frame(frame, direction)
             return
-        # pipecat passes a message on behind the audio queued, calling `send_message`, which the
-        # media sender skips (`_MediaSender._handle_frame`), or once its `pts` is due, and drops it
-        # when an interruption or a StopFrame comes first: each is written as it comes instead,
-        # timed or not, in frame order, so a group opened by one is the group the next one
-        # continues, and a flush probe or a StopFrame after it finds it written.
+        # pipecat passes a message on behind the audio queued or once its `pts` is due, writing it
+        # then too (`_MediaSender._handle_frame` and `_write_frame` skip that), and drops it when an
+        # interruption or a StopFrame comes first: each is written as it comes instead, timed or
+        # not, in frame order, so a group opened by one is the group the next one continues, and a
+        # flush probe or a StopFrame after it finds it written.
         elif direction == FrameDirection.DOWNSTREAM and isinstance(frame, OutputTransportMessageFrame):
             await self._write_message(frame.message)
         # pipecat's video sender cycles a sprite's pictures and resizes each picture before
@@ -852,6 +852,13 @@ class _MediaSender(BaseOutputTransport.MediaSender):
         if isinstance(frame, OutputTransportMessageFrame):
             return
         await super()._handle_frame(frame)
+
+    async def _write_frame(self, frame: Frame) -> bool:
+        # pipecat 1.19 and later also writes a timed message once its `pts` is due, from a task
+        # that bypasses `_handle_frame`; earlier releases have no `_write_frame` and only pass it on.
+        if isinstance(frame, OutputTransportMessageFrame):
+            return True
+        return await super()._write_frame(frame)  # pyright: ignore[reportAttributeAccessIssue]
 
     async def _draw_assistant_image(self, queued: "_AssistantImage") -> None:
         image = queued.picture

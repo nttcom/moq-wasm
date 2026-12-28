@@ -3533,7 +3533,7 @@ def test_a_camera_captured_at_its_own_framerate_passes_on_as_many_jittery_pictur
     arrivals = [100 + index / 29.97 + jitter[index] for index in range(150)]
     sampler = _participant._Sampler(30)
     clock = SimpleNamespace(now=0.0)
-    monkeypatch.setattr(video_in_sampler, "time", SimpleNamespace(time=lambda: clock.now))
+    monkeypatch.setattr(video_in_sampler, "time", SimpleNamespace(time=lambda: clock.now, monotonic=lambda: clock.now))
     pipecat_sampler = video_in_sampler._VideoInSampler(30)
 
     # Act
