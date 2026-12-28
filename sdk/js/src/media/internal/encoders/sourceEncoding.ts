@@ -239,6 +239,10 @@ export function publishSource(
     encoding.encoder = undefined
     encoding.paused = false
     await source.removeTrack(kind)
+    if (kind === 'video') {
+      // An ended track has no demand until it is published again.
+      wantedTracks.clear()
+    }
   }
   return {
     setMuted: (kind, muted) =>

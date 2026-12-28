@@ -213,3 +213,40 @@ test('a rendition whose CMAF sibling is wanted stays wanted when the video is re
     { type: 'wanted', rendition: 0, wanted: false }
   ])
 })
+
+test('a video removed while unwanted sends no wanted message to its next encoder', async () => {
+  // Arrange
+  const camera = new FakeTrack('video')
+  const next = new FakeTrack('video')
+  const broadcast = await publishing('video', camera)
+  const source = broadcast.source('source')!
+  environment.broadcast.onDemandChange('source', false)
+  await source.setVideo(false)
+
+  // Act
+  await source.setVideo(next as unknown as MediaStreamTrack)
+  await settle()
+
+  // Assert
+  const [encoder] = environment.encoders(next)
+  expect(encoder.messages.filter(({ type }) => type === 'wanted')).toEqual([])
+})
+
+test('a video muted and unmuted while unwanted sends no wanted message to its next encoder', async () => {
+  // Arrange
+  const camera = new FakeTrack('video')
+  const next = new FakeTrack('video')
+  const broadcast = await publishing('video', camera)
+  const source = broadcast.source('source')!
+  environment.broadcast.onDemandChange('source', false)
+  await source.setMuted('video', true)
+  await source.setMuted('video', false)
+
+  // Act
+  await source.setVideo(next as unknown as MediaStreamTrack)
+  await settle()
+
+  // Assert
+  const [encoder] = environment.encoders(next)
+  expect(encoder.messages.filter(({ type }) => type === 'wanted')).toEqual([])
+})
