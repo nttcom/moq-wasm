@@ -1378,6 +1378,7 @@ impl GroupSender {
                     if refusal == Refusal::Stream {
                         return;
                     }
+                    continue;
                 }
             }
             delivery_stats.record_object_sent(payload_len, received_at);
