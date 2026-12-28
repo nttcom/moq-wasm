@@ -25,11 +25,24 @@ use super::{
     partial_object::PartialObject,
 };
 
+/// Tells the guards of one opening of a subgroup from those of a later one.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct SubgroupEpoch(u64);
+
+impl SubgroupEpoch {
+    /// No open subgroup has it: a guard of a finished subgroup changes nothing.
+    pub(super) const FINISHED: Self = Self(0);
+
+    pub(super) fn next(self) -> Self {
+        Self(self.0 + 1)
+    }
+}
+
 pub(super) struct OpenSubgroup {
     pub(super) guards: usize,
     /// Those of `guards` whose stream comes from a client.
     pub(super) client_guards: usize,
-    pub(super) epoch: u64,
+    pub(super) epoch: SubgroupEpoch,
     pub(super) earliest_first_object_id: Option<u64>,
     pub(super) any_finished: bool,
 }
@@ -108,7 +121,7 @@ pub(super) struct Ledger {
     pub(super) groups_pending_forget: Vec<u64>,
     pub(super) known_ranges: KnownRanges,
     pub(super) eviction_queues: EvictionQueues,
-    pub(super) next_open_epoch: u64,
+    pub(super) last_open_epoch: SubgroupEpoch,
     pub(super) publisher_left_at: Option<Instant>,
     /// The largest Location a present publisher stated as its own Largest
     /// Object (PUBLISH, SUBSCRIBE_OK, answer to a Forward State update).

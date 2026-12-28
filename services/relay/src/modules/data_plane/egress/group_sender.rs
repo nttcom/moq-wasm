@@ -24,7 +24,7 @@ use crate::modules::{
         },
     },
     domain::{
-        delivery_control::{DeliveryControl, starts_before},
+        delivery_control::{DeliveryControl, Resumes, starts_before},
         delivery_stats::DeliveryStats,
         object_cursor::ObjectCursor,
         publish_done_reason::PublishDoneReason,
@@ -170,7 +170,7 @@ struct SubgroupSource {
     /// here because a read is restarted without anything new, for example when
     /// its group moves up.
     quiet_deadline: Option<(ObjectCursor, Instant)>,
-    resumes: u64,
+    resumes: Resumes,
     restarts: u64,
     schedule_over_receiver: watch::Receiver<bool>,
     position: Option<Arc<GroupPosition>>,
@@ -206,7 +206,7 @@ enum DatagramNext {
 fn interruption(
     control: &DeliveryControl,
     group_id: u64,
-    resumes: u64,
+    resumes: Resumes,
     stream_priority: Option<u8>,
 ) -> Option<SubgroupNext> {
     if control.is_past_end(group_id) {
@@ -1775,8 +1775,11 @@ mod tests {
             track_cache::TrackCache,
         },
         domain::{
-            delivery_control::DeliveryControl, object_cursor::ObjectCursor,
-            publish_done_reason::PublishDoneReason, session_id::SessionId, track_key::TrackKey,
+            delivery_control::{DeliveryControl, Resumes},
+            object_cursor::ObjectCursor,
+            publish_done_reason::PublishDoneReason,
+            session_id::SessionId,
+            track_key::TrackKey,
         },
         test_support::{
             directory_fixtures::delivery_control,
@@ -2455,7 +2458,7 @@ mod tests {
             key: stream_key(group_id),
             generation,
             object_id: ObjectCursor::At(0),
-            resumes: 0,
+            resumes: Resumes::ZERO,
             restarts: 0,
         }
     }
