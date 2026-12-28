@@ -46,7 +46,8 @@ pub enum SubgroupPart {
 #[derive(Debug)]
 pub struct StreamDataReceiver {
     pub track_alias: u64,
-    reader: SubgroupReader,
+    /// Boxed to keep the enums holding this receiver small.
+    reader: Box<SubgroupReader>,
     header_returned: bool,
     first_part: Option<Box<SubgroupPart>>,
     open: Option<OpenSubgroup>,
@@ -65,7 +66,7 @@ impl StreamDataReceiver {
     pub(crate) fn new(track_alias: u64, reader: SubgroupReader) -> Self {
         Self {
             track_alias,
-            reader,
+            reader: Box::new(reader),
             header_returned: false,
             first_part: None,
             open: None,
@@ -855,7 +856,9 @@ mod tests {
             let mut head_and_objects = header.encode().unwrap().to_vec();
             let largest_delta: &[u8] = match version {
                 Version::Draft14 => &[0xff; 8],
-                Version::Draft18 => &[0xff, 0x3f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff],
+                Version::Draft18 | Version::Draft23 => {
+                    &[0xff, 0x3f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]
+                }
             };
             for _ in 0..4 {
                 head_and_objects.extend_from_slice(largest_delta);

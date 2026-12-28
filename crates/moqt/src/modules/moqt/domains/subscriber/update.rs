@@ -1,5 +1,6 @@
 #[cfg(test)]
 use crate::modules::test_support::update_steps::{UpdateOption, UpdateStep};
+use crate::modules::transport::transport_send_stream::TransportSendError;
 use crate::{
     Subscription,
     modules::moqt::{
@@ -9,9 +10,9 @@ use crate::{
         },
         domains::{
             connection::{Connection, LogicalId},
-            session_context::SessionContext,
+            session_context::{CarriedGuard, SessionContext},
         },
-        version::UpdateAnswer,
+        version::{UpdateAnswer, UpdateCredit},
     },
     object::Location,
     subscribe::FilterType,
@@ -22,10 +23,20 @@ use std::{
     time::Duration,
 };
 
+use futures::FutureExt;
+
 use super::Subscriber;
 
 #[cfg(test)]
 mod model_based_tests;
+
+/// A connection, the subscription's Request ID there, and the credit for one
+/// update of it.
+type Admitted = (
+    Arc<Connection>,
+    u64,
+    Result<UpdateCredit, TransportSendError>,
+);
 
 impl Subscriber {
     async fn write_update(
@@ -45,16 +56,14 @@ impl Subscriber {
                 start: option.start_location.group_id,
             }))
             .await;
+        let logical_id = LogicalId::new(subscription.request_id());
+        let (carried, admitted) = self.admit_then_lock(logical_id).await?;
         *recorded = Some(option);
         #[cfg(test)]
         self.session.update_steps.before(UpdateStep::Recorded).await;
-        let carried = self.session.read_carried().await;
         if let Some(carried) = &carried {
             carried.update(|carried| {
-                let Some(carried) = carried
-                    .subscriptions
-                    .get_mut(&LogicalId::new(subscription.request_id()))
-                else {
+                let Some(carried) = carried.subscriptions.get_mut(&logical_id) else {
                     return;
                 };
                 carried.option.forward = option.forward;
@@ -67,11 +76,9 @@ impl Subscriber {
                 }
             });
         }
-        let connections =
-            self.on_open_subscription_connections(LogicalId::new(subscription.request_id()));
         #[cfg(test)]
         {
-            let mask = connections.iter().fold(0u8, |mask, (connection, _)| {
+            let mask = admitted.iter().fold(0u8, |mask, (connection, ..)| {
                 mask | (1 << connection.generation)
             });
             self.session
@@ -79,9 +86,8 @@ impl Subscriber {
                 .before(UpdateStep::Acquired { connections: mask })
                 .await;
         }
-        let logical_id = LogicalId::new(subscription.request_id());
         let mut sent_update = SentUpdate::new(&self.session, logical_id);
-        for (connection, subscription_request_id) in connections {
+        for (connection, subscription_request_id, credit) in admitted {
             #[cfg(test)]
             self.session
                 .update_steps
@@ -90,6 +96,7 @@ impl Subscriber {
                 })
                 .await;
             let sent = async {
+                let credit = credit?;
                 let reservation = connection.reserve_request_id().await?;
                 let subscribe_update = SubscribeUpdate {
                     request_id: reservation.request_id(),
@@ -105,13 +112,63 @@ impl Subscriber {
                 Ok::<_, anyhow::Error>(
                     connection
                         .control
-                        .send_subscribe_update(reservation, subscribe_update)
+                        .send_subscribe_update(credit, reservation, subscribe_update)
                         .await?,
                 )
             };
             sent_update.written(&connection, sent.await)?;
         }
         Ok(sent_update)
+    }
+
+    /// Waits until each connection with the subscription open takes another
+    /// update of it, then locks `carried`: in that order, so that a move does
+    /// not wait for the peer and an update given up on records nothing. Waits
+    /// again when a move changed the connections meanwhile.
+    ///
+    /// Fails when the first connection, the current one, takes no update. A
+    /// previous one is returned only if it takes one at once.
+    async fn admit_then_lock(
+        &self,
+        logical_id: LogicalId,
+    ) -> anyhow::Result<(Option<CarriedGuard<'_>>, Vec<Admitted>)> {
+        loop {
+            let connections = self.on_open_subscription_connections(logical_id);
+            let mut admitted: Vec<Admitted> = Vec::with_capacity(connections.len());
+            for (index, (connection, subscription_request_id)) in connections.iter().enumerate() {
+                let credit = if index == 0 {
+                    connection
+                        .control
+                        .admit_update(*subscription_request_id)
+                        .await
+                } else if let Some(Ok(credit)) = connection
+                    .control
+                    .admit_update(*subscription_request_id)
+                    .now_or_never()
+                {
+                    Ok(credit)
+                } else {
+                    continue;
+                };
+                admitted.push((connection.clone(), *subscription_request_id, credit));
+            }
+            let carried = self.session.read_carried().await;
+            let current = self.on_open_subscription_connections(logical_id);
+            let unchanged = current.len() == connections.len()
+                && current
+                    .iter()
+                    .zip(&connections)
+                    .all(|(now, then)| Arc::ptr_eq(&now.0, &then.0) && now.1 == then.1);
+            if !unchanged {
+                continue;
+            }
+            if matches!(admitted.first(), Some((.., Err(_))))
+                && let Some((.., Err(error))) = admitted.drain(..).next()
+            {
+                return Err(error.into());
+            }
+            return Ok((carried, admitted));
+        }
     }
 
     /// Asks the Original Publisher to start a new group, with a REQUEST_UPDATE
@@ -140,15 +197,20 @@ impl Subscriber {
             self.on_open_subscription_connections(LogicalId::new(subscription.request_id()));
         for (index, (connection, subscription_request_id)) in connections.into_iter().enumerate() {
             let request = async {
+                let admitting = connection.control.admit_update(subscription_request_id);
+                // A previous connection holds up no one.
+                let credit = if index == 0 {
+                    admitting.await?
+                } else if let Some(credit) = admitting.now_or_never() {
+                    credit?
+                } else {
+                    return Ok(false);
+                };
                 let reservation = connection.reserve_request_id().await?;
                 Ok::<_, anyhow::Error>(
                     connection
                         .control
-                        .send_new_group_request(
-                            reservation,
-                            subscription_request_id,
-                            new_group_request,
-                        )
+                        .send_new_group_request(credit, reservation, new_group_request)
                         .await?,
                 )
             };
@@ -182,11 +244,12 @@ impl Subscriber {
     /// the update is written, for a caller that must not wait on the peer,
     /// such as a relay's session worker, which handles the peer's other
     /// requests in turn. It can still wait while another update of the same
-    /// subscription finishes sending; that wait ends with the send, not with
-    /// the peer's answer. The returned future waits for that answer, for a
-    /// caller that does so elsewhere, and resolves to the LARGEST_OBJECT of
-    /// its REQUEST_OK (draft-18 §10.2.11): `None` when the peer told none,
-    /// and at once on draft-14, which has no answer.
+    /// subscription finishes sending, and, when the peer limits unanswered
+    /// updates (MAX_REQUEST_UPDATES) and that many are open, until it answers
+    /// one. The returned future waits for that answer, for a caller that does
+    /// so elsewhere, and resolves to the LARGEST_OBJECT of its REQUEST_OK
+    /// (draft-18 §10.2.11): `None` when the peer told none, and at once on
+    /// draft-14, which has no answer.
     pub async fn send_forward_update(
         &self,
         subscription: &Subscription,

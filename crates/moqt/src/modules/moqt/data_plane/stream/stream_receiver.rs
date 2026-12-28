@@ -9,7 +9,7 @@ use crate::modules::moqt::{
         codec::{tokio_reader::Reader, uni_stream_decoder::UniStreamDecoder},
         malformed_track_error::MalformedTrackError,
     },
-    version::draft18::codec::DecodeError,
+    version::draft18::codec::{CloseCode, DecodeError},
 };
 
 pub(crate) type UniStreamReceiver = StreamReceiver<{ 64 * 1024 }, UniStreamDecoder>;
@@ -34,7 +34,7 @@ pub enum StreamReceiveError {
 #[derive(Debug)]
 pub struct StreamReceiver<const U: usize, D: Decoder> {
     framed_read: FramedRead<Reader, D>,
-    violation_code: Option<TerminationErrorCode>,
+    decode_error: Option<DecodeError>,
 }
 
 impl<const U: usize, D: Decoder<Error = std::io::Error>> StreamReceiver<U, D> {
@@ -43,14 +43,31 @@ impl<const U: usize, D: Decoder<Error = std::io::Error>> StreamReceiver<U, D> {
         let framed_read = FramedRead::with_capacity(inner, decoder, U);
         Self {
             framed_read,
-            violation_code: None,
+            decode_error: None,
         }
     }
 
     /// The session close code a draft-18 decoder named, when the last
-    /// receive failed because the peer broke a rule.
+    /// receive failed because the peer broke a rule. A FIN inside an Object
+    /// is only a SHOULD (§11.4) and names none.
     pub(crate) fn violation_code(&self) -> Option<TerminationErrorCode> {
-        self.violation_code
+        match self.decode_error {
+            Some(DecodeError::Violation {
+                code, close_code, ..
+            }) if close_code != Some(CloseCode::TruncatedObject) => Some(code),
+            _ => None,
+        }
+    }
+
+    /// The draft-23 session close code of the last decode failure.
+    pub(crate) fn close_code(&self) -> Option<CloseCode> {
+        self.decode_error.as_ref().and_then(DecodeError::close_code)
+    }
+
+    /// The last decode failure was a length over this implementation's own
+    /// limit, which breaks no rule of the draft.
+    pub(crate) fn over_local_limit(&self) -> bool {
+        matches!(self.decode_error, Some(DecodeError::LengthOverLimit(_)))
     }
 
     pub(crate) fn stop(&mut self, error_code: u64) {
@@ -64,11 +81,10 @@ impl<const U: usize, D: Decoder<Error = std::io::Error>> StreamReceiver<U, D> {
             Some(Err(error)) => match transport_error(&error) {
                 Some(read_error) => Err(StreamReceiveError::Closed(read_error.clone())),
                 None => {
-                    if let Some(DecodeError::Violation { code, .. }) =
-                        error.get_ref().and_then(|inner| inner.downcast_ref())
-                    {
-                        self.violation_code = Some(*code);
-                    }
+                    self.decode_error = error
+                        .get_ref()
+                        .and_then(|inner| inner.downcast_ref::<DecodeError>())
+                        .cloned();
                     Err(StreamReceiveError::Decode(error.to_string()))
                 }
             },

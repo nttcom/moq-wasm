@@ -19,7 +19,7 @@ def connect(
 
     Follows relay `GOAWAY` using the latest token. With `refreshes_token=True`, also reconnects after
     expired-token closes; otherwise an expired token ends the session and `refresh_token()` raises `RuntimeError`.
-    `versions` lists drafts to offer, most preferred first (`"draft-14"`, `"draft-18"`; default: draft-18 then draft-14).
+    `versions` lists drafts to offer, most preferred first (`"draft-14"`, `"draft-18"`, `"draft-23"`; default: draft-18 then draft-14).
     Raises `ValueError` for unknown version names; an empty list fails connection.
     """
 
@@ -87,7 +87,7 @@ class Session:
     `fetch`, `track_status`, and `announce` raise `RequestError` on relay rejection, 10 s timeout, or session end."""
     @property
     def version(self) -> str:
-        """The MoQT draft the session negotiated: `"draft-14"` or `"draft-18"`."""
+        """The MoQT draft the session negotiated: `"draft-14"`, `"draft-18"` or `"draft-23"`."""
     def watch_namespaces(self, prefix: list[str]) -> asyncio.Future[NamespaceWatch]:
         """Watch namespaces published and withdrawn under `prefix`, including existing ones."""
     def subscribe(

@@ -199,6 +199,7 @@ mod tests {
 
     use tokio::task::JoinHandle;
 
+    use crate::modules::test_support::subscribe_requested;
     use crate::{
         RequestErrorCode, RequestFailure, Session, SessionEvent, Subscription,
         TerminationErrorCode, TrackEvent, TrackReader, Version,
@@ -712,7 +713,12 @@ mod tests {
             // Assert
             for (index, (request_id, (handle, objects))) in fetched.into_iter().enumerate() {
                 assert_eq!(handle.request_id, request_id, "{}", tracks[index]);
-                assert_eq!(handle.end_location, end_of(index), "{}", tracks[index]);
+                // A draft-23 FETCH_OK only shortens the requested range.
+                let end = match version {
+                    Version::Draft14 | Version::Draft18 => end_of(index),
+                    Version::Draft23 => END,
+                };
+                assert_eq!(handle.end_location, end, "{}", tracks[index]);
                 assert_eq!(objects, [object_of(index)], "{}", tracks[index]);
             }
         }
@@ -1085,7 +1091,7 @@ mod tests {
     fn failed_for_the_cancel(version: Version, error: &anyhow::Error) -> bool {
         match version {
             Version::Draft14 => TransportSendError::is_stopped_by_peer(error),
-            Version::Draft18 => error.chain().any(|cause| {
+            Version::Draft18 | Version::Draft23 => error.chain().any(|cause| {
                 matches!(
                     cause.downcast_ref::<TransportSendError>(),
                     Some(TransportSendError::ClosedStream)
@@ -1095,8 +1101,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_joining_fetch_on_draft23_fails_without_reaching_the_peer() {
+        // Arrange
+        let (client, server) =
+            connected_sessions("subscriber-joining-draft23", Version::Draft23).await;
+        let (subscription, _handler) = subscribed(&client, &server).await;
+
+        // Act
+        let failed = within(client.subscriber().fetch_relative_joining(
+            &subscription,
+            1,
+            FetchOption::default(),
+        ))
+        .await;
+        let (_request, handler) = start_fetch(&client, &server, TRACK).await;
+
+        // Assert: the next FETCH the peer reads is the standalone one
+        assert!(matches!(
+            failed,
+            Err(RequestFailure::JoiningFetchUnsupported)
+        ));
+        assert!(matches!(
+            handler.fetch.fetch_params,
+            FetchParams::Standalone { .. }
+        ));
+    }
+
+    #[tokio::test]
     async fn a_relative_joining_fetch_names_its_subscription_and_delivers_the_joined_objects() {
-        for version in DRAFTS {
+        // draft-23 has no Joining FETCH.
+        for version in [Version::Draft14, Version::Draft18] {
             // Arrange: the subscription's Largest is {3, 1}
             let (client, server) = connected_sessions("subscriber-relative-joining", version).await;
             let (subscription, subscribe_handler) = subscribed(&client, &server).await;
@@ -1323,7 +1357,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_answer_of_a_forward_update_tells_the_largest_object_only_on_draft18() {
+    async fn the_answer_of_a_forward_update_tells_the_largest_object_except_on_draft14() {
         for version in DRAFTS {
             // Arrange
             let (client, server) = connected_sessions("subscriber-forward-largest", version).await;
@@ -1341,13 +1375,13 @@ mod tests {
             // Assert: a draft-14 update has no answer
             assert_eq!(
                 told,
-                (version == Version::Draft18).then_some(location(3, 1))
+                (version != Version::Draft14).then_some(location(3, 1))
             );
         }
     }
 
     #[tokio::test]
-    async fn accepting_an_update_tells_the_subscriber_the_largest_object_only_on_draft18() {
+    async fn accepting_an_update_tells_the_subscriber_the_largest_object_except_on_draft14() {
         for version in DRAFTS {
             // Arrange
             let (client, server) = connected_sessions("subscriber-update-largest", version).await;
@@ -1358,11 +1392,12 @@ mod tests {
             // Act
             let told = update.ok(Some(location(3, 1)));
 
-            // Assert: draft-18 §10.2.11 REQUEST_OK; draft-14 SUBSCRIBE_UPDATE has no answer
+            // Assert: draft-18 §10.2.11 REQUEST_OK, and draft-23 alike; draft-14
+            // SUBSCRIBE_UPDATE has no answer
             assert_eq!(
                 told,
                 crate::subscribe::UpdateAnswer::Accepted {
-                    largest_told: version == Version::Draft18
+                    largest_told: version != Version::Draft14
                 },
                 "{version:?}"
             );
@@ -2143,6 +2178,32 @@ mod tests {
                 joining_start: 0,
             }
         );
+    }
+
+    #[tokio::test]
+    async fn request_new_group_waits_for_the_update_credit() {
+        // Arrange: a track with DYNAMIC_GROUPS, and the update credit taken
+        let (client, server) =
+            connected_sessions("subscriber-new-group-credit", Version::Draft23).await;
+        let (request, mut handler) =
+            subscribe_requested(&client, &server, SubscribeOption::default()).await;
+        handler.track_properties.set_dynamic_groups(true);
+        handler.ok(0, ContentExists::False).await.unwrap();
+        let subscription = within(request).await.unwrap().unwrap();
+        let connection = client.subscriber().session.connection();
+        let credit = within(connection.control.admit_update(subscription.request_id()))
+            .await
+            .unwrap();
+        let subscriber = client.subscriber();
+        let mut sending = std::pin::pin!(subscriber.request_new_group(&subscription, None));
+        assert!(futures::poll!(&mut sending).is_pending());
+
+        // Act
+        drop(credit);
+        let sent = within(sending).await;
+
+        // Assert
+        assert!(sent.unwrap());
     }
 
     #[tokio::test]

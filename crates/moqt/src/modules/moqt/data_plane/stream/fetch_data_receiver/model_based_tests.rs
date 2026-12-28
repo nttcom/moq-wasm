@@ -27,6 +27,7 @@ use tokio::{
 use tracing::Span;
 
 use super::*;
+use crate::modules::moqt::data_plane::stream::fetch_data_sender::RangeStatus;
 use crate::{
     RequestErrorCode, Session, SessionEvent, TrackName, TrackNamespace,
     fetch::{FetchOption, FetchParams},
@@ -907,14 +908,14 @@ impl Driver {
             .encoder
             .as_mut()
             .expect("an encoder")
-            .end_of_unknown_range(last)
+            .gap(&[(last, RangeStatus::Unknown)])
             .expect("an encodable unknown range");
         self.push_bytes(bytes.to_vec());
         let mut receiver = self.receiver.take().expect("a receiver");
         let result = within(receiver.receive()).await;
         self.receiver = Some(receiver);
         assert!(
-            matches!(result, Ok(Fetch::UnknownRange { last: got }) if got == last),
+            matches!(result, Ok(Fetch::UnknownRange { last: got, .. }) if got == last),
             "{result:?}"
         );
         self.in_location = Some(last);
@@ -947,6 +948,8 @@ impl Driver {
         match version {
             Version::Draft14 => self.push_bytes(vec![0, 0, 0, 0, 0, 0, 7]),
             Version::Draft18 => self.push_bytes(vec![0x80, 0x80]),
+            // 0x80 is an End of Range on draft-23; 0x90 is no flag.
+            Version::Draft23 => self.push_bytes(vec![0x80, 0x90]),
         }
         let mut receiver = self.receiver.take().expect("a receiver");
         let result = within(receiver.receive()).await;

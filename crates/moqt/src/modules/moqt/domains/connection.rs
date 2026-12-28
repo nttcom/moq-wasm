@@ -11,6 +11,7 @@ use std::{
 use tokio::sync::{mpsc, watch};
 
 use crate::modules::extensions::mutex::lock_ignoring_poison;
+use crate::modules::moqt::version::{Version, draft18::codec::CloseCode};
 #[cfg(test)]
 use crate::modules::test_support::pending_fetch_steps::PendingFetchSteps;
 use crate::{
@@ -691,6 +692,24 @@ impl Connection {
             self.closed_for_violation.store(true, Ordering::SeqCst);
         }
         self.close(code, reason);
+    }
+
+    /// Closes for a protocol violation: with `close_code` on a draft-23
+    /// session that has one, else with PROTOCOL_VIOLATION.
+    pub(crate) fn close_for_violation(
+        &self,
+        close_code: Option<CloseCode>,
+        code: TerminationErrorCode,
+        reason: &str,
+    ) {
+        match close_code {
+            Some(close_code) if self.control.version() == Version::Draft23 => {
+                self.closed_for_violation.store(true, Ordering::SeqCst);
+                self.closed_locally.store(true, Ordering::SeqCst);
+                self.transport.close(close_code as u32, reason);
+            }
+            _ => self.close_with_error(code, reason),
+        }
     }
 
     pub(crate) fn close(&self, code: TerminationErrorCode, reason: &str) {

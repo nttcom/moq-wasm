@@ -131,7 +131,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_client_is_told_when_the_relay_publishing_its_namespace_disconnects() {
-        for version in [Version::Draft14, Version::Draft18] {
+        for version in [Version::Draft14, Version::Draft18, Version::Draft23] {
             // Arrange
             let relay = relay_server_offering(
                 relay_token(),

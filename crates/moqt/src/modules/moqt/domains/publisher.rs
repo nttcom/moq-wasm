@@ -453,6 +453,7 @@ mod tests {
     use futures::FutureExt;
     use tokio::task::JoinHandle;
 
+    use crate::object::{KeyValuePair, VariantType};
     use crate::{
         RequestErrorCode, RequestFailure, Session, SessionEvent, Subscription, Version,
         fetch::FetchOption,
@@ -470,7 +471,7 @@ mod tests {
                 DRAFTS, HANDSHAKE_TIMEOUT, accept_namespace, capture_telemetry, connected_sessions,
                 connected_sessions_following_go_away, data_receiver,
                 deferred_send::{DeferredSendKind, in_memory_draft18_sessions_deferring},
-                first_subgroup_stream, in_memory_draft18_sessions, location,
+                first_subgroup_stream, in_memory_draft18_sessions, live_filter, location,
                 mandatory_track_properties, next_event, next_subgroup, object_with_extensions,
                 published_track_between, read_subgroup_objects, send_subgroup_object,
                 send_without_waiting, spawn_connected_draft18_sessions,
@@ -566,6 +567,30 @@ mod tests {
         assert!(matches!(published, Err(RequestFailure::TrackNotUnderstood)));
         let event = tokio::time::timeout(Duration::from_millis(200), server.receive_event()).await;
         assert!(event.is_err(), "no PUBLISH may reach the peer: {event:?}");
+    }
+
+    #[tokio::test]
+    async fn a_draft14_publish_with_a_greased_mandatory_track_property_is_not_sent() {
+        // Arrange
+        let (client, _server) = spawn_connected_native_sessions("publisher-greased").await;
+        let option = PublishOption {
+            track_properties: crate::TrackProperties::from_pairs(vec![KeyValuePair {
+                key: 0x401D,
+                value: VariantType::Odd(Bytes::from_static(b"grease")),
+            }]),
+            ..PublishOption::default()
+        };
+
+        // Act
+        let published = within(client.publisher().publish(
+            TrackNamespace::from(["ns"]),
+            TrackName::from("track"),
+            option,
+        ))
+        .await;
+
+        // Assert: only draft-23 §3.7 exempts grease values
+        assert!(matches!(published, Err(RequestFailure::TrackNotUnderstood)));
     }
 
     #[tokio::test]
@@ -981,7 +1006,7 @@ mod tests {
             };
             let expected = match version {
                 Version::Draft14 => None,
-                Version::Draft18 => Some(handler.request_id()),
+                Version::Draft18 | Version::Draft23 => Some(handler.request_id()),
             };
             assert_eq!(done.request_id, expected);
         }
@@ -1109,7 +1134,7 @@ mod tests {
         let (request, handler) = pending_publish(client, server, track_name).await;
         handler.accept_data_receiver().await;
         let accepted = handler
-            .ok(128, FilterType::LargestObject, true)
+            .ok(128, live_filter(server.version()), true)
             .await
             .unwrap();
         (within(request).await.unwrap().unwrap(), accepted)
@@ -1127,10 +1152,7 @@ mod tests {
             request.abort();
             let cancelled = request.await.unwrap_err();
             let (done, received) = within(async {
-                handler
-                    .ok(128, FilterType::LargestObject, true)
-                    .await
-                    .unwrap();
+                handler.ok(128, live_filter(version), true).await.unwrap();
                 let SessionEvent::PublishDone(done) = next_event(&server).await else {
                     panic!("expected PUBLISH_DONE after the late PUBLISH_OK");
                 };
@@ -1166,7 +1188,7 @@ mod tests {
             panic!("expected PUBLISH from the client");
         };
         handler
-            .ok(128, FilterType::LargestObject, true)
+            .ok(128, live_filter(server.version()), true)
             .await
             .unwrap();
         wait_for_control_delivery(&server, &client).await;
@@ -1349,7 +1371,7 @@ mod tests {
                         .unwrap();
                     let second = second_request.await.unwrap().unwrap();
                     let first_peer = first_handler
-                        .ok(241, FilterType::LargestObject, true)
+                        .ok(241, live_filter(version), true)
                         .await
                         .unwrap();
                     let first = first_request.await.unwrap().unwrap();
@@ -1379,10 +1401,18 @@ mod tests {
             assert_ne!(first.track_alias(), second.track_alias());
             assert_eq!(first.track_name(), "first");
             assert_eq!(second.track_name(), "second");
-            assert_eq!(first.subscriber_priority(), 241);
-            assert_eq!(second.subscriber_priority(), 17);
-            assert_eq!(first.filter_type(), FilterType::LargestObject);
-            assert_eq!(second.filter_type(), FilterType::NextGroupStart);
+            // A draft-23 PUBLISH_OK carries neither: the publisher learns them
+            // from the update that follows.
+            let (priorities, second_filter) = match version {
+                Version::Draft14 | Version::Draft18 => ((241, 17), FilterType::NextGroupStart),
+                Version::Draft23 => ((128, 128), live_filter(version)),
+            };
+            assert_eq!(
+                (first.subscriber_priority(), second.subscriber_priority()),
+                priorities
+            );
+            assert_eq!(first.filter_type(), live_filter(version));
+            assert_eq!(second.filter_type(), second_filter);
             assert_eq!(first_peer.track_alias(), first.track_alias());
             assert_eq!(second_peer.track_alias(), second.track_alias());
             assert_eq!(first_received, vec![first_object]);

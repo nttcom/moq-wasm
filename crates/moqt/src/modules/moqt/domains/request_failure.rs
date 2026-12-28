@@ -66,6 +66,10 @@ pub enum RequestFailure {
     /// open.
     #[error("the other kind of request holds the track in this role")]
     DuplicateSubscription,
+    /// A Joining FETCH on a draft-23 session, which has none; nothing was
+    /// sent.
+    #[error("draft-23 has no Joining FETCH")]
+    JoiningFetchUnsupported,
 }
 
 impl RequestFailure {

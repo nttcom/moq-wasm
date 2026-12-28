@@ -11,6 +11,7 @@ use tokio::sync::{Mutex, MutexGuard, Notify, mpsc, watch};
 
 use crate::modules::moqt::control_plane::error_codes::RequestErrorCode;
 use crate::modules::moqt::names::{TrackName, TrackNamespace};
+use crate::modules::moqt::version::Version;
 
 use crate::{
     Publisher, RequestFailure, Session, SessionEvent, Subscription, TrackProperties, TrackWriter,
@@ -917,19 +918,27 @@ impl OriginalPublisher {
         let Some(track) = state.tracks.get_mut(&key) else {
             return;
         };
+        let largest = track.numbering.largest();
         let mut turns_forward_on = false;
         if let Some(OutletState::Serving(serving)) =
             track.outlet_mut(request).map(|outlet| &mut outlet.state)
         {
             turns_forward_on = handler.forward() && !serving.forward;
             serving.forward = handler.forward();
+            // A draft-23 PUBLISH_OK has no parameters: the filter the peer
+            // accepted the PUBLISH with arrives in an update.
+            if handler.version() == Version::Draft23
+                && matches!(serving.kind, ServedTrack::Published)
+                && let Some(filter) = handler.filter()
+            {
+                serving.start = filter.start_location(largest);
+            }
         }
         track.outlets_changed();
         if let Some(new_group_request) = handler.new_group_request() {
             track.request_new_group(new_group_request);
         }
         // draft-18 §10.2.11: REQUEST_OK carries the Largest Object.
-        let largest = track.numbering.largest();
         let answer = handler.ok(largest);
         // draft-18 §5.1: the one told as Forward State turns on is the
         // Joining Location.
@@ -1134,7 +1143,10 @@ impl OriginalPublisher {
             Some(FetchRange::Serve {
                 objects,
                 end_location,
+                largest_object,
             }) => {
+                let mut handler = handler;
+                handler.largest_object = Some(largest_object);
                 tracing::info!(
                     request_id = handler.request_id,
                     track_namespace = %key.0,
@@ -1393,8 +1405,8 @@ mod tests {
         RequestFailure, SessionEvent, Subscription, TrackObject, TrackReader, Version,
         fetch::{FetchHandle, FetchOption},
         modules::test_support::{
-            DRAFTS, accept_publish, connected_sessions, data_receiver, is_notified, next_datagram,
-            next_event, next_subgroup, raw_draft18_subscribe, read_fetch_objects,
+            DRAFTS, accept_publish, connected_sessions, data_receiver, is_notified, live_filter,
+            next_datagram, next_event, next_subgroup, raw_draft18_subscribe, read_fetch_objects,
             receive_disconnected, rejection, subscribed_track_reader, unread_events_at_the_limit,
             within,
         },
@@ -1630,7 +1642,9 @@ mod tests {
     ) -> crate::publish::PublishDoneHandler {
         // draft-18 fails this write once the server has read the withdrawn
         // PUBLISH's reset and closed its half; PUBLISH_DONE arrives either way.
-        let _ = handler.ok(128, FilterType::LargestObject, true).await;
+        let _ = handler
+            .ok(128, live_filter(peers.server.version()), true)
+            .await;
         let SessionEvent::PublishDone(done) = next_event(&peers.server).await else {
             panic!("expected PUBLISH_DONE");
         };
@@ -1651,7 +1665,7 @@ mod tests {
                         panic!("expected PUBLISH from the client");
                     };
                     let accepted = handler
-                        .ok(128, FilterType::LargestObject, handler.forward)
+                        .ok(128, live_filter(peers.server.version()), handler.forward)
                         .await
                         .unwrap();
                     handler.accept_data_receiver().await;
@@ -1901,10 +1915,7 @@ mod tests {
                     handler
                 }
             };
-            let accepted = handler
-                .ok(128, FilterType::LargestObject, false)
-                .await
-                .unwrap();
+            let accepted = handler.ok(128, live_filter(version), false).await.unwrap();
             handler.accept_data_receiver().await;
 
             // Act
@@ -2164,6 +2175,11 @@ mod tests {
             })
             .await;
             published.unwrap();
+            // draft-23: the filter follows the PUBLISH_OK in an update.
+            if version == Version::Draft23 {
+                let update = next_event(&peers.client).await;
+                assert!(origin.handle(update).await.is_some());
+            }
 
             // Act
             let mid_group = origin
@@ -2269,7 +2285,7 @@ mod tests {
                     .await
                     .unwrap();
                 let accepted = handler
-                    .ok(128, FilterType::LargestObject, true)
+                    .ok(128, live_filter(peers.server.version()), true)
                     .await
                     .unwrap();
                 handler.accept_data_receiver().await;
@@ -3180,7 +3196,7 @@ mod tests {
                 // Assert: draft-18 §11.4.4.1 marks a datagram object; draft-14
                 // §10.4.4 sends its Object ID as the Subgroup ID.
                 let expected = [0, 1].map(|object_id| match (datagrams, version) {
-                    (true, Version::Draft18) => ForwardingPreference::Datagram,
+                    (true, Version::Draft18 | Version::Draft23) => ForwardingPreference::Datagram,
                     (true, Version::Draft14) => ForwardingPreference::Subgroup {
                         subgroup_id: object_id,
                     },
@@ -3684,7 +3700,7 @@ mod tests {
             assert_eq!(rejection(unknown).code, RequestErrorCode::TrackDoesNotExist);
             let no_objects = match version {
                 Version::Draft14 => RequestErrorCode::NoObjects,
-                Version::Draft18 => RequestErrorCode::InvalidRange,
+                Version::Draft18 | Version::Draft23 => RequestErrorCode::InvalidRange,
             };
             assert_eq!(rejection(empty).code, no_objects);
             assert_eq!(rejection(invalid).code, RequestErrorCode::InvalidRange);
@@ -4405,7 +4421,7 @@ mod tests {
         let (published, accepted) = within(async {
             tokio::join!(&mut published, async {
                 let accepted = handler
-                    .ok(128, FilterType::LargestObject, true)
+                    .ok(128, live_filter(peers.server.version()), true)
                     .await
                     .unwrap();
                 handler.accept_data_receiver().await;
@@ -4915,7 +4931,7 @@ mod tests {
                     };
                     handler.new_group_request = Some(0);
                     handler
-                        .ok(128, FilterType::LargestObject, true)
+                        .ok(128, live_filter(peers.server.version()), true)
                         .await
                         .unwrap();
                     handler.accept_data_receiver().await;

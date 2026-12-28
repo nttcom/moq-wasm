@@ -4,7 +4,7 @@
 Living document. Update alongside any change to design intent, module boundaries, runtime flow, or invariants.
 
 ## Scope
-MoQT relay server (`draft-ietf-moq-transport-14` relay sections, plus `draft-18` interoperability via `moqt`). Fans publisher tracks out to subscribers, caches objects in memory (and optionally on disk), serves `FETCH` from cache or upstream, and cascades across relays via a Redis route registry.
+MoQT relay server (`draft-ietf-moq-transport-14` relay sections, plus `draft-18` and `draft-23` interoperability via `moqt`). Fans publisher tracks out to subscribers, caches objects in memory (and optionally on disk), serves `FETCH` from cache or upstream, and cascades across relays via a Redis route registry.
 
 **Jump to:** [Layout & Startup](#module-layout--startup) · [Shutdown](#shutdown-drain--goaway) · [Control Plane](#control-plane--event-pipeline) · [Message Sequences](#message-sequences) · [Auth](#authentication--authorization-modulesauth) · [Data Plane](#data-plane-ingress-cache-egress) · [Cross-Version](#relaying-across-versions) · [Cascading](#cascading-relays-modulescascading) · [Observability](#observability-modulesobservability) · [Invariants](#key-invariants-design-direction--testing)
 
@@ -56,7 +56,7 @@ flowchart TB
 | `AUTH_VTS_URL`, `AUTH_RELAY_TOKEN` | **required** unless `RELAY_AUTH_DISABLED` | VTS endpoint and relay JWT (anonymous clients still need VTS to reject bad tokens) |
 | `RELAY_AUTH_DISABLED` | `false` | `true`: no authentication, for a dedicated test relay; refused together with `REDIS_URL` |
 | `AUTH_MAX_TOKEN_TTL_SECONDS`, `AUTH_CLOCK_LEEWAY_SECONDS` | `86400` / `60` | `ClaimPolicy` applied to client tokens |
-| `RELAY_MOQT_VERSIONS` | `draft-18,draft-14` | Draft preference order on both transports |
+| `RELAY_MOQT_VERSIONS` | `draft-18,draft-14` | Draft preference order on both transports (`draft-14`, `draft-18`, `draft-23`) |
 | `RELAY_CACHE_TTL_SECS`, `RELAY_CACHE_EVICT_INTERVAL_SECS`, `RELAY_MEMORY_CACHE_BYTES`, `RELAY_DISK_CACHE_DIR`, `RELAY_DISK_CACHE_BYTES`, `MOQT_FETCH_FILL_TIMEOUT_SECS` | `60` / `5` / `2147483648` / off / — / `20` | Cache retention, eviction cadence, memory byte cap, disk spill, FETCH fill cap |
 | `RELAY_RENDEZVOUS_TIMEOUT_SECS` | `10` | Longest wait for a publisher when a draft-18 `SUBSCRIBE` asks to rendezvous (§10.2.6) |
 
