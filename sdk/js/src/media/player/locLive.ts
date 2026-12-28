@@ -85,6 +85,7 @@ export class LocLive {
   private readonly cachedFrameKeys = new Set<string>()
   private readonly arrivals: Record<MediaKind, ArrivalGaps> = { video: new ArrivalGaps(), audio: new ArrivalGaps() }
   private audioCodec: string | undefined
+  private videoHoldMs = 0
   private readonly receivedKbps: Record<MediaKind, number> = { video: 0, audio: 0 }
   private readonly addReceivedBytes: Record<MediaKind, (byteLength: number) => void> = {
     video: createBitrateLogger((kbps) => {
@@ -111,11 +112,13 @@ export class LocLive {
     this.playout = new LivePlayout(
       (frame) => this.show(frame),
       (origin) => {
-        this.videoWorker.postMessage({
-          type: 'timeline',
-          captureMicros: origin?.captureMicros,
-          dueAtUnixMs: origin && performance.timeOrigin + origin.atMs
-        } satisfies VideoDecoderInput)
+        if (this.videoHoldMs > 0) {
+          this.videoWorker.postMessage({
+            type: 'timeline',
+            captureMicros: origin?.captureMicros,
+            dueAtUnixMs: origin && performance.timeOrigin + origin.atMs
+          } satisfies VideoDecoderInput)
+        }
         this.audioWorker.postMessage({
           type: 'timeline',
           captureMicros: origin?.captureMicros,
@@ -264,6 +267,7 @@ export class LocLive {
       this.playout.audioVideoSync === 'independent'
         ? 0
         : Math.max(0, this.playout.bufferPolicy().minimumMs - PRESENTATION_MARGIN_MS)
+    this.videoHoldMs = holdMs
     this.videoWorker.postMessage({
       type: 'config',
       holdMs,
