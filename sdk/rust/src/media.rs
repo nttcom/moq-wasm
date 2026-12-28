@@ -14,7 +14,7 @@ mod watch_broadcasts;
 pub use annexb_splitter::AnnexBSplitter;
 pub use audio_framer::{AudioFormat, AudioFrame, AudioFramer};
 pub use broadcast::{
-    AudioDelivery, BroadcastTrackWriter, MediaSourceError, TrackKind,
+    AnnounceError, AudioDelivery, BroadcastTrackWriter, MediaSourceError, TrackKind,
     selection::{BitratePreference, TrackQuery},
 };
 pub use catalog::Catalog;
@@ -26,6 +26,7 @@ pub use mediapack::AudioLevel;
 pub use moqt::publish::TrackDemand;
 pub use msf::{
     CatalogParseError, KnownPackaging, KnownTrackRole, Packaging, Track as CatalogTrack, TrackRole,
+    channel_count,
 };
 pub use noise_suppressor::NoiseSuppressor;
 pub use remote_broadcast::{

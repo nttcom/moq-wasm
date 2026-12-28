@@ -1,11 +1,13 @@
+#![cfg_attr(not(test), allow(dead_code))]
+
 use std::{sync::Arc, time::Duration};
 
 use auth_token::{Claims, sign_token};
 use broadcast::{join_namespace, parse_namespace_path};
 use bytes::Bytes;
 use moqt::{
-    AuthorizationToken, CertificateVerification, Endpoint, NATIVE, SessionEvent, TrackName,
-    TrackNamespace, TrackObject, TrackReader, Version,
+    AuthorizationToken, CertificateVerification, Endpoint, NATIVE, RequestErrorCode, SessionEvent,
+    TerminationErrorCode, TrackName, TrackNamespace, TrackObject, TrackReader, Version,
     publish::OriginalPublisher,
     server::{CertificateFiles, ServerConfig, write_self_signed_cert},
     subscribe::{FilterType, SubscribeOption},
@@ -19,7 +21,7 @@ use tokio::{
 
 use crate::{ConnectOptions, Session, connect};
 
-pub(crate) const TEST_TIMEOUT: Duration = Duration::from_secs(5);
+pub const TEST_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// `namespace` in the form the tests compare: its UTF-8 fields joined.
 fn path(namespace: &TrackNamespace) -> String {
@@ -288,12 +290,12 @@ impl TestRelay {
 /// A `services/relay` relay running in this test's runtime, with neither
 /// authentication nor Redis, so sessions it connects reach each other
 /// through the real relay. It stops when the test's runtime ends.
-pub(crate) struct LocalRelay {
+pub struct LocalRelay {
     url: String,
 }
 
 impl LocalRelay {
-    pub(crate) async fn spawn(name: &str) -> Self {
+    pub async fn spawn(name: &str) -> Self {
         let ServerConfig {
             cert_path,
             key_path,
@@ -327,16 +329,75 @@ impl LocalRelay {
         Self { url }
     }
 
-    pub(crate) async fn connect(&self) -> Session {
+    pub async fn connect(&self) -> Session {
         let options = ConnectOptions {
             certificate_verification: CertificateVerification::Disabled,
             ..ConnectOptions::default()
         };
         connect(&self.url, options).await.unwrap()
     }
+
+    pub fn url(&self) -> &str {
+        &self.url
+    }
 }
 
-pub(crate) fn signed_token(app_id: &str, exp: Option<u64>) -> String {
+/// What a `RefusingRelay` refuses.
+#[derive(Debug, Clone, Copy)]
+pub enum Refusal {
+    /// The connection, with UNAUTHORIZED before SERVER_SETUP.
+    Connect,
+    /// PUBLISH_NAMESPACE and SUBSCRIBE_NAMESPACE, with UNAUTHORIZED.
+    Namespaces,
+}
+
+/// A relay that refuses one session on purpose.
+pub struct RefusingRelay {
+    url: String,
+}
+
+impl RefusingRelay {
+    pub fn spawn(name: &str, refusal: Refusal) -> Self {
+        let endpoint = Endpoint::<NATIVE>::create_server(&self_signed_server_config(name)).unwrap();
+        let url = format!("moqt://127.0.0.1:{}", endpoint.local_port().unwrap());
+        tokio::spawn(async move {
+            let handshake = endpoint.accept().await.unwrap().await.unwrap();
+            if let Refusal::Connect = refusal {
+                handshake
+                    .reject(TerminationErrorCode::Unauthorized, "bad token")
+                    .await;
+                return;
+            }
+            let session = handshake.accept(&tracing::Span::current()).await.unwrap();
+            let code = RequestErrorCode::Unauthorized;
+            while let Ok(event) = session.receive_event().await {
+                match event {
+                    SessionEvent::PublishNamespace(handler) => {
+                        handler
+                            .error(code, "not allowed".to_string())
+                            .await
+                            .unwrap();
+                    }
+                    SessionEvent::SubscribeNameSpace(handler) => {
+                        handler
+                            .error(code, "not allowed".to_string())
+                            .await
+                            .unwrap();
+                    }
+                    SessionEvent::Disconnected() | SessionEvent::ProtocolViolation() => break,
+                    _ => {}
+                }
+            }
+        });
+        Self { url }
+    }
+
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+}
+
+pub fn signed_token(app_id: &str, exp: Option<u64>) -> String {
     let claims = Claims {
         app_id: app_id.to_string(),
         publish: None,

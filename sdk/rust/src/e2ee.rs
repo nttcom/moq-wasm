@@ -49,8 +49,11 @@
 //!
 //! `Lagged` means signals were dropped, so the handler should rotate the
 //! current send key rather than rely on having seen every track.
+//!
+//! A caller that subscribes a track itself, without a `RemoteBroadcast`,
+//! decrypts its objects with a [`TrackDecryption`].
 
-pub use broadcast::{E2eeError, KeyRotationNeeded, NamespaceKeys};
+pub use broadcast::{E2eeError, KeyRotationNeeded, NamespaceKeys, TrackDecryption};
 pub use secure_objects::{CipherSuite, FullTrackName, KeyError, KeyId, TrackBaseKey};
 
 #[cfg(test)]

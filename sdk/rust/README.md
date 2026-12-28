@@ -195,7 +195,7 @@ camera.configure_video("vp8")?;
 # }
 ```
 
-`Lagged` means signals were dropped, so the handler should rotate the current send key rather than rely on having seen every track. On the subscriber, `remote.with_keys(keys)` decrypts `catalogs()`, `follow()` and `event_timeline()`; undecryptable objects are dropped.
+`Lagged` means signals were dropped, so the handler should rotate the current send key rather than rely on having seen every track. On the subscriber, `remote.with_keys(keys)` decrypts `catalogs()`, `follow()` and `event_timeline()`; undecryptable objects are dropped. A caller that subscribes a track itself decrypts its objects with `TrackDecryption::for_track`.
 
 ## A robot
 

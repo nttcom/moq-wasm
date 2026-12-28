@@ -24,7 +24,7 @@ use tracing_subscriber::{Layer, layer::Context, registry::LookupSpan};
 use flush_task::FlushTask;
 use report_batches::ReportBatches;
 use reporter::Reporter;
-pub(crate) use session_scope::SessionScope;
+pub use session_scope::SessionScope;
 use stats_reports::StatsRegistry;
 pub use stats_reports::StatsReport;
 
