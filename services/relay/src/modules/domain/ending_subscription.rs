@@ -1,8 +1,12 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use dashmap::{DashMap, Entry};
+use tokio::sync::watch;
 
-use crate::modules::{directory::track::DownstreamSubscription, domain::session_id::SessionId};
+use crate::modules::{
+    directory::track::DownstreamSubscription,
+    domain::{delivery_control::DeliveryControl, session_id::SessionId},
+};
 
 /// A subscription a Joining FETCH may join: live, or ended and kept until its
 /// PUBLISH_DONE is sent.
@@ -13,19 +17,43 @@ pub(crate) struct JoinableSubscription {
     pub(crate) ended: bool,
 }
 
+/// An ended subscription until its PUBLISH_DONE is sent.
+pub(crate) struct EndingSubscription {
+    joinable: Mutex<JoinableSubscription>,
+    /// Set when a resume was taken and not yet applied as the subscription
+    /// ended: its egress waits for the update to send what it holds.
+    pub(crate) resuming_delivery: Option<watch::Sender<DeliveryControl>>,
+}
+
+impl EndingSubscription {
+    pub(crate) fn new(
+        joinable: JoinableSubscription,
+        resuming_delivery: Option<watch::Sender<DeliveryControl>>,
+    ) -> Self {
+        Self {
+            joinable: Mutex::new(joinable),
+            resuming_delivery,
+        }
+    }
+
+    pub(crate) fn joinable(&self) -> MutexGuard<'_, JoinableSubscription> {
+        self.joinable.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 /// Removes the join state an ended subscription keeps for Joining FETCH. The
 /// egress runner drops it after sending PUBLISH_DONE.
 pub(crate) struct EndingSubscriptionGuard {
-    map: Arc<DashMap<(SessionId, u64), Arc<JoinableSubscription>>>,
+    map: Arc<DashMap<(SessionId, u64), Arc<EndingSubscription>>>,
     key: (SessionId, u64),
-    ending: Arc<JoinableSubscription>,
+    ending: Arc<EndingSubscription>,
 }
 
 impl EndingSubscriptionGuard {
     pub(crate) fn new(
-        map: Arc<DashMap<(SessionId, u64), Arc<JoinableSubscription>>>,
+        map: Arc<DashMap<(SessionId, u64), Arc<EndingSubscription>>>,
         key: (SessionId, u64),
-        ending: Arc<JoinableSubscription>,
+        ending: Arc<EndingSubscription>,
     ) -> Self {
         Self { map, key, ending }
     }

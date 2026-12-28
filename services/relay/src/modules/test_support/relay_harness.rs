@@ -26,7 +26,6 @@ use crate::modules::{
             track_reader::{TrackReadExit, read_track},
         },
     },
-    domain::session_peer::SessionPeer,
     domain::{
         delivery_control::DeliveryControl,
         delivery_stats::{DeliveryCounters, DeliveryStats},
@@ -34,6 +33,7 @@ use crate::modules::{
         publish_done_reason::PublishDoneReason,
         runner_signals::DownstreamRunnerSignals,
         session_id::SessionId,
+        session_peer::SessionPeer,
         track_key::TrackKey,
     },
     session::{
@@ -43,7 +43,7 @@ use crate::modules::{
 };
 
 pub(crate) mod fixtures;
-mod mocks;
+pub(crate) mod mocks;
 
 pub(crate) use self::mocks::downstream_client::{
     DRAFT14_VARINT_LIMIT, FetchSent, MockFetchSender, MockPublisher, MockPublisherObservers, Sent,
@@ -102,6 +102,13 @@ impl EgressRunnerHandle {
         });
     }
 
+    /// As when the relay has taken an update that turns Forward on and has not
+    /// applied it yet, and, with `false`, when it gives the update up.
+    pub(crate) fn set_resuming(&self, resuming: bool) {
+        self.delivery_control_sender
+            .send_modify(|control| control.resuming = resuming);
+    }
+
     pub(crate) fn resume(&self, largest: Option<moqt::object::Location>) {
         self.delivery_control_sender.send_modify(|control| {
             control.apply_update(control.requested(
@@ -141,6 +148,18 @@ impl EgressRunnerHandle {
             sent.is_err(),
             "egress must not open or close a downstream stream: {sent:?}"
         );
+    }
+
+    /// Everything the egress sends before it has nothing left to do. Needs a
+    /// paused clock, which advances only once no task can run.
+    pub(crate) async fn sent_until_idle(&mut self) -> Vec<Sent> {
+        let mut sent = Vec::new();
+        while let Ok(Some(next)) =
+            tokio::time::timeout(Duration::from_millis(1), self.sent.recv()).await
+        {
+            sent.push(next);
+        }
+        sent
     }
 
     pub(crate) fn sent_so_far(&mut self) -> Vec<Sent> {
@@ -282,6 +301,7 @@ impl RelayHarness {
             ingest: TrackIngest {
                 track_key: TrackKey::new(ns("ns"), "track"),
                 cache,
+                publisher_peer: SessionPeer::Client,
                 publisher_mailbox_sender,
                 stop_receiver,
                 stamp,
@@ -553,6 +573,7 @@ impl RelayHarness {
             self.ingest.cache.clone(),
             Downstream {
                 session_id: DOWNSTREAM_SESSION_ID,
+                peer: SessionPeer::Client,
                 publisher: Arc::new(publisher),
                 preemptible_streams: Arc::default(),
                 sending_bytes: Arc::default(),

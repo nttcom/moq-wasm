@@ -8,7 +8,7 @@ use crate::modules::{
     control_plane::{relay_context::RelayContext, session_workers::SessionWorkers},
     data_plane::cache::store::TrackCacheStore,
     directory::InMemoryLocalPubSubDirectory,
-    domain::session_id::SessionId,
+    domain::{session_id::SessionId, session_peer::SessionPeer},
     namespace_registry::NamespaceRegistry,
     session::session_repository::SessionRepository,
     test_support::{mock_session::session_repository, scripted_session::ScriptedPeer},
@@ -48,6 +48,13 @@ impl RunningSessionWorkers {
 
     pub(crate) async fn connect(&self, session_id: SessionId) -> ScriptedPeer {
         let (new_session, peer) = ScriptedPeer::new_session(session_id);
+        self.repo.lock().await.add(new_session);
+        peer
+    }
+
+    pub(crate) async fn connect_relay(&self, session_id: SessionId) -> ScriptedPeer {
+        let (mut new_session, peer) = ScriptedPeer::new_session(session_id);
+        new_session.peer = SessionPeer::Relay;
         self.repo.lock().await.add(new_session);
         peer
     }

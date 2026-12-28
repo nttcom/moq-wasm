@@ -163,7 +163,10 @@ async fn subscribe(
 
 #[cfg(test)]
 mod tests {
-    use std::{sync::LazyLock, time::Duration};
+    use std::{
+        sync::{Arc, LazyLock},
+        time::Duration,
+    };
 
     use bytes::Bytes;
     use mediapack::{
@@ -173,8 +176,9 @@ mod tests {
     };
     use moqt::{
         TrackNamespace, client,
-        publish::{GroupBoundary, OutgoingObject, Retention},
+        publish::{GroupBoundary, OriginalPublisher, OutgoingObject, Retention},
     };
+    use tokio::sync::Notify;
 
     use super::*;
     use crate::{
@@ -241,6 +245,20 @@ mod tests {
         Bytes::from(catalog.to_json())
     }
 
+    async fn ensure_tracks(origin: &OriginalPublisher, tracks: &[&str]) {
+        for track in tracks {
+            origin
+                .ensure_track(
+                    &TRACK_NAMESPACE,
+                    &TrackName::from(*track),
+                    0,
+                    Retention::NewestOnly,
+                )
+                .await
+                .unwrap();
+        }
+    }
+
     async fn next_matching<T>(
         reader: &mut BroadcastReader,
         mut matching: impl FnMut(MediaEvent) -> Option<T>,
@@ -261,18 +279,7 @@ mod tests {
     async fn a_client_subscriber_reads_only_audio_when_video_is_off() {
         // Arrange
         let mut publisher = FakePublisher::spawn("reader-audio-only");
-        for track in [msf::CATALOG_TRACK_NAME, "audio"] {
-            publisher
-                .origin
-                .ensure_track(
-                    &TRACK_NAMESPACE,
-                    &TrackName::from(track),
-                    0,
-                    Retention::NewestOnly,
-                )
-                .await
-                .unwrap();
-        }
+        ensure_tracks(&publisher.origin, &[msf::CATALOG_TRACK_NAME, "audio"]).await;
         publisher
             .origin
             .write(
@@ -327,17 +334,7 @@ mod tests {
         let origin = publisher.origin.clone();
         let keyframe = first_keyframe();
         let video_capture = keyframe.capture_timestamp().unwrap().micros();
-        for track in [msf::CATALOG_TRACK_NAME, "video", "audio"] {
-            origin
-                .ensure_track(
-                    &TRACK_NAMESPACE,
-                    &TrackName::from(track),
-                    0,
-                    Retention::NewestOnly,
-                )
-                .await
-                .unwrap();
-        }
+        ensure_tracks(&origin, &[msf::CATALOG_TRACK_NAME, "video", "audio"]).await;
         let write = |track, group, object: LocObject| {
             origin.write(
                 &TRACK_NAMESPACE,
@@ -416,5 +413,56 @@ mod tests {
         );
         drop(reader);
         relay.close().await;
+    }
+
+    #[tokio::test]
+    async fn asks_for_a_new_group_of_video_only_and_bounds_the_delivery_time() {
+        // Arrange
+        let mut publisher = FakePublisher::spawn_draft18("reader-subscribe-options");
+        let video_requests = Arc::new(Notify::new());
+        let audio_requests = Arc::new(Notify::new());
+        ensure_tracks(
+            &publisher.origin,
+            &[msf::CATALOG_TRACK_NAME, "video", "audio"],
+        )
+        .await;
+        for (track, requested) in [(&*VIDEO, &video_requests), (&*AUDIO, &audio_requests)] {
+            publisher
+                .origin
+                .accept_new_group_requests(&TRACK_NAMESPACE, track, requested.clone())
+                .await
+                .unwrap();
+        }
+        publisher
+            .origin
+            .write(
+                &TRACK_NAMESPACE,
+                &CATALOG,
+                OutgoingObject::plain(GroupBoundary::Next, meeting_catalog()),
+            )
+            .await
+            .unwrap();
+        let session = connect(&publisher.url).await;
+
+        // Act
+        let _reader = BroadcastReader::run(&session, NAMESPACE, TrackChoice::default(), None)
+            .await
+            .unwrap();
+
+        // Assert: the publisher handled both SUBSCRIBEs before it reports them
+        assert_eq!(publisher.next_served().await, msf::CATALOG_TRACK_NAME);
+        for track in ["video", "audio"] {
+            let subscribe = publisher.next_subscribe().await;
+            assert_eq!(subscribe.track_name, track);
+            assert_eq!(subscribe.delivery_timeout_ms, Some(2_000));
+        }
+        tokio::time::timeout(Duration::ZERO, video_requests.notified())
+            .await
+            .expect("the video is asked for a new group");
+        assert!(
+            tokio::time::timeout(Duration::ZERO, audio_requests.notified())
+                .await
+                .is_err()
+        );
     }
 }

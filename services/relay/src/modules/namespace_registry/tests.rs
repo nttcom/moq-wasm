@@ -224,6 +224,7 @@ async fn a_client_that_never_answers_an_announcement_is_told_when_the_namespace_
     // Act: the response times out, and the publisher then withdraws
     let _response_task = PublishNamespaceResponseTask::run(
         registry.clone(),
+        sessions.clone(),
         SUBSCRIBER,
         ns(NAMESPACE),
         announcement_id,
@@ -343,14 +344,17 @@ async fn a_namespace_published_anew_after_a_cancel_is_announced_again() {
 
     // Act: the cancel is queued behind it, then the namespace is published anew
     let cancel = tokio::spawn({
-        let registry = registry.clone();
+        let (registry, sessions) = (registry.clone(), sessions.clone());
         async move {
             registry
-                .publish_namespace_cancelled(SUBSCRIBER, &ns(NAMESPACE))
+                .publish_namespace_cancelled(&sessions, SUBSCRIBER, &ns(NAMESPACE))
                 .await
         }
     });
     let_tasks_run().await;
+    registry
+        .state()
+        .publish(PUBLISHER, SessionPeer::Client, 2, &ns(NAMESPACE));
     registry.enqueue(&sessions, published_to_client()).await;
     delay.add_permits(tokio::sync::Semaphore::MAX_PERMITS - 1);
     cancel.await.unwrap();

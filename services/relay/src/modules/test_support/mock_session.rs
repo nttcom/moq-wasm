@@ -40,7 +40,7 @@ use crate::modules::{
         publisher::{PublishNamespaceResponse, Publisher},
         session_event::SessionEvent,
         session_repository::{NewSession, SessionAdded, SessionRepository},
-        subscriber::Subscriber,
+        subscriber::{Subscriber, UpdateAnswered},
         subscription::{DownstreamSubscription, UpstreamSubscription},
     },
     test_support::{ns, ns_path, relay_harness::fixtures::subscription::make_subscription},
@@ -299,6 +299,8 @@ pub(crate) enum FetchAnswer {
     Never,
     Refuse(RequestErrorCode),
     FetchOk,
+    /// FETCH_OK with this End Location instead of the requested one.
+    FetchOkEnding(moqt::object::Location),
     FetchOkAfter(Arc<tokio::sync::Notify>),
     Respond(Vec<moqt::fetch::Fetch>),
     RespondWithPreference(Vec<moqt::fetch::Fetch>),
@@ -967,13 +969,13 @@ impl Subscriber for MockUpstreamSubscriber {
         &self,
         _subscription: &UpstreamSubscription,
         forward: bool,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<UpdateAnswered> {
         self.recorded.forward_updates.lock().unwrap().push(forward);
         let gate = self.recorded.forward_update_gate.lock().unwrap().clone();
         if let Some(gate) = gate {
             gate.acquire().await?.forget();
         }
-        Ok(())
+        Ok(Box::pin(std::future::ready(Ok(None))))
     }
 
     async fn send_subscribe_namespace(&self, namespace: TrackNamespace) -> anyhow::Result<()> {
@@ -1057,6 +1059,10 @@ impl Subscriber for MockUpstreamSubscriber {
         if let FetchAnswer::FetchOkAfter(answered) = &self.answer_fetch {
             answered.notified().await;
         }
+        let end_location = match self.answer_fetch {
+            FetchAnswer::FetchOkEnding(ending) => ending,
+            _ => end_location,
+        };
         match self.answer_fetch {
             FetchAnswer::Never => std::future::pending().await,
             FetchAnswer::Refuse(code) => Err(moqt::RequestFailure::Rejected {
@@ -1065,6 +1071,7 @@ impl Subscriber for MockUpstreamSubscriber {
                 reason: "refused".to_string(),
             }),
             FetchAnswer::FetchOk
+            | FetchAnswer::FetchOkEnding(_)
             | FetchAnswer::FetchOkAfter(_)
             | FetchAnswer::Respond(_)
             | FetchAnswer::RespondWithPreference(_)
@@ -1415,7 +1422,7 @@ pub(crate) struct MockSubscribeUpdateHandler {
     forward: bool,
     filter: Option<FilterType>,
     draft: UpdateDraft,
-    pub(crate) answers: Mutex<Vec<Option<moqt::object::Location>>>,
+    pub(crate) answers: Arc<Mutex<Vec<Option<moqt::object::Location>>>>,
 }
 
 #[derive(Clone, Copy)]
@@ -1440,7 +1447,7 @@ impl MockSubscribeUpdateHandler {
             forward,
             filter,
             draft,
-            answers: Mutex::new(Vec::new()),
+            answers: Arc::default(),
         }
     }
 

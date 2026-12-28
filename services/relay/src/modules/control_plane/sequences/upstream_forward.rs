@@ -1,10 +1,15 @@
 use std::sync::Arc;
 
+use tokio::sync::watch;
+use tracing::Instrument;
+
 use crate::modules::{
     control_plane::control_message_forwarder::ControlMessageForwarder,
     directory::InMemoryLocalPubSubDirectory,
     domain::{session_id::SessionId, track_key::TrackKey},
-    session::{session_closed::session_left, session_queues::LatestJob},
+    session::{
+        session_closed::session_left, session_queues::LatestJob, subscriber::UpdateAnswered,
+    },
 };
 
 pub(crate) struct UpstreamForward;
@@ -23,23 +28,41 @@ impl UpstreamForward {
         let latest = LatestJob::ForwardState(track_key.clone());
         let track_key = track_key.clone();
         let send = |sender: ControlMessageForwarder| async move {
-            let Some((subscription, forward)) =
+            let Some((subscription, resume)) =
                 table.take_upstream_forward_update(&track_key, publisher_session_id)
             else {
                 return;
             };
+            let forward = resume.is_some();
             match sender
                 .update_forward(publisher_session_id, &subscription, forward)
                 .await
             {
-                Ok(()) => tracing::info!(
-                    publisher_session_id,
-                    track_namespace = %track_key.track_namespace,
-                    track_name = %track_key.track_name,
-                    request_id = subscription.request_id(),
-                    forward,
-                    "upstream Forward State updated"
-                ),
+                Ok(answered) => {
+                    tracing::info!(
+                        publisher_session_id,
+                        track_namespace = %track_key.track_namespace,
+                        track_name = %track_key.track_name,
+                        request_id = subscription.request_id(),
+                        forward,
+                        "upstream Forward State updated"
+                    );
+                    let answer = UpdateAnswer {
+                        publisher_session_id,
+                        track_key,
+                        table,
+                        request_id: subscription.request_id(),
+                        resume,
+                    };
+                    // In a task: what else waits to be sent to the publisher
+                    // does not wait for its answer.
+                    tokio::spawn(
+                        answer
+                            .learn_largest(answered)
+                            .instrument(tracing::Span::current()),
+                    );
+                    return;
+                }
                 Err(error) if session_left(&error) => tracing::debug!(
                     %error,
                     publisher_session_id,
@@ -59,10 +82,49 @@ impl UpstreamForward {
                     "failed to update the upstream Forward State"
                 ),
             }
+            if let Some(resume) = resume {
+                table.resumed(&track_key, publisher_session_id, &resume);
+            }
         };
         forwarder
             .queue(publisher_session_id, Some(latest), send)
             .await;
+    }
+}
+
+/// The publisher's answer to a Forward State update. A relay takes the Largest
+/// Object from it (draft-18 §10.2.11), and only there learns of what was
+/// published while the publisher was paused, which is never sent live.
+struct UpdateAnswer {
+    publisher_session_id: SessionId,
+    track_key: TrackKey,
+    table: Arc<InMemoryLocalPubSubDirectory>,
+    request_id: u64,
+    /// What the SUBSCRIBEs held for a resuming publisher wait on; `None` for
+    /// an update that turns Forward State off.
+    resume: Option<watch::Receiver<()>>,
+}
+
+impl UpdateAnswer {
+    /// Ends within moqt's response timeout.
+    async fn learn_largest(mut self, answered: UpdateAnswered) {
+        let largest = answered.await.unwrap_or_else(|error| {
+            tracing::warn!(
+                %error,
+                publisher_session_id = self.publisher_session_id,
+                track_namespace = %self.track_key.track_namespace,
+                track_name = %self.track_key.track_name,
+                "the publisher did not accept the Forward State update"
+            );
+            None
+        });
+        self.table.forward_update_answered(
+            &self.track_key,
+            self.publisher_session_id,
+            self.request_id,
+            largest,
+            self.resume.take().as_ref(),
+        );
     }
 }
 
@@ -134,10 +196,23 @@ mod tests {
             .is_ok()
     }
 
+    /// Subscribes while the publisher reads its events: the relay holds a
+    /// draft-18 SUBSCRIBE until the publisher has answered the update. Returns
+    /// the Forward State the publisher was asked for.
+    async fn subscribe_while_publisher_resumes(
+        publisher: &Session,
+        subscriber: &Session,
+    ) -> (Subscription, bool) {
+        tokio::join!(
+            subscribe_track(subscriber, SubscribeOption::default()),
+            next_forward_update(publisher),
+        )
+    }
+
     async fn forward_states(publisher: &Session, subscriber: &Session) -> [bool; 3] {
         let published = publish_track(publisher, false).await;
-        let subscription = subscribe_track(subscriber, SubscribeOption::default()).await;
-        let with_subscriber = next_forward_update(publisher).await;
+        let (subscription, with_subscriber) =
+            subscribe_while_publisher_resumes(publisher, subscriber).await;
         within(subscriber.subscriber().unsubscribe(&subscription))
             .await
             .unwrap();
@@ -159,7 +234,6 @@ mod tests {
         let table = Arc::new(InMemoryLocalPubSubDirectory::new());
         let on_demand = ProducerState {
             on_demand: true,
-            forward: false,
             ..active_upstream(SubscriptionInitiator::Publisher)
         };
         table.register_upstream_subscription(
@@ -167,6 +241,8 @@ mod tests {
             PUBLISHER_SESSION,
             producer_with(on_demand),
         );
+        // Nobody wants the track yet, which pauses the publisher.
+        table.take_upstream_forward_update(&track_key(), PUBLISHER_SESSION);
         let _signals = register_downstream(
             &table,
             SUBSCRIBER,
@@ -241,7 +317,10 @@ mod tests {
         let publisher = connect_draft18_client(&relay).await;
         let subscriber = connect_draft18_client(&relay).await;
         publish_track(&publisher, false).await;
-        let _subscription = subscribe_track(&subscriber, SubscribeOption::default()).await;
+        // Its SUBSCRIBE_OK waits for the answer the publisher withholds.
+        let _subscribing = tokio::spawn(async move {
+            subscribe_track(&subscriber, SubscribeOption::default()).await;
+        });
         let _unanswered = loop {
             if let SessionEvent::SubscribeUpdate(handler) = next_event(&publisher).await {
                 break handler;
@@ -293,7 +372,7 @@ mod tests {
         let first_publisher = connect_draft18_client(&relay).await;
         let subscriber = connect_draft18_client(&relay).await;
         publish_track(&first_publisher, false).await;
-        let _subscription = subscribe_track(&subscriber, SubscribeOption::default()).await;
+        let _subscription = subscribe_while_publisher_resumes(&first_publisher, &subscriber).await;
         let second_publisher = connect_draft18_client(&relay).await;
 
         // Act

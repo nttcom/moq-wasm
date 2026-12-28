@@ -15,19 +15,20 @@ use moqt::{namespace::NamespaceInterest, object::Location};
 #[cfg(test)]
 use crate::modules::test_support::{steps::Steps, track_steps::TrackStep};
 use crate::modules::{
-    data_plane::ingress::ingest_task::UpstreamEnd,
+    data_plane::{cache::store::TrackCacheStore, ingress::ingest_task::UpstreamEnd},
     directory::{
         publisher_search::{Attempt, AttemptId, CreationFailure, CreationState, Decision},
         track::{
             Consumer, DownstreamSubscription, Producer, PublishWaitId,
             ReleasedUpstreamSubscription, RemovedDownstreamSubscription,
-            RemovedSessionSubscriptions, SubscriptionInitiator, Track, TrackState,
+            RemovedSessionSubscriptions, ResumeWait, SubscriptionInitiator, Track, TrackState,
+            apply_delivery,
         },
     },
     domain::{
-        delivery_control::DeliveryControl,
+        delivery_control::{DeliveryControl, ResumingDelivery},
         delivery_stats::DeliveryCounters,
-        ending_subscription::{EndingSubscriptionGuard, JoinableSubscription},
+        ending_subscription::{EndingSubscription, EndingSubscriptionGuard, JoinableSubscription},
         publish_done_reason::PublishDoneReason,
         publisher_id::PublisherId,
         runner_signals::DownstreamRunnerSignals,
@@ -161,11 +162,26 @@ pub(crate) struct DownstreamSubscriptionState {
     pub(crate) delivery: DeliveryCounters,
 }
 
+/// A held SUBSCRIBE's demand for a paused track.
+pub(crate) struct ResumeDemand {
+    directory: Arc<InMemoryLocalPubSubDirectory>,
+    entry: TrackEntry,
+    subscriber: SessionPeer,
+}
+
+impl Drop for ResumeDemand {
+    fn drop(&mut self) {
+        if let Some(mut track) = self.directory.track_mut(&self.entry) {
+            track.end_resume_demand(&self.entry.track_key, self.subscriber);
+        }
+    }
+}
+
 pub(crate) struct InMemoryLocalPubSubDirectory {
     pub(crate) upstream_tracks: DashMap<TrackKey, Track>,
     next_track_generation: AtomicU64,
     consumer_tracks: DashMap<(SessionId, u64), TrackKey>,
-    ending_subscriptions: Arc<DashMap<(SessionId, u64), Arc<JoinableSubscription>>>,
+    ending_subscriptions: Arc<DashMap<(SessionId, u64), Arc<EndingSubscription>>>,
     rendezvous_waiters: DashMap<(SessionId, u64), RendezvousWaiterEntry>,
     draining_since_ms: OnceLock<u64>,
     lost_tracks: OnceLock<mpsc::UnboundedSender<LostTrack>>,
@@ -527,10 +543,10 @@ impl InMemoryLocalPubSubDirectory {
         requester: SessionPeer,
     ) -> bool {
         self.upstream_tracks.get(track_key).is_some_and(|track| {
-            track.producers.values().any(|producer| {
-                (requester == SessionPeer::Client || producer.state.peer == SessionPeer::Client)
-                    && !producer.upstream_ended()
-            })
+            track
+                .producers
+                .values()
+                .any(|producer| producer.state.peer.serves(requester) && !producer.upstream_ended())
         })
     }
 
@@ -841,7 +857,7 @@ impl InMemoryLocalPubSubDirectory {
             _ => self
                 .ending_subscriptions
                 .get(&(downstream_session_id, downstream_subscribe_id))
-                .map(|ending| ending.value().as_ref().clone()),
+                .map(|ending| ending.joinable().clone()),
         }
     }
 
@@ -851,11 +867,14 @@ impl InMemoryLocalPubSubDirectory {
     }
 
     fn end_consumer(&self, key: (SessionId, u64), consumer: Consumer, reason: PublishDoneReason) {
-        let ending = Arc::new(JoinableSubscription {
-            subscription: consumer.subscription.clone(),
-            forward: consumer.delivery_control().forward,
-            ended: true,
-        });
+        let ending = Arc::new(EndingSubscription::new(
+            JoinableSubscription {
+                subscription: consumer.subscription.clone(),
+                forward: consumer.delivery_control().forward,
+                ended: true,
+            },
+            consumer.resuming_delivery(),
+        ));
         // In this order a Joining FETCH finds the subscription in one of them.
         self.ending_subscriptions.insert(key, ending.clone());
         self.consumer_tracks.remove(&key);
@@ -928,10 +947,80 @@ impl InMemoryLocalPubSubDirectory {
         &self,
         track_key: &TrackKey,
         publisher_session_id: SessionId,
-    ) -> Option<(UpstreamSubscription, bool)> {
+    ) -> Option<(UpstreamSubscription, Option<watch::Receiver<()>>)> {
         self.upstream_tracks
             .get_mut(track_key)?
             .take_upstream_forward_update(publisher_session_id)
+    }
+
+    /// Asks the paused publishers of the track to send it again for a
+    /// SUBSCRIBE of `subscriber`, and returns the waits for their Largest
+    /// Objects; `None` when there is nothing to wait for. The demand lasts
+    /// while the returned guard does.
+    pub(crate) fn demand_resume(
+        self: &Arc<Self>,
+        track_key: &TrackKey,
+        subscriber: SessionPeer,
+    ) -> Option<(ResumeDemand, Vec<ResumeWait>)> {
+        let mut track = self.upstream_tracks.get_mut(track_key)?;
+        let resumes = track.demand_resume(track_key, subscriber);
+        if resumes.is_empty() {
+            return None;
+        }
+        let demand = ResumeDemand {
+            directory: self.clone(),
+            entry: Self::entry_of(track_key, &track),
+            subscriber,
+        };
+        Some((demand, resumes))
+    }
+
+    /// Forgets what the departed publishers of the track left in its cache,
+    /// unless another one has joined meanwhile: the entry stays locked while
+    /// it is forgotten.
+    pub(crate) fn publisher_left(&self, cache_store: &TrackCacheStore, track_key: &TrackKey) {
+        match self.upstream_tracks.entry(track_key.clone()) {
+            Entry::Occupied(track) if !track.get().producers.is_empty() => {}
+            _locked => cache_store.publisher_left(track_key),
+        }
+    }
+
+    /// Takes a publisher's answer to a Forward State update: records the
+    /// Largest Object it names, unless its subscription ended meanwhile, and
+    /// ends the waits for `resume`. Both under the track's lock, so a SUBSCRIBE
+    /// that was waiting is answered with that Largest Object.
+    pub(crate) fn forward_update_answered(
+        &self,
+        track_key: &TrackKey,
+        publisher_session_id: SessionId,
+        upstream_request_id: u64,
+        largest: Option<Location>,
+        resume: Option<&watch::Receiver<()>>,
+    ) {
+        let Some(mut track) = self.upstream_tracks.get_mut(track_key) else {
+            return;
+        };
+        if let Some(largest) = largest
+            && let Some(producer) = track.producers.get(&publisher_session_id)
+            && producer.state.subscription.request_id() == upstream_request_id
+        {
+            producer.ingest.note_largest(largest);
+        }
+        if let Some(resume) = resume {
+            track.resumed(publisher_session_id, resume);
+        }
+    }
+
+    /// Ends the waits for `resume` of an update that was not sent.
+    pub(crate) fn resumed(
+        &self,
+        track_key: &TrackKey,
+        publisher_session_id: SessionId,
+        resume: &watch::Receiver<()>,
+    ) {
+        if let Some(mut track) = self.upstream_tracks.get_mut(track_key) {
+            track.resumed(publisher_session_id, resume);
+        }
     }
 
     pub(crate) fn track_takes_publisher(
@@ -1084,6 +1173,29 @@ impl InMemoryLocalPubSubDirectory {
         Some(signals)
     }
 
+    /// The subscription and delivery control an update applies to: of a
+    /// registered subscription, or of an ended one whose egress still waits
+    /// for its resume to be applied.
+    pub(crate) fn updatable_subscription(
+        &self,
+        downstream_session_id: SessionId,
+        downstream_subscribe_id: u64,
+    ) -> Option<(DownstreamSubscription, DeliveryControl)> {
+        let registered =
+            self.with_consumer(downstream_session_id, downstream_subscribe_id, |consumer| {
+                (consumer.subscription.clone(), consumer.delivery_control())
+            });
+        registered.or_else(|| {
+            let ending = self
+                .ending_subscriptions
+                .get(&(downstream_session_id, downstream_subscribe_id))?;
+            let control = *ending.resuming_delivery.as_ref()?.borrow();
+            Some((ending.joinable().subscription.clone(), control))
+        })
+    }
+
+    /// Applies an update to what `updatable_subscription` names; `false` when
+    /// there is none.
     pub(crate) fn update_downstream_delivery(
         &self,
         downstream_session_id: SessionId,
@@ -1092,18 +1204,42 @@ impl InMemoryLocalPubSubDirectory {
         told_largest: Option<Option<Location>>,
     ) -> bool {
         let key = (downstream_session_id, downstream_subscribe_id);
-        let Some(track_key) = self.consumer_tracks.get(&key).map(|entry| entry.clone()) else {
+        if let Some(track_key) = self.consumer_tracks.get(&key).map(|entry| entry.clone())
+            && let Some(mut track) = self.upstream_tracks.get_mut(&track_key)
+            && let Some(consumer) = track.consumers.get_mut(&key)
+        {
+            consumer.update_delivery(requested, told_largest);
+            track.report_upstream_forward(&track_key);
+            return true;
+        }
+        let Some(ending) = self.ending_subscriptions.get(&key) else {
             return false;
         };
-        let Some(mut track) = self.upstream_tracks.get_mut(&track_key) else {
+        let Some(delivery_control_sender) = &ending.resuming_delivery else {
             return false;
         };
-        let Some(consumer) = track.consumers.get_mut(&key) else {
-            return false;
-        };
-        consumer.update_delivery(requested, told_largest);
-        track.report_upstream_forward(&track_key);
+        let mut joinable = ending.joinable();
+        apply_delivery(
+            delivery_control_sender,
+            &mut joinable.subscription,
+            requested,
+            told_largest,
+        );
+        joinable.forward = delivery_control_sender.borrow().forward;
         true
+    }
+
+    /// `None` when there is no such downstream subscription.
+    pub(crate) fn mark_resuming_delivery(
+        &self,
+        downstream_session_id: SessionId,
+        downstream_subscribe_id: u64,
+    ) -> Option<ResumingDelivery> {
+        self.with_consumer(
+            downstream_session_id,
+            downstream_subscribe_id,
+            Consumer::mark_resuming,
+        )
     }
 
     pub(crate) fn remove_downstream_subscription(
@@ -1230,9 +1366,11 @@ mod tests {
     mod rendezvous;
 
     use super::*;
+    use crate::modules::data_plane::cache::track_cache::location;
     use crate::modules::data_plane::ingress::ingest_task::IngestTask;
     use crate::modules::directory::track::ProducerState;
     use crate::modules::session::session_event::SessionEvent;
+    use crate::modules::test_support::directory_fixtures::producer_caching;
     use crate::modules::test_support::directory_fixtures::{
         PREFIX_CLIENT, PUBLISHER_SESSION, UPSTREAM_REQUEST_ID, active_upstream, producer,
         producer_with, register_downstream, table_with_upstream, track_key, upstream_carrying,
@@ -1243,6 +1381,7 @@ mod tests {
     use crate::modules::test_support::mock_session::runner_stopped;
     use crate::modules::test_support::ns;
     use crate::modules::test_support::relay_harness::fixtures::subscription::upstream_subscription;
+    use crate::modules::test_support::relay_harness::fixtures::subscription::upstream_subscription_with;
     use tokio::sync::{
         mpsc,
         oneshot::{self, error::TryRecvError},
@@ -1285,6 +1424,168 @@ mod tests {
         assert!(client_forward);
     }
 
+    fn paused_publisher_of_peer(peer: SessionPeer) -> Arc<InMemoryLocalPubSubDirectory> {
+        let table = Arc::new(InMemoryLocalPubSubDirectory::new());
+        table.register_upstream_subscription(
+            track_key(),
+            PUBLISHER_SESSION,
+            producer_with(ProducerState {
+                peer,
+                on_demand: true,
+                ..active_upstream(SubscriptionInitiator::Publisher)
+            }),
+        );
+        table
+    }
+
+    #[tokio::test]
+    async fn the_answer_to_an_earlier_resume_does_not_end_a_later_one() {
+        // Arrange: the publisher was resumed, paused and resumed again
+        let table = paused_publisher_of_peer(SessionPeer::Client);
+        let take = || table.take_upstream_forward_update(&track_key(), PUBLISHER_SESSION);
+        let (demand, _) = table
+            .demand_resume(&track_key(), SessionPeer::Client)
+            .unwrap();
+        let (_, first) = take().unwrap();
+        drop(demand);
+        take().unwrap();
+        let (_demand, _) = table
+            .demand_resume(&track_key(), SessionPeer::Client)
+            .unwrap();
+        take().unwrap();
+
+        // Act
+        table.resumed(&track_key(), PUBLISHER_SESSION, &first.unwrap());
+
+        // Assert
+        assert!(!table.track_state(&track_key()).unwrap().receives_the_track);
+    }
+
+    #[tokio::test]
+    async fn a_flowing_publisher_split_horizon_hides_does_not_spare_the_wait() {
+        // Arrange: a relay sends the track, and a client publisher is paused
+        let table = paused_publisher_of_peer(SessionPeer::Client);
+        table.take_upstream_forward_update(&track_key(), PUBLISHER_SESSION);
+        table.register_upstream_subscription(
+            track_key(),
+            PUBLISHER_SESSION + 1,
+            producer_with(ProducerState {
+                peer: SessionPeer::Relay,
+                ..active_upstream(SubscriptionInitiator::Subscriber)
+            }),
+        );
+
+        // Act: another relay subscribes, which the first one does not serve
+        let demand = table.demand_resume(&track_key(), SessionPeer::Relay);
+
+        // Assert
+        assert!(demand.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_largest_object_of_an_ended_upstream_subscription_is_not_recorded() {
+        // Arrange
+        let table = InMemoryLocalPubSubDirectory::new();
+        let cache = TrackCacheStore::new().get_or_create(&track_key());
+        table.register_upstream_subscription(
+            track_key(),
+            PUBLISHER_SESSION,
+            producer_caching(
+                active_upstream(SubscriptionInitiator::Publisher),
+                cache.clone(),
+            ),
+        );
+
+        // Act
+        table.forward_update_answered(
+            &track_key(),
+            PUBLISHER_SESSION,
+            UPSTREAM_REQUEST_ID + 2,
+            Some(location(0, 9)),
+            None,
+        );
+
+        // Assert
+        assert_eq!(cache.largest_known(), None);
+    }
+
+    #[tokio::test]
+    async fn a_relay_subscriber_does_not_resume_a_relay_publisher() {
+        // Arrange
+        let table = paused_publisher_of_peer(SessionPeer::Relay);
+
+        // Act
+        let demand = table.demand_resume(&track_key(), SessionPeer::Relay);
+
+        // Assert: split horizon
+        assert!(demand.is_none());
+    }
+
+    #[tokio::test]
+    async fn dropping_the_demand_of_an_ended_track_leaves_its_successor_demanded() {
+        // Arrange: a demand outlives its track, and the next one is demanded too
+        let table = Arc::new(InMemoryLocalPubSubDirectory::new());
+        let paused = || {
+            producer_with(ProducerState {
+                on_demand: true,
+                ..active_upstream(SubscriptionInitiator::Publisher)
+            })
+        };
+        table.register_upstream_subscription(track_key(), PUBLISHER_SESSION, paused());
+        let (old_demand, _) = table
+            .demand_resume(&track_key(), SessionPeer::Client)
+            .unwrap();
+        table.upstream_tracks.remove(&track_key());
+        table.register_upstream_subscription(track_key(), PUBLISHER_SESSION, paused());
+        let (_new_demand, _) = table
+            .demand_resume(&track_key(), SessionPeer::Client)
+            .unwrap();
+
+        // Act
+        drop(old_demand);
+
+        // Assert
+        let update = table.take_upstream_forward_update(&track_key(), PUBLISHER_SESSION);
+        assert!(
+            matches!(update, Some((_, Some(_)))),
+            "the new demand is lost"
+        );
+    }
+
+    #[tokio::test]
+    async fn what_a_publisher_reported_outlives_only_the_publishers_that_left() {
+        // Arrange: a publisher left, and its successor reported a lower
+        // Largest Object before the departure was handled
+        let table = InMemoryLocalPubSubDirectory::new();
+        let cache_store = TrackCacheStore::new();
+        let cache = cache_store.get_or_create(&track_key());
+        cache.note_largest(location(0, 9));
+        table.publisher_left(&cache_store, &track_key());
+        let forgotten = cache.largest_known();
+        table.register_upstream_subscription(
+            track_key(),
+            PUBLISHER_SESSION,
+            producer_caching(
+                ProducerState {
+                    subscription: upstream_subscription_with(0, |subscription| {
+                        subscription.content_exists = moqt::object::ContentExists::True {
+                            location: location(0, 3),
+                        };
+                    }),
+                    ..active_upstream(SubscriptionInitiator::Subscriber)
+                },
+                cache.clone(),
+            ),
+        );
+
+        // Act
+        table.publisher_left(&cache_store, &track_key());
+
+        // Assert
+        assert_eq!(forgotten, None);
+        assert_eq!(cache.largest_known(), Some(location(0, 3)));
+    }
+
     #[tokio::test]
     async fn a_forward_state_the_track_no_longer_belongs_in_is_reported_to_its_publisher() {
         // Arrange: a track published on demand that nobody takes
@@ -1316,7 +1617,7 @@ mod tests {
         assert!(
             matches!(reported, Ok(SessionEvent::UpstreamForwardChanged(reported)) if reported == track_key())
         );
-        assert!(matches!(update, Some((_, true))));
+        assert!(matches!(update, Some((_, Some(_)))));
         assert!(repeated.is_none());
     }
 
@@ -1443,6 +1744,39 @@ mod tests {
         // Assert
         assert!(registered);
         assert!(!signals.delivery_control_receiver.borrow().forward);
+    }
+
+    #[tokio::test]
+    async fn an_update_waiting_for_a_resume_reaches_the_subscription_that_ended_meanwhile() {
+        // Arrange: a paused subscription with a resume taken, then ended
+        let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
+        let _signals = register_downstream(
+            &table,
+            2,
+            100,
+            SessionPeer::Client,
+            downstream_subscription(track_key, None),
+            delivery_control(false),
+        )
+        .unwrap();
+        let _resuming = table.mark_resuming_delivery(2, 100).unwrap();
+        table.end_downstream_subscription(
+            2,
+            100,
+            Some(PublishDoneReason::publisher_session_closed()),
+        );
+        let (_, control) = table.updatable_subscription(2, 100).unwrap();
+        let requested = control.requested(128, true, None, Some(location(4, 2)));
+
+        // Act
+        let applied =
+            table.update_downstream_delivery(2, 100, requested, Some(Some(location(4, 2))));
+
+        // Assert: a Joining FETCH finds what the update changed
+        assert!(applied);
+        let joinable = table.joinable_subscription(2, 100).unwrap();
+        assert!(joinable.ended && joinable.forward);
+        assert_eq!(joinable.subscription.joining_location, Some(location(4, 2)));
     }
 
     #[tokio::test]

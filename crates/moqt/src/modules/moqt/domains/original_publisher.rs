@@ -28,7 +28,10 @@ use crate::{
         Location, Object, ObjectStatus, VariantType,
     },
     publish::PublishOption,
-    subscribe::{SubscribeHandler, SubscribeUpdateHandler, TrackStatusHandler, UnsubscribeHandler},
+    subscribe::{
+        SubscribeHandler, SubscribeUpdateHandler, TrackStatusHandler, UnsubscribeHandler,
+        UpdateAnswer,
+    },
 };
 
 mod cache_expiry_task;
@@ -914,14 +917,31 @@ impl OriginalPublisher {
         let Some(track) = state.tracks.get_mut(&key) else {
             return;
         };
+        let mut turns_forward_on = false;
         if let Some(OutletState::Serving(serving)) =
             track.outlet_mut(request).map(|outlet| &mut outlet.state)
         {
+            turns_forward_on = handler.forward() && !serving.forward;
             serving.forward = handler.forward();
         }
         track.outlets_changed();
         if let Some(new_group_request) = handler.new_group_request() {
             track.request_new_group(new_group_request);
+        }
+        // draft-18 §10.2.11: REQUEST_OK carries the Largest Object.
+        let largest = track.numbering.largest();
+        let answer = handler.ok(largest);
+        // draft-18 §5.1: the one told as Forward State turns on is the
+        // Joining Location.
+        if turns_forward_on
+            && answer == (UpdateAnswer::Accepted { largest_told: true })
+            && largest.is_some()
+            && let Some(JoinPoint::Largest(joined)) = state
+                .subscriptions
+                .get_mut(&request)
+                .and_then(|subscription| subscription.join_point.as_mut())
+        {
+            *joined = largest;
         }
     }
 
@@ -1655,6 +1675,59 @@ mod tests {
         })
         .await;
         updated.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_forward_update_is_answered_with_the_largest_object_to_join_from() {
+        // Arrange: two more objects are published while the subscription is
+        // paused
+        let peers = origin_with_track("origin-update-largest", RETENTION, Version::Draft18).await;
+        write_objects(&peers, GroupBoundary::Next, 2).await;
+        let subscription = subscribe(&peers, FilterType::LargestObject).await;
+        update_forward(&peers, &subscription, false).await;
+        write_objects(&peers, GroupBoundary::Within, 2).await;
+        let subscriber = peers.server.subscriber();
+
+        // Act
+        let answered = within(subscriber.send_forward_update(&subscription, true))
+            .await
+            .unwrap();
+        let (told, _) = within(async {
+            tokio::join!(answered, async {
+                let event = next_event(&peers.client).await;
+                peers.origin.handle(event).await
+            })
+        })
+        .await;
+        let (_, fetched) = joining_fetch(&peers, &subscription, 0).await.unwrap();
+
+        // Assert: draft-18 §10.2.11, §5.1
+        assert_eq!(told.unwrap(), Some(location(FIRST_GROUP_ID, 3)));
+        assert_eq!(ids(&fetched), [0, 1, 2, 3].map(|id| (FIRST_GROUP_ID, id)));
+    }
+
+    #[tokio::test]
+    async fn the_joining_location_stays_unless_an_update_resumes_and_tells_the_largest_object() {
+        for (name, version, paused) in [
+            ("origin-update-kept-forwarding", Version::Draft18, false),
+            ("origin-update-kept-untold", Version::Draft14, true),
+        ] {
+            // Arrange: two more objects are published after the SUBSCRIBE
+            let peers = origin_with_track(name, RETENTION, version).await;
+            write_objects(&peers, GroupBoundary::Next, 2).await;
+            let subscription = subscribe(&peers, FilterType::LargestObject).await;
+            if paused {
+                update_forward(&peers, &subscription, false).await;
+            }
+            write_objects(&peers, GroupBoundary::Within, 2).await;
+
+            // Act
+            update_forward(&peers, &subscription, true).await;
+            let (_, fetched) = joining_fetch(&peers, &subscription, 0).await.unwrap();
+
+            // Assert: draft-18 §5.1, the SUBSCRIBE_OK's Largest Object stays
+            assert_eq!(ids(&fetched), [0, 1].map(|id| (FIRST_GROUP_ID, id)));
+        }
     }
 
     #[tokio::test]

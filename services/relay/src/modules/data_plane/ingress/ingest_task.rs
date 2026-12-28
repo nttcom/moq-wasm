@@ -16,7 +16,10 @@ use crate::modules::{
         },
         ingress::track_reader::{TrackReadExit, read_track},
     },
-    domain::{publish_done_reason::PublishDoneReason, session_id::SessionId, track_key::TrackKey},
+    domain::{
+        publish_done_reason::PublishDoneReason, session_id::SessionId, session_peer::SessionPeer,
+        track_key::TrackKey,
+    },
     session::{
         session_event::SessionEvent, subscriber::Subscriber, subscription::UpstreamSubscription,
     },
@@ -26,6 +29,7 @@ use crate::modules::{
 pub(crate) struct TrackIngest {
     pub(crate) track_key: TrackKey,
     pub(crate) cache: Arc<TrackCache>,
+    pub(crate) publisher_peer: SessionPeer,
     pub(crate) publisher_mailbox_sender: mpsc::UnboundedSender<SessionEvent>,
     pub(crate) stop_receiver: watch::Receiver<bool>,
     pub(crate) stamp: CacheStamp,
@@ -36,6 +40,7 @@ pub(crate) struct IngestStart {
     pub(crate) track_key: TrackKey,
     pub(crate) subscriber_session_id: SessionId,
     pub(crate) publisher_session_id: SessionId,
+    pub(crate) publisher_peer: SessionPeer,
     pub(crate) subscriber: Box<dyn Subscriber>,
     pub(crate) subscription: UpstreamSubscription,
     pub(crate) cache: Arc<TrackCache>,
@@ -54,6 +59,9 @@ pub(crate) struct UpstreamEnd {
 }
 
 pub(crate) struct IngestTask {
+    /// Kept while the producer lives, so the store does not drop what the
+    /// publisher reported.
+    cache: Arc<TrackCache>,
     publisher_mailbox_sender: mpsc::UnboundedSender<SessionEvent>,
     end_sender: Option<oneshot::Sender<UpstreamEnd>>,
     _stop_sender: watch::Sender<bool>,
@@ -62,6 +70,7 @@ pub(crate) struct IngestTask {
 
 impl IngestTask {
     pub(crate) fn run(start: IngestStart, request_span: &Span) -> Self {
+        let cache = start.cache.clone();
         let (stop_sender, stop_receiver) = watch::channel(false);
         let (end_sender, end_receiver) = oneshot::channel();
         let span = tracing::info_span!(
@@ -79,11 +88,17 @@ impl IngestTask {
         let join_handle =
             tokio::spawn(Self::ingest(start, stop_receiver, end_receiver).instrument(span));
         Self {
+            cache,
             publisher_mailbox_sender,
             end_sender: Some(end_sender),
             _stop_sender: stop_sender,
             _join_handle: join_handle,
         }
+    }
+
+    /// Records a Largest Object the publisher of this subscription reported.
+    pub(crate) fn note_largest(&self, largest: moqt::object::Location) {
+        self.cache.note_largest(largest);
     }
 
     pub(crate) fn end_upstream(&mut self, end: UpstreamEnd) -> Result<(), UpstreamEnd> {
@@ -110,6 +125,7 @@ impl IngestTask {
             track_key,
             subscriber_session_id,
             publisher_session_id,
+            publisher_peer,
             mut subscriber,
             subscription,
             cache,
@@ -173,6 +189,7 @@ impl IngestTask {
         let ingest = TrackIngest {
             track_key: track_key.clone(),
             cache: cache.clone(),
+            publisher_peer,
             publisher_mailbox_sender: publisher_mailbox_sender.clone(),
             stop_receiver,
             stamp,
@@ -229,11 +246,20 @@ impl IngestTask {
         Self::idle_notifying(mpsc::unbounded_channel().0)
     }
 
+    /// An idle ingest of `cache`, as a producer of that track holds.
+    pub(crate) fn idle_caching(cache: Arc<TrackCache>) -> Self {
+        Self {
+            cache,
+            ..Self::idle()
+        }
+    }
+
     pub(crate) fn idle_notifying(
         publisher_mailbox_sender: mpsc::UnboundedSender<SessionEvent>,
     ) -> Self {
         let (stop_sender, _stop_receiver) = watch::channel(false);
         Self {
+            cache: Arc::new(TrackCache::new()),
             publisher_mailbox_sender,
             end_sender: Some(oneshot::channel().0),
             _stop_sender: stop_sender,
@@ -307,6 +333,7 @@ mod tests {
                 track_key: TrackKey::new(ns("ns"), "track"),
                 subscriber_session_id: 3,
                 publisher_session_id,
+                publisher_peer: SessionPeer::Client,
                 subscriber: session.as_subscriber(),
                 subscription: upstream_subscription(publisher_session_id),
                 cache: cache.clone(),
@@ -333,6 +360,7 @@ mod tests {
             track_key: TrackKey::new(ns("ns"), "track"),
             subscriber_session_id: 3,
             publisher_session_id: FIRST_PUBLISHER,
+            publisher_peer: SessionPeer::Client,
             subscriber: MockUpstreamSession::new(recorded).as_subscriber(),
             subscription: upstream_subscription(FIRST_PUBLISHER),
             cache: Arc::new(TrackCache::new()),

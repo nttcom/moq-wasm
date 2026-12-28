@@ -1,7 +1,7 @@
 use std::{
     collections::BTreeMap,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
@@ -42,12 +42,16 @@ use crate::modules::{
         moqt_session_event::MoqtSessionEvent,
         publisher::{PublishNamespaceResponse, Publisher},
         session_repository::NewSession,
-        subscriber::Subscriber,
+        subscriber::{Subscriber, UpdateAnswered},
         subscription::{DownstreamSubscription, UpstreamSubscription},
     },
     test_support::{
         mock_session::{MockSubscribeUpdateHandler, UpdateDraft},
         ns, ns_path,
+        relay_harness::{
+            UpstreamTrack,
+            mocks::downstream_client::{self as data, MockPublisher, SentPublishDone},
+        },
     },
 };
 
@@ -150,15 +154,27 @@ pub(crate) enum PublishAnswer {
 }
 
 struct PeerState {
+    told: Mutex<Vec<Option<moqt::object::Location>>>,
     sent: Mutex<Vec<Sent>>,
+    publish_done_statuses: Mutex<Vec<(PublishDoneCode, u64)>>,
     pending_subscribes: Mutex<BTreeMap<u64, oneshot::Sender<SubscribeAnswer>>>,
     pending_publishes: Mutex<BTreeMap<u64, oneshot::Sender<PublishAnswer>>>,
     forward_updates: Mutex<Vec<(u64, bool)>>,
+    holds_update_answers: AtomicBool,
+    stalls_update_writes: AtomicBool,
+    fails_update_writes: AtomicBool,
+    held_update_answers: Mutex<Vec<oneshot::Sender<Option<moqt::object::Location>>>>,
     /// The relay's requests take the odd Request IDs and the peer's the even
     /// ones, as a server's and a client's do.
     next_relay_request_id: AtomicU64,
     namespace_subscriptions: Mutex<Vec<(TrackNamespace, NamespaceInterest, u64)>>,
     takes_subscriptions: AtomicBool,
+    receiver_of_objects: OnceLock<(
+        MockPublisher,
+        mpsc::UnboundedReceiver<moqt::object::StreamPriority>,
+        mpsc::UnboundedReceiver<SentPublishDone>,
+    )>,
+    data_receiver: Mutex<Option<Box<dyn DataReceiver>>>,
 }
 
 impl PeerState {
@@ -213,13 +229,21 @@ impl ScriptedPeer {
     pub(crate) fn new_session(session_id: SessionId) -> (NewSession, Self) {
         let (event_sender, event_receiver) = mpsc::unbounded_channel();
         let state = Arc::new(PeerState {
+            told: Mutex::default(),
             sent: Mutex::default(),
+            publish_done_statuses: Mutex::default(),
             pending_subscribes: Mutex::default(),
             pending_publishes: Mutex::default(),
             forward_updates: Mutex::default(),
+            holds_update_answers: AtomicBool::new(false),
+            stalls_update_writes: AtomicBool::new(false),
+            fails_update_writes: AtomicBool::new(false),
+            held_update_answers: Mutex::default(),
             next_relay_request_id: AtomicU64::new(1),
             namespace_subscriptions: Mutex::default(),
             takes_subscriptions: AtomicBool::new(true),
+            receiver_of_objects: OnceLock::new(),
+            data_receiver: Mutex::default(),
         });
         let new_session = NewSession {
             session_id,
@@ -237,6 +261,28 @@ impl ScriptedPeer {
             next_request_id: Arc::default(),
         };
         (new_session, peer)
+    }
+
+    /// Makes the peer take the objects the relay sends it on a subscription.
+    /// Without it an object sent to the peer panics.
+    pub(crate) fn receive_objects(&self) -> mpsc::UnboundedReceiver<data::Sent> {
+        let (publisher, observers) = MockPublisher::channel();
+        assert!(
+            self.state
+                .receiver_of_objects
+                .set((publisher, observers.priorities, observers.publish_done))
+                .is_ok(),
+            "receive_objects is called once"
+        );
+        observers.sent
+    }
+
+    /// The data the peer sends on the next subscription the relay ingests from
+    /// it. Without it the peer sends none.
+    pub(crate) fn feed_next_subscription(&self) -> UpstreamTrack {
+        let (track, receiver) = UpstreamTrack::channel();
+        *self.state.data_receiver.lock().unwrap() = Some(receiver);
+        track
     }
 
     pub(crate) fn sent(&self) -> Vec<Sent> {
@@ -269,6 +315,57 @@ impl ScriptedPeer {
         if let Some(answer_sender) = pending.remove(&request_id) {
             let _ = answer_sender.send(answer);
         }
+    }
+
+    /// Leaves every later Forward State update unanswered until
+    /// `answer_updates`.
+    pub(crate) fn hold_update_answers(&self) {
+        self.state
+            .holds_update_answers
+            .store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn stall_update_writes(&self) {
+        self.state
+            .stalls_update_writes
+            .store(true, Ordering::Relaxed);
+    }
+
+    /// Fails every later write of a Forward State update.
+    pub(crate) fn fail_update_writes(&self) {
+        self.state
+            .fails_update_writes
+            .store(true, Ordering::Relaxed);
+    }
+
+    /// Answers the held updates with an error.
+    pub(crate) fn refuse_updates(&self) {
+        self.state.held_update_answers.lock().unwrap().clear();
+    }
+
+    /// Answers the held updates with `largest` as LARGEST_OBJECT.
+    pub(crate) fn answer_updates(&self, largest: moqt::object::Location) {
+        self.answer_updates_with(Some(largest));
+    }
+
+    /// Answers the held updates, with LARGEST_OBJECT when `largest` is set.
+    pub(crate) fn answer_updates_with(&self, largest: Option<moqt::object::Location>) {
+        for answer_sender in self.state.held_update_answers.lock().unwrap().drain(..) {
+            let _ = answer_sender.send(largest);
+        }
+    }
+
+    /// Answers only the oldest held update.
+    pub(crate) fn answer_first_update(&self, largest: Option<moqt::object::Location>) {
+        let mut held = self.state.held_update_answers.lock().unwrap();
+        if !held.is_empty() {
+            let _ = held.remove(0).send(largest);
+        }
+    }
+
+    /// The Largest Object of each SUBSCRIBE_OK the peer got.
+    pub(crate) fn told(&self) -> Vec<Option<moqt::object::Location>> {
+        self.state.told.lock().unwrap().clone()
     }
 
     /// With `false`, the peer understands no track's properties and a
@@ -379,20 +476,36 @@ impl ScriptedPeer {
     }
 
     pub(crate) fn publish(&self, track_key: &TrackKey) -> u64 {
-        self.publish_with_forward(track_key, true)
+        self.publish_with_forward(track_key, true, ContentExists::False)
     }
 
     pub(crate) fn publish_on_demand(&self, track_key: &TrackKey) -> u64 {
-        self.publish_with_forward(track_key, false)
+        self.publish_with_forward(track_key, false, ContentExists::False)
     }
 
-    fn publish_with_forward(&self, track_key: &TrackKey, forward: bool) -> u64 {
+    /// An on-demand PUBLISH naming `largest` as LARGEST_OBJECT.
+    pub(crate) fn publish_on_demand_holding(
+        &self,
+        track_key: &TrackKey,
+        largest: moqt::object::Location,
+    ) -> u64 {
+        let content_exists = ContentExists::True { location: largest };
+        self.publish_with_forward(track_key, false, content_exists)
+    }
+
+    fn publish_with_forward(
+        &self,
+        track_key: &TrackKey,
+        forward: bool,
+        content_exists: ContentExists,
+    ) -> u64 {
         let request_id = self.request_id();
         self.send(MoqtSessionEvent::Publish(Box::new(ScriptedPublish {
             state: self.state.clone(),
             request_id,
             track_key: track_key.clone(),
             forward,
+            content_exists,
         })));
         request_id
     }
@@ -413,7 +526,7 @@ impl ScriptedPeer {
     }
 
     pub(crate) fn subscribe(&self, track_key: &TrackKey) -> u64 {
-        self.send_subscribe(track_key, None)
+        self.send_subscribe(track_key, true, None)
     }
 
     pub(crate) fn subscribe_awaiting(
@@ -421,12 +534,22 @@ impl ScriptedPeer {
         track_key: &TrackKey,
         rendezvous_timeout: std::time::Duration,
     ) -> u64 {
-        self.send_subscribe(track_key, Some(rendezvous_timeout))
+        self.send_subscribe(track_key, true, Some(rendezvous_timeout))
+    }
+
+    /// A SUBSCRIBE in Forward State 0.
+    pub(crate) fn subscribe_paused_awaiting(
+        &self,
+        track_key: &TrackKey,
+        rendezvous_timeout: std::time::Duration,
+    ) -> u64 {
+        self.send_subscribe(track_key, false, Some(rendezvous_timeout))
     }
 
     fn send_subscribe(
         &self,
         track_key: &TrackKey,
+        forward: bool,
         rendezvous_timeout: Option<std::time::Duration>,
     ) -> u64 {
         let request_id = self.request_id();
@@ -434,6 +557,7 @@ impl ScriptedPeer {
             state: self.state.clone(),
             request_id,
             track_key: track_key.clone(),
+            forward,
             rendezvous_timeout,
         })));
         request_id
@@ -457,15 +581,32 @@ impl ScriptedPeer {
         self.send(MoqtSessionEvent::Unsubscribe { request_id });
     }
 
-    pub(crate) fn update_forward(&self, subscription_request_id: u64, forward: bool) {
-        self.send(MoqtSessionEvent::SubscribeUpdate(Box::new(
-            MockSubscribeUpdateHandler::new(
-                UpdateDraft::Draft18,
-                subscription_request_id,
-                forward,
-                None,
-            ),
-        )));
+    /// The status code and Stream Count of each PUBLISH_DONE the peer got.
+    pub(crate) fn publish_done_statuses(&self) -> Vec<(PublishDoneCode, u64)> {
+        self.state.publish_done_statuses.lock().unwrap().clone()
+    }
+
+    /// Returns the Largest Objects the update is answered with.
+    pub(crate) fn update_forward(
+        &self,
+        subscription_request_id: u64,
+        forward: bool,
+    ) -> Arc<Mutex<Vec<Option<moqt::object::Location>>>> {
+        self.update(MockSubscribeUpdateHandler::new(
+            UpdateDraft::Draft18,
+            subscription_request_id,
+            forward,
+            None,
+        ))
+    }
+
+    pub(crate) fn update(
+        &self,
+        handler: MockSubscribeUpdateHandler,
+    ) -> Arc<Mutex<Vec<Option<moqt::object::Location>>>> {
+        let answers = handler.answers.clone();
+        self.send(MoqtSessionEvent::SubscribeUpdate(Box::new(handler)));
+        answers
     }
 
     pub(crate) fn disconnect(&self) {
@@ -607,10 +748,14 @@ impl Publisher for Arc<PeerState> {
     async fn send_publish_done(
         &self,
         subscription: &DownstreamSubscription,
-        _status_code: PublishDoneCode,
-        _stream_count: u64,
+        status_code: PublishDoneCode,
+        stream_count: u64,
         _error_reason: String,
     ) -> anyhow::Result<()> {
+        self.publish_done_statuses
+            .lock()
+            .unwrap()
+            .push((status_code, stream_count));
         self.log(Sent::PublishDone {
             request_id: subscription.request_id(),
         });
@@ -623,16 +768,18 @@ impl Publisher for Arc<PeerState> {
 
     fn new_stream_factory(
         &self,
-        _downstream_subscription: &DownstreamSubscription,
+        downstream_subscription: &DownstreamSubscription,
     ) -> Box<dyn StreamSenderFactory> {
-        unimplemented!("a scripted peer publishes no object")
+        let (publisher, ..) = self.receiver_of_objects.get().expect("receive_objects");
+        publisher.new_stream_factory(downstream_subscription)
     }
 
     fn new_datagram(
         &self,
-        _downstream_subscription: &DownstreamSubscription,
+        downstream_subscription: &DownstreamSubscription,
     ) -> Box<dyn DatagramSender> {
-        unimplemented!("a scripted peer publishes no object")
+        let (publisher, ..) = self.receiver_of_objects.get().expect("receive_objects");
+        publisher.new_datagram(downstream_subscription)
     }
 
     async fn new_fetch_sender(&self, _request_id: u64) -> anyhow::Result<Box<dyn FetchSender>> {
@@ -711,12 +858,23 @@ impl Subscriber for Arc<PeerState> {
         &self,
         subscription: &UpstreamSubscription,
         forward: bool,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<UpdateAnswered> {
         self.forward_updates
             .lock()
             .unwrap()
             .push((subscription.request_id(), forward));
-        Ok(())
+        if self.fails_update_writes.load(Ordering::Relaxed) {
+            anyhow::bail!("the update cannot be written");
+        }
+        if self.stalls_update_writes.load(Ordering::Relaxed) {
+            std::future::pending::<()>().await;
+        }
+        if !self.holds_update_answers.load(Ordering::Relaxed) {
+            return Ok(Box::pin(std::future::ready(Ok(None))));
+        }
+        let (answer_sender, answer) = oneshot::channel();
+        self.held_update_answers.lock().unwrap().push(answer_sender);
+        Ok(Box::pin(async { Ok(answer.await?) }))
     }
 
     async fn send_subscribe_namespace(&self, _namespace: TrackNamespace) -> anyhow::Result<()> {
@@ -734,7 +892,8 @@ impl Subscriber for Arc<PeerState> {
         &mut self,
         _subscription: &UpstreamSubscription,
     ) -> anyhow::Result<Box<dyn DataReceiver>> {
-        Ok(Box::new(NoData))
+        let fed = self.data_receiver.lock().unwrap().take();
+        Ok(fed.unwrap_or_else(|| Box::new(NoData)))
     }
 
     async fn send_fetch(
@@ -869,6 +1028,7 @@ struct ScriptedPublish {
     request_id: u64,
     track_key: TrackKey,
     forward: bool,
+    content_exists: ContentExists,
 }
 
 #[async_trait::async_trait]
@@ -894,7 +1054,7 @@ impl PublishHandler for ScriptedPublish {
     }
 
     fn _content_exists(&self) -> ContentExists {
-        ContentExists::False
+        self.content_exists
     }
 
     fn _forward(&self) -> bool {
@@ -908,7 +1068,7 @@ impl PublishHandler for ScriptedPublish {
             track_name: self.track_key.track_name.clone(),
             track_alias: self.request_id,
             group_order: GroupOrder::Ascending,
-            content_exists: ContentExists::False,
+            content_exists: self.content_exists,
             subscriber_priority: 0,
             forward: true,
             filter_type: FilterType::LargestObject,
@@ -945,6 +1105,7 @@ struct ScriptedSubscribe {
     state: Arc<PeerState>,
     request_id: u64,
     track_key: TrackKey,
+    forward: bool,
     rendezvous_timeout: Option<std::time::Duration>,
 }
 
@@ -975,7 +1136,7 @@ impl SubscribeHandler for ScriptedSubscribe {
     }
 
     fn forward(&self) -> bool {
-        true
+        self.forward
     }
 
     fn _filter_type(&self) -> FilterType {
@@ -1008,9 +1169,14 @@ impl SubscribeHandler for ScriptedSubscribe {
         &self,
         _track_alias: u64,
         _expires: u64,
-        _content_exists: ContentExists,
+        content_exists: ContentExists,
         _track_properties: TrackProperties,
     ) -> anyhow::Result<()> {
+        self.state
+            .told
+            .lock()
+            .unwrap()
+            .push(content_exists.largest());
         anyhow::ensure!(
             self.state.takes_subscriptions.load(Ordering::Relaxed),
             "the peer takes no subscription"

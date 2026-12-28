@@ -1,4 +1,4 @@
-use super::subscribe::existing_track_largest;
+use super::subscribe::largest_known;
 use crate::modules::{
     control_plane::{
         control_message_forwarder::ControlMessageForwarder, relay_context::RelayContext,
@@ -29,11 +29,7 @@ impl NewGroupRequest {
             forwarder,
             ..
         } = ctx;
-        let Some(track) = table.track_state(track_key) else {
-            return;
-        };
-        let largest_group = existing_track_largest(cache_store, track_key, &track)
-            .map(|location| location.group_id);
+        let largest_group = largest_known(cache_store, track_key).map(|location| location.group_id);
         let subscriptions =
             table.admit_new_group_request(track_key, new_group_request, largest_group);
         if subscriptions.is_empty() {

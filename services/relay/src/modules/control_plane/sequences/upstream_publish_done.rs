@@ -49,7 +49,7 @@ impl UpstreamPublishDone {
             return;
         };
         if !super::has_track_publisher(ctx, &track_key) {
-            cache_store.publisher_left(&track_key);
+            table.publisher_left(cache_store, &track_key);
         }
         namespace_routes.withdraw_track(&track_key, table).await;
     }

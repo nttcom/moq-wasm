@@ -18,7 +18,8 @@
 // Request ID), here by (publisher, slot). Client subscribers hold at most one
 // SUBSCRIBE_NAMESPACE of namespaces, update its prefix,
 // UNSUBSCRIBE_NAMESPACE, refuse a forwarded PUBLISH_NAMESPACE or cancel one
-// accepted. Each session handles its requests one at a time,
+// accepted. A draft-14 subscriber is sent PUBLISH_NAMESPACE even without a
+// subscription (`sendWithoutSubscription`). Each session handles its requests one at a time,
 // and the sessions run concurrently. Each action is one step between two
 // awaits: a directory operation, which also queues the announcements and
 // withdrawals it causes, or the decision, record and send of the one at the
@@ -45,9 +46,9 @@
 // The test stops the relay's sequences at each reconcile, its delivery tasks
 // before each announcement or withdrawal (`NamespaceStep::Deliver`) and each
 // withdrawal before it reads its subscribers (`NamespaceStep::Withdraw`). moqt's
-// client cannot update a prefix, and the model-based test's subscribers do not
-// refuse or cancel, so `traceStep` leaves updates, refusals and cancellations
-// out.
+// client cannot update a prefix, and draft-18 has no way to refuse or cancel a
+// NAMESPACE, so `traceStep` leaves updates, refusals, cancellations and the
+// draft-14 PUBLISH_NAMESPACE sent without a subscription out.
 module namespace_announcements {
   const PUBLISHERS: Set[str]
   const SUBSCRIBERS: Set[str]
@@ -118,9 +119,14 @@ module namespace_announcements {
     subs: Set[Subscription],
     // `NamespaceState::announced`.
     rec: str -> Set[str],
-    // Namespaces the subscriber refused or cancelled; a new announcement
-    // clears them.
-    declined: str -> Set[str],
+    // The publications each announcement was decided for (`Announced::Sent`).
+    recPubs: str -> Set[Publication],
+    // The announcements decided under a subscription of the session that
+    // still holds (`Announced::Sent::subscription`).
+    recCovered: str -> Set[str],
+    // The publications of a refused or cancelled announcement
+    // (`Announced::Declined`): they are not announced to the subscriber again.
+    refusedPubs: str -> Set[Publication],
     // The routes of namespaces and prefixes the relay holds.
     pubRoutes: Set[str],
     subRoutes: Set[str],
@@ -135,6 +141,17 @@ module namespace_announcements {
     duplicate: bool,
     untoldDone: bool,
     strayAnnounced: bool,
+    // The namespace a refusal or cancellation left to announce, before the
+    // next entry of the queue.
+    again: str -> Set[str],
+    // History the properties read and no guard does: the publications of each
+    // announcement the subscriber refused or cancelled, unless it was sent
+    // without a subscription. A withdrawal resets `refusedAnnounced`, which
+    // `reoffered` reads, and not `refusedSeen`: the refused publications the
+    // session still holds with another Request ID need not be told.
+    refusedAnnounced: str -> Set[Publication],
+    refusedSeen: str -> Set[Publication],
+    reoffered: bool,
   }
 
   var s: State
@@ -147,7 +164,9 @@ module namespace_announcements {
     pubs: Set(),
     subs: Set(),
     rec: SUBSCRIBERS.mapBy(_ => Set()),
-    declined: SUBSCRIBERS.mapBy(_ => Set()),
+    recCovered: SUBSCRIBERS.mapBy(_ => Set()),
+    recPubs: SUBSCRIBERS.mapBy(_ => Set()),
+    refusedPubs: SUBSCRIBERS.mapBy(_ => Set()),
     pubRoutes: Set(),
     subRoutes: Set(),
     moqt: SUBSCRIBERS.mapBy(_ => noMoqtSub),
@@ -158,6 +177,10 @@ module namespace_announcements {
     duplicate: false,
     untoldDone: false,
     strayAnnounced: false,
+    again: SUBSCRIBERS.mapBy(_ => Set()),
+    refusedAnnounced: SUBSCRIBERS.mapBy(_ => Set()),
+    refusedSeen: SUBSCRIBERS.mapBy(_ => Set()),
+    reoffered: false,
   }
 
   // --- Directory --------------------------------------------------------
@@ -170,6 +193,35 @@ module namespace_announcements {
 
   pure def publishedUnder(st: State, f: str): Set[str] =
     NAMESPACES.filter(n => under(n, f) and published(st, n))
+
+  pure def publicationsOf(st: State, n: str): Set[Publication] = st.pubs.filter(q => q.ns == n)
+
+  // Every publication of `n` is one the subscriber refused.
+  pure def refusedBy(st: State, x: str, n: str): bool = and {
+    st.refusedPubs.get(x).exists(q => q.ns == n),
+    publicationsOf(st, n).subseteq(st.refusedPubs.get(x)),
+  }
+
+  // `bySub` with the subscriber's publications of `n` replaced by `pubs`.
+  pure def setOf(bySub: str -> Set[Publication], x: str, n: str, pubs: Set[Publication]): str -> Set[Publication] =
+    bySub.set(x, bySub.get(x).filter(q => q.ns != n).union(pubs))
+
+  pure def addTo(bySub: str -> Set[Publication], x: str, pubs: Set[Publication]): str -> Set[Publication] =
+    bySub.set(x, bySub.get(x).union(pubs))
+
+  pure def keptOf(bySub: str -> Set[Publication], x: str, keep: (str) => bool): str -> Set[Publication] =
+    bySub.set(x, bySub.get(x).filter(q => keep(q.ns)))
+
+  // Forgets what was recorded of the subscriber's namespaces `keep` does not
+  // hold of.
+  pure def keepRecords(st: State, x: str, keep: (str) => bool): State =
+    { ...st,
+      rec: st.rec.set(x, st.rec.get(x).filter(n => keep(n))),
+      recPubs: keptOf(st.recPubs, x, keep),
+      refusedPubs: keptOf(st.refusedPubs, x, keep),
+      refusedAnnounced: keptOf(st.refusedAnnounced, x, keep),
+      refusedSeen: keptOf(st.refusedSeen, x, keep),
+    }
 
   // --- Routes -----------------------------------------------------------
 
@@ -192,6 +244,27 @@ module namespace_announcements {
 
   // --- One announcement or withdrawal ----------------------------------
 
+  pure def recordSent(st: State, x: str, n: str): State =
+    { ...st,
+      rec: st.rec.set(x, st.rec.get(x).union(Set(n))),
+      recPubs: setOf(st.recPubs, x, n, publicationsOf(st, n)),
+      refusedPubs: setOf(st.refusedPubs, x, n, Set()),
+      recCovered: st.recCovered.set(x,
+        if (subscribersOf(st, n).contains(x)) st.recCovered.get(x).union(Set(n))
+        else st.recCovered.get(x).exclude(Set(n))),
+    }
+
+  // `NamespaceState::forget_one`.
+  pure def forget(st: State, x: str, n: str): State =
+    { ...st,
+      rec: st.rec.set(x, st.rec.get(x).exclude(Set(n))),
+      recPubs: setOf(st.recPubs, x, n, Set()),
+      refusedPubs: setOf(st.refusedPubs, x, n, Set()),
+    }
+
+  pure def reofferedBy(st: State, x: str, n: str): bool =
+    st.reoffered or (published(st, n) and publicationsOf(st, n).subseteq(st.refusedAnnounced.get(x)))
+
   // The record of `publish_namespace` / `publish_namespace_done`: the send
   // follows when `sent`. moqt's `begin_publish_subscribed_namespace` sends
   // nothing when no subscription of the session covers the namespace, and
@@ -202,10 +275,13 @@ module namespace_announcements {
     val covered = m.state != MNone and under(n, m.prefix)
     match kind {
       | Announcement =>
-        if (announced or not(covered)) { st: st, sent: false }
-        else { st: { ...st, rec: st.rec.set(x, st.rec.get(x).union(Set(n))) }, sent: true }
+        if (announced or not(covered) or refusedBy(st, x, n)) { st: st, sent: false }
+        else { st: recordSent(st, x, n), sent: true }
       | Withdrawal =>
-        { st: { ...st, rec: st.rec.set(x, st.rec.get(x).exclude(Set(n))) }, sent: announced }
+        // A withdrawal forgets a refusal too, also while the session still
+        // publishes the namespace with another Request ID; `reoffered` does
+        // not count that one.
+        { st: { ...forget(st, x, n), refusedAnnounced: setOf(st.refusedAnnounced, x, n, Set()) }, sent: announced }
     }
 
   // What the subscriber's application was told, net: by NAMESPACE on its
@@ -222,14 +298,17 @@ module namespace_announcements {
     val covered = m.state != MNone and under(n, m.prefix)
     match kind {
       | Announcement =>
-        val flagged = { ...st, duplicate: st.duplicate or toldTo(st, x).union(m.held).contains(n) }
-        val cleared = { ...flagged, declined: st.declined.set(x, st.declined.get(x).exclude(Set(n))) }
+        val flagged = {
+          ...st,
+          duplicate: st.duplicate or toldTo(st, x).union(m.held).contains(n),
+          reoffered: reofferedBy(st, x, n),
+        }
         if (not(covered))
-          { ...cleared, stray: st.stray.set(x, st.stray.get(x).union(Set(n))), strayAnnounced: true }
+          { ...flagged, stray: st.stray.set(x, st.stray.get(x).union(Set(n))), strayAnnounced: true }
         else if (m.state == MHeld)
-          { ...cleared, moqt: st.moqt.set(x, { ...m, held: m.held.union(Set(n)) }) }
+          { ...flagged, moqt: st.moqt.set(x, { ...m, held: m.held.union(Set(n)) }) }
         else
-          { ...cleared, moqt: st.moqt.set(x, { ...m, told: m.told.union(Set(n)) }) }
+          { ...flagged, moqt: st.moqt.set(x, { ...m, told: m.told.union(Set(n)) }) }
       | Withdrawal =>
         if (m.state == MHeld and m.held.contains(n))
           { ...st, moqt: st.moqt.set(x, { ...m, held: m.held.exclude(Set(n)) }) }
@@ -242,15 +321,38 @@ module namespace_announcements {
 
   // draft-14 §6.2: the subscriber refuses a forwarded PUBLISH_NAMESPACE or
   // cancels one it accepted; the relay, once it gets there in the session's
-  // queue, forgets the record and sends no DONE.
-  pure def decline(st: State, x: str, n: str): State =
+  // queue, sends no DONE and does not announce the publications that
+  // announcement was decided for again (`NamespaceState::decline`). Unless the
+  // subscription the announcement was decided under still covers the namespace,
+  // it forgets the record instead. Either way it then offers a covering
+  // subscription the namespace again, for what was skipped while the record
+  // stood.
+  pure def decline(st: State, x: str, n: str): State = {
     val m = st.moqt.get(x)
-    { ...st,
-      rec: st.rec.set(x, st.rec.get(x).exclude(Set(n))),
+    val recorded = st.rec.get(x).contains(n)
+    val subscribed = subscribersOf(st, n).contains(x)
+    val holds = st.recCovered.get(x).contains(n) and subscribed
+    val unsubscribed = st.stray.get(x).contains(n)
+    val told = { ...st,
       moqt: st.moqt.set(x, { ...m, told: m.told.exclude(Set(n)), held: m.held.exclude(Set(n)) }),
       stray: st.stray.set(x, st.stray.get(x).exclude(Set(n))),
-      declined: st.declined.set(x, st.declined.get(x).union(Set(n))),
+      again:
+        if (recorded and subscribed) st.again.set(x, st.again.get(x).union(Set(n)))
+        else st.again,
+      refusedAnnounced:
+        if (recorded and not(unsubscribed) and subscribed)
+          addTo(st.refusedAnnounced, x, st.recPubs.get(x).filter(q => q.ns == n))
+        else st.refusedAnnounced,
+      refusedSeen:
+        if (recorded and not(unsubscribed) and subscribed)
+          addTo(st.refusedSeen, x, st.recPubs.get(x).filter(q => q.ns == n))
+        else st.refusedSeen,
     }
+    if (not(recorded)) told
+    else if (holds)
+      { ...forget(told, x, n), refusedPubs: setOf(told.refusedPubs, x, n, st.recPubs.get(x).filter(q => q.ns == n)) }
+    else forget(told, x, n)
+  }
 
   // --- Queues -----------------------------------------------------------
 
@@ -295,21 +397,24 @@ module namespace_announcements {
       val queued = st.queue.get(x).append({ ...entry(n, CPublished, ""), offered: true })
       setSub({ ...st, queue: st.queue.set(x, queued) }, x, { ...t, todo: t.todo.exclude(Set(n)) })
 
+  // An announcement goes out while the namespace is published, a late DONE's
+  // one while the session still publishes it, and a withdrawal while no other
+  // session publishes it.
+  pure def isDue(st: State, e: Entry): bool = match e.check {
+    | CPublished => published(st, e.ns)
+    | CWithdrawn => not(st.pubs.exists(q => q.ns == e.ns and q.pub != e.pub))
+    | CStillBy => st.pubs.exists(q => q.pub == e.pub and q.ns == e.ns)
+  }
+
   // The delivery task of one session: the decision, `record` and the send of
-  // the entry at the head of its queue. An announcement goes out while the
-  // namespace is published, a late DONE's one while the session still
-  // publishes it, and a withdrawal while no other session publishes it.
+  // the entry at the head of its queue.
   action send(x: str): bool = all {
+    s.again.get(x) == Set(),
     s.queue.get(x).length() > 0,
     val e = s.queue.get(x).head()
     val rest = s.queue.get(x).tail()
     val kind = if (e.check == CWithdrawn) Withdrawal else Announcement
-    val wanted = match e.check {
-      | CPublished => published(s, e.ns)
-      | CWithdrawn => not(s.pubs.exists(q => q.ns == e.ns and q.pub != e.pub))
-      | CStillBy => s.pubs.exists(q => q.pub == e.pub and q.ns == e.ns)
-    }
-    val r = if (wanted) record(s, x, e.ns, kind) else { st: s, sent: false }
+    val r = if (isDue(s, e)) record(s, x, e.ns, kind) else { st: s, sent: false }
     val sent = if (r.sent) deliver(r.st, x, e.ns, kind) else r.st
     val after =
       if (r.sent and e.check == CWithdrawn)
@@ -319,19 +424,55 @@ module namespace_announcements {
     s' = if (e.offered) offerNext(popped, x) else popped,
   }
 
+  // A draft-14 session (no prefix updates) is sent PUBLISH_NAMESPACE also when
+  // it unsubscribed while the announcement waited: moqt needs no subscription
+  // for it.
+  action sendWithoutSubscription(x: str): bool = all {
+    s.again.get(x) == Set(),
+    s.queue.get(x).length() > 0,
+    val e = s.queue.get(x).head()
+    all {
+      e.check != CWithdrawn,
+      isDue(s, e),
+      s.moqt.get(x).state == MNone,
+      not(subscribersOf(s, e.ns).contains(x)),
+      not(s.rec.get(x).contains(e.ns)),
+      not(refusedBy(s, x, e.ns)),
+      s' = { ...recordSent(s, x, e.ns),
+        queue: s.queue.set(x, s.queue.get(x).tail()),
+        stray: s.stray.set(x, s.stray.get(x).union(Set(e.ns))),
+        reoffered: reofferedBy(s, x, e.ns),
+      },
+    },
+  }
+
   // --- Publishers -------------------------------------------------------
 
   pure def setPub(st: State, p: str, t: PubTask): State = { ...st, pubTasks: st.pubTasks.set(p, t) }
+
+  pure def without(bySub: str -> Set[Publication], q: Publication): str -> Set[Publication] =
+    SUBSCRIBERS.mapBy(x => bySub.get(x).exclude(Set(q)))
+
+  action announceAt(p: str, n: str, k: int): bool =
+    val mine = { pub: p, ns: n, slot: k }
+    all {
+      not(s.pubs.contains(mine)),
+      // A PUBLISH_NAMESPACE has a new Request ID, so no refusal covers it.
+      val added = { ...s,
+        pubs: s.pubs.union(Set(mine)),
+        recPubs: without(s.recPubs, mine),
+        refusedPubs: without(s.refusedPubs, mine),
+        refusedAnnounced: without(s.refusedAnnounced, mine),
+        refusedSeen: without(s.refusedSeen, mine),
+      }
+      s' = setPub(added, p, { ...idlePub, phase: PRouting, ns: n, slot: k }),
+    }
 
   action announce(p: str): bool = all {
     s.pubTasks.get(p).phase == PIdle,
     nondet n = oneOf(NAMESPACES)
     nondet k = oneOf(SLOTS)
-    val mine = { pub: p, ns: n, slot: k }
-    all {
-      not(s.pubs.contains(mine)),
-      s' = setPub({ ...s, pubs: s.pubs.union(Set(mine)) }, p, { ...idlePub, phase: PRouting, ns: n, slot: k }),
-    },
+    announceAt(p, n, k),
   }
 
   // The route registered, PUBLISH_NAMESPACE_OK, then `notify_to_subscribers`.
@@ -416,15 +557,19 @@ module namespace_announcements {
 
   // --- Subscribers ------------------------------------------------------
 
-  action subscribeNamespace(x: str): bool = all {
+  action subscribeTo(x: str, f: str): bool = all {
     s.subTasks.get(x).phase == SIdle,
     s.moqt.get(x).state == MNone,
-    nondet f = oneOf(PREFIXES)
     s' = setSub({
       ...s,
       moqt: s.moqt.set(x, { state: MHeld, prefix: f, held: Set(), told: Set() }),
       subs: s.subs.union(Set({ sub: x, prefix: f })),
     }, x, { ...idleSub, phase: SRouting, prefix: f }),
+  }
+
+  action subscribeNamespace(x: str): bool = all {
+    nondet f = oneOf(PREFIXES)
+    subscribeTo(x, f),
   }
 
   // The route registered, SUBSCRIBE_NAMESPACE_OK (moqt sends the held
@@ -443,9 +588,12 @@ module namespace_announcements {
     },
   }
 
-  // `forget_refused_announcements` after the error.
-  pure def forgetUnder(st: State, x: str, f: str): State =
-    { ...st, rec: st.rec.set(x, st.rec.get(x).filter(n => not(under(n, f)))) }
+  // `forget_refused_announcements` after the error, or
+  // `NamespaceState::forget_announced` of an UNSUBSCRIBE_NAMESPACE.
+  pure def forgetUnder(st: State, x: str, f: str): State = {
+    val forgotten = keepRecords(st, x, n => not(under(n, f)))
+    { ...forgotten, stray: st.stray.set(x, st.stray.get(x).filter(n => not(under(n, f)))) }
+  }
 
   action subscribeRouteFailed(x: str): bool = all {
     val t = s.subTasks.get(x)
@@ -525,9 +673,9 @@ module namespace_announcements {
     val t = s.subTasks.get(x)
     all {
       t.phase == UForgetting,
-      val kept = s.rec.get(x).filter(n => not(under(n, t.prefix)) or under(n, t.target))
       val offered = publishedUnder(s, t.target).filter(n => not(under(n, t.prefix)))
-      s' = offerNext(setSub({ ...s, rec: s.rec.set(x, kept) }, x,
+      val forgotten = keepRecords(s, x, n => not(under(n, t.prefix)) or under(n, t.target))
+      s' = offerNext(setSub(forgotten, x,
         { ...t, phase: SOffering, prefix: t.target, target: "", todo: offered }), x),
     },
   }
@@ -549,27 +697,57 @@ module namespace_announcements {
     all {
       t.phase == UnReleasing,
       val released = releaseSub(s, x, t.prefix)
-      s' = setSub({ ...released, rec: s.rec.set(x, s.rec.get(x).filter(n => not(under(n, t.prefix)))) }, x, idleSub),
+      s' = setSub(forgetUnder(released, x, t.prefix), x, idleSub),
     },
+  }
+
+  // The announcement a refusal or cancellation left to make, which the same
+  // job of the queue makes before the next entry
+  // (`NamespaceRegistry::announce_next`), decided only while a subscription of
+  // the session covers the namespace
+  // (`AnnouncementKind::PublishedAfterDecline`). Only draft-14 refuses, and it
+  // sends the PUBLISH_NAMESPACE also when the client has unsubscribed and the
+  // relay has not handled that yet.
+  action offerAgain(x: str): bool = all {
+    s.again.get(x) != Set(),
+    val n = first(s.again.get(x))
+    val taken = { ...s, again: s.again.set(x, s.again.get(x).exclude(Set(n))) }
+    val wanted = published(s, n) and subscribersOf(s, n).contains(x)
+    val r = if (wanted) record(taken, x, n, Announcement) else { st: taken, sent: false }
+    val crossed = wanted and s.moqt.get(x).state == MNone
+      and not(s.rec.get(x).contains(n)) and not(refusedBy(s, x, n))
+    val recorded = recordSent(taken, x, n)
+    s' =
+      if (crossed)
+        { ...recorded,
+          stray: recorded.stray.set(x, recorded.stray.get(x).union(Set(n))),
+          reoffered: reofferedBy(taken, x, n),
+        }
+      else if (r.sent) deliver(r.st, x, n, Announcement)
+      else r.st,
   }
 
   // The subscriber refuses a forwarded PUBLISH_NAMESPACE with
   // PUBLISH_NAMESPACE_ERROR (draft-14 §9.25).
+  action refuse(x: str, n: str): bool = all {
+    s.again.get(x) == Set(),
+    toldTo(s, x).contains(n) and s.rec.get(x).contains(n),
+    s' = decline(s, x, n),
+  }
+
   action refuseNamespace(x: str): bool = all {
     nondet n = oneOf(NAMESPACES)
-    val accepted = toldTo(s, x).contains(n) and s.rec.get(x).contains(n)
-    all {
-      accepted,
-      s' = decline(s, x, n),
-    },
+    refuse(x, n),
   }
 
   // The subscriber cancels an accepted PUBLISH_NAMESPACE with
-  // PUBLISH_NAMESPACE_CANCEL (draft-14 §6.2, §9.27).
+  // PUBLISH_NAMESPACE_CANCEL (draft-14 §6.2, §9.27), which can follow its own
+  // refusal.
   action cancelNamespace(x: str): bool = all {
     nondet n = oneOf(NAMESPACES)
-    val accepted = toldTo(s, x).contains(n)
+    val accepted = toldTo(s, x).contains(n) or s.refusedPubs.get(x).exists(q => q.ns == n)
     all {
+      s.again.get(x) == Set(),
       accepted,
       s' = decline(s, x, n),
     },
@@ -587,7 +765,7 @@ module namespace_announcements {
       updatePrefix(x), updateRouted(x), updateRouteFailed(x), updateRefused(x),
       updateReleased(x), updateForgot(x),
       unsubscribeNamespace(x), unsubscribeReleased(x),
-      send(x), refuseNamespace(x), cancelNamespace(x),
+      send(x), sendWithoutSubscription(x), offerAgain(x), refuseNamespace(x), cancelNamespace(x),
     },
   }
 
@@ -611,20 +789,26 @@ module namespace_announcements {
   // Every request is answered and nothing waits to be sent.
   val quiescent: bool = and {
     PUBLISHERS.forall(p => s.pubTasks.get(p).phase == PIdle),
-    SUBSCRIBERS.forall(x => s.subTasks.get(x).phase == SIdle and s.queue.get(x).length() == 0),
+    SUBSCRIBERS.forall(x => and {
+      s.subTasks.get(x).phase == SIdle,
+      s.queue.get(x).length() == 0,
+      s.again.get(x) == Set(),
+    }),
   }
 
-  // With nothing in flight, a subscriber has been told, net, exactly the
-  // published namespaces under its prefix less the ones it refused or
-  // cancelled, and nothing once it has no subscription. The publisher's own
-  // session is told of its namespace too (`notify_local_subscribers`).
+  // With nothing in flight, a subscriber has been told, net, only published
+  // namespaces under its prefix, and each of them unless it refused or
+  // cancelled every publication the namespace has. A PUBLISH_NAMESPACE sent
+  // without a subscription gets no DONE, so it is left out of the first.
   val quiescentToldMatchesDirectory: bool =
-    quiescent implies SUBSCRIBERS.forall(x =>
+    quiescent implies SUBSCRIBERS.forall(x => {
       val m = s.moqt.get(x)
-      val wanted = if (m.state == MActive)
-        publishedUnder(s, m.prefix).exclude(s.declined.get(x))
-      else Set()
-      toldTo(s, x) == wanted)
+      val wanted = if (m.state == MActive) publishedUnder(s, m.prefix) else Set()
+      and {
+        toldTo(s, x).exclude(s.stray.get(x)).subseteq(wanted),
+        wanted.forall(n => toldTo(s, x).contains(n) or publicationsOf(s, n).subseteq(s.refusedSeen.get(x))),
+      }
+    })
 
   // With nothing in flight, the relay's record of a session is what the
   // session was told: a namespace recorded but not told is never announced,
@@ -645,12 +829,17 @@ module namespace_announcements {
   // otherwise moqt sends it as a PUBLISH_NAMESPACE request outside any.
   val noStrayAnnouncement: bool = not(s.strayAnnounced)
 
+  // A publication whose announcement the subscriber refused or cancelled is not announced to it
+  // again, though SUBSCRIBE_NAMESPACE and PUBLISH_NAMESPACE both offer it.
+  val noRefusedReoffer: bool = not(s.reoffered)
+
   val safety: bool = and {
     quiescentToldMatchesDirectory,
     quiescentRecordMatchesTold,
     noDuplicateAnnouncement,
     noDoneForUntold,
     noStrayAnnouncement,
+    noRefusedReoffer,
   }
 }
 
@@ -664,4 +853,63 @@ module relay_namespace_announcements {
     UNDER = Set(("a", "a/b"), ("a", "a/c"), ("a/b", "a/b")),
     ORDER = ["x1", "x2", "a/b", "a/c"],
   ).*
+}
+
+// The orders around a refusal, scripted: `test.sh` runs them.
+module relay_namespace_announcements_refusals {
+  import namespace_announcements(
+    PUBLISHERS = Set("p1", "p2"),
+    SUBSCRIBERS = Set("x1", "x2"),
+    NAMESPACES = Set("a/b", "a/c"),
+    PREFIXES = Set("a", "a/b"),
+    UNDER = Set(("a", "a/b"), ("a", "a/c"), ("a/b", "a/b")),
+    ORDER = ["x1", "x2", "a/b", "a/c"],
+  ).*
+
+  // x1 subscribes to `a` and p1 publishes a/b, which waits in the queue of x1.
+  run publishedToASubscriber =
+    init
+      .then(subscribeTo("x1", "a"))
+      .then(subscribeRouted("x1"))
+      .then(announceAt("p1", "a/b", 0))
+      .then(publishRouted("p1"))
+
+  // The announcement crosses UNSUBSCRIBE_NAMESPACE, and its refusal arrives
+  // after the next subscription skipped it: that one is told.
+  run refuseThenResubscribeTest =
+    publishedToASubscriber
+      .then(unsubscribeNamespace("x1"))
+      .then(unsubscribeReleased("x1"))
+      .then(sendWithoutSubscription("x1"))
+      .then(subscribeTo("x1", "a"))
+      .then(subscribeRouted("x1"))
+      .then(send("x1"))
+      .then(refuse("x1", "a/b"))
+      .then(offerAgain("x1"))
+      .expect(toldTo(s, "x1") == Set("a/b"))
+
+  // p2 publishes a/b before x1's refusal arrives: x1 is told once more, and
+  // nothing after it refused that too.
+  run secondPublisherBeforeTheRefusalTest =
+    publishedToASubscriber
+      .then(send("x1"))
+      .then(announceAt("p2", "a/b", 0))
+      .then(publishRouted("p2"))
+      .then(send("x1"))
+      .then(refuse("x1", "a/b"))
+      .then(offerAgain("x1"))
+      .expect(toldTo(s, "x1") == Set("a/b"))
+      .then(refuse("x1", "a/b"))
+      .then(offerAgain("x1"))
+      .expect(toldTo(s, "x1") == Set())
+
+  // x1 refuses and unsubscribes before the next turn: nothing is sent.
+  run refuseThenUnsubscribeTest =
+    publishedToASubscriber
+      .then(send("x1"))
+      .then(refuse("x1", "a/b"))
+      .then(unsubscribeNamespace("x1"))
+      .then(unsubscribeReleased("x1"))
+      .then(offerAgain("x1"))
+      .expect(toldTo(s, "x1") == Set() and s.rec.get("x1") == Set())
 }

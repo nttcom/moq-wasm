@@ -1310,7 +1310,7 @@ mod tests {
         let (subscription, _handler) = subscribed(&client, &server).await;
 
         // Act
-        within(
+        let _unanswered = within(
             client
                 .subscriber()
                 .send_forward_update(&subscription, false),
@@ -1320,6 +1320,30 @@ mod tests {
 
         // Assert: the update was written although nobody answered it
         assert!(!receive_subscribe_update(&server).await.forward());
+    }
+
+    #[tokio::test]
+    async fn the_answer_of_a_forward_update_tells_the_largest_object_only_on_draft18() {
+        for version in DRAFTS {
+            // Arrange
+            let (client, server) = connected_sessions("subscriber-forward-largest", version).await;
+            let (subscription, _handler) = subscribed(&client, &server).await;
+            let answered = within(client.subscriber().send_forward_update(&subscription, true))
+                .await
+                .unwrap();
+
+            // Act
+            receive_subscribe_update(&server)
+                .await
+                .ok(Some(location(3, 1)));
+            let told = within(answered).await.unwrap();
+
+            // Assert: a draft-14 update has no answer
+            assert_eq!(
+                told,
+                (version == Version::Draft18).then_some(location(3, 1))
+            );
+        }
     }
 
     #[tokio::test]

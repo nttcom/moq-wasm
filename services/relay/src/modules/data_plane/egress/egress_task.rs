@@ -16,7 +16,10 @@ use crate::modules::{
             sending_bytes::SendingBytes,
         },
     },
-    domain::{runner_signals::DownstreamRunnerSignals, session_id::SessionId, track_key::TrackKey},
+    domain::{
+        runner_signals::DownstreamRunnerSignals, session_id::SessionId, session_peer::SessionPeer,
+        track_key::TrackKey,
+    },
     session::{
         publisher::Publisher, session_event::SessionEvent, subscription::DownstreamSubscription,
     },
@@ -24,6 +27,7 @@ use crate::modules::{
 
 pub(crate) struct EgressStart {
     pub(crate) subscriber_session_id: SessionId,
+    pub(crate) subscriber_peer: SessionPeer,
     pub(crate) request_id: u64,
     pub(crate) track_key: TrackKey,
     pub(crate) downstream_subscription: DownstreamSubscription,
@@ -62,6 +66,7 @@ impl EgressTask {
             start.cache,
             Downstream {
                 session_id: start.subscriber_session_id,
+                peer: start.subscriber_peer,
                 publisher: Arc::from(start.publisher),
                 preemptible_streams: start.preemptible_streams,
                 sending_bytes: start.sending_bytes,
@@ -148,6 +153,7 @@ mod tests {
         let (subscribe_ok_sender, subscribe_ok_receiver) = oneshot::channel();
         let _egress = EgressTask::run(EgressStart {
             subscriber_session_id: SUBSCRIBER_SESSION_ID,
+            subscriber_peer: SessionPeer::Client,
             request_id: DOWNSTREAM_SUBSCRIBE_ID,
             track_key: ctx.track_key.clone(),
             downstream_subscription: make_subscription(moqt::subscribe::FilterType::LargestObject),

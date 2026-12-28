@@ -198,3 +198,32 @@ fn error_response(status: StatusCode, reason: &str) -> ErrorResponse {
     *response.status_mut() = status;
     response
 }
+
+#[cfg(test)]
+mod tests {
+    use tokio_tungstenite::tungstenite::handshake::server::Request;
+
+    use super::{CONNECT_ATTEMPT_HEADER, connect_attempt_id};
+
+    fn request_with_id(id: &str) -> Request {
+        Request::builder()
+            .header(CONNECT_ATTEMPT_HEADER, id)
+            .body(())
+            .unwrap()
+    }
+
+    #[test]
+    fn only_an_id_of_40_hex_digits_is_taken_from_the_request() {
+        // Arrange
+        let valid = "0123456789abcdef0123456789ABCDEF01234567";
+        let not_hex = "z".repeat(40);
+        let too_short = "ab";
+
+        // Act
+        let taken =
+            [valid, not_hex.as_str(), too_short].map(|id| connect_attempt_id(&request_with_id(id)));
+
+        // Assert
+        assert_eq!(taken, [Some(valid.to_string()), None, None]);
+    }
+}

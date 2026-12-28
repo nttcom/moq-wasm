@@ -2,6 +2,7 @@ use crate::modules::transport::transport_connection::{BoxedReceiveStream, BoxedS
 use async_trait::async_trait;
 use futures::{FutureExt, future::BoxFuture};
 use std::task::{Context, Poll, Waker};
+use tokio::runtime::Handle;
 
 use super::wt_receive_stream::WtReceiveStream;
 use super::wt_send_stream::WtSendStream;
@@ -30,6 +31,9 @@ pub struct WtConnection {
     /// writes the stream header, so dropping it then would strand the
     /// stream; the next open resumes it instead.
     opening_bi: std::sync::Mutex<Option<OpeningBi>>,
+    /// The runtime the session was set up on, which `close` enters when its
+    /// caller is outside one.
+    runtime: Handle,
 }
 
 impl std::fmt::Debug for WtConnection {
@@ -45,6 +49,7 @@ impl WtConnection {
         Self {
             session,
             opening_bi: std::sync::Mutex::new(None),
+            runtime: Handle::current(),
         }
     }
 
@@ -85,6 +90,12 @@ impl TransportConnection for WtConnection {
     }
 
     fn close(&self, code: u32, reason: &str) {
+        // web-transport-quinn sends the code in a capsule from a task it spawns.
+        // Outside a runtime it closes the QUIC connection without the capsule,
+        // and the peer can then report the close without a code.
+        let _runtime = Handle::try_current()
+            .is_err_and(|error| error.is_missing_context())
+            .then(|| self.runtime.enter());
         self.session.close(code, reason.as_bytes());
         tracing::info!(
             error_code = code,

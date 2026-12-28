@@ -78,16 +78,7 @@ pub(crate) async fn session_peer(
     session_id: SessionId,
     forwarder: &ControlMessageForwarder,
 ) -> SessionPeer {
-    if forwarder
-        .repository
-        .lock()
-        .await
-        .is_client_session(session_id)
-    {
-        SessionPeer::Client
-    } else {
-        SessionPeer::Relay
-    }
+    forwarder.repository.lock().await.session_peer(session_id)
 }
 
 pub(crate) async fn connect_relay(
@@ -282,7 +273,7 @@ pub(crate) async fn start_ingest(
         track_key,
         subscription,
     } = request;
-    let (subscriber, publisher_mailbox_sender, publisher_session_span, persist) = {
+    let (subscriber, publisher_mailbox_sender, publisher_session_span, publisher_peer) = {
         let repository = forwarder.repository.lock().await;
         let Some((subscriber, publisher_mailbox_sender)) = repository
             .subscriber(publisher_session_id)
@@ -297,28 +288,22 @@ pub(crate) async fn start_ingest(
             repository
                 .session_span(publisher_session_id)
                 .unwrap_or_else(Span::none),
-            repository.is_client_session(publisher_session_id),
+            repository.session_peer(publisher_session_id),
         )
     };
     let stamp = CacheStamp {
         max_cache_duration: subscription.max_cache_duration(),
-        persist,
+        persist: publisher_peer == SessionPeer::Client,
         status_may_change: false,
     };
-    let unfinished = cache_store.unfinished_bytes_of(
-        publisher_session_id,
-        if persist {
-            SessionPeer::Client
-        } else {
-            SessionPeer::Relay
-        },
-    );
+    let unfinished = cache_store.unfinished_bytes_of(publisher_session_id, publisher_peer);
     Some(IngestTask::run(
         IngestStart {
             cache: cache_store.get_or_create(&track_key),
             track_key,
             subscriber_session_id,
             publisher_session_id,
+            publisher_peer,
             subscriber,
             subscription,
             publisher_mailbox_sender,
@@ -341,10 +326,11 @@ pub(crate) struct EgressRequest {
 }
 
 pub(crate) async fn start_egress(ctx: &RelayContext, request: EgressRequest) -> bool {
-    let (egress, subscriber_mailbox_sender) = {
+    let (egress, subscriber_peer, subscriber_mailbox_sender) = {
         let repository = ctx.forwarder.repository.lock().await;
         (
             repository.egress(request.subscriber_session_id),
+            repository.session_peer(request.subscriber_session_id),
             repository.mailbox(request.subscriber_session_id),
         )
     };
@@ -361,6 +347,7 @@ pub(crate) async fn start_egress(ctx: &RelayContext, request: EgressRequest) -> 
     };
     let _egress = EgressTask::run(EgressStart {
         subscriber_session_id: request.subscriber_session_id,
+        subscriber_peer,
         request_id: request.request_id,
         cache: ctx.cache_store.get_or_create(&request.track_key),
         track_key: request.track_key,

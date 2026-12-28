@@ -174,7 +174,7 @@ impl EgressScheduler {
             self.schedule_cached_objects(&position, &control, &mut scheduled)
                 .await;
         }
-        let range_ended = self.range_ended(&position, &control);
+        let range_ended = self.range_ended(&position, &control, &delivery_control_receiver);
         let _ = ready_sender.send(());
         if range_ended {
             return SchedulerExit::EndGroupReached;
@@ -183,20 +183,35 @@ impl EgressScheduler {
         let mut upstream_end_receiver = self.upstream_end_receiver.clone();
         let mut upstream_ended = false;
         let mut delivery_control_open = true;
+        // A run past the End Group arrived under a control that has been
+        // replaced, so the cache is to be scanned again.
+        let mut missed = false;
         loop {
-            if upstream_ended && receiver.is_empty() {
+            // A resume not yet applied, or a change not yet seen, can still
+            // give what the cache holds to be sent. `has_changed` fails on a
+            // closed channel also with a value unread, which `changed` still
+            // returns before it fails and closes the arm below.
+            if upstream_ended
+                && receiver.is_empty()
+                && !(delivery_control_open
+                    && delivery_control_receiver.has_changed().unwrap_or(true))
+                && !delivery_control_receiver.borrow().resuming
+            {
                 return SchedulerExit::UpstreamEnded;
             }
             #[cfg(test)]
-            let (opened_may_wake, update_may_wake) = self.steps.before_wake().await;
+            let may_wake = self.steps.before_wake().await;
+            #[cfg(test)]
+            let (opened_may_wake, update_may_wake, end_may_wake) =
+                (may_wake.opened, may_wake.updated, may_wake.upstream_ended);
             #[cfg(not(test))]
-            let (opened_may_wake, update_may_wake) = (true, true);
+            let (opened_may_wake, update_may_wake, end_may_wake) = (true, true, true);
             let wake = tokio::select! {
                 () = async {
                     if upstream_end_receiver.wait_for(|ended| *ended).await.is_err() {
                         std::future::pending::<()>().await;
                     }
-                }, if !upstream_ended => {
+                }, if !upstream_ended && end_may_wake => {
                     upstream_ended = true;
                     continue;
                 }
@@ -219,50 +234,57 @@ impl EgressScheduler {
                 }
             };
             let control = *delivery_control_receiver.borrow();
+            // Where delivery starts and ends is not known until the resume is
+            // applied or given up. Applying it restarts delivery, which scans
+            // for what the wakes dropped here announced.
+            if control.resuming {
+                continue;
+            }
             let restarted = position.follow(&control);
-            let rescan = match wake {
-                Wake::Opened(run) => {
-                    let group_id = run.key.group_id();
-                    if control.is_past_end(group_id) {
+            let rescan = std::mem::take(&mut missed) | restarted | matches!(wake, Wake::Lagged);
+            if !rescan && let Wake::Opened(run) = wake {
+                let group_id = run.key.group_id();
+                if control.is_past_end(group_id) {
+                    if *delivery_control_receiver.borrow() == control {
                         return SchedulerExit::EndGroupReached;
                     }
-                    if !restarted {
-                        if control.forward
-                            && let Some(object_id) = position.first_object_id(group_id)
-                        {
-                            self.schedule(
-                                run,
-                                ObjectCursor::At(object_id),
-                                &control,
-                                &mut scheduled,
-                            )
-                            .await;
-                        }
-                        continue;
-                    }
-                    true
+                    missed = true;
+                } else if control.forward
+                    && let Some(object_id) = position.first_object_id(group_id)
+                {
+                    self.schedule(run, ObjectCursor::At(object_id), &control, &mut scheduled)
+                        .await;
                 }
-                Wake::Lagged => true,
-                Wake::Updated => restarted,
-            };
+                continue;
+            }
             if rescan && control.forward {
                 self.schedule_cached_objects(&position, &control, &mut scheduled)
                     .await;
             }
-            if self.range_ended(&position, &control) {
+            if self.range_ended(&position, &control, &delivery_control_receiver) {
                 return SchedulerExit::EndGroupReached;
             }
         }
     }
 
-    fn range_ended(&self, position: &SchedulePosition, control: &DeliveryControl) -> bool {
+    /// Whether the subscription reached the End Group of `control`, and
+    /// `control` is still the one to decide by: not so while a resume is taken,
+    /// which may move the End Group out.
+    fn range_ended(
+        &self,
+        position: &SchedulePosition,
+        control: &DeliveryControl,
+        current: &watch::Receiver<DeliveryControl>,
+    ) -> bool {
         let Some(end_group) = control.end_group else {
             return false;
         };
-        position
+        let ended = position
             .start
             .is_none_or(|start| start.group_id >= end_group)
-            || !self.cache.groups_at_or_after(end_group).is_empty()
+            || !self.cache.groups_at_or_after(end_group).is_empty();
+        // Read after the cache: what arrived after the take is seen with it.
+        ended && !control.resuming && *current.borrow() == *control
     }
 
     /// The Start Location is a lower bound (§9.7), not a group that has to
@@ -327,11 +349,13 @@ mod tests {
         location_strategies::id_near_bounds,
         relay_harness::fixtures::{
             cached_object::{
-                insert_aborted_group, insert_closed_group, open_group, stream_key, stream_object,
-                stream_object_in_subgroup,
+                datagram_object, insert_aborted_group, insert_closed_group, open_group, stream_key,
+                stream_object, stream_object_in_subgroup,
             },
             location,
         },
+        scheduler_steps::{SchedulerSteps, SchedulerWake},
+        settle,
     };
 
     const EXIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
@@ -389,6 +413,15 @@ mod tests {
         control: DeliveryControl,
         group_order: GroupOrder,
     ) -> RunningScheduler {
+        start_scheduler_stepped(cache, control, group_order, Arc::default()).await
+    }
+
+    async fn start_scheduler_stepped(
+        cache: Arc<TrackCache>,
+        control: DeliveryControl,
+        group_order: GroupOrder,
+        steps: Arc<SchedulerSteps>,
+    ) -> RunningScheduler {
         let (task_sender, task_receiver) = mpsc::channel(16);
         let (ready_sender, ready_receiver) = oneshot::channel();
         let upstream_end_sender = watch::Sender::new(false);
@@ -399,7 +432,8 @@ mod tests {
             task_sender,
             delivery_control_receiver,
             upstream_end_sender.subscribe(),
-        );
+        )
+        .with_steps(steps);
         let handle = tokio::spawn(scheduler.run(ready_sender));
         ready_receiver
             .await
@@ -781,6 +815,117 @@ mod tests {
 
         // Assert
         assert_eq!(scheduler.exit().await, SchedulerExit::EndGroupReached);
+    }
+
+    #[tokio::test]
+    async fn a_resume_taken_before_the_scheduler_started_leaves_the_end_undecided() {
+        // Arrange: a group past the End Group is cached
+        let cache = Arc::new(TrackCache::new());
+        insert_closed_group(&cache, 2, &[0]);
+        let filter_type = FilterType::AbsoluteRange {
+            location: location(0, 0),
+            end_group: 1,
+        };
+        let mut control = DeliveryControl::new(128, false, &filter_type, None);
+        control.resuming = true;
+        let mut scheduler = start_scheduler_controlled(cache, control, GroupOrder::Ascending).await;
+        let ran_while_resuming = !scheduler.handle.is_finished();
+
+        // Act: the resume is given up
+        scheduler
+            .delivery_control_sender
+            .send_modify(|control| control.resuming = false);
+
+        // Assert
+        assert!(ran_while_resuming);
+        assert_eq!(scheduler.exit().await, SchedulerExit::EndGroupReached);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_update_applied_just_before_its_control_closed_is_still_acted_on() {
+        for datagram in [false, true] {
+            // Arrange: a resume is taken, and the wake of an arriving object is
+            // dropped for it
+            let cache = Arc::new(TrackCache::new());
+            let filter_type = FilterType::LargestObject;
+            let mut control = DeliveryControl::new(128, false, &filter_type, None);
+            control.resuming = true;
+            let steps = Arc::new(SchedulerSteps::default());
+            steps.hold();
+            let mut scheduler = start_scheduler_stepped(
+                cache.clone(),
+                control,
+                GroupOrder::Ascending,
+                steps.clone(),
+            )
+            .await;
+            settle().await;
+            let (key, object) = if datagram {
+                (SubgroupKey::Datagram { group_id: 1 }, datagram_object(1, 0))
+            } else {
+                (stream_key(1), stream_object(1, 0))
+            };
+            let group = cache.open_subgroup(key);
+            let _ = group.insert(object);
+            steps.release(SchedulerWake::Opened);
+            settle().await;
+
+            // Act: the update is applied, the subscription ends and its control
+            // closes; the upstream's end is what wakes the scheduler first
+            scheduler.delivery_control_sender.send_modify(|control| {
+                let requested = control.requested(128, true, None, None);
+                control.apply_update(requested);
+                control.resuming = false;
+            });
+            scheduler.delivery_control_sender = watch::Sender::new(control);
+            scheduler.upstream_end_sender.send_replace(true);
+            steps.release(SchedulerWake::UpstreamEnded);
+            settle().await;
+            while steps.is_waiting() {
+                steps.release(SchedulerWake::Updated);
+                settle().await;
+            }
+
+            // Assert
+            assert_eq!(scheduler.exit().await, SchedulerExit::UpstreamEnded);
+            let task = scheduler.task_receiver.try_recv();
+            assert_eq!(task.map(|task| task.key).ok(), Some(key), "{key:?}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_resume_taken_while_a_scan_is_blocked_leaves_the_end_undecided() {
+        // Arrange: a scan of more groups than the task channel holds, up to an
+        // End Group with further groups cached past it
+        let cache = Arc::new(TrackCache::new());
+        for group_id in 0..30 {
+            insert_closed_group(&cache, group_id, &[0]);
+        }
+        let ending_with = |end_group| FilterType::AbsoluteRange {
+            location: location(0, 0),
+            end_group,
+        };
+        let control = DeliveryControl::new(128, false, &ending_with(99), None);
+        let mut scheduler = start_scheduler_controlled(cache, control, GroupOrder::Ascending).await;
+        scheduler.delivery_control_sender.send_modify(|control| {
+            let requested = control.requested(128, true, Some(ending_with(20)), None);
+            control.apply_update(requested);
+        });
+        settle().await;
+
+        // Act: the resume is taken before the scan is done
+        scheduler.delivery_control_sender.send_modify(|control| {
+            let requested = control.requested(128, false, None, None);
+            control.apply_update(requested);
+            control.resuming = true;
+        });
+        for _ in 0..=20 {
+            scheduler.task_receiver.recv().await.expect("a task");
+        }
+        settle().await;
+
+        // Assert
+        assert!(!scheduler.handle.is_finished());
     }
 
     #[tokio::test]

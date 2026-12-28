@@ -14,7 +14,7 @@ use crate::modules::{
     session::{
         publisher::Publisher,
         session_repository::SessionRepository,
-        subscriber::Subscriber,
+        subscriber::{Subscriber, UpdateAnswered},
         subscription::{DownstreamSubscription, UpstreamSubscription},
     },
 };
@@ -164,7 +164,7 @@ impl ControlMessageForwarder {
         session_id: SessionId,
         subscription: &UpstreamSubscription,
         forward: bool,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<UpdateAnswered> {
         let subscriber = self.subscriber(session_id).await?;
         subscriber.send_forward_update(subscription, forward).await
     }

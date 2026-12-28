@@ -20,7 +20,7 @@ use crate::modules::{
             GroupRunsToken, NextObject, OpenSubgroupGuard, SubgroupRun, TrackCache, location,
         },
     },
-    domain::object_cursor::ObjectCursor,
+    domain::{object_cursor::ObjectCursor, session_peer::SessionPeer},
     test_support::relay_harness::fixtures::cached_object::{
         stream_object_in_subgroup, subgroup_key as key,
     },
@@ -33,6 +33,14 @@ const LAST_SEQUENCE: u64 = 5;
 const TOP: u64 = u64::MAX - SUBGROUPS + 1;
 const MIDDLE: u64 = SUBGROUPS * LAST_SEQUENCE;
 const TTL: Duration = Duration::from_secs(10);
+
+fn publisher_peer(stream: usize) -> SessionPeer {
+    if stream.is_multiple_of(2) {
+        SessionPeer::Client
+    } else {
+        SessionPeer::Relay
+    }
+}
 
 fn positions() -> impl Iterator<Item = u64> {
     (0..=MIDDLE).chain(TOP..=u64::MAX)
@@ -101,7 +109,7 @@ fn operation() -> impl Strategy<Value = Operation> {
 #[derive(Debug)]
 struct ModelOpening {
     id: u64,
-    streams: usize,
+    streams: Vec<SessionPeer>,
     earliest_first_object_id: Option<u64>,
 }
 
@@ -152,6 +160,7 @@ impl ModelSubgroup {
 
 struct Stream<'a> {
     guard: OpenSubgroupGuard<'a>,
+    publisher_peer: SessionPeer,
     group_id: u64,
     subgroup_id: u64,
     opening_id: Option<u64>,
@@ -272,7 +281,10 @@ impl<'a> Harness<'a> {
         group_id: u64,
         subgroup_id: u64,
     ) -> Result<(), TestCaseError> {
-        let guard = self.cache.open_subgroup(key(group_id, subgroup_id));
+        let publisher_peer = publisher_peer(stream);
+        let guard = self
+            .cache
+            .open_subgroup_from(key(group_id, subgroup_id), publisher_peer);
         let announced = self.subgroup_opened_receiver.try_recv().ok();
         let after_cached_objects = self
             .last_cached_object_id(group_id, subgroup_id)
@@ -294,11 +306,11 @@ impl<'a> Harness<'a> {
                 self.next_opening_id += 1;
                 ModelOpening {
                     id: self.next_opening_id,
-                    streams: 0,
+                    streams: Vec::new(),
                     earliest_first_object_id: None,
                 }
             });
-            opening.streams += 1;
+            opening.streams.push(publisher_peer);
             Some(opening.id)
         };
         let generation = subgroup.runs.len() - 1;
@@ -314,6 +326,7 @@ impl<'a> Harness<'a> {
         }
         self.streams[stream] = Some(Stream {
             guard,
+            publisher_peer,
             group_id,
             subgroup_id,
             opening_id,
@@ -388,14 +401,19 @@ impl<'a> Harness<'a> {
         else {
             return;
         };
-        opening.streams -= 1;
+        let closed = opening
+            .streams
+            .iter()
+            .position(|peer| *peer == stream.publisher_peer)
+            .unwrap_or_else(|| unreachable!("the opening lists every open stream"));
+        opening.streams.swap_remove(closed);
         let completes = fin
             && opening.earliest_first_object_id.is_none_or(|earliest| {
                 stream
                     .first_object_id
                     .is_some_and(|first| first <= earliest)
             });
-        if opening.streams > 0 && !completes {
+        if !opening.streams.is_empty() && !completes {
             return;
         }
         subgroup.opening = None;
@@ -430,7 +448,21 @@ impl<'a> Harness<'a> {
                 let subgroup = &self.subgroups[&(group_id, subgroup_id)];
                 let run = &subgroup.runs[generation];
                 let from = run.cursor;
-                let actual = poll_next(self.cache, key(group_id, subgroup_id), generation, from);
+                let next_for = |subscriber_peer| {
+                    let key = key(group_id, subgroup_id);
+                    poll_next_for(self.cache, key, generation, from, subscriber_peer)
+                };
+                let actual = next_for(SessionPeer::Client);
+                let left_to_relays = subgroup
+                    .opening
+                    .as_ref()
+                    .is_some_and(|opening| !opening.streams.contains(&SessionPeer::Client));
+                let expected_for_relay = if actual == Next::Waits && left_to_relays {
+                    &Next::Aborted
+                } else {
+                    &actual
+                };
+                prop_assert_eq!(&next_for(SessionPeer::Relay), expected_for_relay);
                 let is_latest = generation + 1 == subgroup.runs.len();
                 let finished_or_open =
                     is_latest && (subgroup.finished || subgroup.opening.is_some());
@@ -572,7 +604,17 @@ enum Next {
 }
 
 fn poll_next(cache: &TrackCache, key: SubgroupKey, generation: usize, from: ObjectCursor) -> Next {
-    let next = pin!(cache.next_subgroup_object_or_wait(key, generation, from));
+    poll_next_for(cache, key, generation, from, SessionPeer::Client)
+}
+
+fn poll_next_for(
+    cache: &TrackCache,
+    key: SubgroupKey,
+    generation: usize,
+    from: ObjectCursor,
+    subscriber_peer: SessionPeer,
+) -> Next {
+    let next = pin!(cache.next_subgroup_object_for(key, generation, from, subscriber_peer));
     match next.poll(&mut Context::from_waker(Waker::noop())) {
         Poll::Pending => Next::Waits,
         Poll::Ready(Ok(NextObject::Object(object))) => {

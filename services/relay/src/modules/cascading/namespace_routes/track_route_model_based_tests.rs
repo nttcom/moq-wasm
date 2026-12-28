@@ -415,7 +415,6 @@ impl Driver {
             subscription: upstream_subscription(ADDED_REQUEST_ID),
             initiator: SubscriptionInitiator::Subscriber,
             peer: SessionPeer::Client,
-            forward: true,
             on_demand: false,
         };
         self.ctx.directory.register_upstream_subscription(

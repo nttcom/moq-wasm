@@ -29,6 +29,7 @@ use crate::modules::{
         object_cursor::ObjectCursor,
         publish_done_reason::PublishDoneReason,
         session_id::SessionId,
+        session_peer::SessionPeer,
         single_preference::{SinglePreference, converted_datagram_subgroup},
         track_key::TrackKey,
     },
@@ -55,6 +56,11 @@ const MAX_CONCURRENT_SEND_TASKS: usize = 256;
 ///   open streams returns their credit to the session's other subscriptions.
 /// - with a DELIVERY TIMEOUT, only the group drops.
 const STREAM_CREDIT_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a send task to a relay whose subscription ended waits for the next
+/// object of a group that only relays still send. It starts once the last object
+/// is written, so it is also the time that object has to arrive before the reset
+/// of its stream, which drops what the peer has not read.
+const RELAY_QUIET_TIME: Duration = Duration::from_secs(1);
 
 /// A piece of an arriving object, however short, keeps alive the buffer it was
 /// read into: `moqt` reads streams into 64 KiB buffers.
@@ -62,12 +68,18 @@ const PIECE_BUFFER: usize = 64 * 1024;
 
 type SharedStreamSenderFactory = Arc<dyn StreamSenderFactory>;
 
+pub(crate) struct DeliverySignals {
+    pub(crate) delivery_control_receiver: watch::Receiver<DeliveryControl>,
+    pub(crate) upstream_end_receiver: watch::Receiver<bool>,
+}
+
 pub(crate) struct GroupSender {
     cache: Arc<TrackCache>,
     downstream: Downstream,
     receiver: mpsc::Receiver<GroupSendTask>,
     delivery_stats: Arc<DeliveryStats>,
     delivery_control_receiver: watch::Receiver<DeliveryControl>,
+    upstream_end_receiver: watch::Receiver<bool>,
     group_positions: GroupPositions,
     schedule_over_sender: watch::Sender<bool>,
     unencodable: Unencodable,
@@ -151,7 +163,13 @@ struct SubgroupSource {
     key: SubgroupKey,
     generation: usize,
     cache: Arc<TrackCache>,
+    subscriber_peer: SessionPeer,
     delivery_control_receiver: watch::Receiver<DeliveryControl>,
+    upstream_end_receiver: watch::Receiver<bool>,
+    /// When to give up on the object at this cursor (`RELAY_QUIET_TIME`). Kept
+    /// here because a read is restarted without anything new, for example when
+    /// its group moves up.
+    quiet_deadline: Option<(ObjectCursor, Instant)>,
     resumes: u64,
     restarts: u64,
     schedule_over_receiver: watch::Receiver<bool>,
@@ -171,6 +189,12 @@ enum SubgroupNext {
     /// `SubgroupSource::held`).
     Held,
     Reprioritized,
+    /// A Start Location moved back since the task last looked (draft-18
+    /// §10.9.1); see `SubgroupSource::follow_restart`.
+    Restarted,
+    /// The object with this ID lies before the Start Location, so it is not
+    /// sent.
+    BelowStart(u64),
 }
 
 enum DatagramNext {
@@ -206,6 +230,41 @@ async fn position_moved(
     }
 }
 
+/// Two relays that feed each other a group would each wait for the other to end
+/// it, so once its subscription ended a relay waits only `RELAY_QUIET_TIME` for
+/// what only relays still send.
+async fn read_until_quiet<Read: Future>(
+    subscriber_peer: SessionPeer,
+    upstream_end_receiver: &mut watch::Receiver<bool>,
+    quiet_deadline: &mut Option<(ObjectCursor, Instant)>,
+    from: ObjectCursor,
+    read: impl Fn(SessionPeer) -> Read,
+) -> Read::Output {
+    if subscriber_peer == SessionPeer::Relay {
+        let quiet = async {
+            if upstream_end_receiver
+                .wait_for(|ended| *ended)
+                .await
+                .is_err()
+            {
+                std::future::pending::<()>().await;
+            }
+            let deadline = match *quiet_deadline {
+                Some((cursor, deadline)) if cursor == from => deadline,
+                _ => Instant::now() + RELAY_QUIET_TIME,
+            };
+            *quiet_deadline = Some((from, deadline));
+            tokio::time::sleep_until(deadline).await;
+        };
+        tokio::select! {
+            biased;
+            read = read(SessionPeer::Client) => return read,
+            () = quiet => {}
+        }
+    }
+    read(subscriber_peer).await
+}
+
 impl SubgroupSource {
     /// The instant after which an object received at `received_at` is not sent
     /// (draft-14 §9.2.1.2); `None` without a DELIVERY TIMEOUT.
@@ -234,13 +293,15 @@ impl SubgroupSource {
     ) -> SubgroupNext {
         let group_id = self.key.group_id();
         let resumes = self.resumes;
+        let restarts = self.restarts;
         let moved = position_moved(self.position.as_mut(), stream_priority);
         let stream_priority = stream_priority.map(|priority| priority.subscriber_priority);
+        let of = |control: &DeliveryControl| {
+            interruption(control, group_id, resumes, stream_priority)
+                .or_else(|| (control.restarts != restarts).then_some(SubgroupNext::Restarted))
+        };
         let receiver = &mut self.delivery_control_receiver;
         let interrupted = async {
-            let of = |control: &DeliveryControl| {
-                interruption(control, group_id, resumes, stream_priority)
-            };
             let interruption = receiver
                 .wait_for(|control| of(control).is_some())
                 .await
@@ -251,22 +312,52 @@ impl SubgroupSource {
                 None => std::future::pending().await,
             }
         };
+        let (cache, key, generation) = (&self.cache, self.key, self.generation);
+        let next = read_until_quiet(
+            self.subscriber_peer,
+            &mut self.upstream_end_receiver,
+            &mut self.quiet_deadline,
+            from,
+            |peer| cache.next_subgroup_object_for(key, generation, from, peer),
+        );
         tokio::select! {
             biased;
             interruption = interrupted => interruption,
             () = moved => SubgroupNext::Reprioritized,
-            next = self.cache.next_subgroup_object_or_wait(self.key, self.generation, from) => {
+            next = next => {
                 match next {
-                    Ok(next) => interruption(
-                        &self.delivery_control_receiver.borrow(),
-                        group_id,
-                        resumes,
-                        stream_priority,
-                    )
-                    .unwrap_or(SubgroupNext::Cache(next)),
+                    Ok(next) => {
+                        let control = self.delivery_control_receiver.borrow();
+                        of(&control).unwrap_or_else(|| {
+                            let location = match &next {
+                                NextObject::Object(cached) => cached.object.location,
+                                NextObject::Partial(partial) => partial.object.location,
+                                _ => return SubgroupNext::Cache(next),
+                            };
+                            if control.start.is_some_and(|start| location < start) {
+                                SubgroupNext::BelowStart(location.object_id)
+                            } else {
+                                SubgroupNext::Cache(next)
+                            }
+                        })
+                    }
                     Err(TrackMalformed) => SubgroupNext::Malformed,
                 }
             }
+        }
+    }
+
+    /// Takes in the latest restart and returns where this group is served
+    /// from since then: like a new subscription, past the Largest Object at
+    /// that update.
+    fn follow_restart(&mut self) -> Option<ObjectCursor> {
+        let control = self.delivery_control_receiver.borrow();
+        self.restarts = control.restarts;
+        let start = resolve_start_location(control.start, &control.largest_at_restart)?;
+        match self.key.group_id().cmp(&start.group_id) {
+            std::cmp::Ordering::Less => None,
+            std::cmp::Ordering::Equal => Some(ObjectCursor::At(start.object_id)),
+            std::cmp::Ordering::Greater => Some(ObjectCursor::At(0)),
         }
     }
 
@@ -280,10 +371,18 @@ impl SubgroupSource {
                 std::future::pending().await
             }
         };
+        let (cache, key, generation) = (&self.cache, self.key, self.generation);
+        let next = read_until_quiet(
+            self.subscriber_peer,
+            &mut self.upstream_end_receiver,
+            &mut self.quiet_deadline,
+            ObjectCursor::At(from_seq),
+            |peer| cache.next_datagram_for(key, generation, from_seq, peer),
+        );
         tokio::select! {
             biased;
             () = past_end => DatagramNext::End,
-            next = self.cache.next_datagram_or_wait(self.key, self.generation, from_seq) => {
+            next = next => {
                 match next {
                     Ok(next) => match interruption(
                         &self.delivery_control_receiver.borrow(),
@@ -305,12 +404,22 @@ impl SubgroupSource {
         let group_id = self.key.group_id();
         let releases = |control: &DeliveryControl| control.releases_held(group_id);
         let schedule_over = self.schedule_over_receiver.wait_for(|over| *over);
+        let mut resuming_receiver = self.delivery_control_receiver.clone();
+        let over = async {
+            tokio::select! {
+                () = ended => {}
+                _ = schedule_over => {}
+            }
+            // What the task holds is still to send if delivery resumes.
+            let _ = resuming_receiver
+                .wait_for(|control| !control.resuming)
+                .await;
+        };
         let released = self.delivery_control_receiver.wait_for(releases);
         let released = tokio::select! {
             biased;
             released = released => Some(*released.ok()?),
-            () = ended => None,
-            _ = schedule_over => None,
+            () = over => None,
         };
         let control =
             released.or_else(|| Some(*self.delivery_control_receiver.borrow()).filter(releases))?;
@@ -453,9 +562,13 @@ impl GroupSender {
         downstream: Downstream,
         receiver: mpsc::Receiver<GroupSendTask>,
         delivery_stats: Arc<DeliveryStats>,
-        delivery_control_receiver: watch::Receiver<DeliveryControl>,
+        signals: DeliverySignals,
         subscription_end_sender: mpsc::Sender<PublishDoneReason>,
     ) -> Self {
+        let DeliverySignals {
+            delivery_control_receiver,
+            upstream_end_receiver,
+        } = signals;
         Self {
             group_positions: GroupPositions::new(downstream.subscription.group_order()),
             unencodable: Unencodable {
@@ -469,6 +582,7 @@ impl GroupSender {
             receiver,
             delivery_stats,
             delivery_control_receiver,
+            upstream_end_receiver,
             schedule_over_sender: watch::channel(false).0,
         }
     }
@@ -478,7 +592,10 @@ impl GroupSender {
             key: task.key,
             generation: task.generation,
             cache: self.cache.clone(),
+            subscriber_peer: self.downstream.peer,
             delivery_control_receiver: self.delivery_control_receiver.clone(),
+            upstream_end_receiver: self.upstream_end_receiver.clone(),
+            quiet_deadline: None,
             resumes: task.resumes,
             restarts: task.restarts,
             schedule_over_receiver: self.schedule_over_sender.subscribe(),
@@ -673,7 +790,12 @@ impl GroupSender {
                     (NextObject::Partial(partial), first, deadline)
                 }
                 SubgroupNext::Cache(NextObject::Evicted { resume_from }) => {
-                    Self::reset_after_loss(&mut task, &mut sender).await;
+                    Self::abandon_stream(
+                        &mut task,
+                        &mut sender,
+                        DataStreamResetCode::InternalError,
+                    )
+                    .await;
                     stream_priority = None;
                     last_deadline = None;
                     sent.end_reason = "evicted";
@@ -730,19 +852,39 @@ impl GroupSender {
                     }
                     continue;
                 }
+                SubgroupNext::Restarted => {
+                    // A stream cannot go back to a lower Object ID, so only a
+                    // task without one does. A stream opened after the Largest
+                    // Object was read for this update leaves out what lies
+                    // between.
+                    if let Some(first) = task.source.follow_restart()
+                        && sender.is_none()
+                    {
+                        sent.unsent = sent.unsent.min(first);
+                        given_until = given_until.min(first);
+                    }
+                    continue;
+                }
+                SubgroupNext::BelowStart(object_id) => {
+                    stream_priority = None;
+                    last_deadline = None;
+                    Self::abandon_stream(&mut task, &mut sender, DataStreamResetCode::Cancelled)
+                        .await;
+                    sent.unsent = ObjectCursor::after(object_id);
+                    // Left out on purpose, so not one the reader missed.
+                    if given_until == ObjectCursor::At(object_id) {
+                        given_until = sent.unsent;
+                    }
+                    continue;
+                }
                 SubgroupNext::Held => {
                     waited = None;
                     stream_priority = None;
-                    task.preemptible = None;
                     if sender.is_some() {
                         tracing::debug!("subgroup held by an update; resetting egress stream");
                     }
-                    Self::reset(
-                        sender.take(),
-                        &task.delivery_stats,
-                        DataStreamResetCode::Cancelled,
-                    )
-                    .await;
+                    Self::abandon_stream(&mut task, &mut sender, DataStreamResetCode::Cancelled)
+                        .await;
                     match task.source.held(sent.unsent).await {
                         Some(object_id) => {
                             sent.unsent = object_id;
@@ -883,7 +1025,12 @@ impl GroupSender {
                     continue;
                 }
                 Some(Err(ObjectSendFailure::Lost)) => {
-                    Self::reset_after_loss(&mut task, &mut sender).await;
+                    Self::abandon_stream(
+                        &mut task,
+                        &mut sender,
+                        DataStreamResetCode::InternalError,
+                    )
+                    .await;
                     stream_priority = None;
                     last_deadline = None;
                     sent.end_reason = "object_lost";
@@ -912,16 +1059,15 @@ impl GroupSender {
         }
     }
 
-    /// draft-14 §10.4.3: an object after a lost one is not the next object of the
-    /// stream, so it goes on a new one.
-    async fn reset_after_loss(task: &mut StreamSendTask, sender: &mut Option<Box<dyn DataSender>>) {
+    /// draft-14 §10.4.3, draft-18 §11.4.3: an object after one that was lost or
+    /// left out is not the next object of the stream, so it goes on a new one.
+    async fn abandon_stream(
+        task: &mut StreamSendTask,
+        sender: &mut Option<Box<dyn DataSender>>,
+        code: DataStreamResetCode,
+    ) {
         task.preemptible = None;
-        Self::reset(
-            sender.take(),
-            &task.delivery_stats,
-            DataStreamResetCode::InternalError,
-        )
-        .await;
+        Self::reset(sender.take(), &task.delivery_stats, code).await;
     }
 
     /// `None` when the subscriber's draft cannot carry only that object: an
@@ -1302,6 +1448,10 @@ impl GroupSender {
                     cursor = resume_from;
                     continue;
                 }
+                SubgroupNext::BelowStart(object_id) => {
+                    cursor = ObjectCursor::after(object_id);
+                    continue;
+                }
                 SubgroupNext::Held => match source.held(cursor).await {
                     Some(object_id) => {
                         cursor = object_id;
@@ -1309,6 +1459,9 @@ impl GroupSender {
                     }
                     None => return,
                 },
+                // `Restarted` cannot happen: only draft-14 sends a subgroup as
+                // datagrams, and its update that moves a start back closes the
+                // session.
                 _ => return,
             };
             let object_id = object.object.location.object_id;
@@ -1545,9 +1698,9 @@ mod tests {
     use tokio::sync::{Semaphore, mpsc, watch};
 
     use super::{
-        Downstream, GroupSendTask, GroupSender, MAX_CONCURRENT_SEND_TASKS, NextObject,
-        PIECE_BUFFER, PreemptibleStreams, STREAM_CREDIT_TIMEOUT, SendingBytes, StreamSendTask,
-        send_failure_reason,
+        DeliverySignals, Downstream, GroupSendTask, GroupSender, MAX_CONCURRENT_SEND_TASKS,
+        NextObject, PIECE_BUFFER, PreemptibleStreams, RELAY_QUIET_TIME, STREAM_CREDIT_TIMEOUT,
+        SendingBytes, SessionPeer, StreamSendTask, send_failure_reason,
     };
     use crate::modules::test_support::ns;
     use crate::modules::{
@@ -2167,6 +2320,7 @@ mod tests {
             cache.clone(),
             Downstream {
                 session_id: 2,
+                peer: SessionPeer::Client,
                 publisher: Arc::new(publisher),
                 preemptible_streams,
                 sending_bytes: Arc::default(),
@@ -2174,7 +2328,10 @@ mod tests {
             },
             task_receiver,
             Arc::default(),
-            control_receiver,
+            DeliverySignals {
+                delivery_control_receiver: control_receiver,
+                upstream_end_receiver: watch::channel(false).1,
+            },
             subscription_end_sender,
         )
     }
@@ -2505,6 +2662,45 @@ mod tests {
         // Assert: the subgroup ended without a FIN, so the stream resets
         assert_eq!(before, vec!["header 0", "0/0"]);
         assert_eq!(after, vec!["0/1", "reset InternalError"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_slowly_taken_object_has_the_quiet_time_to_arrive_before_the_reset() {
+        // Arrange: only a relay still sends group 0 to a relay whose subscription ended
+        let cache = Arc::new(TrackCache::new());
+        let _open = cache.open_subgroup_from(stream_key(0), SessionPeer::Relay);
+        cache
+            .insert(stream_object(0, 0))
+            .expect("the first object is not malformed");
+        let (publisher, mut observers) = MockPublisher::channel();
+        let (publisher, gate) = publisher.gating_write_at(location(0, 0));
+        let (task_sender, task_receiver) = mpsc::channel(1);
+        let mut group_sender = group_sender(
+            &cache,
+            publisher,
+            task_receiver,
+            watch::channel(delivery_control(true)).1,
+            mpsc::channel(1).0,
+            Arc::default(),
+        );
+        group_sender.downstream.peer = SessionPeer::Relay;
+        let (_upstream_end_sender, upstream_end_receiver) = watch::channel(true);
+        group_sender.upstream_end_receiver = upstream_end_receiver;
+        tokio::spawn(group_sender.run());
+        task_sender.send(send_task(0)).await.unwrap();
+        gate.wait_until_entered().await;
+
+        // Act: the peer takes the object after more than the quiet time
+        tokio::time::advance(RELAY_QUIET_TIME * 2).await;
+        gate.release();
+        let written = next_events(&mut observers.sent, 2).await;
+        let written_at = tokio::time::Instant::now();
+        let ended = next_events(&mut observers.sent, 1).await;
+
+        // Assert
+        assert_eq!(written, ["header 0", "0/0"]);
+        assert_eq!(ended, ["reset InternalError"]);
+        assert!(written_at.elapsed() >= RELAY_QUIET_TIME);
     }
 
     #[tokio::test]

@@ -24,8 +24,9 @@
 //   sets `closed_locally` even on a connection the peer already closed
 //   (domains/connection.rs).
 // - `DisconnectWatchTask` (runtime/tasks/disconnect_watch_task.rs) queues
-//   one `Disconnected` per closed connection. `Connection` holds the event
-//   sender, so a connection's events never end with `None` while the router
+//   one `Disconnected` per closed connection (preceded by `ProtocolViolation`
+//   after a close for a violation, which is not modelled). `Connection` holds
+//   the event sender, so a connection's events never end with `None` while the router
 //   keeps it.
 // - The served SUBSCRIBE: `SubscribeHandler::new` calls `serve()` when the
 //   control receive task reads the SUBSCRIBE; a refusal or a handler dropped

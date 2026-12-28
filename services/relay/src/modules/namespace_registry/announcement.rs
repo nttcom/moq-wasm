@@ -14,6 +14,10 @@ pub(crate) enum AnnouncementKind {
     Published {
         subscriber_peer: SessionPeer,
     },
+    /// After a refusal or cancellation: only while a subscription covers it.
+    PublishedAfterDecline {
+        subscriber_peer: SessionPeer,
+    },
     StillPublishedBy {
         publisher: SessionId,
     },
@@ -41,7 +45,7 @@ pub(crate) enum Delivery {
 }
 
 /// Identifies one recorded announcement of a namespace to a session, so a
-/// late refusal forgets only the announcement it answers (draft-14 §6.2).
+/// late refusal declines only the announcement it answers (draft-14 §6.2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct AnnouncementId(pub(super) u64);
 
@@ -50,6 +54,7 @@ pub(crate) enum Skipped {
     NotWanted,
     AlreadyAnnounced,
     NotAnnounced,
+    Declined,
 }
 
 impl AnnouncementKind {

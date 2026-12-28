@@ -144,11 +144,12 @@ async fn publish_queued_events(mut consumer: QueueConsumer, mut tracks: TrackPub
 mod tests {
     use std::time::Duration;
 
-    use mediapack::Timestamp;
+    use mediapack::{AudioConfig, Timestamp};
 
     use super::*;
     use crate::test_support::{
-        FakeRelay, cmaf_video_frames, keyframe_at, unwatched_broadcast, video_sample, vp8_config,
+        FakeRelay, TEST_TIMEOUT, capture_logs, cmaf_video_frames, keyframe_at, unwatched_broadcast,
+        video_sample, vp8_config,
     };
 
     fn wall_clock_micros() -> u64 {
@@ -202,6 +203,19 @@ mod tests {
         assert_eq!(captured, Some(arrived_at));
     }
 
+    async fn push_until_stopped(writer: &mut BroadcastWriter) -> anyhow::Error {
+        tokio::time::timeout(TEST_TIMEOUT, async {
+            loop {
+                tokio::task::yield_now().await;
+                if let Err(err) = writer.push(keyframe_at(0)) {
+                    return err;
+                }
+            }
+        })
+        .await
+        .expect("the publish task stops")
+    }
+
     #[tokio::test]
     async fn push_reports_the_relay_failure_once_the_publish_task_has_stopped() {
         // Arrange: the relay has closed the session
@@ -216,16 +230,7 @@ mod tests {
 
         // Act
         let queued = writer.push(MediaEvent::VideoConfig(vp8_config()));
-        let err = tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                tokio::task::yield_now().await;
-                if let Err(err) = writer.push(keyframe_at(0)) {
-                    return err;
-                }
-            }
-        })
-        .await
-        .expect("the publish task stops on the failed catalog update");
+        let err = push_until_stopped(&mut writer).await;
 
         // Assert
         assert!(queued.is_ok());
@@ -261,5 +266,31 @@ mod tests {
             cmaf_video_frames(fragments, origin),
             [(group, 40), (group, 80)]
         );
+    }
+
+    #[tokio::test]
+    async fn a_publish_failure_on_an_open_broadcast_is_logged_as_an_error() {
+        // Arrange: a source without an audio track cannot publish audio
+        let broadcast = unwatched_broadcast("writer-failure-log", &["ns"]).await;
+        let source_tracks = SourceTracks {
+            audio: None,
+            ..SourceTracks::default()
+        };
+        let mut writer = BroadcastWriter::run(broadcast, source_tracks);
+        let (logs, _guard) = capture_logs(tracing::Level::ERROR);
+
+        // Act
+        writer
+            .push(MediaEvent::AudioConfig(AudioConfig::Opus {
+                sample_rate: 48_000,
+                channels: 1,
+            }))
+            .unwrap();
+        push_until_stopped(&mut writer).await;
+
+        // Assert
+        let text = logs.text();
+        assert!(text.contains("media publishing stopped"), "{text}");
+        assert!(text.contains("the source has no audio track"), "{text}");
     }
 }

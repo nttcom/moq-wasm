@@ -40,7 +40,7 @@ pub(crate) async fn read_track(
 ) -> TrackReadExit {
     ingest.stamp.status_may_change = !receiver.compares_duplicate_status();
     let cache = ingest.cache.clone();
-    let mut datagram_group = DatagramGroup::new(&cache);
+    let mut datagram_group = DatagramGroup::new(&cache, ingest.publisher_peer);
     let mut readers = JoinSet::new();
     let mut live = false;
     let mut receiving = true;

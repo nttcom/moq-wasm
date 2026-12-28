@@ -607,3 +607,26 @@ async fn a_subscription_starting_in_a_reopened_group_gets_the_datagrams_of_each_
     // Assert
     expect_datagrams_exactly(&mut egress, &[(0, 0), (0, 1)]).await;
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_resume_applied_late_delivers_the_datagrams_of_forward_0_once() {
+    // Arrange
+    let harness = RelayHarness::new();
+    let mut egress = harness.start_egress(None).await;
+    let upstream = harness.start_track_ingest();
+    send_datagram(&harness, &upstream, 1, 0).await;
+    expect_datagrams_exactly(&mut egress, &[(1, 0)]).await;
+    egress.pause();
+
+    // Act: the update is taken, datagrams arrive, then it is applied with an
+    // older Largest
+    egress.set_resuming(true);
+    for (group_id, object_id) in [(1, 1), (2, 0), (2, 1), (3, 0)] {
+        send_datagram(&harness, &upstream, group_id, object_id).await;
+    }
+    egress.assert_nothing_sent_within(QUIET_WINDOW).await;
+    egress.resume(Some(location(1, 0)));
+
+    // Assert
+    expect_datagrams_exactly(&mut egress, &[(1, 1), (2, 0), (2, 1), (3, 0)]).await;
+}

@@ -13,6 +13,14 @@ pub enum FetchRangeError {
     StartAfterLargest,
 }
 
+/// Whether draft-18 can mark an unknown range that ends at `last` when `prior`
+/// is the location a FETCH response wrote before it. A marker after the first
+/// item always names a later group (§11.4.4.2), so a range ending in the group
+/// of `prior` has none.
+pub fn can_mark_unknown_range(prior: Option<Location>, last: Location) -> bool {
+    prior.is_none_or(|prior| prior.group_id != last.group_id)
+}
+
 /// The End Location a FETCH_OK answers to a Standalone FETCH for
 /// `[start, requested_end)` on a track whose largest object is `largest`.
 /// draft-14 §9.16.1: an end object id of 0 requests the whole group. §9.17: the

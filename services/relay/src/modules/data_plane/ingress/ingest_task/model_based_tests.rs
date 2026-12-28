@@ -150,6 +150,7 @@ impl Driver {
             track_key: track_key(),
             subscriber_session_id: SUBSCRIBER_SESSION,
             publisher_session_id: PUBLISHER_SESSION,
+            publisher_peer: SessionPeer::Client,
             subscriber,
             subscription: upstream_subscription(UPSTREAM_REQUEST_ID),
             cache: cache.clone(),
@@ -165,6 +166,7 @@ impl Driver {
         ));
         let task = join_handle.abort_handle();
         let ingest = IngestTask {
+            cache: cache.clone(),
             publisher_mailbox_sender: mailbox_sender,
             end_sender: Some(directory_end_sender),
             _stop_sender: directory_stop_sender,
