@@ -4,6 +4,7 @@ use std::{
     time::Duration,
 };
 
+use futures::FutureExt;
 use tokio::sync::Notify;
 use tracing::Instrument;
 
@@ -110,6 +111,8 @@ impl IncomingRequestTask {
             return;
         };
         let reader_stop = stream.reader_stop.clone();
+        let reader_ending = stream.reader_ending.clone();
+        let answering = stream.answering.subscribe();
         let answer_written = stream.answer_written.subscribe();
         let mut kind = stream.kind.clone();
         let mut updated_kind = kind.clone();
@@ -120,7 +123,13 @@ impl IncomingRequestTask {
         let mut watching_stop = kind == RequestStreamKind::Fetch;
         let mut update_answers = UpdateAnswers::<DueUpdate>::default();
         loop {
+            // Biased: a request this side ended hands out no more events.
             let next = tokio::select! {
+                biased;
+                () = reader_ending.notified() => Next::Ending,
+                () = reader_stop.notified() => Next::Cancelled,
+                answer = update_answers.next() => Next::UpdateAnswer(answer),
+                stopped = sender.stopped(), if watching_stop => Next::Stopped(stopped),
                 received = async {
                     room_for_event(&connection).await;
                     match prefetched.pop_front() {
@@ -128,9 +137,6 @@ impl IncomingRequestTask {
                         None => receiver.receive().await,
                     }
                 }, if reading => Next::Received(received),
-                stopped = sender.stopped(), if watching_stop => Next::Stopped(stopped),
-                () = reader_stop.notified() => Next::Cancelled,
-                answer = update_answers.next() => Next::UpdateAnswer(answer),
             };
             let Some(context) = Scope::of(&connection) else {
                 return;
@@ -176,6 +182,19 @@ impl IncomingRequestTask {
                         return;
                     }
                     continue;
+                }
+                Next::Ending => {
+                    while let Some(answer) = update_answers.next().now_or_never() {
+                        if let DueUpdate::Subscription(answer) = answer {
+                            send_update_answer(&sender, answer).await;
+                        }
+                    }
+                    drop(answering);
+                    reader_stop.notified().await;
+                    if reading {
+                        receiver.stop(cancelled());
+                    }
+                    return;
                 }
                 Next::Cancelled => {
                     if reading {
@@ -242,7 +261,7 @@ impl IncomingRequestTask {
                         }
                         FollowUp::Done => return,
                         FollowUp::Finish => {
-                            finish_incoming(&context, request_id).await;
+                            publish_done_received(&context, request_id).await;
                             return;
                         }
                     }
@@ -649,6 +668,7 @@ enum Next {
     Received(Result<Option<Message>, FrameReceiveError>),
     Stopped(Option<u64>),
     Cancelled,
+    Ending,
     UpdateAnswer(DueUpdate),
 }
 
@@ -689,6 +709,24 @@ fn request_namespace(message: &Message) -> Option<&TrackNamespace> {
         Message::SubscribeTracks { request, .. } => Some(&request.track_namespace_prefix),
         _ => None,
     }
+}
+
+/// The peer's PUBLISH_DONE ends the subscription. A PUBLISH still unanswered
+/// keeps this side's half open for its one PUBLISH_OK or REQUEST_ERROR
+/// (§5.1).
+async fn publish_done_received(scope: &Scope, request_id: RequestId) {
+    {
+        let mut requests = scope.channel().requests();
+        let requests = &mut *requests;
+        if let Some(stream) = requests.incoming.get_mut(&request_id)
+            && !*stream.answer_written.borrow()
+        {
+            stream.publish_done_received = true;
+            requests.subscriptions.ended(request_id);
+            return;
+        }
+    }
+    finish_incoming(scope, request_id).await;
 }
 
 async fn finish_incoming(scope: &Scope, request_id: RequestId) -> bool {

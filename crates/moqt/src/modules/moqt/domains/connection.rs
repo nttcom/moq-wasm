@@ -74,7 +74,7 @@ pub(crate) struct Connection {
     /// PUBLISH_DONE; an accepted incoming PUBLISH is kept only to report it
     /// when the connection ends. A failed attempt or retired connection
     /// reports the remaining ones as ended.
-    served: std::sync::Mutex<HashMap<LogicalId, ServedRequest>>,
+    served: std::sync::Mutex<Served>,
     /// The wire ids of this side's subscriptions here that ended: the peer
     /// sent PUBLISH_DONE or this side sent UNSUBSCRIBE. Kept for the
     /// connection's lifetime.
@@ -113,6 +113,12 @@ pub(crate) enum ServedRequest {
     Fetch,
     /// This side's own PUBLISH whose PUBLISH_DONE is being written.
     OutgoingPublish,
+}
+
+#[derive(Default)]
+struct Served {
+    requests: HashMap<LogicalId, ServedRequest>,
+    done_before_served: HashSet<LogicalId>,
 }
 
 pub(crate) struct SinkReceiver {
@@ -557,15 +563,32 @@ impl Connection {
     }
 
     pub(crate) fn serve(&self, request_id: LogicalId, request: ServedRequest) {
-        lock_ignoring_poison(&self.served).insert(request_id, request);
+        let mut served = lock_ignoring_poison(&self.served);
+        if !served.done_before_served.contains(&request_id) {
+            served.requests.insert(request_id, request);
+        }
     }
 
     pub(crate) fn stop_serving(&self, request_id: LogicalId) {
-        lock_ignoring_poison(&self.served).remove(&request_id);
+        lock_ignoring_poison(&self.served)
+            .requests
+            .remove(&request_id);
+    }
+
+    /// The application is told the PUBLISH_DONE of `request_id`: a PUBLISH it
+    /// answers only afterwards is not served, so its end is not told again.
+    pub(crate) fn publish_done_told(&self, request_id: LogicalId) {
+        let mut served = lock_ignoring_poison(&self.served);
+        if served.requests.remove(&request_id).is_none() {
+            served.done_before_served.insert(request_id);
+        }
     }
 
     pub(crate) fn take_served(&self) -> Vec<(LogicalId, ServedRequest)> {
-        lock_ignoring_poison(&self.served).drain().collect()
+        lock_ignoring_poison(&self.served)
+            .requests
+            .drain()
+            .collect()
     }
 
     /// Whether this connection has a request that a session following GOAWAY
@@ -573,13 +596,16 @@ impl Connection {
     /// connection ends but does not keep it open.
     pub(crate) fn serves_requests(&self) -> bool {
         lock_ignoring_poison(&self.served)
+            .requests
             .values()
             .any(|request| !matches!(request, ServedRequest::Publish))
     }
 
     #[cfg(test)]
     pub(crate) fn serves(&self, request_id: LogicalId) -> bool {
-        lock_ignoring_poison(&self.served).contains_key(&request_id)
+        lock_ignoring_poison(&self.served)
+            .requests
+            .contains_key(&request_id)
     }
 
     pub(crate) fn note_namespace_event(&self, event: &SessionEvent) {
@@ -746,7 +772,8 @@ mod tests {
 
     use super::{
         IncomingObjectNotification, LogicalId, MAX_PENDING_OBJECTS,
-        MAX_PENDING_OBJECTS_PER_TRACK_ALIAS, ObjectSinks, SinkReceiver, UNKNOWN_TRACK_ALIAS_PERIOD,
+        MAX_PENDING_OBJECTS_PER_TRACK_ALIAS, ObjectSinks, ServedRequest, SinkReceiver,
+        UNKNOWN_TRACK_ALIAS_PERIOD,
     };
     use crate::modules::{
         moqt::{
@@ -816,6 +843,28 @@ mod tests {
         assert_eq!(logical, LogicalId::new(3));
         assert_eq!(issued, Some(3));
         assert_eq!(wire, Some(3));
+    }
+
+    #[tokio::test]
+    async fn an_ended_publish_is_served_until_its_publish_done_is_told() {
+        // Arrange: both PUBLISH_DONE were read, one of them is still queued
+        let (client, _server) = in_memory_draft18_sessions().await;
+        let connection = client.context().connection();
+        let queued = connection.register_request(1);
+        let told = connection.register_request(3);
+        connection.end_subscription(1);
+        connection.end_subscription(3);
+        connection.publish_done_told(told);
+
+        // Act: the application accepts both
+        connection.serve(queued, ServedRequest::Publish);
+        connection.serve(told, ServedRequest::Publish);
+
+        // Assert: only the queued one is still to be reported
+        assert_eq!(
+            connection.take_served(),
+            vec![(queued, ServedRequest::Publish)]
+        );
     }
 
     #[test]
