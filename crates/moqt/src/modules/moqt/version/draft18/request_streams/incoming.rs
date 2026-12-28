@@ -110,6 +110,7 @@ impl IncomingRequestTask {
             return;
         };
         let reader_stop = stream.reader_stop.clone();
+        let reader_ending = stream.reader_ending.clone();
         let answer_written = stream.answer_written.subscribe();
         let mut kind = stream.kind.clone();
         let mut updated_kind = kind.clone();
@@ -120,7 +121,13 @@ impl IncomingRequestTask {
         let mut watching_stop = kind == RequestStreamKind::Fetch;
         let mut update_answers = UpdateAnswers::<DueUpdate>::default();
         loop {
+            // Biased: a request this side ended hands out no more events.
             let next = tokio::select! {
+                biased;
+                () = reader_ending.notified() => Next::Ending,
+                () = reader_stop.notified() => Next::Cancelled,
+                answer = update_answers.next() => Next::UpdateAnswer(answer),
+                stopped = sender.stopped(), if watching_stop => Next::Stopped(stopped),
                 received = async {
                     room_for_event(&connection).await;
                     match prefetched.pop_front() {
@@ -128,9 +135,6 @@ impl IncomingRequestTask {
                         None => receiver.receive().await,
                     }
                 }, if reading => Next::Received(received),
-                stopped = sender.stopped(), if watching_stop => Next::Stopped(stopped),
-                () = reader_stop.notified() => Next::Cancelled,
-                answer = update_answers.next() => Next::UpdateAnswer(answer),
             };
             let Some(context) = Scope::of(&connection) else {
                 return;
@@ -176,6 +180,13 @@ impl IncomingRequestTask {
                         return;
                     }
                     continue;
+                }
+                Next::Ending => {
+                    reader_stop.notified().await;
+                    if reading {
+                        receiver.stop(cancelled());
+                    }
+                    return;
                 }
                 Next::Cancelled => {
                     if reading {
@@ -649,6 +660,7 @@ enum Next {
     Received(Result<Option<Message>, FrameReceiveError>),
     Stopped(Option<u64>),
     Cancelled,
+    Ending,
     UpdateAnswer(DueUpdate),
 }
 

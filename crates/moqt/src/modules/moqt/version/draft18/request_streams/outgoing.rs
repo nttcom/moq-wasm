@@ -160,6 +160,7 @@ impl OutgoingRequestTask {
             kind,
             sender,
             reader_stop,
+            reader_ending,
             drain,
             peer_ended,
             announced,
@@ -273,6 +274,11 @@ impl OutgoingRequestTask {
                         Self::withdraw_namespaces(&context, &announced);
                     }
                     drain_until_peer_ends(&mut receiver, &reader_stop).await;
+                    return;
+                }
+                () = reader_ending.notified() => {
+                    reader_stop.notified().await;
+                    receiver.stop(cancelled());
                     return;
                 }
                 received = receive_unless_cancelled(
