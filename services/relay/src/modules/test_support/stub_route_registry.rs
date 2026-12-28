@@ -40,7 +40,7 @@ pub(crate) struct StubRouteRegistry {
     namespace_publisher_lookups: Mutex<Vec<String>>,
     namespace_subscriber_calls: Mutex<Vec<String>>,
     unregistered_track_publishers: Mutex<Vec<TrackKey>>,
-    migration_candidates: Vec<MigrationCandidate>,
+    migration_candidates: Mutex<Vec<MigrationCandidate>>,
     draining: AtomicBool,
     unreachable: bool,
     namespace_routes: Option<Vec<TrackNamespace>>,
@@ -55,7 +55,7 @@ impl StubRouteRegistry {
             namespace_publisher_lookups: Mutex::new(Vec::new()),
             namespace_subscriber_calls: Mutex::new(Vec::new()),
             unregistered_track_publishers: Mutex::new(Vec::new()),
-            migration_candidates: Vec::new(),
+            migration_candidates: Mutex::default(),
             draining: AtomicBool::new(false),
             unreachable: false,
             namespace_routes: None,
@@ -104,7 +104,8 @@ impl StubRouteRegistry {
                     public_host: public_host.to_string(),
                     client_sessions: 0,
                 })
-                .collect(),
+                .collect::<Vec<_>>()
+                .into(),
             ..Self::new(PublisherLookup::MustNotBeCalled)
         }
     }
@@ -114,6 +115,14 @@ impl StubRouteRegistry {
             unreachable: true,
             ..Self::with_migration_candidates(public_hosts)
         }
+    }
+
+    /// The relay at `public_host` withdraws as a migration target.
+    pub(crate) fn remove_migration_candidate(&self, public_host: &str) {
+        self.migration_candidates
+            .lock()
+            .unwrap()
+            .retain(|candidate| candidate.public_host != public_host);
     }
 
     pub(crate) fn watched_namespace_calls(&self) -> Vec<String> {
@@ -230,6 +239,13 @@ impl RelayRouteRegistry for StubRouteRegistry {
         }
     }
 
+    async fn withdraw_as_migration_target(&self) -> anyhow::Result<()> {
+        if self.unreachable {
+            std::future::pending::<()>().await;
+        }
+        Ok(())
+    }
+
     async fn mark_draining(&self) -> anyhow::Result<()> {
         self.draining.store(true, Ordering::SeqCst);
         if self.unreachable {
@@ -242,7 +258,7 @@ impl RelayRouteRegistry for StubRouteRegistry {
         if self.unreachable {
             std::future::pending::<()>().await;
         }
-        Ok(self.migration_candidates.clone())
+        Ok(self.migration_candidates.lock().unwrap().clone())
     }
 
     async fn find_namespace_publishers_by_prefix(

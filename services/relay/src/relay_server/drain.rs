@@ -18,10 +18,34 @@ use crate::modules::{
 /// GOAWAYs go out without the registry.
 const ROUTE_REGISTRY_TIMEOUT: Duration = Duration::from_secs(1);
 
+/// How much later than this relay another one of a group stopped together may
+/// get its signal; 48 and 181 ms were measured on Kubernetes.
+const STOP_SIGNAL_SPREAD: Duration = Duration::from_secs(1);
+
 async fn within_route_registry_timeout<T>(
     call: impl Future<Output = anyhow::Result<T>>,
 ) -> anyhow::Result<T> {
     tokio::time::timeout(ROUTE_REGISTRY_TIMEOUT, call).await?
+}
+
+/// Call before `drain_client_sessions`, so that no client is sent to a relay
+/// that is stopping too: it could not be sent on, as a second GOAWAY is a
+/// protocol violation (draft-14 §9.4). Meanwhile this relay serves its clients
+/// as before.
+pub(crate) async fn wait_for_relays_stopping_too(
+    repo: &Arc<tokio::sync::Mutex<SessionRepository>>,
+    route_registry: &dyn RelayRouteRegistry,
+) {
+    let all_signalled = tokio::time::Instant::now() + STOP_SIGNAL_SPREAD;
+    if let Err(error) =
+        within_route_registry_timeout(route_registry.withdraw_as_migration_target()).await
+    {
+        tracing::warn!(%error, "failed to withdraw this relay as a migration target");
+    }
+    let client_sessions = *repo.lock().await.client_session_count().borrow();
+    if client_sessions > 0 {
+        tokio::time::sleep_until(all_signalled).await;
+    }
 }
 
 /// Session migration, draft-14 §3.5: the relay leaves the route registry's
@@ -140,7 +164,7 @@ mod tests {
 
     use moqt::TerminationErrorCode;
 
-    use super::drain_client_sessions;
+    use super::{STOP_SIGNAL_SPREAD, drain_client_sessions, wait_for_relays_stopping_too};
     use crate::modules::{
         auth::verified_token::VerifiedToken,
         domain::session_peer::SessionPeer,
@@ -245,6 +269,46 @@ mod tests {
         );
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn no_client_is_sent_to_a_relay_that_stops_a_little_later() {
+        // Arrange: of two empty relays the first by name takes the session
+        let (repository, recorded, _mailbox_receiver) =
+            session_repository_with_upstream_session_and_mailbox(1);
+        let registry = StubRouteRegistry::with_migration_candidates(&[
+            "a-stopping.example:4433",
+            "b-staying.example:4433",
+        ]);
+
+        // Act
+        tokio::join!(
+            async {
+                wait_for_relays_stopping_too(&repository, &registry).await;
+                drain_client_sessions(&repository, &registry, Duration::from_millis(10)).await;
+            },
+            async {
+                tokio::time::sleep(STOP_SIGNAL_SPREAD - Duration::from_millis(1)).await;
+                registry.remove_migration_candidate("a-stopping.example:4433");
+            }
+        );
+
+        // Assert
+        assert_eq!(recorded.go_aways(), vec!["moqt://b-staying.example:4433"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_relay_without_clients_waits_for_no_other_relay() {
+        // Arrange
+        let repository = Arc::new(tokio::sync::Mutex::new(detached_session_repository()));
+        let registry = StubRouteRegistry::with_migration_candidates(&[]);
+        let started = tokio::time::Instant::now();
+
+        // Act
+        wait_for_relays_stopping_too(&repository, &registry).await;
+
+        // Assert
+        assert_eq!(started.elapsed(), Duration::ZERO);
+    }
+
     #[tokio::test]
     async fn relay_peers_receive_an_empty_go_away_and_are_not_waited_for() {
         // Arrange
@@ -277,11 +341,12 @@ mod tests {
         let started = tokio::time::Instant::now();
 
         // Act
+        wait_for_relays_stopping_too(&repository, &registry).await;
         drain_client_sessions(&repository, &registry, Duration::from_secs(5)).await;
 
         // Assert: 1 s per registry call plus the 5 s drain timeout; no target, so the GOAWAY names no URI
         assert_eq!(recorded.go_aways(), vec![""]);
-        assert_eq!(started.elapsed(), Duration::from_secs(7));
+        assert_eq!(started.elapsed(), Duration::from_secs(8));
     }
 
     #[tokio::test(start_paused = true)]
