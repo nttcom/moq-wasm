@@ -203,12 +203,12 @@ impl ConnectTarget {
             .await
             .with_context(|| format!("failed to resolve {domain}"))?
             .collect();
-        addresses
-            .iter()
-            .copied()
-            .find(SocketAddr::is_ipv4)
-            .or_else(|| addresses.first().copied())
-            .with_context(|| format!("{domain} resolved to no address"))
+        choose_remote_address(&addresses, |address| {
+            std::net::UdpSocket::bind((std::net::Ipv4Addr::UNSPECIFIED, 0))
+                .and_then(|socket| socket.connect(address))
+                .is_ok()
+        })
+        .with_context(|| format!("{domain} resolved to no address"))
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -217,6 +217,18 @@ impl ConnectTarget {
             .host()
             .expect("ConnectTarget::parse rejects urls without a host")
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn choose_remote_address(
+    addresses: &[std::net::SocketAddr],
+    has_route: impl Fn(std::net::SocketAddr) -> bool,
+) -> Option<std::net::SocketAddr> {
+    addresses
+        .iter()
+        .copied()
+        .find(|address| address.is_ipv4() && has_route(*address))
+        .or_else(|| addresses.first().copied())
 }
 
 #[cfg(test)]
@@ -342,6 +354,60 @@ mod tests {
         assert_eq!(ipv4_address, "127.0.0.1:4433".parse().unwrap());
         assert_eq!(ipv6_address, "[::1]:4433".parse().unwrap());
         assert_eq!(ipv6.server_name(), "::1");
+    }
+
+    #[test]
+    fn an_ipv4_address_with_a_route_wins_over_an_ipv6_address() {
+        // Arrange
+        let addresses = [
+            "[::1]:4433".parse().unwrap(),
+            "127.0.0.1:4433".parse().unwrap(),
+        ];
+
+        // Act
+        let chosen = choose_remote_address(&addresses, |_| true);
+
+        // Assert
+        assert_eq!(chosen, Some("127.0.0.1:4433".parse().unwrap()));
+    }
+
+    #[test]
+    fn an_ipv4_address_without_a_route_falls_back_to_the_first_address() {
+        // Arrange
+        let addresses = [
+            "[::1]:4433".parse().unwrap(),
+            "127.0.0.1:4433".parse().unwrap(),
+        ];
+
+        // Act
+        let chosen = choose_remote_address(&addresses, |_| false);
+
+        // Assert
+        assert_eq!(chosen, Some("[::1]:4433".parse().unwrap()));
+    }
+
+    #[test]
+    fn an_ipv6_only_result_keeps_its_first_address() {
+        // Arrange
+        let addresses = ["[::1]:4433".parse().unwrap()];
+
+        // Act
+        let chosen = choose_remote_address(&addresses, |_| false);
+
+        // Assert
+        assert_eq!(chosen, Some("[::1]:4433".parse().unwrap()));
+    }
+
+    #[test]
+    fn an_ipv4_only_result_without_a_route_is_still_returned() {
+        // Arrange
+        let addresses = ["127.0.0.1:4433".parse().unwrap()];
+
+        // Act
+        let chosen = choose_remote_address(&addresses, |_| false);
+
+        // Assert
+        assert_eq!(chosen, Some("127.0.0.1:4433".parse().unwrap()));
     }
 
     #[tokio::test]
