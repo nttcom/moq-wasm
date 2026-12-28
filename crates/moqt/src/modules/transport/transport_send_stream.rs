@@ -82,6 +82,21 @@ pub(crate) fn classify_send_failure(
     }
 }
 
+/// The STOP_SENDING code `poll_stopped` returns when this side did not end the
+/// stream and the rejection `classify_send_failure` classified is `Stopped`.
+/// A code-less stop, as Chromium reports one, is code 0; a rejection after our
+/// own `close` or `reset`, or one of a lost session, is not a peer stop.
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn stopped_code(ended: bool, failure: SendFailure) -> Option<u64> {
+    if ended {
+        return None;
+    }
+    match failure {
+        SendFailure::Stopped { code } => Some(code.unwrap_or(0)),
+        SendFailure::Session | SendFailure::Other => None,
+    }
+}
+
 #[cfg_attr(test, mockall::automock)]
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
@@ -155,6 +170,41 @@ mod tests {
             classify_send_failure(closed.0, closed.1, closed.2),
             SendFailure::Session
         );
+    }
+
+    #[test]
+    fn reports_a_code_less_stop_sending_as_code_zero() {
+        // Arrange: Chromium rejects writer.closed for a peer stop with a
+        // NetworkError DOMException that has no streamErrorCode.
+        let chromium_stop = classify_send_failure(None, None, Some("NetworkError"));
+        let coded_stop =
+            classify_send_failure(Some(0x1), Some("stream"), Some("WebTransportError"));
+
+        // Act
+        let reported = [
+            stopped_code(false, chromium_stop),
+            stopped_code(false, coded_stop),
+        ];
+
+        // Assert
+        assert_eq!(reported, [Some(0), Some(0x1)]);
+    }
+
+    #[test]
+    fn ignores_the_rejection_of_a_stream_this_side_ended() {
+        // Arrange: our own abort rejects writer.closed with the reason we gave
+        // it, and a lost session rejects it with a session error.
+        let own_abort = classify_send_failure(Some(0x1), Some("stream"), Some("WebTransportError"));
+        let lost_session = classify_send_failure(None, Some("session"), Some("WebTransportError"));
+
+        // Act
+        let reported = [
+            stopped_code(true, own_abort),
+            stopped_code(false, lost_session),
+        ];
+
+        // Assert
+        assert_eq!(reported, [None, None]);
     }
 
     #[test]
