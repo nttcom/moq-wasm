@@ -969,9 +969,10 @@ mod tests {
                 in_memory_draft18_sessions, in_memory_draft18_sessions_wrapping, location,
                 mandatory_track_properties, next_datagram, next_event, next_subgroup,
                 notify_datagram, published_track_between, read_fetch_objects, sent_update,
-                spawn_connected_draft18_sessions, subscribe_requested, subscribed_track_reader,
-                subscription, unread_events_at_the_limit, use_up_bidi_streams,
-                wait_for_control_delivery, within,
+                spawn_connected_draft18_sessions,
+                spawn_connected_draft18_sessions_following_go_away, subscribe_requested,
+                subscribed_track_reader, subscription, unread_events_at_the_limit,
+                use_up_bidi_streams, wait_for_control_delivery, within,
             },
             transport::{
                 read_error::ReadError,
@@ -1826,6 +1827,78 @@ mod tests {
                 .incoming
                 .is_empty()
         );
+    }
+
+    #[tokio::test]
+    async fn a_failed_answer_after_a_publish_done_ends_the_request() {
+        // Arrange
+        let (client, server) =
+            in_memory_draft18_sessions_wrapping(|inner| Box::new(FailingAcceptedSends { inner }))
+                .await;
+        let (_receiver, handler) = publish_done_before_the_answer(&server, &client).await;
+
+        // Act
+        let accepted = handler.ok(128, FilterType::LargestObject, true).await;
+
+        // Assert
+        assert!(accepted.is_err(), "{accepted:?}");
+        assert!(
+            ControlChannel::of(&client.publisher().session.connection())
+                .requests()
+                .incoming
+                .is_empty()
+        );
+    }
+
+    #[derive(Debug)]
+    struct FailingAcceptedSends {
+        inner: BoxedConnection,
+    }
+
+    #[async_trait]
+    impl ConnectionWrapper for FailingAcceptedSends {
+        fn inner(&self) -> &BoxedConnection {
+            &self.inner
+        }
+
+        async fn accept_bi(&self) -> anyhow::Result<(BoxedSendStream, BoxedReceiveStream)> {
+            let (send, receive) = self.inner.accept_bi().await?;
+            Ok((Box::new(FailingSend { inner: send }), receive))
+        }
+    }
+
+    #[derive(Debug)]
+    struct FailingSend {
+        inner: BoxedSendStream,
+    }
+
+    #[async_trait]
+    impl SendStreamWrapper for FailingSend {
+        fn inner_mut(&mut self) -> &mut BoxedSendStream {
+            &mut self.inner
+        }
+
+        async fn send(&mut self, _buffer: &BytesMut) -> Result<(), TransportSendError> {
+            Err(TransportSendError::ClosedStream)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_publish_accepted_after_its_publish_done_ends_once_for_a_session_that_moves() {
+        // Arrange
+        let (client, server) =
+            spawn_connected_draft18_sessions_following_go_away("draft18-early-publish-done").await;
+        let (_receiver, handler) = publish_done_before_the_answer(&server, &client).await;
+
+        // Act
+        handler
+            .ok(128, FilterType::LargestObject, true)
+            .await
+            .unwrap();
+
+        // Assert: nothing is left for a retired connection to report as ended
+        let served = client.publisher().session.connection().take_served();
+        assert!(served.is_empty(), "{served:?}");
     }
 
     #[tokio::test]

@@ -636,8 +636,8 @@ module draft18_incoming_request {
     s' = fetchCancelled(s, true),
   }
 
-  // `send_on_incoming`: an OK on TRACK_STATUS ends the request with FIN and
-  // takes the entry; another kind writes the OK and leaves the entry until
+  // `send_on_incoming`: an OK on TRACK_STATUS ends the request with FIN, takes
+  // the entry and stops the reader; another kind writes the OK and leaves the entry until
   // the write completes (`appOkWritten`).
   action appOk = all {
     not(s.sessionClosed),
@@ -653,7 +653,9 @@ module draft18_incoming_request {
         response: ROk,
         appAnswerUsed: true,
         entryAccepted: false,
-        phase: AnsweredReading,
+        phase: Ended,
+        reading: false,
+        watchingStop: false,
       }
     } else
       s' = {
@@ -691,7 +693,9 @@ module draft18_incoming_request {
       response: RError,
       appAnswerUsed: true,
       entryAccepted: false,
-      phase: if (s.publishDoneDeferred) Ended else AnsweredReading,
+      phase: Ended,
+      reading: false,
+      watchingStop: false,
     },
   }
 
@@ -720,7 +724,6 @@ module draft18_incoming_request {
     s.phase != Ended,
     s.response == ROk,
     s.entryAccepted,
-    not(s.publishDoneDeferred),
     s.pendingUpdateAnswers > 0,
     s' = {
       ...s,
@@ -876,14 +879,14 @@ module draft18_incoming_request {
     (s.unsubscribeNamespaceEvents > 0 implies
       KIND == K_SUB_NS or KIND == K_SUB_TRACKS)
 
-  // REQUEST_UPDATE answers wait for the request's own OK to be written, so
-  // a refused or cancelled request answers none.
   // A PUBLISH_DONE that overtook the answer leaves this side's half open until
   // the one PUBLISH_OK or REQUEST_ERROR is written.
   val earlyPublishDoneStaysAnswerable: bool =
     (s.publishDoneDeferred and s.phase != Ended and not(s.sessionClosed))
       implies s.entryPresent and s.senderEnd == SNone and not(s.reading)
 
+  // REQUEST_UPDATE answers wait for the request's own OK to be written, so
+  // a refused or cancelled request answers none.
   val answersOnlyAfterOkWritten: bool =
     s.updateAnswersSent > 0 implies (s.response == ROk and s.entryAccepted)
 
@@ -1241,15 +1244,14 @@ module draft18_incoming_request_subscribe_tests {
     .expect(safety and s.phase == Ended and not(s.entryPresent) and
       s.role == RFree and s.senderEnd == SFin)
 
-  // An error answer takes the entry, releases the role and FINs; the later
-  // peer FIN emits no second event.
+  // An error answer takes the entry, releases the role, FINs and stops the
+  // reader.
   run errorAnswerCleanupTest = init
     .then(peerFirst(0, false))
     .then(appError)
-    .expect(safety and s.phase == AnsweredReading and not(s.entryPresent) and
-      not(s.holdsRole) and s.response == RError and s.senderEnd == SFin)
-    .then(peerFin)
-    .expect(safety and s.phase == Ended and s.unsubscribeEvents == 0)
+    .expect(safety and s.phase == Ended and not(s.reading) and
+      not(s.entryPresent) and not(s.holdsRole) and s.response == RError and
+      s.senderEnd == SFin and s.unsubscribeEvents == 0)
 
   // Cancel before any answer resets the stream with CANCELLED.
   run cancelUnacceptedTest = init
@@ -1468,11 +1470,10 @@ module draft18_incoming_request_namespace_tests {
     .expect(safety and s.phase == Ended and s.namespaceDoneEvents == 1 and
       not(s.entryPresent) and s.senderEnd == SFin)
 
-  // An error answer already took the entry, so the later FIN is silent.
-  run publishNamespaceErrorFinTest = init
+  // An error answer ends the request without an event.
+  run publishNamespaceErrorTest = init
     .then(peerFirst(0, false))
     .then(appError)
-    .then(peerFin)
     .expect(safety and s.phase == Ended and s.namespaceDoneEvents == 0 and
       s.response == RError)
 }
@@ -1497,9 +1498,7 @@ module draft18_incoming_request_track_status_tests {
     .expect(safety and s.phase == Open and s.entryPresent)
     .then(appOk)
     .expect(safety and not(s.entryPresent) and s.senderEnd == SFin and
-      s.response == ROk and s.phase == AnsweredReading)
-    .then(peerFin)
-    .expect(safety and s.phase == Ended)
+      s.response == ROk and s.phase == Ended and not(s.reading))
 
   // REQUEST_UPDATE on TRACK_STATUS closes PROTOCOL_VIOLATION after accepting
   // the update's Request ID.
