@@ -2226,6 +2226,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn publish_done_of_a_subscription_made_after_migration_carries_its_logical_id() {
+        for version in DRAFTS {
+            // Arrange
+            let Migration {
+                client,
+                server_a,
+                server_b,
+            } = Migration::connect("session-migration-done-later", Hop::within(version)).await;
+            let server_b = server_b.named_by(&server_a).await;
+            within(client.moved_past(0)).await;
+            let (subscription, _, served) = subscribe(&client, &server_b).await;
+
+            // Act
+            server_b
+                .publisher()
+                .publish_done(&served, PublishDoneCode::TrackEnded, 0, String::new())
+                .await
+                .unwrap();
+            let event = next_event(&client).await;
+
+            // Assert
+            let SessionEvent::PublishDone(done) = event else {
+                panic!("expected PUBLISH_DONE, got {event:?}");
+            };
+            assert_ne!(
+                subscription.request_id(),
+                served.request_id(),
+                "{version:?}"
+            );
+            assert_eq!(done.request_id(), subscription.request_id(), "{version:?}");
+        }
+    }
+
+    #[tokio::test]
     async fn go_away_does_not_subscribe_again_to_a_track_publish_done_ended() {
         for version in DRAFTS {
             // Arrange: a Stream Count of 0 keeps the sink for the grace period
