@@ -2862,6 +2862,75 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_closed_stream_lowered_after_a_higher_open_began_waiting_is_reset() {
+        // Arrange / Act / Assert
+        a_stream_lowered_while_a_higher_open_waits_is_reset(
+            MockPublisher::withholding_acknowledgements,
+            &["header 0", "0/0", "fin"],
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_lower_stream_that_opens_while_an_open_waits_is_reset() {
+        // Arrange
+        let preemptible_streams = Arc::new(PreemptibleStreams::default());
+        let [cache, open_cache] = [(); 2].map(|()| Arc::new(TrackCache::new()));
+        let _open = waiting_open(&open_cache, 64, preemptible_streams.clone()).await;
+
+        // Act
+        let (_control_sender, mut sent, _stream) = preemptible_stream(
+            &cache,
+            200,
+            MockPublisher::stalling_writes,
+            &["header 0"],
+            preemptible_streams,
+        )
+        .await;
+
+        // Assert
+        assert!(matches!(
+            next_end(&mut sent).await,
+            Sent::Reset(moqt::object::DataStreamResetCode::DeliveryTimeout)
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_waiting_open_resets_only_one_stream() {
+        // Arrange
+        let preemptible_streams = Arc::new(PreemptibleStreams::default());
+        let [first_cache, second_cache, open_cache] = [(); 3].map(|()| Arc::new(TrackCache::new()));
+        let mut streams = Vec::new();
+        for cache in [&first_cache, &second_cache] {
+            streams.push(
+                preemptible_stream(
+                    cache,
+                    200,
+                    MockPublisher::stalling_writes,
+                    &["header 0"],
+                    preemptible_streams.clone(),
+                )
+                .await,
+            );
+        }
+        let _open = waiting_open(&open_cache, 64, preemptible_streams).await;
+
+        // Act
+        for (control_sender, ..) in &streams {
+            control_sender.send_modify(|control| control.subscriber_priority = 201);
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
+
+        // Assert
+        let resets = streams
+            .iter_mut()
+            .flat_map(|(_, sent, _)| std::iter::from_fn(|| sent.try_recv().ok()))
+            .filter(|event| matches!(event, Sent::Reset(_)))
+            .count();
+        assert_eq!(resets, 1);
+    }
+
+    #[tokio::test]
     async fn a_waiting_open_raised_above_a_stream_resets_it() {
         // Arrange
         let preemptible_streams = Arc::new(PreemptibleStreams::default());
