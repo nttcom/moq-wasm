@@ -6,6 +6,7 @@ import {
   createApp,
   createProject,
   deleteApp,
+  expectVtsToReject,
   issueToken,
   openAppPage,
   openAppSwitcher,
@@ -47,14 +48,8 @@ test('tokens of an app pass the VTS until its secret is rotated or the app is de
 
   // Assert: tokens signed with the old secret stop working, the new secret's do not
   expect(rotated).not.toBe(secret)
-  expect(await verifyWithVts(issued)).toMatchObject({
-    status: 401,
-    error: 'invalid_signature'
-  })
-  expect(await verifyWithVts(selfSigned)).toMatchObject({
-    status: 401,
-    error: 'invalid_signature'
-  })
+  await expectVtsToReject(issued, 'invalid_signature')
+  await expectVtsToReject(selfSigned, 'invalid_signature')
   const signedAfterRotation = signWithSecret(appId, rotated, 'site1')
   expect((await verifyWithVts(signedAfterRotation)).status).toBe(200)
 
@@ -63,10 +58,7 @@ test('tokens of an app pass the VTS until its secret is rotated or the app is de
 
   // Assert
   await expect(page.getByRole('heading', { name: '最初の app を作成' })).toBeVisible()
-  expect(await verifyWithVts(signedAfterRotation)).toMatchObject({
-    status: 401,
-    error: 'unknown_app'
-  })
+  await expectVtsToReject(signedAfterRotation, 'unknown_app')
 })
 
 test('apps of one project keep their own appId, secret and tokens', async ({ page }) => {
@@ -140,10 +132,7 @@ test('apps of one project keep their own appId, secret and tokens', async ({ pag
   const rotated = await rotateSecret(page)
 
   // Assert
-  expect(await verifyWithVts(secondToken)).toMatchObject({
-    status: 401,
-    error: 'invalid_signature'
-  })
+  await expectVtsToReject(secondToken, 'invalid_signature')
   expect((await verifyWithVts(firstToken)).status).toBe(200)
   const signedAfterRotation = signWithSecret(secondId, rotated, 'site2')
   expect((await verifyWithVts(signedAfterRotation)).status).toBe(200)
@@ -158,10 +147,7 @@ test('apps of one project keep their own appId, secret and tokens', async ({ pag
     'すべての app',
     'app を作成'
   ])
-  expect(await verifyWithVts(firstToken)).toMatchObject({
-    status: 401,
-    error: 'unknown_app'
-  })
+  await expectVtsToReject(firstToken, 'unknown_app')
   expect((await verifyWithVts(signedAfterRotation)).status).toBe(200)
 })
 
