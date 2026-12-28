@@ -2877,6 +2877,7 @@ dependencies = [
 name = "msf"
 version = "0.1.0"
 dependencies = [
+ "proptest",
  "serde",
  "serde_json",
 ]
