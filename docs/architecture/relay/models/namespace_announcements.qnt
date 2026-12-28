@@ -703,7 +703,7 @@ module namespace_announcements {
 
   // The announcement a refusal or cancellation left to make, which the same
   // job of the queue makes before the next entry
-  // (`NamespaceRegistry::announce_next`), decided only while a subscription of
+  // (`NamespaceRegistry::decline`), decided only while a subscription of
   // the session covers the namespace
   // (`AnnouncementKind::PublishedAfterDecline`). Only draft-14 refuses, and it
   // sends the PUBLISH_NAMESPACE also when the client has unsubscribed and the
