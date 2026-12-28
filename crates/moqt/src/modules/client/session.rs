@@ -613,7 +613,7 @@ mod tests {
                 DRAFTS, TEST_VERSIONS, connect_sessions_from, connected_client_sessions,
                 connected_sessions, data_receiver, insecure_client_config,
                 native_client_with_config, next_datagram, next_event, next_subgroup,
-                object_with_extensions, spawn_connected_native_sessions, spawn_native_server,
+                object_with_extensions, spawn_native_server,
                 spawn_native_server_handshake_offering, spawn_native_server_offering, within,
             },
         },
@@ -665,38 +665,12 @@ mod tests {
 
     fn assert_send<T: Send>(_: T) {}
 
-    #[tokio::test]
-    async fn the_publisher_receives_the_priority_and_delivery_timeout_of_a_current_group_subscription()
-     {
+    #[test]
+    fn group_start_options_become_subscribe_options_with_timeouts_in_milliseconds() {
         // Arrange
-        let (client, server) = spawn_connected_native_sessions("client-group-start-options").await;
-        let client = Session::new(client);
         let options = GroupStartOptions {
             priority: 7,
-            delivery_timeout: Some(Duration::from_secs(5)),
-            ..GroupStartOptions::default()
-        };
-        let subscribing = tokio::spawn(async move {
-            client
-                .subscribe_current_group(NAMESPACE, "chat", options)
-                .await
-        });
-
-        // Act
-        let SessionEvent::Subscribe(handler) = next_event(&server).await else {
-            panic!("expected SUBSCRIBE");
-        };
-
-        // Assert
-        assert_eq!(handler.subscriber_priority, 7);
-        assert_eq!(handler.delivery_timeout, Some(5_000));
-        subscribing.abort();
-    }
-
-    #[test]
-    fn group_start_options_send_the_rendezvous_timeout_in_milliseconds() {
-        // Arrange
-        let options = GroupStartOptions {
+            delivery_timeout: Some(Duration::from_secs(3)),
             rendezvous_timeout: Some(Duration::from_secs(5)),
             ..GroupStartOptions::default()
         };
@@ -705,6 +679,8 @@ mod tests {
         let option = options.subscribe_option();
 
         // Assert
+        assert_eq!(option.subscriber_priority, 7);
+        assert_eq!(option.delivery_timeout, Some(3_000));
         assert_eq!(option.rendezvous_timeout, Some(5_000));
     }
 

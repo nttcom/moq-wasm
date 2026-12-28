@@ -2168,9 +2168,6 @@ mod tests {
         let track = subscribed_track("subscriber-update-closed", Version::Draft18).await;
         track
             .client
-            .publisher()
-            .session
-            .connection()
             .close_with_error(TerminationErrorCode::NoError, "closing");
 
         // Act

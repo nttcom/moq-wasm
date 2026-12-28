@@ -4786,9 +4786,6 @@ mod tests {
         let accepted = publish(&peers).await;
         peers
             .server
-            .publisher()
-            .session
-            .connection()
             .close_with_error(TerminationErrorCode::NoError, "closing");
 
         // Act

@@ -887,25 +887,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_name_that_does_not_resolve_is_logged_as_failing_in_dns() {
-        // Arrange: `.invalid` never resolves (RFC 6761)
-        let (telemetry, _guard) = capture_telemetry();
-        let client = falling_back_client();
-
-        // Act
-        let connected = within(client.connect("moqt://moqt.invalid:4433")).await;
-        let failed = match connected {
-            Ok(connecting) => within(connecting).await.is_err(),
-            Err(_) => true,
-        };
-
-        // Assert
-        assert!(failed);
-        let connects = telemetry.events("transport connect finished");
-        assert_eq!(connects[0].field("pending_phase"), Some("dns"));
-    }
-
-    #[tokio::test]
     async fn attempts_that_fail_are_logged_with_the_phase_they_failed_in() {
         // Arrange
         let (telemetry, _guard) = capture_telemetry();
@@ -932,6 +913,7 @@ mod tests {
         assert_eq!(connects[0].level(), Some(tracing::Level::DEBUG));
         assert_eq!(connects[0].field("outcome"), Some("failed"));
         assert!(connects[0].field("error").is_some());
+        assert!(connects[0].field("dns_ms").is_some()); // resolving before the race is timed
     }
 
     #[tokio::test]

@@ -1078,7 +1078,10 @@ mod tests {
         let context = client.subscriber().session;
         let connection = context.connection();
         for _ in 0..MAX_UNREAD_EVENTS {
-            let _ = connection.event_sender.send(SessionEvent::Disconnected());
+            connection
+                .event_sender
+                .send(SessionEvent::Disconnected())
+                .unwrap();
         }
 
         // Act
