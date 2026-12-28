@@ -936,10 +936,10 @@ impl OriginalPublisher {
             if let Some(filter) = handler.filter() {
                 serving.start = filter.start_location(largest);
                 serving.end_group = end_group(filter);
-                // The open group is cut short: ending a left group resets its stream.
+                // The open group is cut short. The next write resets its stream, or
+                // goes on in the group if an update has moved the end out again.
                 if largest.is_some_and(|largest| serving.is_past_end(largest.group_id)) {
                     serving.send_task.leave_group();
-                    drop(serving.send_task.end_group());
                 }
             }
         }
@@ -2610,10 +2610,31 @@ mod tests {
 
             // Act
             end_before_group(&peers, &subscription, FIRST_GROUP_ID + 1).await;
+            write_one(&peers, GroupBoundary::Within).await;
 
-            // Assert: without another write the stream is reset (receive errors), not finished
+            // Assert: the stream is reset (receive errors), not finished
             assert!(within(open.receive()).await.is_err(), "{version:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn an_end_group_moved_in_and_out_again_goes_on_in_the_open_group() {
+        // Arrange: draft-18 §10.9.1 lets an update widen the range
+        let peers = origin_with_track("origin-end-in-and-out", RETENTION, Version::Draft18).await;
+        let (subscription, mut streams, _first) = open_group_stream(&peers).await;
+        write_one(&peers, GroupBoundary::Next).await;
+        let mut open = within(next_subgroup(&mut streams)).await;
+        assert_eq!(next_object_id(&mut open).await, Some(0));
+
+        // Act
+        end_before_group(&peers, &subscription, FIRST_GROUP_ID + 1).await;
+        end_before_group(&peers, &subscription, FIRST_GROUP_ID + 3).await;
+        let resumed = write_one(&peers, GroupBoundary::Within).await;
+        let mut rejoined = within(next_subgroup(&mut streams)).await;
+
+        // Assert: nothing of the group is lost
+        assert_eq!(resumed, sent(FIRST_GROUP_ID + 1, 1, false));
+        assert_eq!(next_object_id(&mut rejoined).await, Some(1));
     }
 
     #[tokio::test]
