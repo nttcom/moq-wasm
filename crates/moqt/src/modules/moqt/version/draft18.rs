@@ -761,7 +761,17 @@ impl ControlChannel {
             }
             Notification::PublishNamespaceDone(done) => {
                 let _namespace_writes = self.namespace_writes.lock().await;
-                let held = self.release_held_namespace(&done.track_namespace);
+                // A namespace can be a PUBLISH_NAMESPACE request of its own and
+                // also held or sent as NAMESPACE: withdraw all of them.
+                self.release_held_namespace(&done.track_namespace);
+                let kind = RequestStreamKind::PublishNamespace(done.track_namespace.clone());
+                let streams = Self::take_all_by_kind(&mut self.requests().outgoing, &kind);
+                if streams.is_empty() {
+                    tracing::debug!(?kind, "no PUBLISH_NAMESPACE request to withdraw");
+                }
+                for stream in streams {
+                    cancel(Some(stream)).await?;
+                }
                 let advertised = self.requests().advertised.remove(&done.track_namespace);
                 if let Some(subscription_request_id) = advertised {
                     let stream = self
@@ -779,21 +789,6 @@ impl ControlChannel {
                         .map_err(encode_error)?;
                         stream.sender.send(&message).await?;
                     }
-                    return Ok(());
-                }
-                if held {
-                    return Ok(());
-                }
-                let kind = RequestStreamKind::PublishNamespace(done.track_namespace);
-                let streams = Self::take_all_by_kind(&mut self.requests().outgoing, &kind);
-                if streams.is_empty() {
-                    tracing::debug!(
-                        ?kind,
-                        "no request told the peer of the namespace; nothing withdrawn"
-                    );
-                }
-                for stream in streams {
-                    cancel(Some(stream)).await?;
                 }
                 Ok(())
             }
@@ -2812,6 +2807,108 @@ mod tests {
         // Assert
         withdrawn.sort();
         assert_eq!(withdrawn, announced);
+    }
+
+    #[tokio::test]
+    async fn publish_namespace_done_withdraws_a_namespace_held_for_an_unanswered_subscription() {
+        // Arrange: PUBLISH_NAMESPACE, then an unanswered subscription that holds it
+        let (client, server) =
+            spawn_connected_draft18_sessions("draft18-namespace-done-held", "moqt").await;
+        let namespace = TrackNamespace::from(["live", "room"]);
+        let publisher = client.publisher();
+        let request = tokio::spawn({
+            let namespace = namespace.clone();
+            async move { publisher.publish_namespace(namespace).await }
+        });
+        let SessionEvent::PublishNamespace(announced) = next_event(&server).await else {
+            panic!("expected PUBLISH_NAMESPACE");
+        };
+        announced.ok().await.unwrap();
+        request.await.unwrap().unwrap();
+        let subscriber = server.subscriber();
+        let _subscribing = tokio::spawn(async move {
+            subscriber
+                .subscribe_namespace(["live"].into(), NamespaceInterest::Namespaces)
+                .await
+        });
+        let SessionEvent::SubscribeNameSpace(_unanswered) = next_event(&client).await else {
+            panic!("expected SUBSCRIBE_NAMESPACE");
+        };
+        client
+            .publisher()
+            .publish_namespace(namespace.clone())
+            .await
+            .unwrap();
+
+        // Act
+        client
+            .publisher()
+            .publish_namespace_done(namespace)
+            .await
+            .unwrap();
+        let event = within(next_event(&server)).await;
+
+        // Assert
+        let SessionEvent::PublishNamespaceDone(done) = event else {
+            panic!("expected PUBLISH_NAMESPACE_DONE, got {event:?}");
+        };
+        assert_eq!(done.request_id, Some(announced.request_id()));
+    }
+
+    #[tokio::test]
+    async fn publish_namespace_done_withdraws_both_a_request_and_a_namespace_message() {
+        // Arrange: PUBLISH_NAMESPACE, then NAMESPACE on a subscription accepted later
+        let (client, server) =
+            spawn_connected_draft18_sessions("draft18-namespace-done-advertised", "moqt").await;
+        let namespace = TrackNamespace::from(["live", "room"]);
+        let publisher = client.publisher();
+        let request = tokio::spawn({
+            let namespace = namespace.clone();
+            async move { publisher.publish_namespace(namespace).await }
+        });
+        let SessionEvent::PublishNamespace(requested) = next_event(&server).await else {
+            panic!("expected PUBLISH_NAMESPACE");
+        };
+        requested.ok().await.unwrap();
+        request.await.unwrap().unwrap();
+        let subscriber = server.subscriber();
+        let subscribing = tokio::spawn(async move {
+            subscriber
+                .subscribe_namespace(["live"].into(), NamespaceInterest::Namespaces)
+                .await
+        });
+        let SessionEvent::SubscribeNameSpace(handler) = next_event(&client).await else {
+            panic!("expected SUBSCRIBE_NAMESPACE");
+        };
+        handler.ok().await.unwrap();
+        subscribing.await.unwrap().unwrap();
+        client
+            .publisher()
+            .publish_namespace(namespace.clone())
+            .await
+            .unwrap();
+        let SessionEvent::PublishNamespace(advertised) = next_event(&server).await else {
+            panic!("expected NAMESPACE");
+        };
+
+        // Act
+        client
+            .publisher()
+            .publish_namespace_done(namespace)
+            .await
+            .unwrap();
+        let mut withdrawn = Vec::new();
+        for _ in 0..2 {
+            let event = within(next_event(&server)).await;
+            let SessionEvent::PublishNamespaceDone(done) = event else {
+                panic!("expected PUBLISH_NAMESPACE_DONE, got {event:?}");
+            };
+            withdrawn.push(done.request_id.unwrap());
+        }
+
+        // Assert
+        withdrawn.sort_unstable();
+        assert_eq!(withdrawn, [requested.request_id(), advertised.request_id()]);
     }
 
     #[tokio::test]
