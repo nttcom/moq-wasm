@@ -176,18 +176,6 @@ pub(crate) async fn connect_transports(
     server: ApplicationProtocols,
     client: ApplicationProtocols,
 ) -> (BoxedConnection, BoxedConnection) {
-    connect_transports_to(name, "127.0.0.1", scheme, path, server, client).await
-}
-
-/// `host` is formatted into the URL authority, brackets included for IPv6.
-pub(crate) async fn connect_transports_to(
-    name: &str,
-    host: &str,
-    scheme: &str,
-    path: &str,
-    server: ApplicationProtocols,
-    client: ApplicationProtocols,
-) -> (BoxedConnection, BoxedConnection) {
     let config = self_signed_server_config(name);
     let server = NativeConnectionCreator::server(
         &config.cert_path,
@@ -198,7 +186,10 @@ pub(crate) async fn connect_transports_to(
         config.max_concurrent_bidi_streams,
     )
     .unwrap();
-    let url = format!("{scheme}://{host}:{}{path}", server.local_port().unwrap());
+    let url = format!(
+        "{scheme}://127.0.0.1:{}{path}",
+        server.local_port().unwrap()
+    );
     let client = NativeConnectionCreator::client(
         &CertificateVerification::Disabled,
         client,

@@ -14,7 +14,7 @@ use crate::modules::{
     moqt::domains::endpoint::CertificateVerification,
     transport::{
         MAX_CONCURRENT_UNI_STREAMS, crypto_provider::default_crypto_provider,
-        dual_stack_bind::bind_dual_stack, quic::skip_certd_validation::SkipVerification,
+        quic::skip_certd_validation::SkipVerification,
     },
 };
 
@@ -78,98 +78,6 @@ pub(crate) fn quic_client_config(
 }
 
 pub(crate) fn client_endpoint() -> anyhow::Result<quinn::Endpoint> {
-    bind_client_endpoint(
-        |address| quinn::Endpoint::client(address).map_err(anyhow::Error::from),
-        || {
-            quinn::Endpoint::client(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)))
-                .map_err(anyhow::Error::from)
-        },
-    )
-}
-
-fn bind_client_endpoint(
-    bind_ipv6: impl FnMut(SocketAddr) -> anyhow::Result<quinn::Endpoint>,
-    bind_ipv4: impl FnOnce() -> anyhow::Result<quinn::Endpoint>,
-) -> anyhow::Result<quinn::Endpoint> {
-    match bind_dual_stack(0, bind_ipv6) {
-        Ok(endpoint) => Ok(endpoint),
-        Err(error) if is_ipv6_unavailable(&error) => {
-            tracing::debug!(%error, "host has no IPv6; binding the client endpoint to IPv4");
-            bind_ipv4()
-        }
-        Err(error) => Err(error),
-    }
-}
-
-fn is_ipv6_unavailable(error: &anyhow::Error) -> bool {
-    error.chain().any(|cause| {
-        cause
-            .downcast_ref::<std::io::Error>()
-            .and_then(std::io::Error::raw_os_error)
-            .is_some_and(|code| ADDRESS_FAMILY_NOT_SUPPORTED == Some(code))
-    })
-}
-
-/// `EAFNOSUPPORT`, which `io::ErrorKind` maps to `Uncategorized`.
-#[cfg(any(target_os = "linux", target_os = "android"))]
-const ADDRESS_FAMILY_NOT_SUPPORTED: Option<i32> = Some(97);
-#[cfg(any(target_os = "macos", target_os = "ios"))]
-const ADDRESS_FAMILY_NOT_SUPPORTED: Option<i32> = Some(47);
-#[cfg(windows)]
-const ADDRESS_FAMILY_NOT_SUPPORTED: Option<i32> = Some(10047);
-#[cfg(not(any(
-    target_os = "linux",
-    target_os = "android",
-    target_os = "macos",
-    target_os = "ios",
-    windows
-)))]
-const ADDRESS_FAMILY_NOT_SUPPORTED: Option<i32> = None;
-
-#[cfg(test)]
-mod tests {
-    use std::io::{Error, ErrorKind};
-
-    use super::{ADDRESS_FAMILY_NOT_SUPPORTED, bind_client_endpoint};
-
-    #[test]
-    fn a_host_without_ipv6_falls_back_to_the_ipv4_bind() {
-        let Some(code) = ADDRESS_FAMILY_NOT_SUPPORTED else {
-            return;
-        };
-        // Arrange
-        let mut ipv4_attempted = false;
-
-        // Act
-        let result = bind_client_endpoint(
-            |_| Err(Error::from_raw_os_error(code).into()),
-            || {
-                ipv4_attempted = true;
-                anyhow::bail!("IPv4 bind reached")
-            },
-        );
-
-        // Assert
-        assert!(result.is_err());
-        assert!(ipv4_attempted);
-    }
-
-    #[test]
-    fn another_ipv6_bind_error_does_not_fall_back_to_ipv4() {
-        // Arrange
-        let mut ipv4_attempted = false;
-
-        // Act
-        let result = bind_client_endpoint(
-            |_| Err(Error::from(ErrorKind::PermissionDenied).into()),
-            || {
-                ipv4_attempted = true;
-                anyhow::bail!("IPv4 bind reached")
-            },
-        );
-
-        // Assert
-        assert!(result.is_err());
-        assert!(!ipv4_attempted);
-    }
+    let address = SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0));
+    Ok(quinn::Endpoint::client(address)?)
 }

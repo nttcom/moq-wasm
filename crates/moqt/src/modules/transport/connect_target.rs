@@ -6,7 +6,10 @@ use url::Url;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::modules::{
     moqt::version::setup_uri::{escape_authority, escape_path_and_query},
-    transport::connect_timing::{ConnectPhase, ConnectTiming},
+    transport::{
+        client_endpoint::ClientEndpoint,
+        connect_timing::{ConnectPhase, ConnectTiming},
+    },
 };
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::Arc;
@@ -138,11 +141,12 @@ impl ConnectTarget {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) async fn connect_quic(
         &self,
-        endpoint: &quinn::Endpoint,
+        client_endpoints: &ClientEndpoint,
         mut config: quinn::ClientConfig,
         timing: &mut ConnectTiming,
     ) -> anyhow::Result<quinn::Connection> {
         let remote_address = self.resolve_timed(timing).await?;
+        let endpoint = client_endpoints.endpoint_for(remote_address).await?;
         let initial_dst_cid = timing.assign_attempt_id();
         config.initial_dst_cid_provider(Arc::new(move || initial_dst_cid));
         timing.enter(ConnectPhase::QuicHandshake);
