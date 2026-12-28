@@ -34,23 +34,7 @@ async fn draft18_fetch_dropped_before_the_upstream_fetch_ok_cancels_the_upstream
     let subscriber = connect_draft18_client(&relay).await;
     let publisher = connect_draft18_client(&relay).await;
     publish_namespace(&publisher, NAMESPACE).await;
-    let (cancel_sender, mut cancel_receiver) = mpsc::unbounded_channel();
-    let (fetch_sender, mut fetch_receiver) = mpsc::unbounded_channel();
-    let _events = tokio::spawn(async move {
-        let mut held = Vec::new();
-        while let Ok(event) = publisher.receive_event().await {
-            match event {
-                SessionEvent::Fetch(handler) => {
-                    let _ = fetch_sender.send(handler.request_id);
-                    held.push(handler);
-                }
-                SessionEvent::FetchCancel(handler) => {
-                    let _ = cancel_sender.send(handler.request_id());
-                }
-                _ => {}
-            }
-        }
-    });
+    let mut records = record_fetches(publisher, OnFetch::Hold);
     let mut fetcher = subscriber.subscriber();
     let pending = tokio::spawn(async move {
         fetcher
@@ -63,12 +47,12 @@ async fn draft18_fetch_dropped_before_the_upstream_fetch_ok_cancels_the_upstream
             )
             .await
     });
-    let upstream_request_id = within(fetch_receiver.recv()).await.unwrap();
+    let upstream_request_id = within(records.fetches.recv()).await.unwrap();
 
     // Act: dropping the FETCH before its answer cancels the relay's upstream FETCH
     pending.abort();
     let _ = pending.await;
-    let cancelled = tokio::time::timeout(Duration::from_secs(5), cancel_receiver.recv()).await;
+    let cancelled = tokio::time::timeout(Duration::from_secs(5), records.cancels.recv()).await;
 
     // Assert
     assert!(
@@ -89,24 +73,7 @@ async fn draft18_fetch_cancel_of_a_forwarded_fetch_cancels_the_upstream_fetch() 
 async fn fetch_cancel_reaches_upstream(subscriber: moqt::Session, publisher: moqt::Session) {
     // Arrange: a publisher that answers FETCH_OK and never sends an object
     publish_namespace(&publisher, NAMESPACE).await;
-    let (cancel_sender, mut cancel_receiver) = mpsc::unbounded_channel();
-    let (fetch_sender, mut fetch_receiver) = mpsc::unbounded_channel();
-    let _events = tokio::spawn(async move {
-        let mut held = Vec::new();
-        while let Ok(event) = publisher.receive_event().await {
-            match event {
-                SessionEvent::Fetch(handler) => {
-                    handler.ok(false, loc(2, 0)).await.unwrap();
-                    let _ = fetch_sender.send(handler.request_id);
-                    held.push(handler);
-                }
-                SessionEvent::FetchCancel(handler) => {
-                    let _ = cancel_sender.send(handler.request_id());
-                }
-                _ => {}
-            }
-        }
-    });
+    let mut records = record_fetches(publisher, OnFetch::AnswerOk);
     let mut fetcher = subscriber.subscriber();
     let handle = within(fetcher.fetch(
         ns(NAMESPACE),
@@ -117,15 +84,52 @@ async fn fetch_cancel_reaches_upstream(subscriber: moqt::Session, publisher: moq
     ))
     .await
     .unwrap();
-    let upstream_request_id = within(fetch_receiver.recv()).await.unwrap();
+    let upstream_request_id = within(records.fetches.recv()).await.unwrap();
 
     // Act
     fetcher.fetch_cancel(&handle).await.unwrap();
-    let cancelled = tokio::time::timeout(Duration::from_secs(5), cancel_receiver.recv()).await;
+    let cancelled = tokio::time::timeout(Duration::from_secs(5), records.cancels.recv()).await;
 
     // Assert
     assert!(
         matches!(cancelled, Ok(Some(id)) if id == upstream_request_id),
         "the relay kept its upstream FETCH {upstream_request_id} after the subscriber's FETCH_CANCEL: {cancelled:?}"
     );
+}
+
+enum OnFetch {
+    Hold,
+    AnswerOk,
+}
+
+/// The request IDs of the FETCHes and FETCH_CANCELs that reach a publisher.
+struct FetchRecords {
+    fetches: mpsc::UnboundedReceiver<u64>,
+    cancels: mpsc::UnboundedReceiver<u64>,
+}
+
+/// Records what reaches `publisher`, which holds each FETCH and, on
+/// `OnFetch::AnswerOk`, first answers it FETCH_OK.
+fn record_fetches(publisher: moqt::Session, on_fetch: OnFetch) -> FetchRecords {
+    let (cancel_sender, cancels) = mpsc::unbounded_channel();
+    let (fetch_sender, fetches) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok(event) = publisher.receive_event().await {
+            match event {
+                SessionEvent::Fetch(handler) => {
+                    if matches!(on_fetch, OnFetch::AnswerOk) {
+                        handler.ok(false, loc(2, 0)).await.unwrap();
+                    }
+                    let _ = fetch_sender.send(handler.request_id);
+                    held.push(handler);
+                }
+                SessionEvent::FetchCancel(handler) => {
+                    let _ = cancel_sender.send(handler.request_id());
+                }
+                _ => {}
+            }
+        }
+    });
+    FetchRecords { fetches, cancels }
 }

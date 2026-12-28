@@ -282,11 +282,10 @@ async fn a_relay_subscribe_outlives_the_relay_producer_leaving_during_its_wait()
     assert_eq!(answers(&handler), (1, vec![]));
 }
 
-#[tokio::test]
-async fn a_relay_subscribe_does_not_wait_for_a_subscribe_pending_at_another_relay() {
-    // Arrange: the relay's SUBSCRIBE to another relay is never answered
+/// Sends the SUBSCRIBE of `RELAY_SUBSCRIBER` to a second relay, which never
+/// answers it.
+async fn ask_another_relay_that_never_answers(ctx: &RelayContext) {
     const OTHER_RELAY: SessionId = 8;
-    let ctx = relay_fed_track(None).await;
     ctx.forwarder.repository.lock().await.add(NewSession {
         session_id: OTHER_RELAY,
         session: mock_session_never_answering_subscribe(),
@@ -298,7 +297,7 @@ async fn a_relay_subscribe_does_not_wait_for_a_subscribe_pending_at_another_rela
         .record_dialed("other", OTHER_RELAY);
     let entry = ctx.directory.track_entry(&track_key()).unwrap();
     subscribe_publishers(
-        &ctx,
+        ctx,
         &entry,
         RELAY_SUBSCRIBER,
         vec![ResolvedPublisher::new(
@@ -311,6 +310,13 @@ async fn a_relay_subscribe_does_not_wait_for_a_subscribe_pending_at_another_rela
         )],
         None,
     );
+}
+
+#[tokio::test]
+async fn a_relay_subscribe_does_not_wait_for_a_subscribe_pending_at_another_relay() {
+    // Arrange: the relay's SUBSCRIBE to another relay is never answered
+    let ctx = relay_fed_track(None).await;
+    ask_another_relay_that_never_answers(&ctx).await;
 
     // Act
     let handler = serve(&ctx, RELAY_SUBSCRIBER).await;
@@ -325,34 +331,10 @@ async fn a_relay_subscribe_does_not_wait_for_a_subscribe_pending_at_another_rela
 #[tokio::test(start_paused = true)]
 async fn a_relay_is_not_accepted_once_the_client_producer_it_waited_for_left() {
     // Arrange: a SUBSCRIBE to another relay is pending all along
-    const OTHER_RELAY: SessionId = 8;
     let gate = Arc::new(Notify::new());
     let (publisher, _) = recorded_session_answering_subscribe_after(gate.clone());
     let ctx = relay_fed_track(Some(publisher)).await;
-    ctx.forwarder.repository.lock().await.add(NewSession {
-        session_id: OTHER_RELAY,
-        session: mock_session_never_answering_subscribe(),
-        session_span: tracing::Span::none(),
-        peer: SessionPeer::Relay,
-        verified_token: VerifiedToken::full_access(),
-    });
-    ctx.inter_relay_connection_manager
-        .record_dialed("other", OTHER_RELAY);
-    let entry = ctx.directory.track_entry(&track_key()).unwrap();
-    subscribe_publishers(
-        &ctx,
-        &entry,
-        RELAY_SUBSCRIBER,
-        vec![ResolvedPublisher::new(
-            UpstreamPublisher::Relay(RelayInfo {
-                relay_id: "other".to_string(),
-                host: "other".to_string(),
-                port: 0,
-            }),
-            PublisherMatch::Exact,
-        )],
-        None,
-    );
+    ask_another_relay_that_never_answers(&ctx).await;
     let handler = MockSubscribeHandler::default();
     let SubscribeStep::Waiting(pending, wait) = Subscribe
         .begin(&ctx, RELAY_SUBSCRIBER, Box::new(handler.clone()))
@@ -474,32 +456,8 @@ async fn a_waiting_relay_is_served_by_a_local_publisher_that_appeared_meanwhile(
 async fn a_relays_rendezvous_subscribe_is_held_while_only_another_relay_is_asked() {
     // Arrange: track is fed only by RELAY_PRODUCER, and an upstream SUBSCRIBE to OTHER_RELAY
     // is pending (no client producer exists)
-    const OTHER_RELAY: SessionId = 8;
     let ctx = relay_fed_track(None).await;
-    ctx.forwarder.repository.lock().await.add(NewSession {
-        session_id: OTHER_RELAY,
-        session: mock_session_never_answering_subscribe(),
-        session_span: tracing::Span::none(),
-        peer: SessionPeer::Relay,
-        verified_token: VerifiedToken::full_access(),
-    });
-    ctx.inter_relay_connection_manager
-        .record_dialed("other", OTHER_RELAY);
-    let entry = ctx.directory.track_entry(&track_key()).unwrap();
-    subscribe_publishers(
-        &ctx,
-        &entry,
-        RELAY_SUBSCRIBER,
-        vec![ResolvedPublisher::new(
-            UpstreamPublisher::Relay(RelayInfo {
-                relay_id: "other".to_string(),
-                host: "other".to_string(),
-                port: 0,
-            }),
-            PublisherMatch::Exact,
-        )],
-        None,
-    );
+    ask_another_relay_that_never_answers(&ctx).await;
 
     // Act
     let handler = MockSubscribeHandler {

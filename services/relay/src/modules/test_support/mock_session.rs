@@ -66,6 +66,8 @@ type StreamSource = mpsc::UnboundedReceiver<Box<dyn StreamReceiver>>;
 pub(crate) type ReceiverCreation =
     Box<dyn FnOnce() -> anyhow::Result<Box<dyn DataReceiver>> + Send>;
 
+const UPSTREAM_FETCH_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
 #[derive(Clone)]
 pub(crate) struct RecordedControlMessages {
     event_sender: mpsc::UnboundedSender<InjectedSessionEvent>,
@@ -209,6 +211,22 @@ impl RecordedControlMessages {
 
     pub(crate) fn fetch_fill_timeouts(&self) -> Vec<Option<std::time::Duration>> {
         self.fetch_fill_timeouts.lock().unwrap().clone()
+    }
+
+    pub(crate) async fn wait_for_upstream_fetch(&self) {
+        wait_until_within(UPSTREAM_FETCH_WAIT, || {
+            !self.fetch_fill_timeouts().is_empty()
+        })
+        .await
+        .unwrap_or_else(|_| panic!("the upstream FETCH never arrived"));
+    }
+
+    pub(crate) async fn wait_for_upstream_cancel(&self) {
+        wait_until_within(UPSTREAM_FETCH_WAIT, || {
+            !self.fetch_cancelled_request_ids.lock().unwrap().is_empty()
+        })
+        .await
+        .unwrap_or_else(|_| panic!("the upstream FETCH_CANCEL never arrived"));
     }
 
     pub(crate) fn new_group_requests(&self) -> Vec<u64> {
@@ -629,9 +647,16 @@ pub(crate) fn detached_session_repository() -> SessionRepository {
 }
 
 pub(crate) async fn wait_until(
+    condition: impl FnMut() -> bool,
+) -> Result<(), tokio::time::error::Elapsed> {
+    wait_until_within(std::time::Duration::from_secs(1), condition).await
+}
+
+async fn wait_until_within(
+    limit: std::time::Duration,
     mut condition: impl FnMut() -> bool,
 ) -> Result<(), tokio::time::error::Elapsed> {
-    tokio::time::timeout(std::time::Duration::from_secs(1), async {
+    tokio::time::timeout(limit, async {
         while !condition() {
             tokio::time::sleep(std::time::Duration::from_millis(1)).await;
         }

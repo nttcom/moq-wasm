@@ -390,6 +390,24 @@ mod tests {
         .await
     }
 
+    /// Session 1, the publisher of `ns`, accepts a FETCH and then sends no
+    /// object.
+    async fn stalled_fetch_publisher(workers: &RunningSessionWorkers) -> RecordedControlMessages {
+        let (session, upstream) = recorded_session_answering_fetch(FetchAnswer::FetchOk);
+        workers.repo.lock().await.add(NewSession {
+            session_id: 1,
+            session,
+            session_span: tracing::Span::none(),
+            peer: SessionPeer::Client,
+            verified_token: VerifiedToken::full_access(),
+        });
+        workers
+            .namespaces
+            .state()
+            .publish(1, SessionPeer::Client, 0, &ns("ns"));
+        upstream
+    }
+
     #[tokio::test]
     async fn a_disconnected_session_leaves_the_repository_with_its_worker() {
         // Arrange
@@ -500,42 +518,18 @@ mod tests {
     async fn a_fetch_cancel_cancels_the_sessions_running_fetch() {
         // Arrange: the publisher accepts the FETCH and then sends no object
         let workers = RunningSessionWorkers::start();
-        let (session, upstream) = recorded_session_answering_fetch(FetchAnswer::FetchOk);
-        workers.repo.lock().await.add(NewSession {
-            session_id: 1,
-            session,
-            session_span: tracing::Span::none(),
-            peer: SessionPeer::Client,
-            verified_token: VerifiedToken::full_access(),
-        });
-        workers
-            .namespaces
-            .state()
-            .publish(1, SessionPeer::Client, 0, &ns("ns"));
+        let upstream = stalled_fetch_publisher(&workers).await;
         let subscriber = workers.register_session(2).await;
         subscriber.send_event(MoqtSessionEvent::Fetch(Box::new(
             MockFetchHandler::default(),
         )));
-        while upstream.fetch_fill_timeouts().is_empty() {
-            tokio::task::yield_now().await;
-        }
+        upstream.wait_for_upstream_fetch().await;
 
         // Act
         subscriber.send_event(MoqtSessionEvent::FetchCancel { request_id: 0 });
 
         // Assert
-        tokio::time::timeout(WAIT_TIMEOUT, async {
-            while upstream
-                .fetch_cancelled_request_ids
-                .lock()
-                .unwrap()
-                .is_empty()
-            {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
+        upstream.wait_for_upstream_cancel().await;
         assert_eq!(
             *upstream.fetch_cancelled_request_ids.lock().unwrap(),
             vec![0]
@@ -546,42 +540,18 @@ mod tests {
     async fn a_subscriber_leaving_cancels_its_running_fetch() {
         // Arrange: the publisher accepts the FETCH and then sends no object
         let workers = RunningSessionWorkers::start();
-        let (session, upstream) = recorded_session_answering_fetch(FetchAnswer::FetchOk);
-        workers.repo.lock().await.add(NewSession {
-            session_id: 1,
-            session,
-            session_span: tracing::Span::none(),
-            peer: SessionPeer::Client,
-            verified_token: VerifiedToken::full_access(),
-        });
-        workers
-            .namespaces
-            .state()
-            .publish(1, SessionPeer::Client, 0, &ns("ns"));
+        let upstream = stalled_fetch_publisher(&workers).await;
         let subscriber = workers.register_session(2).await;
         subscriber.send_event(MoqtSessionEvent::Fetch(Box::new(
             MockFetchHandler::default(),
         )));
-        while upstream.fetch_fill_timeouts().is_empty() {
-            tokio::task::yield_now().await;
-        }
+        upstream.wait_for_upstream_fetch().await;
 
         // Act
         subscriber.send_event(MoqtSessionEvent::Disconnected());
 
         // Assert
-        tokio::time::timeout(WAIT_TIMEOUT, async {
-            while upstream
-                .fetch_cancelled_request_ids
-                .lock()
-                .unwrap()
-                .is_empty()
-            {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
+        upstream.wait_for_upstream_cancel().await;
         assert_eq!(
             *upstream.fetch_cancelled_request_ids.lock().unwrap(),
             vec![0]
@@ -596,18 +566,7 @@ mod tests {
     async fn an_upstream_fetch_that_stalls_is_cancelled_at_the_relay_fill_limit() {
         // Arrange: the publisher accepts the FETCH and then sends no object
         let workers = RunningSessionWorkers::start();
-        let (session, upstream) = recorded_session_answering_fetch(FetchAnswer::FetchOk);
-        workers.repo.lock().await.add(NewSession {
-            session_id: 1,
-            session,
-            session_span: tracing::Span::none(),
-            peer: SessionPeer::Client,
-            verified_token: VerifiedToken::full_access(),
-        });
-        workers
-            .namespaces
-            .state()
-            .publish(1, SessionPeer::Client, 0, &ns("ns"));
+        let upstream = stalled_fetch_publisher(&workers).await;
         let subscriber = workers.register_session(2).await;
         let is_cancelled = || {
             let cancelled = upstream.fetch_cancelled_request_ids.lock().unwrap();
