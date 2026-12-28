@@ -26,7 +26,7 @@ Use `IdTokenVerifier::new(GOOGLE_CERTS_URL.parse()?, audience, service_accounts)
 | `MetadataToken`, `identity_token` | Fetches OAuth access tokens (cached) and OIDC ID tokens (uncached) from `http://metadata.google.internal` |
 | `IapVerifier`, `IapCaller`, `GOOGLE_IAP_KEYS_URL` | Verifies ES256 Cloud IAP JWT assertions against Google's JWK set |
 | `IdTokenVerifier`, `GOOGLE_CERTS_URL` | Verifies RS256 Google ID tokens for an allowlist of service account emails |
-| `testing` feature | Exposes `testing::{SilentServer, TestIapKey, TestRsaKey}` for tests (`[dev-dependencies]` only) |
+| `testing` feature | Exposes `testing::{FakeTokenExchange, TestIapKey, TestRsaKey}` for tests (`[dev-dependencies]` only) |
 
 ## Behavior & caveats
 

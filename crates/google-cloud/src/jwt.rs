@@ -321,14 +321,43 @@ mod tests {
     use http_server::testing::StubServer;
     use hyper::StatusCode;
     use serde_json::{Value, json};
+    use tokio::{net::TcpListener, task::JoinHandle};
 
     use super::*;
-    use crate::testing::{SilentServer, TestIapKey, TestRsaKey};
+    use crate::testing::{TestIapKey, TestRsaKey};
 
     const NOW: u64 = 1_800_000_000;
     const IAP_AUDIENCE: &str = "/projects/123/locations/region/services/console";
     const ID_AUDIENCE: &str = "https://bot-dispatcher.example";
     const ACCOUNT: &str = "bot@project.iam.gserviceaccount.com";
+
+    /// Accepts connections and never answers on them.
+    struct SilentServer {
+        url: Url,
+        _accept_handle: JoinHandle<()>,
+    }
+
+    impl SilentServer {
+        async fn run() -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+            Self {
+                url,
+                _accept_handle: tokio::spawn(hold_connections(listener)),
+            }
+        }
+
+        fn url(&self) -> Url {
+            self.url.clone()
+        }
+    }
+
+    async fn hold_connections(listener: TcpListener) {
+        let mut connections = Vec::new();
+        loop {
+            connections.push(listener.accept().await.unwrap().0);
+        }
+    }
 
     async fn jwks_server(jwks: Vec<Value>) -> StubServer {
         StubServer::run(StatusCode::OK, json!({ "keys": jwks }).to_string()).await
