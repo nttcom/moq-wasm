@@ -256,6 +256,11 @@ jobs:
       - name: Build the XCFramework and the Swift bindings
         run: sdk/mobile/build-xcframework.sh
 
+      - name: Boot the simulator
+        # It keeps the machine busy for minutes after its first boot, too busy
+        # for tests that play in real time. The builds below give it that time.
+        run: xcrun simctl boot 'iPhone 17'
+
       - name: Build the package for a device
         run: xcodebuild build -scheme MoqWasm -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO
 
@@ -272,6 +277,7 @@ jobs:
           set -euo pipefail
           RELAY_AUTH_DISABLED=true RELAY_PORT=4433 RELAY_CERT_DIR="$RUNNER_TEMP/keys" OTEL_SDK_DISABLED=true \
             ./target/debug/relay > "$RUNNER_TEMP/relay.log" 2>&1 &
+          uptime
           TEST_RUNNER_MOQ_RELAY_URL=moqt://127.0.0.1:4433 xcodebuild test -scheme MoqWasm \
             -destination 'platform=iOS Simulator,name=iPhone 17'
 
