@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use crate::modules::moqt::control_plane::enums::RequestId;
+use crate::modules::moqt::domains::connection::WireRequestId;
 use crate::modules::moqt::names::TrackNamespace;
 
 #[derive(Debug, Default)]
@@ -8,7 +8,7 @@ pub(super) struct AnnouncedNamespaces(std::sync::Mutex<Announced>);
 
 #[derive(Debug, Default)]
 struct Announced {
-    namespaces: HashMap<TrackNamespace, RequestId>,
+    namespaces: HashMap<TrackNamespace, WireRequestId>,
     ended: bool,
 }
 
@@ -16,7 +16,7 @@ impl AnnouncedNamespaces {
     pub(super) fn announce(
         &self,
         namespace: TrackNamespace,
-        announce: impl FnOnce() -> RequestId,
+        announce: impl FnOnce() -> WireRequestId,
     ) -> bool {
         let mut announced = self.lock();
         if announced.ended {
@@ -32,7 +32,7 @@ impl AnnouncedNamespaces {
     pub(super) fn withdraw(
         &self,
         namespace: &TrackNamespace,
-        withdraw: impl FnOnce(RequestId),
+        withdraw: impl FnOnce(WireRequestId),
     ) -> Option<bool> {
         let mut announced = self.lock();
         if announced.ended {
@@ -43,13 +43,13 @@ impl AnnouncedNamespaces {
         Some(request_id.is_some())
     }
 
-    pub(super) fn end(&self) -> Vec<RequestId> {
+    pub(super) fn end(&self) -> Vec<WireRequestId> {
         let mut announced = self.lock();
         announced.ended = true;
         announced.namespaces.values().copied().collect()
     }
 
-    pub(super) fn withdraw_all(&self, mut withdraw: impl FnMut(TrackNamespace, RequestId)) {
+    pub(super) fn withdraw_all(&self, mut withdraw: impl FnMut(TrackNamespace, WireRequestId)) {
         let mut announced = self.lock();
         announced.ended = true;
         for (namespace, request_id) in announced.namespaces.drain() {
@@ -64,6 +64,7 @@ impl AnnouncedNamespaces {
 
 #[cfg(test)]
 mod tests {
+    use crate::modules::moqt::domains::connection::WireRequestId;
     use crate::modules::moqt::names::TrackNamespace;
     use std::collections::HashMap;
 
@@ -108,7 +109,7 @@ mod tests {
                         let accepted = announced.announce(namespace.clone(), || {
                             next_request_id += 1;
                             raised.push(next_request_id);
-                            next_request_id
+                            WireRequestId::new(next_request_id)
                         });
                         // Assert
                         prop_assert_eq!(accepted, !ended);
@@ -118,7 +119,7 @@ mod tests {
                     }
                     NamespaceOp::NamespaceDone(n) => {
                         let namespace = TrackNamespace::from([n.to_string()]);
-                        let withdrawn = announced.withdraw(&namespace, |request_id| raised.push(request_id));
+                        let withdrawn = announced.withdraw(&namespace, |request_id| raised.push(request_id.get()));
                         // Assert
                         let expected = (!ended).then(|| model.remove(&namespace));
                         prop_assert_eq!(withdrawn, expected.map(|id| id.is_some()));
@@ -127,11 +128,11 @@ mod tests {
                     NamespaceOp::End => {
                         let mut ids = announced.end();
                         ids.sort_unstable();
-                        reported.get_or_insert(ids);
+                        reported.get_or_insert(ids.into_iter().map(|id| id.get()).collect());
                         ended = true;
                     }
                     NamespaceOp::WithdrawAll => {
-                        announced.withdraw_all(|_, request_id| raised.push(request_id));
+                        announced.withdraw_all(|_, request_id| raised.push(request_id.get()));
                         raised.sort_unstable();
                         // Assert
                         let mut expected: Vec<u64> = model.drain().map(|(_, id)| id).collect();

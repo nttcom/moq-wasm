@@ -12,9 +12,9 @@ use tracing::{Instrument, Span};
 use crate::modules::test_support::subscription_steps::SubscriptionStep;
 use crate::modules::{
     executor::{self, JoinHandle},
-    moqt::{
-        control_plane::{enums::RequestId, handler::publish_done_handler::PublishDoneHandler},
-        domains::{connection::Connection, session_context::SessionContext},
+    moqt::domains::{
+        connection::{Connection, WireRequestId},
+        session_context::SessionContext,
     },
 };
 
@@ -24,11 +24,17 @@ use crate::modules::{
 /// Count is 0, the subscription ends this period after PUBLISH_DONE.
 pub(crate) const PUBLISH_DONE_GRACE_PERIOD: Duration = Duration::from_secs(10);
 
+/// A PUBLISH_DONE a receive task read, for the subscription it ends.
+pub(crate) struct PublishDoneExpiry {
+    pub(crate) request_id: WireRequestId,
+    pub(crate) stream_count: u64,
+}
+
 pub(crate) struct PublishDoneExpiryTask;
 
 impl PublishDoneExpiryTask {
     pub(crate) fn run(
-        mut publish_done_receiver: mpsc::UnboundedReceiver<PublishDoneHandler>,
+        mut publish_done_receiver: mpsc::UnboundedReceiver<PublishDoneExpiry>,
         session_context: Weak<SessionContext>,
         connection: Weak<Connection>,
         session_span: Span,
@@ -41,13 +47,12 @@ impl PublishDoneExpiryTask {
                 loop {
                     tokio::select! {
                         Some(publish_done) = publish_done_receiver.recv() => {
-                            let request_id = publish_done.request_id();
+                            let PublishDoneExpiry { request_id, stream_count } = publish_done;
                             if !waiting.insert(request_id) {
                                 continue;
                             }
                             #[cfg(test)]
                             if let Some(session) = session_context.upgrade() {
-                                let stream_count = publish_done.stream_count();
                                 session
                                     .subscription_steps
                                     .before(SubscriptionStep::LookUp { stream_count })
@@ -56,12 +61,12 @@ impl PublishDoneExpiryTask {
                             let countdown = Countdown::look_up(
                                 connection.upgrade(),
                                 request_id,
-                                publish_done.stream_count(),
+                                stream_count,
                             )
                             .await;
                             #[cfg(test)]
                             let forget = SubscriptionStep::Forget {
-                                stream_count: publish_done.stream_count(),
+                                stream_count,
                                 counting: matches!(countdown, Countdown::Counting { .. }),
                             };
                             let ended = (session_context.upgrade(), connection.upgrade());
@@ -87,7 +92,7 @@ impl PublishDoneExpiryTask {
                             };
                             #[cfg(test)]
                             session.subscription_steps.before(SubscriptionStep::End).await;
-                            tracing::debug!(request_id, "ending the subscription PUBLISH_DONE terminated");
+                            tracing::debug!(request_id = request_id.get(), "ending the subscription PUBLISH_DONE terminated");
                             session.end_subscription(&connection, request_id).await;
                         }
                         else => break,
@@ -110,7 +115,7 @@ enum Countdown {
 impl Countdown {
     async fn look_up(
         connection: Option<Arc<Connection>>,
-        request_id: RequestId,
+        request_id: WireRequestId,
         needed: u64,
     ) -> Self {
         if needed == 0 {
@@ -155,7 +160,7 @@ mod tests {
         modules::{
             moqt::{
                 control_plane::error_codes::PublishDoneCode,
-                domains::connection::LogicalId,
+                domains::connection::{LogicalId, WireRequestId},
                 runtime::dispatch::incoming_object::{IncomingObject, IncomingObjectReceiver},
             },
             test_support::{
@@ -447,7 +452,7 @@ mod tests {
     #[tokio::test]
     async fn stream_count_of_0_is_grace_only() {
         // Act
-        let countdown = Countdown::look_up(None, 0, 0).await;
+        let countdown = Countdown::look_up(None, WireRequestId::new(0), 0).await;
 
         // Assert
         assert!(matches!(countdown, Countdown::GraceOnly));
@@ -457,7 +462,7 @@ mod tests {
     #[tokio::test]
     async fn counted_streams_without_a_connection_are_grace_only() {
         // Act
-        let countdown = Countdown::look_up(None, 0, 1).await;
+        let countdown = Countdown::look_up(None, WireRequestId::new(0), 1).await;
 
         // Assert
         assert!(matches!(countdown, Countdown::GraceOnly));

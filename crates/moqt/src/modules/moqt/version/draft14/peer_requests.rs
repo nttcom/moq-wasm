@@ -4,7 +4,8 @@
 use std::collections::HashMap;
 
 use crate::modules::moqt::{
-    control_plane::{constants::TerminationErrorCode, enums::RequestId, error_codes::RequestKind},
+    control_plane::{constants::TerminationErrorCode, error_codes::RequestKind},
+    domains::connection::WireRequestId,
     names::TrackNamespace,
 };
 
@@ -41,19 +42,19 @@ pub(super) struct RequestIdViolation {
 #[derive(Debug)]
 pub(super) struct PeerRequests {
     /// The Request ID the peer's next request must have.
-    pub(super) next: RequestId,
+    pub(super) next: u64,
     /// The Maximum Request ID the peer may use. It never goes down.
-    limit: RequestId,
+    limit: u64,
     /// The most Request IDs offered past `next`.
-    window: RequestId,
+    window: u64,
     /// The requests the peer may have open at once, `u64::MAX` for no bound.
     allowed: u64,
-    open: HashMap<RequestId, PeerRequest>,
+    open: HashMap<WireRequestId, PeerRequest>,
 }
 
 impl PeerRequests {
     /// `window` is also the Maximum Request ID the peer got in SETUP.
-    pub(super) fn new(first_request_id: RequestId, window: RequestId, allowed: u64) -> Self {
+    pub(super) fn new(first_request_id: u64, window: u64, allowed: u64) -> Self {
         Self {
             next: first_request_id,
             limit: window,
@@ -63,12 +64,12 @@ impl PeerRequests {
         }
     }
 
-    pub(super) fn limit(&self) -> RequestId {
+    pub(super) fn limit(&self) -> u64 {
         self.limit
     }
 
     #[cfg(test)]
-    pub(super) fn open(&self) -> &HashMap<RequestId, PeerRequest> {
+    pub(super) fn open(&self) -> &HashMap<WireRequestId, PeerRequest> {
         &self.open
     }
 
@@ -80,26 +81,27 @@ impl PeerRequests {
     /// it on a new request.
     pub(super) fn accept(
         &mut self,
-        request_id: RequestId,
+        request_id: WireRequestId,
         opens: Option<PeerRequest>,
     ) -> Result<Option<RequestKind>, RequestIdViolation> {
+        let id = request_id.get();
         let invalid = |reason| RequestIdViolation {
             code: TerminationErrorCode::InvalidRequestId,
             reason,
         };
-        if request_id % 2 != self.next % 2 {
+        if id % 2 != self.next % 2 {
             return Err(invalid("Request ID has the parity of the other endpoint"));
         }
-        if request_id >= self.limit {
+        if id >= self.limit {
             return Err(RequestIdViolation {
                 code: TerminationErrorCode::TooManyRequests,
                 reason: "Request ID reaches the Maximum Request ID",
             });
         }
-        if request_id != self.next {
+        if id != self.next {
             return Err(invalid("Request ID is not the next expected one"));
         }
-        self.next = request_id + 2;
+        self.next = id + 2;
         // The window sent in SETUP is not bounded by `allowed`.
         let bound = self.allowed.max(self.window / 2);
         let mut refused = None;
@@ -116,7 +118,7 @@ impl PeerRequests {
 
     /// Ends the request `request_id` if it is open and of a kind the message
     /// can end.
-    pub(super) fn end(&mut self, request_id: RequestId, is: impl FnOnce(&PeerRequest) -> bool) {
+    pub(super) fn end(&mut self, request_id: WireRequestId, is: impl FnOnce(&PeerRequest) -> bool) {
         if self.open.get(&request_id).is_some_and(is) {
             self.open.remove(&request_id);
             self.raise_limit();

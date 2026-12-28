@@ -33,6 +33,7 @@ use crate::modules::{
                 stream_receiver::{StreamReceiveError, UniStreamReceiver},
             },
         },
+        domains::connection::WireTrackAlias,
         version::{self, IncomingStream},
     },
     transport::transport_connection::BoxedReceiveStream,
@@ -203,10 +204,13 @@ pub(crate) async fn accept_uni_stream(
     match stream.receive().await? {
         None => Ok(None),
         Some(UniStreamData::Subgroup(SubgroupFrame::Header(header))) => {
-            Ok(Some(IncomingStream::Subgroup(StreamDataReceiver::new(
-                header.track_alias,
-                version::SubgroupReader::Draft14(SubgroupReader::new(stream, header)),
-            ))))
+            Ok(Some(IncomingStream::Subgroup(
+                WireTrackAlias::new(header.track_alias),
+                StreamDataReceiver::new(
+                    header.track_alias,
+                    version::SubgroupReader::Draft14(SubgroupReader::new(stream, header)),
+                ),
+            )))
         }
         Some(UniStreamData::Fetch(FetchFrame::Header(header))) => {
             Ok(Some(IncomingStream::Fetch(FetchDataReceiver::new(
@@ -408,13 +412,14 @@ mod tests {
                 },
                 stream::stream_receiver::{StreamReceiveError, UniStreamReceiver},
             },
+            domains::connection::WireTrackAlias,
             version::{SubgroupEncoder, Version},
         },
         transport::transport_receive_stream::MockTransportReceiveStream,
     };
 
     fn encoder() -> SubgroupEncoder {
-        let mut encoder = SubgroupEncoder::new(Version::Draft14, 1);
+        let mut encoder = SubgroupEncoder::new(Version::Draft14, WireTrackAlias::new(1));
         encoder
             .header(SubgroupStart {
                 group_id: 0,
@@ -482,7 +487,7 @@ mod tests {
     #[test]
     fn a_header_of_group_2_62_fails() {
         // Arrange: a draft-18 Group ID no draft-14 varint carries
-        let mut encoder = SubgroupEncoder::new(Version::Draft14, 1);
+        let mut encoder = SubgroupEncoder::new(Version::Draft14, WireTrackAlias::new(1));
         let start = SubgroupStart {
             group_id: 1 << 62,
             subgroup_id: 0,
@@ -506,7 +511,7 @@ mod tests {
     #[test]
     fn a_header_of_subgroup_2_62_fails() {
         // Arrange
-        let mut encoder = SubgroupEncoder::new(Version::Draft14, 1);
+        let mut encoder = SubgroupEncoder::new(Version::Draft14, WireTrackAlias::new(1));
         let start = SubgroupStart {
             group_id: 0,
             subgroup_id: 1 << 62,

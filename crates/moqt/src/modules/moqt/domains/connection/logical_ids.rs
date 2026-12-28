@@ -17,9 +17,7 @@ use std::{
     },
 };
 
-use crate::modules::moqt::control_plane::{
-    control_messages::messages::parameters::location::Location, enums::RequestId,
-};
+use crate::modules::moqt::control_plane::control_messages::messages::parameters::location::Location;
 
 /// Where the logical ids of later connections start. Wire request ids never
 /// reach it: each side counts its requests up from 0 or 1. A track alias the
@@ -27,6 +25,34 @@ use crate::modules::moqt::control_plane::{
 const LATER_START: u64 = 1 << 62;
 /// Number of consecutive wire request IDs mapped by one block.
 const BLOCK_LEN: u64 = 1 << 32;
+
+/// A request id as one connection numbers it on the wire.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) struct WireRequestId(u64);
+
+impl WireRequestId {
+    pub(crate) const fn new(id: u64) -> Self {
+        Self(id)
+    }
+
+    pub(crate) const fn get(self) -> u64 {
+        self.0
+    }
+}
+
+/// A track alias as one connection carries it on the wire.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) struct WireTrackAlias(u64);
+
+impl WireTrackAlias {
+    pub(crate) const fn new(alias: u64) -> Self {
+        Self(alias)
+    }
+
+    pub(crate) const fn get(self) -> u64 {
+        self.0
+    }
+}
 
 /// A request id or track alias as the application sees it. The public API
 /// carries it as `u64`.
@@ -44,6 +70,35 @@ impl LogicalId {
 
     pub(crate) const fn get(self) -> u64 {
         self.0
+    }
+}
+
+/// The request an event names. The receive tasks name it by its wire id,
+/// which the router of a session that follows GOAWAY resolves to the logical
+/// id. Without a router, wire ids are the logical ids.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum RequestRef {
+    Wire(WireRequestId),
+    Logical(LogicalId),
+}
+
+impl RequestRef {
+    /// The logical id as far as this side of a router goes: on a session
+    /// without one, wire ids are the logical ids, and a session with one
+    /// resolves the request before the application sees it.
+    pub(crate) fn logical_without_router(self) -> LogicalId {
+        match self {
+            Self::Wire(id) => LogicalId::new(id.get()),
+            Self::Logical(id) => id,
+        }
+    }
+
+    /// `None` once resolved.
+    pub(crate) fn wire(self) -> Option<WireRequestId> {
+        match self {
+            Self::Wire(id) => Some(id),
+            Self::Logical(_) => None,
+        }
     }
 }
 
@@ -112,8 +167,8 @@ pub(crate) struct ConnectionIds {
     block_numbers: HashMap<u64, u64>,
     /// Requests of earlier connections sent again here: they keep their
     /// logical id.
-    wire_by_carried: HashMap<LogicalId, RequestId>,
-    carried_by_wire: HashMap<RequestId, LogicalId>,
+    wire_by_carried: HashMap<LogicalId, WireRequestId>,
+    carried_by_wire: HashMap<WireRequestId, LogicalId>,
     /// The Start Location each SUBSCRIBE sent again here established.
     subscription_starts: HashMap<LogicalId, Option<Location>>,
 }
@@ -142,9 +197,9 @@ impl ConnectionIds {
     /// Gives the request `wire_id`, first sent or received here, its logical
     /// id. Call it only for a request id the draft's numbering has admitted,
     /// since an id past the blocks held takes a new block.
-    pub(crate) fn register_request(&mut self, wire_id: RequestId) -> LogicalId {
-        if !self.lineage.keeps(wire_id) {
-            self.add_block(wire_id / BLOCK_LEN);
+    pub(crate) fn register_request(&mut self, wire_id: WireRequestId) -> LogicalId {
+        if !self.lineage.keeps(wire_id.get()) {
+            self.add_block(wire_id.get() / BLOCK_LEN);
         }
         self.logical_request_id(wire_id)
     }
@@ -152,10 +207,11 @@ impl ConnectionIds {
     /// The logical id of the request `wire_id` names here: a request sent
     /// again here keeps the one it had. `LogicalId::UNKNOWN` when no block
     /// holds `wire_id`, as for a reference to a request never made.
-    pub(crate) fn logical_request_id(&self, wire_id: RequestId) -> LogicalId {
+    pub(crate) fn logical_request_id(&self, wire_id: WireRequestId) -> LogicalId {
         if let Some(logical_id) = self.carried_by_wire.get(&wire_id) {
             return *logical_id;
         }
+        let wire_id = wire_id.get();
         if self.lineage.keeps(wire_id) {
             return LogicalId(wire_id);
         }
@@ -168,24 +224,24 @@ impl ConnectionIds {
 
     /// The wire id of the request `logical_id` when it was first sent or
     /// received here, not sent again from an earlier connection.
-    pub(crate) fn issued_request_id(&self, logical_id: LogicalId) -> Option<RequestId> {
+    pub(crate) fn issued_request_id(&self, logical_id: LogicalId) -> Option<WireRequestId> {
         let id = logical_id.get();
         if self.lineage.keeps(id) {
-            return Some(id);
+            return Some(WireRequestId::new(id));
         }
         let offset = id.checked_sub(LATER_START)? % BLOCK_LEN;
         let number = self.block_numbers.get(&(id - offset))?;
-        Some(number * BLOCK_LEN + offset)
+        Some(WireRequestId::new(number * BLOCK_LEN + offset))
     }
 
     /// `None` when the request was never sent on this connection.
-    pub(crate) fn wire_request_id(&self, logical_id: LogicalId) -> Option<RequestId> {
+    pub(crate) fn wire_request_id(&self, logical_id: LogicalId) -> Option<WireRequestId> {
         self.issued_request_id(logical_id)
             .or_else(|| self.wire_by_carried.get(&logical_id).copied())
     }
 
     /// Records that the request `logical_id` was sent again here as `wire_id`.
-    pub(crate) fn carry(&mut self, logical_id: LogicalId, wire_id: RequestId) {
+    pub(crate) fn carry(&mut self, logical_id: LogicalId, wire_id: WireRequestId) {
         self.wire_by_carried.insert(logical_id, wire_id);
         self.carried_by_wire.insert(wire_id, logical_id);
     }
@@ -195,7 +251,7 @@ impl ConnectionIds {
     pub(crate) fn carry_subscription(
         &mut self,
         logical_id: LogicalId,
-        wire_id: RequestId,
+        wire_id: WireRequestId,
         start: Option<Location>,
     ) {
         self.carry(logical_id, wire_id);
@@ -209,14 +265,17 @@ impl ConnectionIds {
         self.subscription_starts.get(&logical_id).copied()
     }
 
-    pub(crate) fn allocate_track_alias(&self) -> u64 {
-        self.lineage
-            .ids
-            .next_track_alias
-            .fetch_add(1, Ordering::Relaxed)
+    pub(crate) fn allocate_track_alias(&self) -> WireTrackAlias {
+        WireTrackAlias::new(
+            self.lineage
+                .ids
+                .next_track_alias
+                .fetch_add(1, Ordering::Relaxed),
+        )
     }
 
-    pub(crate) fn assign_peer_track_alias(&self, wire_alias: u64) -> LogicalId {
+    pub(crate) fn assign_peer_track_alias(&self, wire_alias: WireTrackAlias) -> LogicalId {
+        let wire_alias = wire_alias.get();
         if self.lineage.keeps(wire_alias) {
             return LogicalId(wire_alias);
         }
@@ -243,7 +302,9 @@ impl ConnectionIds {
 mod tests {
     use std::collections::HashSet;
 
-    use super::{BLOCK_LEN, ConnectionIds, LATER_START, Lineage, LogicalId};
+    use super::{
+        BLOCK_LEN, ConnectionIds, LATER_START, Lineage, LogicalId, WireRequestId, WireTrackAlias,
+    };
 
     /// The first connection of a session that follows GOAWAY and `later`
     /// connections after it.
@@ -263,8 +324,9 @@ mod tests {
         let mut ids = ConnectionIds::new(Lineage::first(false));
 
         // Act
-        let request_ids = [0, 7, LATER_START, u64::MAX].map(|wire| ids.register_request(wire));
-        let track_alias = ids.assign_peer_track_alias(u64::MAX - 1);
+        let request_ids = [0, 7, LATER_START, u64::MAX]
+            .map(|wire| ids.register_request(WireRequestId::new(wire)));
+        let track_alias = ids.assign_peer_track_alias(WireTrackAlias::new(u64::MAX - 1));
 
         // Assert
         assert_eq!(
@@ -282,14 +344,17 @@ mod tests {
         // Act
         let request_ids: Vec<LogicalId> = connections
             .iter_mut()
-            .map(|ids| ids.register_request(0))
+            .map(|ids| ids.register_request(WireRequestId::new(0)))
             .collect();
 
         // Assert
         let distinct: HashSet<LogicalId> = request_ids.iter().copied().collect();
         assert_eq!(distinct.len(), request_ids.len());
         assert_eq!(request_ids[0], LogicalId::new(0));
-        assert_eq!(connections[256].wire_request_id(request_ids[256]), Some(0));
+        assert_eq!(
+            connections[256].wire_request_id(request_ids[256]),
+            Some(WireRequestId::new(0))
+        );
         assert_eq!(connections[256].wire_request_id(request_ids[0]), None);
     }
 
@@ -300,12 +365,15 @@ mod tests {
         let later = &mut connections[1];
 
         // Act
-        let low = later.register_request(0);
-        let high = later.register_request(1 << 56);
+        let low = later.register_request(WireRequestId::new(0));
+        let high = later.register_request(WireRequestId::new(1 << 56));
 
         // Assert
         assert_ne!(low, high);
-        assert_eq!(later.wire_request_id(high), Some(1 << 56));
+        assert_eq!(
+            later.wire_request_id(high),
+            Some(WireRequestId::new(1 << 56))
+        );
     }
 
     #[test]
@@ -315,11 +383,11 @@ mod tests {
 
         // Act
         let aliases = [
-            connections[0].assign_peer_track_alias(0),
-            connections[0].assign_peer_track_alias(LATER_START),
-            connections[1].assign_peer_track_alias(0),
-            connections[1].assign_peer_track_alias(1 << 56),
-            connections[2].assign_peer_track_alias(0),
+            connections[0].assign_peer_track_alias(WireTrackAlias::new(0)),
+            connections[0].assign_peer_track_alias(WireTrackAlias::new(LATER_START)),
+            connections[1].assign_peer_track_alias(WireTrackAlias::new(0)),
+            connections[1].assign_peer_track_alias(WireTrackAlias::new(1 << 56)),
+            connections[2].assign_peer_track_alias(WireTrackAlias::new(0)),
         ];
 
         // Assert
@@ -332,16 +400,19 @@ mod tests {
     fn a_request_sent_again_keeps_its_logical_id() {
         // Arrange
         let mut connections = connections(1);
-        let logical_id = connections[0].register_request(4);
+        let logical_id = connections[0].register_request(WireRequestId::new(4));
         let later = &mut connections[1];
-        later.register_request(0);
+        later.register_request(WireRequestId::new(0));
 
         // Act
-        later.carry_subscription(logical_id, 0, None);
+        later.carry_subscription(logical_id, WireRequestId::new(0), None);
 
         // Assert
-        assert_eq!(later.logical_request_id(0), logical_id);
-        assert_eq!(later.wire_request_id(logical_id), Some(0));
+        assert_eq!(later.logical_request_id(WireRequestId::new(0)), logical_id);
+        assert_eq!(
+            later.wire_request_id(logical_id),
+            Some(WireRequestId::new(0))
+        );
         assert_eq!(later.issued_request_id(logical_id), None);
         assert_eq!(later.carried_start(logical_id), Some(None));
     }
@@ -352,7 +423,7 @@ mod tests {
         let connections = connections(1);
 
         // Act
-        let referenced = connections[1].logical_request_id(BLOCK_LEN);
+        let referenced = connections[1].logical_request_id(WireRequestId::new(BLOCK_LEN));
 
         // Assert
         assert_eq!(referenced, LogicalId::UNKNOWN);
@@ -369,7 +440,7 @@ mod tests {
         let later = connections[1].allocate_track_alias();
 
         // Assert
-        assert_eq!((first, later), (0, 1));
+        assert_eq!((first.get(), later.get()), (0, 1));
     }
 
     mod properties {
@@ -405,7 +476,7 @@ mod tests {
                 let mut connections = connections(299);
                 let mut registered: HashMap<LogicalId, (usize, u64)> = HashMap::new();
                 for (connection, wire) in requests {
-                    let logical_id = connections[connection].register_request(wire);
+                    let logical_id = connections[connection].register_request(WireRequestId::new(wire));
                     if let Some(earlier) = registered.insert(logical_id, (connection, wire)) {
                         prop_assert_eq!(earlier, (connection, wire));
                     }
@@ -414,9 +485,9 @@ mod tests {
                     if connection == 0 && wire < LATER_START {
                         prop_assert_eq!(logical_id, LogicalId::new(wire));
                     }
-                    prop_assert_eq!(connections[connection].logical_request_id(wire), logical_id);
+                    prop_assert_eq!(connections[connection].logical_request_id(WireRequestId::new(wire)), logical_id);
                     for (other, ids) in connections.iter().enumerate() {
-                        let expected = (other == connection).then_some(wire);
+                        let expected = (other == connection).then_some(WireRequestId::new(wire));
                         prop_assert_eq!(ids.wire_request_id(logical_id), expected);
                     }
                 }
@@ -434,7 +505,7 @@ mod tests {
                     if connection == 0 && seen.values().any(|earlier| *earlier == (0, wire)) {
                         continue;
                     }
-                    let logical_alias = connections[connection].assign_peer_track_alias(wire);
+                    let logical_alias = connections[connection].assign_peer_track_alias(WireTrackAlias::new(wire));
                     prop_assert!(seen.insert(logical_alias, (connection, wire)).is_none());
                 }
             }

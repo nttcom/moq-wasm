@@ -8,8 +8,8 @@ use crate::{
     RequestFailure,
     modules::{
         moqt::{
-            control_plane::enums::RequestId, data_plane::stream::stream_sender::StreamSender,
-            domains::connection::Connection,
+            data_plane::stream::stream_sender::StreamSender,
+            domains::connection::{Connection, WireRequestId},
         },
         transport::transport_connection::{BoxedReceiveStream, BoxedSendStream},
     },
@@ -19,7 +19,7 @@ impl ControlChannel {
     pub(super) async fn open_publish_stream(
         &self,
         connection: &Connection,
-        request_id: RequestId,
+        request_id: WireRequestId,
         track_namespace: &TrackNamespace,
         track_name: &TrackName,
     ) -> Result<(BoxedSendStream, BoxedReceiveStream), RequestFailure> {
@@ -68,7 +68,7 @@ impl ControlChannel {
         &self,
         track_namespace: &TrackNamespace,
         track_name: &TrackName,
-    ) -> Option<anyhow::Result<(RequestId, Arc<StreamSender>, BytesMut)>> {
+    ) -> Option<anyhow::Result<(WireRequestId, Arc<StreamSender>, BytesMut)>> {
         let (request_id, sender, prefix_len) = self
             .requests()
             .incoming

@@ -6,8 +6,8 @@ use crate::{
     modules::{
         executor,
         moqt::{
-            control_plane::enums::{RequestId, ResponseMessage},
-            domains::connection::Connection,
+            control_plane::enums::ResponseMessage,
+            domains::connection::{Connection, WireRequestId, WireTrackAlias},
             version,
         },
     },
@@ -16,12 +16,12 @@ use crate::{
 #[derive(Debug)]
 pub(crate) struct FetchRequestEnd {
     connection: Weak<Connection>,
-    request_id: RequestId,
+    request_id: WireRequestId,
     response_ended: bool,
 }
 
 impl FetchRequestEnd {
-    pub(crate) fn new(connection: Weak<Connection>, request_id: RequestId) -> Self {
+    pub(crate) fn new(connection: Weak<Connection>, request_id: WireRequestId) -> Self {
         Self {
             connection,
             request_id,
@@ -40,7 +40,11 @@ impl Drop for FetchRequestEnd {
     }
 }
 
-pub(super) fn end_outgoing(connection: &Weak<Connection>, request_id: RequestId, finished: bool) {
+pub(super) fn end_outgoing(
+    connection: &Weak<Connection>,
+    request_id: WireRequestId,
+    finished: bool,
+) {
     let Some(connection) = connection.upgrade() else {
         return;
     };
@@ -69,11 +73,11 @@ pub(crate) struct PendingResponse {
 
 pub(super) struct SentRequest {
     pub(super) connection: Weak<Connection>,
-    pub(super) request_id: RequestId,
+    pub(super) request_id: WireRequestId,
 }
 
 impl SentRequest {
-    fn cancel(self, track_alias: Option<u64>) {
+    fn cancel(self, track_alias: Option<WireTrackAlias>) {
         end_outgoing(&self.connection, self.request_id, false);
         if let Some(track_alias) = track_alias
             && let Some(scope) = Scope::of(&self.connection)
@@ -85,7 +89,11 @@ impl SentRequest {
     }
 }
 
-pub(super) async fn abandon_track_alias(scope: &Scope, request_id: RequestId, track_alias: u64) {
+pub(super) async fn abandon_track_alias(
+    scope: &Scope,
+    request_id: WireRequestId,
+    track_alias: WireTrackAlias,
+) {
     scope
         .session
         .cancel_unclaimed_track_alias(&scope.connection, track_alias)
@@ -98,7 +106,7 @@ pub(super) async fn abandon_track_alias(scope: &Scope, request_id: RequestId, tr
 
 pub(super) enum CallerState {
     AwaitingResponse(SentRequest),
-    Delivered(SentRequest, Option<u64>),
+    Delivered(SentRequest, Option<WireTrackAlias>),
     Ended,
 }
 
@@ -113,7 +121,7 @@ impl RequestCancel {
         match self.take() {
             CallerState::AwaitingResponse(request) if is_success(response) => {
                 let track_alias = match response {
-                    ResponseMessage::SubscribeOk(ok) => Some(ok.track_alias),
+                    ResponseMessage::SubscribeOk(ok) => Some(WireTrackAlias::new(ok.track_alias)),
                     _ => None,
                 };
                 Self(CallerState::Delivered(request, track_alias))
