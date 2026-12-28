@@ -75,6 +75,7 @@ Counters are cumulative since start (rates derive from deltas, so dropped snapsh
 | `CLICKHOUSE_DATABASE` | `observability` | Auto-created at startup (`schema::apply`) |
 | `CLICKHOUSE_USER` / `CLICKHOUSE_PASSWORD` | none | Basic auth |
 | `OBSERVABILITY_HTTP_PORT` | `8095` | HTTP API port |
+| `OBSERVABILITY_TRUSTED_PROXY_HOPS` | `2` | Trusted proxies appending to `X-Forwarded-For`, for the rate limit; `2` is the Google Cloud load balancer, `0` uses the TCP peer |
 | `OTEL_EXPORTER_OTLP_{METRICS,LOGS,TRACES}_ENDPOINT` | none | OTLP/HTTP endpoints for client telemetry |
 | `AUTH_VTS_URL` | none | VTS `/verify` URL; if unset, reports default to `anon` and tokenized stats queries return `503` |
 
@@ -89,8 +90,10 @@ Counters are cumulative since start (rates derive from deltas, so dropped snapsh
 | `GET /api/usage?from=&to=[&points=]` | Console usage summary over client sessions only (excludes relay sessions to avoid double-counting): `traffic` (`SeriesTarget::App`), per-relay totals, top 20 `namespaces`, top 1,000 `sessions`. (New sessions miss ≤ 1 s before first snapshot.) |
 | `GET /api/demo-usage?from=&to=[&points=]` | The same summary over `anon` and every `temp-*` app together (`AppScope::Demos`). Relay app token only |
 
-Ranges exceeding 7 days or `points > 300` return `400`.
+Ranges exceeding 7 days or `points > 300` return `400`. A bad query parameter answers `400` with its reason; a ClickHouse failure answers `503 stats_unavailable` and its detail goes to the log only.
 The authorized `GET /api/*` reads of all clients together are capped at 10 per second (burst 100); past that they return `429` `rate_limited`.
+
+Statistics requests of apps anyone can read as (`anon`, `temp-*`) share 16 permits, wait up to 5 s for one, and then answer `503 stats_busy`; registered and relay apps take no permit. ClickHouse runs every `SELECT` read-only, stops it after 20 s, and cancels it when the server's connection closes.
 
 ### Access & Privacy (`viewer::viewer_app`, `app_verifier::AppVerifier`)
 - **Auth**: No `Authorization` → `anon`. With Bearer token → VTS verify + `SignedToken::check` + require `subscribe == ""` (prevents room-scoped tokens reading whole app; wrong claim `403`, invalid `401`, missing/down VTS `503`). Verified tokens cache in memory (cleared at 1,024 entries) for up to 60 s, or until `check` fails, so a rotated secret or deleted app takes effect within a minute.
@@ -132,11 +135,11 @@ VPC-isolated collectors cannot be reached directly by browsers, Python bots, Rus
 ### Request, Limits & Rate Limiting
 - **Body**: `{ token?, service?, clientId, page, logs, stats, publisherStats, spans }`. `service` must be `browser` (default), `moq-cli`, `python`, or `rust` (`400` otherwise). Ignores `Content-Type` so browsers can use `text/plain` with `navigator.sendBeacon` (no CORS preflight).
 - **Limits**: Max body **64 KiB** (`413`); max **100** items per array; max **16** renditions per publisher stats sample; trace IDs = 32 hex, span IDs = 16 hex; `clientId`/`page`/`trackNamespace`/`mediaSource` ≤ 128 chars (`400`).
-- **Rate limit**: Per-IP token bucket of **10 reports, 1/s refill** (`429`), keyed on the second-to-last `X-Forwarded-For` entry (GCLB client IP) or TCP peer.
+- **Rate limit**: Token bucket of **10 reports, 1/s refill** (`429`) per client IPv4 address or IPv6 /64, taken from the `X-Forwarded-For` entry `OBSERVABILITY_TRUSTED_PROXY_HOPS` from the end (GCLB client IP), or the TCP peer with `0` or fewer entries.
 - **App attribution**: Tokenized reports verify via VTS + `SignedToken::check` (`401` on reject; clients retry future reports for a 401'd token without it so they land as `anon`); untokenized reports map to `anon`. Server stamps `app_id` and `client_id` on every record.
 
 ### Exported Signals
-- **Logs** (`OTEL_EXPORTER_OTLP_LOGS_ENDPOINT`): Resource `service.name`, `page`; attributes `app_id`, `client_id`, `target`, fields; preserves `traceId`/`spanId`.
+- **Logs** (`OTEL_EXPORTER_OTLP_LOGS_ENDPOINT`): Resource `service.name`, `page`; attributes `app_id`, `client_id`, `target`, fields; preserves `traceId`/`spanId`. A message containing `{` gets a line break before every `}`, so the collector does not parse it into attributes.
 - **Spans** (`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`): Closed `INFO` spans from `moqt` (`moqt.session.connect`, `moqt.subscriber.subscribe`, …; see [`moqt/architecture.md`](../moqt/architecture.md) "Request spans"), kind `INTERNAL`; `outcome` maps `ok` → OK, `rejected`/`failed` → ERROR. Propagates `TRACE_CONTEXT` so relay spans attach as children.
 - **Player stats** (`OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`, one sample per player (browser `LivePlayer` or Rust SDK registration), attributes `app_id`, `client_id`, `track_namespace`, `media_source`; unknown keys dropped):
 

@@ -45,6 +45,7 @@ Requests without `Authorization` read `anon`. Requests with `Authorization: Bear
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `OBSERVABILITY_HTTP_PORT` | `8095` | HTTP listen port |
+| `OBSERVABILITY_TRUSTED_PROXY_HOPS` | `2` | Number of trusted proxies appending to `X-Forwarded-For`, for the rate limit (`0` = direct peer IP) |
 | `CLICKHOUSE_URL` | `http://127.0.0.1:8123` | ClickHouse HTTP endpoint |
 | `CLICKHOUSE_DATABASE` | `observability` | Database created and migrated at startup |
 | `CLICKHOUSE_USER` / `CLICKHOUSE_PASSWORD` | — | ClickHouse Basic auth |
