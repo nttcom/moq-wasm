@@ -70,6 +70,7 @@ from pipecat.frames.frames import (
     UserAudioRawFrame,
     UserImageRawFrame,
     UserImageRequestFrame,
+    UserStartedSpeakingFrame,
 )
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.processors.aggregators.llm_context import LLMContext
@@ -2182,15 +2183,17 @@ async def test_an_output_whose_room_never_opened_passes_on_the_frames_it_has_no_
     output = MoqWasmTransport(session, MoqWasmParams(room=ROOM, audio_out_enabled=True)).output()
     _, downstream = link_recorders(output)
     await within(start_alone(output))
-    frames = [OutputAudioRawFrame(audio=tone(0.04), sample_rate=SAMPLE_RATE, num_channels=1), TTSStoppedFrame(), StopFrame()]
+    audio = OutputAudioRawFrame(audio=tone(0.04), sample_rate=SAMPLE_RATE, num_channels=1)
+    frames = [UserStartedSpeakingFrame(), audio, TTSStoppedFrame(), StopFrame()]
 
     # Act
     for frame in frames:
         await within(output.process_frame(frame, FrameDirection.DOWNSTREAM))
 
-    # Assert: the StopFrame went on, so the pipeline stops; the speech, not written, did not
+    # Assert: the StopFrame went on, so the pipeline stops; the speech, not written, did not; the
+    # system frame went on once
     assert not output.is_usable
-    assert [type(frame) for frame in downstream.frames] == [TTSStoppedFrame, StopFrame]
+    assert [type(frame) for frame in downstream.frames] == [UserStartedSpeakingFrame, TTSStoppedFrame, StopFrame]
     await within(output.cleanup())
     await session.close()
 

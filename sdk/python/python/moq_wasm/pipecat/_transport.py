@@ -25,6 +25,7 @@ from pipecat.frames.frames import (
     SpriteFrame,
     StartFrame,
     StopFrame,
+    SystemFrame,
     TTSStoppedFrame,
     UserAudioRawFrame,
     UserImageRawFrame,
@@ -598,9 +599,9 @@ class MoqWasmOutputTransport(_OneRun, BaseOutputTransport):
         # pipecat drops a frame for which it has no media sender, and an output whose room never
         # opened has none, which pipecat's default ProcessorUnusablePolicy.CONTINUE keeps running:
         # such a frame goes on, so a StopFrame still stops the pipeline, but the audio and pictures
-        # the output did not write do not, and an InterruptionFrame went on already.
+        # the output did not write do not, and pipecat passed a system frame on already.
         if frame.transport_destination not in self._media_senders and not isinstance(
-            frame, (InterruptionFrame, OutputAudioRawFrame, OutputImageRawFrame, SpriteFrame)
+            frame, (SystemFrame, OutputAudioRawFrame, OutputImageRawFrame, SpriteFrame)
         ):
             await self.push_frame(frame)
             return
