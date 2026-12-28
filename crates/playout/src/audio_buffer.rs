@@ -327,49 +327,56 @@ impl AudioBuffer {
     }
 
     fn enqueue(&mut self, queued: Queued) {
-        while let Some(front) = self.queue.front()
-            && (self.queue.len() >= MAX_QUEUED
-                || queued.capture() - front.capture() > self.queue_limit_micros)
-            && let Some(oldest) = self.queue.pop_front()
-        {
-            if let Queued::Sound(chunk) = oldest {
-                self.count_dropped(&chunk);
-                self.recycle_chunk(chunk);
-            }
-        }
+        let capture = queued.capture();
+        let limit = self.queue_limit_micros;
+        self.drop_front_while(|front, len| len >= MAX_QUEUED || capture - front.capture() > limit);
         self.queue.push_back(queued);
     }
 
-    /// Drops queued audio from the front, at least `amount_micros` of source
-    /// time, and returns the source time dropped. The active chunk keeps
-    /// playing and the next one crossfades from its tail, or starts after
-    /// silence when a silent mark was among what was dropped.
+    /// Drops queued audio from the front, at most `amount_micros` of the time
+    /// it would play, and returns the source time dropped.
     pub(crate) fn shed_front(&mut self, amount_micros: i64) -> i64 {
-        let mut dropped = 0i64;
-        let mut passed_mark = false;
-        while dropped < amount_micros {
-            match self.queue.front() {
-                Some(Queued::Silence { .. }) => {
-                    self.queue.pop_front();
-                    passed_mark = true;
+        let Some(format) = self.format else {
+            return 0;
+        };
+        let mut left = amount_micros;
+        let mut source = 0i64;
+        self.drop_front_while(|front, _| match front {
+            Queued::Silence { .. } => left > 0,
+            Queued::Sound(chunk) => {
+                let output = chunk.output_micros(format);
+                if output > left {
+                    return false;
                 }
-                Some(Queued::Sound(front))
-                    if dropped.saturating_add(front.source_micros) <= amount_micros =>
-                {
-                    let Some(Queued::Sound(chunk)) = self.queue.pop_front() else {
-                        break;
-                    };
-                    dropped = dropped.saturating_add(chunk.source_micros);
+                left -= output;
+                source = source.saturating_add(chunk.source_micros);
+                true
+            }
+        });
+        source
+    }
+
+    /// Drops from the front of the queue while `drop` says so, given the front
+    /// and the queue's length. The active chunk keeps playing and the next one
+    /// crossfades from its tail, or starts after silence when a silent mark was
+    /// among what was dropped.
+    fn drop_front_while(&mut self, mut drop: impl FnMut(&Queued, usize) -> bool) {
+        let mut passed_mark = false;
+        while let Some(front) = self.queue.front()
+            && drop(front, self.queue.len())
+            && let Some(dropped) = self.queue.pop_front()
+        {
+            match dropped {
+                Queued::Silence { .. } => passed_mark = true,
+                Queued::Sound(chunk) => {
                     self.count_dropped(&chunk);
                     self.recycle_chunk(chunk);
                 }
-                _ => break,
             }
         }
         if passed_mark {
             self.fall_silent();
         }
-        dropped
     }
 
     fn count_dropped(&mut self, chunk: &PreparedChunk) {
@@ -1059,6 +1066,55 @@ mod tests {
         // Assert
         assert!(pause.iter().all(|sample| *sample == 0.0));
         assert_eq!(buffer.breaks(), 0);
+    }
+
+    #[test]
+    fn shedding_stretched_audio_removes_at_most_the_asked_playing_time() {
+        // Arrange
+        let mut buffer = AudioBuffer::new(0);
+        let clock = settle_clock(0, 0);
+        buffer.set_format(AudioFormat {
+            sample_rate: RATE,
+            channels: 1,
+        });
+        buffer.set_compression_rate(1.0 / 1.1);
+        for index in 0..30 {
+            push(&mut buffer, index * 20_000, sine_chunk(), false, &clock);
+        }
+        let before = buffer.shed_micros();
+
+        // Act
+        let source = buffer.shed_front(300_000);
+
+        // Assert: the longest chunk is 20 ms and a 10 ms period
+        let playing_time = buffer.shed_micros() - before;
+        assert!(
+            (270_001..=300_000).contains(&playing_time),
+            "{playing_time}"
+        );
+        assert!(source < playing_time);
+    }
+
+    #[test]
+    fn a_silent_mark_pushed_out_by_the_queue_limit_leaves_the_pause_silent() {
+        // Arrange: the sound before the mark is playing
+        let mut buffer = AudioBuffer::new(0);
+        let mut clock = settle_clock(0, 0);
+        push(&mut buffer, 0, sine_chunk(), false, &clock);
+        let mark = AudioChunk::silent(RATE, 1, CHUNK_FRAMES);
+        push(&mut buffer, 20_000, mark, false, &clock);
+        render_all(&mut buffer, CHUNK_FRAMES / 2, 0, &mut clock);
+
+        // Act: a chunk further ahead than the queue may span
+        push(&mut buffer, 16_000_000, sine_chunk(), false, &clock);
+        render_all(&mut buffer, CHUNK_FRAMES / 2, 10_000, &mut clock);
+        let pause = render_all(&mut buffer, CHUNK_FRAMES, 20_000, &mut clock);
+        render_all(&mut buffer, CHUNK_FRAMES, 16_000_000, &mut clock);
+
+        // Assert
+        assert!(pause.iter().all(|sample| *sample == 0.0));
+        assert_eq!(buffer.breaks(), 0);
+        assert_eq!(buffer.concealed_micros(), 0);
     }
 
     #[test]
