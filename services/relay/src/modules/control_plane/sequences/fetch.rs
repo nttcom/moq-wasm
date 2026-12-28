@@ -96,7 +96,7 @@ impl CachedFetch {
         let wait = self
             .fill_budget
             .delivery_wait(handler.marks_unknown_ranges());
-        if wait == FetchWait::Never
+        if (wait == FetchWait::Never || self.fill_budget.is_spent())
             && handler.marks_unknown_ranges()
             && !marks_every_gap(
                 &cache,
@@ -105,12 +105,7 @@ impl CachedFetch {
                 handler.group_order(),
             )
         {
-            let _ = handler
-                .error(
-                    RequestErrorCode::Timeout,
-                    "objects are not at hand within the fill timeout".to_string(),
-                )
-                .await;
+            refuse_unfilled(handler).await;
             return;
         }
         if let Err(e) = handler.ok(false, end_location, track_properties).await {
@@ -129,6 +124,16 @@ impl CachedFetch {
         };
         super::start_fetch_delivery(&ctx.forwarder, fetch_request, self.running_fetch).await;
     }
+}
+
+/// The FETCH_ERROR when the fill budget leaves nothing to answer with.
+async fn refuse_unfilled(handler: &dyn FetchHandler) {
+    let _ = handler
+        .error(
+            RequestErrorCode::Timeout,
+            "objects are not at hand within the fill timeout".to_string(),
+        )
+        .await;
 }
 
 struct PreparedUpstreamFetch {
@@ -1222,6 +1227,7 @@ mod tests {
 
     struct HandledFetch {
         oks: Vec<moqt::object::Location>,
+        errors: Vec<RequestErrorCode>,
         delivered: bool,
         upstream: RecordedControlMessages,
     }
@@ -1270,6 +1276,7 @@ mod tests {
         )
         .await;
         let oks = handler.oks.clone();
+        let errors = handler.errors.clone();
         let running_fetches = Arc::new(RunningFetches::default());
         Fetch
             .handle(
@@ -1288,11 +1295,73 @@ mod tests {
             .await
             .is_ok();
         let oks = oks.lock().unwrap().clone();
+        let errors = errors.lock().unwrap().clone();
         HandledFetch {
             oks,
+            errors,
             delivered,
             upstream: recorded,
         }
+    }
+
+    /// A draft-18 FETCH of {0,0} to {2,0} with a 50 ms FILL_TIMEOUT, to a
+    /// publisher that never answers the upstream FETCH.
+    async fn handle_unanswered_upstream_fetch(cache_store: Arc<TrackCacheStore>) -> HandledFetch {
+        let handler = MockFetchHandler {
+            fill_timeout: Some(Duration::from_millis(50)),
+            marks_unknown_ranges: true,
+            ..MockFetchHandler::fetching(standalone_fetch_params(location(0, 0), location(2, 0)))
+        };
+        handle_fetch(handler, cache_store, FetchAnswer::Never).await
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unanswered_upstream_fetch_is_served_from_the_cache_at_the_fill_timeout() {
+        // Arrange: a publisher reported {2,0}; only group 0 is cached
+        let cache_store = Arc::new(TrackCacheStore::new());
+        let cache = cache_store.get_or_create(&TrackKey::new(ns("ns"), "track"));
+        insert_closed_group(&cache, 0, &[0]);
+        cache.note_largest(location(2, 0));
+
+        // Act
+        let handled = handle_unanswered_upstream_fetch(cache_store).await;
+
+        // Assert: draft-18 §10.2.5, the budget covers the wait for FETCH_OK
+        assert_eq!(handled.upstream.fetch_fill_timeouts().len(), 1);
+        assert_eq!(handled.oks, vec![location(2, 1)]);
+        assert!(handled.errors.is_empty(), "{:?}", handled.errors);
+        assert!(handled.delivered);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unanswered_upstream_fetch_times_out_when_nothing_is_cached() {
+        // Act
+        let handled = handle_unanswered_upstream_fetch(Arc::new(TrackCacheStore::new())).await;
+
+        // Assert
+        assert_eq!(handled.upstream.fetch_fill_timeouts().len(), 1);
+        assert!(handled.oks.is_empty());
+        assert_eq!(handled.errors, vec![RequestErrorCode::Timeout]);
+        assert!(!handled.delivered);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_expired_fill_budget_refuses_a_gap_that_only_a_reset_could_report() {
+        // Arrange: {0,1} is missing between objects of its group
+        let cache_store = Arc::new(TrackCacheStore::new());
+        insert_closed_group(
+            &cache_store.get_or_create(&TrackKey::new(ns("ns"), "track")),
+            0,
+            &[0, 2],
+        );
+
+        // Act
+        let handled = handle_unanswered_upstream_fetch(cache_store).await;
+
+        // Assert
+        assert_eq!(handled.upstream.fetch_fill_timeouts().len(), 1);
+        assert!(handled.oks.is_empty(), "{:?}", handled.oks);
+        assert_eq!(handled.errors, vec![RequestErrorCode::Timeout]);
     }
 
     #[tokio::test]
