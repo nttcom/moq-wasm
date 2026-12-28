@@ -1,21 +1,22 @@
+use futures::future::BoxFuture;
 use moqt::object::SubgroupPart;
 
-#[async_trait::async_trait]
 pub(crate) trait StreamReceiver: Send + Sync + 'static {
-    async fn receive_object(
+    fn receive_object(
         &mut self,
-    ) -> Result<Option<SubgroupPart>, moqt::object::StreamReceiveError>;
+    ) -> BoxFuture<'_, Result<Option<SubgroupPart>, moqt::object::StreamReceiveError>>;
 }
 
-#[async_trait::async_trait]
 impl StreamReceiver for moqt::object::SubgroupPartReceiver {
-    async fn receive_object(
+    fn receive_object(
         &mut self,
-    ) -> Result<Option<SubgroupPart>, moqt::object::StreamReceiveError> {
-        let part = self.receive().await?;
-        if let Some(SubgroupPart::Header(start)) = &part {
-            tracing::debug!(subgroup_header = ?start, "Received subgroup header");
-        }
-        Ok(part)
+    ) -> BoxFuture<'_, Result<Option<SubgroupPart>, moqt::object::StreamReceiveError>> {
+        Box::pin(async move {
+            let part = self.receive().await?;
+            if let Some(SubgroupPart::Header(start)) = &part {
+                tracing::debug!(subgroup_header = ?start, "Received subgroup header");
+            }
+            Ok(part)
+        })
     }
 }

@@ -1,6 +1,4 @@
-use std::{future::Future, pin::Pin};
-
-use async_trait::async_trait;
+use futures::future::BoxFuture;
 use moqt::RequestFailure;
 
 use crate::modules::session::{
@@ -10,61 +8,66 @@ use crate::modules::session::{
 
 /// Resolves once the publisher answered an update, to the Largest Object it
 /// told there.
-pub(crate) type UpdateAnswered =
-    Pin<Box<dyn Future<Output = anyhow::Result<Option<moqt::object::Location>>> + Send>>;
+pub(crate) type UpdateAnswered = BoxFuture<'static, anyhow::Result<Option<moqt::object::Location>>>;
 
-#[async_trait]
 pub(crate) trait Subscriber: 'static + Send + Sync {
-    async fn send_subscribe(
+    fn send_subscribe(
         &mut self,
         track_namespace: moqt::TrackNamespace,
         track_name: moqt::TrackName,
         option: moqt::subscribe::SubscribeOption,
-    ) -> Result<UpstreamSubscription, RequestFailure>;
-    async fn send_unsubscribe(&self, subscription: &UpstreamSubscription) -> anyhow::Result<()>;
+    ) -> BoxFuture<'_, Result<UpstreamSubscription, RequestFailure>>;
+    fn send_unsubscribe<'a>(
+        &'a self,
+        subscription: &'a UpstreamSubscription,
+    ) -> BoxFuture<'a, anyhow::Result<()>>;
     /// Sends NEW_GROUP_REQUEST (draft-18 §10.2.13) in a REQUEST_UPDATE of
     /// `subscription`. Returns false when the publisher's session cannot
     /// carry it.
-    async fn send_new_group_request(
-        &self,
-        subscription: &UpstreamSubscription,
+    fn send_new_group_request<'a>(
+        &'a self,
+        subscription: &'a UpstreamSubscription,
         new_group_request: u64,
-    ) -> anyhow::Result<bool>;
+    ) -> BoxFuture<'a, anyhow::Result<bool>>;
     /// Sets the Forward State of `subscription`, with a SUBSCRIBE_UPDATE
     /// (draft-14 §9.10) or REQUEST_UPDATE (draft-18 §10.9.1); returns once
     /// it is written, without waiting for the publisher's REQUEST_OK, which
     /// the returned future waits for.
-    async fn send_forward_update(
-        &self,
-        subscription: &UpstreamSubscription,
+    fn send_forward_update<'a>(
+        &'a self,
+        subscription: &'a UpstreamSubscription,
         forward: bool,
-    ) -> anyhow::Result<UpdateAnswered>;
-    async fn send_subscribe_namespace(&self, namespace: moqt::TrackNamespace)
-    -> anyhow::Result<()>;
-    async fn send_unsubscribe_namespace(
+    ) -> BoxFuture<'a, anyhow::Result<UpdateAnswered>>;
+    fn send_subscribe_namespace(
         &self,
         namespace: moqt::TrackNamespace,
-    ) -> anyhow::Result<Vec<u64>>;
-    async fn create_data_receiver(
-        &mut self,
-        subscription: &UpstreamSubscription,
-    ) -> anyhow::Result<Box<dyn DataReceiver>>;
-    async fn send_fetch(
+    ) -> BoxFuture<'_, anyhow::Result<()>>;
+    fn send_unsubscribe_namespace(
+        &self,
+        namespace: moqt::TrackNamespace,
+    ) -> BoxFuture<'_, anyhow::Result<Vec<u64>>>;
+    fn create_data_receiver<'a>(
+        &'a mut self,
+        subscription: &'a UpstreamSubscription,
+    ) -> BoxFuture<'a, anyhow::Result<Box<dyn DataReceiver>>>;
+    fn send_fetch(
         &mut self,
         track_namespace: moqt::TrackNamespace,
         track_name: moqt::TrackName,
         start_location: moqt::object::Location,
         end_location: moqt::object::Location,
         option: moqt::fetch::FetchOption,
-    ) -> Result<moqt::fetch::FetchHandle, RequestFailure>;
-    async fn create_fetch_receiver(
-        &mut self,
-        handle: &moqt::fetch::FetchHandle,
-    ) -> anyhow::Result<Box<dyn UpstreamFetchReceiver>>;
-    async fn send_fetch_cancel(&self, fetch: &moqt::fetch::FetchHandle) -> anyhow::Result<()>;
+    ) -> BoxFuture<'_, Result<moqt::fetch::FetchHandle, RequestFailure>>;
+    fn create_fetch_receiver<'a>(
+        &'a mut self,
+        handle: &'a moqt::fetch::FetchHandle,
+    ) -> BoxFuture<'a, anyhow::Result<Box<dyn UpstreamFetchReceiver>>>;
+    fn send_fetch_cancel<'a>(
+        &'a self,
+        fetch: &'a moqt::fetch::FetchHandle,
+    ) -> BoxFuture<'a, anyhow::Result<()>>;
 }
 
-#[async_trait]
 impl Subscriber for moqt::Subscriber {
     #[tracing::instrument(
         level = "debug",
@@ -72,14 +75,16 @@ impl Subscriber for moqt::Subscriber {
         skip_all,
         fields(track_namespace = %track_namespace, track_name = %track_name, subscriber_priority = option.subscriber_priority, forward = option.forward)
     )]
-    async fn send_subscribe(
+    fn send_subscribe(
         &mut self,
         track_namespace: moqt::TrackNamespace,
         track_name: moqt::TrackName,
         option: moqt::subscribe::SubscribeOption,
-    ) -> Result<UpstreamSubscription, RequestFailure> {
-        let moqt_sub = self.subscribe(track_namespace, track_name, option).await?;
-        Ok(UpstreamSubscription::from(moqt_sub))
+    ) -> BoxFuture<'_, Result<UpstreamSubscription, RequestFailure>> {
+        Box::pin(async move {
+            let moqt_sub = self.subscribe(track_namespace, track_name, option).await?;
+            Ok(UpstreamSubscription::from(moqt_sub))
+        })
     }
 
     #[tracing::instrument(
@@ -88,27 +93,35 @@ impl Subscriber for moqt::Subscriber {
         skip_all,
         fields(request_id = %subscription.request_id())
     )]
-    async fn send_unsubscribe(&self, subscription: &UpstreamSubscription) -> anyhow::Result<()> {
-        self.unsubscribe(subscription.as_moqt()).await
+    fn send_unsubscribe<'a>(
+        &'a self,
+        subscription: &'a UpstreamSubscription,
+    ) -> BoxFuture<'a, anyhow::Result<()>> {
+        Box::pin(async move { self.unsubscribe(subscription.as_moqt()).await })
     }
 
-    async fn send_new_group_request(
-        &self,
-        subscription: &UpstreamSubscription,
+    fn send_new_group_request<'a>(
+        &'a self,
+        subscription: &'a UpstreamSubscription,
         new_group_request: u64,
-    ) -> anyhow::Result<bool> {
-        self.request_new_group(subscription.as_moqt(), new_group_request.checked_sub(1))
-            .await
+    ) -> BoxFuture<'a, anyhow::Result<bool>> {
+        Box::pin(async move {
+            self.request_new_group(subscription.as_moqt(), new_group_request.checked_sub(1))
+                .await
+        })
     }
 
-    async fn send_forward_update(
-        &self,
-        subscription: &UpstreamSubscription,
+    fn send_forward_update<'a>(
+        &'a self,
+        subscription: &'a UpstreamSubscription,
         forward: bool,
-    ) -> anyhow::Result<UpdateAnswered> {
-        let answered =
-            moqt::Subscriber::send_forward_update(self, subscription.as_moqt(), forward).await?;
-        Ok(Box::pin(answered))
+    ) -> BoxFuture<'a, anyhow::Result<UpdateAnswered>> {
+        Box::pin(async move {
+            let answered =
+                moqt::Subscriber::send_forward_update(self, subscription.as_moqt(), forward)
+                    .await?;
+            Ok(Box::pin(answered) as UpdateAnswered)
+        })
     }
 
     #[tracing::instrument(
@@ -117,13 +130,15 @@ impl Subscriber for moqt::Subscriber {
         skip_all,
         fields(track_namespace_prefix = %namespace)
     )]
-    async fn send_subscribe_namespace(
+    fn send_subscribe_namespace(
         &self,
         namespace: moqt::TrackNamespace,
-    ) -> anyhow::Result<()> {
-        Ok(self
-            .subscribe_namespace(namespace, moqt::namespace::NamespaceInterest::Namespaces)
-            .await?)
+    ) -> BoxFuture<'_, anyhow::Result<()>> {
+        Box::pin(async move {
+            Ok(self
+                .subscribe_namespace(namespace, moqt::namespace::NamespaceInterest::Namespaces)
+                .await?)
+        })
     }
 
     #[tracing::instrument(
@@ -132,11 +147,11 @@ impl Subscriber for moqt::Subscriber {
         skip_all,
         fields(track_namespace_prefix = %namespace)
     )]
-    async fn send_unsubscribe_namespace(
+    fn send_unsubscribe_namespace(
         &self,
         namespace: moqt::TrackNamespace,
-    ) -> anyhow::Result<Vec<u64>> {
-        self.unsubscribe_namespace(namespace).await
+    ) -> BoxFuture<'_, anyhow::Result<Vec<u64>>> {
+        Box::pin(async move { self.unsubscribe_namespace(namespace).await })
     }
 
     #[tracing::instrument(
@@ -145,13 +160,14 @@ impl Subscriber for moqt::Subscriber {
         skip_all,
         fields(track_alias = subscription.track_alias())
     )]
-    async fn create_data_receiver(
-        &mut self,
-        subscription: &UpstreamSubscription,
-    ) -> anyhow::Result<Box<dyn DataReceiver>> {
-        Ok(Box::new(
-            self.accept_data_receiver(subscription.as_moqt()).await?,
-        ))
+    fn create_data_receiver<'a>(
+        &'a mut self,
+        subscription: &'a UpstreamSubscription,
+    ) -> BoxFuture<'a, anyhow::Result<Box<dyn DataReceiver>>> {
+        Box::pin(async move {
+            let receiver = self.accept_data_receiver(subscription.as_moqt()).await?;
+            Ok(Box::new(receiver) as Box<dyn DataReceiver>)
+        })
     }
 
     #[tracing::instrument(
@@ -160,22 +176,24 @@ impl Subscriber for moqt::Subscriber {
         skip_all,
         fields(track_namespace = %track_namespace, track_name = %track_name)
     )]
-    async fn send_fetch(
+    fn send_fetch(
         &mut self,
         track_namespace: moqt::TrackNamespace,
         track_name: moqt::TrackName,
         start_location: moqt::object::Location,
         end_location: moqt::object::Location,
         option: moqt::fetch::FetchOption,
-    ) -> Result<moqt::fetch::FetchHandle, RequestFailure> {
-        self.fetch(
-            track_namespace,
-            track_name,
-            start_location,
-            end_location,
-            option,
-        )
-        .await
+    ) -> BoxFuture<'_, Result<moqt::fetch::FetchHandle, RequestFailure>> {
+        Box::pin(async move {
+            self.fetch(
+                track_namespace,
+                track_name,
+                start_location,
+                end_location,
+                option,
+            )
+            .await
+        })
     }
 
     #[tracing::instrument(
@@ -184,12 +202,14 @@ impl Subscriber for moqt::Subscriber {
         skip_all,
         fields(request_id = handle.request_id)
     )]
-    async fn create_fetch_receiver(
-        &mut self,
-        handle: &moqt::fetch::FetchHandle,
-    ) -> anyhow::Result<Box<dyn UpstreamFetchReceiver>> {
-        let receiver = self.accept_fetch_receiver(handle).await?;
-        Ok(Box::new(receiver))
+    fn create_fetch_receiver<'a>(
+        &'a mut self,
+        handle: &'a moqt::fetch::FetchHandle,
+    ) -> BoxFuture<'a, anyhow::Result<Box<dyn UpstreamFetchReceiver>>> {
+        Box::pin(async move {
+            let receiver = self.accept_fetch_receiver(handle).await?;
+            Ok(Box::new(receiver) as Box<dyn UpstreamFetchReceiver>)
+        })
     }
 
     #[tracing::instrument(
@@ -198,7 +218,10 @@ impl Subscriber for moqt::Subscriber {
         skip_all,
         fields(request_id = %fetch.request_id)
     )]
-    async fn send_fetch_cancel(&self, fetch: &moqt::fetch::FetchHandle) -> anyhow::Result<()> {
-        self.fetch_cancel(fetch).await
+    fn send_fetch_cancel<'a>(
+        &'a self,
+        fetch: &'a moqt::fetch::FetchHandle,
+    ) -> BoxFuture<'a, anyhow::Result<()>> {
+        Box::pin(async move { self.fetch_cancel(fetch).await })
     }
 }

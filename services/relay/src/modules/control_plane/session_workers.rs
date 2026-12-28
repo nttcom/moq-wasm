@@ -92,6 +92,8 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
+    use futures::future::BoxFuture;
+
     use crate::config::DEFAULT_FETCH_FILL_TIMEOUT;
     use crate::modules::test_support::ns;
     use crate::modules::{
@@ -440,7 +442,6 @@ mod tests {
 
     struct PanickingPublishNamespaceHandler;
 
-    #[async_trait::async_trait]
     impl PublishNamespaceHandler for PanickingPublishNamespaceHandler {
         fn trace_context(&self) -> Option<&moqt::TraceContext> {
             None
@@ -454,16 +455,16 @@ mod tests {
             panic!("track_namespace panicked");
         }
 
-        async fn ok(&self) -> Result<(), moqt::TransportSendError> {
-            Ok(())
+        fn ok(&self) -> BoxFuture<'_, Result<(), moqt::TransportSendError>> {
+            Box::pin(async move { Ok(()) })
         }
 
-        async fn error(
+        fn error(
             &self,
             _code: moqt::RequestErrorCode,
             _reason_phrase: String,
-        ) -> Result<(), moqt::TransportSendError> {
-            Ok(())
+        ) -> BoxFuture<'_, Result<(), moqt::TransportSendError>> {
+            Box::pin(async move { Ok(()) })
         }
     }
 

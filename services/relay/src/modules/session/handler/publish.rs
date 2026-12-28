@@ -1,7 +1,6 @@
-use moqt::RequestErrorCode;
-
-use async_trait::async_trait;
+use futures::future::BoxFuture;
 use moqt::{
+    RequestErrorCode,
     object::{ContentExists, GroupOrder},
     subscribe::FilterType,
 };
@@ -9,7 +8,6 @@ use moqt::{
 use crate::logging::mark_current_span_failed;
 use crate::modules::session::subscription::UpstreamSubscription;
 
-#[async_trait]
 pub(crate) trait PublishHandler: 'static + Send + Sync {
     fn trace_context(&self) -> Option<&moqt::TraceContext>;
     fn track_namespace(&self) -> &moqt::TrackNamespace;
@@ -19,16 +17,15 @@ pub(crate) trait PublishHandler: 'static + Send + Sync {
     fn _content_exists(&self) -> ContentExists;
     fn _forward(&self) -> bool;
     fn subscription(&self) -> UpstreamSubscription;
-    async fn accept_data_receiver(&self);
-    async fn ok(&self, forward: bool) -> Result<(), moqt::TransportSendError>;
-    async fn error(
+    fn accept_data_receiver(&self) -> BoxFuture<'_, ()>;
+    fn ok(&self, forward: bool) -> BoxFuture<'_, Result<(), moqt::TransportSendError>>;
+    fn error(
         &self,
         code: RequestErrorCode,
         reason_phrase: String,
-    ) -> Result<(), moqt::TransportSendError>;
+    ) -> BoxFuture<'_, Result<(), moqt::TransportSendError>>;
 }
 
-#[async_trait]
 impl PublishHandler for moqt::publish::PublishHandler {
     fn trace_context(&self) -> Option<&moqt::TraceContext> {
         moqt::publish::PublishHandler::trace_context(self)
@@ -71,22 +68,28 @@ impl PublishHandler for moqt::publish::PublishHandler {
         })
     }
 
-    async fn ok(&self, forward: bool) -> Result<(), moqt::TransportSendError> {
-        self.ok(0, FilterType::LargestObject, forward)
-            .await
-            .map(|_| ())
+    fn ok(&self, forward: bool) -> BoxFuture<'_, Result<(), moqt::TransportSendError>> {
+        Box::pin(async move {
+            self.ok(0, FilterType::LargestObject, forward)
+                .await
+                .map(|_| ())
+        })
     }
 
-    async fn accept_data_receiver(&self) {
-        self.accept_data_receiver().await;
+    fn accept_data_receiver(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            self.accept_data_receiver().await;
+        })
     }
 
-    async fn error(
+    fn error(
         &self,
         code: RequestErrorCode,
         reason_phrase: String,
-    ) -> Result<(), moqt::TransportSendError> {
-        mark_current_span_failed(format!("{code:?}"));
-        self.error(code, reason_phrase).await
+    ) -> BoxFuture<'_, Result<(), moqt::TransportSendError>> {
+        Box::pin(async move {
+            mark_current_span_failed(format!("{code:?}"));
+            self.error(code, reason_phrase).await
+        })
     }
 }

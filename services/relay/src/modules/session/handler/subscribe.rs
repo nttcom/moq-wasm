@@ -1,4 +1,4 @@
-use async_trait::async_trait;
+use futures::future::BoxFuture;
 use moqt::{RequestErrorCode, TrackProperties};
 use moqt::{
     object::{ContentExists, GroupOrder},
@@ -9,7 +9,6 @@ use std::time::Duration;
 use crate::logging::mark_current_span_failed;
 use crate::modules::session::subscription::DownstreamSubscription;
 
-#[async_trait]
 pub(crate) trait SubscribeHandler: 'static + Send + Sync {
     fn trace_context(&self) -> Option<&moqt::TraceContext>;
     fn subscribe_id(&self) -> u64;
@@ -25,22 +24,21 @@ pub(crate) trait SubscribeHandler: 'static + Send + Sync {
     fn cancelled(&self);
     fn allocate_track_alias(&self) -> u64;
     fn understands(&self, track_properties: &TrackProperties) -> bool;
-    async fn ok_with_track_alias(
+    fn ok_with_track_alias(
         &self,
         track_alias: u64,
         expires: u64,
         content_exists: ContentExists,
         track_properties: TrackProperties,
-    ) -> anyhow::Result<()>;
-    async fn error(
+    ) -> BoxFuture<'_, anyhow::Result<()>>;
+    fn error(
         &self,
         code: RequestErrorCode,
         reason_phrase: String,
-    ) -> Result<(), moqt::TransportSendError>;
+    ) -> BoxFuture<'_, Result<(), moqt::TransportSendError>>;
     fn to_downstream_subscription(&self, track_alias: u64) -> DownstreamSubscription;
 }
 
-#[async_trait]
 impl SubscribeHandler for moqt::subscribe::SubscribeHandler {
     fn trace_context(&self) -> Option<&moqt::TraceContext> {
         moqt::subscribe::SubscribeHandler::trace_context(self)
@@ -85,31 +83,35 @@ impl SubscribeHandler for moqt::subscribe::SubscribeHandler {
         moqt::subscribe::SubscribeHandler::understands(self, track_properties)
     }
 
-    async fn ok_with_track_alias(
+    fn ok_with_track_alias(
         &self,
         track_alias: u64,
         expires: u64,
         content_exists: ContentExists,
         track_properties: TrackProperties,
-    ) -> anyhow::Result<()> {
-        let mut handler = self.clone();
-        handler.track_properties = track_properties;
-        moqt::subscribe::SubscribeHandler::ok_with_track_alias(
-            &handler,
-            track_alias,
-            expires,
-            content_exists,
-        )
-        .await
+    ) -> BoxFuture<'_, anyhow::Result<()>> {
+        Box::pin(async move {
+            let mut handler = self.clone();
+            handler.track_properties = track_properties;
+            moqt::subscribe::SubscribeHandler::ok_with_track_alias(
+                &handler,
+                track_alias,
+                expires,
+                content_exists,
+            )
+            .await
+        })
     }
 
-    async fn error(
+    fn error(
         &self,
         code: RequestErrorCode,
         reason_phrase: String,
-    ) -> Result<(), moqt::TransportSendError> {
-        mark_current_span_failed(format!("{code:?}"));
-        self.error(code, reason_phrase).await
+    ) -> BoxFuture<'_, Result<(), moqt::TransportSendError>> {
+        Box::pin(async move {
+            mark_current_span_failed(format!("{code:?}"));
+            self.error(code, reason_phrase).await
+        })
     }
 
     fn to_downstream_subscription(&self, track_alias: u64) -> DownstreamSubscription {

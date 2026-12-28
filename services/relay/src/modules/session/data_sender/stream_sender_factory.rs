@@ -1,20 +1,22 @@
+use futures::future::BoxFuture;
+
 use crate::modules::session::{data_sender::DataSender, data_sender::stream_sender::StreamSender};
 
-#[async_trait::async_trait]
 pub(crate) trait StreamSenderFactory: Send + Sync + 'static {
-    async fn next(
+    fn next(
         &self,
         priority: moqt::object::StreamPriority,
-    ) -> anyhow::Result<Box<dyn DataSender>>;
+    ) -> BoxFuture<'_, anyhow::Result<Box<dyn DataSender>>>;
 }
 
-#[async_trait::async_trait]
 impl StreamSenderFactory for moqt::object::StreamDataSenderFactory {
-    async fn next(
+    fn next(
         &self,
         priority: moqt::object::StreamPriority,
-    ) -> anyhow::Result<Box<dyn DataSender>> {
-        let sender = moqt::object::StreamDataSenderFactory::next(self, priority).await?;
-        Ok(Box::new(StreamSender::new(sender)))
+    ) -> BoxFuture<'_, anyhow::Result<Box<dyn DataSender>>> {
+        Box::pin(async move {
+            let sender = moqt::object::StreamDataSenderFactory::next(self, priority).await?;
+            Ok(Box::new(StreamSender::new(sender)) as Box<dyn DataSender>)
+        })
     }
 }
