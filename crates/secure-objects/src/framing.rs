@@ -16,6 +16,11 @@ const VIDEO_CONFIG_PROPERTY: u64 = 0x0D;
 const TIMESTAMP_PROPERTY: u64 = 0x10;
 const PADDING_PROPERTY: u64 = 0x32;
 
+/// Longest Encrypted Properties List sealed or opened, as `moqt` limits an
+/// object's unencrypted properties: a decoded list takes about 20 times its
+/// length in memory.
+const MAX_ENCRYPTED_PROPERTIES_LENGTH: usize = 128 * 1024;
+
 /// Keys authenticated, encrypted, or reserved by Secure Objects.
 ///
 /// Dropped from mutable headers so a relay cannot shadow authenticated or
