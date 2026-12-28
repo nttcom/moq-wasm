@@ -1,3 +1,4 @@
+use crate::modules::domain::request_key::UpstreamRequestKey;
 use std::sync::Arc;
 
 use tracing::Instrument;
@@ -65,8 +66,7 @@ impl UpstreamForward {
                             });
                             table.forward_update_answered(
                                 &track_key,
-                                publisher_session_id,
-                                request_id,
+                                UpstreamRequestKey::new(publisher_session_id, request_id),
                                 largest,
                                 resume.as_ref(),
                             );
@@ -97,8 +97,7 @@ impl UpstreamForward {
             if let Some(resume) = resume {
                 table.forward_update_answered(
                     &track_key,
-                    publisher_session_id,
-                    subscription.request_id(),
+                    UpstreamRequestKey::new(publisher_session_id, subscription.request_id()),
                     None,
                     Some(&resume),
                 );
@@ -112,6 +111,7 @@ impl UpstreamForward {
 
 #[cfg(test)]
 mod tests {
+    use crate::modules::domain::request_key::DownstreamRequestKey;
     use std::{sync::Arc, time::Duration};
 
     use tokio::sync::mpsc;
@@ -236,8 +236,7 @@ mod tests {
         let gate = publisher.hold_forward_updates();
         let toggle = async |forward| {
             table.update_downstream_delivery(
-                SUBSCRIBER,
-                SUBSCRIPTION,
+                DownstreamRequestKey::new(SUBSCRIBER, SUBSCRIPTION),
                 delivery_control(forward),
                 None,
             );

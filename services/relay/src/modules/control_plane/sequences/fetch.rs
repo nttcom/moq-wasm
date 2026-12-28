@@ -25,8 +25,8 @@ use crate::modules::{
     },
     directory::InMemoryLocalPubSubDirectory,
     domain::{
-        location_cursor::LocationCursor, session_id::SessionId, session_peer::SessionPeer,
-        track_key::TrackKey,
+        location_cursor::LocationCursor, request_key::DownstreamRequestKey, session_id::SessionId,
+        session_peer::SessionPeer, track_key::TrackKey,
     },
     session::{
         handler::fetch::FetchHandler,
@@ -117,8 +117,7 @@ impl CachedFetch {
         }
 
         let fetch_request = EgressFetchRequest {
-            subscriber_session_id: self.session_id,
-            request_id: handler.request_id(),
+            key: DownstreamRequestKey::new(self.session_id, handler.request_id()),
             cache,
             start_location: self.start_location,
             end_location,
@@ -584,8 +583,7 @@ impl Fetch {
                 joining_request_id,
                 joining_start,
             } => self.resolve_joining_target(
-                session_id,
-                joining_request_id,
+                DownstreamRequestKey::new(session_id, joining_request_id),
                 JoiningStart::Relative(joining_start),
                 handler,
                 table,
@@ -595,8 +593,7 @@ impl Fetch {
                 joining_request_id,
                 joining_start,
             } => self.resolve_joining_target(
-                session_id,
-                joining_request_id,
+                DownstreamRequestKey::new(session_id, joining_request_id),
                 JoiningStart::Absolute(joining_start),
                 handler,
                 table,
@@ -730,8 +727,7 @@ impl Fetch {
     /// objects (INVALID_RANGE).
     fn resolve_joining_target(
         &self,
-        session_id: SessionId,
-        joining_request_id: u64,
+        key: DownstreamRequestKey,
         joining_start: JoiningStart,
         handler: &dyn FetchHandler,
         table: &InMemoryLocalPubSubDirectory,
@@ -740,15 +736,15 @@ impl Fetch {
         let rejected = |error: JoiningFetchError| {
             if error == JoiningFetchError::NothingPublished {
                 tracing::debug!(
-                    session_id = session_id.as_u64(),
-                    subscription_request_id = joining_request_id,
+                    session_id = key.session_id.as_u64(),
+                    subscription_request_id = key.request_id,
                     %error,
                     "Joining fetch rejected"
                 );
             } else {
                 tracing::warn!(
-                    session_id = session_id.as_u64(),
-                    subscription_request_id = joining_request_id,
+                    session_id = key.session_id.as_u64(),
+                    subscription_request_id = key.request_id,
                     %error,
                     "Joining fetch rejected"
                 );
@@ -759,7 +755,7 @@ impl Fetch {
         // applied first: the session worker handles a session's events in
         // order, so every update received before this FETCH already is.
         let joinable = table
-            .joinable_subscription(session_id, joining_request_id)
+            .joinable_subscription(key)
             .ok_or_else(|| rejected(JoiningFetchError::UnknownSubscription))?;
         let downstream_sub = joinable.subscription;
         handler.check_joining(JoinedSubscription {
@@ -818,8 +814,8 @@ mod tests {
         },
         directory::track::SubscriptionInitiator,
         domain::{
-            runner_signals::DownstreamRunnerSignals, session_peer::SessionPeer,
-            track_key::TrackName,
+            request_key::UpstreamRequestKey, runner_signals::DownstreamRunnerSignals,
+            session_peer::SessionPeer, track_key::TrackName,
         },
         test_support::{
             directory_fixtures::{
@@ -949,7 +945,7 @@ mod tests {
         table.remove_session(PUBLISHER_SESSION);
         assert!(
             table
-                .get_downstream_subscription(SessionId::new(2), 100)
+                .get_downstream_subscription(DownstreamRequestKey::new(SessionId::new(2), 100))
                 .is_none()
         );
         (table, signals)
@@ -1131,9 +1127,11 @@ mod tests {
         let table = InMemoryLocalPubSubDirectory::new();
         let namespaces = Arc::new(NamespaceRegistry::default());
         for publisher_session_id in [SUBSCRIBED_PUBLISHER, OTHER_PUBLISHER] {
-            namespaces
-                .state()
-                .publish(publisher_session_id, SessionPeer::Client, 0, &ns("ns"));
+            namespaces.state().publish(
+                UpstreamRequestKey::new(publisher_session_id, 0),
+                SessionPeer::Client,
+                &ns("ns"),
+            );
         }
         table.register_upstream_subscription(
             TrackKey::new(ns("ns"), "track"),
@@ -1195,9 +1193,11 @@ mod tests {
         let table = InMemoryLocalPubSubDirectory::new();
         let namespaces = Arc::new(NamespaceRegistry::default());
         for publisher_session_id in [ANSWERING_PUBLISHER, REFUSING_PUBLISHER] {
-            namespaces
-                .state()
-                .publish(publisher_session_id, SessionPeer::Client, 0, &ns("ns"));
+            namespaces.state().publish(
+                UpstreamRequestKey::new(publisher_session_id, 0),
+                SessionPeer::Client,
+                &ns("ns"),
+            );
         }
         let repository = session_repository_with_sessions(
             vec![
@@ -1291,9 +1291,11 @@ mod tests {
     ) -> HandledFetch {
         const SUBSCRIBER: SessionId = SessionId::new(2);
         let namespaces = Arc::new(NamespaceRegistry::default());
-        namespaces
-            .state()
-            .publish(FETCH_PUBLISHER, SessionPeer::Client, 0, &ns("ns"));
+        namespaces.state().publish(
+            UpstreamRequestKey::new(FETCH_PUBLISHER, 0),
+            SessionPeer::Client,
+            &ns("ns"),
+        );
         let (publisher, recorded) = recorded_session_answering_fetch(upstream);
         let subscriber_recorded = RecordedControlMessages::default();
         let repository = session_repository_with_sessions(

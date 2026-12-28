@@ -1,6 +1,7 @@
 //! How long a SUBSCRIBE of a track whose on-demand publisher is paused waits
 //! for the publisher's REQUEST_OK (draft-18 §10.2.11).
 
+use crate::modules::domain::request_key::DownstreamRequestKey;
 use crate::modules::domain::session_id::SessionId;
 use std::{
     sync::{Arc, Mutex},
@@ -649,7 +650,7 @@ fn answered(answers: &Answers) -> Vec<Option<Location>> {
 fn joining_location(relay: &RunningSessionWorkers, request_id: u64) -> Option<Location> {
     relay
         .local_pub_sub_directory
-        .get_downstream_subscription(SessionId::new(2), request_id)
+        .get_downstream_subscription(DownstreamRequestKey::new(SessionId::new(2), request_id))
         .unwrap()
         .joining_location
 }
@@ -657,7 +658,7 @@ fn joining_location(relay: &RunningSessionWorkers, request_id: u64) -> Option<Lo
 fn delivery_control(relay: &RunningSessionWorkers, request_id: u64) -> DeliveryControl {
     relay
         .local_pub_sub_directory
-        .downstream_delivery_control(SessionId::new(2), request_id)
+        .downstream_delivery_control(DownstreamRequestKey::new(SessionId::new(2), request_id))
         .unwrap()
 }
 
@@ -1066,7 +1067,10 @@ async fn an_unsubscribe_during_the_wait_ends_the_subscription_and_pauses_the_pub
     assert!(
         relay
             .local_pub_sub_directory
-            .get_downstream_subscription(SessionId::new(2), paused.request_id)
+            .get_downstream_subscription(DownstreamRequestKey::new(
+                SessionId::new(2),
+                paused.request_id
+            ))
             .is_none()
     );
     assert_eq!(last_forward(&paused.publisher), Some(false));

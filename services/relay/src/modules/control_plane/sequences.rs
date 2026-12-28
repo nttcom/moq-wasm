@@ -42,7 +42,10 @@ use crate::modules::{
         },
     },
     domain::{
-        runner_signals::DownstreamRunnerSignals, session_id::SessionId, session_peer::SessionPeer,
+        request_key::{DownstreamRequestKey, UpstreamRequestKey},
+        runner_signals::DownstreamRunnerSignals,
+        session_id::SessionId,
+        session_peer::SessionPeer,
         track_key::TrackKey,
     },
     namespace_registry::announcement::{Announcement, AnnouncementKind},
@@ -58,19 +61,18 @@ use tracing::Span;
 /// `tracing` ignores a field the current span did not declare.
 pub(crate) async fn record_upstream_relay(
     forwarder: &ControlMessageForwarder,
-    publisher_session_id: SessionId,
-    upstream_request_id: u64,
+    key: UpstreamRequestKey,
 ) {
     let relay_id = forwarder
         .repository
         .lock()
         .await
-        .verified_token(publisher_session_id)
+        .verified_token(key.session_id)
         .and_then(|token| token.relay_id.clone());
     if let Some(relay_id) = relay_id {
         let span = tracing::Span::current();
         span.record("upstream_relay_id", relay_id.as_str());
-        span.record("upstream_request_id", upstream_request_id);
+        span.record("upstream_request_id", key.request_id);
     }
 }
 
@@ -132,15 +134,8 @@ pub(crate) async fn announce_to_subscriber_relays(
     }
 }
 
-pub(crate) async fn remove_downstream_subscription(
-    ctx: &RelayContext,
-    subscriber_session_id: SessionId,
-    request_id: u64,
-) {
-    let Some(removed) = ctx
-        .directory
-        .remove_downstream_subscription(subscriber_session_id, request_id)
-    else {
+pub(crate) async fn remove_downstream_subscription(ctx: &RelayContext, key: DownstreamRequestKey) {
+    let Some(removed) = ctx.directory.remove_downstream_subscription(key) else {
         return;
     };
     release_removed_subscription(ctx, &removed).await;
@@ -316,8 +311,7 @@ pub(crate) async fn start_ingest(
 }
 
 pub(crate) struct EgressRequest {
-    pub(crate) subscriber_session_id: SessionId,
-    pub(crate) request_id: u64,
+    pub(crate) key: DownstreamRequestKey,
     pub(crate) track_key: TrackKey,
     pub(crate) downstream_subscription: DownstreamSubscription,
     pub(crate) ready_sender: oneshot::Sender<()>,
@@ -329,26 +323,25 @@ pub(crate) async fn start_egress(ctx: &RelayContext, request: EgressRequest) -> 
     let (egress, subscriber_peer, subscriber_mailbox_sender) = {
         let repository = ctx.forwarder.repository.lock().await;
         (
-            repository.egress(request.subscriber_session_id),
-            repository.session_peer(request.subscriber_session_id),
-            repository.mailbox(request.subscriber_session_id),
+            repository.egress(request.key.session_id),
+            repository.session_peer(request.key.session_id),
+            repository.mailbox(request.key.session_id),
         )
     };
     let (Some(egress), Some(subscriber_mailbox_sender)) = (egress, subscriber_mailbox_sender)
     else {
         tracing::error!(
-            subscriber_session_id = request.subscriber_session_id.as_u64(),
-            request_id = request.request_id,
+            subscriber_session_id = request.key.session_id.as_u64(),
+            request_id = request.key.request_id,
             "subscriber session not found; egress not started"
         );
-        remove_downstream_subscription(ctx, request.subscriber_session_id, request.request_id)
-            .await;
+        remove_downstream_subscription(ctx, request.key).await;
         return false;
     };
     let _egress = EgressTask::run(EgressStart {
-        subscriber_session_id: request.subscriber_session_id,
+        subscriber_session_id: request.key.session_id,
         subscriber_peer,
-        request_id: request.request_id,
+        request_id: request.key.request_id,
         cache: ctx.cache_store.get_or_create(&request.track_key),
         track_key: request.track_key,
         downstream_subscription: request.downstream_subscription,
@@ -373,11 +366,11 @@ pub(crate) async fn start_fetch_delivery(
         .repository
         .lock()
         .await
-        .egress(request.subscriber_session_id);
+        .egress(request.key.session_id);
     let Some(egress) = egress else {
         tracing::error!(
-            subscriber_session_id = request.subscriber_session_id.as_u64(),
-            request_id = request.request_id,
+            subscriber_session_id = request.key.session_id.as_u64(),
+            request_id = request.key.request_id,
             "subscriber session not found; fetch not delivered"
         );
         return false;
@@ -485,7 +478,10 @@ mod tests {
                     .await
                     .unwrap();
                 ctx.table
-                    .remove_downstream_subscription(SessionId::new(100), 10)
+                    .remove_downstream_subscription(DownstreamRequestKey::new(
+                        SessionId::new(100),
+                        10,
+                    ))
                     .unwrap();
                 unsubscribe_gate.notify_one();
             },
@@ -506,9 +502,11 @@ mod tests {
                 detached_session_repository(),
             )))
         };
-        ctx.namespaces
-            .state()
-            .publish(SessionId::new(2), SessionPeer::Client, 0, &ns("ns"));
+        ctx.namespaces.state().publish(
+            UpstreamRequestKey::new(SessionId::new(2), 0),
+            SessionPeer::Client,
+            &ns("ns"),
+        );
 
         // Act
         ctx.directory.remove_session(PUBLISHER_SESSION);

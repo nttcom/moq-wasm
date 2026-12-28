@@ -23,7 +23,8 @@ use crate::modules::{
         track::{Producer, ProducerState, SubscriptionInitiator},
     },
     domain::{
-        publish_done_reason::PublishDoneReason, session_id::SessionId, session_peer::SessionPeer,
+        publish_done_reason::PublishDoneReason, request_key::UpstreamRequestKey,
+        session_id::SessionId, session_peer::SessionPeer,
     },
     session::subscription::UpstreamSubscription,
 };
@@ -366,8 +367,7 @@ impl UpstreamRequest<'_> {
         if end_if_publisher_gone(
             &ctx.directory,
             &ctx.forwarder,
-            publisher_session_id,
-            upstream_request_id,
+            UpstreamRequestKey::new(publisher_session_id, upstream_request_id),
         )
         .await
         {
@@ -404,25 +404,20 @@ fn gives_way_to_publish(error: &moqt::RequestFailure) -> bool {
 async fn end_if_publisher_gone(
     table: &InMemoryLocalPubSubDirectory,
     forwarder: &ControlMessageForwarder,
-    publisher_session_id: SessionId,
-    upstream_request_id: u64,
+    key: UpstreamRequestKey,
 ) -> bool {
     let publisher_session_gone = !forwarder
         .repository
         .lock()
         .await
-        .has_session(publisher_session_id);
+        .has_session(key.session_id);
     if publisher_session_gone {
         tracing::debug!(
-            publisher_session_id = %publisher_session_id,
-            request_id = %upstream_request_id,
+            publisher_session_id = %key.session_id,
+            request_id = %key.request_id,
             "publisher session closed before its upstream subscription was registered"
         );
-        table.end_upstream_subscription(
-            publisher_session_id,
-            upstream_request_id,
-            PublishDoneReason::publisher_session_closed(),
-        );
+        table.end_upstream_subscription(key, PublishDoneReason::publisher_session_closed());
     }
     publisher_session_gone
 }
@@ -541,8 +536,7 @@ mod tests {
         assert_eq!(*creation.borrow(), CreationState::Created);
         assert!(table.has_upstream_subscription(
             &track_key(),
-            LATE_PUBLISHER_SESSION,
-            LATE_UPSTREAM_REQUEST_ID
+            UpstreamRequestKey::new(LATE_PUBLISHER_SESSION, LATE_UPSTREAM_REQUEST_ID)
         ));
         recorded.wait_ingest_started(LATE_UPSTREAM_REQUEST_ID).await;
     }
@@ -587,8 +581,7 @@ mod tests {
         assert!(recorded.subscribed_track_names().is_empty());
         assert!(table.has_upstream_subscription(
             &track_key(),
-            PUBLISHER_SESSION,
-            UPSTREAM_REQUEST_ID
+            UpstreamRequestKey::new(PUBLISHER_SESSION, UPSTREAM_REQUEST_ID)
         ));
     }
 
@@ -652,8 +645,7 @@ mod tests {
         assert_eq!(*creation.borrow(), CreationState::Created);
         assert!(table.has_upstream_subscription(
             &track_key(),
-            LATE_PUBLISHER_SESSION,
-            LATE_UPSTREAM_REQUEST_ID
+            UpstreamRequestKey::new(LATE_PUBLISHER_SESSION, LATE_UPSTREAM_REQUEST_ID)
         ));
     }
 
@@ -772,8 +764,7 @@ mod tests {
         assert!(recorded.data_receivers().is_empty());
         assert!(!table.has_upstream_subscription(
             &track_key(),
-            LATE_PUBLISHER_SESSION,
-            LATE_UPSTREAM_REQUEST_ID
+            UpstreamRequestKey::new(LATE_PUBLISHER_SESSION, LATE_UPSTREAM_REQUEST_ID)
         ));
         assert_eq!(*new_creation.borrow(), CreationState::Creating);
         assert!(table.begin_upstream_subscribe(&new_entry, LATE_PUBLISHER_SESSION, new_lookup));
@@ -803,8 +794,7 @@ mod tests {
         assert!(recorded.ingests_stopped().is_empty());
         assert!(table.has_upstream_subscription(
             &track_key(),
-            LATE_PUBLISHER_SESSION,
-            LATE_UPSTREAM_REQUEST_ID
+            UpstreamRequestKey::new(LATE_PUBLISHER_SESSION, LATE_UPSTREAM_REQUEST_ID)
         ));
     }
 
@@ -864,8 +854,7 @@ mod tests {
         assert!(recorded.data_receivers().is_empty());
         assert!(!table.has_upstream_subscription(
             &track_key(),
-            LATE_PUBLISHER_SESSION,
-            LATE_UPSTREAM_REQUEST_ID
+            UpstreamRequestKey::new(LATE_PUBLISHER_SESSION, LATE_UPSTREAM_REQUEST_ID)
         ));
     }
 
@@ -924,8 +913,7 @@ mod tests {
         // Assert
         assert!(!table.has_upstream_subscription(
             &track_key(),
-            LATE_PUBLISHER_SESSION,
-            LATE_UPSTREAM_REQUEST_ID
+            UpstreamRequestKey::new(LATE_PUBLISHER_SESSION, LATE_UPSTREAM_REQUEST_ID)
         ));
     }
 }

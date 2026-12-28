@@ -114,6 +114,7 @@ mod tests {
             },
             verified_token::VerifiedToken,
         },
+        domain::request_key::UpstreamRequestKey,
         test_support::{
             mock_session::{
                 add_recorded_relay_session, mock_new_session, session_repository,
@@ -155,10 +156,9 @@ mod tests {
             },
         ));
         assert!(ctx.namespaces.state().publish(
-            SessionId::new(1),
+            UpstreamRequestKey::new(SessionId::new(1), 0),
             SessionPeer::Client,
-            0,
-            &namespace,
+            &namespace
         ));
         assert!(matches!(
             ctx.namespaces.state().decide(&Announcement {

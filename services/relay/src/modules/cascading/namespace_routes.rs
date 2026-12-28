@@ -233,7 +233,9 @@ mod tests {
     use super::*;
     use crate::modules::test_support::{ns, ns_path};
     use crate::modules::{
-        domain::{session_id::SessionId, session_peer::SessionPeer},
+        domain::{
+            request_key::UpstreamRequestKey, session_id::SessionId, session_peer::SessionPeer,
+        },
         test_support::{
             in_memory_route_registry::InMemoryRouteRegistry,
             stub_route_registry::{PublisherLookup, StubRouteRegistry},
@@ -254,12 +256,16 @@ mod tests {
         let registry = Arc::new(InMemoryRouteRegistry::default());
         let routes = NamespaceRoutes::new(registry.clone());
         let namespaces = NamespaceRegistry::default();
-        namespaces
-            .state()
-            .publish(SessionId::new(1), SessionPeer::Client, 0, &ns("ns"));
-        namespaces
-            .state()
-            .publish(SessionId::new(2), SessionPeer::Client, 0, &ns("ns"));
+        namespaces.state().publish(
+            UpstreamRequestKey::new(SessionId::new(1), 0),
+            SessionPeer::Client,
+            &ns("ns"),
+        );
+        namespaces.state().publish(
+            UpstreamRequestKey::new(SessionId::new(2), 0),
+            SessionPeer::Client,
+            &ns("ns"),
+        );
 
         // Act
         routes
@@ -297,9 +303,11 @@ mod tests {
         let registry = Arc::new(InMemoryRouteRegistry::default());
         let routes = NamespaceRoutes::new(registry.clone());
         let namespaces = NamespaceRegistry::default();
-        namespaces
-            .state()
-            .publish(SessionId::new(1), SessionPeer::Relay, 0, &ns("ns"));
+        namespaces.state().publish(
+            UpstreamRequestKey::new(SessionId::new(1), 0),
+            SessionPeer::Relay,
+            &ns("ns"),
+        );
 
         // Act
         routes

@@ -1,6 +1,8 @@
 //! The Forward State of a paused publisher, over any order of demands, updates,
 //! answers and time.
 
+use crate::modules::domain::request_key::DownstreamRequestKey;
+use crate::modules::domain::request_key::UpstreamRequestKey;
 use std::{sync::Arc, time::Duration};
 
 use proptest::prelude::*;
@@ -130,7 +132,10 @@ async fn run(ops: Vec<Op>) -> Result<(), TestCaseError> {
             }
             Op::Unsubscribe(index) => {
                 if index < subscribers.len() {
-                    table.remove_downstream_subscription(subscribers.remove(index), 0);
+                    table.remove_downstream_subscription(DownstreamRequestKey::new(
+                        subscribers.remove(index),
+                        0,
+                    ));
                 }
             }
             Op::TakeUpdate => {
@@ -153,8 +158,7 @@ async fn run(ops: Vec<Op>) -> Result<(), TestCaseError> {
                     let live = resume.has_changed().is_ok();
                     table.forward_update_answered(
                         &track_key(),
-                        PUBLISHER_SESSION,
-                        UPSTREAM_REQUEST_ID,
+                        UpstreamRequestKey::new(PUBLISHER_SESSION, UPSTREAM_REQUEST_ID),
                         None,
                         Some(&resume),
                     );

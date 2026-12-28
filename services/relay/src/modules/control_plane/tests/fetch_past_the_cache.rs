@@ -1,5 +1,6 @@
 //! FETCH the cache cannot serve before the publishers were asked.
 
+use crate::modules::domain::request_key::UpstreamRequestKey;
 use std::sync::Arc;
 
 use moqt::RequestErrorCode;
@@ -87,9 +88,11 @@ async fn fetch_while(
         Box::new(MockUpstreamSession::new(RecordedControlMessages::default())),
     )];
     if let Some(answer) = answer {
-        namespaces
-            .state()
-            .publish(PUBLISHER, SessionPeer::Client, 0, &ns("ns"));
+        namespaces.state().publish(
+            UpstreamRequestKey::new(PUBLISHER, 0),
+            SessionPeer::Client,
+            &ns("ns"),
+        );
         sessions.push((PUBLISHER, mock_session_answering_fetch(answer)));
     }
     let repository = session_repository_with_sessions(sessions, VerifiedToken::full_access()).await;
@@ -259,8 +262,7 @@ async fn a_track_resumed_while_a_failing_publisher_is_asked_may_still_be_behind(
                 .unwrap();
             directory.forward_update_answered(
                 &track_key(),
-                PUBLISHER,
-                UPSTREAM_REQUEST_ID,
+                UpstreamRequestKey::new(PUBLISHER, UPSTREAM_REQUEST_ID),
                 None,
                 Some(&resume.unwrap()),
             );

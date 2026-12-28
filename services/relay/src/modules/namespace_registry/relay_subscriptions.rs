@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::modules::domain::{session_id::SessionId, track_key::TrackNamespace};
+use crate::modules::domain::{
+    request_key::UpstreamRequestKey, session_id::SessionId, track_key::TrackNamespace,
+};
 
 /// The namespaces this relay subscribed with SUBSCRIBE_NAMESPACE at the relays
 /// publishing them. draft-18 withdraws a namespace only on the request that
@@ -12,7 +14,7 @@ pub(crate) struct RelaySubscriptions {
     /// Whether the subscribed namespace itself was withdrawn while the session
     /// still published one under it.
     subscribed: BTreeMap<(SessionId, TrackNamespace), bool>,
-    superseded: BTreeSet<(SessionId, u64)>,
+    superseded: BTreeSet<UpstreamRequestKey>,
     replacing: BTreeMap<SessionId, Replacement>,
 }
 
@@ -135,16 +137,16 @@ impl RelaySubscriptions {
         self.superseded.extend(
             request_ids
                 .into_iter()
-                .map(|request_id| (session_id, request_id)),
+                .map(|request_id| UpstreamRequestKey::new(session_id, request_id)),
         );
     }
 
-    pub(super) fn is_superseded(&self, session_id: SessionId, request_id: u64) -> bool {
-        self.superseded.contains(&(session_id, request_id))
+    pub(super) fn is_superseded(&self, key: UpstreamRequestKey) -> bool {
+        self.superseded.contains(&key)
     }
 
-    pub(super) fn take_superseded(&mut self, session_id: SessionId, request_id: u64) -> bool {
-        self.superseded.remove(&(session_id, request_id))
+    pub(super) fn take_superseded(&mut self, key: UpstreamRequestKey) -> bool {
+        self.superseded.remove(&key)
     }
 
     pub(super) fn defer_withdrawal(
@@ -175,8 +177,7 @@ impl RelaySubscriptions {
     pub(super) fn forget_session(&mut self, session_id: SessionId) {
         self.subscribed
             .retain(|(subscriber, _), _| *subscriber != session_id);
-        self.superseded
-            .retain(|(subscriber, _)| *subscriber != session_id);
+        self.superseded.retain(|key| key.session_id != session_id);
         self.replacing.remove(&session_id);
     }
 
@@ -254,14 +255,14 @@ mod tests {
         subscriptions.supersede(RELAY_B, [3]);
 
         // Act
-        let taken = subscriptions.take_superseded(RELAY_A, 3);
+        let taken = subscriptions.take_superseded(UpstreamRequestKey::new(RELAY_A, 3));
         subscriptions.forget_session(RELAY_A);
 
         // Assert
         assert!(taken);
-        assert!(!subscriptions.take_superseded(RELAY_A, 3));
-        assert!(!subscriptions.take_superseded(RELAY_A, 5));
-        assert!(subscriptions.take_superseded(RELAY_B, 3));
+        assert!(!subscriptions.take_superseded(UpstreamRequestKey::new(RELAY_A, 3)));
+        assert!(!subscriptions.take_superseded(UpstreamRequestKey::new(RELAY_A, 5)));
+        assert!(subscriptions.take_superseded(UpstreamRequestKey::new(RELAY_B, 3)));
     }
 
     #[test]
