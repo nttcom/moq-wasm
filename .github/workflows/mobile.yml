@@ -218,6 +218,7 @@ jobs:
           # The device's shell expands the command.
           # shellcheck disable=SC2016
           timeout 600 "$adb" wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 1; done'
+          "$adb" logcat > "$RUNNER_TEMP/logcat.log" &
           cd sdk/kotlin
           ./gradlew :moqwasm:connectedDebugAndroidTest \
             -Pandroid.testInstrumentationRunnerArguments.relayUrl=moqt://10.0.2.2:4433
@@ -231,6 +232,7 @@ jobs:
           path: |
             ${{ runner.temp }}/relay.log
             ${{ runner.temp }}/emulator.log
+            ${{ runner.temp }}/logcat.log
             sdk/kotlin/moqwasm/build/reports/androidTests
           if-no-files-found: ignore
 
@@ -277,12 +279,24 @@ jobs:
       - name: Build the relay
         run: cargo build -p relay
 
+      - name: Build the tests
+        run: xcodebuild build-for-testing -scheme MoqWasm -destination 'platform=iOS Simulator,name=iPhone 17'
+
+      - name: Wait until the simulator leaves the machine idle
+        run: |
+          set -euo pipefail
+          for _ in $(seq 40); do
+            uptime
+            if [ "$(sysctl -n vm.loadavg | awk '{ print int($2) }')" -lt 10 ]; then break; fi
+            sleep 15
+          done
+          ps -Aro %cpu,comm | sed -n 1,15p
+
       - name: Run the tests on a simulator against a relay
         run: |
           set -euo pipefail
           RELAY_AUTH_DISABLED=true RELAY_PORT=4433 RELAY_CERT_DIR="$RUNNER_TEMP/keys" OTEL_SDK_DISABLED=true \
             ./target/debug/relay > "$RUNNER_TEMP/relay.log" 2>&1 &
-          uptime
           TEST_RUNNER_MOQ_RELAY_URL=moqt://127.0.0.1:4433 xcodebuild test -scheme MoqWasm \
             -destination 'platform=iOS Simulator,name=iPhone 17'
 
