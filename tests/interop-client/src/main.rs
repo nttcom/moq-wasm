@@ -13,7 +13,7 @@ use std::{
 };
 
 use clap::Parser;
-use moqt::{CertificateVerification, ClientConfig};
+use moqt::{CertificateVerification, ClientConfig, DEFAULT_VERSIONS, Version};
 
 use crate::scenarios::{Relay, SCENARIOS};
 
@@ -39,6 +39,10 @@ struct Args {
     verbose: bool,
     #[arg(long, env = "TLS_DISABLE_VERIFY", value_parser = flag)]
     tls_disable_verify: bool,
+    /// MoQT drafts offered to the relay, comma-separated and most preferred
+    /// first, each draft-18 or draft-23; draft-18 when omitted.
+    #[arg(long, env = "MOQT_VERSIONS", value_delimiter = ',')]
+    versions: Option<Vec<Version>>,
 }
 
 /// The runner sets these variables to `1`/`0` or `true`/`false`, possibly
@@ -87,6 +91,7 @@ async fn main() -> ExitCode {
                 !args.tls_disable_verify,
             ),
             follow_go_away: false,
+            versions: args.versions.unwrap_or(DEFAULT_VERSIONS.to_vec()),
             ..ClientConfig::default()
         },
     ));
