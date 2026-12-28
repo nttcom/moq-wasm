@@ -2556,6 +2556,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_higher_priority_open_without_stream_credit_resets_an_idle_lower_priority_stream() {
+        // Arrange: a low-priority subscription with a DELIVERY TIMEOUT sent its only object and
+        // waits on its open stream for the next one
+        let preemptible_streams = Arc::new(PreemptibleStreams::default());
+        let (low_publisher, mut low_observers) = MockPublisher::channel();
+        let low_cache = Arc::new(TrackCache::new());
+        let _low_group = open_group(&low_cache, 0, &[0]);
+        let low_tasks = run_group_sender_with_priority(
+            &low_cache,
+            200,
+            Some(60_000),
+            low_publisher,
+            preemptible_streams.clone(),
+        );
+        low_tasks.send(send_task(0)).await.unwrap();
+        assert_eq!(
+            next_events(&mut low_observers.sent, 2).await,
+            ["header 0", "0/0"]
+        );
+
+        // Act
+        let reset =
+            end_after_an_open_without_stream_credit(preemptible_streams, &mut low_observers.sent)
+                .await;
+
+        // Assert
+        assert!(matches!(
+            reset,
+            Sent::Reset(moqt::object::DataStreamResetCode::DeliveryTimeout)
+        ));
+    }
+
+    #[tokio::test]
     async fn a_stream_reset_over_a_skipped_object_is_not_the_one_preempted() {
         // Arrange: the lowest-priority subscriber cannot carry an object's extension header, so
         // its stream is reset and its subgroup stays open; a second one holds a stream
