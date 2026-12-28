@@ -169,14 +169,8 @@ fn most_similar_offset(
     let reference_energy = energy(reference.iter().copied());
     let mut best = (latest, -1.0);
     for offset in earliest..=latest {
-        let Some(segment) = offset.checked_add(reference.len()).and_then(|end| {
-            if end <= signal.len() {
-                Some(&signal[offset..end])
-            } else {
-                None
-            }
-        }) else {
-            continue;
+        let Some(segment) = signal.get(offset..offset + reference.len()) else {
+            break;
         };
         let signal_energy = energy(segment.iter().copied());
         if reference_energy < SILENCE_ENERGY && signal_energy < SILENCE_ENERGY {

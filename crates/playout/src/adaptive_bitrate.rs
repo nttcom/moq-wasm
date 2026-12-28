@@ -89,29 +89,25 @@ pub fn bitrate_ladder(tracks: &[Rendition], current: &Rendition) -> Vec<Rung> {
         .iter()
         .filter(|track| track.alt_group == Some(group))
         .collect();
-    let mut reference: Option<&Rendition> = None;
-    for track in &set {
-        if track.bitrate.is_some() && pixels(track).is_some() {
-            reference = match reference {
-                Some(existing) if pixels(existing) >= pixels(track) => Some(existing),
-                _ => Some(track),
-            };
-        }
-    }
-    let mut rungs = Vec::new();
-    for track in set {
-        let bitrate = match track.bitrate {
-            Some(bitrate) => Some(bitrate),
-            None => estimate_bitrate(track, reference),
-        };
-        if let Some(bitrate) = bitrate {
-            rungs.push(Rung {
+    // The first of the largest: `max_by_key` keeps the last one.
+    let reference = set
+        .iter()
+        .rev()
+        .copied()
+        .filter(|track| track.bitrate.is_some())
+        .max_by_key(|track| pixels(track));
+    let mut rungs: Vec<Rung> = set
+        .iter()
+        .filter_map(|track| {
+            Some(Rung {
                 name: track.name.clone(),
-                bitrate,
+                bitrate: track
+                    .bitrate
+                    .or_else(|| estimate_bitrate(track, reference))?,
                 height: track.height,
-            });
-        }
-    }
+            })
+        })
+        .collect();
     if rungs.len() > 1 {
         rungs.sort_by_key(|rung| rung.bitrate);
         rungs
@@ -313,10 +309,7 @@ impl AdaptiveBitrate {
     fn recent_lag_ms(&self, now_ms: f64) -> Option<f64> {
         self.samples
             .iter()
-            .filter(|sample| {
-                millis(sample.arrived_at) >= now_ms - RECENT_LAG_WINDOW_MS
-                    && sample.lag_ms.is_some()
-            })
+            .filter(|sample| millis(sample.arrived_at) >= now_ms - RECENT_LAG_WINDOW_MS)
             .filter_map(|sample| sample.lag_ms)
             .reduce(f64::min)
     }
@@ -334,13 +327,10 @@ impl AdaptiveBitrate {
         }
         self.last_up_at_ms = None;
         let fits = THROUGHPUT_SAFETY * self.throughput_bps(now_ms);
-        let mut target = 0;
-        for candidate in (1..index).rev() {
-            if ladder[candidate].bitrate as f64 <= fits {
-                target = candidate;
-                break;
-            }
-        }
+        let target = (1..index)
+            .rev()
+            .find(|candidate| ladder[*candidate].bitrate as f64 <= fits)
+            .unwrap_or(0);
         Some(ladder[target].name.clone())
     }
 
