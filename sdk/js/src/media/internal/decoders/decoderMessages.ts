@@ -13,7 +13,10 @@ export type VideoDecoderInput =
   | { type: 'timeline'; captureMicros?: number; dueAtUnixMs?: number }
 
 export type VideoDecoderOutput =
-  ({ type: 'frame'; frame: VideoFrame } & FrameIds) | { type: 'keyFrameNeeded'; groupId: bigint } | WorkerLogMessage
+  | ({ type: 'frame'; frame: VideoFrame } & FrameIds)
+  | { type: 'keyFrameNeeded'; groupId: bigint }
+  | { type: 'backlogDropped'; frames: number }
+  | WorkerLogMessage
 
 export type AudioDecoderInput =
   SubgroupWorkerMessage | AudioCatalogMessage | { type: 'timeline'; captureMicros?: number; handOverAtUnixMs?: number }

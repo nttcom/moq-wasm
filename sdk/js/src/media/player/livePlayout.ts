@@ -107,6 +107,16 @@ export class LivePlayout {
     this.video.present(frame, performance.now())
   }
 
+  /// Late video moved the clock later while no audio played. That delay is shed,
+  /// even with catch-up off, or the frames after the dropped ones wait it out.
+  videoBacklogDropped(frames: number): void {
+    this.video.dropped += frames
+    if (this.audioVideoSync === 'independent' || this.lateSamples === 'drop' || this.audioActive()) {
+      return
+    }
+    this.shedClock((this.bufferMs() ?? 0) - this.targetBufferMs(), Number.NEGATIVE_INFINITY)
+  }
+
   /// `silent` audio is not played: it says that the source is silent from its
   /// capture time on, until the next audio that is not.
   playAudio(audioData: AudioData, captureMicros: number | undefined, silent = false): void {

@@ -111,6 +111,7 @@ Use only field names from this table; add new names here before using them:
 | `route_key` | Route registry key of a namespace or track route |
 | `table_name` | ClickHouse table name being created or rebuilt |
 | `elapsed_ms` | Milliseconds an operation took |
+| `lag_ms` | Milliseconds a consumer is behind (the decode backlog of a browser video decoder) |
 | `otlp_metrics` / `otlp_logs` / `otlp_traces` | Whether OTLP metrics, logs, and traces export is configured |
 | `token_verification` | Whether VTS token verification is configured |
 | `client_sessions` / `relay_sessions` | Client and relay-peer session counts (at drain start) |

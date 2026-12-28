@@ -137,6 +137,10 @@ export class LocLive {
         callbacks.onKeyFrameNeeded(event.data.groupId)
         return
       }
+      if (event.data.type === 'backlogDropped') {
+        this.playout.videoBacklogDropped(event.data.frames)
+        return
+      }
       if (event.data.type === 'frame') {
         const frame = event.data.frame
         const { groupId, objectId } = event.data
