@@ -201,28 +201,6 @@ impl RecordingApiClient {
             .with_context(|| format!("the recording API answered invalid JSON at {url}"))
     }
 
-    /// Retries connection errors, timeouts, 429 and 5xx for up to 4 minutes.
-    pub(crate) async fn finish(
-        &self,
-        key: &RecordingKey,
-        recording_key: &str,
-        request: &FinishRequest,
-    ) -> Result<()> {
-        let url = format!(
-            "{}/bot-recordings/{}/{}/finish",
-            self.url,
-            key.app(),
-            key.id()
-        );
-        let sent = send_with_retry(self.finish_retry, busy_or_failing, "recorder", &url, || {
-            std::future::ready(Ok(self.post(&url).bearer_auth(recording_key).json(request)))
-        });
-        tokio::time::timeout(FINISH_DEADLINE, sent)
-            .await
-            .context("the recording API did not finish the recording in time")??;
-        Ok(())
-    }
-
     fn post(&self, url: &str) -> reqwest::RequestBuilder {
         self.http
             .post(url)
@@ -249,28 +227,38 @@ impl OwnRecording {
 
     /// Not retried: the caller reports the state again later.
     pub(crate) async fn write_state(&self, report: &StateReport) -> Result<()> {
-        self.send("state", RetryPolicy::NONE, |post| post.json(report))
-            .await?;
+        self.send("state", RetryPolicy::NONE, SHORT_REQUEST_TIMEOUT, |post| {
+            post.json(report)
+        })
+        .await?;
         Ok(())
     }
 
     /// A token that reads and writes the objects of this recording in a `gs://`
     /// store. The caller's `retry` says how long it can do without one.
     pub(crate) async fn storage_token(&self, retry: RetryPolicy) -> Result<StorageToken> {
-        let body = self.send("storage-token", retry, |post| post).await?;
+        let body = self
+            .send("storage-token", retry, SHORT_REQUEST_TIMEOUT, |post| post)
+            .await?;
         serde_json::from_slice(&body).context("the recording API answered an invalid storage token")
     }
 
+    /// Retries connection errors, timeouts, 429 and 5xx for up to 4 minutes.
     pub(crate) async fn finish(&self, request: &FinishRequest) -> Result<()> {
-        self.api
-            .finish(&self.key, &self.recording_key, request)
+        let sent = self.send("finish", self.api.finish_retry, REQUEST_TIMEOUT, |post| {
+            post.json(request)
+        });
+        tokio::time::timeout(FINISH_DEADLINE, sent)
             .await
+            .context("the recording API did not finish the recording in time")??;
+        Ok(())
     }
 
     async fn send(
         &self,
         action: &str,
         retry: RetryPolicy,
+        timeout: Duration,
         with_body: impl Fn(RequestBuilder) -> RequestBuilder,
     ) -> Result<Bytes> {
         let url = format!(
@@ -283,7 +271,7 @@ impl OwnRecording {
             let post = self
                 .api
                 .post(&url)
-                .timeout(SHORT_REQUEST_TIMEOUT)
+                .timeout(timeout)
                 .bearer_auth(&self.recording_key);
             ready(Ok(with_body(post)))
         })
@@ -334,9 +322,14 @@ mod tests {
 
     async fn finish(url: &str) -> Result<()> {
         let request = FinishRequest::new(FinishReport::Finished, Vec::new());
-        RecordingApiClient::with_retry(url, FAST)
-            .finish(&RecordingKey::new("anon", "id").unwrap(), "key", &request)
-            .await
+        let key = RecordingKey::new("anon", "id").unwrap();
+        OwnRecording::new(
+            RecordingApiClient::with_retry(url, FAST),
+            key,
+            "key".to_string(),
+        )
+        .finish(&request)
+        .await
     }
 
     async fn create(url: &str, retry: RetryPolicy) -> Result<CreatedRecording> {

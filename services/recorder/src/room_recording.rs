@@ -89,16 +89,7 @@ pub(crate) async fn record(
     };
     // Awaited to its end: an abandoned request could still reach bot-dispatcher
     // after the final `finished` and mark the ended bot as running again.
-    let asked_to_stop = dispatcher
-        .heartbeat(BotState::Running, None)
-        .await
-        .unwrap_or_else(|error| {
-            tracing::warn!(
-                error = format!("{error:#}"),
-                "cannot report to bot-dispatcher"
-            );
-            false
-        });
+    let asked_to_stop = dispatcher.report(BotState::Running, None).await;
     if asked_to_stop || *stop.borrow() {
         connection.close().await;
         return Ok(RoomRecording::StoppedBeforeJoining);

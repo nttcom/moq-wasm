@@ -4,10 +4,8 @@ use anyhow::{Context, Result, bail, ensure};
 
 use crate::{
     IndexArgs, IndexTarget, SearchArgs, VisualIndexArgs,
-    room_state::RoomRecord,
-    search_index::{
-        IndexOutcome, IndexableState, SearchIndex, index_recording, read_indexable_state,
-    },
+    room_state::{RoomRecord, RoomState},
+    search_index::{IndexOutcome, SearchIndex, index_recording},
     store::{RecordingKey, RecordingStore},
     visual_index::index_visual_recording,
 };
@@ -106,10 +104,10 @@ where
         (Some(id), false) => {
             let key =
                 RecordingKey::new(&target.app, id).context("--app or --id is not a recording's")?;
-            let state = match read_indexable_state(&store, &key).await? {
-                IndexableState::Finished(state) => state,
-                IndexableState::Missing => bail!("recording {id} has no state"),
-                IndexableState::Unfinished => bail!("recording {id} is not finished"),
+            let state = match store.read_state(&key).await? {
+                Some(state) if state.state == RoomState::Finished => state,
+                None => bail!("recording {id} has no state"),
+                Some(_) => bail!("recording {id} is not finished"),
             };
             match index(&store, &key, &state, &search).await? {
                 IndexOutcome::Indexed => Ok(()),
@@ -121,9 +119,9 @@ where
             let mut skipped = 0usize;
             let mut failed = 0usize;
             for key in store.app_recordings(&target.app).await? {
-                let state = match read_indexable_state(&store, &key).await {
-                    Ok(IndexableState::Finished(state)) => state,
-                    Ok(IndexableState::Missing | IndexableState::Unfinished) => {
+                let state = match store.read_state(&key).await {
+                    Ok(Some(state)) if state.state == RoomState::Finished => state,
+                    Ok(_) => {
                         skipped += 1;
                         continue;
                     }
