@@ -6,7 +6,7 @@ use std::{
 
 use anyhow::{Context, Result};
 use app_registry::{App, RegistryStore};
-use auth_token::{Claims, sign_token, unix_now};
+use auth_token::{Claims, random_hex, sign_token, unix_now};
 use rsipstack::{
     dialog::dialog::{DialogState, DialogStateReceiver},
     sip::StatusCode,
@@ -64,7 +64,7 @@ impl CallSlots {
         if in_progress >= self.max_calls_per_app {
             return None;
         }
-        let call_id = random_hex();
+        let call_id = random_hex::<16>().expect("the system random number generator works");
         let hang_up = self.shutdown.child_token();
         app_by_call.insert(call_id.clone(), app_id.to_string());
         Some(CallSlot {
@@ -427,12 +427,6 @@ fn relay_token(
 
 fn split(namespace: &str) -> Vec<String> {
     namespace.split('/').map(str::to_string).collect()
-}
-
-fn random_hex() -> String {
-    let mut bytes = [0u8; 16];
-    aws_lc_rs::rand::fill(&mut bytes).expect("the system random number generator works");
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 #[cfg(test)]

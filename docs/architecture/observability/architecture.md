@@ -79,7 +79,7 @@ Counters are cumulative since start (rates derive from deltas, so dropped snapsh
 | `OTEL_EXPORTER_OTLP_{METRICS,LOGS,TRACES}_ENDPOINT` | none | OTLP/HTTP endpoints for client telemetry |
 | `AUTH_VTS_URL` | none | VTS `/verify` URL; if unset, reports default to `anon` and tokenized stats queries return `503` |
 
-### HTTP API (`ApiServer` on `http_server::HttpServer`, CORS `*` + `Authorization`)
+### HTTP API (`api_server::run` on `http_server::HttpServer`, CORS `*` + `Authorization`)
 | Route | Behavior |
 | --- | --- |
 | `POST /api/client-telemetry` | Accepts `ClientReport` (`404` if no OTLP endpoint configured) |

@@ -6,4 +6,4 @@ mod server;
 pub use bot_proxy::BotProxy;
 pub use issuer::TemporaryApps;
 pub use rate_limit::RateLimit;
-pub use server::TemporaryAppsServer;
+pub use server::run;

@@ -64,7 +64,7 @@ Builds an `ObjectStore` via `object_store::parse_url_opts` + env credentials ([o
 
 ## Recording API
 
-`recorder serve` (`api_server::ApiServer` on `http_server::HttpServer`; [hyper.md](../decisions/hyper.md)) is the recording API: it owns each recording, its state and its follow-up jobs, and lists and replays recordings, sharing state through `--store` (`gs://` or `file://`). `bot-dispatcher` starts and stops room recordings (`recorder bot`), which create and finish their recording through the API. The API then launches composites (`recorder composite`) and, when the recording options ask for it, transcriptions (`recorder transcribe`) of a finished MP4 or MoQ room recording. The bot holds no job-creation right and no search or speech recognition setting.
+`recorder serve` (`api_server::run` on `http_server::HttpServer`; [hyper.md](../decisions/hyper.md)) is the recording API: it owns each recording, its state and its follow-up jobs, and lists and replays recordings, sharing state through `--store` (`gs://` or `file://`). `bot-dispatcher` starts and stops room recordings (`recorder bot`), which create and finish their recording through the API. The API then launches composites (`recorder composite`) and, when the recording options ask for it, transcriptions (`recorder transcribe`) of a finished MP4 or MoQ room recording. The bot holds no job-creation right and no search or speech recognition setting.
 
 ```mermaid
 flowchart LR

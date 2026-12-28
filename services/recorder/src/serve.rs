@@ -3,12 +3,12 @@ use std::{net::SocketAddr, sync::Arc};
 use anyhow::{Context, Result, ensure};
 use auth_token::VtsClient;
 use google_cloud::{MetadataToken, ObjectTokens};
+use http_server::HttpServer;
 use job_launcher::JobLauncher;
 use tokio::{net::TcpListener, sync::OwnedRwLockWriteGuard};
 
 use crate::{
-    LauncherKind, ServeArgs,
-    api_server::ApiServer,
+    LauncherKind, ServeArgs, api_server,
     bot_recordings::BotRecordings,
     follow_ups::{FollowUps, TranscribeLaunch, VisualIndexLaunch},
     recordings::{Recordings, ReplayConfig},
@@ -171,8 +171,8 @@ fn visual_index_launch(args: &ServeArgs) -> VisualIndexLaunch {
 /// The recording API and, on its own listener, the routes `recorder bot` calls.
 /// They serve until `stop`.
 pub(crate) struct RecorderApi {
-    public: ApiServer,
-    pub(crate) bot: Option<(ApiServer, Arc<BotRecordings>)>,
+    public: HttpServer,
+    pub(crate) bot: Option<(HttpServer, Arc<BotRecordings>)>,
 }
 
 impl RecorderApi {
@@ -187,11 +187,11 @@ impl RecorderApi {
             let vts = vts_client(&args);
             let bots = BotRecordings::new(store.clone(), vts, follow_ups, search.clone(), tokens);
             let bots = Arc::new(bots);
-            (ApiServer::run_bot(listener, Arc::clone(&bots)), bots)
+            (api_server::run_bot(listener, Arc::clone(&bots)), bots)
         });
         let recordings = Arc::new(recordings(&args, store));
         Self {
-            public: ApiServer::run(listener, recordings, args.allowed_origins, search),
+            public: api_server::run(listener, recordings, args.allowed_origins, search),
             bot,
         }
     }
@@ -201,10 +201,10 @@ impl RecorderApi {
     pub(crate) async fn stop(self) -> Option<OwnedRwLockWriteGuard<()>> {
         let bot = async {
             let (server, bots) = self.bot?;
-            server.http.drain().await;
+            server.drain().await;
             Some(bots.drain().await)
         };
-        tokio::join!(self.public.http.drain(), bot).1
+        tokio::join!(self.public.drain(), bot).1
     }
 }
 

@@ -2,7 +2,7 @@ use std::{collections::HashSet, time::Duration};
 
 use anyhow::anyhow;
 use app_registry::{App, RegistryStore, STREAM_KEY_ID_PREFIX, StreamKey};
-use auth_token::{Claims, sign_token};
+use auth_token::{Claims, random_hex, sign_token};
 use base64::{
     Engine,
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
@@ -248,7 +248,7 @@ pub(crate) fn random_uuid() -> anyhow::Result<String> {
     let mut bytes = random_bytes::<16>()?;
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    let hex = hex(&bytes);
+    let hex = format!("{:032x}", u128::from_be_bytes(bytes));
     Ok(format!(
         "{}-{}-{}-{}-{}",
         &hex[0..8],
@@ -260,10 +260,7 @@ pub(crate) fn random_uuid() -> anyhow::Result<String> {
 }
 
 fn random_stream_key_id() -> anyhow::Result<String> {
-    Ok(format!(
-        "{STREAM_KEY_ID_PREFIX}{}",
-        hex(&random_bytes::<16>()?)
-    ))
+    Ok(format!("{STREAM_KEY_ID_PREFIX}{}", random_hex::<16>()?))
 }
 
 fn random_secret() -> anyhow::Result<String> {
@@ -272,10 +269,6 @@ fn random_secret() -> anyhow::Result<String> {
 
 fn random_stream_key_secret() -> anyhow::Result<String> {
     Ok(URL_SAFE_NO_PAD.encode(random_bytes::<24>()?))
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn random_bytes<const N: usize>() -> anyhow::Result<[u8; N]> {

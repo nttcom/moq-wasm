@@ -11,23 +11,15 @@ use tracing::Instrument;
 
 use crate::{registry::Registry, verify::verify_token};
 
-pub struct VtsServer {
-    pub http: HttpServer,
-}
-
 pub struct Secrets {
     pub registry: Registry,
     pub temporary_app_secret: Option<String>,
 }
 
-impl VtsServer {
-    pub fn run(listener: TcpListener, secrets: Arc<Secrets>) -> Self {
-        Self {
-            http: HttpServer::run(listener, move |request, _peer| {
-                handle(request, secrets.clone())
-            }),
-        }
-    }
+pub fn run(listener: TcpListener, secrets: Arc<Secrets>) -> HttpServer {
+    HttpServer::run(listener, move |request, _peer| {
+        handle(request, secrets.clone())
+    })
 }
 
 #[derive(Deserialize)]
@@ -107,7 +99,7 @@ mod tests {
     struct TestServer {
         base_url: String,
         _registry_file: TemporaryRegistryFile,
-        _server: VtsServer,
+        _server: HttpServer,
     }
 
     async fn start_server() -> TestServer {
@@ -119,7 +111,7 @@ mod tests {
         TestServer {
             base_url,
             _registry_file: registry_file,
-            _server: VtsServer::run(
+            _server: run(
                 listener,
                 Arc::new(Secrets {
                     registry,

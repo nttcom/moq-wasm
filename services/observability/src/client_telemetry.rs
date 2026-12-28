@@ -170,14 +170,14 @@ mod tests {
         time::{SystemTime, UNIX_EPOCH},
     };
 
-    use http_server::testing::StubServer;
+    use http_server::{HttpServer, testing::StubServer};
     use hyper::StatusCode;
     use serde_json::{Value, json};
     use tokio::sync::Semaphore;
 
     use super::{ClientTelemetry, MAX_BODY_BYTES};
     use crate::{
-        api_server::{ApiServer, ApiState, MAX_OPEN_APP_REQUESTS},
+        api_server::{ApiState, MAX_OPEN_APP_REQUESTS},
         app_verifier::AppVerifier,
         config::OtlpEndpoints,
         test_support::{api_server, vts_answer},
@@ -185,7 +185,7 @@ mod tests {
 
     struct Observability {
         url: String,
-        _api: ApiServer,
+        _api: HttpServer,
     }
 
     async fn collector() -> StubServer {

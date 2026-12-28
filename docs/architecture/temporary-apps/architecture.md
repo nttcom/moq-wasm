@@ -18,7 +18,7 @@ Temporary apps have no registry entry and no accounts:
 | `issuer.rs` | `TemporaryApps`, `RefreshError` | `issue` mints a 1-hour token (`publish`/`subscribe` = `""`); `verify` checks the signature, temporary `appId` and unexpired `exp` and returns the claims; `refresh` refuses any token with a `bots` claim and otherwise mints another hour with the same `appId` and scope claims; `sign_launch` mints a 1-minute `bot-dispatcher` launch token (`bots` = `""`, no `publish`/`subscribe`). |
 | `bot_proxy.rs` | `BotProxy` | Enforces allowed bot types and per-client-network launch limits, then forwards requests to `bot-dispatcher` with a launch token. |
 | `rate_limit.rs` | `RateLimit` | In-process fixed-window counters per client IPv4 address or IPv6 /64. |
-| `server.rs` | `TemporaryAppsServer` | HTTP/1 server via `http_server::HttpServer` with wildcard CORS (`*`). |
+| `server.rs` | `run` | HTTP/1 server via `http_server::HttpServer` with wildcard CORS (`*`). |
 | `main.rs` | — | Reads config env vars and serves until shutdown. |
 
 ### Routes & Configuration

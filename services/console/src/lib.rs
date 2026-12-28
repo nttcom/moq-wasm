@@ -10,4 +10,4 @@ mod usage;
 
 pub use identity::{Identity, IdentitySettings};
 pub use projects::Projects;
-pub use server::{ConsoleServer, ConsoleState};
+pub use server::{ConsoleState, run};

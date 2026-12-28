@@ -1,24 +1,25 @@
+use http_server::HttpServer;
 use telemetry::relay_stats::{ProcessStats, RelaySnapshot};
 use tokio::net::TcpListener;
 
 use crate::{
-    api_server::{ApiServer, ApiState},
+    api_server::{self, ApiState},
     clickhouse::ClickHouse,
     config::ClickHouseConfig,
     token_bucket::TokenBucket,
 };
 
-pub(crate) async fn api_server(state: impl FnOnce(ClickHouse) -> ApiState) -> (String, ApiServer) {
+pub(crate) async fn api_server(state: impl FnOnce(ClickHouse) -> ApiState) -> (String, HttpServer) {
     let (listener, url, clickhouse) = api_server_parts().await;
-    (url, ApiServer::run(listener, state(clickhouse)))
+    (url, api_server::run(listener, state(clickhouse)))
 }
 
 pub(crate) async fn api_server_with_read_budget(
     read_budget: TokenBucket,
     state: impl FnOnce(ClickHouse) -> ApiState,
-) -> (String, ApiServer) {
+) -> (String, HttpServer) {
     let (listener, url, clickhouse) = api_server_parts().await;
-    let api = ApiServer::run_with_read_budget(listener, state(clickhouse), read_budget);
+    let api = api_server::run_with_read_budget(listener, state(clickhouse), read_budget);
     (url, api)
 }
 

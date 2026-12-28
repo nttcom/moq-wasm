@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use observability::{
-    api_server::{ApiServer, ApiState, MAX_OPEN_APP_REQUESTS},
+    api_server::{self, ApiState, MAX_OPEN_APP_REQUESTS},
     app_verifier::AppVerifier,
     clickhouse::ClickHouse,
     client_telemetry::ClientTelemetry,
@@ -32,7 +32,7 @@ async fn main() -> anyhow::Result<()> {
         config.trusted_proxy_hops,
     );
     let listener = TcpListener::bind(("0.0.0.0", config.http_port)).await?;
-    let api = ApiServer::run(
+    let api = api_server::run(
         listener,
         ApiState {
             clickhouse,
@@ -52,6 +52,6 @@ async fn main() -> anyhow::Result<()> {
 
     http_server::shutdown_signal().await?;
     tracing::info!("observability shutting down");
-    api.http.drain().await;
+    api.drain().await;
     Ok(())
 }
