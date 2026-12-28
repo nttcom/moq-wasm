@@ -1177,7 +1177,14 @@ export class LivePlayer {
         ofSource('audio').filter(isLocTrack),
         'catalog'
       )
-      await Promise.all([this.subscribeMediaTimeline(catalog), this.subscribeReplacedTracks(changed)])
+      for (const result of await Promise.allSettled([
+        this.subscribeMediaTimeline(catalog),
+        this.subscribeReplacedTracks(changed)
+      ])) {
+        if (result.status === 'rejected') {
+          throw result.reason
+        }
+      }
     } catch (error) {
       this.catalogStatus = playerStatus({ key: 'catalogError', message: getErrorMessage(error) })
       this.changed()

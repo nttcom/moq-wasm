@@ -369,6 +369,39 @@ for (const [failed, playing] of [
   })
 }
 
+test('stop while one catalog SUBSCRIBE has failed waits for the media timeline SUBSCRIBE before leaving none open', async () => {
+  // Arrange: a CMAF player whose catalog starts the media timeline SUBSCRIBE and a video SUBSCRIBE that fails to open
+  const session = new HoldingSession()
+  const player = new LivePlayer({ container: new FakePictureContainer() as unknown as HTMLElement })
+  await player.setPackaging('cmaf')
+  await player.start(session.session, ['room'])
+  session.open(CATALOG_TRACK_NAME)[0].deliver(
+    1n,
+    JSON.stringify({
+      version: 'draft-02',
+      tracks: [
+        { name: 'video', packaging: 'loc', role: 'video', isLive: true },
+        { name: 'video_cmaf', packaging: 'cmaf', role: 'video', isLive: true, codec: 'avc1.42001f', initRef: 'i' },
+        { name: 'timeline', packaging: 'mediatimeline', depends: ['video'], isLive: true }
+      ],
+      initDataList: [{ id: 'i', type: 'inline', data: 'AAAA' }]
+    })
+  )
+  await settle()
+  session.answer('video_cmaf')
+  await settle()
+
+  // Act: the player stops while the media timeline SUBSCRIBE is held, then the timeline is answered
+  const stopped = player.stop()
+  await settle()
+  session.answer('timeline')
+  await stopped
+  await settle()
+
+  // Assert
+  expect(session.open('timeline')).toEqual([])
+})
+
 test('dispose while the video codec is checked sends no SUBSCRIBE for the catalog', async () => {
   // Arrange: the decoder support check of the catalog's video is in flight
   let answerCheck = (_support: VideoDecoderSupport) => {}
