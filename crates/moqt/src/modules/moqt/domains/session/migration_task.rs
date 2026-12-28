@@ -1387,7 +1387,7 @@ mod tests {
     impl Migration {
         async fn connect(name: &str, hop: Hop) -> Self {
             let (port_a, accept_a) = spawn_server(&format!("{name}-a"), hop.from);
-            let (port, accept) = spawn_server(&format!("{name}-b"), hop.to);
+            let server_b = NextServer::spawn(&format!("{name}-b"), hop.to);
             let mut versions = vec![hop.from];
             if hop.to != hop.from {
                 versions.push(hop.to);
@@ -1410,14 +1410,19 @@ mod tests {
             Self {
                 client,
                 server_a,
-                server_b: NextServer { port, accept },
+                server_b,
             }
         }
     }
 
     impl NextServer {
-        async fn named_by(self, server_a: &Session) -> Session {
-            within(server_a.go_away(format!("moqt://127.0.0.1:{}", self.port)))
+        fn spawn(name: &str, version: Version) -> Self {
+            let (port, accept) = spawn_server(name, version);
+            Self { port, accept }
+        }
+
+        async fn named_by(self, current: &Session) -> Session {
+            within(current.go_away(format!("moqt://127.0.0.1:{}", self.port)))
                 .await
                 .unwrap();
             self.accept.await.unwrap()
@@ -1541,16 +1546,13 @@ mod tests {
     }
 
     async fn filter_of_an_update_after_go_away(name: &str, version: Version) -> Option<FilterType> {
-        let (port_a, accept_a) = spawn_server(&format!("{name}-a"), version);
-        let (port_b, accept_b) = spawn_server(&format!("{name}-b"), version);
-        let client = connect(port_a, version).await;
-        let server_a = accept_a.await.unwrap();
+        let Migration {
+            client,
+            server_a,
+            server_b,
+        } = Migration::connect(name, Hop::within(version)).await;
         let (subscription, _, _) = subscribe(&client, &server_a).await;
-        server_a
-            .go_away(format!("moqt://127.0.0.1:{port_b}"))
-            .await
-            .unwrap();
-        let server_b = accept_b.await.unwrap();
+        let server_b = server_b.named_by(&server_a).await;
         let largest = ContentExists::True {
             location: location(5, 3),
         };
@@ -1688,10 +1690,11 @@ mod tests {
     #[tokio::test]
     async fn go_away_moves_an_absolute_range_from_the_cutover_group_to_its_end_group() {
         // Arrange
-        let (port_a, accept_a) = spawn_native_server("session-migration-range-a");
-        let (port_b, accept_b) = spawn_native_server("session-migration-range-b");
-        let client = connect(port_a, Version::Draft14).await;
-        let server_a = accept_a.await.unwrap();
+        let Migration {
+            client,
+            server_a,
+            server_b,
+        } = Migration::connect("session-migration-range", Hop::within(Version::Draft14)).await;
         let (subscription, sender_a, _) =
             subscribe_with(&client, &server_a, absolute_range(1, 3)).await;
         let mut group_1_a = open_subgroup(&sender_a, 1).await;
@@ -1700,11 +1703,7 @@ mod tests {
         assert_eq!(next_payload(&mut reader).await, payload(1, b"a1-0"));
 
         // Act
-        server_a
-            .go_away(format!("moqt://127.0.0.1:{port_b}"))
-            .await
-            .unwrap();
-        let server_b = accept_b.await.unwrap();
+        let server_b = server_b.named_by(&server_a).await;
         let (_, filter_b, _) = serve_subscribe(&server_b).await;
 
         // Assert: B starts after the group A delivered and keeps the End Group
@@ -1720,10 +1719,11 @@ mod tests {
     #[tokio::test]
     async fn go_away_keeps_the_end_group_a_subscribe_update_narrowed_to() {
         // Arrange
-        let (port_a, accept_a) = spawn_native_server("session-migration-update-a");
-        let (port_b, accept_b) = spawn_native_server("session-migration-update-b");
-        let client = connect(port_a, Version::Draft14).await;
-        let server_a = accept_a.await.unwrap();
+        let Migration {
+            client,
+            server_a,
+            server_b,
+        } = Migration::connect("session-migration-update", Hop::within(Version::Draft14)).await;
         let (subscription, sender_a, _) = subscribe(&client, &server_a).await;
         let mut group_1_a = open_subgroup(&sender_a, 1).await;
         send_payload(&mut group_1_a, b"a1-0").await;
@@ -1736,11 +1736,7 @@ mod tests {
             .unwrap();
 
         // Act
-        server_a
-            .go_away(format!("moqt://127.0.0.1:{port_b}"))
-            .await
-            .unwrap();
-        let server_b = accept_b.await.unwrap();
+        let server_b = server_b.named_by(&server_a).await;
         let (_, filter_b, _) = serve_subscribe(&server_b).await;
 
         // Assert: B starts after the group A delivered and ends at the updated End Group
@@ -1756,10 +1752,11 @@ mod tests {
     #[tokio::test]
     async fn an_absolute_range_whose_end_group_arrives_on_the_old_server_stays_there() {
         // Arrange
-        let (port_a, accept_a) = spawn_native_server("session-migration-range-end-a");
-        let (port_b, accept_b) = spawn_native_server("session-migration-range-end-b");
-        let client = connect(port_a, Version::Draft14).await;
-        let server_a = accept_a.await.unwrap();
+        let Migration {
+            client,
+            server_a,
+            server_b,
+        } = Migration::connect("session-migration-range-end", Hop::within(Version::Draft14)).await;
         let (subscription, sender_a, _) =
             subscribe_with(&client, &server_a, absolute_range(1, 1)).await;
         let mut group_1_a = open_subgroup(&sender_a, 1).await;
@@ -1768,11 +1765,7 @@ mod tests {
         assert_eq!(next_payload(&mut reader).await, payload(1, b"a1-0"));
 
         // Act
-        server_a
-            .go_away(format!("moqt://127.0.0.1:{port_b}"))
-            .await
-            .unwrap();
-        let server_b = accept_b.await.unwrap();
+        let server_b = server_b.named_by(&server_a).await;
         let subscribe_on_b = tokio::time::timeout(NO_EVENT_TIMEOUT, server_b.receive_event()).await;
         send_payload(&mut group_1_a, b"a1-1").await;
         let previous_tail = next_payload(&mut reader).await;
@@ -1789,10 +1782,11 @@ mod tests {
     async fn a_subscription_with_no_group_arriving_lets_the_old_server_go_at_once() {
         for version in DRAFTS {
             // Arrange
-            let (port_a, accept_a) = spawn_server("session-migration-quiet-a", version);
-            let (port_b, accept_b) = spawn_server("session-migration-quiet-b", version);
-            let client = connect(port_a, version).await;
-            let server_a = accept_a.await.unwrap();
+            let Migration {
+                client,
+                server_a,
+                server_b,
+            } = Migration::connect("session-migration-quiet", Hop::within(version)).await;
             let (subscription, sender_a, _) = subscribe(&client, &server_a).await;
             let mut group_1_a = open_subgroup(&sender_a, 1).await;
             send_payload(&mut group_1_a, b"a1-0").await;
@@ -1801,11 +1795,7 @@ mod tests {
             assert_eq!(next_payload(&mut reader).await, payload(1, b"a1-0"));
 
             // Act
-            server_a
-                .go_away(format!("moqt://127.0.0.1:{port_b}"))
-                .await
-                .unwrap();
-            let server_b = accept_b.await.unwrap();
+            let server_b = server_b.named_by(&server_a).await;
             let (sender_b, _, _) = serve_subscribe(&server_b).await;
             let close = tokio::time::timeout(DISCONNECT_TIMEOUT, server_a.closed()).await;
             let mut group_1_b = open_subgroup(&sender_b, 1).await;
@@ -1824,10 +1814,11 @@ mod tests {
     async fn the_old_server_is_kept_until_the_group_arriving_there_ends() {
         for version in DRAFTS {
             // Arrange
-            let (port_a, accept_a) = spawn_server("session-migration-open-a", version);
-            let (port_b, accept_b) = spawn_server("session-migration-open-b", version);
-            let client = connect(port_a, version).await;
-            let server_a = accept_a.await.unwrap();
+            let Migration {
+                client,
+                server_a,
+                server_b,
+            } = Migration::connect("session-migration-open", Hop::within(version)).await;
             let (subscription, sender_a, _) = subscribe(&client, &server_a).await;
             let mut group_1_a = open_subgroup(&sender_a, 1).await;
             send_payload(&mut group_1_a, b"a1-0").await;
@@ -1835,11 +1826,7 @@ mod tests {
             assert_eq!(next_payload(&mut reader).await, payload(1, b"a1-0"));
 
             // Act
-            server_a
-                .go_away(format!("moqt://127.0.0.1:{port_b}"))
-                .await
-                .unwrap();
-            let server_b = accept_b.await.unwrap();
+            let server_b = server_b.named_by(&server_a).await;
             let _ = serve_subscribe(&server_b).await;
             let still_open = tokio::time::timeout(NO_EVENT_TIMEOUT, server_a.closed()).await;
             send_payload(&mut group_1_a, b"a1-1").await;
@@ -1861,20 +1848,17 @@ mod tests {
     async fn the_old_server_is_kept_past_the_grace_period_while_its_group_still_arrives() {
         for version in DRAFTS {
             // Arrange: group 1 stays open on A, and B delivers no group
-            let (port_a, accept_a) = spawn_server("session-migration-past-grace-a", version);
-            let (port_b, accept_b) = spawn_server("session-migration-past-grace-b", version);
-            let client = connect(port_a, version).await;
-            let server_a = accept_a.await.unwrap();
+            let Migration {
+                client,
+                server_a,
+                server_b,
+            } = Migration::connect("session-migration-past-grace", Hop::within(version)).await;
             let (subscription, sender_a, _) = subscribe(&client, &server_a).await;
             let mut group_1_a = open_subgroup(&sender_a, 1).await;
             send_payload(&mut group_1_a, b"a1-0").await;
             let mut reader = subscribed_track_reader(&client, &subscription).await;
             assert_eq!(next_payload(&mut reader).await, payload(1, b"a1-0"));
-            server_a
-                .go_away(format!("moqt://127.0.0.1:{port_b}"))
-                .await
-                .unwrap();
-            let server_b = accept_b.await.unwrap();
+            let server_b = server_b.named_by(&server_a).await;
             let _ = serve_subscribe(&server_b).await;
             assert!(within(client.moved_past(0)).await);
 
@@ -1897,10 +1881,11 @@ mod tests {
     async fn the_old_server_is_kept_for_a_group_that_starts_after_its_track_was_idle() {
         for version in DRAFTS {
             // Arrange: audio keeps A open while the video is between groups
-            let (port_a, accept_a) = spawn_server("session-migration-gap-a", version);
-            let (port_b, accept_b) = spawn_server("session-migration-gap-b", version);
-            let client = connect(port_a, version).await;
-            let server_a = accept_a.await.unwrap();
+            let Migration {
+                client,
+                server_a,
+                server_b,
+            } = Migration::connect("session-migration-gap", Hop::within(version)).await;
             let (video, video_a, _) = subscribe(&client, &server_a).await;
             let mut subscriber = client.subscriber();
             let (audio, (audio_a, _, _)) = tokio::join!(
@@ -1921,11 +1906,7 @@ mod tests {
             video_1.sender.close().await.unwrap();
             assert_eq!(next_payload(&mut video_reader).await, payload(1, b"v1"));
             let generation = client.connection_generation();
-            server_a
-                .go_away(format!("moqt://127.0.0.1:{port_b}"))
-                .await
-                .unwrap();
-            let server_b = accept_b.await.unwrap();
+            let server_b = server_b.named_by(&server_a).await;
             let _ = serve_subscribe(&server_b).await;
             let _ = serve_subscribe(&server_b).await;
             assert!(within(client.moved_past(generation)).await);
@@ -1950,21 +1931,18 @@ mod tests {
     async fn groups_the_cutover_refuses_do_not_keep_the_old_server_open() {
         for version in DRAFTS {
             // Arrange: B delivers group 2, so A's later groups are refused
-            let (port_a, accept_a) = spawn_server("session-migration-refused-a", version);
-            let (port_b, accept_b) = spawn_server("session-migration-refused-b", version);
-            let client = connect(port_a, version).await;
-            let server_a = accept_a.await.unwrap();
+            let Migration {
+                client,
+                server_a,
+                server_b,
+            } = Migration::connect("session-migration-refused", Hop::within(version)).await;
             let (subscription, sender_a, _) = subscribe(&client, &server_a).await;
             let mut reader = subscribed_track_reader(&client, &subscription).await;
             let mut group_1_a = open_subgroup(&sender_a, 1).await;
             send_payload(&mut group_1_a, b"a1").await;
             assert_eq!(next_payload(&mut reader).await, payload(1, b"a1"));
             let generation = client.connection_generation();
-            server_a
-                .go_away(format!("moqt://127.0.0.1:{port_b}"))
-                .await
-                .unwrap();
-            let server_b = accept_b.await.unwrap();
+            let server_b = server_b.named_by(&server_a).await;
             let (sender_b, _, _) = serve_subscribe(&server_b).await;
             assert!(within(client.moved_past(generation)).await);
             let mut group_2_b = open_subgroup(&sender_b, 2).await;
@@ -2002,10 +1980,11 @@ mod tests {
     async fn the_old_server_is_kept_for_a_group_that_starts_after_a_short_gap() {
         for version in DRAFTS {
             // Arrange: one track's group 1 stays open across the move
-            let (port_a, accept_a) = spawn_server("session-migration-short-gap-a", version);
-            let (port_b, accept_b) = spawn_server("session-migration-short-gap-b", version);
-            let client = connect(port_a, version).await;
-            let server_a = accept_a.await.unwrap();
+            let Migration {
+                client,
+                server_a,
+                server_b,
+            } = Migration::connect("session-migration-short-gap", Hop::within(version)).await;
             let (subscription, sender_a, _) = subscribe(&client, &server_a).await;
             let mut group_1_a = open_subgroup(&sender_a, 1).await;
             send_payload(&mut group_1_a, b"a1-0").await;
@@ -2015,11 +1994,7 @@ mod tests {
             // Act: group 1 ends after the move, group 2 starts on A 50 ms later,
             // and B never delivers group 2 and delivers group 3 instead
             let generation = client.connection_generation();
-            server_a
-                .go_away(format!("moqt://127.0.0.1:{port_b}"))
-                .await
-                .unwrap();
-            let server_b = accept_b.await.unwrap();
+            let server_b = server_b.named_by(&server_a).await;
             let (sender_b, _, _) = serve_subscribe(&server_b).await;
             assert!(within(client.moved_past(generation)).await);
             group_1_a.sender.close().await.unwrap();
@@ -2042,10 +2017,11 @@ mod tests {
         for version in DRAFTS {
             // Arrange: group 1 has ended on A; B already holds group 2, so its
             // SUBSCRIBE starts at group 3 and group 2 can only come from A
-            let (port_a, accept_a) = spawn_server("session-migration-owed-a", version);
-            let (port_b, accept_b) = spawn_server("session-migration-owed-b", version);
-            let client = connect(port_a, version).await;
-            let server_a = accept_a.await.unwrap();
+            let Migration {
+                client,
+                server_a,
+                server_b,
+            } = Migration::connect("session-migration-owed", Hop::within(version)).await;
             let (subscription, sender_a, _) = subscribe(&client, &server_a).await;
             let mut group_1_a = open_subgroup(&sender_a, 1).await;
             send_payload(&mut group_1_a, b"a1-0").await;
@@ -2054,11 +2030,7 @@ mod tests {
             assert_eq!(next_payload(&mut reader).await, payload(1, b"a1-0"));
 
             // Act
-            server_a
-                .go_away(format!("moqt://127.0.0.1:{port_b}"))
-                .await
-                .unwrap();
-            let server_b = accept_b.await.unwrap();
+            let server_b = server_b.named_by(&server_a).await;
             let largest_on_b = ContentExists::True {
                 location: location(2, 0),
             };
@@ -2086,20 +2058,17 @@ mod tests {
     async fn publish_done_keeps_the_ids_the_application_knows_and_drops_the_drained_one() {
         for version in DRAFTS {
             // Arrange: a group still arriving on A keeps A open after the migration
-            let (port_a, accept_a) = spawn_server("session-migration-done-a", version);
-            let (port_b, accept_b) = spawn_server("session-migration-done-b", version);
-            let client = connect(port_a, version).await;
-            let server_a = accept_a.await.unwrap();
+            let Migration {
+                client,
+                server_a,
+                server_b,
+            } = Migration::connect("session-migration-done", Hop::within(version)).await;
             let (subscription, sender_a, served_a) = subscribe(&client, &server_a).await;
             let mut group_1_a = open_subgroup(&sender_a, 1).await;
             send_payload(&mut group_1_a, b"a1-0").await;
             let mut reader = subscribed_track_reader(&client, &subscription).await;
             assert_eq!(next_payload(&mut reader).await, payload(1, b"a1-0"));
-            server_a
-                .go_away(format!("moqt://127.0.0.1:{port_b}"))
-                .await
-                .unwrap();
-            let server_b = accept_b.await.unwrap();
+            let server_b = server_b.named_by(&server_a).await;
             let (_, _, served_b) = serve_subscribe(&server_b).await;
             tokio::time::sleep(Duration::from_millis(100)).await;
 
@@ -2254,10 +2223,11 @@ mod tests {
     #[tokio::test]
     async fn go_away_subscribes_each_namespace_interest_again() {
         // Arrange
-        let (port_a, accept_a) = spawn_server("session-migration-interest-a", Version::Draft18);
-        let (port_b, accept_b) = spawn_server("session-migration-interest-b", Version::Draft18);
-        let client = connect(port_a, Version::Draft18).await;
-        let server_a = accept_a.await.unwrap();
+        let Migration {
+            client,
+            server_a,
+            server_b,
+        } = Migration::connect("session-migration-interest", Hop::within(Version::Draft18)).await;
         let subscriber = client.subscriber();
         let (subscribed, ()) = tokio::join!(
             subscriber
@@ -2272,11 +2242,7 @@ mod tests {
         subscribed.unwrap();
 
         // Act
-        server_a
-            .go_away(format!("moqt://127.0.0.1:{port_b}"))
-            .await
-            .unwrap();
-        let server_b = accept_b.await.unwrap();
+        let server_b = server_b.named_by(&server_a).await;
         let event = next_event(&server_b).await;
 
         // Assert
@@ -2303,10 +2269,15 @@ mod tests {
     #[tokio::test]
     async fn go_away_does_not_subscribe_again_to_an_unsubscribed_namespace() {
         // Arrange: "room" is subscribed before "lobby", so a renewed "room" would reach server B first
-        let (port_a, accept_a) = spawn_native_server("session-migration-unsubscribed-a");
-        let (port_b, accept_b) = spawn_native_server("session-migration-unsubscribed-b");
-        let client = connect(port_a, Version::Draft14).await;
-        let server_a = accept_a.await.unwrap();
+        let Migration {
+            client,
+            server_a,
+            server_b,
+        } = Migration::connect(
+            "session-migration-unsubscribed",
+            Hop::within(Version::Draft14),
+        )
+        .await;
         subscribe_namespace_accepted(
             &client,
             &server_a,
@@ -2328,11 +2299,7 @@ mod tests {
             .unwrap();
 
         // Act
-        server_a
-            .go_away(format!("moqt://127.0.0.1:{port_b}"))
-            .await
-            .unwrap();
-        let server_b = accept_b.await.unwrap();
+        let server_b = server_b.named_by(&server_a).await;
         let event = next_event(&server_b).await;
 
         // Assert
@@ -3462,12 +3429,8 @@ mod tests {
             within(client.moved_past(0)).await;
             announce_namespace(&client, &server_b, &namespace).await;
             let _kept_b = keep_old_connection_live(&server_b, &client).await;
-            let (port_c, accept_c) = spawn_server("migration-namespace-second-move-c", version);
-            server_b
-                .go_away(format!("moqt://127.0.0.1:{port_c}"))
-                .await
-                .unwrap();
-            let server_c = accept_c.await.unwrap();
+            let server_c = NextServer::spawn("migration-namespace-second-move-c", version);
+            let server_c = server_c.named_by(&server_b).await;
             accept_subscribe_namespace(&server_c).await;
             within(client.moved_past(1)).await;
             let retired = next_event(&client).await;
@@ -3807,10 +3770,11 @@ mod tests {
     async fn requests_of_the_new_server_get_ids_apart_from_those_of_the_first() {
         for version in DRAFTS {
             // Arrange
-            let (port_a, accept_a) = spawn_server("session-migration-ids-a", version);
-            let (port_b, accept_b) = spawn_server("session-migration-ids-b", version);
-            let client = connect(port_a, version).await;
-            let server_a = accept_a.await.unwrap();
+            let Migration {
+                client,
+                server_a,
+                server_b,
+            } = Migration::connect("session-migration-ids", Hop::within(version)).await;
             let first = async {
                 let mut subscriber = server_a.subscriber();
                 let _ = subscriber
@@ -3825,11 +3789,7 @@ mod tests {
                 tokio::time::timeout(NO_EVENT_TIMEOUT, first),
                 next_subscribe(&client)
             );
-            server_a
-                .go_away(format!("moqt://127.0.0.1:{port_b}"))
-                .await
-                .unwrap();
-            let server_b = accept_b.await.unwrap();
+            let server_b = server_b.named_by(&server_a).await;
             tokio::time::sleep(Duration::from_millis(100)).await;
 
             // Act
@@ -3945,22 +3905,20 @@ mod tests {
     /// Moves a subscription from `a` to `b` while `a` still sends a subgroup,
     /// which keeps the previous connection open.
     async fn moved_while_a_sends(
+        name: &str,
         version: Version,
-        a: (u16, tokio::task::JoinHandle<Session>),
-        b: (u16, tokio::task::JoinHandle<Session>),
     ) -> (Session, Session, Session, Subscription, impl Sized) {
-        let client = connect(a.0, version).await;
-        let server_a = a.1.await.unwrap();
+        let Migration {
+            client,
+            server_a,
+            server_b,
+        } = Migration::connect(name, Hop::within(version)).await;
         let (subscription, sender, served) = subscribe(&client, &server_a).await;
         let mut reader = client.subscriber().track_reader(&subscription);
         let mut group = open_subgroup(&sender, 5).await;
         send_payload(&mut group, b"old").await;
         next_payload(&mut reader).await;
-        server_a
-            .go_away(format!("moqt://127.0.0.1:{}", b.0))
-            .await
-            .unwrap();
-        let server_b = b.1.await.unwrap();
+        let server_b = server_b.named_by(&server_a).await;
         let resubscribed = serve_subscribe(&server_b).await;
         assert!(within(client.moved_past(0)).await);
         let kept = (sender, served, reader, group, resubscribed);
@@ -3972,12 +3930,8 @@ mod tests {
         for version in answering_drafts() {
             // Arrange
             let name = format!("migration-update-previous-{version:?}");
-            let (client, server_a, server_b, subscription, _kept) = moved_while_a_sends(
-                version,
-                spawn_server(&format!("{name}-a"), version),
-                spawn_server(&format!("{name}-b"), version),
-            )
-            .await;
+            let (client, server_a, server_b, subscription, _kept) =
+                moved_while_a_sends(&name, version).await;
 
             // Act: only the new server answers
             let subscriber = client.subscriber();
@@ -4029,10 +3983,11 @@ mod tests {
         for version in answering_drafts() {
             // Arrange
             let name = format!("migration-update-closed-{version:?}");
-            let (port_a, accept_a) = spawn_server(&format!("{name}-a"), version);
-            let (port_b, accept_b) = spawn_server(&format!("{name}-b"), version);
-            let client = connect(port_a, version).await;
-            let server_a = accept_a.await.unwrap();
+            let Migration {
+                client,
+                server_a,
+                server_b,
+            } = Migration::connect(&name, Hop::within(version)).await;
             let (subscription, _sender, _served) = subscribe(&client, &server_a).await;
             let previous = client.context().connection();
             // A task, as a held connection would keep the answer waiting.
@@ -4045,11 +4000,7 @@ mod tests {
             let updating = subscriber.update_forward(&subscription, false);
             let moving = async {
                 let unanswered = next_event(&server_a).await;
-                server_a
-                    .go_away(format!("moqt://127.0.0.1:{port_b}"))
-                    .await
-                    .unwrap();
-                let server_b = accept_b.await.unwrap();
+                let server_b = server_b.named_by(&server_a).await;
                 let SessionEvent::Subscribe(resubscribe) = next_event(&server_b).await else {
                     panic!("{version:?}: expected SUBSCRIBE");
                 };
@@ -4101,11 +4052,12 @@ mod tests {
             // Arrange: A still sends a subgroup, so it outlives the first move,
             // and B sends one of another track, so it outlives the second
             let name = format!("migration-update-refused-{version:?}");
-            let (port_a, accept_a) = spawn_server(&format!("{name}-a"), version);
-            let (port_b, accept_b) = spawn_server(&format!("{name}-b"), version);
-            let (port_c, accept_c) = spawn_server(&format!("{name}-c"), version);
-            let client = connect(port_a, version).await;
-            let server_a = accept_a.await.unwrap();
+            let server_c = NextServer::spawn(&format!("{name}-c"), version);
+            let Migration {
+                client,
+                server_a,
+                server_b,
+            } = Migration::connect(&name, Hop::within(version)).await;
             let (subscription, sender, _served) = subscribe(&client, &server_a).await;
             let mut reader = client.subscriber().track_reader(&subscription);
             let mut group = open_subgroup(&sender, 5).await;
@@ -4131,11 +4083,7 @@ mod tests {
             let updating = subscriber.update_forward(&subscription, false);
             let moving = async {
                 let unanswered = next_event(&server_a).await;
-                server_a
-                    .go_away(format!("moqt://127.0.0.1:{port_b}"))
-                    .await
-                    .unwrap();
-                let server_b = accept_b.await.unwrap();
+                let server_b = server_b.named_by(&server_a).await;
                 let mut served = Vec::new();
                 for _ in 0..2 {
                     let SessionEvent::Subscribe(handler) = next_event(&server_b).await else {
@@ -4154,11 +4102,7 @@ mod tests {
                 let mut group_b = open_subgroup(&sender_b, 6).await;
                 send_payload(&mut group_b, b"new").await;
                 next_payload(&mut other_reader).await;
-                server_b
-                    .go_away(format!("moqt://127.0.0.1:{port_c}"))
-                    .await
-                    .unwrap();
-                let server_c = accept_c.await.unwrap();
+                let server_c = server_c.named_by(&server_b).await;
                 // The move asks again until its time is up.
                 let refusing = async {
                     loop {
@@ -4331,20 +4275,17 @@ mod tests {
         for version in answering_drafts() {
             // Arrange: B ends the subscription while A, still sending, is open
             let name = format!("migration-update-ended-{version:?}");
-            let (port_a, accept_a) = spawn_server(&format!("{name}-a"), version);
-            let (port_b, accept_b) = spawn_server(&format!("{name}-b"), version);
-            let client = connect(port_a, version).await;
-            let server_a = accept_a.await.unwrap();
+            let Migration {
+                client,
+                server_a,
+                server_b,
+            } = Migration::connect(&name, Hop::within(version)).await;
             let (subscription, sender, _served) = subscribe(&client, &server_a).await;
             let mut reader = client.subscriber().track_reader(&subscription);
             let mut group = open_subgroup(&sender, 5).await;
             send_payload(&mut group, b"old").await;
             next_payload(&mut reader).await;
-            server_a
-                .go_away(format!("moqt://127.0.0.1:{port_b}"))
-                .await
-                .unwrap();
-            let server_b = accept_b.await.unwrap();
+            let server_b = server_b.named_by(&server_a).await;
             let (_sender_b, _, served_b) = serve_subscribe(&server_b).await;
             assert!(within(client.moved_past(0)).await);
             server_b
@@ -4419,10 +4360,11 @@ mod tests {
     async fn tracks_served_for_the_new_server_get_aliases_apart_from_those_of_the_first() {
         for version in DRAFTS {
             // Arrange
-            let (port_a, accept_a) = spawn_server("session-migration-aliases-a", version);
-            let (port_b, accept_b) = spawn_server("session-migration-aliases-b", version);
-            let client = connect(port_a, version).await;
-            let server_a = accept_a.await.unwrap();
+            let Migration {
+                client,
+                server_a,
+                server_b,
+            } = Migration::connect("session-migration-aliases", Hop::within(version)).await;
             let mut subscriber_a = server_a.subscriber();
             let (_, (alias_a, _)) = tokio::join!(
                 subscriber_a.subscribe(
@@ -4432,11 +4374,7 @@ mod tests {
                 ),
                 serve_subscribe_with_alias(&client)
             );
-            server_a
-                .go_away(format!("moqt://127.0.0.1:{port_b}"))
-                .await
-                .unwrap();
-            let server_b = accept_b.await.unwrap();
+            let server_b = server_b.named_by(&server_a).await;
             tokio::time::sleep(Duration::from_millis(100)).await;
 
             // Act
@@ -4617,10 +4555,11 @@ mod tests {
     async fn a_subscription_served_on_the_old_server_ends_when_that_server_closes() {
         for version in DRAFTS {
             // Arrange
-            let (port_a, accept_a) = spawn_server("session-migration-served-a", version);
-            let (port_b, accept_b) = spawn_server("session-migration-served-b", version);
-            let client = connect(port_a, version).await;
-            let server_a = accept_a.await.unwrap();
+            let Migration {
+                client,
+                server_a,
+                server_b,
+            } = Migration::connect("session-migration-served", Hop::within(version)).await;
             let mut subscriber_a = server_a.subscriber();
             let (_, (_, _, served)) = tokio::join!(
                 subscriber_a.subscribe(
@@ -4630,11 +4569,7 @@ mod tests {
                 ),
                 serve_subscribe(&client)
             );
-            server_a
-                .go_away(format!("moqt://127.0.0.1:{port_b}"))
-                .await
-                .unwrap();
-            let _server_b = accept_b.await.unwrap();
+            let _server_b = server_b.named_by(&server_a).await;
             tokio::time::sleep(Duration::from_millis(100)).await;
 
             // Act
@@ -5437,7 +5372,7 @@ mod tests {
             // Arrange: WebTransport has closed only once the peer answers, and
             // the old server answers late
             let (port_a, accept_a) = spawn_server("migration-violation-a", version);
-            let (port, accept) = spawn_server("migration-violation-b", version);
+            let server_b = NextServer::spawn("migration-violation-b", version);
             let slow = slow_udp_path(port_a, Duration::from_millis(200)).await;
             let endpoint = client_with_config(following_go_away(), version);
             let url = format!("https://127.0.0.1:{}/moq", slow.port);
@@ -5445,7 +5380,6 @@ mod tests {
                 .await
                 .unwrap();
             let server_a = accept_a.await.unwrap();
-            let server_b = NextServer { port, accept };
             let (server_b, resubscribe) =
                 hold_go_away_at_the_resubscribe(&client, &server_a, server_b).await;
 
@@ -5945,10 +5879,11 @@ mod tests {
         fill_timeout: Duration,
         wait: Duration,
     ) -> (Option<Duration>, Duration) {
-        let (port_a, accept_a) = spawn_server(&format!("{name}-a"), Version::Draft18);
-        let (port_b, accept_b) = spawn_server(&format!("{name}-b"), Version::Draft18);
-        let client = connect(port_a, Version::Draft18).await;
-        let server_a = accept_a.await.unwrap();
+        let Migration {
+            client,
+            server_a,
+            server_b,
+        } = Migration::connect(name, Hop::within(Version::Draft18)).await;
         let end = location(1, 3);
         let mut subscriber = client.subscriber();
         let first_sent = std::time::Instant::now();
@@ -5969,11 +5904,7 @@ mod tests {
             .accept_fetch_receiver(&handle.unwrap())
             .await
             .unwrap();
-        server_a
-            .go_away(format!("moqt://127.0.0.1:{port_b}"))
-            .await
-            .unwrap();
-        let server_b = accept_b.await.unwrap();
+        let server_b = server_b.named_by(&server_a).await;
         tokio::time::sleep(wait).await;
         server_a.close_with_error(TerminationErrorCode::GoawayTimeout, "drained");
         let _rest = tokio::spawn(async move { while receiver.receive().await.is_ok() {} });
@@ -6020,27 +5951,19 @@ mod tests {
     async fn an_object_received_before_go_away_is_still_compared_after_it() {
         for version in DRAFTS {
             // Arrange
-            let (port_a, accept_a) = spawn_server("session-migration-ledger-a", version);
-            let (port_b, accept_b) = spawn_server("session-migration-ledger-b", version);
-            let client = connect(port_a, version).await;
-            let server_a = accept_a.await.unwrap();
+            let Migration {
+                client,
+                server_a,
+                server_b,
+            } = Migration::connect("session-migration-ledger", Hop::within(version)).await;
             let (subscription, sender_a, _) = subscribe(&client, &server_a).await;
             let mut group_1_a = open_subgroup(&sender_a, 1).await;
             send_payload(&mut group_1_a, b"a1-0").await;
             let mut reader = subscribed_track_reader(&client, &subscription).await;
             assert_eq!(next_payload(&mut reader).await, payload(1, b"a1-0"));
-            server_a
-                .go_away(format!("moqt://127.0.0.1:{port_b}"))
-                .await
-                .unwrap();
-            let server_b = accept_b.await.unwrap();
+            let server_b = server_b.named_by(&server_a).await;
             let _ = serve_subscribe(&server_b).await;
-            within(async {
-                while client.subscriber().session.connection().generation == 0 {
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-            })
-            .await;
+            assert!(within(client.moved_past(0)).await);
             let end = location(1, 1);
 
             // Act: B answers a FETCH with object {1, 0} carrying another payload
@@ -6075,10 +5998,11 @@ mod tests {
     #[tokio::test]
     async fn a_joining_fetch_after_go_away_asks_the_new_server_for_the_joined_range() {
         // Arrange
-        let (port_a, accept_a) = spawn_native_server("session-migration-joining-a");
-        let (port_b, accept_b) = spawn_native_server("session-migration-joining-b");
-        let client = connect(port_a, Version::Draft14).await;
-        let server_a = accept_a.await.unwrap();
+        let Migration {
+            client,
+            server_a,
+            server_b,
+        } = Migration::connect("session-migration-joining", Hop::within(Version::Draft14)).await;
         let largest = location(3, 2);
         let mut subscriber = client.subscriber();
         let (subscription, _) = tokio::join!(
@@ -6090,18 +6014,9 @@ mod tests {
             serve_subscribe_with_content(&server_a, ContentExists::True { location: largest })
         );
         let subscription = subscription.unwrap();
-        server_a
-            .go_away(format!("moqt://127.0.0.1:{port_b}"))
-            .await
-            .unwrap();
-        let server_b = accept_b.await.unwrap();
+        let server_b = server_b.named_by(&server_a).await;
         let (_, filter_b, _) = serve_subscribe(&server_b).await;
-        within(async {
-            while client.connection_generation() == 0 {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await;
+        assert!(within(client.moved_past(0)).await);
 
         // Act
         let (handle, fetch_params) = tokio::join!(
@@ -8447,10 +8362,12 @@ mod tests {
     async fn a_publish_in_flight_at_go_away_sends_to_the_new_server_after_the_old_one_unsubscribes()
     {
         // Arrange
-        let (port_a, accept_a) = spawn_server("migration-late-origin-a", Version::Draft18);
-        let (port_b, accept_b) = spawn_server("migration-late-origin-b", Version::Draft18);
-        let client = Arc::new(connect(port_a, Version::Draft18).await);
-        let server_a = accept_a.await.unwrap();
+        let Migration {
+            client,
+            server_a,
+            server_b: NextServer { port, accept },
+        } = Migration::connect("migration-late-origin", Hop::within(Version::Draft18)).await;
+        let client = Arc::new(client);
         let namespace = TrackNamespace::from(["ns"]);
         let name = TrackName::from("late");
         let origin = Arc::new(OriginalPublisher::default());
@@ -8477,7 +8394,7 @@ mod tests {
                 panic!("expected PUBLISH on the old server");
             };
             server_a
-                .go_away(format!("moqt://127.0.0.1:{port_b}"))
+                .go_away(format!("moqt://127.0.0.1:{port}"))
                 .await
                 .unwrap();
             accept_and_unsubscribe(&server_a, &held).await;
@@ -8488,7 +8405,7 @@ mod tests {
             within(async { tokio::join!(origin.publish(&client, &namespace, &name), old_server) })
                 .await;
         published.unwrap();
-        let server_b = accept_b.await.unwrap();
+        let server_b = accept.await.unwrap();
         accept_namespace(&server_b).await;
         let accepted_b = accept_publish(&server_b).await;
         assert!(within(client.moved_past(0)).await);
@@ -8717,16 +8634,13 @@ mod tests {
     #[tokio::test]
     async fn an_accepted_publish_the_move_has_sent_again_outlives_the_old_servers_unsubscribe() {
         // Arrange
-        let (port_a, accept_a) = spawn_server("migration-accepted-resent-a", Version::Draft18);
-        let (port_b, accept_b) = spawn_server("migration-accepted-resent-b", Version::Draft18);
-        let client = connect(port_a, Version::Draft18).await;
-        let server_a = accept_a.await.unwrap();
+        let Migration {
+            client,
+            server_a,
+            server_b,
+        } = Migration::connect("migration-accepted-resent", Hop::within(Version::Draft18)).await;
         let (published, accepted_a) = publish(&client, &server_a).await;
-        server_a
-            .go_away(format!("moqt://127.0.0.1:{port_b}"))
-            .await
-            .unwrap();
-        let server_b = accept_b.await.unwrap();
+        let server_b = server_b.named_by(&server_a).await;
         accept_namespace(&server_b).await;
         let SessionEvent::Publish(on_b) = next_event(&server_b).await else {
             panic!("expected carried PUBLISH");
