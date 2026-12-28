@@ -3,7 +3,51 @@ import { loadWorkerModule, type WorkerModule } from '../../../testing/workerModu
 import { FakeMediaEnvironment } from '../../player/testing/fakeMediaEnvironment'
 
 const HOLD_MS = 100
+const FRAME_INTERVAL_MS = 1_000
 const CAPTURE_MICROS = 1_765_000_000_000_000
+
+class FakeVideoDecoder {
+  static instance: FakeVideoDecoder
+  static async isConfigSupported() {
+    return { supported: true, config: {} }
+  }
+  state = 'unconfigured'
+  queue: { timestamp: number }[] = []
+  readonly decodedTimestamps: number[] = []
+  resets = 0
+
+  constructor(private readonly init: { output(frame: unknown): void }) {
+    FakeVideoDecoder.instance = this
+  }
+
+  get decodeQueueSize(): number {
+    return this.queue.length
+  }
+
+  configure(): void {
+    this.state = 'configured'
+  }
+
+  reset(): void {
+    this.state = 'unconfigured'
+    this.queue = []
+    this.resets += 1
+  }
+
+  decode(chunk: { timestamp: number }): void {
+    expect(this.state).toBe('configured')
+    this.decodedTimestamps.push(chunk.timestamp)
+    this.queue.push(chunk)
+  }
+
+  outputQueue(): void {
+    for (const { timestamp } of this.queue.splice(0)) {
+      this.init.output({ timestamp, close() {} })
+    }
+  }
+
+  close(): void {}
+}
 
 async function settled(): Promise<void> {
   for (let turn = 0; turn < 10; turn += 1) {
@@ -11,30 +55,31 @@ async function settled(): Promise<void> {
   }
 }
 
-async function startVideoDecoder(label: string): Promise<WorkerModule & { decodedTimestamps(): number[] }> {
-  const decodedTimestamps: number[] = []
-  const VideoDecoder = class {
-    readonly state = 'configured'
-    readonly decodeQueueSize = 0
-    static async isConfigSupported() {
-      return { supported: true, config: {} }
-    }
-    configure() {}
-    decode(chunk: { timestamp: number }) {
-      decodedTimestamps.push(chunk.timestamp)
-    }
-    close() {}
-  }
+function startVideoDecoder(label: string): Promise<WorkerModule> {
   const EncodedVideoChunk = class {
     constructor(init: unknown) {
       Object.assign(this, init)
     }
   }
-  const worker = await loadWorkerModule(new URL('./videoDecoder.ts', import.meta.url), label, {
-    VideoDecoder,
+  return loadWorkerModule(new URL('./videoDecoder.ts', import.meta.url), label, {
+    VideoDecoder: FakeVideoDecoder,
     EncodedVideoChunk
   })
-  return { ...worker, decodedTimestamps: () => decodedTimestamps }
+}
+
+function sendObject(worker: WorkerModule, groupId: bigint, objectId: bigint, captureMicros: number): void {
+  worker.send({
+    type: 'object',
+    groupId,
+    codec: 'avc1.42001f',
+    subgroupStreamObject: {
+      subgroupId: 0,
+      objectId,
+      objectPayloadLength: 1,
+      objectPayload: new Uint8Array([1]),
+      locHeader: [{ id: 0x10, value: { varint: captureMicros } }]
+    }
+  })
 }
 
 test('an idle video decoder leaves no timer pending and decodes an entry pushed later', async () => {
@@ -48,26 +93,203 @@ test('an idle video decoder leaves no timer pending and decodes an entry pushed 
     worker.send({ type: 'catalog', codec: 'avc1.42001f' })
 
     // Act
-    worker.send({
-      type: 'object',
-      groupId: 1n,
-      codec: 'avc1.42001f',
-      subgroupStreamObject: {
-        subgroupId: 0,
-        objectId: 0n,
-        objectPayloadLength: 1,
-        objectPayload: new Uint8Array([1]),
-        locHeader: [{ id: 0x10, value: { varint: CAPTURE_MICROS } }]
-      }
-    })
+    sendObject(worker, 1n, 0n, CAPTURE_MICROS)
     environment.advanceTo(environment.nowMs + HOLD_MS)
     await settled()
 
     // Assert: the later entry is decoded and no timer stays behind
-    expect(worker.decodedTimestamps()).toEqual([CAPTURE_MICROS])
+    expect(FakeVideoDecoder.instance.decodedTimestamps).toEqual([CAPTURE_MICROS])
     expect(environment.pendingTimers).toBe(0)
   } finally {
     worker.restore()
     environment.uninstall()
   }
+})
+
+test('held objects released together all reach a decoder whose queue is already long', async () => {
+  // Arrange: a decoder that outputs nothing holds 20 objects
+  const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })
+  const worker = await startVideoDecoder('burst')
+  const receive = async (firstObjectId: number, objects: number) => {
+    for (let objectId = firstObjectId; objectId < firstObjectId + objects; objectId += 1) {
+      sendObject(worker, 1n, BigInt(objectId), CAPTURE_MICROS + objectId)
+    }
+    environment.advanceTo(environment.nowMs + HOLD_MS)
+    await settled()
+  }
+  try {
+    worker.send({ type: 'config', holdMs: HOLD_MS, releaseMarginMs: 0 })
+    worker.send({ type: 'catalog', codec: 'avc1.42001f' })
+    await receive(0, 1)
+    await receive(1, 19)
+
+    // Act
+    await receive(20, 20)
+
+    // Assert
+    expect(FakeVideoDecoder.instance.decodeQueueSize).toBe(40)
+  } finally {
+    worker.restore()
+    environment.uninstall()
+  }
+})
+
+type StuckDecoder = {
+  decoder: FakeVideoDecoder
+  /// Receives `objects` objects of a group, one every `FRAME_INTERVAL_MS`.
+  receiveGroup(groupId: bigint, objects: number, firstObjectId?: number): Promise<void>
+  posted(type: string): unknown[]
+  selectTrack(): void
+}
+
+/// A worker that already received group 1 of `objects` objects and decoded none of them.
+async function withStuckDecoder(
+  label: string,
+  objects: number,
+  run: (stuck: StuckDecoder) => Promise<void>
+): Promise<void> {
+  const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })
+  const worker = await startVideoDecoder(label)
+  try {
+    const selectTrack = () => worker.send({ type: 'catalog', codec: 'avc1.42001f' })
+    selectTrack()
+    let received = 0
+    const receiveGroup = async (groupId: bigint, objects: number, firstObjectId = 0) => {
+      for (let objectId = firstObjectId; objectId < firstObjectId + objects; objectId += 1) {
+        environment.advanceTo(environment.nowMs + FRAME_INTERVAL_MS)
+        received += 1
+        sendObject(worker, groupId, BigInt(objectId), CAPTURE_MICROS + received)
+        await settled()
+      }
+    }
+    await receiveGroup(1n, objects)
+    await run({
+      decoder: FakeVideoDecoder.instance,
+      receiveGroup,
+      posted: (type) => worker.messages.filter((message) => message.type === type),
+      selectTrack
+    })
+  } finally {
+    worker.restore()
+    environment.uninstall()
+  }
+}
+
+test('a backlog above 5 s asks for one key frame and keeps decoding until it comes', async () => {
+  // Act: 10 s of video queued
+  await withStuckDecoder('request', 11, async ({ decoder, posted }) => {
+    // Assert
+    expect(posted('keyFrameNeeded')).toEqual([{ type: 'keyFrameNeeded', groupId: 1n }])
+    expect(decoder.decodeQueueSize).toBe(11)
+    expect(decoder.resets).toBe(0)
+  })
+})
+
+test('the next key frame drops the backlog and is itself shown with its ids', async () => {
+  // Arrange
+  await withStuckDecoder('cut', 8, async ({ decoder, receiveGroup, posted }) => {
+    // Act
+    await receiveGroup(2n, 1)
+    decoder.outputQueue()
+
+    // Assert
+    expect(decoder.resets).toBe(1)
+    expect(posted('backlogDropped')).toEqual([{ type: 'backlogDropped', frames: 8 }])
+    expect(posted('frame')).toMatchObject([{ groupId: 2n, objectId: 0n }])
+  })
+})
+
+test('a new backlog after a cut asks again', async () => {
+  // Arrange
+  await withStuckDecoder('again', 8, async ({ receiveGroup, posted }) => {
+    // Act
+    await receiveGroup(2n, 8)
+
+    // Assert
+    expect(posted('keyFrameNeeded')).toMatchObject([{ groupId: 1n }, { groupId: 2n }])
+  })
+})
+
+test('a key frame drops nothing once the decoder caught up after the request', async () => {
+  // Arrange
+  await withStuckDecoder('recovered', 8, async ({ decoder, receiveGroup, posted }) => {
+    decoder.outputQueue()
+
+    // Act
+    await receiveGroup(2n, 1)
+
+    // Assert
+    expect(posted('keyFrameNeeded')).toHaveLength(1)
+    expect(decoder.resets).toBe(0)
+  })
+})
+
+test('a key frame leaves a backlog below 5 s alone', async () => {
+  // Arrange
+  await withStuckDecoder('small', 4, async ({ decoder, receiveGroup, posted }) => {
+    // Act
+    await receiveGroup(2n, 1)
+
+    // Assert
+    expect(posted('keyFrameNeeded')).toHaveLength(0)
+    expect(decoder.resets).toBe(0)
+  })
+})
+
+test('the decode lag is posted while the queue grows and one 0 once it clears', async () => {
+  // Arrange
+  await withStuckDecoder('lag', 3, async ({ decoder, receiveGroup, posted }) => {
+    // Act
+    for (const groupId of [2n, 3n]) {
+      decoder.outputQueue()
+      await receiveGroup(groupId, 1)
+    }
+
+    // Assert
+    expect(posted('decodeLag')).toEqual([
+      { type: 'decodeLag', lagMs: 1_000, queued: 2 },
+      { type: 'decodeLag', lagMs: 2_000, queued: 3 },
+      { type: 'decodeLag', lagMs: 0, queued: 1 }
+    ])
+  })
+})
+
+test('a decoder that keeps up posts no decode lag', async () => {
+  // Arrange
+  await withStuckDecoder('healthy', 1, async ({ decoder, receiveGroup, posted }) => {
+    // Act
+    for (const groupId of [2n, 3n]) {
+      decoder.outputQueue()
+      await receiveGroup(groupId, 1)
+    }
+
+    // Assert
+    expect(posted('decodeLag')).toEqual([])
+  })
+})
+
+test('the first key frame after another rendition is selected drops a backlog of 2 s', async () => {
+  // Arrange
+  await withStuckDecoder('selected', 3, async ({ decoder, receiveGroup, selectTrack }) => {
+    selectTrack()
+
+    // Act
+    await receiveGroup(2n, 1)
+
+    // Assert
+    expect(decoder.resets).toBe(1)
+  })
+})
+
+test('a catalog update in the middle of a group leaves a backlog above 5 s asking for a key frame', async () => {
+  // Arrange
+  await withStuckDecoder('updated', 3, async ({ receiveGroup, selectTrack, posted }) => {
+    selectTrack()
+
+    // Act: 6 more deltas of the same group
+    await receiveGroup(1n, 6, 3)
+
+    // Assert
+    expect(posted('keyFrameNeeded')).toEqual([{ type: 'keyFrameNeeded', groupId: 1n }])
+  })
 })

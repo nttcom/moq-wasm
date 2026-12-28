@@ -1,16 +1,24 @@
 import type { MediaCatalogTrack } from '../catalog'
+import type { DecodeLag } from '../internal/decoders/decoderMessages'
 
 export type Rung = { name: string; bitrate: number; height?: number }
 
-export type DeliverySample = { arrivedAtMs: number; bytes: number; lagMs: number | undefined }
+export type DeliverySample = {
+  arrivedAtMs: number
+  bytes: number
+  lagMs: number | undefined
+  decodeLag: DecodeLag
+}
 
-type SwitchReason = 'height' | 'raise' | 'congested' | 'calm'
+type Overload = 'congested' | 'decode'
+type SwitchReason = 'height' | 'raise' | 'calm' | Overload
 
 export type RenditionChoice = {
   name: string
   reason: SwitchReason
   recentLagMs: number | undefined
   baselineLagMs: number | undefined
+  decodeLagMs: number | undefined
   throughputBps: number
 }
 
@@ -20,7 +28,8 @@ const SETTLE_MS = 3_000
 /// least lag since the rendition started before it counts as a queue building
 /// up on the path: `'low'` 400 ms, `'high'` 2 s, or a number of milliseconds;
 /// `Infinity` never steps down for lag. Taking the least lag of a window
-/// ignores single large objects such as keyframes.
+/// ignores single large objects such as keyframes. A decoder backlog above the
+/// same tolerance, its queue still growing, steps down too.
 export type LatencyTolerance = 'low' | 'high' | number
 
 const LATENCY_TOLERANCE_MS: Record<'low' | 'high', number> = { low: 400, high: 2_000 }
@@ -100,7 +109,7 @@ export class AdaptiveBitrate {
   private upHoldMs = INITIAL_UP_HOLD_MS
   private upHoldChangedAtMs = 0
   private lastUpAtMs: number | undefined
-  private lastCongestedAtMs: number | undefined
+  private lastOverloadedAtMs: number | undefined
   private ceilingBitrate: number | undefined
   private raiseFromCurrent = false
   private excessLagMs = LATENCY_TOLERANCE_MS.low
@@ -135,20 +144,22 @@ export class AdaptiveBitrate {
     }
   }
 
-  decide(nowMs: number, ladder: Rung[], current: string): string | undefined {
+  decide(nowMs: number, ladder: Rung[], current: string): Pick<RenditionChoice, 'name' | 'reason'> | undefined {
     const index = ladder.findIndex((rung) => rung.name === current)
     if (index < 0 || nowMs < this.settledAtMs) {
       return undefined
     }
-    if (this.congested(nowMs)) {
+    const overload = this.congested(nowMs) ? 'congested' : this.decoderOverloaded(nowMs) ? 'decode' : undefined
+    if (overload) {
       this.calmSinceMs = nowMs
-      this.lastCongestedAtMs = nowMs
-      return this.stepDown(nowMs, ladder, index)
+      this.lastOverloadedAtMs = nowMs
+      const name = this.stepDown(nowMs, ladder, index, overload)
+      return name ? { name, reason: overload } : undefined
     }
     this.relaxUpHold(nowMs)
     if (index + 1 < ladder.length && nowMs - this.calmSinceMs >= this.upHoldMs) {
       this.lastUpAtMs = nowMs
-      return ladder[index + 1].name
+      return { name: ladder[index + 1].name, reason: 'calm' }
     }
     return undefined
   }
@@ -180,13 +191,14 @@ export class AdaptiveBitrate {
       return choose(raisedTo, 'raise')
     }
     const decided = this.decide(nowMs, capped, current)
-    return decided ? choose(decided, this.lastCongestedAtMs === nowMs ? 'congested' : 'calm') : undefined
+    return decided ? choose(decided.name, decided.reason) : undefined
   }
 
   private measure(nowMs: number): Omit<RenditionChoice, 'name' | 'reason'> {
     return {
       recentLagMs: this.recentLagMs(nowMs),
       baselineLagMs: this.baselineLagMs,
+      decodeLagMs: this.recentDecodeLagMs(nowMs),
       throughputBps: this.throughputBps(nowMs)
     }
   }
@@ -194,8 +206,8 @@ export class AdaptiveBitrate {
   raiseTo(nowMs: number, ladder: Rung[], current: string): string | undefined {
     const index = ladder.findIndex((rung) => rung.name === current)
     const top = ladder.at(-1)
-    const congestedRecently = this.lastCongestedAtMs !== undefined && nowMs - this.lastCongestedAtMs < RAISE_BLOCK_MS
-    if (!top || index < 0 || index === ladder.length - 1 || congestedRecently) {
+    const overloadedRecently = this.lastOverloadedAtMs !== undefined && nowMs - this.lastOverloadedAtMs < RAISE_BLOCK_MS
+    if (!top || index < 0 || index === ladder.length - 1 || overloadedRecently) {
       return undefined
     }
     this.lastUpAtMs = nowMs
@@ -203,8 +215,9 @@ export class AdaptiveBitrate {
   }
 
   private relaxUpHold(nowMs: number): void {
-    const calmFromMs = Math.max(this.lastCongestedAtMs ?? 0, this.upHoldChangedAtMs)
-    if (this.upHoldMs > INITIAL_UP_HOLD_MS && nowMs - calmFromMs >= UP_HOLD_DECAY_MS) {
+    const calmFromMs = Math.max(this.lastOverloadedAtMs ?? 0, this.upHoldChangedAtMs)
+    // Waiting out the hold too keeps a rung that failed from being retried every minute.
+    if (this.upHoldMs > INITIAL_UP_HOLD_MS && nowMs - calmFromMs >= this.upHoldMs + UP_HOLD_DECAY_MS) {
       this.upHoldMs = Math.max(INITIAL_UP_HOLD_MS, this.upHoldMs / 2)
       this.upHoldChangedAtMs = nowMs
     }
@@ -218,22 +231,48 @@ export class AdaptiveBitrate {
     return recentLagMs !== undefined && recentLagMs - this.baselineLagMs > this.excessLagMs
   }
 
-  private recentLagMs(nowMs: number): number | undefined {
-    const lags = this.samples.flatMap((sample) =>
-      sample.arrivedAtMs >= nowMs - RECENT_LAG_WINDOW_MS && sample.lagMs !== undefined ? [sample.lagMs] : []
-    )
-    return lags.length > 0 ? Math.min(...lags) : undefined
+  /// A queue that is not growing is a burst draining, or a decoder that always
+  /// holds a few frames. Comparing least sizes ignores one that only wavers.
+  private decoderOverloaded(nowMs: number): boolean {
+    const decodeLagMs = this.recentDecodeLagMs(nowMs)
+    if (decodeLagMs === undefined || decodeLagMs <= this.excessLagMs) {
+      return false
+    }
+    const queued = ({ decodeLag }: DeliverySample) => decodeLag.queued
+    const before = this.samples.filter(({ arrivedAtMs }) => arrivedAtMs < nowMs - RECENT_LAG_WINDOW_MS).map(queued)
+    return before.length > 0 && this.leastRecent(nowMs, queued)! > Math.min(...before)
   }
 
-  private stepDown(nowMs: number, ladder: Rung[], index: number): string | undefined {
+  private recentLagMs(nowMs: number): number | undefined {
+    return this.leastRecent(nowMs, (sample) => sample.lagMs)
+  }
+
+  private recentDecodeLagMs(nowMs: number): number | undefined {
+    return this.leastRecent(nowMs, (sample) => sample.decodeLag.lagMs)
+  }
+
+  private leastRecent(nowMs: number, value: (sample: DeliverySample) => number | undefined): number | undefined {
+    const values = this.samples.flatMap((sample) =>
+      sample.arrivedAtMs >= nowMs - RECENT_LAG_WINDOW_MS ? (value(sample) ?? []) : []
+    )
+    return values.length > 0 ? Math.min(...values) : undefined
+  }
+
+  private stepDown(nowMs: number, ladder: Rung[], index: number, overload: Overload): string | undefined {
     if (index === 0) {
       return undefined
     }
-    if (this.lastUpAtMs !== undefined && nowMs - this.lastUpAtMs < FAILED_UP_MS) {
+    // A decoder that fell behind failed on this rung however long ago the step up was.
+    const failedUp = this.lastUpAtMs !== undefined && nowMs - this.lastUpAtMs < FAILED_UP_MS
+    if (overload === 'decode' || failedUp) {
       this.upHoldMs = Math.min(this.upHoldMs * 2, MAX_UP_HOLD_MS)
       this.upHoldChangedAtMs = nowMs
     }
     this.lastUpAtMs = undefined
+    if (overload === 'decode') {
+      // The received throughput says nothing about what the device can decode.
+      return ladder[index - 1].name
+    }
     const fits = THROUGHPUT_SAFETY * this.throughputBps(nowMs)
     let target = 0
     for (let candidate = index - 1; candidate > 0; candidate -= 1) {

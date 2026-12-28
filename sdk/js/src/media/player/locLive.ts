@@ -8,6 +8,7 @@ import type { DredRecovery } from '../internal/decoders/dredPlayout'
 import type {
   AudioDecoderInput,
   AudioDecoderOutput,
+  DecodeLag,
   VideoDecoderInput,
   VideoDecoderOutput
 } from '../internal/decoders/decoderMessages'
@@ -100,6 +101,8 @@ export class LocLive {
   private readonly madeAudioMs: Record<DredRecovery, number> = { lbrr: 0, dred: 0, concealed: 0 }
   shownCaptureMicros: number | undefined
   frameSize: { width: number; height: number } | undefined
+  /// The newest decode backlog the video decoder reported.
+  decodeLag: DecodeLag = { lagMs: 0, queued: 0 }
 
   constructor(
     video: HTMLVideoElement,
@@ -135,6 +138,14 @@ export class LocLive {
       }
       if (event.data.type === 'keyFrameNeeded') {
         callbacks.onKeyFrameNeeded(event.data.groupId)
+        return
+      }
+      if (event.data.type === 'backlogDropped') {
+        this.playout.videoBacklogDropped(event.data.frames)
+        return
+      }
+      if (event.data.type === 'decodeLag') {
+        this.decodeLag = event.data
         return
       }
       if (event.data.type === 'frame') {
@@ -216,6 +227,7 @@ export class LocLive {
 
   reset(): void {
     this.shownCaptureMicros = undefined
+    this.decodeLag = { lagMs: 0, queued: 0 }
     this.picture.detach()
     this.decodedFrameIds.clear()
     this.arrivals.video.reset()
