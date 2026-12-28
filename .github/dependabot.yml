@@ -14,6 +14,10 @@ updates:
       include: scope
     # Stay inside the Cargo.toml ranges: docs/architecture/decisions/ pins some on purpose.
     versioning-strategy: lockfile-only
+    ignore:
+      # secure-objects needs sha2 0.10 for hkdf 0.12. Dependabot wrote 0.11 into Cargo.lock anyway.
+      - dependency-name: sha2
+        update-types: ["version-update:semver-minor"]
     groups:
       cargo:
         patterns: ["*"]
