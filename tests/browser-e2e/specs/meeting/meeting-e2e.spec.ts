@@ -1037,11 +1037,11 @@ test('the meeting runs RNNoise on the microphone while it is ticked', async ({ b
     await rnnoiseCheckbox.uncheck()
     await expect.poll(heard, { timeout: 30_000 }).toBeGreaterThan(HALF_FAN_LEVEL)
 
-    // Act / Assert: ticking it again takes it out again
+    // Act / Assert: with RNNoise ticked again bob hears less of the fan
     await rnnoiseCheckbox.check()
     await expect.poll(heard, { timeout: 30_000 }).toBeLessThan(HALF_FAN_LEVEL)
 
-    // Assert: the silence was not that of a failed worklet
+    // Assert: the level did not drop because the worklet failed
     expect(
       await alice.page.page.evaluate(() => (window as unknown as { processorErrors: number }).processorErrors)
     ).toBe(0)
