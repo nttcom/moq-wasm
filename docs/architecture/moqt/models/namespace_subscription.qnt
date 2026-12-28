@@ -27,10 +27,13 @@
 //   the prefix does not cover it, the ordinary outgoing PUBLISH_NAMESPACE
 //   path is not modeled. The action is atomic; the code's
 //   `advertise_namespace` has the same send-then-insert gap as the accept
-//   path (`draft18/namespace_subscriptions.rs:103-106`), which the model
-//   does not show. `withdrawNamespace`: `Notification::PublishNamespaceDone`:
-//   a held namespace is dropped from `held`; otherwise an advertised
-//   namespace is dropped from `advertised` and NAMESPACE_DONE is sent.
+//   path (`accept_namespace_subscription`), which the model does not show.
+//   `withdrawNamespace`: `Notification::PublishNamespaceDone`: the code drops
+//   the held entry, cancels the namespace's outgoing PUBLISH_NAMESPACE
+//   requests and withdraws the advertised entry (NAMESPACE_DONE). The model's
+//   either/or (a held namespace is dropped from `held`; otherwise an
+//   advertised one is dropped from `advertised`) suffices because it models
+//   one subscription.
 // - `updatePrefix`: `move_namespace_subscription` on an accepted
 //   REQUEST_UPDATE: updates the kind's prefix and retains only advertised
 //   namespaces under the new prefix. It does not prune `held`; accept skips
@@ -449,10 +452,7 @@ module namespace_subscription {
 
   // At rest `advertised` only names namespaces of a live, accepted
   // SUBSCRIBE_NAMESPACE under its current prefix. A stale entry survives
-  // peer removal or the prefix update. This is a data-structure invariant;
-  // the observable harm is outside the model: a later PUBLISH_NAMESPACE_DONE
-  // takes the `advertised` branch of draft18.rs, finds no incoming stream and
-  // returns before cancelling the outgoing PUBLISH_NAMESPACE.
+  // peer removal or the prefix update. This is a data-structure invariant.
   val advertisedOnlyLive: bool =
     not(settled(s)) or
     s.advertised.forall(ns =>
