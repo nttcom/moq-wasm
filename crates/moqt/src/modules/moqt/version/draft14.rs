@@ -42,7 +42,7 @@ use crate::{
             },
             data_plane::stream::{bi_stream_sender::BiStreamSender, stream_sender::QueuedMessage},
             domains::{
-                connection::{Connection, LogicalId, WireRequestId, WireTrackAlias},
+                connection::{Connection, LogicalRequestId, WireRequestId, WireTrackAlias},
                 session_context::SessionContext,
             },
             version::{
@@ -204,14 +204,14 @@ impl ControlChannel {
 
     pub(super) fn reserve_sent_track(
         &self,
-        logical_id: LogicalId,
+        logical_id: LogicalRequestId,
         request: track_subscriptions::SubscriptionRequest,
         track: FullTrackName,
     ) {
         self.subscriptions().reserve(logical_id, request, track);
     }
 
-    pub(super) fn release_sent_track(&self, logical_id: LogicalId) {
+    pub(super) fn release_sent_track(&self, logical_id: LogicalRequestId) {
         self.subscriptions().release(logical_id);
     }
 

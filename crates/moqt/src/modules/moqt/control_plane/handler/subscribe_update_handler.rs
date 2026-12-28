@@ -9,7 +9,7 @@ use crate::{
             handler::update_answer::{self, SlotOutcome, UpdateAnswerSlot},
         },
         domains::{
-            connection::{Connection, LogicalId, RequestRef, WireRequestId},
+            connection::{Connection, LogicalRequestId, RequestRef, WireRequestId},
             session_context::SessionContext,
         },
         version::Version,
@@ -39,7 +39,7 @@ pub struct SubscribeUpdateHandler {
     pub(crate) session_context: Arc<SessionContext>,
     answer_slot: Option<UpdateAnswerSlot<Option<Location>>>,
     version: Version,
-    request_id: LogicalId,
+    request_id: LogicalRequestId,
     subscription: RequestRef,
     filter: Option<FilterType>,
     subscriber_priority: u8,
@@ -112,7 +112,7 @@ impl SubscribeUpdateHandler {
         self.answer_slot.as_ref()
     }
 
-    pub(crate) fn with_subscription_request_id(self, request_id: LogicalId) -> Self {
+    pub(crate) fn with_subscription_request_id(self, request_id: LogicalRequestId) -> Self {
         Self {
             subscription: RequestRef::Logical(request_id),
             ..self

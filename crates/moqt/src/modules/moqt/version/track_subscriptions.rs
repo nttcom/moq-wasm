@@ -10,7 +10,7 @@ use crate::{
     SessionEvent,
     modules::moqt::{
         control_plane::error_codes::RequestErrorCode,
-        domains::connection::{LogicalId, WireRequestId},
+        domains::connection::{LogicalRequestId, WireRequestId},
     },
 };
 
@@ -68,7 +68,7 @@ pub(crate) struct TrackSubscriptions {
     /// Tracks a migration is about to send a request for on this connection,
     /// by the logical id of that request; an incoming request of the same role
     /// is refused meanwhile.
-    reserved: HashMap<LogicalId, (Role, FullTrackName)>,
+    reserved: HashMap<LogicalRequestId, (Role, FullTrackName)>,
     released: Arc<Notify>,
 }
 
@@ -77,7 +77,7 @@ impl TrackSubscriptions {
     /// for the request with the logical id `logical_id`.
     pub(crate) fn reserve(
         &mut self,
-        logical_id: LogicalId,
+        logical_id: LogicalRequestId,
         request: SubscriptionRequest,
         track: FullTrackName,
     ) {
@@ -86,7 +86,7 @@ impl TrackSubscriptions {
 
     /// Releases the reservation made for `logical_id`, if any. A track stays
     /// reserved while another request still reserves it.
-    pub(crate) fn release(&mut self, logical_id: LogicalId) {
+    pub(crate) fn release(&mut self, logical_id: LogicalRequestId) {
         self.reserved.remove(&logical_id);
     }
 
@@ -249,7 +249,7 @@ pub(crate) async fn refuse_duplicate(event: SessionEvent) {
 mod tests {
     use super::{Admission, FullTrackName, SameKind, SubscriptionRequest, TrackSubscriptions};
     use crate::modules::moqt::{
-        domains::connection::{LogicalId, WireRequestId},
+        domains::connection::{LogicalRequestId, WireRequestId},
         names::{TrackName, TrackNamespace},
     };
 
@@ -297,12 +297,12 @@ mod tests {
         // Arrange
         let mut subscriptions = TrackSubscriptions::default();
         subscriptions.reserve(
-            LogicalId::new(0),
+            LogicalRequestId::new(0),
             SubscriptionRequest::Subscribe,
             track("a"),
         );
         subscriptions.reserve(
-            LogicalId::new(2),
+            LogicalRequestId::new(2),
             SubscriptionRequest::Subscribe,
             track("a"),
         );
@@ -316,9 +316,9 @@ mod tests {
         };
 
         // Act
-        subscriptions.release(LogicalId::new(0));
+        subscriptions.release(LogicalRequestId::new(0));
         let with_one_left = publish(&mut subscriptions);
-        subscriptions.release(LogicalId::new(2));
+        subscriptions.release(LogicalRequestId::new(2));
         let with_none_left = publish(&mut subscriptions);
 
         // Assert
