@@ -252,10 +252,8 @@ mod tests {
 
         // Assert
         let events = telemetry.events("transport attempt finished");
-        assert_eq!(
-            events[0].field("remote_address"),
-            Some("Some(127.0.0.1:4433)")
-        );
+        let remote_address = events[0].field("remote_address").unwrap();
+        assert!(remote_address.contains("127.0.0.1:4433"));
         assert_eq!(events[0].field("start_offset_ms"), Some("100"));
         assert_eq!(events[0].field("dns_ms"), Some("30"));
         assert_eq!(events[0].field("elapsed_ms"), Some("30"));

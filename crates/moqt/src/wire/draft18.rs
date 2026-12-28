@@ -67,19 +67,18 @@ mod tests {
     }
 
     #[test]
-    fn vi64_round_trips_in_its_shortest_form() {
+    fn vi64_round_trips_and_refuses_truncated_input() {
         // Arrange
         let mut buf = Vec::new();
 
         // Act
         put_vi64(&mut buf, 300);
-        let encoded = buf.clone();
-        let decoded = get_vi64(&mut buf.as_slice()).unwrap();
+        let decoded = get_vi64(&mut &buf[..]).unwrap();
 
         // Assert
-        assert_eq!(encoded, [0x81, 0x2c]);
+        assert_eq!(buf, [0x81, 0x2c]);
         assert_eq!(decoded, 300);
-        assert!(get_vi64(&mut &encoded[..1]).is_err());
+        assert!(get_vi64(&mut &buf[..1]).is_err());
     }
 
     #[test]

@@ -187,23 +187,18 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn unchanged_files_are_not_reloaded() {
         // Arrange
         let config = self_signed_server_config("certificate-unchanged");
         let certificate = load(&config).unwrap();
         let loaded = certificate.current.read().unwrap().clone();
 
-        // Act: watch for a replacement over several checks
-        let replaced = tokio::time::timeout(CHECK_INTERVAL * 10, async {
-            while Arc::ptr_eq(&loaded, &certificate.current.read().unwrap()) {
-                tokio::time::sleep(CHECK_INTERVAL / 2).await;
-            }
-        })
-        .await;
+        // Act: several checks run; the paused clock does not advance while a file read is pending
+        tokio::time::sleep(CHECK_INTERVAL * 10).await;
 
         // Assert
-        assert!(replaced.is_err());
+        assert!(Arc::ptr_eq(&loaded, &certificate.current.read().unwrap()));
     }
 
     #[tokio::test]
