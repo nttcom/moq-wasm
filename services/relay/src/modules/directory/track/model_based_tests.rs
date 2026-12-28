@@ -375,7 +375,7 @@ impl Driver {
         let consumes = self
             .ctx
             .directory
-            .get_downstream_subscription(session_id, request_id)
+            .get_downstream_subscription(DownstreamRequestKey::new(session_id, request_id))
             .is_some();
         let session_leaves = accepting && (!consumes || request_id % 4 == 0);
         if session_leaves {
@@ -403,7 +403,11 @@ impl Driver {
         let subscriber = self.subscribers.get_mut(name).unwrap();
         let request_id = subscriber.request_id.take().unwrap();
         Unsubscribe
-            .handle(&self.ctx, subscriber.peer.session_id, request_id, None)
+            .handle(
+                &self.ctx,
+                DownstreamRequestKey::new(subscriber.peer.session_id, request_id),
+                None,
+            )
             .await;
         settle().await;
     }
@@ -535,7 +539,11 @@ impl Driver {
             stream_count: 0,
         };
         UpstreamPublishDone
-            .handle(&self.ctx, session_id, request_id, end)
+            .handle(
+                &self.ctx,
+                UpstreamRequestKey::new(session_id, request_id),
+                end,
+            )
             .await;
         settle().await;
     }
@@ -544,7 +552,11 @@ impl Driver {
         let publisher = self.publishers.get_mut(name).unwrap();
         for (request_id, reason) in mem::take(&mut publisher.drained) {
             UpstreamPublishDone
-                .finish(&self.ctx, publisher.peer.session_id, request_id, reason)
+                .finish(
+                    &self.ctx,
+                    UpstreamRequestKey::new(publisher.peer.session_id, request_id),
+                    reason,
+                )
                 .await;
         }
         settle().await;
@@ -763,9 +775,9 @@ impl Driver {
 
     fn observe_entry(&self) -> Option<Entry> {
         let track = self.ctx.directory.upstream_tracks.get(&track_key())?;
-        let consumers = track.consumers.keys().map(|(session_id, _)| {
+        let consumers = track.consumers.keys().map(|key| {
             let of = |(_, subscriber): &(&String, &Subscriber)| {
-                subscriber.peer.session_id == *session_id
+                subscriber.peer.session_id == key.session_id
             };
             self.subscribers.iter().find(of).unwrap().0.clone()
         });

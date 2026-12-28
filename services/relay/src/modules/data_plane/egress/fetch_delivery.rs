@@ -10,7 +10,7 @@ use crate::modules::{
         cached_object::CachedObject,
         track_cache::{FetchCursor, FetchInterrupted, PlannedFetch, TrackCache},
     },
-    domain::session_id::SessionId,
+    domain::request_key::DownstreamRequestKey,
     session::{
         data_sender::fetch_sender::FetchSender, publisher::Publisher, running_fetches::RunningFetch,
     },
@@ -21,8 +21,7 @@ use moqt::{
 };
 
 pub(crate) struct EgressFetchRequest {
-    pub(crate) subscriber_session_id: SessionId,
-    pub(crate) request_id: u64,
+    pub(crate) key: DownstreamRequestKey,
     pub(crate) cache: Arc<TrackCache>,
     pub(crate) start_location: moqt::object::Location,
     pub(crate) end_location: moqt::object::Location,
@@ -54,7 +53,7 @@ impl FetchDeliveryTask {
                 if cancellation.is_cancelled() {
                     return;
                 }
-                let sender = match publisher.new_fetch_sender(request.request_id).await {
+                let sender = match publisher.new_fetch_sender(request.key.request_id).await {
                     Ok(sender) => sender,
                     Err(error) => {
                         if !cancellation.is_cancelled() {
@@ -171,7 +170,7 @@ async fn deliver(
                     FetchInterrupted::Incomplete => DataStreamResetCode::InternalError,
                 };
                 tracing::warn!(
-                    request_id = request.request_id,
+                    request_id = request.key.request_id,
                     error = ?interrupted,
                     "fetch cannot be completed from cache; resetting fetch stream"
                 );
@@ -220,7 +219,7 @@ async fn deliver_reporting_unknown(
                 Ok(UnknownRange::Marked) => {}
                 Ok(_) => {
                     tracing::info!(
-                        request_id = request.request_id,
+                        request_id = request.key.request_id,
                         last_location = ?last,
                         "fetch range has objects of unknown status; the fetch stream was reset"
                     );
@@ -251,8 +250,8 @@ async fn send_failed(
         return;
     };
     tracing::warn!(
-        session_id = %request.subscriber_session_id,
-        request_id = request.request_id,
+        session_id = %request.key.session_id,
+        request_id = request.key.request_id,
         group_id = at.group_id,
         object_id = at.object_id,
         error = %field,
@@ -273,7 +272,7 @@ async fn left_cache(
     at: moqt::object::Location,
 ) {
     tracing::warn!(
-        request_id = request.request_id,
+        request_id = request.key.request_id,
         group_id = at.group_id,
         object_id = at.object_id,
         "planned object left the cache; resetting fetch stream"
@@ -295,13 +294,13 @@ async fn send_cached(
     let cached = cached.as_ref();
     let Some(forwarding) = request
         .cache
-        .fetch_forwarding(cached, request.subscriber_session_id)
+        .fetch_forwarding(cached, request.key.session_id)
     else {
         // Not skipped: draft-14 §9.16 reads a gap as objects that do not exist.
         let at = cached.object.location;
         tracing::warn!(
-            session_id = %request.subscriber_session_id,
-            request_id = request.request_id,
+            session_id = %request.key.session_id,
+            request_id = request.key.request_id,
             group_id = at.group_id,
             object_id = at.object_id,
             "fetch ended: no Subgroup ID is free to send an object on"
@@ -336,7 +335,7 @@ async fn load(
         Ok(object) => Some(object),
         Err(error) => {
             tracing::warn!(
-                request_id = request.request_id,
+                request_id = request.key.request_id,
                 ?error,
                 "cached object cannot be loaded; resetting fetch stream"
             );
@@ -370,6 +369,7 @@ mod tests {
     use tokio::sync::{Semaphore, mpsc};
 
     use super::*;
+    use crate::modules::domain::session_id::SessionId;
     use crate::modules::{
         data_plane::cache::cached_object::CacheStamp,
         session::running_fetches::RunningFetches,
@@ -390,8 +390,7 @@ mod tests {
 
     fn request(cache: Arc<TrackCache>) -> EgressFetchRequest {
         EgressFetchRequest {
-            subscriber_session_id: SessionId::new(2),
-            request_id: 3,
+            key: DownstreamRequestKey::new(SessionId::new(2), 3),
             cache,
             start_location: location(0, 0),
             end_location: location(0, 3),

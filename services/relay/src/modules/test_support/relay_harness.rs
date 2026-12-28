@@ -31,6 +31,7 @@ use crate::modules::{
         delivery_stats::{DeliveryCounters, DeliveryStats},
         object_cursor::ObjectCursor,
         publish_done_reason::PublishDoneReason,
+        request_key::DownstreamRequestKey,
         runner_signals::DownstreamRunnerSignals,
         session_id::SessionId,
         session_peer::SessionPeer,
@@ -669,8 +670,7 @@ impl RelayHarness {
     ) -> FetchDeliveryHandle {
         let (sender, sent) = MockFetchSender::new(draft);
         let request = EgressFetchRequest {
-            subscriber_session_id: DOWNSTREAM_SESSION_ID,
-            request_id: 0,
+            key: DownstreamRequestKey::new(DOWNSTREAM_SESSION_ID, 0),
             cache: self.ingest.cache.clone(),
             start_location: range.start,
             end_location: range.end,

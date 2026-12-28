@@ -9,7 +9,10 @@ use crate::modules::{
             unsubscribe_namespace::UnsubscribeNamespace,
         },
     },
-    domain::{session_id::SessionId, session_peer::SessionPeer, track_key::TrackNamespace},
+    domain::{
+        request_key::DownstreamRequestKey, session_id::SessionId, session_peer::SessionPeer,
+        track_key::TrackNamespace,
+    },
     namespace_registry::{
         announcement::{Announcement, AnnouncementKind},
         namespace_state::{NamespaceSubscription, PeerRemoval, PrefixMove},
@@ -133,11 +136,10 @@ impl SubscribeNameSpace {
             "SUBSCRIBE_NAMESPACE update received"
         );
         let moved = ctx.namespaces.state().add_moved_prefix(
-            session_id,
+            DownstreamRequestKey::new(session_id, handler.request_id()),
             track_namespace_prefix,
             new_track_namespace_prefix,
             interest,
-            handler.request_id(),
         );
         let subscription = match moved {
             PrefixMove::Added(subscription) => subscription,
@@ -541,7 +543,11 @@ mod tests {
             publish_namespace::PublishNamespace, publish_namespace_done::PublishNamespaceDone,
         },
         directory::{InMemoryLocalPubSubDirectory, track::SubscriptionInitiator},
-        domain::{session_peer::SessionPeer, track_key::TrackKey},
+        domain::{
+            request_key::{DownstreamRequestKey, UpstreamRequestKey},
+            session_peer::SessionPeer,
+            track_key::TrackKey,
+        },
         test_support::{
             directory_fixtures::{
                 DownstreamPublishContext, NAMESPACE_SUBSCRIBER_SESSION, PUBLISHER_SESSION,
@@ -662,7 +668,10 @@ mod tests {
         // Assert
         let registered = ctx
             .table
-            .get_downstream_subscription(NAMESPACE_SUBSCRIBER_SESSION, PUBLISH_REQUEST_ID)
+            .get_downstream_subscription(DownstreamRequestKey::new(
+                NAMESPACE_SUBSCRIBER_SESSION,
+                PUBLISH_REQUEST_ID,
+            ))
             .expect("PUBLISH_OK should register a downstream subscription");
         assert_eq!(registered.track_key, track_key());
     }
@@ -743,12 +752,16 @@ mod tests {
             session,
             subscriber,
         ));
-        ctx.namespaces
-            .state()
-            .publish(PUBLISHER_SESSION, SessionPeer::Client, 0, &ns("ns/alice"));
-        ctx.namespaces
-            .state()
-            .publish(BOB_SESSION, SessionPeer::Client, 0, &ns("ns/bob"));
+        ctx.namespaces.state().publish(
+            UpstreamRequestKey::new(PUBLISHER_SESSION, 0),
+            SessionPeer::Client,
+            &ns("ns/alice"),
+        );
+        ctx.namespaces.state().publish(
+            UpstreamRequestKey::new(BOB_SESSION, 0),
+            SessionPeer::Client,
+            &ns("ns/bob"),
+        );
         let subscribe_namespace = tokio::spawn({
             let ctx = ctx.clone();
             async move {
@@ -823,9 +836,11 @@ mod tests {
         // Arrange: the registry lists this relay's own `ns/alice` next to `ns/bob` on relay-b
         let table = Arc::new(InMemoryLocalPubSubDirectory::new());
         let ctx = downstream_publish_context(table, || Ok(true)).await;
-        ctx.namespaces
-            .state()
-            .publish(PUBLISHER_SESSION, SessionPeer::Client, 0, &ns("ns/alice"));
+        ctx.namespaces.state().publish(
+            UpstreamRequestKey::new(PUBLISHER_SESSION, 0),
+            SessionPeer::Client,
+            &ns("ns/alice"),
+        );
         let manager = inter_relay_connection_manager(ctx.forwarder.repository.clone());
         let publisher_relay = dial_publisher_relay(&ctx, &manager).await;
 
@@ -947,9 +962,8 @@ mod tests {
         let table = Arc::new(InMemoryLocalPubSubDirectory::new());
         let ctx = downstream_publish_context(table, || Ok(true)).await;
         ctx.namespaces.state().publish(
-            PUBLISHER_RELAY_SESSION,
+            UpstreamRequestKey::new(PUBLISHER_RELAY_SESSION, NARROWER_REQUEST_ID),
             SessionPeer::Relay,
-            NARROWER_REQUEST_ID,
             &ns("ns/bob/transcript"),
         );
         let manager = inter_relay_connection_manager(ctx.forwarder.repository.clone());
@@ -1279,13 +1293,14 @@ mod tests {
         // Arrange: ns/bob came from another relay; the route registry must not be read
         let table = Arc::new(InMemoryLocalPubSubDirectory::new());
         let ctx = downstream_publish_context_for(SessionPeer::Relay, table, || Ok(true)).await;
-        ctx.namespaces
-            .state()
-            .publish(PUBLISHER_SESSION, SessionPeer::Client, 0, &ns("ns/alice"));
         ctx.namespaces.state().publish(
-            PUBLISHER_RELAY_SESSION,
+            UpstreamRequestKey::new(PUBLISHER_SESSION, 0),
+            SessionPeer::Client,
+            &ns("ns/alice"),
+        );
+        ctx.namespaces.state().publish(
+            UpstreamRequestKey::new(PUBLISHER_RELAY_SESSION, 0),
             SessionPeer::Relay,
-            0,
             &ns("ns/bob"),
         );
 
@@ -1411,9 +1426,11 @@ mod tests {
         // Arrange: the track is known from an upstream SUBSCRIBE to a PUBLISH_NAMESPACE publisher
         let table = Arc::new(table_with_upstream(SubscriptionInitiator::Subscriber).0);
         let ctx = downstream_publish_context(table, || Ok(true)).await;
-        ctx.namespaces
-            .state()
-            .publish(PUBLISHER_SESSION, SessionPeer::Client, 0, &ns("ns"));
+        ctx.namespaces.state().publish(
+            UpstreamRequestKey::new(PUBLISHER_SESSION, 0),
+            SessionPeer::Client,
+            &ns("ns"),
+        );
         let handler = MockSubscribeNamespaceHandler {
             interest: NamespaceInterest::Tracks,
             ..MockSubscribeNamespaceHandler::new("ns")
@@ -1676,9 +1693,8 @@ mod tests {
         })
         .await;
         ctx.namespaces.state().publish(
-            PUBLISHER_SESSION,
+            UpstreamRequestKey::new(PUBLISHER_SESSION, 0),
             SessionPeer::Client,
-            0,
             &ns("room/alice"),
         );
         let handler = MockSubscribeNamespaceHandler {

@@ -45,6 +45,7 @@ mod tests {
     use crate::modules::test_support::ns;
     use crate::modules::{
         cascading::route_registry::{NoopRelayRouteRegistry, RelayRouteRegistry},
+        domain::request_key::{DownstreamRequestKey, UpstreamRequestKey},
         domain::session_id::SessionId,
         test_support::{
             mock_session::detached_session_repository,
@@ -77,8 +78,7 @@ mod tests {
         let publisher = ctx.clone();
         let waiting = tokio::spawn(async move {
             let waiter = ctx.directory.register_rendezvous_waiter(
-                SUBSCRIBER_SESSION,
-                REQUEST_ID,
+                DownstreamRequestKey::new(SUBSCRIBER_SESSION, REQUEST_ID),
                 track_key(),
                 SessionPeer::Client,
             );
@@ -94,10 +94,11 @@ mod tests {
         tokio::task::yield_now().await;
 
         // Act: a PUBLISH_NAMESPACE of the track's namespace
-        publisher
-            .namespaces
-            .state()
-            .publish(SUBSCRIBER_SESSION, SessionPeer::Client, 0, &ns("ns"));
+        publisher.namespaces.state().publish(
+            UpstreamRequestKey::new(SUBSCRIBER_SESSION, 0),
+            SessionPeer::Client,
+            &ns("ns"),
+        );
         publisher.directory.note_publisher_appeared(&ns("ns"), None);
 
         // Assert: the notification ends the wait without waiting out the deadline
@@ -114,8 +115,7 @@ mod tests {
         let registry = Arc::new(StubRouteRegistry::new(PublisherLookup::NotFound));
         let ctx = context_on(registry.clone());
         let waiter = ctx.directory.register_rendezvous_waiter(
-            SUBSCRIBER_SESSION,
-            REQUEST_ID,
+            DownstreamRequestKey::new(SUBSCRIBER_SESSION, REQUEST_ID),
             track_key(),
             SessionPeer::Client,
         );

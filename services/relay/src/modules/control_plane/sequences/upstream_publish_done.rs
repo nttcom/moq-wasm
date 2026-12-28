@@ -1,7 +1,7 @@
 use crate::modules::{
     control_plane::relay_context::RelayContext,
     data_plane::ingress::ingest_task::UpstreamEnd,
-    domain::{publish_done_reason::PublishDoneReason, session_id::SessionId},
+    domain::{publish_done_reason::PublishDoneReason, request_key::UpstreamRequestKey},
 };
 
 pub(crate) struct UpstreamPublishDone;
@@ -13,27 +13,20 @@ impl UpstreamPublishDone {
     pub(crate) async fn handle(
         &self,
         ctx: &RelayContext,
-        publisher_session_id: SessionId,
-        upstream_request_id: u64,
+        key: UpstreamRequestKey,
         end: UpstreamEnd,
     ) {
-        let Err(end) = ctx.directory.drain_upstream_subscription(
-            publisher_session_id,
-            upstream_request_id,
-            end,
-        ) else {
+        let Err(end) = ctx.directory.drain_upstream_subscription(key, end) else {
             tracing::debug!("PUBLISH_DONE received; the ingest ends the subscription");
             return;
         };
-        self.finish(ctx, publisher_session_id, upstream_request_id, end.reason)
-            .await;
+        self.finish(ctx, key, end.reason).await;
     }
 
     pub(crate) async fn finish(
         &self,
         ctx: &RelayContext,
-        publisher_session_id: SessionId,
-        upstream_request_id: u64,
+        key: UpstreamRequestKey,
         end: PublishDoneReason,
     ) {
         let RelayContext {
@@ -42,9 +35,7 @@ impl UpstreamPublishDone {
             namespace_routes,
             ..
         } = ctx;
-        let Some(track_key) =
-            table.end_upstream_subscription(publisher_session_id, upstream_request_id, end)
-        else {
+        let Some(track_key) = table.end_upstream_subscription(key, end) else {
             tracing::debug!("PUBLISH_DONE for no active upstream subscription");
             return;
         };
@@ -62,6 +53,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
+    use crate::modules::domain::session_id::SessionId;
     use crate::modules::test_support::directory_fixtures::delivery_control;
     use crate::modules::test_support::directory_fixtures::downstream_subscription;
     use crate::modules::{
@@ -87,8 +79,7 @@ mod tests {
         UpstreamPublishDone
             .handle(
                 &relay_context(ctx),
-                PUBLISHER_SESSION,
-                upstream_request_id,
+                UpstreamRequestKey::new(PUBLISHER_SESSION, upstream_request_id),
                 UpstreamEnd {
                     reason: PublishDoneReason::publisher_session_closed(),
                     stream_count,
@@ -144,8 +135,7 @@ mod tests {
         UpstreamPublishDone
             .finish(
                 &relay_context(&ctx),
-                PUBLISHER_SESSION,
-                UPSTREAM_REQUEST_ID,
+                UpstreamRequestKey::new(PUBLISHER_SESSION, UPSTREAM_REQUEST_ID),
                 PublishDoneReason::publisher_session_closed(),
             )
             .await;

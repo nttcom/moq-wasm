@@ -93,8 +93,12 @@ mod tests {
             track::{ProducerState, SubscriptionInitiator},
         },
         domain::{
-            publish_done_reason::PublishDoneReason, publisher_id::PublisherId,
-            publisher_match::PublisherMatch, session_id::SessionId, track_key::TrackKey,
+            publish_done_reason::PublishDoneReason,
+            publisher_id::PublisherId,
+            publisher_match::PublisherMatch,
+            request_key::{DownstreamRequestKey, UpstreamRequestKey},
+            session_id::SessionId,
+            track_key::TrackKey,
         },
         session::{Session, session_repository::NewSession},
         test_support::{
@@ -205,7 +209,11 @@ mod tests {
 
         async fn end_publisher(&self, reason: PublishDoneReason) {
             UpstreamPublishDone
-                .finish(&self.ctx, LOST_PUBLISHER_SESSION, LOST_REQUEST_ID, reason)
+                .finish(
+                    &self.ctx,
+                    UpstreamRequestKey::new(LOST_PUBLISHER_SESSION, LOST_REQUEST_ID),
+                    reason,
+                )
                 .await;
         }
 
@@ -426,8 +434,7 @@ mod tests {
 
         // Act: all before the job runs
         directory.end_upstream_subscription(
-            LOST_PUBLISHER_SESSION,
-            LOST_REQUEST_ID,
+            UpstreamRequestKey::new(LOST_PUBLISHER_SESSION, LOST_REQUEST_ID),
             PublishDoneReason::publisher_session_closed(),
         );
         let lookup = directory.track_or_begin_creation(
@@ -435,7 +442,10 @@ mod tests {
             VIEWER_SESSION,
             SessionPeer::Client,
         );
-        directory.remove_downstream_subscription(VIEWER_SESSION, SUBSCRIBE_ID);
+        directory.remove_downstream_subscription(DownstreamRequestKey::new(
+            VIEWER_SESSION,
+            SUBSCRIBE_ID,
+        ));
 
         // Assert
         assert!(matches!(lookup, TrackLookup::Creating(..)));
@@ -457,7 +467,10 @@ mod tests {
         relay
             .ctx
             .directory
-            .remove_downstream_subscription(VIEWER_SESSION, SUBSCRIBE_ID);
+            .remove_downstream_subscription(DownstreamRequestKey::new(
+                VIEWER_SESSION,
+                SUBSCRIBE_ID,
+            ));
         tokio::time::advance(Duration::from_secs(10)).await;
         cache.evict(Duration::from_secs(3600));
 
@@ -505,9 +518,8 @@ mod tests {
             .connect(CLIENT_PUBLISHER_SESSION, SessionPeer::Client, session)
             .await;
         relay.ctx.namespaces.state().publish(
-            CLIENT_PUBLISHER_SESSION,
+            UpstreamRequestKey::new(CLIENT_PUBLISHER_SESSION, 0),
             SessionPeer::Client,
-            0,
             &ns("ns"),
         );
 
@@ -748,9 +760,11 @@ mod tests {
         relay
             .connect(CLIENT_PUBLISHER_SESSION, SessionPeer::Client, session)
             .await;
-        ctx.namespaces
-            .state()
-            .publish(CLIENT_PUBLISHER_SESSION, SessionPeer::Client, 0, &ns("ns"));
+        ctx.namespaces.state().publish(
+            UpstreamRequestKey::new(CLIENT_PUBLISHER_SESSION, 0),
+            SessionPeer::Client,
+            &ns("ns"),
+        );
         let (session, _) = recorded_session_answering_subscribe(|| ContentExists::False);
         relay.publish_on_relay_b(session).await;
         let SubscribeStep::Waiting(_relay_subscribe, _wait) = Subscribe
@@ -819,11 +833,11 @@ mod tests {
         relay
             .connect(session_id, SessionPeer::Client, session)
             .await;
-        relay
-            .ctx
-            .namespaces
-            .state()
-            .publish(session_id, SessionPeer::Client, 0, &ns("ns"));
+        relay.ctx.namespaces.state().publish(
+            UpstreamRequestKey::new(session_id, 0),
+            SessionPeer::Client,
+            &ns("ns"),
+        );
     }
 
     #[tokio::test]
@@ -923,8 +937,7 @@ mod tests {
 
         // Act: the producer joins before the job runs
         relay.ctx.directory.end_upstream_subscription(
-            LOST_PUBLISHER_SESSION,
-            LOST_REQUEST_ID,
+            UpstreamRequestKey::new(LOST_PUBLISHER_SESSION, LOST_REQUEST_ID),
             PublishDoneReason::publisher_session_closed(),
         );
         relay.ctx.directory.register_upstream_subscription(

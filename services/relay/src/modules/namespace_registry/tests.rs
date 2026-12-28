@@ -6,6 +6,7 @@ use super::*;
 use crate::modules::test_support::ns;
 use crate::modules::{
     auth::verified_token::VerifiedToken,
+    domain::request_key::UpstreamRequestKey,
     domain::session_peer::SessionPeer,
     namespace_registry::{
         announcement::{AnnouncementKind, Delivery},
@@ -40,9 +41,11 @@ fn registry_with_session(
         verified_token: VerifiedToken::full_access(),
     });
     let registry = Arc::new(NamespaceRegistry::default());
-    registry
-        .state()
-        .publish(PUBLISHER, SessionPeer::Client, 0, &ns(NAMESPACE));
+    registry.state().publish(
+        UpstreamRequestKey::new(PUBLISHER, 0),
+        SessionPeer::Client,
+        &ns(NAMESPACE),
+    );
     (registry, Arc::new(tokio::sync::Mutex::new(repository)))
 }
 
@@ -193,9 +196,11 @@ async fn a_namespace_no_subscription_covers_is_neither_sent_nor_recorded() {
     repository.add(new_session);
     let sessions = Arc::new(tokio::sync::Mutex::new(repository));
     let registry = Arc::new(NamespaceRegistry::default());
-    registry
-        .state()
-        .publish(PUBLISHER, SessionPeer::Client, 0, &ns(NAMESPACE));
+    registry.state().publish(
+        UpstreamRequestKey::new(PUBLISHER, 0),
+        SessionPeer::Client,
+        &ns(NAMESPACE),
+    );
 
     // Act
     registry.deliver(&sessions, published_to_client()).await;
@@ -286,9 +291,11 @@ fn registry_with_delayed_sends() -> (
     let delay = Arc::new(tokio::sync::Semaphore::new(0));
     let (session, recorded) = recorded_session_delaying_publish_namespace(delay.clone());
     let (registry, sessions) = registry_with_session(SessionPeer::Client, session);
-    registry
-        .state()
-        .publish(PUBLISHER, SessionPeer::Client, 1, &ns("room/bob"));
+    registry.state().publish(
+        UpstreamRequestKey::new(PUBLISHER, 1),
+        SessionPeer::Client,
+        &ns("room/bob"),
+    );
     (registry, sessions, recorded, delay)
 }
 
@@ -315,9 +322,11 @@ async fn an_announcement_withdrawn_and_announced_again_while_waiting_ends_announ
             }),
         )
         .await;
-    registry
-        .state()
-        .publish(PUBLISHER, SessionPeer::Client, 2, &ns(NAMESPACE));
+    registry.state().publish(
+        UpstreamRequestKey::new(PUBLISHER, 2),
+        SessionPeer::Client,
+        &ns(NAMESPACE),
+    );
     registry.enqueue(&sessions, published_to_client()).await;
     delay.add_permits(tokio::sync::Semaphore::MAX_PERMITS);
     registry.flush_announcements().await;
@@ -352,9 +361,11 @@ async fn a_namespace_published_anew_after_a_cancel_is_announced_again() {
         }
     });
     let_tasks_run().await;
-    registry
-        .state()
-        .publish(PUBLISHER, SessionPeer::Client, 2, &ns(NAMESPACE));
+    registry.state().publish(
+        UpstreamRequestKey::new(PUBLISHER, 2),
+        SessionPeer::Client,
+        &ns(NAMESPACE),
+    );
     registry.enqueue(&sessions, published_to_client()).await;
     delay.add_permits(tokio::sync::Semaphore::MAX_PERMITS - 1);
     cancel.await.unwrap();
@@ -386,9 +397,11 @@ async fn a_cancel_does_not_decline_an_announcement_sent_after_it_arrived() {
         .enqueue(&sessions, of_bob(published_to_client()))
         .await;
     let_tasks_run().await;
-    registry
-        .state()
-        .publish(PUBLISHER, SessionPeer::Client, 2, &ns(NAMESPACE));
+    registry.state().publish(
+        UpstreamRequestKey::new(PUBLISHER, 2),
+        SessionPeer::Client,
+        &ns(NAMESPACE),
+    );
     registry.enqueue(&sessions, published_to_client()).await;
 
     // Act: the cancel of the first announcement crossed its withdrawal

@@ -13,7 +13,10 @@ use crate::modules::{
         },
         upstream_publisher_resolver::{ResolvedPublisher, UpstreamPublisher},
     },
-    domain::{publisher_match::PublisherMatch, session_id::SessionId, session_peer::SessionPeer},
+    domain::{
+        publisher_match::PublisherMatch, request_key::UpstreamRequestKey, session_id::SessionId,
+        session_peer::SessionPeer,
+    },
     namespace_registry::announcement::AnnouncementKind,
     session::handler::publish_namespace::PublishNamespaceHandler,
 };
@@ -37,11 +40,11 @@ impl PublishNamespace {
 
         let peer = super::session_peer(session_id, &ctx.forwarder).await;
         let is_origin = peer == SessionPeer::Client;
-        if !ctx
-            .namespaces
-            .state()
-            .publish(session_id, peer, handler.request_id(), track_namespace)
-        {
+        if !ctx.namespaces.state().publish(
+            UpstreamRequestKey::new(session_id, handler.request_id()),
+            peer,
+            track_namespace,
+        ) {
             tracing::debug!(session_id = session_id.as_u64(), request_id = handler.request_id(), %track_namespace, "namespace of a replaced namespace subscription ignored");
             return;
         }

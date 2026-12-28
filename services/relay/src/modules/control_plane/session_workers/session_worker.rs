@@ -42,7 +42,11 @@ use crate::modules::{
         },
     },
     data_plane::ingress::ingest_task::UpstreamEnd,
-    domain::{session_id::SessionId, track_key::TrackKey},
+    domain::{
+        request_key::{DownstreamRequestKey, UpstreamRequestKey},
+        session_id::SessionId,
+        track_key::TrackKey,
+    },
     session::{
         Session,
         handler::{
@@ -178,7 +182,10 @@ impl SessionWorker {
             HeldRequest::Update(handler, update) => {
                 let verdict = span.in_scope(|| {
                     SubscribeUpdate.answer(
-                        self.session_id,
+                        DownstreamRequestKey::new(
+                            self.session_id,
+                            handler.subscription_request_id(),
+                        ),
                         &self.ctx.directory,
                         &self.ctx.cache_store,
                         handler.as_ref(),
@@ -189,8 +196,10 @@ impl SessionWorker {
                     Unsubscribe {}
                         .handle(
                             &self.ctx,
-                            self.session_id,
-                            handler.subscription_request_id(),
+                            DownstreamRequestKey::new(
+                                self.session_id,
+                                handler.subscription_request_id(),
+                            ),
                             Some(end),
                         )
                         .instrument(span)
@@ -255,7 +264,7 @@ impl SessionWorker {
             || (self
                 .ctx
                 .directory
-                .joinable_subscription(self.session_id, request_id)
+                .joinable_subscription(DownstreamRequestKey::new(self.session_id, request_id))
                 .is_none()
                 && self
                     .ctx
@@ -280,7 +289,11 @@ impl SessionWorker {
             SubscriptionRequest::Unsubscribe { request_id, span } => {
                 let update = self.pending_subscribes.take_update(request_id);
                 Unsubscribe {}
-                    .handle(&self.ctx, self.session_id, request_id, None)
+                    .handle(
+                        &self.ctx,
+                        DownstreamRequestKey::new(self.session_id, request_id),
+                        None,
+                    )
                     .instrument(span)
                     .await;
                 if let Some(update) = update {
@@ -334,7 +347,11 @@ impl SessionWorker {
                 );
                 link_span(&event_span, &self.session_span);
                 Unsubscribe {}
-                    .handle(&self.ctx, session_id, request_id, None)
+                    .handle(
+                        &self.ctx,
+                        DownstreamRequestKey::new(session_id, request_id),
+                        None,
+                    )
                     .instrument(event_span)
                     .await;
             }
@@ -353,7 +370,11 @@ impl SessionWorker {
                 );
                 link_span(&event_span, &self.session_span);
                 UpstreamPublishDone
-                    .finish(&self.ctx, session_id, request_id, reason)
+                    .finish(
+                        &self.ctx,
+                        UpstreamRequestKey::new(session_id, request_id),
+                        reason,
+                    )
                     .instrument(event_span)
                     .await;
             }
@@ -516,8 +537,7 @@ impl SessionWorker {
                 UpstreamPublishDone
                     .handle(
                         ctx,
-                        session_id,
-                        request_id,
+                        UpstreamRequestKey::new(session_id, request_id),
                         UpstreamEnd {
                             reason,
                             stream_count,
@@ -604,9 +624,10 @@ impl SessionWorker {
         let session_id = self.session_id;
         let ctx = &self.ctx;
         let requester = session_peer(session_id, &ctx.forwarder).await;
+        let key = DownstreamRequestKey::new(session_id, handler.subscription_request_id());
         let verdict = event_span.in_scope(|| {
             SubscribeUpdate.handle(
-                session_id,
+                key,
                 requester,
                 &ctx.directory,
                 &ctx.cache_store,
@@ -629,12 +650,7 @@ impl SessionWorker {
             }
             UpdateVerdict::EndSubscription(end) => {
                 Unsubscribe {}
-                    .handle(
-                        ctx,
-                        session_id,
-                        handler.subscription_request_id(),
-                        Some(end),
-                    )
+                    .handle(ctx, key, Some(end))
                     .instrument(event_span)
                     .await;
             }
@@ -647,11 +663,17 @@ impl SessionWorker {
     }
 
     async fn request_new_group(&self, handler: &dyn SubscribeUpdateHandler, span: Span) {
-        let requested = handler.new_group_request().zip(
-            self.ctx
-                .directory
-                .get_downstream_subscription(self.session_id, handler.subscription_request_id()),
-        );
+        let requested =
+            handler
+                .new_group_request()
+                .zip(
+                    self.ctx
+                        .directory
+                        .get_downstream_subscription(DownstreamRequestKey::new(
+                            self.session_id,
+                            handler.subscription_request_id(),
+                        )),
+                );
         if let Some((new_group_request, subscription)) = requested {
             NewGroupRequest
                 .handle(
@@ -747,6 +769,7 @@ mod tests {
         auth::test_support::{
             RunningRelay, app_token, connect_client, spawn_relay_and_connect_client,
         },
+        domain::request_key::DownstreamRequestKey,
         test_support::{
             relay_clients::{
                 NAMESPACE, TRACK, TrackPublisher, next_event, publish_namespace,
@@ -1150,7 +1173,10 @@ mod tests {
         assert!(
             held.workers
                 .local_pub_sub_directory
-                .get_downstream_subscription(SessionId::new(2), held.downstream_request_id)
+                .get_downstream_subscription(DownstreamRequestKey::new(
+                    SessionId::new(2),
+                    held.downstream_request_id
+                ))
                 .is_none(),
             "the downstream subscription remained after UNSUBSCRIBE"
         );

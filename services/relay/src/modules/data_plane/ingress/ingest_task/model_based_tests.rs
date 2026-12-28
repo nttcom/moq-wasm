@@ -25,7 +25,10 @@ use crate::modules::{
     },
     data_plane::cache::unfinished_bytes::UnfinishedBytes,
     directory::track::{Producer, ProducerState, SubscriptionInitiator},
-    domain::{delivery_stats::UNKNOWN_STREAM_COUNT, session_peer::SessionPeer},
+    domain::{
+        delivery_stats::UNKNOWN_STREAM_COUNT, request_key::UpstreamRequestKey,
+        session_peer::SessionPeer,
+    },
     session::data_receiver::{
         receiver::{DataReceiver, UpstreamData},
         stream_receiver::StreamReceiver,
@@ -328,8 +331,7 @@ impl Driver {
             },
         };
         if let Err(end) = self.ctx.directory.drain_upstream_subscription(
-            PUBLISHER_SESSION,
-            UPSTREAM_REQUEST_ID,
+            UpstreamRequestKey::new(PUBLISHER_SESSION, UPSTREAM_REQUEST_ID),
             end,
         ) {
             self.direct = Some(end);
@@ -395,7 +397,11 @@ impl Driver {
             return;
         }
         UpstreamPublishDone
-            .finish(&self.ctx, PUBLISHER_SESSION, request_id, reason)
+            .finish(
+                &self.ctx,
+                UpstreamRequestKey::new(PUBLISHER_SESSION, request_id),
+                reason,
+            )
             .await;
         self.cleaned = Some(Cleanup::Handled);
     }

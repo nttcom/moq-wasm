@@ -5,7 +5,7 @@ use tokio::sync::watch;
 
 use crate::modules::{
     directory::track::DownstreamSubscription,
-    domain::{delivery_control::DeliveryControl, session_id::SessionId},
+    domain::{delivery_control::DeliveryControl, request_key::DownstreamRequestKey},
 };
 
 /// A subscription a Joining FETCH may join: live, or ended and kept until its
@@ -44,15 +44,15 @@ impl EndingSubscription {
 /// Removes the join state an ended subscription keeps for Joining FETCH. The
 /// egress runner drops it after sending PUBLISH_DONE.
 pub(crate) struct EndingSubscriptionGuard {
-    map: Arc<DashMap<(SessionId, u64), Arc<EndingSubscription>>>,
-    key: (SessionId, u64),
+    map: Arc<DashMap<DownstreamRequestKey, Arc<EndingSubscription>>>,
+    key: DownstreamRequestKey,
     ending: Arc<EndingSubscription>,
 }
 
 impl EndingSubscriptionGuard {
     pub(crate) fn new(
-        map: Arc<DashMap<(SessionId, u64), Arc<EndingSubscription>>>,
-        key: (SessionId, u64),
+        map: Arc<DashMap<DownstreamRequestKey, Arc<EndingSubscription>>>,
+        key: DownstreamRequestKey,
         ending: Arc<EndingSubscription>,
     ) -> Self {
         Self { map, key, ending }

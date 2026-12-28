@@ -8,7 +8,7 @@ use crate::modules::{
     directory::{InMemoryLocalPubSubDirectory, ResumeDemand},
     domain::{
         delivery_control::ResumingDelivery, publish_done_reason::PublishDoneReason,
-        session_id::SessionId, session_peer::SessionPeer,
+        request_key::DownstreamRequestKey, session_id::SessionId, session_peer::SessionPeer,
     },
     session::handler::subscribe_update::SubscribeUpdateHandler,
 };
@@ -42,19 +42,19 @@ impl SubscribeUpdate {
     /// answer to hold back.
     pub(crate) fn handle(
         &self,
-        session_id: SessionId,
+        key: DownstreamRequestKey,
         requester: SessionPeer,
         table: &Arc<InMemoryLocalPubSubDirectory>,
         cache_store: &TrackCacheStore,
         handler: &dyn SubscribeUpdateHandler,
     ) -> UpdateVerdict {
-        let subscription_request_id = handler.subscription_request_id();
+        let subscription_request_id = key.request_id;
         let (Some(subscription), Some(current)) = (
-            table.get_downstream_subscription(session_id, subscription_request_id),
-            table.downstream_delivery_control(session_id, subscription_request_id),
+            table.get_downstream_subscription(key),
+            table.downstream_delivery_control(key),
         ) else {
             tracing::warn!(
-                session_id = session_id.as_u64(),
+                session_id = key.session_id.as_u64(),
                 subscription_request_id,
                 "SUBSCRIBE_UPDATE for no active downstream subscription"
             );
@@ -68,11 +68,11 @@ impl SubscribeUpdate {
             .flatten();
         let Some((demand, waits)) = resume else {
             let taken_at = TakenAt::now(cache_store, track_key);
-            return self.apply(session_id, table, cache_store, handler, &taken_at);
+            return self.apply(key, table, cache_store, handler, &taken_at);
         };
         // Marked before the take: what arrives after it may be past the
         // Largest Object told, so no send task may leave with it.
-        let resuming = table.mark_resuming_delivery(session_id, subscription_request_id);
+        let resuming = table.mark_resuming_delivery(key);
         UpdateVerdict::AwaitResume(
             ResumingUpdate {
                 taken_at: TakenAt::now(cache_store, track_key),
@@ -87,13 +87,13 @@ impl SubscribeUpdate {
     /// for long enough, or left.
     pub(crate) fn answer(
         &self,
-        session_id: SessionId,
+        key: DownstreamRequestKey,
         table: &InMemoryLocalPubSubDirectory,
         cache_store: &TrackCacheStore,
         handler: &dyn SubscribeUpdateHandler,
         update: ResumingUpdate,
     ) -> UpdateVerdict {
-        let verdict = self.apply(session_id, table, cache_store, handler, &update.taken_at);
+        let verdict = self.apply(key, table, cache_store, handler, &update.taken_at);
         // Only now does the subscription itself keep the publisher asked.
         drop(update.demand);
         verdict
@@ -116,18 +116,16 @@ impl SubscribeUpdate {
     /// too late, and draft-18 §10.9.1 then requires UPDATE_FAILED.
     fn apply(
         &self,
-        session_id: SessionId,
+        key: DownstreamRequestKey,
         table: &InMemoryLocalPubSubDirectory,
         cache_store: &TrackCacheStore,
         handler: &dyn SubscribeUpdateHandler,
         taken_at: &TakenAt,
     ) -> UpdateVerdict {
-        let subscription_request_id = handler.subscription_request_id();
+        let subscription_request_id = key.request_id;
         // The subscription may have ended during the wait, its egress still
         // waiting to send what it holds.
-        let Some((subscription, current)) =
-            table.updatable_subscription(session_id, subscription_request_id)
-        else {
+        let Some((subscription, current)) = table.updatable_subscription(key) else {
             handler.ok(None);
             return UpdateVerdict::Done;
         };
@@ -140,7 +138,7 @@ impl SubscribeUpdate {
         );
         if current.widens_to(&requested) && !handler.may_widen() {
             tracing::warn!(
-                session_id = session_id.as_u64(),
+                session_id = key.session_id.as_u64(),
                 subscription_request_id,
                 current_delivery_control = ?current,
                 requested_delivery_control = ?requested,
@@ -149,16 +147,11 @@ impl SubscribeUpdate {
             return UpdateVerdict::CloseSession("the update widens the subscription");
         }
         let UpdateAnswer::Accepted { largest_told } = handler.ok(largest) else {
-            return too_late(session_id, subscription_request_id);
+            return too_late(key.session_id, subscription_request_id);
         };
-        if table.update_downstream_delivery(
-            session_id,
-            subscription_request_id,
-            requested,
-            largest_told.then_some(largest),
-        ) {
+        if table.update_downstream_delivery(key, requested, largest_told.then_some(largest)) {
             tracing::info!(
-                session_id = session_id.as_u64(),
+                session_id = key.session_id.as_u64(),
                 subscription_request_id,
                 requested_delivery_control = ?requested,
                 "downstream subscription updated"
@@ -182,11 +175,12 @@ mod tests {
     use moqt::{object::Location, subscribe::FilterType};
 
     use super::*;
+    use crate::modules::domain::session_id::SessionId;
     use crate::modules::{
         directory::track::{ProducerState, SubscriptionInitiator},
         domain::{
-            delivery_control::DeliveryControl, runner_signals::DownstreamRunnerSignals,
-            session_peer::SessionPeer,
+            delivery_control::DeliveryControl, request_key::DownstreamRequestKey,
+            runner_signals::DownstreamRunnerSignals, session_peer::SessionPeer,
         },
         test_support::{
             directory_fixtures::{
@@ -252,7 +246,7 @@ mod tests {
         handler: &MockSubscribeUpdateHandler,
     ) -> Option<PublishDoneReason> {
         let verdict = SubscribeUpdate.handle(
-            session_id,
+            DownstreamRequestKey::new(session_id, handler.subscription_request_id()),
             SessionPeer::Client,
             &updated.table,
             &updated.cache_store,
@@ -269,7 +263,10 @@ mod tests {
     fn joining_location(updated: &Updated) -> Option<Location> {
         updated
             .table
-            .get_downstream_subscription(SUBSCRIBER_SESSION, SUBSCRIPTION)
+            .get_downstream_subscription(DownstreamRequestKey::new(
+                SUBSCRIBER_SESSION,
+                SUBSCRIPTION,
+            ))
             .unwrap()
             .joining_location
     }
@@ -306,7 +303,7 @@ mod tests {
 
         // Act
         let verdict = SubscribeUpdate.handle(
-            SUBSCRIBER_SESSION,
+            DownstreamRequestKey::new(SUBSCRIBER_SESSION, SUBSCRIPTION),
             SessionPeer::Client,
             &table,
             &TrackCacheStore::new(),
@@ -316,7 +313,10 @@ mod tests {
         // Assert
         assert!(matches!(verdict, UpdateVerdict::Done));
         let subscription = table
-            .get_downstream_subscription(SUBSCRIBER_SESSION, SUBSCRIPTION)
+            .get_downstream_subscription(DownstreamRequestKey::new(
+                SUBSCRIBER_SESSION,
+                SUBSCRIPTION,
+            ))
             .unwrap();
         assert_eq!(subscription.joining_location, Some(location(1, 0)));
     }
