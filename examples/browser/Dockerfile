@@ -1,5 +1,5 @@
 # The browser examples built as deploy.yml builds them for GitHub Pages, under /moq-wasm/.
-FROM node:22.23.5-trixie-slim@sha256:f0960f8dc047f358e3fb428f36ccba21732194fa5f0cac849f401e63e62fb9e6 AS node
+FROM node:22.24.0-trixie-slim@sha256:45721e27b64d8e502e2f73c1662ecc4ec1e21da6c750402cbff7b508b4e42298 AS node
 
 FROM rust:1.100.0-slim-trixie@sha256:6f14b2b4b278ec0d50aa1d69541c304ce0f95e0f6268487aa9924af1c2e9aebe AS wasm
 ARG TARGETARCH
@@ -21,7 +21,7 @@ COPY . .
 RUN wasm-pack build sdk/js --target web --out-name moqt --out-dir=pkg \
     && node examples/browser/scripts/third-party-notices.mjs /tmp/THIRD_PARTY_NOTICES.md
 
-FROM node:22.23.5-trixie-slim@sha256:f0960f8dc047f358e3fb428f36ccba21732194fa5f0cac849f401e63e62fb9e6 AS web
+FROM node:22.24.0-trixie-slim@sha256:45721e27b64d8e502e2f73c1662ecc4ec1e21da6c750402cbff7b508b4e42298 AS web
 WORKDIR /workspace
 COPY . .
 RUN npm ci
