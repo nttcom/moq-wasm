@@ -720,7 +720,7 @@ impl Subscribe {
         let track_namespace = handler.track_namespace();
         let track_name = handler.track_name();
         tracing::warn!(
-            session_id,
+            session_id = session_id.as_u64(),
             request_id = handler.subscribe_id(),
             track_namespace = %track_namespace,
             track_name = %track_name,
@@ -870,7 +870,7 @@ mod tests {
         bursts_on_subscribe: bool,
         subscribe_count: usize,
     ) -> Vec<Option<moqt::object::Location>> {
-        const SUBSCRIBER_SESSION: SessionId = 2;
+        const SUBSCRIBER_SESSION: SessionId = SessionId::new(2);
 
         let table = Arc::new(InMemoryLocalPubSubDirectory::new());
         let namespaces = namespaces_published_by([PUBLISHER_SESSION], &track_key.track_namespace);
@@ -908,8 +908,8 @@ mod tests {
         largest_locations
     }
 
-    const DEAD_PUBLISHER_SESSION: SessionId = 1;
-    const NEW_PUBLISHER_SESSION: SessionId = 3;
+    const DEAD_PUBLISHER_SESSION: SessionId = SessionId::new(1);
+    const NEW_PUBLISHER_SESSION: SessionId = SessionId::new(3);
 
     async fn subscribe_to_publishers(
         publishers: Vec<(SessionId, Box<dyn crate::modules::session::Session>)>,
@@ -941,7 +941,7 @@ mod tests {
         Arc<InMemoryLocalPubSubDirectory>,
         Result<UpstreamTrackAccess, CreationFailure>,
     ) {
-        const SUBSCRIBER_SESSION: SessionId = 2;
+        const SUBSCRIBER_SESSION: SessionId = SessionId::new(2);
         let table = Arc::new(InMemoryLocalPubSubDirectory::new());
         let namespaces = namespaces_published_by(publisher_session_ids, &ns("ns"));
         let ctx = RelayContext {
@@ -1147,7 +1147,7 @@ mod tests {
         // Act
         let created = within(upstream_track_access(
             &ctx,
-            2,
+            SessionId::new(2),
             &TrackKey::new(ns("ns"), "track"),
         ))
         .await;
@@ -1361,11 +1361,11 @@ mod tests {
         cache_store: &Arc<TrackCacheStore>,
     ) -> Acceptance {
         let (repository, _subscriber, _mailbox_receiver) =
-            session_repository_with_upstream_session_and_mailbox(2);
+            session_repository_with_upstream_session_and_mailbox(SessionId::new(2));
         Subscribe
             .accept_downstream_subscription(
                 &relay_context(table, repository, cache_store),
-                2,
+                SessionId::new(2),
                 SessionPeer::Client,
                 entry,
                 upstream_track(SubscriptionInitiator::Subscriber),
@@ -1397,7 +1397,11 @@ mod tests {
             *handler.subscribe_errors.lock().unwrap(),
             vec![RequestErrorCode::MalformedTrack]
         );
-        assert!(table.get_downstream_subscription(2, 0).is_none());
+        assert!(
+            table
+                .get_downstream_subscription(SessionId::new(2), 0)
+                .is_none()
+        );
     }
 
     #[tokio::test]
@@ -1423,7 +1427,11 @@ mod tests {
             *handler.subscribe_errors.lock().unwrap(),
             vec![RequestErrorCode::InternalError]
         );
-        assert!(table.get_downstream_subscription(2, 0).is_none());
+        assert!(
+            table
+                .get_downstream_subscription(SessionId::new(2), 0)
+                .is_none()
+        );
     }
 
     #[tokio::test]
@@ -1447,7 +1455,7 @@ mod tests {
                 namespaces,
                 ..relay_context(&table, repository, &cache_store)
             },
-            2,
+            SessionId::new(2),
             Box::new(handler.clone()),
         )
         .await;
@@ -1470,7 +1478,7 @@ mod tests {
             vec![
                 (PUBLISHER_SESSION, publisher),
                 (
-                    2,
+                    SessionId::new(2),
                     Box::new(MockUpstreamSession::new(RecordedControlMessages::default())),
                 ),
             ],
@@ -1485,8 +1493,9 @@ mod tests {
             rendezvous_timeout: Some(std::time::Duration::from_secs(10)),
             ..MockSubscribeHandler::default()
         };
-        let SubscribeStep::Waiting(pending, _wait) =
-            Subscribe.begin(&ctx, 2, Box::new(handler.clone())).await
+        let SubscribeStep::Waiting(pending, _wait) = Subscribe
+            .begin(&ctx, SessionId::new(2), Box::new(handler.clone()))
+            .await
         else {
             panic!("the SUBSCRIBE should be held for a publisher");
         };
@@ -1494,7 +1503,7 @@ mod tests {
 
         // Act
         let step = Subscribe
-            .resume(&ctx, 2, pending, WaitEnd::PublisherAppeared)
+            .resume(&ctx, SessionId::new(2), pending, WaitEnd::PublisherAppeared)
             .await;
 
         // Assert: the hold ended, and the SUBSCRIBE waits for its upstream
@@ -1523,8 +1532,9 @@ mod tests {
             ..relay_context(&table, repository, &Arc::new(TrackCacheStore::new()))
         };
         let handler = MockSubscribeHandler::default();
-        let SubscribeStep::Waiting(pending, _wait) =
-            Subscribe.begin(&ctx, 2, Box::new(handler.clone())).await
+        let SubscribeStep::Waiting(pending, _wait) = Subscribe
+            .begin(&ctx, SessionId::new(2), Box::new(handler.clone()))
+            .await
         else {
             panic!("the SUBSCRIBE should wait for the track's creation");
         };
@@ -1587,14 +1597,14 @@ mod tests {
                 &relay_context(
                     &table,
                     session_repository_with_session(
-                        2,
+                        SessionId::new(2),
                         Box::new(MockUpstreamSession::new(RecordedControlMessages::default())),
                         VerifiedToken::full_access(),
                     )
                     .await,
                     &Arc::new(TrackCacheStore::new()),
                 ),
-                2,
+                SessionId::new(2),
                 SessionPeer::Client,
                 &table.track_entry(&track_key()).unwrap(),
                 table.track_state(&track_key()).unwrap(),
@@ -1635,7 +1645,7 @@ mod tests {
         );
         assert!(
             table
-                .get_downstream_subscription(2, handler.subscribe_id())
+                .get_downstream_subscription(SessionId::new(2), handler.subscribe_id())
                 .is_none()
         );
     }
@@ -1658,7 +1668,7 @@ mod tests {
                     Arc::new(tokio::sync::Mutex::new(detached_session_repository())),
                     &Arc::new(TrackCacheStore::new()),
                 ),
-                2,
+                SessionId::new(2),
                 SessionPeer::Client,
                 &table.track_entry(&track_key()).unwrap(),
                 upstream_track(SubscriptionInitiator::Subscriber),
@@ -1691,7 +1701,7 @@ mod tests {
 
         // Assert
         let delivery_control = table
-            .downstream_delivery_control(2, handler.subscribe_id())
+            .downstream_delivery_control(SessionId::new(2), handler.subscribe_id())
             .expect("the SUBSCRIBE registers its downstream subscription");
         assert!(!delivery_control.forward);
     }
@@ -1700,7 +1710,7 @@ mod tests {
     async fn a_subscribe_whose_upstream_ends_while_it_is_accepted_is_answered_on_a_new_upstream() {
         // Arrange: the upstream ends between the SUBSCRIBE finding it and registering on it,
         // as when the last other subscriber leaves; the publisher answers a new SUBSCRIBE
-        const SUBSCRIBER_SESSION: SessionId = 2;
+        const SUBSCRIBER_SESSION: SessionId = SessionId::new(2);
         let table = Arc::new(InMemoryLocalPubSubDirectory::new());
         let namespaces = namespaces_published_by([PUBLISHER_SESSION], &ns("ns"));
         table.register_upstream_subscription(
@@ -1845,7 +1855,7 @@ mod rendezvous_tests {
             spawn_relay_offering_with_rendezvous,
         },
         cascading::route_registry::NoopRelayRouteRegistry,
-        domain::{session_peer::SessionPeer, track_key::TrackKey},
+        domain::{session_id::SessionId, session_peer::SessionPeer, track_key::TrackKey},
         test_support::{
             relay_clients::{NAMESPACE, TRACK, TrackPublisher},
             running_session_workers::RunningSessionWorkers,
@@ -2108,7 +2118,7 @@ mod rendezvous_tests {
         workers: &RunningSessionWorkers,
         rendezvous_timeout: Duration,
     ) -> (ScriptedPeer, u64, u64) {
-        let peer = workers.connect(1).await;
+        let peer = workers.connect(SessionId::new(1)).await;
         let subscribe_id =
             peer.subscribe_awaiting(&TrackKey::new(ns(NAMESPACE), TRACK), rendezvous_timeout);
         let fetch_id = peer.joining_fetch(subscribe_id);
@@ -2172,9 +2182,9 @@ mod rendezvous_tests {
         // Arrange: the relay serves room/video through its upstream SUBSCRIBE,
         // and the publisher withdraws only its PUBLISH_NAMESPACE
         let workers = RunningSessionWorkers::start();
-        let publisher = workers.connect(1).await;
-        let first_subscriber = workers.connect(2).await;
-        let rendezvous_subscriber = workers.connect(3).await;
+        let publisher = workers.connect(SessionId::new(1)).await;
+        let first_subscriber = workers.connect(SessionId::new(2)).await;
+        let rendezvous_subscriber = workers.connect(SessionId::new(3)).await;
         let track_key = TrackKey::new(ns("room"), "video");
         publisher.publish_namespace("room");
         settle().await;
@@ -2207,7 +2217,7 @@ mod rendezvous_tests {
             .cache_store
             .get_or_create(&track_key)
             .mark_malformed();
-        let subscriber = workers.connect(1).await;
+        let subscriber = workers.connect(SessionId::new(1)).await;
 
         // Act
         let request_id = subscriber.subscribe_awaiting(&track_key, Duration::from_secs(5));
@@ -2228,9 +2238,9 @@ mod rendezvous_tests {
         // Arrange: PUBLISH_DONE counts a stream that never arrives, so the relay
         // still keeps the producer for a while
         let workers = RunningSessionWorkers::start();
-        let publisher = workers.connect(1).await;
-        let first = workers.connect(2).await;
-        let second = workers.connect(3).await;
+        let publisher = workers.connect(SessionId::new(1)).await;
+        let first = workers.connect(SessionId::new(2)).await;
+        let second = workers.connect(SessionId::new(3)).await;
         let track = TrackKey::new(ns("ns"), "track");
         publisher.publish_namespace("ns");
         settle().await;
@@ -2250,7 +2260,7 @@ mod rendezvous_tests {
         let waiting = second.subscribe_awaiting(&track, Duration::from_secs(30));
         settle().await;
         tokio::time::sleep(Duration::from_secs(7)).await;
-        let returned = workers.connect(4).await;
+        let returned = workers.connect(SessionId::new(4)).await;
         returned.publish(&track);
         settle().await;
 
@@ -2268,8 +2278,8 @@ mod rendezvous_tests {
         // Arrange: PUBLISH_DONE overtakes the producer's registration, and the
         // track keeps it until the first subscriber is registered
         let workers = RunningSessionWorkers::start();
-        let publisher = workers.connect(1).await;
-        let first = workers.connect(2).await;
+        let publisher = workers.connect(SessionId::new(1)).await;
+        let first = workers.connect(SessionId::new(2)).await;
         let track = TrackKey::new(ns("ns"), "track");
         publisher.publish_namespace("ns");
         settle().await;
@@ -2311,9 +2321,9 @@ mod rendezvous_tests {
     async fn a_producer_joining_the_track_ends_a_rendezvous_hold() {
         // Arrange: the track's creation is in flight and its namespace withdrawn
         let workers = RunningSessionWorkers::start();
-        let publisher = workers.connect(1).await;
-        let first_subscriber = workers.connect(2).await;
-        let rendezvous_subscriber = workers.connect(3).await;
+        let publisher = workers.connect(SessionId::new(1)).await;
+        let first_subscriber = workers.connect(SessionId::new(2)).await;
+        let rendezvous_subscriber = workers.connect(SessionId::new(3)).await;
         let track_key = TrackKey::new(ns("room"), "video");
         publisher.publish_namespace("room");
         settle().await;

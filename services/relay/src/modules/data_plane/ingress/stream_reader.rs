@@ -210,7 +210,7 @@ fn count_unfinished(
     let counted = object.add(len);
     if !counted {
         span.record("end_reason", "unfinished_bytes_limit");
-        tracing::warn!(publisher_session_id = object.publisher_session_id(), track_namespace = %track_key.track_namespace, track_name = %track_key.track_name, "too many bytes of unfinished objects; stopping the stream");
+        tracing::warn!(publisher_session_id = object.publisher_session_id().as_u64(), track_namespace = %track_key.track_namespace, track_name = %track_key.track_name, "too many bytes of unfinished objects; stopping the stream");
     }
     counted
 }

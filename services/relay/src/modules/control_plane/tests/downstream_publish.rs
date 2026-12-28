@@ -1,5 +1,5 @@
 use crate::modules::{
-    domain::track_key::TrackKey,
+    domain::{session_id::SessionId, track_key::TrackKey},
     test_support::{
         ns, running_session_workers::RunningSessionWorkers, scripted_session::Sent, settle,
     },
@@ -9,8 +9,8 @@ use crate::modules::{
 async fn no_publish_follows_the_prefix_update_that_moved_a_subscribe_tracks_off_the_track() {
     // Arrange: a SUBSCRIBE_TRACKS of room
     let workers = RunningSessionWorkers::start();
-    let subscriber = workers.connect(1).await;
-    let publisher = workers.connect(2).await;
+    let subscriber = workers.connect(SessionId::new(1)).await;
+    let publisher = workers.connect(SessionId::new(2)).await;
     subscriber.subscribe_namespace("room", moqt::namespace::NamespaceInterest::Tracks);
     settle().await;
 
@@ -39,8 +39,8 @@ async fn no_publish_follows_the_prefix_update_that_moved_a_subscribe_tracks_off_
 async fn a_subscribe_tracks_subscriber_is_not_sent_the_track_it_publishes_itself() {
     // Arrange: a SUBSCRIBE_TRACKS of the root
     let workers = RunningSessionWorkers::start();
-    let other_publisher = workers.connect(1).await;
-    let subscriber = workers.connect(3).await;
+    let other_publisher = workers.connect(SessionId::new(1)).await;
+    let subscriber = workers.connect(SessionId::new(3)).await;
     let track_key = TrackKey::new(ns("app/room"), "audio");
     subscriber.subscribe_namespace("app", moqt::namespace::NamespaceInterest::Tracks);
     settle().await;
@@ -69,8 +69,8 @@ async fn a_subscribe_tracks_subscriber_is_not_sent_the_track_it_publishes_itself
 async fn no_publish_follows_the_cancel_of_a_subscribe_tracks() {
     // Arrange: a SUBSCRIBE_TRACKS of room
     let workers = RunningSessionWorkers::start();
-    let subscriber = workers.connect(1).await;
-    let publisher = workers.connect(2).await;
+    let subscriber = workers.connect(SessionId::new(1)).await;
+    let publisher = workers.connect(SessionId::new(2)).await;
     subscriber.subscribe_namespace("room", moqt::namespace::NamespaceInterest::Tracks);
     settle().await;
 

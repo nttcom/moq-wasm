@@ -1,6 +1,7 @@
 //! Two relays that feed each other a track, after their publishers left
 //! without closing their last group.
 
+use crate::modules::domain::session_id::SessionId;
 use std::time::Duration;
 
 use moqt::{
@@ -41,18 +42,18 @@ struct MutualRelays {
 impl MutualRelays {
     async fn start() -> Self {
         let relay = RunningSessionWorkers::start();
-        let publisher = relay.connect(1).await;
+        let publisher = relay.connect(SessionId::new(1)).await;
         let publisher_track = publisher.feed_next_subscription();
         publisher.publish(&track_key());
         settle().await;
-        let giving = relay.connect_relay(2).await;
+        let giving = relay.connect_relay(SessionId::new(2)).await;
         let giving_track = giving.feed_next_subscription();
         let giving_request_id = giving.publish(&track_key());
         settle().await;
-        let taking = relay.connect_relay(3).await;
+        let taking = relay.connect_relay(SessionId::new(3)).await;
         let taken = taking.receive_objects();
         taking.subscribe(&track_key());
-        let viewer = relay.connect(4).await;
+        let viewer = relay.connect(SessionId::new(4)).await;
         let viewed = viewer.receive_objects();
         viewer.subscribe(&track_key());
         settle().await;

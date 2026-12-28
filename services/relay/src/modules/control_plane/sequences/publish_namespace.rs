@@ -42,7 +42,7 @@ impl PublishNamespace {
             .state()
             .publish(session_id, peer, handler.request_id(), track_namespace)
         {
-            tracing::debug!(session_id, request_id = handler.request_id(), %track_namespace, "namespace of a replaced namespace subscription ignored");
+            tracing::debug!(session_id = session_id.as_u64(), request_id = handler.request_id(), %track_namespace, "namespace of a replaced namespace subscription ignored");
             return;
         }
         ctx.directory.note_publisher_appeared(track_namespace, None);
@@ -248,7 +248,7 @@ mod tests {
         },
     };
 
-    const ANNOUNCING_PUBLISHER: SessionId = 3;
+    const ANNOUNCING_PUBLISHER: SessionId = SessionId::new(3);
 
     const ANNOUNCING_UPSTREAM_REQUEST_ID: u64 = 1;
 
@@ -282,7 +282,7 @@ mod tests {
         let table = Arc::new(table);
         register_downstream(
             &table,
-            2,
+            SessionId::new(2),
             100,
             SessionPeer::Client,
             downstream_subscription(track_key.clone(), None),

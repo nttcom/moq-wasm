@@ -76,7 +76,7 @@ impl UpstreamFetchTask {
                     failure,
                 }) => {
                     tracing::warn!(
-                        publisher_session_id,
+                        publisher_session_id = publisher_session_id.as_u64(),
                         track_namespace = %start.target.track_key.track_namespace,
                         track_name = %start.target.track_key.track_name,
                         "upstream FETCH refused the track as malformed; latching it"
@@ -215,7 +215,7 @@ mod tests {
         },
     };
 
-    const PUBLISHER: SessionId = 5;
+    const PUBLISHER: SessionId = SessionId::new(5);
 
     /// A relay whose only publisher of the namespace, `PUBLISHER`, answers an
     /// upstream FETCH with `answer`.
@@ -244,7 +244,7 @@ mod tests {
         running_fetch: RunningFetch,
     ) -> UpstreamFetchStart {
         UpstreamFetchStart {
-            session_id: 2,
+            session_id: SessionId::new(2),
             handler: Box::new(handler),
             target: FetchTarget {
                 track_key: TrackKey::new(ns("ns"), "track"),
@@ -275,8 +275,8 @@ mod tests {
     {
         // Arrange: the newest publisher refuses the FETCH as malformed; an
         // older one would answer it
-        const MALFORMED_PUBLISHER: SessionId = 5;
-        const ANSWERING_PUBLISHER: SessionId = 3;
+        const MALFORMED_PUBLISHER: SessionId = SessionId::new(5);
+        const ANSWERING_PUBLISHER: SessionId = SessionId::new(3);
         let namespaces = Arc::new(NamespaceRegistry::default());
         for publisher_session_id in [ANSWERING_PUBLISHER, MALFORMED_PUBLISHER] {
             namespaces
@@ -303,8 +303,12 @@ mod tests {
         let track_key = TrackKey::new(ns("ns"), "track");
         let cache_store = Arc::new(TrackCacheStore::new());
         let directory = Arc::new(InMemoryLocalPubSubDirectory::new());
-        let held_subscribe =
-            directory.register_rendezvous_waiter(9, 0, track_key.clone(), SessionPeer::Client);
+        let held_subscribe = directory.register_rendezvous_waiter(
+            SessionId::new(9),
+            0,
+            track_key.clone(),
+            SessionPeer::Client,
+        );
 
         let ctx = RelayContext {
             namespaces,

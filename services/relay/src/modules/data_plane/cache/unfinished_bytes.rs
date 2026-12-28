@@ -120,7 +120,7 @@ mod tests {
             steps in prop::collection::vec(step(), 0..200),
         ) {
             // Arrange
-            let session = UnfinishedBytes::with_limit(1, LIMIT);
+            let session = UnfinishedBytes::with_limit(SessionId::new(1), LIMIT);
             let mut objects: [Option<UnfinishedObject<'_>>; STREAMS] = Default::default();
             let mut model = [0u64; STREAMS];
 

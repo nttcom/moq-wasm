@@ -33,7 +33,7 @@ use crate::modules::{
 };
 
 /// The publisher a FETCH is sent to.
-const PUBLISHER: SessionId = 5;
+const PUBLISHER: SessionId = SessionId::new(5);
 
 /// A standalone FETCH of `[(0, 0), (1, 0))` when the cache holds `(0, 0)`,
 /// no publisher sends the track and the publishers answer `answer`.
@@ -80,7 +80,7 @@ async fn fetch_while(
     end: moqt::object::Location,
     meanwhile: impl FnOnce(),
 ) -> (Vec<moqt::object::Location>, Vec<RequestErrorCode>) {
-    const SUBSCRIBER: SessionId = 2;
+    const SUBSCRIBER: SessionId = SessionId::new(2);
     let namespaces = Arc::new(NamespaceRegistry::default());
     let mut sessions: Vec<(SessionId, Box<dyn crate::modules::session::Session>)> = vec![(
         SUBSCRIBER,

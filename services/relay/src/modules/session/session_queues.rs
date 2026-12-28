@@ -110,7 +110,10 @@ impl SessionQueues {
         }
         let sessions = sessions.lock().await;
         if sessions.is_client_session(session_id) {
-            tracing::warn!(session_id, "too many messages waiting; closing session");
+            tracing::warn!(
+                session_id = session_id.as_u64(),
+                "too many messages waiting; closing session"
+            );
             sessions.close(
                 session_id,
                 moqt::TerminationErrorCode::TooManyRequests,
@@ -213,8 +216,8 @@ mod tests {
         },
     };
 
-    const CLIENT: SessionId = 1;
-    const RELAY: SessionId = 2;
+    const CLIENT: SessionId = SessionId::new(1);
+    const RELAY: SessionId = SessionId::new(2);
 
     #[tokio::test]
     async fn waiting_for_the_queue_to_drain_adds_nothing_to_it() {

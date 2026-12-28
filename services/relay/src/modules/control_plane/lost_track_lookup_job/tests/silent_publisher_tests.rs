@@ -222,7 +222,7 @@ async fn a_viewer_of_a_lost_publisher_refused_late_is_served_by_the_relay_it_mov
 async fn viewers_arriving_while_a_publisher_is_silent_are_served_once_it_refuses() {
     // Arrange: relay A is asked and overdue, and the lookup finds nobody else
     let (ctx, relay) = relay_without_a_track().await;
-    let later_viewers: [SessionId; 2] = [7, 8];
+    let later_viewers: [SessionId; 2] = [SessionId::new(7), SessionId::new(8)];
     for session_id in later_viewers {
         let (session, _) = recorded_session_answering_subscribe(|| ContentExists::False);
         relay
@@ -253,7 +253,7 @@ async fn viewers_arriving_while_a_publisher_is_silent_are_served_once_it_refuses
 #[tokio::test(start_paused = true)]
 async fn a_new_group_request_no_upstream_subscribe_carried_is_not_outstanding() {
     // Arrange: the only publisher was asked without one and is overdue
-    const LATER_VIEWER: SessionId = 7;
+    const LATER_VIEWER: SessionId = SessionId::new(7);
     let (ctx, relay) = relay_without_a_track().await;
     let publisher = late_publisher(&ctx, &relay, Arc::default()).await;
     let (session, _) = recorded_session_answering_subscribe(|| ContentExists::False);
@@ -670,7 +670,7 @@ async fn a_subscribe_sent_before_the_loss_is_not_one_of_the_viewers_three() {
     assert_eq!(publisher.subscribed_track_names().len(), 4);
 }
 
-const LATER_VIEWER_SESSION: SessionId = 7;
+const LATER_VIEWER_SESSION: SessionId = SessionId::new(7);
 
 /// A watched track whose publisher was sent a NEW_GROUP_REQUEST at
 /// `largest_group`, and a viewer that has not subscribed yet.

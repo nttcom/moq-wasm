@@ -129,7 +129,7 @@ impl SessionRepository {
         };
         if self.session_added_sender.send(session_added).is_err() {
             tracing::error!(
-                session_id,
+                session_id = session_id.as_u64(),
                 "session worker channel closed; session is not handled"
             );
         }
@@ -264,13 +264,16 @@ impl SessionRepository {
     ) {
         match self.sessions.get(&session_id) {
             Some(entry) => entry.session.close(code, reason),
-            None => tracing::debug!(session_id, "session already gone; nothing to close"),
+            None => tracing::debug!(
+                session_id = session_id.as_u64(),
+                "session already gone; nothing to close"
+            ),
         }
     }
 
     pub(crate) fn close_with_protocol_violation(&self, session_id: SessionId, reason: &str) {
         tracing::error!(
-            session_id,
+            session_id = session_id.as_u64(),
             error = %reason,
             "protocol violation detected; closing session"
         );
@@ -290,6 +293,7 @@ mod tests {
 
     use crate::modules::{
         auth::verified_token::VerifiedToken,
+        domain::session_id::SessionId,
         test_support::mock_session::{
             RecordedControlMessages, session_repository_with_upstream_session,
             session_repository_with_upstream_session_token,
@@ -322,7 +326,8 @@ mod tests {
     async fn expired_client_token_closes_the_session() {
         // Arrange / Act
         let (_repository, recorded) =
-            session_repository_with_upstream_session_token(7, expired_token(false)).await;
+            session_repository_with_upstream_session_token(SessionId::new(7), expired_token(false))
+                .await;
 
         // Assert
         assert!(wait_for_close(&recorded).await);
@@ -339,7 +344,8 @@ mod tests {
     async fn expired_relay_token_does_not_close_the_session() {
         // Arrange / Act
         let (_repository, recorded) =
-            session_repository_with_upstream_session_token(7, expired_token(true)).await;
+            session_repository_with_upstream_session_token(SessionId::new(7), expired_token(true))
+                .await;
 
         // Assert
         assert!(!wait_for_close(&recorded).await);
@@ -355,14 +361,17 @@ mod tests {
     #[tokio::test]
     async fn replace_verified_token_restarts_the_expiry_task_at_the_new_exp() {
         // Arrange
-        let (repository, recorded) =
-            session_repository_with_upstream_session_token(7, token_expiring_in_an_hour()).await;
+        let (repository, recorded) = session_repository_with_upstream_session_token(
+            SessionId::new(7),
+            token_expiring_in_an_hour(),
+        )
+        .await;
 
         // Act
         repository
             .lock()
             .await
-            .replace_verified_token(7, expired_token(false));
+            .replace_verified_token(SessionId::new(7), expired_token(false));
 
         // Assert
         assert!(wait_for_close(&recorded).await);
@@ -375,8 +384,11 @@ mod tests {
     #[tokio::test]
     async fn replace_verified_token_is_visible_to_later_lookups() {
         // Arrange
-        let (repository, _recorded) =
-            session_repository_with_upstream_session_token(7, token_expiring_in_an_hour()).await;
+        let (repository, _recorded) = session_repository_with_upstream_session_token(
+            SessionId::new(7),
+            token_expiring_in_an_hour(),
+        )
+        .await;
         let replacement = VerifiedToken {
             app_id: "REPLACED".to_string(),
             ..token_expiring_in_an_hour()
@@ -386,12 +398,16 @@ mod tests {
         let returned = repository
             .lock()
             .await
-            .replace_verified_token(7, replacement.clone());
+            .replace_verified_token(SessionId::new(7), replacement.clone());
 
         // Assert
         assert_eq!(returned.as_deref(), Some(&replacement));
         assert_eq!(
-            repository.lock().await.verified_token(7).as_deref(),
+            repository
+                .lock()
+                .await
+                .verified_token(SessionId::new(7))
+                .as_deref(),
             Some(&replacement)
         );
     }
@@ -399,13 +415,14 @@ mod tests {
     #[tokio::test]
     async fn replace_verified_token_for_an_unknown_session_is_none() {
         // Arrange
-        let (repository, _recorded) = session_repository_with_upstream_session(7).await;
+        let (repository, _recorded) =
+            session_repository_with_upstream_session(SessionId::new(7)).await;
 
         // Act
         let returned = repository
             .lock()
             .await
-            .replace_verified_token(8, expired_token(false));
+            .replace_verified_token(SessionId::new(8), expired_token(false));
 
         // Assert
         assert!(returned.is_none());
@@ -414,12 +431,13 @@ mod tests {
     #[tokio::test]
     async fn verified_token_is_kept_until_the_session_is_removed() {
         // Arrange
-        let (repository, _recorded) = session_repository_with_upstream_session(7).await;
+        let (repository, _recorded) =
+            session_repository_with_upstream_session(SessionId::new(7)).await;
 
         // Act
-        let stored = repository.lock().await.verified_token(7);
-        repository.lock().await.remove(7);
-        let after_remove = repository.lock().await.verified_token(7);
+        let stored = repository.lock().await.verified_token(SessionId::new(7));
+        repository.lock().await.remove(SessionId::new(7));
+        let after_remove = repository.lock().await.verified_token(SessionId::new(7));
 
         // Assert
         assert_eq!(stored.as_deref(), Some(&VerifiedToken::full_access()));
@@ -429,12 +447,13 @@ mod tests {
     #[tokio::test]
     async fn close_with_protocol_violation_reaches_the_session() {
         // Arrange
-        let (repository, recorded) = session_repository_with_upstream_session(7).await;
+        let (repository, recorded) =
+            session_repository_with_upstream_session(SessionId::new(7)).await;
         // Act
         repository
             .lock()
             .await
-            .close_with_protocol_violation(7, "invalid object status 0x2");
+            .close_with_protocol_violation(SessionId::new(7), "invalid object status 0x2");
         // Assert
         assert_eq!(
             recorded.closes(),
@@ -448,12 +467,13 @@ mod tests {
     #[tokio::test]
     async fn close_with_protocol_violation_ignores_a_departed_session() {
         // Arrange
-        let (repository, recorded) = session_repository_with_upstream_session(7).await;
+        let (repository, recorded) =
+            session_repository_with_upstream_session(SessionId::new(7)).await;
         // Act
         repository
             .lock()
             .await
-            .close_with_protocol_violation(8, "late");
+            .close_with_protocol_violation(SessionId::new(8), "late");
         // Assert
         assert!(recorded.closes().is_empty());
     }

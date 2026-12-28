@@ -74,7 +74,10 @@ mod tests {
     use super::*;
     use crate::modules::{
         directory::track::{ProducerState, SubscriptionInitiator},
-        domain::track_key::{TrackKey, TrackName, TrackNamespace},
+        domain::{
+            session_id::SessionId,
+            track_key::{TrackKey, TrackName, TrackNamespace},
+        },
         test_support::{
             directory_fixtures::{
                 active_upstream, producer_caching, producer_with, table_with_upstream,
@@ -192,7 +195,7 @@ mod tests {
         let cache = cache_store.get_or_create(&track_key);
         table.register_upstream_subscription(
             track_key.clone(),
-            1,
+            SessionId::new(1),
             producer_caching(
                 ProducerState {
                     subscription: upstream_subscription_with(1, |subscription| {
@@ -252,7 +255,7 @@ mod tests {
         let table = InMemoryLocalPubSubDirectory::new();
         table.register_upstream_subscription(
             TrackKey::new(ns("ns"), "track"),
-            1,
+            SessionId::new(1),
             producer_with(upstream_carrying(unknown_track_properties(1))),
         );
         let handler = MockTrackStatusHandler::default();

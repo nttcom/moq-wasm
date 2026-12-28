@@ -1,6 +1,7 @@
 //! The Largest Object of a track whose cached objects expired, and of a track
 //! whose publishers left (draft-18 §10.2.11).
 
+use crate::modules::domain::session_id::SessionId;
 use std::{sync::Arc, time::Duration};
 
 use moqt::object::ContentExists;
@@ -91,7 +92,7 @@ fn a_track_without_a_publisher_may_start_over_at_lower_locations() {
 #[tokio::test]
 async fn a_fetch_of_expired_objects_past_the_reported_largest_goes_upstream() {
     // Arrange
-    const SUBSCRIBER: u64 = 2;
+    const SUBSCRIBER: SessionId = SessionId::new(2);
     let (table, cache_store) = expired_live_track();
     let (publisher, recorded) = recorded_session_answering_fetch(FetchAnswer::FetchOk);
     let repository = session_repository_with_sessions(

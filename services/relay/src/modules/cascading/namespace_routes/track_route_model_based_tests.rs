@@ -42,7 +42,7 @@ use crate::modules::{
 
 /// The subscriber session whose UNSUBSCRIBE releases every PUBLISH; the
 /// clients take the session IDs after it.
-const RELEASER_SESSION: SessionId = 1;
+const RELEASER_SESSION: SessionId = SessionId::new(1);
 /// Each step ends the subscriptions it adds, so the next one reuses the ID.
 const ADDED_REQUEST_ID: u64 = 1;
 
@@ -185,7 +185,7 @@ struct Driver {
     ctx: RelayContext,
     route_registry: Arc<InMemoryRouteRegistry>,
     session_added_receiver: mpsc::UnboundedReceiver<SessionAdded>,
-    next_session_id: SessionId,
+    next_session_id: u64,
     clients: BTreeMap<String, Client>,
     /// Every session a client had, by its ID.
     session_clients: HashMap<SessionId, String>,
@@ -212,7 +212,7 @@ impl Driver {
             ctx,
             route_registry,
             session_added_receiver,
-            next_session_id: RELEASER_SESSION + 1,
+            next_session_id: RELEASER_SESSION.as_u64() + 1,
             clients: BTreeMap::new(),
             session_clients: HashMap::new(),
             releaser: None,
@@ -225,7 +225,7 @@ impl Driver {
     }
 
     async fn connect(&mut self, name: &str) -> Client {
-        let session_id = self.next_session_id;
+        let session_id = SessionId::new(self.next_session_id);
         self.next_session_id += 1;
         self.session_clients.insert(session_id, name.to_owned());
         let (new_session, scripted) = ScriptedPeer::new_session(session_id);

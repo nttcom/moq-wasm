@@ -87,7 +87,7 @@ async fn run(ops: Vec<Op>) -> Result<(), TestCaseError> {
     // What the publisher was last told: its PUBLISH_OK first.
     let mut last_sent = observe(&table).told;
     let mut demands: Vec<ResumeDemand> = Vec::new();
-    let mut subscribers: Vec<u64> = Vec::new();
+    let mut subscribers: Vec<SessionId> = Vec::new();
     let mut updates = Vec::new();
     let mut next_subscriber = 100;
 
@@ -119,13 +119,13 @@ async fn run(ops: Vec<Op>) -> Result<(), TestCaseError> {
             Op::Subscribe { forward } => {
                 register_downstream(
                     &table,
-                    next_subscriber,
+                    SessionId::new(next_subscriber),
                     0,
                     SessionPeer::Client,
                     downstream_subscription(track_key(), None),
                     delivery_control(forward),
                 );
-                subscribers.push(next_subscriber);
+                subscribers.push(SessionId::new(next_subscriber));
                 next_subscriber += 1;
             }
             Op::Unsubscribe(index) => {

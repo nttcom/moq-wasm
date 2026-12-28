@@ -357,7 +357,7 @@ impl SubscribeNameSpace {
             Err(err) => {
                 tracing::warn!(
                     error = ?err,
-                    session_id = session_id,
+                    session_id = session_id.as_u64(),
                     track_namespace_prefix = %offer.prefix,
                     "failed to find remote namespace routes"
                 );
@@ -424,7 +424,7 @@ async fn subscribe_at_publisher_relays(
             tracing::warn!(
                 %error,
                 peer_relay_id = %relay.relay_id,
-                session_id = session_id,
+                session_id = session_id.as_u64(),
                 %track_namespace,
                 "failed to subscribe the namespace at its publisher relay"
             );
@@ -469,7 +469,7 @@ async fn end_replaced_subscriptions(
                 .relay_subscriptions
                 .supersede(session_id, ended),
             Err(error) => {
-                tracing::debug!(%error, session_id, %track_namespace_prefix, "failed to unsubscribe the replaced namespace subscription")
+                tracing::debug!(%error, session_id = session_id.as_u64(), %track_namespace_prefix, "failed to unsubscribe the replaced namespace subscription")
             }
         }
     }
@@ -733,7 +733,7 @@ mod tests {
     #[tokio::test]
     async fn a_namespace_withdrawn_while_existing_ones_are_announced_stays_withdrawn() {
         // Arrange: `ns/alice` and `ns/bob` are published; each PUBLISH_NAMESPACE is held
-        const BOB_SESSION: SessionId = 41;
+        const BOB_SESSION: SessionId = SessionId::new(41);
         let table = Arc::new(InMemoryLocalPubSubDirectory::new());
         let gate = Arc::new(tokio::sync::Semaphore::new(0));
         let (session, subscriber) = recorded_session_holding_publish_namespace(gate.clone());
@@ -806,7 +806,7 @@ mod tests {
         assert_eq!(announced, withdrawals);
     }
 
-    const PUBLISHER_RELAY_SESSION: SessionId = 40;
+    const PUBLISHER_RELAY_SESSION: SessionId = SessionId::new(40);
 
     async fn dial_publisher_relay(
         ctx: &DownstreamPublishContext,
@@ -1546,7 +1546,7 @@ mod tests {
     #[tokio::test]
     async fn a_namespace_prefix_update_keeps_the_route_of_a_prefix_another_client_subscribes_to() {
         // Arrange
-        const OTHER_SUBSCRIBER_SESSION: SessionId = 9;
+        const OTHER_SUBSCRIBER_SESSION: SessionId = SessionId::new(9);
         let ctx = context_with_published_track(SentMessages::default()).await;
         assert!(ctx.namespaces.state().subscribe(
             OTHER_SUBSCRIBER_SESSION,

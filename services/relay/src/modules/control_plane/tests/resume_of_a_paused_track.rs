@@ -1,6 +1,7 @@
 //! How long a SUBSCRIBE of a track whose on-demand publisher is paused waits
 //! for the publisher's REQUEST_OK (draft-18 §10.2.11).
 
+use crate::modules::domain::session_id::SessionId;
 use std::{
     sync::{Arc, Mutex},
     time::Duration,
@@ -42,7 +43,7 @@ const MOMENT: Duration = Duration::from_millis(1);
 /// An on-demand publisher that leaves its updates unanswered.
 pub(super) async fn paused_publisher(
     relay: &RunningSessionWorkers,
-    session_id: u64,
+    session_id: SessionId,
 ) -> ScriptedPeer {
     paused_publisher_with_request_id(relay, session_id).await.0
 }
@@ -50,7 +51,7 @@ pub(super) async fn paused_publisher(
 /// `paused_publisher`, and the request ID of its PUBLISH.
 async fn paused_publisher_with_request_id(
     relay: &RunningSessionWorkers,
-    session_id: u64,
+    session_id: SessionId,
 ) -> (ScriptedPeer, u64) {
     let publisher = relay.connect(session_id).await;
     publisher.hold_update_answers();
@@ -67,8 +68,8 @@ fn is_accepted(viewer: &ScriptedPeer, request_id: u64) -> bool {
 async fn a_subscribe_waits_one_second_at_most_for_a_resuming_publisher() {
     // Arrange
     let relay = RunningSessionWorkers::start();
-    let publisher = paused_publisher(&relay, 1).await;
-    let viewer = relay.connect(2).await;
+    let publisher = paused_publisher(&relay, SessionId::new(1)).await;
+    let viewer = relay.connect(SessionId::new(2)).await;
     let request_id = viewer.subscribe(&track_key());
 
     // Act
@@ -88,8 +89,8 @@ async fn a_subscribe_waits_one_second_at_most_for_a_resuming_publisher() {
 async fn a_subscribe_is_accepted_as_soon_as_the_resuming_publisher_answers() {
     // Arrange
     let relay = RunningSessionWorkers::start();
-    let publisher = paused_publisher(&relay, 1).await;
-    let viewer = relay.connect(2).await;
+    let publisher = paused_publisher(&relay, SessionId::new(1)).await;
+    let viewer = relay.connect(SessionId::new(2)).await;
     let request_id = viewer.subscribe(&track_key());
     settle().await;
     let accepted_early = is_accepted(&viewer, request_id);
@@ -109,13 +110,13 @@ async fn a_subscribe_is_accepted_as_soon_as_the_resuming_publisher_answers() {
 async fn a_subscribe_waiting_for_its_track_waits_for_a_paused_publisher_that_creates_it() {
     // Arrange: the track's creation waits for a publisher of the namespace
     let relay = RunningSessionWorkers::start();
-    let announcer = relay.connect(3).await;
+    let announcer = relay.connect(SessionId::new(3)).await;
     announcer.publish_namespace("ns");
     settle().await;
-    let viewer = relay.connect(2).await;
+    let viewer = relay.connect(SessionId::new(2)).await;
     viewer.subscribe(&track_key());
     settle().await;
-    let publisher = paused_publisher(&relay, 1).await;
+    let publisher = paused_publisher(&relay, SessionId::new(1)).await;
     let told_early = viewer.told();
 
     // Act
@@ -131,12 +132,12 @@ async fn a_subscribe_waiting_for_its_track_waits_for_a_paused_publisher_that_cre
 async fn a_subscribe_of_a_track_already_flowing_waits_for_nothing() {
     // Arrange: the first viewer gave up waiting for the publisher's answer
     let relay = RunningSessionWorkers::start();
-    let _publisher = paused_publisher(&relay, 1).await;
-    let first = relay.connect(2).await;
+    let _publisher = paused_publisher(&relay, SessionId::new(1)).await;
+    let first = relay.connect(SessionId::new(2)).await;
     first.subscribe(&track_key());
     tokio::time::sleep(RESUME_ANSWER_WAIT + MOMENT).await;
     settle().await;
-    let second = relay.connect(3).await;
+    let second = relay.connect(SessionId::new(3)).await;
 
     // Act
     let request_id = second.subscribe(&track_key());
@@ -150,8 +151,8 @@ async fn a_subscribe_of_a_track_already_flowing_waits_for_nothing() {
 async fn a_largest_object_answered_after_the_wait_is_still_recorded() {
     // Arrange
     let relay = RunningSessionWorkers::start();
-    let publisher = paused_publisher(&relay, 1).await;
-    let viewer = relay.connect(2).await;
+    let publisher = paused_publisher(&relay, SessionId::new(1)).await;
+    let viewer = relay.connect(SessionId::new(2)).await;
     viewer.subscribe(&track_key());
     tokio::time::sleep(3 * RESUME_ANSWER_WAIT).await;
     settle().await;
@@ -169,9 +170,9 @@ async fn a_largest_object_answered_after_the_wait_is_still_recorded() {
 async fn a_stalled_update_write_holds_a_subscribe_for_one_second_at_most() {
     // Arrange
     let relay = RunningSessionWorkers::start();
-    let publisher = paused_publisher(&relay, 1).await;
+    let publisher = paused_publisher(&relay, SessionId::new(1)).await;
     publisher.stall_update_writes();
-    let viewer = relay.connect(2).await;
+    let viewer = relay.connect(SessionId::new(2)).await;
     let request_id = viewer.subscribe(&track_key());
 
     // Act
@@ -190,8 +191,8 @@ async fn a_stalled_update_write_holds_a_subscribe_for_one_second_at_most() {
 async fn a_largest_object_answered_after_the_publisher_left_is_not_recorded() {
     // Arrange: the publisher ends its track while the update is unanswered
     let relay = RunningSessionWorkers::start();
-    let (publisher, publish) = paused_publisher_with_request_id(&relay, 1).await;
-    let viewer = relay.connect(2).await;
+    let (publisher, publish) = paused_publisher_with_request_id(&relay, SessionId::new(1)).await;
+    let viewer = relay.connect(SessionId::new(2)).await;
     viewer.subscribe(&track_key());
     settle().await;
     publisher.publish_done(publish);
@@ -221,11 +222,11 @@ async fn a_largest_object_answered_after_the_publisher_left_is_not_recorded() {
 async fn a_flowing_publisher_spares_a_subscribe_the_wait_for_a_paused_one() {
     // Arrange
     let relay = RunningSessionWorkers::start();
-    let _paused = paused_publisher(&relay, 1).await;
-    let flowing = relay.connect(3).await;
+    let _paused = paused_publisher(&relay, SessionId::new(1)).await;
+    let flowing = relay.connect(SessionId::new(3)).await;
     flowing.publish(&track_key());
     settle().await;
-    let viewer = relay.connect(2).await;
+    let viewer = relay.connect(SessionId::new(2)).await;
 
     // Act
     let request_id = viewer.subscribe(&track_key());
@@ -240,11 +241,11 @@ async fn a_busy_publisher_session_worker_holds_a_subscribe_for_one_second_at_mos
     // Arrange: the worker is stuck registering another namespace
     let registry = Arc::new(InMemoryRouteRegistry::default());
     let relay = RunningSessionWorkers::start_with_route_registry(registry.clone());
-    let publisher = paused_publisher(&relay, 1).await;
+    let publisher = paused_publisher(&relay, SessionId::new(1)).await;
     let held = registry.hold_next_route_call();
     publisher.publish_namespace("other");
     settle().await;
-    let viewer = relay.connect(2).await;
+    let viewer = relay.connect(SessionId::new(2)).await;
 
     // Act
     let request_id = viewer.subscribe(&track_key());
@@ -261,8 +262,8 @@ async fn a_busy_publisher_session_worker_holds_a_subscribe_for_one_second_at_mos
 async fn a_resuming_publisher_counts_as_sending_the_track_only_after_the_wait() {
     // Arrange
     let relay = RunningSessionWorkers::start();
-    let _publisher = paused_publisher(&relay, 1).await;
-    let viewer = relay.connect(2).await;
+    let _publisher = paused_publisher(&relay, SessionId::new(1)).await;
+    let viewer = relay.connect(SessionId::new(2)).await;
     viewer.subscribe(&track_key());
     settle().await;
     let receives = || {
@@ -286,9 +287,9 @@ async fn a_resuming_publisher_counts_as_sending_the_track_only_after_the_wait() 
 async fn a_resumed_publisher_stays_resumed_until_the_subscriber_is_registered() {
     // Arrange: the SUBSCRIBE stops before it registers its consumer
     let relay = RunningSessionWorkers::start();
-    let publisher = paused_publisher(&relay, 1).await;
+    let publisher = paused_publisher(&relay, SessionId::new(1)).await;
     relay.local_pub_sub_directory.steps.hold();
-    let viewer = relay.connect(2).await;
+    let viewer = relay.connect(SessionId::new(2)).await;
     viewer.subscribe(&track_key());
     settle().await;
 
@@ -310,9 +311,9 @@ async fn a_resumed_publisher_stays_resumed_until_the_subscriber_is_registered() 
 async fn a_subscribe_waits_for_every_resuming_publisher() {
     // Arrange
     let relay = RunningSessionWorkers::start();
-    let first = paused_publisher(&relay, 1).await;
-    let second = paused_publisher(&relay, 3).await;
-    let viewer = relay.connect(2).await;
+    let first = paused_publisher(&relay, SessionId::new(1)).await;
+    let second = paused_publisher(&relay, SessionId::new(3)).await;
+    let viewer = relay.connect(SessionId::new(2)).await;
     let request_id = viewer.subscribe(&track_key());
     settle().await;
 
@@ -332,9 +333,9 @@ async fn a_subscribe_waits_for_every_resuming_publisher() {
 async fn a_failed_update_write_ends_the_wait_at_once() {
     // Arrange
     let relay = RunningSessionWorkers::start();
-    let publisher = paused_publisher(&relay, 1).await;
+    let publisher = paused_publisher(&relay, SessionId::new(1)).await;
     publisher.fail_update_writes();
-    let viewer = relay.connect(2).await;
+    let viewer = relay.connect(SessionId::new(2)).await;
 
     // Act
     let request_id = viewer.subscribe(&track_key());
@@ -348,8 +349,8 @@ async fn a_failed_update_write_ends_the_wait_at_once() {
 async fn an_error_answer_to_the_update_ends_the_wait_at_once() {
     // Arrange
     let relay = RunningSessionWorkers::start();
-    let publisher = paused_publisher(&relay, 1).await;
-    let viewer = relay.connect(2).await;
+    let publisher = paused_publisher(&relay, SessionId::new(1)).await;
+    let viewer = relay.connect(SessionId::new(2)).await;
     let request_id = viewer.subscribe(&track_key());
     settle().await;
 
@@ -423,7 +424,7 @@ pub(super) fn received(objects: &mut UnboundedReceiver<data::Sent>) -> Vec<Locat
 /// returned, and the objects it gets.
 pub(super) async fn held_viewer(
     relay: &RunningSessionWorkers,
-    session_id: u64,
+    session_id: SessionId,
 ) -> (ScriptedPeer, UnboundedReceiver<data::Sent>) {
     let viewer = relay.connect(session_id).await;
     let objects = viewer.receive_objects();
@@ -438,9 +439,9 @@ async fn an_object_arriving_before_the_answer_is_delivered() {
         for answer in [Some(location(0, 4)), None] {
             // Arrange
             let relay = RunningSessionWorkers::start();
-            let publisher = paused_publisher(&relay, 1).await;
+            let publisher = paused_publisher(&relay, SessionId::new(1)).await;
             let cache = relay.cache_store.get_or_create(&track_key());
-            let (_viewer, mut objects) = held_viewer(&relay, 2).await;
+            let (_viewer, mut objects) = held_viewer(&relay, SessionId::new(2)).await;
             let _live = arrive(&cache, delivery, location(1, 0));
 
             // Act
@@ -462,9 +463,9 @@ async fn an_object_arriving_while_the_answer_never_comes_is_delivered() {
     for delivery in DELIVERIES {
         // Arrange
         let relay = RunningSessionWorkers::start();
-        let _publisher = paused_publisher(&relay, 1).await;
+        let _publisher = paused_publisher(&relay, SessionId::new(1)).await;
         let cache = relay.cache_store.get_or_create(&track_key());
-        let (_viewer, mut objects) = held_viewer(&relay, 2).await;
+        let (_viewer, mut objects) = held_viewer(&relay, SessionId::new(2)).await;
         let _live = arrive(&cache, delivery, location(1, 0));
 
         // Act
@@ -480,9 +481,9 @@ async fn an_object_arriving_while_the_answer_never_comes_is_delivered() {
 async fn what_the_resumed_publisher_names_as_largest_is_not_sent_live() {
     // Arrange
     let relay = RunningSessionWorkers::start();
-    let publisher = paused_publisher(&relay, 1).await;
+    let publisher = paused_publisher(&relay, SessionId::new(1)).await;
     let cache = relay.cache_store.get_or_create(&track_key());
-    let (_viewer, mut objects) = held_viewer(&relay, 2).await;
+    let (_viewer, mut objects) = held_viewer(&relay, SessionId::new(2)).await;
     let _live = arrive(&cache, Delivery::Stream, location(1, 0));
     let _next = arrive(&cache, Delivery::Stream, location(2, 0));
 
@@ -498,10 +499,10 @@ async fn what_the_resumed_publisher_names_as_largest_is_not_sent_live() {
 async fn an_object_arriving_between_the_answers_of_two_publishers_is_delivered() {
     // Arrange
     let relay = RunningSessionWorkers::start();
-    let first = paused_publisher(&relay, 1).await;
-    let second = paused_publisher(&relay, 3).await;
+    let first = paused_publisher(&relay, SessionId::new(1)).await;
+    let second = paused_publisher(&relay, SessionId::new(3)).await;
     let cache = relay.cache_store.get_or_create(&track_key());
-    let (_viewer, mut objects) = held_viewer(&relay, 2).await;
+    let (_viewer, mut objects) = held_viewer(&relay, SessionId::new(2)).await;
     first.answer_updates(location(0, 4));
     settle().await;
     let _live = arrive(&cache, Delivery::Stream, location(1, 0));
@@ -518,11 +519,11 @@ async fn an_object_arriving_between_the_answers_of_two_publishers_is_delivered()
 async fn a_subscribe_that_joins_the_hold_later_starts_after_what_had_arrived() {
     // Arrange
     let relay = RunningSessionWorkers::start();
-    let publisher = paused_publisher(&relay, 1).await;
+    let publisher = paused_publisher(&relay, SessionId::new(1)).await;
     let cache = relay.cache_store.get_or_create(&track_key());
-    let (_first, mut first_objects) = held_viewer(&relay, 2).await;
+    let (_first, mut first_objects) = held_viewer(&relay, SessionId::new(2)).await;
     let _live = arrive(&cache, Delivery::Stream, location(1, 0));
-    let (_second, mut second_objects) = held_viewer(&relay, 4).await;
+    let (_second, mut second_objects) = held_viewer(&relay, SessionId::new(4)).await;
 
     // Act
     publisher.answer_updates(location(0, 4));
@@ -542,10 +543,10 @@ async fn a_subscribe_that_joins_the_hold_later_starts_after_what_had_arrived() {
 async fn the_largest_of_the_answers_is_not_sent_live_whichever_publisher_gave_it() {
     // Arrange
     let relay = RunningSessionWorkers::start();
-    let first = paused_publisher(&relay, 1).await;
-    let second = paused_publisher(&relay, 3).await;
+    let first = paused_publisher(&relay, SessionId::new(1)).await;
+    let second = paused_publisher(&relay, SessionId::new(3)).await;
     let cache = relay.cache_store.get_or_create(&track_key());
-    let (_viewer, mut objects) = held_viewer(&relay, 2).await;
+    let (_viewer, mut objects) = held_viewer(&relay, SessionId::new(2)).await;
     let _live = arrive(&cache, Delivery::Stream, location(1, 0));
     let _next = arrive(&cache, Delivery::Stream, location(2, 0));
 
@@ -563,10 +564,10 @@ async fn the_largest_of_the_answers_is_not_sent_live_whichever_publisher_gave_it
 async fn what_a_publisher_joining_during_the_hold_already_has_is_not_sent_live() {
     // Arrange
     let relay = RunningSessionWorkers::start();
-    let first = paused_publisher(&relay, 1).await;
+    let first = paused_publisher(&relay, SessionId::new(1)).await;
     let cache = relay.cache_store.get_or_create(&track_key());
-    let (_viewer, mut objects) = held_viewer(&relay, 2).await;
-    let second = relay.connect(3).await;
+    let (_viewer, mut objects) = held_viewer(&relay, SessionId::new(2)).await;
+    let second = relay.connect(SessionId::new(3)).await;
     second.publish_on_demand_holding(&track_key(), location(1, 0));
     settle().await;
     let _live = arrive(&cache, Delivery::Stream, location(1, 0));
@@ -584,13 +585,13 @@ async fn what_a_publisher_joining_during_the_hold_already_has_is_not_sent_live()
 async fn the_largest_answer_of_a_resume_wins_over_one_that_follows_it() {
     // Arrange: the updates of a first viewer that left are still unanswered
     let relay = RunningSessionWorkers::start();
-    let publisher = paused_publisher(&relay, 1).await;
-    let first = relay.connect(4).await;
+    let publisher = paused_publisher(&relay, SessionId::new(1)).await;
+    let first = relay.connect(SessionId::new(4)).await;
     let request_id = first.subscribe(&track_key());
     settle().await;
     first.unsubscribe(request_id);
     settle().await;
-    let (viewer, _objects) = held_viewer(&relay, 2).await;
+    let (viewer, _objects) = held_viewer(&relay, SessionId::new(2)).await;
 
     // Act: the answers of the three updates, on, off and on
     publisher.answer_first_update(Some(location(0, 9)));
@@ -615,8 +616,8 @@ struct PausedViewer {
 }
 
 async fn paused_viewer(relay: &RunningSessionWorkers) -> PausedViewer {
-    let (publisher, publish) = paused_publisher_with_request_id(relay, 1).await;
-    let viewer = relay.connect(2).await;
+    let (publisher, publish) = paused_publisher_with_request_id(relay, SessionId::new(1)).await;
+    let viewer = relay.connect(SessionId::new(2)).await;
     let mut objects = viewer.receive_objects();
     let request_id = viewer.subscribe(&track_key());
     settle().await;
@@ -648,7 +649,7 @@ fn answered(answers: &Answers) -> Vec<Option<Location>> {
 fn joining_location(relay: &RunningSessionWorkers, request_id: u64) -> Option<Location> {
     relay
         .local_pub_sub_directory
-        .get_downstream_subscription(2, request_id)
+        .get_downstream_subscription(SessionId::new(2), request_id)
         .unwrap()
         .joining_location
 }
@@ -656,7 +657,7 @@ fn joining_location(relay: &RunningSessionWorkers, request_id: u64) -> Option<Lo
 fn delivery_control(relay: &RunningSessionWorkers, request_id: u64) -> DeliveryControl {
     relay
         .local_pub_sub_directory
-        .downstream_delivery_control(2, request_id)
+        .downstream_delivery_control(SessionId::new(2), request_id)
         .unwrap()
 }
 
@@ -756,7 +757,7 @@ async fn what_one_publisher_sent_live_and_another_states_is_left_to_the_joining_
     // Arrange: two paused publishers, one of which resumes and sends
     let relay = RunningSessionWorkers::start();
     let mut paused = paused_viewer(&relay).await;
-    let other = paused_publisher(&relay, 3).await;
+    let other = paused_publisher(&relay, SessionId::new(3)).await;
     let told = paused.viewer.update_forward(paused.request_id, true);
     settle().await;
     paused.publisher.answer_updates(location(0, 0));
@@ -806,7 +807,7 @@ async fn an_update_resuming_a_track_another_publisher_sends_is_answered_at_once(
     // Arrange
     let relay = RunningSessionWorkers::start();
     let mut paused = paused_viewer(&relay).await;
-    let flowing = relay.connect(3).await;
+    let flowing = relay.connect(SessionId::new(3)).await;
     flowing.publish(&track_key());
     settle().await;
 
@@ -827,7 +828,7 @@ async fn an_update_resuming_a_track_another_viewer_keeps_flowing_is_answered_at_
     // Arrange
     let relay = RunningSessionWorkers::start();
     let paused = paused_viewer(&relay).await;
-    let other = relay.connect(3).await;
+    let other = relay.connect(SessionId::new(3)).await;
     other.subscribe(&track_key());
     settle().await;
     paused.publisher.answer_updates(location(0, 1));
@@ -1011,7 +1012,7 @@ async fn a_second_update_turning_forward_off_is_applied_after_the_first_is_answe
 async fn an_update_held_with_its_subscribe_holds_back_the_next_while_it_waits() {
     // Arrange: two updates wait for a SUBSCRIBE in Forward State 0
     let relay = RunningSessionWorkers::start();
-    let viewer = relay.connect(2).await;
+    let viewer = relay.connect(SessionId::new(2)).await;
     let request_id = viewer.subscribe_paused_awaiting(&track_key(), Duration::from_secs(5));
     settle().await;
     let first = viewer.update(resuming(request_id));
@@ -1019,7 +1020,7 @@ async fn an_update_held_with_its_subscribe_holds_back_the_next_while_it_waits() 
     settle().await;
 
     // Act: the publisher appears paused, so the first update resumes it
-    let publisher = paused_publisher(&relay, 1).await;
+    let publisher = paused_publisher(&relay, SessionId::new(1)).await;
     let early = (answered(&first), answered(&second));
     publisher.answer_updates(location(0, 1));
     settle().await;
@@ -1065,7 +1066,7 @@ async fn an_unsubscribe_during_the_wait_ends_the_subscription_and_pauses_the_pub
     assert!(
         relay
             .local_pub_sub_directory
-            .get_downstream_subscription(2, paused.request_id)
+            .get_downstream_subscription(SessionId::new(2), paused.request_id)
             .is_none()
     );
     assert_eq!(last_forward(&paused.publisher), Some(false));

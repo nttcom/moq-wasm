@@ -90,7 +90,7 @@ impl UnsubscribeNamespace {
                 {
                     tracing::warn!(
                         error = ?err,
-                        session_id = session_id,
+                        session_id = session_id.as_u64(),
                         %track_namespace,
                         "failed to unsubscribe the namespace at its publisher relay"
                     );
@@ -135,8 +135,8 @@ mod tests {
     async fn an_unsubscribe_of_a_refused_subscription_changes_nothing() {
         // Arrange: the session holds "APP/room" under Request ID 1, with its
         // announced namespace and relay subscription
-        const SUBSCRIBER: SessionId = 2;
-        const RELAY: SessionId = 4;
+        const SUBSCRIBER: SessionId = SessionId::new(2);
+        const RELAY: SessionId = SessionId::new(4);
         let (mut repository, _session_added_receiver) = session_repository();
         let (new_session, _) = mock_new_session(SUBSCRIBER, VerifiedToken::full_access());
         repository.add(new_session);
@@ -154,11 +154,12 @@ mod tests {
                 ..client_subscription(NamespaceInterest::Namespaces)
             },
         ));
-        assert!(
-            ctx.namespaces
-                .state()
-                .publish(1, SessionPeer::Client, 0, &namespace,)
-        );
+        assert!(ctx.namespaces.state().publish(
+            SessionId::new(1),
+            SessionPeer::Client,
+            0,
+            &namespace,
+        ));
         assert!(matches!(
             ctx.namespaces.state().decide(&Announcement {
                 session_id: SUBSCRIBER,
@@ -265,7 +266,7 @@ mod tests {
     #[tokio::test]
     async fn the_last_client_leaving_a_prefix_ends_the_relay_subscriptions_under_it() {
         // Arrange
-        const PUBLISHER_RELAY: SessionId = 4;
+        const PUBLISHER_RELAY: SessionId = SessionId::new(4);
         let repository =
             session_repository_with_sessions(Vec::new(), VerifiedToken::full_access()).await;
         let recorded = add_recorded_relay_session(&repository, PUBLISHER_RELAY).await;
