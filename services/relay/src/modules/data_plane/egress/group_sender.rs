@@ -1013,7 +1013,7 @@ impl GroupSender {
                 }
                 Some(Err(ObjectSendFailure::SendFailed(error))) => {
                     if let Some(end_reason) =
-                        Self::object_send_failed(&task, &mut sender, &error, object_id).await
+                        Self::object_send_failed(&mut task, &mut sender, &error, object_id).await
                     {
                         sent.end_reason = end_reason;
                         return sent;
@@ -1076,7 +1076,7 @@ impl GroupSender {
     /// (draft-14 §10.4.3); a `DoesNotExist` status skips the object on the same
     /// stream, as draft-18 allows the Object ID gap.
     async fn object_send_failed(
-        task: &StreamSendTask,
+        task: &mut StreamSendTask,
         sender: &mut Option<Box<dyn DataSender>>,
         error: &anyhow::Error,
         object_id: u64,
@@ -1091,12 +1091,7 @@ impl GroupSender {
         let group_id = task.source.key.group_id();
         let refusal = task.unencodable.refuse(field, group_id, Some(object_id));
         if refusal != Refusal::Nothing {
-            GroupSender::reset(
-                sender.take(),
-                &task.delivery_stats,
-                DataStreamResetCode::InternalError,
-            )
-            .await;
+            Self::abandon_stream(task, sender, DataStreamResetCode::InternalError).await;
         }
         match refusal {
             Refusal::Object | Refusal::Nothing => None,
@@ -1719,7 +1714,7 @@ mod tests {
             directory_fixtures::delivery_control,
             mock_session::wait_until,
             relay_harness::{
-                MockPublisher, MockPublisherObservers, Sent,
+                DRAFT14_VARINT_LIMIT, MockPublisher, MockPublisherObservers, Sent, SubscriberDraft,
                 fixtures::{
                     cached_object::{
                         MIB, MIB_OBJECT_MEMORY, arriving_object, counted_payload, datagram_object,
@@ -2286,6 +2281,24 @@ mod tests {
         .0
     }
 
+    fn run_group_sender_with_priority(
+        cache: &Arc<TrackCache>,
+        subscriber_priority: u8,
+        delivery_timeout: Option<u64>,
+        publisher: MockPublisher,
+        preemptible_streams: Arc<PreemptibleStreams>,
+    ) -> mpsc::Sender<GroupSendTask> {
+        let mut control = delivery_control(true).with_delivery_timeout(delivery_timeout);
+        control.subscriber_priority = subscriber_priority;
+        run_group_sender_on(
+            cache,
+            publisher,
+            control,
+            mpsc::channel(1).0,
+            preemptible_streams,
+        )
+    }
+
     fn run_group_sender_controlled(
         cache: &Arc<TrackCache>,
         publisher: MockPublisher,
@@ -2489,16 +2502,14 @@ mod tests {
     async fn a_higher_priority_open_without_stream_credit_resets_a_lower_priority_stream() {
         // Arrange: a low-priority subscription with a DELIVERY TIMEOUT holds a stream it cannot write
         let preemptible_streams = Arc::new(PreemptibleStreams::default());
+        let (low_publisher, mut low_observers) = MockPublisher::channel();
         let low_cache = Arc::new(TrackCache::new());
         let _low_group = open_group(&low_cache, 0, &[0, 1]);
-        let (low_publisher, mut low_observers) = MockPublisher::channel();
-        let mut low_control = delivery_control(true).with_delivery_timeout(Some(60_000));
-        low_control.subscriber_priority = 200;
-        let low_tasks = run_group_sender_on(
+        let low_tasks = run_group_sender_with_priority(
             &low_cache,
+            200,
+            Some(60_000),
             low_publisher.stalling_writes(),
-            low_control,
-            mpsc::channel(1).0,
             preemptible_streams.clone(),
         );
         low_tasks.send(send_task(0)).await.unwrap();
@@ -2507,16 +2518,76 @@ mod tests {
             header,
             Some(Sent::Object(moqt::object::SubgroupPart::Header(_)))
         ));
+        let (high_publisher, _high_observers) = MockPublisher::channel();
         let high_cache = Arc::new(TrackCache::new());
         let _high_group = open_group(&high_cache, 0, &[0]);
-        let (high_publisher, _high_observers) = MockPublisher::channel();
-        let mut high_control = delivery_control(true);
-        high_control.subscriber_priority = 64;
-        let high_tasks = run_group_sender_on(
+        let high_tasks = run_group_sender_with_priority(
             &high_cache,
+            64,
+            None,
             high_publisher.stalling_stream_opens(),
-            high_control,
+            preemptible_streams,
+        );
+
+        // Act
+        high_tasks.send(send_task(0)).await.unwrap();
+
+        // Assert
+        let reset = within(next_end(&mut low_observers.sent)).await;
+        assert!(matches!(
+            reset,
+            Sent::Reset(moqt::object::DataStreamResetCode::DeliveryTimeout)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_stream_reset_over_a_skipped_object_is_not_the_one_preempted() {
+        // Arrange: the lowest-priority subscriber cannot carry an object's extension header, so
+        // its stream is reset and its subgroup stays open; a second one holds a stream
+        let preemptible_streams = Arc::new(PreemptibleStreams::default());
+        let skipped_cache = Arc::new(TrackCache::new());
+        let skipped_group = open_group(&skipped_cache, 0, &[]);
+        let mut unencodable = stream_object(0, 0);
+        unencodable
+            .object
+            .extension_headers
+            .push_prior_group_id_gap(DRAFT14_VARINT_LIMIT);
+        let _ = skipped_group.insert(unencodable);
+        let (skipped_publisher, mut skipped_observers) = MockPublisher::channel();
+        let mut skipped_control = delivery_control(true).with_delivery_timeout(Some(60_000));
+        skipped_control.subscriber_priority = 255;
+        let skipped_tasks = run_group_sender_on(
+            &skipped_cache,
+            skipped_publisher.encoding_as(SubscriberDraft::Draft14),
+            skipped_control,
             mpsc::channel(1).0,
+            preemptible_streams.clone(),
+        );
+        skipped_tasks.send(send_task(0)).await.unwrap();
+        assert_eq!(
+            next_events(&mut skipped_observers.sent, 2).await,
+            ["header 0", "reset InternalError"]
+        );
+        let (low_publisher, mut low_observers) = MockPublisher::channel();
+        let low_cache = Arc::new(TrackCache::new());
+        let _low_group = open_group(&low_cache, 0, &[0]);
+        let low_tasks = run_group_sender_with_priority(
+            &low_cache,
+            200,
+            Some(60_000),
+            low_publisher.stalling_writes(),
+            preemptible_streams.clone(),
+        );
+        low_tasks.send(send_task(0)).await.unwrap();
+        within(low_observers.sent.recv()).await;
+        let (high_publisher, _high_observers) = MockPublisher::channel();
+        let high_cache = Arc::new(TrackCache::new());
+        let _high_group = open_group(&high_cache, 0, &[0]);
+        let high_tasks = run_group_sender_with_priority(
+            &high_cache,
+            64,
+            None,
+            high_publisher.stalling_stream_opens(),
             preemptible_streams,
         );
 
