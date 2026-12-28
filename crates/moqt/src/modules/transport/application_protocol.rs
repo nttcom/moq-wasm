@@ -23,8 +23,7 @@ impl ApplicationProtocols {
     pub(crate) fn web_socket_subprotocols(&self) -> Vec<String> {
         self.0
             .iter()
-            .map(|alpn| subprotocol::subprotocol_for(Some(alpn)))
-            .chain(std::iter::once(subprotocol::subprotocol_for(None)))
+            .map(|alpn| subprotocol::subprotocol_for(alpn))
             .collect()
     }
 
@@ -79,17 +78,17 @@ mod tests {
     }
 
     #[test]
-    fn web_socket_subprotocols_pair_qmux_with_each_alpn_and_prefer_the_alpn_form() {
+    fn web_socket_subprotocols_pair_qmux_with_each_alpn() {
         // Arrange
         let protocols = ApplicationProtocols(vec!["moqt-a"]);
 
         // Act
         let offered = protocols.web_socket_subprotocols();
         let selected = protocols.select_web_socket(&["qmux-02".into(), "qmux-02.moqt-a".into()]);
-        let none = protocols.select_web_socket(&["qmux-01.moqt-a".into()]);
+        let none = protocols.select_web_socket(&["qmux-01.moqt-a".into(), "qmux-02".into()]);
 
         // Assert
-        assert_eq!(offered, ["qmux-02.moqt-a", "qmux-02"]);
+        assert_eq!(offered, ["qmux-02.moqt-a"]);
         assert_eq!(selected.as_deref(), Some("qmux-02.moqt-a"));
         assert_eq!(none, None);
     }

@@ -1,26 +1,19 @@
 //! The WebSocket subprotocol (Sec-WebSocket-Protocol) of a QMux session.
 //! draft-lcurley-qmux-websocket-00 §5 carries the application ALPN; this is
-//! the form moq-dev's qmux implementations use, `qmux-02.<alpn>`, with the
-//! bare `qmux-02` for a session without an application protocol.
+//! the form moq-dev's qmux implementations use, `qmux-02.<alpn>`. The bare
+//! `qmux-02`, a session without an application protocol, names no MoQT draft.
 
 const QMUX_VERSION: &str = "qmux-02";
 
-pub(crate) fn subprotocol_for(alpn: Option<&str>) -> String {
-    match alpn {
-        Some(alpn) => format!("{QMUX_VERSION}.{alpn}"),
-        None => QMUX_VERSION.to_string(),
-    }
+pub(crate) fn subprotocol_for(alpn: &str) -> String {
+    format!("{QMUX_VERSION}.{alpn}")
 }
 
-pub(crate) fn alpn_of(subprotocol: &str) -> Option<Option<&str>> {
-    if subprotocol == QMUX_VERSION {
-        return Some(None);
-    }
+pub(crate) fn alpn_of(subprotocol: &str) -> Option<&str> {
     subprotocol
         .strip_prefix(QMUX_VERSION)
         .and_then(|rest| rest.strip_prefix('.'))
         .filter(|alpn| !alpn.is_empty())
-        .map(Some)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -40,15 +33,14 @@ mod tests {
     #[test]
     fn the_subprotocol_names_the_qmux_draft_and_the_alpn() {
         // Act / Assert
-        assert_eq!(subprotocol_for(Some("moqt-18")), "qmux-02.moqt-18");
-        assert_eq!(subprotocol_for(None), "qmux-02");
+        assert_eq!(subprotocol_for("moqt-18"), "qmux-02.moqt-18");
     }
 
     #[test]
-    fn the_alpn_is_read_back_from_both_forms() {
+    fn the_alpn_is_read_back_from_the_subprotocol() {
         // Act / Assert
-        assert_eq!(alpn_of("qmux-02.moqt-18"), Some(Some("moqt-18")));
-        assert_eq!(alpn_of("qmux-02"), Some(None));
+        assert_eq!(alpn_of("qmux-02.moqt-18"), Some("moqt-18"));
+        assert_eq!(alpn_of("qmux-02"), None);
         assert_eq!(alpn_of("qmux-02."), None);
         assert_eq!(alpn_of("qmux-01.moqt-18"), None);
         assert_eq!(alpn_of("moqt-18"), None);

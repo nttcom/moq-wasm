@@ -182,7 +182,7 @@ pub(crate) async fn connect(
         .iter()
         .find(|offer| **offer == selected)
         .context("the server selected no offered WebSocket subprotocol")?;
-    let alpn = subprotocol::alpn_of(selected).flatten().map(str::to_string);
+    let alpn = subprotocol::alpn_of(selected).map(str::to_string);
     tracing::debug!(%selected, "WebSocket upgraded");
     QmuxConnection::establish(
         BrowserWebSocketSink {

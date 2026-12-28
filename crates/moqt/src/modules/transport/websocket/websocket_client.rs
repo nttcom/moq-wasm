@@ -84,9 +84,7 @@ async fn handshake(
         .filter(|selected| offered.iter().any(|offer| offer == selected))
         .map(str::to_string)
         .context("the server selected no offered WebSocket subprotocol")?;
-    let alpn = subprotocol::alpn_of(&selected)
-        .flatten()
-        .map(str::to_string);
+    let alpn = subprotocol::alpn_of(&selected).map(str::to_string);
     tracing::debug!(%selected, "WebSocket upgraded");
 
     let (sink, source) = split(stream);
