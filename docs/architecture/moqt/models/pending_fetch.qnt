@@ -15,9 +15,9 @@
 // - runtime/dispatch/fetch_notifier.rs: `notify` takes the sender of the
 //   stream's Request ID (`route`), then sends the stream to it (`notify`).
 // - runtime/tasks/disconnect_watch_task.rs: `end_pending_fetches` (`close`).
-// - version/draft18/request_streams/outgoing.rs: a reset or GOAWAY on the
-//   FETCH's request stream runs `end_pending_fetch` (`peerEnd`, not in
-//   `traceStep`, whose replay is draft-14).
+// - version/draft18/request_streams/outgoing.rs: after FETCH_OK a reset
+//   or GOAWAY on the request stream runs `end_pending_fetch` (`peerEnd`, not
+//   in `traceStep`, whose replay is draft-14).
 // - domains/session_context.rs: `forget_previous` retires the older
 //   connection (`forget`).
 //
@@ -133,7 +133,7 @@ module pending_fetch {
   action peerEnd(c) = {
     val s = slots.get(c)
     all {
-      Set("sent", "ok", "error", "handle").contains(s.phase),
+      Set("ok", "handle").contains(s.phase),
       change(c, { ...s, sender: empty }),
     }
   }

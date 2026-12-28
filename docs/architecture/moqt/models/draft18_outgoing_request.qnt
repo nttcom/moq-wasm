@@ -44,8 +44,8 @@
 //   FIX_FIRST_MESSAGE it then answers the caller with a REQUEST_ERROR
 //   (§3.3.2: the peer cancelled the request), otherwise drops the response
 //   sender. A GOAWAY removes the entry, resets the stream and answers the
-//   caller with a REQUEST_ERROR (§10.4). A FIN or decode error does the same as a reset without the fix;
-//   with it, `close_on_violation` closes the session (§5.1).
+//   caller with a REQUEST_ERROR (§10.4). A FIN or decode error does the same
+//   as a reset without the fix; with it, `close_on_violation` closes the session (§5.1).
 // - `callerReceive`: `PendingResponse::response` takes the oneshot
 //   (`RequestCancel::deliver`): a success response moves `CallerState` to
 //   `Delivered`; an error response resets the stream from
