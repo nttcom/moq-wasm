@@ -4,8 +4,9 @@
 //
 // Actions follow the stream task and the shared registries it touches. Notes
 // not obvious from the action names:
-// - `peerFirst*` register the Request ID before refusing a duplicate or a
-//   malformed/mandatory PUBLISH property. A PUBLISH replaces an outgoing
+// - `peerFirst*` register the Request ID before refusing a duplicate, a
+//   reserved or session-level namespace, or a malformed/mandatory PUBLISH
+//   property. A PUBLISH replaces an outgoing
 //   SUBSCRIBE that is only awaiting OK (§5.1); a SUBSCRIBE waits for the
 //   same-kind role and is refused by an opposite Held standing.
 // - `answer_written` becomes true only after the OK write completes; a cancel
@@ -379,12 +380,12 @@ module draft18_incoming_request {
       }
     }
 
-  // The first request message; `refuseTrack` stands for a PUBLISH with
-  // malformed Immutable Properties or an unsupported Mandatory Property.
+  // The first request message; `refuseTrack` stands for a `.` or `.session`
+  // namespace, or a PUBLISH with malformed Immutable Properties or an
+  // unsupported Mandatory Property.
   action peerFirst(id, refuseTrack) = all {
     not(s.sessionClosed),
     s.phase == Accepting,
-    not(refuseTrack and KIND != K_PUB),
     s' = firstResult(s, id, refuseTrack),
   }
 
@@ -795,7 +796,7 @@ module draft18_incoming_request {
       not(s.appEvent) and not(s.entryPresent) and s.phase == Ended and
       s.senderEnd == SFin) and
     (s.refusedTrack implies
-      KIND == K_PUB and not(s.appEvent) and not(s.entryPresent) and
+      not(s.appEvent) and not(s.entryPresent) and
       s.phase == Ended and s.senderEnd == SFin)
 
   // Answers are single, and the stream state matches the answer kind. An OK
@@ -1404,6 +1405,14 @@ module draft18_incoming_request_namespace_tests {
     RELEASE_ROLE = true,
     FETCH_HALF_CLOSE = true,
   ).*
+
+  // A PUBLISH_NAMESPACE of a reserved namespace is refused after its Request
+  // ID is registered, with no application event.
+  run refusedNamespaceTest = init
+    .then(peerFirst(0, true))
+    .expect(safety and s.phase == Ended and s.refusedTrack and
+      s.peerIds.contains(0) and not(s.appEvent) and not(s.entryPresent) and
+      s.senderEnd == SFin)
 
   // A PUBLISH_NAMESPACE ends on peer FIN as PublishNamespaceDone.
   run publishNamespaceFinTest = init

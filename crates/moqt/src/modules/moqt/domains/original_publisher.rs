@@ -4796,6 +4796,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn no_new_group_is_requested_after_the_largest_group_id() {
+        // Arrange
+        let (peers, requested) = origin_with_dynamic_groups("origin-new-group-last").await;
+        let accepted = publish(&peers).await;
+
+        // Act
+        let sent = within(
+            peers
+                .server
+                .subscriber()
+                .request_new_group(&accepted, Some(u64::MAX)),
+        )
+        .await
+        .unwrap();
+
+        // Assert
+        assert!(!sent);
+        assert!(!is_notified(&requested));
+    }
+
+    #[tokio::test]
     async fn a_new_group_request_on_a_published_track_is_notified() {
         // Arrange
         let (peers, requested) = origin_with_dynamic_groups("origin-new-group-publish").await;
