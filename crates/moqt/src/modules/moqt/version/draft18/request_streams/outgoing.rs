@@ -1,5 +1,6 @@
 use std::sync::Weak;
 
+use futures::FutureExt;
 use tokio::sync::{Notify, watch};
 use tracing::Instrument;
 
@@ -52,6 +53,7 @@ use crate::{
 #[derive(PartialEq)]
 enum PeerEnd {
     Closed,
+    Reset,
     GoAway,
     PublishDone,
 }
@@ -64,6 +66,8 @@ enum FirstMessage {
     Closed,
     Malformed(Option<TerminationErrorCode>, String),
 }
+
+const MOVED_BY_GOAWAY: &str = "request moved by GOAWAY";
 
 struct SignalPeerEnded(watch::Sender<bool>);
 
@@ -160,6 +164,8 @@ impl OutgoingRequestTask {
             kind,
             sender,
             reader_stop,
+            reader_ending,
+            answering,
             drain,
             peer_ended,
             announced,
@@ -189,12 +195,31 @@ impl OutgoingRequestTask {
         let Some(context) = Scope::of(&connection) else {
             return;
         };
-        let (message, reset) = match first {
+        let (message, unanswered_end) = match first {
             FirstMessage::Cancelled => return,
-            FirstMessage::Received(message) => (message, false),
-            FirstMessage::Reset(code) => (Message::RequestError(reset_rejection(code)), true),
+            FirstMessage::Received(Message::GoAway(go_away)) => {
+                if !accept_request_go_away(&context, false, &go_away.new_session_uri) {
+                    return;
+                }
+                tracing::info!(
+                    request_id,
+                    new_session_uri = go_away.new_session_uri,
+                    "GOAWAY on a request stream; ending the request"
+                );
+                let rejection = messages::RequestErrorMessage {
+                    code: RequestErrorCode::GoingAway,
+                    reason: MOVED_BY_GOAWAY.to_string(),
+                    redirect: None,
+                };
+                (Message::RequestError(rejection), Some(PeerEnd::GoAway))
+            }
+            FirstMessage::Received(message) => (message, None),
+            FirstMessage::Reset(code) => (
+                Message::RequestError(reset_rejection(code)),
+                Some(PeerEnd::Closed),
+            ),
             FirstMessage::Closed => {
-                Self::end_unanswered(&context, request_id).await;
+                Self::end_unanswered(&context, request_id, PeerEnd::Closed).await;
                 return;
             }
             FirstMessage::Finished => {
@@ -250,8 +275,8 @@ impl OutgoingRequestTask {
             Self::abandoned(&context, first_response).await;
             return;
         }
-        if reset {
-            Self::end_unanswered(&context, request_id).await;
+        if let Some(end) = unanswered_end {
+            Self::end_unanswered(&context, request_id, end).await;
         }
         if let Err(Some(abandoned)) = response.send(Some(first_response)) {
             Self::abandoned(&context, abandoned).await;
@@ -264,6 +289,7 @@ impl OutgoingRequestTask {
         if subscribed {
             let _ = released.await;
         }
+        let answering = answering.subscribe();
         let mut update_answers = UpdateAnswers::default();
         loop {
             let received = tokio::select! {
@@ -273,6 +299,15 @@ impl OutgoingRequestTask {
                         Self::withdraw_namespaces(&context, &announced);
                     }
                     drain_until_peer_ends(&mut receiver, &reader_stop).await;
+                    return;
+                }
+                () = reader_ending.notified() => {
+                    while let Some(answer) = update_answers.next().now_or_never() {
+                        send_update_answer(&sender, answer).await;
+                    }
+                    drop(answering);
+                    reader_stop.notified().await;
+                    receiver.stop(cancelled());
                     return;
                 }
                 received = receive_unless_cancelled(
@@ -397,6 +432,11 @@ impl OutgoingRequestTask {
                     return;
                 }
                 Err(FrameReceiveError::Closed(ReadError::ConnectionLost)) => return,
+                Err(FrameReceiveError::Closed(ReadError::Reset(_))) => {
+                    Self::withdraw_namespaces(&context, &announced);
+                    Self::peer_ended(&context, request_id, kind, PeerEnd::Reset).await;
+                    return;
+                }
                 Ok(None) | Err(FrameReceiveError::Closed(_)) => {
                     Self::withdraw_namespaces(&context, &announced);
                     Self::peer_ended(&context, request_id, kind, PeerEnd::Closed).await;
@@ -406,13 +446,29 @@ impl OutgoingRequestTask {
         }
     }
 
-    async fn end_unanswered(scope: &Scope, request_id: RequestId) {
+    async fn end_unanswered(scope: &Scope, request_id: RequestId, end: PeerEnd) {
         if let Some(stream) = scope
             .channel()
             .take_outgoing(request_id, RequestEnd::Closed)
-            && let Err(error) = stream.sender.close().await
         {
-            tracing::debug!(%error, "could not end the stream of an unanswered request");
+            Self::end_half(stream, end).await;
+        }
+    }
+
+    /// Ends this side's half of a request stream the peer ended.
+    async fn end_half(stream: RequestStream, end: PeerEnd) {
+        let ended = if end == PeerEnd::GoAway {
+            stream
+                .sender
+                .reset(error_codes::stream_reset_code_to_wire(
+                    DataStreamResetCode::GoingAway,
+                ))
+                .await
+        } else {
+            stream.sender.close().await
+        };
+        if let Err(error) = ended {
+            tracing::debug!(%error, "could not end the stream of a request the peer ended");
         }
     }
 
@@ -516,12 +572,16 @@ impl OutgoingRequestTask {
         else {
             return;
         };
+        // After a FIN the response stream may still be on its way.
+        if kind == RequestStreamKind::Fetch && matches!(end, PeerEnd::Reset | PeerEnd::GoAway) {
+            scope.connection.end_pending_fetch(request_id);
+        }
         let going_away = end == PeerEnd::GoAway;
         let (publish_done_code, request_error_code, reason) = if going_away {
             (
                 PublishDoneCode::GoingAway,
                 RequestErrorCode::GoingAway,
-                "request moved by GOAWAY",
+                MOVED_BY_GOAWAY,
             )
         } else {
             (
@@ -564,19 +624,7 @@ impl OutgoingRequestTask {
         if let Some(event) = event {
             emit(scope, event);
         }
-        let ended = if going_away {
-            stream
-                .sender
-                .reset(error_codes::stream_reset_code_to_wire(
-                    DataStreamResetCode::GoingAway,
-                ))
-                .await
-        } else {
-            stream.sender.close().await
-        };
-        if let Err(error) = ended {
-            tracing::debug!(%error, "could not end the stream of a request the peer ended");
-        }
+        Self::end_half(stream, end).await;
     }
 }
 

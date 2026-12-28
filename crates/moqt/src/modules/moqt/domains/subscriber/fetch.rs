@@ -278,6 +278,10 @@ impl Subscriber {
         }
     }
 
+    /// Waits for the response stream of an accepted FETCH. Fails when the
+    /// connection ends first, or when the peer of a draft-18 session resets
+    /// the request stream or sends GOAWAY on it (draft-18 §10.4) before the
+    /// response stream arrives.
     #[tracing::instrument(
         level = "debug",
         name = "moqt.subscriber.accept_fetch_receiver",

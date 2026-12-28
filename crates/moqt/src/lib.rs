@@ -50,7 +50,9 @@ pub use crate::modules::moqt::protocol::QUIC;
 pub use crate::modules::moqt::protocol::TransportProtocol;
 pub use crate::modules::moqt::version::{DEFAULT_VERSIONS, Version};
 pub use crate::modules::telemetry::{set_trace_context_joiner, set_trace_context_provider};
-pub use crate::modules::transport::DEFAULT_MAX_CONCURRENT_BIDI_STREAMS;
+pub use crate::modules::transport::{
+    DEFAULT_CONNECTION_RECEIVE_WINDOW, DEFAULT_MAX_CONCURRENT_BIDI_STREAMS,
+};
 pub use crate::modules::transport::accept_error::AcceptError;
 pub use crate::modules::transport::transport_connection::TransportClose;
 pub use crate::modules::transport::transport_send_stream::TransportSendError;

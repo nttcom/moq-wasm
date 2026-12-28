@@ -31,6 +31,11 @@ export async function verifyWithVts(token: string): Promise<Verification> {
   }
 }
 
+/** Waits, because the VTS notices a deleted app or a replaced secret only on its next registry read (every 5 s). */
+export async function expectVtsToReject(token: string, error: string): Promise<void> {
+  await expect.poll(() => verifyWithVts(token), { timeout: 15_000 }).toMatchObject({ status: 401, error })
+}
+
 const base64url = (data: string) => Buffer.from(data).toString('base64url')
 
 function signClaims(appId: string, secret: string, claims: Record<string, unknown>, ttlSeconds: number): string {

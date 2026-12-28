@@ -43,8 +43,16 @@ export class JitterBuffer {
   }
 
   fastestDelayMs(kind?: MediaKind): number | undefined {
-    const arrivals = this.arrivals.filter((arrival) => arrival.paces && (kind === undefined || arrival.kind === kind))
-    return arrivals.length === 0 ? undefined : Math.min(...arrivals.map((arrival) => arrival.delayMs))
+    let fastest: number | undefined
+    for (const arrival of this.arrivals) {
+      if (!arrival.paces || (kind !== undefined && arrival.kind !== kind)) {
+        continue
+      }
+      if (fastest === undefined || arrival.delayMs < fastest) {
+        fastest = arrival.delayMs
+      }
+    }
+    return fastest
   }
 
   medianDelayMs(kind: MediaKind): number | undefined {
@@ -67,16 +75,24 @@ export class JitterBuffer {
   }
 
   private slowestDelayMs(kind: MediaKind): number {
+    const quantile = this.policy.arrivalQuantile ?? 1
+    if (quantile === 1) {
+      let slowest = Number.NEGATIVE_INFINITY
+      for (const arrival of this.arrivals) {
+        if (arrival.paces && arrival.kind === kind && arrival.delayMs > slowest) {
+          slowest = arrival.delayMs
+        }
+      }
+      return slowest
+    }
     const delaysMs = this.sortedDelaysMs(kind, true)
-    const index = Math.ceil((this.policy.arrivalQuantile ?? 1) * delaysMs.length) - 1
+    const index = Math.ceil(quantile * delaysMs.length) - 1
     return delaysMs[Math.max(0, index)] ?? Number.NEGATIVE_INFINITY
   }
 
-  private sortedDelaysMs(kind: MediaKind, paced = false): number[] {
-    return this.arrivals
-      .filter((arrival) => (!paced || arrival.paces) && arrival.kind === kind)
-      .map((arrival) => arrival.delayMs)
-      .sort((left, right) => left - right)
+  private sortedDelaysMs(kind: MediaKind, paced = false): Float64Array {
+    const arrivals = this.arrivals.filter((arrival) => (!paced || arrival.paces) && arrival.kind === kind)
+    return Float64Array.from(arrivals, (arrival) => arrival.delayMs).sort()
   }
 
   reset(): void {

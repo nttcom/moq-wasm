@@ -27,7 +27,6 @@ impl GroupPositions {
             .send_modify(|running| *running.entry(group_id).or_default() += 1);
         GroupPosition {
             running_sender: self.running_sender.clone(),
-            running_receiver: self.running_sender.subscribe(),
             group_id,
             group_order: self.group_order,
         }
@@ -36,7 +35,6 @@ impl GroupPositions {
 
 pub(super) struct GroupPosition {
     running_sender: watch::Sender<Running>,
-    running_receiver: watch::Receiver<Running>,
     group_id: u64,
     group_order: GroupOrder,
 }
@@ -44,17 +42,18 @@ pub(super) struct GroupPosition {
 impl GroupPosition {
     pub(super) fn current(&self) -> u64 {
         position_of(
-            &self.running_receiver.borrow(),
+            &self.running_sender.borrow(),
             self.group_id,
             self.group_order,
         )
     }
 
-    pub(super) async fn moved_from(&mut self, position: u64) {
+    pub(super) async fn moved_from(&self, position: u64) {
         let (group_id, group_order) = (self.group_id, self.group_order);
         let at = |running: &Running| position_of(running, group_id, group_order);
         let _ = self
-            .running_receiver
+            .running_sender
+            .subscribe()
             .wait_for(|running| at(running) != position)
             .await;
     }
@@ -139,7 +138,7 @@ mod tests {
     async fn a_newer_group_moves_a_descending_group_back() {
         // Arrange
         let positions = GroupPositions::new(GroupOrder::Descending);
-        let mut older = positions.enter(101);
+        let older = positions.enter(101);
         let at = older.current();
         // Act
         let _newer = positions.enter(102);

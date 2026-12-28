@@ -19,7 +19,8 @@ use super::{
     transport_parameters::{DEFAULT_MAX_RECORD_SIZE, TransportParameters},
 };
 use crate::modules::transport::{
-    CONNECTION_RECEIVE_WINDOW, DEFAULT_MAX_CONCURRENT_BIDI_STREAMS, MAX_CONCURRENT_UNI_STREAMS,
+    DEFAULT_CONNECTION_RECEIVE_WINDOW, DEFAULT_MAX_CONCURRENT_BIDI_STREAMS,
+    MAX_CONCURRENT_UNI_STREAMS,
     application_protocol::NegotiatedProtocol,
     transport_addresses::TransportAddresses,
     transport_connection::{
@@ -35,7 +36,7 @@ const DATAGRAM_QUEUE_LENGTH: usize = 64;
 fn local_parameters() -> TransportParameters {
     TransportParameters {
         max_idle_timeout: Some(IDLE_TIMEOUT),
-        initial_max_data: u64::from(CONNECTION_RECEIVE_WINDOW),
+        initial_max_data: u64::from(DEFAULT_CONNECTION_RECEIVE_WINDOW),
         initial_max_stream_data_bidi_local: STREAM_RECEIVE_WINDOW,
         initial_max_stream_data_bidi_remote: STREAM_RECEIVE_WINDOW,
         initial_max_stream_data_uni: STREAM_RECEIVE_WINDOW,
