@@ -36,7 +36,7 @@ impl RemoteAddressWatchTask {
                         replaced_address(&mut last_remote_address, remote_address)
                     {
                         tracing::info!(
-                            session_id,
+                            session_id = session_id.as_u64(),
                             %previous_remote_address,
                             %remote_address,
                             "connection migrated"

@@ -1,3 +1,4 @@
+use crate::modules::domain::session_id::SessionId;
 use std::{sync::Arc, time::Duration};
 
 use moqt::{RequestErrorCode, Session, SessionEvent, TrackNamespace, namespace::NamespaceInterest};
@@ -156,18 +157,18 @@ async fn a_publisher_toggling_its_namespace_does_not_close_a_subscriber_that_wai
     let credit = Arc::new(tokio::sync::Semaphore::new(0));
     let (session, subscriber) = recorded_session_delaying_publish_namespace(credit.clone());
     workers.repo.lock().await.add(NewSession {
-        session_id: 2,
+        session_id: SessionId::new(2),
         session,
         session_span: tracing::Span::none(),
         peer: SessionPeer::Client,
         verified_token: VerifiedToken::full_access(),
     });
     assert!(workers.namespaces.state().subscribe(
-        2,
+        SessionId::new(2),
         &ns("room"),
         client_subscription(NamespaceInterest::Namespaces)
     ));
-    let publisher = workers.connect(1).await;
+    let publisher = workers.connect(SessionId::new(1)).await;
 
     // Act: the namespace ends up published, then the subscriber takes what waits
     for _ in 0..=MAX_WAITING {

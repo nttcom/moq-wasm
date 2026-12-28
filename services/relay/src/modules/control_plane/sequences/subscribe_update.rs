@@ -54,7 +54,7 @@ impl SubscribeUpdate {
             table.downstream_delivery_control(session_id, subscription_request_id),
         ) else {
             tracing::warn!(
-                session_id,
+                session_id = session_id.as_u64(),
                 subscription_request_id,
                 "SUBSCRIBE_UPDATE for no active downstream subscription"
             );
@@ -140,7 +140,7 @@ impl SubscribeUpdate {
         );
         if current.widens_to(&requested) && !handler.may_widen() {
             tracing::warn!(
-                session_id,
+                session_id = session_id.as_u64(),
                 subscription_request_id,
                 current_delivery_control = ?current,
                 requested_delivery_control = ?requested,
@@ -158,7 +158,7 @@ impl SubscribeUpdate {
             largest_told.then_some(largest),
         ) {
             tracing::info!(
-                session_id,
+                session_id = session_id.as_u64(),
                 subscription_request_id,
                 requested_delivery_control = ?requested,
                 "downstream subscription updated"
@@ -170,7 +170,7 @@ impl SubscribeUpdate {
 
 fn too_late(session_id: SessionId, subscription_request_id: u64) -> UpdateVerdict {
     tracing::warn!(
-        session_id,
+        session_id = session_id.as_u64(),
         subscription_request_id,
         "SUBSCRIBE_UPDATE answered too late; ending the subscription"
     );
@@ -198,7 +198,7 @@ mod tests {
         },
     };
 
-    const SUBSCRIBER_SESSION: SessionId = 2;
+    const SUBSCRIBER_SESSION: SessionId = SessionId::new(2);
     const SUBSCRIPTION: u64 = 100;
 
     const FROM_START: FilterType = FilterType::AbsoluteStart {
@@ -520,7 +520,7 @@ mod tests {
         );
 
         // Act
-        update(&mut updated, 3, &handler);
+        update(&mut updated, SessionId::new(3), &handler);
 
         // Assert
         assert!(updated.control().forward);

@@ -168,7 +168,7 @@ mod tests {
     use super::{STOP_SIGNAL_SPREAD, drain_client_sessions, withdraw_and_find_staying_relays};
     use crate::modules::{
         auth::verified_token::VerifiedToken,
-        domain::session_peer::SessionPeer,
+        domain::{session_id::SessionId, session_peer::SessionPeer},
         session::{session_event::SessionEvent, session_repository::SessionRepository},
         test_support::{
             mock_session::{
@@ -194,7 +194,7 @@ mod tests {
     async fn drain_marks_the_relay_draining_and_returns_once_the_clients_left() {
         // Arrange
         let (repository, recorded, _mailbox_receiver) =
-            session_repository_with_upstream_session_and_mailbox(1);
+            session_repository_with_upstream_session_and_mailbox(SessionId::new(1));
         let registry = Arc::new(StubRouteRegistry::with_migration_candidates(&[
             "relay-b.example:4433",
         ]));
@@ -207,7 +207,7 @@ mod tests {
         }
 
         // Act: the client closes its session after the GOAWAY
-        repository.lock().await.remove(1);
+        repository.lock().await.remove(SessionId::new(1));
         tokio::time::timeout(Duration::from_secs(1), drained)
             .await
             .expect("drain must return once the last client session is gone")
@@ -223,7 +223,7 @@ mod tests {
     async fn drain_closes_the_clients_that_stay_past_the_timeout() {
         // Arrange
         let (repository, recorded, _mailbox_receiver) =
-            session_repository_with_upstream_session_and_mailbox(1);
+            session_repository_with_upstream_session_and_mailbox(SessionId::new(1));
         let registry = StubRouteRegistry::with_migration_candidates(&[]);
 
         // Act
@@ -247,7 +247,7 @@ mod tests {
         let mut recorded_sessions = Vec::new();
         for session_id in 1..=4 {
             let (new_session, recorded) =
-                mock_new_session(session_id, VerifiedToken::full_access());
+                mock_new_session(SessionId::new(session_id), VerifiedToken::full_access());
             repository.add(new_session);
             recorded_sessions.push(recorded);
         }
@@ -281,7 +281,7 @@ mod tests {
     async fn no_client_is_sent_to_a_relay_that_stops_a_little_later() {
         // Arrange: of two empty relays the first by name takes the session
         let (repository, recorded, _mailbox_receiver) =
-            session_repository_with_upstream_session_and_mailbox(1);
+            session_repository_with_upstream_session_and_mailbox(SessionId::new(1));
         let registry = StubRouteRegistry::with_migration_candidates(&[
             "a-stopping.example:4433",
             "b-staying.example:4433",
@@ -305,7 +305,7 @@ mod tests {
     async fn a_relay_that_could_not_withdraw_names_no_relay() {
         // Arrange
         let (repository, recorded, _mailbox_receiver) =
-            session_repository_with_upstream_session_and_mailbox(1);
+            session_repository_with_upstream_session_and_mailbox(SessionId::new(1));
         let registry = StubRouteRegistry::failing_withdrawal(&["relay-b.example:4433"]);
 
         // Act
@@ -319,7 +319,8 @@ mod tests {
     async fn relay_peers_receive_an_empty_go_away_and_are_not_waited_for() {
         // Arrange
         let mut repository = detached_session_repository();
-        let (mut new_session, recorded) = mock_new_session(1, VerifiedToken::full_access());
+        let (mut new_session, recorded) =
+            mock_new_session(SessionId::new(1), VerifiedToken::full_access());
         new_session.peer = SessionPeer::Relay;
         repository.add(new_session);
         let repository = Arc::new(tokio::sync::Mutex::new(repository));
@@ -342,7 +343,7 @@ mod tests {
     async fn an_unreachable_route_registry_does_not_hold_back_the_go_aways() {
         // Arrange
         let (repository, recorded, _mailbox_receiver) =
-            session_repository_with_upstream_session_and_mailbox(1);
+            session_repository_with_upstream_session_and_mailbox(SessionId::new(1));
         let registry = StubRouteRegistry::unreachable(&["relay-b.example:4433"]);
         let started = tokio::time::Instant::now();
 
@@ -358,7 +359,7 @@ mod tests {
     async fn a_route_registry_lost_during_the_wait_does_not_hold_back_the_go_aways() {
         // Arrange
         let (repository, recorded, _mailbox_receiver) =
-            session_repository_with_upstream_session_and_mailbox(1);
+            session_repository_with_upstream_session_and_mailbox(SessionId::new(1));
         let registry = StubRouteRegistry::with_migration_candidates(&["relay-b.example:4433"]);
         let started = tokio::time::Instant::now();
 
@@ -380,10 +381,12 @@ mod tests {
     async fn a_session_that_takes_no_go_away_keeps_no_other_from_getting_it() {
         // Arrange
         let mut repository = detached_session_repository();
-        let (stuck_session, stuck) = mock_new_session(1, VerifiedToken::full_access());
+        let (stuck_session, stuck) =
+            mock_new_session(SessionId::new(1), VerifiedToken::full_access());
         stuck.hold_go_away();
         repository.add(stuck_session);
-        let (other_session, other) = mock_new_session(2, VerifiedToken::full_access());
+        let (other_session, other) =
+            mock_new_session(SessionId::new(2), VerifiedToken::full_access());
         repository.add(other_session);
         let repository = Arc::new(tokio::sync::Mutex::new(repository));
         let registry = StubRouteRegistry::with_migration_candidates(&[]);
@@ -425,7 +428,7 @@ mod tests {
     async fn each_client_session_hears_that_its_go_away_was_sent() {
         // Arrange
         let (repository, _recorded, mut mailbox_receiver) =
-            session_repository_with_upstream_session_and_mailbox(7);
+            session_repository_with_upstream_session_and_mailbox(SessionId::new(7));
         let registry = StubRouteRegistry::with_migration_candidates(&[]);
 
         // Act

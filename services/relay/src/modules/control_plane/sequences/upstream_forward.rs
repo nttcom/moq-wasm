@@ -37,7 +37,7 @@ impl UpstreamForward {
             {
                 Ok(answered) => {
                     tracing::info!(
-                        publisher_session_id,
+                        publisher_session_id = publisher_session_id.as_u64(),
                         track_namespace = %track_key.track_namespace,
                         track_name = %track_key.track_name,
                         request_id = subscription.request_id(),
@@ -56,7 +56,7 @@ impl UpstreamForward {
                             let largest = answered.await.unwrap_or_else(|error| {
                                 tracing::warn!(
                                     %error,
-                                    publisher_session_id,
+                                    publisher_session_id = publisher_session_id.as_u64(),
                                     track_namespace = %track_key.track_namespace,
                                     track_name = %track_key.track_name,
                                     "the publisher did not accept the Forward State update"
@@ -77,7 +77,7 @@ impl UpstreamForward {
                 }
                 Err(error) if session_left(&error) => tracing::debug!(
                     %error,
-                    publisher_session_id,
+                    publisher_session_id = publisher_session_id.as_u64(),
                     track_namespace = %track_key.track_namespace,
                     track_name = %track_key.track_name,
                     request_id = subscription.request_id(),
@@ -86,7 +86,7 @@ impl UpstreamForward {
                 ),
                 Err(error) => tracing::warn!(
                     %error,
-                    publisher_session_id,
+                    publisher_session_id = publisher_session_id.as_u64(),
                     track_namespace = %track_key.track_namespace,
                     track_name = %track_key.track_name,
                     request_id = subscription.request_id(),
@@ -205,7 +205,7 @@ mod tests {
     #[tokio::test]
     async fn toggles_while_the_publisher_does_not_answer_leave_one_update_waiting() {
         // Arrange: an on-demand publisher that holds the first update
-        const SUBSCRIBER: SessionId = 100;
+        const SUBSCRIBER: SessionId = SessionId::new(100);
         const SUBSCRIPTION: u64 = 10;
         let (repository, publisher) =
             session_repository_with_upstream_session(PUBLISHER_SESSION).await;

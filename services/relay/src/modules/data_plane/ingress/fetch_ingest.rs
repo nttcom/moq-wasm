@@ -534,8 +534,8 @@ mod tests {
         assert!(cache.is_malformed());
     }
 
-    const UPSTREAM_SESSION: SessionId = 1;
-    const SUBSCRIBER: SessionId = 2;
+    const UPSTREAM_SESSION: SessionId = SessionId::new(1);
+    const SUBSCRIBER: SessionId = SessionId::new(2);
     const UPSTREAM_FETCH_REQUEST_ID: u64 = 7;
 
     /// The start of an ingest of an upstream FETCH of {0,0} to {0,3}, served

@@ -233,7 +233,7 @@ mod tests {
     use super::*;
     use crate::modules::test_support::{ns, ns_path};
     use crate::modules::{
-        domain::session_peer::SessionPeer,
+        domain::{session_id::SessionId, session_peer::SessionPeer},
         test_support::{
             in_memory_route_registry::InMemoryRouteRegistry,
             stub_route_registry::{PublisherLookup, StubRouteRegistry},
@@ -256,10 +256,10 @@ mod tests {
         let namespaces = NamespaceRegistry::default();
         namespaces
             .state()
-            .publish(1, SessionPeer::Client, 0, &ns("ns"));
+            .publish(SessionId::new(1), SessionPeer::Client, 0, &ns("ns"));
         namespaces
             .state()
-            .publish(2, SessionPeer::Client, 0, &ns("ns"));
+            .publish(SessionId::new(2), SessionPeer::Client, 0, &ns("ns"));
 
         // Act
         routes
@@ -267,13 +267,17 @@ mod tests {
             .await
             .unwrap();
         let registered = registry.routes().namespace_publishers;
-        namespaces.state().unpublish(1, None, &ns("ns"));
+        namespaces
+            .state()
+            .unpublish(SessionId::new(1), None, &ns("ns"));
         let one_left = routes
             .reconcile_publisher(&ns("ns"), &namespaces)
             .await
             .unwrap()
             .withdrawn;
-        namespaces.state().unpublish(2, None, &ns("ns"));
+        namespaces
+            .state()
+            .unpublish(SessionId::new(2), None, &ns("ns"));
         let none_left = routes
             .reconcile_publisher(&ns("ns"), &namespaces)
             .await
@@ -295,7 +299,7 @@ mod tests {
         let namespaces = NamespaceRegistry::default();
         namespaces
             .state()
-            .publish(1, SessionPeer::Relay, 0, &ns("ns"));
+            .publish(SessionId::new(1), SessionPeer::Relay, 0, &ns("ns"));
 
         // Act
         routes

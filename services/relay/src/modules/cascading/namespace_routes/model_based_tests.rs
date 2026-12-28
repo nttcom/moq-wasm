@@ -98,7 +98,7 @@ struct Driver {
     ctx: RelayContext,
     route_registry: Arc<InMemoryRouteRegistry>,
     _session_added_receiver: mpsc::UnboundedReceiver<SessionAdded>,
-    next_session_id: SessionId,
+    next_session_id: u64,
     clients: BTreeMap<String, Client>,
 }
 
@@ -125,7 +125,7 @@ impl Driver {
     }
 
     async fn connect(&mut self, name: &str) {
-        let session_id = self.next_session_id;
+        let session_id = SessionId::new(self.next_session_id);
         self.next_session_id += 1;
         let (new_session, scripted) = ScriptedPeer::new_session(session_id);
         let session = {

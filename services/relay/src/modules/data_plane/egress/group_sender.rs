@@ -1776,7 +1776,7 @@ mod tests {
         },
         domain::{
             delivery_control::DeliveryControl, object_cursor::ObjectCursor,
-            publish_done_reason::PublishDoneReason, track_key::TrackKey,
+            publish_done_reason::PublishDoneReason, session_id::SessionId, track_key::TrackKey,
         },
         test_support::{
             directory_fixtures::delivery_control,
@@ -2400,7 +2400,7 @@ mod tests {
             TrackKey::new(ns("ns"), "track"),
             cache.clone(),
             Downstream {
-                session_id: 2,
+                session_id: SessionId::new(2),
                 peer: SessionPeer::Client,
                 publisher: Arc::new(publisher),
                 preemptible_streams,

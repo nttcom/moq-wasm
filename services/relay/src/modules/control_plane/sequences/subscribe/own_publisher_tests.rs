@@ -38,11 +38,11 @@ use crate::modules::{
     },
 };
 
-const CLIENT_PUBLISHER: SessionId = 1;
-const CLIENT_VIEWER: SessionId = 2;
-const RELAY_PRODUCER: SessionId = 7;
-const RELAY_SUBSCRIBER: SessionId = 9;
-const OTHER_RELAY_SUBSCRIBER: SessionId = 10;
+const CLIENT_PUBLISHER: SessionId = SessionId::new(1);
+const CLIENT_VIEWER: SessionId = SessionId::new(2);
+const RELAY_PRODUCER: SessionId = SessionId::new(7);
+const RELAY_SUBSCRIBER: SessionId = SessionId::new(9);
+const OTHER_RELAY_SUBSCRIBER: SessionId = SessionId::new(10);
 
 async fn add_client_session(ctx: &RelayContext, session_id: SessionId, session: Box<dyn Session>) {
     ctx.forwarder.repository.lock().await.add(NewSession {
@@ -281,7 +281,7 @@ async fn a_relay_subscribe_outlives_the_relay_producer_leaving_during_its_wait()
 /// Sends the SUBSCRIBE of `RELAY_SUBSCRIBER` to a second relay, which never
 /// answers it.
 async fn ask_another_relay_that_never_answers(ctx: &RelayContext) {
-    const OTHER_RELAY: SessionId = 8;
+    const OTHER_RELAY: SessionId = SessionId::new(8);
     ctx.forwarder.repository.lock().await.add(NewSession {
         session_id: OTHER_RELAY,
         session: mock_session_never_answering_subscribe(),
@@ -433,7 +433,7 @@ async fn a_waiting_relay_is_served_by_a_local_publisher_that_appeared_meanwhile(
     wait_until(|| !silent.subscribed_track_names().is_empty())
         .await
         .expect("the silent publisher should be asked");
-    const SECOND_PUBLISHER: SessionId = 3;
+    const SECOND_PUBLISHER: SessionId = SessionId::new(3);
     let (session, _) = answering_publisher();
     add_client_session(&ctx, SECOND_PUBLISHER, session).await;
     ctx.namespaces

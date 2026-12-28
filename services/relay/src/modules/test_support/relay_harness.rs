@@ -61,7 +61,7 @@ use self::{
 };
 
 pub(crate) const OBJECT_COUNT: usize = 50;
-const DOWNSTREAM_SESSION_ID: SessionId = 2;
+const DOWNSTREAM_SESSION_ID: SessionId = SessionId::new(2);
 const RECV_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub(crate) struct RelayHarness {
@@ -305,7 +305,7 @@ impl RelayHarness {
                 publisher_mailbox_sender,
                 stop_receiver,
                 stamp,
-                unfinished: Arc::new(UnfinishedBytes::new(1, SessionPeer::Client)),
+                unfinished: Arc::new(UnfinishedBytes::new(SessionId::new(1), SessionPeer::Client)),
             },
             publisher_mailbox_receiver,
             stop_sender,
@@ -314,7 +314,7 @@ impl RelayHarness {
 
     /// Lets the publisher hold `limit` bytes of unfinished objects.
     pub(crate) fn limit_unfinished_bytes(&mut self, limit: u64) {
-        self.ingest.unfinished = Arc::new(UnfinishedBytes::with_limit(1, limit));
+        self.ingest.unfinished = Arc::new(UnfinishedBytes::with_limit(SessionId::new(1), limit));
     }
 
     pub(crate) fn unfinished_bytes(&self) -> u64 {
