@@ -666,9 +666,11 @@ mod tests {
     fn assert_send<T: Send>(_: T) {}
 
     #[test]
-    fn group_start_options_send_the_rendezvous_timeout_in_milliseconds() {
+    fn group_start_options_become_subscribe_options_with_timeouts_in_milliseconds() {
         // Arrange
         let options = GroupStartOptions {
+            priority: 7,
+            delivery_timeout: Some(Duration::from_secs(3)),
             rendezvous_timeout: Some(Duration::from_secs(5)),
             ..GroupStartOptions::default()
         };
@@ -677,6 +679,8 @@ mod tests {
         let option = options.subscribe_option();
 
         // Assert
+        assert_eq!(option.subscriber_priority, 7);
+        assert_eq!(option.delivery_timeout, Some(3_000));
         assert_eq!(option.rendezvous_timeout, Some(5_000));
     }
 

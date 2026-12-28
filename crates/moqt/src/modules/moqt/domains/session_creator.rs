@@ -926,6 +926,7 @@ mod tests {
         assert_eq!(connects[0].level(), Some(tracing::Level::DEBUG));
         assert_eq!(connects[0].field("outcome"), Some("failed"));
         assert!(connects[0].field("error").is_some());
+        assert!(connects[0].field("dns_ms").is_some()); // resolving before the race is timed
     }
 
     #[tokio::test]

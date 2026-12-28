@@ -1022,14 +1022,17 @@ mod tests {
     use crate::TrackNamespace;
     use crate::modules::moqt::domains::connection::{IncomingObjectNotification, LogicalId};
     use crate::modules::moqt::domains::session_context::{PublishDoneInfo, PublishSubscription};
+    use crate::modules::moqt::domains::session_events::MAX_UNREAD_EVENTS;
     use crate::modules::{
         moqt::runtime::dispatch::incoming_object::IncomingObject,
         test_support::{
-            DRAFTS, connected_sessions, datagram_object, next_event, notify_datagram,
-            register_and_take_data_receiver, spawn_connected_native_sessions, subscription,
+            DRAFTS, connected_sessions, connected_sessions_following_go_away, datagram_object,
+            next_event, notify_datagram, register_and_take_data_receiver,
+            spawn_connected_native_sessions, subscription,
         },
     };
     use crate::publish::PublishOption;
+    use futures::FutureExt;
     use std::sync::Arc;
 
     const REQUEST_ID: u64 = 1;
@@ -1070,6 +1073,29 @@ mod tests {
                 prop_assert_eq!(channel.is_some(), unclaimed.contains(&id));
             }
         });
+    }
+
+    #[tokio::test]
+    async fn an_event_waits_for_the_unread_events_of_a_connection_no_migration_drains() {
+        // Arrange: a session that follows GOAWAY keeps its connections' events apart
+        let (client, _server) =
+            connected_sessions_following_go_away("room-for-event", super::Version::Draft18).await;
+        let context = client.subscriber().session;
+        let connection = context.connection();
+        for _ in 0..MAX_UNREAD_EVENTS {
+            connection
+                .event_sender
+                .send(SessionEvent::Disconnected())
+                .unwrap();
+        }
+
+        // Act
+        let current = context.room_for_event(&connection).now_or_never();
+        context.set_migrating(connection.clone());
+        let migrating = context.room_for_event(&connection).now_or_never();
+
+        // Assert
+        assert_eq!((current, migrating), (None, Some(())));
     }
 
     #[tokio::test]
