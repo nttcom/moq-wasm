@@ -68,7 +68,7 @@ To renew the certificate, update the Secret. The relays and `ingest-gateway` ser
            loadBalancerIPs: [...]
    ```
 
-2. Set `relay.service.shared.group: next`: the shared address sends new connections to the new relays only.
+2. Set `relay.service.shared.group: next`: the shared address sends new connections to the new relays only. Sessions open through the shared address can lose their path to the old relays and reconnect after their idle timeout (up to 30 s), so do this when few clients are connected.
 3. Set `relayUrl`, whose default names `<release>-relay-0`, and `relay.replicas: 0`. The old relays drain: GOAWAY sends their clients to the new relays.
 
 The next update goes the other way:
