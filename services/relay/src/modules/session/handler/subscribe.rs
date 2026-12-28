@@ -19,7 +19,7 @@ pub(crate) trait SubscribeHandler: 'static + Send + Sync {
     fn forward(&self) -> bool;
     fn _filter_type(&self) -> FilterType;
     fn new_group_request(&self) -> Option<u64>;
-    fn delivery_timeout_ms(&self) -> Option<u64>;
+    fn delivery_timeout(&self) -> Option<Duration>;
     fn rendezvous_timeout(&self) -> Option<Duration>;
     fn cancelled(&self);
     fn allocate_track_alias(&self) -> u64;
@@ -27,7 +27,7 @@ pub(crate) trait SubscribeHandler: 'static + Send + Sync {
     fn ok_with_track_alias(
         &self,
         track_alias: u64,
-        expires: u64,
+        expires: Duration,
         content_exists: ContentExists,
         track_properties: TrackProperties,
     ) -> BoxFuture<'_, anyhow::Result<()>>;
@@ -67,7 +67,7 @@ impl SubscribeHandler for moqt::subscribe::SubscribeHandler {
     fn new_group_request(&self) -> Option<u64> {
         self.new_group_request
     }
-    fn delivery_timeout_ms(&self) -> Option<u64> {
+    fn delivery_timeout(&self) -> Option<Duration> {
         self.delivery_timeout
     }
     fn rendezvous_timeout(&self) -> Option<Duration> {
@@ -86,7 +86,7 @@ impl SubscribeHandler for moqt::subscribe::SubscribeHandler {
     fn ok_with_track_alias(
         &self,
         track_alias: u64,
-        expires: u64,
+        expires: Duration,
         content_exists: ContentExists,
         track_properties: TrackProperties,
     ) -> BoxFuture<'_, anyhow::Result<()>> {

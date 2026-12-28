@@ -118,7 +118,7 @@ impl EventHandler for AcceptSubscribes {
         let SessionEvent::Subscribe(handler) = event else {
             return Some(event);
         };
-        match handler.ok(0, ContentExists::False).await {
+        match handler.ok(Duration::ZERO, ContentExists::False).await {
             Ok(_) => self.answered.lock().unwrap().push(handler),
             Err(error) => tracing::warn!(%error, "SUBSCRIBE_OK could not be sent"),
         }

@@ -1033,7 +1033,10 @@ mod tests {
                     let SessionEvent::Subscribe(handler) = next_event(&server).await else {
                         panic!("expected SUBSCRIBE");
                     };
-                    handler.ok(0, ContentExists::False).await.unwrap();
+                    handler
+                        .ok(Duration::ZERO, ContentExists::False)
+                        .await
+                        .unwrap();
                 }
                 server
             });
@@ -1376,7 +1379,10 @@ mod tests {
         option: SubscribeOption,
     ) -> crate::Subscription {
         let (request, handler) = subscribe_requested(client, server, option).await;
-        handler.ok(0, ContentExists::False).await.unwrap();
+        handler
+            .ok(Duration::ZERO, ContentExists::False)
+            .await
+            .unwrap();
         request.await.unwrap().unwrap()
     }
 
@@ -1465,7 +1471,10 @@ mod tests {
             let (request, handler) =
                 subscribe_requested(&client, &server, SubscribeOption::default()).await;
             let request_id = handler.request_id();
-            let track_alias = handler.ok(0, ContentExists::False).await.unwrap();
+            let track_alias = handler
+                .ok(Duration::ZERO, ContentExists::False)
+                .await
+                .unwrap();
             let subscription = request.await.unwrap().unwrap();
             ControlChannel::of(&client.publisher().session.connection())
                 .requests()
@@ -1508,7 +1517,10 @@ mod tests {
             subscribe_requested(&client, &server, SubscribeOption::default()).await;
 
         // Act
-        let track_alias = handler.ok(0, ContentExists::False).await.unwrap();
+        let track_alias = handler
+            .ok(Duration::ZERO, ContentExists::False)
+            .await
+            .unwrap();
         let subscription = request.await.unwrap().unwrap();
         server
             .publisher()
@@ -1651,7 +1663,10 @@ mod tests {
         let (client, server) = in_memory_draft18_sessions().await;
         let (sender, mut receiver, handler) = raw_subscribe(&client, &server).await;
         let server_sender = incoming_stream(&server, handler.request_id()).sender;
-        let track_alias = handler.ok(0, ContentExists::False).await.unwrap();
+        let track_alias = handler
+            .ok(Duration::ZERO, ContentExists::False)
+            .await
+            .unwrap();
         within(receiver.receive()).await.unwrap();
 
         // Act: the publisher ends the subscription while the subscriber's half stays open
@@ -1722,7 +1737,10 @@ mod tests {
         // Arrange
         let (client, server) = in_memory_draft18_sessions().await;
         let (sender, mut receiver, handler) = raw_subscribe(&client, &server).await;
-        let track_alias = handler.ok(0, ContentExists::False).await.unwrap();
+        let track_alias = handler
+            .ok(Duration::ZERO, ContentExists::False)
+            .await
+            .unwrap();
         within(receiver.receive()).await.unwrap();
         let update = requested_update(&client, &server, &sender).await;
         let subscription = handler.into_subscription(track_alias);
@@ -1756,7 +1774,10 @@ mod tests {
         // Arrange
         let (client, server) = in_memory_draft18_sessions().await;
         let (sender, mut receiver, handler) = raw_subscribe(&client, &server).await;
-        let track_alias = handler.ok(0, ContentExists::False).await.unwrap();
+        let track_alias = handler
+            .ok(Duration::ZERO, ContentExists::False)
+            .await
+            .unwrap();
         within(receiver.receive()).await.unwrap();
         let _unanswered = requested_update(&client, &server, &sender).await;
 
@@ -2139,7 +2160,10 @@ mod tests {
                 let SessionEvent::Subscribe(handler) = next_event(&server).await else {
                     panic!("expected SUBSCRIBE");
                 };
-                handler.ok(0, ContentExists::False).await.unwrap();
+                handler
+                    .ok(Duration::ZERO, ContentExists::False)
+                    .await
+                    .unwrap();
                 server
             });
             let mut subscriber = client.subscriber();
@@ -3040,7 +3064,10 @@ mod tests {
         // Arrange: Request ID 2 arrived as a REQUEST_UPDATE
         let (client, server) = in_memory_draft18_sessions().await;
         let (sender, _receiver, subscribe) = raw_subscribe(&client, &server).await;
-        subscribe.ok(0, ContentExists::False).await.unwrap();
+        subscribe
+            .ok(Duration::ZERO, ContentExists::False)
+            .await
+            .unwrap();
         let update = requested_update(&client, &server, &sender).await;
         let update_request_id = update.request_id();
 
@@ -5168,7 +5195,10 @@ mod tests {
         handler.track_properties = TrackProperties::from_pairs(properties_without_a_field());
 
         // Act
-        handler.ok(0, ContentExists::False).await.unwrap();
+        handler
+            .ok(Duration::ZERO, ContentExists::False)
+            .await
+            .unwrap();
 
         // Assert: §2.5 / §12.5, no DEFAULT PUBLISHER GROUP ORDER is added
         let response = within(receiver.receive()).await.unwrap();
@@ -5705,7 +5735,10 @@ mod tests {
         server: &crate::Session,
     ) -> (StreamSender, MessageReceiver) {
         let (sender, mut receiver, handler) = raw_subscribe(client, server).await;
-        handler.ok(0, ContentExists::False).await.unwrap();
+        handler
+            .ok(Duration::ZERO, ContentExists::False)
+            .await
+            .unwrap();
         let response = within(receiver.receive()).await.unwrap();
         assert!(
             matches!(response, Some(messages::Message::SubscribeOk(_))),
@@ -5889,7 +5922,10 @@ mod tests {
 
         // Act: more than the timeout passes before SUBSCRIBE_OK is written
         tokio::time::sleep(CONTROL_MESSAGE_RESPONSE_TIMEOUT + Duration::from_millis(100)).await;
-        subscribe.ok(0, ContentExists::False).await.unwrap();
+        subscribe
+            .ok(Duration::ZERO, ContentExists::False)
+            .await
+            .unwrap();
         let first = within(receiver.receive()).await.unwrap();
         tokio::time::sleep(CONTROL_MESSAGE_RESPONSE_TIMEOUT + Duration::from_millis(100)).await;
         let second = within(receiver.receive()).await.unwrap();
@@ -5920,7 +5956,10 @@ mod tests {
             UpdateAnswer::Accepted { largest_told: true }
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
-        subscribe.ok(0, ContentExists::False).await.unwrap();
+        subscribe
+            .ok(Duration::ZERO, ContentExists::False)
+            .await
+            .unwrap();
         let first = within(receiver.receive()).await.unwrap();
         let second = request_ok_largest(&mut receiver).await;
 
@@ -5958,7 +5997,10 @@ mod tests {
             spawn_connected_draft18_sessions("draft18-update-refused", "moqt").await;
         let (request, handler) =
             subscribe_requested(&client, &server, SubscribeOption::default()).await;
-        let track_alias = handler.ok(0, ContentExists::False).await.unwrap();
+        let track_alias = handler
+            .ok(Duration::ZERO, ContentExists::False)
+            .await
+            .unwrap();
         let subscription = request.await.unwrap().unwrap();
         let subscriber = client.subscriber();
         let _unanswered =
@@ -6315,7 +6357,7 @@ mod tests {
         // Act
         handler
             .ok(
-                0,
+                Duration::ZERO,
                 ContentExists::True { location: largest },
                 TrackProperties::default(),
             )

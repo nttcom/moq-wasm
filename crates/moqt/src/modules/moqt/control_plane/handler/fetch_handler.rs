@@ -560,7 +560,7 @@ mod tests {
             panic!("expected SUBSCRIBE from the client");
         };
         subscribe
-            .ok(0, ContentExists::True { location: END })
+            .ok(Duration::ZERO, ContentExists::True { location: END })
             .await
             .unwrap();
 

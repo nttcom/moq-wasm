@@ -388,7 +388,7 @@ async fn run_rendezvous_scenario(
         TrackNamespace::from_fields(track_namespace.split('/')),
         TrackName::from(DEFAULT_TRACK_NAME),
         SubscribeOption {
-            rendezvous_timeout: Some(8_000),
+            rendezvous_timeout: Some(Duration::from_millis(8_000)),
             ..SubscribeOption::default()
         },
     );
@@ -915,7 +915,9 @@ fn spawn_catalog_track_publisher_loop(
                     // `ok()` allocates and returns the track_alias for this track;
                     // send objects on that same alias so the relay can route them.
                     // Hardcoding 0 collides once a second track is subscribed.
-                    let track_alias = handler.ok(1_000_000, ContentExists::False).await?;
+                    let track_alias = handler
+                        .ok(Duration::from_millis(1_000_000), ContentExists::False)
+                        .await?;
                     let downstream_subscription = handler.into_subscription(track_alias);
                     send_object_at(&session, &downstream_subscription, 0, payload).await?;
                 }
@@ -1136,7 +1138,9 @@ fn spawn_ordered_objects_publisher_loop(
                         count = ORDERED_OBJECT_COUNT,
                         "publisher received subscribe; sending ordered objects"
                     );
-                    let track_alias = handler.ok(1_000_000, ContentExists::False).await?;
+                    let track_alias = handler
+                        .ok(Duration::from_millis(1_000_000), ContentExists::False)
+                        .await?;
                     let downstream_subscription = handler.into_subscription(track_alias);
                     send_ordered_objects(session.clone(), downstream_subscription).await?;
                 }
@@ -1252,7 +1256,9 @@ async fn run_subscribe_publisher(
                     track_name = %handler.track_name,
                     "publisher received subscribe"
                 );
-                let track_alias = handler.ok(1_000_000, ContentExists::False).await?;
+                let track_alias = handler
+                    .ok(Duration::from_millis(1_000_000), ContentExists::False)
+                    .await?;
                 let _ = accepted_sender.send(handler.into_subscription(track_alias));
             }
             SessionEvent::Disconnected() => return Ok(()),
@@ -2184,7 +2190,9 @@ fn spawn_publisher_event_loop(
                         track_name = %handler.track_name,
                         "publisher received subscribe"
                     );
-                    handler.ok(1_000_000, ContentExists::False).await?;
+                    handler
+                        .ok(Duration::from_millis(1_000_000), ContentExists::False)
+                        .await?;
                     let downstream_subscription = handler.into_subscription(0);
                     send_object_at(&session, &downstream_subscription, 0, payload).await?;
                     return Ok(());

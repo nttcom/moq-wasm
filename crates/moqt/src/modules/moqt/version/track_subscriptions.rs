@@ -552,7 +552,10 @@ mod tests {
             let SessionEvent::Subscribe(handler) = next_event(session).await else {
                 panic!("expected SUBSCRIBE");
             };
-            handler.ok(0, ContentExists::False).await.unwrap();
+            handler
+                .ok(Duration::ZERO, ContentExists::False)
+                .await
+                .unwrap();
         }
 
         async fn subscribed_in_memory() -> (Session, Session, Subscription) {
@@ -569,7 +572,10 @@ mod tests {
                         let SessionEvent::Subscribe(handler) = next_event(&server).await else {
                             panic!("expected SUBSCRIBE");
                         };
-                        handler.ok(0, ContentExists::False).await.unwrap();
+                        handler
+                            .ok(Duration::ZERO, ContentExists::False)
+                            .await
+                            .unwrap();
                     }
                 )
             })
@@ -773,7 +779,10 @@ mod tests {
                         match next_event(&server).await {
                             SessionEvent::Unsubscribe(_) => {}
                             SessionEvent::Subscribe(handler) => {
-                                handler.ok(0, ContentExists::False).await.unwrap();
+                                handler
+                                    .ok(Duration::ZERO, ContentExists::False)
+                                    .await
+                                    .unwrap();
                                 break;
                             }
                             event => panic!("expected SUBSCRIBE, got {event:?}"),
@@ -852,7 +861,10 @@ mod tests {
                 match next_event(&server).await {
                     SessionEvent::Subscribe(handler) => {
                         assert!(!admitted, "two waiters were admitted by one release");
-                        handler.ok(0, ContentExists::False).await.unwrap();
+                        handler
+                            .ok(Duration::ZERO, ContentExists::False)
+                            .await
+                            .unwrap();
                         admitted = true;
                     }
                     SessionEvent::Unsubscribe(_) => {

@@ -1248,6 +1248,7 @@ mod model_based_tests;
 mod tests {
     use crate::TrackName;
     use bytes::Bytes;
+    use std::time::Duration;
 
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -1510,7 +1511,7 @@ mod tests {
         let SessionEvent::Subscribe(handler) = next_event(server).await else {
             panic!("expected SUBSCRIBE");
         };
-        let track_alias = handler.ok(0, content_exists).await.unwrap();
+        let track_alias = handler.ok(Duration::ZERO, content_exists).await.unwrap();
         let subscription = handler.into_subscription(track_alias);
         (
             server.publisher().create_stream(&subscription),
@@ -3944,7 +3945,10 @@ mod tests {
         let SessionEvent::Subscribe(handler) = next_event(client).await else {
             panic!("expected SUBSCRIBE");
         };
-        let track_alias = handler.ok(0, ContentExists::False).await.unwrap();
+        let track_alias = handler
+            .ok(Duration::ZERO, ContentExists::False)
+            .await
+            .unwrap();
         (track_alias, handler.into_subscription(track_alias))
     }
 
@@ -4131,7 +4135,10 @@ mod tests {
                 };
                 server_a.close_with_error(TerminationErrorCode::GoawayTimeout, "drained");
                 previous_closed.await.unwrap();
-                resubscribe.ok(0, ContentExists::False).await.unwrap();
+                resubscribe
+                    .ok(Duration::ZERO, ContentExists::False)
+                    .await
+                    .unwrap();
                 (server_b, unanswered)
             };
             let (updated, _servers) = within(async { tokio::join!(updating, moving) }).await;
@@ -4215,7 +4222,10 @@ mod tests {
                         panic!("{version:?}: expected SUBSCRIBE");
                     };
                     let track_name = handler.track_name.clone();
-                    let track_alias = handler.ok(0, ContentExists::False).await.unwrap();
+                    let track_alias = handler
+                        .ok(Duration::ZERO, ContentExists::False)
+                        .await
+                        .unwrap();
                     served.push((track_name, handler.into_subscription(track_alias)));
                 }
                 let (_, on_b) = served
@@ -4235,7 +4245,10 @@ mod tests {
                             continue;
                         };
                         if handler.track_name == "other" {
-                            handler.ok(0, ContentExists::False).await.unwrap();
+                            handler
+                                .ok(Duration::ZERO, ContentExists::False)
+                                .await
+                                .unwrap();
                         } else {
                             handler
                                 .error(RequestErrorCode::Unauthorized, "not here".to_string())
@@ -4342,7 +4355,10 @@ mod tests {
                 for _ in 0..1000 {
                     tokio::task::yield_now().await;
                 }
-                resubscribe.ok(0, ContentExists::False).await.unwrap();
+                resubscribe
+                    .ok(Duration::ZERO, ContentExists::False)
+                    .await
+                    .unwrap();
                 (server_b, unanswered)
             };
             let (updated, _servers) = within(async { tokio::join!(updating, moving) }).await;
@@ -4613,7 +4629,10 @@ mod tests {
                 loop {
                     match client.receive_event().await.unwrap() {
                         SessionEvent::Subscribe(handler) => {
-                            handler.ok(0, ContentExists::False).await.unwrap();
+                            handler
+                                .ok(Duration::ZERO, ContentExists::False)
+                                .await
+                                .unwrap();
                             return true;
                         }
                         _ => continue,
@@ -4639,7 +4658,10 @@ mod tests {
                     )
                 );
                 subscribed.unwrap();
-                handler.ok(0, ContentExists::False).await.unwrap();
+                handler
+                    .ok(Duration::ZERO, ContentExists::False)
+                    .await
+                    .unwrap();
                 client.moved_past(0).await
             };
 
@@ -4956,7 +4978,10 @@ mod tests {
             assert!(matches!(event, SessionEvent::PublishDone(_)), "{event:?}");
 
             // Act
-            carried.ok(0, ContentExists::False).await.unwrap();
+            carried
+                .ok(Duration::ZERO, ContentExists::False)
+                .await
+                .unwrap();
 
             // Assert
             let event = next_event(&server_b).await;
@@ -5080,7 +5105,7 @@ mod tests {
             assert!(client.moved_past(0).now_or_never().is_none(), "{version:?}");
             unanswered
                 .unwrap()
-                .ok(0, ContentExists::False)
+                .ok(Duration::ZERO, ContentExists::False)
                 .await
                 .unwrap();
             assert!(within(client.moved_past(0)).await);
@@ -5321,7 +5346,10 @@ mod tests {
             };
 
             // Act
-            let track_alias = carried.ok(0, ContentExists::False).await.unwrap();
+            let track_alias = carried
+                .ok(Duration::ZERO, ContentExists::False)
+                .await
+                .unwrap();
             server_a
                 .publisher()
                 .publish_done(&served_a, PublishDoneCode::TrackEnded, 0, String::new())
@@ -5408,7 +5436,10 @@ mod tests {
 
             // Assert: B may PUBLISH `x` while the move still waits for `y`
             publish_reaches_application(&server_b, &client, "x").await;
-            y.unwrap().ok(0, ContentExists::False).await.unwrap();
+            y.unwrap()
+                .ok(Duration::ZERO, ContentExists::False)
+                .await
+                .unwrap();
             assert_nothing_was_resubscribed(&client, &server_b).await;
         }
     }
@@ -5513,7 +5544,10 @@ mod tests {
 
             // Act
             client.close_with_error(TerminationErrorCode::ProtocolViolation, "bad peer");
-            resubscribe.ok(0, ContentExists::False).await.unwrap();
+            resubscribe
+                .ok(Duration::ZERO, ContentExists::False)
+                .await
+                .unwrap();
 
             // Assert
             let first = next_event(&client).await;
@@ -5545,7 +5579,10 @@ mod tests {
             let first = next_event(&client).await;
 
             // Act
-            resubscribe.ok(0, ContentExists::False).await.unwrap();
+            resubscribe
+                .ok(Duration::ZERO, ContentExists::False)
+                .await
+                .unwrap();
 
             // Assert
             assert!(
@@ -5575,7 +5612,10 @@ mod tests {
             // Act
             client.close_with_error(TerminationErrorCode::NoError, "");
             within(server_a.closed()).await;
-            resubscribe.ok(0, ContentExists::False).await.unwrap();
+            resubscribe
+                .ok(Duration::ZERO, ContentExists::False)
+                .await
+                .unwrap();
             let new_closed = tokio::time::timeout(DISCONNECT_TIMEOUT, server_b.closed()).await;
             let session_closed = tokio::time::timeout(DISCONNECT_TIMEOUT, client.closed()).await;
 
@@ -5610,7 +5650,10 @@ mod tests {
             // Act
             server_a.close_with_error(TerminationErrorCode::NoError, "");
             tokio::time::sleep(Duration::from_millis(100)).await;
-            resubscribe.ok(0, ContentExists::False).await.unwrap();
+            resubscribe
+                .ok(Duration::ZERO, ContentExists::False)
+                .await
+                .unwrap();
             let event = tokio::time::timeout(HANDSHAKE_TIMEOUT, client.receive_event()).await;
 
             // Assert
@@ -7157,7 +7200,10 @@ mod tests {
                 let SessionEvent::Subscribe(handler) = next_event(&client).await else {
                     panic!("expected SUBSCRIBE from the new server during migration");
                 };
-                let track_alias = handler.ok(0, ContentExists::False).await.unwrap();
+                let track_alias = handler
+                    .ok(Duration::ZERO, ContentExists::False)
+                    .await
+                    .unwrap();
                 let served = handler.into_subscription(track_alias);
                 let sender = client.publisher().create_stream(&served);
                 let mut before_group = open_subgroup(&sender, 1).await;
@@ -7190,7 +7236,7 @@ mod tests {
                     "the object arrived before the carried subscription was answered"
                 );
                 let track_alias = carried_resubscribe
-                    .ok(0, ContentExists::False)
+                    .ok(Duration::ZERO, ContentExists::False)
                     .await
                     .unwrap();
                 let _carried = carried_resubscribe.into_subscription(track_alias);
@@ -7253,7 +7299,7 @@ mod tests {
                 let fetched = within(receiver.receive()).await.unwrap();
                 assert_eq!(client.connection_generation(), 0);
                 let track_alias = carried_resubscribe
-                    .ok(0, ContentExists::False)
+                    .ok(Duration::ZERO, ContentExists::False)
                     .await
                     .unwrap();
                 let _carried = carried_resubscribe.into_subscription(track_alias);
@@ -7443,7 +7489,7 @@ mod tests {
             let collect = namespace_state_changes(&client, &namespace, 3);
             let release = async {
                 let track_alias = carried_resubscribe
-                    .ok(0, ContentExists::False)
+                    .ok(Duration::ZERO, ContentExists::False)
                     .await
                     .unwrap();
                 let _carried = carried_resubscribe.into_subscription(track_alias);
@@ -7507,7 +7553,7 @@ mod tests {
             let collect = namespace_state_changes(&client, &namespace, 2);
             let release = async {
                 let track_alias = carried_resubscribe
-                    .ok(0, ContentExists::False)
+                    .ok(Duration::ZERO, ContentExists::False)
                     .await
                     .unwrap();
                 let _carried = carried_resubscribe.into_subscription(track_alias);
@@ -7541,7 +7587,10 @@ mod tests {
                         break handler;
                     }
                 };
-                let track_alias = handler.ok(0, ContentExists::False).await.unwrap();
+                let track_alias = handler
+                    .ok(Duration::ZERO, ContentExists::False)
+                    .await
+                    .unwrap();
                 let served = handler.into_subscription(track_alias);
                 let sender = client.publisher().create_stream(&served);
                 (handler, served, sender)
@@ -7691,7 +7740,7 @@ mod tests {
                 // although the deferred events hold the whole unread budget
                 // or exceed it.
                 let track_alias = carried_resubscribe
-                    .ok(0, ContentExists::False)
+                    .ok(Duration::ZERO, ContentExists::False)
                     .await
                     .unwrap();
                 let _carried = carried_resubscribe.into_subscription(track_alias);
@@ -7750,7 +7799,10 @@ mod tests {
                 let SessionEvent::Subscribe(handler) = next_event(&client).await else {
                     panic!("expected SUBSCRIBE from the new server");
                 };
-                let track_alias = handler.ok(0, ContentExists::False).await.unwrap();
+                let track_alias = handler
+                    .ok(Duration::ZERO, ContentExists::False)
+                    .await
+                    .unwrap();
                 let _served = handler.into_subscription(track_alias);
             };
             let server = async {
@@ -7770,7 +7822,9 @@ mod tests {
                 let SessionEvent::Subscribe(carried) = next_event(&server_b).await else {
                     panic!("expected carried SUBSCRIBE");
                 };
-                let track_alias = within(carried.ok(0, ContentExists::False)).await.unwrap();
+                let track_alias = within(carried.ok(Duration::ZERO, ContentExists::False))
+                    .await
+                    .unwrap();
                 let _carried = carried.into_subscription(track_alias);
                 subscribed_b
             };
@@ -7828,7 +7882,10 @@ mod tests {
                 let SessionEvent::Subscribe(handler) = next_event(&client).await else {
                     panic!("expected SUBSCRIBE from the new server");
                 };
-                let track_alias = handler.ok(0, ContentExists::False).await.unwrap();
+                let track_alias = handler
+                    .ok(Duration::ZERO, ContentExists::False)
+                    .await
+                    .unwrap();
                 let _served = handler.into_subscription(track_alias);
             };
             let server = async {
@@ -7855,7 +7912,9 @@ mod tests {
                 let SessionEvent::Subscribe(carried) = next_event(&server_b).await else {
                     panic!("expected carried SUBSCRIBE");
                 };
-                let track_alias = within(carried.ok(0, ContentExists::False)).await.unwrap();
+                let track_alias = within(carried.ok(Duration::ZERO, ContentExists::False))
+                    .await
+                    .unwrap();
                 let _carried = carried.into_subscription(track_alias);
                 subscribed_b
             };
@@ -8144,7 +8203,10 @@ mod tests {
             let app = async {
                 loop {
                     if let SessionEvent::Subscribe(handler) = next_event(&client).await {
-                        let track_alias = handler.ok(0, ContentExists::False).await.unwrap();
+                        let track_alias = handler
+                            .ok(Duration::ZERO, ContentExists::False)
+                            .await
+                            .unwrap();
                         return handler.into_subscription(track_alias);
                     }
                 }

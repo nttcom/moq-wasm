@@ -1,4 +1,4 @@
-use std::{future::Future, sync::Arc};
+use std::{future::Future, sync::Arc, time::Duration};
 
 use tokio::sync::watch;
 
@@ -57,7 +57,7 @@ impl Subscription {
         }
     }
 
-    pub fn expires(&self) -> Option<u64> {
+    pub fn expires(&self) -> Option<Duration> {
         match self {
             Self::PublisherInitiated(_) => None,
             Self::SubscriberInitiated(subscription) => Some(subscription.expires),
@@ -191,7 +191,7 @@ pub struct SubscriberInitiatedSubscription {
     pub track_namespace: TrackNamespace,
     pub track_name: TrackName,
     pub track_alias: u64,
-    pub expires: u64,
+    pub expires: Duration,
     pub group_order: GroupOrder,
     pub content_exists: ContentExists,
     pub subscriber_priority: u8,
@@ -215,7 +215,7 @@ impl SubscriberInitiatedSubscription {
             track_namespace,
             track_name,
             track_alias: subscribe_ok.track_alias,
-            expires: subscribe_ok.expires,
+            expires: Duration::from_millis(subscribe_ok.expires),
             group_order: subscribe_ok.group_order,
             content_exists: subscribe_ok.content_exists,
             subscriber_priority: option.subscriber_priority,
@@ -233,7 +233,7 @@ impl SubscriberInitiatedSubscription {
             track_namespace: handler.track_namespace.clone(),
             track_name: handler.track_name.clone(),
             track_alias,
-            expires: 0,
+            expires: Duration::ZERO,
             group_order: handler.group_order,
             content_exists: ContentExists::False,
             subscriber_priority: handler.subscriber_priority,
@@ -257,7 +257,7 @@ pub struct PublisherInitiatedSubscription {
     pub subscriber_priority: u8,
     pub forward: bool,
     pub filter_type: FilterType,
-    pub delivery_timeout: Option<u64>,
+    pub delivery_timeout: Option<Duration>,
     /// Carried by the PUBLISH_OK (draft-18 §10.2.13).
     pub new_group_request: Option<u64>,
     pub track_properties: TrackProperties,
@@ -283,7 +283,7 @@ impl PublisherInitiatedSubscription {
             subscriber_priority: publish_ok.subscriber_priority,
             forward: publish_ok.forward,
             filter_type: publish_ok.filter_type,
-            delivery_timeout: publish_ok.delivery_timeout,
+            delivery_timeout: publish_ok.delivery_timeout.map(Duration::from_millis),
             new_group_request: publish_ok.new_group_request,
             track_properties,
             last_update: LastSubscribeUpdate::default(),

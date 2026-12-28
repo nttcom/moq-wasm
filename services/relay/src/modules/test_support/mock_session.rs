@@ -2,6 +2,7 @@ use futures::future::BoxFuture;
 use moqt::publish::PublishDoneCode;
 use moqt::{RequestErrorCode, TrackProperties};
 use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Duration;
 
 use moqt::{
     TerminationErrorCode,
@@ -996,7 +997,7 @@ impl Subscriber for MockUpstreamSubscriber {
                     track_namespace,
                     track_name,
                     track_alias: 0,
-                    expires: 0,
+                    expires: Duration::ZERO,
                     group_order: GroupOrder::Ascending,
                     subscriber_priority: 128,
                     forward: true,
@@ -1287,6 +1288,7 @@ pub(crate) struct MockSubscribeHandler {
     pub(crate) subscribe_ok_unencodable: bool,
     pub(crate) subscribe_oks: Arc<Mutex<Vec<TrackProperties>>>,
     pub(crate) subscribe_errors: Arc<Mutex<Vec<RequestErrorCode>>>,
+    pub(crate) subscribe_ok_expires: Arc<Mutex<Vec<Duration>>>,
     pub(crate) on_allocate_track_alias: Option<Arc<dyn Fn() + Send + Sync>>,
     pub(crate) trace_context: Option<moqt::TraceContext>,
     pub(crate) cancelled: Arc<std::sync::atomic::AtomicBool>,
@@ -1303,6 +1305,7 @@ impl Default for MockSubscribeHandler {
             subscribe_ok_unencodable: false,
             subscribe_oks: Arc::default(),
             subscribe_errors: Arc::default(),
+            subscribe_ok_expires: Arc::default(),
             on_allocate_track_alias: None,
             trace_context: None,
             cancelled: Arc::default(),
@@ -1349,7 +1352,7 @@ impl SubscribeHandler for MockSubscribeHandler {
         self.new_group_request
     }
 
-    fn delivery_timeout_ms(&self) -> Option<u64> {
+    fn delivery_timeout(&self) -> Option<Duration> {
         None
     }
 
@@ -1376,7 +1379,7 @@ impl SubscribeHandler for MockSubscribeHandler {
     fn ok_with_track_alias(
         &self,
         _track_alias: u64,
-        _expires: u64,
+        expires: Duration,
         _content_exists: ContentExists,
         track_properties: TrackProperties,
     ) -> BoxFuture<'_, anyhow::Result<()>> {
@@ -1395,6 +1398,7 @@ impl SubscribeHandler for MockSubscribeHandler {
                     .push(RequestErrorCode::InternalError);
                 anyhow::bail!("SUBSCRIBE_OK cannot be encoded");
             }
+            self.subscribe_ok_expires.lock().unwrap().push(expires);
             self.subscribe_oks.lock().unwrap().push(track_properties);
             Ok(())
         })

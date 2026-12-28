@@ -211,7 +211,10 @@ mod tests {
                     let SessionEvent::Subscribe(handler) = next_event(&client).await else {
                         panic!("expected SUBSCRIBE from the server");
                     };
-                    let track_alias = handler.ok(0, ContentExists::False).await.unwrap();
+                    let track_alias = handler
+                        .ok(Duration::ZERO, ContentExists::False)
+                        .await
+                        .unwrap();
                     handler.into_subscription(track_alias)
                 }
             )
@@ -285,7 +288,10 @@ mod tests {
             else {
                 panic!("expected SUBSCRIBE from the server");
             };
-            let track_alias = handler.ok(0, ContentExists::False).await.unwrap();
+            let track_alias = handler
+                .ok(Duration::ZERO, ContentExists::False)
+                .await
+                .unwrap();
             let served = handler.into_subscription(track_alias);
             let publisher = client.publisher();
             let mut group = open_subgroup(&publisher.create_stream(&served), 0).await;

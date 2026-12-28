@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, sync::Arc};
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
 use futures::FutureExt;
 use quint_replay::{Step, assert_eq, replay_all};
@@ -258,7 +258,9 @@ impl Driver {
         let subscribe = self.subscribe.take();
         if ok {
             let subscribe = subscribe.expect("the peer has the follower's SUBSCRIBE");
-            let track_alias = within(subscribe.ok(0, ContentExists::False)).await.unwrap();
+            let track_alias = within(subscribe.ok(Duration::ZERO, ContentExists::False))
+                .await
+                .unwrap();
             self.followed = Some(subscribe.into_subscription(track_alias));
         } else if !self.session_ended {
             let subscribe = subscribe.expect("the peer has the follower's SUBSCRIBE");

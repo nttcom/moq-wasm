@@ -91,7 +91,7 @@ impl Publish {
             .chain(
                 [
                     self.track_properties
-                        .delivery_timeout()
+                        .delivery_timeout_millis()
                         .map(|value| KeyValuePair::even(0x02, value)),
                     self.track_properties
                         .max_cache_duration()
