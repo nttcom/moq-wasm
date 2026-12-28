@@ -115,6 +115,18 @@ mod tests {
     }
 
     #[test]
+    fn a_silence_of_one_second_is_restored() {
+        // Arrange
+        let sent = [silence(0), speech(1_000_000)];
+
+        // Act
+        let restored = restored(&sent);
+
+        // Assert: the 49 packets skipped between the two sent ones
+        assert_eq!(restored.len(), 51);
+    }
+
+    #[test]
     fn a_packet_captured_before_the_silence_restores_nothing() {
         // Arrange
         let sent = [silence(100_000), speech(60_000)];
