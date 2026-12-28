@@ -1,3 +1,4 @@
+use crate::modules::moqt::version::draft18::Revision;
 use std::{
     fmt,
     sync::Arc,
@@ -126,7 +127,10 @@ impl fmt::Debug for DeferredSendStream {
 
 fn is_publish_done(buffer: &BytesMut) -> bool {
     let mut copy = buffer.clone();
-    matches!(take_message(&mut copy), Ok((PUBLISH_DONE, _)))
+    matches!(
+        take_message(Revision::Draft18, &mut copy),
+        Ok((PUBLISH_DONE, _))
+    )
 }
 
 #[async_trait]

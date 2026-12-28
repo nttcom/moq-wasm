@@ -1,4 +1,5 @@
 use crate::modules::moqt::names::{TrackName, TrackNamespace};
+use crate::modules::moqt::version::draft18::Revision;
 pub(crate) mod answer_at_withdrawal;
 pub(crate) mod connection_wrapper;
 pub(crate) mod control_message_strategies;
@@ -812,23 +813,29 @@ pub(crate) async fn raw_draft18_subscribe(
     let request_id = connection.control.take_request_id().await;
     let (send_stream, receive_stream) = connection.transport.open_bi().await.unwrap();
     let sender = StreamSender::new(send_stream);
-    let subscribe = draft18::messages::encode_subscribe(&Subscribe {
-        request_id,
-        track_namespace: track_namespace.clone(),
-        track_name: track_name.clone(),
-        subscriber_priority: 128,
-        group_order: GroupOrder::Ascending,
-        forward: true,
-        filter_type: FilterType::LargestObject,
-        authorization_tokens: vec![],
-        delivery_timeout: None,
-        rendezvous_timeout: None,
-        trace_context: None,
-        new_group_request: None,
-    })
+    let subscribe = draft18::messages::encode_subscribe(
+        Revision::Draft18,
+        &Subscribe {
+            request_id,
+            track_namespace: track_namespace.clone(),
+            track_name: track_name.clone(),
+            subscriber_priority: 128,
+            group_order: GroupOrder::Ascending,
+            forward: true,
+            filter_type: FilterType::LargestObject,
+            authorization_tokens: vec![],
+            delivery_timeout: None,
+            rendezvous_timeout: None,
+            trace_context: None,
+            new_group_request: None,
+        },
+    )
     .unwrap();
     sender.send(&subscribe).await.unwrap();
-    (sender, MessageReceiver::new(receive_stream, MessageDecoder))
+    (
+        sender,
+        MessageReceiver::new(receive_stream, MessageDecoder(Revision::Draft18)),
+    )
 }
 
 pub(crate) async fn wait_for_control_delivery(sender: &Session, receiver: &Session) {
