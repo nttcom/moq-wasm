@@ -16,7 +16,7 @@ RUN cargo chef cook --release -p relay --recipe-path recipe.json
 COPY . .
 RUN cargo build --release -p relay
 
-FROM debian:trixie-slim@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 COPY --from=builder /workspace/target/release/relay /usr/local/bin/
 COPY services/relay/interop/entrypoint.sh /usr/local/bin/
 # The relay reads cert.pem and key.pem from RELAY_CERT_DIR; the runner names the key priv.key.
