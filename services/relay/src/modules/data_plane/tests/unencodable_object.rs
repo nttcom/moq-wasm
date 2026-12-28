@@ -226,6 +226,43 @@ async fn a_datagram_with_an_unencodable_extension_is_skipped_and_the_next_is_sen
         .await;
 }
 
+#[tokio::test]
+async fn a_skipped_datagram_on_a_stream_is_not_counted_as_sent() {
+    // Arrange: a single-preference subscription that began on a stream gets datagrams on streams
+    let harness = RelayHarness::new();
+    let mut egress = harness.start_draft14_egress().await;
+    let upstream = harness.start_track_ingest();
+    let stream = upstream.open_stream();
+    stream.header(0);
+    stream.object(0);
+    stream.fin();
+    assert_eq!(
+        next_steps(&mut egress, 3).await,
+        vec!["header 0", "0/0", "fin"]
+    );
+    let sent_before = egress.delivery_counters().bytes_sent;
+    let delivered = datagram_object(1, 1).object;
+    let delivered_bytes = delivered.payload.len() as u64;
+
+    // Act
+    upstream.datagram(with_unencodable_extension(datagram_object(1, 0).object));
+    upstream.datagram(delivered);
+    let mut steps = Vec::new();
+    while steps.last().map(String::as_str) != Some("fin") {
+        steps.extend(next_steps(&mut egress, 1).await);
+    }
+
+    // Assert
+    assert_eq!(
+        steps,
+        vec!["header 1", "reset InternalError", "header 1", "1/1", "fin"]
+    );
+    assert_eq!(
+        egress.delivery_counters().bytes_sent - sent_before,
+        delivered_bytes
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_does_not_exist_datagram_is_skipped_and_the_next_is_sent() {
     // Arrange
