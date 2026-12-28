@@ -48,10 +48,10 @@ test.afterEach(() => {
 /// `answer`, as a relay holds a SUBSCRIBE for a silent publisher.
 class HoldingSession extends FakeTextTrackSession {
   readonly sent: string[] = []
-  private readonly answers = new Map<string, () => void>()
+  private readonly answers = new Map<string, (error?: Error) => void>()
 
-  answer(track: string): void {
-    this.answers.get(track)?.()
+  answer(track: string, error?: Error): void {
+    this.answers.get(track)?.(error)
   }
 
   async subscribeCurrentGroup(
@@ -61,7 +61,15 @@ class HoldingSession extends FakeTextTrackSession {
   ): Promise<MoqSubscription> {
     this.sent.push(track)
     if (track !== CATALOG_TRACK_NAME) {
-      await new Promise<void>((answered) => this.answers.set(track, answered))
+      await new Promise<void>((answered, refused) => {
+        this.answers.set(track, (error) => {
+          if (error) {
+            refused(error)
+          } else {
+            answered()
+          }
+        })
+      })
     }
     return super.subscribeCurrentGroup(namespace, track, options)
   }
@@ -278,23 +286,86 @@ async function startedPlayer(session: HoldingSession, catalogText: string): Prom
   return player
 }
 
+test('with the media timeline SUBSCRIBE held, the video and audio SUBSCRIBEs are already sent', async () => {
+  // Arrange / Act: the catalog arrives and every SUBSCRIBE it starts is held
+  const session = new HoldingSession()
+  const player = await startedPlayer(session, catalog())
+
+  // Assert
+  expect(session.sent).toEqual([CATALOG_TRACK_NAME, 'timeline', 'video', 'audio'])
+  for (const track of ['timeline', 'video', 'audio']) {
+    session.answer(track)
+  }
+  await player.dispose()
+})
+
+test('with the video SUBSCRIBE held, the audio SUBSCRIBE is already sent', async () => {
+  // Arrange: the catalog arrived and the media timeline SUBSCRIBE was answered
+  const session = new HoldingSession()
+  const player = await startedPlayer(session, catalog())
+  session.answer('timeline')
+  await settle()
+
+  // Act: the audio SUBSCRIBE is answered while the video SUBSCRIBE stays held
+  session.answer('audio')
+  await settle()
+
+  // Assert
+  expect(session.sent).toEqual([CATALOG_TRACK_NAME, 'timeline', 'video', 'audio'])
+  expect(session.open('audio').map(({ track }) => track)).toEqual(['audio'])
+  expect(session.open('video')).toEqual([])
+  session.answer('video')
+  await player.dispose()
+})
+
 for (const ending of ['dispose', 'stop'] as const) {
-  test(`${ending} while the media timeline SUBSCRIBE is held sends no video or audio SUBSCRIBE`, async () => {
-    // Arrange: the catalog's media timeline SUBSCRIBE is in flight
+  test(`${ending} while the media timeline SUBSCRIBE is held ends and leaves no video or audio subscription open`, async () => {
+    // Arrange: the catalog's SUBSCRIBEs are in flight
     const session = new HoldingSession()
     const player = await startedPlayer(session, catalog())
-    let ended = false
 
     // Act
-    void player[ending]().then(() => {
-      ended = true
-    })
+    const ended = player[ending]()
     session.answer('timeline')
+    session.answer('video')
+    session.answer('audio')
+    await ended
+
+    // Assert
+    expect(session.open('video')).toEqual([])
+    expect(session.open('audio')).toEqual([])
+  })
+}
+
+for (const [failed, playing] of [
+  ['video', 'audio'],
+  ['audio', 'video']
+] as const) {
+  test(`a catalog whose ${failed} SUBSCRIBE is refused keeps the ${playing} track subscribed`, async () => {
+    // Arrange: the catalog's SUBSCRIBEs are in flight and the playing track was answered
+    const session = new HoldingSession()
+    const player = await startedPlayer(session, catalog())
+    session.answer('timeline')
+    session.answer(playing)
+    await settle()
+
+    // Act: the other SUBSCRIBE is refused
+    session.answer(
+      failed,
+      new RequestError('SUBSCRIBE_ERROR', {
+        errorCode: RequestErrorCode.TrackDoesNotExist,
+        reasonPhrase: 'track does not exist'
+      })
+    )
     await settle()
 
     // Assert
-    expect(session.sent).toEqual([CATALOG_TRACK_NAME, 'timeline'])
-    expect(ended).toBe(true)
+    expect(session.open(playing).map(({ track }) => track)).toEqual([playing])
+    expect(session.open(failed)).toEqual([])
+    expect(
+      playing === 'video' ? player.state.delivery.liveVideoDeliveryId : player.state.delivery.liveAudioDeliveryId
+    ).toBeDefined()
+    await player.dispose()
   })
 }
 
