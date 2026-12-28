@@ -1,5 +1,7 @@
 import { expect, test } from '@playwright/test'
 import { JitterBuffer } from './jitterBuffer'
+import { seededRandom } from '../../testing/seededRandom'
+import type { MediaKind } from './trackContext'
 
 const MICROS_PER_MILLI = 1_000
 const ARRIVAL_INTERVAL_MS = 20
@@ -76,3 +78,78 @@ test('the seldom audio of a silence keeps its delay in the spread of a steady pi
   // Assert
   expect(buffer.spreadMs()).toBe(40)
 })
+
+type ReferenceArrival = { atMs: number; captureMicros: number; delayMs: number; kind: MediaKind; paces: boolean }
+
+function referenceFastest(arrivals: ReferenceArrival[], kind?: MediaKind): number | undefined {
+  const matching = arrivals.filter((arrival) => arrival.paces && (kind === undefined || arrival.kind === kind))
+  return matching.length === 0 ? undefined : Math.min(...matching.map((arrival) => arrival.delayMs))
+}
+
+function referenceSortedDelaysMs(arrivals: ReferenceArrival[], kind: MediaKind, paced = false): number[] {
+  return arrivals
+    .filter((arrival) => (!paced || arrival.paces) && arrival.kind === kind)
+    .map((arrival) => arrival.delayMs)
+    .sort((left, right) => left - right)
+}
+
+function referenceMedian(arrivals: ReferenceArrival[], kind: MediaKind): number | undefined {
+  const delaysMs = referenceSortedDelaysMs(arrivals, kind)
+  return delaysMs.length === 0 ? undefined : delaysMs[Math.floor(delaysMs.length / 2)]
+}
+
+function referenceSlowest(arrivals: ReferenceArrival[], kind: MediaKind, quantile: number): number {
+  const delaysMs = referenceSortedDelaysMs(arrivals, kind, true)
+  const index = Math.ceil(quantile * delaysMs.length) - 1
+  return delaysMs[Math.max(0, index)] ?? Number.NEGATIVE_INFINITY
+}
+
+function referenceSpread(arrivals: ReferenceArrival[], quantile: number): number | undefined {
+  const fastest = referenceFastest(arrivals)
+  if (fastest === undefined) {
+    return undefined
+  }
+  return (
+    Math.max(referenceSlowest(arrivals, 'audio', quantile), referenceSlowest(arrivals, 'video', quantile)) - fastest
+  )
+}
+
+function seededArrivals(): ReferenceArrival[] {
+  const random = seededRandom(0x5eed)
+  const arrivals: ReferenceArrival[] = []
+  let atMs = 0
+  for (let index = 0; index < 240; index += 1) {
+    atMs += random() * 60
+    const delayMs = random() < 0.85 ? random() * 80 : 300 + random() * 700
+    const captureMicros = Math.round((atMs - delayMs) * MICROS_PER_MILLI)
+    arrivals.push({
+      atMs,
+      captureMicros,
+      delayMs: atMs - captureMicros / MICROS_PER_MILLI,
+      kind: random() < 0.6 ? 'audio' : 'video',
+      paces: random() >= 0.15
+    })
+  }
+  return arrivals
+}
+
+for (const quantile of [1, 0.95, 0.5]) {
+  test(`delay statistics match the reference implementation at quantile ${quantile}`, () => {
+    // Arrange
+    const arrivals = seededArrivals()
+    const buffer = new JitterBuffer({ minimumMs: 0, maximumMs: Number.POSITIVE_INFINITY, arrivalQuantile: quantile })
+
+    // Act
+    for (const arrival of arrivals) {
+      buffer.observe(arrival.kind, arrival.captureMicros, arrival.atMs, arrival.paces)
+    }
+
+    // Assert
+    expect(buffer.fastestDelayMs()).toBe(referenceFastest(arrivals))
+    expect(buffer.fastestDelayMs('audio')).toBe(referenceFastest(arrivals, 'audio'))
+    expect(buffer.fastestDelayMs('video')).toBe(referenceFastest(arrivals, 'video'))
+    expect(buffer.medianDelayMs('audio')).toBe(referenceMedian(arrivals, 'audio'))
+    expect(buffer.medianDelayMs('video')).toBe(referenceMedian(arrivals, 'video'))
+    expect(buffer.spreadMs()).toBe(referenceSpread(arrivals, quantile))
+  })
+}
