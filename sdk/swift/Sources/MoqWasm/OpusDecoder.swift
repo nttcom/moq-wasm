@@ -77,7 +77,8 @@ final class OpusDecoder {
         guard let output = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: 5_760) else {
             throw MoqError.Other(reason: "could not allocate the PCM buffer")
         }
-        var supplied = false
+        // `convert` calls its input block before it returns; the iOS 26 SDK takes it as `@Sendable`.
+        nonisolated(unsafe) var supplied = false
         var failure: NSError?
         let status = converter.convert(to: output, error: &failure) { _, outStatus in
             if supplied {

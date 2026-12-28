@@ -162,7 +162,8 @@ public final class AudioPublisher: @unchecked Sendable {
 
         let inputFrames = samples.count / channels
         let targetChannels = options.channels
-        var offset = 0
+        // `convert` calls its input block before it returns; the iOS 26 SDK takes it as `@Sendable`.
+        nonisolated(unsafe) var offset = 0
         var converted: [Float] = []
         while true {
             let capacity = AVAudioFrameCount(
@@ -284,7 +285,8 @@ public final class AudioPublisher: @unchecked Sendable {
             packetCapacity: 1,
             maximumPacketSize: opusMaximumPacketSize
         )
-        var supplied = false
+        // `convert` calls its input block before it returns; the iOS 26 SDK takes it as `@Sendable`.
+        nonisolated(unsafe) var supplied = false
         var conversionError: NSError?
         let status = opusConverter.convert(to: compressed, error: &conversionError) {
             _, outStatus in
