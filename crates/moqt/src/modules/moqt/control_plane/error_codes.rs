@@ -10,6 +10,20 @@ pub enum RequestKind {
     SubscribeNamespace,
 }
 
+impl RequestKind {
+    /// The control message that makes the request, such as `SUBSCRIBE`.
+    pub fn message_type(self) -> &'static str {
+        match self {
+            Self::Subscribe => "SUBSCRIBE",
+            Self::Publish => "PUBLISH",
+            Self::Fetch => "FETCH",
+            Self::TrackStatus => "TRACK_STATUS",
+            Self::PublishNamespace => "PUBLISH_NAMESPACE",
+            Self::SubscribeNamespace => "SUBSCRIBE_NAMESPACE",
+        }
+    }
+}
+
 /// Why a request was rejected (draft-ietf-moq-transport-14 §13.1.2 and
 /// §13.1.4–§13.1.7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -54,7 +54,7 @@ fn failed_request(kind: RequestKind, failure: &RequestFailure) -> PyErr {
         RequestErrorCode::DuplicateSubscription => DUPLICATE_SUBSCRIPTION,
         code => request_error_code_to_wire(code, kind),
     };
-    let message_type = message_type(kind);
+    let message_type = kind.message_type();
     let exception = RequestError::new_err(failure.to_string());
     while_attachable(|| {
         Python::attach(|py| {
@@ -67,17 +67,6 @@ fn failed_request(kind: RequestKind, failure: &RequestFailure) -> PyErr {
     })
     .and_then(Result::err)
     .unwrap_or(exception)
-}
-
-fn message_type(kind: RequestKind) -> &'static str {
-    match kind {
-        RequestKind::Subscribe => "SUBSCRIBE",
-        RequestKind::Publish => "PUBLISH",
-        RequestKind::Fetch => "FETCH",
-        RequestKind::TrackStatus => "TRACK_STATUS",
-        RequestKind::PublishNamespace => "PUBLISH_NAMESPACE",
-        RequestKind::SubscribeNamespace => "SUBSCRIBE_NAMESPACE",
-    }
 }
 
 /// How the session's last connection closed.
