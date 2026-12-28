@@ -1171,6 +1171,15 @@ async fn resumption(
 }
 
 fn resumed_filter(filter_type: FilterType, newest: Option<u64>) -> Option<FilterType> {
+    // An absolute start only moves up, past the groups already handed out.
+    let after_newest = |location: Location| {
+        newest.map_or(location, |newest| {
+            location.max(Location {
+                group_id: newest.saturating_add(1),
+                object_id: 0,
+            })
+        })
+    };
     match filter_type {
         FilterType::AbsoluteRange { end_group, .. }
             if newest.is_some_and(|newest| newest >= end_group) =>
@@ -1181,25 +1190,33 @@ fn resumed_filter(filter_type: FilterType, newest: Option<u64>) -> Option<Filter
             location,
             end_group,
         } => Some(FilterType::AbsoluteRange {
-            location: newest.map_or(location, |newest| {
-                location.max(Location {
-                    group_id: newest + 1,
-                    object_id: 0,
-                })
-            }),
+            location: after_newest(location),
             end_group,
         }),
-        _ => Some(FilterType::NextGroupStart),
+        FilterType::AbsoluteStart { location } => Some(FilterType::AbsoluteStart {
+            location: after_newest(location),
+        }),
+        FilterType::LargestObject | FilterType::NextGroupStart => Some(FilterType::NextGroupStart),
     }
 }
 
 fn first_whole_group(filter_type: &FilterType, content_exists: &ContentExists) -> Option<u64> {
     let largest = content_exists.largest();
     let start = filter_type.start_location(largest)?;
-    let first = match largest {
-        Some(largest) => start.max(largest.next()?),
-        None => start,
+    let after_largest = match largest {
+        Some(largest) => Some(largest.next()?),
+        None => None,
     };
+    // Where the Largest Object has not passed an absolute start, its group
+    // holds everything asked for, even from a later Object ID.
+    if matches!(
+        filter_type,
+        FilterType::AbsoluteStart { .. } | FilterType::AbsoluteRange { .. }
+    ) && after_largest.is_none_or(|after| start >= after)
+    {
+        return Some(start.group_id);
+    }
+    let first = after_largest.map_or(start, |after| start.max(after));
     match first.object_id {
         0 => Some(first.group_id),
         _ => first.group_id.checked_add(1),
@@ -1305,6 +1322,30 @@ mod tests {
 
         // Assert
         assert_eq!(first, Some(5));
+    }
+
+    #[test]
+    fn an_absolute_start_the_largest_object_has_not_passed_keeps_its_own_group() {
+        // Arrange
+        let content_exists = ContentExists::True {
+            location: location(2, 0),
+        };
+        let filter_types = [
+            FilterType::AbsoluteStart {
+                location: location(100, 5),
+            },
+            FilterType::AbsoluteRange {
+                location: location(100, 5),
+                end_group: 101,
+            },
+        ];
+
+        // Act
+        let firsts =
+            filter_types.map(|filter_type| first_whole_group(&filter_type, &content_exists));
+
+        // Assert: group 100 holds everything the application asked of it
+        assert_eq!(firsts, [Some(100), Some(100)]);
     }
 
     #[test]
@@ -1714,6 +1755,72 @@ mod tests {
                 end_group: 3
             }
         );
+    }
+
+    fn absolute_start(start_group: u64) -> SubscribeOption {
+        SubscribeOption {
+            filter_type: FilterType::AbsoluteStart {
+                location: location(start_group, 0),
+            },
+            ..SubscribeOption::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn go_away_keeps_the_start_of_an_absolute_start_that_received_nothing() {
+        for version in DRAFTS {
+            // Arrange
+            let Migration {
+                client,
+                server_a,
+                server_b,
+            } = Migration::connect("migration-start-unreached", Hop::within(version)).await;
+            let (subscription, _, _) =
+                subscribe_with(&client, &server_a, absolute_start(100)).await;
+            let mut reader = subscribed_track_reader(&client, &subscription).await;
+
+            // Act
+            let server_b = server_b.named_by(&server_a).await;
+            let largest = ContentExists::True {
+                location: location(2, 0),
+            };
+            let (sender_b, filter_b, _) = serve_subscribe_with_content(&server_b, largest).await;
+            assert!(within(client.moved_past(0)).await);
+            let mut group_3 = open_subgroup(&sender_b, 3).await;
+            send_payload(&mut group_3, b"b3-0").await;
+            let mut group_100 = open_subgroup(&sender_b, 100).await;
+            send_payload(&mut group_100, b"b100-0").await;
+            let received = next_payload(&mut reader).await;
+
+            // Assert: nothing before group 100 reaches the application
+            assert_eq!(filter_b, absolute_start(100).filter_type);
+            assert_eq!(received, payload(100, b"b100-0"));
+        }
+    }
+
+    #[tokio::test]
+    async fn go_away_moves_an_absolute_start_to_the_group_after_the_newest_received() {
+        for version in DRAFTS {
+            // Arrange
+            let Migration {
+                client,
+                server_a,
+                server_b,
+            } = Migration::connect("migration-start-reached", Hop::within(version)).await;
+            let (subscription, sender_a, _) =
+                subscribe_with(&client, &server_a, absolute_start(1)).await;
+            let mut group_1_a = open_subgroup(&sender_a, 1).await;
+            send_payload(&mut group_1_a, b"a1-0").await;
+            let mut reader = subscribed_track_reader(&client, &subscription).await;
+            assert_eq!(next_payload(&mut reader).await, payload(1, b"a1-0"));
+
+            // Act
+            let server_b = server_b.named_by(&server_a).await;
+            let (_, filter_b, _) = serve_subscribe(&server_b).await;
+
+            // Assert
+            assert_eq!(filter_b, absolute_start(2).filter_type);
+        }
     }
 
     #[tokio::test]
