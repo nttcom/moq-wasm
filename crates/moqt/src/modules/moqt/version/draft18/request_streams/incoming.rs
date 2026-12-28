@@ -4,6 +4,7 @@ use std::{
     time::Duration,
 };
 
+use futures::FutureExt;
 use tokio::sync::Notify;
 use tracing::Instrument;
 
@@ -111,6 +112,7 @@ impl IncomingRequestTask {
         };
         let reader_stop = stream.reader_stop.clone();
         let reader_ending = stream.reader_ending.clone();
+        let answering = stream.answering.subscribe();
         let answer_written = stream.answer_written.subscribe();
         let mut kind = stream.kind.clone();
         let mut updated_kind = kind.clone();
@@ -182,6 +184,12 @@ impl IncomingRequestTask {
                     continue;
                 }
                 Next::Ending => {
+                    while let Some(answer) = update_answers.next().now_or_never() {
+                        if let DueUpdate::Subscription(answer) = answer {
+                            send_update_answer(&sender, answer).await;
+                        }
+                    }
+                    drop(answering);
                     reader_stop.notified().await;
                     if reading {
                         receiver.stop(cancelled());

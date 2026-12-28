@@ -125,6 +125,9 @@ struct RequestStream {
     reader_stop: Arc<tokio::sync::Notify>,
     /// This side is ending the request: see `end_reading`.
     reader_ending: Arc<tokio::sync::Notify>,
+    /// Held by the reader until, ending, it wrote the update answers the
+    /// application had already given.
+    answering: watch::Sender<()>,
     drain: watch::Sender<bool>,
     peer_ended: watch::Sender<bool>,
     held_namespaces: Option<HashSet<TrackNamespace>>,
@@ -145,6 +148,7 @@ impl RequestStream {
             fetch: ServedFetch::default(),
             reader_stop: Arc::default(),
             reader_ending: Arc::default(),
+            answering: watch::channel(()).0,
             drain: watch::channel(false).0,
             peer_ended: watch::channel(false).0,
             held_namespaces: None,
@@ -770,6 +774,8 @@ impl ControlChannel {
                 let message = messages::encode_publish_done(code, stream_count, &reason)
                     .map_err(encode_error)?;
                 let _stop_reader = stream.end_reading();
+                // The reader first writes the update answers already given.
+                stream.answering.closed().await;
                 let sent = match stream.sender.send(&message).await {
                     Ok(()) => stream.sender.close().await,
                     error => error,
@@ -1660,6 +1666,102 @@ mod tests {
 
         // Assert
         assert!(matches!(done, SessionEvent::PublishDone(_)), "{done:?}");
+    }
+
+    #[tokio::test]
+    async fn an_answered_request_update_is_answered_before_publish_done() {
+        // Arrange
+        let (client, server) = in_memory_draft18_sessions().await;
+        let (sender, mut receiver, handler) = raw_subscribe(&client, &server).await;
+        let track_alias = handler.ok(0, ContentExists::False).await.unwrap();
+        within(receiver.receive()).await.unwrap();
+        let update = requested_update(&client, &server, &sender).await;
+        let subscription = handler.into_subscription(track_alias);
+
+        // Act: the publisher accepts the update and at once ends the subscription
+        update.ok(None);
+        within(server.publisher().publish_done(
+            &subscription,
+            PublishDoneCode::TrackEnded,
+            0,
+            "done".into(),
+        ))
+        .await
+        .unwrap();
+        let first = within(receiver.receive()).await.unwrap();
+        let second = within(receiver.receive()).await.unwrap();
+
+        // Assert
+        assert!(
+            matches!(first, Some(messages::Message::RequestOk(_))),
+            "{first:?}"
+        );
+        assert!(
+            matches!(second, Some(messages::Message::PublishDone(_))),
+            "{second:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unanswered_request_update_does_not_hold_publish_done_back() {
+        // Arrange
+        let (client, server) = in_memory_draft18_sessions().await;
+        let (sender, mut receiver, handler) = raw_subscribe(&client, &server).await;
+        let track_alias = handler.ok(0, ContentExists::False).await.unwrap();
+        within(receiver.receive()).await.unwrap();
+        let _unanswered = requested_update(&client, &server, &sender).await;
+
+        // Act
+        within(server.publisher().publish_done(
+            &handler.into_subscription(track_alias),
+            PublishDoneCode::TrackEnded,
+            0,
+            "done".into(),
+        ))
+        .await
+        .unwrap();
+        let next = within(receiver.receive()).await.unwrap();
+
+        // Assert
+        assert!(
+            matches!(next, Some(messages::Message::PublishDone(_))),
+            "{next:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_answered_update_of_a_publish_is_answered_before_publish_done() {
+        // Arrange
+        let (client, server) = in_memory_draft18_sessions().await;
+        let publisher = server.publisher();
+        let (published, accepted) = tokio::join!(
+            publisher.publish(
+                TrackNamespace::from(["ns"]),
+                TrackName::from("track"),
+                PublishOption::default(),
+            ),
+            accept_publish(&client),
+        );
+        let published = published.unwrap();
+        let subscriber = client.subscriber();
+
+        // Act: the publisher accepts the subscriber's update and at once ends the PUBLISH
+        let (updated, ()) = within(async {
+            tokio::join!(subscriber.update_forward(&accepted, false), async {
+                let SessionEvent::SubscribeUpdate(update) = next_event(&server).await else {
+                    panic!("expected SUBSCRIBE_UPDATE");
+                };
+                update.ok(None);
+                publisher
+                    .publish_done(&published, PublishDoneCode::TrackEnded, 0, "done".into())
+                    .await
+                    .unwrap();
+            })
+        })
+        .await;
+
+        // Assert
+        assert!(updated.is_ok(), "{updated:?}");
     }
 
     #[tokio::test]

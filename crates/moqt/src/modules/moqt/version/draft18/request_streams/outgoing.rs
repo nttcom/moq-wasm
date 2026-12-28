@@ -1,5 +1,6 @@
 use std::sync::Weak;
 
+use futures::FutureExt;
 use tokio::sync::{Notify, watch};
 use tracing::Instrument;
 
@@ -161,6 +162,7 @@ impl OutgoingRequestTask {
             sender,
             reader_stop,
             reader_ending,
+            answering,
             drain,
             peer_ended,
             announced,
@@ -265,6 +267,7 @@ impl OutgoingRequestTask {
         if subscribed {
             let _ = released.await;
         }
+        let answering = answering.subscribe();
         let mut update_answers = UpdateAnswers::default();
         loop {
             let received = tokio::select! {
@@ -277,6 +280,10 @@ impl OutgoingRequestTask {
                     return;
                 }
                 () = reader_ending.notified() => {
+                    while let Some(answer) = update_answers.next().now_or_never() {
+                        send_update_answer(&sender, answer).await;
+                    }
+                    drop(answering);
                     reader_stop.notified().await;
                     receiver.stop(cancelled());
                     return;
