@@ -5,6 +5,7 @@ Next: decide when to end it in `queue_sends` (`crates/moqt/src/modules/moqt/doma
 ## Goal
 
 The subscriber gets PUBLISH_DONE SUBSCRIPTION_ENDED once the track passes the End Group, as `Subscriber::end_before_group` documents; the origin withholds the objects but keeps the subscription.
+Until then a `publish_on_demand` track keeps being produced for a subscription past its End Group, and a JS player connected straight to the origin keeps the subscription of the rendition it switched away from (`videoSwitcher.ts`).
 
 ## Plan
 

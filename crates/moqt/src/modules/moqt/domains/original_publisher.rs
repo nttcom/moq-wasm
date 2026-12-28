@@ -936,9 +936,10 @@ impl OriginalPublisher {
             if let Some(filter) = handler.filter() {
                 serving.start = filter.start_location(largest);
                 serving.end_group = end_group(filter);
-                // The open group is cut short: reset, not finished, by the next write.
+                // The open group is cut short: ending a left group resets its stream.
                 if largest.is_some_and(|largest| serving.is_past_end(largest.group_id)) {
                     serving.send_task.leave_group();
+                    drop(serving.send_task.end_group());
                 }
             }
         }
@@ -2609,9 +2610,8 @@ mod tests {
 
             // Act
             end_before_group(&peers, &subscription, FIRST_GROUP_ID + 1).await;
-            write_one(&peers, GroupBoundary::Within).await;
 
-            // Assert: the stream is reset (receive errors), not finished
+            // Assert: without another write the stream is reset (receive errors), not finished
             assert!(within(open.receive()).await.is_err(), "{version:?}");
         }
     }
