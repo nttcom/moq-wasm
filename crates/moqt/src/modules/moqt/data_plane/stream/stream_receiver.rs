@@ -31,45 +31,60 @@ pub enum StreamReceiveError {
     MalformedTrack(MalformedTrackError),
 }
 
+/// What reading one item off a stream can fail with.
+#[derive(Debug, Error)]
+pub(crate) enum FrameReceiveError {
+    #[error("stream closed: {0}")]
+    Closed(ReadError),
+    #[error("failed to decode stream data: {reason}")]
+    Decode {
+        /// The session close code a draft-18 decoder named, when the peer
+        /// broke a rule.
+        code: Option<TerminationErrorCode>,
+        reason: String,
+    },
+}
+
+impl From<FrameReceiveError> for StreamReceiveError {
+    fn from(error: FrameReceiveError) -> Self {
+        match error {
+            FrameReceiveError::Closed(error) => Self::Closed(error),
+            FrameReceiveError::Decode { reason, .. } => Self::Decode(reason),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct StreamReceiver<const U: usize, D: Decoder> {
     framed_read: FramedRead<Reader, D>,
-    violation_code: Option<TerminationErrorCode>,
 }
 
 impl<const U: usize, D: Decoder<Error = std::io::Error>> StreamReceiver<U, D> {
     pub(crate) fn new(receive_stream: BoxedReceiveStream, decoder: D) -> Self {
         let inner = Reader::new(receive_stream);
         let framed_read = FramedRead::with_capacity(inner, decoder, U);
-        Self {
-            framed_read,
-            violation_code: None,
-        }
-    }
-
-    /// The session close code a draft-18 decoder named, when the last
-    /// receive failed because the peer broke a rule.
-    pub(crate) fn violation_code(&self) -> Option<TerminationErrorCode> {
-        self.violation_code
+        Self { framed_read }
     }
 
     pub(crate) fn stop(&mut self, error_code: u64) {
         self.framed_read.get_mut().stop(error_code);
     }
 
-    pub async fn receive(&mut self) -> Result<Option<D::Item>, StreamReceiveError> {
+    pub(crate) async fn receive(&mut self) -> Result<Option<D::Item>, FrameReceiveError> {
         let item = self.framed_read.next().await;
         match item {
             Some(Ok(item)) => Ok(Some(item)),
             Some(Err(error)) => match transport_error(&error) {
-                Some(read_error) => Err(StreamReceiveError::Closed(read_error.clone())),
+                Some(read_error) => Err(FrameReceiveError::Closed(read_error.clone())),
                 None => {
-                    if let Some(DecodeError::Violation { code, .. }) =
-                        error.get_ref().and_then(|inner| inner.downcast_ref())
-                    {
-                        self.violation_code = Some(*code);
-                    }
-                    Err(StreamReceiveError::Decode(error.to_string()))
+                    let code = match error.get_ref().and_then(|inner| inner.downcast_ref()) {
+                        Some(DecodeError::Violation { code, .. }) => Some(*code),
+                        _ => None,
+                    };
+                    Err(FrameReceiveError::Decode {
+                        code,
+                        reason: error.to_string(),
+                    })
                 }
             },
             None => {
@@ -88,7 +103,7 @@ fn transport_error(error: &std::io::Error) -> Option<&ReadError> {
 mod tests {
     use std::task::Poll;
 
-    use super::{StreamReceiveError, UniStreamReceiver};
+    use super::{FrameReceiveError, UniStreamReceiver};
     use crate::{
         modules::moqt::data_plane::object::subgroup::{SubgroupHeader, SubgroupId},
         modules::{
@@ -118,7 +133,7 @@ mod tests {
         // Assert
         assert!(matches!(
             result,
-            Err(StreamReceiveError::Closed(ReadError::ConnectionLost))
+            Err(FrameReceiveError::Closed(ReadError::ConnectionLost))
         ));
     }
 
@@ -133,7 +148,7 @@ mod tests {
         // Assert
         assert!(matches!(
             result,
-            Err(StreamReceiveError::Closed(ReadError::Reset(0)))
+            Err(FrameReceiveError::Closed(ReadError::Reset(0)))
         ));
     }
 
@@ -146,7 +161,7 @@ mod tests {
         let result = receiver.receive().await;
 
         // Assert
-        assert!(matches!(result, Err(StreamReceiveError::Decode(_))));
+        assert!(matches!(result, Err(FrameReceiveError::Decode { .. })));
     }
 
     #[tokio::test]
@@ -184,7 +199,7 @@ mod tests {
 
         // Assert
         assert!(
-            matches!(result, Err(StreamReceiveError::Decode(_))),
+            matches!(result, Err(FrameReceiveError::Decode { .. })),
             "{result:?}"
         );
     }

@@ -3,6 +3,7 @@ use telemetry::client_report::{ClientReport, MAX_RECORDS};
 
 const MAX_LABEL_CHARS: usize = 128;
 const MAX_RENDITIONS_PER_SAMPLE: usize = 16;
+const MAX_CLOCK_OFFSET_MS: u64 = 86_400_000;
 
 pub(super) fn parse_report(body: &[u8]) -> anyhow::Result<ClientReport> {
     let report: ClientReport = serde_json::from_slice(body)?;
@@ -81,13 +82,116 @@ pub(super) fn parse_report(body: &[u8]) -> anyhow::Result<ClientReport> {
     Ok(report)
 }
 
+/// Replaces every record time more than a day from `now_ms` by `now_ms`.
+pub(super) fn bound_record_times(report: &mut ClientReport, now_ms: u64) {
+    // The collector inserts the records of all its senders in one batch, and
+    // ClickHouse rejects a batch spread over too many daily partitions.
+    let off = |time_ms: u64| time_ms.abs_diff(now_ms) > MAX_CLOCK_OFFSET_MS;
+    let times = report
+        .logs
+        .iter_mut()
+        .map(|log| &mut log.time_ms)
+        .chain(report.stats.iter_mut().map(|stats| &mut stats.time_ms))
+        .chain(
+            report
+                .publisher_stats
+                .iter_mut()
+                .map(|stats| &mut stats.time_ms),
+        );
+    for time_ms in times {
+        if off(*time_ms) {
+            *time_ms = now_ms;
+        }
+    }
+    for span in &mut report.spans {
+        // Both ends move together, so the span cannot end before it starts.
+        if off(span.start_time_ms) || off(span.end_time_ms) {
+            span.start_time_ms = now_ms;
+            span.end_time_ms = now_ms;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
     use serde_json::json;
 
     use telemetry::client_report::{ClientService, MAX_RECORDS};
 
-    use super::{MAX_RENDITIONS_PER_SAMPLE, parse_report};
+    use super::{MAX_CLOCK_OFFSET_MS, MAX_RENDITIONS_PER_SAMPLE, bound_record_times, parse_report};
+
+    fn time_around(now_ms: u64) -> impl Strategy<Value = u64> {
+        let edge = MAX_CLOCK_OFFSET_MS as i64;
+        prop_oneof![
+            Just(0),
+            Just(u64::MAX),
+            any::<u64>(),
+            (-edge - 2..=edge + 2).prop_map(move |offset| now_ms.saturating_add_signed(offset)),
+            prop_oneof![
+                Just(-edge - 1),
+                Just(-edge),
+                Just(0),
+                Just(edge),
+                Just(edge + 1)
+            ]
+            .prop_map(move |offset| now_ms.saturating_add_signed(offset)),
+        ]
+    }
+
+    proptest! {
+        #[test]
+        fn record_times_end_up_within_a_day_of_now(
+            (now_ms, times) in (MAX_CLOCK_OFFSET_MS * 2..u64::MAX / 2)
+                .prop_flat_map(|now_ms| (Just(now_ms), prop::array::uniform5(time_around(now_ms))))
+        ) {
+            // Arrange
+            let [log, player, publisher, start, end] = times;
+            let body = json!({
+                "clientId": "c1",
+                "page": "p",
+                "logs": [{ "timeMs": log, "level": "warn", "target": "moqt", "message": "m" }],
+                "stats": [{ "timeMs": player, "values": {} }],
+                "publisherStats": [{ "timeMs": publisher }],
+                "spans": [{
+                    "traceId": "0123456789abcdef0123456789abcdef",
+                    "spanId": "0123456789abcdef",
+                    "name": "s",
+                    "startTimeMs": start,
+                    "endTimeMs": end,
+                }],
+            });
+            let mut report = parse_report(body.to_string().as_bytes()).unwrap();
+
+            // Act
+            bound_record_times(&mut report, now_ms);
+
+            // Assert
+            let span = &report.spans[0];
+            let outputs = [
+                report.logs[0].time_ms,
+                report.stats[0].time_ms,
+                report.publisher_stats[0].time_ms,
+                span.start_time_ms,
+                span.end_time_ms,
+            ];
+            let in_range = |time_ms: u64| time_ms.abs_diff(now_ms) <= MAX_CLOCK_OFFSET_MS;
+            for output in outputs {
+                prop_assert!(in_range(output), "{output} is off {now_ms}");
+            }
+            for (input, output) in times.iter().zip(outputs).take(3) {
+                if in_range(*input) {
+                    prop_assert_eq!(output, *input);
+                }
+            }
+            if in_range(start) && in_range(end) {
+                prop_assert_eq!((span.start_time_ms, span.end_time_ms), (start, end));
+            }
+            if end >= start {
+                prop_assert!(span.end_time_ms >= span.start_time_ms);
+            }
+        }
+    }
 
     #[test]
     fn a_report_reads_the_stats_it_knows_and_ignores_the_rest() {

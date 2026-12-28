@@ -63,6 +63,7 @@ mod tests {
         MalformedTrackCleanup
             .handle(&ctx.relay_context(namespace_routes), &track_key())
             .await;
+        ctx.forwarder.queues.flushed_all().await;
     }
 
     #[tokio::test]

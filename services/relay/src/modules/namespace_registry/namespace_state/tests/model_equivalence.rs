@@ -959,7 +959,7 @@ fn apply(state: &mut NamespaceState, operation: &Operation) -> Output {
             Output::None
         }
         Operation::Decline { session, namespace } => {
-            Output::Declined(state.decline(*session, &ns(NAMESPACES[*namespace])))
+            Output::Declined(state.decline(*session, &ns(NAMESPACES[*namespace]), None))
         }
         Operation::ForgetAnnounced {
             session,

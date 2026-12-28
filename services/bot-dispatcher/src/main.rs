@@ -17,8 +17,8 @@ use telemetry_otlp::non_empty_env;
 use tokio::net::TcpListener;
 
 use crate::{
-    bot_types::BotTypes, bots::Bots, launch_auth::LaunchAuth, server::BotDispatcherServer,
-    signer::BotTokenSigner, startup::retry_while_unreachable, store::BotStore,
+    bot_types::BotTypes, bots::Bots, launch_auth::LaunchAuth, signer::BotTokenSigner,
+    startup::retry_while_unreachable, store::BotStore,
 };
 
 #[tokio::main]
@@ -87,11 +87,11 @@ async fn main() -> anyhow::Result<()> {
     let bots = Bots::new(types, store, signer, id_tokens, public_url);
 
     let listener = TcpListener::bind(("0.0.0.0", port)).await?;
-    let server = BotDispatcherServer::run(listener, bots, launch_auth);
+    let server = server::run(listener, bots, launch_auth);
     tracing::info!(listen_port = port, "bot-dispatcher listening");
 
     http_server::shutdown_signal().await?;
     tracing::info!("bot-dispatcher shutting down");
-    server.http.drain().await;
+    server.drain().await;
     Ok(())
 }

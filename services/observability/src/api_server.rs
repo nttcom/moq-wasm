@@ -2,9 +2,11 @@ use std::{
     collections::HashMap,
     net::IpAddr,
     sync::{Arc, Mutex, PoisonError},
+    time::Duration,
 };
 
 use anyhow::Context;
+use auth_token::{ANONYMOUS_APP_ID, TEMPORARY_APP_ID_PREFIX};
 use http_server::{
     HttpServer, JsonResponse, allow_any_origin, empty_response, error_response, healthz_response,
     json_response, query_params,
@@ -15,7 +17,10 @@ use hyper::{
     header::{ACCESS_CONTROL_MAX_AGE, HeaderValue},
 };
 use serde_json::json;
-use tokio::net::TcpListener;
+use tokio::{
+    net::TcpListener,
+    sync::{Semaphore, SemaphorePermit},
+};
 use tracing::Instrument;
 
 use crate::{
@@ -41,36 +46,33 @@ const MAX_SPAN_MS: u64 = RETENTION_DAYS as u64 * 86_400_000;
 // series per track of the selected client at once.
 const READ_BURST: f64 = 100.0;
 const READS_PER_SECOND: f64 = 10.0;
+/// Statistics requests answered at once for viewers anyone can become.
+pub const MAX_OPEN_APP_REQUESTS: usize = 16;
+/// How long such a request waits for its turn before it is refused.
+const OPEN_APP_WAIT: Duration = Duration::from_secs(5);
 
 pub struct ApiState {
     pub clickhouse: ClickHouse,
     pub verifier: Option<Arc<AppVerifier>>,
     pub client_telemetry: Option<ClientTelemetry>,
+    pub open_app_permits: Semaphore,
 }
 
-pub struct ApiServer {
-    pub http: HttpServer,
+pub fn run(listener: TcpListener, state: ApiState) -> HttpServer {
+    let read_budget = TokenBucket::new(READ_BURST, READS_PER_SECOND);
+    run_with_read_budget(listener, state, read_budget)
 }
 
-impl ApiServer {
-    pub fn run(listener: TcpListener, state: ApiState) -> Self {
-        let read_budget = TokenBucket::new(READ_BURST, READS_PER_SECOND);
-        Self::run_with_read_budget(listener, state, read_budget)
-    }
-
-    pub(crate) fn run_with_read_budget(
-        listener: TcpListener,
-        state: ApiState,
-        read_budget: TokenBucket,
-    ) -> Self {
-        let state = Arc::new(state);
-        let read_budget = Arc::new(Mutex::new(read_budget));
-        Self {
-            http: HttpServer::run(listener, move |request, peer| {
-                handle(request, peer.ip(), state.clone(), read_budget.clone())
-            }),
-        }
-    }
+pub(crate) fn run_with_read_budget(
+    listener: TcpListener,
+    state: ApiState,
+    read_budget: TokenBucket,
+) -> HttpServer {
+    let state = Arc::new(state);
+    let read_budget = Arc::new(Mutex::new(read_budget));
+    HttpServer::run(listener, move |request, peer| {
+        handle(request, peer.ip(), state.clone(), read_budget.clone())
+    })
 }
 
 async fn handle(
@@ -133,6 +135,16 @@ async fn route(
     {
         return error_response(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
     }
+    // Taken after a read of the budget, which bounds how many requests wait here.
+    let _permit = match &scope {
+        AppScope::App(app_id) if is_open_app(app_id) => {
+            match open_app_permit(&state.open_app_permits).await {
+                Some(permit) => Some(permit),
+                None => return error_response(StatusCode::SERVICE_UNAVAILABLE, "stats_busy"),
+            }
+        }
+        _ => None,
+    };
     let params = query_params(request.uri().query());
     let response = match scope {
         AppScope::Demos => app_usage(state, &params, AppScope::Demos).await,
@@ -146,10 +158,40 @@ async fn route(
     request_result(response)
 }
 
-fn request_result(response: anyhow::Result<JsonResponse>) -> JsonResponse {
-    response.unwrap_or_else(|error| {
-        tracing::warn!(?error, "request failed");
-        error_response(StatusCode::BAD_REQUEST, &format!("{error:#}"))
+/// Whether anyone can read as this app, so its requests are bounded.
+fn is_open_app(app_id: &str) -> bool {
+    app_id == ANONYMOUS_APP_ID || app_id.starts_with(TEMPORARY_APP_ID_PREFIX)
+}
+
+async fn open_app_permit(permits: &Semaphore) -> Option<SemaphorePermit<'_>> {
+    tokio::time::timeout(OPEN_APP_WAIT, permits.acquire())
+        .await
+        .ok()?
+        .ok()
+}
+
+enum Failure {
+    /// The message only repeats the caller's input, so the caller may read it.
+    Parameter(anyhow::Error),
+    Backend(anyhow::Error),
+}
+
+impl From<anyhow::Error> for Failure {
+    fn from(error: anyhow::Error) -> Self {
+        Self::Backend(error)
+    }
+}
+
+fn request_result(response: Result<JsonResponse, Failure>) -> JsonResponse {
+    response.unwrap_or_else(|failure| match failure {
+        Failure::Parameter(error) => {
+            tracing::debug!(?error, "request refused");
+            error_response(StatusCode::BAD_REQUEST, &format!("{error:#}"))
+        }
+        Failure::Backend(error) => {
+            tracing::warn!(?error, "request failed");
+            error_response(StatusCode::SERVICE_UNAVAILABLE, "stats_unavailable")
+        }
     })
 }
 
@@ -193,8 +235,8 @@ async fn snapshots(
     state: &ApiState,
     params: &HashMap<String, String>,
     app_id: &str,
-) -> anyhow::Result<JsonResponse> {
-    let body = match past_snapshot_times(params)? {
+) -> Result<JsonResponse, Failure> {
+    let body = match past_snapshot_times(params).map_err(Failure::Parameter)? {
         None => snapshots_for_browser(&latest_snapshots(&state.clickhouse).await?, app_id),
         Some((at_ms, previous_ms)) => {
             let past = snapshots_at(&state.clickhouse, at_ms, previous_ms).await?;
@@ -237,8 +279,8 @@ async fn namespaces(
     state: &ApiState,
     params: &HashMap<String, String>,
     app_id: String,
-) -> anyhow::Result<JsonResponse> {
-    let (from_ms, to_ms) = time_range(params)?;
+) -> Result<JsonResponse, Failure> {
+    let (from_ms, to_ms) = time_range(params).map_err(Failure::Parameter)?;
     let query = NamespaceQuery {
         from_ms,
         to_ms,
@@ -289,8 +331,8 @@ async fn series(
     state: &ApiState,
     params: &HashMap<String, String>,
     app_id: String,
-) -> anyhow::Result<JsonResponse> {
-    let query = series_query(params, app_id)?;
+) -> Result<JsonResponse, Failure> {
+    let query = series_query(params, app_id).map_err(Failure::Parameter)?;
     let series = series::query(&state.clickhouse, &query).await?;
     Ok(json_response(StatusCode::OK, &series))
 }
@@ -323,8 +365,8 @@ async fn app_usage(
     state: &ApiState,
     params: &HashMap<String, String>,
     scope: AppScope,
-) -> anyhow::Result<JsonResponse> {
-    let query = usage_query(params, scope)?;
+) -> Result<JsonResponse, Failure> {
+    let query = usage_query(params, scope).map_err(Failure::Parameter)?;
     let usage = usage(&state.clickhouse, &query).await?;
     Ok(json_response(StatusCode::OK, &usage))
 }
@@ -335,12 +377,17 @@ mod tests {
 
     use http_server::testing::StubServer;
     use hyper::StatusCode;
+    use tokio::{sync::Semaphore, task::JoinSet};
 
-    use super::{ApiState, past_snapshot_times, series_query};
+    use super::{
+        ApiState, MAX_OPEN_APP_REQUESTS, open_app_permit, past_snapshot_times, series_query,
+    };
     use crate::{
         app_verifier::AppVerifier,
         series::{SeriesQuery, SeriesTarget},
-        test_support::{api_server, api_server_with_read_budget, vts_answer, vts_relay_answer},
+        test_support::{
+            api_server, api_server_with_read_budget, clickhouse, vts_answer, vts_relay_answer,
+        },
         token_bucket::TokenBucket,
     };
 
@@ -361,6 +408,7 @@ mod tests {
             clickhouse,
             verifier: Some(verifier),
             client_telemetry: None,
+            open_app_permits: Semaphore::new(MAX_OPEN_APP_REQUESTS),
         })
         .await;
 
@@ -386,6 +434,7 @@ mod tests {
             clickhouse,
             verifier: None,
             client_telemetry: None,
+            open_app_permits: Semaphore::new(MAX_OPEN_APP_REQUESTS),
         })
         .await;
 
@@ -405,6 +454,7 @@ mod tests {
             clickhouse,
             verifier: Some(verifier),
             client_telemetry: None,
+            open_app_permits: Semaphore::new(MAX_OPEN_APP_REQUESTS),
         })
         .await;
 
@@ -424,6 +474,7 @@ mod tests {
             clickhouse,
             verifier: Some(verifier),
             client_telemetry: None,
+            open_app_permits: Semaphore::new(MAX_OPEN_APP_REQUESTS),
         })
         .await;
 
@@ -431,7 +482,7 @@ mod tests {
         let status = get(&format!("{url}/api/demo-usage?from=0&to=1"), Some("jwt")).await;
 
         // Assert: authorization passed and the unreachable ClickHouse failed the query
-        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     }
 
     #[tokio::test]
@@ -442,14 +493,15 @@ mod tests {
                 clickhouse,
                 verifier: None,
                 client_telemetry: None,
+                open_app_permits: Semaphore::new(MAX_OPEN_APP_REQUESTS),
             })
             .await;
 
         // Act / Assert: an admitted read fails on the unreachable ClickHouse
-        for path in ["/api/snapshots", "/api/usage"] {
+        for path in ["/api/snapshots", "/api/usage?from=0&to=1"] {
             assert_eq!(
                 get(&format!("{url}{path}"), None).await,
-                StatusCode::BAD_REQUEST
+                StatusCode::SERVICE_UNAVAILABLE
             );
         }
         let refused = reqwest::get(format!("{url}/api/namespaces")).await.unwrap();
@@ -467,6 +519,7 @@ mod tests {
                 clickhouse,
                 verifier: None,
                 client_telemetry: None,
+                open_app_permits: Semaphore::new(MAX_OPEN_APP_REQUESTS),
             })
             .await;
 
@@ -479,12 +532,139 @@ mod tests {
         }
         assert_eq!(
             get(&format!("{url}/api/snapshots"), None).await,
-            StatusCode::BAD_REQUEST
+            StatusCode::SERVICE_UNAVAILABLE
         );
         assert_eq!(
             get(&format!("{url}/api/snapshots"), None).await,
             StatusCode::TOO_MANY_REQUESTS
         );
+    }
+
+    #[tokio::test]
+    async fn anonymous_and_temporary_apps_are_refused_without_a_permit() {
+        // Arrange
+        let store = StubServer::run(StatusCode::OK, "").await;
+        let vts = StubServer::run(StatusCode::OK, vts_answer("temp-1", Some(""))).await;
+        let verifier = Arc::new(AppVerifier::new(format!("{}/verify", vts.url())));
+        let no_permits = Semaphore::new(0);
+        no_permits.close();
+        let (url, _api) = api_server(|_| ApiState {
+            clickhouse: clickhouse(store.url()),
+            verifier: Some(verifier),
+            client_telemetry: None,
+            open_app_permits: no_permits,
+        })
+        .await;
+        let url = format!("{url}/api/usage?from=0&to=1");
+
+        // Act / Assert: nothing reaches ClickHouse
+        for token in [None, Some("jwt")] {
+            let mut request = reqwest::Client::new().get(&url);
+            if let Some(token) = token {
+                request = request.bearer_auth(token);
+            }
+            let response = request.send().await.unwrap();
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert!(response.text().await.unwrap().contains("stats_busy"));
+        }
+        assert!(store.requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn anonymous_requests_past_the_permits_wait_for_their_turn() {
+        // Arrange
+        let store = StubServer::run(StatusCode::OK, "").await;
+        let (url, _api) = api_server(|_| ApiState {
+            clickhouse: clickhouse(store.url()),
+            verifier: None,
+            client_telemetry: None,
+            open_app_permits: Semaphore::new(1),
+        })
+        .await;
+        let url = format!("{url}/api/usage?from=0&to=1");
+
+        // Act
+        let mut requests = JoinSet::new();
+        for _ in 0..20 {
+            let url = url.clone();
+            requests.spawn(async move { get(&url, None).await });
+        }
+        let statuses = requests.join_all().await;
+
+        // Assert
+        assert_eq!(statuses, [StatusCode::OK; 20]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_does_not_wait_for_its_turn_forever() {
+        // Arrange
+        let permits = Semaphore::new(0);
+
+        // Act
+        let permit = open_app_permit(&permits).await;
+
+        // Assert
+        assert!(permit.is_none());
+    }
+
+    #[tokio::test]
+    async fn registered_and_relay_apps_need_no_permit() {
+        // Arrange
+        let store = StubServer::run(StatusCode::OK, "").await;
+        let app_vts = StubServer::run(StatusCode::OK, vts_answer("app-1", Some(""))).await;
+        let relay_vts = StubServer::run(StatusCode::OK, vts_relay_answer("relay")).await;
+
+        // Act / Assert
+        for (vts, path) in [
+            (&app_vts, "snapshots"),
+            (&relay_vts, "demo-usage?from=0&to=1"),
+        ] {
+            let verifier = Arc::new(AppVerifier::new(format!("{}/verify", vts.url())));
+            let (url, _api) = api_server(|_| ApiState {
+                clickhouse: clickhouse(store.url()),
+                verifier: Some(verifier),
+                client_telemetry: None,
+                open_app_permits: Semaphore::new(0),
+            })
+            .await;
+            assert_eq!(
+                get(&format!("{url}/api/{path}"), Some("jwt")).await,
+                StatusCode::OK
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_clickhouse_failure_is_unavailable_and_says_nothing_about_it() {
+        // Arrange
+        let store = StubServer::run(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Code: 60. DB::Exception: Unknown table (version 26.10)",
+        )
+        .await;
+        let (url, _api) = api_server(|_| ApiState {
+            clickhouse: clickhouse(store.url()),
+            verifier: None,
+            client_telemetry: None,
+            open_app_permits: Semaphore::new(MAX_OPEN_APP_REQUESTS),
+        })
+        .await;
+
+        // Act
+        let failed = reqwest::get(format!("{url}/api/usage?from=0&to=1"))
+            .await
+            .unwrap();
+
+        // Assert: a bad parameter still answers 400 with its reason
+        assert_eq!(failed.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body = failed.text().await.unwrap();
+        assert!(body.contains("stats_unavailable"), "{body}");
+        assert!(!body.contains("DB::Exception"), "{body}");
+        assert!(!body.contains("version"), "{body}");
+        let refused = reqwest::get(format!("{url}/api/usage?to=1")).await.unwrap();
+        assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+        let body = refused.text().await.unwrap();
+        assert!(body.contains("missing query parameter from"), "{body}");
     }
 
     #[tokio::test]
@@ -494,6 +674,7 @@ mod tests {
             clickhouse,
             verifier: None,
             client_telemetry: None,
+            open_app_permits: Semaphore::new(MAX_OPEN_APP_REQUESTS),
         })
         .await;
 

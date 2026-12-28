@@ -9,25 +9,20 @@ use serde_json::json;
 use tokio::net::TcpListener;
 use tracing::Instrument;
 
-use crate::{registry::Registry, verify::verify_token};
-
-pub struct VtsServer {
-    pub http: HttpServer,
-}
+use crate::{
+    registry::Registry,
+    verify::{RejectReason, VerifiedToken, verify_token},
+};
 
 pub struct Secrets {
-    pub registry: Registry,
+    pub registry: Arc<Registry>,
     pub temporary_app_secret: Option<String>,
 }
 
-impl VtsServer {
-    pub fn run(listener: TcpListener, secrets: Arc<Secrets>) -> Self {
-        Self {
-            http: HttpServer::run(listener, move |request, _peer| {
-                handle(request, secrets.clone())
-            }),
-        }
-    }
+pub fn run(listener: TcpListener, secrets: Arc<Secrets>) -> HttpServer {
+    HttpServer::run(listener, move |request, _peer| {
+        handle(request, secrets.clone())
+    })
 }
 
 #[derive(Deserialize)]
@@ -64,13 +59,9 @@ async fn verify(body: Incoming, secrets: &Secrets) -> JsonResponse {
     let Some(request) = read_json::<VerifyRequest, _>(body).await else {
         return error_response(StatusCode::BAD_REQUEST, "invalid_request");
     };
-    let apps = secrets.registry.current().await;
+    let result = verify_against_registry(&request.token, secrets).await;
     let span = tracing::Span::current();
-    match verify_token(
-        &request.token,
-        &apps,
-        secrets.temporary_app_secret.as_deref(),
-    ) {
+    match result {
         Ok(verified) => {
             span.record("app_id", verified.app_id.as_str());
             span.record("is_relay", verified.is_relay);
@@ -93,6 +84,22 @@ async fn verify(body: Incoming, secrets: &Secrets) -> JsonResponse {
     }
 }
 
+/// Reads the registry only when the list in memory may be why the token was rejected, so that a
+/// new app or a rotated secret works at once.
+async fn verify_against_registry(
+    token: &str,
+    secrets: &Secrets,
+) -> Result<VerifiedToken, RejectReason> {
+    let temporary_app_secret = secrets.temporary_app_secret.as_deref();
+    match verify_token(token, &secrets.registry.apps(), temporary_app_secret) {
+        Err(RejectReason::UnknownApp | RejectReason::InvalidSignature) => {
+            let apps = secrets.registry.refresh().await;
+            verify_token(token, &apps, temporary_app_secret)
+        }
+        result => result,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use app_registry::testing::TemporaryRegistryFile;
@@ -106,8 +113,9 @@ mod tests {
 
     struct TestServer {
         base_url: String,
-        _registry_file: TemporaryRegistryFile,
-        _server: VtsServer,
+        registry_file: TemporaryRegistryFile,
+        registry: Arc<Registry>,
+        _server: HttpServer,
     }
 
     async fn start_server() -> TestServer {
@@ -115,11 +123,12 @@ mod tests {
         let base_url = format!("http://{}", listener.local_addr().unwrap());
         let registry_file = TemporaryRegistryFile::new();
         registry_file.write(&test_apps_json());
-        let registry = Registry::load(registry_file.store()).await.unwrap();
+        let registry = Arc::new(Registry::load(registry_file.store()).await.unwrap());
         TestServer {
             base_url,
-            _registry_file: registry_file,
-            _server: VtsServer::run(
+            registry_file,
+            registry: registry.clone(),
+            _server: run(
                 listener,
                 Arc::new(Secrets {
                     registry,
@@ -229,6 +238,60 @@ mod tests {
         assert_eq!(fields["outcome"], "invalid_signature");
         assert!(!fields.contains_key("app_id"));
         assert!(!fields.contains_key("is_relay"));
+    }
+
+    #[tokio::test]
+    async fn post_verify_uses_the_registry_in_memory_for_a_valid_token() {
+        // Arrange
+        let server = start_server().await;
+        let body = json!({ "token": token(&app_claims(), APP_SECRET) }).to_string();
+        server.registry_file.write("[]");
+
+        // Act
+        let before_refresh = post_verify(&server, body.clone()).await;
+        server.registry.refresh().await;
+        let after_refresh = post_verify(&server, body).await;
+
+        // Assert
+        assert_eq!(before_refresh.status(), StatusCode::OK);
+        assert_eq!(after_refresh.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            after_refresh.json::<Value>().await.unwrap(),
+            json!({ "error": "unknown_app" })
+        );
+    }
+
+    #[tokio::test]
+    async fn post_verify_accepts_an_app_added_after_start_on_its_first_request() {
+        // Arrange
+        let server = start_server().await;
+        server
+            .registry_file
+            .write(r#"[{ "appId": "NEW", "secret": "new-secret", "isRelay": false }]"#);
+        let claims = json!({ "appId": "NEW" });
+        let body = json!({ "token": token(&claims, "new-secret") }).to_string();
+
+        // Act
+        let response = post_verify(&server, body).await;
+
+        // Assert
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn post_verify_accepts_a_secret_rotated_after_start_on_its_first_request() {
+        // Arrange
+        let server = start_server().await;
+        server
+            .registry_file
+            .write(r#"[{ "appId": "APP", "secret": "rotated", "isRelay": false }]"#);
+        let body = json!({ "token": token(&app_claims(), "rotated") }).to_string();
+
+        // Act
+        let response = post_verify(&server, body).await;
+
+        // Assert
+        assert_eq!(response.status(), StatusCode::OK);
     }
 
     #[tokio::test]

@@ -34,9 +34,20 @@ impl ClickHouse {
         sql: &str,
         params: &[(&str, String)],
     ) -> anyhow::Result<Vec<T>> {
-        let params: Vec<(String, &str)> = params
-            .iter()
-            .map(|(name, value)| (format!("param_{name}"), value.as_str()))
+        // ClickHouse cancels a query whose caller disconnects only when it is read-only.
+        let settings = [
+            ("readonly", "2"),
+            ("max_execution_time", "20"),
+            ("cancel_http_readonly_queries_on_client_close", "1"),
+        ];
+        let params: Vec<(String, &str)> = settings
+            .into_iter()
+            .map(|(name, value)| (name.to_string(), value))
+            .chain(
+                params
+                    .iter()
+                    .map(|(name, value)| (format!("param_{name}"), value.as_str())),
+            )
             .collect();
         let body = self
             .post(&params, format!("{sql} FORMAT JSONEachRow"))
@@ -66,5 +77,35 @@ impl ClickHouse {
             bail!("ClickHouse answered {status}: {}", text.trim());
         }
         Ok(text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use http_server::testing::StubServer;
+    use hyper::StatusCode;
+
+    use crate::test_support::clickhouse;
+
+    #[tokio::test]
+    async fn a_select_is_read_only_time_limited_and_cancelled_with_its_caller() {
+        // Arrange
+        let store = StubServer::run(StatusCode::OK, "").await;
+
+        // Act
+        clickhouse(store.url())
+            .select::<serde_json::Value>("SELECT 1", &[])
+            .await
+            .unwrap();
+
+        // Assert
+        let uri = &store.requests()[0].uri;
+        for setting in [
+            "readonly=2",
+            "max_execution_time=20",
+            "cancel_http_readonly_queries_on_client_close=1",
+        ] {
+            assert!(uri.contains(setting), "{setting} is missing from {uri}");
+        }
     }
 }

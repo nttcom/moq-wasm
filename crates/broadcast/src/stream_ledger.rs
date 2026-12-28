@@ -1,15 +1,12 @@
-use std::{
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::{sync::Mutex, time::Duration};
 
 use moqt::{executor, publish::WriteOutcome};
 
 const FINISHED_RETENTION: Duration = Duration::from_secs(5);
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub(crate) struct StreamLedger {
-    records: Arc<Mutex<Vec<StreamRecord>>>,
+    records: Mutex<Vec<StreamRecord>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

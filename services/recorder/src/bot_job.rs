@@ -42,12 +42,7 @@ async fn run_with_dispatcher(args: BotArgs, dispatcher: Arc<BotDispatcherClient>
         Ok(None) => return Ok(()),
         Err(error) => {
             let message = format!("{error:#}");
-            if let Err(report) = dispatcher.heartbeat(BotState::Failed, Some(&message)).await {
-                tracing::warn!(
-                    error = format!("{report:#}"),
-                    "cannot report the failure to bot-dispatcher"
-                );
-            }
+            dispatcher.report(BotState::Failed, Some(&message)).await;
             return Err(error);
         }
     };
@@ -112,13 +107,7 @@ async fn prepare(
         Err(error) => {
             // Nothing was recorded, so the recording is not left `starting`.
             let cancel = FinishRequest::new(FinishReport::Cancelled, Vec::new());
-            if let Err(error) = recording.finish(&cancel).await {
-                tracing::error!(
-                    error = format!("{error:#}"),
-                    recording_id = %created.recording_id,
-                    "cannot delete the cancelled recording"
-                );
-            }
+            log_failed_cancel(recording.finish(&cancel).await, &created.recording_id);
             return Err(error);
         }
     };
@@ -178,6 +167,16 @@ async fn open_store(
     RecordingStore::scoped(url, builder, Arc::new(credentials))
 }
 
+fn log_failed_cancel(finished: Result<()>, recording_id: &str) {
+    if let Err(error) = finished {
+        tracing::error!(
+            error = format!("{error:#}"),
+            recording_id = %recording_id,
+            "cannot delete the cancelled recording"
+        );
+    }
+}
+
 impl RecordingJob {
     async fn record(self) -> Result<()> {
         let RoomRecord {
@@ -223,20 +222,9 @@ impl RecordingJob {
         let (result, report) = match recording {
             Ok(RoomRecording::StoppedBeforeJoining) => {
                 let cancel = FinishRequest::new(FinishReport::Cancelled, Vec::new());
-                if let Err(error) = self.finish(&cancel).await {
-                    tracing::error!(
-                        error = format!("{error:#}"),
-                        recording_id = %id,
-                        "cannot delete the cancelled recording"
-                    );
-                }
+                log_failed_cancel(self.finish(&cancel).await, &id);
                 self.dispatcher.clear_recording_id();
-                if let Err(error) = self.dispatcher.heartbeat(BotState::Finished, None).await {
-                    tracing::warn!(
-                        error = format!("{error:#}"),
-                        "cannot report the end to bot-dispatcher"
-                    );
-                }
+                self.dispatcher.report(BotState::Finished, None).await;
                 tracing::info!(
                     recording_id = %id,
                     track_namespace_prefix = %prefix,
@@ -263,12 +251,7 @@ impl RecordingJob {
             (Ok(()), FinishReport::Failed { error }) => (BotState::Failed, Some(error)),
             (Ok(()), _) => (BotState::Finished, None),
         };
-        if let Err(error) = self.dispatcher.heartbeat(state, error.as_deref()).await {
-            tracing::warn!(
-                error = format!("{error:#}"),
-                "cannot report the end to bot-dispatcher"
-            );
-        }
+        self.dispatcher.report(state, error.as_deref()).await;
         tracing::info!(recording_id = %id, bot_state = ?state, error, "recording job finished");
         result.and(finished.map_err(|error| anyhow!("cannot finish the recording: {error:#}")))
     }
@@ -286,12 +269,7 @@ impl RecordingJob {
             tokio::select! {
                 finished = &mut finish => return finished,
                 _ = heartbeat.tick() => {
-                    if let Err(error) = self.dispatcher.heartbeat(BotState::Stopping, None).await {
-                        tracing::warn!(
-                            error = format!("{error:#}"),
-                            "cannot report to bot-dispatcher"
-                        );
-                    }
+                    self.dispatcher.report(BotState::Stopping, None).await;
                 }
             }
         }

@@ -66,8 +66,6 @@ impl SenderHarness {
                 sent_total: 0,
                 streams: HashMap::new(),
                 control: VecDeque::new(),
-                datagrams: VecDeque::new(),
-                datagram_bytes: 0,
                 next_ping: 1,
                 last_ping_at: executor::now(),
                 served: 0,

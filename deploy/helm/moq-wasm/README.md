@@ -44,6 +44,8 @@ To renew the certificate, update the Secret. The relays and `ingest-gateway` ser
 
 - Clients and GOAWAY name one relay, so each relay has a `LoadBalancer` Service of its own (`<release>-relay-<n>`). Change the count with `relay.replicas`, not `kubectl scale`.
 - `relay.service.shared.enabled` adds `<release>-relay`, one more `LoadBalancer` over all relays: the address clients start from. `relay.service.shared.group` narrows it to one relay group.
+- On GKE you can add, remove, or restart relays behind the shared address while clients are connected: sessions on the other relays continue. The exception is changing `relay.replicas` between 1 and 2 without `relay.groups`: it adds or removes Redis, which restarts the relay that stays.
+- The shared address picks a relay by the client's IP address (`sessionAffinity: ClientIP`). New sessions from one address, such as an office NAT, therefore all go to one relay, and more relays do not spread them.
 - Relays dial each other on the Pod network under in-cluster names. The inner port therefore serves a self-signed certificate that the chart generates once (`<release>-relay-inner-tls`), whatever certificate the client port serves.
 - A `LoadBalancer` that carries UDP and TCP on one port needs platform support. `relay.service.annotations` defaults to what GKE needs.
 - Each relay runs on a node of its own, so losing a node stops one relay. The cluster needs a node per relay. Set `relay.minZones` to spread them over zones too. `relay.nodeSelector` picks the nodes of the main group; changing it restarts that group's running relays, so change it on a group with 0 replicas.
@@ -52,7 +54,11 @@ To renew the certificate, update the Secret. The relays and `ingest-gateway` ser
 
 ## Updating the relays without downtime
 
-`relay.groups` runs more relays beside the main group (`relay.replicas`, `relay.image.tag`, `relay.nodeSelector`) in the same mesh. Each group has its own StatefulSet (`<release>-relay-<group>`), image tag, `publicHost`, `nodeSelector` and `LoadBalancer` Services, and shares every other relay value. To move the relays to a new image:
+`relay.groups` runs more relays beside the main group (`relay.replicas`, `relay.image.tag`, `relay.nodeSelector`) in the same mesh. Each group has its own StatefulSet (`<release>-relay-<group>`), image tag, `publicHost`, `nodeSelector` and `LoadBalancer` Services, and shares every other relay value.
+
+Before you upgrade a release that has a shared address, check its affinity with `kubectl get service <release>-relay -o jsonpath='{.spec.sessionAffinity}'`. If it prints `None`, this chart changes it to `ClientIP`, which stops most sessions opened through the shared address about 25 s later. Make that change in the upgrade that drains the old relays, in either direction below: do step 1 with the chart version already installed and with `relay.service.shared.group` naming the group that serves now (`main` if it was empty), and switch to this chart in step 2.
+
+To move the relays to a new image:
 
 1. Add a group on the new image and wait until its relays are ready. With `relay.replicas: 1`, the first group also adds Redis, which restarts the main relay once.
 
@@ -68,14 +74,16 @@ To renew the certificate, update the Secret. The relays and `ingest-gateway` ser
            loadBalancerIPs: [...]
    ```
 
-2. Set `relay.service.shared.group: next`: the shared address sends new connections to the new relays only.
-3. Set `relayUrl`, whose default names `<release>-relay-0`, and `relay.replicas: 0`. The old relays drain: GOAWAY sends their clients to the new relays.
+2. In one `helm upgrade`, set `relay.service.shared.group: next`, `relay.replicas: 0` and `relayUrl`, whose default names `<release>-relay-0`. The old relays drain: GOAWAY sends their clients to the new relays.
+
+   Do not switch the shared address in an upgrade of its own. The old relays keep running then and send no GOAWAY, while the load balancer stops forwarding the sessions open through that address, so their clients reconnect only after the idle timeout (up to 30 s).
+
+   Update while few clients are connected: for about 10 s after the switch, new connections through the shared address take several seconds or fail.
 
 The next update goes the other way:
 
 1. Set `relay.image.tag` and `relay.replicas`, and wait until the main relays are ready.
-2. Set `relay.service.shared.group: main`.
-3. Set the group's `replicas` to 0.
+2. In one `helm upgrade`, set `relay.service.shared.group: main` and the group's `replicas` to 0.
 
 ## Recording and bots
 
@@ -103,11 +111,15 @@ To keep a collector you already run, leave `observability.enabled` off and set `
 
 ## Limiting bots and recordings
 
-`maxRunning` limits each bot type, but not the composite, transcribe and visual index Jobs or the total. `jobs.quota` limits what all these Jobs request together; the relays and the services are not counted. While the quota is full, a composite, transcribe or visual index Job waits for room, and a bot that cannot start within 5 minutes is reported as `failed`.
+`maxRunning` limits each bot type, and `maxRunningPerApp` (half of it, rounded up, when unset) one app's share, where all temporary apps count as one, but not the composite, transcribe and visual index Jobs or the total. `jobs.quota` limits what all these Jobs request together; the relays and the services are not counted. While the quota is full, a composite, transcribe or visual index Job waits for room, and a bot that cannot start within 5 minutes is reported as `failed`.
 
 ## HTTP services
 
 `ingress.enabled` renders one Ingress with a rule per host under `ingress.hosts`. Browsers call `recorder`, `temporaryApps` and `observability`; app servers outside the cluster call `botDispatcher`.
+
+`temporaryApps` limits tokens and bot launches per client address. Behind a proxy it reads that address from `X-Forwarded-For`, so set `temporaryApps.trustedProxyHops` to the number of proxies that append to the header (GKE Ingress: 2). With `ingress.hosts.temporaryApps` set, the chart does not render while the value is below 1.
+
+`observability` limits browser telemetry per client address the same way. Set `observability.trustedProxyHops` to the number of proxies in front of it (default 2, GKE Ingress).
 
 ## Limitations
 

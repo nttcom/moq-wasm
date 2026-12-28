@@ -133,4 +133,46 @@ mod tests {
         assert!(tracker.track(&delimiter).unwrap().is_none());
         assert!(tracker.track(&sei).unwrap().is_none());
     }
+
+    #[test]
+    fn rejects_more_parameter_sets_than_a_record_holds() {
+        // Arrange
+        let mut tracker = ParameterSetTracker::new();
+        let sets: Vec<[u8; 4]> = (0..100_000_u32)
+            .map(|index| {
+                let [_, high, middle, low] = index.to_be_bytes();
+                [0x68, high | 0x80, middle | 0x80, low | 0x80]
+            })
+            .collect();
+        let access_unit = with_start_codes(sets.iter().map(<[u8; 4]>::as_slice));
+
+        // Act / Assert
+        assert!(tracker.track(&access_unit).is_err());
+    }
+
+    #[test]
+    fn keeps_one_copy_of_a_parameter_set_repeated_before_every_slice() {
+        // Arrange
+        let mut tracker = ParameterSetTracker::new();
+        let slices = [&FIXTURE_SPS[..], &FIXTURE_PPS, &IDR_SLICE].repeat(100);
+
+        // Act
+        let unit = tracker.track(&with_start_codes(slices)).unwrap().unwrap();
+
+        // Assert
+        assert_eq!(unit.config_changed, Some(fixture_record()));
+    }
+
+    #[test]
+    fn limits_the_bytes_of_the_kept_parameter_sets_across_access_units() {
+        // Arrange: each access unit alone is under the limit
+        let mut tracker = ParameterSetTracker::new();
+        let large = |header: u8| [&[header][..], &[0xAA; 40 * 1024]].concat();
+        let sps = large(0x67);
+        let pps = large(0x68);
+        tracker.track(&with_start_codes([&sps[..]])).unwrap();
+
+        // Act / Assert
+        assert!(tracker.track(&with_start_codes([&pps[..]])).is_err());
+    }
 }

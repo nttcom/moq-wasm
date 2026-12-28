@@ -12,6 +12,7 @@ pub(crate) mod pending_fetch_steps;
 pub(crate) mod route_steps;
 pub(crate) mod scripted_endpoint;
 pub(crate) mod scripted_receive_stream;
+pub(crate) mod stalled_writes;
 pub(crate) mod stream_open_gate;
 pub(crate) mod subscription_steps;
 pub(crate) mod task_steps;
@@ -52,9 +53,10 @@ use crate::modules::moqt::control_plane::control_messages::messages::parameters:
 use crate::modules::moqt::control_plane::error_codes::RequestErrorCode;
 use crate::modules::moqt::domains::session_events::{MAX_UNREAD_EVENTS, SessionEventSender};
 use crate::modules::transport::{
-    DEFAULT_MAX_CONCURRENT_BIDI_STREAMS,
+    DEFAULT_CONNECTION_RECEIVE_WINDOW, DEFAULT_MAX_CONCURRENT_BIDI_STREAMS,
     accept_error::AcceptError,
     application_protocol::ApplicationProtocols,
+    client_crypto::{client_crypto, client_endpoint, quic_client_config},
     connect_target::ConnectTarget,
     connect_timing::ConnectTiming,
     native::native_connection_creator::NativeConnectionCreator,
@@ -151,18 +153,15 @@ pub(crate) fn self_signed_server_config(name: &str) -> ServerConfig {
         keep_alive_interval_sec: 5,
         versions: TEST_VERSIONS.to_vec(),
         max_concurrent_bidi_streams: DEFAULT_MAX_CONCURRENT_BIDI_STREAMS,
+        connection_receive_window: DEFAULT_CONNECTION_RECEIVE_WINDOW,
     }
 }
 
 pub(crate) fn server_transport_creator<C: TransportConnectionCreator>(name: &str) -> C {
     let config = self_signed_server_config(name);
     C::server(
-        &config.cert_path,
-        &config.key_path,
-        0,
-        config.keep_alive_interval_sec,
+        &config,
         server_application_protocols(&config.versions).unwrap(),
-        config.max_concurrent_bidi_streams,
     )
     .unwrap()
 }
@@ -175,15 +174,17 @@ pub(crate) async fn connect_transports(
     client: ApplicationProtocols,
 ) -> (BoxedConnection, BoxedConnection) {
     let config = self_signed_server_config(name);
-    let server = NativeConnectionCreator::server(
-        &config.cert_path,
-        &config.key_path,
-        0,
-        config.keep_alive_interval_sec,
-        server,
-        config.max_concurrent_bidi_streams,
-    )
-    .unwrap();
+    connect_transports_to::<NativeConnectionCreator>(&config, scheme, path, server, client).await
+}
+
+pub(crate) async fn connect_transports_to<S: TransportConnectionCreator>(
+    config: &ServerConfig,
+    scheme: &str,
+    path: &str,
+    server: ApplicationProtocols,
+    client: ApplicationProtocols,
+) -> (BoxedConnection, BoxedConnection) {
+    let server = S::server(config, server).unwrap();
     let url = format!(
         "{scheme}://127.0.0.1:{}{path}",
         server.local_port().unwrap()
@@ -368,18 +369,12 @@ impl TransportConnectionCreator for WebSocketOnlyCreator {
         anyhow::bail!("a WebSocket-only endpoint is a server")
     }
 
-    fn server(
-        cert_path: &str,
-        key_path: &str,
-        port: u16,
-        _: u64,
-        protocols: ApplicationProtocols,
-        _: u32,
-    ) -> anyhow::Result<Self> {
+    fn server(config: &ServerConfig, protocols: ApplicationProtocols) -> anyhow::Result<Self> {
+        let port = config.port;
         let refusing = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let listener = WebSocketListener::bind(
             port,
-            ReloadingCertificate::load(Path::new(cert_path), Path::new(key_path))?,
+            ReloadingCertificate::load(Path::new(&config.cert_path), Path::new(&config.key_path))?,
             protocols,
             refusing,
         )?;
@@ -506,6 +501,31 @@ async fn forward_late(
         datagram = buffer[..len].to_vec();
     }
     replies.abort();
+}
+
+/// Speaks QUIC and TLS only: it opens no stream.
+pub(crate) async fn quic_peer(
+    crypto: quinn::rustls::ClientConfig,
+    port: u16,
+    alpn: &str,
+) -> Result<quinn::Connection, quinn::ConnectionError> {
+    let config = quic_client_config(
+        crypto,
+        vec![alpn.as_bytes().to_vec()],
+        DEFAULT_MAX_CONCURRENT_BIDI_STREAMS,
+    )
+    .unwrap();
+    let address = (Ipv4Addr::LOCALHOST, port).into();
+    client_endpoint()
+        .unwrap()
+        .connect_with(config, address, "localhost")
+        .unwrap()
+        .await
+}
+
+pub(crate) async fn silent_quic_peer(port: u16, alpn: &str) -> quinn::Connection {
+    let crypto = client_crypto(&CertificateVerification::Disabled).unwrap();
+    quic_peer(crypto, port, alpn).await.unwrap()
 }
 
 pub(crate) fn native_client_with_config(config: ClientConfig) -> Endpoint<NATIVE> {

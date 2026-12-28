@@ -4,7 +4,7 @@ use anyhow::Context;
 use app_registry::{Location, LocationVariables, RegistryStore};
 use telemetry_otlp::non_empty_env;
 use tokio::net::TcpListener;
-use vts::{Registry, Secrets, VtsServer};
+use vts::{Registry, RegistryRefreshTask, Secrets};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -20,11 +20,12 @@ async fn main() -> anyhow::Result<()> {
         .parse()
         .context("VTS_PORT must be a port number")?;
 
-    let registry = Registry::load(RegistryStore::new(registry_location()?)?).await?;
+    let registry = Arc::new(Registry::load(RegistryStore::new(registry_location()?)?).await?);
+    let _registry_refresh = RegistryRefreshTask::run(registry.clone());
     let temporary_app_secret = non_empty_env("VTS_TEMPORARY_APP_SECRET");
 
     let listener = TcpListener::bind(("0.0.0.0", port)).await?;
-    let server = VtsServer::run(
+    let server = vts::run(
         listener,
         Arc::new(Secrets {
             registry,
@@ -35,7 +36,7 @@ async fn main() -> anyhow::Result<()> {
 
     http_server::shutdown_signal().await?;
     tracing::info!("vts shutting down");
-    server.http.drain().await;
+    server.drain().await;
     Ok(())
 }
 

@@ -227,3 +227,35 @@ fn random_id() -> quinn::ConnectionId {
     use quinn_proto::{ConnectionIdGenerator, RandomConnectionIdGenerator};
     RandomConnectionIdGenerator::new(20).generate_cid()
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use std::time::Duration;
+
+    use super::{ConnectPhase, ConnectTiming};
+    use crate::modules::test_support::capture_telemetry;
+
+    #[tokio::test(start_paused = true)]
+    async fn an_attempt_reports_its_remote_address_start_offset_and_phase_times() {
+        // Arrange: the clock starts well past the process origin
+        let (telemetry, _guard) = capture_telemetry();
+        tokio::time::advance(Duration::from_secs(10)).await;
+        let connect = ConnectTiming::connect();
+        tokio::time::advance(Duration::from_millis(100)).await;
+        let mut attempt = connect.attempt("QUIC");
+        attempt.set_remote_address("127.0.0.1:4433".parse().unwrap());
+
+        // Act
+        attempt.enter(ConnectPhase::Dns);
+        tokio::time::advance(Duration::from_millis(30)).await;
+        attempt.finish(&anyhow::Ok(()));
+
+        // Assert
+        let events = telemetry.events("transport attempt finished");
+        let remote_address = events[0].field("remote_address").unwrap();
+        assert!(remote_address.contains("127.0.0.1:4433"));
+        assert_eq!(events[0].field("start_offset_ms"), Some("100"));
+        assert_eq!(events[0].field("dns_ms"), Some("30"));
+        assert_eq!(events[0].field("elapsed_ms"), Some("30"));
+    }
+}

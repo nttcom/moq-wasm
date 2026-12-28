@@ -3,7 +3,7 @@ use std::{path::PathBuf, sync::Arc};
 use anyhow::Context;
 use anyhow::bail;
 use app_registry::{DocumentStore, Location, LocationVariables, RegistryStore};
-use console::{ConsoleServer, ConsoleState, Identity, IdentitySettings, Projects};
+use console::{ConsoleState, Identity, IdentitySettings, Projects};
 use google_cloud::GOOGLE_IAP_KEYS_URL;
 use reqwest::Url;
 use telemetry_otlp::non_empty_env;
@@ -59,12 +59,12 @@ async fn main() -> anyhow::Result<()> {
     if let Some(ingest_host) = non_empty_env("CONSOLE_INGEST_HOST") {
         state = state.with_ingest_host(ingest_host);
     }
-    let server = ConsoleServer::run(listener, Arc::new(state));
+    let server = console::run(listener, Arc::new(state));
     tracing::info!(listen_port = port, "console listening");
 
     http_server::shutdown_signal().await?;
     tracing::info!("console shutting down");
-    server.http.drain().await;
+    server.drain().await;
     Ok(())
 }
 

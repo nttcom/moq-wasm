@@ -43,7 +43,7 @@ Empty values are treated as unset.
 | `AUTH_MAX_TOKEN_TTL_SECONDS` | `86400` | Maximum accepted client token lifetime |
 | `AUTH_CLOCK_LEEWAY_SECONDS` | `60` | Clock skew tolerance for `iat`/`exp` |
 | `RELAY_CACHE_TTL_SECS` | `60` | In-memory object cache TTL |
-| `RELAY_MEMORY_CACHE_BYTES` | `2147483648` (2 GiB) | In-memory payload byte cap across all tracks (evicts oldest payloads first) |
+| `RELAY_MEMORY_CACHE_BYTES` | `2147483648` (2 GiB) | Memory cap across all tracks, counting payloads, extension headers and 256 bytes per object (evicts oldest first) |
 | `RELAY_DISK_CACHE_DIR` | unset | Disk cache directory (retains client payloads up to 1 h; unset = memory only) |
 | `RELAY_DISK_CACHE_BYTES` | `10737418240` (10 GiB) | Disk cache size cap (evicts oldest segments first) |
 | `RELAY_CACHE_EVICT_INTERVAL_SECS` | `5` | Expired-object eviction interval |

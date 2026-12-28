@@ -1,3 +1,5 @@
+use std::collections::{HashMap, HashSet};
+
 use crate::catalog::Catalog;
 use crate::track::{Dependency, Track};
 use crate::types::{KnownPackaging, KnownTrackRole, Packaging, TrackRole};
@@ -5,8 +7,38 @@ use crate::types::{KnownPackaging, KnownTrackRole, Packaging, TrackRole};
 /// draft-ietf-moq-msf-02 §5.2.2: a namespace yields 1 to 32 fields.
 const MAX_NAMESPACE_FIELDS: usize = 32;
 
+const MAX_TRACKS: usize = 1000;
+
+/// What a `depends` entry is looked up in.
+struct Listed<'a> {
+    /// How many tracks have each name.
+    names: HashMap<&'a str, usize>,
+    render_groups: HashSet<u64>,
+}
+
+impl<'a> Listed<'a> {
+    fn new(tracks: &'a [Track]) -> Self {
+        let mut names = HashMap::new();
+        for track in tracks {
+            *names.entry(track.name.as_str()).or_insert(0) += 1;
+        }
+        let render_groups = tracks
+            .iter()
+            .filter_map(|track| track.render_group)
+            .collect();
+        Self {
+            names,
+            render_groups,
+        }
+    }
+}
+
 pub(crate) fn validate(catalog: &Catalog) -> Result<(), String> {
     let tracks = &catalog.tracks;
+    if tracks.len() > MAX_TRACKS {
+        return Err(format!("{} tracks, more than {MAX_TRACKS}", tracks.len()));
+    }
+    let listed = Listed::new(tracks);
     for track in tracks {
         if track.name.is_empty() {
             return Err("a track has an empty name".to_string());
@@ -15,8 +47,15 @@ pub(crate) fn validate(catalog: &Catalog) -> Result<(), String> {
             check_namespace(namespace)
                 .map_err(|reason| format!("track {}: {reason}", track.name))?;
         }
-        for dependency in track.depends.iter().flatten() {
-            check_dependency(tracks, track, dependency)
+        let depends = track.depends.as_deref().unwrap_or_default();
+        if depends.len() > tracks.len() {
+            return Err(format!(
+                "track {}: depends is longer than the track list",
+                track.name
+            ));
+        }
+        for dependency in depends {
+            check_dependency(&listed, track, dependency)
                 .map_err(|reason| format!("track {}: {reason}", track.name))?;
         }
         if let Some(field) = missing_required_field(track) {
@@ -39,17 +78,12 @@ fn check_namespace(namespace: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn check_dependency(
-    tracks: &[Track],
-    track: &Track,
-    dependency: &Dependency,
-) -> Result<(), String> {
+/// `track` is one of the tracks `listed` was built from.
+fn check_dependency(listed: &Listed, track: &Track, dependency: &Dependency) -> Result<(), String> {
     match dependency {
         Dependency::TrackName(name) => {
-            let matches = tracks
-                .iter()
-                .filter(|other| !std::ptr::eq(*other, track) && &other.name == name)
-                .count();
+            let named = listed.names.get(name.as_str()).copied().unwrap_or(0);
+            let matches = named - usize::from(track.name == *name);
             if matches != 1 {
                 return Err(format!(
                     "depends names {name:?}, which {matches} other tracks have"
@@ -57,10 +91,7 @@ fn check_dependency(
             }
         }
         Dependency::RenderGroup(render_group) => {
-            if !tracks
-                .iter()
-                .any(|other| other.render_group == Some(*render_group))
-            {
+            if !listed.render_groups.contains(render_group) {
                 return Err(format!(
                     "depends names renderGroup {render_group}, which no track has"
                 ));
@@ -113,6 +144,8 @@ fn missing_required_field(track: &Track) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
+    use proptest::{collection::vec, option, prelude::*, sample::select};
+
     use super::*;
 
     fn catalog(tracks: Vec<Track>) -> Catalog {
@@ -277,5 +310,75 @@ mod tests {
 
         // Act / Assert
         assert_eq!(validate(&catalog(vec![subtitle])), Ok(()));
+    }
+
+    /// The rule as a scan over the tracks.
+    fn scanned_dependency(
+        tracks: &[Track],
+        track: &Track,
+        dependency: &Dependency,
+    ) -> Result<(), String> {
+        match dependency {
+            Dependency::TrackName(name) => {
+                let matches = tracks
+                    .iter()
+                    .filter(|other| !std::ptr::eq(*other, track) && &other.name == name)
+                    .count();
+                if matches != 1 {
+                    return Err(format!(
+                        "depends names {name:?}, which {matches} other tracks have"
+                    ));
+                }
+            }
+            Dependency::RenderGroup(render_group) => {
+                if !tracks
+                    .iter()
+                    .any(|other| other.render_group == Some(*render_group))
+                {
+                    return Err(format!(
+                        "depends names renderGroup {render_group}, which no track has"
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn name() -> impl Strategy<Value = &'static str> {
+        select(vec!["a", "b", "c"])
+    }
+
+    fn dependency() -> impl Strategy<Value = Dependency> {
+        prop_oneof![
+            name().prop_map(Dependency::from),
+            (0u64..3).prop_map(Dependency::RenderGroup),
+        ]
+    }
+
+    proptest! {
+        #[test]
+        fn dependencies_are_checked_as_by_a_scan_of_the_tracks(
+            listed_tracks in vec((name(), option::of(0u64..3)), 1..6),
+            dependency in dependency(),
+        ) {
+            // Arrange
+            let tracks: Vec<Track> = listed_tracks
+                .into_iter()
+                .map(|(name, render_group)| {
+                    let mut track = Track::new(name, KnownPackaging::Cmaf, true);
+                    track.render_group = render_group;
+                    track
+                })
+                .collect();
+            let listed = Listed::new(&tracks);
+
+            // Act / Assert
+            for track in &tracks {
+                prop_assert_eq!(
+                    check_dependency(&listed, track, &dependency),
+                    scanned_dependency(&tracks, track, &dependency)
+                );
+            }
+        }
     }
 }

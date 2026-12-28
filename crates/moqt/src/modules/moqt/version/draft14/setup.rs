@@ -152,6 +152,8 @@ pub(crate) async fn connect(
             0,
             server_setup.setup_parameters.max_request_id,
             server_setup.setup_parameters.trace_context,
+            // The client chose this server: its requests are not bounded.
+            u64::MAX,
         ),
         receive_stream,
     ))
@@ -187,7 +189,12 @@ pub(crate) struct ServerHandshake {
 }
 
 impl ServerHandshake {
-    pub(crate) async fn accept(mut self) -> anyhow::Result<(ControlChannel, BiStreamReceiver)> {
+    /// `allowed_open_peer_requests` bounds the client; the connecting side
+    /// bounds nothing.
+    pub(crate) async fn accept(
+        mut self,
+        allowed_open_peer_requests: u64,
+    ) -> anyhow::Result<(ControlChannel, BiStreamReceiver)> {
         send_server_setup(&mut self.send_stream).await?;
         Ok((
             ControlChannel::new(
@@ -195,6 +202,7 @@ impl ServerHandshake {
                 1,
                 self.client_setup.setup_parameters.max_request_id,
                 self.client_setup.setup_parameters.trace_context,
+                allowed_open_peer_requests,
             ),
             self.receive_stream,
         ))

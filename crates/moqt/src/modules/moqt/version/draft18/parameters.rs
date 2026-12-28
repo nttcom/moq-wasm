@@ -199,21 +199,21 @@ pub(crate) fn decode_token(mut value: Bytes) -> Result<AuthorizationToken, Decod
         violation => violation,
     };
     let alias_type = get_vi64(&mut value).map_err(formatting)?;
-    Ok(match alias_type {
+    let token = match alias_type {
         DELETE => AuthorizationToken::Delete {
             token_alias: get_vi64(&mut value).map_err(formatting)?,
         },
         REGISTER => AuthorizationToken::Register {
             token_alias: get_vi64(&mut value).map_err(formatting)?,
             token_type: get_vi64(&mut value).map_err(formatting)?,
-            token_value: value,
+            token_value: std::mem::take(&mut value),
         },
         USE_ALIAS => AuthorizationToken::UseAlias {
             token_alias: get_vi64(&mut value).map_err(formatting)?,
         },
         USE_VALUE => AuthorizationToken::UseValue {
             token_type: get_vi64(&mut value).map_err(formatting)?,
-            token_value: value,
+            token_value: std::mem::take(&mut value),
         },
         _ => {
             return Err(DecodeError::Violation {
@@ -221,7 +221,15 @@ pub(crate) fn decode_token(mut value: Bytes) -> Result<AuthorizationToken, Decod
                 reason: "unknown authorization token alias type",
             });
         }
-    })
+    };
+    // Only DELETE and USE_ALIAS can leave bytes: a Token Value takes the rest.
+    if !value.is_empty() {
+        return Err(DecodeError::Violation {
+            code: TerminationErrorCode::KeyValueFormattingError,
+            reason: "bytes after the authorization token alias",
+        });
+    }
+    Ok(token)
 }
 
 pub(crate) fn encode_token(token: &AuthorizationToken) -> BytesMut {
@@ -446,6 +454,25 @@ mod tests {
             violation(get_parameters(&mut buf.freeze(), &[AUTHORIZATION_TOKEN])),
             TerminationErrorCode::KeyValueFormattingError
         );
+    }
+
+    #[test]
+    fn bytes_after_the_alias_of_a_delete_or_use_alias_token_are_refused() {
+        for token in [
+            AuthorizationToken::Delete { token_alias: 1 },
+            AuthorizationToken::UseAlias { token_alias: 1 },
+        ] {
+            // Arrange
+            let mut encoded = encode_token(&token);
+            encoded.extend_from_slice(b"x");
+
+            // Act / Assert
+            assert_eq!(
+                violation(decode_token(encoded.freeze())),
+                TerminationErrorCode::KeyValueFormattingError,
+                "{token:?}"
+            );
+        }
     }
 
     #[test]

@@ -22,7 +22,7 @@ use crate::modules::{
             control_messages::messages::parameters::authorization_token::AuthorizationToken,
             error_codes::DataStreamResetCode,
         },
-        data_plane::stream::{stream_receiver::StreamReceiveError, stream_sender::StreamSender},
+        data_plane::stream::{stream_receiver::FrameReceiveError, stream_sender::StreamSender},
         domains::session_creator::close_setup,
     },
     telemetry::{current_traceparent, server_declares_trace_context},
@@ -131,17 +131,16 @@ async fn receive_setup(
             TerminationErrorCode::ProtocolViolation,
             anyhow::anyhow!("Protocol violation: the control stream does not begin with SETUP"),
         ),
-        Err(StreamReceiveError::Closed(ReadError::ConnectionLost)) => {
+        Err(FrameReceiveError::Closed(ReadError::ConnectionLost)) => {
             anyhow::bail!("Connection lost before receiving SETUP.")
         }
         // §3.3: closing a control stream is a PROTOCOL_VIOLATION.
-        Ok(None) | Err(StreamReceiveError::Closed(_)) => (
+        Ok(None) | Err(FrameReceiveError::Closed(_)) => (
             TerminationErrorCode::ProtocolViolation,
             anyhow::anyhow!("Stream ended before receiving SETUP."),
         ),
-        Err(error) => (
-            peer.violation_code()
-                .unwrap_or(TerminationErrorCode::ProtocolViolation),
+        Err(error @ FrameReceiveError::Decode { code, .. }) => (
+            code.unwrap_or(TerminationErrorCode::ProtocolViolation),
             anyhow::anyhow!("Stream failed before receiving SETUP: {error}"),
         ),
     };
@@ -275,6 +274,7 @@ mod tests {
     use proptest::prelude::*;
     use tracing::Span;
 
+    use crate::DEFAULT_MAX_CONCURRENT_BIDI_STREAMS;
     use crate::modules::moqt::domains::handshake::Handshake;
     use crate::modules::moqt::names::{TrackName, TrackNamespace};
     use crate::modules::moqt::version::{
@@ -509,6 +509,7 @@ mod tests {
         let server = Handshake {
             transport_connection: server,
             setup,
+            max_open_peer_requests: DEFAULT_MAX_CONCURRENT_BIDI_STREAMS,
         };
         let server = server.accept(&Span::current()).await.unwrap();
         let mut payload = BytesMut::new();

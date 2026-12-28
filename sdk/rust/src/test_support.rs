@@ -363,6 +363,7 @@ fn self_signed_server_config(name: &str) -> ServerConfig {
         keep_alive_interval_sec: 5,
         versions: vec![Version::Draft14],
         max_concurrent_bidi_streams: moqt::DEFAULT_MAX_CONCURRENT_BIDI_STREAMS,
+        connection_receive_window: moqt::DEFAULT_CONNECTION_RECEIVE_WINDOW,
     }
 }
 

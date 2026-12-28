@@ -186,6 +186,8 @@ services:
       OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: http://clickstack-otel-collector:4318/v1/metrics
       OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: http://clickstack-otel-collector:4318/v1/logs
       AUTH_VTS_URL: ${AUTH_VTS_URL:-http://vts:8081/verify}
+      # Clients reach the published port directly.
+      OBSERVABILITY_TRUSTED_PROXY_HOPS: "0"
     ports:
       - "8095:8095"
     depends_on:

@@ -33,9 +33,7 @@ use crate::{
                     go_away_handler::GoAwayHandler, publish_done_handler::PublishDoneHandler,
                 },
             },
-            data_plane::stream::{
-                stream_receiver::StreamReceiveError, stream_sender::StreamSender,
-            },
+            data_plane::stream::{stream_receiver::FrameReceiveError, stream_sender::StreamSender},
             domains::{connection::Connection, session_context::SessionContext},
         },
         transport::read_error::ReadError,
@@ -61,10 +59,8 @@ fn close_on_violation(scope: &Scope, reason: &str) {
 
 /// Closes over a message that did not decode, with the code its decoder
 /// names, as KEY_VALUE_FORMATTING_ERROR for a Token (§10.2.2).
-fn close_on_bad_message(scope: &Scope, receiver: &MessageReceiver, reason: &str) {
-    let code = receiver
-        .violation_code()
-        .unwrap_or(TerminationErrorCode::ProtocolViolation);
+fn close_on_bad_message(scope: &Scope, code: Option<TerminationErrorCode>, reason: &str) {
+    let code = code.unwrap_or(TerminationErrorCode::ProtocolViolation);
     close_on_violation_with(scope, code, reason);
 }
 
@@ -205,7 +201,7 @@ async fn receive_unless_cancelled(
     receiver: &mut MessageReceiver,
     reader_stop: &tokio::sync::Notify,
     room: impl Future<Output = ()>,
-) -> Option<Result<Option<Message>, StreamReceiveError>> {
+) -> Option<Result<Option<Message>, FrameReceiveError>> {
     let stopped = reader_stop.notified();
     tokio::pin!(stopped);
     let received = tokio::select! {
@@ -221,7 +217,7 @@ async fn receive_unless_cancelled(
     };
     // A cancel can land after `stopped` was polled and before the receive
     // completes in the same poll; the end read then answers its reset.
-    let ended = matches!(received, Ok(None) | Err(StreamReceiveError::Closed(_)));
+    let ended = matches!(received, Ok(None) | Err(FrameReceiveError::Closed(_)));
     if ended && stopped.now_or_never().is_some() {
         return None;
     }
@@ -273,22 +269,17 @@ async fn read_control_stream(mut control_stream: MessageReceiver, connection: We
                 close_on_violation(&scope, "unexpected message on the control stream");
                 return;
             }
-            Err(StreamReceiveError::Closed(ReadError::ConnectionLost)) => {
+            Err(FrameReceiveError::Closed(ReadError::ConnectionLost)) => {
                 tracing::debug!("control stream ended with the session");
                 return;
             }
-            Ok(None) | Err(StreamReceiveError::Closed(_)) => {
+            Ok(None) | Err(FrameReceiveError::Closed(_)) => {
                 close_on_violation(&scope, "the control stream closed");
                 return;
             }
-            Err(
-                StreamReceiveError::Decode(reason) | StreamReceiveError::ProtocolViolation(reason),
-            ) => {
-                close_on_bad_message(&scope, &control_stream, &reason);
+            Err(FrameReceiveError::Decode { code, reason }) => {
+                close_on_bad_message(&scope, code, &reason);
                 return;
-            }
-            Err(StreamReceiveError::MalformedTrack(_)) => {
-                unreachable!("only object streams report a malformed track")
             }
         }
     }
@@ -305,9 +296,11 @@ async fn accept_request_streams(connection: Weak<Connection>) {
         };
         match accepted {
             Ok((send_stream, receive_stream)) => {
+                let sender = Arc::new(StreamSender::new(send_stream));
+                sender.carry_control_messages_of(connection.clone());
                 IncomingRequestTask::run(
                     connection.clone(),
-                    Arc::new(StreamSender::new(send_stream)),
+                    sender,
                     MessageReceiver::new(receive_stream, MessageDecoder),
                 );
             }

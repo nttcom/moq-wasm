@@ -3,7 +3,7 @@ use std::{future::Future, sync::Arc};
 use anyhow::{Result, anyhow, bail};
 use mediapack::MediaEvent;
 use tokio::sync::{
-    Notify,
+    Notify, OwnedSemaphorePermit, Semaphore,
     mpsc::{self, error::TrySendError},
     oneshot,
 };
@@ -13,6 +13,9 @@ use crate::broadcast::Broadcast;
 const SAMPLES_PER_SECOND: usize = 77;
 const CAPACITY: usize = 30 * SAMPLES_PER_SECOND;
 const CONFIG_HEADROOM: usize = 8;
+/// The sample bytes that may wait in the queue. The slots alone would hold
+/// gigabytes of large keyframes.
+const BYTE_CAPACITY: usize = 64 * 1024 * 1024;
 const DROP_LOG_INTERVAL: u64 = 500;
 const BACKLOG_WARN_DEPTH: usize = 3 * SAMPLES_PER_SECOND;
 const BACKLOG_CLEARED_DEPTH: usize = BACKLOG_WARN_DEPTH / 2;
@@ -21,11 +24,12 @@ const BACKLOG_CLEARED_DEPTH: usize = BACKLOG_WARN_DEPTH / 2;
 #[non_exhaustive]
 pub enum PushOutcome {
     Queued,
-    /// Dropped because the queue was full while the relay did not keep up,
-    /// or, for a video frame, because it comes before the next keyframe that
-    /// fits after such a drop, so that no subscriber gets a group it cannot
-    /// decode. `SourceTracks::keyframe_requests`, when set, is notified when
-    /// the dropping starts and for every dropped keyframe.
+    /// Dropped because the queue was full (of samples or of their bytes) while
+    /// the relay did not keep up, or, for a video frame, because it comes
+    /// before the next keyframe that fits after such a drop, so that no
+    /// subscriber gets a group it cannot decode.
+    /// `SourceTracks::keyframe_requests`, when set, is notified when the
+    /// dropping starts and for every dropped keyframe.
     Dropped,
     /// The frame holds no picture, as an H.264 or H.265 access unit without
     /// a slice, so nothing was published; its parameter sets go with the
@@ -37,6 +41,7 @@ pub(crate) struct PublishQueue {
     broadcast: Broadcast,
     keyframe_requests: Option<Arc<Notify>>,
     event_sender: mpsc::Sender<Queued>,
+    free_bytes: Arc<Semaphore>,
     failure_receiver: oneshot::Receiver<anyhow::Error>,
     failure_cause: Option<String>,
     awaiting_keyframe: bool,
@@ -45,7 +50,9 @@ pub(crate) struct PublishQueue {
 }
 
 pub(crate) enum Queued {
-    Event(MediaEvent),
+    /// The permit holds a sample's share of `BYTE_CAPACITY` until the consumer
+    /// drops it, after writing the event.
+    Event(MediaEvent, Option<OwnedSemaphorePermit>),
     EndAudioGroup,
     RemoveTrack {
         track_name: String,
@@ -82,6 +89,7 @@ impl PublishQueue {
                 broadcast,
                 keyframe_requests,
                 event_sender,
+                free_bytes: Arc::new(Semaphore::new(BYTE_CAPACITY)),
                 failure_receiver,
                 failure_cause: None,
                 awaiting_keyframe: false,
@@ -100,7 +108,17 @@ impl PublishQueue {
             return Err(self.failure());
         }
         self.report_backlog();
-        let has_room = self.event_sender.capacity() > CONFIG_HEADROOM;
+        let has_slot = self.event_sender.capacity() > CONFIG_HEADROOM;
+        let sample_bytes = match &event {
+            MediaEvent::Video(sample) => Some(sample.data.len()),
+            MediaEvent::Audio(sample) => Some(sample.data.len()),
+            _ => None,
+        };
+        let permit = sample_bytes.filter(|_| has_slot).and_then(|bytes| {
+            let bytes = u32::try_from(bytes).ok()?;
+            self.free_bytes.clone().try_acquire_many_owned(bytes).ok()
+        });
+        let has_room = permit.is_some();
         match &event {
             MediaEvent::Video(sample)
                 if !has_room || (self.awaiting_keyframe && !sample.is_keyframe) =>
@@ -114,11 +132,11 @@ impl PublishQueue {
                 self.record_drop(false);
                 return Ok(PushOutcome::Dropped);
             }
-            MediaEvent::Streams(_) if !has_room => return Ok(PushOutcome::Dropped),
+            MediaEvent::Streams(_) if !has_slot => return Ok(PushOutcome::Dropped),
             _ => {}
         }
         let resumes_video = self.awaiting_keyframe && matches!(&event, MediaEvent::Video(_));
-        match self.event_sender.try_send(Queued::Event(event)) {
+        match self.event_sender.try_send(Queued::Event(event, permit)) {
             Ok(()) => {
                 if resumes_video {
                     self.resume();
@@ -318,7 +336,7 @@ mod tests {
 
     fn queued(consumer: &mut QueueConsumer) -> Vec<MediaEvent> {
         let mut events = Vec::new();
-        while let Ok(Queued::Event(event)) = consumer.event_receiver.try_recv() {
+        while let Ok(Queued::Event(event, _)) = consumer.event_receiver.try_recv() {
             events.push(event);
         }
         events
@@ -346,7 +364,7 @@ mod tests {
         // Assert
         assert!(matches!(
             first,
-            Ok(Some(Queued::Event(MediaEvent::AudioConfig(_))))
+            Ok(Some(Queued::Event(MediaEvent::AudioConfig(_), _)))
         ));
         assert_eq!(track_name, "audio");
         removal.await.unwrap().unwrap();
@@ -426,6 +444,32 @@ mod tests {
             ]
         );
         assert_eq!(queued(&mut consumer).len(), SAMPLE_SLOTS);
+    }
+
+    #[tokio::test]
+    async fn drops_frames_once_the_queued_bytes_reach_the_limit() {
+        // Arrange
+        const MIB: usize = 1024 * 1024;
+        let keyframe = || {
+            MediaEvent::Video(VideoSample {
+                data: Bytes::from(vec![0; MIB]),
+                is_keyframe: true,
+                pts: Timestamp::ZERO,
+                dts: Timestamp::ZERO,
+            })
+        };
+        let (mut queue, mut consumer) = open_queue("drops-frames-at-the-byte-limit", None).await;
+
+        // Act
+        let filling: Vec<_> = (0..64).map(|_| queue.push(keyframe()).unwrap()).collect();
+        let over = queue.push(keyframe()).unwrap();
+        free_slots(&mut consumer, 4);
+        let after_the_consumer_took_some = queue.push(keyframe()).unwrap();
+
+        // Assert
+        assert_eq!(filling, [PushOutcome::Queued; 64]);
+        assert_eq!(over, PushOutcome::Dropped);
+        assert_eq!(after_the_consumer_took_some, PushOutcome::Queued);
     }
 
     #[tokio::test]

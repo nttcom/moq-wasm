@@ -32,4 +32,6 @@ tracing = "0.1.44"
 
 [dev-dependencies]
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
+rcgen = { version = "0.14.8", default-features = false, features = ["pem", "aws_lc_rs"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "logging", "tls12"] }
 app-registry = { path = "../../crates/app-registry", features = ["testing"] }

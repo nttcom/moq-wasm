@@ -31,11 +31,45 @@ pub(crate) mod websocket;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod webtransport;
 
+use crate::modules::moqt::data_plane::object_ledger;
+
 /// draft-18 keeps a bidirectional stream open for every request in flight, so
 /// the peer may open this many before one ends. quinn allocates state for each
 /// allowed remote stream on every connection, so client-facing endpoints keep
 /// this small.
 pub const DEFAULT_MAX_CONCURRENT_BIDI_STREAMS: u32 = 1000;
 
+/// The default `ServerConfig::connection_receive_window` in bytes, and the
+/// window of every QMux connection.
+pub const DEFAULT_CONNECTION_RECEIVE_WINDOW: u32 = 16 * 1024 * 1024;
+
+/// The objects the duplicate checkers of one connection's tracks record
+/// between them.
+pub(crate) fn max_ledger_objects(max_concurrent_bidi_streams: u32) -> usize {
+    // An endpoint that allows more than the default bidirectional streams
+    // takes or makes inter-relay connections, which carry many tracks.
+    if max_concurrent_bidi_streams > DEFAULT_MAX_CONCURRENT_BIDI_STREAMS {
+        8 * object_ledger::MAX_ENTRIES
+    } else {
+        object_ledger::MAX_ENTRIES
+    }
+}
+
 /// Each open subgroup or fetch response holds one.
 pub(crate) const MAX_CONCURRENT_UNI_STREAMS: u32 = 1000;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_more_streams_than_the_default_raise_the_duplicate_check_limit() {
+        // Arrange
+        let client_facing = DEFAULT_MAX_CONCURRENT_BIDI_STREAMS;
+        let inter_relay = client_facing + 1;
+
+        // Act / Assert
+        assert_eq!(max_ledger_objects(client_facing), 1_000_000);
+        assert_eq!(max_ledger_objects(inter_relay), 8_000_000);
+    }
+}
