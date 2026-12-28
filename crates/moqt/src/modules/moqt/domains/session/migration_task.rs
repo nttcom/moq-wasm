@@ -1349,6 +1349,21 @@ mod tests {
     }
 
     #[test]
+    fn an_absolute_start_keeps_its_group_until_the_largest_object_reaches_it() {
+        // Arrange
+        let start = FilterType::AbsoluteStart {
+            location: location(100, 5),
+        };
+
+        // Act
+        let firsts = [location(100, 4), location(100, 5)]
+            .map(|location| first_whole_group(&start, &ContentExists::True { location }));
+
+        // Assert: only a Largest Object at the start leaves its group cut short
+        assert_eq!(firsts, [Some(100), Some(101)]);
+    }
+
+    #[test]
     fn a_subscription_after_the_last_location_has_no_whole_group() {
         // Arrange
         let content_exists = ContentExists::True {
