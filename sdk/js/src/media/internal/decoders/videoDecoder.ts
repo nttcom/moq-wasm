@@ -116,7 +116,6 @@ function drainJitterBufferInOrder(): void {
 function pumpJitterBuffer(): void {
   const head = jitterBuffer.peek()
   if (!head) {
-    schedulePop(POP_INTERVAL_MS)
     return
   }
   const holdRemainingMs = holdReleaseAtMs(head) - performance.now()
@@ -166,8 +165,6 @@ function postDecodedFrame(frame: VideoFrame): void {
   }
   self.postMessage({ type: 'frame', frame, ...ids } satisfies VideoDecoderOutput, [frame])
 }
-
-schedulePop(POP_INTERVAL_MS)
 
 self.onmessage = (event: MessageEvent<VideoDecoderInput>) => {
   const data = event.data
