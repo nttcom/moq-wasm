@@ -20,7 +20,7 @@ const ROUTE_REGISTRY_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// How much later than this relay another one of a group stopped together may
 /// get its signal; 48 and 181 ms were measured on Kubernetes.
-const STOP_SIGNAL_SPREAD: Duration = Duration::from_secs(1);
+pub(super) const STOP_SIGNAL_SPREAD: Duration = Duration::from_secs(1);
 
 async fn within_route_registry_timeout<T>(
     call: impl Future<Output = anyhow::Result<T>>,
@@ -28,11 +28,12 @@ async fn within_route_registry_timeout<T>(
     tokio::time::timeout(ROUTE_REGISTRY_TIMEOUT, call).await?
 }
 
-/// Call before `drain_client_sessions`, so that no client is sent to a relay
-/// that is stopping too: it could not be sent on, as a second GOAWAY is a
-/// protocol violation (draft-14 §9.4). Meanwhile this relay serves its clients
-/// as before.
-pub(crate) async fn wait_for_relays_stopping_too(
+/// Withdraws this relay as a migration target and gives the relays stopped
+/// together with it the time to do the same. Call before
+/// `drain_client_sessions`: a client sent to a relay that is stopping too could
+/// not be sent on, as a second GOAWAY is a protocol violation (draft-14 §9.4).
+/// Meanwhile this relay serves its clients as before.
+pub(crate) async fn withdraw_and_wait_for_stopping_relays(
     repo: &Arc<tokio::sync::Mutex<SessionRepository>>,
     route_registry: &dyn RelayRouteRegistry,
 ) {
@@ -164,7 +165,7 @@ mod tests {
 
     use moqt::TerminationErrorCode;
 
-    use super::{STOP_SIGNAL_SPREAD, drain_client_sessions, wait_for_relays_stopping_too};
+    use super::{STOP_SIGNAL_SPREAD, drain_client_sessions, withdraw_and_wait_for_stopping_relays};
     use crate::modules::{
         auth::verified_token::VerifiedToken,
         domain::session_peer::SessionPeer,
@@ -282,11 +283,12 @@ mod tests {
         // Act
         tokio::join!(
             async {
-                wait_for_relays_stopping_too(&repository, &registry).await;
+                withdraw_and_wait_for_stopping_relays(&repository, &registry).await;
                 drain_client_sessions(&repository, &registry, Duration::from_millis(10)).await;
             },
             async {
                 tokio::time::sleep(STOP_SIGNAL_SPREAD - Duration::from_millis(1)).await;
+                assert!(registry.is_withdrawn() && !registry.is_draining());
                 registry.remove_migration_candidate("a-stopping.example:4433");
             }
         );
@@ -303,7 +305,7 @@ mod tests {
         let started = tokio::time::Instant::now();
 
         // Act
-        wait_for_relays_stopping_too(&repository, &registry).await;
+        withdraw_and_wait_for_stopping_relays(&repository, &registry).await;
 
         // Assert
         assert_eq!(started.elapsed(), Duration::ZERO);
@@ -341,7 +343,7 @@ mod tests {
         let started = tokio::time::Instant::now();
 
         // Act
-        wait_for_relays_stopping_too(&repository, &registry).await;
+        withdraw_and_wait_for_stopping_relays(&repository, &registry).await;
         drain_client_sessions(&repository, &registry, Duration::from_secs(5)).await;
 
         // Assert: 1 s per registry call plus the 5 s drain timeout; no target, so the GOAWAY names no URI

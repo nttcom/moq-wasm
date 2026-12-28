@@ -41,6 +41,7 @@ pub(crate) struct StubRouteRegistry {
     namespace_subscriber_calls: Mutex<Vec<String>>,
     unregistered_track_publishers: Mutex<Vec<TrackKey>>,
     migration_candidates: Mutex<Vec<MigrationCandidate>>,
+    withdrawn: AtomicBool,
     draining: AtomicBool,
     unreachable: bool,
     namespace_routes: Option<Vec<TrackNamespace>>,
@@ -56,6 +57,7 @@ impl StubRouteRegistry {
             namespace_subscriber_calls: Mutex::new(Vec::new()),
             unregistered_track_publishers: Mutex::new(Vec::new()),
             migration_candidates: Mutex::default(),
+            withdrawn: AtomicBool::new(false),
             draining: AtomicBool::new(false),
             unreachable: false,
             namespace_routes: None,
@@ -139,6 +141,10 @@ impl StubRouteRegistry {
 
     pub(crate) fn unregistered_track_publishers(&self) -> Vec<TrackKey> {
         self.unregistered_track_publishers.lock().unwrap().clone()
+    }
+
+    pub(crate) fn is_withdrawn(&self) -> bool {
+        self.withdrawn.load(Ordering::SeqCst)
     }
 
     pub(crate) fn is_draining(&self) -> bool {
@@ -240,6 +246,7 @@ impl RelayRouteRegistry for StubRouteRegistry {
     }
 
     async fn withdraw_as_migration_target(&self) -> anyhow::Result<()> {
+        self.withdrawn.store(true, Ordering::SeqCst);
         if self.unreachable {
             std::future::pending::<()>().await;
         }
