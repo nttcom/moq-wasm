@@ -4422,7 +4422,7 @@ dependencies = [
  "hkdf",
  "moqt",
  "proptest",
- "sha2 0.11.1",
+ "sha2 0.10.9",
  "thiserror 2.0.21",
  "zeroize",
 ]
