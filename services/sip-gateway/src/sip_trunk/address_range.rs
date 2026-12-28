@@ -62,11 +62,17 @@ impl FromStr for AddressRange {
     }
 }
 
+/// Fails on a list that names no address.
 pub(crate) fn parse_ranges(text: &str) -> Result<Vec<AddressRange>> {
-    text.split(',')
+    let ranges = text
+        .split(',')
         .filter(|entry| !entry.trim().is_empty())
         .map(str::parse)
-        .collect()
+        .collect::<Result<Vec<_>>>()?;
+    if ranges.is_empty() {
+        bail!("no address is listed");
+    }
+    Ok(ranges)
 }
 
 #[cfg(test)]
@@ -100,6 +106,15 @@ mod tests {
         assert!(parse_ranges("192.0.2.0/33").is_err());
         assert!(parse_ranges("192.0.2.0/").is_err());
         assert!(parse_ranges("trunk.example").is_err());
+    }
+
+    #[test]
+    fn a_list_names_at_least_one_address() {
+        // Act / Assert
+        for empty in ["", "  ", " , "] {
+            assert!(parse_ranges(empty).is_err(), "{empty:?}");
+        }
+        assert_eq!(parse_ranges("192.0.2.7").unwrap().len(), 1);
     }
 
     proptest! {

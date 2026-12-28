@@ -6,9 +6,16 @@ use crate::{
         annexb::with_start_codes,
         nal::{ACCESS_UNIT_DELIMITER, IDR_SLICE, PPS, SPS, SequenceParameterSet, nal_unit_type},
     },
-    parameter_sets::{NalDecoderConfig, NalKind, put_parameter_sets, read_parameter_sets},
+    parameter_sets::{
+        NalDecoderConfig, NalKind, ensure_parameter_set_limits, put_parameter_sets,
+        read_parameter_sets,
+    },
     sample::VideoConfig,
 };
+
+/// H.264 §7.4.2 has 32 SPS and 256 PPS IDs; an `avcC` counts them in 5 and 8
+/// bits.
+const MAX_PARAMETER_SETS: [usize; 2] = [31, 255];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AvcDecoderConfigurationRecord {
@@ -41,14 +48,16 @@ impl AvcDecoderConfigurationRecord {
         let pps_count = data[offset] as usize;
         offset += 1;
         let pps = read_parameter_sets(data, &mut offset, pps_count)?;
-        Ok(Self {
+        let record = Self {
             profile_idc: data[1],
             profile_compatibility: data[2],
             level_idc: data[3],
             nal_length_size,
             sps,
             pps,
-        })
+        };
+        ensure_parameter_set_limits::<Self>(record.parameter_sets())?;
+        Ok(record)
     }
 
     pub fn from_parameter_sets(sps: Vec<Bytes>, pps: Vec<Bytes>) -> Result<Self> {
@@ -97,7 +106,7 @@ impl AvcDecoderConfigurationRecord {
 }
 
 impl NalDecoderConfig for AvcDecoderConfigurationRecord {
-    const PARAMETER_SET_KINDS: usize = 2;
+    const MAX_PARAMETER_SETS: &'static [usize] = &MAX_PARAMETER_SETS;
     const SEQUENCE_PARAMETER_SET: usize = 0;
 
     fn nal_kind(nal: &[u8]) -> NalKind {
@@ -352,6 +361,27 @@ mod tests {
                     prop_assert!(result.is_err());
                 }
             }
+        }
+    }
+
+    #[test]
+    fn rejects_a_record_with_oversized_parameter_sets() {
+        // Arrange
+        let mut record = record_with_sets(Vec::new());
+        record.pps = vec![Bytes::from(vec![0x68; u16::MAX as usize]); 128];
+        let bytes = record.to_bytes();
+
+        // Act
+        let result = AvcDecoderConfigurationRecord::parse(&bytes);
+
+        // Assert
+        assert!(result.is_err());
+    }
+
+    fn record_with_sets(pps: Vec<Bytes>) -> AvcDecoderConfigurationRecord {
+        AvcDecoderConfigurationRecord {
+            pps,
+            ..AvcDecoderConfigurationRecord::parse(&record_bytes()).unwrap()
         }
     }
 }

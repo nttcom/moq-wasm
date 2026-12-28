@@ -36,7 +36,7 @@ use crate::{
                 namespace_interest::NamespaceInterest,
             },
             data_plane::{
-                object_ledger::ObjectLedger,
+                object_ledger::{self, LedgerBudget, ObjectLedger},
                 stream::{fetch_data_receiver::FetchDataReceiver, open_subgroups::OpenSubgroups},
             },
             domains::{
@@ -63,6 +63,7 @@ pub(crate) struct SessionContext {
     pub(crate) receiver_map: tokio::sync::Mutex<HashMap<LogicalId, DataChannel>>,
     pub(crate) fetch_receiver_map: std::sync::Mutex<HashMap<LogicalId, FetchChannel>>,
     ledgers: std::sync::Mutex<HashMap<(TrackNamespace, TrackName), Weak<ObjectLedger>>>,
+    ledger_budget: Arc<LedgerBudget>,
     pub(crate) carried: Option<tokio::sync::RwLock<std::sync::Mutex<CarriedRequests>>>,
     /// Held, after `carried`'s read lock, from changing namespace records
     /// through writing the SUBSCRIBE_NAMESPACE or UNSUBSCRIBE_NAMESPACE that
@@ -293,7 +294,7 @@ impl SessionContext {
         Self {
             id: NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed),
             connections: std::sync::Mutex::new(Connections {
-                current: Arc::new(connection),
+                current: connection.shared(),
                 previous: None,
                 migrating: None,
                 retired: TransferredBytes::default(),
@@ -302,6 +303,7 @@ impl SessionContext {
             receiver_map: tokio::sync::Mutex::new(HashMap::new()),
             fetch_receiver_map: std::sync::Mutex::new(HashMap::new()),
             ledgers: std::sync::Mutex::default(),
+            ledger_budget: Arc::new(LedgerBudget::new(object_ledger::MAX_ENTRIES)),
             carried: follows_go_away.then(tokio::sync::RwLock::default),
             namespace_writes: tokio::sync::Mutex::new(()),
             published_namespaces: std::sync::Mutex::default(),
@@ -323,6 +325,13 @@ impl SessionContext {
         }
     }
 
+    /// The objects the ledgers of this session's tracks record between them
+    /// (`transport::max_ledger_objects`).
+    pub(crate) fn with_max_ledger_objects(mut self, max_objects: usize) -> Self {
+        self.ledger_budget = Arc::new(LedgerBudget::new(max_objects));
+        self
+    }
+
     pub(crate) fn object_ledger(
         &self,
         track_namespace: &TrackNamespace,
@@ -334,7 +343,7 @@ impl SessionContext {
             return ledger;
         }
         ledgers.retain(|_, ledger| ledger.strong_count() > 0);
-        let ledger = Arc::new(ObjectLedger::new());
+        let ledger = Arc::new(ObjectLedger::sharing(self.ledger_budget.clone()));
         ledgers.insert(key, Arc::downgrade(&ledger));
         ledger
     }
@@ -539,10 +548,6 @@ impl SessionContext {
         lock_ignoring_poison(&self.connections).is_migrating(connection)
     }
 
-    fn has_migrating_connection(&self) -> bool {
-        lock_ignoring_poison(&self.connections).migrating.is_some()
-    }
-
     pub(crate) fn forget_connection(&self, connection: &Connection) -> Vec<LogicalId> {
         let mut ended = Vec::new();
         self.publish_subscriptions()
@@ -575,7 +580,7 @@ impl SessionContext {
     ) -> Option<PublishSubscription> {
         let mut publish_subscriptions = self.publish_subscriptions();
         let publish_subscription = publish_subscriptions.active.remove(&request_id)?;
-        if self.has_migrating_connection() {
+        if self.migrating_connection().is_some() {
             publish_subscriptions.ended.insert(request_id, done);
         }
         for target in &publish_subscription.targets {
@@ -657,7 +662,7 @@ impl SessionContext {
             .is_some_and(|publish_subscription| publish_subscription.leave(connection));
         if !still_published
             && publish_subscriptions.active.remove(&request_id).is_some()
-            && self.has_migrating_connection()
+            && self.migrating_connection().is_some()
         {
             publish_subscriptions
                 .ended
@@ -1017,14 +1022,17 @@ mod tests {
     use crate::TrackNamespace;
     use crate::modules::moqt::domains::connection::{IncomingObjectNotification, LogicalId};
     use crate::modules::moqt::domains::session_context::{PublishDoneInfo, PublishSubscription};
+    use crate::modules::moqt::domains::session_events::MAX_UNREAD_EVENTS;
     use crate::modules::{
         moqt::runtime::dispatch::incoming_object::IncomingObject,
         test_support::{
-            DRAFTS, connected_sessions, datagram_object, next_event, notify_datagram,
-            register_and_take_data_receiver, spawn_connected_native_sessions, subscription,
+            DRAFTS, connected_sessions, connected_sessions_following_go_away, datagram_object,
+            next_event, notify_datagram, register_and_take_data_receiver,
+            spawn_connected_native_sessions, subscription,
         },
     };
     use crate::publish::PublishOption;
+    use futures::FutureExt;
     use std::sync::Arc;
 
     const REQUEST_ID: u64 = 1;
@@ -1068,6 +1076,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_event_waits_for_the_unread_events_of_a_connection_no_migration_drains() {
+        // Arrange: a session that follows GOAWAY keeps its connections' events apart
+        let (client, _server) =
+            connected_sessions_following_go_away("room-for-event", super::Version::Draft18).await;
+        let context = client.subscriber().session;
+        let connection = context.connection();
+        for _ in 0..MAX_UNREAD_EVENTS {
+            connection
+                .event_sender
+                .send(SessionEvent::Disconnected())
+                .unwrap();
+        }
+
+        // Act
+        let current = context.room_for_event(&connection).now_or_never();
+        context.set_migrating(connection.clone());
+        let migrating = context.room_for_event(&connection).now_or_never();
+
+        // Assert
+        assert_eq!((current, migrating), (None, Some(())));
+    }
+
+    #[tokio::test]
     async fn clearing_a_cancelled_migration_frees_the_slot_and_forgets_ended_publishes() {
         // Arrange: a PUBLISH ends while an attempt prepares another connection
         let (client, _server) =
@@ -1098,6 +1129,24 @@ mod tests {
         assert!(kept.is_some_and(|kept| Arc::ptr_eq(&kept, &attempt)));
         assert!(context.migrating_connection().is_none());
         assert!(context.take_ended_publish(request_id).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_new_track_removes_only_the_ledgers_no_track_holds() {
+        // Arrange
+        let (client, _server) = connected_sessions("ledger-cleanup", super::Version::Draft18).await;
+        let context = client.subscriber().session;
+        let namespace = TrackNamespace::from(["ns"]);
+        let held = context.object_ledger(&namespace, &"held".into());
+        drop(context.object_ledger(&namespace, &"ended".into()));
+
+        // Act
+        let _added = context.object_ledger(&namespace, &"added".into());
+
+        // Assert
+        let found = context.object_ledger(&namespace, &"held".into());
+        assert!(Arc::ptr_eq(&held, &found));
+        assert_eq!(context.ledgers.lock().unwrap().len(), 2);
     }
 
     #[tokio::test]

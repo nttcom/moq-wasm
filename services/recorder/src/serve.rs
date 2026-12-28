@@ -1,14 +1,14 @@
 use std::{net::SocketAddr, sync::Arc};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use auth_token::VtsClient;
 use google_cloud::{MetadataToken, ObjectTokens};
+use http_server::HttpServer;
 use job_launcher::JobLauncher;
 use tokio::{net::TcpListener, sync::OwnedRwLockWriteGuard};
 
 use crate::{
-    LauncherKind, ServeArgs,
-    api_server::ApiServer,
+    LauncherKind, ServeArgs, api_server,
     bot_recordings::BotRecordings,
     follow_ups::{FollowUps, TranscribeLaunch, VisualIndexLaunch},
     recordings::{Recordings, ReplayConfig},
@@ -18,6 +18,7 @@ use crate::{
 };
 
 pub(crate) async fn serve(args: ServeArgs) -> Result<()> {
+    check_replay_limits(&args)?;
     let store = RecordingStore::open(&args.store)?;
     let search = args.search.to_index()?.map(Arc::new);
     let listen = args.listen;
@@ -44,6 +45,17 @@ pub(crate) async fn serve(args: ServeArgs) -> Result<()> {
     Ok(())
 }
 
+/// Zero would refuse every replay, and more than `--max-replays` never applies.
+fn check_replay_limits(args: &ServeArgs) -> Result<()> {
+    if let Some(per_app) = args.max_replays_per_app {
+        ensure!(
+            (1..=args.max_replays).contains(&per_app),
+            "--max-replays-per-app is not between 1 and --max-replays"
+        );
+    }
+    Ok(())
+}
+
 async fn bind(address: SocketAddr) -> Result<TcpListener> {
     TcpListener::bind(address)
         .await
@@ -67,6 +79,9 @@ pub(crate) fn recordings(args: &ServeArgs, store: RecordingStore) -> Recordings 
         relay: args.relay.clone(),
         verify_certificate: !args.insecure_skip_tls_verify,
         max_replays: args.max_replays,
+        max_replays_per_app: args
+            .max_replays_per_app
+            .unwrap_or(args.max_replays.div_ceil(2)),
         temporary_apps_url: args.temporary_apps_url.clone(),
     };
     Recordings::new(store, vts_client(args), replay_config)
@@ -156,8 +171,8 @@ fn visual_index_launch(args: &ServeArgs) -> VisualIndexLaunch {
 /// The recording API and, on its own listener, the routes `recorder bot` calls.
 /// They serve until `stop`.
 pub(crate) struct RecorderApi {
-    public: ApiServer,
-    pub(crate) bot: Option<(ApiServer, Arc<BotRecordings>)>,
+    public: HttpServer,
+    pub(crate) bot: Option<(HttpServer, Arc<BotRecordings>)>,
 }
 
 impl RecorderApi {
@@ -172,11 +187,11 @@ impl RecorderApi {
             let vts = vts_client(&args);
             let bots = BotRecordings::new(store.clone(), vts, follow_ups, search.clone(), tokens);
             let bots = Arc::new(bots);
-            (ApiServer::run_bot(listener, Arc::clone(&bots)), bots)
+            (api_server::run_bot(listener, Arc::clone(&bots)), bots)
         });
         let recordings = Arc::new(recordings(&args, store));
         Self {
-            public: ApiServer::run(listener, recordings, args.allowed_origins, search),
+            public: api_server::run(listener, recordings, args.allowed_origins, search),
             bot,
         }
     }
@@ -186,10 +201,10 @@ impl RecorderApi {
     pub(crate) async fn stop(self) -> Option<OwnedRwLockWriteGuard<()>> {
         let bot = async {
             let (server, bots) = self.bot?;
-            server.http.drain().await;
+            server.drain().await;
             Some(bots.drain().await)
         };
-        tokio::join!(self.public.http.drain(), bot).1
+        tokio::join!(self.public.drain(), bot).1
     }
 }
 
@@ -199,6 +214,22 @@ mod tests {
 
     use super::*;
     use crate::test_support::serve_args;
+
+    #[test]
+    fn a_replay_limit_per_app_outside_1_to_max_replays_is_refused() {
+        // Arrange
+        let args = [None, Some(0), Some(1), Some(2), Some(3)].map(|per_app| {
+            let mut args = serve_args(2, None);
+            args.max_replays_per_app = per_app;
+            args
+        });
+
+        // Act
+        let accepted = args.map(|args| check_replay_limits(&args).is_ok());
+
+        // Assert
+        assert_eq!(accepted, [true, false, true, true, false]);
+    }
 
     #[test]
     fn transcribe_launch_skips_missing_configuration() {

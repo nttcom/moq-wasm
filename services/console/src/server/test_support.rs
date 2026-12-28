@@ -1,10 +1,11 @@
 use std::{path::PathBuf, sync::Arc};
 
 use app_registry::testing::TemporaryRegistryFile;
+use http_server::HttpServer;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
-use super::{CSRF_HEADER, ConsoleServer, ConsoleState};
+use super::{CSRF_HEADER, ConsoleState, run};
 use crate::{
     identity::{Caller, Identity},
     projects::Email,
@@ -27,7 +28,7 @@ pub(super) struct TestConsole {
     pub(super) base_url: String,
     pub(super) registry_file: TemporaryRegistryFile,
     pub(super) projects_file: TemporaryRegistryFile,
-    _server: ConsoleServer,
+    _server: HttpServer,
 }
 
 pub(super) async fn start_console(identity: Identity) -> TestConsole {
@@ -82,7 +83,7 @@ pub(super) async fn start_console_with(
         base_url,
         registry_file,
         projects_file,
-        _server: ConsoleServer::run(listener, Arc::new(state)),
+        _server: run(listener, Arc::new(state)),
     }
 }
 

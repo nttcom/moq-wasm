@@ -166,18 +166,10 @@ impl ConsoleState {
     }
 }
 
-pub struct ConsoleServer {
-    pub http: HttpServer,
-}
-
-impl ConsoleServer {
-    pub fn run(listener: TcpListener, state: Arc<ConsoleState>) -> Self {
-        Self {
-            http: HttpServer::run(listener, move |request, _peer| {
-                handle(request, state.clone())
-            }),
-        }
-    }
+pub fn run(listener: TcpListener, state: Arc<ConsoleState>) -> HttpServer {
+    HttpServer::run(listener, move |request, _peer| {
+        handle(request, state.clone())
+    })
 }
 
 struct Refusal(StatusCode, &'static str);

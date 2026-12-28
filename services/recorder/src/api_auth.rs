@@ -10,29 +10,9 @@ pub(crate) async fn viewer(
     let Some(vts) = vts else {
         return Ok(Viewer::Anyone);
     };
-    authenticate(headers, vts)
-        .await
-        .map(|token| Viewer::Token(Box::new(token)))
-}
-
-pub(crate) async fn authorize(
-    headers: &HeaderMap,
-    vts: &VtsClient,
-    namespace: &str,
-) -> Result<(), AuthorizeError> {
-    vts.authorize(
-        bearer_token(headers),
-        Access::Subscribe,
-        namespace,
-        ClaimPolicy::default(),
-    )
-    .await
-    .map(|_| ())
-}
-
-async fn authenticate(headers: &HeaderMap, vts: &VtsClient) -> Result<SignedToken, AuthorizeError> {
     vts.authenticate(bearer_token(headers), ClaimPolicy::default())
         .await
+        .map(|token| Viewer::Token(Box::new(token)))
 }
 
 #[derive(Debug, Clone)]
@@ -79,12 +59,13 @@ mod tests {
 
     use super::*;
 
-    async fn authorize_token(token: Value, namespace: &str) -> Result<(), AuthorizeError> {
+    async fn may_view(token: Value, namespace: &str) -> Result<bool, AuthorizeError> {
         let server = http_server::testing::StubServer::run(StatusCode::OK, token.to_string()).await;
         let vts = VtsClient::new(format!("{}/verify", server.url()));
         let mut headers = HeaderMap::new();
         headers.insert(AUTHORIZATION, "Bearer token".parse().unwrap());
-        authorize(&headers, &vts, namespace).await
+        let viewer = super::viewer(&headers, Some(&vts)).await?;
+        Ok(viewer.may_view(namespace))
     }
 
     fn token(is_relay: bool, subscribe: &str, iat: u64, exp: u64) -> Value {
@@ -123,82 +104,42 @@ mod tests {
         headers.insert(AUTHORIZATION, "Bearer invalid".parse().unwrap());
 
         // Act / Assert
-        assert_eq!(
-            authorize(&HeaderMap::new(), &vts, "anon/room")
-                .await
-                .unwrap_err()
-                .http_error()
-                .0,
-            StatusCode::UNAUTHORIZED
-        );
-        assert_eq!(
-            authorize(&headers, &vts, "APP/room")
-                .await
-                .unwrap_err()
-                .http_error()
-                .0,
-            StatusCode::UNAUTHORIZED
-        );
-        assert_eq!(
-            authorize(&headers, &unreachable_vts, "APP/room")
-                .await
-                .unwrap_err()
-                .http_error()
-                .0,
-            StatusCode::SERVICE_UNAVAILABLE
-        );
+        for (headers, vts, expected) in [
+            (&HeaderMap::new(), &vts, StatusCode::UNAUTHORIZED),
+            (&headers, &vts, StatusCode::UNAUTHORIZED),
+            (&headers, &unreachable_vts, StatusCode::SERVICE_UNAVAILABLE),
+        ] {
+            let error = super::viewer(headers, Some(vts)).await.unwrap_err();
+            assert_eq!(error.http_error().0, expected);
+        }
     }
 
     #[tokio::test]
-    async fn a_relay_token_covering_the_namespace_is_forbidden() {
+    async fn a_relay_token_covering_the_namespace_may_not_view_it() {
         // Arrange
         let now = unix_now();
         let relay = token(true, "room", now - 10, now + 60);
 
         // Act
-        let error = authorize_token(relay, "APP/room").await.unwrap_err();
+        let allowed = may_view(relay, "APP/room").await.unwrap();
 
         // Assert
-        assert_eq!(error.http_error().0, StatusCode::FORBIDDEN);
+        assert!(!allowed);
     }
 
     #[tokio::test]
     async fn scopes_are_checked_on_component_boundaries_and_expired_tokens_fail() {
         // Arrange
         let now = unix_now();
+        let live = || token(false, "room", now - 10, now + 60);
 
         // Act / Assert
-        assert!(
-            authorize_token(token(false, "room", now - 10, now + 60), "APP/room")
-                .await
-                .is_ok()
-        );
-        assert!(
-            authorize_token(
-                token(false, "room", now - 10, now + 60),
-                "APP/room/recordings/id"
-            )
-            .await
-            .is_ok()
-        );
+        assert!(may_view(live(), "APP/room").await.unwrap());
+        assert!(may_view(live(), "APP/room/recordings/id").await.unwrap());
+        assert!(!may_view(live(), "APP/room2").await.unwrap());
+        assert!(!may_view(live(), "OTHER/room").await.unwrap());
         assert_eq!(
-            authorize_token(token(false, "room", now - 10, now + 60), "APP/room2")
-                .await
-                .unwrap_err()
-                .http_error()
-                .0,
-            StatusCode::FORBIDDEN
-        );
-        assert_eq!(
-            authorize_token(token(false, "room", now - 10, now + 60), "OTHER/room")
-                .await
-                .unwrap_err()
-                .http_error()
-                .0,
-            StatusCode::FORBIDDEN
-        );
-        assert_eq!(
-            authorize_token(token(false, "room", now - 200, now - 120), "APP/room")
+            may_view(token(false, "room", now - 200, now - 120), "APP/room")
                 .await
                 .unwrap_err()
                 .http_error()

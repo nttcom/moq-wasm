@@ -123,6 +123,11 @@ struct RequestStream {
     default_publisher_priority: u8,
     fetch: ServedFetch,
     reader_stop: Arc<tokio::sync::Notify>,
+    /// This side is ending the request: see `end_reading`.
+    reader_ending: Arc<tokio::sync::Notify>,
+    /// Held by the reader until, ending, it wrote the update answers the
+    /// application had already given.
+    answering: watch::Sender<()>,
     drain: watch::Sender<bool>,
     peer_ended: watch::Sender<bool>,
     held_namespaces: Option<HashSet<TrackNamespace>>,
@@ -132,6 +137,9 @@ struct RequestStream {
     /// Whether the request's own answer was written. The channel closes when
     /// the incoming entry goes without one (refused or cancelled).
     answer_written: watch::Sender<bool>,
+    /// The peer's PUBLISH_DONE arrived before the PUBLISH was answered: the
+    /// answer ends this side's half.
+    publish_done_received: bool,
 }
 
 impl RequestStream {
@@ -142,6 +150,8 @@ impl RequestStream {
             default_publisher_priority: messages::DEFAULT_PUBLISHER_PRIORITY,
             fetch: ServedFetch::default(),
             reader_stop: Arc::default(),
+            reader_ending: Arc::default(),
+            answering: watch::channel(()).0,
             drain: watch::channel(false).0,
             peer_ended: watch::channel(false).0,
             held_namespaces: None,
@@ -149,7 +159,26 @@ impl RequestStream {
             blocked_tracks: HashSet::new(),
             announced: Arc::default(),
             answer_written: watch::channel(false).0,
+            publish_done_received: false,
         }
+    }
+}
+
+impl RequestStream {
+    /// Before the last message of a request this side ends: the reader reads
+    /// no more. Dropping the guard, once the last message is written, stops the peer's
+    /// half, so the reader does not outlive the request.
+    fn end_reading(&self) -> StopReader {
+        self.reader_ending.notify_one();
+        StopReader(self.reader_stop.clone())
+    }
+}
+
+struct StopReader(Arc<tokio::sync::Notify>);
+
+impl Drop for StopReader {
+    fn drop(&mut self) {
+        self.0.notify_one();
     }
 }
 
@@ -240,6 +269,10 @@ impl ControlChannel {
             #[cfg(test)]
             namespace_advertise_steps: TaskSteps::default(),
         }
+    }
+
+    pub(super) fn carry_control_messages_of(&self, connection: Weak<Connection>) {
+        self.control.carry_control_messages_of(connection);
     }
 
     fn of(connection: &Connection) -> &Self {
@@ -539,6 +572,7 @@ impl ControlChannel {
             None => connection.open_request_stream(request_id).await?,
         };
         let sender = Arc::new(StreamSender::new(send_stream));
+        sender.carry_control_messages_of(Arc::downgrade(connection));
         debug_assert_eq!(request_id, reservation.request_id());
         sender.send(&message).await?;
         self.consume(reservation);
@@ -603,13 +637,30 @@ impl ControlChannel {
         {
             tracing::debug!(%error, request_id, "could not reset the response stream of a rejected FETCH");
         }
-        stream.sender.send(&message).await?;
+        let _stop_reader = ends_request.then(|| stream.end_reading());
+        let sent = stream.sender.send(&message).await;
         if ends_request {
-            stream.sender.close().await?;
-        } else if let Some(open) = self.requests().incoming.get_mut(&request_id) {
-            open.answer_written.send_replace(true);
+            sent?;
+            return stream.sender.close().await;
         }
-        Ok(())
+        let publish_done_received =
+            self.requests()
+                .incoming
+                .get_mut(&request_id)
+                .is_some_and(|open| {
+                    if sent.is_ok() {
+                        open.answer_written.send_replace(true);
+                    }
+                    open.publish_done_received
+                });
+        // Its reader is gone, so the request ends here even if the write failed.
+        if publish_done_received
+            && let Some(ended) = self.take_incoming(request_id, RequestEnd::Closed)
+        {
+            sent?;
+            return ended.sender.close().await;
+        }
+        sent
     }
 
     pub(super) async fn respond(
@@ -742,6 +793,9 @@ impl ControlChannel {
                 };
                 let message = messages::encode_publish_done(code, stream_count, &reason)
                     .map_err(encode_error)?;
+                let _stop_reader = stream.end_reading();
+                // The reader first writes the update answers already given.
+                stream.answering.closed().await;
                 let sent = match stream.sender.send(&message).await {
                     Ok(()) => stream.sender.close().await,
                     error => error,
@@ -756,7 +810,16 @@ impl ControlChannel {
             }
             Notification::PublishNamespaceDone(done) => {
                 let _namespace_writes = self.namespace_writes.lock().await;
-                let held = self.release_held_namespace(&done.track_namespace);
+                // A namespace can be a PUBLISH_NAMESPACE request of its own and
+                // also held or sent as NAMESPACE: withdraw all of them.
+                self.release_held_namespace(&done.track_namespace);
+                let kind = RequestStreamKind::PublishNamespace(done.track_namespace.clone());
+                let streams = Self::take_all_by_kind(&mut self.requests().outgoing, &kind);
+                // Every withdrawal is tried; the first error is returned.
+                let mut sent = Ok(());
+                for stream in streams {
+                    sent = sent.and(cancel(Some(stream)).await);
+                }
                 let advertised = self.requests().advertised.remove(&done.track_namespace);
                 if let Some(subscription_request_id) = advertised {
                     let stream = self
@@ -772,25 +835,10 @@ impl ControlChannel {
                             &done.track_namespace.fields_from(prefix.fields().len()),
                         )
                         .map_err(encode_error)?;
-                        stream.sender.send(&message).await?;
+                        sent = sent.and(stream.sender.send(&message).await);
                     }
-                    return Ok(());
                 }
-                if held {
-                    return Ok(());
-                }
-                let kind = RequestStreamKind::PublishNamespace(done.track_namespace);
-                let streams = Self::take_all_by_kind(&mut self.requests().outgoing, &kind);
-                if streams.is_empty() {
-                    tracing::debug!(
-                        ?kind,
-                        "no request told the peer of the namespace; nothing withdrawn"
-                    );
-                }
-                for stream in streams {
-                    cancel(Some(stream)).await?;
-                }
-                Ok(())
+                sent
             }
             Notification::PublishNamespaceCancel { namespace, .. } => {
                 let kind = RequestStreamKind::PublishNamespace(namespace);
@@ -805,7 +853,7 @@ impl ControlChannel {
                 .map_err(encode_error)?;
                 self.control.send(&message).await
             }
-            Notification::MaxRequestId(_) | Notification::RequestsBlocked(_) => Ok(()),
+            Notification::RequestsBlocked(_) => Ok(()),
         }
     }
 }
@@ -866,6 +914,7 @@ mod tests {
         time::Duration,
     };
 
+    use async_trait::async_trait;
     use bytes::{Bytes, BytesMut};
     use futures::FutureExt;
 
@@ -879,7 +928,8 @@ mod tests {
     };
 
     use crate::{
-        Redirect, RequestErrorCode, RequestFailure, SessionEvent, TrackProperties, TrackWriter,
+        Redirect, RequestErrorCode, RequestFailure, Session, SessionEvent, TrackProperties,
+        TrackWriter,
         fetch::{
             Fetch, FetchDataReceiver, FetchDataSender, FetchHandler, FetchOption, FetchParams,
             UnknownRange,
@@ -889,9 +939,9 @@ mod tests {
                 control_plane::{
                     control_messages::messages::{
                         fetch::Fetch as FetchMessage, fetch_cancel::FetchCancel,
-                        parameters::group_order::GroupOrder, publish_namespace::PublishNamespace,
-                        subscribe::Subscribe, subscribe_namespace::SubscribeNamespace,
-                        subscribe_ok::SubscribeOk,
+                        parameters::group_order::GroupOrder, publish::Publish,
+                        publish_namespace::PublishNamespace, subscribe::Subscribe,
+                        subscribe_namespace::SubscribeNamespace, subscribe_ok::SubscribeOk,
                     },
                     enums::{RequestRejection, ResponseMessage},
                     error_codes::DataStreamResetCode,
@@ -912,15 +962,24 @@ mod tests {
                 answer_at_withdrawal::{
                     for_each_select_seed, in_memory_draft18_sessions_answering_at_withdrawal,
                 },
-                capture_warnings, data_receiver, datagram_object,
-                holding_close::in_memory_draft18_sessions_holding_accepted_close,
-                in_memory_draft18_sessions, location, mandatory_track_properties, next_datagram,
-                next_event, next_subgroup, notify_datagram, published_track_between,
-                read_fetch_objects, sent_update, spawn_connected_draft18_sessions,
-                subscribe_requested, subscribed_track_reader, subscription,
-                unread_events_at_the_limit, use_up_bidi_streams, within,
+                capture_telemetry, capture_warnings,
+                connection_wrapper::{ConnectionWrapper, SendStreamWrapper},
+                data_receiver, datagram_object,
+                deferred_send::{DeferredSendKind, in_memory_draft18_sessions_deferring},
+                holding_close::{CloseGate, in_memory_draft18_sessions_holding_accepted_close},
+                in_memory_draft18_sessions, in_memory_draft18_sessions_wrapping, location,
+                mandatory_track_properties, next_datagram, next_event, next_subgroup,
+                notify_datagram, published_track_between, read_fetch_objects, sent_update, settle,
+                spawn_connected_draft18_sessions,
+                spawn_connected_draft18_sessions_following_go_away, subscribe_requested,
+                subscribed_track_reader, subscription, unread_events_at_the_limit,
+                use_up_bidi_streams, wait_for_control_delivery, within,
             },
-            transport::{read_error::ReadError, transport_send_stream::TransportSendError},
+            transport::{
+                read_error::ReadError,
+                transport_connection::{BoxedConnection, BoxedReceiveStream, BoxedSendStream},
+                transport_send_stream::TransportSendError,
+            },
         },
         namespace::{
             NamespaceInterest, PrefixUpdateAnswer, PublishNamespaceHandler,
@@ -1476,6 +1535,392 @@ mod tests {
         );
     }
 
+    #[derive(Debug)]
+    struct KeepingAcceptedSendOpen {
+        inner: BoxedConnection,
+    }
+
+    #[async_trait]
+    impl ConnectionWrapper for KeepingAcceptedSendOpen {
+        fn inner(&self) -> &BoxedConnection {
+            &self.inner
+        }
+
+        async fn accept_bi(&self) -> anyhow::Result<(BoxedSendStream, BoxedReceiveStream)> {
+            let (send, receive) = self.inner.accept_bi().await?;
+            Ok((Box::new(KeepOpenSend { inner: send }), receive))
+        }
+    }
+
+    #[derive(Debug)]
+    struct KeepOpenSend {
+        inner: BoxedSendStream,
+    }
+
+    #[async_trait]
+    impl SendStreamWrapper for KeepOpenSend {
+        fn inner_mut(&mut self) -> &mut BoxedSendStream {
+            &mut self.inner
+        }
+
+        fn close(&mut self) -> Result<(), TransportSendError> {
+            Ok(())
+        }
+    }
+
+    /// Waits for every other holder of a request stream's sender, its reader
+    /// task among them, to drop it.
+    async fn reader_ended(sender: &Arc<StreamSender>) {
+        within(async {
+            while Arc::strong_count(sender) > 1 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+    }
+
+    async fn send_request_update(requester: &crate::Session, stream: &StreamSender) {
+        let request_id = requester
+            .publisher()
+            .session
+            .connection()
+            .control
+            .take_request_id()
+            .await;
+        // The peer may have stopped this half already.
+        let _ = stream.send(&request_update(request_id, &[])).await;
+    }
+
+    #[tokio::test]
+    async fn a_request_update_after_a_refused_subscribe_is_ignored_and_its_reader_ends() {
+        // Arrange
+        let (client, server) = in_memory_draft18_sessions().await;
+        let (sender, mut receiver, subscribe) = raw_subscribe(&client, &server).await;
+        let server_sender = incoming_stream(&server, subscribe.request_id()).sender;
+        within(subscribe.error(RequestErrorCode::Unauthorized, "refused".to_string()))
+            .await
+            .unwrap();
+        let response = within(receiver.receive()).await.unwrap();
+
+        // Act: the subscriber sends an update while its half stays open
+        send_request_update(&client, &sender).await;
+        reader_ended(&server_sender).await;
+        wait_for_control_delivery(&client, &server).await;
+
+        // Assert: the delivery marker was the next event, and the refusal arrived
+        assert!(
+            matches!(
+                &response,
+                Some(messages::Message::RequestError(error))
+                    if error.code == RequestErrorCode::Unauthorized
+            ),
+            "{response:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_request_update_after_publish_done_is_ignored_and_the_subscriber_receives_it() {
+        // Arrange
+        let (client, server) = in_memory_draft18_sessions().await;
+        let (sender, mut receiver, handler) = raw_subscribe(&client, &server).await;
+        let server_sender = incoming_stream(&server, handler.request_id()).sender;
+        let track_alias = handler.ok(0, ContentExists::False).await.unwrap();
+        within(receiver.receive()).await.unwrap();
+
+        // Act: the publisher ends the subscription while the subscriber's half stays open
+        within(server.publisher().publish_done(
+            &handler.into_subscription(track_alias),
+            PublishDoneCode::TrackEnded,
+            0,
+            "done".into(),
+        ))
+        .await
+        .unwrap();
+        let done = within(receiver.receive()).await.unwrap();
+        send_request_update(&client, &sender).await;
+        reader_ended(&server_sender).await;
+        wait_for_control_delivery(&client, &server).await;
+
+        // Assert
+        assert!(
+            matches!(
+                &done,
+                Some(messages::Message::PublishDone(done))
+                    if done.code == PublishDoneCode::TrackEnded
+            ),
+            "{done:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_request_update_after_publish_done_on_an_outgoing_publish_is_ignored() {
+        // Arrange: the client is the subscriber and keeps its half of the PUBLISH stream open
+        let (client, server) = in_memory_draft18_sessions_wrapping(|inner| {
+            Box::new(KeepingAcceptedSendOpen { inner })
+        })
+        .await;
+        let publisher = server.publisher();
+        let (published, accepted) = tokio::join!(
+            publisher.publish(
+                TrackNamespace::from(["ns"]),
+                TrackName::from("track"),
+                PublishOption::default(),
+            ),
+            accept_publish(&client),
+        );
+        let published = published.unwrap();
+        let publisher_sender = outgoing_stream(&server, published.request_id()).sender;
+        let subscriber_sender = incoming_stream(&client, accepted.request_id()).sender;
+
+        // Act: the publisher ends the PUBLISH, and the subscriber sends an update after the PUBLISH_DONE
+        within(server.publisher().publish_done(
+            &published,
+            PublishDoneCode::TrackEnded,
+            0,
+            "done".into(),
+        ))
+        .await
+        .unwrap();
+        let done = next_event(&client).await;
+        send_request_update(&client, &subscriber_sender).await;
+        reader_ended(&publisher_sender).await;
+        wait_for_control_delivery(&client, &server).await;
+
+        // Assert
+        assert!(matches!(done, SessionEvent::PublishDone(_)), "{done:?}");
+    }
+
+    #[tokio::test]
+    async fn an_answered_request_update_is_answered_before_publish_done() {
+        // Arrange
+        let (client, server) = in_memory_draft18_sessions().await;
+        let (sender, mut receiver, handler) = raw_subscribe(&client, &server).await;
+        let track_alias = handler.ok(0, ContentExists::False).await.unwrap();
+        within(receiver.receive()).await.unwrap();
+        let update = requested_update(&client, &server, &sender).await;
+        let subscription = handler.into_subscription(track_alias);
+
+        // Act: the publisher accepts the update and at once ends the subscription
+        update.ok(None);
+        within(server.publisher().publish_done(
+            &subscription,
+            PublishDoneCode::TrackEnded,
+            0,
+            "done".into(),
+        ))
+        .await
+        .unwrap();
+        let first = within(receiver.receive()).await.unwrap();
+        let second = within(receiver.receive()).await.unwrap();
+
+        // Assert
+        assert!(
+            matches!(first, Some(messages::Message::RequestOk(_))),
+            "{first:?}"
+        );
+        assert!(
+            matches!(second, Some(messages::Message::PublishDone(_))),
+            "{second:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unanswered_request_update_does_not_hold_publish_done_back() {
+        // Arrange
+        let (client, server) = in_memory_draft18_sessions().await;
+        let (sender, mut receiver, handler) = raw_subscribe(&client, &server).await;
+        let track_alias = handler.ok(0, ContentExists::False).await.unwrap();
+        within(receiver.receive()).await.unwrap();
+        let _unanswered = requested_update(&client, &server, &sender).await;
+
+        // Act
+        within(server.publisher().publish_done(
+            &handler.into_subscription(track_alias),
+            PublishDoneCode::TrackEnded,
+            0,
+            "done".into(),
+        ))
+        .await
+        .unwrap();
+        let next = within(receiver.receive()).await.unwrap();
+
+        // Assert
+        assert!(
+            matches!(next, Some(messages::Message::PublishDone(_))),
+            "{next:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_answered_update_of_a_publish_is_answered_before_publish_done() {
+        // Arrange
+        let (client, server) = in_memory_draft18_sessions().await;
+        let publisher = server.publisher();
+        let (published, accepted) = tokio::join!(
+            publisher.publish(
+                TrackNamespace::from(["ns"]),
+                TrackName::from("track"),
+                PublishOption::default(),
+            ),
+            accept_publish(&client),
+        );
+        let published = published.unwrap();
+        let subscriber = client.subscriber();
+
+        // Act: the publisher accepts the subscriber's update and at once ends the PUBLISH
+        let (updated, ()) = within(async {
+            tokio::join!(subscriber.update_forward(&accepted, false), async {
+                let SessionEvent::SubscribeUpdate(update) = next_event(&server).await else {
+                    panic!("expected SUBSCRIBE_UPDATE");
+                };
+                update.ok(None);
+                publisher
+                    .publish_done(&published, PublishDoneCode::TrackEnded, 0, "done".into())
+                    .await
+                    .unwrap();
+            })
+        })
+        .await;
+
+        // Assert
+        assert!(updated.is_ok(), "{updated:?}");
+    }
+
+    /// A raw PUBLISH followed by its PUBLISH_DONE and FIN, both read by the
+    /// server's application before it answers.
+    async fn publish_done_before_the_answer(
+        client: &crate::Session,
+        server: &crate::Session,
+    ) -> (MessageReceiver, crate::publish::PublishHandler) {
+        let (sender, receiver) = raw_publish(client, 1, &[]).await;
+        let SessionEvent::Publish(handler) = next_event(server).await else {
+            panic!("expected PUBLISH");
+        };
+        let done = messages::encode_publish_done(PublishDoneCode::TrackEnded, 0, "done").unwrap();
+        sender.send(&done).await.unwrap();
+        sender.close().await.unwrap();
+        let event = next_event(server).await;
+        assert!(matches!(event, SessionEvent::PublishDone(_)), "{event:?}");
+        (receiver, handler)
+    }
+
+    #[tokio::test]
+    async fn a_publish_is_accepted_after_its_publish_done() {
+        // Arrange
+        let (client, server) = in_memory_draft18_sessions().await;
+        let (mut receiver, handler) = publish_done_before_the_answer(&client, &server).await;
+
+        // Act
+        let accepted = handler.ok(128, FilterType::LargestObject, true).await;
+        let answer = within(receiver.receive()).await.unwrap();
+        let end = within(receiver.receive()).await.unwrap();
+
+        // Assert: §5.1 exactly one PUBLISH_OK or REQUEST_ERROR, then the stream ends
+        assert!(accepted.is_ok(), "{accepted:?}");
+        assert!(
+            matches!(answer, Some(messages::Message::RequestOk(_))),
+            "{answer:?}"
+        );
+        assert!(end.is_none(), "{end:?}");
+        assert!(
+            ControlChannel::of(&server.publisher().session.connection())
+                .requests()
+                .incoming
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_answer_after_a_publish_done_ends_the_request() {
+        // Arrange
+        let (client, server) =
+            in_memory_draft18_sessions_wrapping(|inner| Box::new(FailingAcceptedSends { inner }))
+                .await;
+        let (_receiver, handler) = publish_done_before_the_answer(&server, &client).await;
+
+        // Act
+        let accepted = handler.ok(128, FilterType::LargestObject, true).await;
+
+        // Assert
+        assert!(accepted.is_err(), "{accepted:?}");
+        assert!(
+            ControlChannel::of(&client.publisher().session.connection())
+                .requests()
+                .incoming
+                .is_empty()
+        );
+    }
+
+    #[derive(Debug)]
+    struct FailingAcceptedSends {
+        inner: BoxedConnection,
+    }
+
+    #[async_trait]
+    impl ConnectionWrapper for FailingAcceptedSends {
+        fn inner(&self) -> &BoxedConnection {
+            &self.inner
+        }
+
+        async fn accept_bi(&self) -> anyhow::Result<(BoxedSendStream, BoxedReceiveStream)> {
+            let (send, receive) = self.inner.accept_bi().await?;
+            Ok((Box::new(FailingSend { inner: send }), receive))
+        }
+    }
+
+    #[derive(Debug)]
+    struct FailingSend {
+        inner: BoxedSendStream,
+    }
+
+    #[async_trait]
+    impl SendStreamWrapper for FailingSend {
+        fn inner_mut(&mut self) -> &mut BoxedSendStream {
+            &mut self.inner
+        }
+
+        async fn send(&mut self, _buffer: &BytesMut) -> Result<(), TransportSendError> {
+            Err(TransportSendError::ClosedStream)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_publish_accepted_after_its_publish_done_ends_once_for_a_session_that_moves() {
+        // Arrange
+        let (client, server) =
+            spawn_connected_draft18_sessions_following_go_away("draft18-early-publish-done").await;
+        let (_receiver, handler) = publish_done_before_the_answer(&server, &client).await;
+
+        // Act
+        handler
+            .ok(128, FilterType::LargestObject, true)
+            .await
+            .unwrap();
+
+        // Assert: nothing is left for a retired connection to report as ended
+        let served = client.publisher().session.connection().take_served();
+        assert!(served.is_empty(), "{served:?}");
+    }
+
+    #[tokio::test]
+    async fn a_publish_dropped_unanswered_after_its_publish_done_is_refused() {
+        // Arrange
+        let (client, server) = in_memory_draft18_sessions().await;
+        let (mut receiver, handler) = publish_done_before_the_answer(&client, &server).await;
+
+        // Act
+        drop(handler);
+        let answer = within(receiver.receive()).await.unwrap();
+        let end = within(receiver.receive()).await.unwrap();
+
+        // Assert
+        assert!(
+            matches!(answer, Some(messages::Message::RequestError(_))),
+            "{answer:?}"
+        );
+        assert!(end.is_none(), "{end:?}");
+    }
+
     #[tokio::test]
     async fn unsubscribing_resets_the_stream_and_reaches_the_publisher_as_unsubscribe() {
         // Arrange
@@ -1722,14 +2167,14 @@ mod tests {
         }
     }
 
-    async fn fetch_with_open_response(
+    /// A FETCH the server accepted; the handle resolves once the response
+    /// stream is open.
+    async fn fetch_accepted(
         client: &crate::Session,
         server: &crate::Session,
     ) -> (
-        crate::Subscriber,
-        FetchDataReceiver,
+        tokio::task::JoinHandle<(crate::Subscriber, FetchDataReceiver)>,
         FetchHandler,
-        FetchDataSender,
     ) {
         let end = location(1, 0);
         let mut subscriber = client.subscriber();
@@ -1751,6 +2196,19 @@ mod tests {
             panic!("expected FETCH");
         };
         handler.ok(false, end).await.unwrap();
+        (request, handler)
+    }
+
+    async fn fetch_with_open_response(
+        client: &crate::Session,
+        server: &crate::Session,
+    ) -> (
+        crate::Subscriber,
+        FetchDataReceiver,
+        FetchHandler,
+        FetchDataSender,
+    ) {
+        let (request, handler) = fetch_accepted(client, server).await;
         let sender = server
             .publisher()
             .create_fetch_stream(handler.request_id)
@@ -1758,6 +2216,120 @@ mod tests {
             .unwrap();
         let (subscriber, receiver) = request.await.unwrap();
         (subscriber, receiver, handler, sender)
+    }
+
+    async fn fetch_ok_without_response_stream(
+        client: &crate::Session,
+        server: &crate::Session,
+    ) -> (crate::Subscriber, crate::fetch::FetchHandle, FetchHandler) {
+        let mut subscriber = client.subscriber();
+        let request = tokio::spawn(async move {
+            let handle = subscriber
+                .fetch(
+                    TrackNamespace::from(["ns"]),
+                    "track".into(),
+                    location(0, 0),
+                    location(1, 0),
+                    FetchOption::default(),
+                )
+                .await
+                .unwrap();
+            (subscriber, handle)
+        });
+        let SessionEvent::Fetch(handler) = next_event(server).await else {
+            panic!("expected FETCH");
+        };
+        handler.ok(false, location(1, 0)).await.unwrap();
+        let (subscriber, handle) = within(request).await.unwrap();
+        (subscriber, handle, handler)
+    }
+
+    #[tokio::test]
+    async fn a_fetch_ended_by_the_peer_before_its_response_stream_stops_waiting_for_it() {
+        let go_away = request_go_away("");
+        for go_away in [None, Some(go_away)] {
+            // Arrange: the application waits for the response stream
+            let (client, server) = in_memory_draft18_sessions().await;
+            let (mut subscriber, handle, handler) =
+                fetch_ok_without_response_stream(&client, &server).await;
+            let waiting =
+                tokio::spawn(async move { subscriber.accept_fetch_receiver(&handle).await });
+            let sender = incoming_stream(&server, handler.request_id).sender;
+
+            // Act
+            match &go_away {
+                Some(go_away) => sender.send(go_away).await.unwrap(),
+                None => sender.reset(super::cancelled()).await.unwrap(),
+            }
+            let accepted = within(waiting).await.unwrap();
+
+            // Assert
+            assert!(accepted.is_err(), "{go_away:?}: {accepted:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_fetch_request_stream_finished_after_fetch_ok_keeps_waiting_for_its_response_stream()
+    {
+        // Arrange
+        let (client, server) = in_memory_draft18_sessions().await;
+        let (mut subscriber, handle, handler) =
+            fetch_ok_without_response_stream(&client, &server).await;
+        let request_id = handle.request_id;
+        let mut waiting =
+            tokio::spawn(async move { subscriber.accept_fetch_receiver(&handle).await });
+
+        // Act: the response stream may still be on its way
+        incoming_stream(&server, handler.request_id)
+            .sender
+            .close()
+            .await
+            .unwrap();
+        wait_until_request_ended(&client, request_id).await;
+        settle().await;
+
+        // Assert
+        assert!((&mut waiting).now_or_never().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_fetch_response_stream_that_arrived_before_the_peer_reset_is_delivered() {
+        // Arrange
+        let (client, server) = in_memory_draft18_sessions().await;
+        let (mut subscriber, handle, handler) =
+            fetch_ok_without_response_stream(&client, &server).await;
+        let _response = server
+            .publisher()
+            .create_fetch_stream(handler.request_id)
+            .await
+            .unwrap();
+        settle().await;
+
+        // Act
+        incoming_stream(&server, handler.request_id)
+            .sender
+            .reset(super::cancelled())
+            .await
+            .unwrap();
+        wait_until_request_ended(&client, handle.request_id).await;
+        let accepted = within(subscriber.accept_fetch_receiver(&handle)).await;
+
+        // Assert
+        assert!(accepted.is_ok(), "{accepted:?}");
+    }
+
+    async fn wait_until_request_ended(session: &crate::Session, request_id: u64) {
+        let connection = session.publisher().session.connection();
+        within(async {
+            while ControlChannel::of(&connection)
+                .requests()
+                .outgoing
+                .contains_key(&request_id)
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
     }
 
     #[tokio::test]
@@ -2319,6 +2891,7 @@ mod tests {
         let (client, server) =
             spawn_connected_draft18_sessions("draft18-joining-first", "moqt").await;
         let connection = client.publisher().session.connection();
+        connection.control.take_request_id().await; // so the joined ID is not the first
         let subscribe_id = connection.control.take_request_id().await;
         let fetch_id = connection.control.take_request_id().await;
         let (fetch_stream, _fetch_reply) = connection.transport.open_bi().await.unwrap();
@@ -2755,31 +3328,41 @@ mod tests {
         );
     }
 
+    /// `client` publishes `namespace` and `server` accepts the request.
+    async fn accepted_publish_namespace(
+        client: &crate::Session,
+        server: &crate::Session,
+        namespace: &TrackNamespace,
+    ) -> PublishNamespaceHandler {
+        let publisher = client.publisher();
+        let request = tokio::spawn({
+            let namespace = namespace.clone();
+            async move { publisher.publish_namespace(namespace).await }
+        });
+        let SessionEvent::PublishNamespace(handler) = next_event(server).await else {
+            panic!("expected PUBLISH_NAMESPACE");
+        };
+        handler.ok().await.unwrap();
+        request.await.unwrap().unwrap();
+        handler
+    }
+
     #[tokio::test]
     async fn publish_namespace_done_withdraws_every_request_of_its_namespace() {
         // Arrange: the namespace was published twice, on two requests
         let (client, server) =
             spawn_connected_draft18_sessions("draft18-namespace-done-every-request", "moqt").await;
+        let namespace = TrackNamespace::from(["live", "room"]);
         let mut announced = Vec::new();
         for _ in 0..2 {
-            let publisher = client.publisher();
-            let request = tokio::spawn(async move {
-                publisher
-                    .publish_namespace(TrackNamespace::from(["live", "room"]))
-                    .await
-            });
-            let SessionEvent::PublishNamespace(handler) = next_event(&server).await else {
-                panic!("expected PUBLISH_NAMESPACE");
-            };
-            handler.ok().await.unwrap();
-            request.await.unwrap().unwrap();
+            let handler = accepted_publish_namespace(&client, &server, &namespace).await;
             announced.push(handler.request_id());
         }
 
         // Act
         client
             .publisher()
-            .publish_namespace_done(TrackNamespace::from(["live", "room"]))
+            .publish_namespace_done(namespace)
             .await
             .unwrap();
         let mut withdrawn = Vec::new();
@@ -2793,6 +3376,96 @@ mod tests {
         // Assert
         withdrawn.sort();
         assert_eq!(withdrawn, announced);
+    }
+
+    #[tokio::test]
+    async fn publish_namespace_done_withdraws_a_namespace_held_for_an_unanswered_subscription() {
+        // Arrange: the namespace is held because it is published a second time under an unanswered subscription
+        let (client, server) =
+            spawn_connected_draft18_sessions("draft18-namespace-done-held", "moqt").await;
+        let namespace = TrackNamespace::from(["live", "room"]);
+        let announced = accepted_publish_namespace(&client, &server, &namespace).await;
+        let _unanswered = raw_namespace_subscription_requested(&server, &client, false).await;
+        client
+            .publisher()
+            .publish_namespace(namespace.clone())
+            .await
+            .unwrap();
+
+        // Act
+        client
+            .publisher()
+            .publish_namespace_done(namespace)
+            .await
+            .unwrap();
+        let event = within(next_event(&server)).await;
+
+        // Assert
+        let SessionEvent::PublishNamespaceDone(done) = event else {
+            panic!("expected PUBLISH_NAMESPACE_DONE, got {event:?}");
+        };
+        assert_eq!(done.request_id, Some(announced.request_id()));
+    }
+
+    #[tokio::test]
+    async fn publish_namespace_done_withdraws_both_a_request_and_a_namespace_message() {
+        // Arrange: the namespace is sent as NAMESPACE because it is published a second time
+        let (client, server) =
+            spawn_connected_draft18_sessions("draft18-namespace-done-advertised", "moqt").await;
+        let namespace = TrackNamespace::from(["live", "room"]);
+        let requested = accepted_publish_namespace(&client, &server, &namespace).await;
+        let advertised = namespaces_heard(&server, &client, std::slice::from_ref(&namespace)).await;
+
+        // Act
+        client
+            .publisher()
+            .publish_namespace_done(namespace)
+            .await
+            .unwrap();
+        let mut withdrawn = Vec::new();
+        for _ in 0..2 {
+            let event = within(next_event(&server)).await;
+            let SessionEvent::PublishNamespaceDone(done) = event else {
+                panic!("expected PUBLISH_NAMESPACE_DONE, got {event:?}");
+            };
+            withdrawn.push(done.request_id.unwrap());
+        }
+
+        // Assert
+        withdrawn.sort_unstable();
+        assert_eq!(
+            withdrawn,
+            [requested.request_id(), advertised[0].request_id()]
+        );
+    }
+
+    #[tokio::test]
+    async fn publish_namespace_done_sends_namespace_done_after_a_request_reset_fails() {
+        // Arrange: a PUBLISH_NAMESPACE request also sent as NAMESPACE, and resets that fail
+        let (client, server, gate) =
+            in_memory_draft18_sessions_deferring(DeferredSendKind::FailedReset).await;
+        let namespace = TrackNamespace::from(["live", "room"]);
+        accepted_publish_namespace(&client, &server, &namespace).await;
+        let advertised = namespaces_heard(&server, &client, std::slice::from_ref(&namespace)).await;
+        gate.open();
+
+        // Act
+        let done = client.publisher().publish_namespace_done(namespace).await;
+
+        // Assert: the request's own stream may also end at the peer, in either order
+        assert!(done.is_err());
+        within(async {
+            loop {
+                let event = next_event(&server).await;
+                let SessionEvent::PublishNamespaceDone(done) = event else {
+                    panic!("expected PUBLISH_NAMESPACE_DONE, got {event:?}");
+                };
+                if done.request_id == Some(advertised[0].request_id()) {
+                    break;
+                }
+            }
+        })
+        .await;
     }
 
     #[tokio::test]
@@ -2959,6 +3632,78 @@ mod tests {
         assert!(result.is_ok(), "{result:?}");
     }
 
+    /// What `client` has queued when it ends its half of a request stream.
+    fn event_queued_at_close(
+        gate: &CloseGate,
+        client: &Arc<Session>,
+    ) -> tokio::sync::oneshot::Receiver<Option<anyhow::Result<SessionEvent>>> {
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let client = client.clone();
+        gate.on_close(move || {
+            let _ = sender.send(client.receive_event().now_or_never());
+        });
+        receiver
+    }
+
+    #[tokio::test]
+    async fn a_namespace_unsubscribe_event_is_queued_before_the_peer_sees_the_stream_end() {
+        // Arrange
+        let (client, server, gate) = in_memory_draft18_sessions_holding_accepted_close().await;
+        gate.open();
+        let client = Arc::new(client);
+        let subscriber = server.subscriber();
+        let subscribing = tokio::spawn(async move {
+            subscriber
+                .subscribe_namespace(["live"].into(), NamespaceInterest::Namespaces)
+                .await
+        });
+        let SessionEvent::SubscribeNameSpace(handler) = next_event(&client).await else {
+            panic!("expected SUBSCRIBE_NAMESPACE");
+        };
+        handler.ok().await.unwrap();
+        subscribing.await.unwrap().unwrap();
+        let queued = event_queued_at_close(&gate, &client);
+
+        // Act: returns once the client ended the stream
+        server
+            .subscriber()
+            .unsubscribe_namespace(["live"].into())
+            .await
+            .unwrap();
+
+        // Assert
+        let event = within(queued).await.unwrap();
+        assert!(
+            matches!(event, Some(Ok(SessionEvent::UnsubscribeNamespace(_)))),
+            "{event:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_prefix_update_queues_the_unsubscribe_event_before_the_stream_ends() {
+        // Arrange
+        let (client, server, gate) = in_memory_draft18_sessions_holding_accepted_close().await;
+        gate.open();
+        let client = Arc::new(client);
+        let (sender, _receiver, subscription) =
+            raw_namespace_subscription_requested(&server, &client, false).await;
+        subscription.ok().await.unwrap();
+        let handler = requested_namespace_update(&server, &client, &sender, &["other"]).await;
+        let queued = event_queued_at_close(&gate, &client);
+
+        // Act
+        handler
+            .error(RequestErrorCode::NamespacePrefixOverlap, String::new())
+            .await;
+
+        // Assert
+        let event = within(queued).await.unwrap();
+        assert!(
+            matches!(event, Some(Ok(SessionEvent::UnsubscribeNamespace(_)))),
+            "{event:?}"
+        );
+    }
+
     #[tokio::test]
     async fn unsubscribing_a_namespace_gives_up_waiting_after_the_control_timeout() {
         // Arrange
@@ -2999,24 +3744,116 @@ mod tests {
 
     #[tokio::test]
     async fn a_request_stream_reset_before_its_response_fails_with_the_reset_code() {
+        for (reset_code, expected) in [
+            (DataStreamResetCode::GoingAway, RequestErrorCode::GoingAway),
+            (
+                DataStreamResetCode::ExpiredAuthToken,
+                RequestErrorCode::ExpiredAuthToken,
+            ),
+            (
+                DataStreamResetCode::ExcessiveLoad,
+                RequestErrorCode::ExcessiveLoad,
+            ),
+            (
+                DataStreamResetCode::MalformedTrack,
+                RequestErrorCode::MalformedTrack,
+            ),
+        ] {
+            // Arrange
+            let (client, server) =
+                spawn_connected_draft18_sessions("draft18-reset-before-response", "moqt").await;
+            let (request, handler) =
+                subscribe_requested(&client, &server, SubscribeOption::default()).await;
+
+            // Act
+            incoming_stream(&server, handler.request_id())
+                .sender
+                .reset(super::error_codes::stream_reset_code_to_wire(reset_code))
+                .await
+                .unwrap();
+            let failure = request.await.unwrap().unwrap_err();
+
+            // Assert
+            assert_eq!(failure.code(), expected, "{failure}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stopped_fetch_receiver_cancels_the_response_stream() {
         // Arrange
         let (client, server) =
-            spawn_connected_draft18_sessions("draft18-reset-before-response", "moqt").await;
-        let (request, handler) =
-            subscribe_requested(&client, &server, SubscribeOption::default()).await;
+            spawn_connected_draft18_sessions("draft18-fetch-receiver-stop", "moqt").await;
+        let (_subscriber, mut receiver, handler, _sender) =
+            fetch_with_open_response(&client, &server).await;
+        let response = incoming_stream(&server, handler.request_id)
+            .fetch
+            .response()
+            .cloned()
+            .unwrap();
 
         // Act
-        incoming_stream(&server, handler.request_id())
-            .sender
-            .reset(super::error_codes::stream_reset_code_to_wire(
-                DataStreamResetCode::GoingAway,
-            ))
-            .await
-            .unwrap();
-        let failure = request.await.unwrap().unwrap_err();
+        receiver.stop();
+        let stopped = within(response.stopped()).await;
+
+        // Assert: §5.2 STOP_SENDING with CANCELLED
+        assert_eq!(stopped, Some(0x1));
+    }
+
+    const DATA_STREAM_VIOLATION: &str =
+        "Protocol violation on a draft-18 data stream; closing session";
+
+    #[tokio::test]
+    async fn a_violation_on_a_subgroup_stream_is_logged_with_its_track_alias() {
+        // Arrange
+        let (telemetry, _guard) = capture_telemetry();
+        let (client, server) =
+            spawn_connected_draft18_sessions("draft18-subgroup-violation-log", "moqt").await;
+        let (subscription, _handler) =
+            subscribed_with_track_properties(&client, &server, 4, &[]).await;
+
+        // Act: a second Object ID Delta that overflows the Object ID
+        // header: type 0x10, Track Alias 4, Group ID 1, Priority 200; object:
+        // Object ID Delta 0, Payload Length 1, payload "a"
+        let mut bytes = BytesMut::from(&[0x10, 4, 1, 200, 0, 1, b'a'][..]);
+        codec::put_vi64(&mut bytes, u64::MAX);
+        bytes.extend_from_slice(&[1, b'b']);
+        send_raw_stream(&server, &bytes).await;
+        let mut receiver = data_receiver(&client, &subscription).await;
+        let mut stream = next_subgroup(&mut receiver).await;
+        within(stream.receive()).await.unwrap(); // the header
+        within(stream.receive()).await.unwrap(); // the first object
+        let failure = within(stream.receive()).await;
 
         // Assert
-        assert_eq!(failure.code(), RequestErrorCode::GoingAway, "{failure}");
+        assert!(failure.is_err(), "{failure:?}");
+        let logged = telemetry.events(DATA_STREAM_VIOLATION);
+        assert_eq!(logged[0].field("track_alias"), Some("4"));
+    }
+
+    #[tokio::test]
+    async fn a_violation_on_a_fetch_stream_is_logged_with_its_request_id() {
+        // Arrange: a first object whose flags name no Group ID
+        let (telemetry, _guard) = capture_telemetry();
+        let (client, server) =
+            spawn_connected_draft18_sessions("draft18-fetch-violation-log", "moqt").await;
+        let (request, handler) = fetch_accepted(&client, &server).await;
+        let mut bytes = super::objects::encode_fetch_header(handler.request_id);
+        // flags 0x14 (Object ID Delta and Priority, no Group ID), Object ID
+        // Delta 0, Priority 128, Payload Length 0
+        bytes.extend_from_slice(&[0x14, 0, 128, 0]);
+
+        // Act
+        send_raw_stream(&server, &bytes).await;
+        let (_subscriber, mut receiver) = within(request).await.unwrap();
+        let failure = within(receiver.receive()).await;
+
+        // Assert
+        assert!(failure.is_err(), "{failure:?}");
+        let logged = telemetry.events(DATA_STREAM_VIOLATION);
+        assert_eq!(
+            logged[0].field("request_id"),
+            Some(handler.request_id.to_string().as_str())
+        );
     }
 
     #[tokio::test]
@@ -3853,6 +4690,56 @@ mod tests {
             request_id: None,
         })
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_goaway_before_the_answer_fails_only_that_request() {
+        // Arrange
+        let (client, server) = in_memory_draft18_sessions().await;
+        let (request, handler) =
+            subscribe_requested(&client, &server, SubscribeOption::default()).await;
+
+        // Act: §10.4, the receiver of a request may send GOAWAY at any time
+        incoming_stream(&server, handler.request_id())
+            .sender
+            .send(&request_go_away(""))
+            .await
+            .unwrap();
+        let failed = within(request).await.unwrap();
+
+        // Assert: that request fails; the session takes another one
+        assert!(
+            matches!(
+                failed,
+                Err(RequestFailure::Rejected {
+                    code: RequestErrorCode::GoingAway,
+                    ..
+                })
+            ),
+            "{failed:?}"
+        );
+        let ended = next_event(&server).await;
+        assert!(matches!(ended, SessionEvent::Unsubscribe(_)), "{ended:?}");
+        within(subscribed(&client, &server, SubscribeOption::default())).await;
+    }
+
+    #[tokio::test]
+    async fn a_goaway_with_a_new_session_uri_before_the_answer_to_the_server_closes_the_session() {
+        // Arrange
+        let (client, server) = in_memory_draft18_sessions().await;
+        let (_request, handler) =
+            subscribe_requested(&server, &client, SubscribeOption::default()).await;
+
+        // Act
+        incoming_stream(&client, handler.request_id())
+            .sender
+            .send(&request_go_away("moqt://elsewhere"))
+            .await
+            .unwrap();
+        let close = within(client.closed()).await;
+
+        // Assert: §10.4 PROTOCOL_VIOLATION
+        assert_eq!(close.code, Some(0x3), "{close:?}");
     }
 
     #[tokio::test]
@@ -5734,6 +6621,247 @@ mod tests {
         );
     }
 
+    #[derive(Clone, Copy, Debug)]
+    enum NamingRequest {
+        Subscribe,
+        Fetch,
+        TrackStatus,
+        Publish,
+        PublishNamespace,
+        SubscribeNamespace,
+        SubscribeTracks,
+    }
+
+    fn encode_naming_request(
+        request: NamingRequest,
+        request_id: u64,
+        namespace: TrackNamespace,
+    ) -> BytesMut {
+        let subscribe = Subscribe {
+            request_id,
+            track_namespace: namespace.clone(),
+            track_name: TrackName::from("track"),
+            subscriber_priority: 128,
+            group_order: GroupOrder::Ascending,
+            forward: true,
+            filter_type: FilterType::LargestObject,
+            authorization_tokens: vec![],
+            delivery_timeout: None,
+            rendezvous_timeout: None,
+            trace_context: None,
+            new_group_request: None,
+        };
+        let subscribe_namespace = SubscribeNamespace {
+            request_id,
+            track_namespace_prefix: namespace.clone(),
+            authorization_token: vec![],
+            trace_context: None,
+        };
+        match request {
+            NamingRequest::Subscribe => messages::encode_subscribe(&subscribe),
+            NamingRequest::TrackStatus => messages::encode_track_status(&subscribe),
+            NamingRequest::Fetch => messages::encode_fetch(&FetchMessage {
+                request_id,
+                subscriber_priority: 128,
+                group_order: GroupOrder::Ascending,
+                fetch_params: FetchParams::Standalone {
+                    track_namespace: namespace,
+                    track_name: TrackName::from("track"),
+                    start_location: location(0, 0),
+                    end_location: location(1, 0),
+                },
+                authorization_tokens: vec![],
+                fill_timeout: None,
+                trace_context: None,
+            }),
+            NamingRequest::Publish => messages::encode_publish(&Publish {
+                request_id,
+                track_namespace_tuple: namespace,
+                track_name: TrackName::from("track"),
+                track_alias: request_id,
+                content_exists: ContentExists::False,
+                forward: true,
+                authorization_tokens: vec![],
+                track_properties: TrackProperties::default(),
+                trace_context: None,
+            }),
+            NamingRequest::PublishNamespace => {
+                messages::encode_publish_namespace(&PublishNamespace {
+                    request_id,
+                    track_namespace: namespace,
+                    authorization_token: vec![],
+                    trace_context: None,
+                })
+            }
+            NamingRequest::SubscribeNamespace => {
+                messages::encode_subscribe_namespace(&subscribe_namespace)
+            }
+            NamingRequest::SubscribeTracks => {
+                messages::encode_subscribe_tracks(&subscribe_namespace, true)
+            }
+        }
+        .unwrap()
+    }
+
+    async fn send_naming_request(
+        client: &crate::Session,
+        request: NamingRequest,
+        namespace: TrackNamespace,
+    ) -> (StreamSender, MessageReceiver) {
+        let connection = client.publisher().session.connection();
+        let (send_stream, receive_stream) = connection.transport.open_bi().await.unwrap();
+        let sender = StreamSender::new(send_stream);
+        let request_id = connection.control.take_request_id().await;
+        sender
+            .send(&encode_naming_request(request, request_id, namespace))
+            .await
+            .unwrap();
+        (sender, MessageReceiver::new(receive_stream, MessageDecoder))
+    }
+
+    #[tokio::test]
+    async fn a_request_for_a_reserved_or_session_level_namespace_does_not_reach_the_application() {
+        use NamingRequest::*;
+        // Arrange
+        let (client, server) = in_memory_draft18_sessions().await;
+        let requests = [
+            Subscribe,
+            Fetch,
+            TrackStatus,
+            Publish,
+            PublishNamespace,
+            SubscribeNamespace,
+            SubscribeTracks,
+        ];
+
+        // Act / Assert: §3.2.1, §3.2.2
+        for request in requests {
+            for namespace in [
+                TrackNamespace::from(["."]),
+                TrackNamespace::from([".session"]),
+                TrackNamespace::from([".session", "a"]),
+            ] {
+                let (_sender, mut receiver) =
+                    send_naming_request(&client, request, namespace.clone()).await;
+                let response = within(receiver.receive()).await.unwrap();
+                assert!(
+                    matches!(
+                        &response,
+                        Some(messages::Message::RequestError(error))
+                            if error.code == RequestErrorCode::TrackDoesNotExist
+                    ),
+                    "{request:?} {namespace:?}: {response:?}"
+                );
+            }
+        }
+
+        // Assert: the session is open, and the neighbouring namespaces are the application's
+        let neighbours = [
+            TrackNamespace::from([".sessions"]),
+            TrackNamespace::from(["..", "a"]),
+            TrackNamespace::from(["a", ".session"]),
+        ];
+        let empty_prefix = TrackNamespace::default();
+        let accepted = requests
+            .into_iter()
+            .flat_map(|request| neighbours.iter().map(move |n| (request, n.clone())))
+            .chain([SubscribeNamespace, SubscribeTracks].map(|r| (r, empty_prefix.clone())));
+        // Kept open, or the end of one request is the next event
+        let mut requested = Vec::new();
+        for (request, namespace) in accepted {
+            let streams = send_naming_request(&client, request, namespace.clone()).await;
+            let event = next_event(&server).await;
+            assert!(
+                matches!(
+                    (request, &event),
+                    (Subscribe, SessionEvent::Subscribe(_))
+                        | (Fetch, SessionEvent::Fetch(_))
+                        | (TrackStatus, SessionEvent::TrackStatus(_))
+                        | (Publish, SessionEvent::Publish(_))
+                        | (PublishNamespace, SessionEvent::PublishNamespace(_))
+                        | (
+                            SubscribeNamespace | SubscribeTracks,
+                            SessionEvent::SubscribeNameSpace(_)
+                        )
+                ),
+                "{request:?} {namespace:?}: {event:?}"
+            );
+            requested.push((streams, event));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_joining_fetch_of_a_subscribe_refused_for_its_namespace_is_delivered_without_waiting()
+    {
+        // Arrange
+        let (client, server) = in_memory_draft18_sessions().await;
+        let earlier_id = client
+            .context()
+            .connection()
+            .control
+            .take_request_id()
+            .await;
+        let (_sender, mut receiver) = send_naming_request(
+            &client,
+            NamingRequest::Subscribe,
+            TrackNamespace::from([".session"]),
+        )
+        .await;
+        within(receiver.receive()).await.unwrap();
+
+        // Act
+        let _fetch_sender = raw_joining_fetch(&client, earlier_id + 2).await;
+
+        // Assert
+        let delivered = tokio::time::timeout(Duration::from_secs(1), next_event(&server)).await;
+        assert!(
+            matches!(delivered, Ok(SessionEvent::Fetch(_))),
+            "{delivered:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_prefix_moved_to_a_session_level_namespace_is_refused_unseen() {
+        // Arrange
+        let (client, server) = in_memory_draft18_sessions().await;
+        let (sender, mut receiver) = raw_namespace_subscription(&client, &server, true).await;
+        let request_id = client
+            .context()
+            .connection()
+            .control
+            .take_request_id()
+            .await;
+
+        // Act
+        sender
+            .send(&request_update(
+                request_id,
+                &[parameters::Parameter::TrackNamespacePrefix(
+                    TrackNamespace::from([".session"]),
+                )],
+            ))
+            .await
+            .unwrap();
+        let answer = within(receiver.receive()).await.unwrap();
+        let end = within(receiver.receive()).await.unwrap();
+        let event = next_event(&server).await;
+
+        // Assert: §3.2.2 the application only learns of the end (§10.9.1)
+        assert!(
+            matches!(
+                &answer,
+                Some(messages::Message::RequestError(error))
+                    if error.code == RequestErrorCode::TrackDoesNotExist
+            ),
+            "{answer:?}"
+        );
+        assert!(end.is_none(), "{end:?}");
+        assert!(
+            matches!(event, SessionEvent::UnsubscribeNamespace(_)),
+            "{event:?}"
+        );
+    }
+
     async fn raw_namespace_subscription_requested(
         client: &crate::Session,
         server: &crate::Session,
@@ -6264,6 +7392,8 @@ mod tests {
         // Arrange
         let (client, server) =
             spawn_connected_draft18_sessions("draft18-namespace-update-request-id", "moqt").await;
+        let connection = client.publisher().session.connection();
+        connection.control.take_request_id().await; // so the subscription's ID is not the first
         let (sender, mut receiver, subscription) =
             raw_namespace_subscription_requested(&client, &server, false).await;
         let subscription_request_id = subscription.request_id();

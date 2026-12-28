@@ -5,7 +5,7 @@ use crate::modules::{
     moqt::{
         control_plane::control_messages::key_value_pair::{KeyValuePair, VariantType},
         data_plane::object::{
-            declared_length, decode_error::DecodeError, unencodable_object::UnencodableObject,
+            MAX_EXTENSIONS_LENGTH, decode_error::DecodeError, unencodable_object::UnencodableObject,
         },
     },
 };
@@ -27,6 +27,21 @@ impl ExtensionHeaders {
         Self { key_value_pairs }
     }
 
+    /// The bytes the decoded pairs take in memory, for caches that bound what
+    /// they hold.
+    pub fn memory_len(&self) -> usize {
+        self.key_value_pairs
+            .iter()
+            .map(|pair| {
+                size_of::<KeyValuePair>()
+                    + match &pair.value {
+                        VariantType::Odd(value) => value.len(),
+                        VariantType::Even(_) => 0,
+                    }
+            })
+            .sum()
+    }
+
     pub fn from_immutable_extensions(values: Vec<Bytes>) -> Self {
         let mut headers = Self::default();
         for value in values {
@@ -36,13 +51,10 @@ impl ExtensionHeaders {
     }
 
     /// Fails with `NeedMoreData` until the length and the whole block have
-    /// arrived, and with `Fatal` when the length exceeds 16 MiB
-    /// (`MAX_WIRE_DECLARED_LENGTH`) or a Key-Value-Pair ends after the block.
+    /// arrived, and with `Fatal` when the length exceeds 128 KiB
+    /// (`MAX_EXTENSIONS_LENGTH`) or a Key-Value-Pair ends after the block.
     pub fn decode(cursor: &mut impl Buf) -> Result<Self, DecodeError> {
-        let byte_length = declared_length(cursor.try_get_varint()?)?;
-        if cursor.remaining() < byte_length {
-            return Err(DecodeError::NeedMoreData);
-        }
+        let byte_length = Self::block_length(cursor)?;
         let mut block = cursor.copy_to_bytes(byte_length);
         let mut key_value_pairs = Vec::new();
         while block.has_remaining() {
@@ -53,9 +65,32 @@ impl ExtensionHeaders {
         Ok(Self { key_value_pairs })
     }
 
+    /// Advances past a block without parsing it, failing as `decode` does on
+    /// its length.
+    pub(crate) fn skip(cursor: &mut impl Buf) -> Result<(), DecodeError> {
+        let byte_length = Self::block_length(cursor)?;
+        cursor.advance(byte_length);
+        Ok(())
+    }
+
+    fn block_length(cursor: &mut impl Buf) -> Result<usize, DecodeError> {
+        let byte_length = cursor.try_get_varint()?;
+        if byte_length > MAX_EXTENSIONS_LENGTH {
+            return Err(DecodeError::Fatal(format!(
+                "extension headers length {byte_length} exceeds {MAX_EXTENSIONS_LENGTH}"
+            )));
+        }
+        let byte_length = byte_length as usize;
+        if cursor.remaining() < byte_length {
+            return Err(DecodeError::NeedMoreData);
+        }
+        Ok(byte_length)
+    }
+
     /// The draft-14 Extension Headers Length and Key-Value-Pairs. Fails with
     /// `UnencodableObject::ExtensionHeaders` when a key or value exceeds a
-    /// draft-14 varint.
+    /// draft-14 varint, and with `UnencodableObject::ExtensionHeadersLength`
+    /// when the pairs exceed 128 KiB.
     pub fn encode(&self) -> anyhow::Result<bytes::BytesMut> {
         let mut kv_buf = bytes::BytesMut::new();
         for kv_pair in &self.key_value_pairs {
@@ -64,6 +99,7 @@ impl ExtensionHeaders {
                 .map_err(|_| UnencodableObject::ExtensionHeaders { key: kv_pair.key })?;
             kv_buf.unsplit(encoded);
         }
+        UnencodableObject::check_extension_headers_length(kv_buf.len())?;
         let mut buf = bytes::BytesMut::new();
         buf.put_varint(kv_buf.len() as u64)?;
         buf.unsplit(kv_buf);
@@ -118,7 +154,7 @@ impl ExtensionHeaders {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::modules::moqt::data_plane::object::MAX_WIRE_DECLARED_LENGTH;
+    use crate::modules::moqt::data_plane::object::MAX_EXTENSIONS_LENGTH;
 
     #[test]
     fn round_trip_preserves_unsupported_headers_in_order() {
@@ -197,12 +233,55 @@ mod tests {
     fn decode_length_over_limit_is_fatal() {
         // Arrange: no block bytes follow, so without the limit this is NeedMoreData
         let mut buf = bytes::BytesMut::new();
-        buf.put_varint(MAX_WIRE_DECLARED_LENGTH + 1).unwrap();
+        buf.put_varint(MAX_EXTENSIONS_LENGTH + 1).unwrap();
 
         // Act
         let result = ExtensionHeaders::decode(&mut buf);
 
         // Assert
         assert!(matches!(result, Err(DecodeError::Fatal(_))));
+    }
+
+    #[test]
+    fn the_longest_key_value_pair_value_round_trips() {
+        // Arrange
+        let mut headers = ExtensionHeaders::default();
+        headers.push_immutable_extension(Bytes::from(vec![0; u16::MAX as usize]));
+
+        // Act
+        let decoded = ExtensionHeaders::decode(&mut headers.encode().unwrap());
+
+        // Assert
+        assert_eq!(decoded, Ok(headers));
+    }
+
+    #[test]
+    fn a_block_of_exactly_the_limit_round_trips() {
+        // Arrange: each value has 5 bytes of key and length before it
+        let mut headers = ExtensionHeaders::default();
+        for length in [65_535, 65_527] {
+            headers.push_immutable_extension(Bytes::from(vec![0; length]));
+        }
+
+        // Act
+        let mut encoded = headers.encode().unwrap();
+        let length = encoded.clone().try_get_varint().unwrap();
+        let decoded = ExtensionHeaders::decode(&mut encoded);
+
+        // Assert
+        assert_eq!(length, MAX_EXTENSIONS_LENGTH);
+        assert_eq!(decoded, Ok(headers));
+    }
+
+    #[test]
+    fn encode_block_over_limit_is_refused() {
+        // Arrange: two values of the longest length, together above the block limit
+        let mut headers = ExtensionHeaders::default();
+        for _ in 0..2 {
+            headers.push_immutable_extension(Bytes::from(vec![0; u16::MAX as usize]));
+        }
+
+        // Act / Assert
+        assert!(headers.encode().is_err());
     }
 }

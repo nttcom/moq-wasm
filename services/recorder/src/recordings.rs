@@ -6,7 +6,7 @@ use std::{
 };
 
 use anyhow::Result;
-use auth_token::{AuthorizeError, TEMPORARY_APP_ID_PREFIX, VtsClient};
+use auth_token::{AuthorizeError, TEMPORARY_APP_ID_PREFIX, VtsClient, limited_app};
 use futures_util::{StreamExt, TryStreamExt, future, stream};
 use hyper::HeaderMap;
 use serde::Serialize;
@@ -54,6 +54,7 @@ pub(crate) struct ReplayConfig {
     pub(crate) relay: String,
     pub(crate) verify_certificate: bool,
     pub(crate) max_replays: usize,
+    pub(crate) max_replays_per_app: usize,
     /// Service that renews the token of a temporary app's room.
     pub(crate) temporary_apps_url: Option<String>,
 }
@@ -85,10 +86,11 @@ impl Recordings {
         headers: &HeaderMap,
         namespace: &str,
     ) -> Result<(), AuthorizeError> {
-        let Some(vts) = &self.vts else {
-            return Ok(());
-        };
-        api_auth::authorize(headers, vts, namespace).await
+        if self.viewer(headers).await?.may_view(namespace) {
+            Ok(())
+        } else {
+            Err(AuthorizeError::Forbidden)
+        }
     }
 
     pub(crate) async fn viewer(&self, headers: &HeaderMap) -> Result<Viewer, AuthorizeError> {
@@ -122,8 +124,15 @@ impl Recordings {
             let cell = {
                 let mut replays = self.replays.lock().await;
                 replays.retain(|_, cell| cell.get().is_none_or(ReplayTask::is_active));
-                if !replays.contains_key(key) && replays.len() >= self.replay_config.max_replays {
-                    return Err(PublishRejection::Capacity);
+                if !replays.contains_key(key) {
+                    let of_app = replays
+                        .keys()
+                        .filter(|other| limited_app(other.app()) == limited_app(key.app()));
+                    if replays.len() >= self.replay_config.max_replays
+                        || of_app.count() >= self.replay_config.max_replays_per_app
+                    {
+                        return Err(PublishRejection::Capacity);
+                    }
                 }
                 Arc::clone(replays.entry(key.clone()).or_default())
             };
@@ -184,12 +193,13 @@ impl Recordings {
     }
 
     pub(crate) async fn list(&self, namespace_prefix: &str) -> Result<Value> {
-        let mut recordings = Vec::new();
-        for key in self.store.room_recordings(namespace_prefix).await? {
-            if let Some(record) = self.store.read_state(&key).await? {
-                recordings.push(self.view(&key, record).await?);
-            }
-        }
+        let keys = self.store.room_recordings(namespace_prefix).await?;
+        let recordings: Vec<Value> = stream::iter(keys)
+            .map(|key| async move { self.get(&key).await })
+            .buffered(LISTED_AT_ONCE)
+            .try_filter_map(future::ok)
+            .try_collect()
+            .await?;
         Ok(json!({ "recordings": recordings }))
     }
 
@@ -318,10 +328,97 @@ fn minted_ms(id: &str) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
-    use object_store::{ObjectStoreExt, PutPayload};
+    use object_store::{
+        ObjectStoreExt, PutPayload,
+        memory::InMemory,
+        throttle::{ThrottleConfig, ThrottledStore},
+    };
 
     use super::*;
-    use crate::test_support::{TEMPORARY_APPS_URL, recordings};
+    use crate::{
+        serve,
+        test_support::{
+            TEMPORARY_APPS_URL, namespace_accepting_relay, recordings, recordings_with_store,
+            room_record, serve_args, stored_object, stored_room_at,
+        },
+    };
+
+    async fn finished_recording(recordings: &Recordings, app: &str, id: &str) -> RecordingKey {
+        let room = format!("{app}/room");
+        let record = RoomRecord {
+            id: id.to_string(),
+            namespace_prefix: room.clone(),
+            format: RecordingFormat::Moq,
+            ..room_record(RoomState::Finished)
+        };
+        recordings.store.write_state(&record).await.unwrap();
+        let key = RecordingKey::in_room(&room, id).unwrap();
+        let video = vec![("video", vec![stored_object(0, 0, "frame")])];
+        let member = format!("{room}/alice");
+        stored_room_at(&recordings.store, &key, &room, vec![(&member, vec![video])]).await;
+        key
+    }
+
+    async fn replaying_recordings(max_replays_per_app: Option<usize>) -> Recordings {
+        let mut args = serve_args(2, None);
+        args.relay = namespace_accepting_relay().await.url;
+        args.insecure_skip_tls_verify = true;
+        args.max_replays_per_app = max_replays_per_app;
+        let store = RecordingStore::open(&args.store).unwrap();
+        serve::recordings(&args, store)
+    }
+
+    #[tokio::test]
+    async fn one_app_cannot_take_every_replay_slot() {
+        // Arrange: 2 slots, so 1 for each app, and one of `anon` is playing
+        let recordings = replaying_recordings(None).await;
+        let playing = finished_recording(&recordings, "anon", "1").await;
+        let same_app = finished_recording(&recordings, "anon", "2").await;
+        let other_app = finished_recording(&recordings, "other", "3").await;
+        let _first = recordings.publish(&playing, None).await.unwrap().unwrap();
+
+        // Act
+        let refused = recordings.publish(&same_app, None).await;
+        let _joined = recordings.publish(&playing, None).await.unwrap().unwrap();
+        let other = recordings.publish(&other_app, None).await;
+
+        // Assert
+        assert!(matches!(refused, Err(PublishRejection::Capacity)));
+        assert!(matches!(other, Ok(Some(_))));
+    }
+
+    #[tokio::test]
+    async fn temporary_apps_cannot_take_every_replay_slot_together() {
+        // Arrange: 2 slots, so 1 for all temporary apps
+        let recordings = replaying_recordings(None).await;
+        let playing = finished_recording(&recordings, "temp-1", "1").await;
+        let other_temporary = finished_recording(&recordings, "temp-2", "2").await;
+        let registered = finished_recording(&recordings, "app", "3").await;
+        let _first = recordings.publish(&playing, None).await.unwrap().unwrap();
+
+        // Act
+        let refused = recordings.publish(&other_temporary, None).await;
+        let other = recordings.publish(&registered, None).await;
+
+        // Assert
+        assert!(matches!(refused, Err(PublishRejection::Capacity)));
+        assert!(matches!(other, Ok(Some(_))));
+    }
+
+    #[tokio::test]
+    async fn the_per_app_replay_limit_can_be_raised() {
+        // Arrange
+        let recordings = replaying_recordings(Some(2)).await;
+        let first = finished_recording(&recordings, "anon", "1").await;
+        let second = finished_recording(&recordings, "anon", "2").await;
+        let _first = recordings.publish(&first, None).await.unwrap().unwrap();
+
+        // Act
+        let published = recordings.publish(&second, None).await;
+
+        // Assert
+        assert!(matches!(published, Ok(Some(_))));
+    }
 
     #[tokio::test]
     async fn refuses_to_replay_an_mp4_recording() {
@@ -439,6 +536,61 @@ mod tests {
                 .iter()
                 .all(|recording| recording["id"] != "1700000002000-000003")
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn lists_a_rooms_recordings_at_the_same_time_in_order_and_skips_one_without_a_state() {
+        // Arrange: a delayed store holding one recording in the room
+        let delay = Duration::from_millis(100);
+        let store = RecordingStore::from_object_store(Arc::new(ThrottledStore::new(
+            InMemory::new(),
+            ThrottleConfig {
+                wait_get_per_call: delay,
+                ..ThrottleConfig::default()
+            },
+        )));
+        let recordings = recordings_with_store(store);
+        let record = |id: &str| RoomRecord {
+            id: id.to_string(),
+            namespace_prefix: "anon/room".to_string(),
+            updated_at_ms: now_ms(),
+            ..room_record(RoomState::Finished)
+        };
+        let first = record("01");
+        recordings.store.write_state(&first).await.unwrap();
+        recordings.store.add_to_room(&first).await.unwrap();
+        let started = tokio::time::Instant::now();
+        let one = recordings.list("anon/room").await.unwrap();
+        let one_elapsed = started.elapsed();
+
+        // Act: list LISTED_AT_ONCE markers, one of them without a state
+        for index in 2..LISTED_AT_ONCE {
+            let record = record(&format!("{index:02}"));
+            recordings.store.write_state(&record).await.unwrap();
+            recordings.store.add_to_room(&record).await.unwrap();
+        }
+        let missing = record("99");
+        recordings.store.add_to_room(&missing).await.unwrap();
+        let started = tokio::time::Instant::now();
+        let listed = recordings.list("anon/room").await.unwrap();
+        let elapsed = started.elapsed();
+        let keys = recordings.store.room_recordings("anon/room").await.unwrap();
+
+        // Assert: all concurrent reads take about one recording's time, in the room's order
+        assert_eq!(one["recordings"].as_array().unwrap().len(), 1);
+        let ids: Vec<&str> = listed["recordings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|recording| recording["id"].as_str().unwrap())
+            .collect();
+        let expected: Vec<&str> = keys
+            .iter()
+            .map(RecordingKey::id)
+            .filter(|id| *id != "99")
+            .collect();
+        assert_eq!(ids, expected);
+        assert_eq!(elapsed, one_elapsed);
     }
 
     #[tokio::test]

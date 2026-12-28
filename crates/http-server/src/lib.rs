@@ -4,7 +4,7 @@ use std::{
     error::Error,
     future::Future,
     io::{self, ErrorKind},
-    net::{IpAddr, SocketAddr},
+    net::{IpAddr, Ipv6Addr, SocketAddr},
     sync::Arc,
     time::Duration,
 };
@@ -237,6 +237,17 @@ pub fn client_ip(headers: &HeaderMap, peer: IpAddr, trusted_proxy_hops: usize) -
         .checked_sub(trusted_proxy_hops)
         .and_then(|index| entries[index].parse().ok())
         .unwrap_or(peer)
+}
+
+/// The key of a per-client limit. One IPv6 client usually holds a /64, so the
+/// limit counts that network; an IPv4-mapped address counts as its IPv4 one.
+pub fn client_network(client: IpAddr) -> IpAddr {
+    match client.to_canonical() {
+        IpAddr::V4(address) => IpAddr::V4(address),
+        IpAddr::V6(address) => {
+            IpAddr::V6(Ipv6Addr::from_bits(address.to_bits() & (u128::MAX << 64)))
+        }
+    }
 }
 
 /// `methods` and `headers` are comma-separated lists; panics if either is not
@@ -882,5 +893,21 @@ mod tests {
         assert_eq!(client_ip(&headers, peer, 0), peer);
         assert_eq!(client_ip(&headers, peer, 2), client);
         assert_eq!(client_ip(&headers, peer, 4), peer);
+    }
+
+    #[test]
+    fn a_client_network_is_the_ipv4_address_or_the_ipv6_slash_64() {
+        // Arrange
+        let network = |address: &str| client_network(address.parse().unwrap()).to_string();
+
+        // Act / Assert
+        assert_eq!(network("192.0.2.1"), "192.0.2.1");
+        assert_eq!(network("::ffff:192.0.2.1"), "192.0.2.1");
+        assert_eq!(network("2001:db8:1:2::1"), "2001:db8:1:2::");
+        assert_eq!(
+            network("2001:db8:1:2:ffff:ffff:ffff:ffff"),
+            "2001:db8:1:2::"
+        );
+        assert_eq!(network("2001:db8:1:3::1"), "2001:db8:1:3::");
     }
 }

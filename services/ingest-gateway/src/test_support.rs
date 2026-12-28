@@ -69,6 +69,7 @@ fn relay_endpoint(name: &str) -> (Endpoint<NATIVE>, String) {
         keep_alive_interval_sec: 5,
         versions: moqt::DEFAULT_VERSIONS.to_vec(),
         max_concurrent_bidi_streams: moqt::DEFAULT_MAX_CONCURRENT_BIDI_STREAMS,
+        connection_receive_window: moqt::DEFAULT_CONNECTION_RECEIVE_WINDOW,
     })
     .unwrap();
     let url = format!("moqt://127.0.0.1:{}", endpoint.local_port().unwrap());
@@ -111,6 +112,8 @@ impl TestRelay {
 }
 
 pub(crate) enum Refuse {
+    /// Serves every connection, to count the sessions opened.
+    Nothing,
     /// Closes each connection at CLIENT_SETUP with the code: `UNAUTHORIZED`
     /// refuses the token, `INTERNAL_ERROR` is a relay that could not verify it.
     ClientSetup(TerminationErrorCode),
@@ -154,6 +157,12 @@ impl RefusingRelay {
                         tokio::spawn(refuse_publish_namespaces(session, code));
                     }
                     Refuse::Connections => {}
+                    Refuse::Nothing => {
+                        let Ok(session) = handshake.accept(&tracing::Span::current()).await else {
+                            continue;
+                        };
+                        tokio::spawn(async move { serve_publishers(&session, None).await });
+                    }
                     Refuse::EveryOtherClientSetup(code) if connections % 2 == 1 => {
                         handshake.reject(code, "refused").await
                     }

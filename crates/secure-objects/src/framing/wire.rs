@@ -4,8 +4,9 @@ use moqt::wire::draft18;
 
 use super::{
     AUDIO_LEVEL_PROPERTY, ENCRYPTED_PROPERTIES, IMMUTABLE_PROPERTIES, KEY_ID_PROPERTY,
-    ObjectMetadata, PADDING_PROPERTY, PlainObject, ProtectedObject, TIMESCALE_PROPERTY,
-    TIMESTAMP_PROPERTY, UnprotectedObject, VIDEO_CONFIG_PROPERTY, is_protected_property,
+    MAX_ENCRYPTED_PROPERTIES_LENGTH, ObjectMetadata, PADDING_PROPERTY, PlainObject,
+    ProtectedObject, TIMESCALE_PROPERTY, TIMESTAMP_PROPERTY, UnprotectedObject,
+    VIDEO_CONFIG_PROPERTY, is_protected_property,
 };
 use crate::cipher::{self, TrackMaterial};
 use crate::error::{ProtectError, UnprotectError};
@@ -75,6 +76,12 @@ fn encode_plaintext(
     buf.put_slice(payload);
     if !encrypted_properties.is_empty() {
         let inner = encode_properties_checked(encrypted_properties)?;
+        if inner.len() > MAX_ENCRYPTED_PROPERTIES_LENGTH {
+            return Err(ProtectError::InvalidProperty {
+                key: ENCRYPTED_PROPERTIES,
+                reason: "Encrypted Properties List longer than 128 KiB",
+            });
+        }
         draft18::put_vi64(&mut buf, ENCRYPTED_PROPERTIES);
         draft18::put_vi64(&mut buf, inner.len() as u64);
         buf.put_slice(&inner);
@@ -277,7 +284,7 @@ fn decode_plaintext(plaintext: Bytes) -> Result<(Bytes, Vec<KeyValuePair>), Unpr
         return Err(UnprotectError::MalformedPlaintext);
     }
     let inner_len = draft18::get_vi64(&mut buf).map_err(|_| UnprotectError::MalformedPlaintext)?;
-    if inner_len > buf.remaining() as u64 {
+    if inner_len > MAX_ENCRYPTED_PROPERTIES_LENGTH as u64 || inner_len > buf.remaining() as u64 {
         return Err(UnprotectError::MalformedPlaintext);
     }
     let inner = buf.copy_to_bytes(inner_len as usize);

@@ -6,6 +6,7 @@ use std::{
 
 use anyhow::Result;
 use broadcast::{join_namespace, parse_namespace_path};
+use bytes::Bytes;
 use moqt::{
     RequestErrorCode, Session, SessionEvent, TrackName, TrackNamespace,
     fetch::{
@@ -392,7 +393,7 @@ async fn send_fetch(
 }
 
 enum FetchObjects {
-    Stored(Arc<StoredTrack>, Vec<StoredEntry>),
+    Stored(Arc<StoredTrack>, Vec<StoredEntry>, (usize, Bytes)),
     Built(Object),
 }
 
@@ -408,12 +409,18 @@ impl FetchObjects {
                 .then(|| Self::Built(track.object.clone()))),
             ReplayTrack::Stored(track) => {
                 let entries = recording.entries(track, start, end).await?;
-                let chunks: HashSet<usize> = entries.iter().map(|entry| entry.chunk).collect();
+                let Some(first_entry) = entries.first() else {
+                    return Ok(None);
+                };
+                let first = first_entry.chunk;
+                let mut chunks: HashSet<usize> = entries.iter().map(|entry| entry.chunk).collect();
+                chunks.remove(&first);
                 // Check the data before FETCH_OK: a failure after it resets the stream, which can discard the FETCH header too.
                 for chunk in chunks {
                     recording.data(&track.chunks[chunk]).await?;
                 }
-                Ok((!entries.is_empty()).then(|| Self::Stored(track.clone(), entries)))
+                let data = recording.data(&track.chunks[first]).await?;
+                Ok(Some(Self::Stored(track.clone(), entries, (first, data))))
             }
         }
     }
@@ -424,9 +431,9 @@ impl FetchObjects {
         sender: &FetchDataSender,
         group_order: GroupOrder,
     ) -> Result<()> {
-        let (track, mut entries) = match self {
+        let (track, mut entries, (kept_chunk, mut data)) = match self {
             Self::Built(object) => return sender.send_object(&object).await,
-            Self::Stored(track, entries) => (track, entries),
+            Self::Stored(track, entries, kept) => (track, entries, kept),
         };
         if group_order == GroupOrder::Descending {
             entries.sort_by(|a, b| {
@@ -436,8 +443,7 @@ impl FetchObjects {
                     .then(a.location.object_id.cmp(&b.location.object_id))
             });
         }
-        let mut cached_chunk = None;
-        let mut data = bytes::Bytes::new();
+        let mut cached_chunk = Some(kept_chunk);
         for entry in entries {
             if cached_chunk != Some(entry.chunk) {
                 data = recording.data(&track.chunks[entry.chunk]).await?;
@@ -454,17 +460,20 @@ impl FetchObjects {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::{
-        connected_sessions, recorded_camera, stored_object, stored_recording,
+    use crate::{
+        store::RecordingStore,
+        test_support::{
+            FailingStore, connected_sessions, recorded_camera, stored_object, stored_recording,
+            stored_room_in,
+        },
     };
     use broadcast::following::CatalogStream;
-    use bytes::Bytes;
     use moqt::{
         fetch::{Fetch, FetchOption},
         object::{ExtensionHeaders, ForwardingPreference, Object, ObjectStatus},
         subscribe::SubscribeOption,
     };
-    use object_store::{ObjectStoreExt, PutPayload};
+    use object_store::{ObjectStoreExt, PutPayload, path::Path};
 
     #[tokio::test]
     async fn a_panicked_fetch_leaves_the_active_set() {
@@ -626,6 +635,143 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(5), pair.client.close())
             .await
             .expect("client close");
+    }
+
+    #[tokio::test]
+    async fn a_fetch_within_one_chunk_reads_the_chunk_data_once() {
+        // Arrange
+        let objects = vec![stored_object(0, 0, "first"), stored_object(0, 1, "second")];
+        let counting = Arc::new(FailingStore::new(Path::from("unused"), 0));
+        let store = RecordingStore::from_object_store(counting.clone());
+        let recording = stored_room_in(
+            &store,
+            vec![("anon/room/alice", vec![vec![("video", objects)]])],
+        )
+        .await;
+        let data_key = Path::from(recording.tracks[0].chunks[0]["data"].as_str().unwrap());
+        let namespace = parse_namespace_path(&recording.tracks[0].namespace);
+        let pair = connected_sessions().await;
+        let server = pair.server.clone();
+        let (_lease_sender, lease_receiver) = mpsc::channel(1);
+        let tracks = Arc::new(ReplayTracks::open(recording).await.unwrap());
+        counting.reset_gets();
+        tokio::spawn(async move { serve(&server, tracks, lease_receiver).await });
+        let mut subscriber = pair.client.session.subscriber();
+
+        // Act
+        let handle = tokio::time::timeout(
+            Duration::from_secs(5),
+            subscriber.fetch(
+                namespace,
+                "video".into(),
+                Location {
+                    group_id: 0,
+                    object_id: 0,
+                },
+                Location {
+                    group_id: 1,
+                    object_id: 0,
+                },
+                FetchOption::default(),
+            ),
+        )
+        .await
+        .expect("FETCH response")
+        .unwrap();
+        let mut fetched = tokio::time::timeout(
+            Duration::from_secs(5),
+            subscriber.accept_fetch_receiver(&handle),
+        )
+        .await
+        .expect("FETCH stream")
+        .unwrap();
+        let mut payloads = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while let Fetch::Object(object) = fetched.receive().await.unwrap() {
+                payloads.push(object.payload);
+            }
+        })
+        .await
+        .expect("FETCH completion");
+
+        // Assert
+        assert_eq!(
+            payloads,
+            [Bytes::from_static(b"first"), Bytes::from_static(b"second")]
+        );
+        assert_eq!(counting.gets_of(&data_key), 1);
+        pair.client.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_fetch_starting_in_a_higher_chunk_reads_that_chunk_data_once() {
+        // Arrange: chunk 0 is group 6, then a late group-5 object starts chunk 1 before another group-6 object
+        let objects = vec![
+            stored_object(6, 0, vec![b'a'; 3 * 1024 * 1024]),
+            stored_object(5, 60, vec![b'b'; 3 * 1024 * 1024]),
+            stored_object(6, 1, "last"),
+        ];
+        let counting = Arc::new(FailingStore::new(Path::from("unused"), 0));
+        let store = RecordingStore::from_object_store(counting.clone());
+        let recording = stored_room_in(
+            &store,
+            vec![("anon/room/alice", vec![vec![("video", objects)]])],
+        )
+        .await;
+        assert_eq!(recording.tracks[0].chunks.len(), 2);
+        let higher_data_key = Path::from(recording.tracks[0].chunks[1]["data"].as_str().unwrap());
+        let namespace = parse_namespace_path(&recording.tracks[0].namespace);
+        let pair = connected_sessions().await;
+        let server = pair.server.clone();
+        let (_lease_sender, lease_receiver) = mpsc::channel(1);
+        let tracks = Arc::new(ReplayTracks::open(recording).await.unwrap());
+        counting.reset_gets();
+        tokio::spawn(async move { serve(&server, tracks, lease_receiver).await });
+        let mut subscriber = pair.client.session.subscriber();
+
+        // Act
+        let handle = tokio::time::timeout(
+            Duration::from_secs(5),
+            subscriber.fetch(
+                namespace,
+                "video".into(),
+                Location {
+                    group_id: 5,
+                    object_id: 60,
+                },
+                Location {
+                    group_id: 6,
+                    object_id: 1,
+                },
+                FetchOption::default(),
+            ),
+        )
+        .await
+        .expect("FETCH response")
+        .unwrap();
+        let mut fetched = tokio::time::timeout(
+            Duration::from_secs(5),
+            subscriber.accept_fetch_receiver(&handle),
+        )
+        .await
+        .expect("FETCH stream")
+        .unwrap();
+        let mut payloads = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while let Fetch::Object(object) = fetched.receive().await.unwrap() {
+                payloads.push(object.payload);
+            }
+        })
+        .await
+        .expect("FETCH completion");
+
+        // Assert: the first entry's chunk stays loaded from before FETCH_OK through sending
+        assert_eq!(
+            payloads.iter().map(Bytes::len).collect::<Vec<_>>(),
+            [3 * 1024 * 1024, 3 * 1024 * 1024]
+        );
+        assert_eq!(counting.gets_of(&higher_data_key), 1);
+        pair.client.close().await;
     }
 
     #[tokio::test]

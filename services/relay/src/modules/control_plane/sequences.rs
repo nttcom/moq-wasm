@@ -46,8 +46,11 @@ use crate::modules::{
         track_key::TrackKey,
     },
     namespace_registry::announcement::{Announcement, AnnouncementKind},
-    session::running_fetches::RunningFetch,
-    session::subscription::{DownstreamSubscription, UpstreamSubscription},
+    session::{
+        running_fetches::RunningFetch,
+        session_closed::session_left,
+        subscription::{DownstreamSubscription, UpstreamSubscription},
+    },
 };
 use tokio::sync::oneshot;
 use tracing::Span;
@@ -197,29 +200,39 @@ pub(crate) async fn withdraw_released_track_route(
     }
 }
 
+/// Queues the UNSUBSCRIBE behind what is already waiting for the publisher.
 pub(crate) async fn release_upstream(
     forwarder: &ControlMessageForwarder,
     publisher_session_id: SessionId,
     subscription: &UpstreamSubscription,
 ) {
-    let upstream_request_id = subscription.request_id();
-    if let Err(err) = forwarder
-        .unsubscribe(publisher_session_id, subscription)
-        .await
-    {
-        tracing::warn!(
-            error = ?err,
-            publisher_session_id = %publisher_session_id,
-            request_id = %upstream_request_id,
-            "failed to forward upstream unsubscribe"
-        );
-    } else {
-        tracing::debug!(
-            publisher_session_id = %publisher_session_id,
-            request_id = %upstream_request_id,
-            "forwarded upstream UNSUBSCRIBE"
-        );
-    }
+    let subscription = subscription.clone();
+    let send = |sender: ControlMessageForwarder| async move {
+        let upstream_request_id = subscription.request_id();
+        match sender
+            .unsubscribe(publisher_session_id, &subscription)
+            .await
+        {
+            Ok(()) => tracing::debug!(
+                publisher_session_id = %publisher_session_id,
+                request_id = %upstream_request_id,
+                "forwarded upstream UNSUBSCRIBE"
+            ),
+            Err(error) if session_left(&error) => tracing::debug!(
+                ?error,
+                publisher_session_id = %publisher_session_id,
+                request_id = %upstream_request_id,
+                "publisher left before the upstream UNSUBSCRIBE"
+            ),
+            Err(error) => tracing::warn!(
+                ?error,
+                publisher_session_id = %publisher_session_id,
+                request_id = %upstream_request_id,
+                "failed to forward upstream unsubscribe"
+            ),
+        }
+    };
+    forwarder.queue(publisher_session_id, None, send).await;
 }
 
 pub(crate) async fn register_published_subscription(
@@ -283,6 +296,7 @@ pub(crate) async fn start_ingest(
         persist: publisher_peer == SessionPeer::Client,
         status_may_change: false,
     };
+    let unfinished = cache_store.unfinished_bytes_of(publisher_session_id, publisher_peer);
     Some(IngestTask::run(
         IngestStart {
             cache: cache_store.get_or_create(&track_key),
@@ -295,6 +309,7 @@ pub(crate) async fn start_ingest(
             publisher_mailbox_sender,
             stamp,
             publisher_session_span,
+            unfinished,
         },
         &Span::current(),
     ))
@@ -311,16 +326,15 @@ pub(crate) struct EgressRequest {
 }
 
 pub(crate) async fn start_egress(ctx: &RelayContext, request: EgressRequest) -> bool {
-    let (publisher, subscriber_peer, subscriber_mailbox_sender) = {
+    let (egress, subscriber_peer, subscriber_mailbox_sender) = {
         let repository = ctx.forwarder.repository.lock().await;
         (
-            repository.egress_publisher(request.subscriber_session_id),
+            repository.egress(request.subscriber_session_id),
             repository.session_peer(request.subscriber_session_id),
             repository.mailbox(request.subscriber_session_id),
         )
     };
-    let (Some((publisher, preemptible_streams)), Some(subscriber_mailbox_sender)) =
-        (publisher, subscriber_mailbox_sender)
+    let (Some(egress), Some(subscriber_mailbox_sender)) = (egress, subscriber_mailbox_sender)
     else {
         tracing::error!(
             subscriber_session_id = request.subscriber_session_id,
@@ -338,8 +352,9 @@ pub(crate) async fn start_egress(ctx: &RelayContext, request: EgressRequest) -> 
         cache: ctx.cache_store.get_or_create(&request.track_key),
         track_key: request.track_key,
         downstream_subscription: request.downstream_subscription,
-        publisher,
-        preemptible_streams,
+        publisher: egress.publisher,
+        preemptible_streams: egress.preemptible_streams,
+        sending_bytes: egress.sending_bytes,
         subscriber_mailbox_sender,
         parent_span: Span::current(),
         ready_sender: request.ready_sender,
@@ -354,12 +369,12 @@ pub(crate) async fn start_fetch_delivery(
     request: EgressFetchRequest,
     running_fetch: RunningFetch,
 ) -> bool {
-    let publisher = forwarder
+    let egress = forwarder
         .repository
         .lock()
         .await
-        .publisher(request.subscriber_session_id);
-    let Some(publisher) = publisher else {
+        .egress(request.subscriber_session_id);
+    let Some(egress) = egress else {
         tracing::error!(
             subscriber_session_id = request.subscriber_session_id,
             request_id = request.request_id,
@@ -367,7 +382,12 @@ pub(crate) async fn start_fetch_delivery(
         );
         return false;
     };
-    let _delivery = FetchDeliveryTask::run(publisher, request, running_fetch);
+    let _delivery = FetchDeliveryTask::run(
+        egress.publisher,
+        request,
+        egress.sending_bytes,
+        running_fetch,
+    );
     true
 }
 
@@ -418,6 +438,7 @@ mod tests {
                 published(),
             )
             .await;
+            ctx.forwarder.queues.flushed_all().await;
 
             // Assert
             assert!(forward, "{initiator:?}");

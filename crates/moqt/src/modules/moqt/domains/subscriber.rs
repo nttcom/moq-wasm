@@ -2162,6 +2162,27 @@ mod tests {
         assert!(!sent);
     }
 
+    #[tokio::test]
+    async fn an_update_that_cannot_be_written_to_the_current_connection_fails() {
+        // Arrange
+        let track = subscribed_track("subscriber-update-closed", Version::Draft18).await;
+        track
+            .client
+            .close_with_error(TerminationErrorCode::NoError, "closing");
+
+        // Act
+        let updated = within(
+            track
+                .client
+                .subscriber()
+                .update_forward(&track.subscription, false),
+        )
+        .await;
+
+        // Assert
+        assert!(updated.is_err(), "{updated:?}");
+    }
+
     async fn start_subscribe_current_group(
         client: &Session,
         server: &Session,

@@ -424,6 +424,7 @@ dependencies = [
  "app-registry",
  "auth-token",
  "bytes",
+ "futures-util",
  "google-cloud",
  "http-server",
  "hyper 1.13.1",
@@ -1573,7 +1574,6 @@ dependencies = [
  "anyhow",
  "aws-lc-rs",
  "base64 0.23.1",
- "http-body-util",
  "http-server",
  "hyper 1.13.1",
  "proptest",
@@ -2877,6 +2877,7 @@ dependencies = [
 name = "msf"
 version = "0.1.0"
 dependencies = [
+ "proptest",
  "serde",
  "serde_json",
 ]
@@ -4018,6 +4019,7 @@ dependencies = [
  "auth-token",
  "bytes",
  "dashmap",
+ "futures",
  "http-server",
  "moqt",
  "opentelemetry",
@@ -4707,6 +4709,7 @@ dependencies = [
  "moqt",
  "noise-suppressor",
  "proptest",
+ "rcgen",
  "reqwest",
  "rsipstack",
  "rustls",
@@ -4715,6 +4718,7 @@ dependencies = [
  "serde_json",
  "telemetry-otlp",
  "tokio",
+ "tokio-rustls",
  "tokio-util",
  "tracing",
 ]
@@ -4992,7 +4996,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "auth-token",
- "aws-lc-rs",
  "http-server",
  "hyper 1.13.1",
  "reqwest",

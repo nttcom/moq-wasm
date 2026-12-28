@@ -672,7 +672,8 @@ export class LivePlayer {
   /// How much more the live video may lag behind its capture than it did
   /// at its best before the automatic quality steps down: `'low'` (400 ms),
   /// `'high'` (2 s), or milliseconds, `Infinity` for never. Throws a RangeError
-  /// for a negative number or NaN.
+  /// for a negative number or NaN. The same tolerance applies to how far the
+  /// video decoder is behind while its queue grows.
   setLatencyTolerance(tolerance: LatencyTolerance): void {
     this.adaptiveBitrate.setLatencyTolerance(tolerance)
   }
@@ -1177,8 +1178,14 @@ export class LivePlayer {
         ofSource('audio').filter(isLocTrack),
         'catalog'
       )
-      await this.subscribeMediaTimeline(catalog)
-      await this.subscribeReplacedTracks(changed)
+      for (const result of await Promise.allSettled([
+        this.subscribeMediaTimeline(catalog),
+        this.subscribeReplacedTracks(changed)
+      ])) {
+        if (result.status === 'rejected') {
+          throw result.reason
+        }
+      }
     } catch (error) {
       this.catalogStatus = playerStatus({ key: 'catalogError', message: getErrorMessage(error) })
       this.changed()
@@ -1222,9 +1229,9 @@ export class LivePlayer {
 
   private async subscribeReplacedTracks(changed: boolean, reportAbsent = false): Promise<MediaKind[]> {
     const absent: MediaKind[] = []
-    for (const kind of ['video', 'audio'] as const) {
+    const subscribe = async (kind: MediaKind) => {
       if (!changed && !this.failedKinds.has(kind)) {
-        continue
+        return
       }
       try {
         await this.resubscribe(kind)
@@ -1235,6 +1242,13 @@ export class LivePlayer {
           this.context.log('warn', `${kind} SUBSCRIBE failed: ${getErrorMessage(error)}`)
         }
       }
+    }
+    if (reportAbsent) {
+      // In turn: audio of given tracks that ends without a video subscription means the publisher left.
+      await subscribe('video')
+      await subscribe('audio')
+    } else {
+      await Promise.all([subscribe('video'), subscribe('audio')])
     }
     if (changed) {
       await this.openLiveMse()
@@ -1496,7 +1510,8 @@ export class LivePlayer {
       if (this.newestVideoGroup === undefined || groupId > this.newestVideoGroup) {
         this.newestVideoGroup = groupId
       }
-      if (!cached) {
+      // After a switch the outgoing rendition plays on until the next group, and says nothing about the new one.
+      if (!cached && this.subscriptions.get('video')?.name === trackName) {
         this.observeVideoDelivery(object)
       }
       this.videoObjectCount += 1
@@ -1537,7 +1552,8 @@ export class LivePlayer {
     this.adaptiveBitrate.observe({
       arrivedAtMs,
       bytes: object.objectPayloadLength,
-      lagMs: captureMicros === undefined ? undefined : arrivedAtMs - captureMicros / 1_000
+      lagMs: captureMicros === undefined ? undefined : arrivedAtMs - captureMicros / 1_000,
+      decodeLag: this.locLive.decodeLag
     })
     this.adaptVideo()
   }
@@ -1564,6 +1580,7 @@ export class LivePlayer {
         `adaptive quality: ${current.name} -> ${choice.name} (reason=${choice.reason}` +
           ` height_px=${roundOrNone(this.pictureHeightPx)} recent_lag_ms=${roundOrNone(choice.recentLagMs)}` +
           ` baseline_lag_ms=${roundOrNone(choice.baselineLagMs)}` +
+          ` decode_lag_ms=${roundOrNone(choice.decodeLagMs)}` +
           ` throughput_kbps=${Math.round(choice.throughputBps / 1_000)})`
       )
       this.selectTrack('video', choice.name).catch((error) => {

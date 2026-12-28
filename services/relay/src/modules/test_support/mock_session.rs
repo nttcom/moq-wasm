@@ -43,7 +43,13 @@ use crate::modules::{
         subscriber::{Subscriber, UpdateAnswered},
         subscription::{DownstreamSubscription, UpstreamSubscription},
     },
-    test_support::{ns, ns_path, relay_harness::fixtures::subscription::make_subscription},
+    test_support::{
+        ns, ns_path,
+        relay_harness::{
+            FetchSent, MockFetchSender, UnknownRangeDraft,
+            fixtures::subscription::make_subscription,
+        },
+    },
 };
 
 pub(crate) const PUBLISH_REQUEST_ID: u64 = 8;
@@ -66,6 +72,8 @@ type StreamSource = mpsc::UnboundedReceiver<Box<dyn StreamReceiver>>;
 pub(crate) type ReceiverCreation =
     Box<dyn FnOnce() -> anyhow::Result<Box<dyn DataReceiver>> + Send>;
 
+const UPSTREAM_FETCH_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
 #[derive(Clone)]
 pub(crate) struct RecordedControlMessages {
     event_sender: mpsc::UnboundedSender<InjectedSessionEvent>,
@@ -80,10 +88,14 @@ pub(crate) struct RecordedControlMessages {
     pub(crate) fetch_cancelled_request_ids: Arc<Mutex<Vec<u64>>>,
     fetch_fill_timeouts: Arc<Mutex<Vec<Option<std::time::Duration>>>>,
     fetch_senders_opened: Arc<Mutex<Vec<u64>>>,
+    fetch_response: Arc<Mutex<Option<mpsc::UnboundedReceiver<FetchSent>>>>,
     new_group_requests: Arc<std::sync::Mutex<Vec<u64>>>,
+    forward_updates: Arc<Mutex<Vec<bool>>>,
+    forward_update_gate: Arc<Mutex<Option<Arc<tokio::sync::Semaphore>>>>,
     subscribed_track_names: Arc<Mutex<Vec<String>>>,
     closes: Arc<Mutex<Vec<(TerminationErrorCode, String)>>>,
     go_aways: Arc<Mutex<Vec<String>>>,
+    holds_go_away: Arc<std::sync::atomic::AtomicBool>,
     namespace_announcements: Arc<Mutex<Vec<String>>>,
     namespace_subscriptions: Arc<Mutex<Vec<String>>>,
     refuses_namespace_subscriptions: Arc<std::sync::atomic::AtomicBool>,
@@ -109,9 +121,11 @@ impl Default for RecordedControlMessages {
             fetch_cancelled_request_ids: Arc::default(),
             fetch_fill_timeouts: Arc::default(),
             fetch_senders_opened: Arc::default(),
+            fetch_response: Arc::default(),
             subscribed_track_names: Arc::default(),
             closes: Arc::default(),
             go_aways: Arc::default(),
+            holds_go_away: Arc::default(),
             namespace_announcements: Arc::default(),
             namespace_subscriptions: Arc::default(),
             refuses_namespace_subscriptions: Arc::default(),
@@ -119,6 +133,8 @@ impl Default for RecordedControlMessages {
             ended_by_namespace_unsubscribe: Arc::default(),
             publishes: Arc::default(),
             new_group_requests: Arc::default(),
+            forward_updates: Arc::default(),
+            forward_update_gate: Arc::default(),
             publish_dones: Arc::default(),
         }
     }
@@ -155,6 +171,18 @@ impl RecordedControlMessages {
         gate
     }
 
+    /// Every later Forward State update waits for a permit.
+    pub(crate) fn hold_forward_updates(&self) -> Arc<tokio::sync::Semaphore> {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        *self.forward_update_gate.lock().unwrap() = Some(gate.clone());
+        gate
+    }
+
+    /// The Forward States sent, held ones included.
+    pub(crate) fn forward_updates(&self) -> Vec<bool> {
+        self.forward_updates.lock().unwrap().clone()
+    }
+
     pub(crate) fn unsubscribed_request_ids(&self) -> Vec<u64> {
         self.unsubscribed_request_ids.lock().unwrap().clone()
     }
@@ -189,8 +217,40 @@ impl RecordedControlMessages {
         self.fetch_senders_opened.lock().unwrap().clone()
     }
 
+    /// All that the last FETCH response opened on this session sent, once it
+    /// ended.
+    pub(crate) async fn fetch_response(&self) -> Vec<FetchSent> {
+        let mut sent = self
+            .fetch_response
+            .lock()
+            .unwrap()
+            .take()
+            .expect("no FETCH response was opened");
+        let mut response = Vec::new();
+        while let Some(sent) = sent.recv().await {
+            response.push(sent);
+        }
+        response
+    }
+
     pub(crate) fn fetch_fill_timeouts(&self) -> Vec<Option<std::time::Duration>> {
         self.fetch_fill_timeouts.lock().unwrap().clone()
+    }
+
+    pub(crate) async fn wait_for_upstream_fetch(&self) {
+        wait_until_within(UPSTREAM_FETCH_WAIT, || {
+            !self.fetch_fill_timeouts().is_empty()
+        })
+        .await
+        .unwrap_or_else(|_| panic!("the upstream FETCH never arrived"));
+    }
+
+    pub(crate) async fn wait_for_upstream_cancel(&self) {
+        wait_until_within(UPSTREAM_FETCH_WAIT, || {
+            !self.fetch_cancelled_request_ids.lock().unwrap().is_empty()
+        })
+        .await
+        .unwrap_or_else(|_| panic!("the upstream FETCH_CANCEL never arrived"));
     }
 
     pub(crate) fn new_group_requests(&self) -> Vec<u64> {
@@ -207,6 +267,12 @@ impl RecordedControlMessages {
 
     pub(crate) fn go_aways(&self) -> Vec<String> {
         self.go_aways.lock().unwrap().clone()
+    }
+
+    /// Makes `go_away` record its URI and never return.
+    pub(crate) fn hold_go_away(&self) {
+        self.holds_go_away
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     pub(crate) fn publish_namespaces(&self) -> Vec<String> {
@@ -605,9 +671,16 @@ pub(crate) fn detached_session_repository() -> SessionRepository {
 }
 
 pub(crate) async fn wait_until(
+    condition: impl FnMut() -> bool,
+) -> Result<(), tokio::time::error::Elapsed> {
+    wait_until_within(std::time::Duration::from_secs(1), condition).await
+}
+
+async fn wait_until_within(
+    limit: std::time::Duration,
     mut condition: impl FnMut() -> bool,
 ) -> Result<(), tokio::time::error::Elapsed> {
-    tokio::time::timeout(std::time::Duration::from_secs(1), async {
+    tokio::time::timeout(limit, async {
         while !condition() {
             tokio::time::sleep(std::time::Duration::from_millis(1)).await;
         }
@@ -693,6 +766,13 @@ impl Session for MockUpstreamSession {
 
     async fn go_away(&self, new_session_uri: String) -> anyhow::Result<()> {
         self.recorded.go_aways.lock().unwrap().push(new_session_uri);
+        if self
+            .recorded
+            .holds_go_away
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            std::future::pending::<()>().await;
+        }
         Ok(())
     }
 
@@ -832,9 +912,8 @@ impl Publisher for MockUpstreamPublisher {
             .lock()
             .unwrap()
             .push(request_id);
-        let (sender, _sent) = crate::modules::test_support::relay_harness::MockFetchSender::new(
-            crate::modules::test_support::relay_harness::UnknownRangeDraft::Draft18,
-        );
+        let (sender, sent) = MockFetchSender::new(UnknownRangeDraft::Draft18);
+        *self.recorded.fetch_response.lock().unwrap() = Some(sent);
         Ok(Box::new(sender))
     }
 }
@@ -937,8 +1016,13 @@ impl Subscriber for MockUpstreamSubscriber {
     async fn send_forward_update(
         &self,
         _subscription: &UpstreamSubscription,
-        _forward: bool,
+        forward: bool,
     ) -> anyhow::Result<UpdateAnswered> {
+        self.recorded.forward_updates.lock().unwrap().push(forward);
+        let gate = self.recorded.forward_update_gate.lock().unwrap().clone();
+        if let Some(gate) = gate {
+            gate.acquire().await?.forget();
+        }
         Ok(Box::pin(std::future::ready(Ok(None))))
     }
 
@@ -1139,6 +1223,7 @@ impl UpstreamFetchReceiver for PendingFetchReceiver {
 
 #[derive(Clone)]
 pub(crate) struct MockSubscribeHandler {
+    pub(crate) track_namespace: TrackNamespace,
     pub(crate) forward: bool,
     pub(crate) understands_track_properties: bool,
     pub(crate) subscribe_ok_unencodable: bool,
@@ -1154,6 +1239,7 @@ pub(crate) struct MockSubscribeHandler {
 impl Default for MockSubscribeHandler {
     fn default() -> Self {
         Self {
+            track_namespace: ns("ns"),
             forward: true,
             understands_track_properties: true,
             subscribe_ok_unencodable: false,
@@ -1178,8 +1264,7 @@ impl SubscribeHandler for MockSubscribeHandler {
     }
 
     fn track_namespace(&self) -> &TrackNamespace {
-        static TRACK_NAMESPACE: LazyLock<TrackNamespace> = LazyLock::new(|| ns("ns"));
-        &TRACK_NAMESPACE
+        &self.track_namespace
     }
 
     fn track_name(&self) -> &TrackName {

@@ -29,24 +29,16 @@ fn binding_key(headers: &HeaderMap) -> Option<&str> {
         .filter(|key| !key.is_empty())
 }
 
-pub(crate) struct BotDispatcherServer {
-    pub(crate) http: HttpServer,
-}
-
 struct ServerState {
     bots: Bots,
     launch_auth: LaunchAuth,
 }
 
-impl BotDispatcherServer {
-    pub(crate) fn run(listener: TcpListener, bots: Bots, launch_auth: LaunchAuth) -> Self {
-        let state = Arc::new(ServerState { bots, launch_auth });
-        Self {
-            http: HttpServer::run(listener, move |request, _| {
-                handle(request, Arc::clone(&state))
-            }),
-        }
-    }
+pub(crate) fn run(listener: TcpListener, bots: Bots, launch_auth: LaunchAuth) -> HttpServer {
+    let state = Arc::new(ServerState { bots, launch_auth });
+    HttpServer::run(listener, move |request, _| {
+        handle(request, Arc::clone(&state))
+    })
 }
 
 async fn handle(request: Request<Incoming>, state: Arc<ServerState>) -> JsonResponse {
@@ -426,16 +418,16 @@ mod tests {
     use super::*;
     use crate::test_support::{give_bot_key, launch_token_answer, test_bots};
 
-    async fn start_server() -> (String, BotDispatcherServer, StubServer) {
+    async fn start_server() -> (String, HttpServer, StubServer) {
         let vts = StubServer::run(StatusCode::OK, launch_token_answer()).await;
         let (base, server) = serve(test_bots().bots, &vts).await;
         (base, server, vts)
     }
 
-    async fn serve(bots: Bots, vts: &StubServer) -> (String, BotDispatcherServer) {
+    async fn serve(bots: Bots, vts: &StubServer) -> (String, HttpServer) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
-        let server = BotDispatcherServer::run(
+        let server = run(
             listener,
             bots,
             LaunchAuth::new(format!("{}/verify", vts.url())),
@@ -444,7 +436,7 @@ mod tests {
     }
 
     /// Serves a started `recorder` bot in `app/room` and returns its ID.
-    async fn serve_with_a_bot(vts: &StubServer) -> (String, BotDispatcherServer, String) {
+    async fn serve_with_a_bot(vts: &StubServer) -> (String, HttpServer, String) {
         let test = test_bots();
         let launch = StartRequest {
             namespace_prefix: "app/room".to_string(),

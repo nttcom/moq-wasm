@@ -266,11 +266,7 @@ impl Driver {
 
     fn check(&self, model: &ModelState) {
         let state = self.shared.state.lock().expect("receive stream lock");
-        let chunks: i64 = state
-            .chunks
-            .iter()
-            .map(|chunk| i64::try_from(chunk.len()).unwrap())
-            .sum();
+        let unread = i64::try_from(state.unread.len()).unwrap();
         let received = i64::try_from(state.received).unwrap();
         let consumed = i64::try_from(state.consumed).unwrap();
         let advertised = i64::try_from(state.advertised).unwrap();
@@ -308,7 +304,7 @@ impl Driver {
         assert_eq!(model.advertised, advertised, "advertised");
         assert_eq!(model.final_size, final_size, "finalSize");
         assert_eq!(model.reset_code, reset_code, "resetCode");
-        assert_eq!(model.chunks, chunks, "buffered chunks");
+        assert_eq!(model.chunks, unread, "buffered bytes");
         assert_eq!(model.connection_lost, connection_lost, "connectionLost");
         assert_eq!(model.dropped, abandoned, "abandoned");
         assert_eq!(model.dropped, self.stream.is_none(), "dropped handle");

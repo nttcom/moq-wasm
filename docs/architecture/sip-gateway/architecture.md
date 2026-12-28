@@ -83,7 +83,7 @@ sequenceDiagram
 ```
 
 #### Inbound Call
-Inbound `INVITE` checks: non-allowlisted signalling IP → `403`; unregistered DID → `404`; per-app call limit reached or gateway shutting down → `486`; offer lacking SDES-SRTP or G.711 → `488`. Otherwise the gateway replies `180 Ringing` and calls the app's `callWebhook`:
+The SIP listener closes a connection from a non-allowlisted signalling IP before the TLS handshake. The gateway exits at startup when no address is listed: a listener open to every host lets one that never reads its socket pile up responses without limit. An outbound-only deployment lists the trunk's addresses too, for its in-dialog requests on new connections. Inbound `INVITE` checks: non-allowlisted signalling IP (on a connection the gateway opened) → `403`; unregistered DID → `404`; per-app call limit reached or gateway shutting down → `486`; offer lacking SDES-SRTP or G.711 → `488`. Otherwise the gateway replies `180 Ringing` and calls the app's `callWebhook`:
 
 ```http
 POST <callWebhook>
@@ -109,7 +109,7 @@ Target trunk: **Twilio Elastic SIP Trunking** with Secure Trunking enabled (conf
 | Concern | Twilio / Gateway behavior |
 | --- | --- |
 | Authentication | No `REGISTER`; outbound challenges answered with digest auth (401/407) |
-| Inbound routing | Fixed public TLS listener (`5061`); accepts `INVITE` only from configured signalling IPs |
+| Inbound routing | Fixed public TLS listener (`5061`); accepts connections and `INVITE`s only from configured signalling IPs |
 | Codecs | Offers `PCMU` then `PCMA`; answer selects one |
 | Security | SIP over TLS (`5061`) + SDES-SRTP (`a=crypto`, RFC 4568) only; unencrypted answers get `488` |
 | DTMF | RFC 2833 / 4733 `telephone-event` only (never in-band) |
@@ -178,7 +178,7 @@ await call.hangUp()
 | `SIP_GATEWAY_TLS_CERT_FILE` / `SIP_GATEWAY_TLS_KEY_FILE` | PEM cert chain and private key |
 | `SIP_GATEWAY_TRUNK_HOST` / `SIP_GATEWAY_TRUNK_CA_FILE` | Trunk TLS `host[:port]` (Request-URI) and trusted CA PEM |
 | `SIP_GATEWAY_TRUNK_USERNAME` / `SIP_GATEWAY_TRUNK_PASSWORD` | Digest credentials (401/407) |
-| `SIP_GATEWAY_TRUNK_SIGNALLING_ADDRESSES` | Comma-separated IPs/CIDRs allowed to send inbound `INVITE` (empty refuses all) |
+| `SIP_GATEWAY_TRUNK_SIGNALLING_ADDRESSES` | Comma-separated IPs/CIDRs allowed to connect to the SIP listener and to send inbound `INVITE` (required, with at least one address) |
 | `SIP_GATEWAY_MEDIA_ADDRESS` | Public media IP advertised in SDP (if different from bound IP) |
 | `SIP_GATEWAY_RELAY_URL` / `SIP_GATEWAY_RELAY_INSECURE_SKIP_TLS_VERIFY` | Target MoQT relay |
 | `SIP_GATEWAY_VTS_URL`, `SIP_GATEWAY_REGISTRY_FILE` or `SIP_GATEWAY_REGISTRY_BUCKET` / `SIP_GATEWAY_REGISTRY_OBJECT` | Token verification and app phone settings |

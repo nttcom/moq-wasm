@@ -22,13 +22,8 @@ pub(super) struct MoqtSub {
 pub(super) enum PubPhase {
     Idle,
     Routing,
-    Notifying,
-    FailNotifying,
     Unregistered,
-    Withdrawing,
-    Reannouncing,
     Leaving,
-    LeaveNotifying,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,10 +31,25 @@ pub(super) struct PubTask {
     pub(super) phase: PubPhase,
     pub(super) ns: String,
     pub(super) slot: i64,
-    pub(super) todo: BTreeSet<String>,
-    pub(super) withdrawn: BTreeSet<String>,
     pub(super) leaving: BTreeSet<String>,
     pub(super) reconciles: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Check {
+    Published,
+    Withdrawn,
+    StillBy,
+}
+
+/// An announcement or withdrawal waiting for its subscriber.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Entry {
+    pub(super) ns: String,
+    pub(super) check: Check,
+    /// Empty once the publisher's session ended.
+    pub(super) publisher: String,
+    pub(super) offered: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,6 +83,7 @@ pub(super) struct State {
     pub(super) sub_routes: BTreeSet<String>,
     pub(super) moqt: BTreeMap<String, MoqtSub>,
     pub(super) stray: BTreeMap<String, BTreeSet<String>>,
+    pub(super) queue: BTreeMap<String, Vec<Entry>>,
     pub(super) pub_tasks: BTreeMap<String, PubTask>,
     pub(super) sub_tasks: BTreeMap<String, SubTask>,
 }
@@ -143,6 +154,14 @@ impl State {
                 .map(|(x, m)| (string(x), MoqtSub::new(m)))
                 .collect(),
             stray: string_sets(&model["stray"]),
+            queue: map(&model["queue"])
+                .map(|(x, q)| {
+                    (
+                        string(x),
+                        q.as_array().unwrap().iter().map(Entry::new).collect(),
+                    )
+                })
+                .collect(),
             pub_tasks: map(&model["pubTasks"])
                 .map(|(p, t)| (string(p), PubTask::new(t)))
                 .collect(),
@@ -175,21 +194,30 @@ impl PubTask {
             phase: match tag(&t["phase"]) {
                 "PIdle" => PubPhase::Idle,
                 "PRouting" => PubPhase::Routing,
-                "PNotifying" => PubPhase::Notifying,
-                "PFailNotifying" => PubPhase::FailNotifying,
                 "PUnregistered" => PubPhase::Unregistered,
-                "PWithdrawing" => PubPhase::Withdrawing,
-                "PReannouncing" => PubPhase::Reannouncing,
                 "PLeaving" => PubPhase::Leaving,
-                "PLeaveNotifying" => PubPhase::LeaveNotifying,
                 other => panic!("unknown PubPhase {other}"),
             },
             ns: string(&t["ns"]),
             slot: int(&t["slot"]),
-            todo: strings(&t["todo"]),
-            withdrawn: strings(&t["withdrawn"]),
             leaving: strings(&t["leaving"]),
             reconciles: boolean(&t["reconciles"]),
+        }
+    }
+}
+
+impl Entry {
+    fn new(e: &Value) -> Self {
+        Self {
+            ns: string(&e["ns"]),
+            check: match tag(&e["check"]) {
+                "CPublished" => Check::Published,
+                "CWithdrawn" => Check::Withdrawn,
+                "CStillBy" => Check::StillBy,
+                other => panic!("unknown Check {other}"),
+            },
+            publisher: string(&e["pub"]),
+            offered: boolean(&e["offered"]),
         }
     }
 }

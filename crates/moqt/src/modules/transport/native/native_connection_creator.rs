@@ -1,4 +1,4 @@
-use crate::modules::moqt::domains::endpoint::CertificateVerification;
+use crate::modules::moqt::domains::endpoint::{CertificateVerification, ServerConfig};
 use crate::modules::transport::transport_connection::BoxedConnection;
 use std::{
     path::Path,
@@ -10,6 +10,7 @@ use std::{
 };
 
 use async_trait::async_trait;
+use futures::TryFutureExt;
 use quinn::rustls::{self};
 
 use crate::modules::transport::{
@@ -102,25 +103,15 @@ impl TransportConnectionCreator for NativeConnectionCreator {
         })
     }
 
-    fn server(
-        cert_path: &str,
-        key_path: &str,
-        port_num: u16,
-        keep_alive_sec: u64,
-        protocols: ApplicationProtocols,
-        max_concurrent_bidi_streams: u32,
-    ) -> anyhow::Result<Self> {
+    fn server(config: &ServerConfig, protocols: ApplicationProtocols) -> anyhow::Result<Self> {
+        let port_num = config.port;
         let alpn_protocols = [web_transport_quinn::ALPN.as_bytes().to_vec()]
             .into_iter()
             .chain(protocols.quic_alpn_list())
             .collect();
-        let certificate = ReloadingCertificate::load(Path::new(cert_path), Path::new(key_path))?;
-        let server_config = quic_server_config(
-            certificate.clone(),
-            keep_alive_sec,
-            alpn_protocols,
-            max_concurrent_bidi_streams,
-        )?;
+        let certificate =
+            ReloadingCertificate::load(Path::new(&config.cert_path), Path::new(&config.key_path))?;
+        let server_config = quic_server_config(certificate.clone(), alpn_protocols, config)?;
 
         let refusing = Arc::new(AtomicBool::new(false));
         // Port 0 lets UDP pick the number and TCP then takes the same one. The
@@ -259,17 +250,24 @@ async fn handshake_quic(
     timing: &mut ConnectTiming,
 ) -> anyhow::Result<BoxedConnection> {
     timing.enter(ConnectPhase::QuicHandshake);
-    let connection = incoming.await?;
-    let alpn = negotiated_alpn(&connection)
-        .ok_or_else(|| anyhow::anyhow!("No ALPN protocol negotiated"))?;
+    let mut connecting = incoming.accept()?;
+    // `None` after a HelloRetryRequest: quinn already reports the server name, but only the
+    // client's second ClientHello settles the ALPN.
+    let early_alpn = negotiated_alpn(connecting.handshake_data().await?);
+    if early_alpn.as_deref() == Some(web_transport_quinn::ALPN) {
+        let Ok((connection, handshake)) = connecting.into_0rtt() else {
+            unreachable!("quinn lets a server send before every handshake completes");
+        };
+        return accept_web_transport(connection, handshake, &protocols, timing).await;
+    }
 
+    let connection = connecting.await?;
+    let alpn = connection
+        .handshake_data()
+        .and_then(negotiated_alpn)
+        .ok_or_else(|| anyhow::anyhow!("No ALPN protocol negotiated"))?;
     if alpn == web_transport_quinn::ALPN {
-        timing.set_transport("WebTransport");
-        timing.enter(ConnectPhase::WebTransportAccept);
-        let request = web_transport_quinn::Request::accept(connection).await?;
-        timing.enter(ConnectPhase::WebTransportRespond);
-        let session = accept_session(request, &protocols).await?;
-        Ok(Box::new(WtConnection::new(session)))
+        accept_web_transport(connection, std::future::ready(()), &protocols, timing).await
     } else if protocols.quic_alpns.contains(&alpn.as_str()) {
         timing.set_transport("QUIC");
         Ok(Box::new(QUICConnection::new(connection)))
@@ -278,24 +276,60 @@ async fn handshake_quic(
     }
 }
 
+/// Sends the HTTP/3 SETTINGS without waiting for `handshake`. A browser sends its CONNECT only
+/// after it has read them, so waiting would cost it a round trip. Only SETTINGS may go out that
+/// early: the CONNECT is answered once `handshake` has ended.
+async fn accept_web_transport(
+    connection: quinn::Connection,
+    handshake: impl Future,
+    protocols: &ApplicationProtocols,
+    timing: &mut ConnectTiming,
+) -> anyhow::Result<BoxedConnection> {
+    timing.set_transport("WebTransport");
+    let established = async {
+        handshake.await;
+        match connection.close_reason() {
+            // An application close arrives only over a completed handshake (RFC 9000 10.2.3).
+            None | Some(quinn::ConnectionError::ApplicationClosed(_)) => {
+                timing.enter(ConnectPhase::WebTransportAccept);
+                Ok(())
+            }
+            Some(error) => Err(anyhow::Error::from(error)),
+        }
+    };
+    let request = web_transport_quinn::Request::accept(connection.clone()).err_into();
+    // `biased` reports a failed handshake as itself, not as the SETTINGS exchange it broke.
+    let ((), request) = tokio::try_join!(biased; established, request)?;
+    timing.enter(ConnectPhase::WebTransportRespond);
+    let session = accept_session(request, protocols).await?;
+    Ok(Box::new(WtConnection::new(session)))
+}
+
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::{net::Ipv4Addr, sync::Arc, time::Duration};
 
     use bytes::BytesMut;
+    use quinn::rustls::{
+        self,
+        client::{KeyShareSelection, KeyShareSelector},
+        crypto::SupportedKxGroup,
+    };
+    use tokio::{net::UdpSocket, sync::Notify};
 
     use super::NativeConnectionCreator;
-    use crate::CertificateVerification;
     use crate::modules::{
         moqt::version::{DEFAULT_VERSIONS, application_protocols},
         test_support::{
-            HANDSHAKE_TIMEOUT, WRITTEN, assert_both_sides_open_streams, connect_sessions,
-            connect_transports, native_client, self_signed_server_config, server_transport_creator,
+            HANDSHAKE_TIMEOUT, WRITTEN, assert_both_sides_open_streams, capture_telemetry,
+            connect_sessions, connect_transports, native_client, quic_peer,
+            self_signed_server_config, server_transport_creator, silent_quic_peer,
             spawn_native_server, within,
         },
         transport::{
             accept_error::AcceptError,
             application_protocol::{ApplicationProtocols, NegotiatedProtocol},
+            client_crypto::client_crypto,
             connect_target::ConnectTarget,
             connect_timing::ConnectTiming,
             qmux::in_memory::read_to_end,
@@ -303,6 +337,7 @@ mod tests {
             transport_connection_creator::TransportConnectionCreator,
         },
     };
+    use crate::{CertificateVerification, server::ServerConfig};
 
     #[tokio::test]
     async fn raw_quic_connections_report_the_alpn_they_negotiated() {
@@ -395,6 +430,201 @@ mod tests {
         let expected = NegotiatedProtocol::WebTransport { protocol: None };
         assert_eq!(client.negotiated_protocol(), expected);
         assert_eq!(server.negotiated_protocol(), expected);
+    }
+
+    /// Forwards one client to `server_port`, but holds back what the client sends once the
+    /// server's TLS messages have passed: the server lacks the client's Finished until `release`.
+    async fn path_holding_the_client_finished(server_port: u16, release: Arc<Notify>) -> u16 {
+        const TLS_FLIGHT_MIN_LEN: usize = 1000;
+        let client_side = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let server_side = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        server_side
+            .connect((Ipv4Addr::LOCALHOST, server_port))
+            .await
+            .unwrap();
+        let port = client_side.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let mut from_client = vec![0; 65536];
+            let mut from_server = vec![0; 65536];
+            let mut client = None;
+            let mut holding = false;
+            let mut held = Vec::new();
+            loop {
+                tokio::select! {
+                    received = client_side.recv_from(&mut from_client) => {
+                        let (len, address) = received.unwrap();
+                        client = Some(address);
+                        if holding {
+                            held.push(from_client[..len].to_vec());
+                        } else {
+                            server_side.send(&from_client[..len]).await.unwrap();
+                        }
+                    }
+                    received = server_side.recv(&mut from_server) => {
+                        let len = received.unwrap();
+                        holding |= len >= TLS_FLIGHT_MIN_LEN;
+                        client_side.send_to(&from_server[..len], client.unwrap()).await.unwrap();
+                    }
+                    () = release.notified() => break,
+                }
+            }
+            for datagram in held {
+                server_side.send(&datagram).await.unwrap();
+            }
+            while let Ok((len, _)) = client_side.recv_from(&mut from_client).await {
+                server_side.send(&from_client[..len]).await.unwrap();
+            }
+        });
+        port
+    }
+
+    async fn assert_settings_arrive(connection: &quinn::Connection) {
+        let mut control = within(connection.accept_uni()).await.unwrap();
+        let mut stream_and_frame_type = [0xff; 2];
+        within(control.read_exact(&mut stream_and_frame_type))
+            .await
+            .unwrap();
+        // An HTTP/3 control stream (0x00) that starts with SETTINGS (0x04)
+        assert_eq!(stream_and_frame_type, [0x00, 0x04]);
+    }
+
+    #[tokio::test]
+    async fn web_transport_settings_arrive_before_the_server_has_the_client_finished() {
+        // Arrange
+        let server: NativeConnectionCreator = server_transport_creator("native-wt-early-settings");
+        let release = Arc::new(Notify::new());
+        let port = path_holding_the_client_finished(server.local_port().unwrap(), release).await;
+        tokio::spawn(async move { server.accept_new_transport().await.unwrap().await });
+
+        // Act
+        let client = within(silent_quic_peer(port, web_transport_quinn::ALPN)).await;
+
+        // Assert
+        assert_settings_arrive(&client).await;
+    }
+
+    #[tokio::test]
+    async fn a_client_leaving_after_its_handshake_is_logged_as_leaving_before_its_connect() {
+        // Arrange
+        let (telemetry, _guard) = capture_telemetry();
+        let server: NativeConnectionCreator = server_transport_creator("native-wt-leaves");
+        let release = Arc::new(Notify::new());
+        let port =
+            path_holding_the_client_finished(server.local_port().unwrap(), release.clone()).await;
+
+        // Act: the client's Finished and its close reach the server together
+        let (accepted, ()) = within(async {
+            tokio::join!(
+                async { server.accept_new_transport().await.unwrap().await },
+                async {
+                    let client = silent_quic_peer(port, web_transport_quinn::ALPN).await;
+                    client.close(7u32.into(), b"left");
+                    release.notify_one();
+                }
+            )
+        })
+        .await;
+
+        // Assert
+        assert!(accepted.is_err());
+        let accepts = telemetry.events("transport accept finished");
+        assert_eq!(
+            accepts[0].field("pending_phase"),
+            Some("web_transport_accept")
+        );
+        assert!(accepts[0].field("quic_handshake_ms").is_some());
+    }
+
+    #[tokio::test]
+    async fn a_web_transport_handshake_the_client_refuses_fails_the_accept() {
+        // Arrange
+        let server: NativeConnectionCreator = server_transport_creator("native-wt-refused");
+        let untrusted = self_signed_server_config("native-wt-refused-other").cert_path;
+        let crypto = client_crypto(&CertificateVerification::TrustedCertificates(
+            untrusted.into(),
+        ))
+        .unwrap();
+        let port = server.local_port().unwrap();
+
+        // Act
+        let (connected, accepted) = within(async {
+            tokio::join!(quic_peer(crypto, port, web_transport_quinn::ALPN), async {
+                server.accept_new_transport().await.unwrap().await
+            })
+        })
+        .await;
+
+        // Assert
+        connected.unwrap_err();
+        let error = accepted.err().unwrap();
+        assert!(
+            matches!(
+                error.downcast_ref(),
+                Some(quinn::ConnectionError::ConnectionClosed(_))
+            ),
+            "{error:#}"
+        );
+    }
+
+    /// Offers no key share at first, so the server answers with a HelloRetryRequest.
+    #[derive(Debug)]
+    struct NoKeyShare;
+
+    impl KeyShareSelector for NoKeyShare {
+        fn select_key_shares(
+            &self,
+            _hint: Option<usize>,
+            _supported: &[&'static dyn SupportedKxGroup],
+        ) -> KeyShareSelection {
+            KeyShareSelection::new()
+        }
+    }
+
+    fn retried_crypto() -> rustls::ClientConfig {
+        let mut crypto = client_crypto(&CertificateVerification::Disabled).unwrap();
+        crypto.kx_selector = &NoKeyShare;
+        crypto
+    }
+
+    #[tokio::test]
+    async fn a_web_transport_client_connects_after_a_hello_retry_request() {
+        // Arrange
+        let server: NativeConnectionCreator = server_transport_creator("native-wt-retry");
+        let port = server.local_port().unwrap();
+        tokio::spawn(async move { server.accept_new_transport().await.unwrap().await });
+
+        // Act
+        let client = within(quic_peer(retried_crypto(), port, web_transport_quinn::ALPN))
+            .await
+            .unwrap();
+
+        // Assert
+        assert_settings_arrive(&client).await;
+    }
+
+    #[tokio::test]
+    async fn a_raw_quic_client_connects_after_a_hello_retry_request() {
+        // Arrange
+        let server: NativeConnectionCreator = server_transport_creator("native-quic-retry");
+        let port = server.local_port().unwrap();
+        let alpn = server.protocols.quic_alpns[0];
+
+        // Act
+        let (client, accepted) = within(async {
+            tokio::join!(quic_peer(retried_crypto(), port, alpn), async {
+                server.accept_new_transport().await.unwrap().await
+            })
+        })
+        .await;
+
+        // Assert
+        client.unwrap();
+        assert_eq!(
+            accepted.unwrap().negotiated_protocol(),
+            NegotiatedProtocol::Quic {
+                alpn: alpn.to_string()
+            }
+        );
     }
 
     #[tokio::test]
@@ -515,12 +745,8 @@ mod tests {
             std::fs::copy(&served.cert_path, &old_cert_path).unwrap();
             let next = self_signed_server_config("native-cert-next");
             let server = NativeConnectionCreator::server(
-                &served.cert_path,
-                &served.key_path,
-                0,
-                served.keep_alive_interval_sec,
+                &served,
                 application_protocols(DEFAULT_VERSIONS).unwrap(),
-                served.max_concurrent_bidi_streams,
             )
             .unwrap();
             let (client_side, server_side) =
@@ -569,12 +795,8 @@ mod tests {
         // Arrange
         let config = self_signed_server_config("native-ws-rebind");
         let server = NativeConnectionCreator::server(
-            &config.cert_path,
-            &config.key_path,
-            0,
-            config.keep_alive_interval_sec,
+            &config,
             application_protocols(DEFAULT_VERSIONS).unwrap(),
-            config.max_concurrent_bidi_streams,
         )
         .unwrap();
         let port = server.local_port().unwrap();
@@ -583,12 +805,8 @@ mod tests {
         drop(server);
         tokio::task::yield_now().await;
         let rebound = NativeConnectionCreator::server(
-            &config.cert_path,
-            &config.key_path,
-            port,
-            config.keep_alive_interval_sec,
+            &ServerConfig { port, ..config },
             application_protocols(DEFAULT_VERSIONS).unwrap(),
-            config.max_concurrent_bidi_streams,
         );
 
         // Assert

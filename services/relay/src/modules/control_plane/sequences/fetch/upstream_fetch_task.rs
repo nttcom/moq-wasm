@@ -1,7 +1,7 @@
 use tokio::task::JoinHandle;
 use tracing::Instrument;
 
-use super::{CachedFetch, Fetch, FetchTarget, NoUpstreamFetch};
+use super::{CacheTarget, CachedFetch, Fetch, FetchTarget, NoUpstreamFetch, refuse_unfilled};
 use crate::modules::{
     control_plane::{
         relay_context::RelayContext,
@@ -24,6 +24,21 @@ pub(super) struct UpstreamFetchStart {
     pub(super) ctx: RelayContext,
     pub(super) fill_budget: FillBudget,
     pub(super) running_fetch: RunningFetch,
+}
+
+impl UpstreamFetchStart {
+    /// Answers the FETCH from the cache instead of from an upstream FETCH.
+    async fn serve_cached(self, source: CacheTarget) {
+        let cached = CachedFetch {
+            session_id: self.session_id,
+            track_key: self.target.track_key,
+            start_location: self.target.start_location,
+            source,
+            fill_budget: self.fill_budget,
+            running_fetch: self.running_fetch,
+        };
+        cached.serve(&self.ctx, self.handler.as_ref()).await;
+    }
 }
 
 pub(super) struct UpstreamFetchTask {
@@ -88,17 +103,7 @@ impl UpstreamFetchTask {
                 }
                 Err(NoUpstreamFetch::Refused(refusals)) => {
                     match Fetch::serve_unfetched(&start.target, &refusals, &start.ctx) {
-                        Some(source) => {
-                            let cached = CachedFetch {
-                                session_id: start.session_id,
-                                track_key: start.target.track_key,
-                                start_location: start.target.start_location,
-                                source,
-                                fill_budget: start.fill_budget,
-                                running_fetch: start.running_fetch,
-                            };
-                            cached.serve(&start.ctx, start.handler.as_ref()).await;
-                        }
+                        Some(source) => start.serve_cached(source).await,
                         None => {
                             let (code, reason) = refusals.error();
                             let _ = start.handler.error(code, reason).await;
@@ -107,6 +112,21 @@ impl UpstreamFetchTask {
                     return;
                 }
             },
+            // Dropping the request above withdraws the upstream FETCH, also
+            // one whose FETCH_OK arrives later.
+            _ = start
+                .fill_budget
+                .upstream_wait_expired(start.handler.marks_unknown_ranges()) => {
+                tracing::debug!(
+                    request_id = start.handler.request_id(),
+                    "fill timeout ran out awaiting the upstream FETCH_OK"
+                );
+                match Fetch::serve_unanswered(&start.target, &start.ctx.cache_store) {
+                    Some(source) => start.serve_cached(source).await,
+                    None => refuse_unfilled(start.handler.as_ref()).await,
+                }
+                return;
+            }
         };
 
         record_upstream_relay(
@@ -182,11 +202,12 @@ mod tests {
             directory::InMemoryLocalPubSubDirectory,
             domain::{session_peer::SessionPeer, track_key::TrackKey},
             namespace_registry::NamespaceRegistry,
-            session::{running_fetches::RunningFetches, session_repository::SessionRepository},
+            session::running_fetches::RunningFetches,
             test_support::{
                 mock_session::{
-                    FetchAnswer, MockFetchHandler, mock_session_answering_fetch,
-                    recorded_session_answering_fetch, session_repository_with_sessions,
+                    FetchAnswer, MockFetchHandler, RecordedControlMessages,
+                    mock_session_answering_fetch, recorded_session_answering_fetch,
+                    session_repository_with_sessions,
                     session_repository_with_sessions_and_mailboxes,
                 },
                 relay_harness::fixtures::location,
@@ -194,14 +215,35 @@ mod tests {
         },
     };
 
-    async fn forward_fetch(
-        namespaces: Arc<NamespaceRegistry>,
-        repository: Arc<tokio::sync::Mutex<SessionRepository>>,
+    const PUBLISHER: SessionId = 5;
+
+    /// A relay whose only publisher of the namespace, `PUBLISHER`, answers an
+    /// upstream FETCH with `answer`.
+    async fn one_publisher(answer: FetchAnswer) -> (RelayContext, RecordedControlMessages) {
+        let namespaces = Arc::new(NamespaceRegistry::default());
+        namespaces
+            .state()
+            .publish(PUBLISHER, SessionPeer::Client, 0, &ns("ns"));
+        let (publisher, upstream) = recorded_session_answering_fetch(answer);
+        let repository = session_repository_with_sessions(
+            vec![(PUBLISHER, publisher)],
+            VerifiedToken::full_access(),
+        )
+        .await;
+        let ctx = RelayContext {
+            namespaces,
+            cache_store: Arc::new(TrackCacheStore::new()),
+            ..RelayContext::for_test(repository)
+        };
+        (ctx, upstream)
+    }
+
+    fn upstream_fetch_start(
+        ctx: RelayContext,
         handler: MockFetchHandler,
-        cache_store: Arc<TrackCacheStore>,
-        directory: Arc<InMemoryLocalPubSubDirectory>,
-    ) {
-        let task = UpstreamFetchTask::run(UpstreamFetchStart {
+        running_fetch: RunningFetch,
+    ) -> UpstreamFetchStart {
+        UpstreamFetchStart {
             session_id: 2,
             handler: Box::new(handler),
             target: FetchTarget {
@@ -210,15 +252,18 @@ mod tests {
                 end_location: location(1, 0),
                 context: Default::default(),
             },
-            ctx: RelayContext {
-                namespaces,
-                cache_store,
-                directory,
-                ..RelayContext::for_test(repository)
-            },
+            ctx,
             fill_budget: FillBudget::new(None, DEFAULT_FETCH_FILL_TIMEOUT),
-            running_fetch: Arc::new(RunningFetches::default()).register(0),
-        });
+            running_fetch,
+        }
+    }
+
+    async fn forward_fetch(ctx: RelayContext, handler: MockFetchHandler) {
+        let task = UpstreamFetchTask::run(upstream_fetch_start(
+            ctx,
+            handler,
+            Arc::new(RunningFetches::default()).register(0),
+        ));
         tokio::time::timeout(Duration::from_secs(1), task._join_handle)
             .await
             .unwrap()
@@ -261,15 +306,15 @@ mod tests {
         let held_subscribe =
             directory.register_rendezvous_waiter(9, 0, track_key.clone(), SessionPeer::Client);
 
-        // Act
-        forward_fetch(
+        let ctx = RelayContext {
             namespaces,
-            repository,
-            handler,
-            cache_store.clone(),
-            directory.clone(),
-        )
-        .await;
+            cache_store: cache_store.clone(),
+            directory: directory.clone(),
+            ..RelayContext::for_test(repository)
+        };
+
+        // Act
+        forward_fetch(ctx, handler).await;
 
         // Assert: draft-18 §2.4.2, §12.7; a held SUBSCRIBE of the track wakes,
         // and the publisher's worker ends the upstream subscriptions
@@ -296,41 +341,17 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_cancel_while_awaiting_the_upstream_fetch_ok_stops_without_an_answer() {
         // Arrange: the publisher never answers the upstream FETCH
-        const PUBLISHER: SessionId = 5;
-        let namespaces = Arc::new(NamespaceRegistry::default());
-        namespaces
-            .state()
-            .publish(PUBLISHER, SessionPeer::Client, 0, &ns("ns"));
-        let (publisher, upstream) = recorded_session_answering_fetch(FetchAnswer::Never);
-        let repository = session_repository_with_sessions(
-            vec![(PUBLISHER, publisher)],
-            VerifiedToken::full_access(),
-        )
-        .await;
+        let (ctx, upstream) = one_publisher(FetchAnswer::Never).await;
         let handler = MockFetchHandler::default();
         let oks = handler.oks.clone();
         let errors = handler.errors.clone();
         let running_fetches = Arc::new(RunningFetches::default());
-        let task = UpstreamFetchTask::run(UpstreamFetchStart {
-            session_id: 2,
-            handler: Box::new(handler),
-            target: FetchTarget {
-                track_key: TrackKey::new(ns("ns"), "track"),
-                start_location: location(0, 0),
-                end_location: location(1, 0),
-                context: Default::default(),
-            },
-            ctx: RelayContext {
-                namespaces,
-                cache_store: Arc::new(TrackCacheStore::new()),
-                ..RelayContext::for_test(repository)
-            },
-            fill_budget: FillBudget::new(None, DEFAULT_FETCH_FILL_TIMEOUT),
-            running_fetch: running_fetches.register(0),
-        });
-        while upstream.fetch_fill_timeouts().is_empty() {
-            tokio::task::yield_now().await;
-        }
+        let task = UpstreamFetchTask::run(upstream_fetch_start(
+            ctx,
+            handler,
+            running_fetches.register(0),
+        ));
+        upstream.wait_for_upstream_fetch().await;
 
         // Act
         assert!(running_fetches.cancel(0));
@@ -352,42 +373,18 @@ mod tests {
     async fn a_cancel_right_after_the_upstream_fetch_ok_cancels_the_upstream_fetch() {
         // Arrange: the publisher's FETCH_OK arrives while another task holds
         // the session repository
-        const PUBLISHER: SessionId = 5;
-        let namespaces = Arc::new(NamespaceRegistry::default());
-        namespaces
-            .state()
-            .publish(PUBLISHER, SessionPeer::Client, 0, &ns("ns"));
         let fetch_ok = Arc::new(tokio::sync::Notify::new());
-        let (publisher, upstream) =
-            recorded_session_answering_fetch(FetchAnswer::FetchOkAfter(fetch_ok.clone()));
-        let repository = session_repository_with_sessions(
-            vec![(PUBLISHER, publisher)],
-            VerifiedToken::full_access(),
-        )
-        .await;
+        let (ctx, upstream) = one_publisher(FetchAnswer::FetchOkAfter(fetch_ok.clone())).await;
+        let repository = ctx.forwarder.repository.clone();
         let handler = MockFetchHandler::default();
         let oks = handler.oks.clone();
         let running_fetches = Arc::new(RunningFetches::default());
-        let task = UpstreamFetchTask::run(UpstreamFetchStart {
-            session_id: 2,
-            handler: Box::new(handler),
-            target: FetchTarget {
-                track_key: TrackKey::new(ns("ns"), "track"),
-                start_location: location(0, 0),
-                end_location: location(1, 0),
-                context: Default::default(),
-            },
-            ctx: RelayContext {
-                namespaces,
-                cache_store: Arc::new(TrackCacheStore::new()),
-                ..RelayContext::for_test(repository.clone())
-            },
-            fill_budget: FillBudget::new(None, DEFAULT_FETCH_FILL_TIMEOUT),
-            running_fetch: running_fetches.register(0),
-        });
-        while upstream.fetch_fill_timeouts().is_empty() {
-            tokio::task::yield_now().await;
-        }
+        let task = UpstreamFetchTask::run(upstream_fetch_start(
+            ctx,
+            handler,
+            running_fetches.register(0),
+        ));
+        upstream.wait_for_upstream_fetch().await;
 
         // Act
         let other_task = repository.lock().await;
@@ -416,31 +413,14 @@ mod tests {
     #[tokio::test]
     async fn an_upstream_fetch_is_cancelled_when_its_fetch_ok_cannot_be_sent_downstream() {
         // Arrange: the fetcher's draft cannot carry the track's properties
-        const PUBLISHER: SessionId = 5;
-        let namespaces = Arc::new(NamespaceRegistry::default());
-        namespaces
-            .state()
-            .publish(PUBLISHER, SessionPeer::Client, 0, &ns("ns"));
-        let (publisher, upstream) = recorded_session_answering_fetch(FetchAnswer::FetchOk);
-        let repository = session_repository_with_sessions(
-            vec![(PUBLISHER, publisher)],
-            VerifiedToken::full_access(),
-        )
-        .await;
+        let (ctx, upstream) = one_publisher(FetchAnswer::FetchOk).await;
         let handler = MockFetchHandler {
             understands_track_properties: false,
             ..MockFetchHandler::default()
         };
 
         // Act
-        forward_fetch(
-            namespaces,
-            repository,
-            handler,
-            Arc::new(TrackCacheStore::new()),
-            Arc::new(InMemoryLocalPubSubDirectory::new()),
-        )
-        .await;
+        forward_fetch(ctx, handler).await;
 
         // Assert: draft-14 §9.19; the publisher stops sending a response nobody reads
         assert_eq!(

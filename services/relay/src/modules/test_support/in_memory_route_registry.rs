@@ -114,6 +114,10 @@ impl InMemoryRouteRegistry {
 
 #[async_trait]
 impl RelayRouteRegistry for InMemoryRouteRegistry {
+    async fn withdraw_as_migration_target(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
+
     async fn mark_draining(&self) -> anyhow::Result<()> {
         Ok(())
     }
@@ -207,7 +211,7 @@ impl RelayRouteRegistry for InMemoryRouteRegistry {
     async fn find_namespace_publishers_by_prefix(
         &self,
         _track_namespace_prefix: &TrackNamespace,
-    ) -> anyhow::Result<Vec<TrackNamespace>> {
+    ) -> anyhow::Result<Vec<(TrackNamespace, Vec<RelayInfo>)>> {
         Ok(Vec::new())
     }
 

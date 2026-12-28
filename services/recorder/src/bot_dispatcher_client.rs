@@ -101,7 +101,7 @@ impl BotDispatcherClient {
         *self.output.lock().unwrap() = None;
     }
 
-    pub(crate) async fn heartbeat(&self, state: BotState, error: Option<&str>) -> Result<bool> {
+    async fn heartbeat(&self, state: BotState, error: Option<&str>) -> Result<bool> {
         let recording_id = self.output.lock().unwrap().clone();
         let mut body = json!({ "state": state.as_str(), "error": error });
         if let Some(recording_id) = recording_id {
@@ -115,6 +115,23 @@ impl BotDispatcherClient {
             bail!("bot-dispatcher answered {status}: {}", body["error"]);
         }
         Ok(body["stop"].as_bool().unwrap_or(false))
+    }
+
+    /// `heartbeat` that logs a failure instead of returning it: whether
+    /// bot-dispatcher asked the bot to stop, `false` when the report failed.
+    pub(crate) async fn report(&self, state: BotState, error: Option<&str>) -> bool {
+        match self.heartbeat(state, error).await {
+            Ok(stop) => stop,
+            Err(report_error) => {
+                tracing::warn!(
+                    error = format!("{report_error:#}"),
+                    bot_state = ?state,
+                    bot_id = %self.id,
+                    "cannot report to bot-dispatcher"
+                );
+                false
+            }
+        }
     }
 
     async fn post(&self, call: &str, body: Option<Value>) -> Result<(StatusCode, Value)> {

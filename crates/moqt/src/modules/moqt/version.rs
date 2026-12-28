@@ -52,8 +52,7 @@ use crate::{
                 constants::TerminationErrorCode,
                 control_messages::messages::{
                     fetch::Fetch, fetch_cancel::FetchCancel, fetch_ok::FetchOk, go_away::GoAway,
-                    max_request_id::MaxRequestId, namespace_ok::NamespaceOk,
-                    parameters::authorization_token::AuthorizationToken,
+                    namespace_ok::NamespaceOk, parameters::authorization_token::AuthorizationToken,
                     parameters::trace_context::TraceContext, publish::Publish,
                     publish_namespace::PublishNamespace,
                     publish_namespace_done::PublishNamespaceDone, publish_ok::PublishOk,
@@ -766,7 +765,6 @@ pub(crate) enum Notification {
         reason: String,
     },
     GoAway(GoAway),
-    MaxRequestId(MaxRequestId),
     RequestsBlocked(RequestsBlocked),
 }
 
@@ -784,6 +782,13 @@ pub(crate) enum ControlChannel {
 }
 
 impl ControlChannel {
+    pub(crate) fn carry_control_messages_of(&self, connection: std::sync::Weak<Connection>) {
+        match self {
+            Self::Draft14(channel) => channel.carry_control_messages_of(connection),
+            Self::Draft18(channel) => channel.carry_control_messages_of(connection),
+        }
+    }
+
     pub(crate) fn version(&self) -> Version {
         match self {
             Self::Draft14(_) => Version::Draft14,
@@ -837,10 +842,19 @@ impl ControlChannel {
         request_id: RequestId,
     ) {
         match self {
-            Self::Draft14(_) => {}
+            Self::Draft14(channel) => channel.end_peer_fetch(request_id).await,
             Self::Draft18(_) => {
                 draft18::ControlChannel::fetch_response_stopped(connection, request_id).await;
             }
+        }
+    }
+
+    /// The response of the FETCH could not be sent. A draft-18 request ends
+    /// with its stream; a draft-14 one is ended here.
+    pub(crate) async fn fetch_response_failed(&self, request_id: RequestId) {
+        match self {
+            Self::Draft14(channel) => channel.end_peer_fetch(request_id).await,
+            Self::Draft18(_) => {}
         }
     }
 
@@ -849,7 +863,10 @@ impl ControlChannel {
         request_id: RequestId,
     ) -> Result<(), TransportSendError> {
         match self {
-            Self::Draft14(_) => Ok(()),
+            Self::Draft14(channel) => {
+                channel.end_peer_fetch(request_id).await;
+                Ok(())
+            }
             Self::Draft18(channel) => channel.fetch_response_ended(request_id).await,
         }
     }
@@ -1196,10 +1213,11 @@ impl ServerHandshake {
     pub(crate) async fn accept(
         self,
         transport_connection: &BoxedConnection,
+        max_open_peer_requests: u64,
     ) -> anyhow::Result<(ControlChannel, ControlReceiver)> {
         match self {
             Self::Draft14(handshake) => {
-                let (channel, receiver) = handshake.accept().await?;
+                let (channel, receiver) = handshake.accept(max_open_peer_requests).await?;
                 Ok((
                     ControlChannel::Draft14(Box::new(channel)),
                     ControlReceiver::Draft14(receiver),

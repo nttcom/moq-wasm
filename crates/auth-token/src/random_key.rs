@@ -1,4 +1,4 @@
-//! Keys a service gives to one holder and keeps only the digest of.
+//! Random hex keys and IDs, and the digests a service stores in place of keys.
 
 use anyhow::{Result, anyhow};
 use aws_lc_rs::{

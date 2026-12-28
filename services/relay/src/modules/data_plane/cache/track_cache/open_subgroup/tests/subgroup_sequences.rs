@@ -431,7 +431,7 @@ impl<'a> Harness<'a> {
             .unwrap_or_else(|| unreachable!("a live group has a frontier"));
         let group_aborted =
             (0..SUBGROUPS).any(|subgroup_id| self.subgroups[&(group_id, subgroup_id)].aborted);
-        if !group_aborted {
+        if !group_aborted && frontier > ObjectCursor::At(0) {
             self.known.extend(
                 positions()
                     .filter(|position| ObjectCursor::At(*position) >= frontier)

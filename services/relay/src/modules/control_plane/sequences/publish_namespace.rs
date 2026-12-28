@@ -161,7 +161,7 @@ impl PublishNamespace {
             .announcements_of(track_namespace, publisher_peer);
         for announcement in announcements {
             ctx.namespaces
-                .deliver(&ctx.forwarder.repository, announcement)
+                .enqueue(&ctx.forwarder.repository, announcement)
                 .await;
         }
     }

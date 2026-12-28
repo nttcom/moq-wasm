@@ -28,7 +28,7 @@
 // The request is written and `outgoing[id]` inserted before the first
 // action. Actions:
 // - `peerRespond`: the publisher answers SUBSCRIBE_OK, REQUEST_ERROR, a
-//   FIN or reset without a response, or bytes that do not decode.
+//   GOAWAY, FIN or reset without a response, or bytes that do not decode.
 // - `peerObject`: an object on the SUBSCRIBE_OK's Track Alias reaches
 //   `ObjectSinks` (a Buffer when no receiver is registered).
 // - `taskFirst`: `OutgoingRequestTask::read` up to its first message. Its
@@ -43,8 +43,9 @@
 //   A reset removes the entry and FINs the stream (`end_unanswered`); with
 //   FIX_FIRST_MESSAGE it then answers the caller with a REQUEST_ERROR
 //   (§3.3.2: the peer cancelled the request), otherwise drops the response
-//   sender. A FIN or decode error does the same as a reset without the fix;
-//   with it, `close_on_violation` closes the session (§5.1).
+//   sender. A GOAWAY removes the entry, resets the stream and answers the
+//   caller with a REQUEST_ERROR (§10.4). A FIN or decode error does the same
+//   as a reset without the fix; with it, `close_on_violation` closes the session (§5.1).
 // - `callerReceive`: `PendingResponse::response` takes the oneshot
 //   (`RequestCancel::deliver`): a success response moves `CallerState` to
 //   `Delivered`; an error response resets the stream from
@@ -117,7 +118,8 @@ module draft18_outgoing_request {
   // ---- Part B ----
 
   // What the publisher sent first on the SUBSCRIBE's stream.
-  type Peer = PIdle | POk | PError | PFinNoResponse | PResetNoResponse | PGarbage
+  type Peer =
+    PIdle | POk | PError | PGoAway | PFinNoResponse | PResetNoResponse | PGarbage
 
   // What `OutgoingRequestTask::read` did with the first message.
   type First =
@@ -126,6 +128,7 @@ module draft18_outgoing_request {
     | ReadError
     | ReadFin
     | ReadReset
+    | ReadGoAway
     | ReadGarbage
     | StoppedFirst  // `reader_stop` won the select; nothing was read
 
@@ -235,7 +238,8 @@ module draft18_outgoing_request {
 
   action peerRespond: bool = all {
     s.peer == PIdle,
-    nondet p = oneOf(Set(POk, PError, PFinNoResponse, PResetNoResponse, PGarbage))
+    nondet p = oneOf(
+      Set(POk, PError, PGoAway, PFinNoResponse, PResetNoResponse, PGarbage))
     s' = { ...s, peer: p },
   }
 
@@ -272,6 +276,9 @@ module draft18_outgoing_request {
         else s' = { ...s, first: ReadOk, sink: unclaimedCancelled(s.sink) }
     else if (s.peer == PError)
         s' = { ...s, first: ReadError, slot: if (callerAlive) SlotError else s.slot }
+    else if (s.peer == PGoAway)
+        s' = { ...removed(s, "first", HReset), first: ReadGoAway,
+               slot: if (callerAlive) SlotError else s.slot }
     else if (s.peer == PResetNoResponse)
         if (FIX_FIRST_MESSAGE)
           // The peer cancelled the request (§3.3.2): a rejection.

@@ -602,18 +602,14 @@ module track {
     },
   }
 
-  // `Subscribe::resume` after the creation wait: register on the track, or
-  // look it up again before releasing the old reservation, so a track kept
-  // for an in-flight upstream SUBSCRIBE is not removed.
+  // `Subscribe::resume` after the creation wait: always look the track up
+  // again before releasing the old reservation, so a track kept for an
+  // in-flight upstream SUBSCRIBE is not removed.
   action resume(x: str): bool = all {
     val sub = st.subs.get(x)
     all {
       sub.phase == WaitEnded,
-      st' =
-        if (isLive(st.track, sub.gen) and st.track.producers != Set()
-            and (not(isRelay(x)) or hasClientProducer(st.track)))
-          { ...st, subs: st.subs.set(x, { ...sub, phase: Registering }) }
-        else releaseReservation(lookup(st, x, sub.attempts), sub.gen, x),
+      st' = releaseReservation(lookup(st, x, sub.attempts), sub.gen, x),
     },
   }
 

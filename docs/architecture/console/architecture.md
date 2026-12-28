@@ -45,7 +45,7 @@ Before projects, each app was owned by one IAP `sub` (`App.sub`). `GET /api/proj
 | `projects.rs` | `Projects`, `Project`, `Member`, `Role`, `Email` | The projects document and its rules (`Projects::new`), `Project::role_of`, and the `app_registry::Document` impl (a missing document reads as `[]`). |
 | `projects/changes.rs` | `Denied` | Pure changes to the projects' rows (create, rename, delete, add member, change role, remove member, find-or-create the legacy project), each authorizing the caller through `role_of` inside `DocumentStore::update` and returning `Denied` instead of changing anything. |
 | `migration.rs` | — | Moves a caller's apps from before projects into their personal project (see above). |
-| `server.rs` | `ConsoleServer` | HTTP/1 server via `http_server::HttpServer`; enforces CSRF checks on writes, identifies caller, and routes API requests. Per-app routes live here. |
+| `server.rs` | `run` | HTTP/1 server via `http_server::HttpServer`; enforces CSRF checks on writes, identifies caller, and routes API requests. Per-app routes live here. |
 | `server/project_routes.rs` | — | Project, project app, and member routes; maps `Denied` to HTTP errors. |
 | `input.rs` | — | Validates request bodies (rejects unknown fields). |
 | `apps.rs` | — | Runs project-scoped app CRUD via `RegistryStore::update` (create, rename, token issue, secret rotate, delete, stream key create and delete); returns `None` for apps outside the caller's projects. |
@@ -63,7 +63,7 @@ Before projects, each app was owned by one IAP `sub` (`App.sub`). `GET /api/proj
 - **Namespace paths**: `""` or `/`-separated non-empty elements, max 255 chars. A stream key `namespace` must not be `""`.
 - **Stream key name**: optional; when present, the app name rules.
 - **Tokens**: 1 s to 24 h TTL; must specify `publish`, `subscribe`, or both.
-- **App creation** (`apps.rs`): UUIDv4 `appId`, 32 random bytes (base64) `secret`, `projectId` set and no `sub`, max **20 apps per project** (VTS reads the whole registry on each verify).
+- **App creation** (`apps.rs`): UUIDv4 `appId`, 32 random bytes (base64) `secret`, `projectId` set and no `sub`, max **20 apps per project** (VTS reads the whole registry every 5 s).
 - **Projects** (`projects/changes.rs`): UUIDv4 `projectId`; an email belongs to at most **10 projects** (counted when it creates a project or is added to one; the move of apps from before projects ignores it); a project has at most **50 members**.
 - **Stream key creation** (`apps.rs`): `sk_` + 16 random bytes (hex) `keyId`, 24 random bytes (base64url, no padding, 32 chars) `secret`, max **20 stream keys per app** (same reason). Registry apps only; temporary apps live outside the registry and get none.
 

@@ -1,5 +1,6 @@
 use anyhow::Result;
-use auth_token::{key_digest, key_matches, random_hex};
+use auth_token::{key_digest, key_matches, limited_app, random_hex};
+use futures_util::{StreamExt, TryStreamExt, stream};
 use google_cloud::IdTokenVerifier;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -7,7 +8,7 @@ use serde_json::{Map, Value};
 use crate::{
     bot_types::{BotType, BotTypes},
     signer::BotTokenSigner,
-    store::{BotAuth, BotRecord, BotState, BotStore, StartOutcome},
+    store::{BotAuth, BotRecord, BotState, BotStore, RoomHolder, StartOutcome},
 };
 
 const HEARTBEAT_TIMEOUT_MS: u64 = 90_000;
@@ -16,6 +17,8 @@ const HEARTBEAT_TIMEOUT_MS: u64 = 90_000;
 const STARTUP_TIMEOUT_MS: u64 = 300_000;
 const BOT_KEY_ENV: &str = "BOT_DISPATCHER_BOT_KEY";
 const BOT_BINDING_KEY_ENV: &str = "BOT_DISPATCHER_BOT_BINDING_KEY";
+/// Bot records read from the store at the same time for one listing.
+const RECORDS_READ_AT_ONCE: usize = 16;
 
 #[derive(Debug)]
 pub(crate) enum StartError {
@@ -134,19 +137,11 @@ impl Bots {
                 return Err(StartError::Conflict);
             }
         }
-        if self
-            .running(bot_type, now_ms)
-            .await
-            .map_err(StartError::Internal)?
-            >= kind.max_running
-        {
-            return Err(StartError::Full);
-        }
         let id = random_hex::<16>().map_err(StartError::Internal)?;
         let key = random_hex::<16>().map_err(StartError::Internal)?;
         let (auth, key_env) = launched_with(kind, &key);
         let record = BotRecord {
-            id: id.clone(),
+            id,
             bot_type: bot_type.to_string(),
             app_id: app_id.to_string(),
             namespace_prefix: namespace_prefix.to_string(),
@@ -157,31 +152,7 @@ impl Bots {
             auth,
             output: None,
         };
-        // Before the room is taken: a start that finds this bot as the holder
-        // must also find its record, or it would take the room as free.
-        self.store
-            .write(&record)
-            .await
-            .map_err(StartError::Internal)?;
-        match self
-            .store
-            .take_room(bot_type, namespace_prefix, &id, holder)
-            .await
-        {
-            Ok(true) => {}
-            Ok(false) => {
-                self.remove_unstarted_record(&id).await;
-                return Err(StartError::Conflict);
-            }
-            Err(error) => {
-                self.remove_unstarted_record(&id).await;
-                return Err(StartError::Internal(error));
-            }
-        }
-        self.store
-            .add_active(&record)
-            .await
-            .map_err(StartError::Internal)?;
+        self.reserve(kind, &record, holder, now_ms).await?;
         let args = self.bot_args(kind, &record, request);
         let env = vec![(key_env.to_string(), key)];
         if let Err(error) = kind.launcher.launch(&record.id, args, env).await {
@@ -201,6 +172,58 @@ impl Bots {
             return Err(StartError::Internal(error));
         }
         self.view(&record, now_ms)
+            .await
+            .map_err(StartError::Internal)
+    }
+
+    /// Writes `record`, gives it the room and counts it as running, unless its
+    /// type or its app is at the limit.
+    async fn reserve(
+        &self,
+        kind: &BotType,
+        record: &BotRecord,
+        holder: Option<RoomHolder>,
+        now_ms: u64,
+    ) -> Result<(), StartError> {
+        let _counting = kind.counting.lock().await;
+        let running = self
+            .active_records(&record.bot_type, None, now_ms)
+            .await
+            .map_err(StartError::Internal)?;
+        let of_app = running
+            .iter()
+            .filter(|other| limited_app(&other.app_id) == limited_app(&record.app_id));
+        if running.len() >= kind.max_running || of_app.count() >= kind.max_running_per_app {
+            return Err(StartError::Full);
+        }
+        // Before the room is taken: a start that finds this bot as the holder
+        // must also find its record, or it would take the room as free.
+        self.store
+            .write(record)
+            .await
+            .map_err(StartError::Internal)?;
+        match self
+            .store
+            .take_room(
+                &record.bot_type,
+                &record.namespace_prefix,
+                &record.id,
+                holder,
+            )
+            .await
+        {
+            Ok(true) => {}
+            Ok(false) => {
+                self.remove_unstarted_record(&record.id).await;
+                return Err(StartError::Conflict);
+            }
+            Err(error) => {
+                self.remove_unstarted_record(&record.id).await;
+                return Err(StartError::Internal(error));
+            }
+        }
+        self.store
+            .add_active(record)
             .await
             .map_err(StartError::Internal)
     }
@@ -453,19 +476,24 @@ impl Bots {
         Ok(bots)
     }
 
-    async fn running(&self, bot_type: &str, now_ms: u64) -> Result<usize> {
-        Ok(self.active_records(bot_type, None, now_ms).await?.len())
-    }
-
     async fn active_records(
         &self,
         bot_type: &str,
         app_id: Option<&str>,
         now_ms: u64,
     ) -> Result<Vec<BotRecord>> {
+        let entries = self.store.active_entries(bot_type, app_id).await?;
+        let records: Vec<_> = stream::iter(entries)
+            .map(|(entry_app_id, id)| async move {
+                let record = self.store.read_or_skip(&id).await?;
+                anyhow::Ok((entry_app_id, id, record))
+            })
+            .buffered(RECORDS_READ_AT_ONCE)
+            .try_collect()
+            .await?;
         let mut active = Vec::new();
-        for (entry_app_id, id) in self.store.active_entries(bot_type, app_id).await? {
-            let Some(record) = self.store.read_or_skip(&id).await? else {
+        for (entry_app_id, id, record) in records {
+            let Some(record) = record else {
                 self.store
                     .remove_active_entry(bot_type, &entry_app_id, &id)
                     .await?;
@@ -501,10 +529,14 @@ fn launched_with(kind: &BotType, key: &str) -> (BotAuth, &'static str) {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::{sync::Arc, time::Duration};
 
     use auth_token::{decode_unverified_payload, verify_signature};
     use google_cloud::MetadataToken;
+    use object_store::{
+        memory::InMemory,
+        throttle::{ThrottleConfig, ThrottledStore},
+    };
     use serde_json::json;
 
     use super::*;
@@ -567,6 +599,34 @@ mod tests {
         }
     }
 
+    fn throttled_store(wait: Duration) -> BotStore {
+        BotStore::over(Arc::new(ThrottledStore::new(
+            InMemory::new(),
+            ThrottleConfig {
+                wait_get_per_call: wait,
+                ..ThrottleConfig::default()
+            },
+        )))
+    }
+
+    async fn throttled_bots_with_active_records(wait: Duration, count: usize) -> TestBots {
+        let mut test = test_bots();
+        test.bots.types = BotTypes::parse(
+            r#"{"recorder": {"launcher": {"kind": "local", "program": "/usr/bin/true"},
+                             "grace_seconds": 30, "max_seconds": 60, "max_running": 16,
+                             "max_running_per_app": 16}}"#,
+            &Arc::new(MetadataToken::new(reqwest::Client::new())),
+        )
+        .unwrap();
+        let store = throttled_store(wait);
+        test.store = store.clone();
+        test.bots.store = store;
+        for room in 0..count {
+            started(&test, &format!("app/{room}")).await;
+        }
+        test
+    }
+
     #[tokio::test]
     async fn a_room_runs_one_bot_of_a_type_and_the_type_its_maximum() {
         // Arrange
@@ -587,6 +647,59 @@ mod tests {
         // Assert
         assert!(matches!(same_room, Err(StartError::Conflict)));
         assert!(matches!(third, Err(StartError::Full)));
+    }
+
+    #[tokio::test]
+    async fn one_app_cannot_take_every_bot_of_a_type() {
+        // Arrange: `half` leaves the per-app maximum to the default, `whole` raises it
+        let mut test = test_bots();
+        test.bots.types = BotTypes::parse(
+            r#"{"half": {"launcher": {"kind": "local", "program": "/usr/bin/true"},
+                         "grace_seconds": 30, "max_seconds": 60, "max_running": 2},
+                "whole": {"launcher": {"kind": "local", "program": "/usr/bin/true"},
+                          "grace_seconds": 30, "max_seconds": 60, "max_running": 2,
+                          "max_running_per_app": 2}}"#,
+            &Arc::new(MetadataToken::new(reqwest::Client::new())),
+        )
+        .unwrap();
+        let start = async |app: &str, bot_type: &str, room: &str| {
+            test.bots.start(app, bot_type, &launch(room), NOW).await
+        };
+        start("app", "half", "app/a").await.unwrap();
+        start("app", "whole", "app/a").await.unwrap();
+
+        // Act
+        let same_app = start("app", "half", "app/b").await;
+        let other_app = start("other", "half", "other/a").await;
+        let raised = start("app", "whole", "app/b").await;
+
+        // Assert
+        assert!(matches!(same_app, Err(StartError::Full)));
+        assert!(other_app.is_ok());
+        assert!(raised.is_ok());
+    }
+
+    #[tokio::test]
+    async fn temporary_apps_cannot_take_every_bot_of_a_type_together() {
+        // Arrange
+        let mut test = test_bots();
+        test.bots.types = BotTypes::parse(
+            r#"{"half": {"launcher": {"kind": "local", "program": "/usr/bin/true"},
+                         "grace_seconds": 30, "max_seconds": 60, "max_running": 2}}"#,
+            &Arc::new(MetadataToken::new(reqwest::Client::new())),
+        )
+        .unwrap();
+        let start =
+            async |app: &str, room: &str| test.bots.start(app, "half", &launch(room), NOW).await;
+        start("temp-1", "temp-1/a").await.unwrap();
+
+        // Act
+        let other_temporary = start("temp-2", "temp-2/a").await;
+        let registered = start("app", "app/a").await;
+
+        // Assert
+        assert!(matches!(other_temporary, Err(StartError::Full)));
+        assert!(registered.is_ok());
     }
 
     #[tokio::test]
@@ -622,6 +735,47 @@ mod tests {
                 [winners[0].id.clone()],
                 "attempt {attempt}: {results:?}"
             );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn concurrent_starts_in_different_rooms_keep_the_type_to_its_maximum() {
+        for attempt in 0..50 {
+            // Arrange: every store access waits on the paused clock, so the two
+            // starts advance in step
+            let mut test = test_bots();
+            test.bots.types = BotTypes::parse(
+                r#"{"solo": {"launcher": {"kind": "local", "program": "/usr/bin/true"},
+                             "grace_seconds": 30, "max_seconds": 60, "max_running": 1}}"#,
+                &Arc::new(MetadataToken::new(reqwest::Client::new())),
+            )
+            .unwrap();
+            let wait = Duration::from_millis(1);
+            test.bots.store = BotStore::over(Arc::new(ThrottledStore::new(
+                InMemory::new(),
+                ThrottleConfig {
+                    wait_get_per_call: wait,
+                    wait_put_per_call: wait,
+                    wait_list_with_delimiter_per_call: wait,
+                    ..ThrottleConfig::default()
+                },
+            )));
+            let (first, second) = (launch("app/a"), launch("app/b"));
+
+            // Act
+            let (a, b) = tokio::join!(
+                test.bots.start("app", "solo", &first, NOW),
+                test.bots.start("app", "solo", &second, NOW),
+            );
+
+            // Assert
+            let results = [a, b];
+            let full = results
+                .iter()
+                .filter(|result| matches!(result, Err(StartError::Full)))
+                .count();
+            let started = results.iter().filter(|result| result.is_ok()).count();
+            assert_eq!((started, full), (1, 1), "attempt {attempt}: {results:?}");
         }
     }
 
@@ -1549,6 +1703,63 @@ mod tests {
         );
         assert_eq!(ids(&room), [agent.id.clone(), recorder.id]);
         assert_eq!(ids(&after_finish), [agent.id, sibling.id]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn active_records_read_bots_together_so_listing_waits_for_one_read() {
+        // Arrange
+        let wait = Duration::from_millis(100);
+        let test = throttled_bots_with_active_records(wait, 8).await;
+
+        // Act
+        let before = tokio::time::Instant::now();
+        let records = test
+            .bots
+            .active_records("recorder", None, NOW)
+            .await
+            .unwrap();
+        let elapsed = before.elapsed();
+
+        // Assert: one delayed read instead of one per bot
+        assert_eq!(records.len(), 8);
+        assert!(elapsed < wait * 2, "listing took {elapsed:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reading_active_records_removes_stale_entries() {
+        // Arrange: one live record, one ended record still indexed, and one index entry without a record
+        let wait = Duration::from_millis(100);
+        let test = throttled_bots_with_active_records(wait, 3).await;
+        let ids = test.store.active_ids("recorder", None).await.unwrap();
+        let ended = test.store.read(&ids[1]).await.unwrap().unwrap();
+        test.store
+            .write(&BotRecord {
+                state: BotState::Finished,
+                ..ended
+            })
+            .await
+            .unwrap();
+        test.store.remove_record(&ids[2]).await.unwrap();
+
+        // Act
+        let records = test
+            .bots
+            .active_records("recorder", None, NOW)
+            .await
+            .unwrap();
+
+        // Assert
+        assert_eq!(
+            records
+                .iter()
+                .map(|record| record.id.clone())
+                .collect::<Vec<_>>(),
+            [ids[0].clone()]
+        );
+        assert_eq!(
+            test.store.active_ids("recorder", None).await.unwrap(),
+            [ids[0].clone()]
+        );
     }
 
     #[tokio::test]

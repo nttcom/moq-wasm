@@ -66,6 +66,20 @@ impl FillBudget {
         }
     }
 
+    pub(crate) fn is_spent(&self) -> bool {
+        Instant::now() >= self.deadline
+    }
+
+    /// Completes when the budget runs out on an upstream FETCH_OK still
+    /// awaited. It never does for FILL_TIMEOUT 0, whose upstream FETCH asks
+    /// only for the End Location, or for a draft-14 FETCH, which has no budget.
+    pub(crate) async fn upstream_wait_expired(&self, marks_unknown_ranges: bool) {
+        match self.delivery_wait(marks_unknown_ranges) {
+            FetchWait::Until(deadline) => tokio::time::sleep_until(deadline).await,
+            FetchWait::Never | FetchWait::Unlimited => std::future::pending().await,
+        }
+    }
+
     fn fill_deadline(&self) -> Instant {
         self.deadline
     }
@@ -175,12 +189,17 @@ impl FetchIngest {
         egress_start: EgressFetchRequest,
         running_fetch: RunningFetch,
     ) -> anyhow::Result<()> {
-        let publisher = session_repo
+        let egress = session_repo
             .lock()
             .await
-            .publisher(egress_start.subscriber_session_id)
+            .egress(egress_start.subscriber_session_id)
             .ok_or_else(|| anyhow::anyhow!("downstream subscriber session not found"))?;
-        let _delivery = FetchDeliveryTask::run(publisher, egress_start, running_fetch);
+        let _delivery = FetchDeliveryTask::run(
+            egress.publisher,
+            egress_start,
+            egress.sending_bytes,
+            running_fetch,
+        );
         Ok(())
     }
 
@@ -439,9 +458,6 @@ mod tests {
     #[tokio::test]
     async fn malformed_track_cancels_upstream_fetch_while_awaiting_data() {
         // Arrange: the track is latched malformed by conflicting duplicate objects.
-        const UPSTREAM_SESSION: SessionId = 1;
-        const UNREGISTERED_SESSION: SessionId = 2;
-        const UPSTREAM_FETCH_REQUEST_ID: u64 = 7;
         let (session_repo, recorded, mut publisher_mailbox_receiver) =
             session_repository_with_upstream_session_and_mailbox(UPSTREAM_SESSION);
 
@@ -457,51 +473,16 @@ mod tests {
         );
         assert!(cache.is_malformed());
 
-        let start = FetchIngestStart {
-            track_key: TrackKey::new(ns("ns"), "track"),
-            upstream_publisher_session_id: UPSTREAM_SESSION,
-            fetch_handle: moqt::fetch::FetchHandle {
-                request_id: UPSTREAM_FETCH_REQUEST_ID,
-                group_order: moqt::object::GroupOrder::Ascending,
-                end_of_track: false,
-                end_location: location(0, 1),
-                track_properties: moqt::TrackProperties::default(),
-                remainder: None,
-            },
-            egress_start: EgressFetchRequest {
-                subscriber_session_id: UNREGISTERED_SESSION,
-                request_id: 3,
-                cache: cache.clone(),
-                start_location: location(0, 0),
-                end_location: location(0, 1),
-                group_order: moqt::object::GroupOrder::Ascending,
-                wait: FetchWait::Unlimited,
-            },
-            fill_budget: FillBudget::new(None, DEFAULT_FETCH_FILL_TIMEOUT),
-            running_fetch: registered_fetch(3),
-        };
+        let mut start = fetch_ingest_start(cache.clone(), registered_fetch(3));
+        start.fetch_handle.end_location = location(0, 1);
+        start.egress_start.end_location = location(0, 1);
 
         // Act: the receiver pends forever, so only the malformed latch can
         // make the ingest bail.
         let _ingest = FetchIngest::run(session_repo, start);
 
         // Assert
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
-        loop {
-            if !recorded
-                .fetch_cancelled_request_ids
-                .lock()
-                .unwrap()
-                .is_empty()
-            {
-                break;
-            }
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "upstream FETCH_CANCEL was never sent"
-            );
-            tokio::time::sleep(Duration::from_millis(1)).await;
-        }
+        recorded.wait_for_upstream_cancel().await;
         assert_eq!(
             *recorded.fetch_cancelled_request_ids.lock().unwrap(),
             vec![UPSTREAM_FETCH_REQUEST_ID]
@@ -554,6 +535,36 @@ mod tests {
     }
 
     const UPSTREAM_SESSION: SessionId = 1;
+    const SUBSCRIBER: SessionId = 2;
+    const UPSTREAM_FETCH_REQUEST_ID: u64 = 7;
+
+    /// The start of an ingest of an upstream FETCH of {0,0} to {0,3}, served
+    /// to `SUBSCRIBER`.
+    fn fetch_ingest_start(cache: Arc<TrackCache>, running_fetch: RunningFetch) -> FetchIngestStart {
+        FetchIngestStart {
+            track_key: TrackKey::new(ns("ns"), "track"),
+            upstream_publisher_session_id: UPSTREAM_SESSION,
+            fetch_handle: moqt::fetch::FetchHandle {
+                request_id: UPSTREAM_FETCH_REQUEST_ID,
+                group_order: moqt::object::GroupOrder::Ascending,
+                end_of_track: false,
+                end_location: location(0, 3),
+                track_properties: moqt::TrackProperties::default(),
+                remainder: None,
+            },
+            egress_start: EgressFetchRequest {
+                subscriber_session_id: SUBSCRIBER,
+                request_id: 3,
+                cache,
+                start_location: location(0, 0),
+                end_location: location(0, 3),
+                group_order: moqt::object::GroupOrder::Ascending,
+                wait: FetchWait::Unlimited,
+            },
+            fill_budget: unlimited(),
+            running_fetch,
+        }
+    }
 
     struct Ingested {
         cache: Arc<TrackCache>,
@@ -602,29 +613,10 @@ mod tests {
             VerifiedToken::full_access(),
         )
         .await;
-        let start = FetchIngestStart {
-            track_key: TrackKey::new(ns("ns"), "track"),
-            upstream_publisher_session_id: UPSTREAM_SESSION,
-            fetch_handle: moqt::fetch::FetchHandle {
-                request_id: 7,
-                group_order: moqt::object::GroupOrder::Ascending,
-                end_of_track,
-                end_location: location(0, 3),
-                track_properties,
-                remainder: None,
-            },
-            egress_start: EgressFetchRequest {
-                subscriber_session_id: 2,
-                request_id: 3,
-                cache: cache.clone(),
-                start_location: location(0, 0),
-                end_location: location(0, 3),
-                group_order: moqt::object::GroupOrder::Ascending,
-                wait: FetchWait::Unlimited,
-            },
-            fill_budget,
-            running_fetch: registered_fetch(3),
-        };
+        let mut start = fetch_ingest_start(cache.clone(), registered_fetch(3));
+        start.fetch_handle.end_of_track = end_of_track;
+        start.fetch_handle.track_properties = track_properties;
+        start.fill_budget = fill_budget;
         let result = FetchIngest::run_inner(session_repo, start).await;
         Ingested {
             cache,
@@ -794,29 +786,7 @@ mod tests {
         .await;
         let cache = Arc::new(TrackCache::new());
         let running_fetches = Arc::new(RunningFetches::default());
-        let start = FetchIngestStart {
-            track_key: TrackKey::new(ns("ns"), "track"),
-            upstream_publisher_session_id: UPSTREAM_SESSION,
-            fetch_handle: moqt::fetch::FetchHandle {
-                request_id: 7,
-                group_order: moqt::object::GroupOrder::Ascending,
-                end_of_track: false,
-                end_location: location(0, 3),
-                track_properties: moqt::TrackProperties::default(),
-                remainder: None,
-            },
-            egress_start: EgressFetchRequest {
-                subscriber_session_id: 2,
-                request_id: 3,
-                cache: cache.clone(),
-                start_location: location(0, 0),
-                end_location: location(0, 3),
-                group_order: moqt::object::GroupOrder::Ascending,
-                wait: FetchWait::Unlimited,
-            },
-            fill_budget: unlimited(),
-            running_fetch: running_fetches.register(3),
-        };
+        let start = fetch_ingest_start(cache.clone(), running_fetches.register(3));
 
         // Act
         let task = tokio::spawn(FetchIngest::run_inner(session_repo, start));
@@ -851,7 +821,6 @@ mod tests {
             MockUpstreamSession, session_repository_with_sessions,
         };
         // Arrange: object {0,0} arrives, then the upstream stalls
-        const SUBSCRIBER: SessionId = 2;
         let (publisher, recorded) =
             recorded_session_answering_fetch(FetchAnswer::Respond(vec![fetched(0)]));
         let subscriber_recorded = RecordedControlMessages::default();
@@ -868,29 +837,7 @@ mod tests {
         .await;
         let cache = Arc::new(TrackCache::new());
         let running_fetches = Arc::new(RunningFetches::default());
-        let start = FetchIngestStart {
-            track_key: TrackKey::new(ns("ns"), "track"),
-            upstream_publisher_session_id: UPSTREAM_SESSION,
-            fetch_handle: moqt::fetch::FetchHandle {
-                request_id: 7,
-                group_order: moqt::object::GroupOrder::Ascending,
-                end_of_track: false,
-                end_location: location(0, 3),
-                track_properties: moqt::TrackProperties::default(),
-                remainder: None,
-            },
-            egress_start: EgressFetchRequest {
-                subscriber_session_id: SUBSCRIBER,
-                request_id: 3,
-                cache: cache.clone(),
-                start_location: location(0, 0),
-                end_location: location(0, 3),
-                group_order: moqt::object::GroupOrder::Ascending,
-                wait: FetchWait::Unlimited,
-            },
-            fill_budget: unlimited(),
-            running_fetch: running_fetches.register(3),
-        };
+        let start = fetch_ingest_start(cache.clone(), running_fetches.register(3));
 
         // Act
         let ingest = FetchIngest::run(session_repo, start);
@@ -1076,7 +1023,7 @@ mod tests {
                 upstream.datagram(datagram_object(0, object_id).object);
                 assert_eq!(sent_datagram(&mut egress).await, location(0, object_id));
             }
-            harness.cache().evict_oldest_payload_for_memory_cap();
+            harness.cache().evict_one_for_memory_cap();
             assert!(!holds_datagram_0(&harness));
 
             // Act

@@ -1,6 +1,10 @@
 use std::{
-    collections::{HashMap, hash_map::Entry},
+    collections::{BTreeMap, btree_map::Entry},
     hash::{BuildHasher, DefaultHasher, Hasher, RandomState},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use crate::modules::extensions::mutex::lock_ignoring_poison;
@@ -18,13 +22,44 @@ use crate::modules::moqt::{
 
 pub(crate) struct ObjectLedger {
     hasher: RandomState,
-    objects: std::sync::Mutex<HashMap<Location, Recorded>>,
+    max_entries: usize,
+    budget: Arc<LedgerBudget>,
+    objects: std::sync::Mutex<BTreeMap<Location, Recorded>>,
 }
 
 #[derive(Clone, Copy)]
 struct Recorded {
     subgroup: u64,
     packed: u64,
+}
+
+/// The objects one track's ledger records, about 65 MB. The ledgers of one
+/// connection record no more than this between them either (8 times it on an
+/// inter-relay one, `transport::max_ledger_objects`). Above either bound the
+/// track being written forgets its smallest Location, so a conflicting
+/// duplicate of an object that old is no longer detected.
+pub(crate) const MAX_ENTRIES: usize = 1_000_000;
+
+/// The objects the ledgers sharing it may still record.
+#[derive(Debug)]
+pub(crate) struct LedgerBudget(AtomicUsize);
+
+impl LedgerBudget {
+    pub(crate) fn new(max_objects: usize) -> Self {
+        Self(AtomicUsize::new(max_objects))
+    }
+
+    fn try_take(&self) -> bool {
+        self.0
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |free| {
+                free.checked_sub(1)
+            })
+            .is_ok()
+    }
+
+    fn give_back(&self, objects: usize) {
+        self.0.fetch_add(objects, Ordering::Relaxed);
+    }
 }
 
 const PAYLOAD_HASH: u64 = (1 << 51) - 1;
@@ -40,10 +75,29 @@ impl std::fmt::Debug for ObjectLedger {
     }
 }
 
+impl Drop for ObjectLedger {
+    fn drop(&mut self) {
+        let objects = lock_ignoring_poison(&self.objects).len();
+        self.budget.give_back(objects);
+    }
+}
+
 impl ObjectLedger {
+    /// A ledger no other one takes room from.
+    #[cfg(test)]
     pub(crate) fn new() -> Self {
+        Self::sharing(Arc::new(LedgerBudget::new(MAX_ENTRIES)))
+    }
+
+    pub(crate) fn sharing(budget: Arc<LedgerBudget>) -> Self {
+        Self::bounded(MAX_ENTRIES, budget)
+    }
+
+    fn bounded(max_entries: usize, budget: Arc<LedgerBudget>) -> Self {
         Self {
             hasher: RandomState::new(),
+            max_entries,
+            budget,
             objects: std::sync::Mutex::default(),
         }
     }
@@ -73,6 +127,9 @@ impl ObjectLedger {
         match objects.entry(object.location) {
             Entry::Vacant(slot) => {
                 slot.insert(received);
+                if objects.len() > self.max_entries || !self.budget.try_take() {
+                    objects.pop_first();
+                }
             }
             Entry::Occupied(mut recorded) => {
                 let recorded = recorded.get_mut();
@@ -197,7 +254,9 @@ mod tests {
     use crate::object::StreamPriority;
     use bytes::Bytes;
 
-    use super::{CopySource, ObjectLedger, Recorded};
+    use std::sync::Arc;
+
+    use super::{CopySource, LedgerBudget, MAX_ENTRIES, ObjectLedger, Recorded};
     use crate::{
         Version,
         fetch::Fetch,
@@ -268,7 +327,7 @@ mod tests {
     fn a_ledger_entry_takes_32_bytes() {
         // Act
         let entry = std::mem::size_of::<(Location, Recorded)>();
-        // Assert: with hashbrown's control byte and 7/8 load, about 38 B per object
+        // Assert: MAX_ENTRIES states the memory of a full ledger from this size
         assert_eq!(entry, 32);
     }
 
@@ -570,6 +629,105 @@ mod tests {
             ledger.check(&fetched_in(&live, live.location.object_id), DRAFT18_FETCH),
             conflict(&live)
         );
+    }
+
+    fn at(object_id: u64) -> Object {
+        Object {
+            location: location(0, object_id),
+            ..object_with_extensions()
+        }
+    }
+
+    fn recorded(ledger: &ObjectLedger) -> Vec<u64> {
+        let objects = ledger.objects.lock().unwrap();
+        objects.keys().map(|location| location.object_id).collect()
+    }
+
+    #[test]
+    fn a_ledger_at_the_shared_total_forgets_only_its_own_smallest_location() {
+        // Arrange
+        let budget = Arc::new(LedgerBudget::new(3));
+        let first = ObjectLedger::sharing(budget.clone());
+        let second = ObjectLedger::sharing(budget);
+        for object_id in 0..2 {
+            first.check(&at(object_id), LIVE).unwrap();
+        }
+        second.check(&at(0), LIVE).unwrap();
+
+        // Act
+        second.check(&at(1), LIVE).unwrap();
+
+        // Assert
+        assert_eq!(recorded(&first), [0, 1]);
+        assert_eq!(recorded(&second), [1]);
+    }
+
+    mod shared_total {
+        use std::sync::atomic::Ordering;
+
+        use proptest::{collection::vec, prelude::*};
+
+        use super::*;
+
+        const TRACKS: usize = 3;
+
+        proptest! {
+            #[test]
+            fn the_shared_total_is_never_exceeded_and_dropped_ledgers_return_it(
+                total in 0..8usize,
+                per_ledger in 1..5usize,
+                ops in vec((0..TRACKS, 0..16u64, prop::bool::weighted(0.1)), 0..64),
+            ) {
+                // Arrange
+                let budget = Arc::new(LedgerBudget::new(total));
+                let new_ledger = || ObjectLedger::bounded(per_ledger, budget.clone());
+                let mut ledgers: Vec<ObjectLedger> = (0..TRACKS).map(|_| new_ledger()).collect();
+
+                for (track, object_id, dropped) in ops {
+                    // Act
+                    if dropped {
+                        ledgers[track] = new_ledger();
+                    } else {
+                        ledgers[track].check(&at(object_id), LIVE).unwrap();
+                    }
+
+                    // Assert
+                    let held: usize = ledgers.iter().map(|ledger| recorded(ledger).len()).sum();
+                    prop_assert!(held <= total);
+                    prop_assert_eq!(held + budget.0.load(Ordering::Relaxed), total);
+                    prop_assert!(ledgers.iter().all(|ledger| recorded(ledger).len() <= per_ledger));
+                }
+                drop(ledgers);
+                prop_assert_eq!(budget.0.load(Ordering::Relaxed), total);
+            }
+        }
+    }
+
+    #[test]
+    fn a_full_ledger_forgets_its_smallest_location() {
+        // Arrange
+        let ledger = ObjectLedger::bounded(3, Arc::new(LedgerBudget::new(MAX_ENTRIES)));
+        let at = |object_id| Object {
+            location: location(0, object_id),
+            ..object_with_extensions()
+        };
+        for object_id in 0..4 {
+            ledger.check(&at(object_id), LIVE).unwrap();
+        }
+        let entries = ledger.objects.lock().unwrap().len();
+        let other = |object_id| Object {
+            payload: Bytes::from_static(b"other"),
+            ..at(object_id)
+        };
+
+        // Act
+        let kept = ledger.check(&other(3), LIVE);
+        let forgotten = ledger.check(&other(0), LIVE);
+
+        // Assert: a conflict is found only for a location still recorded
+        assert_eq!(entries, 3);
+        assert_eq!(kept, conflict(&at(3)));
+        assert_eq!(forgotten, Ok(()));
     }
 
     #[test]

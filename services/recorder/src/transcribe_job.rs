@@ -3,10 +3,10 @@ use std::{
     sync::Arc,
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use broadcast::selection::{self, AudioChoice, SourceChoice, TrackChoice, VideoChoice};
 use mediapack::{Timestamp, loc};
-use msf::KnownTrackRole;
+use msf::{Catalog, KnownTrackRole};
 use transcode::EventSource;
 
 use crate::{
@@ -145,6 +145,7 @@ async fn transcribe_archive(
     work_dir: &LocalPath,
 ) -> Result<Vec<TranscriptSegment>> {
     let mut segments = Vec::new();
+    let mut left_out = false;
     for namespace in recording.namespaces() {
         let tracks = recording.namespace_tracks(namespace);
         let Some(first) = tracks.first() else {
@@ -155,9 +156,14 @@ async fn transcribe_archive(
         {
             continue;
         }
+        let Some(catalogs) = recording.catalogs(&tracks).await? else {
+            left_out = true;
+            continue;
+        };
         let member_dir = work_dir.join(digest(namespace.as_bytes()));
         let result: Result<Vec<TranscriptSegment>> = async {
-            let Some(audio) = audio_events(recording, &tracks, &member_dir).await? else {
+            let Some(audio) = audio_events(recording, &catalogs, &tracks, &member_dir).await?
+            else {
                 return Ok(Vec::new());
             };
             transcribe_events(asr, &first.source_namespace, audio).await
@@ -166,17 +172,21 @@ async fn transcribe_archive(
         remove_work_dir(&member_dir).await;
         segments.extend(result?);
     }
+    ensure!(
+        !segments.is_empty() || !left_out,
+        "nothing was transcribed: a catalog track is too large to read"
+    );
     Ok(segments)
 }
 
 async fn audio_events(
     recording: &StoredRecording,
+    catalogs: &[Catalog],
     tracks: &[Arc<StoredTrack>],
     dir: &LocalPath,
 ) -> Result<Option<EventSource>> {
-    let catalogs = recording.catalogs(tracks).await?;
     let Some((track, config)) =
-        latest_listed_track(&catalogs, tracks, KnownTrackRole::Audio, |catalog, name| {
+        latest_listed_track(catalogs, tracks, KnownTrackRole::Audio, |catalog, name| {
             selection::select_audio(
                 catalog,
                 TrackChoice {
@@ -215,8 +225,8 @@ mod tests {
         room_state::{MemberStatus, RoomState},
         search_index::EMBEDDING_DIMENSIONS,
         test_support::{
-            ErrorLogs, fake_search_server, recorded_audio_archive, room_record, scratch_dir,
-            stored_room_in, write_fixture_fmp4,
+            ErrorLogs, StoredArchive, fake_search_server, oversized_catalog_archive,
+            recorded_audio_archive, room_record, scratch_dir, stored_room_in, write_fixture_fmp4,
         },
     };
 
@@ -286,17 +296,25 @@ mod tests {
         RecordingStore,
         TranscribeArgs,
     ) {
+        arrange_moq_room(vec![
+            ("anon/room/alice", vec![recorded_audio_archive(START_US)]),
+            ("anon/room/bots/policy", vec![recorded_audio_archive(0)]),
+        ])
+        .await
+    }
+
+    async fn arrange_moq_room(
+        members: Vec<(&str, Vec<StoredArchive<'_>>)>,
+    ) -> (
+        std::path::PathBuf,
+        std::path::PathBuf,
+        RecordingStore,
+        TranscribeArgs,
+    ) {
         let dir = scratch_dir();
         let store_dir = dir.join("store");
         let store = RecordingStore::open(&Url::from_directory_path(&store_dir).unwrap()).unwrap();
-        stored_room_in(
-            &store,
-            vec![
-                ("anon/room/alice", vec![recorded_audio_archive(START_US)]),
-                ("anon/room/bots/policy", vec![recorded_audio_archive(0)]),
-            ],
-        )
-        .await;
+        stored_room_in(&store, members).await;
         let mut record = room_record(RoomState::Finished);
         record.format = RecordingFormat::Moq;
         store.write_state(&record).await.unwrap();
@@ -530,6 +548,50 @@ mod tests {
             errors.take(),
             [("transcription failed".to_string(), Some("1".to_string()))]
         );
+    }
+
+    #[tokio::test]
+    async fn leaves_out_a_moq_participant_whose_catalog_is_too_large() {
+        // Arrange
+        let (dir, store_dir, _store, mut args) = arrange_moq_room(vec![
+            ("anon/room/alice", vec![recorded_audio_archive(0)]),
+            ("anon/room/mallory", vec![oversized_catalog_archive()]),
+        ])
+        .await;
+        let answer = json!({ "text": "hello.", "words": [] });
+        let asr = StubServer::run(StatusCode::OK, answer.to_string()).await;
+        args.asr_url = asr.url().to_string();
+
+        // Act
+        let result = run(args).await;
+
+        // Assert
+        let transcript =
+            std::fs::read_to_string(store_dir.join("anon/recordings/id/transcript.json"));
+        std::fs::remove_dir_all(&dir).unwrap();
+        result.unwrap();
+        assert!(transcript.unwrap().contains("anon/room/alice"));
+    }
+
+    #[tokio::test]
+    async fn fails_when_every_catalog_is_too_large() {
+        // Arrange
+        let (dir, store_dir, _store, args) = arrange_moq_room(vec![(
+            "anon/room/mallory",
+            vec![oversized_catalog_archive()],
+        )])
+        .await;
+
+        // Act
+        let result = run(args).await;
+
+        // Assert
+        let transcript_exists = store_dir
+            .join("anon/recordings/id/transcript.json")
+            .exists();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(result.unwrap_err().to_string().contains("too large"));
+        assert!(!transcript_exists);
     }
 
     #[tokio::test]

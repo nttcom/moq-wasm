@@ -1,7 +1,7 @@
 use std::{
     fmt,
     future::poll_fn,
-    sync::Arc,
+    sync::{Arc, Mutex},
     task::{Context, Poll},
 };
 
@@ -20,18 +20,31 @@ use crate::{
 };
 
 /// Holds the FIN of request streams the wrapped client accepts until `open`.
-#[derive(Debug)]
 pub(crate) struct CloseGate {
     open: watch::Sender<bool>,
+    on_close: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     stopped: watch::Sender<Option<u64>>,
+}
+
+impl fmt::Debug for CloseGate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CloseGate").finish_non_exhaustive()
+    }
 }
 
 impl CloseGate {
     fn new() -> Self {
         Self {
             open: watch::channel(false).0,
+            on_close: Mutex::new(None),
             stopped: watch::channel(None).0,
         }
+    }
+
+    /// Runs `hook` when the wrapped client ends the next stream, before the
+    /// peer can see it.
+    pub(crate) fn on_close(&self, hook: impl FnOnce() + Send + 'static) {
+        *self.on_close.lock().unwrap() = Some(Box::new(hook));
     }
 
     /// The STOP_SENDING code of the first held stream the peer stopped.
@@ -118,6 +131,10 @@ impl TransportSendStream for HeldCloseSend {
         let Some(mut inner) = self.inner.take() else {
             return Ok(());
         };
+        let hook = self.gate.on_close.lock().unwrap().take();
+        if let Some(hook) = hook {
+            hook();
+        }
         if self.gate.is_open() {
             return inner.close();
         }

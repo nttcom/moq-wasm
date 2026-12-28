@@ -17,7 +17,7 @@ use super::{
     js_value::{error_name, error_source, js_error, stream_error_code, web_transport_error},
 };
 use crate::modules::transport::transport_send_stream::{
-    SendFailure, TransportSendError, TransportSendStream, classify_send_failure,
+    SendFailure, TransportSendError, TransportSendStream, classify_send_failure, stopped_code,
 };
 
 #[derive(Debug)]
@@ -25,7 +25,7 @@ pub struct BrowserSendStream {
     stream: WebTransportSendStream,
     writer: WritableStreamDefaultWriter,
     /// `writer.closed` while `poll_stopped` waits on it; a STOP_SENDING
-    /// rejects it with its code.
+    /// rejects it, in Chromium possibly without its code.
     closed: Option<JsFuture>,
     closed_check: Option<JsFuture>,
     stats: Rc<BrowserStats>,
@@ -103,7 +103,11 @@ impl TransportSendStream for BrowserSendStream {
         if polled.is_ready() {
             self.closed = None;
         }
-        polled.map(|closed| closed.err().and_then(|error| stream_error_code(&error)))
+        polled.map(|closed| {
+            closed
+                .err()
+                .and_then(|error| stopped_code(self.ended, send_failure(&error)))
+        })
     }
 
     fn is_stopped(&mut self) -> bool {
@@ -137,13 +141,16 @@ impl Drop for BrowserSendStream {
     }
 }
 
+fn send_failure(error: &JsValue) -> SendFailure {
+    classify_send_failure(
+        stream_error_code(error),
+        error_source(error).as_deref(),
+        error_name(error).as_deref(),
+    )
+}
+
 fn send_error(error: JsValue) -> TransportSendError {
-    let failure = classify_send_failure(
-        stream_error_code(&error),
-        error_source(&error).as_deref(),
-        error_name(&error).as_deref(),
-    );
-    match failure {
+    match send_failure(&error) {
         SendFailure::Stopped { code } => TransportSendError::Stopped { code },
         SendFailure::Session => TransportSendError::SessionError {
             reason: format!("{error:?}"),

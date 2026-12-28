@@ -10,7 +10,6 @@ auth-token = { path = "../../crates/auth-token" }
 http-server = { path = "../../crates/http-server" }
 hyper = { workspace = true, features = ["http1", "server"] }
 reqwest = { workspace = true, features = ["json", "rustls"] }
-aws-lc-rs = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 telemetry-otlp = { path = "../../crates/telemetry-otlp" }

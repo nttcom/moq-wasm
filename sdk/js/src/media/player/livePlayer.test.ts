@@ -48,10 +48,10 @@ test.afterEach(() => {
 /// `answer`, as a relay holds a SUBSCRIBE for a silent publisher.
 class HoldingSession extends FakeTextTrackSession {
   readonly sent: string[] = []
-  private readonly answers = new Map<string, () => void>()
+  private readonly answers = new Map<string, (error?: Error) => void>()
 
-  answer(track: string): void {
-    this.answers.get(track)?.()
+  answer(track: string, error?: Error): void {
+    this.answers.get(track)?.(error)
   }
 
   async subscribeCurrentGroup(
@@ -61,7 +61,15 @@ class HoldingSession extends FakeTextTrackSession {
   ): Promise<MoqSubscription> {
     this.sent.push(track)
     if (track !== CATALOG_TRACK_NAME) {
-      await new Promise<void>((answered) => this.answers.set(track, answered))
+      await new Promise<void>((answered, refused) => {
+        this.answers.set(track, (error) => {
+          if (error) {
+            refused(error)
+          } else {
+            answered()
+          }
+        })
+      })
     }
     return super.subscribeCurrentGroup(namespace, track, options)
   }
@@ -278,25 +286,121 @@ async function startedPlayer(session: HoldingSession, catalogText: string): Prom
   return player
 }
 
+test('with the media timeline SUBSCRIBE held, the video and audio SUBSCRIBEs are already sent', async () => {
+  // Arrange / Act: the catalog arrives and every SUBSCRIBE it starts is held
+  const session = new HoldingSession()
+  const player = await startedPlayer(session, catalog())
+
+  // Assert
+  expect(session.sent).toEqual([CATALOG_TRACK_NAME, 'timeline', 'video', 'audio'])
+  for (const track of ['timeline', 'video', 'audio']) {
+    session.answer(track)
+  }
+  await player.dispose()
+})
+
+test('with the video SUBSCRIBE held, the audio SUBSCRIBE is already sent', async () => {
+  // Arrange: the catalog arrived and the media timeline SUBSCRIBE was answered
+  const session = new HoldingSession()
+  const player = await startedPlayer(session, catalog())
+  session.answer('timeline')
+  await settle()
+
+  // Act: the audio SUBSCRIBE is answered while the video SUBSCRIBE stays held
+  session.answer('audio')
+  await settle()
+
+  // Assert
+  expect(session.sent).toEqual([CATALOG_TRACK_NAME, 'timeline', 'video', 'audio'])
+  expect(session.open('audio').map(({ track }) => track)).toEqual(['audio'])
+  expect(session.open('video')).toEqual([])
+  session.answer('video')
+  await player.dispose()
+})
+
 for (const ending of ['dispose', 'stop'] as const) {
-  test(`${ending} while the media timeline SUBSCRIBE is held sends no video or audio SUBSCRIBE`, async () => {
-    // Arrange: the catalog's media timeline SUBSCRIBE is in flight
+  test(`${ending} while the media timeline SUBSCRIBE is held ends and leaves no video or audio subscription open`, async () => {
+    // Arrange: the catalog's SUBSCRIBEs are in flight
     const session = new HoldingSession()
     const player = await startedPlayer(session, catalog())
-    let ended = false
 
     // Act
-    void player[ending]().then(() => {
-      ended = true
-    })
+    const ended = player[ending]()
     session.answer('timeline')
+    session.answer('video')
+    session.answer('audio')
+    await ended
+
+    // Assert
+    expect(session.open('video')).toEqual([])
+    expect(session.open('audio')).toEqual([])
+  })
+}
+
+for (const [failed, playing] of [
+  ['video', 'audio'],
+  ['audio', 'video']
+] as const) {
+  test(`a catalog whose ${failed} SUBSCRIBE is refused keeps the ${playing} track subscribed`, async () => {
+    // Arrange: the catalog's SUBSCRIBEs are in flight and the playing track was answered
+    const session = new HoldingSession()
+    const player = await startedPlayer(session, catalog())
+    session.answer('timeline')
+    session.answer(playing)
+    await settle()
+
+    // Act: the other SUBSCRIBE is refused
+    session.answer(
+      failed,
+      new RequestError('SUBSCRIBE_ERROR', {
+        errorCode: RequestErrorCode.TrackDoesNotExist,
+        reasonPhrase: 'track does not exist'
+      })
+    )
     await settle()
 
     // Assert
-    expect(session.sent).toEqual([CATALOG_TRACK_NAME, 'timeline'])
-    expect(ended).toBe(true)
+    expect(session.open(playing).map(({ track }) => track)).toEqual([playing])
+    expect(session.open(failed)).toEqual([])
+    expect(
+      playing === 'video' ? player.state.delivery.liveVideoDeliveryId : player.state.delivery.liveAudioDeliveryId
+    ).toBeDefined()
+    await player.dispose()
   })
 }
+
+test('stop while one catalog SUBSCRIBE has failed waits for the media timeline SUBSCRIBE before leaving none open', async () => {
+  // Arrange: a CMAF player whose catalog starts the media timeline SUBSCRIBE and a video SUBSCRIBE that fails to open
+  const session = new HoldingSession()
+  const player = new LivePlayer({ container: new FakePictureContainer() as unknown as HTMLElement })
+  await player.setPackaging('cmaf')
+  await player.start(session.session, ['room'])
+  session.open(CATALOG_TRACK_NAME)[0].deliver(
+    1n,
+    JSON.stringify({
+      version: 'draft-02',
+      tracks: [
+        { name: 'video', packaging: 'loc', role: 'video', isLive: true },
+        { name: 'video_cmaf', packaging: 'cmaf', role: 'video', isLive: true, codec: 'avc1.42001f', initRef: 'i' },
+        { name: 'timeline', packaging: 'mediatimeline', depends: ['video'], isLive: true }
+      ],
+      initDataList: [{ id: 'i', type: 'inline', data: 'AAAA' }]
+    })
+  )
+  await settle()
+  session.answer('video_cmaf')
+  await settle()
+
+  // Act: the player stops while the media timeline SUBSCRIBE is held, then the timeline is answered
+  const stopped = player.stop()
+  await settle()
+  session.answer('timeline')
+  await stopped
+  await settle()
+
+  // Assert
+  expect(session.open('timeline')).toEqual([])
+})
 
 test('dispose while the video codec is checked sends no SUBSCRIBE for the catalog', async () => {
   // Arrange: the decoder support check of the catalog's video is in flight
@@ -606,6 +710,111 @@ test('setDeliveryTimeout subscribes the playing video and audio again with the n
   } finally {
     environment.uninstall()
   }
+})
+
+/// Its subscriptions also report their objects as events and in groups, as live video subscriptions are read.
+class LiveVideoSession extends FakeTextTrackSession {
+  override async subscribeCurrentGroup(
+    namespace: string[],
+    track: string,
+    options?: MoqSubscribeGroupStartOptions
+  ): Promise<MoqSubscription> {
+    const subscription = await super.subscribeCurrentGroup(namespace, track, options)
+    return Object.assign(subscription, {
+      async *events() {
+        for await (const object of subscription) {
+          yield { kind: 'object' as const, object }
+        }
+      },
+      async *groups() {
+        for await (const object of subscription) {
+          yield {
+            groupId: object.groupId,
+            async *[Symbol.asyncIterator]() {
+              yield object
+            }
+          } as unknown as MoqGroup
+        }
+      },
+      async requestNewGroup() {},
+      async endBeforeGroup() {}
+    })
+  }
+}
+
+type SlowDecoderPlayback = {
+  session: LiveVideoSession
+  environment: FakeMediaEnvironment
+  /// Delivers objects of `groupId` for 2.4 s while the decoder falls further behind.
+  fallBehind(track: string, groupId: bigint): Promise<void>
+}
+
+/// Plays the highest of three renditions, past the 3 s the player lets it settle.
+async function withSlowDecoder(run: (playback: SlowDecoderPlayback) => Promise<void>): Promise<void> {
+  const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })
+  try {
+    const session = new LiveVideoSession()
+    const player = new LivePlayer({ container: new FakePictureContainer() as unknown as HTMLElement })
+    const rendition = { role: 'video' as const, isLive: true, altGroup: 1 }
+    await player.start(session.session, ['room'], {
+      video: [
+        { ...rendition, name: 'high', label: 'high', bitrate: 4_000_000 },
+        { ...rendition, name: 'middle', label: 'middle', bitrate: 2_000_000 },
+        { ...rendition, name: 'low', label: 'low', bitrate: 500_000 }
+      ]
+    })
+    await flushMicrotasks()
+    environment.advanceTo(environment.nowMs + 4_000)
+    let queued = 0
+    await run({
+      session,
+      environment,
+      fallBehind: async (track, groupId) => {
+        for (let step = 0; step < 4; step += 1) {
+          queued += 30
+          workers[0].post({ type: 'decodeLag', lagMs: 1_000, queued })
+          session.open(track)[0].deliver(groupId, 'frame', BigInt(queued))
+          await flushMicrotasks()
+          environment.advanceTo(environment.nowMs + 600)
+        }
+      }
+    })
+    await player.dispose()
+  } finally {
+    environment.uninstall()
+  }
+}
+
+test('a video decoder reporting a growing backlog switches to the rendition below', async () => {
+  // Arrange
+  await withSlowDecoder(async ({ session, fallBehind }) => {
+    // Act
+    await fallBehind('high', 1n)
+
+    // Assert
+    expect(session.open('middle')).toHaveLength(1)
+  })
+})
+
+test('the backlog of the rendition being left does not step down the one switched to', async () => {
+  // Arrange: the new rendition starts at group 3, since group 2 of the old one came first
+  await withSlowDecoder(async ({ session, environment, fallBehind }) => {
+    await fallBehind('high', 1n)
+    session.open('high')[0].deliver(2n, 'frame', 0n)
+    await flushMicrotasks()
+    const middle = session.open('middle')[0]
+    middle.deliver(2n, 'frame', 0n)
+    await flushMicrotasks()
+
+    // Act: the old one plays on past the settling of the new one
+    environment.advanceTo(environment.nowMs + 3_000)
+    await fallBehind('high', 2n)
+    middle.deliver(3n, 'frame', 0n)
+    await flushMicrotasks()
+
+    // Assert
+    expect(session.open('low')).toHaveLength(0)
+  })
 })
 
 test('independent sync holds no decoded frame back in the video decoder', async () => {

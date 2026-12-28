@@ -1,8 +1,8 @@
 use std::{
     collections::{HashMap, VecDeque},
     sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        Arc, LazyLock, Mutex,
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -29,7 +29,12 @@ use tokio::{
     sync::{mpsc, oneshot, watch},
 };
 
-use object_store::{ObjectStoreExt, PutPayload};
+use futures_util::stream::BoxStream;
+use object_store::{
+    CopyOptions, GetOptions, GetResult, ListResult, MultipartUpload, ObjectMeta, ObjectStore,
+    ObjectStoreExt, PutMultipartOptions, PutOptions, PutPayload, PutResult, Result as StoreResult,
+    memory::InMemory, path::Path,
+};
 
 use crate::{
     ServeArgs,
@@ -52,7 +57,9 @@ use crate::{
 const TEST_VERSIONS: &[moqt::Version] = &[moqt::Version::Draft14];
 
 const FIXTURE_TS: &[u8] = include_bytes!("../../../crates/mediapack/fixtures/testsrc.ts");
-const CAPTURE_ORIGIN: Timestamp = Timestamp::from_micros(1_700_000_000_000_000);
+/// Near the clock, as a recording's capture times are.
+static CAPTURE_ORIGIN: LazyLock<Timestamp> =
+    LazyLock::new(|| Timestamp::from_millis(crate::state_sync_task::now_ms()));
 
 pub(crate) struct Fixture {
     pub(crate) events: Vec<MediaEvent>,
@@ -65,7 +72,7 @@ pub(crate) fn fixture() -> Fixture {
     let mut demuxer = mpegts::Demuxer::new();
     let mut events = demuxer.push(FIXTURE_TS).unwrap();
     events.extend(demuxer.finish().unwrap());
-    let muxer = loc::Muxer::new(CAPTURE_ORIGIN);
+    let muxer = loc::Muxer::new(*CAPTURE_ORIGIN);
     let (mut video, mut audio) = (Vec::new(), Vec::new());
     let mut group_id = 0;
     for event in &events {
@@ -309,6 +316,105 @@ pub(crate) fn camera_options() -> BroadcastOptions {
     }
 }
 
+/// Fails `PUT`s under `fail` while `failures` remains, and logs `GET`s.
+#[derive(Debug)]
+pub(crate) struct FailingStore {
+    inner: InMemory,
+    fail: Path,
+    failures: AtomicUsize,
+    puts: AtomicUsize,
+    gets: Mutex<Vec<Path>>,
+}
+
+impl FailingStore {
+    pub(crate) fn new(fail: Path, failures: usize) -> Self {
+        Self {
+            inner: InMemory::new(),
+            fail,
+            failures: AtomicUsize::new(failures),
+            puts: AtomicUsize::new(0),
+            gets: Mutex::new(Vec::new()),
+        }
+    }
+
+    pub(crate) fn puts(&self) -> usize {
+        self.puts.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn reset_gets(&self) {
+        self.gets.lock().unwrap().clear();
+    }
+
+    pub(crate) fn gets_of(&self, key: &Path) -> usize {
+        self.gets
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|path| *path == key)
+            .count()
+    }
+}
+
+impl std::fmt::Display for FailingStore {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "FailingStore({})", self.inner)
+    }
+}
+
+#[async_trait::async_trait]
+impl ObjectStore for FailingStore {
+    async fn put_opts(
+        &self,
+        location: &Path,
+        payload: PutPayload,
+        opts: PutOptions,
+    ) -> StoreResult<PutResult> {
+        self.puts.fetch_add(1, Ordering::Relaxed);
+        if location.as_ref().starts_with(self.fail.as_ref())
+            && self.failures.load(Ordering::Relaxed) > 0
+        {
+            self.failures.fetch_sub(1, Ordering::Relaxed);
+            return Err(object_store::Error::Generic {
+                store: "test",
+                source: "completion failed".into(),
+            });
+        }
+        self.inner.put_opts(location, payload, opts).await
+    }
+
+    async fn put_multipart_opts(
+        &self,
+        location: &Path,
+        opts: PutMultipartOptions,
+    ) -> StoreResult<Box<dyn MultipartUpload>> {
+        self.inner.put_multipart_opts(location, opts).await
+    }
+
+    async fn get_opts(&self, location: &Path, options: GetOptions) -> StoreResult<GetResult> {
+        self.gets.lock().unwrap().push(location.clone());
+        self.inner.get_opts(location, options).await
+    }
+
+    fn delete_stream(
+        &self,
+        locations: BoxStream<'static, StoreResult<Path>>,
+    ) -> BoxStream<'static, StoreResult<Path>> {
+        self.inner.delete_stream(locations)
+    }
+
+    fn list(&self, prefix: Option<&Path>) -> BoxStream<'static, StoreResult<ObjectMeta>> {
+        self.inner.list(prefix)
+    }
+
+    async fn list_with_delimiter(&self, prefix: Option<&Path>) -> StoreResult<ListResult> {
+        self.inner.list_with_delimiter(prefix).await
+    }
+
+    async fn copy_opts(&self, from: &Path, to: &Path, options: CopyOptions) -> StoreResult<()> {
+        self.inner.copy_opts(from, to, options).await
+    }
+}
+
 pub(crate) fn scratch_dir() -> std::path::PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let nanos = std::time::SystemTime::now()
@@ -400,8 +506,16 @@ pub(crate) async fn stored_room_in(
     store: &RecordingStore,
     members: Vec<(&str, Vec<StoredArchive<'_>>)>,
 ) -> StoredRecording {
-    let key = room_record_key();
-    let prefix = store.recording_dir(&key);
+    stored_room_at(store, &room_record_key(), "anon/room", members).await
+}
+
+pub(crate) async fn stored_room_at(
+    store: &RecordingStore,
+    key: &RecordingKey,
+    room: &str,
+    members: Vec<(&str, Vec<StoredArchive<'_>>)>,
+) -> StoredRecording {
+    let prefix = store.recording_dir(key);
     let mut listed = Vec::new();
     for (member_index, (namespace, archives)) in members.into_iter().enumerate() {
         let mut keys = Vec::new();
@@ -436,9 +550,7 @@ pub(crate) async fn stored_room_in(
         )
         .await
         .unwrap();
-    StoredRecording::open(store, &key, "anon/room")
-        .await
-        .unwrap()
+    StoredRecording::open(store, key, room).await.unwrap()
 }
 
 pub(crate) fn stored_object(
@@ -568,6 +680,16 @@ pub(crate) fn recorded_audio_archive(start_us: u64) -> StoredArchive<'static> {
         ),
         ("audio", audio_objects),
     ]
+}
+
+/// A catalog track holding more JSON than is read at once.
+pub(crate) fn oversized_catalog_archive() -> StoredArchive<'static> {
+    let mut catalog = serde_json::to_vec(&msf::Catalog::new(Vec::new(), 0)).unwrap();
+    catalog.resize(4 * 1024 * 1024, b' ');
+    let objects = (0..3)
+        .map(|group| stored_object(group, 0, catalog.clone()))
+        .collect();
+    vec![("catalog", objects)]
 }
 
 /// The media fixture's H.264 video as LOC objects starting at `start_us` on the
@@ -929,6 +1051,7 @@ pub(crate) fn serve_args(max_replays: usize, auth_vts_url: Option<String>) -> Se
         insecure_skip_auth: auth_vts_url.is_none(),
         auth_vts_url,
         max_replays,
+        max_replays_per_app: None,
         temporary_apps_url: Some(TEMPORARY_APPS_URL.to_string()),
         store: url::Url::parse("memory:///").unwrap(),
         relay: "moqt://127.0.0.1:1".to_string(),
@@ -962,6 +1085,7 @@ fn test_server() -> (Endpoint<NATIVE>, String) {
         keep_alive_interval_sec: 5,
         versions: TEST_VERSIONS.to_vec(),
         max_concurrent_bidi_streams: moqt::DEFAULT_MAX_CONCURRENT_BIDI_STREAMS,
+        connection_receive_window: moqt::DEFAULT_CONNECTION_RECEIVE_WINDOW,
     })
     .unwrap();
     let url = format!("moqt://127.0.0.1:{}", endpoint.local_port().unwrap());
@@ -990,19 +1114,24 @@ pub(crate) async fn namespace_accepting_relay() -> NamespaceAcceptingRelay {
     let requests: Arc<Mutex<Vec<&'static str>>> = Arc::default();
     let seen = Arc::clone(&requests);
     tokio::spawn(async move {
-        let session = accept_session(&endpoint).await;
-        while let Ok(event) = session.receive_event().await {
-            match event {
-                SessionEvent::SubscribeNameSpace(handler) => {
-                    seen.lock().unwrap().push("SUBSCRIBE_NAMESPACE");
-                    handler.ok().await.unwrap();
+        loop {
+            let session = accept_session(&endpoint).await;
+            let seen = Arc::clone(&seen);
+            tokio::spawn(async move {
+                while let Ok(event) = session.receive_event().await {
+                    match event {
+                        SessionEvent::SubscribeNameSpace(handler) => {
+                            seen.lock().unwrap().push("SUBSCRIBE_NAMESPACE");
+                            handler.ok().await.unwrap();
+                        }
+                        SessionEvent::PublishNamespace(handler) => {
+                            seen.lock().unwrap().push("PUBLISH_NAMESPACE");
+                            handler.ok().await.unwrap();
+                        }
+                        _ => {}
+                    }
                 }
-                SessionEvent::PublishNamespace(handler) => {
-                    seen.lock().unwrap().push("PUBLISH_NAMESPACE");
-                    handler.ok().await.unwrap();
-                }
-                _ => {}
-            }
+            });
         }
     });
     NamespaceAcceptingRelay { url, requests }

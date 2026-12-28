@@ -50,15 +50,8 @@ impl StateSyncTask {
                     _ = interrupt.recv() => request_stop(&record_state, &stop_sender, "SIGINT"),
                 }
                 let state = bot_state(&lock(&record_state).state);
-                match dispatcher.heartbeat(state, None).await {
-                    Ok(true) => request_stop(&record_state, &stop_sender, "bot-dispatcher"),
-                    Ok(false) => {}
-                    Err(error) => {
-                        tracing::warn!(
-                            error = format!("{error:#}"),
-                            "cannot report to bot-dispatcher"
-                        )
-                    }
+                if dispatcher.report(state, None).await {
+                    request_stop(&record_state, &stop_sender, "bot-dispatcher");
                 }
                 let current = StateReport::from(&*lock(&record_state));
                 let due = written.as_ref().is_none_or(|(last, at)| {

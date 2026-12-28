@@ -91,7 +91,7 @@ The `Used by` column lists the packages whose use the ADR records. `cargo tree -
 | Crate | ADR | Used by |
 | --- | --- | --- |
 | `aes-gcm`, `hkdf`, `sha2`, `zeroize` | [aes-gcm.md](decisions/aes-gcm.md) | `secure-objects` |
-| `aws-lc-rs` | [aws-lc-rs.md](decisions/aws-lc-rs.md) | `moqt`, `auth-token`, `console`, `temporary-apps`, `google-cloud`, `recorder` |
+| `aws-lc-rs` | [aws-lc-rs.md](decisions/aws-lc-rs.md) | `moqt`, `auth-token`, `console`, `google-cloud`, `recorder` |
 | `base64` | [base64.md](decisions/base64.md) | `mediapack`, `broadcast`, `auth-token`, `google-cloud`, `moqt` |
 | `clap` | [clap.md](decisions/clap.md) | `auth-token` |
 | `futures` | [futures.md](decisions/futures.md) | `moqt` |
@@ -104,7 +104,7 @@ The `Used by` column lists the packages whose use the ADR records. `cargo tree -
 | `object_store` | [object_store.md](decisions/object_store.md) | `recorder`, `bot-dispatcher`, `app-registry` |
 | `opentelemetry` and its OTLP crates | [opentelemetry.md](decisions/opentelemetry.md) | `telemetry-otlp` |
 | `pretty_assertions` | [pretty_assertions.md](decisions/pretty_assertions.md) | `quint-replay` |
-| `proptest` | [proptest.md](decisions/proptest.md) | `moqt`, `mediapack`, `broadcast`, `relay`, `recorder`, `ingest-gateway`, `transcode`, `google-cloud` |
+| `proptest` | [proptest.md](decisions/proptest.md) | `moqt`, `mediapack`, `broadcast`, `relay`, `recorder`, `ingest-gateway`, `transcode`, `google-cloud`, `msf` |
 | `pyo3`, `pyo3-build-config`, `maturin` | [pyo3.md](decisions/pyo3.md) | `python` |
 | `pyo3-async-runtimes` | [pyo3-async-runtimes.md](decisions/pyo3-async-runtimes.md) | `python` |
 | `reqwest` | [reqwest.md](decisions/reqwest.md) | `auth-token`, `observability`, `recorder`, `google-cloud`, `console`, `moq-wasm`, `bot-dispatcher`, `temporary-apps` |

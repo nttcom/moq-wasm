@@ -13,24 +13,16 @@ use crate::{
     calls::{CallRequest, Calls, PlaceError},
 };
 
-pub(crate) struct GatewayServer {
-    pub(crate) http: HttpServer,
-}
-
 struct ServerState {
     calls: Arc<Calls>,
     call_auth: CallAuth,
 }
 
-impl GatewayServer {
-    pub(crate) fn run(listener: TcpListener, calls: Arc<Calls>, call_auth: CallAuth) -> Self {
-        let state = Arc::new(ServerState { calls, call_auth });
-        Self {
-            http: HttpServer::run(listener, move |request, _| {
-                handle(request, Arc::clone(&state))
-            }),
-        }
-    }
+pub(crate) fn run(listener: TcpListener, calls: Arc<Calls>, call_auth: CallAuth) -> HttpServer {
+    let state = Arc::new(ServerState { calls, call_auth });
+    HttpServer::run(listener, move |request, _| {
+        handle(request, Arc::clone(&state))
+    })
 }
 
 async fn handle(request: Request<Incoming>, state: Arc<ServerState>) -> JsonResponse {

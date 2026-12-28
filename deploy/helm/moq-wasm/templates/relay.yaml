@@ -270,6 +270,9 @@ metadata:
 spec:
   type: LoadBalancer
   externalTrafficPolicy: Local
+  # Keeps sessions on their relay when relays join. With the default, None, GKE's load balancer
+  # does not track UDP connections and can send a session's packets to a relay without the session.
+  sessionAffinity: ClientIP
   {{- with .Values.relay.service.shared.loadBalancerIP }}
   loadBalancerIP: {{ . }}
   {{- end }}
