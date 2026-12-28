@@ -22,7 +22,7 @@ use crate::modules::{
             control_messages::messages::parameters::authorization_token::AuthorizationToken,
             error_codes::DataStreamResetCode,
         },
-        data_plane::stream::{stream_receiver::StreamReceiveError, stream_sender::StreamSender},
+        data_plane::stream::{stream_receiver::FrameReceiveError, stream_sender::StreamSender},
         domains::session_creator::close_setup,
     },
     telemetry::{current_traceparent, server_declares_trace_context},
@@ -131,17 +131,16 @@ async fn receive_setup(
             TerminationErrorCode::ProtocolViolation,
             anyhow::anyhow!("Protocol violation: the control stream does not begin with SETUP"),
         ),
-        Err(StreamReceiveError::Closed(ReadError::ConnectionLost)) => {
+        Err(FrameReceiveError::Closed(ReadError::ConnectionLost)) => {
             anyhow::bail!("Connection lost before receiving SETUP.")
         }
         // §3.3: closing a control stream is a PROTOCOL_VIOLATION.
-        Ok(None) | Err(StreamReceiveError::Closed(_)) => (
+        Ok(None) | Err(FrameReceiveError::Closed(_)) => (
             TerminationErrorCode::ProtocolViolation,
             anyhow::anyhow!("Stream ended before receiving SETUP."),
         ),
-        Err(error) => (
-            peer.violation_code()
-                .unwrap_or(TerminationErrorCode::ProtocolViolation),
+        Err(error @ FrameReceiveError::Decode { code, .. }) => (
+            code.unwrap_or(TerminationErrorCode::ProtocolViolation),
             anyhow::anyhow!("Stream failed before receiving SETUP: {error}"),
         ),
     };

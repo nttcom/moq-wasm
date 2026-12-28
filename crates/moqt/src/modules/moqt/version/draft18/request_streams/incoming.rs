@@ -50,9 +50,7 @@ use crate::{
                 },
                 namespace_interest::NamespaceInterest,
             },
-            data_plane::stream::{
-                stream_receiver::StreamReceiveError, stream_sender::StreamSender,
-            },
+            data_plane::stream::{stream_receiver::FrameReceiveError, stream_sender::StreamSender},
             domains::connection::Connection,
             version::{
                 draft18::{
@@ -99,16 +97,11 @@ impl IncomingRequestTask {
         context.session.room_for_event(&context.connection).await;
         let message = match first {
             Ok(Some(message)) => message,
-            Err(
-                StreamReceiveError::Decode(reason) | StreamReceiveError::ProtocolViolation(reason),
-            ) => {
-                close_on_bad_message(&context, &receiver, &reason);
+            Err(FrameReceiveError::Decode { code, reason }) => {
+                close_on_bad_message(&context, code, &reason);
                 return;
             }
-            Err(StreamReceiveError::MalformedTrack(_)) => {
-                unreachable!("only object streams report a malformed track")
-            }
-            Ok(None) | Err(StreamReceiveError::Closed(_)) => return,
+            Ok(None) | Err(FrameReceiveError::Closed(_)) => return,
         };
         let mut prefetched = VecDeque::new();
         let Some((request_id, stream, mut baseline)) =
@@ -239,7 +232,7 @@ impl IncomingRequestTask {
                         }
                     }
                 }
-                Err(StreamReceiveError::Closed(ReadError::ConnectionLost)) => return,
+                Err(FrameReceiveError::Closed(ReadError::ConnectionLost)) => return,
                 Ok(None) if kind == RequestStreamKind::Fetch => {
                     tracing::debug!(request_id, "FETCH requester finished its request stream");
                     reading = false;
@@ -247,19 +240,13 @@ impl IncomingRequestTask {
                         return;
                     }
                 }
-                Ok(None) | Err(StreamReceiveError::Closed(_)) => {
+                Ok(None) | Err(FrameReceiveError::Closed(_)) => {
                     Self::peer_ended(&context, request_id, kind).await;
                     return;
                 }
-                Err(
-                    StreamReceiveError::Decode(reason)
-                    | StreamReceiveError::ProtocolViolation(reason),
-                ) => {
-                    close_on_bad_message(&context, &receiver, &reason);
+                Err(FrameReceiveError::Decode { code, reason }) => {
+                    close_on_bad_message(&context, code, &reason);
                     return;
-                }
-                Err(StreamReceiveError::MalformedTrack(_)) => {
-                    unreachable!("only object streams report a malformed track")
                 }
             }
         }
@@ -618,16 +605,10 @@ async fn wait_for_subscription(
             received = receiver.receive() => {
                 match received {
                     Ok(Some(message)) => prefetched.push_back(message),
-                    Ok(None) | Err(StreamReceiveError::Closed(_)) => return None,
-                    Err(
-                        StreamReceiveError::Decode(reason)
-                        | StreamReceiveError::ProtocolViolation(reason),
-                    ) => {
-                        close_on_bad_message(scope, receiver, &reason);
+                    Ok(None) | Err(FrameReceiveError::Closed(_)) => return None,
+                    Err(FrameReceiveError::Decode { code, reason }) => {
+                        close_on_bad_message(scope, code, &reason);
                         return None;
-                    }
-                    Err(StreamReceiveError::MalformedTrack(_)) => {
-                        unreachable!("only object streams report a malformed track")
                     }
                 }
             }
@@ -636,7 +617,7 @@ async fn wait_for_subscription(
 }
 
 enum Next {
-    Received(Result<Option<Message>, StreamReceiveError>),
+    Received(Result<Option<Message>, FrameReceiveError>),
     Stopped(Option<u64>),
     Cancelled,
     UpdateAnswer(DueUpdate),

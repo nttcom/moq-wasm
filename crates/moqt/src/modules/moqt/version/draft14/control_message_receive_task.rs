@@ -26,7 +26,7 @@ use crate::{
             },
             namespace_interest::NamespaceInterest,
         },
-        data_plane::stream::stream_receiver::StreamReceiveError,
+        data_plane::stream::stream_receiver::FrameReceiveError,
         domains::{connection::Connection, session_context::SessionContext},
         names::FullTrackName,
         version::{
@@ -79,7 +79,7 @@ impl ControlMessageReceiveTask {
                                     tracing::debug!("control stream ended");
                                     break;
                                 }
-                                Err(StreamReceiveError::Decode(error)) => {
+                                Err(FrameReceiveError::Decode { reason: error, .. }) => {
                                     tracing::error!(%error, "Protocol violation: unknown control message type");
                                     connection.close_with_error(
                                         TerminationErrorCode::ProtocolViolation,
