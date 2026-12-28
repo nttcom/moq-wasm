@@ -7,6 +7,7 @@ use std::{
 };
 
 use async_trait::async_trait;
+use futures::{StreamExt, TryStreamExt, future::ready, stream};
 use redis::AsyncCommands;
 use tokio::sync::watch;
 
@@ -361,26 +362,21 @@ impl RelayRouteRegistry for RedisRelayRouteRegistry {
     async fn find_namespace_publishers_by_prefix(
         &self,
         track_namespace_prefix: &TrackNamespace,
-    ) -> anyhow::Result<Vec<TrackNamespace>> {
+    ) -> anyhow::Result<Vec<(TrackNamespace, Vec<RelayInfo>)>> {
         let pattern = Self::publisher_namespace_pattern(track_namespace_prefix);
         let keys = self.scan_keys(pattern).await?;
-        let mut track_namespaces = Vec::new();
-
-        for key in keys {
-            let Some(track_namespace) = key
+        let lookups = keys.into_iter().filter_map(|key| {
+            let track_namespace = key
                 .strip_prefix(Self::PUBLISHER_NAMESPACE_KEY_PREFIX)
                 .and_then(|track_namespace| track_namespace.parse::<TrackNamespace>().ok())
-                .filter(|track_namespace| track_namespace.starts_with(track_namespace_prefix))
-            else {
-                continue;
-            };
-            if self.find_active_routes(key).await?.is_empty() {
-                continue;
-            }
-            track_namespaces.push(track_namespace);
-        }
-
-        Ok(track_namespaces)
+                .filter(|track_namespace| track_namespace.starts_with(track_namespace_prefix))?;
+            Some(async move { anyhow::Ok((track_namespace, self.find_active_routes(key).await?)) })
+        });
+        stream::iter(lookups)
+            .buffered(32)
+            .try_filter(|(_, relays)| ready(!relays.is_empty()))
+            .try_collect()
+            .await
     }
 
     async fn find_namespace_subscribers(
@@ -554,7 +550,13 @@ mod tests {
         redis.reply(&strings(&["host", "b", "port", "4433", "status", "active"]));
 
         // Assert
-        assert_eq!(find.await.unwrap().unwrap(), [ns("APP/a")]);
+        let found = find.await.unwrap().unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].0, ns("APP/a"));
+        assert_eq!(found[0].1.len(), 1);
+        assert_eq!(found[0].1[0].relay_id, "relay-b");
+        assert_eq!(found[0].1[0].host, "b");
+        assert_eq!(found[0].1[0].port, 4433);
     }
 
     #[tokio::test]
@@ -610,6 +612,79 @@ mod tests {
         );
         let routes: Vec<String> = routes.into_iter().map(|relay| relay.relay_id).collect();
         assert_eq!(routes, ["relay-a"]);
+    }
+
+    #[tokio::test]
+    async fn namespace_publisher_lookups_run_concurrently() {
+        // Arrange
+        let (registry, mut redis) = registry_on_scripted_redis(&[]).await;
+        let find = tokio::spawn(async move {
+            registry
+                .find_namespace_publishers_by_prefix(&ns("APP"))
+                .await
+        });
+
+        // Act: both namespace routes are looked up before one is answered
+        let scan = redis.command().await;
+        redis.reply(&array(&[
+            bulk("0"),
+            strings(&[
+                "route:publisher:namespace:APP-a",
+                "route:publisher:namespace:APP-b",
+            ]),
+        ]));
+        let mut route_lookups = Vec::new();
+        for _ in 0..2 {
+            route_lookups.push(redis.command().await);
+        }
+        for _ in 0..2 {
+            redis.reply(&strings(&["relay-b", "active"]));
+        }
+        let mut relay_lookups = Vec::new();
+        for _ in 0..2 {
+            relay_lookups.push(redis.command().await);
+            redis.reply(&strings(&["host", "b", "port", "4433", "status", "active"]));
+        }
+        let found = find.await.unwrap().unwrap();
+
+        // Assert: both route lookups run before one has an answer
+        assert_eq!(
+            scan,
+            [
+                "SCAN",
+                "0",
+                "MATCH",
+                "route:publisher:namespace:APP*",
+                "COUNT",
+                "1000"
+            ]
+        );
+        for command in &route_lookups {
+            assert_eq!(command[0], "HGETALL");
+        }
+        assert_eq!(
+            route_lookups
+                .into_iter()
+                .map(|command| command[1].clone())
+                .collect::<HashSet<_>>(),
+            HashSet::from([
+                "route:publisher:namespace:APP-a".to_string(),
+                "route:publisher:namespace:APP-b".to_string()
+            ])
+        );
+        for command in relay_lookups {
+            assert_eq!(command, ["HGETALL", "relay:relay-b"]);
+        }
+        let mut namespaces: Vec<_> = found
+            .into_iter()
+            .map(|(track_namespace, relays)| {
+                assert_eq!(relays.len(), 1);
+                assert_eq!(relays[0].relay_id, "relay-b");
+                track_namespace
+            })
+            .collect();
+        namespaces.sort();
+        assert_eq!(namespaces, [ns("APP/a"), ns("APP/b")]);
     }
 
     #[tokio::test]

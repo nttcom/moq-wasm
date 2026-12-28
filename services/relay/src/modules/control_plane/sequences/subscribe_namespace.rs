@@ -1,6 +1,7 @@
 #[cfg(test)]
 use crate::modules::test_support::namespace_steps::NamespaceStep;
 use crate::modules::{
+    cascading::route_registry::RelayInfo,
     control_plane::{
         relay_context::RelayContext,
         sequences::{
@@ -367,12 +368,12 @@ impl SubscribeNameSpace {
         // Sorted, a namespace comes before those under it, so it is subscribed
         // first and covers them; subscribed after them, it would be refused as
         // overlapping (draft-18 §10.18).
-        track_namespaces.sort_unstable();
-        for track_namespace in track_namespaces {
+        track_namespaces.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
+        for (track_namespace, relays) in track_namespaces {
             if offer.was_offered(&track_namespace) || local_namespaces.contains(&track_namespace) {
                 continue;
             }
-            subscribe_at_publisher_relays(ctx, &track_namespace).await;
+            subscribe_at_publisher_relays(ctx, &track_namespace, relays).await;
         }
     }
 }
@@ -390,18 +391,11 @@ fn forget_refused_announcements(
     }
 }
 
-async fn subscribe_at_publisher_relays(ctx: &RelayContext, track_namespace: &TrackNamespace) {
-    let relays = match ctx
-        .route_registry
-        .find_active_namespace_publishers(track_namespace)
-        .await
-    {
-        Ok(relays) => relays,
-        Err(err) => {
-            tracing::warn!(error = ?err, %track_namespace, "failed to find publisher relays of the namespace");
-            return;
-        }
-    };
+async fn subscribe_at_publisher_relays(
+    ctx: &RelayContext,
+    track_namespace: &TrackNamespace,
+    relays: Vec<RelayInfo>,
+) {
     for relay in relays {
         let Some(session_id) =
             super::connect_relay(&ctx.inter_relay_connection_manager, &relay).await
@@ -497,6 +491,7 @@ async fn withdraw_unpublished(
                 Vec::new()
             })
             .into_iter()
+            .map(|(track_namespace, _)| track_namespace)
             .collect()
     } else {
         HashSet::new()
@@ -849,6 +844,33 @@ mod tests {
             publisher_relay.namespace_subscriptions(),
             vec!["subscribe ns/bob"]
         );
+    }
+
+    #[tokio::test]
+    async fn remote_namespace_lookups_take_one_registry_call_for_many_namespaces() {
+        // Arrange: the registry lists three namespaces on relay-b
+        let ctx =
+            downstream_publish_context(Arc::new(InMemoryLocalPubSubDirectory::new()), || Ok(true))
+                .await;
+        let manager = inter_relay_connection_manager(ctx.forwarder.repository.clone());
+        let publisher_relay = dial_publisher_relay(&ctx, &manager).await;
+        let registry = Arc::new(StubRouteRegistry::with_remote_namespaces(
+            &["ns/a", "ns/b", "ns/c"],
+            vec!["relay-b"],
+        ));
+
+        // Act
+        handle_subscribe_namespace_with(
+            &ctx,
+            registry.clone(),
+            &manager,
+            &MockSubscribeNamespaceHandler::new("ns"),
+        )
+        .await;
+
+        // Assert: one lookup returns the relays of every namespace
+        assert_eq!(registry.namespace_publisher_lookups(), Vec::<String>::new());
+        assert_eq!(publisher_relay.namespace_subscriptions().len(), 3);
     }
 
     #[tokio::test]
@@ -1220,7 +1242,12 @@ mod tests {
                     route_registry,
                     ..relay_context_on(&ctx, &manager)
                 };
-                subscribe_at_publisher_relays(&relay_context, &ns(track_namespace)).await;
+                let relays = relay_context
+                    .route_registry
+                    .find_active_namespace_publishers(&ns(track_namespace))
+                    .await
+                    .unwrap();
+                subscribe_at_publisher_relays(&relay_context, &ns(track_namespace), relays).await;
             })
         };
         let narrower = subscribe("ns/bob/transcript");

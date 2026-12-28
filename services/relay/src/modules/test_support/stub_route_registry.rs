@@ -281,11 +281,22 @@ impl RelayRouteRegistry for StubRouteRegistry {
     async fn find_namespace_publishers_by_prefix(
         &self,
         _track_namespace_prefix: &TrackNamespace,
-    ) -> anyhow::Result<Vec<TrackNamespace>> {
-        Ok(self
+    ) -> anyhow::Result<Vec<(TrackNamespace, Vec<RelayInfo>)>> {
+        let namespaces = self
             .namespace_routes
             .clone()
-            .expect("not used with the stub route registry"))
+            .expect("not used with the stub route registry");
+        let relays = match &self.publisher_lookup {
+            PublisherLookup::Found {
+                namespace_relay_ids,
+                ..
+            } => relays(namespace_relay_ids),
+            _ => Vec::new(),
+        };
+        Ok(namespaces
+            .into_iter()
+            .map(|track_namespace| (track_namespace, relays.clone()))
+            .collect())
     }
 
     async fn find_namespace_subscribers(
