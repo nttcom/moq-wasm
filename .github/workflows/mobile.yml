@@ -285,7 +285,7 @@ jobs:
       - name: Wait until the simulator leaves the machine idle
         run: |
           set -euo pipefail
-          for _ in $(seq 40); do
+          for _ in $(seq 80); do
             uptime
             if [ "$(sysctl -n vm.loadavg | awk '{ print int($2) }')" -lt 10 ]; then break; fi
             sleep 15
