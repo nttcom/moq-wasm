@@ -1,5 +1,3 @@
-use std::sync::{Arc, Mutex};
-
 use aws_lc_rs::{
     rand::SystemRandom,
     rsa::KeySize,
@@ -8,12 +6,10 @@ use aws_lc_rs::{
     },
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use http_body_util::BodyExt;
-use http_server::{HttpServer, json_response};
+use http_server::testing::StubServer;
 use hyper::{StatusCode, header::CONTENT_TYPE};
 use reqwest::{Client, Url};
 use serde_json::{Value, json};
-use tokio::{net::TcpListener, task::JoinHandle};
 
 use crate::ObjectTokens;
 
@@ -27,10 +23,8 @@ pub struct Exchange {
 
 /// A metadata server handing out `source-token`, and a token exchange.
 pub struct FakeTokenExchange {
-    url: String,
-    exchanges: Arc<Mutex<Vec<Exchange>>>,
-    source_reads: Arc<Mutex<usize>>,
-    _server: HttpServer,
+    metadata: StubServer,
+    exchange: StubServer,
 }
 
 impl FakeTokenExchange {
@@ -44,62 +38,42 @@ impl FakeTokenExchange {
     /// answers `status` with `answer`.
     pub async fn answering(source_expires_in: u64, status: u16, answer: Value) -> Self {
         let status = StatusCode::from_u16(status).unwrap();
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let exchanges: Arc<Mutex<Vec<Exchange>>> = Arc::default();
-        let source_reads = Arc::new(Mutex::new(0));
-        let seen = Arc::clone(&exchanges);
-        let reads = Arc::clone(&source_reads);
-        let server = HttpServer::run(listener, move |request, _| {
-            let seen = Arc::clone(&seen);
-            let reads = Arc::clone(&reads);
-            let answer = answer.clone();
-            async move {
-                if request.uri().path() == "/metadata" {
-                    *reads.lock().unwrap() += 1;
-                    let token =
-                        json!({ "access_token": "source-token", "expires_in": source_expires_in });
-                    return json_response(StatusCode::OK, &token);
-                }
-                let path = request.uri().path().to_string();
-                let content_type = request.headers()[CONTENT_TYPE].to_str().unwrap().into();
-                let body = request.into_body().collect().await.unwrap().to_bytes();
-                let form = format!("http://form/?{}", String::from_utf8_lossy(&body));
-                let fields = Url::parse(&form)
-                    .unwrap()
-                    .query_pairs()
-                    .into_owned()
-                    .collect();
-                seen.lock().unwrap().push(Exchange {
-                    path,
-                    content_type,
-                    fields,
-                });
-                json_response(status, &answer)
-            }
-        });
+        let source = json!({ "access_token": "source-token", "expires_in": source_expires_in });
         Self {
-            url,
-            exchanges,
-            source_reads,
-            _server: server,
+            metadata: StubServer::run(StatusCode::OK, source.to_string()).await,
+            exchange: StubServer::run(status, answer.to_string()).await,
         }
     }
 
     /// Tokens for the objects of `bucket`, taken from this fake.
     pub fn tokens(&self, bucket: &str) -> ObjectTokens {
         ObjectTokens::new(Client::new(), bucket.to_string()).with_urls(
-            format!("{}/metadata", self.url),
-            format!("{}/v1/token", self.url),
+            format!("{}/metadata", self.metadata.url()),
+            format!("{}/v1/token", self.exchange.url()),
         )
     }
 
     pub fn exchanges(&self) -> Vec<Exchange> {
-        self.exchanges.lock().unwrap().clone()
+        self.exchange
+            .requests()
+            .into_iter()
+            .map(|request| {
+                let form = format!("http://form/?{}", String::from_utf8_lossy(&request.body));
+                Exchange {
+                    path: request.uri,
+                    content_type: request.headers[CONTENT_TYPE].to_str().unwrap().into(),
+                    fields: Url::parse(&form)
+                        .unwrap()
+                        .query_pairs()
+                        .into_owned()
+                        .collect(),
+                }
+            })
+            .collect()
     }
 
     pub fn source_reads(&self) -> usize {
-        *self.source_reads.lock().unwrap()
+        self.metadata.requests().len()
     }
 
     /// The condition each exchange narrowed its token with.
@@ -115,34 +89,6 @@ impl FakeTokenExchange {
                 expression.as_str().unwrap().to_string()
             })
             .collect()
-    }
-}
-
-/// Accepts connections and never answers on them.
-pub struct SilentServer {
-    url: Url,
-    _accept_handle: JoinHandle<()>,
-}
-
-impl SilentServer {
-    pub async fn run() -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
-        Self {
-            url,
-            _accept_handle: tokio::spawn(hold_connections(listener)),
-        }
-    }
-
-    pub fn url(&self) -> Url {
-        self.url.clone()
-    }
-}
-
-async fn hold_connections(listener: TcpListener) {
-    let mut connections = Vec::new();
-    loop {
-        connections.push(listener.accept().await.unwrap().0);
     }
 }
 
