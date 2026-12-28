@@ -752,15 +752,19 @@ impl GroupSender {
         loop {
             let next = {
                 let mut next = pin!(task.source.next(sent.unsent, stream_priority));
-                std::future::poll_fn(|cx| {
+                let next = std::future::poll_fn(|cx| {
                     let polled = next.as_mut().poll(cx);
                     // Nothing to send yet, so the bytes are not kept.
                     if polled.is_pending() {
                         waited = None;
                     }
                     polled
-                })
-                .await
+                });
+                unless_preempted(&mut task.preemptible, within(None, next)).await
+            };
+            let Some(next) = next else {
+                sent.end_reason = Self::timed_out(sender, &task).await;
+                return sent;
             };
             let next = match next {
                 // `given_until` stops at the first object the reader missed.
