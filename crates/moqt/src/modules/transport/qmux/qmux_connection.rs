@@ -19,7 +19,7 @@ use super::{
     transport_parameters::{DEFAULT_MAX_RECORD_SIZE, TransportParameters},
 };
 use crate::modules::transport::{
-    DEFAULT_MAX_CONCURRENT_BIDI_STREAMS, MAX_CONCURRENT_UNI_STREAMS,
+    CONNECTION_RECEIVE_WINDOW, DEFAULT_MAX_CONCURRENT_BIDI_STREAMS, MAX_CONCURRENT_UNI_STREAMS,
     application_protocol::NegotiatedProtocol,
     transport_addresses::TransportAddresses,
     transport_connection::{
@@ -29,14 +29,13 @@ use crate::modules::transport::{
 };
 
 const STREAM_RECEIVE_WINDOW: u64 = 1 << 20;
-const CONNECTION_RECEIVE_WINDOW: u64 = 16 << 20;
 /// Datagrams waiting for `receive_datagram`; later ones are dropped (§6).
 const DATAGRAM_QUEUE_LENGTH: usize = 64;
 
 fn local_parameters() -> TransportParameters {
     TransportParameters {
         max_idle_timeout: Some(IDLE_TIMEOUT),
-        initial_max_data: CONNECTION_RECEIVE_WINDOW,
+        initial_max_data: u64::from(CONNECTION_RECEIVE_WINDOW),
         initial_max_stream_data_bidi_local: STREAM_RECEIVE_WINDOW,
         initial_max_stream_data_bidi_remote: STREAM_RECEIVE_WINDOW,
         initial_max_stream_data_uni: STREAM_RECEIVE_WINDOW,
@@ -232,10 +231,8 @@ impl TransportConnection for QmuxConnection {
         if frame_size > max_frame_size.min(peer.max_record_size) {
             return Ok(DatagramDelivery::TooLarge);
         }
-        self.session
-            .commands
-            .send(Command::Datagram(bytes.freeze()))
-            .map_err(|_| anyhow::anyhow!("QMux session closed"))?;
+        anyhow::ensure!(!self.session.is_closed(), "QMux session closed");
+        self.session.send_datagram(bytes.freeze());
         Ok(DatagramDelivery::Sent)
     }
 
@@ -519,6 +516,24 @@ mod tests {
         assert_eq!(sent, DatagramDelivery::Sent);
         assert_eq!(received, payload(1000));
         assert_eq!(too_large, DatagramDelivery::TooLarge);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn datagrams_past_one_record_are_sent_without_waiting_for_a_ping() {
+        // Arrange: a record holds one datagram of this length
+        let (client, server) = connected().await;
+        let started = tokio::time::Instant::now();
+
+        // Act
+        for _ in 0..3 {
+            client.send_datagram(payload(10_000)).unwrap();
+        }
+        for _ in 0..3 {
+            within(server.receive_datagram()).await.unwrap();
+        }
+
+        // Assert
+        assert!(started.elapsed() < Duration::from_secs(1));
     }
 
     #[tokio::test]

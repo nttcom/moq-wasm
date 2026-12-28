@@ -54,7 +54,7 @@ Each entry names the explicit states. Where a Quint model exists under [`models/
 | --- | --- | --- | --- |
 | Outgoing request | `InflightRequests` (`Open(id → Entry)` / `Closed`) and `Entry` (`Waiting` / `Abandoned`) in `version/draft14.rs`, `RegisteredSender` / `ReceivedResponse` / `FailInflightRequests` drop guards | `Unregistered`, `Waiting`, `Abandoned`, `Delivered`, `Accepted`, `Withdrawing`, `Failed` | [`draft14_requests.qnt`](models/draft14_requests.qnt) |
 | Outbound Request ID credit | `OutgoingRequestIds{next, blocked: Option<RequestId>}` in `version/draft14.rs`, `peer_request_id_limit`, reservation guard | `Free`, `WaitingForCredit`, `BlockedNotified`, `Reserved`, `Consumed`, `Closed` | [`draft14_requests.qnt`](models/draft14_requests.qnt) |
-| Inbound Request ID window | `next_peer_request_id`, `request_id_limit` | `InWindow`, `NeedsRaise`, `Violation` | [`draft14_inbound_request_id.qnt`](models/draft14_inbound_request_id.qnt) |
+| Inbound Request ID window | `PeerRequests{next, limit, open}` in `version/draft14/peer_requests.rs` | `InWindow`, `NeedsRaise`, `Full` (accepting side only: one spare ID; a new request on it is refused), `Violation` | [`draft14_inbound_request_id.qnt`](models/draft14_inbound_request_id.qnt) |
 | GOAWAY received | `Connection.go_away_received` | `NotReceived`, `Received`, `Violation` | [`draft14_goaway_received.qnt`](models/draft14_goaway_received.qnt) |
 
 ## Version layer — draft-18

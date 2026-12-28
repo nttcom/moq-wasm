@@ -329,7 +329,16 @@ impl Publisher {
             .session
             .connection_of(LogicalId::new(request_id))
             .ok_or_else(|| anyhow::anyhow!("the connection of FETCH {request_id} is gone"))?;
-        let send_stream = connection.open_uni(FETCH_TRANSPORT_PRIORITY).await?;
+        let send_stream = match connection.open_uni(FETCH_TRANSPORT_PRIORITY).await {
+            Ok(send_stream) => send_stream,
+            Err(error) => {
+                connection
+                    .control
+                    .fetch_response_failed(wire_request_id)
+                    .await;
+                return Err(error);
+            }
+        };
         FetchDataSender::new(
             self.session.clone(),
             &connection,

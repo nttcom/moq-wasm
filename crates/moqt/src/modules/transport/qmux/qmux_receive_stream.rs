@@ -1,10 +1,9 @@
 use std::{
-    collections::VecDeque,
     sync::{Arc, Mutex},
     task::{Context, Poll},
 };
 
-use bytes::{Buf, Bytes};
+use bytes::{Buf, Bytes, BytesMut};
 use futures::task::AtomicWaker;
 use tokio::io::ReadBuf;
 
@@ -26,7 +25,9 @@ pub(crate) struct ReceiveShared {
 }
 
 struct ReceiveState {
-    chunks: VecDeque<Bytes>,
+    /// One buffer for all frames: kept apart, a frame of one byte would take a
+    /// queue entry and keep the whole record it came in.
+    unread: BytesMut,
     received: u64,
     consumed: u64,
     advertised: u64,
@@ -48,7 +49,7 @@ impl ReceiveShared {
     pub(crate) fn new(window: u64) -> Self {
         Self {
             state: Mutex::new(ReceiveState {
-                chunks: VecDeque::new(),
+                unread: BytesMut::new(),
                 received: 0,
                 consumed: 0,
                 advertised: window,
@@ -105,8 +106,8 @@ impl ReceiveShared {
         if state.abandoned {
             state.consumed = end;
             discarded = counted;
-        } else if !data.is_empty() {
-            state.chunks.push_back(data);
+        } else {
+            state.unread.extend_from_slice(&data);
         }
         let ended = state.final_size == Some(end);
         let freed = ended && state.abandoned;
@@ -152,7 +153,7 @@ impl ReceiveShared {
         if state.reset_code.is_none() {
             state.reset_code = Some(error_code);
         }
-        state.chunks.clear();
+        state.unread = BytesMut::new();
         drop(state);
         self.waker.wake();
         Ok(Received {
@@ -237,7 +238,7 @@ impl TransportReceiveStream for QmuxReceiveStream {
         if let Some(code) = state.reset_code {
             return Poll::Ready(Err(ReadError::Reset(code)));
         }
-        let Some(chunk) = state.chunks.front_mut() else {
+        if state.unread.is_empty() {
             if state.final_size == Some(state.received) {
                 return Poll::Ready(Ok(()));
             }
@@ -245,12 +246,13 @@ impl TransportReceiveStream for QmuxReceiveStream {
                 return Poll::Ready(Err(ReadError::ConnectionLost));
             }
             return Poll::Pending;
-        };
-        let length = chunk.len().min(buf.remaining());
-        buf.put_slice(&chunk[..length]);
-        chunk.advance(length);
-        if chunk.is_empty() {
-            state.chunks.pop_front();
+        }
+        let length = state.unread.len().min(buf.remaining());
+        buf.put_slice(&state.unread[..length]);
+        state.unread.advance(length);
+        if state.unread.is_empty() {
+            // An idle stream keeps no buffer.
+            state.unread = BytesMut::new();
         }
         state.consumed += length as u64;
         let grant = replenish(&mut state);
@@ -287,11 +289,7 @@ impl Drop for QmuxReceiveStream {
     fn drop(&mut self) {
         let mut state = self.shared.state.lock().expect("receive stream lock");
         state.abandoned = true;
-        let discarded = state
-            .chunks
-            .drain(..)
-            .map(|chunk| chunk.len() as u64)
-            .sum::<u64>();
+        let discarded = std::mem::take(&mut state.unread).len() as u64;
         state.consumed += discarded;
         let ended = state.reset_code.is_some() || state.final_size == Some(state.received);
         drop(state);
@@ -306,5 +304,44 @@ impl Drop for QmuxReceiveStream {
             self.session
                 .release_peer_stream(StreamKind::of(self.stream_id));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::task::Waker;
+
+    use tokio::sync::mpsc;
+
+    use super::*;
+    use crate::modules::transport::qmux::{
+        stream_id::Role, transport_parameters::TransportParameters,
+    };
+
+    #[test]
+    fn frames_of_one_byte_wait_in_one_buffer() {
+        // Arrange
+        const FRAMES: u64 = 100;
+        let (commands, _commands) = mpsc::unbounded_channel();
+        let parameters = TransportParameters {
+            initial_max_data: FRAMES,
+            ..TransportParameters::default()
+        };
+        let session = Arc::new(SessionState::new(Role::Server, parameters, commands));
+        let shared = Arc::new(ReceiveShared::new(FRAMES));
+        let mut stream = QmuxReceiveStream::new(0, session, shared.clone());
+
+        // Act
+        for offset in 0..FRAMES {
+            let data = Bytes::from(vec![offset as u8]);
+            shared.push(offset, data, false).unwrap();
+        }
+
+        // Assert: one read returns them all
+        let mut buffer = [0; 2 * FRAMES as usize];
+        let mut read = ReadBuf::new(&mut buffer);
+        let polled = stream.poll_read(&mut Context::from_waker(Waker::noop()), &mut read);
+        assert!(matches!(polled, Poll::Ready(Ok(()))));
+        assert_eq!(read.filled(), Vec::from_iter(0..FRAMES as u8));
     }
 }

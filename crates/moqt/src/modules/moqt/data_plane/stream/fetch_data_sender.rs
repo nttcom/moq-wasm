@@ -63,9 +63,11 @@ impl FetchDataSender {
                 .await?;
             anyhow::bail!("FETCH {request_id} is no longer open");
         }
-        stream_sender
-            .send(&version.encode_fetch_header(request_id)?)
-            .await?;
+        let header = version.encode_fetch_header(request_id)?;
+        if let Err(error) = stream_sender.send(&header).await {
+            connection.control.fetch_response_failed(request_id).await;
+            return Err(error.into());
+        }
         Ok(Self {
             version,
             stream_sender,
@@ -128,7 +130,7 @@ impl FetchDataSender {
             return Err(TransportSendError::Stopped { code: Some(code) }.into());
         }
         if let Err(error) = self.stream_sender.close().await {
-            self.stop_serving();
+            self.failed().await;
             return Err(error.into());
         }
         response_ended(&self.connection, &self.session, self.request_id).await
@@ -141,6 +143,16 @@ impl FetchDataSender {
 
     fn stop_serving(&self) {
         stop_serving(&self.connection, &self.session, self.request_id);
+    }
+
+    async fn failed(&self) {
+        if let Some(connection) = self.connection.upgrade() {
+            connection
+                .control
+                .fetch_response_failed(self.request_id)
+                .await;
+        }
+        self.stop_serving();
     }
 
     async fn stopped_by_peer(&self) {
@@ -159,7 +171,7 @@ impl FetchDataSender {
             .reset(self.version.data_stream_reset_code(code))
             .await
         {
-            self.stop_serving();
+            self.failed().await;
             return Err(error.into());
         }
         response_ended(&self.connection, &self.session, self.request_id).await

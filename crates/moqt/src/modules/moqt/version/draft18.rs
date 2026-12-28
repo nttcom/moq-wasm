@@ -242,6 +242,10 @@ impl ControlChannel {
         }
     }
 
+    pub(super) fn carry_control_messages_of(&self, connection: Weak<Connection>) {
+        self.control.carry_control_messages_of(connection);
+    }
+
     fn of(connection: &Connection) -> &Self {
         let version::ControlChannel::Draft18(channel) = &connection.control else {
             unreachable!("draft-18 tasks run only on draft-18 connections")
@@ -539,6 +543,7 @@ impl ControlChannel {
             None => connection.open_request_stream(request_id).await?,
         };
         let sender = Arc::new(StreamSender::new(send_stream));
+        sender.carry_control_messages_of(Arc::downgrade(connection));
         debug_assert_eq!(request_id, reservation.request_id());
         sender.send(&message).await?;
         self.consume(reservation);
@@ -805,7 +810,7 @@ impl ControlChannel {
                 .map_err(encode_error)?;
                 self.control.send(&message).await
             }
-            Notification::MaxRequestId(_) | Notification::RequestsBlocked(_) => Ok(()),
+            Notification::RequestsBlocked(_) => Ok(()),
         }
     }
 }
