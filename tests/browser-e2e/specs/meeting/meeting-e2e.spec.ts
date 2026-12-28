@@ -897,10 +897,13 @@ test('a viewer hears a member who joined with datagram audio', async ({ browser 
 /// The room noise of a quiet microphone, about -84 dBov: far below speech, yet costing as much to send.
 const ROOM_NOISE_AMPLITUDE = 1e-4
 /// The rumble of a fan next to the microphone, about -28 dBov: white noise through a low-pass of
-/// this smoothing, all of which RNNoise takes out within seconds. Of white noise, or of a rumble
-/// with much more treble, some random buffers keep a good part for half a minute.
+/// this smoothing, which RNNoise nearly always takes out within seconds. Of white noise, or of a
+/// rumble with much more treble, more random buffers keep a good part for half a minute.
 const FAN_NOISE_AMPLITUDE = 0.43
 const FAN_NOISE_SMOOTHING = 0.05
+/// Half the fan's level of about 0.04: it tells whether RNNoise runs, not how well it works, which
+/// the tests of `crates/noise-suppressor` check.
+const HALF_FAN_LEVEL = 0.02
 
 /// `smoothing` of 1 leaves the noise white.
 async function replaceMicrophoneWithNoise(page: Page, amplitude: number, smoothing = 1): Promise<void> {
@@ -1007,7 +1010,7 @@ function countProcessorErrors(): void {
   }
 }
 
-test('the meeting takes the noise of a fan out of the microphone while RNNoise is ticked', async ({ browser }) => {
+test('the meeting runs RNNoise on the microphone while it is ticked', async ({ browser }) => {
   // Arrange: alice's microphone picks up a fan, which she sends even where it is quiet
   const alice = await arrangeMeetingClient(browser)
   const bob = await arrangeMeetingClient(browser)
@@ -1024,21 +1027,21 @@ test('the meeting takes the noise of a fan out of the microphone while RNNoise i
     const heard = () => playedLevel(bob.page.page)
     const rnnoiseCheckbox = alice.page.page.getByTestId('meeting-rnnoise-checkbox')
 
-    // Assert: the meeting starts with RNNoise on, and bob hears next to no fan
-    await expect.poll(heard, { timeout: 30_000 }).toBeLessThan(0.01)
+    // Assert: the meeting starts with RNNoise on, and bob hears less of the fan
+    await expect.poll(heard, { timeout: 30_000 }).toBeLessThan(HALF_FAN_LEVEL)
 
     // Act / Assert: without RNNoise bob hears the fan
     await alice.page.page.getByTestId('microphone-options-button').click()
     await alice.page.page.getByRole('menuitem', { name: '設定' }).click()
     await expect(rnnoiseCheckbox).toBeChecked()
     await rnnoiseCheckbox.uncheck()
-    await expect.poll(heard, { timeout: 30_000 }).toBeGreaterThan(0.02)
+    await expect.poll(heard, { timeout: 30_000 }).toBeGreaterThan(HALF_FAN_LEVEL)
 
-    // Act / Assert: ticking it again takes the fan out
+    // Act / Assert: with RNNoise ticked again bob hears less of the fan
     await rnnoiseCheckbox.check()
-    await expect.poll(heard, { timeout: 30_000 }).toBeLessThan(0.01)
+    await expect.poll(heard, { timeout: 30_000 }).toBeLessThan(HALF_FAN_LEVEL)
 
-    // Assert: the silence was not that of a failed worklet
+    // Assert: the level did not drop because the worklet failed
     expect(
       await alice.page.page.evaluate(() => (window as unknown as { processorErrors: number }).processorErrors)
     ).toBe(0)

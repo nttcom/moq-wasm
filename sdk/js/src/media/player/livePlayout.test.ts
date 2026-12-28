@@ -361,12 +361,12 @@ test('a picture without sound resumed from a pause shows the next frame without 
   expect(shownAtMs[shownBefore] - resumedAtMs).toBeLessThan(WARMUP_LIMIT_MS / 2)
 })
 
-function streamLiveVideo(playout: LivePlayout, durationMs: number): void {
+function streamLiveVideo(playout: LivePlayout, durationMs: number, videoDelayMs = LIVE_VIDEO_DELAY_MS): void {
   const startMs = environment.nowMs
   for (let elapsedMs = 0; elapsedMs < durationMs; elapsedMs += VIDEO_FRAME_MS) {
     environment.advanceTo(startMs + elapsedMs)
     const nowMs = environment.nowMs
-    playout.presentVideo(fakeVideoFrame((nowMs - LIVE_VIDEO_DELAY_MS) * MICROS_PER_MILLI), nowMs)
+    playout.presentVideo(fakeVideoFrame((nowMs - videoDelayMs) * MICROS_PER_MILLI), nowMs)
   }
 }
 
@@ -435,6 +435,131 @@ test('cached frames arriving after the live ones leave the buffer target alone',
 
   // Assert: the live frames arrive with one delay, and without audio no output latency is added
   expect(playout.targetBufferMs()).toBeCloseTo(0)
+})
+
+const DECODE_LATE_MS = 5_000
+
+/// Frames that arrived on time but left the decoder `DECODE_LATE_MS` later.
+function presentLateVideo(playout: LivePlayout, durationMs: number): void {
+  const startMs = environment.nowMs
+  for (let elapsedMs = 0; elapsedMs < durationMs; elapsedMs += VIDEO_FRAME_MS) {
+    environment.advanceTo(startMs + elapsedMs)
+    const arrivedAtMs = environment.nowMs - DECODE_LATE_MS
+    playout.presentVideo(fakeVideoFrame((arrivedAtMs - LIVE_VIDEO_DELAY_MS) * MICROS_PER_MILLI), arrivedAtMs)
+  }
+}
+
+for (const catchUp of ['skip', 'off'] as const) {
+  test(`dropping the decode backlog brings a picture without sound back to its target, catch-up ${catchUp}`, () => {
+    // Arrange: late frames pushed the clock seconds back, before 10 s of arrivals
+    const playout = new LivePlayout((frame) => frame.close())
+    playout.setCatchUp(catchUp)
+    streamLiveVideo(playout, 1_000)
+    environment.advanceTo(environment.nowMs + DECODE_LATE_MS)
+    presentLateVideo(playout, 1_000)
+    const excessMs = playout.bufferMs()! - playout.targetBufferMs()
+    const shedBeforeMs = playout.shedMs()
+    const droppedBefore = playout.videoDroppedFrames()
+    expect(excessMs).toBeGreaterThan(DECODE_LATE_MS / 2)
+
+    // Act
+    playout.videoBacklogDropped(150)
+
+    // Assert
+    expect(playout.bufferMs()).toBeCloseTo(playout.targetBufferMs())
+    expect(playout.shedMs() - shedBeforeMs).toBeCloseTo(excessMs)
+    expect(playout.videoDroppedFrames() - droppedBefore).toBe(150)
+  })
+}
+
+test('dropping the decode backlog leaves the clock alone while audio plays', () => {
+  // Arrange: the opening margin is still held, so the buffer is above its target
+  const playout = new LivePlayout((frame) => frame.close())
+  playout.setCatchUp('off')
+  streamLive(playout, 1_000, AUDIO_DELAY_MS)
+  const excessMs = playout.bufferMs()! - playout.targetBufferMs()
+  const dueBeforeMs = playout.dueAt(0)
+
+  // Act
+  playout.videoBacklogDropped(150)
+
+  // Assert
+  expect(excessMs).toBeGreaterThan(0)
+  expect(playout.dueAt(0)).toBe(dueBeforeMs)
+})
+
+test('dropping the decode backlog does nothing when the picture is independent of the sound', () => {
+  // Arrange: the audio that held a buffer above its target has stopped
+  const playout = new LivePlayout((frame) => frame.close())
+  playout.setAudioVideoSync('independent')
+  playout.setCatchUp('off')
+  streamLive(playout, 1_000)
+  environment.advanceTo(environment.nowMs + 2_000)
+  const excessMs = playout.bufferMs()! - playout.targetBufferMs()
+  const dueBeforeMs = playout.dueAt(0)
+
+  // Act
+  playout.videoBacklogDropped(150)
+
+  // Assert
+  expect(excessMs).toBeGreaterThan(0)
+  expect(playout.dueAt(0)).toBe(dueBeforeMs)
+})
+
+test('dropping the decode backlog leaves the fixed delay of dropped late samples alone', () => {
+  // Arrange: warm-up frames slower than the later ones leave the buffer above its target
+  const playout = new LivePlayout((frame) => frame.close())
+  playout.setBufferPolicy({ minimumMs: 1_000, maximumMs: 1_000 })
+  playout.setLateSamples('drop')
+  playout.setCatchUp('off')
+  streamLiveVideo(playout, 500, LIVE_VIDEO_DELAY_MS + 200)
+  streamLiveVideo(playout, 1_000)
+  const excessMs = playout.bufferMs()! - playout.targetBufferMs()
+  const dueBeforeMs = playout.dueAt(0)
+
+  // Act
+  playout.videoBacklogDropped(150)
+
+  // Assert
+  expect(excessMs).toBeGreaterThan(0)
+  expect(playout.dueAt(0)).toBe(dueBeforeMs)
+})
+
+test('dropping the decode backlog shows live frames at once, not after the late ones still waiting', () => {
+  // Arrange: a decoder that caught up handed over 4 s of late video at once
+  const { playout, shownDelaysMs } = recordingPlayout()
+  playout.setCatchUp('off')
+  streamLiveVideo(playout, 1_000)
+  environment.advanceTo(environment.nowMs + DECODE_LATE_MS)
+  presentLateVideo(playout, VIDEO_FRAME_MS)
+  const lateCaptureMs = environment.nowMs - DECODE_LATE_MS
+  for (let elapsedMs = VIDEO_FRAME_MS; elapsedMs < 4_000; elapsedMs += VIDEO_FRAME_MS) {
+    playout.presentVideo(fakeVideoFrame((lateCaptureMs + elapsedMs) * MICROS_PER_MILLI), lateCaptureMs + elapsedMs)
+  }
+
+  // Act
+  playout.videoBacklogDropped(150)
+  streamLiveVideo(playout, 500)
+
+  // Assert
+  expect(shownDelaysMs.at(-1)).toBeLessThan(500)
+})
+
+test('dropping the decode backlog never moves the clock later', () => {
+  // Arrange: a slower arrival raised the target above the buffer without moving the clock
+  const playout = new LivePlayout((frame) => frame.close())
+  streamLiveVideo(playout, 1_000)
+  const captureMicros = (environment.nowMs + 1_000) * MICROS_PER_MILLI
+  playout.presentVideo(fakeVideoFrame(captureMicros), captureMicros / MICROS_PER_MILLI + 300)
+  const excessMs = playout.bufferMs()! - playout.targetBufferMs()
+  const dueBeforeMs = playout.dueAt(0)
+
+  // Act
+  playout.videoBacklogDropped(150)
+
+  // Assert
+  expect(excessMs).toBeLessThan(0)
+  expect(playout.dueAt(0)).toBe(dueBeforeMs)
 })
 
 function recordingPlayout(): { playout: LivePlayout; shownDelaysMs: number[] } {
@@ -533,7 +658,7 @@ test('with late samples dropped, a sample whose time has passed is discarded and
   const lastCaptureMicros = (environment.nowMs - AUDIO_DELAY_MS) * MICROS_PER_MILLI
   const nextCaptureMicros = lastCaptureMicros + AUDIO_CHUNK_MS * MICROS_PER_MILLI
   const dueBeforeMs = playout.dueAt(nextCaptureMicros)
-  environment.advanceTo(environment.nowMs + 2_000)
+  environment.advanceTo(environment.nowMs + 500)
   const shownBefore = shown.length
   const { droppedLateAudio, droppedLateVideo } = playout
 
@@ -548,6 +673,34 @@ test('with late samples dropped, a sample whose time has passed is discarded and
   expect(shown.length).toBe(shownBefore)
   expect(playout.dueAt(nextCaptureMicros)).toBe(dueBeforeMs)
 })
+
+for (const sound of [true, false]) {
+  test(`with late samples dropped, a picture that stays late is shown once a second ${sound ? 'with' : 'without'} sound`, () => {
+    // Arrange: a fixed delay, then every frame comes a second later than before
+    const shownAtMs: number[] = []
+    const playout = new LivePlayout((frame) => {
+      shownAtMs.push(environment.nowMs)
+      frame.close()
+    })
+    playout.setLateSamples('drop')
+    playout.setCatchUp('off')
+    const stream = sound ? streamLive : streamLiveVideo
+    stream(playout, 2_000, LIVE_VIDEO_DELAY_MS)
+    const fromMs = environment.nowMs
+    const dueBeforeMs = playout.dueAt(0)
+
+    // Act
+    stream(playout, 10_000, LIVE_VIDEO_DELAY_MS + 1_000)
+
+    // Assert
+    const lateShownAtMs = shownAtMs.filter((atMs) => atMs > fromMs + 500)
+    const gapsMs = lateShownAtMs.slice(1).map((atMs, index) => atMs - lateShownAtMs[index])
+    expect(gapsMs.length).toBeGreaterThan(5)
+    expect(Math.min(...gapsMs)).toBeGreaterThan(1_000)
+    expect(Math.max(...gapsMs)).toBeLessThanOrEqual(1_000 + 2 * VIDEO_FRAME_MS)
+    expect(playout.dueAt(0)).toBeCloseTo(dueBeforeMs!)
+  })
+}
 
 test('live audio plays through the given context, which pausing and closing leave running and open', () => {
   // Arrange

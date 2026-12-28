@@ -184,8 +184,8 @@ stateDiagram-v2
 
 **Automatic quality (`AdaptiveBitrate`, live LOC only)**
 - Runs over `altGroup` tracks with bitrates, capped at the smallest rendition ≥ container height in CSS pixels (waits for non-zero container height under `Auto`).
-- Steps down when 1 s min capture-to-arrival lag exceeds baseline min lag by > `latencyTolerance` (400 ms default, 2 s `'high'`; ignores idle gaps and 3 s post-switch settling) to highest rendition ≤ 80% of 2 s throughput.
-- Trials step-up after 10 s calm; failing within 20 s doubles cooldown up to 120 s (halved per calm minute).
+- Steps down when 1 s min capture-to-arrival lag exceeds baseline min lag by > `latencyTolerance` (400 ms default, 2 s `'high'`; ignores idle gaps and 3 s post-switch settling) to highest rendition ≤ 80% of 2 s throughput. It also steps down, exactly one rendition, when the 1 s min decode backlog exceeds `latencyTolerance` while the decoder queue grows over 2 s; each such step down doubles the step-up cooldown, even without a recent step-up.
+- Trials step-up after 10 s calm; failing within 20 s doubles cooldown up to 120 s (halved each time the cooldown plus a minute passes without congestion or decode overload).
 
 ### Audio / Video Synchronisation (LOC)
 - **Adaptive jitter buffer**: Target = audio and video capture-to-arrival jitter over last 10 s (peak-to-peak, or 95th percentile via `arrivalQuantile` in meeting) + `AudioContext` output latency + 20 ms concealment margin, clamped to `[Min buffer, Max buffer]`. When the audio track is sent in datagrams (`datagram: true`), video arrivals are still recorded for the arrival-delay stat but do not shape the target while audio plays, so video delayed by QUIC retransmission neither raises the target nor holds the sound back; a late frame is shown at now without moving the clock. Video arrivals pace the buffer when `lateSamples: 'drop'` and again once no audio plays. While audio plays, a `Max buffer` too small for it gives way to the least the output plays without running out: how far the fastest audio arrives behind the fastest sample + output latency + 20 ms + one audio chunk (a lower target makes every chunk miss its time, so the sound is concealed and shed in turns).
@@ -197,7 +197,7 @@ stateDiagram-v2
 **Concealment & catch-up** (within 20 ms of underrun: NetEq expand repeating last pitch period, fading out over 300 ms; after 10 s settle, shrinks excess buffer):
 - **`Skip (trim + crossfade)`** (default): Drops excess chunks and crossfades at best waveform match within 10 ms.
 - **`Speed up (WSOLA)`**: 10% pitch-preserving speedup when > 20 ms over (falls back to skip > 400 ms over).
-- **`Off`**: Never shrinks; `lateSamples: 'drop'` discards late samples for fixed-delay use cases.
+- **`Off`**: Never shrinks, except when a decode backlog is dropped while no audio plays (not with `lateSamples: 'drop'`); `lateSamples: 'drop'` discards late samples for fixed-delay use cases, except one late frame per second of still picture, so a decoder that stays behind does not freeze it.
 
 ### Controls, Seek Bar & MP4 Publisher
 - **Controls**: Auto-hide overlay (and cursor in fullscreen); 500 ms stall spinner; play/pause (pausing review freezes; resuming live re-anchors/jumps to edge); volume slider; `LIVE` status/return button; fullscreen.

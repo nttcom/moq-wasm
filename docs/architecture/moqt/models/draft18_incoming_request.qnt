@@ -234,7 +234,7 @@ module draft18_incoming_request {
       watchingStop: false,
     }
 
-  // `peer_ended` / `finish_incoming` for a clean FIN or a reset.
+  // `peer_ended` for a clean FIN or a reset.
   pure def finishByPeer(st: State, clean: bool): State =
     if (KIND == K_FETCH) {
       if (clean and FETCH_HALF_CLOSE) {
@@ -248,7 +248,7 @@ module draft18_incoming_request {
       }
     } else if (st.entryPresent) {
       if (TAKE_ON_PEER_FIN) {
-        val b = peerEndedEvent(sendFin(removeEntry(st)))
+        val b = sendFin(peerEndedEvent(removeEntry(st)))
         {
           ...b,
           phase: Ended,
