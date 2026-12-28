@@ -41,9 +41,9 @@
 // - `peerEndTake` / `peerEndForget` / `peerEndClose`: `peer_ended`:
 //   `take_incoming` removes the stream (dropping its `held_namespaces` and
 //   `blocked_tracks`), then `forget_advertised` removes `advertised` entries
-//   of the request, then `stream.sender.close().await`, after the event of
-//   the withdrawal is queued. `forget_advertised` does not take
-//   `namespace_writes`.
+//   of the request, then `stream.sender.close().await`. `forget_advertised`
+//   does not take `namespace_writes`. The event of the withdrawal, which the
+//   code queues before the close, is not modelled.
 // - `blockTrack`: `open_publish_stream`'s `try_open_bi` returning None for a
 //   matching accepted SUBSCRIBE_TRACKS: records the track in
 //   `blocked_tracks` and sends PUBLISH_BLOCKED. `publishTrack`: the same call

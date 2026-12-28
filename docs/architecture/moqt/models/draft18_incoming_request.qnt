@@ -248,7 +248,7 @@ module draft18_incoming_request {
       }
     } else if (st.entryPresent) {
       if (TAKE_ON_PEER_FIN) {
-        val b = peerEndedEvent(sendFin(removeEntry(st)))
+        val b = sendFin(peerEndedEvent(removeEntry(st)))
         {
           ...b,
           phase: Ended,
