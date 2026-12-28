@@ -234,7 +234,7 @@ module draft18_incoming_request {
       watchingStop: false,
     }
 
-  // `peer_ended` / `finish_incoming` for a clean FIN or a reset.
+  // `peer_ended` for a clean FIN or a reset.
   pure def finishByPeer(st: State, clean: bool): State =
     if (KIND == K_FETCH) {
       if (clean and FETCH_HALF_CLOSE) {
