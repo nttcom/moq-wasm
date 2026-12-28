@@ -807,7 +807,9 @@ pub(crate) async fn index_recording(
                 tracing::debug!(recording_id = %key.id(), "recording has no media");
                 return Ok(IndexOutcome::Skipped);
             };
-            let records = transcript::records(&recording).await?;
+            let records = transcript::records(&recording)
+                .await?
+                .context("a transcript track is too large to read")?;
             (records, recording.started_at_ms)
         }
         RecordingFormat::Mp4 => {

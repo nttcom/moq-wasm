@@ -7,11 +7,12 @@ mod rtp;
 mod srt;
 mod stats_panel;
 
-use std::{path::PathBuf, time::Duration};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::Result;
 use app_registry::{Location, LocationVariables, RegistryStore};
 use clap::ArgGroup;
+use tokio::sync::Semaphore;
 
 pub(crate) use self::credential::StreamKeys;
 use self::{
@@ -80,6 +81,10 @@ pub(crate) struct Args {
     #[arg(long, default_value = "anon/rtp/live")]
     rtp_namespace: String,
 
+    /// Connections served at once, counted apart for RTMP (with RTMPS) and for SRT
+    #[arg(long, default_value_t = 256, value_parser = clap::value_parser!(u32).range(1..))]
+    max_connections: u32,
+
     /// Re-encode video into the standard renditions below the source resolution
     #[arg(long)]
     transcode: bool,
@@ -108,24 +113,30 @@ pub(crate) async fn run(args: Args) -> Result<()> {
     };
     let (rtmp_options, rtmps_options, srt_options) =
         (options.clone(), options.clone(), options.clone());
+    let rtmp_connections = Arc::new(Semaphore::new(args.max_connections as usize));
+    let rtmps_connections = rtmp_connections.clone();
+    let srt_connections = Arc::new(Semaphore::new(args.max_connections as usize));
     tokio::try_join!(
         async {
             match args.rtmp_addr {
-                Some(addr) => rtmp::run_rtmp_listener(addr, None, rtmp_options).await,
+                Some(addr) => {
+                    rtmp::run_rtmp_listener(addr, None, rtmp_options, rtmp_connections).await
+                }
                 None => Ok(()),
             }
         },
         async {
             match rtmps {
                 Some((addr, acceptor)) => {
-                    rtmp::run_rtmp_listener(addr, Some(acceptor), rtmps_options).await
+                    let tls = Some(acceptor);
+                    rtmp::run_rtmp_listener(addr, tls, rtmps_options, rtmps_connections).await
                 }
                 None => Ok(()),
             }
         },
         async {
             match args.srt_addr {
-                Some(addr) => srt::run_srt_listener(addr, srt_options).await,
+                Some(addr) => srt::run_srt_listener(addr, srt_options, srt_connections).await,
                 None => Ok(()),
             }
         },

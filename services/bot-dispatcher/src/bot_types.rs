@@ -10,6 +10,7 @@ use google_cloud::MetadataToken;
 use job_launcher::JobLauncher;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tokio::sync::Mutex;
 
 pub(crate) struct BotType {
     pub(crate) launcher: JobLauncher,
@@ -17,6 +18,11 @@ pub(crate) struct BotType {
     pub(crate) grace: Duration,
     pub(crate) max_run: Duration,
     pub(crate) max_running: usize,
+    /// Of `max_running`, how many one app's bots may take.
+    pub(crate) max_running_per_app: usize,
+    /// Held from counting this type's running bots until the new one is in
+    /// the active index, so that no other start counts in between.
+    pub(crate) counting: Mutex<()>,
     options: Option<BTreeMap<String, Vec<Value>>>,
     choices: Option<Vec<BotChoice>>,
 }
@@ -72,6 +78,7 @@ struct BotTypeEntry {
     grace_seconds: u64,
     max_seconds: u64,
     max_running: usize,
+    max_running_per_app: Option<usize>,
     options: Option<BTreeMap<String, Vec<Value>>>,
     choices: Option<Vec<BotChoice>>,
 }
@@ -106,6 +113,12 @@ impl BotTypes {
                         || byte.is_ascii_digit()
                         || byte == b'-'),
                 "bot type {name:?} is not one element of [a-z0-9-]"
+            );
+            ensure!(
+                entry
+                    .max_running_per_app
+                    .is_none_or(|per_app| (1..=entry.max_running).contains(&per_app)),
+                "max_running_per_app of bot type {name:?} is not between 1 and its max_running"
             );
             ensure!(
                 entry.options.is_none() || entry.choices.is_none(),
@@ -177,6 +190,10 @@ impl BotTypes {
                     grace: Duration::from_secs(entry.grace_seconds),
                     max_run: Duration::from_secs(entry.max_seconds),
                     max_running: entry.max_running,
+                    max_running_per_app: entry
+                        .max_running_per_app
+                        .unwrap_or(entry.max_running.div_ceil(2)),
+                    counting: Mutex::new(()),
                     options: entry.options,
                     choices: entry.choices,
                 },
@@ -296,6 +313,24 @@ mod tests {
         assert!(!recorder.accepts(Some(&serde_json::json!({ "format": "mp4" }))));
         assert!(!recorder.accepts(Some(&serde_json::json!({ "layout": "grid" }))));
         assert!(!recorder.accepts(Some(&serde_json::json!({ "composite": "true" }))));
+    }
+
+    #[test]
+    fn a_per_app_maximum_is_between_one_and_the_types_maximum() {
+        // Arrange
+        let with_per_app = |per_app: usize| {
+            parse(&format!(
+                r#"{{"recorder": {{"launcher": {{"kind": "local", "program": "/bin/x"}},
+                     "grace_seconds": 1, "max_seconds": 1, "max_running": 2,
+                     "max_running_per_app": {per_app}}}}}"#
+            ))
+        };
+
+        // Act / Assert
+        assert!(with_per_app(1).is_ok());
+        assert!(with_per_app(2).is_ok());
+        assert!(with_per_app(0).is_err());
+        assert!(with_per_app(3).is_err());
     }
 
     fn with_choices(choices: &str) -> Result<BotTypes> {

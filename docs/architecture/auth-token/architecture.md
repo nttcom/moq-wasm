@@ -18,7 +18,7 @@ flowchart LR
 
 | Module | Key types / items | Responsibility |
 | --- | --- | --- |
-| `lib.rs` | `Claims`, `Claims::issued`, `unix_now`, `TEMPORARY_APP_ID_PREFIX`, `ANONYMOUS_APP_ID` | Claim schema, lifetime helper (`iat`/`exp` in Unix seconds), temporary app `appId` prefix (see [`vts/architecture.md`](../vts/architecture.md)), and anonymous session `appId`. |
+| `lib.rs` | `Claims`, `Claims::issued`, `unix_now`, `limited_app`, `TEMPORARY_APP_ID_PREFIX`, `ANONYMOUS_APP_ID` | Claim schema, lifetime helper (`iat`/`exp` in Unix seconds), the app a per-app limit counts an `appId` as, temporary app `appId` prefix (see [`vts/architecture.md`](../vts/architecture.md)), and anonymous session `appId`. |
 | `temporary_app.rs` | `temporary_app_id`, `TemporaryAppTokenError` | Reads `appId` from an unexpired temporary app token without verifying its signature (`temporary-apps` verifies first; `live-translate` leaves verification to the relay). |
 | `jwt.rs` | `sign_token`, `decode_unverified_payload`, `decode_unverified_claims`, `verify_signature`, `SignatureError` | Compact JWS over `aws-lc-rs` HMAC-SHA256. Header is fixed to `{"alg":"HS256"}`. Signing and verification need the default `hmac` feature; the unverified readers do not, so the SDKs and services read `appId`/`exp` for token refresh (including on `wasm32`) without it. |
 | `moqt.rs` | `token_claims_reader` | Optional (`moqt` feature). Builds the `moqt::TokenClaimsReader` that maps unverified `appId` and `exp` claims for `moqt` token refresh; `moqt` does not depend on `auth-token`. |

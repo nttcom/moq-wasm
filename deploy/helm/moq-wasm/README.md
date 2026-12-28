@@ -103,11 +103,15 @@ To keep a collector you already run, leave `observability.enabled` off and set `
 
 ## Limiting bots and recordings
 
-`maxRunning` limits each bot type, but not the composite, transcribe and visual index Jobs or the total. `jobs.quota` limits what all these Jobs request together; the relays and the services are not counted. While the quota is full, a composite, transcribe or visual index Job waits for room, and a bot that cannot start within 5 minutes is reported as `failed`.
+`maxRunning` limits each bot type, and `maxRunningPerApp` (half of it, rounded up, when unset) one app's share, where all temporary apps count as one, but not the composite, transcribe and visual index Jobs or the total. `jobs.quota` limits what all these Jobs request together; the relays and the services are not counted. While the quota is full, a composite, transcribe or visual index Job waits for room, and a bot that cannot start within 5 minutes is reported as `failed`.
 
 ## HTTP services
 
 `ingress.enabled` renders one Ingress with a rule per host under `ingress.hosts`. Browsers call `recorder`, `temporaryApps` and `observability`; app servers outside the cluster call `botDispatcher`.
+
+`temporaryApps` limits tokens and bot launches per client address. Behind a proxy it reads that address from `X-Forwarded-For`, so set `temporaryApps.trustedProxyHops` to the number of proxies that append to the header (GKE Ingress: 2). With `ingress.hosts.temporaryApps` set, the chart does not render while the value is below 1.
+
+`observability` limits browser telemetry per client address the same way. Set `observability.trustedProxyHops` to the number of proxies in front of it (default 2, GKE Ingress).
 
 ## Limitations
 

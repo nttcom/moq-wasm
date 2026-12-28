@@ -2,6 +2,9 @@ use anyhow::{Context, Result};
 use msf::MediaTimelineRecord;
 
 const RETENTION_US: u64 = 60_000_000;
+/// The source sets the timestamps the retention is measured in, and every record
+/// is republished at each group, so their number is bounded too.
+const MAX_RECORDS: usize = 1_000;
 const MICROS_PER_MILLI: u64 = 1_000;
 
 #[derive(Default)]
@@ -18,6 +21,8 @@ impl MediaTimeline {
             encoded_at_ms,
         ));
         self.drop_records_beyond_relay_retention(presentation_us);
+        self.records
+            .drain(..self.records.len().saturating_sub(MAX_RECORDS));
     }
 
     pub(crate) fn document(&self) -> Result<Vec<u8>> {
@@ -72,6 +77,31 @@ mod tests {
             timeline.document().unwrap(),
             br#"[[2000,[2,0],12],[61000,[3,0],73]]"#
         );
+    }
+
+    #[test]
+    fn keeps_the_document_small_however_many_groups_the_retention_covers() {
+        // Arrange
+        let mut apart = MediaTimeline::default();
+        let mut cycling = MediaTimeline::default();
+
+        // Act
+        for group_id in 0..100_000 {
+            apart.record(group_id, group_id * MICROS_PER_MILLI, group_id);
+            cycling.record(group_id, group_id % 100 * MICROS_PER_MILLI, group_id);
+        }
+
+        // Assert: the newest records stay
+        for timeline in [apart, cycling] {
+            let document = timeline.document().unwrap();
+            assert!(document.len() < 64 * 1024, "{} bytes", document.len());
+            assert_eq!(timeline.records.len(), 1_000);
+            assert!(
+                String::from_utf8(document)
+                    .unwrap()
+                    .ends_with("[99999,0],99999]]")
+            );
+        }
     }
 
     #[test]

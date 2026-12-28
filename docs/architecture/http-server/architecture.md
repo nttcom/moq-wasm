@@ -22,6 +22,7 @@ Shared HTTP/1 server primitives used by every HTTP service (`console`, `vts`, `t
 | `read_json(body)` | Parses JSON up to `MAX_JSON_BODY_BYTES` (16 KiB); returns `None` on oversize, read error, or invalid JSON. |
 | `bearer_token(headers)` | Extracts `<token>` from `Authorization: Bearer <token>`, or `None` if missing/empty. |
 | `client_ip(headers, peer, trusted_proxy_hops)` | Reads the client IP from `X-Forwarded-For` (`trusted_proxy_hops` from the right across all header lines), falling back to `peer`. |
+| `client_network(client)` | The key of a per-client limit: an IPv4 address (also when IPv4-mapped), or the /64 of an IPv6 address, which one client usually holds. |
 | `query_params(query)` | Decodes URI query pairs into a map (duplicate keys keep the last value). |
 
 ### Response Builders

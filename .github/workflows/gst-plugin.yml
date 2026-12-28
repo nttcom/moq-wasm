@@ -70,7 +70,7 @@ jobs:
             arch: aarch64
     runs-on: ${{ matrix.runner }}
     # The archive runs on glibc 2.35 and GStreamer 1.20 (Ubuntu 22.04) or newer.
-    container: ubuntu:22.04
+    container: ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f
     steps:
       - name: Install GStreamer
         env:

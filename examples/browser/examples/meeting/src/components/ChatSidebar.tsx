@@ -67,7 +67,7 @@ export function ChatSidebar({
         {tab === 'record' ? (
           <RecordPanel recording={recording} e2ee={e2ee} />
         ) : tab === 'transcription' ? (
-          transcribing && captions ? (
+          !e2ee && transcribing && captions ? (
             <TranscriptPanel records={captions.records} />
           ) : (
             <TranscriptionNotice captions={captions} e2ee={e2ee} />
@@ -81,7 +81,7 @@ export function ChatSidebar({
 }
 
 function TranscriptionNotice({ captions, e2ee }: { captions: CaptionsControls | null; e2ee: boolean }) {
-  if (e2ee && !captions?.active) {
+  if (e2ee) {
     return (
       <p data-testid="transcription-e2ee-unavailable" className="mt-4 text-sm text-muted">
         {t('E2EE ルームでは文字起こしは利用できません', 'Transcription is not available in E2EE rooms')}

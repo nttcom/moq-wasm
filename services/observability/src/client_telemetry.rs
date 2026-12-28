@@ -2,14 +2,18 @@ mod otlp_export;
 mod rate_limiter;
 mod report;
 
-use std::{net::IpAddr, sync::Arc};
+use std::{
+    net::IpAddr,
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use auth_token::{ANONYMOUS_APP_ID, VtsVerifyError};
 use http_body_util::{BodyExt, LengthLimitError, Limited};
 use hyper::{HeaderMap, StatusCode, body::Incoming};
 
 use rate_limiter::RateLimiter;
-use report::parse_report;
+use report::{bound_record_times, parse_report};
 use telemetry::client_report::ClientReport;
 
 use crate::{app_verifier::AppVerifier, config::OtlpEndpoints, otlp};
@@ -20,6 +24,7 @@ pub struct ClientTelemetry {
     http: reqwest::Client,
     verifier: Option<Arc<AppVerifier>>,
     endpoints: OtlpEndpoints,
+    trusted_proxy_hops: usize,
     rate_limiter: RateLimiter,
 }
 
@@ -57,7 +62,11 @@ impl Rejection {
 }
 
 impl ClientTelemetry {
-    pub fn new(verifier: Option<Arc<AppVerifier>>, endpoints: OtlpEndpoints) -> Option<Self> {
+    pub fn new(
+        verifier: Option<Arc<AppVerifier>>,
+        endpoints: OtlpEndpoints,
+        trusted_proxy_hops: usize,
+    ) -> Option<Self> {
         if endpoints.logs.is_none() && endpoints.metrics.is_none() && endpoints.traces.is_none() {
             return None;
         }
@@ -65,6 +74,7 @@ impl ClientTelemetry {
             http: reqwest::Client::new(),
             verifier,
             endpoints,
+            trusted_proxy_hops,
             rate_limiter: RateLimiter::new(),
         })
     }
@@ -75,12 +85,11 @@ impl ClientTelemetry {
         headers: &HeaderMap,
         body: Incoming,
     ) -> Result<(), Rejection> {
-        // Behind the Google Cloud load balancer, X-Forwarded-For ends with
-        // `<client>, <load balancer>`, so the client is 2 entries from the end.
-        if !self
-            .rate_limiter
-            .allow(http_server::client_ip(headers, peer, 2))
-        {
+        if !self.rate_limiter.allow(http_server::client_ip(
+            headers,
+            peer,
+            self.trusted_proxy_hops,
+        )) {
             return Err(Rejection::RateLimited);
         }
         let body = match Limited::new(body, MAX_BODY_BYTES).collect().await {
@@ -90,7 +99,8 @@ impl ClientTelemetry {
             }
             Err(error) => return Err(Rejection::Invalid(anyhow::anyhow!(error))),
         };
-        let report = parse_report(&body).map_err(Rejection::Invalid)?;
+        let mut report = parse_report(&body).map_err(Rejection::Invalid)?;
+        bound_record_times(&mut report, unix_now_ms());
         let app_id = self.app_id(report.token.as_deref()).await?;
         self.export(&report, &app_id).await
     }
@@ -146,17 +156,28 @@ impl ClientTelemetry {
     }
 }
 
+fn unix_now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("the system clock is after the Unix epoch")
+        .as_millis() as u64
+}
+
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::{
+        sync::Arc,
+        time::{SystemTime, UNIX_EPOCH},
+    };
 
     use http_server::testing::StubServer;
     use hyper::StatusCode;
     use serde_json::{Value, json};
+    use tokio::sync::Semaphore;
 
     use super::{ClientTelemetry, MAX_BODY_BYTES};
     use crate::{
-        api_server::{ApiServer, ApiState},
+        api_server::{ApiServer, ApiState, MAX_OPEN_APP_REQUESTS},
         app_verifier::AppVerifier,
         config::OtlpEndpoints,
         test_support::{api_server, vts_answer},
@@ -186,6 +207,14 @@ mod tests {
         collector: &StubServer,
         vts_verify_url: Option<String>,
     ) -> Observability {
+        observability_behind(collector, vts_verify_url, 2).await
+    }
+
+    async fn observability_behind(
+        collector: &StubServer,
+        vts_verify_url: Option<String>,
+        trusted_proxy_hops: usize,
+    ) -> Observability {
         let verifier = vts_verify_url.map(|url| Arc::new(AppVerifier::new(url)));
         let client_telemetry = ClientTelemetry::new(
             verifier.clone(),
@@ -194,11 +223,13 @@ mod tests {
                 metrics: Some(format!("{}/v1/metrics", collector.url())),
                 traces: Some(format!("{}/v1/traces", collector.url())),
             },
+            trusted_proxy_hops,
         );
         let (url, api) = api_server(|clickhouse| ApiState {
             clickhouse,
             verifier,
             client_telemetry,
+            open_app_permits: Semaphore::new(MAX_OPEN_APP_REQUESTS),
         })
         .await;
         Observability {
@@ -286,6 +317,73 @@ mod tests {
         assert!(collector.requests().is_empty());
     }
 
+    fn times(value: &Value, times: &mut Vec<u64>) {
+        match value {
+            Value::Object(fields) => {
+                for (name, value) in fields {
+                    if name.ends_with("TimeUnixNano") || name == "timeUnixNano" {
+                        times.push(value.as_str().unwrap().parse::<u64>().unwrap() / 1_000_000);
+                    } else {
+                        self::times(value, times);
+                    }
+                }
+            }
+            Value::Array(values) => values.iter().for_each(|value| self::times(value, times)),
+            _ => {}
+        }
+    }
+
+    #[tokio::test]
+    async fn record_times_over_a_day_off_the_server_s_clock_are_forwarded_as_the_receive_time() {
+        // Arrange: 100 logs each on a day of its own, and records dated 1970 and 2100
+        const DAY_MS: u64 = 86_400_000;
+        const IN_2100_MS: u64 = 4_102_444_800_000;
+        let collector = collector().await;
+        let observability = observability(&collector, None).await;
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        let logs: Vec<Value> = (2..=101)
+            .map(|days| json!({ "timeMs": now_ms - days * DAY_MS, "level": "warn", "target": "moqt", "message": "m" }))
+            .collect();
+        let body = json!({
+            "clientId": "c1",
+            "page": "p",
+            "logs": logs,
+            "stats": [{ "timeMs": IN_2100_MS, "values": { "bufferMs": 100 } }],
+            "publisherStats": [{ "timeMs": 1, "audio": { "encodedKbps": 64 } }],
+            "spans": [{
+                "traceId": "0123456789abcdef0123456789abcdef",
+                "spanId": "0123456789abcdef",
+                "name": "s",
+                "startTimeMs": 1,
+                "endTimeMs": IN_2100_MS,
+            }],
+        });
+
+        // Act
+        let status = post(&observability, body.to_string()).await;
+
+        // Assert
+        assert_eq!(status, StatusCode::ACCEPTED);
+        let mut forwarded_times = Vec::new();
+        for (_, body) in forwarded(&collector) {
+            times(&serde_json::from_str(&body).unwrap(), &mut forwarded_times);
+        }
+        assert_eq!(forwarded_times.len(), 104);
+        let off: Vec<u64> = forwarded_times
+            .into_iter()
+            .filter(|time_ms| time_ms.abs_diff(now_ms) > DAY_MS)
+            .collect();
+        assert!(
+            off.is_empty(),
+            "{} times are off: {:?}",
+            off.len(),
+            &off[..off.len().min(3)]
+        );
+    }
+
     #[tokio::test]
     async fn a_body_over_the_limit_is_too_large() {
         // Arrange
@@ -321,10 +419,34 @@ mod tests {
         assert_eq!(statuses[10], StatusCode::TOO_MANY_REQUESTS);
     }
 
+    #[tokio::test]
+    async fn without_a_trusted_proxy_a_forwarded_address_does_not_escape_the_limit() {
+        // Arrange
+        let collector = collector().await;
+        let observability = observability_behind(&collector, None, 0).await;
+        let body = json!({ "clientId": "c1", "page": "p" }).to_string();
+        let mut statuses = Vec::new();
+
+        // Act
+        for n in 0..11 {
+            let response = reqwest::Client::new()
+                .post(&observability.url)
+                .header("x-forwarded-for", format!("198.51.100.{n}, 203.0.113.1"))
+                .body(body.clone())
+                .send()
+                .await
+                .unwrap();
+            statuses.push(response.status());
+        }
+
+        // Assert
+        assert_eq!(statuses[10], StatusCode::TOO_MANY_REQUESTS);
+    }
+
     #[test]
     fn without_an_otlp_endpoint_there_is_no_receiver() {
         // Act
-        let client_telemetry = ClientTelemetry::new(None, OtlpEndpoints::default());
+        let client_telemetry = ClientTelemetry::new(None, OtlpEndpoints::default(), 2);
 
         // Assert
         assert!(client_telemetry.is_none());
