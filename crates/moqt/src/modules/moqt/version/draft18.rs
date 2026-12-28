@@ -4506,6 +4506,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_goaway_before_the_answer_fails_only_that_request() {
+        // Arrange
+        let (client, server) = in_memory_draft18_sessions().await;
+        let (request, handler) =
+            subscribe_requested(&client, &server, SubscribeOption::default()).await;
+
+        // Act: §10.4, the receiver of a request may send GOAWAY at any time
+        incoming_stream(&server, handler.request_id())
+            .sender
+            .send(&request_go_away(""))
+            .await
+            .unwrap();
+        let failed = within(request).await.unwrap();
+
+        // Assert: that request fails; the session takes another one
+        assert!(
+            matches!(
+                failed,
+                Err(RequestFailure::Rejected {
+                    code: RequestErrorCode::GoingAway,
+                    ..
+                })
+            ),
+            "{failed:?}"
+        );
+        let ended = next_event(&server).await;
+        assert!(matches!(ended, SessionEvent::Unsubscribe(_)), "{ended:?}");
+        within(subscribed(&client, &server, SubscribeOption::default())).await;
+    }
+
+    #[tokio::test]
+    async fn a_goaway_with_a_new_session_uri_before_the_answer_to_the_server_closes_the_session() {
+        // Arrange
+        let (client, server) = in_memory_draft18_sessions().await;
+        let (_request, handler) =
+            subscribe_requested(&server, &client, SubscribeOption::default()).await;
+
+        // Act
+        incoming_stream(&client, handler.request_id())
+            .sender
+            .send(&request_go_away("moqt://elsewhere"))
+            .await
+            .unwrap();
+        let close = within(client.closed()).await;
+
+        // Assert: §10.4 PROTOCOL_VIOLATION
+        assert_eq!(close.code, Some(0x3), "{close:?}");
+    }
+
+    #[tokio::test]
     async fn a_second_goaway_on_a_request_stream_closes_the_session() {
         // Arrange
         let (client, server) =
