@@ -366,6 +366,7 @@ mod tests {
         time::Duration,
     };
 
+    use futures::future::BoxFuture;
     use tokio::sync::{Semaphore, mpsc};
 
     use super::*;
@@ -470,32 +471,37 @@ mod tests {
         resets: Arc<Mutex<Vec<DataStreamResetCode>>>,
     }
 
-    #[async_trait::async_trait]
     impl FetchSender for StalledSender {
-        async fn send(&self, _object: moqt::object::Object) -> anyhow::Result<()> {
-            self.sending.send(())?;
-            self.credit.acquire().await?.forget();
-            Ok(())
+        fn send(&self, object: moqt::object::Object) -> BoxFuture<'_, anyhow::Result<()>> {
+            Box::pin(async move {
+                self.sending.send(())?;
+                self.credit.acquire().await?.forget();
+                // Held until now, as the real sender holds what it is sending.
+                drop(object);
+                Ok(())
+            })
         }
 
-        async fn report_unknown_range(
+        fn report_unknown_range(
             &self,
             _last: moqt::object::Location,
-        ) -> anyhow::Result<UnknownRange> {
-            Ok(UnknownRange::Marked)
+        ) -> BoxFuture<'_, anyhow::Result<UnknownRange>> {
+            Box::pin(async move { Ok(UnknownRange::Marked) })
         }
 
-        async fn close(&self) -> anyhow::Result<()> {
-            Ok(())
+        fn close(&self) -> BoxFuture<'_, anyhow::Result<()>> {
+            Box::pin(async move { Ok(()) })
         }
 
-        async fn reset(&self, error_code: DataStreamResetCode) -> anyhow::Result<()> {
-            self.resets.lock().unwrap().push(error_code);
-            Ok(())
+        fn reset(&self, error_code: DataStreamResetCode) -> BoxFuture<'_, anyhow::Result<()>> {
+            Box::pin(async move {
+                self.resets.lock().unwrap().push(error_code);
+                Ok(())
+            })
         }
 
-        async fn cancel(&self) -> anyhow::Result<()> {
-            Ok(())
+        fn cancel(&self) -> BoxFuture<'_, anyhow::Result<()>> {
+            Box::pin(async move { Ok(()) })
         }
     }
 

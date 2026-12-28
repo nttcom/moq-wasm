@@ -7,6 +7,7 @@ use std::{
     time::Duration,
 };
 
+use futures::future::BoxFuture;
 use moqt::object::{MalformedTrackError, StreamReceiveError, SubgroupPart};
 use quint_replay::{Trace, replay_every_trace};
 use tokio::{
@@ -54,15 +55,16 @@ struct ScriptedReceiver {
     received: Arc<Received>,
 }
 
-#[async_trait::async_trait]
 impl DataReceiver for ScriptedReceiver {
-    async fn next(&mut self) -> Result<Option<UpstreamData>, MalformedTrackError> {
-        let Some(stream) = self.stream_receiver.recv().await else {
-            self.received.ended.store(true, Ordering::SeqCst);
-            return Ok(None);
-        };
-        self.received.streams.fetch_add(1, Ordering::SeqCst);
-        Ok(Some(UpstreamData::Subgroup(Box::new(stream))))
+    fn next(&mut self) -> BoxFuture<'_, Result<Option<UpstreamData>, MalformedTrackError>> {
+        Box::pin(async move {
+            let Some(stream) = self.stream_receiver.recv().await else {
+                self.received.ended.store(true, Ordering::SeqCst);
+                return Ok(None);
+            };
+            self.received.streams.fetch_add(1, Ordering::SeqCst);
+            Ok(Some(UpstreamData::Subgroup(Box::new(stream))))
+        })
     }
 
     fn compares_duplicate_status(&self) -> bool {
@@ -75,16 +77,19 @@ struct ScriptedStream {
     end_receiver: Option<oneshot::Receiver<()>>,
 }
 
-#[async_trait::async_trait]
 impl StreamReceiver for ScriptedStream {
-    async fn receive_object(&mut self) -> Result<Option<SubgroupPart>, StreamReceiveError> {
-        if let Some(header) = self.header.take() {
-            return Ok(Some(header));
-        }
-        if let Some(end_receiver) = self.end_receiver.take() {
-            let _ = end_receiver.await;
-        }
-        Ok(None)
+    fn receive_object(
+        &mut self,
+    ) -> BoxFuture<'_, Result<Option<SubgroupPart>, StreamReceiveError>> {
+        Box::pin(async move {
+            if let Some(header) = self.header.take() {
+                return Ok(Some(header));
+            }
+            if let Some(end_receiver) = self.end_receiver.take() {
+                let _ = end_receiver.await;
+            }
+            Ok(None)
+        })
     }
 }
 

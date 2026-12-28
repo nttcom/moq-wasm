@@ -1,5 +1,5 @@
-use async_trait::async_trait;
 use auth_token::ANONYMOUS_APP_ID;
+use futures::future::BoxFuture;
 use moqt::{
     RequestErrorCode,
     namespace::{NamespaceInterest, PrefixUpdateAnswer},
@@ -76,7 +76,6 @@ struct AnonymousRootSubscribeNamespaceUpdate {
     new_track_namespace_prefix: TrackNamespace,
 }
 
-#[async_trait]
 impl SubscribeNamespaceUpdateHandler for AnonymousRootSubscribeNamespaceUpdate {
     fn request_id(&self) -> u64 {
         self.inner.request_id()
@@ -94,12 +93,12 @@ impl SubscribeNamespaceUpdateHandler for AnonymousRootSubscribeNamespaceUpdate {
         self.inner.interest()
     }
 
-    async fn ok(&self) -> PrefixUpdateAnswer {
-        self.inner.ok().await
+    fn ok(&self) -> BoxFuture<'_, PrefixUpdateAnswer> {
+        self.inner.ok()
     }
 
-    async fn error(&self, code: RequestErrorCode, reason_phrase: String) {
-        self.inner.error(code, reason_phrase).await
+    fn error(&self, code: RequestErrorCode, reason_phrase: String) -> BoxFuture<'_, ()> {
+        self.inner.error(code, reason_phrase)
     }
 }
 
@@ -108,7 +107,6 @@ struct AnonymousRootSubscribeNamespace {
     track_namespace_prefix: TrackNamespace,
 }
 
-#[async_trait]
 impl SubscribeNamespaceHandler for AnonymousRootSubscribeNamespace {
     fn trace_context(&self) -> Option<&moqt::TraceContext> {
         self.inner.trace_context()
@@ -130,16 +128,16 @@ impl SubscribeNamespaceHandler for AnonymousRootSubscribeNamespace {
         self.inner.forward()
     }
 
-    async fn ok(&self) -> Result<(), moqt::TransportSendError> {
-        self.inner.ok().await
+    fn ok(&self) -> BoxFuture<'_, Result<(), moqt::TransportSendError>> {
+        self.inner.ok()
     }
 
-    async fn error(
+    fn error(
         &self,
         code: RequestErrorCode,
         reason_phrase: String,
-    ) -> Result<(), moqt::TransportSendError> {
-        self.inner.error(code, reason_phrase).await
+    ) -> BoxFuture<'_, Result<(), moqt::TransportSendError>> {
+        self.inner.error(code, reason_phrase)
     }
 }
 

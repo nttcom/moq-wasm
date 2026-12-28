@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use futures::future::BoxFuture;
 use moqt::fetch::UnknownRange;
 use moqt::object::{
     DataStreamResetCode, DatagramDelivery, ObjectStatus, SubgroupPart, UnencodableObject,
@@ -120,67 +121,79 @@ struct MockDataSender {
     write_gate: Option<Arc<WriteGate>>,
 }
 
-#[async_trait::async_trait]
 impl DataSender for MockDataSender {
-    async fn send_object(&mut self, object: SubgroupPart) -> anyhow::Result<()> {
-        if self.stall_writes && !matches!(object, SubgroupPart::Header(_)) {
-            std::future::pending::<()>().await
-        }
-        if let Some(credit) = &self.write_credit
-            && !matches!(object, SubgroupPart::Header(_))
-        {
-            credit
-                .acquire()
-                .await
-                .expect("the write credit stays alive")
-                .forget();
-        }
-        if let Some(gate) = &self.write_gate
-            && match &object {
-                SubgroupPart::Object(written) => gate.at == Some(written.location),
-                SubgroupPart::ObjectStart { .. } | SubgroupPart::Payload { .. } => {
-                    gate.at.is_none()
-                }
-                SubgroupPart::Header(_) => false,
+    fn send_object(&mut self, object: SubgroupPart) -> BoxFuture<'_, anyhow::Result<()>> {
+        Box::pin(async move {
+            if self.stall_writes && !matches!(object, SubgroupPart::Header(_)) {
+                std::future::pending::<()>().await
             }
-        {
-            gate.entered.add_permits(1);
-            gate.released
-                .acquire()
-                .await
-                .expect("the write gate stays alive")
-                .forget();
-        }
-        if let Some(draft) = self.encodes_as {
-            draft.refuse_part(&object)?;
-        }
-        self.sent
-            .send(Sent::Object(object))
-            .map_err(|_| anyhow::anyhow!("subscriber side dropped"))
+            if let Some(credit) = &self.write_credit
+                && !matches!(object, SubgroupPart::Header(_))
+            {
+                credit
+                    .acquire()
+                    .await
+                    .expect("the write credit stays alive")
+                    .forget();
+            }
+            if let Some(gate) = &self.write_gate
+                && match &object {
+                    SubgroupPart::Object(written) => gate.at == Some(written.location),
+                    SubgroupPart::ObjectStart { .. } | SubgroupPart::Payload { .. } => {
+                        gate.at.is_none()
+                    }
+                    SubgroupPart::Header(_) => false,
+                }
+            {
+                gate.entered.add_permits(1);
+                gate.released
+                    .acquire()
+                    .await
+                    .expect("the write gate stays alive")
+                    .forget();
+            }
+            if let Some(draft) = self.encodes_as {
+                draft.refuse_part(&object)?;
+            }
+            self.sent
+                .send(Sent::Object(object))
+                .map_err(|_| anyhow::anyhow!("subscriber side dropped"))
+        })
     }
 
-    async fn set_priority(&mut self, priority: moqt::object::StreamPriority) -> anyhow::Result<()> {
-        self.sent
-            .send(Sent::Reprioritized(priority))
-            .map_err(|_| anyhow::anyhow!("subscriber side dropped"))
+    fn set_priority(
+        &mut self,
+        priority: moqt::object::StreamPriority,
+    ) -> BoxFuture<'_, anyhow::Result<()>> {
+        Box::pin(async move {
+            self.sent
+                .send(Sent::Reprioritized(priority))
+                .map_err(|_| anyhow::anyhow!("subscriber side dropped"))
+        })
     }
 
-    async fn close(&mut self) -> anyhow::Result<()> {
-        self.sent
-            .send(Sent::Closed)
-            .map_err(|_| anyhow::anyhow!("subscriber side dropped"))
+    fn close(&mut self) -> BoxFuture<'_, anyhow::Result<()>> {
+        Box::pin(async move {
+            self.sent
+                .send(Sent::Closed)
+                .map_err(|_| anyhow::anyhow!("subscriber side dropped"))
+        })
     }
 
-    async fn reset(&mut self, error_code: DataStreamResetCode) -> anyhow::Result<()> {
-        self.sent
-            .send(Sent::Reset(error_code))
-            .map_err(|_| anyhow::anyhow!("subscriber side dropped"))
+    fn reset(&mut self, error_code: DataStreamResetCode) -> BoxFuture<'_, anyhow::Result<()>> {
+        Box::pin(async move {
+            self.sent
+                .send(Sent::Reset(error_code))
+                .map_err(|_| anyhow::anyhow!("subscriber side dropped"))
+        })
     }
 
-    async fn acknowledged(&mut self) {
-        if self.withhold_acknowledgements {
-            std::future::pending::<()>().await
-        }
+    fn acknowledged(&mut self) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            if self.withhold_acknowledgements {
+                std::future::pending::<()>().await
+            }
+        })
     }
 }
 
@@ -190,19 +203,23 @@ struct MockDatagramSender {
     encodes_as: Option<SubscriberDraft>,
 }
 
-#[async_trait::async_trait]
 impl DatagramSender for MockDatagramSender {
-    async fn send(&mut self, object: moqt::object::Object) -> anyhow::Result<DatagramDelivery> {
-        if let Some(draft) = self.encodes_as {
-            draft.refuse_object(&object)?;
-        }
-        if object.payload.len() > self.payload_limit {
-            return Ok(DatagramDelivery::TooLarge);
-        }
-        self.sent
-            .send(Sent::Datagram(object))
-            .map_err(|_| anyhow::anyhow!("subscriber side dropped"))?;
-        Ok(DatagramDelivery::Sent)
+    fn send(
+        &mut self,
+        object: moqt::object::Object,
+    ) -> BoxFuture<'_, anyhow::Result<DatagramDelivery>> {
+        Box::pin(async move {
+            if let Some(draft) = self.encodes_as {
+                draft.refuse_object(&object)?;
+            }
+            if object.payload.len() > self.payload_limit {
+                return Ok(DatagramDelivery::TooLarge);
+            }
+            self.sent
+                .send(Sent::Datagram(object))
+                .map_err(|_| anyhow::anyhow!("subscriber side dropped"))?;
+            Ok(DatagramDelivery::Sent)
+        })
     }
 }
 
@@ -217,26 +234,27 @@ struct MockStreamSenderFactory {
     write_gate: Option<Arc<WriteGate>>,
 }
 
-#[async_trait::async_trait]
 impl StreamSenderFactory for MockStreamSenderFactory {
-    async fn next(
+    fn next(
         &self,
         priority: moqt::object::StreamPriority,
-    ) -> anyhow::Result<Box<dyn DataSender>> {
-        self.priorities
-            .send(priority)
-            .map_err(|_| anyhow::anyhow!("test side dropped"))?;
-        if self.stall_opens {
-            std::future::pending::<()>().await;
-        }
-        Ok(Box::new(MockDataSender {
-            sent: self.sent.clone(),
-            stall_writes: self.stall_writes,
-            write_credit: self.write_credit.clone(),
-            withhold_acknowledgements: self.withhold_acknowledgements,
-            encodes_as: self.encodes_as,
-            write_gate: self.write_gate.clone(),
-        }))
+    ) -> BoxFuture<'_, anyhow::Result<Box<dyn DataSender>>> {
+        Box::pin(async move {
+            self.priorities
+                .send(priority)
+                .map_err(|_| anyhow::anyhow!("test side dropped"))?;
+            if self.stall_opens {
+                std::future::pending::<()>().await;
+            }
+            Ok(Box::new(MockDataSender {
+                sent: self.sent.clone(),
+                stall_writes: self.stall_writes,
+                write_credit: self.write_credit.clone(),
+                withhold_acknowledgements: self.withhold_acknowledgements,
+                encodes_as: self.encodes_as,
+                write_gate: self.write_gate.clone(),
+            }) as Box<dyn DataSender>)
+        })
     }
 }
 
@@ -367,54 +385,55 @@ impl MockPublisher {
     }
 }
 
-#[async_trait::async_trait]
 impl Publisher for MockPublisher {
-    async fn send_publish_namespace(
+    fn send_publish_namespace(
         &self,
         _namespaces: moqt::TrackNamespace,
-    ) -> anyhow::Result<PublishNamespaceResponse> {
-        unreachable!("not used by the egress path under test")
+    ) -> BoxFuture<'_, anyhow::Result<PublishNamespaceResponse>> {
+        Box::pin(async move { unreachable!("not used by the egress path under test") })
     }
 
-    async fn send_subscribed_namespace(
+    fn send_subscribed_namespace(
         &self,
         _namespace: moqt::TrackNamespace,
-    ) -> anyhow::Result<Option<PublishNamespaceResponse>> {
-        unreachable!("not used by the egress path under test")
+    ) -> BoxFuture<'_, anyhow::Result<Option<PublishNamespaceResponse>>> {
+        Box::pin(async move { unreachable!("not used by the egress path under test") })
     }
 
-    async fn send_publish_namespace_done(
+    fn send_publish_namespace_done(
         &self,
         _namespace: moqt::TrackNamespace,
-    ) -> anyhow::Result<()> {
-        unreachable!("not used by the egress path under test")
+    ) -> BoxFuture<'_, anyhow::Result<()>> {
+        Box::pin(async move { unreachable!("not used by the egress path under test") })
     }
 
-    async fn send_publish(
+    fn send_publish(
         &self,
         _track_namespace: moqt::TrackNamespace,
         _track_name: moqt::TrackName,
         _content_exists: moqt::object::ContentExists,
         _track_properties: moqt::TrackProperties,
         _forward: bool,
-    ) -> Result<DownstreamSubscription, moqt::RequestFailure> {
-        unreachable!("not used by the egress path under test")
+    ) -> BoxFuture<'_, Result<DownstreamSubscription, moqt::RequestFailure>> {
+        Box::pin(async move { unreachable!("not used by the egress path under test") })
     }
 
-    async fn send_publish_done(
-        &self,
-        subscription: &DownstreamSubscription,
+    fn send_publish_done<'a>(
+        &'a self,
+        subscription: &'a DownstreamSubscription,
         status_code: PublishDoneCode,
         stream_count: u64,
         _error_reason: String,
-    ) -> anyhow::Result<()> {
-        self.publish_done
-            .send(SentPublishDone {
-                request_id: subscription.request_id(),
-                status_code,
-                stream_count,
-            })
-            .map_err(|_| anyhow::anyhow!("test side dropped"))
+    ) -> BoxFuture<'a, anyhow::Result<()>> {
+        Box::pin(async move {
+            self.publish_done
+                .send(SentPublishDone {
+                    request_id: subscription.request_id(),
+                    status_code,
+                    stream_count,
+                })
+                .map_err(|_| anyhow::anyhow!("test side dropped"))
+        })
     }
 
     fn mixes_forwarding_preferences(&self) -> bool {
@@ -448,8 +467,11 @@ impl Publisher for MockPublisher {
         })
     }
 
-    async fn new_fetch_sender(&self, _request_id: u64) -> anyhow::Result<Box<dyn FetchSender>> {
-        unreachable!("not used by the egress path under test")
+    fn new_fetch_sender(
+        &self,
+        _request_id: u64,
+    ) -> BoxFuture<'_, anyhow::Result<Box<dyn FetchSender>>> {
+        Box::pin(async move { unreachable!("not used by the egress path under test") })
     }
 }
 
@@ -498,49 +520,56 @@ impl MockFetchSender {
     }
 }
 
-#[async_trait::async_trait]
 impl FetchSender for MockFetchSender {
-    async fn send(&self, object: moqt::object::Object) -> anyhow::Result<()> {
-        if let UnknownRangeDraft::Draft14 = self.draft {
-            refuse_object_as_draft14(&object)?;
-        }
-        *self.previous.lock().unwrap() = Some(object.location);
-        self.record(FetchSent::Object(object))
+    fn send(&self, object: moqt::object::Object) -> BoxFuture<'_, anyhow::Result<()>> {
+        Box::pin(async move {
+            if let UnknownRangeDraft::Draft14 = self.draft {
+                refuse_object_as_draft14(&object)?;
+            }
+            *self.previous.lock().unwrap() = Some(object.location);
+            self.record(FetchSent::Object(object))
+        })
     }
 
-    async fn report_unknown_range(
+    fn report_unknown_range(
         &self,
         last: moqt::object::Location,
-    ) -> anyhow::Result<UnknownRange> {
-        let previous = self.previous.lock().unwrap().replace(last);
-        let marks = match self.draft {
-            UnknownRangeDraft::Draft14 => false,
-            UnknownRangeDraft::Draft18 => {
-                previous.is_none_or(|previous| previous.group_id != last.group_id)
+    ) -> BoxFuture<'_, anyhow::Result<UnknownRange>> {
+        Box::pin(async move {
+            let previous = self.previous.lock().unwrap().replace(last);
+            let marks = match self.draft {
+                UnknownRangeDraft::Draft14 => false,
+                UnknownRangeDraft::Draft18 => {
+                    previous.is_none_or(|previous| previous.group_id != last.group_id)
+                }
+                UnknownRangeDraft::AnyRange => true,
+            };
+            if !marks {
+                self.record(FetchSent::Reset(DataStreamResetCode::UnknownObjectStatus))?;
+                return Ok(UnknownRange::Reset);
             }
-            UnknownRangeDraft::AnyRange => true,
-        };
-        if !marks {
-            self.record(FetchSent::Reset(DataStreamResetCode::UnknownObjectStatus))?;
-            return Ok(UnknownRange::Reset);
-        }
-        self.record(FetchSent::UnknownRange(last))?;
-        Ok(UnknownRange::Marked)
+            self.record(FetchSent::UnknownRange(last))?;
+            Ok(UnknownRange::Marked)
+        })
     }
 
-    async fn close(&self) -> anyhow::Result<()> {
-        self.sent
-            .send(FetchSent::Closed)
-            .map_err(|_| anyhow::anyhow!("subscriber side dropped"))
+    fn close(&self) -> BoxFuture<'_, anyhow::Result<()>> {
+        Box::pin(async move {
+            self.sent
+                .send(FetchSent::Closed)
+                .map_err(|_| anyhow::anyhow!("subscriber side dropped"))
+        })
     }
 
-    async fn reset(&self, error_code: DataStreamResetCode) -> anyhow::Result<()> {
-        self.sent
-            .send(FetchSent::Reset(error_code))
-            .map_err(|_| anyhow::anyhow!("subscriber side dropped"))
+    fn reset(&self, error_code: DataStreamResetCode) -> BoxFuture<'_, anyhow::Result<()>> {
+        Box::pin(async move {
+            self.sent
+                .send(FetchSent::Reset(error_code))
+                .map_err(|_| anyhow::anyhow!("subscriber side dropped"))
+        })
     }
 
-    async fn cancel(&self) -> anyhow::Result<()> {
-        self.reset(DataStreamResetCode::Cancelled).await
+    fn cancel(&self) -> BoxFuture<'_, anyhow::Result<()>> {
+        self.reset(DataStreamResetCode::Cancelled)
     }
 }

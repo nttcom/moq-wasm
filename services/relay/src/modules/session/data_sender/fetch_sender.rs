@@ -1,38 +1,40 @@
+use futures::future::BoxFuture;
 use moqt::{fetch::UnknownRange, object::DataStreamResetCode};
-#[async_trait::async_trait]
+
 pub(crate) trait FetchSender: 'static + Send + Sync {
-    async fn send(&self, object: moqt::object::Object) -> anyhow::Result<()>;
-    async fn report_unknown_range(
+    fn send(&self, object: moqt::object::Object) -> BoxFuture<'_, anyhow::Result<()>>;
+    fn report_unknown_range(
         &self,
         last: moqt::object::Location,
-    ) -> anyhow::Result<UnknownRange>;
-    async fn close(&self) -> anyhow::Result<()>;
-    async fn reset(&self, error_code: DataStreamResetCode) -> anyhow::Result<()>;
-    async fn cancel(&self) -> anyhow::Result<()>;
+    ) -> BoxFuture<'_, anyhow::Result<UnknownRange>>;
+    fn close(&self) -> BoxFuture<'_, anyhow::Result<()>>;
+    fn reset(&self, error_code: DataStreamResetCode) -> BoxFuture<'_, anyhow::Result<()>>;
+    fn cancel(&self) -> BoxFuture<'_, anyhow::Result<()>>;
 }
 
-#[async_trait::async_trait]
 impl FetchSender for moqt::fetch::FetchDataSender {
-    async fn send(&self, object: moqt::object::Object) -> anyhow::Result<()> {
-        self.send_object(&object).await
+    fn send(&self, object: moqt::object::Object) -> BoxFuture<'_, anyhow::Result<()>> {
+        Box::pin(async move { self.send_object(&object).await })
     }
 
-    async fn report_unknown_range(
+    fn report_unknown_range(
         &self,
         last: moqt::object::Location,
-    ) -> anyhow::Result<UnknownRange> {
-        moqt::fetch::FetchDataSender::report_unknown_range(self, last).await
+    ) -> BoxFuture<'_, anyhow::Result<UnknownRange>> {
+        Box::pin(
+            async move { moqt::fetch::FetchDataSender::report_unknown_range(self, last).await },
+        )
     }
 
-    async fn close(&self) -> anyhow::Result<()> {
-        self.close().await
+    fn close(&self) -> BoxFuture<'_, anyhow::Result<()>> {
+        Box::pin(async move { self.close().await })
     }
 
-    async fn reset(&self, error_code: DataStreamResetCode) -> anyhow::Result<()> {
-        self.reset(error_code).await
+    fn reset(&self, error_code: DataStreamResetCode) -> BoxFuture<'_, anyhow::Result<()>> {
+        Box::pin(async move { self.reset(error_code).await })
     }
 
-    async fn cancel(&self) -> anyhow::Result<()> {
-        moqt::fetch::FetchDataSender::cancel(self).await
+    fn cancel(&self) -> BoxFuture<'_, anyhow::Result<()>> {
+        Box::pin(async move { moqt::fetch::FetchDataSender::cancel(self).await })
     }
 }
