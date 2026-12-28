@@ -289,6 +289,8 @@ impl Drop for Session {
 
 #[cfg(test)]
 mod tests {
+    use std::net::SocketAddr;
+
     use crate::object::StreamPriority;
     use crate::{
         CertificateVerification, ClientConfig, Session, SessionEvent, TerminationErrorCode,
@@ -369,8 +371,7 @@ mod tests {
 
         // Assert
         let remote = addresses.remote.expect("a QUIC session knows its peer");
-        assert_eq!(remote.port(), port);
-        assert!(remote.ip().is_loopback());
+        assert_eq!(remote, SocketAddr::from(([127, 0, 0, 1], port)));
     }
 
     #[tokio::test]

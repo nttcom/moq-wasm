@@ -333,7 +333,7 @@ mod tests {
         moqt::version::{DEFAULT_VERSIONS, application_protocols},
         test_support::{
             HANDSHAKE_TIMEOUT, WRITTEN, assert_both_sides_open_streams, capture_telemetry,
-            connect_sessions, connect_transports, native_client, quic_peer,
+            connect_sessions, connect_transports, connect_transports_to, native_client, quic_peer,
             self_signed_server_config, server_transport_creator, silent_quic_peer,
             spawn_native_server, within,
         },
@@ -659,6 +659,26 @@ mod tests {
 
         // Assert
         result.unwrap();
+    }
+
+    #[tokio::test]
+    async fn native_client_connects_to_an_ipv6_loopback_server_over_quic_and_web_transport() {
+        let protocols = application_protocols(DEFAULT_VERSIONS).unwrap();
+        for (scheme, path) in [("moqt", ""), ("https", "/moq")] {
+            // Arrange
+            let server_protocols = protocols.clone();
+
+            // Act
+            let (_client, _server) = connect_transports_to(
+                "native-ipv6-loopback",
+                "[::1]",
+                scheme,
+                path,
+                server_protocols,
+                protocols.clone(),
+            )
+            .await;
+        }
     }
 
     #[tokio::test]
