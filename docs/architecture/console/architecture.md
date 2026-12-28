@@ -63,7 +63,7 @@ Before projects, each app was owned by one IAP `sub` (`App.sub`). `GET /api/proj
 - **Namespace paths**: `""` or `/`-separated non-empty elements, max 255 chars. A stream key `namespace` must not be `""`.
 - **Stream key name**: optional; when present, the app name rules.
 - **Tokens**: 1 s to 24 h TTL; must specify `publish`, `subscribe`, or both.
-- **App creation** (`apps.rs`): UUIDv4 `appId`, 32 random bytes (base64) `secret`, `projectId` set and no `sub`, max **20 apps per project** (VTS reads the whole registry on each verify).
+- **App creation** (`apps.rs`): UUIDv4 `appId`, 32 random bytes (base64) `secret`, `projectId` set and no `sub`, max **20 apps per project** (VTS reads the whole registry every 5 s).
 - **Projects** (`projects/changes.rs`): UUIDv4 `projectId`; an email belongs to at most **10 projects** (counted when it creates a project or is added to one; the move of apps from before projects ignores it); a project has at most **50 members**.
 - **Stream key creation** (`apps.rs`): `sk_` + 16 random bytes (hex) `keyId`, 24 random bytes (base64url, no padding, 32 chars) `secret`, max **20 stream keys per app** (same reason). Registry apps only; temporary apps live outside the registry and get none.
 
