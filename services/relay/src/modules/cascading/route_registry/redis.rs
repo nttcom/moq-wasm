@@ -311,6 +311,11 @@ impl RedisRelayRouteRegistry {
 impl RelayRouteRegistry for RedisRelayRouteRegistry {
     async fn withdraw_as_migration_target(&self) -> anyhow::Result<()> {
         self.migration_target.store(false, Ordering::SeqCst);
+        // The client notices a lost connection, and opens a new one, only when
+        // a command fails.
+        if self.register_relay().await.is_ok() {
+            return Ok(());
+        }
         self.register_relay().await
     }
 
@@ -571,12 +576,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_relay_withdrawn_as_migration_target_stays_active_without_a_public_host() {
+    async fn a_withdrawal_that_fails_once_still_leaves_the_relay_active_without_a_public_host() {
         // Arrange
         let (registry, mut redis) = registry_on_scripted_redis(&[]).await;
 
         // Act
         let withdraw = tokio::spawn(async move { registry.withdraw_as_migration_target().await });
+        assert_eq!(redis.command().await[0], "HMSET");
+        redis.reply("-ERR connection lost\r\n");
         let written = redis.command().await;
         redis.reply("+OK\r\n");
         assert_eq!(redis.command().await[0], "EXPIRE");
