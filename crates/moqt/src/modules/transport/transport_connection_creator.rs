@@ -1,6 +1,6 @@
 use crate::modules::{
     executor::{BoxFuture, MaybeSend, MaybeSync},
-    moqt::domains::endpoint::CertificateVerification,
+    moqt::domains::endpoint::{CertificateVerification, ServerConfig},
     transport::{
         accept_error::AcceptError, application_protocol::ApplicationProtocols,
         connect_target::ConnectTarget, connect_timing::ConnectTiming,
@@ -24,14 +24,7 @@ pub(crate) trait TransportConnectionCreator: MaybeSend + MaybeSync + 'static {
     ) -> anyhow::Result<Self>
     where
         Self: Sized;
-    fn server(
-        cert_path: &str,
-        key_path: &str,
-        port_num: u16,
-        keep_alive_sec: u64,
-        protocols: ApplicationProtocols,
-        max_concurrent_bidi_streams: u32,
-    ) -> anyhow::Result<Self>
+    fn server(config: &ServerConfig, protocols: ApplicationProtocols) -> anyhow::Result<Self>
     where
         Self: Sized;
     async fn create_new_transport(
