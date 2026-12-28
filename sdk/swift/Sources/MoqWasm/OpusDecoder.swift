@@ -5,9 +5,13 @@ import Foundation
 /// The decoder the engine's steps ask for. One that could not be made is tried
 /// again at each packet, so that the failures are counted.
 struct OpusStream {
-    var make: (Int) throws -> OpusDecoder = OpusDecoder.init
+    private let make: (Int) throws -> OpusDecoder
     private var channels: Int?
     private var decoder: OpusDecoder?
+
+    init(make: @escaping (Int) throws -> OpusDecoder = OpusDecoder.init) {
+        self.make = make
+    }
 
     mutating func configure(channels: Int) throws {
         self.channels = channels
