@@ -44,15 +44,17 @@ pub(crate) async fn withdraw_and_find_staying_relays(
     if client_sessions > 0 {
         tokio::time::sleep_until(all_signalled).await;
     }
-    let candidates = match withdrawn {
-        Ok(()) => within_route_registry_timeout(route_registry.find_migration_candidates()).await,
+    if let Err(error) = withdrawn {
         // The registry may lack the withdrawals of the other relays too.
-        Err(error) => Err(error),
-    };
-    candidates.unwrap_or_else(|error| {
-        tracing::warn!(%error, "failed to look up a migration target; clients reuse the current URI");
-        Vec::new()
-    })
+        tracing::warn!(%error, "failed to withdraw this relay as a migration target; clients reuse the current URI");
+        return Vec::new();
+    }
+    within_route_registry_timeout(route_registry.find_migration_candidates())
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(%error, "failed to look up a migration target; clients reuse the current URI");
+            Vec::new()
+        })
 }
 
 /// Session migration, draft-14 §3.5: the relay leaves the route registry's
@@ -350,6 +352,28 @@ mod tests {
         // Assert: 1 s for the withdrawal, 1 s for the draining mark, plus the 5 s drain timeout; no target, so the GOAWAY names no URI
         assert_eq!(recorded.go_aways(), vec![""]);
         assert_eq!(started.elapsed(), Duration::from_secs(7));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_route_registry_lost_during_the_wait_does_not_hold_back_the_go_aways() {
+        // Arrange
+        let (repository, recorded, _mailbox_receiver) =
+            session_repository_with_upstream_session_and_mailbox(1);
+        let registry = StubRouteRegistry::with_migration_candidates(&["relay-b.example:4433"]);
+        let started = tokio::time::Instant::now();
+
+        // Act
+        tokio::join!(
+            drain(&repository, &registry, Duration::from_secs(5)),
+            async {
+                tokio::time::sleep(STOP_SIGNAL_SPREAD / 2).await;
+                registry.become_unreachable();
+            }
+        );
+
+        // Assert: 1 s for the wait, 1 s each for the lookup and the draining mark, plus the 5 s drain timeout
+        assert_eq!(recorded.go_aways(), vec![""]);
+        assert_eq!(started.elapsed(), Duration::from_secs(8));
     }
 
     #[tokio::test(start_paused = true)]

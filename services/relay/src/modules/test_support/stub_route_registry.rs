@@ -44,7 +44,7 @@ pub(crate) struct StubRouteRegistry {
     withdrawn: AtomicBool,
     withdrawal_fails: bool,
     draining: AtomicBool,
-    unreachable: bool,
+    unreachable: AtomicBool,
     namespace_routes: Option<Vec<TrackNamespace>>,
     namespace_subscriber_relay_ids: Option<Vec<&'static str>>,
 }
@@ -61,7 +61,7 @@ impl StubRouteRegistry {
             withdrawn: AtomicBool::new(false),
             withdrawal_fails: false,
             draining: AtomicBool::new(false),
-            unreachable: false,
+            unreachable: AtomicBool::new(false),
             namespace_routes: None,
             namespace_subscriber_relay_ids: None,
         }
@@ -115,9 +115,18 @@ impl StubRouteRegistry {
     }
 
     pub(crate) fn unreachable(public_hosts: &[&str]) -> Self {
-        Self {
-            unreachable: true,
-            ..Self::with_migration_candidates(public_hosts)
+        let registry = Self::with_migration_candidates(public_hosts);
+        registry.become_unreachable();
+        registry
+    }
+
+    pub(crate) fn become_unreachable(&self) {
+        self.unreachable.store(true, Ordering::SeqCst);
+    }
+
+    async fn reach(&self) {
+        if self.unreachable.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
         }
     }
 
@@ -255,9 +264,7 @@ impl RelayRouteRegistry for StubRouteRegistry {
     }
 
     async fn withdraw_as_migration_target(&self) -> anyhow::Result<()> {
-        if self.unreachable {
-            std::future::pending::<()>().await;
-        }
+        self.reach().await;
         anyhow::ensure!(!self.withdrawal_fails, "route registry down");
         self.withdrawn.store(true, Ordering::SeqCst);
         Ok(())
@@ -265,16 +272,12 @@ impl RelayRouteRegistry for StubRouteRegistry {
 
     async fn mark_draining(&self) -> anyhow::Result<()> {
         self.draining.store(true, Ordering::SeqCst);
-        if self.unreachable {
-            std::future::pending::<()>().await;
-        }
+        self.reach().await;
         Ok(())
     }
 
     async fn find_migration_candidates(&self) -> anyhow::Result<Vec<MigrationCandidate>> {
-        if self.unreachable {
-            std::future::pending::<()>().await;
-        }
+        self.reach().await;
         Ok(self.migration_candidates.lock().unwrap().clone())
     }
 
