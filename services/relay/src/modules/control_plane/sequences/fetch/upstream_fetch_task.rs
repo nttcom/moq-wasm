@@ -121,7 +121,7 @@ impl UpstreamFetchTask {
                     request_id = start.handler.request_id(),
                     "fill timeout ran out awaiting the upstream FETCH_OK"
                 );
-                match Fetch::serve_at_hand(&start.target, &start.ctx.cache_store) {
+                match Fetch::serve_unanswered(&start.target, &start.ctx.cache_store) {
                     Some(source) => start.serve_cached(source).await,
                     None => refuse_unfilled(start.handler.as_ref()).await,
                 }

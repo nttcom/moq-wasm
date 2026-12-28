@@ -93,10 +93,13 @@ impl CachedFetch {
                 .await;
             return;
         }
-        let wait = self
-            .fill_budget
-            .delivery_wait(handler.marks_unknown_ranges());
-        if (wait == FetchWait::Never || self.fill_budget.is_spent())
+        let wait = if handler.marks_unknown_ranges() && self.fill_budget.is_spent() {
+            FetchWait::Never
+        } else {
+            self.fill_budget
+                .delivery_wait(handler.marks_unknown_ranges())
+        };
+        if wait == FetchWait::Never
             && handler.marks_unknown_ranges()
             && !marks_every_gap(
                 &cache,
@@ -708,6 +711,19 @@ impl Fetch {
         })
     }
 
+    /// What the cache serves when the fill budget runs out before a publisher
+    /// answered. That publisher may hold more of a track the relay did not
+    /// receive when the FETCH arrived, and an End Location short of the
+    /// request would tell the rest as non-existent.
+    fn serve_unanswered(
+        target: &FetchTarget,
+        cache_store: &TrackCacheStore,
+    ) -> Option<CacheTarget> {
+        Self::serve_at_hand(target, cache_store).filter(|source| {
+            !target.context.may_be_behind || source.end_location == target.end_location
+        })
+    }
+
     /// Checks a Joining FETCH in the order the drafts state: the joined
     /// subscription must exist (draft-14 §9.16.2, draft-18 §10.12.2), the
     /// session's draft must permit joining it, and the track must have
@@ -821,6 +837,7 @@ mod tests {
                 NAMESPACE, TRACK, TrackPublisher, fetch_current_group, next_event,
                 publish_namespace, subscribe_track,
             },
+            relay_harness::FetchSent,
             relay_harness::fixtures::{
                 cached_object::{
                     insert_aborted_group, insert_closed_group, open_group, status_object,
@@ -1229,6 +1246,7 @@ mod tests {
         oks: Vec<moqt::object::Location>,
         errors: Vec<RequestErrorCode>,
         delivered: bool,
+        subscriber: RecordedControlMessages,
         upstream: RecordedControlMessages,
     }
 
@@ -1249,24 +1267,34 @@ mod tests {
         cache_store: Arc<TrackCacheStore>,
         upstream: FetchAnswer,
     ) -> HandledFetch {
-        const PUBLISHER: SessionId = 5;
-        const SUBSCRIBER: SessionId = 2;
         // The publisher sends the track, so the relay cuts the range itself
-        let table = Arc::new(InMemoryLocalPubSubDirectory::new());
+        let table = InMemoryLocalPubSubDirectory::new();
         table.register_upstream_subscription(
             TrackKey::new(ns("ns"), "track"),
-            PUBLISHER,
+            FETCH_PUBLISHER,
             producer(SubscriptionInitiator::Subscriber),
         );
+        handle_fetch_with(table, handler, cache_store, upstream).await
+    }
+
+    const FETCH_PUBLISHER: SessionId = 5;
+
+    async fn handle_fetch_with(
+        table: InMemoryLocalPubSubDirectory,
+        handler: MockFetchHandler,
+        cache_store: Arc<TrackCacheStore>,
+        upstream: FetchAnswer,
+    ) -> HandledFetch {
+        const SUBSCRIBER: SessionId = 2;
         let namespaces = Arc::new(NamespaceRegistry::default());
         namespaces
             .state()
-            .publish(PUBLISHER, SessionPeer::Client, 0, &ns("ns"));
+            .publish(FETCH_PUBLISHER, SessionPeer::Client, 0, &ns("ns"));
         let (publisher, recorded) = recorded_session_answering_fetch(upstream);
         let subscriber_recorded = RecordedControlMessages::default();
         let repository = session_repository_with_sessions(
             vec![
-                (PUBLISHER, publisher),
+                (FETCH_PUBLISHER, publisher),
                 (
                     SUBSCRIBER,
                     Box::new(MockUpstreamSession::new(subscriber_recorded.clone())),
@@ -1281,7 +1309,7 @@ mod tests {
         Fetch
             .handle(
                 &RelayContext {
-                    directory: table,
+                    directory: Arc::new(table),
                     namespaces,
                     cache_store,
                     ..RelayContext::for_test(repository)
@@ -1300,6 +1328,7 @@ mod tests {
             oks,
             errors,
             delivered,
+            subscriber: subscriber_recorded,
             upstream: recorded,
         }
     }
@@ -1307,12 +1336,15 @@ mod tests {
     /// A draft-18 FETCH of {0,0} to {2,0} with a 50 ms FILL_TIMEOUT, to a
     /// publisher that never answers the upstream FETCH.
     async fn handle_unanswered_upstream_fetch(cache_store: Arc<TrackCacheStore>) -> HandledFetch {
-        let handler = MockFetchHandler {
+        handle_fetch(brief_draft18_fetch(), cache_store, FetchAnswer::Never).await
+    }
+
+    fn brief_draft18_fetch() -> MockFetchHandler {
+        MockFetchHandler {
             fill_timeout: Some(Duration::from_millis(50)),
             marks_unknown_ranges: true,
             ..MockFetchHandler::fetching(standalone_fetch_params(location(0, 0), location(2, 0)))
-        };
-        handle_fetch(handler, cache_store, FetchAnswer::Never).await
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -1326,11 +1358,46 @@ mod tests {
         // Act
         let handled = handle_unanswered_upstream_fetch(cache_store).await;
 
-        // Assert: draft-18 §10.2.5, the budget covers the wait for FETCH_OK
+        // Assert: draft-18 §10.2.5, the budget covers the wait for FETCH_OK,
+        // and what the cache lacks is marked unknown, not skipped
         assert_eq!(handled.upstream.fetch_fill_timeouts().len(), 1);
         assert_eq!(handled.oks, vec![location(2, 1)]);
         assert!(handled.errors.is_empty(), "{:?}", handled.errors);
-        assert!(handled.delivered);
+        let response = handled.subscriber.fetch_response().await;
+        assert!(
+            matches!(
+                response.as_slice(),
+                [FetchSent::Object(object), FetchSent::UnknownRange(last), FetchSent::Closed]
+                    if object.location == location(0, 0) && *last == location(2, 0)
+            ),
+            "{response:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unanswered_upstream_fetch_of_a_track_not_received_times_out() {
+        // Arrange: the relay does not receive the track, so the publisher may
+        // hold objects past the cached {0,0}
+        let cache_store = Arc::new(TrackCacheStore::new());
+        insert_closed_group(
+            &cache_store.get_or_create(&TrackKey::new(ns("ns"), "track")),
+            0,
+            &[0],
+        );
+
+        // Act
+        let handled = handle_fetch_with(
+            InMemoryLocalPubSubDirectory::new(),
+            brief_draft18_fetch(),
+            cache_store,
+            FetchAnswer::Never,
+        )
+        .await;
+
+        // Assert
+        assert_eq!(handled.upstream.fetch_fill_timeouts().len(), 1);
+        assert!(handled.oks.is_empty(), "{:?}", handled.oks);
+        assert_eq!(handled.errors, vec![RequestErrorCode::Timeout]);
     }
 
     #[tokio::test(start_paused = true)]
