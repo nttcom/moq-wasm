@@ -12,7 +12,7 @@ use crate::{
     modules::{
         moqt::{
             domains::{
-                connection::{Connection, Lineage},
+                connection::{Connection, Lineage, WireRequestId},
                 session_context::SessionContext,
                 session_events::{self, SessionEventReceiver},
             },
@@ -29,7 +29,7 @@ use crate::{
 };
 
 /// The Request ID each FETCH takes on its own connection.
-const WIRE_ID: u64 = 0;
+const WIRE_ID: WireRequestId = WireRequestId::new(0);
 
 /// The model's slot `c` with its owner `receivers[logical(c)]`; `None` is
 /// the model's `empty`, any other value a slot.

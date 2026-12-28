@@ -27,7 +27,6 @@ use crate::{
                 control_messages::messages::{
                     parameters::content_exists::ContentExists, unsubscribe::Unsubscribe,
                 },
-                enums::RequestId,
                 handler::{
                     fetch_cancel_handler::FetchCancelHandler,
                     publish_done_handler::PublishDoneHandler,
@@ -36,8 +35,8 @@ use crate::{
             data_plane::stream::open_subgroups::OpenSubgroups,
             domains::{
                 connection::{
-                    Connection, CutoverStart, Lineage, LogicalId, ServedRequest, SinkCutover,
-                    SinkReceiver,
+                    Connection, CutoverStart, Lineage, LogicalId, RequestRef, ServedRequest,
+                    SinkCutover, SinkReceiver, WireRequestId, WireTrackAlias,
                 },
                 group_cutover::GroupCutover,
                 publisher::{send_publish, send_publish_namespace},
@@ -61,8 +60,7 @@ use crate::{
     namespace::NamespaceInterest,
     object::Location,
     publish::PublishDoneCode,
-    subscribe::UnsubscribeHandler,
-    subscribe::{FilterType, SubscribeOption},
+    subscribe::{FilterType, SubscribeOption, UnsubscribeHandler},
 };
 
 #[cfg(not(test))]
@@ -224,7 +222,7 @@ struct Move {
     /// PUBLISHes the connection being left unsubscribed from, by their
     /// Request ID there. Handled once the move ends: by then a new
     /// connection has taken them, or the application learns they ended.
-    held_unsubscribes: Vec<RequestId>,
+    held_unsubscribes: Vec<WireRequestId>,
 }
 
 impl Move {
@@ -282,19 +280,19 @@ impl Router {
                         }
                     }
                     Some(SessionEvent::PublishDone(handler)) => {
-                        let request_id = current.connection.logical_request_id(handler.request_id());
+                        let request_id = current.connection.resolve(handler.request());
                         // Once told the subscription ended, the application may be
                         // PUBLISHed its track again on the connection being moved to.
                         if let Some(migrating) = self.session.migrating_connection() {
-                            migrating.control.release_sent_track(request_id.get());
+                            migrating.control.release_sent_track(request_id);
                         }
                         current.connection.publish_done_told(request_id);
                         self.session.note_served_changed();
-                        forward(&self.session, SessionEvent::PublishDone(handler.with_request_id(request_id.get())));
+                        forward(&self.session, SessionEvent::PublishDone(handler.with_request_id(request_id)));
                     }
-                    Some(SessionEvent::Unsubscribe(handler)) => match moving.as_mut() {
-                        Some(moving) if holds_unsubscribe(&current.connection, &handler) => {
-                            moving.held_unsubscribes.push(handler.subscribe_id());
+                    Some(SessionEvent::Unsubscribe(handler)) => match (moving.as_mut(), handler.wire_request_id()) {
+                        (Some(moving), Some(wire_id)) if holds_unsubscribe(&current.connection, wire_id) => {
+                            moving.held_unsubscribes.push(wire_id);
                         }
                         _ => unsubscribed(&self.session, &current.connection, handler),
                     },
@@ -321,11 +319,11 @@ impl Router {
                         let Some(moved_from) = previous.as_ref() else {
                             continue;
                         };
-                        let request_id = moved_from.live.connection.logical_request_id(handler.request_id());
+                        let request_id = moved_from.live.connection.resolve(handler.request());
                         moved_from.live.connection.publish_done_told(request_id);
                         self.session.note_served_changed();
                         if current.connection.wire_request_id(request_id).is_none() {
-                            forward(&self.session, SessionEvent::PublishDone(handler.with_request_id(request_id.get())));
+                            forward(&self.session, SessionEvent::PublishDone(handler.with_request_id(request_id)));
                         }
                     }
                     PreviousSignal::Event(Some(SessionEvent::PublishNamespaceDone(handler))) => {
@@ -411,7 +409,7 @@ impl Router {
         }
     }
 
-    fn unsubscribe_held(&self, connection: &Arc<Connection>, held: Vec<RequestId>) {
+    fn unsubscribe_held(&self, connection: &Arc<Connection>, held: Vec<WireRequestId>) {
         for wire_request_id in held {
             // A new handler carries the generation of the connection the move
             // ended on, so that the application does not send the PUBLISH the
@@ -419,7 +417,7 @@ impl Router {
             unsubscribed(
                 &self.session,
                 connection,
-                UnsubscribeHandler::new(self.session.clone(), wire_request_id),
+                UnsubscribeHandler::new(self.session.clone(), RequestRef::Wire(wire_request_id)),
             );
         }
     }
@@ -464,7 +462,7 @@ impl Router {
             forward(
                 &self.session,
                 SessionEvent::PublishDone(PublishDoneHandler::new(
-                    request_id.get(),
+                    RequestRef::Logical(request_id),
                     PublishDoneCode::GoingAway,
                     0,
                     String::new(),
@@ -496,14 +494,14 @@ fn forward_from(session: &SessionContext, connection: &Arc<Connection>, event: S
     match event {
         SessionEvent::Unsubscribe(handler) => unsubscribed(session, connection, handler),
         SessionEvent::SubscribeUpdate(handler) => {
-            let id = connection.logical_request_id(handler.subscription_request_id());
+            let id = connection.resolve(handler.subscription());
             forward(
                 session,
-                SessionEvent::SubscribeUpdate(handler.with_subscription_request_id(id.get())),
+                SessionEvent::SubscribeUpdate(handler.with_subscription_request_id(id)),
             );
         }
         SessionEvent::FetchCancel(handler) => {
-            connection.stop_serving(LogicalId::new(handler.request_id()));
+            connection.stop_serving(handler.request_id);
             session.note_served_changed();
             forward(session, SessionEvent::FetchCancel(handler));
         }
@@ -514,9 +512,9 @@ fn forward_from(session: &SessionContext, connection: &Arc<Connection>, event: S
 /// Whether an UNSUBSCRIBE of this side's PUBLISH waits for the move under way
 /// to end. Draft-14 holds none: the track stays reachable by SUBSCRIBE through
 /// its announced namespace.
-fn holds_unsubscribe(connection: &Connection, handler: &UnsubscribeHandler) -> bool {
+fn holds_unsubscribe(connection: &Connection, request_id: WireRequestId) -> bool {
     connection.control.version() == Version::Draft18
-        && connection.control.wrote_request_id(handler.subscribe_id())
+        && connection.control.wrote_request_id(request_id)
 }
 
 fn unsubscribed(
@@ -524,7 +522,7 @@ fn unsubscribed(
     connection: &Arc<Connection>,
     handler: UnsubscribeHandler,
 ) {
-    let request_id = connection.logical_request_id(handler.subscribe_id());
+    let request_id = connection.resolve(handler.request());
     connection.stop_serving(request_id);
     session.note_served_changed();
     if session.leave_publish_subscription(request_id, connection) {
@@ -532,7 +530,7 @@ fn unsubscribed(
     }
     forward(
         session,
-        SessionEvent::Unsubscribe(handler.with_request_id(request_id.get())),
+        SessionEvent::Unsubscribe(handler.with_request_id(request_id)),
     );
 }
 
@@ -541,17 +539,17 @@ fn report_ended_requests(session: &Arc<SessionContext>, connection: &Connection)
     for (request_id, request) in connection.take_served() {
         let event = match request {
             ServedRequest::Subscribe | ServedRequest::OutgoingPublish => SessionEvent::Unsubscribe(
-                UnsubscribeHandler::new(session.clone(), request_id.get()),
+                UnsubscribeHandler::new(session.clone(), RequestRef::Logical(request_id)),
             ),
             ServedRequest::Publish => SessionEvent::PublishDone(PublishDoneHandler::new(
-                request_id.get(),
+                RequestRef::Logical(request_id),
                 PublishDoneCode::GoingAway,
                 0,
                 String::new(),
             )),
             ServedRequest::Fetch => SessionEvent::FetchCancel(FetchCancelHandler::for_request(
                 session.clone(),
-                request_id.get(),
+                request_id,
             )),
         };
         forward(session, event);
@@ -559,7 +557,10 @@ fn report_ended_requests(session: &Arc<SessionContext>, connection: &Connection)
     for request_id in ended_publish_subscriptions {
         forward(
             session,
-            SessionEvent::Unsubscribe(UnsubscribeHandler::new(session.clone(), request_id.get())),
+            SessionEvent::Unsubscribe(UnsubscribeHandler::new(
+                session.clone(),
+                RequestRef::Logical(request_id),
+            )),
         );
     }
 }
@@ -705,7 +706,7 @@ async fn migrate(
     let publishes = session.publish_subscription_requests();
     for (request_id, track_namespace, track_name, _) in &publishes {
         connection.control.reserve_sent_track(
-            request_id.get(),
+            *request_id,
             SubscriptionRequest::Publish,
             (track_namespace.clone(), track_name.clone()),
         );
@@ -714,7 +715,7 @@ async fn migrate(
     let carried = migrating.get_mut().expect("carried requests poisoned");
     for (request_id, subscription) in &carried.subscriptions {
         connection.control.reserve_sent_track(
-            request_id.get(),
+            *request_id,
             SubscriptionRequest::Subscribe,
             (
                 subscription.track_namespace.clone(),
@@ -728,7 +729,7 @@ async fn migrate(
             .await
             .is_err()
         {
-            connection.control.release_sent_track(request_id.get());
+            connection.control.release_sent_track(*request_id);
         }
     }
     let tasks = ConnectionTasks::run(&session, &connection, control_receiver, &session_span);
@@ -780,20 +781,21 @@ async fn migrate(
         for (request_id, track_namespace, track_name, option) in &publishes {
             if !session.has_publish_subscription(*request_id) {
                 session.take_ended_publish(*request_id);
-                connection.control.release_sent_track(request_id.get());
+                connection.control.release_sent_track(*request_id);
                 continue;
             }
             let sent = send_publish(&connection, track_namespace, track_name, option).await;
-            connection.control.release_sent_track(request_id.get());
+            connection.control.release_sent_track(*request_id);
             match sent {
                 Ok((publish_ok, track_alias)) => {
-                    connection.carry(*request_id, publish_ok.request_id);
+                    let wire_request_id = WireRequestId::new(publish_ok.request_id);
+                    connection.carry(*request_id, wire_request_id);
                     let added = session.add_publish_subscription_target(
                         *request_id,
                         PublishSubscriptionTarget {
                             connection: Arc::downgrade(&connection),
                             track_alias,
-                            request_id: publish_ok.request_id,
+                            request_id: wire_request_id,
                         },
                     );
                     if !added {
@@ -803,7 +805,7 @@ async fn migrate(
                         if let Err(error) = connection
                             .control
                             .notify_end(Notification::PublishDone {
-                                request_id: publish_ok.request_id,
+                                request_id: wire_request_id,
                                 code: done.code,
                                 stream_count: 0,
                                 reason: done.error_reason,
@@ -866,7 +868,7 @@ async fn migrate(
                 let carried =
                     carry_subscription(moved_from, connection, request_id, subscription, deadline)
                         .await;
-                connection.control.release_sent_track(request_id.get());
+                connection.control.release_sent_track(request_id);
                 carried
             }
         }))
@@ -942,7 +944,7 @@ async fn migrate(
 
 /// A carried subscription as the previous connection holds it.
 struct PreviousSubscription {
-    request_id: RequestId,
+    request_id: WireRequestId,
     open_subgroups: OpenSubgroups,
 }
 
@@ -1105,12 +1107,13 @@ async fn carry_subscription(
             .await;
         return (request_id, Carried::Gone);
     };
-    connection.carry_subscription(request_id, subscribe_ok.request_id, start);
+    let wire_request_id = WireRequestId::new(subscribe_ok.request_id);
+    connection.carry_subscription(request_id, wire_request_id, start);
     if let Err(code) = connection
         .install_receiver(
-            subscribe_ok.track_alias,
+            WireTrackAlias::new(subscribe_ok.track_alias),
             SinkReceiver {
-                request_id: subscribe_ok.request_id,
+                request_id: wire_request_id,
                 sender,
                 logical_alias,
                 newest_group: None,
@@ -1121,7 +1124,7 @@ async fn carry_subscription(
                 open_subgroups: OpenSubgroups::new(),
                 default_publisher_priority: connection
                     .control
-                    .default_publisher_priority(subscribe_ok.request_id),
+                    .default_publisher_priority(wire_request_id),
                 arrived_streams: watch::Sender::new(0),
             },
         )
@@ -4740,10 +4743,13 @@ mod tests {
             },
             None,
         );
-        let handler = UnsubscribeHandler::new(client.context().clone(), wire);
+        let handler = UnsubscribeHandler::new(
+            client.context().clone(),
+            RequestRef::Wire(WireRequestId::new(wire)),
+        );
 
         // Act: the router starts draining the queued events after carry.
-        connection.carry(original, wire);
+        connection.carry(original, WireRequestId::new(wire));
         connection
             .event_sender
             .send(SessionEvent::SubscribeUpdate(update))
@@ -6114,6 +6120,123 @@ mod tests {
                 )) if *conflicting == location(1, 0)),
                 "{fetched:?}"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_joining_fetch_of_a_subscription_made_after_migration_names_its_wire_id() {
+        for version in DRAFTS {
+            // Arrange
+            let Migration {
+                client,
+                server_a,
+                server_b,
+            } = Migration::connect("session-migration-joining-later", Hop::within(version)).await;
+            let server_b = server_b.named_by(&server_a).await;
+            within(client.moved_past(0)).await;
+            let mut subscriber = client.subscriber();
+            let (subscription, (_, _, served)) = within(async {
+                tokio::join!(
+                    subscriber.subscribe(
+                        TrackNamespace::from(["ns"]),
+                        "track".into(),
+                        SubscribeOption::default()
+                    ),
+                    serve_subscribe_with_content(
+                        &server_b,
+                        ContentExists::True {
+                            location: location(3, 2)
+                        }
+                    )
+                )
+            })
+            .await;
+            let subscription = subscription.unwrap();
+
+            // Act
+            let (_, fetch_params) = within(async {
+                tokio::join!(
+                    subscriber.fetch_relative_joining(&subscription, 1, FetchOption::default()),
+                    async {
+                        let SessionEvent::Fetch(handler) = next_event(&server_b).await else {
+                            panic!("expected FETCH");
+                        };
+                        handler.ok(false, location(3, 3)).await.unwrap();
+                        handler.fetch.fetch_params
+                    }
+                )
+            })
+            .await;
+
+            // Assert
+            assert_ne!(
+                subscription.request_id(),
+                served.request_id(),
+                "{version:?}"
+            );
+            assert_eq!(
+                fetch_params,
+                FetchParams::RelativeJoining {
+                    joining_request_id: served.request_id(),
+                    joining_start: 1,
+                },
+                "{version:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_joining_fetch_from_the_new_server_names_the_logical_id_of_its_subscribe() {
+        for version in DRAFTS {
+            // Arrange
+            let Migration {
+                client,
+                server_a,
+                server_b,
+            } = Migration::connect("session-migration-joined-later", Hop::within(version)).await;
+            let server_b = server_b.named_by(&server_a).await;
+            within(client.moved_past(0)).await;
+            let mut subscriber = server_b.subscriber();
+            let (subscription, (_, _, served)) = within(async {
+                tokio::join!(
+                    subscriber.subscribe(
+                        TrackNamespace::from(["ns"]),
+                        "track".into(),
+                        SubscribeOption::default()
+                    ),
+                    serve_subscribe_with_content(
+                        &client,
+                        ContentExists::True {
+                            location: location(3, 2)
+                        }
+                    )
+                )
+            })
+            .await;
+            let subscription = subscription.unwrap();
+
+            // Act
+            let (_, joining) = within(async {
+                tokio::join!(
+                    subscriber.fetch_relative_joining(&subscription, 1, FetchOption::default()),
+                    async {
+                        let SessionEvent::Fetch(handler) = next_event(&client).await else {
+                            panic!("expected FETCH");
+                        };
+                        handler.ok(false, location(3, 3)).await.unwrap();
+                        handler.joining()
+                    }
+                )
+            })
+            .await;
+
+            // Assert
+            assert_ne!(
+                subscription.request_id(),
+                served.request_id(),
+                "{version:?}"
+            );
+            assert_eq!(joining.unwrap().0, served.request_id(), "{version:?}");
         }
     }
 

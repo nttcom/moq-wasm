@@ -1,3 +1,4 @@
+use futures::future::BoxFuture;
 use moqt::publish::PublishDoneCode;
 use moqt::{RequestErrorCode, TrackProperties};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -694,13 +695,16 @@ struct RecordingStreamFactory {
     source: Option<StreamSource>,
 }
 
-#[async_trait::async_trait]
 impl DataReceiver for RecordingStreamFactory {
-    async fn next(&mut self) -> Result<Option<UpstreamData>, moqt::object::MalformedTrackError> {
-        match &mut self.source {
-            Some(source) => Ok(source.recv().await.map(UpstreamData::Subgroup)),
-            None => std::future::pending().await,
-        }
+    fn next(
+        &mut self,
+    ) -> BoxFuture<'_, Result<Option<UpstreamData>, moqt::object::MalformedTrackError>> {
+        Box::pin(async move {
+            match &mut self.source {
+                Some(source) => Ok(source.recv().await.map(UpstreamData::Subgroup)),
+                None => std::future::pending().await,
+            }
+        })
     }
 
     fn compares_duplicate_status(&self) -> bool {
@@ -727,7 +731,6 @@ pub(crate) fn runner_stopped(
     )
 }
 
-#[async_trait::async_trait]
 impl Session for MockUpstreamSession {
     fn as_publisher(&self) -> Box<dyn Publisher> {
         Box::new(MockUpstreamPublisher {
@@ -746,14 +749,16 @@ impl Session for MockUpstreamSession {
         })
     }
 
-    async fn receive_moqt_session_event(&self) -> anyhow::Result<MoqtSessionEvent> {
-        self.recorded
-            .event_receiver
-            .lock()
-            .await
-            .recv()
-            .await
-            .expect("the session's RecordedControlMessages holds the event sender")
+    fn receive_moqt_session_event(&self) -> BoxFuture<'_, anyhow::Result<MoqtSessionEvent>> {
+        Box::pin(async move {
+            self.recorded
+                .event_receiver
+                .lock()
+                .await
+                .recv()
+                .await
+                .expect("the session's RecordedControlMessages holds the event sender")
+        })
     }
 
     fn close(&self, code: TerminationErrorCode, reason: &str) {
@@ -764,16 +769,18 @@ impl Session for MockUpstreamSession {
             .push((code, reason.to_string()));
     }
 
-    async fn go_away(&self, new_session_uri: String) -> anyhow::Result<()> {
-        self.recorded.go_aways.lock().unwrap().push(new_session_uri);
-        if self
-            .recorded
-            .holds_go_away
-            .load(std::sync::atomic::Ordering::SeqCst)
-        {
-            std::future::pending::<()>().await;
-        }
-        Ok(())
+    fn go_away(&self, new_session_uri: String) -> BoxFuture<'_, anyhow::Result<()>> {
+        Box::pin(async move {
+            self.recorded.go_aways.lock().unwrap().push(new_session_uri);
+            if self
+                .recorded
+                .holds_go_away
+                .load(std::sync::atomic::Ordering::SeqCst)
+            {
+                std::future::pending::<()>().await;
+            }
+            Ok(())
+        })
     }
 
     fn transport_stats(&self) -> moqt::TransportStats {
@@ -796,96 +803,106 @@ struct MockUpstreamPublisher {
     publish_namespace_delay: Option<Arc<tokio::sync::Semaphore>>,
 }
 
-#[async_trait::async_trait]
 impl Publisher for MockUpstreamPublisher {
-    async fn send_publish_namespace(
+    fn send_publish_namespace(
         &self,
         namespaces: TrackNamespace,
-    ) -> anyhow::Result<PublishNamespaceResponse> {
-        if let Some(delay) = &self.publish_namespace_delay {
-            delay.acquire().await?.forget();
-        }
-        self.recorded
-            .namespace_announcements
-            .lock()
-            .unwrap()
-            .push(format!("publish {}", ns_path(&namespaces)));
-        if let Some(gate) = &self.publish_namespace_gate {
-            gate.acquire().await?.forget();
-        }
-        Ok(Box::pin(std::future::pending()))
+    ) -> BoxFuture<'_, anyhow::Result<PublishNamespaceResponse>> {
+        Box::pin(async move {
+            if let Some(delay) = &self.publish_namespace_delay {
+                delay.acquire().await?.forget();
+            }
+            self.recorded
+                .namespace_announcements
+                .lock()
+                .unwrap()
+                .push(format!("publish {}", ns_path(&namespaces)));
+            if let Some(gate) = &self.publish_namespace_gate {
+                gate.acquire().await?.forget();
+            }
+            Ok(Box::pin(std::future::pending()) as PublishNamespaceResponse)
+        })
     }
 
-    async fn send_subscribed_namespace(
+    fn send_subscribed_namespace(
         &self,
         namespace: TrackNamespace,
-    ) -> anyhow::Result<Option<PublishNamespaceResponse>> {
-        self.send_publish_namespace(namespace).await.map(Some)
+    ) -> BoxFuture<'_, anyhow::Result<Option<PublishNamespaceResponse>>> {
+        Box::pin(async move { self.send_publish_namespace(namespace).await.map(Some) })
     }
 
-    async fn send_publish_namespace_done(&self, namespace: TrackNamespace) -> anyhow::Result<()> {
-        self.recorded
-            .namespace_announcements
-            .lock()
-            .unwrap()
-            .push(format!("done {}", ns_path(&namespace)));
-        Ok(())
+    fn send_publish_namespace_done(
+        &self,
+        namespace: TrackNamespace,
+    ) -> BoxFuture<'_, anyhow::Result<()>> {
+        Box::pin(async move {
+            self.recorded
+                .namespace_announcements
+                .lock()
+                .unwrap()
+                .push(format!("done {}", ns_path(&namespace)));
+            Ok(())
+        })
     }
 
-    async fn send_publish(
+    fn send_publish(
         &self,
         track_namespace: TrackNamespace,
         track_name: TrackName,
         content_exists: ContentExists,
         track_properties: TrackProperties,
         forward: bool,
-    ) -> Result<DownstreamSubscription, moqt::RequestFailure> {
-        self.recorded.publishes.lock().unwrap().push(SentPublish {
-            track_namespace: track_namespace.clone(),
-            track_name: track_name.clone(),
-            content_exists,
-            track_properties,
-            forward,
-        });
-        let Some(answer_publish) = &self.answer_publish else {
-            return std::future::pending().await;
-        };
-        let forward = answer_publish()?;
-        Ok(DownstreamSubscription::from(
-            moqt::Subscription::PublisherInitiated(moqt::PublisherInitiatedSubscription {
-                request_id: PUBLISH_REQUEST_ID,
-                track_namespace,
-                track_name,
-                track_alias: PUBLISH_TRACK_ALIAS,
-                group_order: GroupOrder::Ascending,
+    ) -> BoxFuture<'_, Result<DownstreamSubscription, moqt::RequestFailure>> {
+        Box::pin(async move {
+            self.recorded.publishes.lock().unwrap().push(SentPublish {
+                track_namespace: track_namespace.clone(),
+                track_name: track_name.clone(),
                 content_exists,
-                subscriber_priority: 128,
+                track_properties,
                 forward,
-                filter_type: FilterType::LargestObject,
-                delivery_timeout: None,
-                new_group_request: None,
-                track_properties: TrackProperties::default(),
-                last_update: moqt::LastSubscribeUpdate::default(),
-                end: moqt::SubscriptionEnd::default(),
-            }),
-        ))
+            });
+            let Some(answer_publish) = &self.answer_publish else {
+                return std::future::pending().await;
+            };
+            let forward = answer_publish()?;
+            Ok(DownstreamSubscription::from(
+                moqt::Subscription::PublisherInitiated(moqt::PublisherInitiatedSubscription {
+                    request_id: PUBLISH_REQUEST_ID,
+                    track_namespace,
+                    track_name,
+                    track_alias: PUBLISH_TRACK_ALIAS,
+                    group_order: GroupOrder::Ascending,
+                    content_exists,
+                    subscriber_priority: 128,
+                    forward,
+                    filter_type: FilterType::LargestObject,
+                    delivery_timeout: None,
+                    new_group_request: None,
+                    track_properties: TrackProperties::default(),
+                    last_update: moqt::LastSubscribeUpdate::default(),
+                    end: moqt::SubscriptionEnd::default(),
+                }),
+            ))
+        })
     }
 
-    async fn send_publish_done(
-        &self,
-        subscription: &DownstreamSubscription,
+    fn send_publish_done<'a>(
+        &'a self,
+        subscription: &'a DownstreamSubscription,
         status_code: PublishDoneCode,
         _stream_count: u64,
         error_reason: String,
-    ) -> anyhow::Result<()> {
-        self.recorded.publish_dones.lock().unwrap().push((
-            subscription.request_id(),
-            PublishDoneReason {
-                status_code,
-                error_reason,
-            },
-        ));
-        Ok(())
+    ) -> BoxFuture<'a, anyhow::Result<()>> {
+        Box::pin(async move {
+            self.recorded.publish_dones.lock().unwrap().push((
+                subscription.request_id(),
+                PublishDoneReason {
+                    status_code,
+                    error_reason,
+                },
+            ));
+            Ok(())
+        })
     }
 
     fn mixes_forwarding_preferences(&self) -> bool {
@@ -906,15 +923,20 @@ impl Publisher for MockUpstreamPublisher {
         unimplemented!("not used by MockUpstreamSession tests")
     }
 
-    async fn new_fetch_sender(&self, request_id: u64) -> anyhow::Result<Box<dyn FetchSender>> {
-        self.recorded
-            .fetch_senders_opened
-            .lock()
-            .unwrap()
-            .push(request_id);
-        let (sender, sent) = MockFetchSender::new(UnknownRangeDraft::Draft18);
-        *self.recorded.fetch_response.lock().unwrap() = Some(sent);
-        Ok(Box::new(sender))
+    fn new_fetch_sender(
+        &self,
+        request_id: u64,
+    ) -> BoxFuture<'_, anyhow::Result<Box<dyn FetchSender>>> {
+        Box::pin(async move {
+            self.recorded
+                .fetch_senders_opened
+                .lock()
+                .unwrap()
+                .push(request_id);
+            let (sender, sent) = MockFetchSender::new(UnknownRangeDraft::Draft18);
+            *self.recorded.fetch_response.lock().unwrap() = Some(sent);
+            Ok(Box::new(sender) as Box<dyn FetchSender>)
+        })
     }
 }
 
@@ -932,233 +954,262 @@ struct MockUpstreamSubscriber {
     answer_fetch: FetchAnswer,
 }
 
-#[async_trait::async_trait]
 impl Subscriber for MockUpstreamSubscriber {
-    async fn send_subscribe(
+    fn send_subscribe(
         &mut self,
         track_namespace: TrackNamespace,
         track_name: TrackName,
         _option: moqt::subscribe::SubscribeOption,
-    ) -> Result<UpstreamSubscription, moqt::RequestFailure> {
-        self.recorded
-            .subscribed_track_names
-            .lock()
-            .unwrap()
-            .push(track_name.to_str().unwrap_or_default().to_string());
-        let content_exists = match &self.answer_subscribe {
-            Some(SubscribeAnswer::SubscribeOk(answer_subscribe)) => answer_subscribe(),
-            Some(SubscribeAnswer::SubscribeOkAfter(gate)) => {
-                gate.notified().await;
-                ContentExists::False
+    ) -> BoxFuture<'_, Result<UpstreamSubscription, moqt::RequestFailure>> {
+        Box::pin(async move {
+            self.recorded
+                .subscribed_track_names
+                .lock()
+                .unwrap()
+                .push(track_name.to_str().unwrap_or_default().to_string());
+            let content_exists = match &self.answer_subscribe {
+                Some(SubscribeAnswer::SubscribeOk(answer_subscribe)) => answer_subscribe(),
+                Some(SubscribeAnswer::SubscribeOkAfter(gate)) => {
+                    gate.notified().await;
+                    ContentExists::False
+                }
+                Some(SubscribeAnswer::Refuse(code)) => return Err(refused(*code)),
+                Some(SubscribeAnswer::RefuseAfter(gate, code)) => {
+                    gate.notified().await;
+                    return Err(refused(*code));
+                }
+                Some(SubscribeAnswer::Fail(failure)) => return Err(failure()),
+                Some(SubscribeAnswer::Never) => std::future::pending().await,
+                Some(SubscribeAnswer::SubscribeOkWithDynamicGroups) => ContentExists::False,
+                None => unimplemented!("not used by MockUpstreamSession tests"),
+            };
+            let mut track_properties = TrackProperties::default();
+            if matches!(
+                self.answer_subscribe,
+                Some(SubscribeAnswer::SubscribeOkWithDynamicGroups)
+            ) {
+                track_properties.set_dynamic_groups(true);
             }
-            Some(SubscribeAnswer::Refuse(code)) => return Err(refused(*code)),
-            Some(SubscribeAnswer::RefuseAfter(gate, code)) => {
-                gate.notified().await;
-                return Err(refused(*code));
-            }
-            Some(SubscribeAnswer::Fail(failure)) => return Err(failure()),
-            Some(SubscribeAnswer::Never) => std::future::pending().await,
-            Some(SubscribeAnswer::SubscribeOkWithDynamicGroups) => ContentExists::False,
-            None => unimplemented!("not used by MockUpstreamSession tests"),
-        };
-        let mut track_properties = TrackProperties::default();
-        if matches!(
-            self.answer_subscribe,
-            Some(SubscribeAnswer::SubscribeOkWithDynamicGroups)
-        ) {
-            track_properties.set_dynamic_groups(true);
-        }
-        Ok(UpstreamSubscription::from(
-            moqt::Subscription::SubscriberInitiated(moqt::SubscriberInitiatedSubscription {
-                request_id: 1,
-                track_namespace,
-                track_name,
-                track_alias: 0,
-                expires: 0,
-                group_order: GroupOrder::Ascending,
-                subscriber_priority: 128,
-                forward: true,
-                content_exists,
-                filter_type: FilterType::LargestObject,
-                track_properties,
-                last_update: moqt::LastSubscribeUpdate::default(),
-                end: moqt::SubscriptionEnd::default(),
-            }),
-        ))
+            Ok(UpstreamSubscription::from(
+                moqt::Subscription::SubscriberInitiated(moqt::SubscriberInitiatedSubscription {
+                    request_id: 1,
+                    track_namespace,
+                    track_name,
+                    track_alias: 0,
+                    expires: 0,
+                    group_order: GroupOrder::Ascending,
+                    subscriber_priority: 128,
+                    forward: true,
+                    content_exists,
+                    filter_type: FilterType::LargestObject,
+                    track_properties,
+                    last_update: moqt::LastSubscribeUpdate::default(),
+                    end: moqt::SubscriptionEnd::default(),
+                }),
+            ))
+        })
     }
 
-    async fn send_unsubscribe(&self, subscription: &UpstreamSubscription) -> anyhow::Result<()> {
-        self.recorded
-            .unsubscribed_request_ids
-            .lock()
-            .unwrap()
-            .push(subscription.request_id());
-        let gate = self.recorded.unsubscribe_gate.lock().unwrap().clone();
-        if let Some(gate) = gate {
-            gate.notified().await;
-        }
-        Ok(())
+    fn send_unsubscribe<'a>(
+        &'a self,
+        subscription: &'a UpstreamSubscription,
+    ) -> BoxFuture<'a, anyhow::Result<()>> {
+        Box::pin(async move {
+            self.recorded
+                .unsubscribed_request_ids
+                .lock()
+                .unwrap()
+                .push(subscription.request_id());
+            let gate = self.recorded.unsubscribe_gate.lock().unwrap().clone();
+            if let Some(gate) = gate {
+                gate.notified().await;
+            }
+            Ok(())
+        })
     }
 
-    async fn send_new_group_request(
-        &self,
-        _subscription: &UpstreamSubscription,
+    fn send_new_group_request<'a>(
+        &'a self,
+        _subscription: &'a UpstreamSubscription,
         new_group_request: u64,
-    ) -> anyhow::Result<bool> {
-        self.recorded
-            .new_group_requests
-            .lock()
-            .unwrap()
-            .push(new_group_request);
-        Ok(true)
+    ) -> BoxFuture<'a, anyhow::Result<bool>> {
+        Box::pin(async move {
+            self.recorded
+                .new_group_requests
+                .lock()
+                .unwrap()
+                .push(new_group_request);
+            Ok(true)
+        })
     }
 
-    async fn send_forward_update(
-        &self,
-        _subscription: &UpstreamSubscription,
+    fn send_forward_update<'a>(
+        &'a self,
+        _subscription: &'a UpstreamSubscription,
         forward: bool,
-    ) -> anyhow::Result<UpdateAnswered> {
-        self.recorded.forward_updates.lock().unwrap().push(forward);
-        let gate = self.recorded.forward_update_gate.lock().unwrap().clone();
-        if let Some(gate) = gate {
-            gate.acquire().await?.forget();
-        }
-        Ok(Box::pin(std::future::ready(Ok(None))))
+    ) -> BoxFuture<'a, anyhow::Result<UpdateAnswered>> {
+        Box::pin(async move {
+            self.recorded.forward_updates.lock().unwrap().push(forward);
+            let gate = self.recorded.forward_update_gate.lock().unwrap().clone();
+            if let Some(gate) = gate {
+                gate.acquire().await?.forget();
+            }
+            Ok(Box::pin(std::future::ready(Ok(None))) as UpdateAnswered)
+        })
     }
 
-    async fn send_subscribe_namespace(&self, namespace: TrackNamespace) -> anyhow::Result<()> {
-        let gate = self
-            .recorded
-            .namespace_subscription_gate
-            .lock()
-            .unwrap()
-            .clone();
-        if let Some(gate) = gate {
-            gate.acquire().await?.forget();
-        }
-        self.recorded
-            .namespace_subscriptions
-            .lock()
-            .unwrap()
-            .push(format!("subscribe {}", ns_path(&namespace)));
-        if self
-            .recorded
-            .refuses_namespace_subscriptions
-            .load(std::sync::atomic::Ordering::SeqCst)
-        {
-            anyhow::bail!("SUBSCRIBE_NAMESPACE refused");
-        }
-        Ok(())
-    }
-
-    async fn send_unsubscribe_namespace(
+    fn send_subscribe_namespace(
         &self,
         namespace: TrackNamespace,
-    ) -> anyhow::Result<Vec<u64>> {
-        self.recorded
-            .namespace_subscriptions
-            .lock()
-            .unwrap()
-            .push(format!("unsubscribe {}", ns_path(&namespace)));
-        Ok(std::mem::take(
-            &mut *self.recorded.ended_by_namespace_unsubscribe.lock().unwrap(),
-        ))
+    ) -> BoxFuture<'_, anyhow::Result<()>> {
+        Box::pin(async move {
+            let gate = self
+                .recorded
+                .namespace_subscription_gate
+                .lock()
+                .unwrap()
+                .clone();
+            if let Some(gate) = gate {
+                gate.acquire().await?.forget();
+            }
+            self.recorded
+                .namespace_subscriptions
+                .lock()
+                .unwrap()
+                .push(format!("subscribe {}", ns_path(&namespace)));
+            if self
+                .recorded
+                .refuses_namespace_subscriptions
+                .load(std::sync::atomic::Ordering::SeqCst)
+            {
+                anyhow::bail!("SUBSCRIBE_NAMESPACE refused");
+            }
+            Ok(())
+        })
     }
 
-    async fn create_data_receiver(
-        &mut self,
-        subscription: &UpstreamSubscription,
-    ) -> anyhow::Result<Box<dyn DataReceiver>> {
-        let script = self.recorded.receiver_script.lock().unwrap().take();
-        if let Some(script) = script {
-            return script.await?();
-        }
-        let gate = self.recorded.receiver_gate.lock().unwrap().take();
-        if let Some(gate) = gate {
-            gate.await?;
-        }
-        let request_id = subscription.request_id();
-        self.recorded
-            .data_receivers
-            .lock()
-            .unwrap()
-            .push(request_id);
-        let source = self.recorded.stream_source.lock().unwrap().take();
-        Ok(Box::new(RecordingStreamFactory {
-            request_id,
-            recorded: self.recorded.clone(),
-            source,
-        }))
+    fn send_unsubscribe_namespace(
+        &self,
+        namespace: TrackNamespace,
+    ) -> BoxFuture<'_, anyhow::Result<Vec<u64>>> {
+        Box::pin(async move {
+            self.recorded
+                .namespace_subscriptions
+                .lock()
+                .unwrap()
+                .push(format!("unsubscribe {}", ns_path(&namespace)));
+            Ok(std::mem::take(
+                &mut *self.recorded.ended_by_namespace_unsubscribe.lock().unwrap(),
+            ))
+        })
     }
 
-    async fn send_fetch(
+    fn create_data_receiver<'a>(
+        &'a mut self,
+        subscription: &'a UpstreamSubscription,
+    ) -> BoxFuture<'a, anyhow::Result<Box<dyn DataReceiver>>> {
+        Box::pin(async move {
+            let script = self.recorded.receiver_script.lock().unwrap().take();
+            if let Some(script) = script {
+                return script.await?();
+            }
+            let gate = self.recorded.receiver_gate.lock().unwrap().take();
+            if let Some(gate) = gate {
+                gate.await?;
+            }
+            let request_id = subscription.request_id();
+            self.recorded
+                .data_receivers
+                .lock()
+                .unwrap()
+                .push(request_id);
+            let source = self.recorded.stream_source.lock().unwrap().take();
+            Ok(Box::new(RecordingStreamFactory {
+                request_id,
+                recorded: self.recorded.clone(),
+                source,
+            }))
+        })
+    }
+
+    fn send_fetch(
         &mut self,
         _track_namespace: TrackNamespace,
         _track_name: TrackName,
         _start_location: moqt::object::Location,
         end_location: moqt::object::Location,
         option: moqt::fetch::FetchOption,
-    ) -> Result<moqt::fetch::FetchHandle, moqt::RequestFailure> {
-        self.recorded
-            .fetch_fill_timeouts
-            .lock()
-            .unwrap()
-            .push(option.fill_timeout);
-        if let FetchAnswer::FetchOkAfter(answered) = &self.answer_fetch {
-            answered.notified().await;
-        }
-        let end_location = match self.answer_fetch {
-            FetchAnswer::FetchOkEnding(ending) => ending,
-            _ => end_location,
-        };
-        match self.answer_fetch {
-            FetchAnswer::Never => std::future::pending().await,
-            FetchAnswer::Refuse(code) => Err(moqt::RequestFailure::Rejected {
-                request_id: 0,
-                code,
-                reason: "refused".to_string(),
-            }),
-            FetchAnswer::FetchOk
-            | FetchAnswer::FetchOkEnding(_)
-            | FetchAnswer::FetchOkAfter(_)
-            | FetchAnswer::Respond(_)
-            | FetchAnswer::RespondWithPreference(_)
-            | FetchAnswer::Malformed(_) => Ok(moqt::fetch::FetchHandle {
-                request_id: 0,
-                group_order: GroupOrder::Ascending,
-                end_of_track: false,
-                end_location,
-                track_properties: TrackProperties::default(),
-                remainder: None,
-            }),
-        }
+    ) -> BoxFuture<'_, Result<moqt::fetch::FetchHandle, moqt::RequestFailure>> {
+        Box::pin(async move {
+            self.recorded
+                .fetch_fill_timeouts
+                .lock()
+                .unwrap()
+                .push(option.fill_timeout);
+            if let FetchAnswer::FetchOkAfter(answered) = &self.answer_fetch {
+                answered.notified().await;
+            }
+            let end_location = match self.answer_fetch {
+                FetchAnswer::FetchOkEnding(ending) => ending,
+                _ => end_location,
+            };
+            match self.answer_fetch {
+                FetchAnswer::Never => std::future::pending().await,
+                FetchAnswer::Refuse(code) => Err(moqt::RequestFailure::Rejected {
+                    request_id: 0,
+                    code,
+                    reason: "refused".to_string(),
+                }),
+                FetchAnswer::FetchOk
+                | FetchAnswer::FetchOkEnding(_)
+                | FetchAnswer::FetchOkAfter(_)
+                | FetchAnswer::Respond(_)
+                | FetchAnswer::RespondWithPreference(_)
+                | FetchAnswer::Malformed(_) => Ok(moqt::fetch::FetchHandle {
+                    request_id: 0,
+                    group_order: GroupOrder::Ascending,
+                    end_of_track: false,
+                    end_location,
+                    track_properties: TrackProperties::default(),
+                    remainder: None,
+                }),
+            }
+        })
     }
 
-    async fn create_fetch_receiver(
-        &mut self,
-        _handle: &moqt::fetch::FetchHandle,
-    ) -> anyhow::Result<Box<dyn UpstreamFetchReceiver>> {
-        match &self.answer_fetch {
-            FetchAnswer::Respond(response) => Ok(Box::new(ScriptedFetchReceiver {
-                response: response.clone().into(),
-                carries_forwarding_preference: false,
-            })),
-            FetchAnswer::RespondWithPreference(response) => Ok(Box::new(ScriptedFetchReceiver {
-                response: response.clone().into(),
-                carries_forwarding_preference: true,
-            })),
-            FetchAnswer::Malformed(error) => Ok(Box::new(MalformedFetchReceiver(error.clone()))),
-            _ => Ok(Box::new(PendingFetchReceiver)),
-        }
+    fn create_fetch_receiver<'a>(
+        &'a mut self,
+        _handle: &'a moqt::fetch::FetchHandle,
+    ) -> BoxFuture<'a, anyhow::Result<Box<dyn UpstreamFetchReceiver>>> {
+        Box::pin(async move {
+            let receiver: Box<dyn UpstreamFetchReceiver> = match &self.answer_fetch {
+                FetchAnswer::Respond(response) => Box::new(ScriptedFetchReceiver {
+                    response: response.clone().into(),
+                    carries_forwarding_preference: false,
+                }),
+                FetchAnswer::RespondWithPreference(response) => Box::new(ScriptedFetchReceiver {
+                    response: response.clone().into(),
+                    carries_forwarding_preference: true,
+                }),
+                FetchAnswer::Malformed(error) => Box::new(MalformedFetchReceiver(error.clone())),
+                _ => Box::new(PendingFetchReceiver),
+            };
+            Ok(receiver)
+        })
     }
 
-    async fn send_fetch_cancel(&self, fetch: &moqt::fetch::FetchHandle) -> anyhow::Result<()> {
-        self.recorded
-            .fetch_cancelled_request_ids
-            .lock()
-            .unwrap()
-            .push(fetch.request_id);
-        Ok(())
+    fn send_fetch_cancel<'a>(
+        &'a self,
+        fetch: &'a moqt::fetch::FetchHandle,
+    ) -> BoxFuture<'a, anyhow::Result<()>> {
+        Box::pin(async move {
+            self.recorded
+                .fetch_cancelled_request_ids
+                .lock()
+                .unwrap()
+                .push(fetch.request_id);
+            Ok(())
+        })
     }
 }
 
@@ -1166,12 +1217,15 @@ struct PendingFetchReceiver;
 
 struct MalformedFetchReceiver(moqt::object::MalformedTrackError);
 
-#[async_trait::async_trait]
 impl UpstreamFetchReceiver for MalformedFetchReceiver {
-    async fn receive(&mut self) -> Result<moqt::fetch::Fetch, moqt::object::StreamReceiveError> {
-        Err(moqt::object::StreamReceiveError::MalformedTrack(
-            self.0.clone(),
-        ))
+    fn receive(
+        &mut self,
+    ) -> BoxFuture<'_, Result<moqt::fetch::Fetch, moqt::object::StreamReceiveError>> {
+        Box::pin(async move {
+            Err(moqt::object::StreamReceiveError::MalformedTrack(
+                self.0.clone(),
+            ))
+        })
     }
 
     fn carries_forwarding_preference(&self) -> bool {
@@ -1188,13 +1242,16 @@ struct ScriptedFetchReceiver {
     carries_forwarding_preference: bool,
 }
 
-#[async_trait::async_trait]
 impl UpstreamFetchReceiver for ScriptedFetchReceiver {
-    async fn receive(&mut self) -> Result<moqt::fetch::Fetch, moqt::object::StreamReceiveError> {
-        match self.response.pop_front() {
-            Some(fetched) => Ok(fetched),
-            None => std::future::pending().await,
-        }
+    fn receive(
+        &mut self,
+    ) -> BoxFuture<'_, Result<moqt::fetch::Fetch, moqt::object::StreamReceiveError>> {
+        Box::pin(async move {
+            match self.response.pop_front() {
+                Some(fetched) => Ok(fetched),
+                None => std::future::pending().await,
+            }
+        })
     }
 
     fn carries_forwarding_preference(&self) -> bool {
@@ -1206,10 +1263,11 @@ impl UpstreamFetchReceiver for ScriptedFetchReceiver {
     }
 }
 
-#[async_trait::async_trait]
 impl UpstreamFetchReceiver for PendingFetchReceiver {
-    async fn receive(&mut self) -> Result<moqt::fetch::Fetch, moqt::object::StreamReceiveError> {
-        std::future::pending().await
+    fn receive(
+        &mut self,
+    ) -> BoxFuture<'_, Result<moqt::fetch::Fetch, moqt::object::StreamReceiveError>> {
+        Box::pin(async move { std::future::pending().await })
     }
 
     fn carries_forwarding_preference(&self) -> bool {
@@ -1254,7 +1312,6 @@ impl Default for MockSubscribeHandler {
     }
 }
 
-#[async_trait::async_trait]
 impl SubscribeHandler for MockSubscribeHandler {
     fn trace_context(&self) -> Option<&moqt::TraceContext> {
         self.trace_context.as_ref()
@@ -1316,38 +1373,42 @@ impl SubscribeHandler for MockSubscribeHandler {
         self.understands_track_properties
     }
 
-    async fn ok_with_track_alias(
+    fn ok_with_track_alias(
         &self,
         _track_alias: u64,
         _expires: u64,
         _content_exists: ContentExists,
         track_properties: TrackProperties,
-    ) -> anyhow::Result<()> {
-        if !self.understands_track_properties {
-            self.subscribe_errors
-                .lock()
-                .unwrap()
-                .push(RequestErrorCode::UnsupportedExtension);
-            anyhow::bail!("the subscriber's draft cannot carry the track's properties");
-        }
-        if self.subscribe_ok_unencodable {
-            self.subscribe_errors
-                .lock()
-                .unwrap()
-                .push(RequestErrorCode::InternalError);
-            anyhow::bail!("SUBSCRIBE_OK cannot be encoded");
-        }
-        self.subscribe_oks.lock().unwrap().push(track_properties);
-        Ok(())
+    ) -> BoxFuture<'_, anyhow::Result<()>> {
+        Box::pin(async move {
+            if !self.understands_track_properties {
+                self.subscribe_errors
+                    .lock()
+                    .unwrap()
+                    .push(RequestErrorCode::UnsupportedExtension);
+                anyhow::bail!("the subscriber's draft cannot carry the track's properties");
+            }
+            if self.subscribe_ok_unencodable {
+                self.subscribe_errors
+                    .lock()
+                    .unwrap()
+                    .push(RequestErrorCode::InternalError);
+                anyhow::bail!("SUBSCRIBE_OK cannot be encoded");
+            }
+            self.subscribe_oks.lock().unwrap().push(track_properties);
+            Ok(())
+        })
     }
 
-    async fn error(
+    fn error(
         &self,
         code: RequestErrorCode,
         _reason_phrase: String,
-    ) -> Result<(), moqt::TransportSendError> {
-        self.subscribe_errors.lock().unwrap().push(code);
-        Ok(())
+    ) -> BoxFuture<'_, Result<(), moqt::TransportSendError>> {
+        Box::pin(async move {
+            self.subscribe_errors.lock().unwrap().push(code);
+            Ok(())
+        })
     }
 
     fn to_downstream_subscription(&self, _track_alias: u64) -> DownstreamSubscription {
@@ -1400,7 +1461,6 @@ impl Default for MockFetchHandler {
     }
 }
 
-#[async_trait::async_trait]
 impl FetchHandler for MockFetchHandler {
     fn trace_context(&self) -> Option<&moqt::TraceContext> {
         None
@@ -1436,31 +1496,35 @@ impl FetchHandler for MockFetchHandler {
         (self.joining_rule)(subscription)
     }
 
-    async fn ok(
+    fn ok(
         &self,
         _end_of_track: bool,
         end_location: moqt::object::Location,
         track_properties: TrackProperties,
-    ) -> anyhow::Result<()> {
-        self.oks.lock().unwrap().push(end_location);
-        if !self.understands_track_properties {
-            self.errors
-                .lock()
-                .unwrap()
-                .push(RequestErrorCode::UnsupportedExtension);
-            anyhow::bail!("the fetcher's draft cannot carry the track's properties");
-        }
-        self.fetch_oks.lock().unwrap().push(track_properties);
-        Ok(())
+    ) -> BoxFuture<'_, anyhow::Result<()>> {
+        Box::pin(async move {
+            self.oks.lock().unwrap().push(end_location);
+            if !self.understands_track_properties {
+                self.errors
+                    .lock()
+                    .unwrap()
+                    .push(RequestErrorCode::UnsupportedExtension);
+                anyhow::bail!("the fetcher's draft cannot carry the track's properties");
+            }
+            self.fetch_oks.lock().unwrap().push(track_properties);
+            Ok(())
+        })
     }
 
-    async fn error(
+    fn error(
         &self,
         code: RequestErrorCode,
         _reason: String,
-    ) -> Result<(), moqt::TransportSendError> {
-        self.errors.lock().unwrap().push(code);
-        Ok(())
+    ) -> BoxFuture<'_, Result<(), moqt::TransportSendError>> {
+        Box::pin(async move {
+            self.errors.lock().unwrap().push(code);
+            Ok(())
+        })
     }
 }
 
@@ -1572,7 +1636,6 @@ impl MockPublishHandler {
     }
 }
 
-#[async_trait::async_trait]
 impl PublishHandler for MockPublishHandler {
     fn trace_context(&self) -> Option<&moqt::TraceContext> {
         None
@@ -1620,18 +1683,20 @@ impl PublishHandler for MockPublishHandler {
         })
     }
 
-    async fn ok(&self, _forward: bool) -> Result<(), moqt::TransportSendError> {
-        Ok(())
+    fn ok(&self, _forward: bool) -> BoxFuture<'_, Result<(), moqt::TransportSendError>> {
+        Box::pin(async move { Ok(()) })
     }
 
-    async fn accept_data_receiver(&self) {}
+    fn accept_data_receiver(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async move {})
+    }
 
-    async fn error(
+    fn error(
         &self,
         _code: RequestErrorCode,
         _reason_phrase: String,
-    ) -> Result<(), moqt::TransportSendError> {
-        Ok(())
+    ) -> BoxFuture<'_, Result<(), moqt::TransportSendError>> {
+        Box::pin(async move { Ok(()) })
     }
 }
 
@@ -1653,7 +1718,6 @@ impl MockPublishNamespaceHandler {
     }
 }
 
-#[async_trait::async_trait]
 impl PublishNamespaceHandler for MockPublishNamespaceHandler {
     fn trace_context(&self) -> Option<&moqt::TraceContext> {
         None
@@ -1665,16 +1729,16 @@ impl PublishNamespaceHandler for MockPublishNamespaceHandler {
         &self.track_namespace
     }
 
-    async fn ok(&self) -> Result<(), moqt::TransportSendError> {
-        Ok(())
+    fn ok(&self) -> BoxFuture<'_, Result<(), moqt::TransportSendError>> {
+        Box::pin(async move { Ok(()) })
     }
 
-    async fn error(
+    fn error(
         &self,
         _code: RequestErrorCode,
         _reason_phrase: String,
-    ) -> Result<(), moqt::TransportSendError> {
-        Ok(())
+    ) -> BoxFuture<'_, Result<(), moqt::TransportSendError>> {
+        Box::pin(async move { Ok(()) })
     }
 }
 
@@ -1713,7 +1777,6 @@ impl MockSubscribeNamespaceUpdateHandler {
     }
 }
 
-#[async_trait::async_trait]
 impl SubscribeNamespaceUpdateHandler for MockSubscribeNamespaceUpdateHandler {
     fn request_id(&self) -> u64 {
         self.request_id
@@ -1731,13 +1794,17 @@ impl SubscribeNamespaceUpdateHandler for MockSubscribeNamespaceUpdateHandler {
         self.interest
     }
 
-    async fn ok(&self) -> PrefixUpdateAnswer {
-        self.answers.lock().unwrap().push(None);
-        self.ok_answer
+    fn ok(&self) -> BoxFuture<'_, PrefixUpdateAnswer> {
+        Box::pin(async move {
+            self.answers.lock().unwrap().push(None);
+            self.ok_answer
+        })
     }
 
-    async fn error(&self, code: RequestErrorCode, _reason_phrase: String) {
-        self.answers.lock().unwrap().push(Some(code));
+    fn error(&self, code: RequestErrorCode, _reason_phrase: String) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            self.answers.lock().unwrap().push(Some(code));
+        })
     }
 }
 
@@ -1770,7 +1837,6 @@ impl MockSubscribeNamespaceHandler {
     }
 }
 
-#[async_trait::async_trait]
 impl SubscribeNamespaceHandler for MockSubscribeNamespaceHandler {
     fn trace_context(&self) -> Option<&moqt::TraceContext> {
         None
@@ -1792,18 +1858,22 @@ impl SubscribeNamespaceHandler for MockSubscribeNamespaceHandler {
         self.forward
     }
 
-    async fn ok(&self) -> Result<(), moqt::TransportSendError> {
-        self.sent.lock().unwrap().push("SUBSCRIBE_NAMESPACE_OK");
-        Ok(())
+    fn ok(&self) -> BoxFuture<'_, Result<(), moqt::TransportSendError>> {
+        Box::pin(async move {
+            self.sent.lock().unwrap().push("SUBSCRIBE_NAMESPACE_OK");
+            Ok(())
+        })
     }
 
-    async fn error(
+    fn error(
         &self,
         code: RequestErrorCode,
         _reason_phrase: String,
-    ) -> Result<(), moqt::TransportSendError> {
-        self.sent.lock().unwrap().push("SUBSCRIBE_NAMESPACE_ERROR");
-        self.error_codes.lock().unwrap().push(code);
-        Ok(())
+    ) -> BoxFuture<'_, Result<(), moqt::TransportSendError>> {
+        Box::pin(async move {
+            self.sent.lock().unwrap().push("SUBSCRIBE_NAMESPACE_ERROR");
+            self.error_codes.lock().unwrap().push(code);
+            Ok(())
+        })
     }
 }

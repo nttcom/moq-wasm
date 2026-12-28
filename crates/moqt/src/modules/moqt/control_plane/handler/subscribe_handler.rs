@@ -9,21 +9,23 @@ use std::time::Duration;
 
 use crate::{
     Redirect, SubscriberInitiatedSubscription, Subscription, TrackProperties,
-    modules::moqt::{
-        control_plane::{
-            control_messages::messages::{
-                parameters::content_exists::ContentExists, subscribe::Subscribe,
-                subscribe_ok::SubscribeOk,
+    modules::{
+        moqt::{
+            control_plane::{
+                control_messages::messages::{
+                    parameters::content_exists::ContentExists, subscribe::Subscribe,
+                    subscribe_ok::SubscribeOk,
+                },
+                error_codes::{RequestErrorCode, RequestKind},
+                handler::response_guard::ResponseGuard,
             },
-            error_codes::{RequestErrorCode, RequestKind},
-            handler::response_guard::ResponseGuard,
+            domains::{
+                connection::{Connection, LogicalId, ServedRequest, WireRequestId},
+                session_context::SessionContext,
+            },
         },
-        domains::{
-            connection::{Connection, LogicalId, ServedRequest},
-            session_context::SessionContext,
-        },
+        transport::transport_send_stream::TransportSendError,
     },
-    modules::transport::transport_send_stream::TransportSendError,
     object::GroupOrder,
     subscribe::FilterType,
 };
@@ -31,7 +33,7 @@ use crate::{
 #[derive(Debug, Clone)]
 pub struct SubscribeHandler {
     pub(crate) session_context: Arc<SessionContext>,
-    request_id: u64,
+    pub(crate) request_id: LogicalId,
     pub track_namespace: TrackNamespace,
     pub track_name: TrackName,
     pub subscriber_priority: u8,
@@ -97,14 +99,12 @@ impl SubscribeHandler {
             connection,
             RequestSummary::new(
                 RequestKind::Subscribe,
-                subscribe_message.request_id,
+                WireRequestId::new(subscribe_message.request_id),
                 Some(&subscribe_message.track_namespace),
                 Some(&subscribe_message.track_name),
             ),
         );
-        let request_id = guard
-            .connection()
-            .register_request(subscribe_message.request_id);
+        let request_id = guard.connection().register_request(guard.request_id());
         let served = session_context.follows_go_away().then(|| {
             guard
                 .connection()
@@ -120,7 +120,7 @@ impl SubscribeHandler {
             served,
             session_context,
             guard,
-            request_id: request_id.get(),
+            request_id,
             track_namespace: subscribe_message.track_namespace,
             track_name: subscribe_message.track_name,
             subscriber_priority: subscribe_message.subscriber_priority,
@@ -175,7 +175,7 @@ impl SubscribeHandler {
             .refuse_unless_understood(&self.track_properties)
             .await?;
         let subscribe_ok = SubscribeOk {
-            request_id: self.guard.request_id(),
+            request_id: self.guard.request_id().get(),
             track_alias,
             expires,
             group_order: delivered_group_order(self.group_order, &self.track_properties),
@@ -202,7 +202,7 @@ impl SubscribeHandler {
     /// The track alias to pass to `ok_with_track_alias` and `into_subscription`.
     /// No track served on another connection of the session has it.
     pub fn allocate_track_alias(&self) -> u64 {
-        self.guard.connection().allocate_track_alias()
+        self.guard.connection().allocate_track_alias().get()
     }
 
     pub async fn error(
@@ -246,7 +246,7 @@ impl SubscribeHandler {
     }
 
     pub fn request_id(&self) -> u64 {
-        self.request_id
+        self.request_id.get()
     }
 
     /// Builds the subscription this handler represents. `track_alias` is the

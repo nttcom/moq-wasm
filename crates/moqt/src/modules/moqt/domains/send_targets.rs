@@ -1,7 +1,7 @@
 use std::sync::{Arc, Weak};
 
 use crate::modules::moqt::domains::{
-    connection::{Connection, LogicalId},
+    connection::{Connection, LogicalId, WireTrackAlias},
     session_context::SessionContext,
 };
 
@@ -9,7 +9,7 @@ use crate::modules::moqt::domains::{
 pub(crate) enum SendTargets {
     Connection {
         connection: Weak<Connection>,
-        track_alias: u64,
+        track_alias: WireTrackAlias,
     },
     Publish {
         session: Arc<SessionContext>,
@@ -28,7 +28,7 @@ pub(crate) fn any_sent(results: Vec<anyhow::Result<()>>) -> anyhow::Result<()> {
 }
 
 impl SendTargets {
-    pub(crate) fn resolve(&self) -> Vec<(Arc<Connection>, u64)> {
+    pub(crate) fn resolve(&self) -> Vec<(Arc<Connection>, WireTrackAlias)> {
         match self {
             Self::Connection {
                 connection,

@@ -3,9 +3,8 @@ use bytes::BytesMut;
 use super::{ControlChannel, encode_error, messages};
 use crate::modules::{
     moqt::{
-        control_plane::{
-            control_messages::messages::subscribe_update::SubscribeUpdate, enums::RequestId,
-        },
+        control_plane::control_messages::messages::subscribe_update::SubscribeUpdate,
+        domains::connection::WireRequestId,
         version::{RequestIdReservation, UpdateAnswer, update_answer::UpdateOutcome},
     },
     transport::transport_send_stream::TransportSendError,
@@ -17,21 +16,25 @@ impl ControlChannel {
         reservation: RequestIdReservation<'_>,
         update: SubscribeUpdate,
     ) -> Result<UpdateAnswer, TransportSendError> {
-        debug_assert_eq!(update.request_id, reservation.request_id());
+        debug_assert_eq!(update.request_id, reservation.request_id().get());
         let message =
             messages::encode_request_update(update.request_id, &update).map_err(encode_error)?;
-        self.send_request_update(reservation, update.subscription_request_id, message)
-            .await
+        self.send_request_update(
+            reservation,
+            WireRequestId::new(update.subscription_request_id),
+            message,
+        )
+        .await
     }
 
     pub(crate) async fn send_new_group_request(
         &self,
         reservation: RequestIdReservation<'_>,
-        subscription_request_id: RequestId,
+        subscription_request_id: WireRequestId,
         new_group_request: u64,
     ) -> Result<(), TransportSendError> {
         let message =
-            messages::encode_new_group_request(reservation.request_id(), new_group_request)
+            messages::encode_new_group_request(reservation.request_id().get(), new_group_request)
                 .map_err(encode_error)?;
         self.send_request_update(reservation, subscription_request_id, message)
             .await
@@ -41,7 +44,7 @@ impl ControlChannel {
     pub(super) async fn send_request_update(
         &self,
         reservation: RequestIdReservation<'_>,
-        subscription_request_id: RequestId,
+        subscription_request_id: WireRequestId,
         message: BytesMut,
     ) -> Result<UpdateAnswer, TransportSendError> {
         let stream = {
@@ -66,7 +69,7 @@ impl ControlChannel {
         Ok(update.written())
     }
 
-    pub(super) fn answer_update(&self, request_id: RequestId, outcome: UpdateOutcome) {
+    pub(super) fn answer_update(&self, request_id: WireRequestId, outcome: UpdateOutcome) {
         let waiters = {
             let requests = self.requests();
             requests

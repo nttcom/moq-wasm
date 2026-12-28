@@ -9,11 +9,11 @@ use crate::{
     modules::moqt::{
         control_plane::{
             control_messages::messages::subscribe_namespace::SubscribeNamespace,
-            enums::{RequestId, ResponseMessage},
-            namespace_interest::NamespaceInterest,
+            enums::ResponseMessage, namespace_interest::NamespaceInterest,
         },
         domains::{
-            connection::Connection, request_failure::record_outcome,
+            connection::{Connection, WireRequestId},
+            request_failure::record_outcome,
             session_context::CarriedRequests,
         },
         version::{OutgoingRequest, PendingResponse, RequestIdReservation, Version},
@@ -121,7 +121,7 @@ impl Subscriber {
                 }
             }
         };
-        tracing::Span::current().record("request_id", request_id);
+        tracing::Span::current().record("request_id", request_id.get());
         match subscribe_namespace_ok(request_id, &namespace, pending).await {
             Ok(()) => Ok(()),
             Err(error) if self.session.moved_after_loss(&connection, &error).await => Ok(()),
@@ -163,7 +163,7 @@ impl Subscriber {
     pub async fn unsubscribe_namespace(
         &self,
         namespace: TrackNamespace,
-    ) -> anyhow::Result<Vec<RequestId>> {
+    ) -> anyhow::Result<Vec<u64>> {
         self.forget_and_withdraw(&namespace, |carried, live| {
             if let Some(carried) = carried {
                 carried
@@ -175,6 +175,7 @@ impl Subscriber {
                 .collect()
         })
         .await
+        .map(|ended| ended.into_iter().map(WireRequestId::get).collect())
     }
 
     async fn withdraw_namespace_request(
@@ -201,7 +202,7 @@ impl Subscriber {
     pub(crate) async fn withdraw_late_subscribe_namespace(
         &self,
         connection: &Arc<Connection>,
-        request_id: RequestId,
+        request_id: WireRequestId,
         namespace: &TrackNamespace,
     ) -> anyhow::Result<()> {
         let logical_id = connection.logical_request_id(request_id);
@@ -234,7 +235,7 @@ impl Subscriber {
             Option<&mut CarriedRequests>,
             Vec<Arc<Connection>>,
         ) -> Vec<(Arc<Connection>, NamespaceInterest)>,
-    ) -> anyhow::Result<Vec<RequestId>> {
+    ) -> anyhow::Result<Vec<WireRequestId>> {
         let carried = self.session.read_carried().await;
         let namespace_writes = self.session.namespace_writes.lock().await;
         let live = self.session.live_connections();
@@ -343,7 +344,7 @@ async fn send_subscribe_namespace_request(
     let request_id = reservation.request_id();
     let message = SubscribeNamespace {
         trace_context: current_trace_context(&connection.control),
-        ..SubscribeNamespace::new(request_id, namespace.clone(), vec![])
+        ..SubscribeNamespace::new(request_id.get(), namespace.clone(), vec![])
     };
     let request = match interest {
         NamespaceInterest::Tracks => OutgoingRequest::SubscribeTracks(message),
@@ -355,7 +356,7 @@ async fn send_subscribe_namespace_request(
 }
 
 async fn subscribe_namespace_ok(
-    request_id: RequestId,
+    request_id: WireRequestId,
     namespace: &TrackNamespace,
     pending: PendingResponse,
 ) -> Result<(), RequestFailure> {
@@ -363,7 +364,7 @@ async fn subscribe_namespace_ok(
     match response {
         ResponseMessage::SubscribeNameSpaceOk => {
             tracing::info!(
-                request_id,
+                request_id = request_id.get(),
                 track_namespace_prefix = %namespace,
                 "SUBSCRIBE_NAMESPACE_OK received"
             );

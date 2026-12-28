@@ -561,6 +561,7 @@ mod tests {
                     constants::MOQ_TRANSPORT_VERSION,
                     control_messages::messages::parameters::authorization_token::AuthorizationToken,
                 },
+                domains::connection::WireRequestId,
                 version::application_protocols,
             },
             test_support::{
@@ -1118,11 +1119,13 @@ mod tests {
             let client_ids = [
                 client_context.connection().control.take_request_id().await,
                 client_context.connection().control.take_request_id().await,
-            ];
+            ]
+            .map(WireRequestId::get);
             let server_ids = [
                 server_context.connection().control.take_request_id().await,
                 server_context.connection().control.take_request_id().await,
-            ];
+            ]
+            .map(WireRequestId::get);
 
             // Assert
             assert_eq!(client_ids, [0, 2]);

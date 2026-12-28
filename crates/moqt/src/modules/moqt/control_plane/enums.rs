@@ -19,8 +19,6 @@ use crate::modules::moqt::control_plane::{
     redirect::Redirect,
 };
 
-pub type RequestId = u64;
-
 pub(crate) type ErrorPhrase = String;
 
 /// What the peer asked of the session. Dropping an event's handler
@@ -69,7 +67,7 @@ pub(crate) enum ResponseMessage {
 /// REQUEST_ERROR.
 #[derive(Clone, Debug)]
 pub(crate) struct RequestRejection {
-    pub(crate) request_id: RequestId,
+    pub(crate) request_id: u64,
     pub(crate) code: RequestErrorCode,
     pub(crate) reason: ErrorPhrase,
     /// Set exactly when `code` is REDIRECT (draft-18 §10.6.2).

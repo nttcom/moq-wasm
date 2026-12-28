@@ -45,26 +45,33 @@ use crate::{
     modules::{
         executor::{self, JoinHandle, now},
         moqt::{
-            control_plane::control_messages::messages::parameters::{
-                group_order::GroupOrder, location::Location,
-            },
             control_plane::{
                 constants::TerminationErrorCode,
                 control_messages::messages::{
-                    fetch::Fetch, fetch_cancel::FetchCancel, fetch_ok::FetchOk, go_away::GoAway,
-                    namespace_ok::NamespaceOk, parameters::authorization_token::AuthorizationToken,
-                    parameters::trace_context::TraceContext, publish::Publish,
+                    fetch::Fetch,
+                    fetch_cancel::FetchCancel,
+                    fetch_ok::FetchOk,
+                    go_away::GoAway,
+                    namespace_ok::NamespaceOk,
+                    parameters::authorization_token::AuthorizationToken,
+                    parameters::{
+                        group_order::GroupOrder, location::Location, trace_context::TraceContext,
+                    },
+                    publish::Publish,
                     publish_namespace::PublishNamespace,
-                    publish_namespace_done::PublishNamespaceDone, publish_ok::PublishOk,
-                    requests_blocked::RequestsBlocked, subscribe::Subscribe,
-                    subscribe_namespace::SubscribeNamespace, subscribe_ok::SubscribeOk,
-                    subscribe_update::SubscribeUpdate, unsubscribe::Unsubscribe,
+                    publish_namespace_done::PublishNamespaceDone,
+                    publish_ok::PublishOk,
+                    requests_blocked::RequestsBlocked,
+                    subscribe::Subscribe,
+                    subscribe_namespace::SubscribeNamespace,
+                    subscribe_ok::SubscribeOk,
+                    subscribe_update::SubscribeUpdate,
+                    unsubscribe::Unsubscribe,
                 },
-                enums::{RequestId, ResponseMessage},
+                enums::ResponseMessage,
                 error_codes::{
                     DataStreamResetCode, PublishDoneCode, RequestErrorCode, RequestKind,
                 },
-                handler::publish_done_handler::PublishDoneHandler,
                 namespace_interest::NamespaceInterest,
                 redirect::Redirect,
             },
@@ -80,8 +87,15 @@ use crate::{
                     stream_sender::StreamSender,
                 },
             },
-            domains::{connection::Connection, elapsed_ms, session_context::SessionContext},
-            runtime::dispatch::incoming_object::IncomingDatagram,
+            domains::{
+                connection::{Connection, LogicalId, WireRequestId, WireTrackAlias},
+                elapsed_ms,
+                session_context::SessionContext,
+            },
+            runtime::{
+                dispatch::incoming_object::IncomingDatagram,
+                tasks::publish_done_expiry_task::PublishDoneExpiry,
+            },
             version::{
                 draft14::{
                     control_message_decoder::BiStreamReceiver,
@@ -286,35 +300,39 @@ impl Version {
         Ok(version)
     }
 
-    pub(crate) fn encode_fetch_header(self, request_id: RequestId) -> anyhow::Result<BytesMut> {
+    pub(crate) fn encode_fetch_header(self, request_id: WireRequestId) -> anyhow::Result<BytesMut> {
         match self {
-            Self::Draft14 => draft14::objects::encode_fetch_header(request_id),
-            Self::Draft18 => Ok(draft18::objects::encode_fetch_header(request_id)),
+            Self::Draft14 => draft14::objects::encode_fetch_header(request_id.get()),
+            Self::Draft18 => Ok(draft18::objects::encode_fetch_header(request_id.get())),
         }
     }
 
     pub(crate) fn encode_datagram(
         self,
-        track_alias: u64,
+        track_alias: WireTrackAlias,
         object: &Object,
     ) -> anyhow::Result<BytesMut> {
         match self {
-            Self::Draft14 => draft14::objects::encode_datagram(track_alias, object),
-            Self::Draft18 => draft18::objects::encode_datagram(track_alias, object),
+            Self::Draft14 => draft14::objects::encode_datagram(track_alias.get(), object),
+            Self::Draft18 => draft18::objects::encode_datagram(track_alias.get(), object),
         }
     }
 
     pub(crate) fn decode_datagram(
         self,
         data: &mut BytesMut,
-    ) -> anyhow::Result<Option<(u64, IncomingDatagram)>> {
+    ) -> anyhow::Result<Option<(WireTrackAlias, IncomingDatagram)>> {
         match self {
             Self::Draft14 => {
                 draft14::objects::decode_datagram(data).map(|(track_alias, object)| {
-                    Some((track_alias, IncomingDatagram::new(object, Self::Draft14)))
+                    Some((
+                        WireTrackAlias::new(track_alias),
+                        IncomingDatagram::new(object, Self::Draft14),
+                    ))
                 })
             }
-            Self::Draft18 => Ok(draft18::objects::decode_datagram(data)?),
+            Self::Draft18 => Ok(draft18::objects::decode_datagram(data)?
+                .map(|(track_alias, datagram)| (WireTrackAlias::new(track_alias), datagram))),
         }
     }
 
@@ -344,7 +362,8 @@ pub(crate) async fn await_answer<T>(
 }
 
 pub(crate) enum IncomingStream {
-    Subgroup(StreamDataReceiver),
+    /// With the alias the stream carries on the wire, which routes it.
+    Subgroup(WireTrackAlias, StreamDataReceiver),
     Fetch(FetchDataReceiver),
 }
 
@@ -436,7 +455,8 @@ pub(crate) enum SubgroupEncoder {
 }
 
 impl SubgroupEncoder {
-    pub(crate) fn new(version: Version, track_alias: u64) -> Self {
+    pub(crate) fn new(version: Version, track_alias: WireTrackAlias) -> Self {
+        let track_alias = track_alias.get();
         match version {
             Version::Draft14 => Self::Draft14(draft14::objects::SubgroupEncoder::new(track_alias)),
             Version::Draft18 => Self::Draft18(draft18::objects::SubgroupEncoder::new(track_alias)),
@@ -550,7 +570,7 @@ impl OutgoingRequest {
 #[derive(Debug, Clone)]
 pub(crate) struct RequestSummary {
     kind: RequestKind,
-    request_id: RequestId,
+    request_id: WireRequestId,
     track_namespace: Option<String>,
     track_name: Option<String>,
 }
@@ -559,7 +579,7 @@ pub(crate) struct RequestSummary {
 macro_rules! log_request {
     ($this:ident, info!($($args:tt)*)) => {
         tracing::info!(
-            request_id = $this.request_id,
+            request_id = $this.request_id.get(),
             track_namespace = $this.track_namespace.as_deref(),
             track_name = $this.track_name.as_deref(),
             $($args)*
@@ -570,7 +590,7 @@ macro_rules! log_request {
 impl RequestSummary {
     pub(crate) fn new(
         kind: RequestKind,
-        request_id: RequestId,
+        request_id: WireRequestId,
         track_namespace: Option<&TrackNamespace>,
         track_name: Option<&TrackName>,
     ) -> Self {
@@ -586,34 +606,34 @@ impl RequestSummary {
         match request {
             OutgoingRequest::Subscribe(subscribe) => Self::new(
                 RequestKind::Subscribe,
-                subscribe.request_id,
+                WireRequestId::new(subscribe.request_id),
                 Some(&subscribe.track_namespace),
                 Some(&subscribe.track_name),
             ),
             OutgoingRequest::TrackStatus(track_status) => Self::new(
                 RequestKind::TrackStatus,
-                track_status.request_id,
+                WireRequestId::new(track_status.request_id),
                 Some(&track_status.track_namespace),
                 Some(&track_status.track_name),
             ),
             OutgoingRequest::Fetch(fetch) => Self::of_fetch(fetch),
             OutgoingRequest::Publish(publish) => Self::new(
                 RequestKind::Publish,
-                publish.request_id,
+                WireRequestId::new(publish.request_id),
                 Some(&publish.track_namespace_tuple),
                 Some(&publish.track_name),
             ),
             OutgoingRequest::PublishNamespace(publish_namespace)
             | OutgoingRequest::SubscribedNamespace(publish_namespace) => Self::new(
                 RequestKind::PublishNamespace,
-                publish_namespace.request_id,
+                WireRequestId::new(publish_namespace.request_id),
                 Some(&publish_namespace.track_namespace),
                 None,
             ),
             OutgoingRequest::SubscribeNamespace(subscribe_namespace)
             | OutgoingRequest::SubscribeTracks(subscribe_namespace) => Self::new(
                 RequestKind::SubscribeNamespace,
-                subscribe_namespace.request_id,
+                WireRequestId::new(subscribe_namespace.request_id),
                 Some(&subscribe_namespace.track_namespace_prefix),
                 None,
             ),
@@ -628,13 +648,16 @@ impl RequestSummary {
                 ..
             } => Self::new(
                 RequestKind::Fetch,
-                fetch.request_id,
+                WireRequestId::new(fetch.request_id),
                 Some(track_namespace),
                 Some(track_name),
             ),
-            FetchParams::RelativeJoining { .. } | FetchParams::AbsoluteJoining { .. } => {
-                Self::new(RequestKind::Fetch, fetch.request_id, None, None)
-            }
+            FetchParams::RelativeJoining { .. } | FetchParams::AbsoluteJoining { .. } => Self::new(
+                RequestKind::Fetch,
+                WireRequestId::new(fetch.request_id),
+                None,
+                None,
+            ),
         }
     }
 
@@ -642,7 +665,7 @@ impl RequestSummary {
         self.kind
     }
 
-    pub(crate) fn request_id(&self) -> RequestId {
+    pub(crate) fn request_id(&self) -> WireRequestId {
         self.request_id
     }
 
@@ -654,7 +677,7 @@ impl RequestSummary {
             RequestKind::Publish => log_request!(self, info!("PUBLISH sent")),
             RequestKind::PublishNamespace => log_request!(self, info!("PUBLISH_NAMESPACE sent")),
             RequestKind::SubscribeNamespace => tracing::info!(
-                request_id = self.request_id,
+                request_id = self.request_id.get(),
                 track_namespace_prefix = self.track_namespace.as_deref(),
                 "SUBSCRIBE_NAMESPACE sent"
             ),
@@ -673,7 +696,7 @@ impl RequestSummary {
                 log_request!(self, info!(duration_ms, "PUBLISH_NAMESPACE timed out"))
             }
             RequestKind::SubscribeNamespace => tracing::info!(
-                request_id = self.request_id,
+                request_id = self.request_id.get(),
                 track_namespace_prefix = self.track_namespace.as_deref(),
                 duration_ms,
                 "SUBSCRIBE_NAMESPACE timed out"
@@ -689,7 +712,7 @@ impl RequestSummary {
             RequestKind::Publish => log_request!(self, info!("PUBLISH_OK sent")),
             RequestKind::PublishNamespace => log_request!(self, info!("PUBLISH_NAMESPACE_OK sent")),
             RequestKind::SubscribeNamespace => tracing::info!(
-                request_id = self.request_id,
+                request_id = self.request_id.get(),
                 track_namespace_prefix = self.track_namespace.as_deref(),
                 "SUBSCRIBE_NAMESPACE_OK sent"
             ),
@@ -721,7 +744,7 @@ impl RequestSummary {
                 info!(?error_code, error_reason = %reason_phrase, "PUBLISH_NAMESPACE_ERROR sent")
             ),
             RequestKind::SubscribeNamespace => tracing::info!(
-                request_id = self.request_id,
+                request_id = self.request_id.get(),
                 track_namespace_prefix = self.track_namespace.as_deref(),
                 ?error_code,
                 error_reason = %reason_phrase,
@@ -740,7 +763,7 @@ pub(crate) enum OutgoingResponse {
     SubscribeNamespaceOk(NamespaceOk),
     Error {
         kind: RequestKind,
-        request_id: RequestId,
+        request_id: WireRequestId,
         code: RequestErrorCode,
         reason_phrase: String,
         /// Set only with a REDIRECT `code`; draft-14 has no REDIRECT and
@@ -752,7 +775,7 @@ pub(crate) enum OutgoingResponse {
 pub(crate) enum Notification {
     Unsubscribe(Unsubscribe),
     PublishDone {
-        request_id: RequestId,
+        request_id: WireRequestId,
         code: PublishDoneCode,
         stream_count: u64,
         reason: String,
@@ -768,11 +791,11 @@ pub(crate) enum Notification {
     RequestsBlocked(RequestsBlocked),
 }
 
-pub(crate) struct RequestIdReservation<'a>(tokio::sync::MappedMutexGuard<'a, RequestId>);
+pub(crate) struct RequestIdReservation<'a>(tokio::sync::MappedMutexGuard<'a, u64>);
 
 impl RequestIdReservation<'_> {
-    pub(crate) fn request_id(&self) -> RequestId {
-        *self.0
+    pub(crate) fn request_id(&self) -> WireRequestId {
+        WireRequestId::new(*self.0)
     }
 }
 
@@ -803,18 +826,18 @@ impl ControlChannel {
         }
     }
 
-    pub(crate) fn wrote_request_id(&self, request_id: RequestId) -> bool {
+    pub(crate) fn wrote_request_id(&self, request_id: WireRequestId) -> bool {
         let written_request_id_end = match self {
             Self::Draft14(channel) => &channel.written_request_id_end,
             Self::Draft18(channel) => &channel.written_request_id_end,
         };
         let end = written_request_id_end.load(Ordering::Relaxed);
-        request_id % 2 == end % 2 && request_id < end
+        request_id.get() % 2 == end % 2 && request_id.get() < end
     }
 
     pub(crate) fn fetch_request_end(
         connection: &Arc<Connection>,
-        request_id: RequestId,
+        request_id: WireRequestId,
     ) -> Option<draft18::sent_requests::FetchRequestEnd> {
         match connection.control {
             Self::Draft14(_) => None,
@@ -827,7 +850,7 @@ impl ControlChannel {
 
     pub(crate) fn attach_fetch_response(
         &self,
-        request_id: RequestId,
+        request_id: WireRequestId,
         response: &Arc<StreamSender>,
     ) -> bool {
         match self {
@@ -839,7 +862,7 @@ impl ControlChannel {
     pub(crate) async fn fetch_response_stopped(
         &self,
         connection: &Arc<Connection>,
-        request_id: RequestId,
+        request_id: WireRequestId,
     ) {
         match self {
             Self::Draft14(channel) => channel.end_peer_fetch(request_id).await,
@@ -851,7 +874,7 @@ impl ControlChannel {
 
     /// The response of the FETCH could not be sent. A draft-18 request ends
     /// with its stream; a draft-14 one is ended here.
-    pub(crate) async fn fetch_response_failed(&self, request_id: RequestId) {
+    pub(crate) async fn fetch_response_failed(&self, request_id: WireRequestId) {
         match self {
             Self::Draft14(channel) => channel.end_peer_fetch(request_id).await,
             Self::Draft18(_) => {}
@@ -860,7 +883,7 @@ impl ControlChannel {
 
     pub(crate) async fn fetch_response_ended(
         &self,
-        request_id: RequestId,
+        request_id: WireRequestId,
     ) -> Result<(), TransportSendError> {
         match self {
             Self::Draft14(channel) => {
@@ -871,7 +894,7 @@ impl ControlChannel {
         }
     }
 
-    pub(crate) fn default_publisher_priority(&self, request_id: RequestId) -> u8 {
+    pub(crate) fn default_publisher_priority(&self, request_id: WireRequestId) -> u8 {
         match self {
             Self::Draft14(_) => draft18::messages::DEFAULT_PUBLISHER_PRIORITY,
             Self::Draft18(channel) => channel.default_publisher_priority(request_id),
@@ -890,7 +913,7 @@ impl ControlChannel {
 
     pub(crate) fn reserve_sent_track(
         &self,
-        logical_id: RequestId,
+        logical_id: LogicalId,
         request: SubscriptionRequest,
         track: FullTrackName,
     ) {
@@ -900,7 +923,7 @@ impl ControlChannel {
         }
     }
 
-    pub(crate) fn release_sent_track(&self, logical_id: RequestId) {
+    pub(crate) fn release_sent_track(&self, logical_id: LogicalId) {
         match self {
             Self::Draft14(channel) => channel.release_sent_track(logical_id),
             Self::Draft18(channel) => channel.release_sent_track(logical_id),
@@ -917,7 +940,7 @@ impl ControlChannel {
     }
 
     #[cfg(test)]
-    pub(crate) fn awaits_draft14_response(&self, request_id: RequestId) -> bool {
+    pub(crate) fn awaits_draft14_response(&self, request_id: WireRequestId) -> bool {
         match self {
             Self::Draft14(channel) => channel.awaits_response(request_id),
             Self::Draft18(_) => panic!("only a draft-14 test asks"),
@@ -944,14 +967,14 @@ impl ControlChannel {
     }
 
     #[cfg(test)]
-    pub(crate) async fn take_request_id(&self) -> RequestId {
+    pub(crate) async fn take_request_id(&self) -> WireRequestId {
         let RequestIdReservation(mut next_request_id) = self
             .reserve_request_id()
             .await
             .expect("a test's peer allows its requests");
         let request_id = *next_request_id;
         *next_request_id += 2;
-        request_id
+        WireRequestId::new(request_id)
     }
 
     pub(crate) async fn send_request(
@@ -1005,7 +1028,7 @@ impl ControlChannel {
     pub(crate) async fn send_new_group_request(
         &self,
         reservation: RequestIdReservation<'_>,
-        subscription_request_id: u64,
+        subscription_request_id: WireRequestId,
         new_group_request: u64,
     ) -> Result<bool, TransportSendError> {
         match self {
@@ -1081,7 +1104,7 @@ impl PendingUnsubscribeNamespace {
     /// draft-18 those the subscription still announced, once the peer ended
     /// its streams or `CONTROL_MESSAGE_RESPONSE_TIMEOUT` passed; on draft-14
     /// none.
-    pub(crate) async fn ended(self) -> Vec<RequestId> {
+    pub(crate) async fn ended(self) -> Vec<WireRequestId> {
         match self {
             Self::Draft14 => Vec::new(),
             Self::Draft18(pending) => pending.ended().await,
@@ -1101,7 +1124,7 @@ impl ControlReceiver {
         self,
         session: Weak<SessionContext>,
         connection: Weak<Connection>,
-        publish_done_sender: UnboundedSender<PublishDoneHandler>,
+        publish_done_sender: UnboundedSender<PublishDoneExpiry>,
         span: Span,
     ) -> (JoinHandle, Vec<BoxedReceiveStream>) {
         match self {

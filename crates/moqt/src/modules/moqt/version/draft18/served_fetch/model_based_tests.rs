@@ -25,7 +25,7 @@ use crate::{
                 },
                 stream::fetch_data_sender::FetchDataSender,
             },
-            domains::connection::Connection,
+            domains::connection::{Connection, WireRequestId},
             version::{
                 self, Version,
                 draft18::{ControlChannel, messages},
@@ -215,7 +215,7 @@ impl Driver {
         .await;
         let (mut request_sender, request_receiver) = transport.open_bi().await.unwrap();
         let fetch = messages::encode_fetch(&Fetch {
-            request_id: control.0.take_request_id().await,
+            request_id: control.0.take_request_id().await.get(),
             subscriber_priority: 128,
             group_order: GroupOrder::Ascending,
             fetch_params: FetchParams::Standalone {
@@ -372,7 +372,7 @@ impl Driver {
             .channel()
             .requests()
             .incoming
-            .get(&self.handler.fetch.request_id)
+            .get(&WireRequestId::new(self.handler.fetch.request_id))
             .map(|stream| (stream.fetch.progress, stream.fetch.response().is_some()));
         State {
             entry: match fetch {

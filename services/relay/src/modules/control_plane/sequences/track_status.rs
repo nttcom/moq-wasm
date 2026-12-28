@@ -68,6 +68,7 @@ impl TrackStatus {
 mod tests {
     use std::sync::{LazyLock, Mutex};
 
+    use futures::future::BoxFuture;
     use moqt::AuthorizationToken;
 
     use super::*;
@@ -109,7 +110,6 @@ mod tests {
         }
     }
 
-    #[async_trait::async_trait]
     impl TrackStatusHandler for MockTrackStatusHandler {
         fn request_id(&self) -> u64 {
             7
@@ -129,27 +129,31 @@ mod tests {
             &[]
         }
 
-        async fn ok(
+        fn ok(
             &self,
             expires: u64,
             content_exists: ContentExists,
             track_properties: moqt::TrackProperties,
-        ) -> Result<(), moqt::TransportSendError> {
-            self.responses.lock().unwrap().push(Response::Ok {
-                expires,
-                content_exists,
-                track_properties,
-            });
-            Ok(())
+        ) -> BoxFuture<'_, Result<(), moqt::TransportSendError>> {
+            Box::pin(async move {
+                self.responses.lock().unwrap().push(Response::Ok {
+                    expires,
+                    content_exists,
+                    track_properties,
+                });
+                Ok(())
+            })
         }
 
-        async fn error(
+        fn error(
             &self,
             code: RequestErrorCode,
             _reason_phrase: String,
-        ) -> Result<(), moqt::TransportSendError> {
-            self.responses.lock().unwrap().push(Response::Error(code));
-            Ok(())
+        ) -> BoxFuture<'_, Result<(), moqt::TransportSendError>> {
+            Box::pin(async move {
+                self.responses.lock().unwrap().push(Response::Error(code));
+                Ok(())
+            })
         }
     }
 

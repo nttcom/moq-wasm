@@ -231,7 +231,7 @@ impl Driver {
                 fails.push(fail.clone());
                 WireStream::new(
                     Version::Draft14,
-                    1,
+                    WireTrackAlias::new(1),
                     Box::new(MockSendStream {
                         id,
                         fail,

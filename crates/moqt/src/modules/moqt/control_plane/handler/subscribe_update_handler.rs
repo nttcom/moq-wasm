@@ -8,7 +8,10 @@ use crate::{
             },
             handler::update_answer::{self, SlotOutcome, UpdateAnswerSlot},
         },
-        domains::{connection::Connection, session_context::SessionContext},
+        domains::{
+            connection::{Connection, LogicalId, RequestRef, WireRequestId},
+            session_context::SessionContext,
+        },
         version::Version,
     },
     object::Location,
@@ -36,8 +39,8 @@ pub struct SubscribeUpdateHandler {
     pub(crate) session_context: Arc<SessionContext>,
     answer_slot: Option<UpdateAnswerSlot<Option<Location>>>,
     version: Version,
-    request_id: u64,
-    subscription_request_id: u64,
+    request_id: LogicalId,
+    subscription: RequestRef,
     filter: Option<FilterType>,
     subscriber_priority: u8,
     forward: bool,
@@ -88,9 +91,10 @@ impl SubscribeUpdateHandler {
             answer_slot: None,
             version: connection.control.version(),
             request_id: connection
-                .register_request(subscribe_update.request_id)
-                .get(),
-            subscription_request_id: subscribe_update.subscription_request_id,
+                .register_request(WireRequestId::new(subscribe_update.request_id)),
+            subscription: RequestRef::Wire(WireRequestId::new(
+                subscribe_update.subscription_request_id,
+            )),
             filter,
             subscriber_priority: subscribe_update.subscriber_priority,
             forward: subscribe_update.forward,
@@ -100,7 +104,7 @@ impl SubscribeUpdateHandler {
     }
 
     pub fn request_id(&self) -> u64 {
-        self.request_id
+        self.request_id.get()
     }
 
     #[cfg(test)]
@@ -108,15 +112,19 @@ impl SubscribeUpdateHandler {
         self.answer_slot.as_ref()
     }
 
-    pub(crate) fn with_subscription_request_id(self, subscription_request_id: u64) -> Self {
+    pub(crate) fn with_subscription_request_id(self, request_id: LogicalId) -> Self {
         Self {
-            subscription_request_id,
+            subscription: RequestRef::Logical(request_id),
             ..self
         }
     }
 
+    pub(crate) fn subscription(&self) -> RequestRef {
+        self.subscription
+    }
+
     pub fn subscription_request_id(&self) -> u64 {
-        self.subscription_request_id
+        self.subscription.logical_without_router().get()
     }
 
     /// The subscription filter the update asks for; `None` keeps the current
