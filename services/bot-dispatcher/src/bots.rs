@@ -1,5 +1,6 @@
 use anyhow::Result;
 use auth_token::{key_digest, key_matches, limited_app, random_hex};
+use futures_util::{StreamExt, TryStreamExt, stream};
 use google_cloud::IdTokenVerifier;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -16,6 +17,8 @@ const HEARTBEAT_TIMEOUT_MS: u64 = 90_000;
 const STARTUP_TIMEOUT_MS: u64 = 300_000;
 const BOT_KEY_ENV: &str = "BOT_DISPATCHER_BOT_KEY";
 const BOT_BINDING_KEY_ENV: &str = "BOT_DISPATCHER_BOT_BINDING_KEY";
+/// Bot records read from the store at the same time for one listing.
+const RECORDS_READ_AT_ONCE: usize = 16;
 
 #[derive(Debug)]
 pub(crate) enum StartError {
@@ -479,9 +482,18 @@ impl Bots {
         app_id: Option<&str>,
         now_ms: u64,
     ) -> Result<Vec<BotRecord>> {
+        let entries = self.store.active_entries(bot_type, app_id).await?;
+        let records: Vec<_> = stream::iter(entries)
+            .map(|(entry_app_id, id)| async move {
+                let record = self.store.read_or_skip(&id).await?;
+                anyhow::Ok((entry_app_id, id, record))
+            })
+            .buffered(RECORDS_READ_AT_ONCE)
+            .try_collect()
+            .await?;
         let mut active = Vec::new();
-        for (entry_app_id, id) in self.store.active_entries(bot_type, app_id).await? {
-            let Some(record) = self.store.read_or_skip(&id).await? else {
+        for (entry_app_id, id, record) in records {
+            let Some(record) = record else {
                 self.store
                     .remove_active_entry(bot_type, &entry_app_id, &id)
                     .await?;
@@ -585,6 +597,34 @@ mod tests {
             error: None,
             output: None,
         }
+    }
+
+    fn throttled_store(wait: Duration) -> BotStore {
+        BotStore::over(Arc::new(ThrottledStore::new(
+            InMemory::new(),
+            ThrottleConfig {
+                wait_get_per_call: wait,
+                ..ThrottleConfig::default()
+            },
+        )))
+    }
+
+    async fn throttled_bots_with_active_records(wait: Duration, count: usize) -> TestBots {
+        let mut test = test_bots();
+        test.bots.types = BotTypes::parse(
+            r#"{"recorder": {"launcher": {"kind": "local", "program": "/usr/bin/true"},
+                             "grace_seconds": 30, "max_seconds": 60, "max_running": 16,
+                             "max_running_per_app": 16}}"#,
+            &Arc::new(MetadataToken::new(reqwest::Client::new())),
+        )
+        .unwrap();
+        let store = throttled_store(wait);
+        test.store = store.clone();
+        test.bots.store = store;
+        for room in 0..count {
+            started(&test, &format!("app/{room}")).await;
+        }
+        test
     }
 
     #[tokio::test]
@@ -1663,6 +1703,63 @@ mod tests {
         );
         assert_eq!(ids(&room), [agent.id.clone(), recorder.id]);
         assert_eq!(ids(&after_finish), [agent.id, sibling.id]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn active_records_read_bots_together_so_listing_waits_for_one_read() {
+        // Arrange
+        let wait = Duration::from_millis(100);
+        let test = throttled_bots_with_active_records(wait, 8).await;
+
+        // Act
+        let before = tokio::time::Instant::now();
+        let records = test
+            .bots
+            .active_records("recorder", None, NOW)
+            .await
+            .unwrap();
+        let elapsed = before.elapsed();
+
+        // Assert: one delayed read instead of one per bot
+        assert_eq!(records.len(), 8);
+        assert!(elapsed < wait * 2, "listing took {elapsed:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reading_active_records_removes_stale_entries() {
+        // Arrange: one live record, one ended record still indexed, and one index entry without a record
+        let wait = Duration::from_millis(100);
+        let test = throttled_bots_with_active_records(wait, 3).await;
+        let ids = test.store.active_ids("recorder", None).await.unwrap();
+        let ended = test.store.read(&ids[1]).await.unwrap().unwrap();
+        test.store
+            .write(&BotRecord {
+                state: BotState::Finished,
+                ..ended
+            })
+            .await
+            .unwrap();
+        test.store.remove_record(&ids[2]).await.unwrap();
+
+        // Act
+        let records = test
+            .bots
+            .active_records("recorder", None, NOW)
+            .await
+            .unwrap();
+
+        // Assert
+        assert_eq!(
+            records
+                .iter()
+                .map(|record| record.id.clone())
+                .collect::<Vec<_>>(),
+            [ids[0].clone()]
+        );
+        assert_eq!(
+            test.store.active_ids("recorder", None).await.unwrap(),
+            [ids[0].clone()]
+        );
     }
 
     #[tokio::test]
