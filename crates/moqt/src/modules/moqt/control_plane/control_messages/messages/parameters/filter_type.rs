@@ -20,8 +20,14 @@ wire_enum! {
 pub enum FilterType {
     LargestObject,
     NextGroupStart,
-    AbsoluteStart { location: Location },
-    AbsoluteRange { location: Location, end_group: u64 },
+    AbsoluteStart {
+        location: Location,
+    },
+    AbsoluteRange {
+        location: Location,
+        /// The last group included (draft-14 §9.7).
+        end_group: u64,
+    },
 }
 
 impl FilterType {
@@ -48,7 +54,8 @@ impl FilterType {
         }
     }
 
-    pub(crate) fn update_end_group(&self) -> u64 {
+    /// The last group plus 1; 0 means open-ended.
+    pub(crate) fn end_group_plus_one(&self) -> u64 {
         match self {
             Self::AbsoluteRange { end_group, .. } => end_group.checked_add(1).unwrap_or(0),
             Self::LargestObject | Self::NextGroupStart | Self::AbsoluteStart { .. } => 0,

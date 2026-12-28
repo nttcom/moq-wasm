@@ -276,13 +276,16 @@ impl EgressScheduler {
         control: &DeliveryControl,
         current: &watch::Receiver<DeliveryControl>,
     ) -> bool {
-        let Some(end_group) = control.end_group else {
+        let Some(end_group_exclusive) = control.end_group_exclusive else {
             return false;
         };
         let ended = position
             .start
-            .is_none_or(|start| start.group_id >= end_group)
-            || !self.cache.groups_at_or_after(end_group).is_empty();
+            .is_none_or(|start| start.group_id >= end_group_exclusive)
+            || !self
+                .cache
+                .groups_at_or_after(end_group_exclusive)
+                .is_empty();
         // Read after the cache: what arrived after the take is seen with it.
         ended && !control.resuming && *current.borrow() == *control
     }

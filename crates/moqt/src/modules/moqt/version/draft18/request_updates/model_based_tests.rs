@@ -286,7 +286,7 @@ fn request_update(request_id: u64, subscription_request_id: u64) -> SubscribeUpd
             group_id: 0,
             object_id: 0,
         },
-        end_group: 0,
+        end_group_plus_one: 0,
         subscriber_priority: 128,
         forward: true,
         authorization_tokens: vec![],

@@ -41,7 +41,7 @@ const INITIAL_OPTION: Opt = Opt {
     forward: true,
     priority: 0,
     start: 0,
-    end_group: 0,
+    end_group_plus_one: 0,
 };
 const INITIAL_CARRIED: Carried = Carried {
     present: true,
@@ -56,14 +56,14 @@ struct Opt {
     forward: bool,
     priority: u8,
     start: u64,
-    end_group: u64,
+    end_group_plus_one: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Config {
     forward: bool,
     priority: u8,
-    end_group: u64,
+    end_group_plus_one: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,7 +80,7 @@ impl Opt {
         Config {
             forward: self.forward,
             priority: self.priority,
-            end_group: self.end_group,
+            end_group_plus_one: self.end_group_plus_one,
         }
     }
 }
@@ -201,7 +201,7 @@ fn opt_from_update_option(option: UpdateOption) -> Opt {
         forward: option.forward,
         priority: option.priority,
         start: option.start,
-        end_group: option.end_group,
+        end_group_plus_one: option.end_group_plus_one,
     }
 }
 
@@ -210,7 +210,7 @@ fn opt_from_code(option: &SubscribeUpdateOption) -> Opt {
         forward: option.forward,
         priority: option.subscriber_priority,
         start: option.start_location.group_id,
-        end_group: option.end_group,
+        end_group_plus_one: option.end_group_plus_one,
     }
 }
 
@@ -218,7 +218,7 @@ fn config_from_filter(forward: bool, priority: u8, filter: FilterType) -> Config
     Config {
         forward,
         priority,
-        end_group: filter.update_end_group(),
+        end_group_plus_one: filter.end_group_plus_one(),
     }
 }
 
@@ -227,7 +227,7 @@ fn carried_from_option(option: &SubscribeOption, present: bool) -> Carried {
         present,
         forward: option.forward,
         priority: option.subscriber_priority,
-        filter_end: option.filter_type.update_end_group(),
+        filter_end: option.filter_type.end_group_plus_one(),
         filter_start: match option.filter_type {
             FilterType::AbsoluteStart { location } | FilterType::AbsoluteRange { location, .. } => {
                 location.group_id
@@ -265,7 +265,7 @@ fn wire_option_from_handler(handler: &SubscribeUpdateHandler) -> Opt {
         forward: handler.forward(),
         priority: handler.subscriber_priority(),
         start: filter.start_location(None).unwrap().group_id,
-        end_group: filter.update_end_group(),
+        end_group_plus_one: filter.end_group_plus_one(),
     }
 }
 
@@ -1012,7 +1012,7 @@ fn parse_opt(value: &Value) -> Opt {
         )
         .unwrap(),
         start: value["start"]["#bigint"].as_str().unwrap().parse().unwrap(),
-        end_group: value["endGroup"]["#bigint"]
+        end_group_plus_one: value["endGroup"]["#bigint"]
             .as_str()
             .unwrap()
             .parse()
@@ -1031,7 +1031,7 @@ fn parse_config(value: &Value) -> Config {
                 .unwrap(),
         )
         .unwrap(),
-        end_group: value["endGroup"]["#bigint"]
+        end_group_plus_one: value["endGroup"]["#bigint"]
             .as_str()
             .unwrap()
             .parse()
