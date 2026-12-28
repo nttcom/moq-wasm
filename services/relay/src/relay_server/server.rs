@@ -37,7 +37,7 @@ use crate::{
         session::session_repository::{SessionAdded, SessionRepository},
     },
     relay_server::{
-        drain::{drain_client_sessions, withdraw_and_wait_for_stopping_relays},
+        drain::{drain_client_sessions, withdraw_and_find_staying_relays},
         session_handler::{SessionHandler, SessionIntake},
     },
 };
@@ -273,9 +273,9 @@ impl RelayServer {
     pub async fn drain(&self, timeout: Duration) {
         let repository = &self.ctx.forwarder.repository;
         let route_registry = self.ctx.route_registry.as_ref();
-        withdraw_and_wait_for_stopping_relays(repository, route_registry).await;
+        let candidates = withdraw_and_find_staying_relays(repository, route_registry).await;
         self.ctx.directory.begin_draining(unix_millis_now());
-        drain_client_sessions(repository, route_registry, timeout).await;
+        drain_client_sessions(repository, route_registry, &candidates, timeout).await;
     }
 
     #[cfg(test)]
