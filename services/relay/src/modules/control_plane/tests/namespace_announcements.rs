@@ -148,9 +148,10 @@ async fn no_publish_namespace_done_follows_a_publish_namespace_dropped_unanswere
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_publisher_toggling_its_namespace_does_not_close_a_subscriber_that_waits() {
-    // Arrange: the subscriber takes no PUBLISH_NAMESPACE
+    // Arrange: the subscriber takes no PUBLISH_NAMESPACE. The paused clock keeps a
+    // busy machine from running out the waits
     let workers = RunningSessionWorkers::start();
     let credit = Arc::new(tokio::sync::Semaphore::new(0));
     let (session, subscriber) = recorded_session_delaying_publish_namespace(credit.clone());
