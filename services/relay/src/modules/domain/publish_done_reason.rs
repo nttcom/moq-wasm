@@ -35,17 +35,7 @@ impl PublishDoneReason {
         }
     }
 
-    /// The subscriber's draft cannot carry an object's Group ID or Object ID
-    /// (a draft-18 value of 2^62 or more toward draft-14), so no later object
-    /// of the group can be sent; none of the draft-14 §13.1.3 codes says so.
-    pub(crate) fn unencodable_object() -> Self {
-        Self {
-            status_code: PublishDoneCode::InternalError,
-            error_reason: "object cannot be encoded for the subscriber's draft".to_string(),
-        }
-    }
-
-    /// draft-14 §9.2.1.2: a subscription without a DELIVERY TIMEOUT delivers
+    /// draft-18 §10.2.4: a subscription without a DELIVERY TIMEOUT delivers
     /// every object, so one whose subscriber stops taking its streams ends.
     pub(crate) fn too_far_behind() -> Self {
         Self {

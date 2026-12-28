@@ -53,14 +53,18 @@ mod tests {
         Session, SessionEvent, Version,
         fetch::{FetchHandle, FetchHandler, FetchOption},
         modules::{
-            moqt::control_plane::error_codes::DataStreamResetCode,
+            moqt::{
+                control_plane::error_codes::DataStreamResetCode,
+                data_plane::stream::stream_sender::StreamSender,
+                version::draft18::objects::encode_fetch_header,
+            },
             test_support::{
-                DRAFTS, capture_telemetry, connected_sessions, location, next_event,
-                send_until_stopped, within,
+                DRAFTS, capture_telemetry, connected_sessions, location, next_event, within,
             },
             transport::transport_send_stream::TransportSendError,
         },
     };
+    use bytes::BytesMut;
 
     const NO_SENDER: &str = "no fetch stream sender for the request";
     const NO_LONGER_OPEN: &str = "stopping the stream of a FETCH no longer open";
@@ -75,7 +79,21 @@ mod tests {
     }
 
     fn cancelled() -> Option<u64> {
-        Some(Version::Draft14.data_stream_reset_code(DataStreamResetCode::Cancelled))
+        Some(Version::Draft18.data_stream_reset_code(DataStreamResetCode::Cancelled))
+    }
+
+    /// The error that ends a fetch stream opened without the request open, as
+    /// a publisher that has not seen the cancellation would.
+    async fn stopped_fetch_stream(server: &Session, request_id: u64) -> anyhow::Error {
+        let connection = server.context().connection();
+        let stream = StreamSender::new(connection.open_uni(0).await.unwrap());
+        stream.send(&encode_fetch_header(request_id)).await.unwrap();
+        loop {
+            if let Err(error) = stream.send(&BytesMut::from(&b"\0"[..])).await {
+                return error.into();
+            }
+            tokio::task::yield_now().await;
+        }
     }
 
     async fn answered_fetch(client: &Session, server: &Session) -> (FetchHandle, FetchHandler) {
@@ -107,7 +125,7 @@ mod tests {
         // Arrange
         let (telemetry, _guard) = capture_telemetry();
         let (client, server) =
-            connected_sessions("fetch-notifier-cancelled", Version::Draft14).await;
+            connected_sessions("fetch-notifier-cancelled", Version::Draft18).await;
         let (handle, handler) = answered_fetch(&client, &server).await;
         client.subscriber().fetch_cancel(&handle).await.unwrap();
         let SessionEvent::FetchCancel(_) = next_event(&server).await else {
@@ -115,12 +133,7 @@ mod tests {
         };
 
         // Act
-        let sender = server
-            .publisher()
-            .create_fetch_stream(handler.request_id)
-            .await
-            .unwrap();
-        let stopped = within(send_until_stopped(&sender)).await;
+        let stopped = within(stopped_fetch_stream(&server, handler.request_id)).await;
 
         // Assert
         assert!(telemetry.events(NO_SENDER).is_empty());
@@ -136,16 +149,11 @@ mod tests {
         // Arrange
         let (telemetry, _guard) = capture_telemetry();
         let (_client, server) =
-            connected_sessions("fetch-notifier-never-sent", Version::Draft14).await;
+            connected_sessions("fetch-notifier-never-sent", Version::Draft18).await;
         let never_sent = 1_000;
 
         // Act
-        let sender = server
-            .publisher()
-            .create_fetch_stream(never_sent)
-            .await
-            .unwrap();
-        let stopped = within(send_until_stopped(&sender)).await;
+        let stopped = within(stopped_fetch_stream(&server, never_sent)).await;
 
         // Assert
         let no_sender = telemetry.events(NO_SENDER);

@@ -1,112 +1,11 @@
-use moqt::object::{DataStreamResetCode, ForwardingPreference};
+use moqt::object::DataStreamResetCode;
 use std::time::Duration;
 
 use bytes::Bytes;
 
 use crate::modules::test_support::relay_harness::{
-    FetchSent, RelayHarness, UnknownRangeDraft, UpstreamSubgroupStream,
-    fixtures::{
-        cached_object::{datagram_object, fetched_copy_in_subgroup},
-        data_object::{make_header_with, make_object_in_subgroup},
-        location,
-    },
+    FetchSent, RelayHarness, UnknownRangeDraft, UpstreamSubgroupStream, fixtures::location,
 };
-
-async fn served_forwarding_of_a_fetched_copy(harness: &RelayHarness) -> ForwardingPreference {
-    harness
-        .cache()
-        .insert(fetched_copy_in_subgroup(1, 2, 2))
-        .unwrap();
-    harness
-        .cache()
-        .insert_fetch_known_range(location(1, 0), location(2, 0));
-    let mut fetch = harness.start_fetch(location(1, 0), location(2, 0));
-    fetch.expect_object().await.forwarding
-}
-
-#[tokio::test]
-async fn a_draft14_fetch_copy_of_a_datagram_is_served_as_a_datagram_on_a_datagram_track() {
-    // Arrange: live ingest has delivered the track's objects as datagrams
-    let harness = RelayHarness::new();
-    let upstream = harness.start_track_ingest();
-    upstream.datagram(datagram_object(0, 0).object);
-    harness.wait_largest_location(location(0, 0)).await;
-
-    // Act
-    let forwarding = served_forwarding_of_a_fetched_copy(&harness).await;
-
-    // Assert: draft-18 §11.4.4 marks it, so it matches the live datagram a
-    // draft-18 subscriber may hold for that location
-    assert_eq!(forwarding, ForwardingPreference::Datagram);
-}
-
-#[tokio::test]
-async fn a_draft14_fetch_copy_is_served_in_the_preference_of_the_live_object_at_its_location() {
-    // Arrange: the copy came first, then the same object live on a stream,
-    // then live datagrams
-    let harness = RelayHarness::new();
-    harness
-        .cache()
-        .insert(fetched_copy_in_subgroup(1, 2, 2))
-        .unwrap();
-    harness
-        .cache()
-        .insert_fetch_known_range(location(1, 0), location(2, 0));
-    let live_stream = harness.open_upstream_stream();
-    live_stream.send(make_header_with(1, 2, false));
-    live_stream.send(make_object_in_subgroup(1, 2, 2));
-    let upstream = harness.start_track_ingest();
-    upstream.datagram(datagram_object(2, 0).object);
-    harness.wait_largest_location(location(2, 0)).await;
-
-    // Act
-    let mut fetch = harness.start_fetch(location(1, 0), location(2, 0));
-    let forwarding = fetch.expect_object().await.forwarding;
-
-    // Assert: draft-18 §9.1, a subscriber holding the live object in subgroup 2 takes a datagram copy for a conflict
-    assert_eq!(
-        forwarding,
-        ForwardingPreference::Subgroup { subgroup_id: 2 }
-    );
-    assert!(!harness.is_track_malformed());
-}
-
-#[tokio::test]
-async fn a_draft14_fetch_copy_is_served_as_received_on_a_track_without_live_datagrams() {
-    // Arrange
-    let harness = RelayHarness::new();
-
-    // Act
-    let forwarding = served_forwarding_of_a_fetched_copy(&harness).await;
-
-    // Assert
-    assert_eq!(
-        forwarding,
-        ForwardingPreference::Subgroup { subgroup_id: 2 }
-    );
-}
-
-#[tokio::test]
-async fn a_draft14_fetch_copy_is_served_as_received_once_live_objects_come_on_streams_again() {
-    // Arrange: a later publisher of the track sends on subgroup streams
-    let harness = RelayHarness::new();
-    let earlier = harness.start_track_ingest();
-    earlier.datagram(datagram_object(0, 0).object);
-    harness.wait_largest_location(location(0, 0)).await;
-    let later = harness.open_upstream_stream();
-    later.header(3);
-    later.object(0);
-    harness.wait_largest_location(location(3, 0)).await;
-
-    // Act
-    let forwarding = served_forwarding_of_a_fetched_copy(&harness).await;
-
-    // Assert
-    assert_eq!(
-        forwarding,
-        ForwardingPreference::Subgroup { subgroup_id: 2 }
-    );
-}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn closed_groups_are_delivered_before_a_later_open_group_closes() {
@@ -239,29 +138,6 @@ async fn a_fetch_reporting_unknown_marks_what_the_cache_lacks_and_ends_with_fin(
             format!("Unknown..1/{}", u64::MAX),
             "2/0".to_string(),
             "fin".to_string(),
-        ]
-    );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_fetch_reporting_unknown_stops_once_the_sender_has_reset() {
-    // Arrange
-    let harness = harness_missing_group_1().await;
-
-    // Act: draft-14 has no End of Unknown Range
-    let fetch = harness.start_fetch_reporting_unknown(
-        location(0, 0),
-        location(2, 0),
-        UnknownRangeDraft::Draft14,
-    );
-
-    // Assert: the reset ends the response (draft-18 §10.12 names its code)
-    assert_eq!(
-        sent_steps(fetch.finished().await),
-        vec![
-            "0/0".to_string(),
-            "0/1".to_string(),
-            "reset UnknownObjectStatus".to_string(),
         ]
     );
 }

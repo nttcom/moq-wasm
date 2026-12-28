@@ -379,7 +379,7 @@ async def test_close_resolves_closed_and_fails_later_calls(relay_url):
     # Act
     await within(session.close())
 
-    # Assert: draft-14 fails writing the control stream; draft-18 fails opening the request's stream
+    # Assert: opening the request's stream fails
     await within(session.closed())
     for request in (
         session.subscribe(namespace, TRACK),

@@ -50,6 +50,7 @@ enum Handle {
     Accepted,
     Lost,
     Refused,
+    Withdrawn,
     Dropped,
 }
 
@@ -67,6 +68,7 @@ enum Answer {
     OkInFlight,
     ErrorInFlight,
     ClosedInFlight,
+    WithdrawnInFlight,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,6 +123,9 @@ struct HeldAnswer {
     connection: u64,
     handler: PublishNamespaceHandler,
     accepts: bool,
+    /// `publish_namespace_done` cancelled the request before the answer was
+    /// taken.
+    withdrawn: bool,
 }
 
 struct Peer {
@@ -172,6 +177,7 @@ struct Driver {
     handle: AppHandle,
     conn: u64,
     answer: Option<HeldAnswer>,
+    unanswered: Vec<HeldAnswer>,
     withdrawal: Withdrawal,
     cancel_heard: bool,
 }
@@ -181,7 +187,7 @@ impl Driver {
         let endpoint = Arc::new(ScriptedEndpoint::default());
         let (to_router, connection_events) = session_events::channel();
         let (connection, control_receiver, server) = in_memory_connection(
-            Version::Draft14,
+            Version::Draft18,
             |source| source,
             Lineage::first(true),
             to_router,
@@ -214,6 +220,7 @@ impl Driver {
             handle: AppHandle::None,
             conn: 0,
             answer: None,
+            unanswered: Vec::new(),
             withdrawal: Withdrawal::None,
             cancel_heard: false,
         }
@@ -267,6 +274,10 @@ impl Driver {
                     panic!("the model drops a handle the application does not hold");
                 };
                 drop(pending);
+                // The cancelled request takes no answer any more. The peer
+                // keeps its handler: dropping it would refuse the request
+                // before the peer reads the cancel.
+                self.unanswered.extend(self.answer.take());
             }
             "forgetCarried" => self.forget_carried().await,
             "done" => {
@@ -275,16 +286,18 @@ impl Driver {
                     publisher.publish_namespace_done(namespace()).await
                 }));
             }
-            "doneFinish" => self.release(NamespaceStep::DoneFinish),
+            "doneFinish" => {
+                let live = self.live();
+                if let Some(held) = &mut self.answer {
+                    held.withdrawn = live.contains(&held.connection);
+                }
+                self.release(NamespaceStep::DoneFinish);
+            }
             "peerCancels" => {
                 let peer = &mut self.peers[after.canceller.unwrap() as usize];
                 peer.server
                     .publisher()
-                    .publish_namespace_cancel(
-                        namespace(),
-                        RequestErrorCode::Uninterested,
-                        String::new(),
-                    )
+                    .publish_namespace_cancel(namespace())
                     .await
                     .unwrap();
                 peer.announces = false;
@@ -313,17 +326,18 @@ impl Driver {
             connection: current,
             handler,
             accepts,
+            withdrawn: false,
         });
     }
 
     /// The peer writes the answer, unless its connection closed; then the
-    /// application takes it, or the draft-14 late-response path does for a
-    /// dropped handle.
+    /// application takes it.
     async fn take_answer(&mut self) {
         let HeldAnswer {
             connection,
             handler,
             accepts,
+            ..
         } = self.answer.take().expect("an answer is in flight");
         if self.live().contains(&connection) {
             let written = if accepts {
@@ -333,7 +347,9 @@ impl Driver {
                     .error(RequestErrorCode::Uninterested, String::new())
                     .await
             };
-            written.unwrap();
+            // Fails when `publish_namespace_done` has cancelled the request; the
+            // states compared after the step show what `accepted` then tells.
+            let _ = written;
         }
         if let AppHandle::Pending(pending) = mem::replace(&mut self.handle, AppHandle::None) {
             self.handle = AppHandle::Accepting(tokio::spawn((*pending).accepted()));
@@ -363,7 +379,7 @@ impl Driver {
         self.peers[0].server.go_away(URL.to_string()).await.unwrap();
         let attempt = self.endpoint.attempt().await;
         let (connection, control_receiver, server) = in_memory_connection(
-            Version::Draft14,
+            Version::Draft18,
             |source| source,
             attempt.lineage,
             attempt.to_router,
@@ -424,6 +440,7 @@ impl Driver {
                     Ok(()) => Handle::Accepted,
                     Err(RequestFailure::SessionClosed(_)) => Handle::Lost,
                     Err(RequestFailure::Rejected { .. }) => Handle::Refused,
+                    Err(RequestFailure::Withdrawn) => Handle::Withdrawn,
                     Err(other) => panic!("the model has no {other:?}"),
                 });
             }
@@ -478,6 +495,7 @@ impl Driver {
     fn answer(&self) -> Answer {
         match &self.answer {
             None => Answer::None,
+            Some(held) if held.withdrawn => Answer::WithdrawnInFlight,
             Some(held) if !self.live().contains(&held.connection) => Answer::ClosedInFlight,
             Some(held) if held.accepts => Answer::OkInFlight,
             Some(_) => Answer::ErrorInFlight,
@@ -589,6 +607,7 @@ fn model_state(state: &Value) -> ModelState {
                 "Accepted" => Handle::Accepted,
                 "Lost" => Handle::Lost,
                 "Refused" => Handle::Refused,
+                "WithdrawnRequest" => Handle::Withdrawn,
                 "Dropped" => Handle::Dropped,
                 other => panic!("unknown Handle {other}"),
             },
@@ -605,6 +624,7 @@ fn model_state(state: &Value) -> ModelState {
                 "OkInFlight" => Answer::OkInFlight,
                 "ErrorInFlight" => Answer::ErrorInFlight,
                 "ClosedInFlight" => Answer::ClosedInFlight,
+                "WithdrawnInFlight" => Answer::WithdrawnInFlight,
                 other => panic!("unknown Answer {other}"),
             },
             published: boolean(&model["published"]),

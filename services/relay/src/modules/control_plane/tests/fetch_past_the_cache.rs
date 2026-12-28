@@ -207,7 +207,7 @@ async fn a_fetch_past_the_cache_the_publisher_fails_to_answer_is_an_error() {
     let (oks, errors) =
         fetch_past_the_cache(Some(FetchAnswer::Refuse(RequestErrorCode::InternalError))).await;
 
-    // Assert: draft-14 §9.16.3
+    // Assert: draft-18 §10.12.3
     assert!(oks.is_empty(), "{oks:?}");
     assert_eq!(errors, vec![RequestErrorCode::InternalError]);
 }

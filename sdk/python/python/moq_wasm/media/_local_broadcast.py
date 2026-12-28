@@ -3,7 +3,7 @@ import logging
 from collections.abc import Iterable
 
 from moq_wasm import _native
-from moq_wasm._e2ee import KeyRing, key_handle, validate_key_ring
+from moq_wasm._e2ee import KeyRing, key_handle
 from moq_wasm._once import Once
 from moq_wasm._session import (
     DEFAULT_PRIORITY,
@@ -31,7 +31,7 @@ class LocalBroadcast:
     """
 
     def __init__(self, session: Session, namespace: list[str], *, keys: KeyRing | None = None):
-        validate_key_ring(session, keys)
+        key_handle(keys)
         self._namespace = tuple(namespace)
         self._session = session
         self._keys = keys

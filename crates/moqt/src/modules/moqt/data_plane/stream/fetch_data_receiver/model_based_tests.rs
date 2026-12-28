@@ -270,7 +270,6 @@ struct ObservedFetch {
 }
 
 struct ConnectionFixture {
-    version: Version,
     generation: u64,
     connection: Option<Arc<Connection>>,
     plan: Arc<Mutex<FetchPlan>>,
@@ -329,7 +328,9 @@ async fn create_connection(
                 end: end_location,
             });
             if ok {
-                let header = version.encode_fetch_header(0).unwrap().to_vec();
+                let header =
+                    crate::modules::moqt::version::draft18::objects::encode_fetch_header(0)
+                        .to_vec();
                 let state = ScriptedStreamState::new(header);
                 *server_delivered.lock().unwrap() = Some(state.clone());
                 accept_tx
@@ -347,7 +348,6 @@ async fn create_connection(
         connection,
         control_receiver,
         ConnectionFixture {
-            version,
             generation,
             connection: None,
             plan,
@@ -386,7 +386,6 @@ struct ModelState {
     action: String,
     phase: String,
     carry: bool,
-    has_request_end: bool,
     session_gen: i64,
     arrival_gen: i64,
     ledger: bool,
@@ -428,7 +427,6 @@ fn model_state(state: &Value) -> ModelState {
         action: action(state).to_owned(),
         phase: var(state, "phase").as_str().unwrap().to_owned(),
         carry: boolean(var(state, "carry")),
-        has_request_end: boolean(var(state, "hasRequestEnd")),
         session_gen: int(var(state, "sessionGen")),
         arrival_gen: int(var(state, "arrivalGen")),
         ledger: boolean(var(state, "ledger")),
@@ -455,7 +453,6 @@ fn model_state(state: &Value) -> ModelState {
 struct ObservedState {
     phase: String,
     carry: bool,
-    has_request_end: bool,
     session_gen: i64,
     arrival_gen: i64,
     ledger: bool,
@@ -481,7 +478,6 @@ impl ObservedState {
     fn matches_model(&self, model: &ModelState) -> bool {
         self.phase == model.phase
             && self.carry == model.carry
-            && self.has_request_end == model.has_request_end
             && self.session_gen == model.session_gen
             && self.arrival_gen == model.arrival_gen
             && self.ledger == model.ledger
@@ -539,7 +535,6 @@ struct Driver {
     resumable_closed: bool,
 
     last_carry: bool,
-    last_has_request_end: bool,
     last_arrival: u64,
     last_ledger: bool,
     last_rem: Location,
@@ -571,7 +566,6 @@ impl Driver {
             resume_log: Vec::new(),
             resumable_closed: false,
             last_carry: false,
-            last_has_request_end: false,
             last_arrival: 0,
             last_ledger: false,
             last_rem: Location {
@@ -586,7 +580,7 @@ impl Driver {
     }
 
     fn observe(&self) -> ObservedState {
-        let (carry, has_request_end, arrival_gen, ledger, rem) = match &self.receiver {
+        let (carry, arrival_gen, ledger, rem) = match &self.receiver {
             Some(receiver) => {
                 let carry = receiver.carry.is_some();
                 let rem = match &receiver.carry {
@@ -598,7 +592,6 @@ impl Driver {
                 };
                 (
                     carry,
-                    receiver.version() == Version::Draft18,
                     i64::try_from(receiver.arrival_generation).unwrap(),
                     receiver.ledger.is_some(),
                     rem,
@@ -606,7 +599,6 @@ impl Driver {
             }
             None => (
                 self.last_carry,
-                self.last_has_request_end,
                 i64::try_from(self.last_arrival).unwrap(),
                 self.last_ledger,
                 self.last_rem,
@@ -618,7 +610,6 @@ impl Driver {
         ObservedState {
             phase: self.phase.clone(),
             carry,
-            has_request_end,
             session_gen,
             arrival_gen,
             ledger,
@@ -678,12 +669,12 @@ impl Driver {
         panic!("the request stream of connection {connection} did not end as expected");
     }
 
-    async fn create_extra_connection(&mut self, version: Version, generation: u64) -> usize {
+    async fn create_extra_connection(&mut self, generation: u64) -> usize {
         let lineage = self.base_lineage.as_ref().expect("a base lineage").next();
         assert_eq!(lineage.generation, generation);
         let (sender, receiver) = session_events::channel();
         let (connection, control_receiver, fixture) =
-            create_connection(version, generation, lineage, sender).await;
+            create_connection(Version::Draft18, generation, lineage, sender).await;
         let connection = Arc::new(connection);
         let context = self.context.as_ref().expect("a session context");
         let tasks = ConnectionTasks::run(context, &connection, control_receiver, &Span::current());
@@ -696,15 +687,14 @@ impl Driver {
         self.connections.len() - 1
     }
 
-    async fn ensure_connection_version(&mut self, generation: u64, version: Version) -> usize {
-        let current = &self.connections[self.current_connection];
-        if current.generation == generation && current.version == version {
+    async fn ensure_connection(&mut self, generation: u64) -> usize {
+        if self.connections[self.current_connection].generation == generation {
             return self.current_connection;
         }
         if let Some(index) = self
             .connections
             .iter()
-            .position(|fixture| fixture.generation == generation && fixture.version == version)
+            .position(|fixture| fixture.generation == generation)
         {
             let connection = self.connections[index]
                 .connection
@@ -714,23 +704,14 @@ impl Driver {
             context.move_to(connection);
             return index;
         }
-        let index = self.create_extra_connection(version, generation).await;
+        let index = self.create_extra_connection(generation).await;
         self.current_connection = index;
         index
     }
 
-    async fn setup(
-        &mut self,
-        use_carry: bool,
-        with_request_end: bool,
-        scenario: (i64, i64, i64, i64),
-    ) {
+    async fn setup(&mut self, use_carry: bool, scenario: (i64, i64, i64, i64)) {
         let (start_g, start_o, end_g, end_o) = scenario;
-        let version = if with_request_end {
-            Version::Draft18
-        } else {
-            Version::Draft14
-        };
+        let version = Version::Draft18;
         let (event_sender, event_receiver) = session_events::channel();
         let lineage = Lineage::first(use_carry);
         self.base_lineage = Some(lineage.clone());
@@ -790,7 +771,7 @@ impl Driver {
             .expect("the server saw the FETCH");
         self.range = Some(observed.start);
         self.end = Some(observed.end);
-        self.encoder = Some(FetchEncoder::new(version));
+        self.encoder = Some(FetchEncoder::new(version.revision()));
         self.current_stream = Some(stream);
         self.request_end = if receiver.request_end.is_some() {
             self.pending_connection = Some(0);
@@ -811,15 +792,11 @@ impl Driver {
                 let index =
                     i64::try_from(uint(nondet(state, "i").expect("setup scenario"))).unwrap();
                 let use_carry = boolean(nondet(state, "useCarry").expect("setup useCarry"));
-                let with_request_end =
-                    boolean(nondet(state, "withRequestEnd").expect("setup withRequestEnd"));
-                self.setup(use_carry, with_request_end, scenario(index))
-                    .await;
+                self.setup(use_carry, scenario(index)).await;
             }
             "migrate" => {
-                let version = self.receiver.as_ref().unwrap().version();
                 let generation = self.session_context().connection().generation + 1;
-                let index = self.create_extra_connection(version, generation).await;
+                let index = self.create_extra_connection(generation).await;
                 self.current_connection = index;
             }
             "object" => {
@@ -837,10 +814,7 @@ impl Driver {
             "closedError" => {
                 let rest_fails =
                     boolean(nondet(state, "restFails").expect("closedError restFails"));
-                let resume_has_request_end = boolean(
-                    nondet(state, "resumeHasRequestEnd").expect("closedError resumeHasRequestEnd"),
-                );
-                self.closed_error(rest_fails, resume_has_request_end).await;
+                self.closed_error(rest_fails).await;
             }
             "otherError" => self.other_error().await,
             "dropReceiver" => self.drop_receiver().await,
@@ -891,7 +865,6 @@ impl Driver {
                 let malformed = match error {
                     MalformedTrackError::MalformedImmutableProperties { location }
                     | MalformedTrackError::ConflictingDuplicate { location } => location,
-                    other => panic!("unexpected malformed track {other:?}"),
                 };
                 assert_eq!(malformed, location);
             }
@@ -946,7 +919,6 @@ impl Driver {
             .map(|index| (index, self.connections[index].ends.lock().unwrap().len()));
         let version = self.receiver.as_ref().unwrap().version();
         match version {
-            Version::Draft14 => self.push_bytes(vec![0, 0, 0, 0, 0, 0, 7]),
             Version::Draft18 => self.push_bytes(vec![0x80, 0x80]),
             // 0x80 is an End of Range on draft-23; 0x90 is no flag.
             Version::Draft23 => self.push_bytes(vec![0x80, 0x90]),
@@ -967,7 +939,7 @@ impl Driver {
         }
     }
 
-    async fn closed_error(&mut self, rest_fails: bool, resume_has_request_end: bool) {
+    async fn closed_error(&mut self, rest_fails: bool) {
         let resumable = {
             let receiver = self.receiver.as_ref().expect("a receiver");
             receiver.carry.as_ref().is_some_and(|carry| {
@@ -986,13 +958,8 @@ impl Driver {
             .map(|index| (index, self.connections[index].ends.lock().unwrap().len()));
         if resumable {
             let generation = self.session_context().connection().generation;
-            let desired = if resume_has_request_end {
-                Version::Draft18
-            } else {
-                Version::Draft14
-            };
             if !rest_fails {
-                let index = self.ensure_connection_version(generation, desired).await;
+                let index = self.ensure_connection(generation).await;
                 self.current_connection = index;
             }
             let current = self.current_connection;
@@ -1071,7 +1038,7 @@ impl Driver {
                 .take()
                 .expect("the resumed scripted stream");
             let version = self.receiver.as_ref().unwrap().version();
-            self.encoder = Some(FetchEncoder::new(version));
+            self.encoder = Some(FetchEncoder::new(version.revision()));
             self.current_stream = Some(stream);
             self.phase = "reading".to_owned();
             if self.receiver.as_ref().unwrap().request_end.is_some() {
@@ -1106,7 +1073,6 @@ impl Driver {
             .map(|index| (index, self.connections[index].ends.lock().unwrap().len()));
         let receiver = self.receiver.take().expect("a receiver");
         self.last_carry = receiver.carry.is_some();
-        self.last_has_request_end = receiver.version() == Version::Draft18;
         self.last_arrival = receiver.arrival_generation;
         self.last_ledger = receiver.ledger.is_some();
         self.last_rem = match &receiver.carry {

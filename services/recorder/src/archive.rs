@@ -387,7 +387,7 @@ impl Archive {
                 group_id = object.location.group_id,
                 object_id = object.location.object_id,
                 %error,
-                "object not recorded: draft-14 cannot carry its extension headers"
+                "object not recorded: the archive cannot encode its extension headers"
             );
             return Ok(());
         }
@@ -795,7 +795,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn skips_an_object_whose_extension_headers_draft14_cannot_carry() {
+    async fn skips_an_object_whose_extension_headers_cannot_be_encoded() {
         // Arrange
         let dir = scratch_dir();
         let path = dir.join("archive.jsonl");

@@ -63,10 +63,6 @@ impl DataReceiver for ScriptedReceiver {
         self.received.streams.fetch_add(1, Ordering::SeqCst);
         Ok(Some(UpstreamData::Subgroup(Box::new(stream))))
     }
-
-    fn compares_duplicate_status(&self) -> bool {
-        true
-    }
 }
 
 struct ScriptedStream {

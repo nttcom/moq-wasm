@@ -40,7 +40,7 @@ impl TrackKind {
     }
 
     /// The Publisher Priority of the track and the Subscriber Priority a
-    /// driver subscribes to it with; lower values go first (draft-14 §7).
+    /// driver subscribes to it with; lower values go first (draft-18 §7).
     pub fn priority(self) -> u8 {
         match self {
             Self::Action | Self::Control => 0,

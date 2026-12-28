@@ -208,11 +208,11 @@ module object_sinks {
 
   // A subscription never receives objects that were buffered under its
   // alias by a buffer whose UNKNOWN_TRACK_ALIAS_PERIOD had ended before the
-  // alias was established (draft-14 §10.3: buffered "for a brief period").
+  // alias was established (draft-18 §11.3, §11.4.2: buffered "for a brief period").
   val noStaleDrain: bool = not(staleDrain)
 
   // A cancelled alias discards objects only for PERIOD: an object arriving
-  // later is buffered as unknown again (draft-14 §10.1).
+  // later is buffered as unknown again (draft-18 §11.3).
   val cancelledIsFresh: bool =
     ALIASES.forall(a => match sinks.get(a) {
       | Cancelled(createdAt) => createdAt <= now

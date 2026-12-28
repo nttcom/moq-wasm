@@ -1,9 +1,9 @@
 use bytes::{BufMut, BytesMut};
 
 pub trait BufPutExt: BufMut {
-    /// Fails, writing nothing, on a value of 2^62 or more, which a draft-14
-    /// variable-length integer cannot carry (draft-14 §1.4, RFC 9000 §16) and a draft-18
-    /// vi64 can.
+    /// Fails, writing nothing, on a value of 2^62 or more, which a QUIC
+    /// variable-length integer cannot carry (RFC 9000 §16) and a draft-18
+    /// vi64 can (§1.4.1).
     fn put_varint(&mut self, value: u64) -> anyhow::Result<()>;
     /// Fails like `put_varint` on a string of 2^62 bytes or more.
     fn put_string(&mut self, value: &str) -> anyhow::Result<()>;
@@ -22,7 +22,7 @@ impl BufPutExt for BytesMut {
         } else if value < 0x4000_0000_0000_0000 {
             self.put_u64(value ^ 0xc000_0000_0000_0000)
         } else {
-            anyhow::bail!("{value} does not fit a draft-14 variable-length integer");
+            anyhow::bail!("{value} does not fit a QUIC variable-length integer");
         }
         Ok(())
     }
@@ -84,9 +84,7 @@ mod tests {
         fn put_string_ok() {
             let mut bytes = BytesMut::new();
             bytes.put_string("abcd").unwrap();
-            let mut bytes = std::io::Cursor::new(&bytes[..]);
-            let result = bytes.try_get_string().unwrap();
-            assert_eq!(result, "abcd");
+            assert_eq!(&bytes[..], b"\x04abcd");
         }
     }
 

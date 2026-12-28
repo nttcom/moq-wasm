@@ -10,7 +10,7 @@ use std::{
 };
 
 use dashmap::{DashMap, Entry, OccupiedEntry, mapref::one::RefMut};
-use moqt::{namespace::NamespaceInterest, object::Location, subscribe::RangeFilters};
+use moqt::{object::Location, subscribe::RangeFilters};
 
 #[cfg(test)]
 use crate::modules::test_support::{steps::Steps, track_steps::TrackStep};
@@ -415,21 +415,17 @@ impl InMemoryLocalPubSubDirectory {
 
     /// Whether the PUBLISH of the track goes to `session_id`'s namespace
     /// `subscription`: a client's subscription that asks for tracks, leaving
-    /// out its session's own tracks (draft-18 §6.1) unless it echoes them
-    /// (draft-14 §6.1). A relay gets namespaces only, whatever its draft-14
-    /// SUBSCRIBE_NAMESPACE asks for; tracks reach it by their routes (split
-    /// horizon).
+    /// out its session's own tracks (draft-18 §6.1). A relay gets namespaces
+    /// only; tracks reach it by their routes (split horizon).
     pub(crate) fn offers_track(
         &self,
         session_id: SessionId,
         subscription: &NamespaceSubscription,
         track_key: &TrackKey,
     ) -> bool {
-        // draft-14 §6.1 echoes PUBLISH; only draft-14 asks for both.
         subscription.peer == SessionPeer::Client
             && subscription.interest.includes_tracks()
-            && (subscription.interest == NamespaceInterest::NamespacesAndTracks
-                || !self.publishes_track(session_id, track_key))
+            && !self.publishes_track(session_id, track_key)
             && self.passes_track_filters(&subscription.range_filters, track_key)
     }
 
@@ -1251,7 +1247,7 @@ impl InMemoryLocalPubSubDirectory {
         };
         let track = entry.get_mut();
         // Dropping the consumer stops its runner without PUBLISH_DONE: the
-        // subscriber ended the subscription (draft-14 §5.1).
+        // subscriber ended the subscription (draft-18 §5.1).
         match (track.consumers.remove(&key), end) {
             (Some(consumer), Some(end)) => self.end_consumer(key, consumer, end),
             (Some(_), None) => {
@@ -1609,7 +1605,7 @@ mod tests {
 
     #[test]
     fn a_relay_namespace_subscription_is_offered_no_track() {
-        // Arrange: a draft-14 SUBSCRIBE_NAMESPACE asks for namespaces and tracks
+        // Arrange: a relay's subscription asks for namespaces and tracks
         let table = InMemoryLocalPubSubDirectory::new();
 
         // Act / Assert

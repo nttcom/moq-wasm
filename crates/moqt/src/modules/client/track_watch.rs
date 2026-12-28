@@ -26,7 +26,7 @@ pub enum WatchEvent {
 }
 
 /// The namespaces and the tracks published under one SUBSCRIBE_NAMESPACE
-/// prefix (draft-14 §9.28), until the session ends or `close`: each
+/// prefix (draft-18 §10.18), until the session ends or `close`: each
 /// PUBLISH_NAMESPACE and PUBLISH_NAMESPACE_DONE, and each PUBLISH, which
 /// the caller accepts or rejects.
 pub struct TrackWatch {
@@ -75,7 +75,7 @@ impl TrackWatch {
         })
     }
 
-    /// UNSUBSCRIBE_NAMESPACE (draft-14 §9.31); a `next` that waits returns
+    /// UNSUBSCRIBE_NAMESPACE (draft-18 §10.18); a `next` that waits returns
     /// `None`.
     pub async fn close(&self) -> anyhow::Result<()> {
         self.closed.send_replace(true);
@@ -94,7 +94,7 @@ impl Drop for TrackWatch {
     }
 }
 
-/// A PUBLISH (draft-14 §9.13) of a track under a `TrackWatch`'s prefix.
+/// A PUBLISH (draft-18 §10.10) of a track under a `TrackWatch`'s prefix.
 /// Dropping it unanswered rejects it.
 pub struct PublishRequest {
     session: Arc<Session>,
@@ -402,10 +402,14 @@ mod tests {
         let session = ClientSession::new(client);
         let (watch, ()) = within(async {
             tokio::join!(session.watch_tracks(ROOM), async {
-                let SessionEvent::SubscribeNameSpace(handler) = next_event(&server).await else {
-                    panic!("expected SUBSCRIBE_NAMESPACE");
-                };
-                handler.ok().await.unwrap();
+                // SUBSCRIBE_NAMESPACE and SUBSCRIBE_TRACKS, one request each.
+                for _ in 0..2 {
+                    let SessionEvent::SubscribeNameSpace(handler) = next_event(&server).await
+                    else {
+                        panic!("expected SUBSCRIBE_NAMESPACE");
+                    };
+                    handler.ok().await.unwrap();
+                }
             })
         })
         .await;

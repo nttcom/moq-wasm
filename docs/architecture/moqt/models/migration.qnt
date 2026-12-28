@@ -36,11 +36,9 @@
 //   counts a PUBLISH subscription as served until then), and
 //   `notify_end` swallows `ConnectionLost` (version.rs);
 //   `Router::unsubscribed` and `Subscriber::unsubscribe` call `stop_serving`
-//   and `note_served_changed`. This is draft-14, where the
-//   messages of a request share the control stream. On draft-18 UNSUBSCRIBE
-//   resets the request's stream: a later SUBSCRIBE_OK or PUBLISH_DONE is not
-//   written, and trying to send it stops serving before the router reads the
-//   UNSUBSCRIBE.
+//   and `note_served_changed`. UNSUBSCRIBE resets the request's stream: a
+//   later SUBSCRIBE_OK or PUBLISH_DONE is not written, and `publish_done`
+//   stops serving without waiting for a write.
 //
 // One action = one step of one task between awaits: the router handling one
 // `select!` arm (the `Ok` arm of a migration includes `move_to`, which runs
@@ -55,8 +53,8 @@
 // migration or reconnect per connection.
 //
 // Model-based test (domains/session/migration_task/model_based_tests.rs):
-// replays `migration_replay` on a real session and its router, connection 0 on
-// draft-14, later ones on draft-18, and compares the state after every step.
+// replays `migration_replay` on a real session and its router, and compares the
+// state after every step.
 // Every action is replayed, but not everything the code can do within one:
 // - `routerMigrated`: the model has no events from the new connection while
 //   `migrate` waits for its answers, nor app-answered requests or their
@@ -312,6 +310,7 @@ module migration {
   // `ok_with_track_alias` up to the SUBSCRIBE_OK write.
   action appSendsSubscribeOk: bool = all {
     s.srv == SrvOffered,
+    s.unsubscribe == NotSent,
     isOpen(0),
     s' = { ...s, srv: SrvOkSent },
   }
@@ -327,7 +326,9 @@ module migration {
   action appStartsPublishDone: bool = all {
     s.srv == SrvServing,
     0 == s.current or s.previous == Previous(0),
-    if (FIX_DONE_BEFORE_STOP) s' = { ...s, srv: SrvDoneWritten }
+    // A cancelled request stream takes no PUBLISH_DONE.
+    if (s.unsubscribe != NotSent) s' = { ...s, srv: SrvDone, served: false }
+    else if (FIX_DONE_BEFORE_STOP) s' = { ...s, srv: SrvDoneWritten }
     else s' = { ...s, srv: SrvDoneUnsent, served: false },
   }
 

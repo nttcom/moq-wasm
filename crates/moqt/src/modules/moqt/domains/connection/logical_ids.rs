@@ -1,6 +1,6 @@
 //! Logical ids: the request ids and track aliases the application sees for
 //! the whole session, while each connection of a session that follows
-//! GOAWAY numbers its own on the wire (draft-14 §9.1, draft-18 §10.1).
+//! GOAWAY numbers its own on the wire (draft-18 §10.1).
 //!
 //! The first connection's wire ids are their own logical ids, so a session
 //! that never moves sees the draft's ids. A later connection takes its

@@ -11,7 +11,7 @@ use moqt::{
 use proptest::prelude::*;
 
 use crate::modules::{
-    data_plane::cache::{cached_object::CachedObject, subgroup_key::SubgroupKey},
+    data_plane::cache::subgroup_key::SubgroupKey,
     domain::delivery_control::DeliveryControl,
     test_support::relay_harness::{
         EgressRunnerHandle, FetchSent, RelayHarness, Sent, downstream_object_ids,
@@ -44,7 +44,7 @@ async fn filtered_egress(
     harness: &RelayHarness,
     range_filters: RangeFilters,
 ) -> EgressRunnerHandle {
-    let egress = harness.start_draft18_egress().await;
+    let egress = harness.start_egress(None).await;
     egress.set_range_filters(range_filters);
     egress
 }
@@ -285,20 +285,6 @@ async fn a_fetch_leaves_out_filtered_objects_without_a_marker() {
     assert!(matches!(fetch.expect_end().await, FetchSent::Closed));
 }
 
-#[test]
-fn immutable_properties_of_a_draft14_publisher_are_read_in_its_encoding() {
-    // Arrange: draft-14 writes each pair with its own type, draft-18 with the
-    // difference from the one before
-    let contents = Bytes::from_static(&[0x02, 0x05, 0x0C, 0x1E]);
-    let mut object = stream_object(0, 0).object;
-    object.extension_headers.push_immutable_extension(contents);
-    let draft14 = CachedObject::from_object(object);
-    let level = filters(vec![(0, FilterTarget::ObjectProperty(0x0C), 0..=40)]);
-
-    // Act / Assert
-    assert!(draft14.passes(&level));
-}
-
 /// What a viewer is sent for one Object of a random track.
 #[derive(Debug, Clone, Copy)]
 enum Step {
@@ -363,7 +349,7 @@ impl Received {
 async fn run_steps(steps: Vec<Step>) -> (Received, Received) {
     tokio::time::pause();
     let harness = RelayHarness::new();
-    let mut egress = harness.start_draft18_egress().await;
+    let mut egress = harness.start_egress(None).await;
     let mut filters = RangeFilters::default();
     let (mut received, mut expected) = (Received::default(), Received::default());
     let (mut group_id, mut object_id) = (0, 0);

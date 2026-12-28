@@ -141,7 +141,6 @@ pub(crate) struct UpstreamTrack {
 
 struct ChannelDataReceiver {
     receiver: mpsc::UnboundedReceiver<UpstreamData>,
-    compares_duplicate_status: bool,
 }
 
 #[async_trait::async_trait]
@@ -149,32 +148,12 @@ impl DataReceiver for ChannelDataReceiver {
     async fn next(&mut self) -> Result<Option<UpstreamData>, MalformedTrackError> {
         Ok(self.receiver.recv().await)
     }
-
-    fn compares_duplicate_status(&self) -> bool {
-        self.compares_duplicate_status
-    }
 }
 
 impl UpstreamTrack {
     pub(crate) fn channel() -> (Self, Box<dyn DataReceiver>) {
-        Self::channel_comparing_duplicate_status(true)
-    }
-
-    pub(crate) fn draft18_channel() -> (Self, Box<dyn DataReceiver>) {
-        Self::channel_comparing_duplicate_status(false)
-    }
-
-    fn channel_comparing_duplicate_status(
-        compares_duplicate_status: bool,
-    ) -> (Self, Box<dyn DataReceiver>) {
         let (sender, receiver) = mpsc::unbounded_channel();
-        (
-            Self { sender },
-            Box::new(ChannelDataReceiver {
-                receiver,
-                compares_duplicate_status,
-            }),
-        )
+        (Self { sender }, Box::new(ChannelDataReceiver { receiver }))
     }
 
     pub(crate) fn datagram(&self, object: Object) {
@@ -199,9 +178,5 @@ pub(crate) struct FailingUpstream(pub(crate) Option<MalformedTrackError>);
 impl DataReceiver for FailingUpstream {
     async fn next(&mut self) -> Result<Option<UpstreamData>, MalformedTrackError> {
         self.0.clone().map_or(Ok(None), Err)
-    }
-
-    fn compares_duplicate_status(&self) -> bool {
-        true
     }
 }

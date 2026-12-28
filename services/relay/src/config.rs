@@ -591,15 +591,15 @@ mod tests {
     #[test]
     fn moqt_versions_keep_the_order_given() {
         // Act
-        let versions = moqt_versions(Some("draft-18, draft-14".to_string())).unwrap();
+        let versions = moqt_versions(Some("draft-23, draft-18".to_string())).unwrap();
 
         // Assert
-        assert_eq!(versions, [moqt::Version::Draft18, moqt::Version::Draft14]);
+        assert_eq!(versions, [moqt::Version::Draft23, moqt::Version::Draft18]);
     }
 
     #[test]
     fn an_unknown_moqt_version_is_an_error() {
         // Act / Assert
-        assert!(moqt_versions(Some("draft-14,draft-99".to_string())).is_err());
+        assert!(moqt_versions(Some("draft-18,draft-14".to_string())).is_err());
     }
 }

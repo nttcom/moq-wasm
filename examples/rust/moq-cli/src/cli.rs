@@ -83,8 +83,7 @@ pub struct RelayArgs {
     #[arg(long, env = "MOQT_AUTH_TOKEN_FILE")]
     pub auth_token_file: Option<PathBuf>,
     /// MoQT drafts offered to the relay, comma-separated and most preferred
-    /// first, each draft-14, draft-18 or draft-23; draft-18, then draft-14, when
-    /// omitted
+    /// first, each draft-18 or draft-23; draft-18 when omitted
     #[arg(long, env = "MOQT_VERSIONS", value_delimiter = ',')]
     pub versions: Vec<Version>,
 }
@@ -159,8 +158,8 @@ mod tests {
     fn the_relay_is_offered_the_versions_given_in_their_order() {
         // Act / Assert
         assert_eq!(
-            offered_versions(&["--versions", "draft-18,draft-14"]),
-            [Version::Draft18, Version::Draft14]
+            offered_versions(&["--versions", "draft-23,draft-18"]),
+            [Version::Draft23, Version::Draft18]
         );
     }
 
@@ -174,7 +173,7 @@ mod tests {
             .to_string();
 
         // Assert
-        for draft in ["draft-14", "draft-18", "draft-23"] {
+        for draft in ["draft-18", "draft-23"] {
             assert!(help.contains(draft), "{draft} is missing from: {help}");
         }
     }

@@ -47,7 +47,6 @@ impl CatalogReader {
         let track_namespace = parse_namespace_path(namespace);
         let decryption = TrackDecryption::for_track(
             keys.as_ref(),
-            subscriber.version(),
             track_namespace.clone(),
             TrackName::from(msf::CATALOG_TRACK_NAME),
         )?;

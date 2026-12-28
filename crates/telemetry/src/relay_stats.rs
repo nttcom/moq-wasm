@@ -85,7 +85,7 @@ pub struct SubscriptionStats {
     pub bytes_sent: u64,
     pub streams_reset: u64,
     /// Datagrams dropped as larger than the subscriber's session allows
-    /// (draft-14 §10.3, draft-18 §11.3).
+    /// (draft-18 §11.3).
     #[serde(default)]
     pub datagrams_dropped: u64,
     pub lag_behind_newest_received_us: u64,

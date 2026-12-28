@@ -236,7 +236,7 @@ impl Subscriber {
 
     /// Subscribes with Largest Object and reads the group that object is in from
     /// its first object, through a Relative Joining FETCH with offset 0
-    /// (draft-14 §9.16.2), or on draft-23 a Standalone FETCH of the same
+    /// (draft-18 §10.12.2), or on draft-23 a Standalone FETCH of the same
     /// objects sent after SUBSCRIBE_OK. The reader yields the fetched objects before the live
     /// ones. A track without content, or a FETCH that fails, yields the live
     /// objects only. `option`'s `filter_type`, `forward` and
@@ -333,17 +333,14 @@ fn new_group_request(
     }
 }
 
-/// Subscribes again to a subscription a migration carries. The previous server
-/// may end them all before the new one answers, which must not close the new
-/// connection as requests left unanswered.
+/// Subscribes again to a subscription a migration carries.
 pub(crate) async fn send_carried_subscribe(
     connection: &Arc<Connection>,
     track_namespace: &TrackNamespace,
     track_name: &TrackName,
     option: &SubscribeOption,
 ) -> Result<(SubscribeOk, ReceivedResponse), RequestFailure> {
-    let mut sent = send_subscribe_request(connection, track_namespace, track_name, option).await?;
-    sent.pending = sent.pending.uncounted();
+    let sent = send_subscribe_request(connection, track_namespace, track_name, option).await?;
     subscribe_ok(sent, track_namespace, track_name).await
 }
 
@@ -358,7 +355,7 @@ async fn send_subscribe_request(
     track_name: &TrackName,
     option: &SubscribeOption,
 ) -> Result<SentSubscribe, RequestFailure> {
-    let reservation = connection.reserve_request_id().await?;
+    let reservation = connection.reserve_request_id().await;
     let request_id = reservation.request_id();
     let subscribe = Subscribe {
         request_id,

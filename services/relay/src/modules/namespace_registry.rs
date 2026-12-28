@@ -159,7 +159,7 @@ impl NamespaceRegistry {
         true
     }
 
-    /// draft-14 §6.2: a subscriber's refusal declines the announcement it
+    /// draft-18 §6.2: a subscriber's refusal declines the announcement it
     /// answers, unless the namespace was announced anew meanwhile.
     pub(crate) async fn publish_namespace_refused(
         self: &Arc<Self>,
@@ -178,9 +178,9 @@ impl NamespaceRegistry {
         }
     }
 
-    /// draft-14 §6.2: after PUBLISH_NAMESPACE_CANCEL the publisher sends no
-    /// PUBLISH_NAMESPACE_DONE and announces the namespace again when published
-    /// anew.
+    /// draft-18 §6.2: after the subscriber cancels the request the publisher
+    /// sends no PUBLISH_NAMESPACE_DONE and announces the namespace again when
+    /// published anew.
     pub(crate) async fn publish_namespace_cancelled(
         self: &Arc<Self>,
         sessions: &Arc<tokio::sync::Mutex<SessionRepository>>,

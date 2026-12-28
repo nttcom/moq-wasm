@@ -71,7 +71,7 @@ use crate::{
                     messages::{self, Message, RequestUpdateMessage},
                     parameters::Parameter,
                 },
-                track_subscriptions::{Admission, SameKind, SubscriptionRequest, refuse_duplicate},
+                track_subscriptions::{Admission, SubscriptionRequest, refuse_duplicate},
             },
         },
         transport::read_error::ReadError,
@@ -822,25 +822,22 @@ impl IncomingRequestTask {
                 request_id,
             )),
             RequestStreamKind::Fetch => unreachable!("a FETCH returned above"),
-            RequestStreamKind::PublishNamespace(namespace) => {
-                SessionEvent::PublishNamespaceDone(PublishNamespaceDoneHandler::new(
-                    PublishNamespaceDone::new(namespace),
-                    Some(request_id),
-                ))
-            }
+            RequestStreamKind::PublishNamespace(namespace) => SessionEvent::PublishNamespaceDone(
+                PublishNamespaceDoneHandler::new(PublishNamespaceDone::new(namespace), request_id),
+            ),
             RequestStreamKind::SubscribeNamespace(prefix) => {
                 scope.channel().forget_advertised(request_id);
                 SessionEvent::UnsubscribeNamespace(UnsubscribeNamespaceHandler::new(
                     UnsubscribeNamespace::new(prefix),
                     NamespaceInterest::Namespaces,
-                    Some(request_id),
+                    request_id,
                 ))
             }
             RequestStreamKind::SubscribeTracks(prefix) => {
                 SessionEvent::UnsubscribeNamespace(UnsubscribeNamespaceHandler::new(
                     UnsubscribeNamespace::new(prefix),
                     NamespaceInterest::Tracks,
-                    Some(request_id),
+                    request_id,
                 ))
             }
             RequestStreamKind::Publish => SessionEvent::PublishDone(PublishDoneHandler::new(
@@ -888,12 +885,10 @@ async fn wait_for_subscription(
         notified.as_mut().enable();
         {
             let mut requests = scope.channel().requests();
-            match requests.subscriptions.received(
-                request,
-                request_id,
-                track.clone(),
-                SameKind::Deferred,
-            ) {
+            match requests
+                .subscriptions
+                .received(request, request_id, track.clone())
+            {
                 Admission::Waiting => {}
                 admission => return Some(admission),
             }
@@ -1170,7 +1165,6 @@ mod tests {
     #[tokio::test]
     async fn filters_fail_locally_without_draft23_or_over_the_peers_limit() {
         for (version, server_limit, peer_limit) in [
-            (Version::Draft14, 8, 0),
             (Version::Draft18, 8, 0),
             (Version::Draft23, 0, 0),
             (Version::Draft23, 1, 1),

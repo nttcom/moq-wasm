@@ -419,7 +419,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_upstream_fetch_is_cancelled_when_its_fetch_ok_cannot_be_sent_downstream() {
-        // Arrange: the fetcher's draft cannot carry the track's properties
+        // Arrange: the FETCH_OK cannot be sent to the fetcher
         const PUBLISHER: SessionId = 5;
         let namespaces = Arc::new(NamespaceRegistry::default());
         namespaces
@@ -432,7 +432,7 @@ mod tests {
         )
         .await;
         let handler = MockFetchHandler {
-            understands_track_properties: false,
+            fetch_ok_fails: true,
             ..MockFetchHandler::default()
         };
 
@@ -446,7 +446,7 @@ mod tests {
         )
         .await;
 
-        // Assert: draft-14 §9.19; the publisher stops sending a response nobody reads
+        // Assert: draft-18 §10.12; the publisher stops sending a response nobody reads
         assert_eq!(
             *upstream.fetch_cancelled_request_ids.lock().unwrap(),
             vec![0]

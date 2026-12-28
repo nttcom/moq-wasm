@@ -658,19 +658,16 @@ module track {
     st' = { ...removed, subs: removed.subs.set(x, idleSub) },
   }
 
-  // A SUBSCRIBE that found the track fed is answered SUBSCRIBE_ERROR before
-  // registering (`handler.understands` refuses the track properties), or,
-  // registered, its egress cannot start or its SUBSCRIBE_OK cannot be sent
-  // and `remove_downstream_subscription` removes its consumer. Then
+  // A SUBSCRIBE that found the track fed and registered fails: its egress
+  // cannot start or its SUBSCRIBE_OK cannot be sent, and
+  // `remove_downstream_subscription` removes its consumer. Then
   // `TrackReservation::release` releases the reservation and the upstream
   // subscriptions the track no longer wants.
   action refuse(x: str): bool = all {
     val sub = st.subs.get(x)
     all {
-      Set(Registering, Accepting).contains(sub.phase),
-      val released =
-        if (sub.phase == Registering) releaseReservation(st, sub.gen, x)
-        else releaseReservation(removeConsumer(st, x), sub.gen, x)
+      sub.phase == Accepting,
+      val released = releaseReservation(removeConsumer(st, x), sub.gen, x)
       st' = { ...released, subs: released.subs.set(x, idleSub) },
     },
   }

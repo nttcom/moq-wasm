@@ -11,7 +11,7 @@ const SUBSCRIBER_PRIORITY_SHIFT: u32 = PUBLISHER_PRIORITY_SHIFT + 8;
 /// above every StreamPriority::transport_priority (at most -1).
 pub(crate) const FETCH_TRANSPORT_PRIORITY: i32 = 0;
 
-/// draft-14 §7.2 scheduling inputs of one subgroup stream.
+/// draft-18 §7.2 scheduling inputs of one subgroup stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StreamPriority {
     pub subscriber_priority: u8,

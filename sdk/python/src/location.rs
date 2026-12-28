@@ -1,7 +1,7 @@
 use moqt::object;
 use pyo3::prelude::*;
 
-/// A Location (draft-14 §1.4.1).
+/// A Location (draft-18 §1.4.2).
 #[pyclass(frozen, eq, hash, get_all, from_py_object, module = "moq_wasm")]
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Location {

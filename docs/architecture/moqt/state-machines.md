@@ -11,8 +11,7 @@ Each entry names the explicit states. Where a Quint model exists under [`models/
 | Enum | Location |
 | --- | --- |
 | `ObjectSink {Buffer, Receiver, Cancelled}` | `moqt/domains/connection.rs` |
-| `Entry {Waiting, Abandoned}` (draft-14 inflight request), `LateResponseAction` | `moqt/version/draft14.rs` |
-| `Holders {request, standings}` per role and track (absent = free), `Standing {AwaitingSubscribeOk, Held}` per Request ID, `Admission {Admitted, Duplicate, Replaces, Waiting}`, `SameKind {Accepted, Deferred}` | `moqt/version/track_subscriptions.rs` (`TrackSubscriptions`, in draft-14 `ControlChannel.subscriptions` and draft-18 `Requests.subscriptions`) |
+| `Holders {request, standings}` per role and track (absent = free), `Standing {AwaitingSubscribeOk, Held}` per Request ID, `Admission {Admitted, Duplicate, Replaces, Waiting}` | `moqt/version/track_subscriptions.rs` (`TrackSubscriptions`, in `Requests.subscriptions`) |
 | `AnswerSlot {Waiting, Answered, TimedOut}` | `moqt/control_plane/handler/update_answer.rs` |
 | `Outstanding {PassedOn, Delayed}` | `moqt/domains/origin/new_group_requests.rs` |
 | `Carried {Moved, Ends, Stays, Gone}` (outcome, not stored) | `moqt/domains/session/migration_task.rs` |
@@ -48,16 +47,7 @@ Each entry names the explicit states. Where a Quint model exists under [`models/
 | SUBSCRIBE_NAMESPACE (carried) | carried `namespaces[id]` | `InFlight`, `Carried`, `Removed` | [`subscribe_namespace_carried.qnt`](models/subscribe_namespace_carried.qnt) |
 | `NamespaceWatchers` entry | `Vec<Arc<Watcher>>` with a `CoalescingQueue` (`closed`) per watcher; removed by `NamespaceEventReceiver::close` / `Drop` | `Active`, `Ended` (session end: drains pending), `Closed` (pending dropped) | [`namespace_watchers.qnt`](models/namespace_watchers.qnt) |
 
-## Version layer — draft-14
-
-| Machine | Encoding | Explicit states | Model |
-| --- | --- | --- | --- |
-| Outgoing request | `InflightRequests` (`Open(id → Entry)` / `Closed`) and `Entry` (`Waiting` / `Abandoned`) in `version/draft14.rs`, `RegisteredSender` / `ReceivedResponse` / `FailInflightRequests` drop guards | `Unregistered`, `Waiting`, `Abandoned`, `Delivered`, `Accepted`, `Withdrawing`, `Failed` | [`draft14_requests.qnt`](models/draft14_requests.qnt) |
-| Outbound Request ID credit | `OutgoingRequestIds{next, blocked: Option<RequestId>}` in `version/draft14.rs`, `peer_request_id_limit`, reservation guard | `Free`, `WaitingForCredit`, `BlockedNotified`, `Reserved`, `Consumed`, `Closed` | [`draft14_requests.qnt`](models/draft14_requests.qnt) |
-| Inbound Request ID window | `next_peer_request_id`, `request_id_limit` | `InWindow`, `NeedsRaise`, `Violation` | [`draft14_inbound_request_id.qnt`](models/draft14_inbound_request_id.qnt) |
-| GOAWAY received | `Connection.go_away_received` | `NotReceived`, `Received`, `Violation` | [`draft14_goaway_received.qnt`](models/draft14_goaway_received.qnt) |
-
-## Version layer — draft-18
+## Version layer
 
 | Machine | Encoding | Explicit states | Model |
 | --- | --- | --- | --- |

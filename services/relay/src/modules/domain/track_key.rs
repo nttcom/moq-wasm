@@ -1,7 +1,7 @@
 pub(crate) use moqt::{TrackName, TrackNamespace};
 
 /// A SUBSCRIBE_NAMESPACE prefix: the leading fields of the namespaces it
-/// covers (draft-14 §9.28).
+/// covers (draft-18 §10.18).
 pub(crate) type TrackNamespacePrefix = TrackNamespace;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

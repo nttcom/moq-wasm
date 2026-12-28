@@ -247,7 +247,7 @@ impl SessionWorker {
             && request_id % 2 == handler.request_id() % 2
         {
             // The subscriber's own SUBSCRIBE: a PUBLISH of this relay takes a
-            // Request ID of the other parity (draft-14 §9.1, draft-18 §10.1).
+            // Request ID of the other parity (draft-18 §10.1).
             return false;
         }
         self.held_subscription_requests
@@ -643,11 +643,6 @@ impl SessionWorker {
                 self.end_updated_subscription(handler.as_ref(), end, event_span)
                     .await;
             }
-            UpdateVerdict::CloseSession(reason) => {
-                let repository = self.ctx.forwarder.repository.lock().await;
-                event_span
-                    .in_scope(|| repository.close_with_protocol_violation(session_id, reason));
-            }
         }
     }
 
@@ -730,7 +725,7 @@ impl SessionWorker {
                             "authorization token refreshed"
                         );
                         handler
-                            .ok(0, ContentExists::False, moqt::TrackProperties::default())
+                            .ok(ContentExists::False, moqt::TrackProperties::default())
                             .await
                     }
                     None => {
@@ -770,6 +765,7 @@ fn published_track(event: &MoqtSessionEvent) -> Option<TrackKey> {
 
 #[cfg(test)]
 mod tests {
+    use bytes::Bytes;
     use moqt::{
         RequestErrorCode, Session, SessionEvent, Subscription,
         namespace::NamespaceInterest,
@@ -797,11 +793,11 @@ mod tests {
         },
     };
 
-    fn from_group_1() -> SubscribeOption {
+    fn from_group_0() -> SubscribeOption {
         SubscribeOption {
             filter_type: FilterType::AbsoluteStart {
                 location: Location {
-                    group_id: 1,
+                    group_id: 0,
                     object_id: 0,
                 },
             },
@@ -809,7 +805,24 @@ mod tests {
         }
     }
 
-    async fn end_before_start(subscriber: &Session, subscription: &Subscription) {
+    /// Ends the range after group 0 once group 1 exists, so that the update
+    /// leaves nothing more to deliver.
+    async fn end_after_group_0(
+        publisher: &TrackPublisher,
+        subscriber: &Session,
+        subscription: &Subscription,
+    ) {
+        for payload in [b"0", b"1"] {
+            publisher
+                .origin
+                .write_group(
+                    &ns(NAMESPACE),
+                    &TrackName::from(TRACK),
+                    Bytes::from_static(payload),
+                )
+                .await
+                .unwrap();
+        }
         subscriber
             .subscriber()
             .end_before_group(subscription, 1)
@@ -958,11 +971,11 @@ mod tests {
         // Arrange
         let (relay, subscriber) =
             spawn_relay_and_connect_client(app_token(Some(""), Some(""))).await;
-        let _publisher = TrackPublisher::run(&relay).await;
-        let subscription = subscribe_track(&subscriber, from_group_1()).await;
+        let publisher = TrackPublisher::run(&relay).await;
+        let subscription = subscribe_track(&subscriber, from_group_0()).await;
 
         // Act
-        end_before_start(&subscriber, &subscription).await;
+        end_after_group_0(&publisher, &subscriber, &subscription).await;
         let done = next_publish_done(&subscriber).await;
 
         // Assert
@@ -1329,10 +1342,10 @@ mod tests {
         let (relay, subscriber) =
             spawn_relay_and_connect_client(app_token(Some(""), Some(""))).await;
         let mut publisher = TrackPublisher::run(&relay).await;
-        let subscription = subscribe_track(&subscriber, from_group_1()).await;
+        let subscription = subscribe_track(&subscriber, from_group_0()).await;
 
         // Act
-        end_before_start(&subscriber, &subscription).await;
+        end_after_group_0(&publisher, &subscriber, &subscription).await;
         let unsubscribed = publisher.next_unsubscribe().await;
 
         // Assert

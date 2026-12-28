@@ -76,6 +76,7 @@ struct Publisher {
     peer: Peer,
     publish: Option<Box<dyn PublishHandler>>,
     announcement: Option<JoinHandle<()>>,
+    announced_request_id: u64,
     cleanup: Option<JoinHandle<()>>,
     /// The Request IDs of the subscriptions it accepted or the relay accepted
     /// from it, until its PUBLISH_DONE.
@@ -181,6 +182,7 @@ impl Driver {
                 peer,
                 publish: None,
                 announcement: None,
+                announced_request_id: 0,
                 cleanup: None,
                 accepted: BTreeSet::new(),
                 drained: BTreeMap::new(),
@@ -359,25 +361,24 @@ impl Driver {
         settle().await;
     }
 
-    /// A registering SUBSCRIBE is refused for the track's properties. An
-    /// accepting one is refused as its session left, so its egress cannot
-    /// start, or as its SUBSCRIBE_OK cannot be sent; the Request ID picks
-    /// which. If its consumer is gone, only the first works: the code would
-    /// look the track up again instead of sending SUBSCRIBE_OK.
+    /// An accepting SUBSCRIBE is refused as its session left, so its egress
+    /// cannot start, or as its SUBSCRIBE_OK cannot be sent; the Request ID
+    /// picks which. If its consumer is gone, only the first works: the code
+    /// would look the track up again instead of sending SUBSCRIBE_OK.
     async fn refuse(&mut self, name: &str) {
         let worker = self.worker(name);
         let subscriber = &self.subscribers[name];
         let (session_id, request_id) = (subscriber.peer.session_id, subscriber.request_id.unwrap());
-        let accepting = matches!(
+        assert!(matches!(
             self.ctx.directory.steps.step_of(worker),
             Some(TrackStep::Accept)
-        );
+        ));
         let consumes = self
             .ctx
             .directory
             .get_downstream_subscription(session_id, request_id)
             .is_some();
-        let session_leaves = accepting && (!consumes || request_id % 4 == 0);
+        let session_leaves = !consumes || request_id % 4 == 0;
         if session_leaves {
             let repository = &self.ctx.forwarder.repository;
             repository.lock().await.remove(session_id);
@@ -394,9 +395,7 @@ impl Driver {
         self.release(worker).await;
         let subscriber = self.subscribers.get_mut(name).unwrap();
         subscriber.peer.scripted.take_subscriptions(true);
-        if accepting {
-            subscriber.request_id = None;
-        }
+        subscriber.request_id = None;
     }
 
     async fn unsubscribe(&mut self, name: &str) {
@@ -452,6 +451,7 @@ impl Driver {
         let MoqtSessionEvent::PublishNamespace(handler) = publisher.peer.sent_event().await else {
             unreachable!("the peer sent PUBLISH_NAMESPACE");
         };
+        publisher.announced_request_id = handler.request_id();
         let (ctx, session_id) = (self.ctx.clone(), publisher.peer.session_id);
         publisher.announcement = Some(tokio::spawn(async move {
             PublishNamespace
@@ -464,11 +464,13 @@ impl Driver {
     async fn unannounce(&mut self, name: &str) {
         self.route_registry
             .remove_namespace_publisher_relay(&ns(NAMESPACE), &relay_id(name));
-        let peer = &self.publishers[name].peer;
+        let publisher = &self.publishers[name];
+        let peer = &publisher.peer;
         if !self.publishes_namespace(peer.session_id) {
             return;
         }
-        peer.scripted.publish_namespace_done(NAMESPACE, None);
+        peer.scripted
+            .publish_namespace_done(NAMESPACE, publisher.announced_request_id);
         let MoqtSessionEvent::PublishNamespaceDone(handler) = peer.sent_event().await else {
             unreachable!("the peer sent PUBLISH_NAMESPACE_DONE");
         };

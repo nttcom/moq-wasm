@@ -96,7 +96,7 @@ impl TransportSendStream for QUICSendStream {
 
 /// A stream dropped before `close` or `reset` is reset with code 0: quinn
 /// would finish it, making a partial subgroup look complete to the peer
-/// (draft-14 §10.4.3).
+/// (draft-18 §11.4.3).
 impl Drop for QUICSendStream {
     fn drop(&mut self) {
         if !self.ended {

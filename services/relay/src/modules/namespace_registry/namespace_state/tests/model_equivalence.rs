@@ -81,7 +81,7 @@ enum Operation {
     },
     WithdrawPublication {
         session: SessionId,
-        request_id: Option<u64>,
+        request_id: u64,
         namespace: usize,
     },
     Subscribe {
@@ -102,7 +102,7 @@ enum Operation {
         session: SessionId,
         prefix: usize,
         interest: usize,
-        request_id: Option<u64>,
+        request_id: u64,
     },
     Decide {
         session: SessionId,
@@ -190,7 +190,7 @@ fn operation() -> impl Strategy<Value = Operation> {
         4 => (session(), 0..REQUEST_IDS, namespace()).prop_map(|(session, request_id, namespace)| {
             Operation::Publish { session, request_id, namespace }
         }),
-        2 => (session(), prop::option::of(0..REQUEST_IDS), namespace()).prop_map(
+        2 => (session(), 0..REQUEST_IDS, namespace()).prop_map(
             |(session, request_id, namespace)| Operation::WithdrawPublication { session, request_id, namespace }
         ),
         4 => (session(), prefix(), interest(), any::<bool>(), 0..REQUEST_IDS).prop_map(
@@ -215,7 +215,7 @@ fn operation() -> impl Strategy<Value = Operation> {
             session(),
             prefix(),
             interest(),
-            prop::option::of(0..REQUEST_IDS),
+            0..REQUEST_IDS,
         )
             .prop_map(|(session, prefix, interest, request_id)| {
                 Operation::Unsubscribe {
@@ -392,14 +392,12 @@ impl Model {
     fn unpublish(
         &mut self,
         session: SessionId,
-        request_id: Option<u64>,
+        request_id: u64,
         track_namespace: &str,
     ) -> PeerRemoval {
         let removed: Vec<_> = self
             .publishers(track_namespace)
-            .filter(|(publisher, held)| {
-                *publisher == session && request_id.is_none_or(|id| id == *held)
-            })
+            .filter(|(publisher, held)| *publisher == session && *held == request_id)
             .collect();
         for (publisher, held) in &removed {
             self.publications
@@ -562,9 +560,7 @@ impl Model {
             } => {
                 let track_namespace = NAMESPACES[*namespace];
                 let is_client = peer_of(*session) == SessionPeer::Client;
-                if !is_client
-                    && request_id.is_some_and(|id| self.superseded.remove(&(*session, id)))
-                {
+                if !is_client && self.superseded.remove(&(*session, *request_id)) {
                     return Output::Withdrawal(Withdrawal::Ignored);
                 }
                 if !is_client
@@ -638,7 +634,7 @@ impl Model {
                 let Some(subscription) = self.subscriptions.get(&key) else {
                     return Output::Unsubscribed(PeerRemoval::NotRegistered);
                 };
-                if request_id.is_some_and(|id| id != subscription.1) {
+                if *request_id != subscription.1 {
                     return Output::Unsubscribed(PeerRemoval::NotRegistered);
                 }
                 self.subscriptions.remove(&key);

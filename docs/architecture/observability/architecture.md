@@ -39,7 +39,7 @@ Topology is derived directly from snapshots (which link publisher and subscriber
 *Why OTLP instead of MoQT loopback tracks or cascading*: avoids a static relay list, keeps observer sessions out of relay metrics/traces, shares the existing log pipeline, and stays visible even if inter-relay routing breaks.
 
 ### What the Relay Can Observe
-Browser wasm `stats()` only counts bytes, and QUIC endpoints know loss/cwnd only for traffic they send (quinn 0.11 exposes no min-RTT, and draft-14 §11.3 Prior Object ID Gap makes object ID gaps ambiguous):
+Browser wasm `stats()` only counts bytes, and QUIC endpoints know loss/cwnd only for traffic they send (quinn 0.11 exposes no min-RTT, and draft-18 §12.9 Prior Object ID Gap makes object ID gaps ambiguous):
 
 | Direction | Observable on relay | Not observable |
 | --- | --- | --- |
@@ -63,7 +63,7 @@ Counters are cumulative since start (rates derive from deltas, so dropped snapsh
 
 - **`peer`**: `client` or `relay` from the accepting endpoint.
 - **Identifying relay peers (`dialed_relay_id` / `local_ip`)**: Dialed inter-relay sessions set `dialed_relay_id` (`local_ip` is empty on `0.0.0.0`-bound quinn client sockets). Accepted relay sessions match remote IP against each relay's non-loopback `local_ip`s and dialed addresses (requires distinct relay IPs, true on GCP/Docker Compose).
-- **Delivery metrics**: `datagrams_dropped` counts datagrams exceeding peer max size (draft-14 §10.3 / draft-18 §11.3, defaulted `0`); `max_arrival_gap_since_last_snapshot_us` surfaces uplink loss via stream retransmission gaps; `lag_behind_newest_received_us` uses relay receive times (group IDs can be wall-clock with gaps).
+- **Delivery metrics**: `datagrams_dropped` counts datagrams exceeding peer max size (draft-18 §11.3, defaulted `0`); `max_arrival_gap_since_last_snapshot_us` surfaces uplink loss via stream retransmission gaps; `lag_behind_newest_received_us` uses relay receive times (group IDs can be wall-clock with gaps).
 - **Process metrics**: `rss_bytes` (`VmRSS` on Linux; cache counters separate live cache growth from glibc retention); `disk_cache_bytes` / `disk_cache_max_bytes` (`#[serde(default)]`, charted as `disk_cache_mb` / `disk_cache_max_mb`); `client_sessions` and `draining_since_ms` (drain progress, defaulted `0` / `null`).
 
 ## Observability Server & Access Control

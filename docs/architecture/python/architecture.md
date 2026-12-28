@@ -12,7 +12,7 @@ Accepted (2026-10-20)
 
 ## Context
 Previously, Python bots used `moq-rs` 0.4.7 (via pipecat), which broke against this repository's relay and browser pages:
-- **No joining FETCH**: Late subscribers to an active catalog track received nothing until a new group arrived (`AbsoluteStart {0, 0}` in draft-14 only delivers objects published *after* `SUBSCRIBE`).
+- **No joining FETCH**: Late subscribers to an active catalog track received nothing until a new group arrived (`AbsoluteStart {0, 0}` only delivers objects published *after* `SUBSCRIBE`).
 - **No mid-group joins**: Refused joining an event timeline mid-group.
 - **No LOC extension headers**: Used its own payload layout instead of exposing draft-ietf-moq-loc-04 extension headers (Timestamp).
 - **Breaking upstream drift**: `moq-rs` 0.5 replaced announcements with routes, leaving the pinned 0.4.7 behind.

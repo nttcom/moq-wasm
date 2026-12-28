@@ -19,7 +19,7 @@ use crate::modules::{
 };
 use moqt::{
     fetch::{RangeStatus, UnknownRange, can_mark_unknown_range},
-    object::{DataStreamResetCode, UnencodableObject},
+    object::DataStreamResetCode,
 };
 
 pub(crate) struct EgressFetchRequest {
@@ -249,31 +249,6 @@ async fn deliver_reporting_unknown(
     finish(request, sender).await;
 }
 
-/// Resets the response with INTERNAL_ERROR when the subscriber's draft cannot
-/// carry the object at `at` (draft-14 §2.4: the subscriber drops the FETCH);
-/// logs any other failure. The object cannot be skipped: §9.16 reads the gap
-/// as objects that do not exist, and no message ends a FETCH early.
-async fn send_failed(
-    request: &EgressFetchRequest,
-    sender: &dyn FetchSender,
-    error: &anyhow::Error,
-    at: moqt::object::Location,
-) {
-    let Some(field) = UnencodableObject::in_chain(error) else {
-        tracing::error!(?error, "failed to send fetch object");
-        return;
-    };
-    tracing::warn!(
-        session_id = %request.subscriber_session_id,
-        request_id = request.request_id,
-        group_id = at.group_id,
-        object_id = at.object_id,
-        error = %field,
-        "fetch ended: the subscriber's draft cannot carry an object"
-    );
-    reset(sender, DataStreamResetCode::InternalError).await;
-}
-
 async fn reset(sender: &dyn FetchSender, code: DataStreamResetCode) {
     if let Err(error) = sender.reset(code).await {
         tracing::error!(?error, "failed to reset fetch stream");
@@ -289,27 +264,10 @@ async fn send_cached(
         sender.omit().await;
         return Some(cached.object.location);
     }
-    let Some(forwarding) = request
-        .cache
-        .fetch_forwarding(cached, request.subscriber_session_id)
-    else {
-        // Not skipped: draft-14 §9.16 reads a gap as objects that do not exist.
-        let at = cached.object.location;
-        tracing::warn!(
-            session_id = %request.subscriber_session_id,
-            request_id = request.request_id,
-            group_id = at.group_id,
-            object_id = at.object_id,
-            "fetch ended: no Subgroup ID is free to send an object on"
-        );
-        reset(sender, DataStreamResetCode::InternalError).await;
-        return None;
-    };
-    let mut object = load(request, sender, cached).await?;
-    object.forwarding = forwarding;
+    let object = load(request, sender, cached).await?;
     let at = object.location;
     if let Err(error) = sender.send(object).await {
-        send_failed(request, sender, &error, at).await;
+        tracing::error!(?error, "failed to send fetch object");
         return None;
     }
     Some(at)
@@ -410,7 +368,7 @@ mod tests {
         assert!(running_fetches.cancel(3));
         within(task).await.unwrap();
 
-        // Assert: draft-14 §10.4.3 CANCELLED, and no object follows
+        // Assert: draft-18 §11.4.3 CANCELLED, and no object follows
         assert!(matches!(
             sent.try_recv(),
             Ok(FetchSent::Reset(DataStreamResetCode::Cancelled))

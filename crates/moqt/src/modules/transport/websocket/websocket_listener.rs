@@ -175,7 +175,7 @@ async fn handshake(
         .await
         .context("WebSocket upgrade failed")?;
     let chosen = selected.expect("the upgrade callback selected a subprotocol");
-    let alpn = subprotocol::alpn_of(&chosen).flatten().map(str::to_string);
+    let alpn = subprotocol::alpn_of(&chosen).map(str::to_string);
     tracing::debug!(subprotocol = %chosen, remote = ?addresses.remote, "WebSocket upgraded");
 
     let (sink, source) = split(stream);

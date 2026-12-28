@@ -13,12 +13,12 @@
 // the `PublishNamespaceDone` notification).
 //
 // Client publishers send PUBLISH_NAMESPACE, PUBLISH_NAMESPACE_DONE (naming
-// its request on draft-18, all of the session's publications of the
-// namespace on draft-14) and disconnect; a publication is keyed by (session,
+// its request) and disconnect; a publication is keyed by (session,
 // Request ID), here by (publisher, slot). Client subscribers hold at most one
 // SUBSCRIBE_NAMESPACE of namespaces, update its prefix,
 // UNSUBSCRIBE_NAMESPACE, refuse a forwarded PUBLISH_NAMESPACE or cancel one
-// accepted. A draft-14 subscriber is sent PUBLISH_NAMESPACE even without a
+// accepted, which only a subscriber sent PUBLISH_NAMESPACE (a relay) can do.
+// Such a subscriber is sent PUBLISH_NAMESPACE even without a
 // subscription (`pubTellWithoutSubscription`). Each session handles its requests one at a time,
 // and the sessions run concurrently. Each action is one step between two
 // awaits: a directory operation, or the decision, record and send of one
@@ -49,7 +49,7 @@
 // withdrawal reads its subscribers (`NamespaceStep::Withdraw`). moqt's
 // client cannot update a prefix, and draft-18 has no way to refuse or cancel a
 // NAMESPACE, so `traceStep` leaves updates, refusals, cancellations and the
-// draft-14 PUBLISH_NAMESPACE sent without a subscription out.
+// PUBLISH_NAMESPACE sent without a subscription out.
 module namespace_announcements {
   const PUBLISHERS: Set[str]
   const SUBSCRIBERS: Set[str]
@@ -318,7 +318,7 @@ module namespace_announcements {
         else { ...st, untoldDone: st.untoldDone or covered }
     }
 
-  // draft-14 §6.2: the subscriber refuses a forwarded PUBLISH_NAMESPACE or
+  // draft-18 §6.2: the subscriber refuses a forwarded PUBLISH_NAMESPACE or
   // cancels one it accepted; the relay sends no DONE and does not announce
   // the publications that announcement was decided for again
   // (`NamespaceState::decline`). Unless the subscription the announcement was
@@ -425,13 +425,12 @@ module namespace_announcements {
     },
   }
 
-  // draft-18 names the request; draft-14 (slot -1) ends all of the session's
-  // publications of the namespace. A DONE of nothing published is ignored.
+  // The DONE names the request. A DONE of nothing published is ignored.
   action publishNamespaceDone(p: str): bool = all {
     s.pubTasks.get(p).phase == PIdle,
     nondet n = oneOf(NAMESPACES)
-    nondet k = oneOf(SLOTS.union(Set(-1)))
-    val ended = s.pubs.filter(q => q.pub == p and q.ns == n and (k == -1 or q.slot == k))
+    nondet k = oneOf(SLOTS)
+    val ended = s.pubs.filter(q => q.pub == p and q.ns == n and q.slot == k)
     val left = s.pubs.exclude(ended)
     all {
       ended != Set(),
@@ -502,7 +501,7 @@ module namespace_announcements {
     },
   }
 
-  // A draft-14 session (no prefix updates) is sent PUBLISH_NAMESPACE also when it unsubscribed
+  // A session sent PUBLISH_NAMESPACE is sent it also when it unsubscribed
   // after the loop read the subscribers: moqt needs no subscription for it.
   action pubTellWithoutSubscription(p: str): bool = all {
     val t = s.pubTasks.get(p)
@@ -693,9 +692,9 @@ module namespace_announcements {
 
   // The announcement a refusal or cancellation left to make, decided only
   // while a subscription of the session covers the namespace
-  // (`AnnouncementKind::PublishedAfterDecline`). Only draft-14 refuses, and it
-  // sends the PUBLISH_NAMESPACE also when the client has unsubscribed and the
-  // relay has not handled that yet.
+  // (`AnnouncementKind::PublishedAfterDecline`). Only a session sent
+  // PUBLISH_NAMESPACE refuses, and the relay sends it the PUBLISH_NAMESPACE
+  // also when it has unsubscribed and the relay has not handled that yet.
   action offerAgain(x: str): bool = all {
     s.again.get(x) != Set(),
     val n = first(s.again.get(x))
@@ -715,8 +714,8 @@ module namespace_announcements {
       else r.st,
   }
 
-  // The subscriber refuses a forwarded PUBLISH_NAMESPACE with
-  // PUBLISH_NAMESPACE_ERROR (draft-14 §9.25).
+  // The subscriber refuses a forwarded PUBLISH_NAMESPACE with REQUEST_ERROR
+  // (draft-18 §6.2).
   action refuse(x: str, n: str): bool = all {
     toldTo(s, x).contains(n) and s.rec.get(x).contains(n),
     s' = decline(s, x, n),
@@ -727,9 +726,8 @@ module namespace_announcements {
     refuse(x, n),
   }
 
-  // The subscriber cancels an accepted PUBLISH_NAMESPACE with
-  // PUBLISH_NAMESPACE_CANCEL (draft-14 §6.2, §9.27), which can follow its own
-  // refusal.
+  // The subscriber cancels an accepted PUBLISH_NAMESPACE request (draft-18
+  // §6.2), which can follow its own refusal.
   action cancelNamespace(x: str): bool = all {
     nondet n = oneOf(NAMESPACES)
     val accepted = toldTo(s, x).contains(n) or s.refusedPubs.get(x).exists(q => q.ns == n)

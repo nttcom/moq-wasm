@@ -21,7 +21,7 @@ def connect(
 
     Follows relay `GOAWAY` using the latest token. With `refreshes_token=True`, also reconnects after
     expired-token closes; otherwise an expired token ends the session and `refresh_token()` raises `RuntimeError`.
-    `versions` lists drafts to offer, most preferred first (`"draft-14"`, `"draft-18"`, `"draft-23"`; default: draft-18 then draft-14).
+    `versions` lists drafts to offer, most preferred first (`"draft-18"`, `"draft-23"`; default: draft-18).
     Raises `ValueError` for unknown version names; an empty list fails connection.
     """
 
@@ -89,7 +89,7 @@ class Session:
     `fetch`, `track_status`, and `announce` raise `RequestError` on relay rejection, 10 s timeout, or session end."""
     @property
     def version(self) -> str:
-        """The MoQT draft the session negotiated: `"draft-14"`, `"draft-18"` or `"draft-23"`."""
+        """The MoQT draft the session negotiated: `"draft-18"` or `"draft-23"`."""
     def watch_namespaces(self, prefix: list[str]) -> asyncio.Future[NamespaceWatch]:
         """Watch namespaces published and withdrawn under `prefix`, including existing ones."""
     def subscribe(
@@ -112,7 +112,7 @@ class Session:
         - `priority`: subscriber priority (default 128; lower goes first).
         - `delivery_timeout`: seconds from relay receipt before the relay resets the subgroup stream and skips its remaining objects.
         - `rendezvous_timeout`: seconds the relay holds the `SUBSCRIBE` for a publisher to appear (draft-18 `RENDEZVOUS_TIMEOUT`,
-          capped by the relay) before rejecting it with `RequestErrorCode.TIMEOUT`. `None`, or on draft-14, rejects a track
+          capped by the relay) before rejecting it with `RequestErrorCode.TIMEOUT`. `None` rejects a track
           without a publisher at once with `TRACK_DOES_NOT_EXIST`.
 
         - `range_filters`: the relay sends only the objects that pass them (`moq_wasm.RangeFilter`, draft-23).
@@ -162,7 +162,7 @@ class Session:
     def media_broadcast(self, namespace: list[str], *, keys: KeyRing | None = None) -> MediaBroadcast:
         """Create a media broadcast in `namespace` (call its `announce()` instead of `session.announce()`).
 
-        With `keys`, encrypts every object and requires MoQT draft-18 (`ValueError` otherwise).
+        With `keys`, encrypts every object.
         """
     def unannounce(self, namespace: list[str]) -> asyncio.Future[None]:
         """Send `PUBLISH_NAMESPACE_DONE` for a previously announced namespace."""
@@ -201,7 +201,7 @@ class RequestError(RuntimeError):
     message_type: str
     """Request name (e.g. `"SUBSCRIBE"`, `"FETCH"`)."""
     code: int
-    """Draft-14 error code number (also mapped on draft-18), except `DUPLICATE_SUBSCRIPTION`; see `RequestErrorCode`."""
+    """The SDK's error code number, except `DUPLICATE_SUBSCRIPTION`; see `RequestErrorCode`."""
     reason: str
     """Relay reason phrase or local failure description."""
 
@@ -242,7 +242,7 @@ class Object:
     def group_id(self) -> int: ...
     @property
     def subgroup_id(self) -> int:
-        """`0` for datagram objects, except the Object ID when fetched on draft-14."""
+        """`0` for datagram objects."""
     @property
     def object_id(self) -> int: ...
     @property
@@ -280,7 +280,7 @@ class Subscription(AsyncIterator[Object]):
     def set_forward(self, forward: bool) -> asyncio.Future[None]:
         """Send `SUBSCRIBE_UPDATE` for the Forward flag.
 
-        Draft-18 waits for relay confirmation; draft-14 has no ack so immediately following objects may still be withheld.
+        Waits for relay confirmation.
         Raises `RuntimeError` on rejection or 10 s timeout.
         """
     def set_priority(self, priority: int) -> asyncio.Future[None]:
@@ -371,7 +371,7 @@ class MediaBroadcast:
         `on_demand=True` (draft-18 §10.10) sends tracks only while subscribed (reportable via `MediaSource.demand_change`).
         `on_demand=False` sends continuously so the relay cache stays `FETCH`able without subscribers.
 
-        `audio_datagrams=True` sends each audio object in a datagram of its own (draft-ietf-moq-transport-14 §10.3) and marks the audio in the catalog.
+        `audio_datagrams=True` sends each audio object in a datagram of its own (draft-ietf-moq-transport-18 §11.3) and marks the audio in the catalog.
         """
 
 class MediaSource:

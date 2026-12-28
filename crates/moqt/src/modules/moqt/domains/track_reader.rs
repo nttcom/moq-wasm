@@ -29,7 +29,7 @@ pub struct TrackObject {
     pub group_id: u64,
     pub forwarding: ForwardingPreference,
     pub object_id: u64,
-    /// The Publisher Priority (draft-14 §7.1) the object arrived with.
+    /// The Publisher Priority (draft-18 §7.1) the object arrived with.
     pub publisher_priority: u8,
     pub extension_headers: ExtensionHeaders,
     pub payload: Bytes,
@@ -56,12 +56,12 @@ impl TrackObject {
 pub enum TrackEvent {
     Object(TrackObject),
     /// The publisher reset a subgroup stream of group `group_id` with `code`
-    /// (draft-14 §13.1.8, draft-18 §15.10.4); its remaining objects are lost.
+    /// (draft-18 §15.10.4); its remaining objects are lost.
     Reset {
         group_id: u64,
         code: DataStreamResetCode,
     },
-    /// The End of Group status object (draft-14 §10.2.1.1): no object of the
+    /// The End of Group status object (draft-18 §11.2.1.1): no object of the
     /// group comes after `location`'s. `forwarding` is the subgroup it
     /// arrived in, or `Datagram`.
     EndOfGroup {
@@ -92,7 +92,7 @@ impl TrackEvent {
 
 /// Reads every subgroup stream and datagram of one track concurrently,
 /// inside one task, and yields objects in arrival order. Ordering is only
-/// guaranteed within a subgroup (draft-14 §10.4); consumers that need
+/// guaranteed within a subgroup (draft-18 §11.4); consumers that need
 /// cross-subgroup order use `group_id`, `forwarding` and `object_id`.
 pub struct TrackReader {
     object_receiver: mpsc::Receiver<anyhow::Result<TrackEvent>>,
@@ -401,16 +401,16 @@ mod tests {
 
     use crate::{
         TrackEvent, TrackObject, TrackReader,
-        modules::moqt::data_plane::object::subgroup::{SubgroupId, SubgroupObject},
         modules::moqt::version::Version,
+        modules::moqt::version::draft18::objects::{SubgroupId, SubgroupObject},
         modules::test_support::{
             DRAFTS, datagram_object, open_raw_subgroup, open_subgroup, published_track,
             published_track_over, send_payload, send_raw_payload, send_subgroup_object,
             subscribed_track_reader, within,
         },
         object::{
-            DataStreamResetCode, ExtensionHeaders, ForwardingPreference, Location,
-            MalformedTrackError, Object, ObjectStatus,
+            DataStreamResetCode, ExtensionHeaders, ForwardingPreference, Location, Object,
+            ObjectStatus,
         },
         subscribe::{FilterTarget, RangeFilter, RangeFilters},
     };
@@ -794,35 +794,5 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[tokio::test]
-    async fn a_draft14_datagram_on_a_subgroup_track_is_returned_as_a_malformed_track_error() {
-        // Arrange
-        let track = published_track("reader-malformed").await;
-        let publisher = track.client.publisher();
-        let mut group_0 = open_raw_subgroup(
-            &publisher.create_stream(&track.published),
-            0,
-            SubgroupId::None,
-        )
-        .await;
-        send_raw_payload(&mut group_0, b"g0-o0").await;
-        let mut reader = subscribed_track_reader(&track.server, &track.accepted).await;
-        collect_objects(&mut reader, 1).await;
-
-        // Act
-        publisher
-            .create_datagram(&track.published)
-            .send_object(&datagram_object())
-            .await
-            .unwrap();
-        let result = within(reader.next_object()).await;
-
-        // Assert
-        assert_eq!(
-            result.unwrap_err().downcast_ref::<MalformedTrackError>(),
-            Some(&MalformedTrackError::MixedForwardingPreference)
-        );
     }
 }

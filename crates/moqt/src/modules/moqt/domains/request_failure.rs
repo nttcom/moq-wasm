@@ -8,7 +8,7 @@ use crate::modules::{
 };
 
 /// The session stays open after `Rejected`, `Redirected` and `Timeout`
-/// (draft-14 §12.2).
+/// (draft-18 §13.6).
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum RequestFailure {
@@ -42,27 +42,20 @@ pub enum RequestFailure {
     Send(#[from] TransportSendError),
     #[error("protocol violation: {0}")]
     ProtocolViolation(&'static str),
-    /// The track carries a Mandatory Track Property the peer's draft cannot
-    /// carry (draft-14 has no Track Properties; draft-18 §2.5.1), so the
-    /// request was not sent.
-    #[error("the peer cannot understand the track's Mandatory Track Properties")]
-    TrackNotUnderstood,
     /// A PUBLISH for a track the peer's SUBSCRIBE_TRACKS covers was not
     /// sent: the peer's stream limit was reached, so PUBLISH_BLOCKED went on
     /// that SUBSCRIBE_TRACKS, or PUBLISH_BLOCKED had already gone out for the
     /// track on it. No PUBLISH for the track follows while that
-    /// SUBSCRIBE_TRACKS lives (draft-18 §6.1 MUST NOT). draft-14 never fails
-    /// so.
+    /// SUBSCRIBE_TRACKS lives (draft-18 §6.1 MUST NOT).
     #[error("no stream for the PUBLISH; PUBLISH_BLOCKED was sent")]
     PublishBlocked,
     /// `Publisher::begin_publish_subscribed_namespace` sent nothing (draft-18
-    /// §10.18); draft-14 never returns it.
+    /// §10.18).
     #[error("no namespace subscription of the peer covers the namespace")]
     NoNamespaceSubscription,
     /// The connection has a subscription to the track in this request's role
     /// that the other kind of request started (a PUBLISH for a SUBSCRIBE, a
-    /// SUBSCRIBE for a PUBLISH), which draft-18 §5.1 forbids (applied to
-    /// draft-14 as well), so the request was not sent. The session stays
+    /// SUBSCRIBE for a PUBLISH), which draft-18 §5.1 forbids, so the request was not sent. The session stays
     /// open.
     ///
     /// draft-23 allows both, and a subscriber declines the PUBLISH of a track

@@ -359,6 +359,7 @@ mod tests {
         let mut relay = TestRelay::spawn("watch-withdraw");
         let session = Arc::new(relay.connect().await);
         let (dropped_sender, mut dropped_receiver) = mpsc::unbounded_channel();
+        let (started_sender, mut started_receiver) = mpsc::unbounded_channel();
         let options = WatchOptions {
             empty_timeout: Some(Duration::from_millis(300)),
             ..WatchOptions::default()
@@ -367,6 +368,7 @@ mod tests {
         let watch = tokio::spawn(async move {
             watch_broadcasts(&watching, &["anon"], options, |_| {
                 let dropped = Dropped(dropped_sender.clone());
+                let _ = started_sender.send(());
                 async move {
                     let _dropped = dropped;
                     std::future::pending::<()>().await;
@@ -377,6 +379,10 @@ mod tests {
         });
         relay.next_request().await;
         relay.publish_namespace("anon/remote").await;
+        // A watch that reads late gets only the namespace's latest state.
+        tokio::time::timeout(TEST_TIMEOUT, started_receiver.recv())
+            .await
+            .expect("the handler never started");
 
         // Act
         relay.publish_namespace_done("anon/remote").await;

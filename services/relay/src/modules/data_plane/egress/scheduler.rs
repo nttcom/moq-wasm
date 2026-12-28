@@ -17,7 +17,7 @@ use crate::modules::{
 };
 
 /// Subscriptions only deliver objects newer than the subscribe-time Largest
-/// Object (§9.7), so an absolute start at or below it is raised past it.
+/// Object (§5.1.2), so an absolute start at or below it is raised past it.
 /// `None` when nothing can be delivered.
 pub(super) fn resolve_start_location(
     start: Option<moqt::object::Location>,
@@ -48,7 +48,7 @@ pub(crate) struct GroupSendTask {
 
 /// Where delivery starts, kept in step with the subscription's
 /// `DeliveryControl`. Only Locations at or after `start` pass the filter
-/// (draft-14 §9.7); `None` delivers nothing.
+/// (draft-18 §5.1.2); `None` delivers nothing.
 struct SchedulePosition {
     start: Option<moqt::object::Location>,
     restarts: (u64, u64),
@@ -287,7 +287,7 @@ impl EgressScheduler {
         ended && !control.resuming && *current.borrow() == *control
     }
 
-    /// The Start Location is a lower bound (§9.7), not a group that has to
+    /// The Start Location is a lower bound (§5.1.2), not a group that has to
     /// exist: group ids may start anywhere and skip values (§2.3.1), so the
     /// first cached group can lie above the start group.
     async fn schedule_cached_objects(
@@ -447,7 +447,7 @@ mod tests {
     }
 
     // Largest Object (0x2) filter must start delivery just after the Largest
-    // Object (§9.7: Start = {Largest.Group, Largest.Object + 1}), not include it.
+    // Object (§5.1.2: Start = {Largest.Group, Largest.Object + 1}), not include it.
     #[tokio::test]
     async fn largest_object_filter_starts_after_largest_for_stream() {
         // Arrange: object 0 of group 0 is the Largest Object at subscribe time
@@ -647,7 +647,7 @@ mod tests {
     }
 
     // Subscriptions only deliver newly published or received objects;
-    // objects from the past are retrieved with FETCH (§9.7). An
+    // objects from the past are retrieved with FETCH (§5.1.2). An
     // AbsoluteStart in the past is therefore raised to just after the
     // subscribe-time Largest Object instead of replaying the cache.
     #[tokio::test]
@@ -692,7 +692,7 @@ mod tests {
         );
     }
 
-    // The Start Location is a lower bound (§9.7): with no content yet the
+    // The Start Location is a lower bound (§5.1.2): with no content yet the
     // start is {0, 0}, and delivery must begin from whatever group arrives
     // first — group ids may start anywhere (§2.3.1), so waiting for group 0
     // exactly would stall forever.

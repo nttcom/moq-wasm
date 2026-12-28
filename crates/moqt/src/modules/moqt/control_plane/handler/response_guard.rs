@@ -1,19 +1,16 @@
 use std::sync::{Arc, Mutex};
 
-use crate::{
-    TrackProperties,
-    modules::{
-        executor,
-        moqt::{
-            control_plane::{
-                error_codes::{RequestErrorCode, RequestKind},
-                redirect::Redirect,
-            },
-            domains::connection::Connection,
-            version::{OutgoingResponse, RequestSummary},
+use crate::modules::{
+    executor,
+    moqt::{
+        control_plane::{
+            error_codes::{RequestErrorCode, RequestKind},
+            redirect::Redirect,
         },
-        transport::transport_send_stream::TransportSendError,
+        domains::connection::Connection,
+        version::{OutgoingResponse, RequestSummary},
     },
+    transport::transport_send_stream::TransportSendError,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,21 +82,6 @@ impl ResponseGuard {
         }
     }
 
-    pub(crate) async fn refuse_unless_understood(
-        &self,
-        properties: &TrackProperties,
-    ) -> anyhow::Result<()> {
-        if self.connection().control.version().understands(properties) {
-            return Ok(());
-        }
-        self.reject(
-            RequestErrorCode::UnsupportedExtension,
-            "mandatory track property not understood".to_string(),
-        )
-        .await?;
-        anyhow::bail!("the peer's draft cannot carry the track's properties")
-    }
-
     pub(crate) async fn accept(
         &self,
         response: OutgoingResponse,
@@ -120,7 +102,7 @@ impl ResponseGuard {
         }
     }
 
-    /// Answers REDIRECT, INTERNAL_ERROR on draft-14, at most once like
+    /// Answers REDIRECT, at most once like
     /// `reject`. A `redirect` the requester would close the session over
     /// (draft-18 §10.6.1) or that its draft cannot carry is answered with
     /// INTERNAL_ERROR instead, and the returned `Unencodable` says so.
@@ -209,7 +191,6 @@ async fn send_request_error(
     connection
         .control
         .respond(OutgoingResponse::Error {
-            kind: request.kind(),
             request_id: request.request_id(),
             code,
             reason_phrase: reason_phrase.clone(),

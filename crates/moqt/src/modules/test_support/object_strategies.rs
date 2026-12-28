@@ -9,12 +9,9 @@ use crate::modules::moqt::{
     data_plane::object::{
         canonical_object::{ForwardingPreference, Object, SubgroupStart},
         extension_headers::ExtensionHeaders,
-        fetch::{FetchObject, FetchObjectField},
         object_status::ObjectStatus,
-        subgroup::{SubgroupHeader, SubgroupId, SubgroupObject, SubgroupObjectField},
     },
 };
-use crate::modules::test_support::control_message_strategies::varint;
 
 pub(crate) fn vi64() -> impl Strategy<Value = u64> {
     let length = 1..=9u32;
@@ -54,10 +51,6 @@ fn pair<S: Strategy<Value = u64> + 'static>(
     })
 }
 
-pub(crate) fn draft14_extension_headers() -> impl Strategy<Value = ExtensionHeaders> {
-    vec(pair(varint(), varint), 0..4).prop_map(ExtensionHeaders::new)
-}
-
 /// Draft-18 delta-encodes property types, so the encoder takes them in
 /// ascending order (§1.4.3); a repeated type, which small types make
 /// likely, is a delta of 0.
@@ -66,87 +59,6 @@ fn draft18_properties() -> impl Strategy<Value = ExtensionHeaders> {
         pairs.sort_by_key(|pair| pair.key);
         ExtensionHeaders::new(pairs)
     })
-}
-
-pub(crate) fn draft14_subgroup() -> impl Strategy<Value = (SubgroupHeader, Vec<SubgroupObjectField>)>
-{
-    let subgroup_id = prop_oneof![
-        Just(SubgroupId::None),
-        Just(SubgroupId::FirstObjectIdDelta),
-        varint().prop_map(SubgroupId::Value),
-    ];
-    (
-        varint(),
-        varint(),
-        subgroup_id,
-        any::<u8>(),
-        any::<bool>(),
-        any::<bool>(),
-    )
-        .prop_flat_map(
-            |(track_alias, group_id, subgroup_id, priority, has_extensions, end_of_group)| {
-                let header = SubgroupHeader::new(
-                    track_alias,
-                    group_id,
-                    subgroup_id,
-                    priority,
-                    has_extensions,
-                    end_of_group,
-                );
-                let extension_headers = if has_extensions {
-                    draft14_extension_headers().boxed()
-                } else {
-                    Just(ExtensionHeaders::default()).boxed()
-                };
-                let object = prop_oneof![
-                    vec(any::<u8>(), 1..64)
-                        .prop_map(|payload| SubgroupObject::Payload(Bytes::from(payload))),
-                    varint().prop_map(SubgroupObject::Status),
-                ];
-                let field = (varint(), extension_headers, object).prop_map(
-                    |(object_id_delta, extension_headers, subgroup_object)| SubgroupObjectField {
-                        object_id_delta,
-                        extension_headers,
-                        subgroup_object,
-                    },
-                );
-                (Just(header), vec(field, 0..6))
-            },
-        )
-}
-
-pub(crate) fn draft14_fetch() -> impl Strategy<Value = Vec<FetchObjectField>> {
-    let fetch_object = prop_oneof![
-        vec(any::<u8>(), 1..64).prop_map(|payload| FetchObject::Payload(Bytes::from(payload))),
-        prop_oneof![
-            Just(ObjectStatus::Normal),
-            Just(ObjectStatus::DoesNotExist),
-            Just(ObjectStatus::EndOfGroup),
-            Just(ObjectStatus::EndOfTrack),
-        ]
-        .prop_map(FetchObject::Status),
-    ];
-    let field = (
-        varint(),
-        varint(),
-        varint(),
-        any::<u8>(),
-        draft14_extension_headers(),
-        fetch_object,
-    )
-        .prop_map(
-            |(group_id, subgroup_id, object_id, priority, extension_headers, fetch_object)| {
-                FetchObjectField::new(
-                    group_id,
-                    subgroup_id,
-                    object_id,
-                    priority,
-                    extension_headers,
-                    fetch_object,
-                )
-            },
-        );
-    vec(field, 0..6)
 }
 
 pub(crate) fn draft18_subgroup() -> impl Strategy<Value = (SubgroupStart, Vec<Object>)> {

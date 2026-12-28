@@ -254,7 +254,7 @@ async fn bob(
     // Drain every group's stream to completion. QUIC gives no cross-stream
     // ordering, so fetching on first sight of g2 can race streams that have
     // not even reached the relay; a fetch for an un-arrived group is unknown
-    // status and correctly goes upstream (spec §9.16), which this topology's
+    // status and correctly goes upstream (draft-18 §10.12), which this topology's
     // FETCH-less publisher cannot serve. The in-flight race itself is covered
     // by relay unit tests (resolve + delivery wait).
     let mut closed_groups = std::collections::HashSet::new();
@@ -731,8 +731,8 @@ async fn run_upstream_fetch_forwarding_data_not_found(
 /// or subscriber warmed it) and the publisher has already finished, so the
 /// upstream SUBSCRIBE triggered by the cold subscriber delivers no live
 /// objects. Its Relative Joining Fetch must be forwarded upstream to relay-A
-/// as a standalone FETCH with the pre-resolved absolute range (draft-14
-/// §9.16.2.1) and fill relay-B's cache; before that fix relay-B answered with
+/// as a standalone FETCH with the pre-resolved absolute range (draft-18
+/// §10.12.2.1) and fill relay-B's cache; before that fix relay-B answered with
 /// FETCH_ERROR InternalError.
 async fn run_cross_relay_cold_cache_joining_fetch(
     relay_a_url: &str,
@@ -808,7 +808,7 @@ async fn live_publisher_event_loop(
 /// the publisher is still publishing. The subscriber joins relay-B (cold) when
 /// the largest is g2; the publisher then publishes g3, advancing the upstream
 /// largest, before the Joining Fetch is issued. The fetch's absolute range must
-/// stay pinned at the subscribe-time largest (draft-14 §9.16.2.1): exactly
+/// stay pinned at the subscribe-time largest (draft-18 §10.12.2.1): exactly
 /// groups 0..=2, no g3 objects — g3 arrives via the live subscription instead,
 /// so fetch + live cover g0..=g3 with no gap at the seam.
 async fn run_cross_relay_live_joining_fetch(
@@ -909,13 +909,11 @@ async fn main() -> anyhow::Result<()> {
     .await
     .context("local fetch scenarios timed out")??;
 
-    for version in [Version::Draft18, Version::Draft14] {
-        within(
-            "datagram track FETCH",
-            datagram_track::run_datagram_track_fetch(version),
-        )
-        .await?;
-    }
+    within(
+        "datagram track FETCH",
+        datagram_track::run_datagram_track_fetch(Version::Draft18),
+    )
+    .await?;
 
     // Cross-relay scenarios run only when two relay URLs are provided.
     let relay_a_url = env::var("MOQT_E2E_RELAY_A_URL").ok();

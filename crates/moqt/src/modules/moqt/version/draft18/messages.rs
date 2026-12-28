@@ -202,8 +202,6 @@ const MAX_FILTER_RANGES_OPTION: u64 = 0x06;
 const MAX_REQUEST_UPDATES_OPTION: u64 = 0x08;
 const MAX_CONTROL_MESSAGE_SIZE_OPTION: u64 = 0x09;
 /// Not in draft-18: declares the TRACE_CONTEXT Message Parameter (§3.2).
-/// Same type as the draft-14 Setup Option, since Setup Options share one
-/// namespace across versions (§10.3).
 const TRACE_CONTEXT_OPTION: u64 = 0x1fff;
 
 #[derive(Debug, Clone, PartialEq)]

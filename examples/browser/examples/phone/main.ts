@@ -1,6 +1,5 @@
 import { MoqSession } from 'moq-wasm'
 import { PhoneCall, type PhoneCallState } from 'moq-wasm/media'
-import { offeredVersions } from '../../utils/moqtVersion'
 import { answerError } from '../../utils/json'
 import { element, getErrorMessage, setStatusText } from '../../utils/page'
 import { pageRoomId } from '../../utils/roomId'
@@ -97,7 +96,7 @@ async function join(): Promise<void> {
   setStatusText('status', t('接続しています', 'Connecting'))
   try {
     const { token, namespace } = valid('/token', parsePhoneToken(await appServer('/token', { room: ROOM })))
-    const session = await MoqSession.connect(urlInput.value.trim(), { token, versions: offeredVersions() })
+    const session = await MoqSession.connect(urlInput.value.trim(), { token })
     joined = { session, namespace }
     setStatusText('status', t('接続中', 'Connected'))
     callButton.disabled = false

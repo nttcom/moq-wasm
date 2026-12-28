@@ -37,7 +37,7 @@ pub struct PublishHandler {
     pub forward: bool,
     pub track_properties: TrackProperties,
     pub delivery_timeout: Option<u64>,
-    /// Sent in PUBLISH_OK (draft-18 §10.2.13); not sent on draft-14 or for a
+    /// Sent in PUBLISH_OK (draft-18 §10.2.13); not sent for a
     /// track without DYNAMIC_GROUPS.
     pub new_group_request: Option<u64>,
     /// The session-wide Request ID of the SUBSCRIBE_TRACKS this PUBLISH answers
@@ -198,11 +198,11 @@ mod tests {
 
     use crate::publish::{PublishDoneCode, PublishOption};
     use crate::subscribe::FilterType;
-    use crate::{RequestErrorCode, Subscription, TrackProperties, Version};
+    use crate::{RequestErrorCode, Subscription, TrackProperties};
     use crate::{
         SessionEvent,
         modules::{
-            moqt::{domains::connection::IncomingObjectNotification, version::Notification},
+            moqt::domains::connection::IncomingObjectNotification,
             test_support::{
                 DRAFTS, connected_sessions, next_event, notify_datagram,
                 register_and_take_data_receiver, spawn_connected_native_sessions, within,
@@ -331,55 +331,6 @@ mod tests {
                 "{version:?}"
             );
         }
-    }
-
-    #[tokio::test]
-    async fn a_publish_done_read_before_the_publish_ok_ends_the_subscription() {
-        // Arrange: draft-14 only, since on draft-18 PUBLISH_DONE ends the request stream and `ok` fails
-        let (client, server) =
-            connected_sessions("publish-handler-early-done", Version::Draft14).await;
-        let publisher = client.publisher();
-        let request = tokio::spawn(async move {
-            publisher
-                .publish(
-                    TrackNamespace::from(["ns"]),
-                    TrackName::from("track"),
-                    PublishOption::default(),
-                )
-                .await
-        });
-        let SessionEvent::Publish(handler) = next_event(&server).await else {
-            panic!("expected PUBLISH from the client");
-        };
-        client
-            .context()
-            .connection()
-            .control
-            .notify(Notification::PublishDone {
-                request_id: handler.request_id,
-                code: PublishDoneCode::TrackEnded,
-                stream_count: 0,
-                reason: String::new(),
-            })
-            .await
-            .unwrap();
-        let SessionEvent::PublishDone(_) = next_event(&server).await else {
-            panic!("expected PUBLISH_DONE");
-        };
-
-        // Act
-        let accepted = handler
-            .ok(128, FilterType::LargestObject, true)
-            .await
-            .unwrap();
-        let done = within(accepted.done()).await;
-
-        // Assert
-        assert_eq!(
-            done.map(|done| done.status_code()),
-            Some(PublishDoneCode::TrackEnded)
-        );
-        request.abort();
     }
 
     #[tokio::test]

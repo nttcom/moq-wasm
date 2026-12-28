@@ -6,7 +6,6 @@
 import type { MoqConnectOptions } from 'moq-wasm'
 
 import { answerError } from './json'
-import { offeredVersions } from './moqtVersion'
 import { LOCAL_HOSTS, resolveServiceUrl } from './serviceUrl'
 import { type TemporaryToken, parseTemporaryToken, tokenPayload } from './temporaryToken'
 import { t } from './i18n'
@@ -99,7 +98,7 @@ document.documentElement.dataset.accessMode = accessMode
 /// closing a session whose token expired, and before it expires during a session.
 export function connectOptions(): MoqConnectOptions {
   const token = access.kind === 'temporary' ? async () => (await access.refresh()).token : bearerToken()
-  return { token, versions: offeredVersions() }
+  return { token }
 }
 
 /// For an HTTP service that authorizes with the relay's token, such as the recorder.

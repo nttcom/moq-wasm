@@ -30,9 +30,9 @@ pub struct ReceivedObject {
     /// 0 for an object that arrived in a datagram.
     pub subgroup_id: u64,
     pub object_id: u64,
-    /// The Publisher Priority (draft-14 §7.1) the object arrived with.
+    /// The Publisher Priority (draft-18 §7.1) the object arrived with.
     pub publisher_priority: u8,
-    /// The Object Status (draft-14 §10.2.1.1) of an object without a payload;
+    /// The Object Status (draft-18 §11.2.1.1) of an object without a payload;
     /// `None` for one with a payload.
     pub status: Option<ObjectStatus>,
     pub payload: Bytes,
@@ -78,12 +78,12 @@ fn subgroup_id(forwarding: ForwardingPreference) -> u64 {
 pub enum SubscriptionEvent {
     Object(ReceivedObject),
     /// The publisher reset a subgroup stream of group `group_id` with `code`
-    /// (draft-14 §13.1.8, draft-18 §15.10.4); its remaining objects are lost.
+    /// (draft-18 §15.10.4); its remaining objects are lost.
     Reset {
         group_id: u64,
         code: DataStreamResetCode,
     },
-    /// The End of Group status object (draft-14 §10.2.1.1): no object of
+    /// The End of Group status object (draft-18 §11.2.1.1): no object of
     /// `group_id` comes after `object_id`.
     EndOfGroup {
         group_id: u64,
@@ -93,14 +93,14 @@ pub enum SubscriptionEvent {
     },
 }
 
-/// The PUBLISH_DONE (draft-14 §9.12) that ended a subscription.
+/// The PUBLISH_DONE (draft-18 §10.11) that ended a subscription.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PublishDone {
     pub code: PublishDoneCode,
     pub reason: String,
 }
 
-/// One SUBSCRIBE (draft-14 §9.7). It is read either by object (`next`) or by
+/// One SUBSCRIBE (draft-18 §10.7). It is read either by object (`next`) or by
 /// subgroup stream (`next_group`), whichever is called first. Dropping it
 /// before it ended sends UNSUBSCRIBE from a spawned task, or nothing outside
 /// a tokio runtime.
@@ -229,7 +229,7 @@ impl Subscription {
         }
     }
 
-    /// SUBSCRIBE_UPDATE with the Forward flag (draft-14 §9.10).
+    /// SUBSCRIBE_UPDATE with the Forward flag (draft-18 §10.9).
     pub async fn set_forward(&self, forward: bool) -> anyhow::Result<()> {
         self.session
             .subscriber()
@@ -237,7 +237,7 @@ impl Subscription {
             .await
     }
 
-    /// SUBSCRIBE_UPDATE with the Subscriber Priority (draft-14 §7.1), by
+    /// SUBSCRIBE_UPDATE with the Subscriber Priority (draft-18 §7.1), by
     /// which the relay orders what it has not sent yet.
     pub async fn set_priority(&self, priority: u8) -> anyhow::Result<()> {
         self.session
@@ -287,8 +287,8 @@ impl Subscription {
             .await
     }
 
-    /// SUBSCRIBE_UPDATE ending the subscription before `group_id` (draft-14
-    /// §9.10); the publisher sends PUBLISH_DONE once it has sent the groups
+    /// SUBSCRIBE_UPDATE ending the subscription before `group_id` (draft-18
+    /// §10.9); the publisher sends PUBLISH_DONE once it has sent the groups
     /// below it.
     pub async fn end_before_group(&self, group_id: u64) -> anyhow::Result<()> {
         self.session
@@ -297,7 +297,7 @@ impl Subscription {
             .await
     }
 
-    /// UNSUBSCRIBE (draft-14 §9.11); `done` resolves to `None`.
+    /// UNSUBSCRIBE (draft-18 §3.3.2); `done` resolves to `None`.
     pub async fn close(&self) -> anyhow::Result<()> {
         self.session
             .subscriber()
@@ -318,7 +318,7 @@ impl Drop for Subscription {
     }
 }
 
-/// One subgroup stream of a subscription (draft-14 §10.4).
+/// One subgroup stream of a subscription (draft-18 §11.4).
 pub struct Group {
     group_id: u64,
     subgroup_id: u64,
@@ -356,8 +356,7 @@ impl Group {
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum GroupReadError {
-    /// The publisher reset the stream with this code (draft-14 §13.1.8,
-    /// draft-18 §15.10.4).
+    /// The publisher reset the stream with this code (draft-18 §15.10.4).
     #[error("subgroup stream reset with {}", .0.name())]
     Reset(DataStreamResetCode),
     #[error(transparent)]

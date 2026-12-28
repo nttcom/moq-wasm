@@ -48,7 +48,7 @@ export async function watchBroadcasts(
   prefix: string[],
   options: WatchBroadcastsOptions
 ): Promise<BroadcastWatch> {
-  validateKeyRing(session, options.keys)
+  validateKeyRing(options.keys)
   const watch = await session.watchNamespaces(prefix)
   const broadcasts = new Map<string, RemoteBroadcast>()
   let closed = false

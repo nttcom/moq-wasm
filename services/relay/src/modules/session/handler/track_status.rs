@@ -12,7 +12,6 @@ pub(crate) trait TrackStatusHandler: 'static + Send + Sync {
     fn authorization_tokens(&self) -> &[AuthorizationToken];
     async fn ok(
         &self,
-        expires: u64,
         content_exists: ContentExists,
         track_properties: TrackProperties,
     ) -> Result<(), moqt::TransportSendError>;
@@ -43,11 +42,10 @@ impl TrackStatusHandler for moqt::subscribe::TrackStatusHandler {
 
     async fn ok(
         &self,
-        expires: u64,
         content_exists: ContentExists,
         track_properties: TrackProperties,
     ) -> Result<(), moqt::TransportSendError> {
-        self.ok(expires, content_exists, track_properties).await
+        self.ok(content_exists, track_properties).await
     }
 
     async fn error(

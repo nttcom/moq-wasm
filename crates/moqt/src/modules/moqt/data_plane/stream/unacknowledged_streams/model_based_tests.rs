@@ -158,7 +158,7 @@ impl Driver {
     async fn new() -> Self {
         let (to_router, connection_events) = session_events::channel();
         let (connection, control_receiver, server) = in_memory_connection(
-            Version::Draft14,
+            Version::Draft18,
             |source| source,
             Lineage::first(true),
             to_router,

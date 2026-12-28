@@ -14,7 +14,7 @@ use crate::opus_codec::OpusDecoder;
 
 const SOURCE_PCM_CAPACITY: usize = 256;
 /// The relay drops source audio it has not sent this long after receiving it
-/// (draft-14 §9.2.1.2), so the translation catches up instead of falling
+/// (draft-18 §10.2.4), so the translation catches up instead of falling
 /// behind. Longer than a player's 2 s because a dropped stretch loses words.
 const DELIVERY_TIMEOUT: Duration = Duration::from_secs(5);
 

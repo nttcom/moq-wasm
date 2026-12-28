@@ -1,10 +1,7 @@
 use std::{sync::Arc, time::Duration};
 
-use broadcast::{
-    ensure_draft18,
-    following::{
-        CatalogStream, DEFAULT_DELIVERY_TIMEOUT, EventTimelineFollower, TrackFollower, TrackStart,
-    },
+use broadcast::following::{
+    CatalogStream, DEFAULT_DELIVERY_TIMEOUT, EventTimelineFollower, TrackFollower, TrackStart,
 };
 use moqt::client::{self, GroupStartOptions, SubscribeOptions};
 
@@ -23,10 +20,10 @@ pub struct RemoteBroadcast {
 /// How `RemoteBroadcast::follow` subscribes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FollowOptions {
-    /// The Subscriber Priority (draft-14 §7.1);
+    /// The Subscriber Priority (draft-18 §7.1);
     /// `SubscribeOptions::default().priority` by default.
     pub priority: u8,
-    /// The DELIVERY TIMEOUT (draft-14 §9.2.1.2), 2 s by default: on a
+    /// The DELIVERY TIMEOUT (draft-18 §10.2.4), 2 s by default: on a
     /// congested link the relay drops an object that would arrive later.
     /// `None` has every object sent.
     pub delivery_timeout: Option<Duration>,
@@ -68,11 +65,10 @@ impl RemoteBroadcast {
         }
     }
 
-    /// Decrypts every object with `keys`; requires MoQT draft-18.
-    pub fn with_keys(mut self, keys: NamespaceKeys) -> Result<Self, E2eeError> {
-        ensure_draft18(self.client.version())?;
+    /// Decrypts every object with `keys`.
+    pub fn with_keys(mut self, keys: NamespaceKeys) -> Self {
         self.keys = Some(keys);
-        Ok(self)
+        self
     }
 
     pub fn namespace(&self) -> &[String] {
@@ -146,39 +142,3 @@ pub use broadcast::following::TrackFollower as FollowedTrack;
 /// The records of an event timeline track, read with `next`; dropping it
 /// unsubscribes.
 pub use broadcast::following::EventTimelineFollower as RemoteEventTimeline;
-
-#[cfg(test)]
-mod tests {
-    use moqt::Version;
-
-    use super::*;
-    use crate::{
-        e2ee::{CipherSuite, KeyId, NamespaceKeys, TrackBaseKey},
-        test_support::TestRelay,
-    };
-
-    fn base_key(byte: u8) -> TrackBaseKey {
-        TrackBaseKey::from_bytes(CipherSuite::Aes128GcmSha256_128, &[byte; 16]).unwrap()
-    }
-
-    #[tokio::test]
-    async fn with_keys_refuses_draft14_on_a_remote_broadcast() {
-        // Arrange: TestRelay speaks draft-14 only
-        let relay = TestRelay::spawn("e2ee-draft14-remote");
-        let session = relay.connect().await;
-        let remote = RemoteBroadcast::new(
-            session.client().clone(),
-            vec!["anon".to_string(), "room".to_string()],
-        );
-        let keys = NamespaceKeys::new(KeyId::new(1), base_key(1));
-
-        // Act
-        let result = remote.with_keys(keys);
-
-        // Assert
-        assert!(matches!(
-            result,
-            Err(E2eeError::UnsupportedMoqtVersion(Version::Draft14))
-        ));
-    }
-}

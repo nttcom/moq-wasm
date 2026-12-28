@@ -37,7 +37,7 @@ use crate::{
             },
             names::{TrackName, TrackNamespace},
             version::{
-                DraftPendingResponse, OutgoingRequest, PendingResponse, ReceivedResponse,
+                OutgoingRequest, PendingResponse, ReceivedResponse,
                 draft18::{ControlChannel, RequestStream, cancelled, messages},
             },
         },
@@ -246,7 +246,7 @@ impl Subscribing {
         .await;
         let connection = client.context().connection();
         stream.armed.store(true, Ordering::SeqCst);
-        let reservation = within(connection.reserve_request_id()).await.unwrap();
+        let reservation = within(connection.reserve_request_id()).await;
         let request_id = reservation.request_id();
         let request = OutgoingRequest::Subscribe(Subscribe {
             request_id,
@@ -466,11 +466,7 @@ impl Subscribing {
         );
         assert_eq!(self.caller, model.caller, "caller");
         assert_eq!(self.outcome, model.outcome, "outcome");
-        if let Hold::Pending(PendingResponse {
-            draft: DraftPendingResponse::Draft18(pending),
-            ..
-        }) = &self.hold
-        {
+        if let Hold::Pending(PendingResponse { draft: pending, .. }) = &self.hold {
             assert_eq!(
                 !pending.receiver.is_empty(),
                 model.response_waiting,

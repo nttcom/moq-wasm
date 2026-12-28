@@ -25,7 +25,7 @@ pub enum FilterType {
 }
 
 impl FilterType {
-    /// draft-14 §9.7: the Start Location of a subscription with this filter,
+    /// draft-18 §5.1.2: the Start Location of a subscription with this filter,
     /// given the Largest Location of its SUBSCRIBE_OK (`None` when no content
     /// has been delivered yet). Returns `None`, and the subscription delivers
     /// nothing, when no Location follows the one the filter starts after;

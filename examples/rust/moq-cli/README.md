@@ -18,7 +18,7 @@ moq-cli subscribe --relay moqt://localhost:4433 --track anon/live/video --insecu
 | `--insecure` | ● | ● | Skip TLS verification (self-signed relays) |
 | `--auth-token` | ● | ● | JWT (`MOQT_AUTH_TOKEN`) |
 | `--auth-token-file` | ● | ● | JWT file (`MOQT_AUTH_TOKEN_FILE`) |
-| `--versions` | ● | ● | MoQT drafts in preference order; default `draft-18,draft-14` (`MOQT_VERSIONS`) |
+| `--versions` | ● | ● | MoQT drafts in preference order; default `draft-18` (`MOQT_VERSIONS`) |
 | `--telemetry` | ● | ● | Observability server URL (`MOQT_TELEMETRY_URL`) |
 | `--no-telemetry` | ● | ● | Disable log export |
 

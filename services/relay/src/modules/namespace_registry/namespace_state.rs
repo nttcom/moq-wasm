@@ -42,7 +42,7 @@ enum Announced {
         subscription: Option<u64>,
     },
     /// The session refused or cancelled this announcement: only a publication
-    /// made after it is announced (draft-14 §6.2).
+    /// made after it is announced (draft-18 §6.2).
     Declined(AnnouncementId),
 }
 
@@ -168,22 +168,19 @@ impl NamespaceState {
         true
     }
 
-    /// Applies a PUBLISH_NAMESPACE_DONE of the session's request `request_id`,
-    /// or of all its publications of the namespace when `request_id` is `None`
-    /// (draft-14).
+    /// Applies a PUBLISH_NAMESPACE_DONE of the session's request `request_id`.
     pub(crate) fn withdraw_publication(
         &mut self,
         session_id: SessionId,
         peer: SessionPeer,
-        request_id: Option<u64>,
+        request_id: u64,
         track_namespace: &TrackNamespace,
     ) -> Withdrawal {
         let is_client = peer == SessionPeer::Client;
         if !is_client
-            && request_id.is_some_and(|request_id| {
-                self.relay_subscriptions
-                    .take_superseded(session_id, request_id)
-            })
+            && self
+                .relay_subscriptions
+                .take_superseded(session_id, request_id)
         {
             return Withdrawal::Ignored;
         }
@@ -204,16 +201,13 @@ impl NamespaceState {
     pub(crate) fn unpublish(
         &mut self,
         session_id: SessionId,
-        request_id: Option<u64>,
+        request_id: u64,
         track_namespace: &TrackNamespace,
     ) -> PeerRemoval {
         let Some(publishers) = self.publications.get_mut(track_namespace) else {
             return PeerRemoval::NotRegistered;
         };
-        let removed = match request_id {
-            Some(request_id) => publishers.remove(&(session_id, request_id)).is_some(),
-            None => remove_session_publications(publishers, session_id).is_some(),
-        };
+        let removed = publishers.remove(&(session_id, request_id)).is_some();
         let clients_remain = has_client(publishers);
         if publishers.is_empty() {
             self.publications.remove(track_namespace);
@@ -254,13 +248,6 @@ impl NamespaceState {
                     .collect()
             })
             .unwrap_or_default()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn any_session_announced(&self, track_namespace: &TrackNamespace) -> bool {
-        self.announced
-            .values()
-            .any(|announced| matches!(announced.get(track_namespace), Some(Announced::Sent { .. })))
     }
 
     pub(crate) fn has_client_publisher(&self, track_namespace: &TrackNamespace) -> bool {
@@ -312,7 +299,7 @@ impl NamespaceState {
     }
 
     /// The client sessions publishing `track_namespace` or a leading-field
-    /// prefix of it (Namespace Prefix Matching, draft-18 §9.5, draft-14 §8.4).
+    /// prefix of it (Namespace Prefix Matching, draft-18 §9.5).
     /// Publishing relays are found in the route registry instead.
     pub(crate) fn client_publishers_of(
         &self,
@@ -374,7 +361,7 @@ impl NamespaceState {
     }
 
     /// Registers a namespace subscription unless the session already holds
-    /// one overlapping it (draft-14 §9.28, draft-18 §10.18 / §10.19). Returns
+    /// one overlapping it (draft-18 §10.18 / §10.19). Returns
     /// whether it registered it.
     pub(crate) fn subscribe(
         &mut self,
@@ -496,15 +483,14 @@ impl NamespaceState {
             .is_some_and(has_client_subscription)
     }
 
-    /// Removes the subscription of `request_id`, or of whichever matches the
-    /// prefix and interest when `request_id` is `None` (draft-14). Returns
+    /// Removes the subscription of `request_id`. Returns
     /// `PeerRemoval::NotRegistered` when no matching subscription was held.
     pub(crate) fn unsubscribe(
         &mut self,
         session_id: SessionId,
         track_namespace_prefix: &TrackNamespace,
         interest: NamespaceInterest,
-        request_id: Option<u64>,
+        request_id: u64,
     ) -> PeerRemoval {
         let Some(subscriptions) = self.subscriptions.get_mut(track_namespace_prefix) else {
             return PeerRemoval::NotRegistered;
@@ -512,7 +498,7 @@ impl NamespaceState {
         let key = (session_id, interest);
         let matches = subscriptions
             .get(&key)
-            .is_some_and(|subscription| request_id.is_none_or(|id| subscription.request_id == id));
+            .is_some_and(|subscription| subscription.request_id == request_id);
         if !matches {
             return PeerRemoval::NotRegistered;
         }
@@ -739,7 +725,7 @@ impl NamespaceState {
     }
 
     /// Records that the session refused `announcement`, unless a newer
-    /// announcement of the namespace replaced it (draft-14 §6.2).
+    /// announcement of the namespace replaced it (draft-18 §6.2).
     pub(crate) fn decline_announcement(
         &mut self,
         session_id: SessionId,
@@ -759,7 +745,7 @@ impl NamespaceState {
     }
 
     /// Records that the session refused or cancelled the namespace: it is
-    /// owed no PUBLISH_NAMESPACE_DONE (draft-14 §6.2), and the publications
+    /// owed no PUBLISH_NAMESPACE_DONE (draft-18 §6.2), and the publications
     /// its announcement was decided for are not announced to it again. Unless
     /// the subscription that covered the namespace then still does, the record
     /// is forgotten, so a new subscription is told of it.
