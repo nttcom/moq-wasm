@@ -1273,6 +1273,7 @@ mod tests {
     const NO_EVENT_TIMEOUT: Duration = Duration::from_millis(500);
 
     use super::*;
+    use crate::modules::moqt::domains::session_events::SessionEventSender;
     use crate::modules::transport::transport_connection::{BoxedConnection, TransportClose};
 
     /// A transport whose `closed` is not ready on its first poll, as in a
@@ -1421,6 +1422,15 @@ mod tests {
                 .unwrap();
             self.accept.await.unwrap()
         }
+    }
+
+    async fn wait_for_unread(sender: &SessionEventSender, count: usize) {
+        within(async {
+            while sender.unread() < count {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
     }
 
     async fn serve_subscribe(
@@ -7266,12 +7276,7 @@ mod tests {
                 .await
                 .unwrap();
             let attempt_connection = client.context().migrating_connection().unwrap();
-            within(async {
-                while attempt_connection.event_sender.unread() < 3 {
-                    tokio::task::yield_now().await;
-                }
-            })
-            .await;
+            wait_for_unread(&attempt_connection.event_sender, 3).await;
 
             // Act: the new server's events must wait for the move and keep
             // their order; releasing the carried SUBSCRIBE commits it.
@@ -7327,12 +7332,7 @@ mod tests {
             .await
             .unwrap();
             let attempt_connection = client.context().migrating_connection().unwrap();
-            within(async {
-                while attempt_connection.event_sender.unread() < 1 {
-                    tokio::task::yield_now().await;
-                }
-            })
-            .await;
+            wait_for_unread(&attempt_connection.event_sender, 1).await;
 
             // Act: A withdraws while B's announcement is deferred, then the
             // carried SUBSCRIBE is answered and the move commits.
@@ -7343,12 +7343,7 @@ mod tests {
             )
             .await
             .unwrap();
-            within(async {
-                while client.context().event_sender.unread() < 1 {
-                    tokio::task::yield_now().await;
-                }
-            })
-            .await;
+            wait_for_unread(&client.context().event_sender, 1).await;
             let collect = namespace_state_changes(&client, &namespace, 2);
             let release = async {
                 let track_alias = carried_resubscribe
@@ -7530,12 +7525,7 @@ mod tests {
                     );
                 }
                 let attempt_connection = client.context().migrating_connection().unwrap();
-                within(async {
-                    while attempt_connection.event_sender.unread() < deferred_count {
-                        tokio::task::yield_now().await;
-                    }
-                })
-                .await;
+                wait_for_unread(&attempt_connection.event_sender, deferred_count).await;
 
                 // Act: the carried SUBSCRIBE response still commits the move,
                 // although the deferred events hold the whole unread budget
@@ -8096,12 +8086,7 @@ mod tests {
                 .await
                 .unwrap();
             within(subscriber_b.fetch_cancel(&fetch)).await.unwrap();
-            within(async {
-                while attempt_connection.event_sender.unread() < 2 {
-                    tokio::task::yield_now().await;
-                }
-            })
-            .await;
+            wait_for_unread(&attempt_connection.event_sender, 2).await;
             let events = within(async {
                 let mut events = Vec::new();
                 loop {
