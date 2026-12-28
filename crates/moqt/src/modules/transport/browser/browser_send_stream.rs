@@ -25,7 +25,7 @@ pub struct BrowserSendStream {
     stream: WebTransportSendStream,
     writer: WritableStreamDefaultWriter,
     /// `writer.closed` while `poll_stopped` waits on it; a STOP_SENDING
-    /// rejects it with its code.
+    /// rejects it, in Chromium possibly without its code.
     closed: Option<JsFuture>,
     closed_check: Option<JsFuture>,
     stats: Rc<BrowserStats>,
