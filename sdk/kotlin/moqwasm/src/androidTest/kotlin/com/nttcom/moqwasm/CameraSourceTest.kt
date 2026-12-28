@@ -59,6 +59,12 @@ class CameraSourceTest {
         awaitTrue(what) { source.videos.get() > before + 10 }
     }
 
+    /** Waits until the Activity stopped: brought back before that, the app never left. */
+    private suspend fun leaveForeground() {
+        activity.scenario.onActivity { it.moveTaskToBack(true) }
+        awaitTrue("the app is in the background") { !AppForeground.isForeground }
+    }
+
     /** As the camera service does to an app that stays in the background. */
     private suspend fun disableCamera() {
         shell("cmd media.camera set-uid-state $packageName idle")
@@ -69,7 +75,7 @@ class CameraSourceTest {
     fun aCameraClosedInTheBackgroundStartsAgainInTheForeground(): Unit = runBlocking {
         // Arrange
         startPublishing()
-        activity.scenario.onActivity { it.moveTaskToBack(true) }
+        leaveForeground()
         disableCamera()
 
         // Act
@@ -85,7 +91,7 @@ class CameraSourceTest {
     fun aStopRightAfterReturningToTheForegroundKeepsTheCameraStopped(): Unit = runBlocking {
         // Arrange: registered after the camera's listener, so it runs while the restart is pending.
         startPublishing()
-        activity.scenario.onActivity { it.moveTaskToBack(true) }
+        leaveForeground()
         disableCamera()
         shell("cmd media.camera reset-uid-state $packageName")
         val stopOnForeground: (Boolean) -> Unit = { foreground -> if (foreground) camera.stop() }
@@ -105,7 +111,7 @@ class CameraSourceTest {
     fun aRestartInTheForegroundWithoutAPublisherSaysWhy(): Unit = runBlocking {
         // Arrange
         startPublishing()
-        activity.scenario.onActivity { it.moveTaskToBack(true) }
+        leaveForeground()
         disableCamera()
         video.stop()
         shell("cmd media.camera reset-uid-state $packageName")
