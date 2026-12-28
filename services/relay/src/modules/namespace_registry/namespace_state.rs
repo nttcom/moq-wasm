@@ -729,6 +729,18 @@ impl NamespaceState {
         removed
     }
 
+    /// The announcement the session is owed a PUBLISH_NAMESPACE_DONE for.
+    pub(crate) fn current_announcement(
+        &self,
+        session_id: SessionId,
+        track_namespace: &TrackNamespace,
+    ) -> Option<AnnouncementId> {
+        match self.announced.get(&session_id)?.get(track_namespace)? {
+            Announced::Sent { announcement, .. } => Some(*announcement),
+            Announced::Declined(_) => None,
+        }
+    }
+
     /// Records that the session refused or cancelled the namespace: it is
     /// owed no PUBLISH_NAMESPACE_DONE (draft-14 §6.2), and the publications
     /// its announcement was decided for are not announced to it again. Unless

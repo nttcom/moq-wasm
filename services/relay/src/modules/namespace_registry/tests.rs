@@ -368,3 +368,55 @@ async fn a_namespace_published_anew_after_a_cancel_is_announced_again() {
         .count();
     assert_eq!(announced, 2);
 }
+
+#[tokio::test]
+async fn a_cancel_does_not_decline_an_announcement_sent_after_it_arrived() {
+    // Arrange: the namespace was announced and withdrawn, and its next
+    // announcement waits
+    let (registry, sessions, recorded, delay) = registry_with_delayed_sends();
+    delay.add_permits(1);
+    registry.deliver(&sessions, published_to_client()).await;
+    registry
+        .state()
+        .unpublish(PUBLISHER, Some(0), &ns(NAMESPACE));
+    registry
+        .deliver(&sessions, publisher_withdrew_from_client())
+        .await;
+    registry
+        .enqueue(&sessions, of_bob(published_to_client()))
+        .await;
+    let_tasks_run().await;
+    registry
+        .state()
+        .publish(PUBLISHER, SessionPeer::Client, 2, &ns(NAMESPACE));
+    registry.enqueue(&sessions, published_to_client()).await;
+
+    // Act: the cancel of the first announcement crossed its withdrawal
+    let cancel = tokio::spawn({
+        let (registry, sessions) = (registry.clone(), sessions.clone());
+        async move {
+            registry
+                .decline(&sessions, SUBSCRIBER, &ns(NAMESPACE), None)
+                .await
+        }
+    });
+    let_tasks_run().await;
+    delay.add_permits(tokio::sync::Semaphore::MAX_PERMITS - 1);
+    cancel.await.unwrap();
+    registry.flush_announcements().await;
+    registry
+        .state()
+        .unpublish(PUBLISHER, Some(2), &ns(NAMESPACE));
+    registry
+        .deliver(&sessions, publisher_withdrew_from_client())
+        .await;
+
+    // Assert: the second announcement still gets its DONE (draft-14 §6.2)
+    let sent = recorded
+        .namespace_announcements()
+        .into_iter()
+        .filter(|sent| sent.ends_with(NAMESPACE))
+        .collect::<Vec<_>>();
+    let (publish, done) = (format!("publish {NAMESPACE}"), format!("done {NAMESPACE}"));
+    assert_eq!(sent, [publish.clone(), done.clone(), publish, done]);
+}

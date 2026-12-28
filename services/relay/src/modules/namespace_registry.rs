@@ -240,7 +240,9 @@ impl NamespaceRegistry {
     /// draft-14 §6.2: a subscriber's refusal or PUBLISH_NAMESPACE_CANCEL
     /// declines the announcement, so no PUBLISH_NAMESPACE_DONE follows and the
     /// namespace is announced again when published anew. A refusal names in
-    /// `only` the announcement it answers; a cancellation passes `None`.
+    /// `only` the announcement it answers; a cancellation passes `None` and
+    /// declines what the session has been told of by now, not what is sent
+    /// before its turn.
     pub(crate) async fn decline(
         self: &Arc<Self>,
         sessions: &Arc<tokio::sync::Mutex<SessionRepository>>,
@@ -248,12 +250,20 @@ impl NamespaceRegistry {
         track_namespace: &TrackNamespace,
         only: Option<AnnouncementId>,
     ) {
+        let Some(only) = only.or_else(|| {
+            self.state()
+                .current_announcement(session_id, track_namespace)
+        }) else {
+            return;
+        };
         let registry = self.clone();
         let repository = sessions.clone();
         let track_namespace = track_namespace.clone();
         self.announcements
             .run_in_turn(session_id, async move {
-                let next = registry.state().decline(session_id, &track_namespace, only);
+                let next = registry
+                    .state()
+                    .decline(session_id, &track_namespace, Some(only));
                 let Some(next) = next else {
                     return;
                 };
