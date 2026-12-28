@@ -56,13 +56,14 @@ async fn verify(body: Incoming, secrets: &Secrets) -> JsonResponse {
     let Some(request) = read_json::<VerifyRequest, _>(body).await else {
         return error_response(StatusCode::BAD_REQUEST, "invalid_request");
     };
-    let apps = secrets.registry.current().await;
     let span = tracing::Span::current();
     match verify_token(
         &request.token,
-        &apps,
+        &secrets.registry,
         secrets.temporary_app_secret.as_deref(),
-    ) {
+    )
+    .await
+    {
         Ok(verified) => {
             span.record("app_id", verified.app_id.as_str());
             span.record("is_relay", verified.is_relay);

@@ -3,7 +3,6 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use app_registry::Apps;
 use auth_token::sign_token;
 use serde_json::{Value, json};
 use tracing::{
@@ -28,10 +27,6 @@ pub(crate) fn test_apps_json() -> String {
         { "appId": RELAY_ID, "secret": RELAY_SECRET, "isRelay": true },
     ])
     .to_string()
-}
-
-pub(crate) fn test_apps() -> Apps {
-    Apps::parse(&test_apps_json()).unwrap()
 }
 
 pub(crate) fn app_claims() -> Value {

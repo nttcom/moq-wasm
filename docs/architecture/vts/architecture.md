@@ -15,7 +15,7 @@ Verify Token Service (VTS): an HTTP service called once per session by the relay
 | Module | Key types | Responsibility |
 | --- | --- | --- |
 | `registry.rs` | `Registry` | Loads `app_registry::Apps` via `crates/app-registry` on every `current()` call, caching the last good snapshot as a read-failure fallback (with a `WARN` log). `Registry::load` fails hard on initial startup failure. |
-| `verify.rs` | `verify_token`, `VerifiedToken`, `RejectReason` | Decodes unverified `appId`, resolves the secret and relay flag via `app_registry::Apps::signing_secret` (mapping failures to `unknown_app`), calls `auth_token::verify_signature`, and maps `SignatureError` to `malformed_token` or `invalid_signature`. |
+| `verify.rs` | `verify_token`, `VerifiedToken`, `RejectReason` | Decodes unverified `appId`, resolves `temp-` IDs via `app_registry::temporary_signing_secret` without reading the registry, otherwise reads `Registry::current` and resolves via `app_registry::Apps::signing_secret` (mapping failures to `unknown_app`), calls `auth_token::verify_signature`, and maps `SignatureError` to `malformed_token` or `invalid_signature`. |
 | `server.rs` | `run`, `Secrets` | Serves HTTP/1 via `http_server::HttpServer`: `GET /healthz`, `POST /verify`; everything else returns `404`. |
 | `main.rs` | — | Reads `VTS_APPS_FILE` or `VTS_REGISTRY_BUCKET` (mutually exclusive) and `VTS_TEMPORARY_APP_SECRET`, loads `Registry`, and binds `0.0.0.0:<port>`. |
 
@@ -31,13 +31,18 @@ sequenceDiagram
     alt invalid body
         S-->>R: 400 {error: invalid_request}
     end
-    S->>S: Registry::current (live read, or cached fallback)
-    S->>V: verify_token(token, apps)
+    S->>V: verify_token(token, registry)
     V->>V: decode_unverified_payload → appId
-    V->>V: apps.signing_secret(appId, VTS_TEMPORARY_APP_SECRET)
-    alt temp-* without temporary secret or unknown app
-        V-->>V: unknown_app
-    else resolved
+    alt temp-* appId
+        V->>V: temporary_signing_secret(appId, VTS_TEMPORARY_APP_SECRET)
+        alt temporary secret unset
+            V-->>V: unknown_app
+        end
+    else registered appId
+        V->>V: Registry::current (live read, or cached fallback)
+        V->>V: apps.signing_secret(appId)
+    end
+    alt resolved
         V->>V: verify_signature(token, secret)
     end
     alt rejected
@@ -60,8 +65,8 @@ sequenceDiagram
 3. Signature check — `malformed_token` for non-object header, missing string `alg`, or invalid base64url signature; `invalid_signature` for non-`HS256` `alg` or MAC mismatch.
 
 **Registry & fallback**
-- **Fresh registry on valid requests**: Every valid `/verify` reads the registry so rotated secrets and deleted apps take effect immediately; invalid bodies fail before reading.
-- **Fallback semantics**: During a registry outage, `/verify` falls back to the last loaded snapshot (revocations wait until reads recover), while new instances refuse to start. Overlapping reads overwrite the fallback in completion order.
+- **Fresh registry for registered apps**: Every `/verify` of a registered app reads the registry so rotated secrets and deleted apps take effect immediately; malformed tokens and temporary apps resolve before any registry read.
+- **Fallback semantics**: During a registry outage, `/verify` of a registered app falls back to the last loaded snapshot (revocations wait until reads recover), while new instances refuse to start. Only registered-app requests refresh the snapshot, so on an instance that served only temporary apps it can be as old as the instance's start. Overlapping reads overwrite the fallback in completion order.
 
 ## Operational Notes
 

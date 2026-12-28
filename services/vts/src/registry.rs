@@ -34,7 +34,7 @@ impl Registry {
         }
     }
 
-    fn last_loaded(&self) -> MutexGuard<'_, Arc<Apps>> {
+    pub(crate) fn last_loaded(&self) -> MutexGuard<'_, Arc<Apps>> {
         self.last_loaded
             .lock()
             .expect("no holder of last_loaded panics while holding it")
