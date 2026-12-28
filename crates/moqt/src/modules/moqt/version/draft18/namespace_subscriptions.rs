@@ -60,14 +60,12 @@ impl ControlChannel {
         held
     }
 
-    pub(super) fn release_held_namespace(&self, namespace: &TrackNamespace) -> bool {
-        let mut released = false;
+    pub(super) fn release_held_namespace(&self, namespace: &TrackNamespace) {
         for stream in self.requests().incoming.values_mut() {
             if let Some(held_namespaces) = &mut stream.held_namespaces {
-                released |= held_namespaces.remove(namespace);
+                held_namespaces.remove(namespace);
             }
         }
-        released
     }
 
     pub(super) async fn accept_namespace_subscription(

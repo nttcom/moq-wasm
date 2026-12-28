@@ -193,12 +193,13 @@ impl Recordings {
     }
 
     pub(crate) async fn list(&self, namespace_prefix: &str) -> Result<Value> {
-        let mut recordings = Vec::new();
-        for key in self.store.room_recordings(namespace_prefix).await? {
-            if let Some(record) = self.store.read_state(&key).await? {
-                recordings.push(self.view(&key, record).await?);
-            }
-        }
+        let keys = self.store.room_recordings(namespace_prefix).await?;
+        let recordings: Vec<Value> = stream::iter(keys)
+            .map(|key| async move { self.get(&key).await })
+            .buffered(LISTED_AT_ONCE)
+            .try_filter_map(future::ok)
+            .try_collect()
+            .await?;
         Ok(json!({ "recordings": recordings }))
     }
 
@@ -327,14 +328,18 @@ fn minted_ms(id: &str) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
-    use object_store::{ObjectStoreExt, PutPayload};
+    use object_store::{
+        ObjectStoreExt, PutPayload,
+        memory::InMemory,
+        throttle::{ThrottleConfig, ThrottledStore},
+    };
 
     use super::*;
     use crate::{
         serve,
         test_support::{
-            TEMPORARY_APPS_URL, namespace_accepting_relay, recordings, room_record, serve_args,
-            stored_object, stored_room_at,
+            TEMPORARY_APPS_URL, namespace_accepting_relay, recordings, recordings_with_store,
+            room_record, serve_args, stored_object, stored_room_at,
         },
     };
 
@@ -531,6 +536,61 @@ mod tests {
                 .iter()
                 .all(|recording| recording["id"] != "1700000002000-000003")
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn lists_a_rooms_recordings_at_the_same_time_in_order_and_skips_one_without_a_state() {
+        // Arrange: a delayed store holding one recording in the room
+        let delay = Duration::from_millis(100);
+        let store = RecordingStore::from_object_store(Arc::new(ThrottledStore::new(
+            InMemory::new(),
+            ThrottleConfig {
+                wait_get_per_call: delay,
+                ..ThrottleConfig::default()
+            },
+        )));
+        let recordings = recordings_with_store(store);
+        let record = |id: &str| RoomRecord {
+            id: id.to_string(),
+            namespace_prefix: "anon/room".to_string(),
+            updated_at_ms: now_ms(),
+            ..room_record(RoomState::Finished)
+        };
+        let first = record("01");
+        recordings.store.write_state(&first).await.unwrap();
+        recordings.store.add_to_room(&first).await.unwrap();
+        let started = tokio::time::Instant::now();
+        let one = recordings.list("anon/room").await.unwrap();
+        let one_elapsed = started.elapsed();
+
+        // Act: list LISTED_AT_ONCE markers, one of them without a state
+        for index in 2..LISTED_AT_ONCE {
+            let record = record(&format!("{index:02}"));
+            recordings.store.write_state(&record).await.unwrap();
+            recordings.store.add_to_room(&record).await.unwrap();
+        }
+        let missing = record("99");
+        recordings.store.add_to_room(&missing).await.unwrap();
+        let started = tokio::time::Instant::now();
+        let listed = recordings.list("anon/room").await.unwrap();
+        let elapsed = started.elapsed();
+        let keys = recordings.store.room_recordings("anon/room").await.unwrap();
+
+        // Assert: all concurrent reads take about one recording's time, in the room's order
+        assert_eq!(one["recordings"].as_array().unwrap().len(), 1);
+        let ids: Vec<&str> = listed["recordings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|recording| recording["id"].as_str().unwrap())
+            .collect();
+        let expected: Vec<&str> = keys
+            .iter()
+            .map(RecordingKey::id)
+            .filter(|id| *id != "99")
+            .collect();
+        assert_eq!(ids, expected);
+        assert_eq!(elapsed, one_elapsed);
     }
 
     #[tokio::test]

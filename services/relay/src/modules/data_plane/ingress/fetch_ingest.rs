@@ -66,6 +66,20 @@ impl FillBudget {
         }
     }
 
+    pub(crate) fn is_spent(&self) -> bool {
+        Instant::now() >= self.deadline
+    }
+
+    /// Completes when the budget runs out on an upstream FETCH_OK still
+    /// awaited. It never does for FILL_TIMEOUT 0, whose upstream FETCH asks
+    /// only for the End Location, or for a draft-14 FETCH, which has no budget.
+    pub(crate) async fn upstream_wait_expired(&self, marks_unknown_ranges: bool) {
+        match self.delivery_wait(marks_unknown_ranges) {
+            FetchWait::Until(deadline) => tokio::time::sleep_until(deadline).await,
+            FetchWait::Never | FetchWait::Unlimited => std::future::pending().await,
+        }
+    }
+
     fn fill_deadline(&self) -> Instant {
         self.deadline
     }
