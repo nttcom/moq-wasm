@@ -21,6 +21,7 @@ import { type LogSession, receiveWorkerLog } from '../../core/log'
 
 const PRESENTATION_MARGIN_MS = 200
 const MICROS_PER_MILLI = 1_000
+const MAX_DECODED_FRAME_IDS = 1024
 
 export type DecodedFrameIds = { groupId: bigint; objectId: bigint }
 
@@ -85,6 +86,7 @@ export class LocLive {
   private readonly cachedFrameKeys = new Set<string>()
   private readonly arrivals: Record<MediaKind, ArrivalGaps> = { video: new ArrivalGaps(), audio: new ArrivalGaps() }
   private audioCodec: string | undefined
+  private videoHoldMs = 0
   private readonly receivedKbps: Record<MediaKind, number> = { video: 0, audio: 0 }
   private readonly addReceivedBytes: Record<MediaKind, (byteLength: number) => void> = {
     video: createBitrateLogger((kbps) => {
@@ -111,11 +113,13 @@ export class LocLive {
     this.playout = new LivePlayout(
       (frame) => this.show(frame),
       (origin) => {
-        this.videoWorker.postMessage({
-          type: 'timeline',
-          captureMicros: origin?.captureMicros,
-          dueAtUnixMs: origin && performance.timeOrigin + origin.atMs
-        } satisfies VideoDecoderInput)
+        if (this.videoHoldMs > 0) {
+          this.videoWorker.postMessage({
+            type: 'timeline',
+            captureMicros: origin?.captureMicros,
+            dueAtUnixMs: origin && performance.timeOrigin + origin.atMs
+          } satisfies VideoDecoderInput)
+        }
         this.audioWorker.postMessage({
           type: 'timeline',
           captureMicros: origin?.captureMicros,
@@ -137,6 +141,9 @@ export class LocLive {
         const frame = event.data.frame
         const { groupId, objectId } = event.data
         this.decodedFrameIds.set(frame.timestamp, { groupId, objectId })
+        if (this.decodedFrameIds.size > MAX_DECODED_FRAME_IDS) {
+          this.decodedFrameIds.delete(this.decodedFrameIds.keys().next().value!)
+        }
         if (this.cachedFrameKeys.delete(frameKey(groupId, objectId))) {
           this.playout.presentCachedVideo(frame)
         } else {
@@ -264,6 +271,7 @@ export class LocLive {
       this.playout.audioVideoSync === 'independent'
         ? 0
         : Math.max(0, this.playout.bufferPolicy().minimumMs - PRESENTATION_MARGIN_MS)
+    this.videoHoldMs = holdMs
     this.videoWorker.postMessage({
       type: 'config',
       holdMs,
