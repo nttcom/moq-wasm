@@ -1517,7 +1517,7 @@ mod tests {
             while seen.len() < 2 {
                 if pending.is_empty() {
                     pending = recorded_updates(&client).await;
-                    pending.sort_by_key(|(_, update)| update.end_group == 0);
+                    pending.sort_by_key(|(_, update)| update.end_group_plus_one == 0);
                 }
                 let (task, _) = pending.remove(0);
                 client.context().update_steps.release(task);
@@ -1532,14 +1532,15 @@ mod tests {
             // Assert: draft-14 §9.10 End Group MUST NOT increase, and the peer's last update is last_update
             let mut previous = None;
             for update in &seen {
-                let end_group = exclusive_end(update.filter().expect("the update states a range"));
+                let end_group_plus_one =
+                    end_group_plus_one_of(update.filter().expect("the update states a range"));
                 if let Some(previous) = previous {
                     assert!(
-                        !end_group_widens(previous, end_group),
-                        "End Group increased from {previous} to {end_group}: {seen:?} ({version:?})"
+                        !end_group_widens(previous, end_group_plus_one),
+                        "End Group increased from {previous} to {end_group_plus_one}: {seen:?} ({version:?})"
                     );
                 }
-                previous = Some(end_group);
+                previous = Some(end_group_plus_one);
             }
             let recorded = subscription
                 .last_update()
@@ -1588,7 +1589,7 @@ mod tests {
         .await
     }
 
-    fn exclusive_end(filter: FilterType) -> u64 {
+    fn end_group_plus_one_of(filter: FilterType) -> u64 {
         match filter {
             FilterType::AbsoluteRange { end_group, .. } => end_group + 1,
             FilterType::AbsoluteStart { .. } => 0,
@@ -1607,7 +1608,7 @@ mod tests {
     }
 
     fn filter_of(option: SubscribeUpdateOption) -> FilterType {
-        match option.end_group.checked_sub(1) {
+        match option.end_group_plus_one.checked_sub(1) {
             Some(end_group) => FilterType::AbsoluteRange {
                 location: option.start_location,
                 end_group,

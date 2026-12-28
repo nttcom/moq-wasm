@@ -2688,7 +2688,7 @@ mod tests {
                     request_id: subscription.request_id() + 2,
                     subscription_request_id: subscription.request_id(),
                     start_location: location(FIRST_GROUP_ID, 2),
-                    end_group: 0,
+                    end_group_plus_one: 0,
                     subscriber_priority: 128,
                     forward: true,
                     authorization_tokens: vec![],

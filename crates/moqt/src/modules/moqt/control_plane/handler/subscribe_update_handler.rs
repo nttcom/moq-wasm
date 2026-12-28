@@ -54,13 +54,13 @@ impl SubscribeUpdateHandler {
         connection: &Connection,
         subscribe_update: SubscribeUpdate,
     ) -> Self {
-        let filter = match subscribe_update.end_group {
+        let filter = match subscribe_update.end_group_plus_one {
             0 => FilterType::AbsoluteStart {
                 location: subscribe_update.start_location,
             },
-            end_group => FilterType::AbsoluteRange {
+            end_group_plus_one => FilterType::AbsoluteRange {
                 location: subscribe_update.start_location,
-                end_group: end_group - 1,
+                end_group: end_group_plus_one - 1,
             },
         };
         Self::with_filter(session_context, connection, subscribe_update, Some(filter))

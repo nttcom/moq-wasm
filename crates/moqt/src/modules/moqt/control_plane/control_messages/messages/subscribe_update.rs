@@ -14,8 +14,8 @@ pub struct SubscribeUpdate {
     pub request_id: u64,
     pub subscription_request_id: u64,
     pub start_location: Location,
-    /// The end Group ID plus 1; 0 means open-ended.
-    pub end_group: u64,
+    /// 0 means open-ended.
+    pub end_group_plus_one: u64,
     pub subscriber_priority: u8,
     pub forward: bool,
     pub authorization_tokens: Vec<AuthorizationToken>,
@@ -30,7 +30,7 @@ impl SubscribeUpdate {
         let request_id = buf.try_get_varint().context("request id")?;
         let subscription_request_id = buf.try_get_varint().context("subscription request id")?;
         let start_location = Location::decode(buf)?;
-        let end_group = buf.try_get_varint().context("end group")?;
+        let end_group_plus_one = buf.try_get_varint().context("end group")?;
         let subscriber_priority = buf.try_get_u8().context("subscriber priority")?;
         let forward_u8 = buf.try_get_u8().context("forward u8")?;
         let forward = util::u8_to_bool(forward_u8).context("forward")?;
@@ -44,7 +44,7 @@ impl SubscribeUpdate {
             request_id,
             subscription_request_id,
             start_location,
-            end_group,
+            end_group_plus_one,
             subscriber_priority,
             forward,
             authorization_tokens,
@@ -58,7 +58,7 @@ impl SubscribeUpdate {
         payload.put_varint(self.request_id)?;
         payload.put_varint(self.subscription_request_id)?;
         payload.unsplit(self.start_location.encode()?);
-        payload.put_varint(self.end_group)?;
+        payload.put_varint(self.end_group_plus_one)?;
         payload.put_u8(self.subscriber_priority);
         payload.put_u8(self.forward as u8);
         let parameters: Vec<KeyValuePair> = self
@@ -91,7 +91,7 @@ mod tests {
                     group_id: 10,
                     object_id: 5,
                 },
-                end_group: 20,
+                end_group_plus_one: 20,
                 subscriber_priority: 128,
                 forward: true,
                 authorization_tokens: vec![],
