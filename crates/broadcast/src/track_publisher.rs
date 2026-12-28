@@ -495,6 +495,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_video_of_a_dred_source_lists_its_audio_placeholder_as_dred() {
+        // Arrange
+        let mut relay = FakeRelay::spawn("dred-placeholder");
+        let mut publisher = TrackPublisher::new(
+            relay.broadcast(&["ns"]).await,
+            SourceTracks {
+                audio_dred: true,
+                ..SourceTracks::default()
+            },
+        );
+
+        // Act: the audio configuration has not arrived yet
+        publisher
+            .push(&MediaEvent::VideoConfig(vp8_config()))
+            .await
+            .unwrap();
+        let catalog = relay.newest_catalog().await;
+
+        // Assert
+        let audio = catalog.tracks.iter().find(|track| track.name == "audio");
+        assert!(audio.expect("a placeholder for the audio").dred);
+    }
+
+    #[tokio::test]
     async fn without_video_the_audio_records_each_group_it_starts() {
         // Arrange
         let mut publisher = publisher("without-video-the-audio-records-each-gro").await;

@@ -1315,8 +1315,13 @@ mod tests {
     #[async_trait]
     impl EventHandler for NextHandler {
         async fn handle(&self, event: SessionEvent) -> Option<SessionEvent> {
-            let SessionEvent::Subscribe(handler) = event else {
-                return Some(event);
+            let handler = match event {
+                SessionEvent::Subscribe(handler) => handler,
+                SessionEvent::Unsubscribe(_) => {
+                    let _ = self.passed_on.send("UNSUBSCRIBE".to_string());
+                    return Some(event);
+                }
+                _ => return Some(event),
             };
             let _ = self.passed_on.send(format!(
                 "{}/{}",
@@ -1867,6 +1872,50 @@ mod tests {
         .await
         .expect("the TRACK_STATUS must be answered")
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_unsubscribe_from_a_listed_track_with_nothing_sent_is_not_passed_on() {
+        // Arrange
+        let mut relay = FakeRelay::spawn("unsubscribe-listed-unsent");
+        let (_broadcast, mut passed_on) = broadcast_with_next_handler(&relay).await;
+        relay.received_catalogs().await;
+        let subscription = relay.subscribe("live/cam", "video_cmaf").await;
+
+        // Act
+        unsubscribe_and_wait(&mut relay, &subscription, "live/cam", "video_cmaf").await;
+
+        // Assert
+        assert!(passed_on.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn an_unsubscribe_from_a_track_the_broadcast_does_not_own_is_passed_on() {
+        // Arrange: the session serves `prompt`, which the broadcast never listed
+        let mut relay = FakeRelay::spawn("unsubscribe-unowned");
+        let broadcast = connected_broadcast(&relay).await;
+        let _writer = broadcast
+            .session()
+            .publish_track(
+                &["live", "cam"],
+                "prompt",
+                client::PublishTrackOptions::default(),
+            )
+            .await
+            .unwrap();
+        relay.received_catalogs().await;
+        let subscription = relay.subscribe("live/cam", "prompt").await;
+        // Added after the SUBSCRIBE, which it would refuse
+        let (passed_on_sender, mut passed_on) = mpsc::unbounded_channel();
+        broadcast.session().add_handler(Arc::new(NextHandler {
+            passed_on: passed_on_sender,
+        }));
+
+        // Act
+        unsubscribe_and_wait(&mut relay, &subscription, "live/cam", "prompt").await;
+
+        // Assert
+        assert_eq!(passed_on.try_recv().ok().as_deref(), Some("UNSUBSCRIBE"));
     }
 
     /// Two broadcasts on one session, each sending an open group of the CMAF
