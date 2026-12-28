@@ -218,6 +218,7 @@ impl ConnectTarget {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::modules::test_support::capture_telemetry;
 
     #[test]
     fn moqt_scheme_selects_quic_with_default_port() {
@@ -337,5 +338,26 @@ mod tests {
         assert_eq!(ipv4_address, "127.0.0.1:4433".parse().unwrap());
         assert_eq!(ipv6_address, "[::1]:4433".parse().unwrap());
         assert_eq!(ipv6.server_name(), "::1");
+    }
+
+    #[tokio::test]
+    async fn a_resolved_target_reports_no_dns_time() {
+        // Arrange
+        let (telemetry, _guard) = capture_telemetry();
+        let target = ConnectTarget::parse("moqt://127.0.0.1:4433")
+            .unwrap()
+            .resolved()
+            .await
+            .unwrap();
+        let mut timing = ConnectTiming::connect().attempt("QUIC");
+
+        // Act
+        let result = target.resolve_timed(&mut timing).await;
+        timing.finish(&result);
+
+        // Assert
+        let events = telemetry.events("transport attempt finished");
+        assert_eq!(events[0].field("outcome"), Some("ok"));
+        assert_eq!(events[0].field("dns_ms"), None);
     }
 }
