@@ -4,34 +4,60 @@
 use std::{sync::Arc, time::Duration};
 
 use super::resume_of_a_paused_track::{
-    Delivery, arrive, paused_publisher, received, release_held_steps,
+    Delivery, arrive, held_viewer, paused_publisher, received, release_held_steps,
 };
 use crate::modules::test_support::{
     directory_fixtures::track_key,
     in_memory_route_registry::InMemoryRouteRegistry,
     relay_harness::fixtures::{cached_object::insert_closed_group, location},
     running_session_workers::RunningSessionWorkers,
-    scripted_session::SubscribeAnswer,
+    scripted_session::{ScriptedPeer, SubscribeAnswer},
     settle,
 };
 
 const NAMESPACE_OF_THE_TRACK: &str = "ns";
+
+/// Replaces `first` with a publisher on session 3, while the steps held now
+/// (a SUBSCRIBE about to register) stay held while the next publisher
+/// publishes. They are still held on return.
+async fn replace_publisher_keeping_register_held(
+    relay: &RunningSessionWorkers,
+    first: &ScriptedPeer,
+) -> ScriptedPeer {
+    let register: Vec<_> = relay
+        .local_pub_sub_directory
+        .steps
+        .held()
+        .into_iter()
+        .map(|(task, _)| task)
+        .collect();
+    first.disconnect();
+    for _ in 0..20 {
+        settle().await;
+        for (task, _) in relay.local_pub_sub_directory.steps.held() {
+            if !register.contains(&task) {
+                relay.local_pub_sub_directory.steps.release(task);
+            }
+        }
+    }
+    let second = relay.connect(3).await;
+    second.publish(&track_key());
+    settle().await;
+    second
+}
 
 #[tokio::test(start_paused = true)]
 async fn a_publisher_that_takes_over_during_the_hold_is_delivered() {
     for arrives_before_leaving in [true, false] {
         // Arrange: a second publisher of the namespace takes over
         let relay = RunningSessionWorkers::start();
-        let first = paused_publisher(&relay).await;
+        let first = paused_publisher(&relay, 1).await;
         let second = relay.connect(3).await;
         second.publish_namespace(NAMESPACE_OF_THE_TRACK);
         settle().await;
         let cache = relay.cache_store.get_or_create(&track_key());
         drop(arrive(&cache, Delivery::Stream, location(0, 4)));
-        let viewer = relay.connect(2).await;
-        let mut objects = viewer.receive_objects();
-        viewer.subscribe(&track_key());
-        settle().await;
+        let (_viewer, mut objects) = held_viewer(&relay, 2).await;
         let _before =
             arrives_before_leaving.then(|| arrive(&cache, Delivery::Stream, location(1, 0)));
         settle().await;
@@ -60,7 +86,7 @@ async fn a_subscribe_retried_on_a_track_started_over_starts_with_it() {
     // Arrange: the publisher answers (5, 3) and leaves before the viewer is
     // registered; the next one starts over
     let relay = RunningSessionWorkers::start();
-    let first = paused_publisher(&relay).await;
+    let first = paused_publisher(&relay, 1).await;
     let viewer = relay.connect(2).await;
     let mut objects = viewer.receive_objects();
     relay.local_pub_sub_directory.steps.hold();
@@ -68,25 +94,7 @@ async fn a_subscribe_retried_on_a_track_started_over_starts_with_it() {
     settle().await;
     first.answer_updates(location(5, 3));
     settle().await;
-    let register: Vec<_> = relay
-        .local_pub_sub_directory
-        .steps
-        .held()
-        .into_iter()
-        .map(|(task, _)| task)
-        .collect();
-    first.disconnect();
-    for _ in 0..20 {
-        settle().await;
-        for (task, _) in relay.local_pub_sub_directory.steps.held() {
-            if !register.contains(&task) {
-                relay.local_pub_sub_directory.steps.release(task);
-            }
-        }
-    }
-    let second = relay.connect(3).await;
-    second.publish(&track_key());
-    settle().await;
+    let _second = replace_publisher_keeping_register_held(&relay, &first).await;
     release_held_steps(&relay).await;
 
     // Act
@@ -114,10 +122,7 @@ async fn a_track_started_over_while_the_viewer_waits_to_be_served_starts_with_it
             first.publish_on_demand_holding(&track_key(), location(5, 3));
         }
         settle().await;
-        let viewer = relay.connect(2).await;
-        let mut objects = viewer.receive_objects();
-        viewer.subscribe(&track_key());
-        settle().await;
+        let (viewer, mut objects) = held_viewer(&relay, 2).await;
         let held = registry.hold_next_route_call();
         viewer.publish_namespace("other");
         settle().await;
@@ -182,7 +187,7 @@ async fn what_arrives_while_the_viewers_worker_is_busy_is_delivered() {
                 viewer.subscribe(&track_key());
             }
             Wait::Takeover => {
-                let paused = paused_publisher(&relay).await;
+                let paused = paused_publisher(&relay, 1).await;
                 publisher.publish_namespace(NAMESPACE_OF_THE_TRACK);
                 settle().await;
                 viewer.subscribe(&track_key());
@@ -227,7 +232,7 @@ async fn what_was_cached_before_the_publisher_was_replaced_is_before_the_subscri
         // one that states no Largest Object
         let registry = Arc::new(InMemoryRouteRegistry::default());
         let relay = RunningSessionWorkers::start_with_route_registry(registry.clone());
-        let first = paused_publisher(&relay).await;
+        let first = paused_publisher(&relay, 1).await;
         let second = relay.connect(3).await;
         if !by_publish {
             second.publish_namespace(NAMESPACE_OF_THE_TRACK);
@@ -237,10 +242,7 @@ async fn what_was_cached_before_the_publisher_was_replaced_is_before_the_subscri
         for group_id in 0..3 {
             insert_closed_group(&cache, group_id, &[0, 1]);
         }
-        let viewer = relay.connect(2).await;
-        let mut objects = viewer.receive_objects();
-        viewer.subscribe(&track_key());
-        settle().await;
+        let (viewer, mut objects) = held_viewer(&relay, 2).await;
         let held = registry.hold_next_route_call();
         viewer.publish_namespace("other");
         settle().await;
@@ -318,11 +320,8 @@ async fn what_another_viewers_resume_learned_is_before_the_subscription() {
     let held = registry.hold_next_route_call();
     viewer.publish_namespace("other");
     settle().await;
-    let publisher = paused_publisher(&relay).await;
-    let other = relay.connect(4).await;
-    let _other_objects = other.receive_objects();
-    other.subscribe(&track_key());
-    settle().await;
+    let publisher = paused_publisher(&relay, 1).await;
+    let (_other, _other_objects) = held_viewer(&relay, 4).await;
     publisher.answer_updates(location(0, 9));
     settle().await;
     held.notify_one();
@@ -356,13 +355,10 @@ async fn a_subscribe_of_an_unknown_track_creates_no_cache() {
 async fn what_arrived_and_left_the_cache_during_the_wait_is_before_the_subscription() {
     // Arrange: (1, 0) arrives during the hold and is evicted before its end
     let relay = RunningSessionWorkers::start();
-    let publisher = paused_publisher(&relay).await;
+    let publisher = paused_publisher(&relay, 1).await;
     let cache = relay.cache_store.get_or_create(&track_key());
     insert_closed_group(&cache, 0, &[0]);
-    let viewer = relay.connect(2).await;
-    let mut objects = viewer.receive_objects();
-    viewer.subscribe(&track_key());
-    settle().await;
+    let (viewer, mut objects) = held_viewer(&relay, 2).await;
     insert_closed_group(&cache, 1, &[0]);
     tokio::time::sleep(Duration::from_millis(100)).await;
     insert_closed_group(&cache, 2, &[0]);
@@ -396,25 +392,7 @@ async fn what_was_cached_before_a_retried_subscribe_is_before_the_subscription()
     relay.local_pub_sub_directory.steps.hold();
     viewer.subscribe(&track_key());
     settle().await;
-    let register: Vec<_> = relay
-        .local_pub_sub_directory
-        .steps
-        .held()
-        .into_iter()
-        .map(|(task, _)| task)
-        .collect();
-    first.disconnect();
-    for _ in 0..20 {
-        settle().await;
-        for (task, _) in relay.local_pub_sub_directory.steps.held() {
-            if !register.contains(&task) {
-                relay.local_pub_sub_directory.steps.release(task);
-            }
-        }
-    }
-    let second = relay.connect(3).await;
-    second.publish(&track_key());
-    settle().await;
+    let _second = replace_publisher_keeping_register_held(&relay, &first).await;
     release_held_steps(&relay).await;
 
     // Act
@@ -442,11 +420,8 @@ async fn an_object_sent_again_after_the_publisher_left_is_delivered_once() {
         drop(arrive(&cache, delivery, location(2, 2)));
         first.disconnect();
         settle().await;
-        let second = paused_publisher(&relay).await;
-        let viewer = relay.connect(2).await;
-        let mut objects = viewer.receive_objects();
-        viewer.subscribe(&track_key());
-        settle().await;
+        let second = paused_publisher(&relay, 1).await;
+        let (viewer, mut objects) = held_viewer(&relay, 2).await;
 
         // Act
         let _again = arrive(&cache, delivery, location(2, 2));
