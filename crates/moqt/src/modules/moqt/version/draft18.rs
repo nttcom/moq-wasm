@@ -761,7 +761,16 @@ impl ControlChannel {
             }
             Notification::PublishNamespaceDone(done) => {
                 let _namespace_writes = self.namespace_writes.lock().await;
-                let held = self.release_held_namespace(&done.track_namespace);
+                // A namespace can be a PUBLISH_NAMESPACE request of its own and
+                // also held or sent as NAMESPACE: withdraw all of them.
+                self.release_held_namespace(&done.track_namespace);
+                let kind = RequestStreamKind::PublishNamespace(done.track_namespace.clone());
+                let streams = Self::take_all_by_kind(&mut self.requests().outgoing, &kind);
+                // Every withdrawal is tried; the first error is returned.
+                let mut sent = Ok(());
+                for stream in streams {
+                    sent = sent.and(cancel(Some(stream)).await);
+                }
                 let advertised = self.requests().advertised.remove(&done.track_namespace);
                 if let Some(subscription_request_id) = advertised {
                     let stream = self
@@ -777,25 +786,10 @@ impl ControlChannel {
                             &done.track_namespace.fields_from(prefix.fields().len()),
                         )
                         .map_err(encode_error)?;
-                        stream.sender.send(&message).await?;
+                        sent = sent.and(stream.sender.send(&message).await);
                     }
-                    return Ok(());
                 }
-                if held {
-                    return Ok(());
-                }
-                let kind = RequestStreamKind::PublishNamespace(done.track_namespace);
-                let streams = Self::take_all_by_kind(&mut self.requests().outgoing, &kind);
-                if streams.is_empty() {
-                    tracing::debug!(
-                        ?kind,
-                        "no request told the peer of the namespace; nothing withdrawn"
-                    );
-                }
-                for stream in streams {
-                    cancel(Some(stream)).await?;
-                }
-                Ok(())
+                sent
             }
             Notification::PublishNamespaceCancel { namespace, .. } => {
                 let kind = RequestStreamKind::PublishNamespace(namespace);
@@ -918,6 +912,7 @@ mod tests {
                     for_each_select_seed, in_memory_draft18_sessions_answering_at_withdrawal,
                 },
                 capture_telemetry, capture_warnings, data_receiver, datagram_object,
+                deferred_send::{DeferredSendKind, in_memory_draft18_sessions_deferring},
                 holding_close::in_memory_draft18_sessions_holding_accepted_close,
                 in_memory_draft18_sessions, location, mandatory_track_properties, next_datagram,
                 next_event, next_subgroup, notify_datagram, published_track_between,
@@ -2774,31 +2769,41 @@ mod tests {
         );
     }
 
+    /// `client` publishes `namespace` and `server` accepts the request.
+    async fn accepted_publish_namespace(
+        client: &crate::Session,
+        server: &crate::Session,
+        namespace: &TrackNamespace,
+    ) -> PublishNamespaceHandler {
+        let publisher = client.publisher();
+        let request = tokio::spawn({
+            let namespace = namespace.clone();
+            async move { publisher.publish_namespace(namespace).await }
+        });
+        let SessionEvent::PublishNamespace(handler) = next_event(server).await else {
+            panic!("expected PUBLISH_NAMESPACE");
+        };
+        handler.ok().await.unwrap();
+        request.await.unwrap().unwrap();
+        handler
+    }
+
     #[tokio::test]
     async fn publish_namespace_done_withdraws_every_request_of_its_namespace() {
         // Arrange: the namespace was published twice, on two requests
         let (client, server) =
             spawn_connected_draft18_sessions("draft18-namespace-done-every-request", "moqt").await;
+        let namespace = TrackNamespace::from(["live", "room"]);
         let mut announced = Vec::new();
         for _ in 0..2 {
-            let publisher = client.publisher();
-            let request = tokio::spawn(async move {
-                publisher
-                    .publish_namespace(TrackNamespace::from(["live", "room"]))
-                    .await
-            });
-            let SessionEvent::PublishNamespace(handler) = next_event(&server).await else {
-                panic!("expected PUBLISH_NAMESPACE");
-            };
-            handler.ok().await.unwrap();
-            request.await.unwrap().unwrap();
+            let handler = accepted_publish_namespace(&client, &server, &namespace).await;
             announced.push(handler.request_id());
         }
 
         // Act
         client
             .publisher()
-            .publish_namespace_done(TrackNamespace::from(["live", "room"]))
+            .publish_namespace_done(namespace)
             .await
             .unwrap();
         let mut withdrawn = Vec::new();
@@ -2812,6 +2817,96 @@ mod tests {
         // Assert
         withdrawn.sort();
         assert_eq!(withdrawn, announced);
+    }
+
+    #[tokio::test]
+    async fn publish_namespace_done_withdraws_a_namespace_held_for_an_unanswered_subscription() {
+        // Arrange: the namespace is held because it is published a second time under an unanswered subscription
+        let (client, server) =
+            spawn_connected_draft18_sessions("draft18-namespace-done-held", "moqt").await;
+        let namespace = TrackNamespace::from(["live", "room"]);
+        let announced = accepted_publish_namespace(&client, &server, &namespace).await;
+        let _unanswered = raw_namespace_subscription_requested(&server, &client, false).await;
+        client
+            .publisher()
+            .publish_namespace(namespace.clone())
+            .await
+            .unwrap();
+
+        // Act
+        client
+            .publisher()
+            .publish_namespace_done(namespace)
+            .await
+            .unwrap();
+        let event = within(next_event(&server)).await;
+
+        // Assert
+        let SessionEvent::PublishNamespaceDone(done) = event else {
+            panic!("expected PUBLISH_NAMESPACE_DONE, got {event:?}");
+        };
+        assert_eq!(done.request_id, Some(announced.request_id()));
+    }
+
+    #[tokio::test]
+    async fn publish_namespace_done_withdraws_both_a_request_and_a_namespace_message() {
+        // Arrange: the namespace is sent as NAMESPACE because it is published a second time
+        let (client, server) =
+            spawn_connected_draft18_sessions("draft18-namespace-done-advertised", "moqt").await;
+        let namespace = TrackNamespace::from(["live", "room"]);
+        let requested = accepted_publish_namespace(&client, &server, &namespace).await;
+        let advertised = namespaces_heard(&server, &client, std::slice::from_ref(&namespace)).await;
+
+        // Act
+        client
+            .publisher()
+            .publish_namespace_done(namespace)
+            .await
+            .unwrap();
+        let mut withdrawn = Vec::new();
+        for _ in 0..2 {
+            let event = within(next_event(&server)).await;
+            let SessionEvent::PublishNamespaceDone(done) = event else {
+                panic!("expected PUBLISH_NAMESPACE_DONE, got {event:?}");
+            };
+            withdrawn.push(done.request_id.unwrap());
+        }
+
+        // Assert
+        withdrawn.sort_unstable();
+        assert_eq!(
+            withdrawn,
+            [requested.request_id(), advertised[0].request_id()]
+        );
+    }
+
+    #[tokio::test]
+    async fn publish_namespace_done_sends_namespace_done_after_a_request_reset_fails() {
+        // Arrange: a PUBLISH_NAMESPACE request also sent as NAMESPACE, and resets that fail
+        let (client, server, gate) =
+            in_memory_draft18_sessions_deferring(DeferredSendKind::FailedReset).await;
+        let namespace = TrackNamespace::from(["live", "room"]);
+        accepted_publish_namespace(&client, &server, &namespace).await;
+        let advertised = namespaces_heard(&server, &client, std::slice::from_ref(&namespace)).await;
+        gate.open();
+
+        // Act
+        let done = client.publisher().publish_namespace_done(namespace).await;
+
+        // Assert: the request's own stream may also end at the peer, in either order
+        assert!(done.is_err());
+        within(async {
+            loop {
+                let event = next_event(&server).await;
+                let SessionEvent::PublishNamespaceDone(done) = event else {
+                    panic!("expected PUBLISH_NAMESPACE_DONE, got {event:?}");
+                };
+                if done.request_id == Some(advertised[0].request_id()) {
+                    break;
+                }
+            }
+        })
+        .await;
     }
 
     #[tokio::test]
