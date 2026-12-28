@@ -126,6 +126,14 @@ impl From<String> for AuthorizationTokenSource {
 /// `Endpoint::create_client` fails on `BROWSER` for every variant but `NativeRoots`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum CertificateVerification {
+    /// Trusts the operating system's certificate store: `rustls-native-certs`
+    /// on other native targets, the OS verifier through
+    /// `rustls-platform-verifier` on iOS and Android.
+    ///
+    /// On Android the application must call one of
+    /// `rustls_platform_verifier::android::init_with_env`, `init_with_refs` or
+    /// `init_with_runtime` once before the first connection; certificate
+    /// verification panics until then. iOS and other targets need no setup.
     #[default]
     NativeRoots,
     /// Trusts only the certificates of this PEM file.
