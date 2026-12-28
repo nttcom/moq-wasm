@@ -658,7 +658,7 @@ test('with late samples dropped, a sample whose time has passed is discarded and
   const lastCaptureMicros = (environment.nowMs - AUDIO_DELAY_MS) * MICROS_PER_MILLI
   const nextCaptureMicros = lastCaptureMicros + AUDIO_CHUNK_MS * MICROS_PER_MILLI
   const dueBeforeMs = playout.dueAt(nextCaptureMicros)
-  environment.advanceTo(environment.nowMs + 2_000)
+  environment.advanceTo(environment.nowMs + 500)
   const shownBefore = shown.length
   const { droppedLateAudio, droppedLateVideo } = playout
 
@@ -673,6 +673,34 @@ test('with late samples dropped, a sample whose time has passed is discarded and
   expect(shown.length).toBe(shownBefore)
   expect(playout.dueAt(nextCaptureMicros)).toBe(dueBeforeMs)
 })
+
+for (const sound of [true, false]) {
+  test(`with late samples dropped, a picture that stays late is shown once a second ${sound ? 'with' : 'without'} sound`, () => {
+    // Arrange: a fixed delay, then every frame comes a second later than before
+    const shownAtMs: number[] = []
+    const playout = new LivePlayout((frame) => {
+      shownAtMs.push(environment.nowMs)
+      frame.close()
+    })
+    playout.setLateSamples('drop')
+    playout.setCatchUp('off')
+    const stream = sound ? streamLive : streamLiveVideo
+    stream(playout, 2_000, LIVE_VIDEO_DELAY_MS)
+    const fromMs = environment.nowMs
+    const dueBeforeMs = playout.dueAt(0)
+
+    // Act
+    stream(playout, 10_000, LIVE_VIDEO_DELAY_MS + 1_000)
+
+    // Assert
+    const lateShownAtMs = shownAtMs.filter((atMs) => atMs > fromMs + 500)
+    const gapsMs = lateShownAtMs.slice(1).map((atMs, index) => atMs - lateShownAtMs[index])
+    expect(gapsMs.length).toBeGreaterThan(5)
+    expect(Math.min(...gapsMs)).toBeGreaterThan(1_000)
+    expect(Math.max(...gapsMs)).toBeLessThanOrEqual(1_000 + 2 * VIDEO_FRAME_MS)
+    expect(playout.dueAt(0)).toBeCloseTo(dueBeforeMs!)
+  })
+}
 
 test('live audio plays through the given context, which pausing and closing leave running and open', () => {
   // Arrange
