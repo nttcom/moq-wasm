@@ -26,6 +26,7 @@ The docs of a package live in `docs/architecture/<package>/`, where `<package>` 
 | `sdk/rust` | `moq-wasm` | [Rust SDK](moq-wasm/sdk.md) |
 | `sdk/python` | `python` (PyPI package `moq-wasm`, module `moq_wasm`) | [Python SDK](python/sdk.md), [Python bindings](python/architecture.md) |
 | `sdk/gstreamer` | `gst-plugin-moqt` (element `moqtsink`) | [Architecture](gst-plugin-moqt/architecture.md) |
+| `sdk/mobile`, `sdk/swift`, `sdk/kotlin` | `mobile` | [iOS and Android SDKs](mobile/sdk.md) |
 
 The Rust and Python SDKs share the core API of `moqt::client`: [Python and Rust SDK design](moqt/sdk.md) (Japanese).
 
@@ -101,25 +102,27 @@ The `Used by` column lists the packages whose use the ADR records. `cargo tree -
 | `http-body-util` | [http-body-util.md](decisions/http-body-util.md) | `console`, `observability`, `recorder`, `http-server` |
 | `hyper`, `hyper-util` | [hyper.md](decisions/hyper.md) | `vts`, `observability`, `recorder`, `console`, `temporary-apps`, `http-server`, `bot-dispatcher` |
 | `itf` | [itf.md](decisions/itf.md) | `quint-replay` |
+| `jni` | [jni.md](decisions/jni.md) | `mobile` (Android only) |
 | `nnnoiseless` | [nnnoiseless.md](decisions/nnnoiseless.md) | `noise-suppressor` |
 | `object_store` | [object_store.md](decisions/object_store.md) | `recorder`, `bot-dispatcher`, `app-registry` |
 | `opentelemetry` and its OTLP crates | [opentelemetry.md](decisions/opentelemetry.md) | `telemetry-otlp` |
 | `pretty_assertions` | [pretty_assertions.md](decisions/pretty_assertions.md) | `quint-replay` |
-| `proptest` | [proptest.md](decisions/proptest.md) | `moqt`, `mediapack`, `playout`, `broadcast`, `relay`, `recorder`, `ingest-gateway`, `transcode`, `google-cloud`, `msf` |
+| `proptest` | [proptest.md](decisions/proptest.md) | `moqt`, `mediapack`, `playout`, `broadcast`, `relay`, `recorder`, `ingest-gateway`, `transcode`, `google-cloud`, `msf`, `mobile` |
 | `pyo3`, `pyo3-build-config`, `maturin` | [pyo3.md](decisions/pyo3.md) | `python` |
 | `pyo3-async-runtimes` | [pyo3-async-runtimes.md](decisions/pyo3-async-runtimes.md) | `python` |
 | `reqwest` | [reqwest.md](decisions/reqwest.md) | `auth-token`, `observability`, `recorder`, `google-cloud`, `console`, `moq-wasm`, `bot-dispatcher`, `temporary-apps` |
 | `rsipstack` | [rsipstack.md](decisions/rsipstack.md) | `sip-gateway` |
-| `rustls-platform-verifier` | [rustls-platform-verifier.md](decisions/rustls-platform-verifier.md) | `moqt` |
+| `rustls-platform-verifier` | [rustls-platform-verifier.md](decisions/rustls-platform-verifier.md) | `moqt`, `mobile` (Android only) |
 | `rustrtc` | [rustrtc.md](decisions/rustrtc.md) | `sip-gateway` |
 | `serde` | [serde.md](decisions/serde.md) | `mediapack`, `telemetry` |
-| `serde_json` | [serde_json.md](decisions/serde_json.md) | `msf`, `python`, `telemetry` |
+| `serde_json` | [serde_json.md](decisions/serde_json.md) | `msf`, `python`, `telemetry`, `mobile` |
 | `socket2` | [socket2.md](decisions/socket2.md) | `ingest-gateway` |
 | `thiserror` | [thiserror.md](decisions/thiserror.md) | `auth-token` |
 | `tokio-rustls` | [tokio-rustls.md](decisions/tokio-rustls.md) | `moqt` |
 | `tokio-tungstenite` | [tokio-tungstenite.md](decisions/tokio-tungstenite.md) | `live-translate`, `moqt` |
 | `tracing` | [tracing.md](decisions/tracing.md) | `mediapack` |
-| `tracing-subscriber` | [tracing-subscriber.md](decisions/tracing-subscriber.md) | `moqt`, `wasm`, `python` |
+| `tracing-subscriber` | [tracing-subscriber.md](decisions/tracing-subscriber.md) | `moqt`, `wasm`, `python`, `mobile` |
+| `uniffi` | [uniffi.md](decisions/uniffi.md) | `mobile` |
 | `url` | [url.md](decisions/url.md) | `http-server` |
 | `wasm-bindgen`, `wasm-bindgen-futures`, `js-sys` | [wasm-bindgen.md](decisions/wasm-bindgen.md) | `moqt` |
 | `web-sys` | [web-sys.md](decisions/web-sys.md) | `moqt` |
@@ -135,6 +138,14 @@ The `Used by` column lists the packages whose use the ADR records. `cargo tree -
 | `oxlint`, `oxlint-tsgolint` | [oxlint.md](decisions/oxlint.md) | `wasm` |
 | `tla` (tla-ts) | [tla-ts.md](decisions/tla-ts.md) | `wasm` (models, run by hand) |
 | `typedoc` | [typedoc.md](decisions/typedoc.md) | `wasm` |
+
+### Android and Kotlin libraries
+
+| Library | ADR | Used by |
+| --- | --- | --- |
+| JNA | [jna.md](decisions/jna.md) | `moqwasm` (Android SDK) |
+| `kotlinx-coroutines` | [kotlinx-coroutines.md](decisions/kotlinx-coroutines.md) | `moqwasm` (Android SDK) |
+| CameraX | [camerax.md](decisions/camerax.md) | `moqwasm` (Android SDK) |
 
 ### C libraries and their toolchain
 

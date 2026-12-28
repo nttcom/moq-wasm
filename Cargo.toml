@@ -11,7 +11,7 @@ members = [
     'examples/rust/moq-robot-sim',
     'tests/*',
 ]
-exclude = ['services/model-servers', 'tests/browser-e2e']
+exclude = ['services/model-servers', 'tests/browser-e2e', 'sdk/swift', 'sdk/kotlin']
 # Every member except the crates that need GStreamer and the crates under tests/.
 default-members = [
     'services/bot-dispatcher',
@@ -38,6 +38,7 @@ default-members = [
     'crates/telemetry-otlp',
     'crates/telemetry-report',
     'sdk/js',
+    'sdk/mobile',
     'sdk/python',
     'sdk/rust',
     'examples/rust/moq-broadcast',
@@ -87,3 +88,12 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+# The phone libraries ship in the app, so keep them stripped and small.
+# `panic` inherits release (unwind): UniFFI turns a panic into an error only
+# when unwinding works.
+[profile.mobile]
+inherits = "release"
+strip = "symbols"
+lto = true
+codegen-units = 1
