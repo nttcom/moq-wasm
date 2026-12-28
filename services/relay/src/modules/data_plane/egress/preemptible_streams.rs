@@ -67,6 +67,15 @@ impl PreemptibleStream {
             std::future::pending().await
         }
     }
+
+    /// A preemption already sent stays in effect.
+    pub(super) fn set_priority(&mut self, transport_priority: i32) {
+        let mut streams = self.streams.lock();
+        if let Some(preempt_sender) = streams.remove(&self.rank) {
+            self.rank.0 = transport_priority;
+            streams.insert(self.rank, preempt_sender);
+        }
+    }
 }
 
 impl Drop for PreemptibleStream {
@@ -119,10 +128,24 @@ mod tests {
         assert!(!fired(&mut same));
     }
 
+    #[test]
+    fn a_stream_already_preempted_stays_preempted_when_its_priority_changes() {
+        // Arrange
+        let streams = Arc::new(PreemptibleStreams::default());
+        let mut stream = streams.register(-200);
+        streams.preempt_below(-64);
+        // Act
+        stream.set_priority(0);
+        // Assert
+        assert!(fired(&mut stream));
+        assert!(!streams.preempt_below(i32::MAX));
+    }
+
     #[derive(Debug, Clone)]
     enum Step {
         Register(i32),
         Drop(usize),
+        SetPriority(usize, i32),
         PreemptBelow(i32),
     }
 
@@ -134,6 +157,8 @@ mod tests {
         prop_oneof![
             priority().prop_map(Step::Register),
             any::<usize>().prop_map(Step::Drop),
+            (any::<usize>(), priority())
+                .prop_map(|(index, priority)| Step::SetPriority(index, priority)),
             priority().prop_map(Step::PreemptBelow),
         ]
     }
@@ -154,7 +179,15 @@ mod tests {
                         let (key, _) = handles.remove(index % handles.len());
                         model.remove(&key);
                     }
-                    Step::Drop(_) => {}
+                    Step::SetPriority(index, priority) if !handles.is_empty() => {
+                        let index = index % handles.len();
+                        let (key, handle) = &mut handles[index];
+                        model.remove(key);
+                        key.0 = priority;
+                        model.insert(*key);
+                        handle.set_priority(priority);
+                    }
+                    Step::Drop(_) | Step::SetPriority(..) => {}
                     Step::PreemptBelow(priority) => {
                         let expected = model.first().copied().filter(|key| key.0 < priority);
                         prop_assert_eq!(streams.preempt_below(priority), expected.is_some());
