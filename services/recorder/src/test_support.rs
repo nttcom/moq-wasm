@@ -2,7 +2,7 @@ use std::{
     collections::{HashMap, VecDeque},
     sync::{
         Arc, LazyLock, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -29,7 +29,12 @@ use tokio::{
     sync::{mpsc, oneshot, watch},
 };
 
-use object_store::{ObjectStoreExt, PutPayload};
+use futures_util::stream::BoxStream;
+use object_store::{
+    CopyOptions, GetOptions, GetResult, ListResult, MultipartUpload, ObjectMeta, ObjectStore,
+    ObjectStoreExt, PutMultipartOptions, PutOptions, PutPayload, PutResult, Result as StoreResult,
+    memory::InMemory, path::Path,
+};
 
 use crate::{
     ServeArgs,
@@ -308,6 +313,105 @@ pub(crate) fn camera_options() -> BroadcastOptions {
         segment_length: None,
         upload: None,
         refused_catalog: RefusedCatalog::Fail,
+    }
+}
+
+/// Fails `PUT`s under `fail` while `failures` remains, and logs `GET`s.
+#[derive(Debug)]
+pub(crate) struct FailingStore {
+    inner: InMemory,
+    fail: Path,
+    failures: AtomicUsize,
+    puts: AtomicUsize,
+    gets: Mutex<Vec<Path>>,
+}
+
+impl FailingStore {
+    pub(crate) fn new(fail: Path, failures: usize) -> Self {
+        Self {
+            inner: InMemory::new(),
+            fail,
+            failures: AtomicUsize::new(failures),
+            puts: AtomicUsize::new(0),
+            gets: Mutex::new(Vec::new()),
+        }
+    }
+
+    pub(crate) fn puts(&self) -> usize {
+        self.puts.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn reset_gets(&self) {
+        self.gets.lock().unwrap().clear();
+    }
+
+    pub(crate) fn gets_of(&self, key: &Path) -> usize {
+        self.gets
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|path| *path == key)
+            .count()
+    }
+}
+
+impl std::fmt::Display for FailingStore {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "FailingStore({})", self.inner)
+    }
+}
+
+#[async_trait::async_trait]
+impl ObjectStore for FailingStore {
+    async fn put_opts(
+        &self,
+        location: &Path,
+        payload: PutPayload,
+        opts: PutOptions,
+    ) -> StoreResult<PutResult> {
+        self.puts.fetch_add(1, Ordering::Relaxed);
+        if location.as_ref().starts_with(self.fail.as_ref())
+            && self.failures.load(Ordering::Relaxed) > 0
+        {
+            self.failures.fetch_sub(1, Ordering::Relaxed);
+            return Err(object_store::Error::Generic {
+                store: "test",
+                source: "completion failed".into(),
+            });
+        }
+        self.inner.put_opts(location, payload, opts).await
+    }
+
+    async fn put_multipart_opts(
+        &self,
+        location: &Path,
+        opts: PutMultipartOptions,
+    ) -> StoreResult<Box<dyn MultipartUpload>> {
+        self.inner.put_multipart_opts(location, opts).await
+    }
+
+    async fn get_opts(&self, location: &Path, options: GetOptions) -> StoreResult<GetResult> {
+        self.gets.lock().unwrap().push(location.clone());
+        self.inner.get_opts(location, options).await
+    }
+
+    fn delete_stream(
+        &self,
+        locations: BoxStream<'static, StoreResult<Path>>,
+    ) -> BoxStream<'static, StoreResult<Path>> {
+        self.inner.delete_stream(locations)
+    }
+
+    fn list(&self, prefix: Option<&Path>) -> BoxStream<'static, StoreResult<ObjectMeta>> {
+        self.inner.list(prefix)
+    }
+
+    async fn list_with_delimiter(&self, prefix: Option<&Path>) -> StoreResult<ListResult> {
+        self.inner.list_with_delimiter(prefix).await
+    }
+
+    async fn copy_opts(&self, from: &Path, to: &Path, options: CopyOptions) -> StoreResult<()> {
+        self.inner.copy_opts(from, to, options).await
     }
 }
 
