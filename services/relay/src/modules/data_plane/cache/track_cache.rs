@@ -2635,7 +2635,7 @@ mod fetch_tests {
     }
 
     #[test]
-    fn resolve_fetch_range_returns_no_objects_for_a_known_empty_group() {
+    fn resolve_fetch_range_sends_a_group_closed_without_objects_upstream() {
         // Arrange: group 1 opened and closed without objects between two live groups
         let cache = TrackCache::new();
         let _g0 = open_group(&cache, 0, &[0]);
@@ -2644,7 +2644,7 @@ mod fetch_tests {
         // Act / Assert
         assert_eq!(
             cache.resolve_fetch_range(location(1, 0), location(1, 0), FetchContext::default()),
-            FetchRangeResolution::NoObjects
+            FetchRangeResolution::NotCovered
         );
     }
 

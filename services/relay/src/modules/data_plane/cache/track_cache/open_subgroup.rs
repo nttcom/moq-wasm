@@ -376,7 +376,12 @@ impl TrackCache {
                 ledger.aborted_subgroups.insert(key);
             }
             let group_complete = stream_group_closed && !ledger.is_group_aborted(group_id);
-            if group_complete && let Some(frontier) = knowledge_frontier.object_id() {
+            // A group closed without a live object says nothing about its objects:
+            // the subscription's filter may have left them out.
+            if group_complete
+                && let Some(frontier) = knowledge_frontier.object_id()
+                && frontier > 0
+            {
                 ledger
                     .known_ranges
                     .insert(location(group_id, frontier), location(group_id, 0));

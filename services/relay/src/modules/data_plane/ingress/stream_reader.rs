@@ -152,11 +152,10 @@ pub(crate) async fn read_stream(
                 if let (Some(header), Some(ingest)) = (&header, &ingest)
                     && header.start.ends_group
                     && let Some(last_object_id) = header.prev_object_id
+                    && let Some(end_of_group_id) = last_object_id.checked_add(1)
                 {
-                    let end_of_group = stamp.apply(CachedObject::end_of_group(
-                        &header.start,
-                        last_object_id + 1,
-                    ));
+                    let end_of_group =
+                        stamp.apply(CachedObject::end_of_group(&header.start, end_of_group_id));
                     if ingest.insert(end_of_group).is_err() {
                         report_malformed_track(&span, &publisher_mailbox_sender, &track_key);
                         return;
@@ -662,7 +661,10 @@ mod tests {
             harness.cache().resolve_fetch_range(
                 location(0, 0),
                 location(0, 1),
-                FetchContext::default()
+                FetchContext {
+                    known_largest: Some(location(0, 0)),
+                    ..Default::default()
+                }
             ),
             FetchRangeResolution::NotCovered
         );
