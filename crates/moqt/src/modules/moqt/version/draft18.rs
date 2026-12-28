@@ -6085,8 +6085,10 @@ mod tests {
             .into_iter()
             .flat_map(|request| neighbours.iter().map(move |n| (request, n.clone())))
             .chain([SubscribeNamespace, SubscribeTracks].map(|r| (r, empty_prefix.clone())));
+        // Kept open, or the end of one request is the next event
+        let mut requested = Vec::new();
         for (request, namespace) in accepted {
-            let _streams = send_naming_request(&client, request, namespace.clone()).await;
+            let streams = send_naming_request(&client, request, namespace.clone()).await;
             let event = next_event(&server).await;
             assert!(
                 matches!(
@@ -6103,7 +6105,80 @@ mod tests {
                 ),
                 "{request:?} {namespace:?}: {event:?}"
             );
+            requested.push((streams, event));
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_joining_fetch_of_a_subscribe_refused_for_its_namespace_is_delivered_without_waiting()
+    {
+        // Arrange
+        let (client, server) = in_memory_draft18_sessions().await;
+        let earlier_id = client
+            .context()
+            .connection()
+            .control
+            .take_request_id()
+            .await;
+        let (_sender, mut receiver) = send_naming_request(
+            &client,
+            NamingRequest::Subscribe,
+            TrackNamespace::from([".session"]),
+        )
+        .await;
+        within(receiver.receive()).await.unwrap();
+
+        // Act
+        let _fetch_sender = raw_joining_fetch(&client, earlier_id + 2).await;
+
+        // Assert
+        let delivered = tokio::time::timeout(Duration::from_secs(1), next_event(&server)).await;
+        assert!(
+            matches!(delivered, Ok(SessionEvent::Fetch(_))),
+            "{delivered:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_prefix_moved_to_a_session_level_namespace_is_refused_unseen() {
+        // Arrange
+        let (client, server) = in_memory_draft18_sessions().await;
+        let (sender, mut receiver) = raw_namespace_subscription(&client, &server, true).await;
+        let request_id = client
+            .context()
+            .connection()
+            .control
+            .take_request_id()
+            .await;
+
+        // Act
+        sender
+            .send(&request_update(
+                request_id,
+                &[parameters::Parameter::TrackNamespacePrefix(
+                    TrackNamespace::from([".session"]),
+                )],
+            ))
+            .await
+            .unwrap();
+        let answer = within(receiver.receive()).await.unwrap();
+        let end = within(receiver.receive()).await.unwrap();
+        let event = next_event(&server).await;
+
+        // Assert: §3.2.2 the application only learns of the end (§10.9.1)
+        assert!(
+            matches!(
+                &answer,
+                Some(messages::Message::RequestError(error))
+                    if error.code == RequestErrorCode::TrackDoesNotExist
+            ),
+            "{answer:?}"
+        );
+        assert!(end.is_none(), "{end:?}");
+        assert!(
+            matches!(event, SessionEvent::UnsubscribeNamespace(_)),
+            "{event:?}"
+        );
     }
 
     async fn raw_namespace_subscription_requested(

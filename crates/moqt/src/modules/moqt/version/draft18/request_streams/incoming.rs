@@ -225,6 +225,21 @@ impl IncomingRequestTask {
                                 namespace_prefix_answer(answer_receiver, prefix),
                             )));
                         }
+                        FollowUp::RefuseNamespaceUpdate(prefix) => {
+                            update_answers.push(Box::pin(after_answer(
+                                answer_written.clone(),
+                                async {
+                                    DueUpdate::NamespacePrefix {
+                                        prefix,
+                                        decision: Err((
+                                            RequestErrorCode::TrackDoesNotExist,
+                                            NOT_FOR_APPLICATIONS.to_string(),
+                                        )),
+                                        moved_sender: None,
+                                    }
+                                },
+                            )));
+                        }
                         FollowUp::Done => return,
                         FollowUp::Finish => {
                             finish_incoming(&context, request_id).await;
@@ -275,16 +290,13 @@ impl IncomingRequestTask {
         if !accept_request_id(scope, request_id) {
             return None;
         }
-        // §3.2.1, §3.2.2: a `.` first field is reserved and `.session` is
-        // MOQT's own; neither is supported.
-        if request_namespace(&message)
-            .and_then(|namespace| namespace.fields().first())
-            .is_some_and(|field| matches!(field.as_ref(), b"." | b".session"))
-        {
+        if request_namespace(&message).is_some_and(is_not_for_applications) {
+            // A Joining FETCH may name the refused SUBSCRIBE.
+            channel.mark_delivered(request_id);
             Self::reject(
                 sender,
                 RequestErrorCode::TrackDoesNotExist,
-                "reserved or session-level namespace",
+                NOT_FOR_APPLICATIONS,
             )
             .await;
             return None;
@@ -477,6 +489,9 @@ impl IncomingRequestTask {
                 let Some(new_prefix) = new_prefix else {
                     return FollowUp::AcceptUpdate;
                 };
+                if is_not_for_applications(&new_prefix) {
+                    return FollowUp::RefuseNamespaceUpdate(new_prefix);
+                }
                 let interest = match kind {
                     RequestStreamKind::SubscribeNamespace(_) => NamespaceInterest::Namespaces,
                     _ => NamespaceInterest::Tracks,
@@ -642,8 +657,20 @@ enum FollowUp {
     AcceptUpdate,
     AnswerUpdate(UpdateAnswerReceiver),
     AnswerNamespaceUpdate(NamespaceUpdateAnswerReceiver, TrackNamespace),
+    RefuseNamespaceUpdate(TrackNamespace),
     Done,
     Finish,
+}
+
+const NOT_FOR_APPLICATIONS: &str = "reserved or session-level namespace";
+
+/// §3.2.1, §3.2.2: a `.` first field is reserved and `.session` is MOQT's own;
+/// neither is supported.
+fn is_not_for_applications(namespace: &TrackNamespace) -> bool {
+    namespace
+        .fields()
+        .first()
+        .is_some_and(|field| matches!(field.as_ref(), b"." | b".session"))
 }
 
 /// The Track Namespace a request names; a Joining FETCH names none.
