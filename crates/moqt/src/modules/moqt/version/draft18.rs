@@ -928,7 +928,8 @@ mod tests {
     };
 
     use crate::{
-        Redirect, RequestErrorCode, RequestFailure, SessionEvent, TrackProperties, TrackWriter,
+        Redirect, RequestErrorCode, RequestFailure, Session, SessionEvent, TrackProperties,
+        TrackWriter,
         fetch::{
             Fetch, FetchDataReceiver, FetchDataSender, FetchHandler, FetchOption, FetchParams,
             UnknownRange,
@@ -965,7 +966,7 @@ mod tests {
                 connection_wrapper::{ConnectionWrapper, SendStreamWrapper},
                 data_receiver, datagram_object,
                 deferred_send::{DeferredSendKind, in_memory_draft18_sessions_deferring},
-                holding_close::in_memory_draft18_sessions_holding_accepted_close,
+                holding_close::{CloseGate, in_memory_draft18_sessions_holding_accepted_close},
                 in_memory_draft18_sessions, in_memory_draft18_sessions_wrapping, location,
                 mandatory_track_properties, next_datagram, next_event, next_subgroup,
                 notify_datagram, published_track_between, read_fetch_objects, sent_update,
@@ -3517,6 +3518,19 @@ mod tests {
         assert!(result.is_ok(), "{result:?}");
     }
 
+    /// What `client` has queued when it ends its half of a request stream.
+    fn event_queued_at_close(
+        gate: &CloseGate,
+        client: &Arc<Session>,
+    ) -> tokio::sync::oneshot::Receiver<Option<anyhow::Result<SessionEvent>>> {
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let client = client.clone();
+        gate.on_close(move || {
+            let _ = sender.send(client.receive_event().now_or_never());
+        });
+        receiver
+    }
+
     #[tokio::test]
     async fn a_namespace_unsubscribe_event_is_queued_before_the_peer_sees_the_stream_end() {
         // Arrange
@@ -3534,14 +3548,7 @@ mod tests {
         };
         handler.ok().await.unwrap();
         subscribing.await.unwrap().unwrap();
-        let (queued_sender, queued) = std::sync::mpsc::channel();
-        gate.on_close({
-            let client = client.clone();
-            move || {
-                let event = client.receive_event().now_or_never();
-                queued_sender.send(event).unwrap();
-            }
-        });
+        let queued = event_queued_at_close(&gate, &client);
 
         // Act: returns once the client ended the stream
         server
@@ -3551,7 +3558,32 @@ mod tests {
             .unwrap();
 
         // Assert
-        let event = queued.try_recv().unwrap();
+        let event = within(queued).await.unwrap();
+        assert!(
+            matches!(event, Some(Ok(SessionEvent::UnsubscribeNamespace(_)))),
+            "{event:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_prefix_update_queues_the_unsubscribe_event_before_the_stream_ends() {
+        // Arrange
+        let (client, server, gate) = in_memory_draft18_sessions_holding_accepted_close().await;
+        gate.open();
+        let client = Arc::new(client);
+        let (sender, _receiver, subscription) =
+            raw_namespace_subscription_requested(&server, &client, false).await;
+        subscription.ok().await.unwrap();
+        let handler = requested_namespace_update(&server, &client, &sender, &["other"]).await;
+        let queued = event_queued_at_close(&gate, &client);
+
+        // Act
+        handler
+            .error(RequestErrorCode::NamespacePrefixOverlap, String::new())
+            .await;
+
+        // Assert
+        let event = within(queued).await.unwrap();
         assert!(
             matches!(event, Some(Ok(SessionEvent::UnsubscribeNamespace(_)))),
             "{event:?}"

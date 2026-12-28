@@ -162,8 +162,9 @@ impl IncomingRequestTask {
                         }
                         continue;
                     };
-                    Self::reject(&sender, code, &reason).await;
-                    Self::peer_ended(&context, request_id, kind).await;
+                    if Self::withdraw(&context, request_id, kind).is_some() {
+                        Self::reject(&sender, code, &reason).await;
+                    }
                     return;
                 }
                 Next::UpdateAnswer(DueUpdate::Silent) => continue,
@@ -562,26 +563,33 @@ impl IncomingRequestTask {
         }
     }
 
-    /// Emits the end of the request before it ends our half of the stream:
-    /// the peer may send a new request in place of the old one once it sees
-    /// that half end, and its event must come second.
     async fn peer_ended(scope: &Scope, request_id: RequestId, kind: RequestStreamKind) {
         if kind == RequestStreamKind::Fetch {
             fetch_cancelled(scope, request_id).await;
             return;
         }
-        let Some(stream) = scope
+        if let Some(stream) = Self::withdraw(scope, request_id, kind) {
+            end_stream(&stream).await;
+        }
+    }
+
+    /// Emits the end of the request and returns the stream, whose half the
+    /// caller ends afterwards: the peer may send a new request in place of the
+    /// old one once it sees that half end, and its event must come second.
+    fn withdraw(
+        scope: &Scope,
+        request_id: RequestId,
+        kind: RequestStreamKind,
+    ) -> Option<RequestStream> {
+        let stream = scope
             .channel()
-            .take_incoming(request_id, RequestEnd::PeerWithdrawal)
-        else {
-            return;
-        };
+            .take_incoming(request_id, RequestEnd::PeerWithdrawal)?;
         let event = match kind {
             RequestStreamKind::Subscribe => SessionEvent::Unsubscribe(UnsubscribeHandler::new(
                 scope.session.clone(),
                 request_id,
             )),
-            RequestStreamKind::Fetch => unreachable!("a FETCH returned above"),
+            RequestStreamKind::Fetch => unreachable!("`peer_ended` handles a FETCH"),
             RequestStreamKind::PublishNamespace(namespace) => {
                 SessionEvent::PublishNamespaceDone(PublishNamespaceDoneHandler::new(
                     PublishNamespaceDone::new(namespace),
@@ -609,10 +617,10 @@ impl IncomingRequestTask {
                 0,
                 "publish request stream ended".to_string(),
             )),
-            RequestStreamKind::TrackStatus => return end_stream(&stream).await,
+            RequestStreamKind::TrackStatus => return Some(stream),
         };
         emit(scope, event);
-        end_stream(&stream).await;
+        Some(stream)
     }
 }
 
