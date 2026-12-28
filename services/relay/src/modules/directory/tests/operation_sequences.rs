@@ -16,7 +16,7 @@ use crate::modules::{
     directory::{
         InMemoryLocalPubSubDirectory, ProducerJoin, TrackEntry, TrackLookup, TrackReservation,
         publisher_search::{Attempt, AttemptId, CreationFailure, CreationState},
-        track::{ProducerState, RemovedDownstreamSubscription, SubscriptionInitiator, TrackState},
+        track::{ProducerState, RemovedDownstreamSubscription, SubscriptionInitiator},
     },
     domain::{
         publish_done_reason::PublishDoneReason,
@@ -157,11 +157,6 @@ enum SubscribeStage {
     Starting(watch::Receiver<CreationState>, TrackReservation, AttemptId),
     Waiting(watch::Receiver<CreationState>, TrackReservation),
     Ready(TrackReservation),
-}
-
-/// A relay SUBSCRIBE is accepted only on a track a client feeds.
-fn serves(track: &TrackState, peer: SessionPeer) -> bool {
-    peer == SessionPeer::Client || track.has_client_producer()
 }
 
 struct PendingSubscribe {
@@ -793,14 +788,9 @@ impl Harness {
                         None
                     }
                     _ => {
-                        let fed = self.directory.entry_state(reservation.entry());
-                        if fed.is_some_and(|t| serves(&t, peer)) {
-                            Some(SubscribeStage::Ready(reservation))
-                        } else {
-                            let next = self.look_up(track, session_id, peer);
-                            self.release_reservation(reservation)?;
-                            next
-                        }
+                        let next = self.look_up(track, session_id, peer);
+                        self.release_reservation(reservation)?;
+                        next
                     }
                 }
             }

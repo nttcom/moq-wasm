@@ -106,6 +106,28 @@ async fn a_subscribe_is_accepted_as_soon_as_the_resuming_publisher_answers() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_subscribe_waiting_for_its_track_waits_for_a_paused_publisher_that_creates_it() {
+    // Arrange: the track's creation waits for a publisher of the namespace
+    let relay = RunningSessionWorkers::start();
+    let announcer = relay.connect(3).await;
+    announcer.publish_namespace("ns");
+    settle().await;
+    let viewer = relay.connect(2).await;
+    viewer.subscribe(&track_key());
+    settle().await;
+    let publisher = paused_publisher(&relay, 1).await;
+    let told_early = viewer.told();
+
+    // Act
+    publisher.answer_updates(location(0, 9));
+    settle().await;
+
+    // Assert: draft-18 §10.2.11, told what the publisher had when it resumed
+    assert_eq!(told_early, []);
+    assert_eq!(viewer.told(), [Some(location(0, 9))]);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_subscribe_of_a_track_already_flowing_waits_for_nothing() {
     // Arrange: the first viewer gave up waiting for the publisher's answer
     let relay = RunningSessionWorkers::start();

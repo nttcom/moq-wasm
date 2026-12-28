@@ -262,19 +262,6 @@ fn look_up_track(
     }
 }
 
-fn created_track(
-    ctx: &RelayContext,
-    reservation: TrackReservation,
-) -> Result<UpstreamTrackAccess, TrackReservation> {
-    let Some(upstream_track) = ctx.directory.entry_state(reservation.entry()) else {
-        return Err(reservation);
-    };
-    Ok(UpstreamTrackAccess {
-        upstream_track,
-        reservation,
-    })
-}
-
 impl Subscribe {
     pub(crate) async fn begin(
         &self,
@@ -357,7 +344,8 @@ impl Subscribe {
                 SubscribeStep::Answered
             }
             (Awaiting::Creation(track), WaitEnd::Creation) => {
-                self.creation_ended(ctx, session_id, request, track).await
+                self.serve(ctx, session_id, request, Some(track), Resume::Wanted)
+                    .await
             }
             (Awaiting::Resume(held), WaitEnd::Resumed) => {
                 let (demand, reservation) = *held;
@@ -479,36 +467,6 @@ impl Subscribe {
             }
             if let Some(step) = self.accept(ctx, session_id, &mut request, access).await {
                 return step;
-            }
-        }
-    }
-
-    async fn creation_ended(
-        &self,
-        ctx: &RelayContext,
-        session_id: SessionId,
-        mut request: SubscribeRequest,
-        track: TrackReservation,
-    ) -> SubscribeStep {
-        let access = match created_track(ctx, track) {
-            // A relay SUBSCRIBE is accepted only on a track a client feeds.
-            Ok(access)
-                if request.requester == SessionPeer::Client
-                    || access.upstream_track.has_client_producer() =>
-            {
-                access
-            }
-            Ok(UpstreamTrackAccess { reservation, .. }) | Err(reservation) => {
-                return self
-                    .serve(ctx, session_id, request, Some(reservation), Resume::Wanted)
-                    .await;
-            }
-        };
-        match self.accept(ctx, session_id, &mut request, access).await {
-            Some(step) => step,
-            None => {
-                self.serve(ctx, session_id, request, None, Resume::Wanted)
-                    .await
             }
         }
     }
@@ -786,6 +744,7 @@ mod tests {
     use super::*;
     use crate::modules::auth::test_support::{app_token, spawn_relay_and_connect_client};
     use crate::modules::auth::verified_token::VerifiedToken;
+    use crate::modules::control_plane::sequences::release_reservation;
     use crate::modules::data_plane::cache::store::TrackCacheStore;
     use crate::modules::data_plane::cache::track_cache::TrackCache;
     use crate::modules::domain::track_key::{TrackName, TrackNamespace};
@@ -834,8 +793,13 @@ mod tests {
         session_id: SessionId,
         track_key: &TrackKey,
     ) -> Result<UpstreamTrackAccess, CreationFailure> {
+        let mut held = None;
         loop {
-            match look_up_track(ctx, session_id, SessionPeer::Client, track_key, None) {
+            let lookup = look_up_track(ctx, session_id, SessionPeer::Client, track_key, None);
+            if let Some(reservation) = held.take() {
+                release_reservation(ctx, reservation).await;
+            }
+            match lookup {
                 Lookup::Malformed => {
                     return Err(CreationFailure {
                         code: RequestErrorCode::MalformedTrack,
@@ -848,9 +812,7 @@ mod tests {
                     {
                         return Err(failure);
                     }
-                    if let Ok(access) = created_track(ctx, track) {
-                        return Ok(access);
-                    }
+                    held = Some(track);
                 }
             }
         }
