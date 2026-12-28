@@ -40,7 +40,6 @@ class FakeAudioWorkletNode {
 
 test.beforeEach(() => {
   environment = FakeCaptureEnvironment.install()
-  Reflect.deleteProperty(globalThis, 'MediaStreamTrackProcessor')
   const fakes = { AudioContext: FakeAudioContext, AudioWorkletNode: FakeAudioWorkletNode }
   for (const name of WEB_AUDIO_GLOBALS) {
     originals.set(name, Object.getOwnPropertyDescriptor(globalThis, name))
@@ -70,6 +69,7 @@ async function publishing(kind: 'video' | 'audio', track: FakeTrack): Promise<Lo
 
 test('without MediaStreamTrackProcessor the video worker reads a clone of the track and is told to stop', async () => {
   // Arrange
+  Reflect.deleteProperty(globalThis, 'MediaStreamTrackProcessor')
   const camera = new FakeTrack('video')
   const clone = new FakeTrack('video')
   const broadcast = await publishing('video', Object.assign(camera, { clone: () => clone }))
@@ -91,6 +91,7 @@ test('without MediaStreamTrackProcessor the video worker reads a clone of the tr
 
 test('without MediaStreamTrackProcessor the audio worker reads the PCM of an audio context closed with the source', async () => {
   // Arrange
+  Reflect.deleteProperty(globalThis, 'MediaStreamTrackProcessor')
   const broadcast = await publishing('audio', new FakeTrack('audio'))
   const [worker] = environment.workers
   const sent = worker.messages as unknown as { audioPort?: unknown; skipSilence?: boolean }[]
@@ -105,4 +106,110 @@ test('without MediaStreamTrackProcessor the audio worker reads the PCM of an aud
   expect(sent[0].audioPort).not.toBe(workletPorts[0])
   expect(sent[0].skipSilence).toBe(false)
   expect(contexts.map((context) => context.closed)).toEqual([true])
+})
+
+test('a microphone replaced while unwanted starts no encoder', async () => {
+  // Arrange
+  const microphone = new FakeTrack('audio')
+  const next = new FakeTrack('audio')
+  const broadcast = await publishing('audio', microphone)
+  const source = broadcast.source('source')!
+  environment.broadcast.onDemandChange('source_audio', false)
+  const workers = environment.workers.length
+
+  // Act
+  await source.setAudio(next as unknown as MediaStreamTrack)
+  await settle()
+
+  // Assert
+  expect(environment.workers).toHaveLength(workers)
+  expect(environment.encoders(next)).toHaveLength(0)
+})
+
+test('a microphone replaced while unwanted is encoded once wanted again', async () => {
+  // Arrange
+  const microphone = new FakeTrack('audio')
+  const next = new FakeTrack('audio')
+  const broadcast = await publishing('audio', microphone)
+  const source = broadcast.source('source')!
+  environment.broadcast.onDemandChange('source_audio', false)
+  await source.setAudio(next as unknown as MediaStreamTrack)
+  await settle()
+
+  // Act
+  environment.broadcast.onDemandChange('source_audio', true)
+  await settle()
+
+  // Assert
+  expect(environment.encoders(next)).toHaveLength(1)
+  expect(environment.encoders(microphone)).toHaveLength(0)
+})
+
+test('a video replaced while unwanted tells its new encoder only the unwanted renditions', async () => {
+  // Arrange
+  const camera = new FakeTrack('video')
+  const next = new FakeTrack('video')
+  const broadcast = await createBroadcast(environment.session, ['room'])
+  const source = await broadcast.addSource('source', {
+    video: camera as unknown as MediaStreamTrack,
+    renditions: [
+      { name: '360p', label: '360p', bitrate: 100_000, scaleResolutionDownBy: 2 },
+      { name: '720p', label: '720p', bitrate: 500_000, scaleResolutionDownBy: 4 }
+    ]
+  })
+  await settle()
+  environment.broadcast.onDemandChange('source', false)
+  environment.broadcast.onDemandChange('source_360p', false)
+
+  // Act
+  await source.setVideo(next as unknown as MediaStreamTrack)
+  await settle()
+
+  // Assert
+  const [encoder] = environment.encoders(next)
+  expect(encoder.messages.filter(({ type }) => type === 'wanted')).toEqual([
+    { type: 'wanted', rendition: 0, wanted: false },
+    { type: 'wanted', rendition: 1, wanted: false }
+  ])
+})
+
+test('a video replaced with no demand reported sends no wanted message to its new encoder', async () => {
+  // Arrange
+  const camera = new FakeTrack('video')
+  const next = new FakeTrack('video')
+  const broadcast = await publishing('video', camera)
+  const source = broadcast.source('source')!
+
+  // Act
+  await source.setVideo(next as unknown as MediaStreamTrack)
+  await settle()
+
+  // Assert
+  const [encoder] = environment.encoders(next)
+  expect(encoder.messages.filter(({ type }) => type === 'wanted')).toEqual([])
+})
+
+test('a rendition whose CMAF sibling is wanted stays wanted when the video is replaced', async () => {
+  // Arrange
+  const camera = new FakeTrack('video')
+  const next = new FakeTrack('video')
+  const broadcast = await createBroadcast(environment.session, ['room'])
+  const source = await broadcast.addSource('source', {
+    video: camera as unknown as MediaStreamTrack,
+    renditions: [{ name: '360p', label: '360p', bitrate: 100_000, scaleResolutionDownBy: 2 }]
+  })
+  await settle()
+  environment.broadcast.onDemandChange('source', false)
+  environment.broadcast.onDemandChange('source_360p', false)
+  environment.broadcast.onDemandChange('source_360p_cmaf', true)
+
+  // Act
+  await source.setVideo(next as unknown as MediaStreamTrack)
+  await settle()
+
+  // Assert
+  const [encoder] = environment.encoders(next)
+  expect(encoder.messages.filter(({ type }) => type === 'wanted')).toEqual([
+    { type: 'wanted', rendition: 0, wanted: false }
+  ])
 })

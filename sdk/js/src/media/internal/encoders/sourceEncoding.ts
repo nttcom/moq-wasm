@@ -154,7 +154,13 @@ export function publishSource(
     trackNames.video,
     ...(options.renditions ?? []).map(({ name }) => `${trackNames.video}_${name}`)
   ]
-  const wantedTracks = new Set<string>()
+  const wantedTracks = new Map<string, boolean>()
+  const renditionWanted = (name: string) => {
+    const reported = [name, `${name}_cmaf`]
+      .map((trackName) => wantedTracks.get(trackName))
+      .filter((wanted): wanted is boolean => wanted !== undefined)
+    return reported.length === 0 || reported.some((wanted) => wanted)
+  }
   // The audio encoder stamps its chunks from the samples it was given, so it
   // cannot skip input like the video's: it is stopped, and a new one started
   // on a new timeline.
@@ -186,13 +192,9 @@ export function publishSource(
       if (rendition < 0) {
         return
       }
-      if (wanted) {
-        wantedTracks.add(trackName)
-      } else {
-        wantedTracks.delete(trackName)
-      }
+      wantedTracks.set(trackName, wanted)
       const name = videoTrackNames[rendition]
-      kinds.get('video')?.encoder?.setWanted?.(rendition, wantedTracks.has(name) || wantedTracks.has(`${name}_cmaf`))
+      kinds.get('video')?.encoder?.setWanted?.(rendition, renditionWanted(name))
     }
   )
   const renditionIndices = (options.renditions ?? []).map(({ name, label, bitrate, framerate }) =>
@@ -265,9 +267,20 @@ export function publishSource(
         encoding.track = track
         kinds.set(kind, encoding)
         if (!encoding.muted) {
+          if (kind === 'audio' && encoding.paused) {
+            return
+          }
           encoding.encoder?.stop()
           encoding.paused = false
-          encoding.encoder = encode(kind, track)
+          const encoder = encode(kind, track)
+          encoding.encoder = encoder
+          if (kind === 'video') {
+            for (const [rendition, name] of videoTrackNames.entries()) {
+              if (!renditionWanted(name)) {
+                encoder.setWanted?.(rendition, false)
+              }
+            }
+          }
         }
       }),
     setVideoEncoding: ({ encoding, main }) => {
