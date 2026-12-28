@@ -96,7 +96,7 @@ pub(crate) trait RelayRouteRegistry: Send + Sync {
     async fn find_namespace_publishers_by_prefix(
         &self,
         track_namespace_prefix: &TrackNamespace,
-    ) -> anyhow::Result<Vec<TrackNamespace>>;
+    ) -> anyhow::Result<Vec<(TrackNamespace, Vec<RelayInfo>)>>;
     async fn find_namespace_subscribers(
         &self,
         track_namespace: &TrackNamespace,
