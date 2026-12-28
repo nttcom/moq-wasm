@@ -12,10 +12,14 @@ export type VideoDecoderInput =
   | { type: 'catalog'; codec?: string; descriptionBase64?: string }
   | { type: 'timeline'; captureMicros?: number; dueAtUnixMs?: number }
 
+/// How far the video decoder is behind, and the chunks waiting in its queue.
+export type DecodeLag = { lagMs: number; queued: number }
+
 export type VideoDecoderOutput =
   | ({ type: 'frame'; frame: VideoFrame } & FrameIds)
   | { type: 'keyFrameNeeded'; groupId: bigint }
   | { type: 'backlogDropped'; frames: number }
+  | ({ type: 'decodeLag' } & DecodeLag)
   | WorkerLogMessage
 
 export type AudioDecoderInput =

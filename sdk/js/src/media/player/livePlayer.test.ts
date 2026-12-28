@@ -712,6 +712,90 @@ test('setDeliveryTimeout subscribes the playing video and audio again with the n
   }
 })
 
+/// Its subscriptions also report their objects as events and in groups, as live video subscriptions are read.
+class LiveVideoSession extends FakeTextTrackSession {
+  override async subscribeCurrentGroup(
+    namespace: string[],
+    track: string,
+    options?: MoqSubscribeGroupStartOptions
+  ): Promise<MoqSubscription> {
+    const subscription = await super.subscribeCurrentGroup(namespace, track, options)
+    return Object.assign(subscription, {
+      async *events() {
+        for await (const object of subscription) {
+          yield { kind: 'object' as const, object }
+        }
+      },
+      async *groups() {
+        for await (const object of subscription) {
+          yield {
+            groupId: object.groupId,
+            async *[Symbol.asyncIterator]() {
+              yield object
+            }
+          } as unknown as MoqGroup
+        }
+      },
+      async requestNewGroup() {},
+      async endBeforeGroup() {}
+    })
+  }
+}
+
+type SlowDecoderPlayback = {
+  session: LiveVideoSession
+  environment: FakeMediaEnvironment
+  /// Delivers objects of `groupId` for 2.4 s while the decoder falls further behind.
+  fallBehind(track: string, groupId: bigint): Promise<void>
+}
+
+/// Plays the highest of three renditions, past the 3 s the player lets it settle.
+async function withSlowDecoder(run: (playback: SlowDecoderPlayback) => Promise<void>): Promise<void> {
+  const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })
+  try {
+    const session = new LiveVideoSession()
+    const player = new LivePlayer({ container: new FakePictureContainer() as unknown as HTMLElement })
+    const rendition = { role: 'video' as const, isLive: true, altGroup: 1 }
+    await player.start(session.session, ['room'], {
+      video: [
+        { ...rendition, name: 'high', label: 'high', bitrate: 4_000_000 },
+        { ...rendition, name: 'middle', label: 'middle', bitrate: 2_000_000 },
+        { ...rendition, name: 'low', label: 'low', bitrate: 500_000 }
+      ]
+    })
+    await flushMicrotasks()
+    environment.advanceTo(environment.nowMs + 4_000)
+    let queued = 0
+    await run({
+      session,
+      environment,
+      fallBehind: async (track, groupId) => {
+        for (let step = 0; step < 4; step += 1) {
+          queued += 30
+          workers[0].post({ type: 'decodeLag', lagMs: 1_000, queued })
+          session.open(track)[0].deliver(groupId, 'frame', BigInt(queued))
+          await flushMicrotasks()
+          environment.advanceTo(environment.nowMs + 600)
+        }
+      }
+    })
+    await player.dispose()
+  } finally {
+    environment.uninstall()
+  }
+}
+
+test('a video decoder reporting a growing backlog switches to the rendition below', async () => {
+  // Arrange
+  await withSlowDecoder(async ({ session, fallBehind }) => {
+    // Act
+    await fallBehind('high', 1n)
+
+    // Assert
+    expect(session.open('middle')).toHaveLength(1)
+  })
+})
+
 test('independent sync holds no decoded frame back in the video decoder', async () => {
   // Arrange: a minimum buffer the decoder holds frames for
   const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })

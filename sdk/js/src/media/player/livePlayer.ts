@@ -672,7 +672,8 @@ export class LivePlayer {
   /// How much more the live video may lag behind its capture than it did
   /// at its best before the automatic quality steps down: `'low'` (400 ms),
   /// `'high'` (2 s), or milliseconds, `Infinity` for never. Throws a RangeError
-  /// for a negative number or NaN.
+  /// for a negative number or NaN. The same tolerance applies to how far the
+  /// video decoder is behind while its queue grows.
   setLatencyTolerance(tolerance: LatencyTolerance): void {
     this.adaptiveBitrate.setLatencyTolerance(tolerance)
   }
@@ -1550,7 +1551,8 @@ export class LivePlayer {
     this.adaptiveBitrate.observe({
       arrivedAtMs,
       bytes: object.objectPayloadLength,
-      lagMs: captureMicros === undefined ? undefined : arrivedAtMs - captureMicros / 1_000
+      lagMs: captureMicros === undefined ? undefined : arrivedAtMs - captureMicros / 1_000,
+      decodeLag: this.locLive.decodeLag
     })
     this.adaptVideo()
   }
@@ -1577,6 +1579,7 @@ export class LivePlayer {
         `adaptive quality: ${current.name} -> ${choice.name} (reason=${choice.reason}` +
           ` height_px=${roundOrNone(this.pictureHeightPx)} recent_lag_ms=${roundOrNone(choice.recentLagMs)}` +
           ` baseline_lag_ms=${roundOrNone(choice.baselineLagMs)}` +
+          ` decode_lag_ms=${roundOrNone(choice.decodeLagMs)}` +
           ` throughput_kbps=${Math.round(choice.throughputBps / 1_000)})`
       )
       this.selectTrack('video', choice.name).catch((error) => {
