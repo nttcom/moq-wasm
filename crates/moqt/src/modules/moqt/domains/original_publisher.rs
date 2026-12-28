@@ -29,8 +29,8 @@ use crate::{
     },
     publish::PublishOption,
     subscribe::{
-        SubscribeHandler, SubscribeUpdateHandler, TrackStatusHandler, UnsubscribeHandler,
-        UpdateAnswer,
+        FilterType, SubscribeHandler, SubscribeUpdateHandler, TrackStatusHandler,
+        UnsubscribeHandler, UpdateAnswer,
     },
 };
 
@@ -93,7 +93,7 @@ pub enum WriteOutcome {
 /// The Original Publisher (draft-ietf-moq-transport-14 §2) of the tracks it registers; relays do not use it.
 /// Manages published tracks, numbering and caching objects from the first write (even with no subscribers) so cache and live streams share IDs.
 /// Each subscription (`SUBSCRIBE` or `PUBLISH`) gets an outlet and writes fan out to every outlet (during migration, old and new servers subscribe independently).
-/// Each subscription starts at its filter's Start Location (`SUBSCRIBE` or `PUBLISH_OK`, draft-14 §9.7, §9.14; Largest Object takes the remainder of the open group), and `Content Exists` reports the largest cached object (`FETCH`able).
+/// Each subscription is sent what its filter passes, from the Start Location to the End Group (`SUBSCRIBE`, `PUBLISH_OK` or an update of either, draft-14 §9.7, §9.14; Largest Object takes the remainder of the open group). Passing the End Group does not end it. `Content Exists` reports the largest cached object (`FETCH`able).
 #[derive(Clone, Default)]
 pub struct OriginalPublisher {
     state: Arc<Mutex<OriginState>>,
@@ -247,13 +247,9 @@ struct Outlet {
     state: OutletState,
 }
 
-// With 32-bit pointers `Serving` is too small for the lint.
-#[cfg_attr(
-    not(target_arch = "wasm32"),
-    expect(
-        clippy::large_enum_variant,
-        reason = "nearly every outlet is serving; boxing would only add an allocation per outlet"
-    )
+#[expect(
+    clippy::large_enum_variant,
+    reason = "nearly every outlet is serving; boxing would only add an allocation per outlet"
 )]
 enum OutletState {
     Serving(Serving),
@@ -263,10 +259,22 @@ enum OutletState {
 struct Serving {
     kind: ServedTrack,
     start: Option<Location>,
+    /// The last group of the subscription's filter; `None` is open-ended.
+    end_group: Option<u64>,
     forward: bool,
     send_task: OutletSendTask,
     publisher: Publisher,
     subscription: Subscription,
+}
+
+impl Serving {
+    fn is_past_end(&self, group_id: u64) -> bool {
+        self.end_group.is_some_and(|end| group_id > end)
+    }
+
+    fn passes_filter(&self, location: Location) -> bool {
+        self.start.is_some_and(|start| start <= location) && !self.is_past_end(location.group_id)
+    }
 }
 
 impl OriginTrack {
@@ -658,6 +666,7 @@ impl OriginalPublisher {
             state: OutletState::Serving(Serving {
                 kind: ServedTrack::Published,
                 start,
+                end_group: end_group(subscription.filter_type()),
                 forward,
                 send_task: track.outlet_send_task(&publisher, &subscription),
                 publisher,
@@ -860,8 +869,8 @@ impl OriginalPublisher {
     /// TRACK_STATUS, logging a failed answer. Returns every other event for the
     /// caller to answer, including a SUBSCRIBE to an unregistered or ended
     /// track, and an UNSUBSCRIBE of a request it does not serve. A SUBSCRIBE_UPDATE is
-    /// returned too, after its Forward State and NEW_GROUP_REQUEST were
-    /// applied to the subscription it updates.
+    /// returned too, after its Forward State, filter and NEW_GROUP_REQUEST
+    /// were applied to the subscription it updates.
     pub async fn handle(&self, event: SessionEvent) -> Option<SessionEvent> {
         match event {
             SessionEvent::Subscribe(handler) => {
@@ -917,19 +926,28 @@ impl OriginalPublisher {
         let Some(track) = state.tracks.get_mut(&key) else {
             return;
         };
+        let largest = track.numbering.largest();
         let mut turns_forward_on = false;
         if let Some(OutletState::Serving(serving)) =
             track.outlet_mut(request).map(|outlet| &mut outlet.state)
         {
             turns_forward_on = handler.forward() && !serving.forward;
             serving.forward = handler.forward();
+            if let Some(filter) = handler.filter() {
+                serving.start = filter.start_location(largest);
+                serving.end_group = end_group(filter);
+                // The open group is cut short. The next write resets its stream, or
+                // goes on in the group if an update has moved the end out again.
+                if largest.is_some_and(|largest| serving.is_past_end(largest.group_id)) {
+                    serving.send_task.leave_group();
+                }
+            }
         }
         track.outlets_changed();
         if let Some(new_group_request) = handler.new_group_request() {
             track.request_new_group(new_group_request);
         }
         // draft-18 §10.2.11: REQUEST_OK carries the Largest Object.
-        let largest = track.numbering.largest();
         let answer = handler.ok(largest);
         // draft-18 §5.1: the one told as Forward State turns on is the
         // Joining Location.
@@ -983,6 +1001,7 @@ impl OriginalPublisher {
             state: OutletState::Serving(Serving {
                 kind: ServedTrack::Subscribed,
                 start,
+                end_group: end_group(handler.filter_type),
                 forward: handler.forward,
                 send_task: track.outlet_send_task(&publisher, &subscription),
                 publisher,
@@ -1286,14 +1305,17 @@ fn queue_sends(
 ) -> Vec<impl Future<Output = Result<bool>> + use<>> {
     let mut sends = Vec::new();
     for serving in track.outlets.iter().filter_map(Outlet::serving) {
-        if !serving.forward {
-            serving.send_task.leave_group();
-        } else if starts_at_or_before(serving.start, placement.location) {
+        if serving.forward && serving.passes_filter(placement.location) {
             sends.push(
                 serving
                     .send_task
                     .send(placement, payload.clone(), publisher_priority),
             );
+        } else if serving.forward && serving.is_past_end(placement.location.group_id) {
+            // The track moved on, so a group still open is complete.
+            drop(serving.send_task.end_group());
+        } else {
+            serving.send_task.leave_group();
         }
     }
     sends
@@ -1304,7 +1326,7 @@ fn datagram_senders(track: &OriginTrack, placement: Placement) -> Vec<DatagramSe
         .outlets
         .iter()
         .filter_map(Outlet::serving)
-        .filter(|serving| serving.forward && starts_at_or_before(serving.start, placement.location))
+        .filter(|serving| serving.forward && serving.passes_filter(placement.location))
         .map(|serving| serving.publisher.create_datagram(&serving.subscription))
         .collect()
 }
@@ -1373,8 +1395,13 @@ fn content_exists(largest: Option<Location>) -> ContentExists {
     }
 }
 
-fn starts_at_or_before(start: Option<Location>, location: Location) -> bool {
-    start.is_some_and(|start| start <= location)
+fn end_group(filter: FilterType) -> Option<u64> {
+    match filter {
+        FilterType::AbsoluteRange { end_group, .. } => Some(end_group),
+        FilterType::LargestObject
+        | FilterType::NextGroupStart
+        | FilterType::AbsoluteStart { .. } => None,
+    }
 }
 
 #[cfg(test)]
@@ -1385,6 +1412,7 @@ mod tests {
 
     use super::new_group_requests::MIN_GROUP_DURATION;
     use super::*;
+    use crate::modules::moqt::control_plane::control_messages::messages::subscribe_update::SubscribeUpdate;
     use crate::modules::moqt::control_plane::error_codes::PublishDoneCode;
     use crate::modules::moqt::domains::session_events::MAX_UNREAD_EVENTS;
     use crate::modules::moqt::version::draft18::messages::{Message, RequestErrorMessage};
@@ -1403,7 +1431,7 @@ mod tests {
             DataReceiver, DataStreamResetCode, GroupOrder, KeyValuePair, Object, ObjectStatus,
             ReadError, StreamDataReceiver, StreamReceiveError, Subgroup, VariantType,
         },
-        subscribe::{FilterType, SubscribeOption},
+        subscribe::SubscribeOption,
     };
 
     static NAMESPACE: LazyLock<TrackNamespace> = LazyLock::new(|| TrackNamespace::from(["ns"]));
@@ -2423,6 +2451,250 @@ mod tests {
                 (received.group_id, received.object_id, received.payload),
                 (FIRST_GROUP_ID + 1, 1, Bytes::from_static(b"c"))
             );
+        }
+    }
+
+    async fn publish_filtered(peers: &Peers, filter_type: FilterType) -> Subscription {
+        let (published, accepted) = within(async {
+            tokio::join!(
+                peers.origin.publish(&peers.client, &NAMESPACE, &TRACK),
+                async {
+                    let SessionEvent::Publish(handler) = next_event(&peers.server).await else {
+                        panic!("expected PUBLISH from the client");
+                    };
+                    let accepted = handler.ok(128, filter_type, true).await.unwrap();
+                    handler.accept_data_receiver().await;
+                    accepted
+                }
+            )
+        })
+        .await;
+        published.unwrap();
+        accepted
+    }
+
+    async fn end_before_group(peers: &Peers, subscription: &Subscription, group_id: u64) {
+        let subscriber = peers.server.subscriber();
+        let (updated, ()) = within(async {
+            tokio::join!(subscriber.end_before_group(subscription, group_id), async {
+                let event = next_event(&peers.client).await;
+                assert!(matches!(event, SessionEvent::SubscribeUpdate(_)));
+                peers.origin.handle(event).await;
+            })
+        })
+        .await;
+        updated.unwrap();
+    }
+
+    async fn write_one(peers: &Peers, group: GroupBoundary) -> WriteOutcome {
+        peers
+            .origin
+            .write(&NAMESPACE, &TRACK, plain(group, b"x"))
+            .await
+            .unwrap()
+    }
+
+    async fn next_object_id(subgroup: &mut StreamDataReceiver) -> Option<u64> {
+        loop {
+            match within(subgroup.receive()).await.unwrap() {
+                Some(Subgroup::Header(_)) => {}
+                Some(Subgroup::Object(object)) => return Some(object.location.object_id),
+                None => return None,
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn no_group_past_the_end_group_is_sent_and_the_end_group_is_finished() {
+        for version in DRAFTS {
+            for published in [false, true] {
+                // Arrange
+                let peers = origin_with_track("origin-filter-end", RETENTION, version).await;
+                let filter_type = FilterType::AbsoluteRange {
+                    location: location(FIRST_GROUP_ID, 0),
+                    end_group: FIRST_GROUP_ID,
+                };
+                let subscription = if published {
+                    publish_filtered(&peers, filter_type).await
+                } else {
+                    subscribe(&peers, filter_type).await
+                };
+                let first = write_one(&peers, GroupBoundary::Next).await;
+                let mut streams = data_receiver(&peers.server, &subscription).await;
+                let mut subgroup = within(next_subgroup(&mut streams)).await;
+
+                // Act
+                let last = write_one(&peers, GroupBoundary::Within).await;
+                let past_end = write_one(&peers, GroupBoundary::Next).await;
+
+                // Assert: the stream ends after both objects of the end group
+                assert_eq!(first, sent(FIRST_GROUP_ID, 0, true), "{version:?}");
+                assert_eq!(last, sent(FIRST_GROUP_ID, 1, false), "{version:?}");
+                assert_eq!(past_end, WriteOutcome::NotSent, "{version:?} {published}");
+                let mut objects = 0;
+                while next_object_id(&mut subgroup).await.is_some() {
+                    objects += 1;
+                }
+                // The two objects and the End of Group status object
+                assert_eq!(objects, 3, "{version:?}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn no_datagram_past_the_end_group_is_sent() {
+        for version in DRAFTS {
+            for published in [false, true] {
+                // Arrange
+                let peers =
+                    origin_with_track("origin-filter-end-datagram", RETENTION, version).await;
+                peers
+                    .origin
+                    .set_delivery(&NAMESPACE, &TRACK, true)
+                    .await
+                    .unwrap();
+                let filter_type = FilterType::AbsoluteRange {
+                    location: location(FIRST_GROUP_ID, 0),
+                    end_group: FIRST_GROUP_ID,
+                };
+                if published {
+                    publish_filtered(&peers, filter_type).await;
+                } else {
+                    subscribe(&peers, filter_type).await;
+                }
+
+                // Act
+                let inside = write_one(&peers, GroupBoundary::Next).await;
+                let past_end = write_one(&peers, GroupBoundary::Next).await;
+
+                // Assert
+                assert_eq!(inside, sent(FIRST_GROUP_ID, 0, true), "{version:?}");
+                assert_eq!(past_end, WriteOutcome::NotSent, "{version:?} {published}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_update_that_brings_the_end_group_in_stops_the_groups_past_it() {
+        for version in DRAFTS {
+            for published in [false, true] {
+                // Arrange
+                let peers = origin_with_track("origin-update-end", RETENTION, version).await;
+                let subscription = if published {
+                    publish_filtered(&peers, FilterType::LargestObject).await
+                } else {
+                    subscribe(&peers, FilterType::LargestObject).await
+                };
+
+                // Act
+                end_before_group(&peers, &subscription, FIRST_GROUP_ID + 1).await;
+                let inside = write_one(&peers, GroupBoundary::Next).await;
+                let past_end = write_one(&peers, GroupBoundary::Next).await;
+
+                // Assert
+                assert_eq!(inside, sent(FIRST_GROUP_ID, 0, true), "{version:?}");
+                assert_eq!(past_end, WriteOutcome::NotSent, "{version:?} {published}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_update_that_drops_the_open_group_resets_its_stream() {
+        for version in DRAFTS {
+            // Arrange
+            let peers = origin_with_track("origin-update-end-open", RETENTION, version).await;
+            let (subscription, mut streams, _first) = open_group_stream(&peers).await;
+            write_one(&peers, GroupBoundary::Next).await;
+            let mut open = within(next_subgroup(&mut streams)).await;
+            assert_eq!(next_object_id(&mut open).await, Some(0));
+
+            // Act
+            end_before_group(&peers, &subscription, FIRST_GROUP_ID + 1).await;
+            write_one(&peers, GroupBoundary::Within).await;
+
+            // Assert: the stream is reset (receive errors), not finished
+            assert!(within(open.receive()).await.is_err(), "{version:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_end_group_moved_in_and_out_again_goes_on_in_the_open_group() {
+        // Arrange: draft-18 §10.9.1 lets an update widen the range
+        let peers = origin_with_track("origin-end-in-and-out", RETENTION, Version::Draft18).await;
+        let (subscription, mut streams, _first) = open_group_stream(&peers).await;
+        write_one(&peers, GroupBoundary::Next).await;
+        let mut open = within(next_subgroup(&mut streams)).await;
+        assert_eq!(next_object_id(&mut open).await, Some(0));
+
+        // Act
+        end_before_group(&peers, &subscription, FIRST_GROUP_ID + 1).await;
+        end_before_group(&peers, &subscription, FIRST_GROUP_ID + 3).await;
+        let resumed = write_one(&peers, GroupBoundary::Within).await;
+        let mut rejoined = within(next_subgroup(&mut streams)).await;
+
+        // Assert: nothing of the group is lost
+        assert_eq!(resumed, sent(FIRST_GROUP_ID + 1, 1, false));
+        assert_eq!(next_object_id(&mut rejoined).await, Some(1));
+    }
+
+    #[tokio::test]
+    async fn an_update_that_moves_the_end_group_out_resumes_later_groups() {
+        // Arrange: draft-18 §10.9.1 lets an update widen the range
+        let peers = origin_with_track("origin-update-end-out", RETENTION, Version::Draft18).await;
+        let subscription = subscribe(&peers, FilterType::LargestObject).await;
+        end_before_group(&peers, &subscription, FIRST_GROUP_ID + 1).await;
+        write_one(&peers, GroupBoundary::Next).await;
+        let withheld = write_one(&peers, GroupBoundary::Next).await;
+
+        // Act
+        end_before_group(&peers, &subscription, FIRST_GROUP_ID + 3).await;
+        let resumed = write_one(&peers, GroupBoundary::Within).await;
+        let next = write_one(&peers, GroupBoundary::Next).await;
+        let past_end = write_one(&peers, GroupBoundary::Next).await;
+
+        // Assert
+        assert_eq!(withheld, WriteOutcome::NotSent);
+        assert_eq!(resumed, sent(FIRST_GROUP_ID + 1, 1, false));
+        assert_eq!(next, sent(FIRST_GROUP_ID + 2, 0, true));
+        assert_eq!(past_end, WriteOutcome::NotSent);
+    }
+
+    #[tokio::test]
+    async fn an_update_that_moves_the_start_on_skips_objects_of_the_open_group() {
+        for version in DRAFTS {
+            // Arrange
+            let peers = origin_with_track("origin-update-start", RETENTION, version).await;
+            let (subscription, mut streams, _first) = open_group_stream(&peers).await;
+            let context = peers.client.context();
+            let update = SubscribeUpdateHandler::new(
+                context.clone(),
+                &context.connection(),
+                SubscribeUpdate {
+                    request_id: subscription.request_id() + 2,
+                    subscription_request_id: subscription.request_id(),
+                    start_location: location(FIRST_GROUP_ID, 2),
+                    end_group: 0,
+                    subscriber_priority: 128,
+                    forward: true,
+                    authorization_tokens: vec![],
+                    delivery_timeout: None,
+                    new_group_request: None,
+                },
+            );
+
+            // Act
+            peers
+                .origin
+                .handle(SessionEvent::SubscribeUpdate(update))
+                .await;
+            let skipped = write_one(&peers, GroupBoundary::Within).await;
+            let resumed = write_one(&peers, GroupBoundary::Within).await;
+            let mut rejoined = within(next_subgroup(&mut streams)).await;
+
+            // Assert: the object keeps its ID on a new stream
+            assert_eq!(skipped, WriteOutcome::NotSent, "{version:?}");
+            assert_eq!(resumed, sent(FIRST_GROUP_ID, 2, false), "{version:?}");
+            assert_eq!(next_object_id(&mut rejoined).await, Some(2), "{version:?}");
         }
     }
 
