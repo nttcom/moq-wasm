@@ -111,8 +111,8 @@ pub struct CacheConfig {
     /// Must be non-zero: zero panics the eviction task and the cache is then
     /// never evicted.
     pub evict_interval: Duration,
-    /// Cap on in-memory payload bytes across all tracks; the oldest payloads
-    /// go first.
+    /// Cap on the memory of all tracks: payloads, extension headers, 256 bytes
+    /// per object and unfinished objects. The oldest objects go first.
     pub memory_cache_bytes: u64,
 }
 

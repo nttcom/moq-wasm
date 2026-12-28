@@ -5,6 +5,7 @@ use std::{
     time::Duration,
 };
 
+use bytes::Bytes;
 use moqt::{TrackProperties, object::Location};
 use proptest::{collection::vec, prelude::*, sample::select};
 use tokio::time::Instant;
@@ -12,6 +13,7 @@ use tokio::time::Instant;
 use crate::modules::{
     data_plane::cache::{
         cached_object::CacheStamp,
+        disk_cache::StoredPayload,
         track_cache::{
             CacheOccupancy, GroupRunsToken, NextObject, PUBLISHER_GONE_GRACE, TrackCache, location,
         },
@@ -298,7 +300,7 @@ impl<'a> Harness<'a> {
     }
 
     fn check(&self) -> Result<(), TestCaseError> {
-        let cached: Vec<Location> = self.cache.read().objects.keys().copied().collect();
+        let cached: Vec<Location> = self.cache.read().objects().keys().copied().collect();
         prop_assert_eq!(
             cached,
             self.objects.keys().copied().collect::<Vec<_>>(),
@@ -375,6 +377,81 @@ proptest! {
 
             // Assert
             harness.check()?;
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+enum IndexOperation {
+    Insert {
+        at: Location,
+        payload: bool,
+        persist: bool,
+    },
+    Stored(Location),
+    EvictForMemoryCap,
+    Advance(Duration),
+    Evict,
+}
+
+fn index_operation() -> impl Strategy<Value = IndexOperation> {
+    prop_oneof![
+        6 => (at(), any::<bool>(), any::<bool>()).prop_map(|(at, payload, persist)| {
+            IndexOperation::Insert { at, payload, persist }
+        }),
+        2 => at().prop_map(IndexOperation::Stored),
+        4 => Just(IndexOperation::EvictForMemoryCap),
+        1 => duration().prop_map(IndexOperation::Advance),
+        1 => Just(IndexOperation::Evict),
+    ]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(1024))]
+
+    #[test]
+    fn the_payload_and_status_indexes_match_the_objects_over_any_sequence(
+        operations in vec(index_operation(), 1..60)
+    ) {
+        // Arrange: operations advance the paused clock
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap();
+        let _runtime = runtime.enter();
+        let cache = TrackCache::new();
+
+        for operation in operations {
+            // Act
+            match operation {
+                IndexOperation::Insert { at, payload, persist } => {
+                    let mut object = stream_object(at.group_id, at.object_id);
+                    if !payload {
+                        object.object.payload = Bytes::new();
+                    }
+                    let stamp = CacheStamp {
+                        max_cache_duration: None,
+                        persist,
+                        status_may_change: false,
+                    };
+                    // A conflicting duplicate is refused and changes nothing.
+                    let _ = cache.insert(stamp.apply(object));
+                }
+                IndexOperation::Stored(at) => {
+                    cache.record_stored(at, StoredPayload::unwritten(PAYLOAD_LEN as usize));
+                }
+                IndexOperation::EvictForMemoryCap => {
+                    cache.evict_one_for_memory_cap();
+                }
+                IndexOperation::Advance(duration) => {
+                    runtime.block_on(tokio::time::advance(duration));
+                }
+                IndexOperation::Evict => cache.evict(TTL),
+            }
+
+            // Assert
+            prop_assert!(cache.read().indexes_match_objects());
         }
     }
 }

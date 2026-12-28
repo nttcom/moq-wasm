@@ -519,7 +519,7 @@ async fn withdraw_unpublished(
                 kind: AnnouncementKind::Unpublished,
             };
             ctx.namespaces
-                .deliver(&ctx.forwarder.repository, withdrawal)
+                .enqueue(&ctx.forwarder.repository, withdrawal)
                 .await;
         }
     }
@@ -729,6 +729,7 @@ mod tests {
         SubscribeNameSpace
             .handle(&relay_context, NAMESPACE_SUBSCRIBER_SESSION, handler)
             .await;
+        ctx.namespaces.flush_announcements().await;
     }
 
     #[tokio::test]
@@ -973,6 +974,7 @@ mod tests {
                 &MockPublishNamespaceHandler::new(track_namespace).with_request_id(request_id),
             )
             .await;
+        ctx.namespaces.flush_announcements().await;
     }
 
     async fn withdraw_from_publisher_relay(
@@ -991,6 +993,7 @@ mod tests {
                 },
             )
             .await;
+        ctx.namespaces.flush_announcements().await;
     }
 
     async fn end_narrower_request(
@@ -1751,6 +1754,7 @@ mod tests {
             &ns("room/alice"),
         )
         .await;
+        ctx.namespaces.flush_announcements().await;
 
         // Assert
         assert_eq!(ctx.subscriber.publish_namespace_dones(), ["room/alice"]);

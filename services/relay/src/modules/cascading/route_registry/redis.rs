@@ -29,6 +29,7 @@ pub(crate) struct RedisRelayRouteRegistry {
 impl RedisRelayRouteRegistry {
     const RELAY_TTL_SECONDS: u64 = 15;
     const ROUTE_TTL_SECONDS: u64 = 15;
+    const ROUTE_REFRESH_CHUNK: usize = 500;
     const ACTIVE_STATUS: &str = "active";
     const DRAINING_STATUS: &str = "draining";
     const PUBLISHER_NAMESPACE_KEY_PREFIX: &str = "route:publisher:namespace:";
@@ -118,32 +119,59 @@ impl RedisRelayRouteRegistry {
     }
 
     async fn refresh_owned_routes(&self) -> anyhow::Result<()> {
-        let owned_routes = self.owned_routes.lock().await;
-        if owned_routes.is_empty() {
-            return Ok(());
-        }
+        let keys: Vec<String> = self.owned_routes.lock().await.iter().cloned().collect();
         let mut connection = self.connection.clone();
-        let mut pipe = redis::pipe();
-        pipe.atomic();
-        for key in owned_routes.iter() {
-            pipe.hexists(key, &self.relay.relay_id)
-                .expire(key, Self::ROUTE_TTL_SECONDS as i64)
-                .ignore();
-        }
-        let still_registered: Vec<bool> = pipe.query_async(&mut connection).await?;
-
-        for (key, still_registered) in owned_routes.iter().zip(still_registered) {
-            if still_registered {
-                continue;
+        for chunk in keys.chunks(Self::ROUTE_REFRESH_CHUNK) {
+            let mut pipe = redis::pipe();
+            for key in chunk {
+                pipe.hexists(key, &self.relay.relay_id)
+                    .expire(key, Self::ROUTE_TTL_SECONDS as i64)
+                    .ignore();
             }
-            match self.invoke_register_script(key).await {
-                Ok(()) => tracing::warn!(route_key = %key, "restored route lost from redis"),
-                Err(err) => {
-                    tracing::warn!(error = ?err, route_key = %key, "failed to restore route lost from redis")
+            let still_registered: Vec<bool> = pipe.query_async(&mut connection).await?;
+
+            for (key, still_registered) in chunk.iter().zip(still_registered) {
+                if still_registered {
+                    continue;
+                }
+                // Held across the script, or a route withdrawn since the copy
+                // above would come back.
+                let owned_routes = self.owned_routes.lock().await;
+                if !owned_routes.contains(key) {
+                    continue;
+                }
+                match self.invoke_register_script(key).await {
+                    Ok(()) => tracing::warn!(route_key = %key, "restored route lost from redis"),
+                    Err(err) => {
+                        tracing::warn!(error = ?err, route_key = %key, "failed to restore route lost from redis")
+                    }
                 }
             }
         }
         Ok(())
+    }
+
+    /// SCAN rather than KEYS, which blocks Redis for the whole keyspace. SCAN
+    /// may return a key twice, hence the set.
+    async fn scan_keys(&self, pattern: String) -> anyhow::Result<HashSet<String>> {
+        let mut connection = self.connection.clone();
+        let mut keys = HashSet::new();
+        let mut cursor = 0u64;
+        loop {
+            let (next, page): (u64, Vec<String>) = redis::cmd("SCAN")
+                .arg(cursor)
+                .arg("MATCH")
+                .arg(&pattern)
+                .arg("COUNT")
+                .arg(1000)
+                .query_async(&mut connection)
+                .await?;
+            keys.extend(page);
+            if next == 0 {
+                return Ok(keys);
+            }
+            cursor = next;
+        }
     }
 
     async fn find_active_routes(&self, key: String) -> anyhow::Result<Vec<RelayInfo>> {
@@ -280,8 +308,8 @@ impl RelayRouteRegistry for RedisRelayRouteRegistry {
 
     async fn find_migration_candidates(&self) -> anyhow::Result<Vec<MigrationCandidate>> {
         let mut connection = self.connection.clone();
-        let keys: Vec<String> = connection
-            .keys(format!("{}*", Self::RELAY_KEY_PREFIX))
+        let keys = self
+            .scan_keys(format!("{}*", Self::RELAY_KEY_PREFIX))
             .await?;
         let mut relays = Vec::with_capacity(keys.len());
         for key in keys {
@@ -322,9 +350,8 @@ impl RelayRouteRegistry for RedisRelayRouteRegistry {
         &self,
         track_namespace_prefix: &TrackNamespace,
     ) -> anyhow::Result<Vec<TrackNamespace>> {
-        let mut connection = self.connection.clone();
         let pattern = Self::publisher_namespace_pattern(track_namespace_prefix);
-        let keys: Vec<String> = connection.keys(pattern).await?;
+        let keys = self.scan_keys(pattern).await?;
         let mut track_namespaces = Vec::new();
 
         for key in keys {
@@ -387,10 +414,239 @@ impl RelayRouteRegistry for RedisRelayRouteRegistry {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
+    use std::{collections::HashMap, sync::Arc, time::Duration};
 
-    use super::RedisRelayRouteRegistry;
+    use tokio::{
+        io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+        net::TcpListener,
+        sync::{mpsc, watch},
+    };
+
+    use super::{RedisRelayRouteRegistry, RelayInfo, RelayRouteRegistry};
     use crate::modules::{cascading::route_registry::MigrationCandidate, test_support::ns};
+
+    /// Speaks enough RESP to hand each command to the test, which decides when
+    /// and what to reply. Replies go out in the order they are sent.
+    struct ScriptedRedis {
+        commands: mpsc::UnboundedReceiver<Vec<String>>,
+        replies: mpsc::UnboundedSender<String>,
+    }
+
+    impl ScriptedRedis {
+        async fn command(&mut self) -> Vec<String> {
+            tokio::time::timeout(Duration::from_secs(10), self.commands.recv())
+                .await
+                .expect("no command reached redis")
+                .expect("redis connection closed")
+        }
+
+        fn reply(&self, reply: &str) {
+            self.replies.send(reply.to_string()).expect("writer alive");
+        }
+    }
+
+    async fn registry_on_scripted_redis(
+        owned_routes: &[&str],
+    ) -> (Arc<RedisRelayRouteRegistry>, ScriptedRedis) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("redis://{}", listener.local_addr().unwrap());
+        let (command_sender, commands) = mpsc::unbounded_channel();
+        let (replies, mut reply_receiver) = mpsc::unbounded_channel::<String>();
+        let setup_replies = replies.clone();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (read, mut write) = stream.into_split();
+            tokio::spawn(async move {
+                while let Some(reply) = reply_receiver.recv().await {
+                    write.write_all(reply.as_bytes()).await.unwrap();
+                }
+            });
+            let mut read = BufReader::new(read);
+            while let Some(command) = read_command(&mut read).await {
+                if command[0] == "CLIENT" {
+                    setup_replies.send("+OK\r\n".to_string()).unwrap();
+                } else if command_sender.send(command).is_err() {
+                    break;
+                }
+            }
+        });
+        let client = redis::Client::open(url).unwrap();
+        let config = redis::aio::ConnectionManagerConfig::new().set_response_timeout(None);
+        let connection = redis::aio::ConnectionManager::new_with_config(client, config)
+            .await
+            .unwrap();
+        let registry = Arc::new(RedisRelayRouteRegistry {
+            relay: RelayInfo {
+                relay_id: "relay-self".to_string(),
+                host: "localhost".to_string(),
+                port: 4433,
+            },
+            public_host: String::new(),
+            draining: Default::default(),
+            client_sessions: watch::channel(0).1,
+            connection,
+            owned_routes: tokio::sync::Mutex::new(
+                owned_routes.iter().map(|key| key.to_string()).collect(),
+            ),
+        });
+        (registry, ScriptedRedis { commands, replies })
+    }
+
+    fn array(items: &[String]) -> String {
+        format!("*{}\r\n{}", items.len(), items.concat())
+    }
+
+    fn bulk(value: &str) -> String {
+        format!("${}\r\n{value}\r\n", value.len())
+    }
+
+    fn strings(values: &[&str]) -> String {
+        array(&values.iter().map(|value| bulk(value)).collect::<Vec<_>>())
+    }
+
+    /// Answers one SCAN over two pages that both return `key`.
+    async fn scan_returning_twice(redis: &mut ScriptedRedis, pattern: &str, key: &str) {
+        for (cursor, next) in [("0", "7"), ("7", "0")] {
+            assert_eq!(
+                redis.command().await,
+                ["SCAN", cursor, "MATCH", pattern, "COUNT", "1000"]
+            );
+            redis.reply(&array(&[bulk(next), strings(&[key])]));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_namespace_scanned_twice_is_listed_once() {
+        // Arrange
+        let (registry, mut redis) = registry_on_scripted_redis(&[]).await;
+        let find = tokio::spawn(async move {
+            registry
+                .find_namespace_publishers_by_prefix(&ns("APP"))
+                .await
+        });
+
+        // Act
+        scan_returning_twice(
+            &mut redis,
+            "route:publisher:namespace:APP*",
+            "route:publisher:namespace:APP-a",
+        )
+        .await;
+        assert_eq!(redis.command().await[0], "HGETALL");
+        redis.reply(&strings(&["relay-b", "active"]));
+        assert_eq!(redis.command().await, ["HGETALL", "relay:relay-b"]);
+        redis.reply(&strings(&["host", "b", "port", "4433", "status", "active"]));
+
+        // Assert
+        assert_eq!(find.await.unwrap().unwrap(), [ns("APP/a")]);
+    }
+
+    #[tokio::test]
+    async fn a_relay_scanned_twice_is_one_migration_candidate() {
+        // Arrange
+        let (registry, mut redis) = registry_on_scripted_redis(&[]).await;
+        let find = tokio::spawn(async move { registry.find_migration_candidates().await });
+
+        // Act
+        scan_returning_twice(&mut redis, "relay:*", "relay:relay-b").await;
+        assert_eq!(redis.command().await, ["HGETALL", "relay:relay-b"]);
+        redis.reply(&strings(&["public_host", "b:4433", "status", "active"]));
+
+        // Assert
+        assert_eq!(find.await.unwrap().unwrap().len(), 1);
+    }
+
+    async fn read_command(read: &mut (impl AsyncBufReadExt + Unpin)) -> Option<Vec<String>> {
+        async fn length(read: &mut (impl AsyncBufReadExt + Unpin)) -> Option<usize> {
+            let mut line = String::new();
+            read.read_line(&mut line).await.ok()?;
+            line.get(1..)?.trim_end().parse().ok()
+        }
+        let mut command = Vec::new();
+        for _ in 0..length(read).await? {
+            let mut argument = vec![0; length(read).await? + 2];
+            read.read_exact(&mut argument).await.ok()?;
+            argument.truncate(argument.len() - 2);
+            command.push(String::from_utf8(argument).ok()?);
+        }
+        Some(command)
+    }
+
+    #[tokio::test]
+    async fn a_route_withdrawn_during_a_refresh_is_not_restored() {
+        // Arrange: the refresh waits for redis to answer
+        let (registry, mut redis) = registry_on_scripted_redis(&["route:a"]).await;
+        let mut refresh = tokio::spawn({
+            let registry = registry.clone();
+            async move { registry.refresh_owned_routes().await }
+        });
+        assert_eq!(redis.command().await, ["HEXISTS", "route:a", "relay-self"]);
+        assert_eq!(redis.command().await[0], "EXPIRE");
+
+        // Act: the route is withdrawn before the refresh learns it is missing
+        let withdrawal = tokio::spawn({
+            let registry = registry.clone();
+            async move { registry.unregister_route("route:a").await }
+        });
+        assert_eq!(redis.command().await[0], "HDEL");
+        redis.reply(":0\r\n");
+        redis.reply(":0\r\n");
+        redis.reply(":1\r\n");
+
+        // Assert: the refresh finishes without registering it again
+        withdrawal.await.unwrap().unwrap();
+        tokio::select! {
+            result = &mut refresh => result.unwrap().unwrap(),
+            command = redis.command() => panic!("sent {command:?} for a withdrawn route"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_lost_route_is_restored_while_holding_off_withdrawals() {
+        // Arrange
+        let (registry, mut redis) = registry_on_scripted_redis(&["route:a"]).await;
+        let refresh = tokio::spawn({
+            let registry = registry.clone();
+            async move { registry.refresh_owned_routes().await }
+        });
+        redis.command().await;
+        redis.command().await;
+
+        // Act
+        redis.reply(":0\r\n");
+        redis.reply(":0\r\n");
+        let restore = redis.command().await;
+
+        // Assert
+        assert_eq!(restore[0], "EVALSHA");
+        assert!(restore.contains(&"route:a".to_string()));
+        assert!(registry.owned_routes.try_lock().is_err());
+        redis.reply(":1\r\n");
+        refresh.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn routes_are_refreshed_in_chunks() {
+        // Arrange
+        let keys: Vec<String> = (0..501).map(|index| format!("route:{index}")).collect();
+        let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
+        let (registry, mut redis) = registry_on_scripted_redis(&keys).await;
+        let refresh = tokio::spawn(async move { registry.refresh_owned_routes().await });
+
+        // Act / Assert: the second chunk is sent only after the first is answered
+        for chunk in [500, 1] {
+            for _ in 0..chunk {
+                assert_eq!(redis.command().await[0], "HEXISTS");
+                assert_eq!(redis.command().await[0], "EXPIRE");
+            }
+            assert!(redis.commands.try_recv().is_err());
+            for _ in 0..chunk {
+                redis.reply(":1\r\n");
+                redis.reply(":1\r\n");
+            }
+        }
+        refresh.await.unwrap().unwrap();
+    }
 
     fn relay(status: &str, public_host: &str) -> HashMap<String, String> {
         HashMap::from([

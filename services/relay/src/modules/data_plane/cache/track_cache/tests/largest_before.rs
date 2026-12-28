@@ -105,7 +105,7 @@ async fn run(steps: Vec<Step>) -> Result<(), TestCaseError> {
                 model.cache(at, false);
             }
             Step::EvictOldest => {
-                cache.evict_oldest_payload_for_memory_cap();
+                cache.evict_one_for_memory_cap();
             }
             Step::PublisherLeft => {
                 cache.publisher_left();

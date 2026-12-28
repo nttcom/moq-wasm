@@ -41,6 +41,16 @@ pub(crate) struct StoredPayload {
 }
 
 impl StoredPayload {
+    /// `len` bytes of a segment no file backs.
+    #[cfg(test)]
+    pub(crate) fn unwritten(len: usize) -> Self {
+        Self {
+            segment: Arc::new(Segment::new(PathBuf::new())),
+            offset: 0,
+            len,
+        }
+    }
+
     pub(crate) fn is_lost(&self) -> bool {
         self.segment.is_deleted()
     }

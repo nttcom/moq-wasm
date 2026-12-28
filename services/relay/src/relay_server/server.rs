@@ -159,7 +159,10 @@ impl RelayServer {
         let watched_namespace_job =
             WatchedNamespaceJob::run(namespace_routes.clone(), directory.clone());
         let ctx = RelayContext {
-            forwarder: ControlMessageForwarder { repository: repo },
+            forwarder: ControlMessageForwarder {
+                repository: repo,
+                queues: Default::default(),
+            },
             directory,
             namespaces,
             namespace_routes,
