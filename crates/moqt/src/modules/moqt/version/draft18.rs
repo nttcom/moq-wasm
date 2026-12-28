@@ -137,6 +137,9 @@ struct RequestStream {
     /// Whether the request's own answer was written. The channel closes when
     /// the incoming entry goes without one (refused or cancelled).
     answer_written: watch::Sender<bool>,
+    /// The peer's PUBLISH_DONE arrived before the PUBLISH was answered: the
+    /// answer ends this side's half.
+    publish_done_received: bool,
 }
 
 impl RequestStream {
@@ -156,6 +159,7 @@ impl RequestStream {
             blocked_tracks: HashSet::new(),
             announced: Arc::default(),
             answer_written: watch::channel(false).0,
+            publish_done_received: false,
         }
     }
 }
@@ -634,13 +638,29 @@ impl ControlChannel {
             tracing::debug!(%error, request_id, "could not reset the response stream of a rejected FETCH");
         }
         let _stop_reader = ends_request.then(|| stream.end_reading());
-        stream.sender.send(&message).await?;
+        let sent = stream.sender.send(&message).await;
         if ends_request {
-            stream.sender.close().await?;
-        } else if let Some(open) = self.requests().incoming.get_mut(&request_id) {
-            open.answer_written.send_replace(true);
+            sent?;
+            return stream.sender.close().await;
         }
-        Ok(())
+        let publish_done_received =
+            self.requests()
+                .incoming
+                .get_mut(&request_id)
+                .is_some_and(|open| {
+                    if sent.is_ok() {
+                        open.answer_written.send_replace(true);
+                    }
+                    open.publish_done_received
+                });
+        // Its reader is gone, so the request ends here even if the write failed.
+        if publish_done_received
+            && let Some(ended) = self.take_incoming(request_id, RequestEnd::Closed)
+        {
+            sent?;
+            return ended.sender.close().await;
+        }
+        sent
     }
 
     pub(super) async fn respond(
@@ -1762,6 +1782,69 @@ mod tests {
 
         // Assert
         assert!(updated.is_ok(), "{updated:?}");
+    }
+
+    /// A raw PUBLISH followed by its PUBLISH_DONE and FIN, both read by the
+    /// server's application before it answers.
+    async fn publish_done_before_the_answer(
+        client: &crate::Session,
+        server: &crate::Session,
+    ) -> (MessageReceiver, crate::publish::PublishHandler) {
+        let (sender, receiver) = raw_publish(client, 1, &[]).await;
+        let SessionEvent::Publish(handler) = next_event(server).await else {
+            panic!("expected PUBLISH");
+        };
+        let done = messages::encode_publish_done(PublishDoneCode::TrackEnded, 0, "done").unwrap();
+        sender.send(&done).await.unwrap();
+        sender.close().await.unwrap();
+        let event = next_event(server).await;
+        assert!(matches!(event, SessionEvent::PublishDone(_)), "{event:?}");
+        (receiver, handler)
+    }
+
+    #[tokio::test]
+    async fn a_publish_is_accepted_after_its_publish_done() {
+        // Arrange
+        let (client, server) = in_memory_draft18_sessions().await;
+        let (mut receiver, handler) = publish_done_before_the_answer(&client, &server).await;
+
+        // Act
+        let accepted = handler.ok(128, FilterType::LargestObject, true).await;
+        let answer = within(receiver.receive()).await.unwrap();
+        let end = within(receiver.receive()).await.unwrap();
+
+        // Assert: §5.1 exactly one PUBLISH_OK or REQUEST_ERROR, then the stream ends
+        assert!(accepted.is_ok(), "{accepted:?}");
+        assert!(
+            matches!(answer, Some(messages::Message::RequestOk(_))),
+            "{answer:?}"
+        );
+        assert!(end.is_none(), "{end:?}");
+        assert!(
+            ControlChannel::of(&server.publisher().session.connection())
+                .requests()
+                .incoming
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_publish_dropped_unanswered_after_its_publish_done_is_refused() {
+        // Arrange
+        let (client, server) = in_memory_draft18_sessions().await;
+        let (mut receiver, handler) = publish_done_before_the_answer(&client, &server).await;
+
+        // Act
+        drop(handler);
+        let answer = within(receiver.receive()).await.unwrap();
+        let end = within(receiver.receive()).await.unwrap();
+
+        // Assert
+        assert!(
+            matches!(answer, Some(messages::Message::RequestError(_))),
+            "{answer:?}"
+        );
+        assert!(end.is_none(), "{end:?}");
     }
 
     #[tokio::test]

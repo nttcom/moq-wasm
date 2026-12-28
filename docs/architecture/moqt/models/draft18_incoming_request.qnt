@@ -13,6 +13,9 @@
 //   before then resets.
 // - `peerFin` on a FETCH half-closes and keeps watching STOP_SENDING; a FETCH
 //   reset or STOP_SENDING cancels once.
+// - `peerPublishDone` before the PUBLISH is answered releases the role, ends
+//   the reading and keeps the entry: `appOkWritten` or `appError` then ends it
+//   (§5.1).
 // - `answerUpdate` writes a queued REQUEST_UPDATE answer (`UpdateAnswers`,
 //   ordering and timeouts are modeled by `draft18_request_update.qnt`) only
 //   once the request's own answer was written; a refused or cancelled
@@ -24,7 +27,8 @@
 // are not taken; session teardown discards them later.
 //
 // Omitted: an application ending an incoming request with
-// `Notification::PublishDone` (sends PUBLISH_DONE and FIN); after
+// `Notification::PublishDone` (writes the answered updates, PUBLISH_DONE and
+// FIN, then stops the reader); after
 // STOP_SENDING on a FETCH the task keeps reading its request stream; track
 // properties, redirects, namespace prefix moves, advertised namespace
 // bookkeeping, FETCH response streams (`draft18_fetch.qnt`), UPDATE answer
@@ -140,6 +144,8 @@ module draft18_incoming_request {
     refusedTrack: bool,
     unsubscribeEvents: int,
     publishDoneEvents: int,
+    // The peer's PUBLISH_DONE arrived before the PUBLISH was answered.
+    publishDoneDeferred: bool,
     namespaceDoneEvents: int,
     unsubscribeNamespaceEvents: int,
     fetchCancelEvents: int,
@@ -327,6 +333,7 @@ module draft18_incoming_request {
     refusedTrack: false,
     unsubscribeEvents: 0,
     publishDoneEvents: 0,
+    publishDoneDeferred: false,
     namespaceDoneEvents: 0,
     unsubscribeNamespaceEvents: 0,
     fetchCancelEvents: 0,
@@ -595,7 +602,7 @@ module draft18_incoming_request {
   }
 
   // PUBLISH_DONE sent by the peer on an incoming PUBLISH: emit the event,
-  // then Finish takes the entry and FINs.
+  // then Finish takes the entry and FINs, or defers that until the answer.
   action peerPublishDone = all {
     KIND == K_PUB,
     not(s.sessionClosed),
@@ -603,15 +610,21 @@ module draft18_incoming_request {
     s.phase != Ended,
     s.prefetched.length() == 0,
     s.entryPresent,
-    val b = removeEntry(sendFin(s))
-    s' = {
-      ...b,
-      phase: Ended,
+    val done = {
+      ...s,
       reading: false,
       watchingStop: false,
       publishDoneEvents: s.publishDoneEvents + 1,
       peerTookEntry: true,
-    },
+    }
+    s' = if (s.entryAccepted)
+      { ...removeEntry(sendFin(done)), phase: Ended }
+    else
+      {
+        ...removeEntry(done),
+        entryPresent: true,
+        publishDoneDeferred: true,
+      },
   }
 
   // STOP_SENDING on our sending half of a FETCH (`sender.stopped()`).
@@ -658,11 +671,11 @@ module draft18_incoming_request {
     s.entryPresent,
     s.response == ROk,
     not(s.entryAccepted),
-    s' = {
-      ...s,
-      entryAccepted: true,
-      phase: AnsweredReading,
-    },
+    val written = { ...s, entryAccepted: true }
+    s' = if (s.publishDoneDeferred)
+      { ...removeEntry(sendFin(written)), phase: Ended }
+    else
+      { ...written, phase: AnsweredReading },
   }
 
   action appError = all {
@@ -678,7 +691,7 @@ module draft18_incoming_request {
       response: RError,
       appAnswerUsed: true,
       entryAccepted: false,
-      phase: AnsweredReading,
+      phase: if (s.publishDoneDeferred) Ended else AnsweredReading,
     },
   }
 
@@ -707,6 +720,7 @@ module draft18_incoming_request {
     s.phase != Ended,
     s.response == ROk,
     s.entryAccepted,
+    not(s.publishDoneDeferred),
     s.pendingUpdateAnswers > 0,
     s' = {
       ...s,
@@ -764,7 +778,8 @@ module draft18_incoming_request {
 
   // An admitted stream holds its role exactly while its incoming entry exists.
   val roleHeldExactlyWithEntry: bool =
-    s.holdsRole == (s.entryPresent and kindIsSubscription) and
+    s.holdsRole ==
+      (s.entryPresent and kindIsSubscription and not(s.publishDoneDeferred)) and
     (s.holdsRole implies s.role == RSameHeld(s.requestId)) and
     (s.entryPresent implies s.requestId >= 0 and s.appEvent) and
     (s.holdsRole implies s.requestId >= 0)
@@ -863,6 +878,12 @@ module draft18_incoming_request {
 
   // REQUEST_UPDATE answers wait for the request's own OK to be written, so
   // a refused or cancelled request answers none.
+  // A PUBLISH_DONE that overtook the answer leaves this side's half open until
+  // the one PUBLISH_OK or REQUEST_ERROR is written.
+  val earlyPublishDoneStaysAnswerable: bool =
+    (s.publishDoneDeferred and s.phase != Ended and not(s.sessionClosed))
+      implies s.entryPresent and s.senderEnd == SNone and not(s.reading)
+
   val answersOnlyAfterOkWritten: bool =
     s.updateAnswersSent > 0 implies (s.response == ROk and s.entryAccepted)
 
@@ -892,6 +913,7 @@ module draft18_incoming_request {
     cancelledEndsByAcceptance,
     peerEventsComeFromEntry,
     peerEventsBound,
+    earlyPublishDoneStaysAnswerable,
     answersOnlyAfterOkWritten,
     goAwayServerRejectsUri,
     secondGoAwayCloses,
@@ -1338,12 +1360,33 @@ module draft18_incoming_request_publish_tests {
     .expect(safety and s.phase == Ended and s.duplicateRefused and
       s.replacedIds == Set() and not(s.appEvent))
 
-  // PUBLISH_DONE from the peer emits PublishDone and FINs.
+  // PUBLISH_DONE from the peer on an accepted PUBLISH emits PublishDone and
+  // FINs.
   run peerPublishDoneTest = init
     .then(peerFirst(0, false))
+    .then(appOk)
+    .then(appOkWritten)
     .then(peerPublishDone)
     .expect(safety and s.phase == Ended and s.publishDoneEvents == 1 and
       not(s.entryPresent) and not(s.holdsRole) and s.senderEnd == SFin)
+
+  // Before the answer, the FIN waits for the PUBLISH_OK.
+  run earlyPublishDoneThenOkTest = init
+    .then(peerFirst(0, false))
+    .then(peerPublishDone)
+    .expect(safety and s.publishDoneEvents == 1 and s.entryPresent and
+      not(s.holdsRole) and s.senderEnd == SNone)
+    .then(appOk)
+    .then(appOkWritten)
+    .expect(safety and s.phase == Ended and not(s.entryPresent) and
+      s.senderEnd == SFin)
+
+  run earlyPublishDoneThenErrorTest = init
+    .then(peerFirst(0, false))
+    .then(peerPublishDone)
+    .then(appError)
+    .expect(safety and s.response == RError and not(s.entryPresent) and
+      s.senderEnd == SFin)
 }
 
 // Deterministic run tests for the FETCH behavior class.

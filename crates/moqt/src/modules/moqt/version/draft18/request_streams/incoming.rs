@@ -261,7 +261,7 @@ impl IncomingRequestTask {
                         }
                         FollowUp::Done => return,
                         FollowUp::Finish => {
-                            finish_incoming(&context, request_id).await;
+                            publish_done_received(&context, request_id).await;
                             return;
                         }
                     }
@@ -709,6 +709,24 @@ fn request_namespace(message: &Message) -> Option<&TrackNamespace> {
         Message::SubscribeTracks { request, .. } => Some(&request.track_namespace_prefix),
         _ => None,
     }
+}
+
+/// The peer's PUBLISH_DONE ends the subscription. A PUBLISH still unanswered
+/// keeps this side's half open for its one PUBLISH_OK or REQUEST_ERROR
+/// (§5.1).
+async fn publish_done_received(scope: &Scope, request_id: RequestId) {
+    {
+        let mut requests = scope.channel().requests();
+        let requests = &mut *requests;
+        if let Some(stream) = requests.incoming.get_mut(&request_id)
+            && !*stream.answer_written.borrow()
+        {
+            stream.publish_done_received = true;
+            requests.subscriptions.ended(request_id);
+            return;
+        }
+    }
+    finish_incoming(scope, request_id).await;
 }
 
 async fn finish_incoming(scope: &Scope, request_id: RequestId) -> bool {

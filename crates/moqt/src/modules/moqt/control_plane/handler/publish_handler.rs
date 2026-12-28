@@ -331,7 +331,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_publish_done_read_before_the_publish_ok_ends_the_subscription() {
-        // Arrange: draft-14 only, since on draft-18 PUBLISH_DONE ends the request stream and `ok` fails
+        // Arrange: draft-14 only, since on draft-18 the sender of PUBLISH_DONE stops reading the request stream, so `ok` can fail
         let (client, server) =
             connected_sessions("publish-handler-early-done", Version::Draft14).await;
         let publisher = client.publisher();
