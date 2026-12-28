@@ -173,7 +173,7 @@ struct SubgroupSource {
     resumes: u64,
     restarts: u64,
     schedule_over_receiver: watch::Receiver<bool>,
-    position: Option<GroupPosition>,
+    position: Option<Arc<GroupPosition>>,
     _group_runs: GroupRunsToken,
 }
 
@@ -221,12 +221,41 @@ fn interruption(
 }
 
 async fn position_moved(
-    position: Option<&mut GroupPosition>,
+    position: Option<&GroupPosition>,
     priority: Option<moqt::object::StreamPriority>,
 ) {
     match (position, priority) {
         (Some(position), Some(priority)) => position.moved_from(priority.group_position).await,
         _ => std::future::pending().await,
+    }
+}
+
+/// Owns clones of its receivers so it can be followed while the source is borrowed.
+#[derive(Clone)]
+struct LivePriority {
+    delivery_control_receiver: watch::Receiver<DeliveryControl>,
+    position: Option<Arc<GroupPosition>>,
+    followed: moqt::object::StreamPriority,
+}
+
+impl LivePriority {
+    fn current(&self) -> moqt::object::StreamPriority {
+        moqt::object::StreamPriority {
+            subscriber_priority: self.delivery_control_receiver.borrow().subscriber_priority,
+            group_position: self.position.as_deref().map_or(0, GroupPosition::current),
+            ..self.followed
+        }
+    }
+
+    async fn changed(&mut self) {
+        let from = self.followed;
+        tokio::select! {
+            Ok(_) = self
+                .delivery_control_receiver
+                .wait_for(|control| control.subscriber_priority != from.subscriber_priority) => {}
+            () = position_moved(self.position.as_deref(), Some(from)) => {}
+        }
+        self.followed = self.current();
     }
 }
 
@@ -281,8 +310,16 @@ impl SubgroupSource {
         moqt::object::StreamPriority {
             subscriber_priority: self.delivery_control_receiver.borrow().subscriber_priority,
             publisher_priority,
-            group_position: self.position.as_ref().map_or(0, GroupPosition::current),
+            group_position: self.position.as_deref().map_or(0, GroupPosition::current),
             subgroup_id,
+        }
+    }
+
+    fn live_priority(&self, publisher_priority: u8, subgroup_id: u64) -> LivePriority {
+        LivePriority {
+            delivery_control_receiver: self.delivery_control_receiver.clone(),
+            position: self.position.clone(),
+            followed: self.stream_priority(publisher_priority, subgroup_id),
         }
     }
 
@@ -294,7 +331,7 @@ impl SubgroupSource {
         let group_id = self.key.group_id();
         let resumes = self.resumes;
         let restarts = self.restarts;
-        let moved = position_moved(self.position.as_mut(), stream_priority);
+        let moved = position_moved(self.position.as_deref(), stream_priority);
         let stream_priority = stream_priority.map(|priority| priority.subscriber_priority);
         let of = |control: &DeliveryControl| {
             interruption(control, group_id, resumes, stream_priority)
@@ -542,12 +579,17 @@ impl ArrivingDatagrams {
     }
 }
 
+struct Preemptible {
+    stream: PreemptibleStream,
+    live: LivePriority,
+}
+
 struct StreamSendTask {
     source: SubgroupSource,
     object_id: ObjectCursor,
     factory: SharedStreamSenderFactory,
     preemptible_streams: Arc<PreemptibleStreams>,
-    preemptible: Option<PreemptibleStream>,
+    preemptible: Option<Preemptible>,
     sending_bytes: Arc<SendingBytes>,
     delivery_stats: Arc<DeliveryStats>,
     unencodable: Unencodable,
@@ -587,7 +629,7 @@ impl GroupSender {
         }
     }
 
-    fn source(&self, task: &GroupSendTask, position: Option<GroupPosition>) -> SubgroupSource {
+    fn source(&self, task: &GroupSendTask, position: Option<Arc<GroupPosition>>) -> SubgroupSource {
         SubgroupSource {
             key: task.key,
             generation: task.generation,
@@ -671,7 +713,7 @@ impl GroupSender {
                         continue;
                     }
                     let factory = self.stream_factory(&mut stream_factory);
-                    let position = self.group_positions.enter(task.key.group_id());
+                    let position = Arc::new(self.group_positions.enter(task.key.group_id()));
                     let send = StreamSendTask {
                         source: self.source(&task, Some(position)),
                         object_id: task.object_id,
@@ -852,7 +894,7 @@ impl GroupSender {
                     if let (Some(sender), Some(priority)) =
                         (sender.as_mut(), stream_priority.as_mut())
                     {
-                        Self::reprioritize(&mut task, sender, priority).await;
+                        Self::reprioritize(&task, sender, priority).await;
                     }
                     continue;
                 }
@@ -933,12 +975,16 @@ impl GroupSender {
                     .await
                 {
                     Ok((opened, priority)) => {
+                        task.preemptible = deadline.map(|_| {
+                            let live = task.source.live_priority(publisher_priority, subgroup_id);
+                            let listed = live.clone();
+                            let stream = task
+                                .preemptible_streams
+                                .register(move || listed.current().transport_priority());
+                            Preemptible { stream, live }
+                        });
                         sender = Some(opened);
                         stream_priority = Some(priority);
-                        task.preemptible = deadline.map(|_| {
-                            task.preemptible_streams
-                                .register(priority.transport_priority())
-                        });
                     }
                     Err(end_reason) => {
                         sent.end_reason = end_reason;
@@ -1111,7 +1157,7 @@ impl GroupSender {
     ) -> bool {
         loop {
             {
-                let moved = position_moved(task.source.position.as_mut(), priority);
+                let moved = position_moved(task.source.position.as_deref(), priority);
                 tokio::select! {
                     biased;
                     () = sender.acknowledged() => return true,
@@ -1132,7 +1178,7 @@ impl GroupSender {
     }
 
     async fn reprioritize(
-        task: &mut StreamSendTask,
+        task: &StreamSendTask,
         sender: &mut Box<dyn DataSender>,
         priority: &mut moqt::object::StreamPriority,
     ) {
@@ -1144,9 +1190,6 @@ impl GroupSender {
             transport_priority = priority.transport_priority(),
             "stream priority changed; reprioritizing egress stream"
         );
-        if let Some(preemptible) = task.preemptible.as_mut() {
-            preemptible.set_priority(priority.transport_priority());
-        }
         if let Err(error) = sender.set_priority(*priority).await {
             tracing::debug!(?error, "failed to reprioritize egress stream");
         }
@@ -1179,22 +1222,31 @@ impl GroupSender {
         );
         let credit_deadline = Instant::now() + STREAM_CREDIT_TIMEOUT;
         let delivery_deadline = deadline.filter(|&deadline| deadline < credit_deadline);
-        let mut open = std::pin::pin!(task.factory.next(priority));
-        let mut first_poll = true;
-        let open = std::future::poll_fn(|cx| {
-            let polled = open.as_mut().poll(cx);
-            if polled.is_pending()
-                && std::mem::take(&mut first_poll)
-                && task
-                    .preemptible_streams
-                    .preempt_below(priority.transport_priority())
+        let open = task.factory.next(priority);
+        let mut ranks_changed = task.preemptible_streams.ranks_changed();
+        let mut live = task.source.live_priority(publisher_priority, subgroup_id);
+        let preempting = async {
+            while !task
+                .preemptible_streams
+                .preempt_below(live.current().transport_priority())
             {
-                tracing::debug!("preempting a lower-priority stream for its stream credit");
+                tokio::select! {
+                    () = live.changed() => {}
+                    _ = ranks_changed.changed() => {}
+                }
             }
-            polled
-        });
+            tracing::debug!("preempting a lower-priority stream for its stream credit");
+            std::future::pending().await
+        };
         let pending_open = task.delivery_stats.begin_open();
-        let opened = within(Some(delivery_deadline.unwrap_or(credit_deadline)), open).await;
+        let opened = within(Some(delivery_deadline.unwrap_or(credit_deadline)), async {
+            tokio::select! {
+                biased;
+                opened = open => opened,
+                opened = preempting => opened,
+            }
+        })
+        .await;
         if opened.is_some() {
             pending_open.completed();
         }
@@ -1562,7 +1614,7 @@ enum ObjectSendFailure {
 }
 
 async fn unless_preempted<T>(
-    preemptible: &mut Option<PreemptibleStream>,
+    preemptible: &mut Option<Preemptible>,
     work: impl Future<Output = Option<T>>,
 ) -> Option<T> {
     tokio::select! {
@@ -1572,13 +1624,21 @@ async fn unless_preempted<T>(
     }
 }
 
-async fn preempted(preemptible: Option<&mut PreemptibleStream>) {
-    match preemptible {
-        Some(preemptible) => {
-            preemptible.preempted().await;
-            tracing::debug!("a higher-priority open preempted the egress stream");
+async fn preempted(preemptible: Option<&mut Preemptible>) {
+    let Some(Preemptible { stream, live }) = preemptible else {
+        std::future::pending().await
+    };
+    loop {
+        tokio::select! {
+            biased;
+            () = stream.preempted() => {
+                tracing::debug!("a higher-priority open preempted the egress stream");
+                return;
+            }
+            () = live.changed() => {
+                stream.set_priority(live.followed.transport_priority());
+            }
         }
-        None => std::future::pending().await,
     }
 }
 
