@@ -545,12 +545,14 @@ impl StoredRecording {
             }
             let data_path = dir.join(format!("{chunk_index:08}.data"));
             let index_path = dir.join(format!("{chunk_index:08}.index"));
-            let data = self.checked_bytes(chunk, "data").await?;
+            let (data, index) = tokio::try_join!(
+                self.checked_bytes(chunk, "data"),
+                self.checked_bytes(chunk, "index"),
+            )?;
             tokio::fs::write(&data_path, &data)
                 .await
                 .with_context(|| format!("cannot write {}", data_path.display()))?;
             drop(data);
-            let index = self.checked_bytes(chunk, "index").await?;
             tokio::fs::write(&index_path, &index)
                 .await
                 .with_context(|| format!("cannot write {}", index_path.display()))?;
@@ -792,13 +794,20 @@ pub(crate) fn location(value: &Value) -> Result<Location> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
     use crate::{
         archive_chunks::ChunkWriter,
         archive_receiver::Event,
-        test_support::{recorded_camera, recorded_meeting},
+        store::RecordingStore,
+        test_support::{recorded_camera, recorded_meeting, scratch_dir, stored_room_in},
     };
-    use object_store::{PutPayload, memory::InMemory};
+    use object_store::{
+        PutPayload,
+        memory::InMemory,
+        throttle::{ThrottleConfig, ThrottledStore},
+    };
     use serde_json::json;
 
     #[test]
@@ -997,6 +1006,39 @@ mod tests {
 
         // Assert
         assert_eq!(streamed, loaded);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn downloads_a_tracks_chunks_one_at_a_time_reading_each_chunks_data_and_index_together() {
+        // Arrange: more objects than one chunk holds, on a store that delays each GET
+        let delay = Duration::from_millis(100);
+        let store = RecordingStore::from_object_store(Arc::new(ThrottledStore::new(
+            InMemory::new(),
+            ThrottleConfig {
+                wait_get_per_call: delay,
+                ..ThrottleConfig::default()
+            },
+        )));
+        let objects: Vec<Object> = (0..4097)
+            .map(|index| crate::test_support::stored_object(index / 100, index % 100, "frame"))
+            .collect();
+        let recording = stored_room_in(
+            &store,
+            vec![("anon/room/alice", vec![vec![("video", objects)]])],
+        )
+        .await;
+        let track = Arc::clone(&recording.tracks[0]);
+        assert_eq!(track.chunks.len(), 2);
+        let dir = scratch_dir();
+
+        // Act
+        let started = tokio::time::Instant::now();
+        recording.download_track_chunks(&track, &dir).await.unwrap();
+        let elapsed = started.elapsed();
+
+        // Assert: one GET wait per chunk, not two, and the chunks are not fetched together
+        assert_eq!(elapsed, delay * 2);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -1,7 +1,7 @@
 use tokio::task::JoinHandle;
 use tracing::Instrument;
 
-use super::{CachedFetch, Fetch, FetchTarget, NoUpstreamFetch};
+use super::{CacheTarget, CachedFetch, Fetch, FetchTarget, NoUpstreamFetch, refuse_unfilled};
 use crate::modules::{
     control_plane::{
         relay_context::RelayContext,
@@ -24,6 +24,21 @@ pub(super) struct UpstreamFetchStart {
     pub(super) ctx: RelayContext,
     pub(super) fill_budget: FillBudget,
     pub(super) running_fetch: RunningFetch,
+}
+
+impl UpstreamFetchStart {
+    /// Answers the FETCH from the cache instead of from an upstream FETCH.
+    async fn serve_cached(self, source: CacheTarget) {
+        let cached = CachedFetch {
+            session_id: self.session_id,
+            track_key: self.target.track_key,
+            start_location: self.target.start_location,
+            source,
+            fill_budget: self.fill_budget,
+            running_fetch: self.running_fetch,
+        };
+        cached.serve(&self.ctx, self.handler.as_ref()).await;
+    }
 }
 
 pub(super) struct UpstreamFetchTask {
@@ -88,17 +103,7 @@ impl UpstreamFetchTask {
                 }
                 Err(NoUpstreamFetch::Refused(refusals)) => {
                     match Fetch::serve_unfetched(&start.target, &refusals, &start.ctx) {
-                        Some(source) => {
-                            let cached = CachedFetch {
-                                session_id: start.session_id,
-                                track_key: start.target.track_key,
-                                start_location: start.target.start_location,
-                                source,
-                                fill_budget: start.fill_budget,
-                                running_fetch: start.running_fetch,
-                            };
-                            cached.serve(&start.ctx, start.handler.as_ref()).await;
-                        }
+                        Some(source) => start.serve_cached(source).await,
                         None => {
                             let (code, reason) = refusals.error();
                             let _ = start.handler.error(code, reason).await;
@@ -107,6 +112,21 @@ impl UpstreamFetchTask {
                     return;
                 }
             },
+            // Dropping the request above withdraws the upstream FETCH, also
+            // one whose FETCH_OK arrives later.
+            _ = start
+                .fill_budget
+                .upstream_wait_expired(start.handler.marks_unknown_ranges()) => {
+                tracing::debug!(
+                    request_id = start.handler.request_id(),
+                    "fill timeout ran out awaiting the upstream FETCH_OK"
+                );
+                match Fetch::serve_unanswered(&start.target, &start.ctx.cache_store) {
+                    Some(source) => start.serve_cached(source).await,
+                    None => refuse_unfilled(start.handler.as_ref()).await,
+                }
+                return;
+            }
         };
 
         record_upstream_relay(

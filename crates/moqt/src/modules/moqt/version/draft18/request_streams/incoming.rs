@@ -4,6 +4,7 @@ use std::{
     time::Duration,
 };
 
+use futures::FutureExt;
 use tokio::sync::Notify;
 use tracing::Instrument;
 
@@ -110,6 +111,8 @@ impl IncomingRequestTask {
             return;
         };
         let reader_stop = stream.reader_stop.clone();
+        let reader_ending = stream.reader_ending.clone();
+        let answering = stream.answering.subscribe();
         let answer_written = stream.answer_written.subscribe();
         let mut kind = stream.kind.clone();
         let mut updated_kind = kind.clone();
@@ -120,7 +123,13 @@ impl IncomingRequestTask {
         let mut watching_stop = kind == RequestStreamKind::Fetch;
         let mut update_answers = UpdateAnswers::<DueUpdate>::default();
         loop {
+            // Biased: a request this side ended hands out no more events.
             let next = tokio::select! {
+                biased;
+                () = reader_ending.notified() => Next::Ending,
+                () = reader_stop.notified() => Next::Cancelled,
+                answer = update_answers.next() => Next::UpdateAnswer(answer),
+                stopped = sender.stopped(), if watching_stop => Next::Stopped(stopped),
                 received = async {
                     room_for_event(&connection).await;
                     match prefetched.pop_front() {
@@ -128,9 +137,6 @@ impl IncomingRequestTask {
                         None => receiver.receive().await,
                     }
                 }, if reading => Next::Received(received),
-                stopped = sender.stopped(), if watching_stop => Next::Stopped(stopped),
-                () = reader_stop.notified() => Next::Cancelled,
-                answer = update_answers.next() => Next::UpdateAnswer(answer),
             };
             let Some(context) = Scope::of(&connection) else {
                 return;
@@ -176,6 +182,19 @@ impl IncomingRequestTask {
                         return;
                     }
                     continue;
+                }
+                Next::Ending => {
+                    while let Some(answer) = update_answers.next().now_or_never() {
+                        if let DueUpdate::Subscription(answer) = answer {
+                            send_update_answer(&sender, answer).await;
+                        }
+                    }
+                    drop(answering);
+                    reader_stop.notified().await;
+                    if reading {
+                        receiver.stop(cancelled());
+                    }
+                    return;
                 }
                 Next::Cancelled => {
                     if reading {
@@ -225,9 +244,24 @@ impl IncomingRequestTask {
                                 namespace_prefix_answer(answer_receiver, prefix),
                             )));
                         }
+                        FollowUp::RefuseNamespaceUpdate(prefix) => {
+                            update_answers.push(Box::pin(after_answer(
+                                answer_written.clone(),
+                                async {
+                                    DueUpdate::NamespacePrefix {
+                                        prefix,
+                                        decision: Err((
+                                            RequestErrorCode::TrackDoesNotExist,
+                                            NOT_FOR_APPLICATIONS.to_string(),
+                                        )),
+                                        moved_sender: None,
+                                    }
+                                },
+                            )));
+                        }
                         FollowUp::Done => return,
                         FollowUp::Finish => {
-                            finish_incoming(&context, request_id).await;
+                            publish_done_received(&context, request_id).await;
                             return;
                         }
                     }
@@ -273,6 +307,17 @@ impl IncomingRequestTask {
             }
         };
         if !accept_request_id(scope, request_id) {
+            return None;
+        }
+        if request_namespace(&message).is_some_and(is_not_for_applications) {
+            // A Joining FETCH may name the refused SUBSCRIBE.
+            channel.mark_delivered(request_id);
+            Self::reject(
+                sender,
+                RequestErrorCode::TrackDoesNotExist,
+                NOT_FOR_APPLICATIONS,
+            )
+            .await;
             return None;
         }
         let subscription = match &message {
@@ -463,6 +508,9 @@ impl IncomingRequestTask {
                 let Some(new_prefix) = new_prefix else {
                     return FollowUp::AcceptUpdate;
                 };
+                if is_not_for_applications(&new_prefix) {
+                    return FollowUp::RefuseNamespaceUpdate(new_prefix);
+                }
                 let interest = match kind {
                     RequestStreamKind::SubscribeNamespace(_) => NamespaceInterest::Namespaces,
                     _ => NamespaceInterest::Tracks,
@@ -620,6 +668,7 @@ enum Next {
     Received(Result<Option<Message>, FrameReceiveError>),
     Stopped(Option<u64>),
     Cancelled,
+    Ending,
     UpdateAnswer(DueUpdate),
 }
 
@@ -628,8 +677,56 @@ enum FollowUp {
     AcceptUpdate,
     AnswerUpdate(UpdateAnswerReceiver),
     AnswerNamespaceUpdate(NamespaceUpdateAnswerReceiver, TrackNamespace),
+    RefuseNamespaceUpdate(TrackNamespace),
     Done,
     Finish,
+}
+
+const NOT_FOR_APPLICATIONS: &str = "reserved or session-level namespace";
+
+/// §3.2.1, §3.2.2: a `.` first field is reserved and `.session` is MOQT's own;
+/// neither is supported.
+fn is_not_for_applications(namespace: &TrackNamespace) -> bool {
+    namespace
+        .fields()
+        .first()
+        .is_some_and(|field| matches!(field.as_ref(), b"." | b".session"))
+}
+
+/// The Track Namespace a request names; a Joining FETCH names none.
+fn request_namespace(message: &Message) -> Option<&TrackNamespace> {
+    match message {
+        Message::Subscribe(m) | Message::TrackStatus(m) => Some(&m.track_namespace),
+        Message::Fetch(m) => match &m.fetch_params {
+            FetchParams::Standalone {
+                track_namespace, ..
+            } => Some(track_namespace),
+            FetchParams::RelativeJoining { .. } | FetchParams::AbsoluteJoining { .. } => None,
+        },
+        Message::Publish { publish } => Some(&publish.track_namespace_tuple),
+        Message::PublishNamespace(m) => Some(&m.track_namespace),
+        Message::SubscribeNamespace(m) => Some(&m.track_namespace_prefix),
+        Message::SubscribeTracks { request, .. } => Some(&request.track_namespace_prefix),
+        _ => None,
+    }
+}
+
+/// The peer's PUBLISH_DONE ends the subscription. A PUBLISH still unanswered
+/// keeps this side's half open for its one PUBLISH_OK or REQUEST_ERROR
+/// (§5.1).
+async fn publish_done_received(scope: &Scope, request_id: RequestId) {
+    {
+        let mut requests = scope.channel().requests();
+        let requests = &mut *requests;
+        if let Some(stream) = requests.incoming.get_mut(&request_id)
+            && !*stream.answer_written.borrow()
+        {
+            stream.publish_done_received = true;
+            requests.subscriptions.ended(request_id);
+            return;
+        }
+    }
+    finish_incoming(scope, request_id).await;
 }
 
 async fn finish_incoming(scope: &Scope, request_id: RequestId) -> bool {

@@ -1,4 +1,4 @@
-use crate::modules::moqt::domains::endpoint::CertificateVerification;
+use crate::modules::moqt::domains::endpoint::{CertificateVerification, ServerConfig};
 use crate::modules::transport::transport_connection::BoxedConnection;
 use std::{
     path::Path,
@@ -111,25 +111,15 @@ impl TransportConnectionCreator for NativeConnectionCreator {
         })
     }
 
-    fn server(
-        cert_path: &str,
-        key_path: &str,
-        port_num: u16,
-        keep_alive_sec: u64,
-        protocols: ApplicationProtocols,
-        max_concurrent_bidi_streams: u32,
-    ) -> anyhow::Result<Self> {
+    fn server(config: &ServerConfig, protocols: ApplicationProtocols) -> anyhow::Result<Self> {
+        let port_num = config.port;
         let alpn_protocols = [web_transport_quinn::ALPN.as_bytes().to_vec()]
             .into_iter()
             .chain(protocols.quic_alpn_list())
             .collect();
-        let certificate = ReloadingCertificate::load(Path::new(cert_path), Path::new(key_path))?;
-        let server_config = quic_server_config(
-            certificate.clone(),
-            keep_alive_sec,
-            alpn_protocols,
-            max_concurrent_bidi_streams,
-        )?;
+        let certificate =
+            ReloadingCertificate::load(Path::new(&config.cert_path), Path::new(&config.key_path))?;
+        let server_config = quic_server_config(certificate.clone(), alpn_protocols, config)?;
 
         let refusing = Arc::new(AtomicBool::new(false));
         // Port 0 lets UDP pick the number and TCP then takes the same one. The
@@ -336,7 +326,6 @@ mod tests {
     use tokio::{net::UdpSocket, sync::Notify};
 
     use super::{NativeConnectionCreator, NativeEndpoint};
-    use crate::CertificateVerification;
     use crate::modules::{
         moqt::version::{DEFAULT_VERSIONS, application_protocols},
         test_support::{
@@ -356,6 +345,7 @@ mod tests {
             transport_connection_creator::TransportConnectionCreator,
         },
     };
+    use crate::{CertificateVerification, server::ServerConfig};
 
     #[tokio::test]
     async fn raw_quic_connections_report_the_alpn_they_negotiated() {
@@ -763,12 +753,8 @@ mod tests {
             std::fs::copy(&served.cert_path, &old_cert_path).unwrap();
             let next = self_signed_server_config("native-cert-next");
             let server = NativeConnectionCreator::server(
-                &served.cert_path,
-                &served.key_path,
-                0,
-                served.keep_alive_interval_sec,
+                &served,
                 application_protocols(DEFAULT_VERSIONS).unwrap(),
-                served.max_concurrent_bidi_streams,
             )
             .unwrap();
             let (client_side, server_side) =
@@ -817,12 +803,8 @@ mod tests {
         // Arrange
         let config = self_signed_server_config("native-ws-rebind");
         let server = NativeConnectionCreator::server(
-            &config.cert_path,
-            &config.key_path,
-            0,
-            config.keep_alive_interval_sec,
+            &config,
             application_protocols(DEFAULT_VERSIONS).unwrap(),
-            config.max_concurrent_bidi_streams,
         )
         .unwrap();
         let port = server.local_port().unwrap();
@@ -831,12 +813,8 @@ mod tests {
         drop(server);
         tokio::task::yield_now().await;
         let rebound = NativeConnectionCreator::server(
-            &config.cert_path,
-            &config.key_path,
-            port,
-            config.keep_alive_interval_sec,
+            &ServerConfig { port, ..config },
             application_protocols(DEFAULT_VERSIONS).unwrap(),
-            config.max_concurrent_bidi_streams,
         );
 
         // Assert

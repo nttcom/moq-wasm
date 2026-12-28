@@ -7,6 +7,7 @@ use std::{
 };
 
 use async_trait::async_trait;
+use futures::{StreamExt, TryStreamExt, future::ready, stream};
 use redis::AsyncCommands;
 use tokio::sync::watch;
 
@@ -20,6 +21,7 @@ use crate::modules::{
 pub(crate) struct RedisRelayRouteRegistry {
     relay: RelayInfo,
     public_host: String,
+    migration_target: AtomicBool,
     draining: AtomicBool,
     client_sessions: watch::Receiver<usize>,
     connection: redis::aio::ConnectionManager,
@@ -46,6 +48,7 @@ impl RedisRelayRouteRegistry {
         let registry = Arc::new(Self {
             relay,
             public_host,
+            migration_target: AtomicBool::new(true),
             draining: AtomicBool::new(false),
             client_sessions,
             connection,
@@ -88,6 +91,12 @@ impl RedisRelayRouteRegistry {
         let mut connection = self.connection.clone();
         let key = Self::relay_key(&relay.relay_id);
         let client_sessions = self.client_sessions.borrow().to_string();
+        // `migration_candidates` leaves out a relay without a public host.
+        let public_host = if self.migration_target.load(Ordering::SeqCst) {
+            self.public_host.as_str()
+        } else {
+            ""
+        };
         let _: () = connection
             .hset_multiple(
                 &key,
@@ -95,7 +104,7 @@ impl RedisRelayRouteRegistry {
                     ("relay_id", relay.relay_id.as_str()),
                     ("host", relay.host.as_str()),
                     ("port", &relay.port.to_string()),
-                    ("public_host", self.public_host.as_str()),
+                    ("public_host", public_host),
                     ("client_sessions", &client_sessions),
                     ("status", self.status()),
                     ("updated_at", &unix_millis_now().to_string()),
@@ -185,18 +194,30 @@ impl RedisRelayRouteRegistry {
             })
             .map(|(relay_id, _)| relay_id)
             .collect();
+        if candidates.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut pipe = redis::pipe();
+        for relay_id in &candidates {
+            pipe.hgetall(Self::relay_key(relay_id));
+        }
+        let relay_hashes: Vec<HashMap<String, String>> = pipe.query_async(&mut connection).await?;
 
         let mut routes = Vec::new();
-        for relay_id in candidates {
-            let values: HashMap<String, String> =
-                connection.hgetall(Self::relay_key(&relay_id)).await?;
+        let mut expired = Vec::new();
+        for (relay_id, values) in candidates.into_iter().zip(relay_hashes) {
             let Some(relay) = Self::parse_relay_info(&relay_id, &values) else {
-                let _: () = connection.hdel(&key, &relay_id).await?;
+                expired.push(relay_id);
                 continue;
             };
             if values.get("status").map(String::as_str) == Some(Self::ACTIVE_STATUS) {
                 routes.push(relay);
             }
+        }
+        // In one command: a relay can register again while another's route is removed.
+        if !expired.is_empty() {
+            let _: () = connection.hdel(&key, expired).await?;
         }
         Ok(routes)
     }
@@ -301,6 +322,16 @@ impl RedisRelayRouteRegistry {
 
 #[async_trait]
 impl RelayRouteRegistry for RedisRelayRouteRegistry {
+    async fn withdraw_as_migration_target(&self) -> anyhow::Result<()> {
+        self.migration_target.store(false, Ordering::SeqCst);
+        // The client notices a lost connection, and opens a new one, only when
+        // a command fails.
+        if self.register_relay().await.is_ok() {
+            return Ok(());
+        }
+        self.register_relay().await
+    }
+
     async fn mark_draining(&self) -> anyhow::Result<()> {
         self.draining.store(true, Ordering::SeqCst);
         self.register_relay().await
@@ -349,26 +380,21 @@ impl RelayRouteRegistry for RedisRelayRouteRegistry {
     async fn find_namespace_publishers_by_prefix(
         &self,
         track_namespace_prefix: &TrackNamespace,
-    ) -> anyhow::Result<Vec<TrackNamespace>> {
+    ) -> anyhow::Result<Vec<(TrackNamespace, Vec<RelayInfo>)>> {
         let pattern = Self::publisher_namespace_pattern(track_namespace_prefix);
         let keys = self.scan_keys(pattern).await?;
-        let mut track_namespaces = Vec::new();
-
-        for key in keys {
-            let Some(track_namespace) = key
+        let lookups = keys.into_iter().filter_map(|key| {
+            let track_namespace = key
                 .strip_prefix(Self::PUBLISHER_NAMESPACE_KEY_PREFIX)
                 .and_then(|track_namespace| track_namespace.parse::<TrackNamespace>().ok())
-                .filter(|track_namespace| track_namespace.starts_with(track_namespace_prefix))
-            else {
-                continue;
-            };
-            if self.find_active_routes(key).await?.is_empty() {
-                continue;
-            }
-            track_namespaces.push(track_namespace);
-        }
-
-        Ok(track_namespaces)
+                .filter(|track_namespace| track_namespace.starts_with(track_namespace_prefix))?;
+            Some(async move { anyhow::Ok((track_namespace, self.find_active_routes(key).await?)) })
+        });
+        stream::iter(lookups)
+            .buffered(32)
+            .try_filter(|(_, relays)| ready(!relays.is_empty()))
+            .try_collect()
+            .await
     }
 
     async fn find_namespace_subscribers(
@@ -414,7 +440,11 @@ impl RelayRouteRegistry for RedisRelayRouteRegistry {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::HashMap, sync::Arc, time::Duration};
+    use std::{
+        collections::{HashMap, HashSet},
+        sync::Arc,
+        time::Duration,
+    };
 
     use tokio::{
         io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -481,7 +511,8 @@ mod tests {
                 host: "localhost".to_string(),
                 port: 4433,
             },
-            public_host: String::new(),
+            public_host: "self.example:4433".to_string(),
+            migration_target: true.into(),
             draining: Default::default(),
             client_sessions: watch::channel(0).1,
             connection,
@@ -538,7 +569,141 @@ mod tests {
         redis.reply(&strings(&["host", "b", "port", "4433", "status", "active"]));
 
         // Assert
-        assert_eq!(find.await.unwrap().unwrap(), [ns("APP/a")]);
+        let found = find.await.unwrap().unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].0, ns("APP/a"));
+        assert_eq!(found[0].1.len(), 1);
+        assert_eq!(found[0].1[0].relay_id, "relay-b");
+        assert_eq!(found[0].1[0].host, "b");
+        assert_eq!(found[0].1[0].port, 4433);
+    }
+
+    #[tokio::test]
+    async fn relay_hashes_of_a_route_are_fetched_in_one_pipeline() {
+        // Arrange
+        let (registry, mut redis) = registry_on_scripted_redis(&[]).await;
+        let find = tokio::spawn(async move {
+            registry
+                .find_active_namespace_publishers(&ns("APP/a"))
+                .await
+        });
+
+        // Act: every relay hash is sent before any reply comes back
+        let route_lookup = redis.command().await;
+        redis.reply(&strings(&[
+            "relay-a", "active", "relay-b", "active", "relay-c", "active",
+        ]));
+        let mut relay_lookups = Vec::new();
+        for _ in 0..3 {
+            relay_lookups.push(redis.command().await);
+        }
+        for command in &relay_lookups {
+            let key = &command[1];
+            if key == "relay:relay-a" {
+                redis.reply(&strings(&["host", "a", "port", "4433", "status", "active"]));
+            } else {
+                redis.reply(&strings(&["status", "active"]));
+            }
+        }
+        let mut removal = redis.command().await;
+        redis.reply(":2\r\n");
+        let routes = find.await.unwrap().unwrap();
+
+        // Assert: the relay with info is returned and the ones without are removed together
+        assert_eq!(route_lookup, ["HGETALL", "route:publisher:namespace:APP-a"]);
+        for command in &relay_lookups {
+            assert_eq!(command[0], "HGETALL");
+        }
+        let relay_ids: HashSet<&str> = relay_lookups
+            .iter()
+            .map(|command| command[1].strip_prefix("relay:").unwrap())
+            .collect();
+        assert_eq!(relay_ids, HashSet::from(["relay-a", "relay-b", "relay-c"]));
+        removal[2..].sort();
+        assert_eq!(
+            removal,
+            [
+                "HDEL",
+                "route:publisher:namespace:APP-a",
+                "relay-b",
+                "relay-c"
+            ]
+        );
+        let routes: Vec<String> = routes.into_iter().map(|relay| relay.relay_id).collect();
+        assert_eq!(routes, ["relay-a"]);
+    }
+
+    #[tokio::test]
+    async fn namespace_publisher_lookups_run_concurrently() {
+        // Arrange
+        let (registry, mut redis) = registry_on_scripted_redis(&[]).await;
+        let find = tokio::spawn(async move {
+            registry
+                .find_namespace_publishers_by_prefix(&ns("APP"))
+                .await
+        });
+
+        // Act: both namespace routes are looked up before one is answered
+        let scan = redis.command().await;
+        redis.reply(&array(&[
+            bulk("0"),
+            strings(&[
+                "route:publisher:namespace:APP-a",
+                "route:publisher:namespace:APP-b",
+            ]),
+        ]));
+        let mut route_lookups = Vec::new();
+        for _ in 0..2 {
+            route_lookups.push(redis.command().await);
+        }
+        for _ in 0..2 {
+            redis.reply(&strings(&["relay-b", "active"]));
+        }
+        let mut relay_lookups = Vec::new();
+        for _ in 0..2 {
+            relay_lookups.push(redis.command().await);
+            redis.reply(&strings(&["host", "b", "port", "4433", "status", "active"]));
+        }
+        let found = find.await.unwrap().unwrap();
+
+        // Assert: both route lookups run before one has an answer
+        assert_eq!(
+            scan,
+            [
+                "SCAN",
+                "0",
+                "MATCH",
+                "route:publisher:namespace:APP*",
+                "COUNT",
+                "1000"
+            ]
+        );
+        for command in &route_lookups {
+            assert_eq!(command[0], "HGETALL");
+        }
+        assert_eq!(
+            route_lookups
+                .into_iter()
+                .map(|command| command[1].clone())
+                .collect::<HashSet<_>>(),
+            HashSet::from([
+                "route:publisher:namespace:APP-a".to_string(),
+                "route:publisher:namespace:APP-b".to_string()
+            ])
+        );
+        for command in relay_lookups {
+            assert_eq!(command, ["HGETALL", "relay:relay-b"]);
+        }
+        let mut namespaces: Vec<_> = found
+            .into_iter()
+            .map(|(track_namespace, relays)| {
+                assert_eq!(relays.len(), 1);
+                assert_eq!(relays[0].relay_id, "relay-b");
+                track_namespace
+            })
+            .collect();
+        namespaces.sort();
+        assert_eq!(namespaces, [ns("APP/a"), ns("APP/b")]);
     }
 
     #[tokio::test]
@@ -554,6 +719,31 @@ mod tests {
 
         // Assert
         assert_eq!(find.await.unwrap().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_withdrawal_that_fails_once_still_leaves_the_relay_active_without_a_public_host() {
+        // Arrange
+        let (registry, mut redis) = registry_on_scripted_redis(&[]).await;
+
+        // Act
+        let withdraw = tokio::spawn(async move { registry.withdraw_as_migration_target().await });
+        assert_eq!(redis.command().await[0], "HMSET");
+        redis.reply("-ERR connection lost\r\n");
+        let written = redis.command().await;
+        redis.reply("+OK\r\n");
+        assert_eq!(redis.command().await[0], "EXPIRE");
+        redis.reply(":1\r\n");
+
+        // Assert
+        withdraw.await.unwrap().unwrap();
+        assert_eq!(written[1], "relay:relay-self");
+        let fields: HashMap<_, _> = written[2..]
+            .chunks(2)
+            .map(|field| (field[0].as_str(), field[1].as_str()))
+            .collect();
+        assert_eq!(fields["public_host"], "");
+        assert_eq!(fields["status"], "active");
     }
 
     async fn read_command(read: &mut (impl AsyncBufReadExt + Unpin)) -> Option<Vec<String>> {

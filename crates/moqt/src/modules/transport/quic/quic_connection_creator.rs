@@ -1,4 +1,4 @@
-use crate::modules::moqt::domains::endpoint::CertificateVerification;
+use crate::modules::moqt::domains::endpoint::{CertificateVerification, ServerConfig};
 use crate::modules::transport::transport_connection::BoxedConnection;
 use async_trait::async_trait;
 use std::{
@@ -72,21 +72,13 @@ impl TransportConnectionCreator for QUICConnectionCreator {
         })
     }
 
-    fn server(
-        cert_path: &str,
-        key_path: &str,
-        port_num: u16,
-        keep_alive_sec: u64,
-        protocols: ApplicationProtocols,
-        max_concurrent_bidi_streams: u32,
-    ) -> anyhow::Result<Self> {
+    fn server(config: &ServerConfig, protocols: ApplicationProtocols) -> anyhow::Result<Self> {
         let server_config = quic_server_config(
-            ReloadingCertificate::load(Path::new(cert_path), Path::new(key_path))?,
-            keep_alive_sec,
+            ReloadingCertificate::load(Path::new(&config.cert_path), Path::new(&config.key_path))?,
             protocols.quic_alpn_list(),
-            max_concurrent_bidi_streams,
+            config,
         )?;
-        let endpoint = bind_dual_stack(port_num, |address| {
+        let endpoint = bind_dual_stack(config.port, |address| {
             let endpoint = quinn::Endpoint::server(server_config.clone(), address)?;
             tracing::info!(listen_address = %address, "QUIC server ready");
             Ok(endpoint)

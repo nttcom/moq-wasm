@@ -394,6 +394,9 @@ impl Archive {
         if let Some(chunks) = &mut self.chunks {
             chunks.push(track, &event).await?;
         }
+        if self.file.is_none() {
+            return Ok(());
+        }
         match event {
             Event::End {
                 group_id,
