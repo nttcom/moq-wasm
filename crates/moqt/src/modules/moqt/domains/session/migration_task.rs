@@ -1416,8 +1416,7 @@ mod tests {
 
     impl NextServer {
         async fn named_by(self, server_a: &Session) -> Session {
-            server_a
-                .go_away(format!("moqt://127.0.0.1:{}", self.port))
+            within(server_a.go_away(format!("moqt://127.0.0.1:{}", self.port)))
                 .await
                 .unwrap();
             self.accept.await.unwrap()
@@ -4549,12 +4548,7 @@ mod tests {
                 }
             };
             let move_session = async {
-                let port = server_b.port;
-                server_a
-                    .go_away(format!("moqt://127.0.0.1:{port}"))
-                    .await
-                    .unwrap();
-                let server_b = server_b.accept.await.unwrap();
+                let server_b = server_b.named_by(&server_a).await;
                 let mut subscriber_b = server_b.subscriber();
                 let (handler, subscribed) = tokio::join!(
                     async {
@@ -6984,15 +6978,7 @@ mod tests {
                 server_b,
             } = Migration::connect("session-migration-served-objects", Hop::within(version)).await;
             let (_carried, _sender_a, _served_a) = subscribe(&client, &server_a).await;
-            let port = server_b.port;
-            within(async {
-                server_a
-                    .go_away(format!("moqt://127.0.0.1:{port}"))
-                    .await
-                    .unwrap();
-            })
-            .await;
-            let server_b = server_b.accept.await.unwrap();
+            let server_b = server_b.named_by(&server_a).await;
             let SessionEvent::Subscribe(carried_resubscribe) = next_event(&server_b).await else {
                 panic!("expected the carried SUBSCRIBE on the new server");
             };
@@ -7061,15 +7047,7 @@ mod tests {
                 server_b,
             } = Migration::connect("session-migration-fetch-migrating", Hop::within(version)).await;
             let _carried = subscribe(&client, &server_a).await;
-            let port = server_b.port;
-            within(async {
-                server_a
-                    .go_away(format!("moqt://127.0.0.1:{port}"))
-                    .await
-                    .unwrap();
-            })
-            .await;
-            let server_b = server_b.accept.await.unwrap();
+            let server_b = server_b.named_by(&server_a).await;
             let SessionEvent::Subscribe(carried_resubscribe) = next_event(&server_b).await else {
                 panic!("expected the carried SUBSCRIBE on the new server");
             };
@@ -7157,15 +7135,7 @@ mod tests {
                 .await;
                 published.unwrap();
             }
-            let port = server_b.port;
-            within(async {
-                server_a
-                    .go_away(format!("moqt://127.0.0.1:{port}"))
-                    .await
-                    .unwrap();
-            })
-            .await;
-            let server_b = server_b.accept.await.unwrap();
+            let server_b = server_b.named_by(&server_a).await;
             let SessionEvent::PublishNamespace(announced_b) = next_event(&server_b).await else {
                 panic!("expected carried PUBLISH_NAMESPACE");
             };
@@ -7276,15 +7246,7 @@ mod tests {
             .await;
             subscribed_namespace.unwrap();
             let _carried = subscribe(&client, &server_a).await;
-            let port = server_b.port;
-            within(async {
-                server_a
-                    .go_away(format!("moqt://127.0.0.1:{port}"))
-                    .await
-                    .unwrap();
-            })
-            .await;
-            let server_b = server_b.accept.await.unwrap();
+            let server_b = server_b.named_by(&server_a).await;
             let SessionEvent::SubscribeNameSpace(namespace_b) = next_event(&server_b).await else {
                 panic!("expected carried SUBSCRIBE_NAMESPACE");
             };
@@ -7353,15 +7315,7 @@ mod tests {
             .await;
             announced.unwrap();
             let _carried = subscribe(&client, &server_a).await;
-            let port = server_b.port;
-            within(async {
-                server_a
-                    .go_away(format!("moqt://127.0.0.1:{port}"))
-                    .await
-                    .unwrap();
-            })
-            .await;
-            let server_b = server_b.accept.await.unwrap();
+            let server_b = server_b.named_by(&server_a).await;
             let SessionEvent::Subscribe(carried_resubscribe) = next_event(&server_b).await else {
                 panic!("expected carried SUBSCRIBE");
             };
@@ -7555,15 +7509,7 @@ mod tests {
                 .await;
                 subscribed_namespace.unwrap();
                 let _carried = subscribe(&client, &server_a).await;
-                let port = server_b.port;
-                within(async {
-                    server_a
-                        .go_away(format!("moqt://127.0.0.1:{port}"))
-                        .await
-                        .unwrap();
-                })
-                .await;
-                let server_b = server_b.accept.await.unwrap();
+                let server_b = server_b.named_by(&server_a).await;
                 let SessionEvent::SubscribeNameSpace(namespace_b) = next_event(&server_b).await
                 else {
                     panic!("expected carried SUBSCRIBE_NAMESPACE");
@@ -7646,15 +7592,7 @@ mod tests {
             .await;
             announced.unwrap();
             let _carried = subscribe(&client, &server_a).await;
-            let port = server_b.port;
-            within(async {
-                server_a
-                    .go_away(format!("moqt://127.0.0.1:{port}"))
-                    .await
-                    .unwrap();
-            })
-            .await;
-            let server_b = server_b.accept.await.unwrap();
+            let server_b = server_b.named_by(&server_a).await;
 
             // Act: B waits for its SUBSCRIBE answer while its namespace
             // answer is still pending.
@@ -7733,15 +7671,7 @@ mod tests {
             .await;
             let _published = published.unwrap();
             let _carried = subscribe(&client, &server_a).await;
-            let port = server_b.port;
-            within(async {
-                server_a
-                    .go_away(format!("moqt://127.0.0.1:{port}"))
-                    .await
-                    .unwrap();
-            })
-            .await;
-            let server_b = server_b.accept.await.unwrap();
+            let server_b = server_b.named_by(&server_a).await;
 
             // Act: B sends SUBSCRIBE while the carried PUBLISH awaits its answer.
             let app = async {
@@ -7826,15 +7756,7 @@ mod tests {
             let SessionEvent::Publish(held) = next_event(&server_a).await else {
                 panic!("expected PUBLISH on the old server");
             };
-            let port = server_b.port;
-            within(async {
-                server_a
-                    .go_away(format!("moqt://127.0.0.1:{port}"))
-                    .await
-                    .unwrap();
-            })
-            .await;
-            let server_b = server_b.accept.await.unwrap();
+            let server_b = server_b.named_by(&server_a).await;
             let carried = client.context().carried.as_ref().unwrap();
             within(async {
                 while carried.try_read().is_ok() {
@@ -7894,15 +7816,7 @@ mod tests {
             })
             .await;
             let published = published.unwrap();
-            let port = server_b.port;
-            within(async {
-                server_a
-                    .go_away(format!("moqt://127.0.0.1:{port}"))
-                    .await
-                    .unwrap();
-            })
-            .await;
-            let server_b = server_b.accept.await.unwrap();
+            let server_b = server_b.named_by(&server_a).await;
             let SessionEvent::PublishNamespace(announced_b) = next_event(&server_b).await else {
                 panic!("expected carried PUBLISH_NAMESPACE");
             };
@@ -7962,15 +7876,7 @@ mod tests {
             })
             .await;
             let published = published.unwrap();
-            let port = server_b.port;
-            within(async {
-                server_a
-                    .go_away(format!("moqt://127.0.0.1:{port}"))
-                    .await
-                    .unwrap();
-            })
-            .await;
-            let server_b = server_b.accept.await.unwrap();
+            let server_b = server_b.named_by(&server_a).await;
             let SessionEvent::PublishNamespace(announced_b) = next_event(&server_b).await else {
                 panic!("expected carried PUBLISH_NAMESPACE");
             };
@@ -8067,15 +7973,7 @@ mod tests {
                 .await;
                 published.unwrap();
             }
-            let port = server_b.port;
-            within(async {
-                server_a
-                    .go_away(format!("moqt://127.0.0.1:{port}"))
-                    .await
-                    .unwrap();
-            })
-            .await;
-            let server_b = server_b.accept.await.unwrap();
+            let server_b = server_b.named_by(&server_a).await;
             let SessionEvent::PublishNamespace(announced_b) = next_event(&server_b).await else {
                 panic!("expected carried PUBLISH_NAMESPACE");
             };
@@ -8421,15 +8319,7 @@ mod tests {
             .await;
             subscribed_namespace.unwrap();
             let _carried = subscribe(&client, &server_a).await;
-            let port = server_b.port;
-            within(async {
-                server_a
-                    .go_away(format!("moqt://127.0.0.1:{port}"))
-                    .await
-                    .unwrap();
-            })
-            .await;
-            let server_b = server_b.accept.await.unwrap();
+            let server_b = server_b.named_by(&server_a).await;
             let SessionEvent::SubscribeNameSpace(namespace_b) = next_event(&server_b).await else {
                 panic!("expected carried SUBSCRIBE_NAMESPACE");
             };
