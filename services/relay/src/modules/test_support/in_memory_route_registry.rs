@@ -211,7 +211,7 @@ impl RelayRouteRegistry for InMemoryRouteRegistry {
     async fn find_namespace_publishers_by_prefix(
         &self,
         _track_namespace_prefix: &TrackNamespace,
-    ) -> anyhow::Result<Vec<TrackNamespace>> {
+    ) -> anyhow::Result<Vec<(TrackNamespace, Vec<RelayInfo>)>> {
         Ok(Vec::new())
     }
 

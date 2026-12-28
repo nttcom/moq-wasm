@@ -1,4 +1,4 @@
-use crate::modules::moqt::domains::endpoint::CertificateVerification;
+use crate::modules::moqt::domains::endpoint::{CertificateVerification, ServerConfig};
 use crate::modules::transport::transport_connection::BoxedConnection;
 use std::{
     path::Path,
@@ -16,7 +16,8 @@ use quinn::rustls::{self};
 use crate::modules::transport::{
     accept_error::AcceptError,
     application_protocol::ApplicationProtocols,
-    client_crypto::{client_crypto, client_endpoint, quic_client_config},
+    client_crypto::{client_crypto, quic_client_config},
+    client_endpoint::ClientEndpoint,
     connect_target::{ClientTransport, ConnectTarget},
     connect_timing::{ConnectPhase, ConnectTiming},
     dual_stack_bind::{EPHEMERAL_PORT_ATTEMPTS, bind_dual_stack},
@@ -39,10 +40,17 @@ enum NativeEndpoint {
 }
 
 impl NativeEndpoint {
-    fn quinn_endpoint(&self) -> &quinn::Endpoint {
+    async fn wait_idle(&self) {
         match self {
-            Self::Server(server) => &server.quic,
-            Self::Client(client) => &client.endpoint,
+            Self::Server(server) => server.quic.wait_idle().await,
+            Self::Client(client) => client.endpoint.wait_idle().await,
+        }
+    }
+
+    fn local_port(&self) -> anyhow::Result<u16> {
+        match self {
+            Self::Server(server) => Ok(server.quic.local_addr()?.port()),
+            Self::Client(client) => client.endpoint.local_port(),
         }
     }
 }
@@ -53,7 +61,7 @@ struct NativeServer {
 }
 
 struct NativeClient {
-    endpoint: quinn::Endpoint,
+    endpoint: ClientEndpoint,
     quic_config: quinn::ClientConfig,
     web_transport_config: quinn::ClientConfig,
     web_socket_crypto: Arc<rustls::ClientConfig>,
@@ -76,7 +84,7 @@ impl TransportConnectionCreator for NativeConnectionCreator {
         max_concurrent_bidi_streams: u32,
     ) -> anyhow::Result<Self> {
         let crypto = client_crypto(verification)?;
-        let endpoint = client_endpoint()?;
+        let endpoint = ClientEndpoint::new()?;
         let quic_config = quic_client_config(
             crypto.clone(),
             protocols.quic_alpn_list(),
@@ -103,25 +111,15 @@ impl TransportConnectionCreator for NativeConnectionCreator {
         })
     }
 
-    fn server(
-        cert_path: &str,
-        key_path: &str,
-        port_num: u16,
-        keep_alive_sec: u64,
-        protocols: ApplicationProtocols,
-        max_concurrent_bidi_streams: u32,
-    ) -> anyhow::Result<Self> {
+    fn server(config: &ServerConfig, protocols: ApplicationProtocols) -> anyhow::Result<Self> {
+        let port_num = config.port;
         let alpn_protocols = [web_transport_quinn::ALPN.as_bytes().to_vec()]
             .into_iter()
             .chain(protocols.quic_alpn_list())
             .collect();
-        let certificate = ReloadingCertificate::load(Path::new(cert_path), Path::new(key_path))?;
-        let server_config = quic_server_config(
-            certificate.clone(),
-            keep_alive_sec,
-            alpn_protocols,
-            max_concurrent_bidi_streams,
-        )?;
+        let certificate =
+            ReloadingCertificate::load(Path::new(&config.cert_path), Path::new(&config.key_path))?;
+        let server_config = quic_server_config(certificate.clone(), alpn_protocols, config)?;
 
         let refusing = Arc::new(AtomicBool::new(false));
         // Port 0 lets UDP pick the number and TCP then takes the same one. The
@@ -235,12 +233,12 @@ impl TransportConnectionCreator for NativeConnectionCreator {
     }
 
     async fn wait_idle(&self) {
-        self.endpoint.quinn_endpoint().wait_idle().await;
+        self.endpoint.wait_idle().await;
         self.web_socket_sessions.wait_idle().await;
     }
 
     fn local_port(&self) -> anyhow::Result<u16> {
-        Ok(self.endpoint.quinn_endpoint().local_addr()?.port())
+        self.endpoint.local_port()
     }
 }
 
@@ -327,8 +325,7 @@ mod tests {
     };
     use tokio::{net::UdpSocket, sync::Notify};
 
-    use super::NativeConnectionCreator;
-    use crate::CertificateVerification;
+    use super::{NativeConnectionCreator, NativeEndpoint};
     use crate::modules::{
         moqt::version::{DEFAULT_VERSIONS, application_protocols},
         test_support::{
@@ -348,6 +345,7 @@ mod tests {
             transport_connection_creator::TransportConnectionCreator,
         },
     };
+    use crate::{CertificateVerification, server::ServerConfig};
 
     #[tokio::test]
     async fn raw_quic_connections_report_the_alpn_they_negotiated() {
@@ -755,12 +753,8 @@ mod tests {
             std::fs::copy(&served.cert_path, &old_cert_path).unwrap();
             let next = self_signed_server_config("native-cert-next");
             let server = NativeConnectionCreator::server(
-                &served.cert_path,
-                &served.key_path,
-                0,
-                served.keep_alive_interval_sec,
+                &served,
                 application_protocols(DEFAULT_VERSIONS).unwrap(),
-                served.max_concurrent_bidi_streams,
             )
             .unwrap();
             let (client_side, server_side) =
@@ -809,12 +803,8 @@ mod tests {
         // Arrange
         let config = self_signed_server_config("native-ws-rebind");
         let server = NativeConnectionCreator::server(
-            &config.cert_path,
-            &config.key_path,
-            0,
-            config.keep_alive_interval_sec,
+            &config,
             application_protocols(DEFAULT_VERSIONS).unwrap(),
-            config.max_concurrent_bidi_streams,
         )
         .unwrap();
         let port = server.local_port().unwrap();
@@ -823,12 +813,8 @@ mod tests {
         drop(server);
         tokio::task::yield_now().await;
         let rebound = NativeConnectionCreator::server(
-            &config.cert_path,
-            &config.key_path,
-            port,
-            config.keep_alive_interval_sec,
+            &ServerConfig { port, ..config },
             application_protocols(DEFAULT_VERSIONS).unwrap(),
-            config.max_concurrent_bidi_streams,
         );
 
         // Assert
@@ -884,7 +870,10 @@ mod tests {
     async fn accept_on_a_closed_endpoint_reports_endpoint_closing() {
         // Arrange
         let server: NativeConnectionCreator = server_transport_creator("native-closed");
-        server.endpoint.quinn_endpoint().close(0u32.into(), b"");
+        let NativeEndpoint::Server(endpoint) = &server.endpoint else {
+            panic!("a server transport creator holds a server endpoint");
+        };
+        endpoint.quic.close(0u32.into(), b"");
 
         // Act
         let result = tokio::time::timeout(HANDSHAKE_TIMEOUT, server.accept_new_transport()).await;

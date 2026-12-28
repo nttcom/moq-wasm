@@ -162,8 +162,9 @@ impl IncomingRequestTask {
                         }
                         continue;
                     };
-                    Self::reject(&sender, code, &reason).await;
-                    Self::peer_ended(&context, request_id, kind).await;
+                    if Self::withdraw(&context, request_id, kind).is_some() {
+                        Self::reject(&sender, code, &reason).await;
+                    }
                     return;
                 }
                 Next::UpdateAnswer(DueUpdate::Silent) => continue,
@@ -567,15 +568,28 @@ impl IncomingRequestTask {
             fetch_cancelled(scope, request_id).await;
             return;
         }
-        if !finish_incoming(scope, request_id).await {
-            return;
+        if let Some(stream) = Self::withdraw(scope, request_id, kind) {
+            end_stream(&stream).await;
         }
+    }
+
+    /// Emits the end of the request and returns the stream, whose half the
+    /// caller ends afterwards: the peer may send a new request in place of the
+    /// old one once it sees that half end, and its event must come second.
+    fn withdraw(
+        scope: &Scope,
+        request_id: RequestId,
+        kind: RequestStreamKind,
+    ) -> Option<RequestStream> {
+        let stream = scope
+            .channel()
+            .take_incoming(request_id, RequestEnd::PeerWithdrawal)?;
         let event = match kind {
             RequestStreamKind::Subscribe => SessionEvent::Unsubscribe(UnsubscribeHandler::new(
                 scope.session.clone(),
                 request_id,
             )),
-            RequestStreamKind::Fetch => unreachable!("a FETCH returned above"),
+            RequestStreamKind::Fetch => unreachable!("`peer_ended` handles a FETCH"),
             RequestStreamKind::PublishNamespace(namespace) => {
                 SessionEvent::PublishNamespaceDone(PublishNamespaceDoneHandler::new(
                     PublishNamespaceDone::new(namespace),
@@ -603,9 +617,10 @@ impl IncomingRequestTask {
                 0,
                 "publish request stream ended".to_string(),
             )),
-            RequestStreamKind::TrackStatus => return,
+            RequestStreamKind::TrackStatus => return Some(stream),
         };
         emit(scope, event);
+        Some(stream)
     }
 }
 
@@ -726,18 +741,16 @@ async fn publish_done_received(scope: &Scope, request_id: RequestId) {
             return;
         }
     }
-    finish_incoming(scope, request_id).await;
-}
-
-async fn finish_incoming(scope: &Scope, request_id: RequestId) -> bool {
-    let Some(stream) = scope
+    if let Some(stream) = scope
         .channel()
         .take_incoming(request_id, RequestEnd::PeerWithdrawal)
-    else {
-        return false;
-    };
+    {
+        end_stream(&stream).await;
+    }
+}
+
+async fn end_stream(stream: &RequestStream) {
     if let Err(error) = stream.sender.close().await {
         tracing::debug!(%error, "could not end the stream of a request the peer ended");
     }
-    true
 }

@@ -289,13 +289,15 @@ impl Drop for Session {
 
 #[cfg(test)]
 mod tests {
+    use std::net::SocketAddr;
+
     use crate::object::StreamPriority;
     use crate::{
         CertificateVerification, ClientConfig, Session, SessionEvent, TerminationErrorCode,
         Version,
         modules::test_support::{
             DISCONNECT_TIMEOUT, DRAFTS, client_with_config, connect_sessions,
-            connect_sessions_from, connected_sessions, insecure_client_config,
+            connect_sessions_from, connected_sessions, insecure_client_config, native_client,
             native_client_with_config, next_event, published_track_over, receive_disconnected,
             spawn_native_server, spawn_server, within,
         },
@@ -369,8 +371,7 @@ mod tests {
 
         // Assert
         let remote = addresses.remote.expect("a QUIC session knows its peer");
-        assert_eq!(remote.port(), port);
-        assert!(remote.ip().is_loopback());
+        assert_eq!(remote, SocketAddr::from(([127, 0, 0, 1], port)));
     }
 
     #[tokio::test]
@@ -401,6 +402,44 @@ mod tests {
         assert_eq!(wt_server.url_scheme(), "https");
         assert_eq!(ws_client.url_scheme(), "wss");
         assert_eq!(ws_server.url_scheme(), "wss");
+    }
+
+    #[tokio::test]
+    async fn ipv6_loopback_sessions_keep_the_url_scheme_they_connected_with() {
+        for (scheme, path) in [("moqt", ""), ("https", "/moq")] {
+            // Arrange
+            let (port, accept) = spawn_native_server("ipv6-url-scheme");
+
+            // Act
+            let (client, server) =
+                connect_sessions(&format!("{scheme}://[::1]:{port}{path}"), accept)
+                    .await
+                    .unwrap();
+
+            // Assert
+            assert_eq!(client.url_scheme(), scheme);
+            assert_eq!(server.url_scheme(), scheme);
+        }
+    }
+
+    #[tokio::test]
+    async fn one_native_client_reaches_ipv4_and_ipv6_servers_at_once() {
+        // Arrange
+        let (ipv4_port, ipv4_accept) = spawn_native_server("dual-stack-ipv4");
+        let (ipv6_port, ipv6_accept) = spawn_native_server("dual-stack-ipv6");
+        let client = native_client();
+        let ipv4_url = format!("moqt://127.0.0.1:{ipv4_port}");
+        let ipv6_url = format!("moqt://[::1]:{ipv6_port}");
+
+        // Act
+        let (ipv4, ipv6) = tokio::join!(
+            connect_sessions_from(&client, &ipv4_url, ipv4_accept),
+            connect_sessions_from(&client, &ipv6_url, ipv6_accept),
+        );
+
+        // Assert
+        ipv4.unwrap();
+        ipv6.unwrap();
     }
 
     #[tokio::test]

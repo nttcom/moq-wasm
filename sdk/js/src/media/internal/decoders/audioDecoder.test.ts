@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { readTestFile } from '../../../testing/readTestFile'
+import { loadWorkerModule } from '../../../testing/workerModule'
 import { DredEncoder, instantiateOpus, loadDredDecoderModule } from '../opusDred'
 
 const FRAME_SAMPLES = 960
@@ -29,8 +30,6 @@ async function decoderWasm(): Promise<ArrayBuffer> {
   return (await readTestFile(new URL('../../../../opus/opus_dred_decoder.wasm', import.meta.url))).buffer
 }
 
-type PostedMessage = { type?: string; captureTimestampMicros?: number }
-
 type AudioWorker = {
   send(message: unknown): void
   audioDataTimestamps(): number[]
@@ -38,40 +37,17 @@ type AudioWorker = {
 }
 
 async function startAudioWorker(label: string, fetchImpl: (url: URL) => Promise<Response>): Promise<AudioWorker> {
-  const messages: PostedMessage[] = []
-  let onmessage: ((event: MessageEvent) => void) | undefined
-  const self = {
-    postMessage: (message: PostedMessage) => messages.push(message),
-    get onmessage() {
-      return onmessage
-    },
-    set onmessage(handler: ((event: MessageEvent) => void) | undefined) {
-      onmessage = handler
-    }
-  }
-  const descriptors = new Map<string, PropertyDescriptor | undefined>()
-  for (const [name, value] of [
-    ['self', self],
-    ['AudioData', RecordedAudioData],
-    ['fetch', async (input: RequestInfo | URL) => fetchImpl(new URL(String(input)))]
-  ] as const) {
-    descriptors.set(name, Object.getOwnPropertyDescriptor(globalThis, name))
-    Object.defineProperty(globalThis, name, { value, configurable: true, writable: true })
-  }
-  await import(new URL(`./audioDecoder.ts?${label}`, import.meta.url).href)
+  const worker = await loadWorkerModule(new URL('./audioDecoder.ts', import.meta.url), label, {
+    AudioData: RecordedAudioData,
+    fetch: async (input: RequestInfo | URL) => fetchImpl(new URL(String(input)))
+  })
   return {
-    send: (message) => onmessage?.({ data: message } as MessageEvent),
+    send: worker.send,
+    restore: worker.restore,
     audioDataTimestamps: () =>
-      messages.filter((message) => message.type === 'audioData').map((message) => message.captureTimestampMicros!),
-    restore: () => {
-      for (const [name, descriptor] of descriptors) {
-        if (descriptor) {
-          Object.defineProperty(globalThis, name, descriptor)
-        } else {
-          Reflect.deleteProperty(globalThis, name)
-        }
-      }
-    }
+      worker.messages
+        .filter((message) => message.type === 'audioData')
+        .map((message) => message.captureTimestampMicros!)
   }
 }
 

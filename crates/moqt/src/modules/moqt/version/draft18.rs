@@ -928,7 +928,8 @@ mod tests {
     };
 
     use crate::{
-        Redirect, RequestErrorCode, RequestFailure, SessionEvent, TrackProperties, TrackWriter,
+        Redirect, RequestErrorCode, RequestFailure, Session, SessionEvent, TrackProperties,
+        TrackWriter,
         fetch::{
             Fetch, FetchDataReceiver, FetchDataSender, FetchHandler, FetchOption, FetchParams,
             UnknownRange,
@@ -965,10 +966,10 @@ mod tests {
                 connection_wrapper::{ConnectionWrapper, SendStreamWrapper},
                 data_receiver, datagram_object,
                 deferred_send::{DeferredSendKind, in_memory_draft18_sessions_deferring},
-                holding_close::in_memory_draft18_sessions_holding_accepted_close,
+                holding_close::{CloseGate, in_memory_draft18_sessions_holding_accepted_close},
                 in_memory_draft18_sessions, in_memory_draft18_sessions_wrapping, location,
                 mandatory_track_properties, next_datagram, next_event, next_subgroup,
-                notify_datagram, published_track_between, read_fetch_objects, sent_update,
+                notify_datagram, published_track_between, read_fetch_objects, sent_update, settle,
                 spawn_connected_draft18_sessions,
                 spawn_connected_draft18_sessions_following_go_away, subscribe_requested,
                 subscribed_track_reader, subscription, unread_events_at_the_limit,
@@ -2215,6 +2216,120 @@ mod tests {
             .unwrap();
         let (subscriber, receiver) = request.await.unwrap();
         (subscriber, receiver, handler, sender)
+    }
+
+    async fn fetch_ok_without_response_stream(
+        client: &crate::Session,
+        server: &crate::Session,
+    ) -> (crate::Subscriber, crate::fetch::FetchHandle, FetchHandler) {
+        let mut subscriber = client.subscriber();
+        let request = tokio::spawn(async move {
+            let handle = subscriber
+                .fetch(
+                    TrackNamespace::from(["ns"]),
+                    "track".into(),
+                    location(0, 0),
+                    location(1, 0),
+                    FetchOption::default(),
+                )
+                .await
+                .unwrap();
+            (subscriber, handle)
+        });
+        let SessionEvent::Fetch(handler) = next_event(server).await else {
+            panic!("expected FETCH");
+        };
+        handler.ok(false, location(1, 0)).await.unwrap();
+        let (subscriber, handle) = within(request).await.unwrap();
+        (subscriber, handle, handler)
+    }
+
+    #[tokio::test]
+    async fn a_fetch_ended_by_the_peer_before_its_response_stream_stops_waiting_for_it() {
+        let go_away = request_go_away("");
+        for go_away in [None, Some(go_away)] {
+            // Arrange: the application waits for the response stream
+            let (client, server) = in_memory_draft18_sessions().await;
+            let (mut subscriber, handle, handler) =
+                fetch_ok_without_response_stream(&client, &server).await;
+            let waiting =
+                tokio::spawn(async move { subscriber.accept_fetch_receiver(&handle).await });
+            let sender = incoming_stream(&server, handler.request_id).sender;
+
+            // Act
+            match &go_away {
+                Some(go_away) => sender.send(go_away).await.unwrap(),
+                None => sender.reset(super::cancelled()).await.unwrap(),
+            }
+            let accepted = within(waiting).await.unwrap();
+
+            // Assert
+            assert!(accepted.is_err(), "{go_away:?}: {accepted:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_fetch_request_stream_finished_after_fetch_ok_keeps_waiting_for_its_response_stream()
+    {
+        // Arrange
+        let (client, server) = in_memory_draft18_sessions().await;
+        let (mut subscriber, handle, handler) =
+            fetch_ok_without_response_stream(&client, &server).await;
+        let request_id = handle.request_id;
+        let mut waiting =
+            tokio::spawn(async move { subscriber.accept_fetch_receiver(&handle).await });
+
+        // Act: the response stream may still be on its way
+        incoming_stream(&server, handler.request_id)
+            .sender
+            .close()
+            .await
+            .unwrap();
+        wait_until_request_ended(&client, request_id).await;
+        settle().await;
+
+        // Assert
+        assert!((&mut waiting).now_or_never().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_fetch_response_stream_that_arrived_before_the_peer_reset_is_delivered() {
+        // Arrange
+        let (client, server) = in_memory_draft18_sessions().await;
+        let (mut subscriber, handle, handler) =
+            fetch_ok_without_response_stream(&client, &server).await;
+        let _response = server
+            .publisher()
+            .create_fetch_stream(handler.request_id)
+            .await
+            .unwrap();
+        settle().await;
+
+        // Act
+        incoming_stream(&server, handler.request_id)
+            .sender
+            .reset(super::cancelled())
+            .await
+            .unwrap();
+        wait_until_request_ended(&client, handle.request_id).await;
+        let accepted = within(subscriber.accept_fetch_receiver(&handle)).await;
+
+        // Assert
+        assert!(accepted.is_ok(), "{accepted:?}");
+    }
+
+    async fn wait_until_request_ended(session: &crate::Session, request_id: u64) {
+        let connection = session.publisher().session.connection();
+        within(async {
+            while ControlChannel::of(&connection)
+                .requests()
+                .outgoing
+                .contains_key(&request_id)
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
     }
 
     #[tokio::test]
@@ -3517,6 +3632,78 @@ mod tests {
         assert!(result.is_ok(), "{result:?}");
     }
 
+    /// What `client` has queued when it ends its half of a request stream.
+    fn event_queued_at_close(
+        gate: &CloseGate,
+        client: &Arc<Session>,
+    ) -> tokio::sync::oneshot::Receiver<Option<anyhow::Result<SessionEvent>>> {
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let client = client.clone();
+        gate.on_close(move || {
+            let _ = sender.send(client.receive_event().now_or_never());
+        });
+        receiver
+    }
+
+    #[tokio::test]
+    async fn a_namespace_unsubscribe_event_is_queued_before_the_peer_sees_the_stream_end() {
+        // Arrange
+        let (client, server, gate) = in_memory_draft18_sessions_holding_accepted_close().await;
+        gate.open();
+        let client = Arc::new(client);
+        let subscriber = server.subscriber();
+        let subscribing = tokio::spawn(async move {
+            subscriber
+                .subscribe_namespace(["live"].into(), NamespaceInterest::Namespaces)
+                .await
+        });
+        let SessionEvent::SubscribeNameSpace(handler) = next_event(&client).await else {
+            panic!("expected SUBSCRIBE_NAMESPACE");
+        };
+        handler.ok().await.unwrap();
+        subscribing.await.unwrap().unwrap();
+        let queued = event_queued_at_close(&gate, &client);
+
+        // Act: returns once the client ended the stream
+        server
+            .subscriber()
+            .unsubscribe_namespace(["live"].into())
+            .await
+            .unwrap();
+
+        // Assert
+        let event = within(queued).await.unwrap();
+        assert!(
+            matches!(event, Some(Ok(SessionEvent::UnsubscribeNamespace(_)))),
+            "{event:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_prefix_update_queues_the_unsubscribe_event_before_the_stream_ends() {
+        // Arrange
+        let (client, server, gate) = in_memory_draft18_sessions_holding_accepted_close().await;
+        gate.open();
+        let client = Arc::new(client);
+        let (sender, _receiver, subscription) =
+            raw_namespace_subscription_requested(&server, &client, false).await;
+        subscription.ok().await.unwrap();
+        let handler = requested_namespace_update(&server, &client, &sender, &["other"]).await;
+        let queued = event_queued_at_close(&gate, &client);
+
+        // Act
+        handler
+            .error(RequestErrorCode::NamespacePrefixOverlap, String::new())
+            .await;
+
+        // Assert
+        let event = within(queued).await.unwrap();
+        assert!(
+            matches!(event, Some(Ok(SessionEvent::UnsubscribeNamespace(_)))),
+            "{event:?}"
+        );
+    }
+
     #[tokio::test]
     async fn unsubscribing_a_namespace_gives_up_waiting_after_the_control_timeout() {
         // Arrange
@@ -4503,6 +4690,56 @@ mod tests {
             request_id: None,
         })
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_goaway_before_the_answer_fails_only_that_request() {
+        // Arrange
+        let (client, server) = in_memory_draft18_sessions().await;
+        let (request, handler) =
+            subscribe_requested(&client, &server, SubscribeOption::default()).await;
+
+        // Act: §10.4, the receiver of a request may send GOAWAY at any time
+        incoming_stream(&server, handler.request_id())
+            .sender
+            .send(&request_go_away(""))
+            .await
+            .unwrap();
+        let failed = within(request).await.unwrap();
+
+        // Assert: that request fails; the session takes another one
+        assert!(
+            matches!(
+                failed,
+                Err(RequestFailure::Rejected {
+                    code: RequestErrorCode::GoingAway,
+                    ..
+                })
+            ),
+            "{failed:?}"
+        );
+        let ended = next_event(&server).await;
+        assert!(matches!(ended, SessionEvent::Unsubscribe(_)), "{ended:?}");
+        within(subscribed(&client, &server, SubscribeOption::default())).await;
+    }
+
+    #[tokio::test]
+    async fn a_goaway_with_a_new_session_uri_before_the_answer_to_the_server_closes_the_session() {
+        // Arrange
+        let (client, server) = in_memory_draft18_sessions().await;
+        let (_request, handler) =
+            subscribe_requested(&server, &client, SubscribeOption::default()).await;
+
+        // Act
+        incoming_stream(&client, handler.request_id())
+            .sender
+            .send(&request_go_away("moqt://elsewhere"))
+            .await
+            .unwrap();
+        let close = within(client.closed()).await;
+
+        // Assert: §10.4 PROTOCOL_VIOLATION
+        assert_eq!(close.code, Some(0x3), "{close:?}");
     }
 
     #[tokio::test]

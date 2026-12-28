@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import type { MediaCatalogTrack } from '../catalog'
+import type { DecodeLag } from '../internal/decoders/decoderMessages'
 import { AdaptiveBitrate, type Rung, bitrateLadder, capLadderToHeight, renditionAboveHeight } from './adaptiveBitrate'
 
 const LADDER: Rung[] = [
@@ -26,11 +27,29 @@ function deliver(
   fromMs: number,
   toMs: number,
   bytesPerFrame: number,
-  lagMs: (atMs: number) => number
+  lagMs: (atMs: number) => number,
+  decodeLag: (atMs: number) => DecodeLag = () => ({ lagMs: 0, queued: 0 })
 ): void {
   for (let atMs = fromMs; atMs < toMs; atMs += FRAME_MS) {
-    abr.observe({ arrivedAtMs: atMs, bytes: bytesPerFrame, lagMs: lagMs(atMs) })
+    abr.observe({
+      arrivedAtMs: atMs,
+      bytes: bytesPerFrame,
+      lagMs: lagMs(atMs),
+      decodeLag: decodeLag(atMs)
+    })
   }
+}
+
+/// A path on time and a decoder 1 s behind whose queue gains a frame every 100 ms.
+function overload(abr: AdaptiveBitrate, fromMs: number, toMs: number): void {
+  deliver(
+    abr,
+    fromMs,
+    toMs,
+    4_000,
+    () => 100,
+    (atMs) => ({ lagMs: 1_000, queued: Math.floor((atMs - fromMs) / 100) })
+  )
 }
 
 function congest(abr: AdaptiveBitrate, fromMs: number, toMs: number): void {
@@ -75,7 +94,7 @@ test('a rising lag steps down to the highest rendition the measured throughput f
   deliver(abr, 6_000, 8_000, 7_000, (atMs) => 100 + (atMs - 6_000) / 2)
 
   // Act
-  const choice = abr.decide(8_000, LADDER, 'video')
+  const choice = abr.decide(8_000, LADDER, 'video')?.name
 
   // Assert: 0.8 × 1.7 Mbps fits 480p but not 720p
   expect(choice).toBe('video_480p')
@@ -86,10 +105,10 @@ test('a publisher sending nothing while its picture stands still does not step d
   const abr = new AdaptiveBitrate()
   abr.restart(0)
   deliver(abr, SETTLE_MS, 6_000, 3_000, () => 100)
-  abr.observe({ arrivedAtMs: 9_000, bytes: 30_000, lagMs: 100 })
+  deliver(abr, 9_000, 9_001, 30_000, () => 100)
 
   // Act
-  const choice = abr.decide(9_000, LADDER, 'video_720p')
+  const choice = abr.decide(9_000, LADDER, 'video_720p')?.name
 
   // Assert
   expect(choice).toBeUndefined()
@@ -103,7 +122,7 @@ test('objects held up on the path step down once they arrive', () => {
   deliver(abr, 7_500, 8_600, 3_000, () => 1_600)
 
   // Act
-  const choice = abr.decide(8_600, LADDER, 'video_720p')
+  const choice = abr.decide(8_600, LADDER, 'video_720p')?.name
 
   // Assert: 0.8 × 0.73 Mbps fits nothing above the lowest rendition
   expect(choice).toBe('video_360p')
@@ -126,7 +145,7 @@ test('a calm spell steps up one rendition', () => {
   deliver(abr, SETTLE_MS, SETTLE_MS + 10_000, 4_000, () => 100)
 
   // Act
-  const choice = abr.decide(SETTLE_MS + 10_000, LADDER, 'video_360p')
+  const choice = abr.decide(SETTLE_MS + 10_000, LADDER, 'video_360p')?.name
 
   // Assert
   expect(choice).toBe('video_480p')
@@ -154,8 +173,8 @@ test('a step up that has to step down again doubles the calm spell before the ne
   deliver(abr, 21_000, 41_000, 4_000, () => 100)
 
   // Act
-  const early = abr.decide(31_000 + 1, LADDER, 'video_360p')
-  const late = abr.decide(41_000, LADDER, 'video_360p')
+  const early = abr.decide(31_000 + 1, LADDER, 'video_360p')?.name
+  const late = abr.decide(41_000, LADDER, 'video_360p')?.name
 
   // Assert: the spell is 20 s from the restart's settling at 21 s
   expect(early).toBeUndefined()
@@ -198,8 +217,27 @@ test('a raised ceiling waits while the path was congested recently', () => {
   expect(abr.raiseTo(15_000, LADDER, 'video_360p')).toBe('video')
 })
 
-test('a minute without congestion halves a lengthened calm spell again', () => {
-  // Arrange: a step up at 13 s fails at 18 s, doubling the spell to 20 s; the decision at 78 s, a minute later, halves it
+test('a lengthened calm spell is halved once the spell and a minute pass without congestion', () => {
+  // Arrange: a step up at 13 s fails at 18 s, doubling the spell to 20 s; the decision at 98 s, 80 s later, halves it
+  const abr = new AdaptiveBitrate()
+  abr.restart(0)
+  deliver(abr, SETTLE_MS, 13_000, 4_000, () => 100)
+  abr.decide(13_000, LADDER, 'video_360p')
+  abr.restart(13_000)
+  congest(abr, 16_000, 18_000)
+  abr.decide(18_000, LADDER, 'video_480p')
+  abr.decide(98_000, LADDER, 'video')
+  abr.restart(98_000)
+
+  // Act: the spell after the switch at 98 s settles at 101 s
+  const choice = abr.decide(111_000, LADDER, 'video_720p')?.name
+
+  // Assert: a 20 s spell would not have stepped up yet
+  expect(choice).toBe('video')
+})
+
+test('a lengthened calm spell is not halved a minute after the congestion alone', () => {
+  // Arrange: the same 20 s spell, with a decision 60 s after the congestion
   const abr = new AdaptiveBitrate()
   abr.restart(0)
   deliver(abr, SETTLE_MS, 13_000, 4_000, () => 100)
@@ -210,11 +248,11 @@ test('a minute without congestion halves a lengthened calm spell again', () => {
   abr.decide(78_000, LADDER, 'video')
   abr.restart(78_000)
 
-  // Act: the spell after the switch at 78 s settles at 81 s
-  const choice = abr.decide(91_000, LADDER, 'video_720p')
+  // Act: 10 s after the spell settled, still less than 80 s after the congestion
+  const choice = abr.decide(91_000, LADDER, 'video_720p')?.name
 
-  // Assert: a 20 s spell would not have stepped up yet
-  expect(choice).toBe('video')
+  // Assert
+  expect(choice).toBeUndefined()
 })
 
 test('a rendition taller than the picture needs gives way to the top of the capped ladder', () => {
@@ -323,7 +361,7 @@ test('a high latency tolerance rides out a lag a low one steps down on', () => {
   }
 
   // Act / Assert
-  expect(low.decide(5_000, LADDER, 'video_720p')).toBe('video_360p')
+  expect(low.decide(5_000, LADDER, 'video_720p')?.name).toBe('video_360p')
   expect(high.decide(5_000, LADDER, 'video_720p')).toBeUndefined()
 })
 
@@ -335,7 +373,7 @@ test('a latency tolerance in milliseconds steps down past that excess lag', () =
   congest(abr, SETTLE_MS, 5_000)
 
   // Act / Assert: the excess of 1 s is past 900 ms
-  expect(abr.decide(5_000, LADDER, 'video_720p')).toBe('video_360p')
+  expect(abr.decide(5_000, LADDER, 'video_720p')?.name).toBe('video_360p')
 })
 
 test('a latency tolerance rejects what is not a duration', () => {
@@ -347,4 +385,99 @@ test('a latency tolerance rejects what is not a duration', () => {
   expect(() => abr.setLatencyTolerance(-1)).toThrow(RangeError)
   expect(() => abr.setLatencyTolerance(Number.NaN)).toThrow(RangeError)
   expect(() => abr.setLatencyTolerance('medium' as 'low')).toThrow(RangeError)
+})
+
+test('a decoder falling behind steps down exactly one rendition, whatever the throughput', () => {
+  // Arrange: 0.96 Mbps arrives, which fits only the lowest rendition
+  const abr = new AdaptiveBitrate()
+  abr.restart(0)
+  overload(abr, SETTLE_MS, 5_000)
+
+  // Act
+  const choice = abr.decideUnderHeight(5_000, TALL_LADDER, 'video', undefined)
+
+  // Assert
+  expect(choice).toMatchObject({ name: 'video_720p', reason: 'decode', decodeLagMs: 1_000 })
+  expect(abr.raiseTo(6_000, LADDER, 'video_360p')).toBeUndefined()
+})
+
+for (const { decoder, decodeLag } of [
+  {
+    decoder: 'draining a burst',
+    decodeLag: (atMs: number) => ({ lagMs: 1_000, queued: 100 - Math.floor(atMs / 100) })
+  },
+  {
+    decoder: 'whose queue gained one frame half a second ago',
+    decodeLag: (atMs: number) => ({ lagMs: 1_000, queued: atMs < 4_500 ? 2 : 3 })
+  },
+  {
+    decoder: 'behind within the tolerance',
+    decodeLag: (atMs: number) => ({ lagMs: 400, queued: Math.floor(atMs / 100) })
+  }
+]) {
+  test(`a decoder ${decoder} does not step down`, () => {
+    // Arrange
+    const abr = new AdaptiveBitrate()
+    abr.restart(0)
+    deliver(abr, SETTLE_MS, 5_000, 4_000, () => 100, decodeLag)
+
+    // Act / Assert
+    expect(abr.decide(5_000, LADDER, 'video')).toBeUndefined()
+  })
+}
+
+test('a decoder falling behind doubles the calm spell without a step up before it', () => {
+  // Arrange
+  const abr = new AdaptiveBitrate()
+  abr.restart(0)
+  overload(abr, SETTLE_MS, 5_000)
+  abr.decide(5_000, LADDER, 'video_720p')
+  abr.restart(5_000)
+  deliver(abr, 8_000, 28_000, 4_000, () => 100)
+
+  // Act
+  const early = abr.decide(18_000, LADDER, 'video_480p')?.name
+  const late = abr.decide(28_000, LADDER, 'video_480p')?.name
+
+  // Assert: the spell is 20 s from the settling at 8 s
+  expect(early).toBeUndefined()
+  expect(late).toBe('video_720p')
+})
+
+test('a decoder falling behind on the lowest rendition restarts the calm spell', () => {
+  // Arrange: behind until 13 s, with nothing lower to step down to
+  const abr = new AdaptiveBitrate()
+  abr.restart(0)
+  overload(abr, SETTLE_MS, 13_000)
+  abr.decide(13_000, LADDER, 'video_360p')
+  deliver(abr, 13_000, 23_000, 4_000, () => 100)
+
+  // Act
+  const early = abr.decide(22_999, LADDER, 'video_360p')?.name
+  const late = abr.decide(23_000, LADDER, 'video_360p')?.name
+
+  // Assert
+  expect(early).toBeUndefined()
+  expect(late).toBe('video_480p')
+})
+
+test('a congested path is acted on before a slow decoder', () => {
+  // Arrange: both at once
+  const abr = new AdaptiveBitrate()
+  abr.restart(0)
+  deliver(abr, SETTLE_MS, 4_000, 4_000, () => 100)
+  deliver(
+    abr,
+    4_000,
+    5_000,
+    4_000,
+    () => 1_100,
+    (atMs) => ({ lagMs: 1_000, queued: Math.floor(atMs / 100) })
+  )
+
+  // Act
+  const choice = abr.decideUnderHeight(5_000, TALL_LADDER, 'video', undefined)
+
+  // Assert
+  expect(choice).toMatchObject({ name: 'video_360p', reason: 'congested' })
 })

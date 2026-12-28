@@ -126,6 +126,16 @@ impl From<String> for AuthorizationTokenSource {
 /// `Endpoint::create_client` fails on `BROWSER` for every variant but `NativeRoots`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum CertificateVerification {
+    /// Trusts the operating system's certificate store: the OS verifier
+    /// through `rustls-platform-verifier` on iOS and Android,
+    /// `rustls-native-certs` on other native targets.
+    ///
+    /// On Android the application must call one of
+    /// `rustls_platform_verifier::android::init_with_env`, `init_with_refs` or
+    /// `init_with_runtime` once before the first connection; certificate
+    /// verification panics until then. It must also include the crate's Kotlin
+    /// class `org.rustls.platformverifier.CertificateVerifier`. iOS and other
+    /// targets need no setup.
     #[default]
     NativeRoots,
     /// Trusts only the certificates of this PEM file.
@@ -204,9 +214,13 @@ pub struct ServerConfig {
     /// open at once (at least 500). Above
     /// `DEFAULT_MAX_CONCURRENT_BIDI_STREAMS`, as for inter-relay connections,
     /// the duplicate checkers of a connection record 8 times as many objects
-    /// (8,000,000), and a QUIC or WebTransport connection's receive window is
-    /// 128 MiB instead of 16 MiB.
+    /// (8,000,000).
     pub max_concurrent_bidi_streams: u32,
+    /// The most unread data, in bytes, one connection may make this server
+    /// hold: the connection-level receive window. A single stream holds at
+    /// most 1 MiB of it. This limit applies to QUIC and WebTransport;
+    /// WebSocket/QMux allows `DEFAULT_CONNECTION_RECEIVE_WINDOW`.
+    pub connection_receive_window: u32,
 }
 
 pub struct Endpoint<T: TransportProtocol> {
@@ -234,12 +248,8 @@ impl<T: TransportProtocol> Endpoint<T> {
 
     pub fn create_server(server_config: &ServerConfig) -> anyhow::Result<Self> {
         let server = T::ConnectionCreator::server(
-            &server_config.cert_path,
-            &server_config.key_path,
-            server_config.port,
-            server_config.keep_alive_interval_sec,
+            server_config,
             server_application_protocols(&server_config.versions)?,
-            server_config.max_concurrent_bidi_streams,
         )?;
         let session_creator = SessionCreator::new(
             server,
@@ -286,7 +296,8 @@ impl<T: TransportProtocol> Endpoint<T> {
     }
 
     /// The UDP port the endpoint is bound to; for `ServerConfig { port: 0, .. }`
-    /// it is the port the OS picked. Fails on `BROWSER`, which has no socket.
+    /// it is the port the OS picked, and for a client that of its IPv4 socket.
+    /// Fails on `BROWSER`, which has no socket.
     pub fn local_port(&self) -> anyhow::Result<u16> {
         self.session_creator.transport_creator.local_port()
     }

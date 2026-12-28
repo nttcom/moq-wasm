@@ -708,6 +708,15 @@ impl Connection {
         Ok(())
     }
 
+    /// Ends the wait for the response stream of `request_id`; one that already
+    /// arrived stays with its receiver.
+    pub(crate) fn end_pending_fetch(&self, request_id: RequestId) {
+        self.fetch_notification_map
+            .lock()
+            .expect("fetch_notification_map poisoned")
+            .remove(&request_id);
+    }
+
     pub(crate) fn end_pending_fetches(&self) {
         self.fetch_notification_map
             .lock()

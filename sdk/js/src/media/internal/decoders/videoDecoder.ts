@@ -5,17 +5,25 @@ import { videoDecoderConfig } from './videoDecoderConfig'
 import { withLengthPrefixes } from './lengthPrefixes'
 import { workerLog } from '../../../core/log'
 import { KeyFrameWait } from './keyFrameWait'
+import { DecodeBacklog } from './decodeBacklog'
 import type { FrameIds, VideoDecoderInput, VideoDecoderOutput } from './decoderMessages'
 
 const TARGET = 'moq-wasm::media::video_decoder'
 
-const POP_INTERVAL_MS = 33
 const MISSING_META_WARN_SUPPRESS_AFTER_RESET_MS = 3000
 const MAX_HOLD_MS = 30_000
 const HOLD_TIMELINE_SLACK_MS = 1_000
+/// A decode backlog above this is dropped at the next key frame.
+const MAX_DECODE_LAG_MS = 5_000
+/// The first key frame after one was asked for, or after the track was configured, cuts any backlog above this.
+const RESUME_LAG_MS = 1_000
 
 let videoDecoder: VideoDecoder | undefined
 const keyFrames = new KeyFrameWait()
+const backlog = new DecodeBacklog()
+let cutAboveMs = MAX_DECODE_LAG_MS
+let keyFrameAsked = false
+let postedLagMs = 0
 let newestKeyframeGroupId: bigint | undefined
 
 function isSupersededGroup(groupId: bigint): boolean {
@@ -116,7 +124,6 @@ function drainJitterBufferInOrder(): void {
 function pumpJitterBuffer(): void {
   const head = jitterBuffer.peek()
   if (!head) {
-    schedulePop(POP_INTERVAL_MS)
     return
   }
   const holdRemainingMs = holdReleaseAtMs(head) - performance.now()
@@ -129,20 +136,16 @@ function pumpJitterBuffer(): void {
 }
 
 function decodeBufferedEntry(entry: VideoJitterBufferEntry): void {
-  const decodeQueueSize = videoDecoder?.decodeQueueSize ?? 0
   void submitForDecode(entry)
-  schedulePop(decodeQueueSize > 12 ? POP_INTERVAL_MS : 0)
+  schedulePop(0)
 }
 
 async function submitForDecode(entry: VideoJitterBufferEntry): Promise<void> {
-  const { groupId, objectId, receivedAtMs, chunk } = entry
+  const { groupId, chunk } = entry
   if (keyFrames.waiting && chunk.type !== 'key') {
     dropDelta(groupId)
     return
   }
-  const pending = outputPendingIds.get(chunk.timestamp) ?? []
-  pending.push({ groupId, objectId, receivedAtUnixMs: performance.timeOrigin + receivedAtMs })
-  outputPendingIds.set(chunk.timestamp, pending)
   await decode(entry)
 }
 
@@ -167,8 +170,6 @@ function postDecodedFrame(frame: VideoFrame): void {
   self.postMessage({ type: 'frame', frame, ...ids } satisfies VideoDecoderOutput, [frame])
 }
 
-schedulePop(POP_INTERVAL_MS)
-
 self.onmessage = (event: MessageEvent<VideoDecoderInput>) => {
   const data = event.data
   switch (data.type) {
@@ -184,6 +185,7 @@ self.onmessage = (event: MessageEvent<VideoDecoderInput>) => {
       clearOutputQueue()
       return
     case 'catalog':
+      cutAboveMs = RESUME_LAG_MS
       applyCatalogInfo(data.codec, data.descriptionBase64)
       return
     case 'timeline':
@@ -230,7 +232,7 @@ function enqueueDirectDecode(entry: VideoJitterBufferEntry): void {
     })
 }
 
-async function decode({ groupId, objectId, videoConfig, codec, chunk }: VideoJitterBufferEntry) {
+async function decode({ groupId, objectId, receivedAtMs, videoConfig, codec, chunk }: VideoJitterBufferEntry) {
   if (isSupersededGroup(groupId)) {
     return
   }
@@ -258,8 +260,31 @@ async function decode({ groupId, objectId, videoConfig, codec, chunk }: VideoJit
     return
   }
 
+  const queued = videoDecoder.decodeQueueSize
+  const lagMs = backlog.lagMs(queued)
+  if (chunk.type === 'key') {
+    if (lagMs > cutAboveMs) {
+      videoDecoder.reset()
+      videoDecoder.configure(resolvedConfig)
+      clearOutputQueue()
+      self.postMessage({ type: 'backlogDropped', frames: queued } satisfies VideoDecoderOutput)
+      workerLog('warn', TARGET, 'decode backlog dropped', { group_id: groupId, lag_ms: Math.round(lagMs) })
+    }
+    cutAboveMs = MAX_DECODE_LAG_MS
+    keyFrameAsked = false
+  } else if (!keyFrameAsked && lagMs > MAX_DECODE_LAG_MS) {
+    self.postMessage({ type: 'keyFrameNeeded', groupId } satisfies VideoDecoderOutput)
+    cutAboveMs = RESUME_LAG_MS
+    keyFrameAsked = true
+  }
+
   try {
+    const pending = outputPendingIds.get(chunk.timestamp) ?? []
+    pending.push({ groupId, objectId, receivedAtUnixMs: performance.timeOrigin + receivedAtMs })
+    outputPendingIds.set(chunk.timestamp, pending)
     videoDecoder.decode(lengthPrefixedChunk(chunk, resolvedConfig))
+    backlog.submitted(performance.now())
+    postDecodeLag(videoDecoder.decodeQueueSize)
     if (chunk.type === 'key') {
       keyFrames.keyFrameDecoded()
       newestKeyframeGroupId = groupId
@@ -276,6 +301,15 @@ async function decode({ groupId, objectId, videoConfig, codec, chunk }: VideoJit
       return
     }
     throw error
+  }
+}
+
+/// Posted on submission, not on output, so a decoder that outputs nothing is seen.
+function postDecodeLag(queued: number): void {
+  const lagMs = backlog.lagMs(queued)
+  if (lagMs > 0 || postedLagMs > 0) {
+    self.postMessage({ type: 'decodeLag', lagMs, queued } satisfies VideoDecoderOutput)
+    postedLagMs = lagMs
   }
 }
 
