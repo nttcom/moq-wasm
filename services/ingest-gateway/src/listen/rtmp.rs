@@ -1,3 +1,4 @@
+mod chunk_guard;
 mod connection;
 mod handshake;
 mod session;
