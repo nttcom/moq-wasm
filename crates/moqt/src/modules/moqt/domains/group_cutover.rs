@@ -24,7 +24,9 @@ impl GroupCutover {
     /// cutover.
     pub(crate) fn previous_owes_group(&self) -> bool {
         let cutover = self.cutover.unwrap_or_else(|| self.earliest_cutover());
-        self.newest.is_some_and(|newest| newest + 1 < cutover)
+        self.newest
+            .and_then(|newest| newest.checked_add(1))
+            .is_some_and(|next| next < cutover)
     }
 
     /// Wakes when the newest previous group or the cutover changes.
@@ -59,7 +61,7 @@ impl GroupCutover {
 
     fn earliest_cutover(&self) -> u64 {
         self.newest
-            .map_or(0, |newest| newest + 1)
+            .map_or(0, |newest| newest.saturating_add(1))
             .max(self.current_start)
     }
 
@@ -295,6 +297,20 @@ mod tests {
         // Assert
         assert!(!current_delivered_group);
         assert!(current_next_group);
+    }
+
+    #[test]
+    fn a_previous_session_at_the_largest_group_id_owes_no_group() {
+        // Arrange
+        let mut cutover = waiting_after(Some(u64::MAX), 3);
+
+        // Act
+        let owes = cutover.previous_owes_group();
+        let current_older_group = cutover.take_current(3);
+
+        // Assert
+        assert!(!owes);
+        assert!(!current_older_group);
     }
 
     #[test]
