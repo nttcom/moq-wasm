@@ -53,6 +53,7 @@ use crate::{
 #[derive(PartialEq)]
 enum PeerEnd {
     Closed,
+    Reset,
     GoAway,
     PublishDone,
 }
@@ -431,6 +432,11 @@ impl OutgoingRequestTask {
                     return;
                 }
                 Err(FrameReceiveError::Closed(ReadError::ConnectionLost)) => return,
+                Err(FrameReceiveError::Closed(ReadError::Reset(_))) => {
+                    Self::withdraw_namespaces(&context, &announced);
+                    Self::peer_ended(&context, request_id, kind, PeerEnd::Reset).await;
+                    return;
+                }
                 Ok(None) | Err(FrameReceiveError::Closed(_)) => {
                     Self::withdraw_namespaces(&context, &announced);
                     Self::peer_ended(&context, request_id, kind, PeerEnd::Closed).await;
@@ -566,6 +572,10 @@ impl OutgoingRequestTask {
         else {
             return;
         };
+        // After a FIN the response stream may still be on its way.
+        if kind == RequestStreamKind::Fetch && matches!(end, PeerEnd::Reset | PeerEnd::GoAway) {
+            scope.connection.end_pending_fetch(request_id);
+        }
         let going_away = end == PeerEnd::GoAway;
         let (publish_done_code, request_error_code, reason) = if going_away {
             (
