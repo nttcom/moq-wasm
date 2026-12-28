@@ -1,4 +1,6 @@
-use std::sync::Arc;
+use std::{future::Future, sync::Arc};
+
+use futures::future::join_all;
 
 use crate::modules::domain::{
     publisher_id::PublisherId, publisher_match::PublisherMatch, session_id::SessionId,
@@ -136,28 +138,38 @@ impl UpstreamPublisherResolver {
                 }
             }
         };
-        for track_namespace in track_key.track_namespace.prefixes() {
+        let namespace_lookups =
+            track_key
+                .track_namespace
+                .prefixes()
+                .map(|track_namespace| async move {
+                    let found = Self::retry_failed_lookup(|| {
+                        self.route_registry
+                            .find_active_namespace_publishers(&track_namespace)
+                    })
+                    .await;
+                    (track_namespace, found)
+                });
+        let (namespace_results, track_result) = tokio::join!(
+            join_all(namespace_lookups),
+            Self::retry_failed_lookup(|| {
+                self.route_registry.find_active_track_publishers(track_key)
+            })
+        );
+        for (track_namespace, result) in namespace_results {
             let match_kind = if track_namespace == track_key.track_namespace {
                 PublisherMatch::Exact
             } else {
                 PublisherMatch::Prefix
             };
-            match self
-                .route_registry
-                .find_active_namespace_publishers(&track_namespace)
-                .await
-            {
+            match result {
                 Ok(found) => add(found, match_kind),
                 Err(err) => {
                     tracing::warn!(error = ?err, %track_namespace, "failed to find publisher relays")
                 }
             }
         }
-        match self
-            .route_registry
-            .find_active_track_publishers(track_key)
-            .await
-        {
+        match track_result {
             Ok(found) => add(found, PublisherMatch::Exact),
             Err(err) => tracing::warn!(
                 error = ?err,
@@ -174,6 +186,21 @@ impl UpstreamPublisherResolver {
             .collect()
     }
 
+    /// Concurrent lookups share one connection and fail together when it drops;
+    /// the next command uses the new one.
+    async fn retry_failed_lookup<T, Fut>(mut lookup: impl FnMut() -> Fut) -> anyhow::Result<T>
+    where
+        Fut: Future<Output = anyhow::Result<T>>,
+    {
+        match lookup().await {
+            Err(error) => {
+                tracing::warn!(?error, "retrying a failed publisher lookup");
+                lookup().await
+            }
+            result => result,
+        }
+    }
+
     pub(crate) async fn session_of(&self, publisher: &UpstreamPublisher) -> Option<SessionId> {
         match publisher {
             UpstreamPublisher::Session(publisher_session_id) => Some(*publisher_session_id),
@@ -186,6 +213,8 @@ impl UpstreamPublisherResolver {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
     use crate::modules::test_support::directory_fixtures::{
         producer, unused_inter_relay_client_config,
@@ -362,6 +391,74 @@ mod tests {
             vec!["a/b/c", "a/b", "a"]
         );
         assert_eq!(relay_ids(&resolved), vec!["relay-a"]);
+    }
+
+    #[tokio::test]
+    async fn a_publisher_is_found_when_its_lookup_fails_once() {
+        // Arrange: the first call of each lookup fails, as when redis drops the shared connection
+        let table = InMemoryLocalPubSubDirectory::new();
+        let namespaces = NamespaceRegistry::default();
+        let registry = Arc::new(
+            StubRouteRegistry::new(PublisherLookup::Found {
+                namespace_relay_ids: vec!["relay-a"],
+                track_relay_ids: vec!["relay-b"],
+            })
+            .failing_first_lookup(),
+        );
+        let resolver = UpstreamPublisherResolver::new(
+            registry,
+            Arc::new(InterRelayConnectionManager::new(
+                Arc::new(tokio::sync::Mutex::new(detached_session_repository())),
+                unused_inter_relay_client_config(),
+            )),
+        );
+
+        // Act
+        let resolved = resolver
+            .resolve(
+                &table,
+                &namespaces,
+                &TrackKey::new(ns("APP"), "video"),
+                SessionPeer::Client,
+            )
+            .await;
+
+        // Assert
+        assert_eq!(relay_ids(&resolved), vec!["relay-a", "relay-b"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn every_publisher_lookup_starts_before_any_is_answered() {
+        // Arrange: the three namespace prefixes and the track lookup are all held
+        let table = InMemoryLocalPubSubDirectory::new();
+        let namespaces = NamespaceRegistry::default();
+        let gate = Arc::new(tokio::sync::Barrier::new(4));
+        let registry = Arc::new(
+            StubRouteRegistry::new(PublisherLookup::NotFound)
+                .holding_publisher_lookups(gate.clone()),
+        );
+        let resolver = UpstreamPublisherResolver::new(
+            registry,
+            Arc::new(InterRelayConnectionManager::new(
+                Arc::new(tokio::sync::Mutex::new(detached_session_repository())),
+                unused_inter_relay_client_config(),
+            )),
+        );
+
+        // Act: the paused clock fails the wait if a lookup waits for another's answer
+        let track_key = TrackKey::new(ns("a/b/c"), "track");
+        let resolved = tokio::time::timeout(
+            Duration::from_secs(1),
+            resolver.resolve(&table, &namespaces, &track_key, SessionPeer::Client),
+        )
+        .await;
+
+        // Assert
+        assert!(
+            resolved
+                .expect("every lookup must start before one is answered")
+                .is_empty()
+        );
     }
 
     #[tokio::test]

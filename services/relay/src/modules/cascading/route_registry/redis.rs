@@ -185,18 +185,30 @@ impl RedisRelayRouteRegistry {
             })
             .map(|(relay_id, _)| relay_id)
             .collect();
+        if candidates.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut pipe = redis::pipe();
+        for relay_id in &candidates {
+            pipe.hgetall(Self::relay_key(relay_id));
+        }
+        let relay_hashes: Vec<HashMap<String, String>> = pipe.query_async(&mut connection).await?;
 
         let mut routes = Vec::new();
-        for relay_id in candidates {
-            let values: HashMap<String, String> =
-                connection.hgetall(Self::relay_key(&relay_id)).await?;
+        let mut expired = Vec::new();
+        for (relay_id, values) in candidates.into_iter().zip(relay_hashes) {
             let Some(relay) = Self::parse_relay_info(&relay_id, &values) else {
-                let _: () = connection.hdel(&key, &relay_id).await?;
+                expired.push(relay_id);
                 continue;
             };
             if values.get("status").map(String::as_str) == Some(Self::ACTIVE_STATUS) {
                 routes.push(relay);
             }
+        }
+        // In one command: a relay can register again while another's route is removed.
+        if !expired.is_empty() {
+            let _: () = connection.hdel(&key, expired).await?;
         }
         Ok(routes)
     }
@@ -414,7 +426,11 @@ impl RelayRouteRegistry for RedisRelayRouteRegistry {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::HashMap, sync::Arc, time::Duration};
+    use std::{
+        collections::{HashMap, HashSet},
+        sync::Arc,
+        time::Duration,
+    };
 
     use tokio::{
         io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
@@ -539,6 +555,61 @@ mod tests {
 
         // Assert
         assert_eq!(find.await.unwrap().unwrap(), [ns("APP/a")]);
+    }
+
+    #[tokio::test]
+    async fn relay_hashes_of_a_route_are_fetched_in_one_pipeline() {
+        // Arrange
+        let (registry, mut redis) = registry_on_scripted_redis(&[]).await;
+        let find = tokio::spawn(async move {
+            registry
+                .find_active_namespace_publishers(&ns("APP/a"))
+                .await
+        });
+
+        // Act: every relay hash is sent before any reply comes back
+        let route_lookup = redis.command().await;
+        redis.reply(&strings(&[
+            "relay-a", "active", "relay-b", "active", "relay-c", "active",
+        ]));
+        let mut relay_lookups = Vec::new();
+        for _ in 0..3 {
+            relay_lookups.push(redis.command().await);
+        }
+        for command in &relay_lookups {
+            let key = &command[1];
+            if key == "relay:relay-a" {
+                redis.reply(&strings(&["host", "a", "port", "4433", "status", "active"]));
+            } else {
+                redis.reply(&strings(&["status", "active"]));
+            }
+        }
+        let mut removal = redis.command().await;
+        redis.reply(":2\r\n");
+        let routes = find.await.unwrap().unwrap();
+
+        // Assert: the relay with info is returned and the ones without are removed together
+        assert_eq!(route_lookup, ["HGETALL", "route:publisher:namespace:APP-a"]);
+        for command in &relay_lookups {
+            assert_eq!(command[0], "HGETALL");
+        }
+        let relay_ids: HashSet<&str> = relay_lookups
+            .iter()
+            .map(|command| command[1].strip_prefix("relay:").unwrap())
+            .collect();
+        assert_eq!(relay_ids, HashSet::from(["relay-a", "relay-b", "relay-c"]));
+        removal[2..].sort();
+        assert_eq!(
+            removal,
+            [
+                "HDEL",
+                "route:publisher:namespace:APP-a",
+                "relay-b",
+                "relay-c"
+            ]
+        );
+        let routes: Vec<String> = routes.into_iter().map(|relay| relay.relay_id).collect();
+        assert_eq!(routes, ["relay-a"]);
     }
 
     #[tokio::test]

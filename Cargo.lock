@@ -4018,6 +4018,7 @@ dependencies = [
  "auth-token",
  "bytes",
  "dashmap",
+ "futures",
  "http-server",
  "moqt",
  "opentelemetry",

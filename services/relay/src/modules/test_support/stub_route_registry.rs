@@ -1,5 +1,5 @@
 use std::sync::{
-    Mutex,
+    Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
 
@@ -36,6 +36,7 @@ fn relays(relay_ids: &[&str]) -> Vec<RelayInfo> {
 
 pub(crate) struct StubRouteRegistry {
     publisher_lookup: PublisherLookup,
+    publisher_lookup_gate: Option<Arc<tokio::sync::Barrier>>,
     watched_namespace_calls: Mutex<Vec<String>>,
     namespace_publisher_lookups: Mutex<Vec<String>>,
     namespace_subscriber_calls: Mutex<Vec<String>>,
@@ -43,6 +44,8 @@ pub(crate) struct StubRouteRegistry {
     migration_candidates: Vec<MigrationCandidate>,
     draining: AtomicBool,
     unreachable: bool,
+    fail_first_lookup: bool,
+    failed_track_lookup: AtomicBool,
     namespace_routes: Option<Vec<TrackNamespace>>,
     namespace_subscriber_relay_ids: Option<Vec<&'static str>>,
 }
@@ -51,6 +54,7 @@ impl StubRouteRegistry {
     pub(crate) fn new(publisher_lookup: PublisherLookup) -> Self {
         Self {
             publisher_lookup,
+            publisher_lookup_gate: None,
             watched_namespace_calls: Mutex::new(Vec::new()),
             namespace_publisher_lookups: Mutex::new(Vec::new()),
             namespace_subscriber_calls: Mutex::new(Vec::new()),
@@ -58,9 +62,21 @@ impl StubRouteRegistry {
             migration_candidates: Vec::new(),
             draining: AtomicBool::new(false),
             unreachable: false,
+            fail_first_lookup: false,
+            failed_track_lookup: AtomicBool::new(false),
             namespace_routes: None,
             namespace_subscriber_relay_ids: None,
         }
+    }
+
+    pub(crate) fn holding_publisher_lookups(mut self, gate: Arc<tokio::sync::Barrier>) -> Self {
+        self.publisher_lookup_gate = Some(gate);
+        self
+    }
+
+    pub(crate) fn failing_first_lookup(mut self) -> Self {
+        self.fail_first_lookup = true;
+        self
     }
 
     pub(crate) fn with_namespace_subscribers(relay_ids: Vec<&'static str>) -> Self {
@@ -136,6 +152,12 @@ impl StubRouteRegistry {
         self.draining.load(Ordering::SeqCst)
     }
 
+    async fn pass_publisher_lookup(&self) {
+        if let Some(gate) = &self.publisher_lookup_gate {
+            gate.wait().await;
+        }
+    }
+
     fn publisher_relay_ids(&self) -> anyhow::Result<(&[&'static str], &[&'static str])> {
         match &self.publisher_lookup {
             PublisherLookup::NotFound => Ok((&[], &[])),
@@ -159,10 +181,17 @@ impl RelayRouteRegistry for StubRouteRegistry {
         track_namespace: &TrackNamespace,
     ) -> anyhow::Result<Vec<RelayInfo>> {
         let (namespace_relay_ids, _) = self.publisher_relay_ids()?;
-        self.namespace_publisher_lookups
-            .lock()
-            .unwrap()
-            .push(ns_path(track_namespace));
+        let lookup = ns_path(track_namespace);
+        let first = {
+            let mut lookups = self.namespace_publisher_lookups.lock().unwrap();
+            let first = !lookups.contains(&lookup);
+            lookups.push(lookup);
+            first
+        };
+        if self.fail_first_lookup && first {
+            anyhow::bail!("route registry connection dropped");
+        }
+        self.pass_publisher_lookup().await;
         Ok(relays(namespace_relay_ids))
     }
 
@@ -171,6 +200,10 @@ impl RelayRouteRegistry for StubRouteRegistry {
         _track_key: &TrackKey,
     ) -> anyhow::Result<Vec<RelayInfo>> {
         let (_, track_relay_ids) = self.publisher_relay_ids()?;
+        if self.fail_first_lookup && !self.failed_track_lookup.swap(true, Ordering::SeqCst) {
+            anyhow::bail!("route registry connection dropped");
+        }
+        self.pass_publisher_lookup().await;
         Ok(relays(track_relay_ids))
     }
 
