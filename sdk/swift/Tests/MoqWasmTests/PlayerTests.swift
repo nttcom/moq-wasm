@@ -513,7 +513,7 @@ final class PlayerTests: XCTestCase, @unchecked Sendable {
         var threads: [Int] = []
         var memory: [Int] = []
 
-        for index in 0..<40 {
+        for index in 0..<60 {
             let player = try LivePlayer(session: session, namespace: namespace)
             let frames = FrameRecorder()
             player.output = frames
@@ -539,10 +539,10 @@ final class PlayerTests: XCTestCase, @unchecked Sendable {
 
         print("threads: \(threads)")
         print("memory in KiB: \(memory.map { $0 / 1024 })")
-        // The first players warm the system's pools, some of which grow in one
-        // late step; after that nothing may keep rising.
-        XCTAssertLessThan(threads[30...].max()!, threads[14..<20].max()! + 8)
-        XCTAssertLessThan(memory[30...].min()!, memory[14..<20].max()! + 8 * 1024 * 1024)
+        // The first players warm the system's pools, which grow in steps, on iOS 18.5
+        // up to the 33rd player; after that nothing may keep rising.
+        XCTAssertLessThan(threads[50...].max()!, threads[34..<40].max()! + 8)
+        XCTAssertLessThan(memory[50...].min()!, memory[34..<40].max()! + 8 * 1024 * 1024)
         await session.close()
     }
 
