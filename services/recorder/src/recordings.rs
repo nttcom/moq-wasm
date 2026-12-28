@@ -86,10 +86,11 @@ impl Recordings {
         headers: &HeaderMap,
         namespace: &str,
     ) -> Result<(), AuthorizeError> {
-        let Some(vts) = &self.vts else {
-            return Ok(());
-        };
-        api_auth::authorize(headers, vts, namespace).await
+        if self.viewer(headers).await?.may_view(namespace) {
+            Ok(())
+        } else {
+            Err(AuthorizeError::Forbidden)
+        }
     }
 
     pub(crate) async fn viewer(&self, headers: &HeaderMap) -> Result<Viewer, AuthorizeError> {

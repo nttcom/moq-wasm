@@ -648,6 +648,31 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_token_scoped_outside_the_namespace_may_not_list_it() {
+        // Arrange
+        let now = unix_now();
+        let token = json!({
+            "appId": "anon",
+            "isRelay": false,
+            "claims": { "appId": "anon", "subscribe": "other", "iat": now, "exp": now + 60 },
+        });
+        let vts = StubServer::run(StatusCode::OK, token.to_string()).await;
+        let api = ApiClient::run(vts.url(), Some("jwt")).await;
+
+        for route in [
+            "recordings?namespace_prefix=anon/room",
+            "apps/anon/recordings",
+        ] {
+            // Act
+            let (status, body) = api.send(&Method::GET, route).await;
+
+            // Assert
+            assert_eq!(status, StatusCode::FORBIDDEN, "{route}");
+            assert_eq!(body, r#"{"error":"forbidden"}"#, "{route}");
+        }
+    }
+
     struct ApiClient {
         _server: ApiServer,
         base_url: String,

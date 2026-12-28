@@ -347,7 +347,7 @@ async fn a_namespace_published_anew_after_a_cancel_is_announced_again() {
         let (registry, sessions) = (registry.clone(), sessions.clone());
         async move {
             registry
-                .publish_namespace_cancelled(&sessions, SUBSCRIBER, &ns(NAMESPACE))
+                .decline(&sessions, SUBSCRIBER, &ns(NAMESPACE), None)
                 .await
         }
     });

@@ -19,6 +19,7 @@ use crate::{
         executor,
         moqt::{
             control_plane::{
+                constants::TerminationErrorCode,
                 control_messages::messages::{
                     parameters::group_order::GroupOrder, publish_namespace::PublishNamespace,
                     publish_namespace_done::PublishNamespaceDone,
@@ -34,7 +35,7 @@ use crate::{
                     unsubscribe_handler::UnsubscribeHandler,
                 },
             },
-            data_plane::stream::stream_receiver::StreamReceiveError,
+            data_plane::stream::stream_receiver::FrameReceiveError,
             domains::connection::Connection,
             version::draft18::{
                 AnnouncedNamespaces, RequestEnd, RequestStream, RequestStreamKind, Scope,
@@ -61,7 +62,7 @@ enum FirstMessage {
     Finished,
     Reset(u64),
     Closed,
-    Malformed(String),
+    Malformed(Option<TerminationErrorCode>, String),
 }
 
 struct SignalPeerEnded(watch::Sender<bool>);
@@ -94,19 +95,14 @@ async fn drain_until_peer_ends(receiver: &mut MessageReceiver, reader_stop: &Not
 }
 
 impl FirstMessage {
-    fn of(received: Option<Result<Option<Message>, StreamReceiveError>>) -> Self {
+    fn of(received: Option<Result<Option<Message>, FrameReceiveError>>) -> Self {
         match received {
             None => Self::Cancelled,
             Some(Ok(Some(message))) => Self::Received(message),
             Some(Ok(None)) => Self::Finished,
-            Some(Err(StreamReceiveError::Closed(ReadError::Reset(code)))) => Self::Reset(code),
-            Some(Err(StreamReceiveError::Closed(_))) => Self::Closed,
-            Some(Err(
-                StreamReceiveError::Decode(reason) | StreamReceiveError::ProtocolViolation(reason),
-            )) => Self::Malformed(reason),
-            Some(Err(StreamReceiveError::MalformedTrack(_))) => {
-                unreachable!("only object streams report a malformed track")
-            }
+            Some(Err(FrameReceiveError::Closed(ReadError::Reset(code)))) => Self::Reset(code),
+            Some(Err(FrameReceiveError::Closed(_))) => Self::Closed,
+            Some(Err(FrameReceiveError::Decode { code, reason })) => Self::Malformed(code, reason),
         }
     }
 }
@@ -205,8 +201,8 @@ impl OutgoingRequestTask {
                 close_on_violation(&context, "request stream ended before its response");
                 return;
             }
-            FirstMessage::Malformed(reason) => {
-                close_on_bad_message(&context, &receiver, &reason);
+            FirstMessage::Malformed(code, reason) => {
+                close_on_bad_message(&context, code, &reason);
                 return;
             }
         };
@@ -396,18 +392,12 @@ impl OutgoingRequestTask {
                     close_on_violation(&context, "unexpected message on a request stream");
                     return;
                 }
-                Err(
-                    StreamReceiveError::Decode(reason)
-                    | StreamReceiveError::ProtocolViolation(reason),
-                ) => {
-                    close_on_bad_message(&context, &receiver, &reason);
+                Err(FrameReceiveError::Decode { code, reason }) => {
+                    close_on_bad_message(&context, code, &reason);
                     return;
                 }
-                Err(StreamReceiveError::MalformedTrack(_)) => {
-                    unreachable!("only object streams report a malformed track")
-                }
-                Err(StreamReceiveError::Closed(ReadError::ConnectionLost)) => return,
-                Ok(None) | Err(StreamReceiveError::Closed(_)) => {
+                Err(FrameReceiveError::Closed(ReadError::ConnectionLost)) => return,
+                Ok(None) | Err(FrameReceiveError::Closed(_)) => {
                     Self::withdraw_namespaces(&context, &announced);
                     Self::peer_ended(&context, request_id, kind, PeerEnd::Closed).await;
                     return;

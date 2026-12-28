@@ -9,8 +9,8 @@ use super::*;
 use crate::modules::{
     directory::{InMemoryLocalPubSubDirectory, ResumeDemand},
     test_support::directory_fixtures::{
-        PUBLISHER_SESSION, active_upstream, delivery_control, downstream_subscription,
-        producer_with, register_downstream, track_key,
+        PUBLISHER_SESSION, UPSTREAM_REQUEST_ID, active_upstream, delivery_control,
+        downstream_subscription, producer_with, register_downstream, track_key,
     },
 };
 
@@ -151,7 +151,13 @@ async fn run(ops: Vec<Op>) -> Result<(), TestCaseError> {
                 if index < updates.len() {
                     let resume = updates.remove(index);
                     let live = resume.has_changed().is_ok();
-                    table.resumed(&track_key(), PUBLISHER_SESSION, &resume);
+                    table.forward_update_answered(
+                        &track_key(),
+                        PUBLISHER_SESSION,
+                        UPSTREAM_REQUEST_ID,
+                        None,
+                        Some(&resume),
+                    );
                     prop_assert!(!live || observe(&table).state == Seen::Flowing);
                 }
             }

@@ -1,15 +1,12 @@
 use std::sync::Arc;
 
-use tokio::sync::watch;
 use tracing::Instrument;
 
 use crate::modules::{
     control_plane::control_message_forwarder::ControlMessageForwarder,
     directory::InMemoryLocalPubSubDirectory,
     domain::{session_id::SessionId, track_key::TrackKey},
-    session::{
-        session_closed::session_left, session_queues::LatestJob, subscriber::UpdateAnswered,
-    },
+    session::{session_closed::session_left, session_queues::LatestJob},
 };
 
 pub(crate) struct UpstreamForward;
@@ -47,19 +44,34 @@ impl UpstreamForward {
                         forward,
                         "upstream Forward State updated"
                     );
-                    let answer = UpdateAnswer {
-                        publisher_session_id,
-                        track_key,
-                        table,
-                        request_id: subscription.request_id(),
-                        resume,
-                    };
+                    let request_id = subscription.request_id();
                     // In a task: what else waits to be sent to the publisher
-                    // does not wait for its answer.
+                    // does not wait for its answer. It ends within moqt's
+                    // response timeout. A relay takes the Largest Object from
+                    // the answer (draft-18 §10.2.11), and only there learns of
+                    // what was published while the publisher was paused, which
+                    // is never sent live.
                     tokio::spawn(
-                        answer
-                            .learn_largest(answered)
-                            .instrument(tracing::Span::current()),
+                        async move {
+                            let largest = answered.await.unwrap_or_else(|error| {
+                                tracing::warn!(
+                                    %error,
+                                    publisher_session_id,
+                                    track_namespace = %track_key.track_namespace,
+                                    track_name = %track_key.track_name,
+                                    "the publisher did not accept the Forward State update"
+                                );
+                                None
+                            });
+                            table.forward_update_answered(
+                                &track_key,
+                                publisher_session_id,
+                                request_id,
+                                largest,
+                                resume.as_ref(),
+                            );
+                        }
+                        .instrument(tracing::Span::current()),
                     );
                     return;
                 }
@@ -83,48 +95,18 @@ impl UpstreamForward {
                 ),
             }
             if let Some(resume) = resume {
-                table.resumed(&track_key, publisher_session_id, &resume);
+                table.forward_update_answered(
+                    &track_key,
+                    publisher_session_id,
+                    subscription.request_id(),
+                    None,
+                    Some(&resume),
+                );
             }
         };
         forwarder
             .queue(publisher_session_id, Some(latest), send)
             .await;
-    }
-}
-
-/// The publisher's answer to a Forward State update. A relay takes the Largest
-/// Object from it (draft-18 §10.2.11), and only there learns of what was
-/// published while the publisher was paused, which is never sent live.
-struct UpdateAnswer {
-    publisher_session_id: SessionId,
-    track_key: TrackKey,
-    table: Arc<InMemoryLocalPubSubDirectory>,
-    request_id: u64,
-    /// What the SUBSCRIBEs held for a resuming publisher wait on; `None` for
-    /// an update that turns Forward State off.
-    resume: Option<watch::Receiver<()>>,
-}
-
-impl UpdateAnswer {
-    /// Ends within moqt's response timeout.
-    async fn learn_largest(mut self, answered: UpdateAnswered) {
-        let largest = answered.await.unwrap_or_else(|error| {
-            tracing::warn!(
-                %error,
-                publisher_session_id = self.publisher_session_id,
-                track_namespace = %self.track_key.track_namespace,
-                track_name = %self.track_key.track_name,
-                "the publisher did not accept the Forward State update"
-            );
-            None
-        });
-        self.table.forward_update_answered(
-            &self.track_key,
-            self.publisher_session_id,
-            self.request_id,
-            largest,
-            self.resume.take().as_ref(),
-        );
     }
 }
 

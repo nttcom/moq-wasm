@@ -761,27 +761,6 @@ fn lines(records: &[(u64, Value)]) -> Vec<(u64, &str, &str)> {
         .collect()
 }
 
-fn indexable(state: &RoomRecord) -> bool {
-    state.state == RoomState::Finished
-}
-
-pub(crate) enum IndexableState {
-    Finished(RoomRecord),
-    Missing,
-    Unfinished,
-}
-
-pub(crate) async fn read_indexable_state(
-    store: &RecordingStore,
-    key: &RecordingKey,
-) -> Result<IndexableState> {
-    match store.read_state(key).await? {
-        None => Ok(IndexableState::Missing),
-        Some(state) if indexable(&state) => Ok(IndexableState::Finished(state)),
-        Some(_) => Ok(IndexableState::Unfinished),
-    }
-}
-
 /// Whether indexing wrote the recording's data or skipped it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum IndexOutcome {
@@ -844,9 +823,9 @@ pub(crate) async fn index_if_configured(
     let Some(search) = search else {
         return;
     };
-    let state = match read_indexable_state(store, key).await {
-        Ok(IndexableState::Finished(state)) => state,
-        Ok(IndexableState::Missing) => {
+    let state = match store.read_state(key).await {
+        Ok(Some(state)) if state.state == RoomState::Finished => state,
+        Ok(None) => {
             tracing::error!(
                 recording_id = %key.id(),
                 error = "recording has no state",
@@ -854,7 +833,7 @@ pub(crate) async fn index_if_configured(
             );
             return;
         }
-        Ok(IndexableState::Unfinished) => return,
+        Ok(Some(_)) => return,
         Err(error) => {
             tracing::error!(
                 recording_id = %key.id(),
@@ -1145,33 +1124,6 @@ mod tests {
     fn no_lines_make_no_passages() {
         // Act / Assert
         assert!(passages(&[]).is_empty());
-    }
-
-    #[test]
-    fn indexable_requires_a_finished_recording() {
-        // Arrange
-        let finished_moq = RoomRecord {
-            format: RecordingFormat::Moq,
-            ..room_record(RoomState::Finished)
-        };
-        let recording_moq = RoomRecord {
-            format: RecordingFormat::Moq,
-            ..room_record(RoomState::Recording)
-        };
-        let finished_mp4 = RoomRecord {
-            format: RecordingFormat::Mp4,
-            ..room_record(RoomState::Finished)
-        };
-
-        // Act
-        let results = [
-            indexable(&finished_moq),
-            indexable(&recording_moq),
-            indexable(&finished_mp4),
-        ];
-
-        // Assert
-        assert_eq!(results, [true, false, true]);
     }
 
     #[tokio::test]
