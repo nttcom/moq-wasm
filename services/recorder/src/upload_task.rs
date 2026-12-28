@@ -279,7 +279,6 @@ impl Drop for UploadTask {
 #[cfg(test)]
 mod tests {
     use std::{
-        fmt,
         ops::Range,
         pin::Pin,
         sync::{
@@ -290,18 +289,13 @@ mod tests {
         time::Duration,
     };
 
-    use futures_util::stream::BoxStream;
-    use object_store::{
-        CopyOptions, GetOptions, GetResult, ListResult, MultipartUpload, ObjectMeta,
-        ObjectStoreExt, PutMultipartOptions, PutOptions, PutPayload, PutResult,
-        Result as StoreResult, local::LocalFileSystem, memory::InMemory,
-    };
+    use object_store::{ObjectStoreExt, local::LocalFileSystem, memory::InMemory};
     use proptest::{collection::vec, prelude::*, sample::Index};
     use tokio::io::{AsyncRead, AsyncSeek, ReadBuf};
 
     use super::*;
     use crate::test_support::{
-        ErrorLogs, assert_events_equivalent, demux, fixture_fmp4_bytes, scratch_dir,
+        ErrorLogs, FailingStore, assert_events_equivalent, demux, fixture_fmp4_bytes, scratch_dir,
         write_fixture_fmp4,
     };
 
@@ -713,73 +707,6 @@ mod tests {
         error
     }
 
-    #[derive(Debug)]
-    struct FailingStore {
-        inner: InMemory,
-        fail: Path,
-        failures: AtomicUsize,
-        puts: AtomicUsize,
-    }
-
-    impl fmt::Display for FailingStore {
-        fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-            write!(formatter, "FailingStore({})", self.inner)
-        }
-    }
-
-    #[async_trait::async_trait]
-    impl ObjectStore for FailingStore {
-        async fn put_opts(
-            &self,
-            location: &Path,
-            payload: PutPayload,
-            opts: PutOptions,
-        ) -> StoreResult<PutResult> {
-            self.puts.fetch_add(1, Ordering::Relaxed);
-            if location.as_ref().starts_with(self.fail.as_ref())
-                && self.failures.load(Ordering::Relaxed) > 0
-            {
-                self.failures.fetch_sub(1, Ordering::Relaxed);
-                return Err(object_store::Error::Generic {
-                    store: "test",
-                    source: "completion failed".into(),
-                });
-            }
-            self.inner.put_opts(location, payload, opts).await
-        }
-
-        async fn put_multipart_opts(
-            &self,
-            location: &Path,
-            opts: PutMultipartOptions,
-        ) -> StoreResult<Box<dyn MultipartUpload>> {
-            self.inner.put_multipart_opts(location, opts).await
-        }
-
-        async fn get_opts(&self, location: &Path, options: GetOptions) -> StoreResult<GetResult> {
-            self.inner.get_opts(location, options).await
-        }
-
-        fn delete_stream(
-            &self,
-            locations: BoxStream<'static, StoreResult<Path>>,
-        ) -> BoxStream<'static, StoreResult<Path>> {
-            self.inner.delete_stream(locations)
-        }
-
-        fn list(&self, prefix: Option<&Path>) -> BoxStream<'static, StoreResult<ObjectMeta>> {
-            self.inner.list(prefix)
-        }
-
-        async fn list_with_delimiter(&self, prefix: Option<&Path>) -> StoreResult<ListResult> {
-            self.inner.list_with_delimiter(prefix).await
-        }
-
-        async fn copy_opts(&self, from: &Path, to: &Path, options: CopyOptions) -> StoreResult<()> {
-            self.inner.copy_opts(from, to, options).await
-        }
-    }
-
     #[tokio::test]
     async fn keeps_uploading_after_a_failed_upload_completion() {
         // Arrange
@@ -790,12 +717,7 @@ mod tests {
         tokio::fs::write(&next_path, b"second").await.unwrap();
         let failed_key = Path::from("recordings/anon/live/1.mp4");
         let next_key = Path::from("recordings/anon/live/2.mp4");
-        let store = Arc::new(FailingStore {
-            inner: InMemory::new(),
-            fail: failed_key.clone(),
-            failures: AtomicUsize::new(usize::MAX),
-            puts: AtomicUsize::new(0),
-        });
+        let store = Arc::new(FailingStore::new(failed_key.clone(), usize::MAX));
         let task = UploadTask::run(store.clone());
         let queue = task.queue();
 
@@ -834,12 +756,7 @@ mod tests {
         let path = dir.join("rec-1.mp4");
         tokio::fs::write(&path, b"content").await.unwrap();
         let key = Path::from("recordings/anon/live/1.mp4");
-        let store = Arc::new(FailingStore {
-            inner: InMemory::new(),
-            fail: key.clone(),
-            failures: AtomicUsize::new(1),
-            puts: AtomicUsize::new(0),
-        });
+        let store = Arc::new(FailingStore::new(key.clone(), 1));
         let task = UploadTask::run(store.clone());
 
         // Act
@@ -852,7 +769,7 @@ mod tests {
 
         // Assert: the file was retried, uploaded, and deleted
         let uploaded = store.get(&key).await.unwrap().bytes().await.unwrap();
-        let puts = store.puts.load(Ordering::Relaxed);
+        let puts = store.puts();
         let exists = path.exists();
         tokio::fs::remove_dir_all(&dir).await.unwrap();
         assert!(failed.is_empty());
@@ -869,12 +786,10 @@ mod tests {
         let second = dir.join("rec-2.mp4");
         tokio::fs::write(&first, b"first").await.unwrap();
         tokio::fs::write(&second, b"second").await.unwrap();
-        let store = Arc::new(FailingStore {
-            inner: InMemory::new(),
-            fail: Path::from("recordings/anon/live"),
-            failures: AtomicUsize::new(usize::MAX),
-            puts: AtomicUsize::new(0),
-        });
+        let store = Arc::new(FailingStore::new(
+            Path::from("recordings/anon/live"),
+            usize::MAX,
+        ));
         let task = UploadTask::run(store.clone());
 
         // Act
@@ -891,7 +806,7 @@ mod tests {
         let failed = task.finish(None).await;
 
         // Assert: both are reported and the second file was not retried
-        let puts = store.puts.load(Ordering::Relaxed);
+        let puts = store.puts();
         tokio::fs::remove_dir_all(&dir).await.unwrap();
         assert_eq!(
             failed

@@ -78,6 +78,9 @@ pub(crate) struct MigrationCandidate {
 
 #[async_trait]
 pub(crate) trait RelayRouteRegistry: Send + Sync {
+    /// Keeps the other relays from naming this one in a GOAWAY. They go on
+    /// finding what its clients publish, unlike after `mark_draining`.
+    async fn withdraw_as_migration_target(&self) -> anyhow::Result<()>;
     async fn mark_draining(&self) -> anyhow::Result<()>;
     async fn find_migration_candidates(&self) -> anyhow::Result<Vec<MigrationCandidate>>;
     async fn register(&self, route: Route<'_>) -> anyhow::Result<()>;
