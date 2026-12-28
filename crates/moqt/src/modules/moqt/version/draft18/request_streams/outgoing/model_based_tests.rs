@@ -67,6 +67,7 @@ const REFUSAL: RequestErrorCode = RequestErrorCode::Unauthorized;
 enum Peer {
     SubscribeOk,
     RequestError,
+    GoAway,
     Fin,
     Reset,
     Garbage,
@@ -305,6 +306,14 @@ impl Subscribing {
             }
             Peer::RequestError => {
                 let _ = self.peer.error(REFUSAL, "refused".into()).await;
+            }
+            Peer::GoAway => {
+                let go_away = messages::encode_go_away(&messages::GoAwayMessage {
+                    new_session_uri: String::new(),
+                    request_id: None,
+                })
+                .unwrap();
+                let _ = sender.send(&go_away).await;
             }
             Peer::Fin => {
                 let _ = sender.close().await;
@@ -610,6 +619,7 @@ fn peer(value: &Value) -> Peer {
     match tag(value) {
         "POk" => Peer::SubscribeOk,
         "PError" => Peer::RequestError,
+        "PGoAway" => Peer::GoAway,
         "PFinNoResponse" => Peer::Fin,
         "PResetNoResponse" => Peer::Reset,
         "PGarbage" => Peer::Garbage,
