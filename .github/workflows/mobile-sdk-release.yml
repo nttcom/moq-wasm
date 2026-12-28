@@ -1,0 +1,166 @@
+name: Mobile SDK release
+
+# `docs/architecture/mobile/sdk.md` "Release". After a failed run, use "Re-run failed jobs" or
+# "Re-run all jobs": `publish` replaces an unfinished draft, or finishes the one the `X.Y.Z` tag
+# was made from. If the `X.Y.Z` tag has no draft of its own (deleted, or `publish` reports that
+# they disagree), delete the tag and the draft, then run again. Rerun at once when the `X.Y.Z` tag
+# exists: until the release is published, SwiftPM resolves that version to a zip nobody can load.
+on:
+  push:
+    tags:
+      - "mobile-sdk-v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+
+env:
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - &checkout
+        name: Checkout repository
+        # actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 = v7.0.0
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          persist-credentials: false
+      - name: Check the tag names the crate version
+        id: version
+        run: |
+          version=$(python3 -c "import tomllib; print(tomllib.load(open('sdk/mobile/Cargo.toml', 'rb'))['package']['version'])")
+          if [ "${GITHUB_REF_NAME}" != "mobile-sdk-v${version}" ]; then
+            echo "::error::tag ${GITHUB_REF_NAME} does not name the crate version ${version}"
+            exit 1
+          fi
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+      - name: Check the changelog has release notes
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: node sdk/js/scripts/release-notes.mjs sdk/mobile/CHANGELOG.md "${VERSION}" > /dev/null
+
+  android:
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - *checkout
+      - name: Set up the Android build
+        uses: ./.github/actions/setup-android
+      - name: Setup Rust toolchain
+        # dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 = v1
+        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9
+        with:
+          toolchain: 1.100.0
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+      - name: Build the native libraries and the Kotlin bindings
+        run: sdk/mobile/build-android.sh
+      - name: Build the release files
+        working-directory: sdk/kotlin
+        run: ./gradlew :moqwasm:releaseAssets
+      - name: Upload the Android release files
+        # actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a = v7.0.1
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: android-release
+          path: sdk/kotlin/moqwasm/build/release-assets
+          if-no-files-found: error
+
+  ios:
+    needs: version
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - *checkout
+      - name: Setup Rust toolchain
+        # dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 = v1
+        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9
+        with:
+          toolchain: 1.100.0
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+      - name: Build the XCFramework and the Swift bindings
+        run: sdk/mobile/build-xcframework.sh
+      - name: Zip the XCFramework
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ios"
+          (cd sdk/swift/build && zip -qry "$RUNNER_TEMP/ios/MoqWasmFFI.xcframework.zip" MoqWasmFFI.xcframework)
+          cp -R sdk/swift/Sources/MoqWasm/Generated "$RUNNER_TEMP/ios/"
+      - name: Upload the XCFramework and the Swift bindings
+        # actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a = v7.0.1
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: ios-release
+          path: ${{ runner.temp }}/ios
+          if-no-files-found: error
+
+  publish:
+    needs: [version, android, ios]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - *checkout
+      - name: Download the Android release files
+        # actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c = v8.0.1
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: android-release
+          path: ${{ runner.temp }}/android
+      - name: Download the XCFramework and the Swift bindings
+        # actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c = v8.0.1
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: ios-release
+          path: ${{ runner.temp }}/ios
+      # Draft first, then the SwiftPM tag, then publish: nothing is public until both halves are
+      # uploaded, and the tag's checksum is always that of the zip the release holds.
+      - name: Create the GitHub Release and the SwiftPM tag
+        run: |
+          set -euo pipefail
+          zip_name=MoqWasmFFI.xcframework.zip
+          draft=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft 2>/dev/null || echo none)
+          if [ "$draft" = false ]; then
+            echo "::notice::release $GITHUB_REF_NAME is already published"
+            exit 0
+          fi
+          gh auth setup-git
+
+          tag=$(git ls-remote origin "refs/tags/$VERSION")
+          if [ -z "$tag" ]; then
+            if [ "$draft" = true ]; then gh release delete "$GITHUB_REF_NAME" --yes; fi
+            node sdk/js/scripts/release-notes.mjs sdk/mobile/CHANGELOG.md "$VERSION" > "$RUNNER_TEMP/notes.md"
+            gh release create "$GITHUB_REF_NAME" "$RUNNER_TEMP"/android/* "$RUNNER_TEMP/ios/$zip_name" \
+              --draft --verify-tag --latest=false \
+              --title "moq-wasm (mobile) $VERSION" --notes-file "$RUNNER_TEMP/notes.md"
+
+            url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/$zip_name"
+            node sdk/mobile/pin-xcframework.mjs "$url" "$(sha256sum "$RUNNER_TEMP/ios/$zip_name" | cut -d' ' -f1)"
+            cp -R "$RUNNER_TEMP/ios/Generated" sdk/swift/Sources/MoqWasm/
+            git add Package.swift
+            git add --force sdk/swift/Sources/MoqWasm/Generated
+            git -c user.name='github-actions[bot]' \
+              -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              commit -m "chore(mobile): Swift package $VERSION"
+            git push origin "HEAD:refs/tags/$VERSION"
+          fi
+
+          # A tag from an earlier attempt must match the zip in this draft.
+          gh release download "$GITHUB_REF_NAME" --pattern "$zip_name" --dir "$RUNNER_TEMP/uploaded"
+          checksum=$(sha256sum "$RUNNER_TEMP/uploaded/$zip_name" | cut -d' ' -f1)
+          git fetch origin "refs/tags/$VERSION"
+          if ! git show FETCH_HEAD:Package.swift | grep -qF "checksum: \"$checksum\""; then
+            echo "::error::tag $VERSION does not name the zip of release $GITHUB_REF_NAME"
+            exit 1
+          fi
+          # Publishing a draft makes it the repository's latest release unless told otherwise.
+          gh release edit "$GITHUB_REF_NAME" --draft=false --latest=false
