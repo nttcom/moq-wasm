@@ -35,7 +35,7 @@ VTS only checks whether the token is a valid HS256 JWT signed by a registered ap
 
 OTLP export uses standard `OTEL_*` variables ([telemetry architecture](../../docs/architecture/telemetry/architecture.md)).
 
-Set either `VTS_APPS_FILE` or `VTS_REGISTRY_BUCKET` (not both). VTS reloads the registry on startup and on every `/verify`, so app changes apply without restart.
+Set either `VTS_APPS_FILE` or `VTS_REGISTRY_BUCKET` (not both). VTS keeps the registry in memory, so app changes apply without restart. It reads the registry on startup, about every 5 s, and when a token has an unknown app or a bad signature. A new app or secret works at once. A deleted app or replaced secret stops working within about 5 s.
 
 Registry format (`app-registry`; see `apps.example.json` for local dev — never commit real secrets):
 
