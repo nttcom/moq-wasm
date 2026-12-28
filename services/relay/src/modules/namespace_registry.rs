@@ -104,92 +104,63 @@ impl NamespaceRegistry {
             }
         };
         let track_namespace = track_namespace.clone();
-        match delivery {
-            Delivery::SubscribedNamespace(announcement_id) => {
-                match publisher
+        let (announcement_id, sent) = match delivery {
+            Delivery::SubscribedNamespace(announcement_id) => (
+                announcement_id,
+                publisher
                     .send_subscribed_namespace(track_namespace.clone())
-                    .await
-                {
-                    Ok(Some(response)) => {
-                        let _response_task = PublishNamespaceResponseTask::run(
-                            self.clone(),
-                            sessions.clone(),
-                            session_id,
-                            track_namespace,
-                            announcement_id,
-                            response,
-                        );
-                        tracing::debug!("forwarded PUBLISH_NAMESPACE");
-                    }
-                    Ok(None) => {
-                        tracing::debug!(
-                            "no namespace subscription of the session covers the namespace"
-                        );
-                        self.state().forget_one(session_id, &track_namespace);
-                    }
-                    Err(error) => tracing::error!(?error, "Failed to send publish namespace"),
-                }
-            }
-            Delivery::PublishNamespace(announcement_id) => {
-                match publisher
+                    .await,
+            ),
+            Delivery::PublishNamespace(announcement_id) => (
+                announcement_id,
+                publisher
                     .send_publish_namespace(track_namespace.clone())
                     .await
-                {
-                    Ok(response) => {
-                        let _response_task = PublishNamespaceResponseTask::run(
-                            self.clone(),
-                            sessions.clone(),
-                            session_id,
-                            track_namespace,
-                            announcement_id,
-                            response,
-                        );
-                        tracing::debug!("forwarded PUBLISH_NAMESPACE");
-                    }
-                    Err(error) => tracing::error!(?error, "Failed to send publish namespace"),
-                }
-            }
+                    .map(Some),
+            ),
             Delivery::PublishNamespaceDone => {
                 match publisher.send_publish_namespace_done(track_namespace).await {
                     Ok(()) => tracing::debug!("forwarded PUBLISH_NAMESPACE_DONE"),
                     Err(error) => tracing::error!(?error, "Failed to send publish namespace done"),
                 }
+                return true;
             }
+        };
+        match sent {
+            Ok(Some(response)) => {
+                let _response_task = PublishNamespaceResponseTask::run(
+                    self.clone(),
+                    sessions.clone(),
+                    session_id,
+                    track_namespace,
+                    announcement_id,
+                    response,
+                );
+                tracing::debug!("forwarded PUBLISH_NAMESPACE");
+            }
+            Ok(None) => {
+                tracing::debug!("no namespace subscription of the session covers the namespace");
+                self.state().forget_one(session_id, &track_namespace);
+            }
+            Err(error) => tracing::error!(?error, "Failed to send publish namespace"),
         }
         true
     }
 
-    /// draft-14 §6.2: a subscriber's refusal declines the announcement it
-    /// answers, unless the namespace was announced anew meanwhile.
-    pub(crate) async fn publish_namespace_refused(
+    /// draft-14 §6.2: a subscriber's refusal or PUBLISH_NAMESPACE_CANCEL
+    /// declines the announcement, so no PUBLISH_NAMESPACE_DONE follows and the
+    /// namespace is announced again when published anew. A refusal names in
+    /// `only` the announcement it answers; a cancellation passes `None`.
+    pub(crate) async fn decline(
         self: &Arc<Self>,
         sessions: &Arc<tokio::sync::Mutex<SessionRepository>>,
         session_id: SessionId,
         track_namespace: &TrackNamespace,
-        announcement: AnnouncementId,
+        only: Option<AnnouncementId>,
     ) {
         let next = {
             let _turn = self.announcing.lock(session_id).await;
-            self.state()
-                .decline_announcement(session_id, track_namespace, announcement)
-        };
-        if let Some(next) = next {
-            self.deliver(sessions, next).await;
-        }
-    }
-
-    /// draft-14 §6.2: after PUBLISH_NAMESPACE_CANCEL the publisher sends no
-    /// PUBLISH_NAMESPACE_DONE and announces the namespace again when published
-    /// anew.
-    pub(crate) async fn publish_namespace_cancelled(
-        self: &Arc<Self>,
-        sessions: &Arc<tokio::sync::Mutex<SessionRepository>>,
-        session_id: SessionId,
-        track_namespace: &TrackNamespace,
-    ) {
-        let next = {
-            let _turn = self.announcing.lock(session_id).await;
-            self.state().decline(session_id, track_namespace)
+            self.state().decline(session_id, track_namespace, only)
         };
         if let Some(next) = next {
             self.deliver(sessions, next).await;

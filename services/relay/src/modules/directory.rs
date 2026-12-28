@@ -971,7 +971,8 @@ impl InMemoryLocalPubSubDirectory {
     /// Takes a publisher's answer to a Forward State update: records the
     /// Largest Object it names, unless its subscription ended meanwhile, and
     /// ends the waits for `resume`. Both under the track's lock, so a SUBSCRIBE
-    /// that was waiting is answered with that Largest Object.
+    /// that was waiting is answered with that Largest Object. An update that was
+    /// not sent ends its waits here too, with no Largest Object.
     pub(crate) fn forward_update_answered(
         &self,
         track_key: &TrackKey,
@@ -990,18 +991,6 @@ impl InMemoryLocalPubSubDirectory {
             producer.ingest.note_largest(largest);
         }
         if let Some(resume) = resume {
-            track.resumed(publisher_session_id, resume);
-        }
-    }
-
-    /// Ends the waits for `resume` of an update that was not sent.
-    pub(crate) fn resumed(
-        &self,
-        track_key: &TrackKey,
-        publisher_session_id: SessionId,
-        resume: &watch::Receiver<()>,
-    ) {
-        if let Some(mut track) = self.upstream_tracks.get_mut(track_key) {
             track.resumed(publisher_session_id, resume);
         }
     }
@@ -1438,7 +1427,13 @@ mod tests {
         take().unwrap();
 
         // Act
-        table.resumed(&track_key(), PUBLISHER_SESSION, &first.unwrap());
+        table.forward_update_answered(
+            &track_key(),
+            PUBLISHER_SESSION,
+            UPSTREAM_REQUEST_ID,
+            None,
+            Some(&first.unwrap()),
+        );
 
         // Assert
         assert!(!table.track_state(&track_key()).unwrap().receives_the_track);
