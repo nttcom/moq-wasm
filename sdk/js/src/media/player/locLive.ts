@@ -21,6 +21,7 @@ import { type LogSession, receiveWorkerLog } from '../../core/log'
 
 const PRESENTATION_MARGIN_MS = 200
 const MICROS_PER_MILLI = 1_000
+const MAX_DECODED_FRAME_IDS = 1024
 
 export type DecodedFrameIds = { groupId: bigint; objectId: bigint }
 
@@ -140,6 +141,9 @@ export class LocLive {
         const frame = event.data.frame
         const { groupId, objectId } = event.data
         this.decodedFrameIds.set(frame.timestamp, { groupId, objectId })
+        if (this.decodedFrameIds.size > MAX_DECODED_FRAME_IDS) {
+          this.decodedFrameIds.delete(this.decodedFrameIds.keys().next().value!)
+        }
         if (this.cachedFrameKeys.delete(frameKey(groupId, objectId))) {
           this.playout.presentCachedVideo(frame)
         } else {
