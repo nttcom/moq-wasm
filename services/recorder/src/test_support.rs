@@ -1399,12 +1399,14 @@ pub(crate) struct Recorded {
     pub(crate) body: Value,
 }
 
+type GroupResponses = Arc<Mutex<VecDeque<(HttpStatus, Value)>>>;
+
 type EmbeddingResponses = Arc<Mutex<VecDeque<(HttpStatus, Option<u64>)>>>;
 
 pub(crate) struct FakeSearchServer {
     pub(crate) url: String,
     pub(crate) requests: Arc<Mutex<Vec<Recorded>>>,
-    groups: Arc<Mutex<Value>>,
+    group_responses: GroupResponses,
     fail_deletes: Arc<Mutex<usize>>,
     fail_embeddings_after: Arc<Mutex<Option<usize>>>,
     embedding_responses: EmbeddingResponses,
@@ -1417,7 +1419,16 @@ pub(crate) struct FakeSearchServer {
 
 impl FakeSearchServer {
     pub(crate) fn set_groups(&self, groups: Value) {
-        *self.groups.lock().unwrap() = json!({"result": {"groups": groups}});
+        self.answer_groups(200, groups);
+    }
+
+    /// Queues the answer to one group query. A query with none queued finds no
+    /// group.
+    pub(crate) fn answer_groups(&self, status: u16, groups: Value) {
+        self.group_responses.lock().unwrap().push_back((
+            HttpStatus::from_u16(status).unwrap(),
+            json!({"result": {"groups": groups}}),
+        ));
     }
 
     pub(crate) fn set_health_status(&self, status: u16) {
@@ -1489,7 +1500,7 @@ async fn fake_search_server_with_flags(
     let url = format!("http://{}", listener.local_addr().unwrap());
     let requests: Arc<Mutex<Vec<Recorded>>> = Arc::default();
     let exists = Arc::new(Mutex::new(false));
-    let groups = Arc::new(Mutex::new(json!({"result": {"groups": []}})));
+    let group_responses: GroupResponses = Arc::default();
     let fail_deletes = Arc::new(Mutex::new(0usize));
     let fail_embeddings_after = Arc::new(Mutex::new(None));
     let embedding_responses: EmbeddingResponses = Arc::default();
@@ -1499,7 +1510,7 @@ async fn fake_search_server_with_flags(
     let embedding_gate: Arc<Mutex<Option<watch::Receiver<bool>>>> = Arc::default();
     let recorded = Arc::clone(&requests);
     let exists_in_handler = Arc::clone(&exists);
-    let groups_in_handler = Arc::clone(&groups);
+    let group_responses_in_handler = Arc::clone(&group_responses);
     let fail_deletes_in_handler = Arc::clone(&fail_deletes);
     let fail_embeddings_after_in_handler = Arc::clone(&fail_embeddings_after);
     let embedding_responses_in_handler = Arc::clone(&embedding_responses);
@@ -1510,7 +1521,7 @@ async fn fake_search_server_with_flags(
     let server = HttpServer::run(listener, move |request: Request<Incoming>, _peer| {
         let recorded = Arc::clone(&recorded);
         let exists = Arc::clone(&exists_in_handler);
-        let groups = Arc::clone(&groups_in_handler);
+        let group_responses = Arc::clone(&group_responses_in_handler);
         let fail_deletes = Arc::clone(&fail_deletes_in_handler);
         let fail_embeddings_after = Arc::clone(&fail_embeddings_after_in_handler);
         let embedding_responses = Arc::clone(&embedding_responses_in_handler);
@@ -1637,7 +1648,12 @@ async fn fake_search_server_with_flags(
                 };
             }
             if uri == format!("{collection}/points/query/groups") {
-                return json_response(HttpStatus::OK, &groups.lock().unwrap().clone());
+                let (status, body) = group_responses
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .unwrap_or_else(|| (HttpStatus::OK, json!({"result": {"groups": []}})));
+                return json_response(status, &body);
             }
             json_response(HttpStatus::OK, &json!({"result": {"status": "ok"}}))
         }
@@ -1645,7 +1661,7 @@ async fn fake_search_server_with_flags(
     FakeSearchServer {
         url,
         requests,
-        groups,
+        group_responses,
         fail_deletes,
         fail_embeddings_after,
         embedding_responses,
