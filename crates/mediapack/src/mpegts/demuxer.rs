@@ -110,7 +110,10 @@ impl Demuxer {
         let Some(stream) = self.streams.get_mut(&packet.pid) else {
             return Ok(());
         };
-        if packet.payload.is_empty() {
+        // Until its first PES start a stream has no continuity counter, and its
+        // packets are the tail of a PES packet that began before the join.
+        if packet.payload.is_empty() || (stream.continuity.is_none() && !packet.payload_unit_start)
+        {
             return Ok(());
         }
         match continuity_of(packet, stream.continuity) {
@@ -699,6 +702,51 @@ mod tests {
     }
 
     #[test]
+    fn joins_a_stream_in_the_middle_of_a_pes_packet() {
+        // Arrange: SDT, PAT, PMT, then the first video PES without its first packet
+        let joined = [
+            &FIXTURE_TS[..3 * PACKET_SIZE],
+            &FIXTURE_TS[4 * PACKET_SIZE..],
+        ]
+        .concat();
+        let (_, whole) = demux_all(FIXTURE_TS);
+
+        // Act
+        let (demuxer, events) = demux_all(&joined);
+
+        // Assert
+        assert_eq!(video_samples(&events), video_samples(&whole)[1..]);
+        assert_eq!(audio_samples(&events), audio_samples(&whole));
+        assert_eq!(demuxer.discontinuities(), 0);
+    }
+
+    #[test]
+    fn a_loss_before_the_first_pes_start_leaves_the_first_pes_packet_intact() {
+        // Arrange: of the keyframe's three packets, only the middle one arrives
+        let mut stream = program_tables();
+        stream.push(
+            VIDEO_PID,
+            &pes_packet(0xE0, 90_000, None, &long_keyframe_annexb()),
+        );
+        stream.push(
+            VIDEO_PID,
+            &pes_packet(0xE0, 93_000, None, &delta_frame_annexb()),
+        );
+        let mut joined = stream.build();
+        joined.drain(4 * PACKET_SIZE..5 * PACKET_SIZE);
+        joined.drain(2 * PACKET_SIZE..3 * PACKET_SIZE);
+
+        // Act
+        let (demuxer, events) = demux_all(&joined);
+
+        // Assert
+        let video = video_samples(&events);
+        assert_eq!(video.len(), 1);
+        assert_eq!(video[0].data, delta_frame_annexb());
+        assert_eq!(demuxer.discontinuities(), 0);
+    }
+
+    #[test]
     fn demuxes_ffmpeg_generated_transport_stream_in_chunks() {
         // Arrange
         let mut demuxer = Demuxer::new();
@@ -736,10 +784,12 @@ mod tests {
     }
 
     mod properties {
+        use std::collections::HashSet;
+
         use proptest::{collection::vec, prelude::*};
 
-        use super::{AUDIO_PID, Demuxer, VIDEO_PID, program_tables};
-        use crate::test_support::{FIXTURE_TS, cuts, push_in_chunks};
+        use super::{AUDIO_PID, Demuxer, PACKET_SIZE, VIDEO_PID, program_tables};
+        use crate::test_support::{FIXTURE_TS, audio_samples, cuts, push_in_chunks, video_samples};
 
         fn pes_packet() -> impl Strategy<Value = Vec<u8>> {
             (
@@ -754,24 +804,62 @@ mod tests {
                 })
         }
 
-        fn demux(cuts: &[proptest::sample::Index]) -> Vec<crate::MediaEvent> {
+        fn demux(stream: &[u8], cuts: &[proptest::sample::Index]) -> Vec<crate::MediaEvent> {
             let mut demuxer = Demuxer::new();
-            let mut events = push_in_chunks(FIXTURE_TS, cuts, |chunk| demuxer.push(chunk)).unwrap();
+            let mut events = push_in_chunks(stream, cuts, |chunk| demuxer.push(chunk)).unwrap();
             events.extend(demuxer.finish().unwrap());
             events
+        }
+
+        /// The packets of `packets` from the first PES start of their PID on.
+        fn from_first_pes_starts(packets: &[u8]) -> Vec<u8> {
+            let mut started = HashSet::new();
+            packets
+                .chunks(PACKET_SIZE)
+                .filter(|packet| {
+                    let pid = u16::from_be_bytes([packet[1] & 0x1F, packet[2]]);
+                    if packet[1] & 0x40 != 0 {
+                        started.insert(pid);
+                    }
+                    started.contains(&pid)
+                })
+                .flatten()
+                .copied()
+                .collect()
         }
 
         proptest! {
             #[test]
             fn the_events_do_not_depend_on_how_the_input_is_chunked(cuts in cuts()) {
                 // Arrange
-                let whole = demux(&[]);
+                let whole = demux(FIXTURE_TS, &[]);
 
                 // Act
-                let chunked = demux(&cuts);
+                let chunked = demux(FIXTURE_TS, &cuts);
 
                 // Assert
                 prop_assert_eq!(chunked, whole);
+            }
+
+            #[test]
+            fn a_stream_joined_at_any_packet_starts_at_each_streams_next_pes_packet(
+                join in any::<proptest::sample::Index>(),
+                cuts in cuts(),
+            ) {
+                // Arrange: the fixture's SDT, PAT and PMT, then its packets from `join` on
+                let (tables, packets) = FIXTURE_TS.split_at(3 * PACKET_SIZE);
+                let join = join.index(packets.len() / PACKET_SIZE + 1);
+                let tail = &packets[join * PACKET_SIZE..];
+                let whole = demux(FIXTURE_TS, &[]);
+                let complete = demux(&[tables, &from_first_pes_starts(tail)].concat(), &[]);
+
+                // Act
+                let joined = demux(&[tables, tail].concat(), &cuts);
+
+                // Assert
+                prop_assert_eq!(&joined, &complete);
+                prop_assert!(video_samples(&whole).ends_with(&video_samples(&joined)));
+                prop_assert!(audio_samples(&whole).ends_with(&audio_samples(&joined)));
             }
 
             #[test]

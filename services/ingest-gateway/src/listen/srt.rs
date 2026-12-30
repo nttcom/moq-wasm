@@ -214,9 +214,8 @@ where
 
 /// Stamps each packet on receipt so that the backlog keeps its arrival times
 /// (see "Non-blocking startup" in the architecture document). A full backlog
-/// fails the stream instead of dropping packets: the demuxer rejects a stream
-/// that starts mid-PES, and pausing reads would stall srt-tokio's listener
-/// for every caller.
+/// fails the stream: dropping packets would lose the media the caller opened
+/// with, and pausing reads would stall srt-tokio's listener for every caller.
 async fn receive_until_ready<S>(
     socket: &mut S,
     publisher: impl Future<Output = Result<IngestPublisher, PublishError>>,
