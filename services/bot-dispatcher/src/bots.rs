@@ -2,6 +2,7 @@ use anyhow::Result;
 use auth_token::{key_digest, key_matches, random_hex};
 use futures_util::{StreamExt, TryStreamExt, stream};
 use google_cloud::IdTokenVerifier;
+use object_store::UpdateVersion;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -344,7 +345,7 @@ impl Bots {
         binding_key: Option<&str>,
         now_ms: u64,
     ) -> Result<Option<String>, BotError> {
-        let record = self
+        let (record, _) = self
             .authenticated_active(bot_type, id, bearer, binding_key, now_ms)
             .await?;
         // `settle_start` alone decides for a bot that has not reported yet: refused
@@ -376,7 +377,7 @@ impl Bots {
         heartbeat: Heartbeat,
         now_ms: u64,
     ) -> Result<bool, BotError> {
-        let record = self
+        let (record, version) = self
             .authenticated_active(bot_type, id, bearer, binding_key, now_ms)
             .await?;
         let stop = self.must_stop(&record, now_ms).await?;
@@ -387,11 +388,19 @@ impl Bots {
             output: heartbeat.output,
             ..record
         };
-        self.store.write(&updated).await?;
+        // The end of a bot stands whatever another heartbeat wrote meanwhile.
         if updated.state.has_ended() {
+            self.store.write(&updated).await?;
             self.store.remove_active(&updated).await?;
-        } else {
+        } else if self.store.replace(&updated, version).await? {
             self.store.add_active(&updated).await?;
+        } else if self
+            .store
+            .read(id)
+            .await?
+            .is_none_or(|current| current.state.has_ended())
+        {
+            return Err(BotError::Ended);
         }
         Ok(stop)
     }
@@ -413,10 +422,12 @@ impl Bots {
         bearer: Option<&str>,
         binding_key: Option<&str>,
         now_ms: u64,
-    ) -> Result<BotRecord, BotError> {
-        let record = self
-            .record(bot_type, id)
+    ) -> Result<(BotRecord, UpdateVersion), BotError> {
+        let (record, version) = self
+            .store
+            .read_versioned(id)
             .await?
+            .filter(|(record, _)| record.bot_type == bot_type)
             .ok_or(BotError::Unauthorized)?;
         let authentic = match &record.auth {
             BotAuth::Key { key_sha256 } => bearer.is_some_and(|key| key_matches(key_sha256, key)),
@@ -434,7 +445,7 @@ impl Bots {
         {
             Err(BotError::Ended)
         } else {
-            Ok(record)
+            Ok((record, version))
         }
     }
 
@@ -1372,6 +1383,61 @@ mod tests {
         assert!(matches!(while_starting, Err(StartError::Conflict)));
         assert!(stop);
         assert!(after_finish.is_ok());
+    }
+
+    /// Reports `held`, and `other` while `held` has read the record but not yet
+    /// written it. Returns the answer to `held` after checking that the bot
+    /// ended and freed its room.
+    async fn overtaken_heartbeat(held: BotState, other: BotState) -> Result<bool, BotError> {
+        tokio::time::pause();
+        let mut test = test_bots();
+        let wait = Duration::from_secs(2);
+        let slow = Arc::new(ThrottledStore::new(
+            InMemory::new(),
+            ThrottleConfig::default(),
+        ));
+        test.store = BotStore::over(slow.clone());
+        test.bots.store = test.store.clone();
+        let bot = started(&test, "app/a").await;
+        let report = |state| {
+            test.bots
+                .heartbeat("recorder", &bot.id, Some(KEY), None, heartbeat(state), NOW)
+        };
+        report(BotState::Running).await.unwrap();
+
+        slow.config_mut(|config| config.wait_put_per_call = wait);
+        let (answer, ()) = tokio::join!(report(held), async {
+            tokio::time::sleep(wait / 2).await;
+            slow.config_mut(|config| config.wait_put_per_call = Duration::ZERO);
+            report(other).await.unwrap();
+        });
+
+        let latest = test.bots.latest("recorder", "app/a", NOW).await;
+        assert_eq!(latest.unwrap().unwrap().state, BotState::Finished);
+        let restarted = test
+            .bots
+            .start("app", "recorder", &launch("app/a"), NOW)
+            .await;
+        assert!(restarted.is_ok());
+        answer
+    }
+
+    #[tokio::test]
+    async fn a_late_running_heartbeat_does_not_revive_a_finished_bot() {
+        // Arrange / Act
+        let late = overtaken_heartbeat(BotState::Running, BotState::Finished).await;
+
+        // Assert
+        assert!(matches!(late, Err(BotError::Ended)));
+    }
+
+    #[tokio::test]
+    async fn a_finished_heartbeat_overtaken_by_a_late_running_one_still_ends_the_bot() {
+        // Arrange / Act
+        let finished = overtaken_heartbeat(BotState::Finished, BotState::Running).await;
+
+        // Assert
+        assert!(finished.is_ok());
     }
 
     #[tokio::test]
