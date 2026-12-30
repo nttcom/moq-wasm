@@ -148,7 +148,7 @@ impl PublishHandler {
     }
 
     pub async fn accept_data_receiver(&self) {
-        if let Err(code) = self
+        let installed = self
             .session_context
             .install_data_receiver(
                 self.guard.connection(),
@@ -156,21 +156,13 @@ impl PublishHandler {
                 self.wire_track_alias,
                 LogicalTrackAlias::new(self.track_alias),
             )
-            .await
-        {
-            tracing::error!(
+            .await;
+        if installed.is_ok() {
+            tracing::debug!(
                 track_alias = self.track_alias,
-                "PUBLISH reused an in-use track alias; closing session"
+                "publish handler registered incoming object receiver"
             );
-            self.guard
-                .connection()
-                .close_with_error(code, "PUBLISH reused an in-use track alias");
-            return;
         }
-        tracing::debug!(
-            track_alias = self.track_alias,
-            "publish handler registered incoming object receiver"
-        );
     }
 
     pub async fn error(

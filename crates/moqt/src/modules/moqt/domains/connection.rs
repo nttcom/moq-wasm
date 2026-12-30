@@ -685,13 +685,21 @@ impl Connection {
             .notify(track_alias, incoming_object, executor::now())
     }
 
+    /// Closes the connection when `track_alias` already has a receiver.
     pub(crate) async fn install_receiver(
         &self,
         track_alias: WireTrackAlias,
         receiver: SinkReceiver,
     ) -> Result<tokio::sync::MutexGuard<'_, ObjectSinks>, TerminationErrorCode> {
         let mut sinks = self.object_sinks.lock().await;
-        sinks.install(track_alias, receiver, executor::now())?;
+        if let Err(code) = sinks.install(track_alias, receiver, executor::now()) {
+            tracing::error!(
+                track_alias = track_alias.get(),
+                "the peer reused an in-use track alias; closing the connection"
+            );
+            self.close_with_error(code, "reused an in-use track alias");
+            return Err(code);
+        }
         Ok(sinks)
     }
 
