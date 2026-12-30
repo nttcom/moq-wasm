@@ -101,7 +101,7 @@ use crate::{
                     control_message_decoder::BiStreamReceiver,
                     control_message_receive_task::ControlMessageReceiveTask,
                 },
-                track_subscriptions::SubscriptionRequest,
+                track_subscriptions::{SubscriptionRequest, TrackSubscriptions},
             },
         },
         transport::{
@@ -936,16 +936,19 @@ impl ControlChannel {
         request: SubscriptionRequest,
         track: FullTrackName,
     ) {
-        match self {
-            Self::Draft14(channel) => channel.reserve_sent_track(logical_id, request, track),
-            Self::Draft18(channel) => channel.reserve_sent_track(logical_id, request, track),
-        }
+        self.with_track_subscriptions(|subscriptions| {
+            subscriptions.reserve(logical_id, request, track);
+        });
     }
 
     pub(crate) fn release_sent_track(&self, logical_id: LogicalRequestId) {
+        self.with_track_subscriptions(|subscriptions| subscriptions.release(logical_id));
+    }
+
+    fn with_track_subscriptions<T>(&self, f: impl FnOnce(&mut TrackSubscriptions) -> T) -> T {
         match self {
-            Self::Draft14(channel) => channel.release_sent_track(logical_id),
-            Self::Draft18(channel) => channel.release_sent_track(logical_id),
+            Self::Draft14(channel) => f(&mut channel.subscriptions()),
+            Self::Draft18(channel) => channel.with_track_subscriptions(f),
         }
     }
 
@@ -968,10 +971,7 @@ impl ControlChannel {
 
     #[cfg(test)]
     pub(crate) fn forget_track_subscriptions(&self) {
-        match self {
-            Self::Draft14(channel) => channel.forget_track_subscriptions(),
-            Self::Draft18(channel) => channel.forget_track_subscriptions(),
-        }
+        self.with_track_subscriptions(TrackSubscriptions::clear);
     }
 
     #[cfg(test)]

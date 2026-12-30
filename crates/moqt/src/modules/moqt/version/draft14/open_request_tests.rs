@@ -630,7 +630,7 @@ impl Rounds {
             End::SubscribeDuplicate => {
                 // The server's PUBLISH of the track refuses the SUBSCRIBE,
                 // which the client would otherwise not send.
-                with_channel(&self.client, ControlChannel::forget_track_subscriptions);
+                with_channel(&self.client, |channel| channel.subscriptions().clear());
                 let refused = self
                     .client
                     .subscriber()

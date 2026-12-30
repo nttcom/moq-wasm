@@ -35,7 +35,7 @@ use crate::{
             },
             data_plane::stream::stream_sender::StreamSender,
             domains::{
-                connection::{Connection, LogicalRequestId, WireRequestId},
+                connection::{Connection, WireRequestId},
                 session_context::SessionContext,
             },
             names::{FullTrackName, TrackName, TrackNamespace},
@@ -432,24 +432,11 @@ impl ControlChannel {
         }
     }
 
-    pub(super) fn reserve_sent_track(
+    pub(super) fn with_track_subscriptions<T>(
         &self,
-        logical_id: LogicalRequestId,
-        request: track_subscriptions::SubscriptionRequest,
-        track: FullTrackName,
-    ) {
-        self.requests()
-            .subscriptions
-            .reserve(logical_id, request, track);
-    }
-
-    pub(super) fn release_sent_track(&self, logical_id: LogicalRequestId) {
-        self.requests().subscriptions.release(logical_id);
-    }
-
-    #[cfg(test)]
-    pub(super) fn forget_track_subscriptions(&self) {
-        self.requests().subscriptions.clear();
+        f: impl FnOnce(&mut TrackSubscriptions) -> T,
+    ) -> T {
+        f(&mut self.requests().subscriptions)
     }
 
     fn take_by_kind(
