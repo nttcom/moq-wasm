@@ -23,7 +23,6 @@ use reqwest::Url;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
-use tracing::Instrument;
 
 use crate::{
     apps::{self, Creation, TokenScope},
@@ -196,7 +195,7 @@ async fn handle(request: Request<Incoming>, state: Arc<ConsoleState>) -> ApiResp
     );
     telemetry_otlp::continue_trace_from(&span, &head.headers);
     let replay = replay_route(&head.method, head.uri.path());
-    let mut response = async {
+    let mut response = telemetry_otlp::record_response_status(span, async {
         if head.method != Method::GET
             && !is_same_origin_request(&head.headers)
             && !(replay.is_some() && is_same_origin_fetch(&head.headers))
@@ -219,10 +218,8 @@ async fn handle(request: Request<Incoming>, state: Arc<ConsoleState>) -> ApiResp
                 .await,
             )
         }
-    }
-    .instrument(span.clone())
+    })
     .await;
-    span.record("http.response.status_code", response.status().as_u16());
     let headers = response.headers_mut();
     headers.insert(CONTENT_SECURITY_POLICY, state.content_security.clone());
     headers.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
