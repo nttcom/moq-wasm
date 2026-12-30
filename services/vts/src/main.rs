@@ -11,7 +11,7 @@ async fn main() -> anyhow::Result<()> {
     let _telemetry = telemetry_otlp::init(telemetry_otlp::TelemetryConfig {
         service_name: "vts",
         service_version: env!("CARGO_PKG_VERSION"),
-        default_directives: &["vts=info"],
+        default_directives: &["vts=info", "app_registry=info"],
         ..Default::default()
     })?;
 

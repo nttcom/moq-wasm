@@ -169,7 +169,7 @@ impl Calls {
         let Some(registry) = &self.registry else {
             return reject(&invite.dialog, StatusCode::NotFound);
         };
-        let Ok(apps) = registry.load().await else {
+        let Ok(apps) = registry.load_skipping_invalid().await else {
             return reject(&invite.dialog, StatusCode::ServiceUnavailable);
         };
         let Some((app, webhook_url)) = apps.iter().find_map(|app| {

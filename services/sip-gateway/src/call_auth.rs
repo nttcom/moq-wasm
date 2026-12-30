@@ -55,10 +55,13 @@ impl CallAuth {
                 ClaimPolicy::SHORT_LIVED,
             )
             .await?;
-        let apps = registry.load().await.map_err(|_| Rejection {
-            status: StatusCode::SERVICE_UNAVAILABLE,
-            error: "registry_unavailable",
-        })?;
+        let apps = registry
+            .load_skipping_invalid()
+            .await
+            .map_err(|_| Rejection {
+                status: StatusCode::SERVICE_UNAVAILABLE,
+                error: "registry_unavailable",
+            })?;
         app_call(&apps, &verified.app_id, to)
     }
 }

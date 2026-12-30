@@ -26,7 +26,11 @@ async fn main() -> anyhow::Result<()> {
     let _telemetry = telemetry_otlp::init(telemetry_otlp::TelemetryConfig {
         service_name: "bot-dispatcher",
         service_version: env!("CARGO_PKG_VERSION"),
-        default_directives: &["bot_dispatcher=info", "job_launcher=info"],
+        default_directives: &[
+            "bot_dispatcher=info",
+            "job_launcher=info",
+            "app_registry=info",
+        ],
         ..Default::default()
     })?;
 
@@ -55,7 +59,7 @@ async fn main() -> anyhow::Result<()> {
         })?
         .context("set BOT_DISPATCHER_REGISTRY_FILE or BOT_DISPATCHER_REGISTRY_BUCKET")?;
         let registry = RegistryStore::new(registry)?;
-        let apps = retry_while_unreachable(|| registry.load()).await?;
+        let apps = retry_while_unreachable(|| registry.load_skipping_invalid()).await?;
         tracing::info!(app_count = apps.len(), "registry loaded");
         let signer = BotTokenSigner::new(
             registry,

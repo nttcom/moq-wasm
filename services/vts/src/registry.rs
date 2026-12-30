@@ -20,7 +20,7 @@ pub struct Registry {
 impl Registry {
     pub async fn load(store: RegistryStore) -> anyhow::Result<Self> {
         let started = Instant::now();
-        let apps = store.load().await?;
+        let apps = store.load_skipping_invalid().await?;
         tracing::info!(app_count = apps.len(), "registry loaded");
         Ok(Self {
             store,
@@ -58,7 +58,7 @@ impl Registry {
         let mut last_read_started = self.last_read_started.lock().await;
         if *last_read_started <= asked_at {
             *last_read_started = Instant::now();
-            *self.lock_apps() = Arc::new(self.store.load().await?);
+            *self.lock_apps() = Arc::new(self.store.load_skipping_invalid().await?);
         }
         Ok(())
     }

@@ -44,7 +44,7 @@ impl BotTokenSigner {
         {
             return sign_token(&claims, signing?.secret);
         }
-        let apps = self.registry.load().await?;
+        let apps = self.registry.load_skipping_invalid().await?;
         let signing = apps.signing_secret(app_id, None)?;
         ensure!(!signing.is_relay, "{app_id} is a relay");
         sign_token(&claims, signing.secret)

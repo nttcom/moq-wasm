@@ -1,9 +1,13 @@
-use std::sync::Arc;
+use std::{
+    io,
+    sync::{Arc, Mutex},
+};
 
 use object_store::{
     ObjectStore, ObjectStoreExt, PutPayload, UpdateVersion, memory::InMemory, path::Path,
 };
 use serde_json::Value;
+use tracing::subscriber::DefaultGuard;
 
 use crate::{
     app::App,
@@ -73,6 +77,40 @@ pub(crate) fn app(app_id: &str, sub: Option<&str>) -> App {
         stream_keys: Vec::new(),
         extra: Default::default(),
     }
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct CapturedLogs(Arc<Mutex<Vec<u8>>>);
+
+impl CapturedLogs {
+    pub(crate) fn lines(&self) -> Vec<String> {
+        String::from_utf8_lossy(&self.0.lock().unwrap())
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
+impl io::Write for CapturedLogs {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The events of the current thread, so only on a current-thread runtime.
+pub(crate) fn capture_logs() -> (CapturedLogs, DefaultGuard) {
+    let logs = CapturedLogs::default();
+    let writer = logs.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    (logs, telemetry_otlp::testing::set_default(subscriber))
 }
 
 /// A document that reads as empty while missing.

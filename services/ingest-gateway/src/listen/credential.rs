@@ -94,7 +94,8 @@ impl StreamKeys {
         {
             return Ok(apps.clone());
         }
-        let apps = Arc::new(registry.store.load().await.map_err(Refusal::Unavailable)?);
+        let apps = registry.store.load_skipping_invalid().await;
+        let apps = Arc::new(apps.map_err(Refusal::Unavailable)?);
         *snapshot = Some((Instant::now(), apps.clone()));
         Ok(apps)
     }

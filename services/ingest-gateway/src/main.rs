@@ -70,6 +70,7 @@ async fn main() -> Result<()> {
         service_version: env!("CARGO_PKG_VERSION"),
         default_directives: &[
             "ingest_gateway=info",
+            "app_registry=info",
             "moqt=info",
             "broadcast=info",
             "mediapack=info",

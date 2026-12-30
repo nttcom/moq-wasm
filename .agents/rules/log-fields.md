@@ -73,6 +73,7 @@ Use only field names from this table; add new names here before using them:
 | `peer_relay_id` / `peer_relay_host` / `peer_relay_port` | Another relay's ID, host, and port (a session peer, an upstream relay, or a dialed relay) |
 | `token_relay_id` | Relay ID named by `AUTH_RELAY_TOKEN` |
 | `app_count` | Number of apps in the loaded registry, or moved by one change |
+| `registry_part` | Part of the registry a reading service left out as invalid (`app`, `phone`, `phone_number`, `stream_key`) |
 | `project_id` / `member_role` | Console project ID, and a member's role in it (`Owner` or `Member`) |
 | `stream_key_id` | Ingest stream key ID (`sk_…`; public, unlike its secret) |
 | `rtmp_app` | RTMP application name |

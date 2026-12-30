@@ -27,7 +27,12 @@ async fn main() -> anyhow::Result<()> {
         service_version: env!("CARGO_PKG_VERSION"),
         // rsipstack logs every SIP message whole at INFO, SRTP keys and
         // digest responses included.
-        default_directives: &["sip_gateway=info", "broadcast=info", "rsipstack=warn"],
+        default_directives: &[
+            "sip_gateway=info",
+            "app_registry=info",
+            "broadcast=info",
+            "rsipstack=warn",
+        ],
         ..Default::default()
     })?;
     // rsipstack's TLS and reqwest both use rustls; the process picks its

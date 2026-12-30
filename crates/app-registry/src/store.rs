@@ -1,4 +1,7 @@
-use std::{marker::PhantomData, sync::Arc};
+use std::{
+    marker::PhantomData,
+    sync::{Arc, Mutex},
+};
 
 use anyhow::{Context, bail};
 use object_store::{
@@ -7,7 +10,12 @@ use object_store::{
     path::Path,
 };
 
-use crate::{app::Apps, file::DocumentFile, location::Location, object_storage::ObjectStorage};
+use crate::{
+    app::{Apps, Skipped},
+    file::DocumentFile,
+    location::Location,
+    object_storage::ObjectStorage,
+};
 
 const REQUEST_TIMEOUT: &str = "2s";
 
@@ -68,6 +76,8 @@ pub(crate) struct Snapshot<D> {
 pub struct DocumentStore<D> {
     backend: Backend,
     document: PhantomData<fn() -> D>,
+    /// The generation whose skipped parts `load_skipping_invalid` last logged.
+    reported: Mutex<Option<Generation>>,
 }
 
 enum Backend {
@@ -108,6 +118,7 @@ impl<D: Document> DocumentStore<D> {
         Self {
             backend,
             document: PhantomData,
+            reported: Mutex::default(),
         }
     }
 
@@ -126,14 +137,20 @@ impl<D: Document> DocumentStore<D> {
         Ok(self.load_snapshot().await?.document)
     }
 
-    pub(crate) async fn load_snapshot(&self) -> anyhow::Result<Snapshot<D>> {
-        let loaded = match &self.backend {
+    async fn read(&self) -> anyhow::Result<Option<Loaded>> {
+        match &self.backend {
             Backend::ObjectStorage(object) => object.load().await,
             Backend::File(file) => file.load().await,
-        }?;
-        let Some(loaded) = loaded else {
-            let document =
-                D::when_missing().with_context(|| format!("{} does not exist", self.location()))?;
+        }
+    }
+
+    fn missing(&self) -> String {
+        format!("{} does not exist", self.location())
+    }
+
+    pub(crate) async fn load_snapshot(&self) -> anyhow::Result<Snapshot<D>> {
+        let Some(loaded) = self.read().await? else {
+            let document = D::when_missing().with_context(|| self.missing())?;
             return Ok(Snapshot {
                 document,
                 generation: Generation::Missing,
@@ -191,6 +208,37 @@ impl<D: Document> DocumentStore<D> {
     }
 }
 
+impl DocumentStore<Apps> {
+    /// The load of a service that only reads the registry: what breaks a rule is left out and
+    /// logged at ERROR, once per stored version, so that one bad row does not stop the service
+    /// (`Apps::parse_skipping_invalid`). `load` and `update` stay strict.
+    pub async fn load_skipping_invalid(&self) -> anyhow::Result<Apps> {
+        let loaded = self.read().await?.with_context(|| self.missing())?;
+        let (apps, skipped) = Apps::parse_skipping_invalid(&loaded.text)?;
+        let previous = self
+            .reported
+            .lock()
+            .expect("no holder of reported panics")
+            .replace(loaded.generation.clone());
+        if previous != Some(loaded.generation) {
+            for Skipped {
+                app_id,
+                part,
+                reason,
+            } in skipped
+            {
+                tracing::error!(
+                    app_id,
+                    registry_part = part,
+                    error = %reason,
+                    "registry entry left out"
+                );
+            }
+        }
+        Ok(apps)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, Instant};
@@ -198,7 +246,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::test_support::{FakeRegistry, Names, app};
+    use crate::test_support::{FakeRegistry, Names, app, capture_logs};
 
     #[tokio::test]
     async fn update_stores_the_changed_apps_and_returns_what_the_change_returned() {
@@ -359,6 +407,69 @@ mod tests {
             registry.body().await,
             json!([{ "appId": "a", "secret": "s", "isRelay": false }])
         );
+    }
+
+    fn registry_with_a_bad_row() -> serde_json::Value {
+        json!([
+            { "appId": "good", "secret": "good-secret", "isRelay": false },
+            { "appId": "bad", "secret": "", "isRelay": false },
+            { "appId": "keyed", "secret": "keyed-secret", "isRelay": false,
+              "streamKeys": [{ "keyId": KEY_ID, "secret": "too-short", "namespace": "live",
+                               "createdAt": 1 }] },
+        ])
+    }
+
+    #[tokio::test]
+    async fn update_refuses_a_registry_with_a_bad_row_and_leaves_it_alone() {
+        // Arrange
+        let registry = FakeRegistry::run();
+        registry.put(&registry_with_a_bad_row()).await;
+        let store = registry.store();
+        let readable = store.load_skipping_invalid().await.unwrap();
+
+        // Act
+        let outcome = store
+            .update(|apps| {
+                apps.push(app("new", None));
+                Ok(())
+            })
+            .await;
+
+        // Assert
+        assert_eq!(readable.len(), 2);
+        assert!(outcome.is_err());
+        assert!(store.load().await.is_err());
+        assert_eq!(registry.body().await, registry_with_a_bad_row());
+    }
+
+    #[tokio::test]
+    async fn a_left_out_part_is_logged_once_per_stored_version() {
+        // Arrange
+        let registry = FakeRegistry::run();
+        registry.put(&registry_with_a_bad_row()).await;
+        let store = registry.store();
+        let (logs, _guard) = capture_logs();
+
+        // Act
+        store.load_skipping_invalid().await.unwrap();
+        store.load_skipping_invalid().await.unwrap();
+        let first = logs.lines();
+        let mut rows = registry_with_a_bad_row();
+        rows[0]["name"] = json!("renamed");
+        registry.put(&rows).await;
+        store.load_skipping_invalid().await.unwrap();
+
+        // Assert
+        assert_eq!(first.len(), 2, "{first:?}");
+        assert!(first[0].contains("ERROR"), "{first:?}");
+        assert!(first[0].contains("app_id=\"bad\""), "{first:?}");
+        assert!(first[1].contains("app_id=\"keyed\""), "{first:?}");
+        assert!(
+            first[1].contains("registry_part=\"stream_key\""),
+            "{first:?}"
+        );
+        assert!(!first.join("\n").contains("too-short"), "{first:?}");
+        assert_eq!(logs.lines().len(), 4);
     }
 
     #[tokio::test]
