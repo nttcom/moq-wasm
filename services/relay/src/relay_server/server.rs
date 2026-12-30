@@ -31,6 +31,7 @@ use crate::{
         domain::session_peer::SessionPeer,
         namespace_registry::NamespaceRegistry,
         observability::{
+            relay_token_expiry::RelayTokenExpiryTask,
             stats_collector::{StatsCollector, StatsSources},
             stats_export_task::{StatsExportTask, unix_millis_now},
         },
@@ -60,6 +61,7 @@ pub(crate) struct RelayServerDeps {
     pub(crate) versions: Vec<moqt::Version>,
     pub(crate) data_plane: DataPlaneConfig,
     pub(crate) rendezvous_timeout: Duration,
+    pub(crate) relay_token_expiry: Option<RelayTokenExpiryTask>,
 }
 
 pub struct RelayServer {
@@ -74,6 +76,7 @@ pub struct RelayServer {
     _watched_namespace_job: WatchedNamespaceJob,
     _lost_track_lookup_job: LostTrackLookupJob,
     _disk_cache: Option<DiskCacheTask>,
+    relay_token_expiry: Option<RelayTokenExpiryTask>,
 }
 
 impl RelayServer {
@@ -86,6 +89,13 @@ impl RelayServer {
             relay_id: config.relay_id,
             host: config.advertise_host,
             port: config.inner_port,
+        };
+        // Only a relay with a route registry dials other relays with its token.
+        let relay_token_expiry = match (&config.redis_url, &config.auth) {
+            (Some(_), Some(auth)) => {
+                RelayTokenExpiryTask::run(relay.relay_id.clone(), &auth.relay_token)
+            }
+            _ => None,
         };
         let (session_added_sender, session_added_receiver) = mpsc::unbounded_channel();
         let repo = SessionRepository::new(session_added_sender);
@@ -106,7 +116,7 @@ impl RelayServer {
             create_directory_without_segments(&disk_cache.dir).await?;
             tracing::info!(disk_cache_dir = %disk_cache.dir.display(), disk_cache_max_bytes = disk_cache.max_bytes, "disk cache enabled");
         }
-        let server = Self::new_with_deps(
+        Ok(Self::new_with_deps(
             key_path,
             cert_path,
             RelayServerDeps {
@@ -126,9 +136,9 @@ impl RelayServer {
                     fetch_fill_timeout: config.fetch_fill_timeout,
                 },
                 rendezvous_timeout: config.rendezvous_timeout,
+                relay_token_expiry,
             },
-        );
-        Ok(server)
+        ))
     }
 
     pub(crate) fn new_with_deps(key_path: &str, cert_path: &str, deps: RelayServerDeps) -> Self {
@@ -141,6 +151,7 @@ impl RelayServer {
             versions,
             data_plane,
             rendezvous_timeout,
+            relay_token_expiry,
         } = deps;
         let repo = Arc::new(tokio::sync::Mutex::new(repo));
         let disk_cache = data_plane.disk_cache.map(DiskCacheTask::run);
@@ -192,6 +203,7 @@ impl RelayServer {
             _watched_namespace_job: watched_namespace_job,
             _lost_track_lookup_job: lost_track_lookup_job,
             _disk_cache: disk_cache,
+            relay_token_expiry,
         }
     }
 
@@ -309,7 +321,15 @@ impl RelayServer {
                 inter_relay_connection_manager: self.ctx.inter_relay_connection_manager.clone(),
             },
         );
-        StatsExportTask::run(collector, event_logger, process_gauges)
+        let expires_at = self
+            .relay_token_expiry
+            .as_ref()
+            .map(RelayTokenExpiryTask::expires_at);
+        StatsExportTask::run(
+            collector,
+            event_logger,
+            process_gauges.with_relay_token_expiry(expires_at),
+        )
     }
 }
 

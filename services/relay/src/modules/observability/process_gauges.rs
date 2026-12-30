@@ -1,5 +1,9 @@
+use std::time::SystemTime;
+
 use opentelemetry::metrics::{Gauge, Meter};
 use telemetry::relay_stats::ProcessStats;
+
+use super::relay_token_expiry::seconds_until;
 
 /// The relay-wide values of a snapshot as OTLP gauges, so HyperDX can chart
 /// and alert on them.
@@ -12,6 +16,8 @@ pub struct ProcessGauges {
     disk_cache_max: Gauge<u64>,
     client_sessions: Gauge<u64>,
     draining: Gauge<u64>,
+    relay_token_expires_in: Gauge<i64>,
+    relay_token_expires_at: Option<u64>,
 }
 
 impl ProcessGauges {
@@ -27,7 +33,19 @@ impl ProcessGauges {
             disk_cache_max: gauge("relay.disk_cache.max", "By"),
             client_sessions: gauge("relay.client_sessions", "{session}"),
             draining: gauge("relay.draining", "1"),
+            relay_token_expires_in: meter
+                .i64_gauge("relay.token.expires_in")
+                .with_unit("s")
+                .build(),
+            relay_token_expires_at: None,
         }
+    }
+
+    /// Adds the seconds left until `AUTH_RELAY_TOKEN` expires, negative once
+    /// it has, to every record. `None` sends no such gauge.
+    pub(crate) fn with_relay_token_expiry(mut self, expires_at: Option<u64>) -> Self {
+        self.relay_token_expires_at = expires_at;
+        self
     }
 
     pub fn record(&self, process: &ProcessStats) {
@@ -44,6 +62,10 @@ impl ProcessGauges {
         self.client_sessions.record(process.client_sessions, &[]);
         self.draining
             .record(u64::from(process.draining_since_ms.is_some()), &[]);
+        if let Some(expires_at) = self.relay_token_expires_at {
+            self.relay_token_expires_in
+                .record(seconds_until(expires_at, SystemTime::now()), &[]);
+        }
     }
 }
 
@@ -98,5 +120,38 @@ mod tests {
         assert_eq!(last_value(&exporter, "relay.client_sessions"), Some(2));
         assert_eq!(last_value(&exporter, "relay.draining"), Some(1));
         assert_eq!(last_value(&exporter, "relay.process.rss"), None);
+    }
+
+    #[test]
+    fn a_passed_relay_token_expiry_is_a_negative_gauge() {
+        // Arrange
+        let exporter = InMemoryMetricExporter::default();
+        let provider = SdkMeterProvider::builder()
+            .with_reader(PeriodicReader::builder(exporter.clone()).build())
+            .build();
+        let gauges =
+            ProcessGauges::new(&provider.meter("relay")).with_relay_token_expiry(Some(1_000));
+
+        // Act
+        gauges.record(&ProcessStats::default());
+        provider.force_flush().unwrap();
+
+        // Assert
+        let exported = exporter.get_finished_metrics().unwrap();
+        let expires_in = exported
+            .iter()
+            .flat_map(|resource| resource.scope_metrics())
+            .flat_map(|scope| scope.metrics())
+            .find(|metric| metric.name() == "relay.token.expires_in")
+            .and_then(|metric| match metric.data() {
+                AggregatedMetrics::I64(MetricData::Gauge(gauge)) => {
+                    gauge.data_points().last().map(|point| point.value())
+                }
+                _ => None,
+            });
+        assert!(
+            expires_in.is_some_and(|seconds| seconds < 0),
+            "{expires_in:?}"
+        );
     }
 }

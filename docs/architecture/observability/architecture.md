@@ -128,6 +128,7 @@ Exported as OTLP metrics every 10 s (`service.name=relay`, `relay.id`) for Hyper
 | `relay.disk_cache.payload` / `.max` | `By` | `disk_cache_bytes` / `disk_cache_max_bytes` |
 | `relay.client_sessions` | `{session}` | `client_sessions` |
 | `relay.draining` | `1` | `1` when `draining_since_ms` is set, else `0` |
+| `relay.token.expires_in` | `s` | Seconds until `AUTH_RELAY_TOKEN` expires, negative once it has (relays with `REDIS_URL` only) |
 
 ## Client Telemetry
 

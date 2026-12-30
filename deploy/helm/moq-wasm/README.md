@@ -51,6 +51,16 @@ Without `relay.tls.secretName` the relays serve a self-signed certificate: clien
 
 To renew the certificate, update the Secret. The relays and `ingest-gateway` serve it to new connections within a few minutes, without a restart.
 
+To renew the relay token before it expires, mint a new one as in step 2, update the Secret, and restart the relays, which read it only at startup:
+
+```shell
+kubectl create secret generic moq-wasm-auth --from-file=apps.json --from-file=relay-token \
+  --dry-run=client -o yaml | kubectl apply -f -
+kubectl rollout restart statefulset -l app.kubernetes.io/instance=moqt,app.kubernetes.io/name=relay
+```
+
+An expired token keeps open sessions but stops new connections between relays. Relays with more than one replica or group log `WARN` daily from 30 days before the expiry and `ERROR` from the moment it passes, and export `relay.token.expires_in`.
+
 ## Relays
 
 - Clients and GOAWAY name one relay, so each relay has a `LoadBalancer` Service of its own (`<release>-relay-<n>`). Change the count with `relay.replicas`, not `kubectl scale`.
