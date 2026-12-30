@@ -3648,6 +3648,7 @@ dependencies = [
  "auth-token",
  "broadcast",
  "bytes",
+ "futures-util",
  "mediapack",
  "moqt",
  "msf",

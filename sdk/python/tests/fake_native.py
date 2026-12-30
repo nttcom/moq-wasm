@@ -299,6 +299,7 @@ class FakeNativeSession:
         self.refreshed: list[str] = []
         self.ended: list[tuple[list[str], str]] = []
         self._closed = asyncio.get_running_loop().create_future()
+        self.lost = False
         self._namespace_events: asyncio.Queue = asyncio.Queue()
 
     def publish(self, namespace: list[str], *, active: bool = True) -> None:
@@ -363,6 +364,9 @@ class FakeNativeSession:
 
     async def refresh_token(self, token: str) -> None:
         self.refreshed.append(token)
+
+    def is_closed(self) -> bool:
+        return self.lost or self._closed.done()
 
     async def closed(self):
         return await self._closed

@@ -103,6 +103,28 @@ async def test_connection_lost_carries_how_the_last_connection_closed():
     assert (lost.value.close_info.code, lost.value.close_info.reason) == (0x10, "going away")
 
 
+async def test_a_read_that_ends_before_the_session_learns_it_was_lost_raises_connection_lost():
+    # Arrange: the native session has closed, and `closed` has not resolved yet
+    relay = FakeRelay()
+    session = await open_session(relay)
+    native = relay.sessions[0]
+    native.tracks["chat"] = [[]]
+    subscription = await session.subscribe(NAMESPACE, "chat")
+    native.lost = True
+
+    # Act: the native read ends first
+    read = asyncio.create_task(anext(subscription))
+    for _ in range(10):
+        await asyncio.sleep(0)
+    ended_early = read.done()
+    native.drop()
+
+    # Assert
+    with pytest.raises(ConnectionLost):
+        await within(read)
+    assert not ended_early
+
+
 async def test_a_track_s_publisher_priority_reaches_the_native_session():
     # Arrange
     relay = FakeRelay()
