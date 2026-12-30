@@ -669,16 +669,33 @@ impl SearchIndex {
         if let Some(scope) = scope {
             must.push(json!({"key": "scopes", "match": {"value": scope}}));
         }
-        let body = json!({
+        let mut body = json!({
             "query": vector,
             "group_by": "recording_id",
-            "limit": limit,
             "group_size": SEARCH_GROUP_SIZE,
             "with_payload": true,
             "filter": {"must": must},
         });
+        // Qdrant's group search can return fewer than `limit` groups although
+        // more recordings match, so ask again for the rest without those found.
+        let mut hits: Vec<RecordingHits> = Vec::new();
+        while hits.len() < limit {
+            body["limit"] = json!(limit - hits.len());
+            let more = self.query_groups(&body).await?;
+            if more.is_empty() {
+                break;
+            }
+            hits.extend(more);
+            let ids: Vec<&str> = hits.iter().map(|hit| hit.recording_id.as_str()).collect();
+            body["filter"]["must_not"] = json!([{"key": "recording_id", "match": {"any": ids}}]);
+        }
+        hits.sort_by(|a, b| b.score.total_cmp(&a.score));
+        Ok(hits)
+    }
+
+    async fn query_groups(&self, body: &Value) -> Result<Vec<RecordingHits>> {
         let url = format!("{}/points/query/groups", self.collection_url());
-        let response = self.qdrant_request(Method::POST, &url, Some(&body)).await?;
+        let response = self.qdrant_request(Method::POST, &url, Some(body)).await?;
         let status = response.status();
         if status == StatusCode::NOT_FOUND {
             return Ok(Vec::new());
@@ -691,7 +708,7 @@ impl SearchIndex {
             .json()
             .await
             .with_context(|| format!("Qdrant answered invalid JSON at {url}"))?;
-        let mut hits: Vec<RecordingHits> = response
+        Ok(response
             .result
             .groups
             .into_iter()
@@ -724,9 +741,7 @@ impl SearchIndex {
                     passages,
                 })
             })
-            .collect();
-        hits.sort_by(|a, b| b.score.total_cmp(&a.score));
-        Ok(hits)
+            .collect())
     }
 
     /// Deletes passages recorded before `before_ms`. A missing collection is
@@ -2203,6 +2218,76 @@ mod tests {
         assert!(requests.iter().any(|request| {
             request.uri == format!("/collections/{COLLECTION}/points/query/groups")
         }));
+    }
+
+    fn group(recording_id: &str, score: f32) -> Value {
+        json!({"id": recording_id, "hits": [{"score": score, "payload": {
+            "recording_id": recording_id, "room": "app/room",
+            "start_ms": 0, "recorded_at": 1,
+        }}]})
+    }
+
+    fn group_queries(server: &FakeSearchServer) -> Vec<Value> {
+        let requests = server.requests.lock().unwrap();
+        requests
+            .iter()
+            .filter(|request| request.uri.ends_with("/points/query/groups"))
+            .map(|request| request.body.clone())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn search_asks_for_more_recordings_when_a_query_returns_fewer_than_the_limit() {
+        // Arrange: the first query returns 2 of the 3 wanted recordings
+        let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
+        server.answer_groups(200, json!([group("rec-a", 0.9), group("rec-b", 0.5)]));
+        server.answer_groups(200, json!([group("rec-c", 0.7)]));
+        let search = index(&server);
+
+        // Act
+        let hits = search.search("app", None, "hello", 3).await.unwrap();
+
+        // Assert: all 3 are returned by score, and the second query asks only for the rest
+        let ids: Vec<&str> = hits.iter().map(|hit| hit.recording_id.as_str()).collect();
+        assert_eq!(ids, ["rec-a", "rec-c", "rec-b"]);
+        let queries = group_queries(&server);
+        assert_eq!(queries.len(), 2);
+        assert!(queries[0]["filter"].get("must_not").is_none());
+        assert_eq!(queries[1]["limit"], 1_u64);
+        assert_eq!(
+            queries[1]["filter"]["must_not"],
+            json!([{"key": "recording_id", "match": {"any": ["rec-a", "rec-b"]}}])
+        );
+    }
+
+    #[tokio::test]
+    async fn search_stops_when_no_more_recordings_match() {
+        // Arrange
+        let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
+        server.set_groups(json!([group("rec-a", 0.9)]));
+        let search = index(&server);
+
+        // Act
+        let hits = search.search("app", None, "hello", 10).await.unwrap();
+
+        // Assert
+        assert_eq!(hits.len(), 1);
+        assert_eq!(group_queries(&server).len(), 2);
+    }
+
+    #[tokio::test]
+    async fn search_fails_when_a_later_query_fails() {
+        // Arrange
+        let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
+        server.answer_groups(200, json!([group("rec-a", 0.9)]));
+        server.answer_groups(500, json!([]));
+        let search = index(&server);
+
+        // Act
+        let error = search.search("app", None, "hello", 10).await.unwrap_err();
+
+        // Assert
+        assert!(error.to_string().contains("500"), "{error:#}");
     }
 
     #[tokio::test]
