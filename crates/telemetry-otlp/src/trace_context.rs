@@ -1,9 +1,9 @@
 use std::collections::HashMap;
 
-use http::{HeaderMap, HeaderName, HeaderValue};
+use http::{HeaderMap, HeaderName, HeaderValue, Response};
 use opentelemetry::global;
 use opentelemetry::propagation::Injector;
-use tracing::Span;
+use tracing::{Instrument, Span};
 use tracing_opentelemetry::OpenTelemetrySpanExt;
 
 struct HeaderInjector<'a>(&'a mut HeaderMap);
@@ -55,6 +55,17 @@ pub fn continue_trace_from(span: &Span, headers: &HeaderMap) {
     if let Some(traceparent) = traceparent {
         continue_trace_from_traceparent(span, traceparent);
     }
+}
+
+/// Runs `handler` in the HTTP request span `span` and records the status of
+/// its response as `http.response.status_code`, which `span` must declare.
+pub async fn record_response_status<B>(
+    span: Span,
+    handler: impl Future<Output = Response<B>>,
+) -> Response<B> {
+    let response = handler.instrument(span.clone()).await;
+    span.record("http.response.status_code", response.status().as_u16());
+    response
 }
 
 /// The current span's context as a W3C `traceparent`; `None` while OTLP is
