@@ -208,7 +208,9 @@ impl RecorderClient {
         }
         match error_code(response).await.as_str() {
             "no_recording" => Ok(PublishAnswer::NotFound),
-            "recording_not_finished" | "recording_not_moq" => Ok(PublishAnswer::NotReplayable),
+            "recording_not_finished" | "recording_not_moq" | "recording_unsupported_draft" => {
+                Ok(PublishAnswer::NotReplayable)
+            }
             "replay_busy" => Ok(PublishAnswer::Busy),
             code => Err(refused(status, code)),
         }
