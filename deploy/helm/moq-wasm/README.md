@@ -49,6 +49,8 @@ To move a running installation to a newer release:
 
 Without `relay.tls.secretName` the relays serve a self-signed certificate: clients must skip certificate verification (e.g. `moq-cli --insecure`) and browsers cannot connect.
 
+Set `net.core.rmem_max` to at least `8388608` on the nodes that run relays. They ask for an 8 MiB UDP receive buffer, and a smaller limit caps it, so datagrams drop under load. The chart does not change node settings. A capped relay logs `UDP receive buffer smaller than requested` at startup.
+
 To renew the certificate, update the Secret. The relays and `ingest-gateway` serve it to new connections within a few minutes, without a restart.
 
 To renew the relay token before it expires, mint a new one as in step 2, update the Secret, and restart the relays, which read it only at startup:

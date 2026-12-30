@@ -24,6 +24,7 @@ use crate::modules::transport::{
     reloading_certificate::ReloadingCertificate,
     server_transport_config::quic_server_config,
     transport_connection_creator::{TransportAccepting, TransportConnectionCreator},
+    udp_endpoint::bind_udp_endpoint,
     websocket::{
         HTTP11_ALPN, LiveConnections, websocket_client, websocket_listener::WebSocketListener,
     },
@@ -119,7 +120,7 @@ impl TransportConnectionCreator for NativeConnectionCreator {
         let mut attempts = 1;
         let (quic, web_socket) = loop {
             let quic = bind_dual_stack(port_num, |address| {
-                let endpoint = quinn::Endpoint::server(server_config.clone(), address)?;
+                let endpoint = bind_udp_endpoint(address, Some(server_config.clone()))?;
                 tracing::info!(listen_address = %address, "QUIC and WebTransport server ready");
                 Ok(endpoint)
             })?;

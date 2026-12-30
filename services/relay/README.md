@@ -25,6 +25,8 @@ The published image is `linux/amd64` only; an arm64 machine needs emulation, whi
 
 Empty values are treated as unset.
 
+On a Linux host, set `net.core.rmem_max` to at least `8388608` (`sysctl -w net.core.rmem_max=8388608`; containers share the host's value). The relay asks for an 8 MiB UDP receive buffer, and a smaller limit caps it, so datagrams drop under load.
+
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `RELAY_PORT` | `4433` | Client port (QUIC/WebTransport on UDP, WebSocket on TCP) |

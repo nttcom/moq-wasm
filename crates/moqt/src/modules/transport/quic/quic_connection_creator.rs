@@ -18,6 +18,7 @@ use crate::modules::transport::{
     reloading_certificate::ReloadingCertificate,
     server_transport_config::quic_server_config,
     transport_connection_creator::{TransportAccepting, TransportConnectionCreator},
+    udp_endpoint::bind_udp_endpoint,
 };
 
 pub struct QUICConnectionCreator {
@@ -55,7 +56,7 @@ impl TransportConnectionCreator for QUICConnectionCreator {
             config,
         )?;
         let endpoint = bind_dual_stack(config.port, |address| {
-            let endpoint = quinn::Endpoint::server(server_config.clone(), address)?;
+            let endpoint = bind_udp_endpoint(address, Some(server_config.clone()))?;
             tracing::info!(listen_address = %address, "QUIC server ready");
             Ok(endpoint)
         })?;

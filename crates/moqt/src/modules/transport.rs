@@ -27,6 +27,8 @@ pub(crate) mod transport_receive_stream;
 pub(crate) mod transport_send_stream;
 pub(crate) mod transport_stats;
 #[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod udp_endpoint;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod websocket;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod webtransport;
