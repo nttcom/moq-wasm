@@ -8,6 +8,7 @@ use super::wt_receive_stream::WtReceiveStream;
 use super::wt_send_stream::WtSendStream;
 use crate::modules::extensions::mutex::lock_ignoring_poison;
 use crate::modules::transport::application_protocol::NegotiatedProtocol;
+use crate::modules::transport::stream_allowance::StreamAllowance;
 use crate::modules::transport::transport_addresses::TransportAddresses;
 use crate::modules::transport::transport_connection::{
     DatagramDelivery, TransportClose, TransportConnection,
@@ -34,6 +35,8 @@ pub struct WtConnection {
     /// The runtime the session was set up on, which `close` enters when its
     /// caller is outside one.
     runtime: Handle,
+    /// `None` on a client, which announces its limits at the handshake.
+    stream_allowance: Option<StreamAllowance>,
 }
 
 impl std::fmt::Debug for WtConnection {
@@ -45,9 +48,13 @@ impl std::fmt::Debug for WtConnection {
 }
 
 impl WtConnection {
-    pub(crate) fn new(session: web_transport_quinn::Session) -> Self {
+    pub(crate) fn new(
+        session: web_transport_quinn::Session,
+        stream_allowance: Option<StreamAllowance>,
+    ) -> Self {
         Self {
             session,
+            stream_allowance,
             opening_bi: std::sync::Mutex::new(None),
             runtime: Handle::current(),
         }
@@ -127,7 +134,11 @@ impl TransportConnection for WtConnection {
     }
 
     async fn accept_bi(&self) -> anyhow::Result<(BoxedSendStream, BoxedReceiveStream)> {
-        Ok(boxed_bi(self.session.accept_bi().await?))
+        let accepted = self.session.accept_bi().await?;
+        if let Some(allowance) = &self.stream_allowance {
+            allowance.accepted_bi(&self.session);
+        }
+        Ok(boxed_bi(accepted))
     }
 
     async fn open_uni(&self) -> anyhow::Result<BoxedSendStream> {
@@ -137,6 +148,9 @@ impl TransportConnection for WtConnection {
 
     async fn accept_uni(&self) -> anyhow::Result<BoxedReceiveStream> {
         let recv = self.session.accept_uni().await?;
+        if let Some(allowance) = &self.stream_allowance {
+            allowance.accepted_uni(&self.session);
+        }
         Ok(Box::new(WtReceiveStream { recv_stream: recv }))
     }
 

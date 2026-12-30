@@ -8,6 +8,7 @@ use futures::FutureExt;
 use crate::modules::transport::application_protocol::NegotiatedProtocol;
 use crate::modules::transport::quic::quic_receive_stream::QUICReceiveStream;
 use crate::modules::transport::quic::quic_send_stream::QUICSendStream;
+use crate::modules::transport::stream_allowance::StreamAllowance;
 use crate::modules::transport::transport_addresses::TransportAddresses;
 use crate::modules::transport::transport_connection::{
     DatagramDelivery, TransportClose, TransportConnection,
@@ -17,11 +18,19 @@ use crate::modules::transport::transport_stats::TransportStats;
 #[derive(Debug)]
 pub struct QUICConnection {
     connection: quinn::Connection,
+    /// `None` on a client, which announces its limits at the handshake.
+    stream_allowance: Option<StreamAllowance>,
 }
 
 impl QUICConnection {
-    pub(crate) fn new(connection: quinn::Connection) -> Self {
-        Self { connection }
+    pub(crate) fn new(
+        connection: quinn::Connection,
+        stream_allowance: Option<StreamAllowance>,
+    ) -> Self {
+        Self {
+            connection,
+            stream_allowance,
+        }
     }
 }
 
@@ -92,6 +101,9 @@ impl TransportConnection for QUICConnection {
 
     async fn accept_bi(&self) -> anyhow::Result<(BoxedSendStream, BoxedReceiveStream)> {
         let (sender, receiver) = self.connection.accept_bi().await?;
+        if let Some(allowance) = &self.stream_allowance {
+            allowance.accepted_bi(&self.connection);
+        }
         Ok(boxed_bi(sender, receiver))
     }
 
@@ -102,6 +114,9 @@ impl TransportConnection for QUICConnection {
 
     async fn accept_uni(&self) -> anyhow::Result<BoxedReceiveStream> {
         let recv_stream = self.connection.accept_uni().await?;
+        if let Some(allowance) = &self.stream_allowance {
+            allowance.accepted_uni(&self.connection);
+        }
         Ok(Box::new(QUICReceiveStream { recv_stream }))
     }
 

@@ -203,8 +203,10 @@ pub struct ServerConfig {
     pub versions: Vec<Version>,
     /// The bidirectional streams a client may keep open toward this server at
     /// once; draft-18 uses one per request in flight. quinn allocates state
-    /// for every allowed remote stream on each connection. This limit applies
-    /// to QUIC and WebTransport; WebSocket/QMux allows the default.
+    /// for every allowed remote stream on each connection, so at most 128 are
+    /// announced at the handshake and this limit once the client has opened
+    /// 64. It applies to QUIC and WebTransport; WebSocket/QMux allows the
+    /// default.
     ///
     /// On every transport it also bounds the requests a draft-14 client keeps
     /// open at once (at least 500). Above
@@ -312,6 +314,8 @@ impl<T: TransportProtocol> Endpoint<T> {
 mod tests {
     use std::time::Duration;
 
+    use bytes::BytesMut;
+
     use crate::{
         CertificateVerification, ClientConfig, DEFAULT_MAX_CONCURRENT_BIDI_STREAMS, Endpoint,
         NATIVE, QUIC, Session, Version,
@@ -320,6 +324,7 @@ mod tests {
             native_client_with_config, open_bidi_streams, receive_disconnected,
             self_signed_server_config, spawn_native_server, within,
         },
+        modules::transport::transport_connection::{BoxedReceiveStream, BoxedSendStream},
         server::ServerConfig,
     };
 
@@ -396,6 +401,23 @@ mod tests {
             .unwrap()
     }
 
+    /// A server announces its limit only once it has accepted streams, and it
+    /// learns of a stream from what the client writes on it.
+    async fn open_and_write_bidi_streams(
+        client: &Session,
+        count: u32,
+    ) -> Vec<(BoxedSendStream, BoxedReceiveStream)> {
+        let connection = client.context().connection();
+        let mut streams = Vec::new();
+        for _ in 0..count {
+            let (mut send, receive) = connection.transport.open_bi().await.unwrap();
+            // The first byte of a SUBSCRIBE, so the server waits for the rest.
+            send.send(&BytesMut::from(&[0x03][..])).await.unwrap();
+            streams.push((send, receive));
+        }
+        streams
+    }
+
     #[tokio::test]
     async fn the_configured_bidirectional_stream_limit_bounds_both_sides() {
         // Arrange
@@ -406,17 +428,17 @@ mod tests {
             connected_quic_sessions_with_bidi_limit("bidi-stream-limit-high", high).await;
 
         // Act
-        let client_streams = within(open_bidi_streams(&client, high as usize)).await;
+        let client_streams = within(open_and_write_bidi_streams(&client, high)).await;
         let server_streams = within(open_bidi_streams(&server, high as usize)).await;
 
-        // Assert: both endpoints advertise their configured limit
+        // Assert: both endpoints allow their configured limit
         assert_eq!(client_streams.len(), high as usize);
         assert_eq!(server_streams.len(), high as usize);
         drop((client_streams, server_streams));
 
         let (client, server) =
             connected_quic_sessions_with_bidi_limit("bidi-stream-limit-default", default).await;
-        let client_streams = within(open_bidi_streams(&client, default as usize)).await;
+        let client_streams = within(open_and_write_bidi_streams(&client, default)).await;
         let server_streams = within(open_bidi_streams(&server, default as usize)).await;
         let extra_client = tokio::time::timeout(
             Duration::from_millis(200),

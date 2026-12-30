@@ -251,7 +251,7 @@ pub(crate) async fn written_uni_stream(name: &str, scheme: &str, path: &str) -> 
 }
 
 /// More than quinn's default limit of 100 concurrent streams of each kind.
-const OPEN_STREAMS: usize = 150;
+const OPEN_STREAMS: usize = 120;
 
 async fn open_bi_streams(connection: &BoxedConnection) -> anyhow::Result<Vec<impl Sized>> {
     let mut streams = Vec::with_capacity(OPEN_STREAMS);

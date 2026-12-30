@@ -20,6 +20,8 @@ pub(crate) mod read_error;
 pub(crate) mod reloading_certificate;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod server_transport_config;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod stream_allowance;
 pub(crate) mod transport_addresses;
 pub(crate) mod transport_connection;
 pub(crate) mod transport_connection_creator;
@@ -37,8 +39,8 @@ use crate::modules::moqt::data_plane::object_ledger;
 
 /// draft-18 keeps a bidirectional stream open for every request in flight, so
 /// the peer may open this many before one ends. quinn allocates state for each
-/// allowed remote stream on every connection, so client-facing endpoints keep
-/// this small.
+/// allowed remote stream, so a server announces this limit only to a peer that
+/// uses its streams, and client-facing endpoints still keep it small.
 pub const DEFAULT_MAX_CONCURRENT_BIDI_STREAMS: u32 = 1000;
 
 /// The default `ServerConfig::connection_receive_window` in bytes, and the
