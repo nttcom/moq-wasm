@@ -54,6 +54,18 @@ impl FilterType {
         }
     }
 
+    /// The absolute filter from `location`; an `end_group_plus_one` of 0 means
+    /// open-ended.
+    pub(crate) fn absolute(location: Location, end_group_plus_one: u64) -> Self {
+        match end_group_plus_one.checked_sub(1) {
+            Some(end_group) => Self::AbsoluteRange {
+                location,
+                end_group,
+            },
+            None => Self::AbsoluteStart { location },
+        }
+    }
+
     /// The last group plus 1; 0 means open-ended.
     pub(crate) fn end_group_plus_one(&self) -> u64 {
         match self {

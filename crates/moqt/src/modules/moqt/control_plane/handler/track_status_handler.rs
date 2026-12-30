@@ -5,6 +5,7 @@ use std::{sync::Arc, time::Duration};
 use crate::{
     Redirect, TrackProperties,
     modules::{
+        executor,
         moqt::{
             control_plane::{
                 control_messages::messages::{
@@ -14,7 +15,6 @@ use crate::{
                     subscribe::Subscribe,
                     subscribe_ok::SubscribeOk,
                 },
-                control_messages::wire_millis,
                 error_codes::{RequestErrorCode, RequestKind},
                 handler::{
                     response_guard::ResponseGuard, subscribe_handler::delivered_group_order,
@@ -65,7 +65,7 @@ impl TrackStatusHandler {
         let track_status_ok = SubscribeOk {
             request_id: self.guard.request_id().get(),
             track_alias: 0,
-            expires: wire_millis(expires),
+            expires: executor::millis(expires),
             group_order: delivered_group_order(self.group_order, &track_properties),
             content_exists,
             track_properties,

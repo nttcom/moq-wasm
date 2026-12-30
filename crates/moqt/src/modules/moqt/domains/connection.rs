@@ -27,8 +27,11 @@ use crate::{
                 stream_open_queue::StreamOpenQueue, unacknowledged_streams::UnacknowledgedStreams,
             },
             domains::{group_cutover::GroupCutover, session_events::SessionEventSender},
-            runtime::dispatch::incoming_object::{
-                IncomingObject, IncomingObjectSendError, IncomingObjectSender,
+            runtime::{
+                dispatch::incoming_object::{
+                    IncomingObject, IncomingObjectSendError, IncomingObjectSender,
+                },
+                tasks::publish_done_expiry_task::PublishDoneExpiry,
             },
             version::{ControlChannel, OutgoingRequest, PendingResponse, RequestIdReservation},
         },
@@ -641,8 +644,20 @@ impl Connection {
             .contains_key(&request_id)
     }
 
-    pub(crate) fn note_namespace_event(&self, event: &SessionEvent) {
+    /// Applies `event` to the state of this connection, before the application
+    /// is told of it. Returns the expiry the caller must schedule, which only a
+    /// PUBLISH_DONE leaves.
+    #[must_use]
+    pub(crate) fn apply_session_event(&self, event: &SessionEvent) -> Option<PublishDoneExpiry> {
         match event {
+            SessionEvent::PublishDone(handler) => {
+                let request_id = handler.request().wire()?;
+                self.end_subscription(request_id);
+                return Some(PublishDoneExpiry {
+                    request_id,
+                    stream_count: handler.stream_count(),
+                });
+            }
             SessionEvent::PublishNamespace(handler) => {
                 lock_ignoring_poison(&self.announced_namespaces)
                     .insert(handler.track_namespace.clone());
@@ -652,6 +667,7 @@ impl Connection {
             }
             _ => {}
         }
+        None
     }
 
     pub(crate) fn announces_namespace(&self, namespace: &TrackNamespace) -> bool {

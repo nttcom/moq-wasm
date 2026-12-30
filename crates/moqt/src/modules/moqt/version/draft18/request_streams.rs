@@ -43,18 +43,11 @@ use crate::{
 };
 
 fn emit(scope: &Scope, event: SessionEvent) {
-    if let SessionEvent::PublishDone(handler) = &event
-        && let Some(request_id) = handler.wire_request_id()
+    if let Some(expiry) = scope.connection.apply_session_event(&event)
+        && let Some(publish_done_sender) = scope.channel().publish_done_sender()
     {
-        scope.connection.end_subscription(request_id);
-        if let Some(publish_done_sender) = scope.channel().publish_done_sender() {
-            let _ = publish_done_sender.send(PublishDoneExpiry {
-                request_id,
-                stream_count: handler.stream_count(),
-            });
-        }
+        let _ = publish_done_sender.send(expiry);
     }
-    scope.connection.note_namespace_event(&event);
     if let Err(error) = scope.connection.event_sender.send(event) {
         tracing::debug!(?error, "session event dropped: the session is gone");
     }
@@ -91,6 +84,15 @@ fn accept_request_id(scope: &Scope, request_id: WireRequestId) -> bool {
         .connection
         .close_with_error(TerminationErrorCode::InvalidRequestId, "invalid request id");
     false
+}
+
+/// Accepts the Request ID of a REQUEST_UPDATE, which is delivered at once.
+fn accept_update_id(scope: &Scope, update_id: WireRequestId) -> bool {
+    let accepted = accept_request_id(scope, update_id);
+    if accepted {
+        scope.channel().mark_delivered(update_id);
+    }
+    accepted
 }
 
 fn refused_track(

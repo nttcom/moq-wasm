@@ -253,7 +253,9 @@ impl ControlMessageReceiveTask {
                 let channel = ControlChannel::of(connection);
                 let request_id = WireRequestId::new(unsubscribe.request_id);
                 channel.subscription_ended(request_id);
-                channel.end_peer_request(request_id, |request| *request == PeerRequest::Subscribe);
+                channel
+                    .peer_requests()
+                    .end(request_id, |request| *request == PeerRequest::Subscribe);
                 let unsubscribe_handler =
                     UnsubscribeHandler::new(session.clone(), RequestRef::Wire(request_id));
                 DepacketizeResult::SessionEvent(SessionEvent::Unsubscribe(unsubscribe_handler))
@@ -300,9 +302,9 @@ impl ControlMessageReceiveTask {
                 ))
             }
             ReceivedMessage::PublishNamespaceDone(publish_namespace_done) => {
-                ControlChannel::of(connection).end_peer_requests(&PeerRequest::PublishNamespace(
-                    publish_namespace_done.track_namespace.clone(),
-                ));
+                ControlChannel::of(connection).peer_requests().end_matching(
+                    &PeerRequest::PublishNamespace(publish_namespace_done.track_namespace.clone()),
+                );
                 let publish_namespace_done_handler =
                     PublishNamespaceDoneHandler::new(publish_namespace_done, None);
                 DepacketizeResult::SessionEvent(SessionEvent::PublishNamespaceDone(
@@ -339,9 +341,11 @@ impl ControlMessageReceiveTask {
                 ResponseMessage::SubscribeNameSpaceError,
             ),
             ReceivedMessage::UnsubscribeNamespace(unsubscribe_namespace) => {
-                ControlChannel::of(connection).end_peer_requests(&PeerRequest::SubscribeNamespace(
-                    unsubscribe_namespace.track_namespace_prefix.clone(),
-                ));
+                ControlChannel::of(connection).peer_requests().end_matching(
+                    &PeerRequest::SubscribeNamespace(
+                        unsubscribe_namespace.track_namespace_prefix.clone(),
+                    ),
+                );
                 let unsubscribe_namespace_handler = UnsubscribeNamespaceHandler::new(
                     unsubscribe_namespace,
                     NamespaceInterest::NamespacesAndTracks,
@@ -374,7 +378,9 @@ impl ControlMessageReceiveTask {
                 let channel = ControlChannel::of(connection);
                 let request_id = WireRequestId::new(publish_done.request_id);
                 channel.subscription_ended(request_id);
-                channel.end_peer_request(request_id, |request| *request == PeerRequest::Publish);
+                channel
+                    .peer_requests()
+                    .end(request_id, |request| *request == PeerRequest::Publish);
                 let publish_done_handler = PublishDoneHandler::new(
                     RequestRef::Wire(request_id),
                     error_codes::publish_done_code_from_wire(publish_done.status_code)
@@ -386,7 +392,8 @@ impl ControlMessageReceiveTask {
             }
             ReceivedMessage::FetchCancel(fetch_cancel) => {
                 ControlChannel::of(connection)
-                    .end_peer_request(WireRequestId::new(fetch_cancel.request_id), |request| {
+                    .peer_requests()
+                    .end(WireRequestId::new(fetch_cancel.request_id), |request| {
                         *request == PeerRequest::Fetch
                     });
                 let fetch_cancel_handler = FetchCancelHandler::for_request(
@@ -480,16 +487,9 @@ async fn emit(
     event: SessionEvent,
 ) {
     session.room_for_event(connection).await;
-    if let SessionEvent::PublishDone(handler) = &event
-        && let Some(request_id) = handler.wire_request_id()
-    {
-        connection.end_subscription(request_id);
-        let _ = publish_done_sender.send(PublishDoneExpiry {
-            request_id,
-            stream_count: handler.stream_count(),
-        });
+    if let Some(expiry) = connection.apply_session_event(&event) {
+        let _ = publish_done_sender.send(expiry);
     }
-    connection.note_namespace_event(&event);
     if let Err(error) = connection.event_sender.send(event) {
         tracing::error!(?error, "failed to send a control message");
     }

@@ -10,13 +10,13 @@ use std::time::Duration;
 use crate::{
     Redirect, SubscriberInitiatedSubscription, Subscription, TrackProperties,
     modules::{
+        executor,
         moqt::{
             control_plane::{
                 control_messages::messages::{
                     parameters::content_exists::ContentExists, subscribe::Subscribe,
                     subscribe_ok::SubscribeOk,
                 },
-                control_messages::wire_millis,
                 error_codes::{RequestErrorCode, RequestKind},
                 handler::response_guard::ResponseGuard,
             },
@@ -182,7 +182,7 @@ impl SubscribeHandler {
         let subscribe_ok = SubscribeOk {
             request_id: self.guard.request_id().get(),
             track_alias,
-            expires: wire_millis(expires),
+            expires: executor::millis(expires),
             group_order: delivered_group_order(self.group_order, &self.track_properties),
             content_exists,
             track_properties: self.track_properties.clone(),

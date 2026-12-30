@@ -290,7 +290,7 @@ impl Router {
                         self.session.note_served_changed();
                         forward(&self.session, SessionEvent::PublishDone(handler.with_request_id(request_id)));
                     }
-                    Some(SessionEvent::Unsubscribe(handler)) => match (moving.as_mut(), handler.wire_request_id()) {
+                    Some(SessionEvent::Unsubscribe(handler)) => match (moving.as_mut(), handler.request().wire()) {
                         (Some(moving), Some(wire_id)) if holds_unsubscribe(&current.connection, wire_id) => {
                             moving.held_unsubscribes.push(wire_id);
                         }

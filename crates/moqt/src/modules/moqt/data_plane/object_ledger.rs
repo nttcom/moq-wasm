@@ -707,10 +707,6 @@ mod tests {
     fn a_full_ledger_forgets_its_smallest_location() {
         // Arrange
         let ledger = ObjectLedger::bounded(3, Arc::new(LedgerBudget::new(MAX_ENTRIES)));
-        let at = |object_id| Object {
-            location: location(0, object_id),
-            ..object_with_extensions()
-        };
         for object_id in 0..4 {
             ledger.check(&at(object_id), LIVE).unwrap();
         }

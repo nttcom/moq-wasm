@@ -213,11 +213,8 @@ mod tests {
             FetchHandler, FetchOption, FetchParams,
         },
         modules::{
-            moqt::{
-                control_plane::options::SubscribeUpdateOption,
-                domains::connection::{
-                    IncomingObjectNotification, LogicalRequestId, WireRequestId,
-                },
+            moqt::domains::connection::{
+                IncomingObjectNotification, LogicalRequestId, WireRequestId,
             },
             test_support::{
                 DISCONNECT_TIMEOUT, DRAFTS, HANDSHAKE_TIMEOUT, NEW_GROUP_AFTER,
@@ -1575,7 +1572,10 @@ mod tests {
             );
             assert_eq!(
                 last.filter(),
-                Some(filter_of(recorded)),
+                Some(FilterType::absolute(
+                    recorded.start_location,
+                    recorded.end_group_plus_one
+                )),
                 "{recorded:?} ({version:?})"
             );
         }
@@ -1623,18 +1623,6 @@ mod tests {
             (0, _) => false,
             (_, 0) => true,
             (previous, next) => next > previous,
-        }
-    }
-
-    fn filter_of(option: SubscribeUpdateOption) -> FilterType {
-        match option.end_group_plus_one.checked_sub(1) {
-            Some(end_group) => FilterType::AbsoluteRange {
-                location: option.start_location,
-                end_group,
-            },
-            None => FilterType::AbsoluteStart {
-                location: option.start_location,
-            },
         }
     }
 

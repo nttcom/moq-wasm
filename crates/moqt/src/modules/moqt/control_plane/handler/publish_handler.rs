@@ -7,13 +7,13 @@ use crate::{
     LastSubscribeUpdate, PublisherInitiatedSubscription, Subscription, SubscriptionEnd,
     TrackProperties,
     modules::{
+        executor,
         moqt::{
             control_plane::{
                 control_messages::messages::{
                     parameters::content_exists::ContentExists, publish::Publish,
                     publish_ok::PublishOk,
                 },
-                control_messages::wire_millis,
                 error_codes::RequestErrorCode,
                 handler::response_guard::ResponseGuard,
             },
@@ -114,7 +114,7 @@ impl PublishHandler {
             subscriber_priority,
             group_order: self.group_order,
             filter_type,
-            delivery_timeout: self.delivery_timeout.map(wire_millis),
+            delivery_timeout: self.delivery_timeout.map(executor::millis),
             new_group_request,
         };
         self.guard
