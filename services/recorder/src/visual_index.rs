@@ -2,7 +2,7 @@ use std::{path::Path as LocalPath, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, ensure};
 use broadcast::selection::{self, AudioChoice, SourceChoice, TrackChoice, VideoChoice};
-use mediapack::{Timestamp, loc};
+use mediapack::{MediaEvent, Timestamp, loc};
 use msf::{Catalog, KnownTrackRole};
 use transcode::{EventSource, SampledFrame};
 
@@ -363,13 +363,23 @@ async fn video_events(
     codec: loc::VideoCodec,
     dir: &LocalPath,
 ) -> Result<EventSource> {
-    track_loc_events(
+    let events = track_loc_events(
         recording,
         track,
         loc::Demuxer::video(codec).with_capture_origin(Timestamp::ZERO),
         dir,
     )
-    .await
+    .await?;
+    // An archive can start inside a group, before the video's configuration.
+    let mut configured = false;
+    Ok(Box::new(events.filter(move |event| match event {
+        Ok(MediaEvent::Video(_)) => configured,
+        Ok(MediaEvent::VideoConfig(_)) => {
+            configured = true;
+            true
+        }
+        _ => true,
+    })))
 }
 
 #[cfg(test)]
@@ -754,6 +764,60 @@ mod tests {
                 .is_some()
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn indexes_a_moq_video_that_starts_inside_a_group_from_its_first_keyframe() {
+        // Arrange: the fixture's keyframes are frames 0 and 5 (+333 ms). alice's video
+        // lost frame 0, bob's video holds delta frames only
+        let store = RecordingStore::open(&url::Url::parse("memory:///").unwrap()).unwrap();
+        let mut alice = recorded_video_archive(2_000_000);
+        alice[1].1.remove(0);
+        let mut bob = recorded_video_archive(2_000_000);
+        bob[1].1 = bob[1].1.drain(1..5).collect();
+        stored_room_in(
+            &store,
+            vec![
+                ("anon/room/alice", vec![alice]),
+                ("anon/room/bob", vec![bob]),
+            ],
+        )
+        .await;
+        let mut record = room_record(RoomState::Finished);
+        record.format = RecordingFormat::Moq;
+        store.write_state(&record).await.unwrap();
+        let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
+        let search = search_index(&server);
+        let dir = scratch_dir();
+
+        // Act
+        let outcome = index_visual_recording(
+            &store,
+            &room_record_key(),
+            &record,
+            &search,
+            &dir.join("work"),
+        )
+        .await;
+
+        // Assert: one point, at the recording time of alice's first keyframe
+        std::fs::remove_dir_all(&dir).unwrap();
+        outcome.unwrap();
+        let points: Vec<(String, u64)> = server
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|request| request.uri.ends_with("/points?wait=true"))
+            .flat_map(|request| request.body["points"].as_array().unwrap().clone())
+            .map(|point| {
+                (
+                    point["payload"]["source"].as_str().unwrap().to_string(),
+                    point["payload"]["start_ms"].as_u64().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(points, [("anon/room/alice/camera".to_string(), 2_333)]);
     }
 
     #[tokio::test]
