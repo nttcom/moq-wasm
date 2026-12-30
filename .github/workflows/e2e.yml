@@ -101,6 +101,8 @@ env:
   CARGO_HTTP_MULTIPLEXING: "false"
   CARGO_NET_RETRY: "10"
   CARGO_INCREMENTAL: "0"
+  # The Python bots build sdk/python with the dev profile; release wheels pass --release.
+  MATURIN_PEP517_ARGS: --profile dev
 
 jobs:
   changes:
