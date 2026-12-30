@@ -1,0 +1,95 @@
+name: Services release
+
+# `.agents/skills/release-services/SKILL.md`. The tag names the chart version;
+# the images are those `publish-images.yml` built from the tagged commit.
+on:
+  push:
+    tags:
+      - "services-v*"
+
+permissions:
+  contents: read
+
+jobs:
+  images:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Checkout repository
+        # actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 = v7.0.0
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          persist-credentials: false
+
+      - name: Check the tag names the chart version
+        id: version
+        run: |
+          chart=$(helm show chart deploy/helm/moq-wasm)
+          for field in version appVersion; do
+            value=$(awk -v key="${field}:" '$1 == key { print $2 }' <<< "${chart}")
+            if [ "${GITHUB_REF_NAME}" != "services-v${value}" ]; then
+              echo "::error::tag ${GITHUB_REF_NAME} does not name the chart ${field} '${value}'"
+              exit 1
+            fi
+          done
+          echo "version=${GITHUB_REF_NAME#services-v}" >> "${GITHUB_OUTPUT}"
+
+      - name: Check UPGRADING.md has the version's section
+        run: node sdk/js/scripts/release-notes.mjs deploy/UPGRADING.md "${{ steps.version.outputs.version }}"
+
+      - name: Log in to GHCR
+        # docker/login-action@af1e73f918a031802d376d3c8bbc3fe56130a9b0 = v4.4.0
+        uses: docker/login-action@af1e73f918a031802d376d3c8bbc3fe56130a9b0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Add the version tag to the commit's images
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          images="ghcr.io/${GITHUB_REPOSITORY}"
+          # Both images must exist before either is tagged.
+          for name in relay vts; do
+            if ! docker buildx imagetools inspect "${images}/${name}:${GITHUB_SHA}"; then
+              echo "::error::${images}/${name}:${GITHUB_SHA} is not available. Re-run this job after Publish Images succeeded for this commit."
+              exit 1
+            fi
+          done
+          for name in relay vts; do
+            docker buildx imagetools create --tag "${images}/${name}:${VERSION}" "${images}/${name}:${GITHUB_SHA}"
+          done
+
+      - name: Log out from GHCR
+        if: ${{ always() }}
+        run: docker logout ghcr.io
+
+  release:
+    needs: images
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.images.outputs.version }}
+    steps:
+      - name: Checkout repository
+        # actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 = v7.0.0
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          persist-credentials: false
+      - name: Take the release notes from UPGRADING.md
+        run: node sdk/js/scripts/release-notes.mjs deploy/UPGRADING.md "${VERSION}" > "${RUNNER_TEMP}/notes.md"
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            --verify-tag --latest=false \
+            --title "moq-wasm services ${VERSION}" --notes-file "${RUNNER_TEMP}/notes.md"
