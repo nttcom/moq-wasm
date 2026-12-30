@@ -9,6 +9,7 @@ path = "src/main.rs"
 
 [dependencies]
 moq-wasm = { path = "../../../sdk/rust" }
+futures-util = { workspace = true }
 tokio = { workspace = true, features = ["full"] }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true, default-features = true, features = ["env-filter"] }
