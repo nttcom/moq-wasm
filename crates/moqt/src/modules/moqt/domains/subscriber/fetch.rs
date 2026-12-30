@@ -1,3 +1,4 @@
+use crate::modules::executor;
 use crate::modules::moqt::names::{TrackName, TrackNamespace};
 use crate::modules::telemetry::current_trace_context;
 #[cfg(test)]
@@ -15,7 +16,6 @@ use crate::{
                 fetch_ok::FetchOk,
                 parameters::content_exists::ContentExists,
             },
-            control_messages::wire_millis,
             enums::ResponseMessage,
         },
         data_plane::stream::fetch_data_receiver::FetchDataReceiver,
@@ -205,7 +205,7 @@ impl Subscriber {
             group_order: option.group_order,
             fetch_params,
             authorization_tokens: vec![],
-            fill_timeout: option.fill_timeout.map(wire_millis),
+            fill_timeout: option.fill_timeout.map(executor::millis),
             trace_context: current_trace_context(&connection.control),
         };
         #[cfg(test)]

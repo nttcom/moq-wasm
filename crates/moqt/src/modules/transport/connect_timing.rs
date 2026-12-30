@@ -160,7 +160,7 @@ impl ConnectTiming {
     }
 
     fn phase_ms(&self, phase: ConnectPhase) -> Option<u64> {
-        self.phases[phase as usize].map(millis)
+        self.phases[phase as usize].map(executor::millis)
     }
 }
 
@@ -170,8 +170,8 @@ impl Drop for ConnectTiming {
             return;
         }
         let now = executor::now();
-        let elapsed_ms = millis(now - self.started);
-        let start_offset_ms = self.start_offset.map(millis);
+        let elapsed_ms = executor::millis(now - self.started);
+        let start_offset_ms = self.start_offset.map(executor::millis);
         macro_rules! log_timing {
             ($level:ident, $message:literal) => {
                 tracing::$level!(
@@ -181,7 +181,7 @@ impl Drop for ConnectTiming {
                     remote_address = ?self.remote_address,
                     outcome = self.outcome,
                     pending_phase = self.pending.map(|(phase, _)| phase.name()),
-                    pending_phase_ms = self.pending.map(|(_, started)| millis(now - started)),
+                    pending_phase_ms = self.pending.map(|(_, started)| executor::millis(now - started)),
                     elapsed_ms,
                     start_offset_ms,
                     dns_ms = self.phase_ms(ConnectPhase::Dns),
@@ -214,10 +214,6 @@ impl Drop for ConnectTiming {
             }
         }
     }
-}
-
-fn millis(duration: Duration) -> u64 {
-    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
 /// quinn's default initial destination connection ID (`ClientConfig::new`):
