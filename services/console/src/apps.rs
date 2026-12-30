@@ -57,6 +57,7 @@ pub(crate) async fn create_app(
         rotated_at: None,
         phone: None,
         stream_keys: Vec::new(),
+        extra: Default::default(),
     };
     store
         .update(|apps| {
@@ -187,6 +188,7 @@ pub(crate) async fn create_stream_key(
         namespace: request.namespace,
         name: request.name,
         created_at: now,
+        extra: Default::default(),
     };
     store
         .update(|apps| {

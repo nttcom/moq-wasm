@@ -303,6 +303,64 @@ mod tests {
         );
     }
 
+    const KEY_ID: &str = "sk_0123456789abcdef0123456789abcdef";
+
+    #[tokio::test]
+    async fn update_keeps_fields_a_newer_version_wrote_at_every_level() {
+        // Arrange
+        let registry = FakeRegistry::run();
+        let key = json!({ "keyId": KEY_ID, "secret": "0123456789", "namespace": "live",
+                          "createdAt": 1, "xKey": 1 });
+        let phone = json!({ "allowedDestinations": ["+81"], "xPhone": [2] });
+        let row = json!({ "appId": "a", "secret": "s", "isRelay": false, "phone": phone,
+                          "streamKeys": [key], "xApp": { "nested": 3 } });
+        registry.put(&json!([row])).await;
+
+        // Act
+        registry
+            .store()
+            .update(|apps| {
+                apps[0].name = Some("renamed".into());
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        // Assert
+        let mut expected = row;
+        expected["name"] = json!("renamed");
+        assert_eq!(registry.body().await, json!([expected]));
+    }
+
+    #[tokio::test]
+    async fn removing_a_stream_key_or_the_phone_removes_their_unknown_fields() {
+        // Arrange
+        let registry = FakeRegistry::run();
+        registry
+            .put(&json!([{ "appId": "a", "secret": "s", "isRelay": false,
+                           "phone": { "xPhone": 1 },
+                           "streamKeys": [{ "keyId": KEY_ID, "secret": "0123456789",
+                                            "namespace": "live", "createdAt": 1, "xKey": 2 }] }]))
+            .await;
+
+        // Act
+        registry
+            .store()
+            .update(|apps| {
+                apps[0].phone = None;
+                apps[0].stream_keys.clear();
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        // Assert
+        assert_eq!(
+            registry.body().await,
+            json!([{ "appId": "a", "secret": "s", "isRelay": false }])
+        );
+    }
+
     #[tokio::test]
     async fn a_missing_document_that_allows_it_loads_as_empty_without_being_created() {
         // Arrange

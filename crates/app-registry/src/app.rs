@@ -3,6 +3,7 @@ use std::{collections::HashSet, ops::RangeInclusive};
 use anyhow::{Context, bail};
 use auth_token::TEMPORARY_APP_ID_PREFIX;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use thiserror::Error;
 
 use crate::store::Document;
@@ -30,6 +31,10 @@ pub struct App {
     pub phone: Option<Phone>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stream_keys: Vec<StreamKey>,
+    /// Fields a newer version wrote, kept so that a write by this one does not drop them. The same
+    /// holds for `StreamKey` and `Phone`. Never put them in a response: they may hold secrets.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
 }
 
 /// A long-lived key an encoder (OBS, ffmpeg) uses to publish to the app over
@@ -46,6 +51,8 @@ pub struct StreamKey {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     pub created_at: u64,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
 }
 
 pub const STREAM_KEY_ID_PREFIX: &str = "sk_";
@@ -97,6 +104,8 @@ pub struct Phone {
     /// Prefixes of the numbers the app may call.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allowed_destinations: Vec<String>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
 }
 
 impl Phone {
@@ -281,6 +290,7 @@ impl Document for Apps {
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::*;
     use serde_json::json;
 
     use super::*;
@@ -311,6 +321,7 @@ mod tests {
                 rotated_at: None,
                 phone: None,
                 stream_keys: Vec::new(),
+                extra: Map::new(),
             })
         );
     }
@@ -332,6 +343,7 @@ mod tests {
                     numbers: vec!["+815012345678".into()],
                     call_webhook: Some("https://app.example/calls".into()),
                     allowed_destinations: vec!["+81".into()],
+                    extra: Map::new(),
                 }),
                 stream_keys: vec![StreamKey {
                     key_id: "sk_0123456789abcdef0123456789abcdef".into(),
@@ -339,7 +351,9 @@ mod tests {
                     namespace: "live/obs".into(),
                     name: Some("studio".into()),
                     created_at: 3,
+                    extra: Map::new(),
                 }],
+                extra: Map::new(),
             },
             App {
                 app_id: "r".into(),
@@ -352,6 +366,7 @@ mod tests {
                 rotated_at: None,
                 phone: None,
                 stream_keys: Vec::new(),
+                extra: Map::new(),
             },
         ])
         .unwrap();
@@ -497,6 +512,7 @@ mod tests {
             numbers: Vec::new(),
             call_webhook: None,
             allowed_destinations: vec!["+8150".into(), "+1".into()],
+            extra: Map::new(),
         };
 
         // Act / Assert
@@ -722,5 +738,57 @@ mod tests {
             temporary_signing_secret("app", Some("temporary-secret")),
             None
         );
+    }
+
+    const PHONE: &str = "+815012345678";
+
+    fn phone_json(number: &str) -> Value {
+        json!({ "numbers": [number], "callWebhook": "https://app.example/calls" })
+    }
+
+    fn app_row(app_id: &str) -> Value {
+        json!({ "appId": app_id, "secret": "s", "isRelay": false })
+    }
+
+    fn unknown_fields() -> impl Strategy<Value = Vec<(String, Value)>> {
+        let value = prop_oneof![
+            any::<i64>().prop_map(Value::from),
+            any::<bool>().prop_map(Value::from),
+            "[a-z]{0,8}".prop_map(Value::from),
+            Just(Value::Null),
+            Just(json!({ "nested": [1, { "deeper": "x" }] })),
+        ];
+        prop::collection::vec(("x[A-Za-z]{0,8}", value), 0..3)
+    }
+
+    proptest! {
+        #[test]
+        fn fields_a_newer_version_added_survive_a_round_trip(
+            app in unknown_fields(),
+            phone in unknown_fields(),
+            key in unknown_fields(),
+        ) {
+            // Arrange
+            let mut row = app_row("a");
+            row["phone"] = phone_json(PHONE);
+            row["streamKeys"] = json!([stream_key_json(KEY_1, "0123456789", "live")]);
+            for (name, value) in app {
+                row[name] = value;
+            }
+            for (name, value) in phone {
+                row["phone"][name] = value;
+            }
+            for (name, value) in key {
+                row["streamKeys"][0][name] = value;
+            }
+            let rows = json!([row]);
+
+            // Act
+            let apps = Apps::parse(&rows.to_string()).unwrap();
+            let written: Value = serde_json::from_slice(&apps.to_json().unwrap()).unwrap();
+
+            // Assert
+            prop_assert_eq!(written, rows);
+        }
     }
 }
