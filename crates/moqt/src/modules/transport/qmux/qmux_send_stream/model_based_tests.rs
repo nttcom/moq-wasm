@@ -62,6 +62,7 @@ struct ModelState {
     last_send_result: String,
     last_poll_stopped: i64,
     reset_final_size: i64,
+    finishing: bool,
     fin_sent: bool,
 }
 
@@ -93,6 +94,7 @@ impl ModelState {
             last_send_result: s["lastSendResult"].as_str().unwrap().to_owned(),
             last_poll_stopped: int(&s["lastPollStopped"]),
             reset_final_size: int(&s["resetFinalSize"]),
+            finishing: boolean(&s["finishing"]),
             fin_sent: boolean(&s["finSent"]),
         }
     }
@@ -262,12 +264,8 @@ impl Driver {
             "wake" => self.sender.refresh(),
             "transmit" => {
                 let k = usize::try_from(after.k.expect("transmit picks k")).unwrap();
-                let frames = self
-                    .sender
+                self.sender
                     .transmit(STREAM_ID, k * usize::try_from(SCALE).unwrap());
-                self.fin_sent |= frames
-                    .iter()
-                    .any(|frame| matches!(frame, Frame::Stream { fin: true, .. }));
             }
             "transmitFin" => {
                 let frames = self.sender.transmit_fin(STREAM_ID);
@@ -276,6 +274,9 @@ impl Driver {
                         .iter()
                         .any(|frame| matches!(frame, Frame::Stream { fin: true, .. }))
                 );
+            }
+            "written" => {
+                self.sender.written();
                 self.fin_sent = true;
             }
             "connectionLost" => {
@@ -404,6 +405,7 @@ impl Driver {
             }
         };
         assert_eq!(model.reset_final_size, reset_final_size, "resetFinalSize");
+        assert_eq!(model.finishing, self.sender.is_finishing(), "finishing");
         assert_eq!(model.fin_sent, self.fin_sent, "finSent");
         assert!(model.reserve_queued >= 0 && model.reserve_queued <= QUEUE_LIMIT);
     }

@@ -1,13 +1,62 @@
 use std::{
-    future::poll_fn,
     sync::{Arc, Mutex},
+    task::{Context, Poll, Wake, Waker},
 };
+
+use tokio::sync::Notify;
 
 #[cfg(test)]
 use crate::modules::test_support::unacknowledged_steps::UnacknowledgedSteps;
 use crate::modules::transport::transport_connection::BoxedSendStream;
 
-pub(crate) type SharedSendStream = Arc<tokio::sync::Mutex<BoxedSendStream>>;
+#[derive(Clone, Debug)]
+pub(crate) struct SharedSendStream {
+    pub(crate) stream: Arc<tokio::sync::Mutex<BoxedSendStream>>,
+    waiters: Arc<Waiters>,
+}
+
+/// The waker every `poll_stopped` of one stream gets. A transport keeps only
+/// the last waker, so a task's own would replace another waiting task's.
+#[derive(Debug, Default)]
+struct Waiters(Notify);
+
+impl Wake for Waiters {
+    fn wake(self: Arc<Self>) {
+        self.0.notify_waiters();
+    }
+}
+
+impl SharedSendStream {
+    // `Arc`, not `Rc`: native builds share the stream across threads, while on
+    // wasm32 `BoxedSendStream` is not `Send`.
+    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
+    pub(crate) fn new(stream: BoxedSendStream) -> Self {
+        Self {
+            stream: Arc::new(tokio::sync::Mutex::new(stream)),
+            waiters: Arc::default(),
+        }
+    }
+
+    /// `poll_stopped` as a future any number of tasks can await. The stream is
+    /// not locked between polls.
+    pub(crate) async fn stopped(&self) -> Option<u64> {
+        let waker = Waker::from(self.waiters.clone());
+        loop {
+            let woken = self.waiters.0.notified();
+            tokio::pin!(woken);
+            woken.as_mut().enable();
+            let polled = self
+                .stream
+                .lock()
+                .await
+                .poll_stopped(&mut Context::from_waker(&waker));
+            if let Poll::Ready(code) = polled {
+                return code;
+            }
+            woken.await;
+        }
+    }
+}
 
 /// Closing a QUIC connection discards unacknowledged stream data (RFC 9000 §10.2).
 #[derive(Clone, Debug, Default)]
@@ -35,7 +84,7 @@ impl UnacknowledgedStreams {
         let tracked: Vec<SharedSendStream> = Vec::new();
         for (processed, stream) in streams.into_iter().enumerate() {
             self.set_awaiting(tracked.as_slice(), processed);
-            wait_stopped(stream).await;
+            stream.stopped().await;
             self.after_stream().await;
         }
     }
@@ -57,16 +106,11 @@ impl UnacknowledgedStreams {
     async fn after_stream(&self) {}
 }
 
-async fn wait_stopped(stream: SharedSendStream) {
-    let mut stream = stream.lock().await;
-    poll_fn(|cx| stream.poll_stopped(cx).map(|_| ())).await;
-}
-
 #[cfg(test)]
 mod model_based_tests;
 
 fn is_acknowledged(stream: &SharedSendStream) -> bool {
-    let Ok(mut stream) = stream.try_lock() else {
+    let Ok(mut stream) = stream.stream.try_lock() else {
         return false;
     };
     stream.is_stopped()

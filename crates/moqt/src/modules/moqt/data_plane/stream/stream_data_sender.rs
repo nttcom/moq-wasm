@@ -128,8 +128,9 @@ impl<S> StreamDataSender<S> {
     /// Call after `close`. Resolves once each stream's FIN is acknowledged,
     /// the peer stops it, or the connection is lost. Until then the closed
     /// stream's data stays in the connection's send buffer, which all streams
-    /// share; `reset` releases it. Over QMux it resolves as soon as `close`
-    /// returns.
+    /// share; `reset` releases it. QMux has no acknowledgement: there it
+    /// resolves once the FIN is written to the WebSocket, which delivers it
+    /// ahead of a later close.
     pub async fn acknowledged(&self) {
         for stream in &self.streams {
             stream.stream_sender.stopped().await;

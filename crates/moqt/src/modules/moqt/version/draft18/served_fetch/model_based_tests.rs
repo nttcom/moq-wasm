@@ -123,8 +123,13 @@ impl RecordedSendStream {
         end: End,
     ) -> Result<(), TransportSendError> {
         if result.is_ok() {
-            let previous = self.end.lock().unwrap().replace(end);
-            assert_eq!(previous, None, "the transport accepted a second end");
+            let mut first = self.end.lock().unwrap();
+            // A cancel may still reset a response that was already closed.
+            assert!(
+                matches!((*first, end), (None, _) | (Some(End::Fin), End::Reset)),
+                "the transport accepted {end:?} after {first:?}"
+            );
+            first.get_or_insert(end);
         }
         result
     }

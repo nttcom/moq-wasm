@@ -65,6 +65,7 @@ impl SenderHarness {
                 peer_max_data: 0,
                 sent_total: 0,
                 streams: HashMap::new(),
+                finishing: Vec::new(),
                 control: VecDeque::new(),
                 next_ping: 1,
                 last_ping_at: executor::now(),
@@ -205,6 +206,17 @@ impl SenderHarness {
             "transmitFin sends an empty FIN frame: {frames:?}"
         );
         frames
+    }
+
+    /// What `send_record` does once the record is written.
+    pub(crate) fn written(&mut self) {
+        self.sender.as_mut().expect("sender alive").fins_written();
+    }
+
+    pub(crate) fn is_finishing(&self) -> bool {
+        self.sender
+            .as_ref()
+            .is_some_and(|sender| !sender.finishing.is_empty())
     }
 
     pub(crate) fn stop(&mut self, stream_id: u64) -> SenderSnapshot {

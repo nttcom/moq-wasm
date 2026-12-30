@@ -34,6 +34,8 @@ pub(crate) struct SendQuota {
 struct QuotaState {
     queued: usize,
     stopped: Option<u64>,
+    /// The send task has written the stream's FIN to the transport.
+    fin_written: bool,
     connection_lost: bool,
 }
 
@@ -65,6 +67,11 @@ impl SendQuota {
         self.peer_limit.load(Ordering::Acquire)
     }
 
+    pub(crate) fn fin_written(&self) {
+        self.state.lock().expect("send quota lock").fin_written = true;
+        self.notify.notify_waiters();
+    }
+
     pub(crate) fn connection_lost(&self) {
         self.state.lock().expect("send quota lock").connection_lost = true;
         self.notify.notify_waiters();
@@ -75,10 +82,12 @@ impl SendQuota {
         self.state.lock().expect("send quota lock").connection_lost
     }
 
-    async fn stopped_or_lost(&self) -> Option<u64> {
+    /// The peer's stop code, or `None` once nothing more of the stream will
+    /// be written.
+    async fn finished(&self) -> Option<u64> {
         wait_until(&self.notify, || {
             let state = self.state.lock().expect("send quota lock");
-            match (state.stopped, state.connection_lost) {
+            match (state.stopped, state.fin_written || state.connection_lost) {
                 (Some(code), _) => Some(Some(code)),
                 (None, true) => Some(None),
                 (None, false) => None,
@@ -113,6 +122,7 @@ pub(crate) struct QmuxSendStream {
     session: Arc<SessionState>,
     quota: Arc<SendQuota>,
     ended: bool,
+    reset: bool,
     stopped: Option<Stopped>,
 }
 
@@ -123,6 +133,7 @@ impl QmuxSendStream {
             session,
             quota,
             ended: false,
+            reset: false,
             stopped: None,
         }
     }
@@ -172,11 +183,14 @@ impl TransportSendStream for QmuxSendStream {
         })
     }
 
+    /// Also abandons a closed stream whose data is not written yet; only a
+    /// second reset fails, as on QUIC.
     async fn reset(&mut self, error_code: u64) -> Result<(), TransportSendError> {
-        if self.ended {
+        if self.reset {
             return Err(TransportSendError::ClosedStream);
         }
         self.ended = true;
+        self.reset = true;
         self.command(Command::Reset {
             stream_id: self.stream_id,
             error_code,
@@ -194,12 +208,12 @@ impl TransportSendStream for QmuxSendStream {
         if let Some(code) = self.quota.stopped_code() {
             return Poll::Ready(Some(code));
         }
-        if self.ended {
+        if self.reset {
             return Poll::Ready(None);
         }
         let stopped = self.stopped.get_or_insert_with(|| {
             let quota = self.quota.clone();
-            Box::pin(async move { quota.stopped_or_lost().await })
+            Box::pin(async move { quota.finished().await })
         });
         let polled = stopped.as_mut().poll(cx);
         if polled.is_ready() {
@@ -210,7 +224,7 @@ impl TransportSendStream for QmuxSendStream {
 
     fn is_stopped(&mut self) -> bool {
         let state = self.quota.state.lock().expect("send quota lock");
-        self.ended || state.stopped.is_some() || state.connection_lost
+        self.reset || state.stopped.is_some() || state.fin_written || state.connection_lost
     }
 }
 
