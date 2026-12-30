@@ -6,27 +6,13 @@ use crate::{
     api_server::{self, ApiState},
     clickhouse::ClickHouse,
     config::ClickHouseConfig,
-    token_bucket::TokenBucket,
 };
 
 pub(crate) async fn api_server(state: impl FnOnce(ClickHouse) -> ApiState) -> (String, HttpServer) {
-    let (listener, url, clickhouse) = api_server_parts().await;
-    (url, api_server::run(listener, state(clickhouse)))
-}
-
-pub(crate) async fn api_server_with_read_budget(
-    read_budget: TokenBucket,
-    state: impl FnOnce(ClickHouse) -> ApiState,
-) -> (String, HttpServer) {
-    let (listener, url, clickhouse) = api_server_parts().await;
-    let api = api_server::run_with_read_budget(listener, state(clickhouse), read_budget);
-    (url, api)
-}
-
-async fn api_server_parts() -> (TcpListener, String, ClickHouse) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
-    (listener, url, clickhouse("http://127.0.0.1:1"))
+    let api = api_server::run(listener, state(clickhouse("http://127.0.0.1:1")));
+    (url, api)
 }
 
 pub(crate) fn clickhouse(url: &str) -> ClickHouse {

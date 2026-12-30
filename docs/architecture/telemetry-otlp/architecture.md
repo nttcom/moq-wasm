@@ -49,6 +49,7 @@ OTLP exporters start **only** when `OTEL_EXPORTER_OTLP_ENDPOINT` is set and `OTE
 | --- | --- | --- |
 | `current_trace_headers` | `http::HeaderMap` | Returns W3C `traceparent` **and** `x-original-traceparent` for outgoing HTTP calls (including `auth_token::VtsClient`). |
 | `continue_trace_from` | `http::HeaderMap` | Attaches a server span to `x-original-traceparent`, falling back to `traceparent`. |
+| `record_response_status` | `http::Response` | Runs a handler in the request span and records `http.response.status_code`. |
 | `current_traceparent` / `continue_trace_from_traceparent` | `String` | Non-HTTP propagation (e.g., relay ↔ `moqt` `TRACE_CONTEXT`). |
 
 - **Why `x-original-traceparent`**: Cloud Run's front end rewrites `traceparent` to a Cloud-Trace-only parent span, breaking parent links in HyperDX. `x-original-traceparent` passes through untouched.

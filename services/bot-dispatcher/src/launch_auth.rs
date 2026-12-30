@@ -1,13 +1,6 @@
-use std::time::Duration;
-
-use auth_token::{Access, ClaimPolicy, Rejection, SignedToken, VtsClient};
+use auth_token::{Access, ClaimPolicy, Rejection, SignedToken, VtsClient, app_of};
 use http_server::bearer_token;
 use hyper::{HeaderMap, StatusCode};
-
-const LAUNCH_TOKEN_POLICY: ClaimPolicy = ClaimPolicy {
-    max_token_ttl: Duration::from_secs(5 * 60),
-    clock_leeway: Duration::from_secs(60),
-};
 
 pub(crate) enum Launcher {
     /// `--insecure-skip-auth`.
@@ -49,18 +42,14 @@ impl LaunchAuth {
         namespace_prefix: &str,
     ) -> Result<String, Rejection> {
         let Self::Vts(vts) = self else {
-            return Ok(namespace_prefix
-                .split('/')
-                .next()
-                .unwrap_or_default()
-                .to_string());
+            return Ok(app_of(namespace_prefix).to_string());
         };
         let verified = vts
             .authorize(
                 bearer_token(headers),
                 Access::Bots,
                 namespace_prefix,
-                LAUNCH_TOKEN_POLICY,
+                ClaimPolicy::SHORT_LIVED,
             )
             .await?;
         Ok(verified.app_id)
@@ -71,7 +60,7 @@ impl LaunchAuth {
             return Ok(Launcher::Anyone);
         };
         let token = vts
-            .authenticate(bearer_token(headers), LAUNCH_TOKEN_POLICY)
+            .authenticate(bearer_token(headers), ClaimPolicy::SHORT_LIVED)
             .await?;
         Ok(Launcher::Token(Box::new(token)))
     }

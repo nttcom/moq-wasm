@@ -1,5 +1,5 @@
 use anyhow::Result;
-use auth_token::{key_digest, key_matches, limited_app, random_hex};
+use auth_token::{key_digest, key_matches, random_hex};
 use futures_util::{StreamExt, TryStreamExt, stream};
 use google_cloud::IdTokenVerifier;
 use serde::{Deserialize, Serialize};
@@ -190,10 +190,8 @@ impl Bots {
             .active_records(&record.bot_type, None, now_ms)
             .await
             .map_err(StartError::Internal)?;
-        let of_app = running
-            .iter()
-            .filter(|other| limited_app(&other.app_id) == limited_app(&record.app_id));
-        if running.len() >= kind.max_running || of_app.count() >= kind.max_running_per_app {
+        let running_apps = running.iter().map(|other| other.app_id.as_str());
+        if kind.limit.is_full(&record.app_id, running_apps) {
             return Err(StartError::Full);
         }
         // Before the room is taken: a start that finds this bot as the holder

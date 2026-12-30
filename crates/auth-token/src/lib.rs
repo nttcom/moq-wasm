@@ -36,14 +36,53 @@ pub const TEMPORARY_APP_ID_PREFIX: &str = "temp-";
 /// The `appId` shared by anonymous clients and their telemetry.
 pub const ANONYMOUS_APP_ID: &str = "anon";
 
-/// The app whose share of a per-app limit `app_id` uses up: temporary apps
-/// have one share together, because one person can create many of them.
-pub fn limited_app(app_id: &str) -> &str {
+/// The app whose share of an [`AppLimit`] `app_id` uses up.
+fn limited_app(app_id: &str) -> &str {
     if app_id.starts_with(TEMPORARY_APP_ID_PREFIX) {
         TEMPORARY_APP_ID_PREFIX
     } else {
         app_id
     }
+}
+
+/// How many of something may run at once, in total and for one app, so that
+/// no app takes every place. Temporary apps share one app's part, because one
+/// person can create many of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AppLimit {
+    max: usize,
+    per_app: usize,
+}
+
+impl AppLimit {
+    /// An app's share is half of `max`, rounded up, when `per_app` is `None`.
+    /// Returns `None` when `per_app` is not between 1 and `max`.
+    pub fn new(max: usize, per_app: Option<usize>) -> Option<Self> {
+        if per_app.is_some_and(|per_app| !(1..=max).contains(&per_app)) {
+            return None;
+        }
+        Some(Self {
+            max,
+            per_app: per_app.unwrap_or(max.div_ceil(2)),
+        })
+    }
+
+    /// Whether `app_id` may not start another one while those of the apps in
+    /// `running` run.
+    pub fn is_full<'a>(
+        &self,
+        app_id: &str,
+        running: impl ExactSizeIterator<Item = &'a str>,
+    ) -> bool {
+        let app = limited_app(app_id);
+        running.len() >= self.max
+            || running.filter(|other| limited_app(other) == app).count() >= self.per_app
+    }
+}
+
+/// The app a namespace path belongs to: its first element.
+pub fn app_of(namespace_prefix: &str) -> &str {
+    namespace_prefix.split('/').next().unwrap_or_default()
 }
 
 /// The current time in Unix seconds, the unit of `iat` and `exp`; 0 when the
@@ -52,6 +91,13 @@ pub fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs())
+}
+
+/// [`unix_now`] in milliseconds.
+pub fn unix_now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis() as u64)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -113,6 +159,28 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_secs()
+    }
+
+    #[test]
+    fn an_app_limit_refuses_a_full_total_or_a_full_share() {
+        // Arrange
+        let limit = AppLimit::new(3, None).unwrap();
+        let full = |app: &str, running: &[&str]| limit.is_full(app, running.iter().copied());
+
+        // Act
+        let results = [
+            full("a", &["a"]),
+            full("a", &["a", "a"]),
+            full("b", &["a", "a"]),
+            full("c", &["a", "a", "b"]),
+            full("temp-3", &["temp-1", "temp-2"]),
+        ];
+
+        // Assert: the share is 2, and temporary apps have one together
+        assert_eq!(results, [false, true, false, true, true]);
+        assert!(AppLimit::new(3, Some(0)).is_none());
+        assert!(AppLimit::new(3, Some(4)).is_none());
+        assert!(AppLimit::new(3, Some(3)).is_some());
     }
 
     #[test]

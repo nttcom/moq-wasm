@@ -166,11 +166,6 @@ mod tests {
 
     use super::*;
 
-    const POLICY: ClaimPolicy = ClaimPolicy {
-        max_token_ttl: Duration::from_secs(5 * 60),
-        clock_leeway: Duration::from_secs(60),
-    };
-
     #[tokio::test]
     async fn authenticate_checks_the_lifetime_but_not_the_scope() {
         // Arrange
@@ -183,7 +178,11 @@ mod tests {
         let long_lived = StubServer::run(StatusCode::OK, token(now + 3600)).await;
         let authenticate = |server: &StubServer| {
             let client = VtsClient::new(format!("{}/verify", server.url()));
-            async move { client.authenticate(Some("jwt"), POLICY).await }
+            async move {
+                client
+                    .authenticate(Some("jwt"), ClaimPolicy::SHORT_LIVED)
+                    .await
+            }
         };
 
         // Act
@@ -228,7 +227,7 @@ mod tests {
 
         // Act
         let error = client
-            .authorize(None, Access::Bots, "APP/room", POLICY)
+            .authorize(None, Access::Bots, "APP/room", ClaimPolicy::SHORT_LIVED)
             .await
             .unwrap_err();
 
@@ -254,7 +253,12 @@ mod tests {
             let client = VtsClient::new(format!("{}/verify", server.url()));
             async move {
                 client
-                    .authorize(Some("jwt"), Access::Calls, "APP/room/phone", POLICY)
+                    .authorize(
+                        Some("jwt"),
+                        Access::Calls,
+                        "APP/room/phone",
+                        ClaimPolicy::SHORT_LIVED,
+                    )
                     .await
             }
         };
@@ -284,7 +288,12 @@ mod tests {
             let client = VtsClient::new(format!("{}/verify", server.url()));
             async move {
                 let error = client
-                    .authorize(Some("jwt"), Access::Calls, "APP/room", POLICY)
+                    .authorize(
+                        Some("jwt"),
+                        Access::Calls,
+                        "APP/room",
+                        ClaimPolicy::SHORT_LIVED,
+                    )
                     .await
                     .unwrap_err();
                 let cause = error.source().map(ToString::to_string);

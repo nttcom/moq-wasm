@@ -21,7 +21,6 @@ use tokio::{
     net::TcpListener,
     sync::{Semaphore, SemaphorePermit},
 };
-use tracing::Instrument;
 
 use crate::{
     app_scope::AppScope,
@@ -47,7 +46,7 @@ const MAX_SPAN_MS: u64 = RETENTION_DAYS as u64 * 86_400_000;
 const READ_BURST: f64 = 100.0;
 const READS_PER_SECOND: f64 = 10.0;
 /// Statistics requests answered at once for viewers anyone can become.
-pub const MAX_OPEN_APP_REQUESTS: usize = 16;
+const MAX_OPEN_APP_REQUESTS: usize = 16;
 /// How long such a request waits for its turn before it is refused.
 const OPEN_APP_WAIT: Duration = Duration::from_secs(5);
 
@@ -55,32 +54,32 @@ pub struct ApiState {
     pub clickhouse: ClickHouse,
     pub verifier: Option<Arc<AppVerifier>>,
     pub client_telemetry: Option<ClientTelemetry>,
-    pub open_app_permits: Semaphore,
+    pub limits: ApiLimits,
+}
+
+/// What the statistics reads of all clients together may take.
+pub struct ApiLimits {
+    pub(crate) read_budget: Mutex<TokenBucket>,
+    pub(crate) open_app_permits: Semaphore,
+}
+
+impl Default for ApiLimits {
+    fn default() -> Self {
+        Self {
+            read_budget: Mutex::new(TokenBucket::new(READ_BURST, READS_PER_SECOND)),
+            open_app_permits: Semaphore::new(MAX_OPEN_APP_REQUESTS),
+        }
+    }
 }
 
 pub fn run(listener: TcpListener, state: ApiState) -> HttpServer {
-    let read_budget = TokenBucket::new(READ_BURST, READS_PER_SECOND);
-    run_with_read_budget(listener, state, read_budget)
-}
-
-pub(crate) fn run_with_read_budget(
-    listener: TcpListener,
-    state: ApiState,
-    read_budget: TokenBucket,
-) -> HttpServer {
     let state = Arc::new(state);
-    let read_budget = Arc::new(Mutex::new(read_budget));
     HttpServer::run(listener, move |request, peer| {
-        handle(request, peer.ip(), state.clone(), read_budget.clone())
+        handle(request, peer.ip(), state.clone())
     })
 }
 
-async fn handle(
-    request: Request<Incoming>,
-    peer: IpAddr,
-    state: Arc<ApiState>,
-    read_budget: Arc<Mutex<TokenBucket>>,
-) -> JsonResponse {
+async fn handle(request: Request<Incoming>, peer: IpAddr, state: Arc<ApiState>) -> JsonResponse {
     let span = tracing::info_span!(
         "observability.request",
         "http.request.method" = %request.method(),
@@ -88,19 +87,11 @@ async fn handle(
         "http.response.status_code" = tracing::field::Empty,
     );
     telemetry_otlp::continue_trace_from(&span, request.headers());
-    let response = route(request, peer, &state, &read_budget)
-        .instrument(span.clone())
-        .await;
-    span.record("http.response.status_code", response.status().as_u16());
+    let response = telemetry_otlp::record_response_status(span, route(request, peer, &state)).await;
     allow_any_origin(response, "GET, POST", "authorization")
 }
 
-async fn route(
-    request: Request<Incoming>,
-    peer: IpAddr,
-    state: &ApiState,
-    read_budget: &Mutex<TokenBucket>,
-) -> JsonResponse {
+async fn route(request: Request<Incoming>, peer: IpAddr, state: &ApiState) -> JsonResponse {
     let scope = match (request.method(), request.uri().path()) {
         (&Method::POST, "/api/client-telemetry") => {
             return client_telemetry(request, peer, state).await;
@@ -128,7 +119,9 @@ async fn route(
     };
     // Taken only after authorization, so refused tokens cannot use up everyone's reads.
     // A refusal is not logged, so that a flood does not grow the logs.
-    if !read_budget
+    if !state
+        .limits
+        .read_budget
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .try_take()
@@ -138,7 +131,7 @@ async fn route(
     // Taken after a read of the budget, which bounds how many requests wait here.
     let _permit = match &scope {
         AppScope::App(app_id) if is_open_app(app_id) => {
-            match open_app_permit(&state.open_app_permits).await {
+            match open_app_permit(&state.limits.open_app_permits).await {
                 Some(permit) => Some(permit),
                 None => return error_response(StatusCode::SERVICE_UNAVAILABLE, "stats_busy"),
             }
@@ -373,21 +366,20 @@ async fn app_usage(
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::HashMap, sync::Arc};
+    use std::{
+        collections::HashMap,
+        sync::{Arc, Mutex},
+    };
 
     use http_server::testing::StubServer;
     use hyper::StatusCode;
     use tokio::{sync::Semaphore, task::JoinSet};
 
-    use super::{
-        ApiState, MAX_OPEN_APP_REQUESTS, open_app_permit, past_snapshot_times, series_query,
-    };
+    use super::{ApiLimits, ApiState, open_app_permit, past_snapshot_times, series_query};
     use crate::{
         app_verifier::AppVerifier,
         series::{SeriesQuery, SeriesTarget},
-        test_support::{
-            api_server, api_server_with_read_budget, clickhouse, vts_answer, vts_relay_answer,
-        },
+        test_support::{api_server, clickhouse, vts_answer, vts_relay_answer},
         token_bucket::TokenBucket,
     };
 
@@ -408,7 +400,7 @@ mod tests {
             clickhouse,
             verifier: Some(verifier),
             client_telemetry: None,
-            open_app_permits: Semaphore::new(MAX_OPEN_APP_REQUESTS),
+            limits: ApiLimits::default(),
         })
         .await;
 
@@ -434,7 +426,7 @@ mod tests {
             clickhouse,
             verifier: None,
             client_telemetry: None,
-            open_app_permits: Semaphore::new(MAX_OPEN_APP_REQUESTS),
+            limits: ApiLimits::default(),
         })
         .await;
 
@@ -454,7 +446,7 @@ mod tests {
             clickhouse,
             verifier: Some(verifier),
             client_telemetry: None,
-            open_app_permits: Semaphore::new(MAX_OPEN_APP_REQUESTS),
+            limits: ApiLimits::default(),
         })
         .await;
 
@@ -474,7 +466,7 @@ mod tests {
             clickhouse,
             verifier: Some(verifier),
             client_telemetry: None,
-            open_app_permits: Semaphore::new(MAX_OPEN_APP_REQUESTS),
+            limits: ApiLimits::default(),
         })
         .await;
 
@@ -488,14 +480,16 @@ mod tests {
     #[tokio::test]
     async fn all_stats_reads_share_one_budget_and_past_it_are_rate_limited() {
         // Arrange: a budget of 2 reads that never refills
-        let (url, _api) =
-            api_server_with_read_budget(TokenBucket::new(2.0, 0.0), |clickhouse| ApiState {
-                clickhouse,
-                verifier: None,
-                client_telemetry: None,
-                open_app_permits: Semaphore::new(MAX_OPEN_APP_REQUESTS),
-            })
-            .await;
+        let (url, _api) = api_server(|clickhouse| ApiState {
+            clickhouse,
+            verifier: None,
+            client_telemetry: None,
+            limits: ApiLimits {
+                read_budget: Mutex::new(TokenBucket::new(2.0, 0.0)),
+                ..Default::default()
+            },
+        })
+        .await;
 
         // Act / Assert: an admitted read fails on the unreachable ClickHouse
         for path in ["/api/snapshots", "/api/usage?from=0&to=1"] {
@@ -514,14 +508,16 @@ mod tests {
     #[tokio::test]
     async fn unauthorized_reads_leave_the_read_budget_untouched() {
         // Arrange: a budget of 1 read that never refills
-        let (url, _api) =
-            api_server_with_read_budget(TokenBucket::new(1.0, 0.0), |clickhouse| ApiState {
-                clickhouse,
-                verifier: None,
-                client_telemetry: None,
-                open_app_permits: Semaphore::new(MAX_OPEN_APP_REQUESTS),
-            })
-            .await;
+        let (url, _api) = api_server(|clickhouse| ApiState {
+            clickhouse,
+            verifier: None,
+            client_telemetry: None,
+            limits: ApiLimits {
+                read_budget: Mutex::new(TokenBucket::new(1.0, 0.0)),
+                ..Default::default()
+            },
+        })
+        .await;
 
         // Act / Assert
         for _ in 0..2 {
@@ -552,7 +548,10 @@ mod tests {
             clickhouse: clickhouse(store.url()),
             verifier: Some(verifier),
             client_telemetry: None,
-            open_app_permits: no_permits,
+            limits: ApiLimits {
+                open_app_permits: no_permits,
+                ..Default::default()
+            },
         })
         .await;
         let url = format!("{url}/api/usage?from=0&to=1");
@@ -578,7 +577,10 @@ mod tests {
             clickhouse: clickhouse(store.url()),
             verifier: None,
             client_telemetry: None,
-            open_app_permits: Semaphore::new(1),
+            limits: ApiLimits {
+                open_app_permits: Semaphore::new(1),
+                ..Default::default()
+            },
         })
         .await;
         let url = format!("{url}/api/usage?from=0&to=1");
@@ -624,7 +626,10 @@ mod tests {
                 clickhouse: clickhouse(store.url()),
                 verifier: Some(verifier),
                 client_telemetry: None,
-                open_app_permits: Semaphore::new(0),
+                limits: ApiLimits {
+                    open_app_permits: Semaphore::new(0),
+                    ..Default::default()
+                },
             })
             .await;
             assert_eq!(
@@ -646,7 +651,7 @@ mod tests {
             clickhouse: clickhouse(store.url()),
             verifier: None,
             client_telemetry: None,
-            open_app_permits: Semaphore::new(MAX_OPEN_APP_REQUESTS),
+            limits: ApiLimits::default(),
         })
         .await;
 
@@ -674,7 +679,7 @@ mod tests {
             clickhouse,
             verifier: None,
             client_telemetry: None,
-            open_app_permits: Semaphore::new(MAX_OPEN_APP_REQUESTS),
+            limits: ApiLimits::default(),
         })
         .await;
 

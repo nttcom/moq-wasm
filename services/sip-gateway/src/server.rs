@@ -6,7 +6,6 @@ use http_server::{
 use hyper::{HeaderMap, Method, Request, StatusCode, body::Incoming};
 use serde_json::json;
 use tokio::net::TcpListener;
-use tracing::Instrument;
 
 use crate::{
     call_auth::CallAuth,
@@ -34,17 +33,14 @@ async fn handle(request: Request<Incoming>, state: Arc<ServerState>) -> JsonResp
         "http.response.status_code" = tracing::field::Empty,
     );
     telemetry_otlp::continue_trace_from(&span, &head.headers);
-    let response = async {
+    telemetry_otlp::record_response_status(span, async {
         match (&head.method, head.uri.path()) {
             (&Method::GET, "/healthz") => healthz_response(),
             (&Method::POST, "/calls") => place(&state, &head.headers, body).await,
             _ => error_response(StatusCode::NOT_FOUND, "not_found"),
         }
-    }
-    .instrument(span.clone())
-    .await;
-    span.record("http.response.status_code", response.status().as_u16());
-    response
+    })
+    .await
 }
 
 async fn place(state: &ServerState, headers: &HeaderMap, body: Incoming) -> JsonResponse {

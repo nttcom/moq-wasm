@@ -24,7 +24,7 @@ mod trace_context;
 pub use event_logger::EventLogger;
 pub use trace_context::{
     continue_trace_from, continue_trace_from_traceparent, current_trace_headers,
-    current_traceparent,
+    current_traceparent, record_response_status,
 };
 
 #[derive(Clone, Copy)]

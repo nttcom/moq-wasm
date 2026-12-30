@@ -13,7 +13,6 @@ use hyper::{Method, Request, StatusCode, body::Incoming, http::request::Parts};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokio::net::TcpListener;
-use tracing::Instrument;
 
 use crate::{
     bot_proxy::{BotPath, BotProxy},
@@ -65,7 +64,7 @@ async fn handle(
         app_id = tracing::field::Empty,
     );
     telemetry_otlp::continue_trace_from(&span, &head.headers);
-    let response = async {
+    let response = telemetry_otlp::record_response_status(span, async {
         match (&head.method, head.uri.path()) {
             (&Method::OPTIONS, _) => empty_response(StatusCode::NO_CONTENT),
             (&Method::GET, "/healthz") => healthz_response(),
@@ -79,10 +78,8 @@ async fn handle(
             }
             _ => error_response(StatusCode::NOT_FOUND, "not_found"),
         }
-    }
-    .instrument(span.clone())
+    })
     .await;
-    span.record("http.response.status_code", response.status().as_u16());
     allow_any_origin(response, "GET, POST, DELETE", "content-type, authorization")
 }
 

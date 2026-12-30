@@ -2,13 +2,9 @@ mod otlp_export;
 mod rate_limiter;
 mod report;
 
-use std::{
-    net::IpAddr,
-    sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::{net::IpAddr, sync::Arc};
 
-use auth_token::{ANONYMOUS_APP_ID, VtsVerifyError};
+use auth_token::{ANONYMOUS_APP_ID, VtsVerifyError, unix_now_ms};
 use http_body_util::{BodyExt, LengthLimitError, Limited};
 use hyper::{HeaderMap, StatusCode, body::Incoming};
 
@@ -156,28 +152,17 @@ impl ClientTelemetry {
     }
 }
 
-fn unix_now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("the system clock is after the Unix epoch")
-        .as_millis() as u64
-}
-
 #[cfg(test)]
 mod tests {
-    use std::{
-        sync::Arc,
-        time::{SystemTime, UNIX_EPOCH},
-    };
+    use std::sync::Arc;
 
     use http_server::{HttpServer, testing::StubServer};
     use hyper::StatusCode;
     use serde_json::{Value, json};
-    use tokio::sync::Semaphore;
 
-    use super::{ClientTelemetry, MAX_BODY_BYTES};
+    use super::{ClientTelemetry, MAX_BODY_BYTES, unix_now_ms};
     use crate::{
-        api_server::{ApiState, MAX_OPEN_APP_REQUESTS},
+        api_server::{ApiLimits, ApiState},
         app_verifier::AppVerifier,
         config::OtlpEndpoints,
         test_support::{api_server, vts_answer},
@@ -229,7 +214,7 @@ mod tests {
             clickhouse,
             verifier,
             client_telemetry,
-            open_app_permits: Semaphore::new(MAX_OPEN_APP_REQUESTS),
+            limits: ApiLimits::default(),
         })
         .await;
         Observability {
@@ -340,10 +325,7 @@ mod tests {
         const IN_2100_MS: u64 = 4_102_444_800_000;
         let collector = collector().await;
         let observability = observability(&collector, None).await;
-        let now_ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_millis() as u64;
+        let now_ms = unix_now_ms();
         let logs: Vec<Value> = (2..=101)
             .map(|days| json!({ "timeMs": now_ms - days * DAY_MS, "level": "warn", "target": "moqt", "message": "m" }))
             .collect();

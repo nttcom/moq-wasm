@@ -1,7 +1,7 @@
 use std::{net::SocketAddr, sync::Arc};
 
-use anyhow::{Context, Result, ensure};
-use auth_token::VtsClient;
+use anyhow::{Context, Result};
+use auth_token::{AppLimit, VtsClient};
 use google_cloud::{MetadataToken, ObjectTokens};
 use http_server::HttpServer;
 use job_launcher::JobLauncher;
@@ -18,8 +18,8 @@ use crate::{
 };
 
 pub(crate) async fn serve(args: ServeArgs) -> Result<()> {
-    check_replay_limits(&args)?;
     let store = RecordingStore::open(&args.store)?;
+    let recordings = recordings(&args, store.clone())?;
     let search = args.search.to_index()?.map(Arc::new);
     let listen = args.listen;
     let retention = search
@@ -35,24 +35,13 @@ pub(crate) async fn serve(args: ServeArgs) -> Result<()> {
         bot = Some((bind(address).await?, follow_ups, tokens));
         tracing::info!(listen_address = %address, "recording bot API listening");
     }
-    let api = RecorderApi::run(args, store, search, listener, bot);
+    let api = RecorderApi::run(args, recordings, store, search, listener, bot);
     tracing::info!(listen_address = %listen, "recording API listening");
     http_server::shutdown_signal().await?;
     tracing::info!("shutting down");
     // Held to the end, so that no later finish starts jobs a shutdown could cut.
     let _drained = api.stop().await;
     drop(retention);
-    Ok(())
-}
-
-/// Zero would refuse every replay, and more than `--max-replays` never applies.
-fn check_replay_limits(args: &ServeArgs) -> Result<()> {
-    if let Some(per_app) = args.max_replays_per_app {
-        ensure!(
-            (1..=args.max_replays).contains(&per_app),
-            "--max-replays-per-app is not between 1 and --max-replays"
-        );
-    }
     Ok(())
 }
 
@@ -74,17 +63,17 @@ fn vts_client(args: &ServeArgs) -> Option<VtsClient> {
     })
 }
 
-pub(crate) fn recordings(args: &ServeArgs, store: RecordingStore) -> Recordings {
+/// Fails when `--max-replays-per-app` is out of range.
+pub(crate) fn recordings(args: &ServeArgs, store: RecordingStore) -> Result<Recordings> {
     let replay_config = ReplayConfig {
         relay: args.relay.clone(),
         verify_certificate: !args.insecure_skip_tls_verify,
-        max_replays: args.max_replays,
-        max_replays_per_app: args
-            .max_replays_per_app
-            .unwrap_or(args.max_replays.div_ceil(2)),
+        // Zero would refuse every replay, and more than `--max-replays` never applies.
+        replay_limit: AppLimit::new(args.max_replays, args.max_replays_per_app)
+            .context("--max-replays-per-app is not between 1 and --max-replays")?,
         temporary_apps_url: args.temporary_apps_url.clone(),
     };
-    Recordings::new(store, vts_client(args), replay_config)
+    Ok(Recordings::new(store, vts_client(args), replay_config))
 }
 
 /// Fails when the composite job of `--launcher` cannot be prepared.
@@ -178,6 +167,7 @@ pub(crate) struct RecorderApi {
 impl RecorderApi {
     pub(crate) fn run(
         args: ServeArgs,
+        recordings: Recordings,
         store: RecordingStore,
         search: Option<Arc<SearchIndex>>,
         listener: TcpListener,
@@ -185,13 +175,12 @@ impl RecorderApi {
     ) -> Self {
         let bot = bot.map(|(listener, follow_ups, tokens)| {
             let vts = vts_client(&args);
-            let bots = BotRecordings::new(store.clone(), vts, follow_ups, search.clone(), tokens);
+            let bots = BotRecordings::new(store, vts, follow_ups, search.clone(), tokens);
             let bots = Arc::new(bots);
             (api_server::run_bot(listener, Arc::clone(&bots)), bots)
         });
-        let recordings = Arc::new(recordings(&args, store));
         Self {
-            public: api_server::run(listener, recordings, args.allowed_origins, search),
+            public: api_server::run(listener, Arc::new(recordings), args.allowed_origins, search),
             bot,
         }
     }
@@ -225,7 +214,8 @@ mod tests {
         });
 
         // Act
-        let accepted = args.map(|args| check_replay_limits(&args).is_ok());
+        let store = RecordingStore::open(&args[0].store).unwrap();
+        let accepted = args.map(|args| recordings(&args, store.clone()).is_ok());
 
         // Assert
         assert_eq!(accepted, [true, false, true, true, false]);
