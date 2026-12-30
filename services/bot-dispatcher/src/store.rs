@@ -94,11 +94,29 @@ impl BotStore {
     }
 
     pub(crate) async fn read(&self, id: &str) -> Result<Option<BotRecord>> {
+        Ok(self.read_versioned(id).await?.map(|(record, _)| record))
+    }
+
+    pub(crate) async fn read_versioned(
+        &self,
+        id: &str,
+    ) -> Result<Option<(BotRecord, UpdateVersion)>> {
         let key = self.bot_key(id, "json");
-        self.get(&key)
+        self.get_versioned(&key)
             .await?
-            .map(|bytes| serde_json::from_slice(&bytes).with_context(|| format!("{key}")))
+            .map(|(bytes, version)| {
+                let record = serde_json::from_slice(&bytes).with_context(|| format!("{key}"))?;
+                Ok((record, version))
+            })
             .transpose()
+    }
+
+    /// Returns `false`, writing nothing, if the record changed since `version`
+    /// was read.
+    pub(crate) async fn replace(&self, record: &BotRecord, version: UpdateVersion) -> Result<bool> {
+        let key = self.bot_key(&record.id, "json");
+        let payload = PutPayload::from(serde_json::to_vec(record)?);
+        self.put_if(&key, payload, PutMode::Update(version)).await
     }
 
     /// Reads a record for room and active-index decisions, treating one that
@@ -173,23 +191,15 @@ impl BotStore {
         namespace_prefix: &str,
     ) -> Result<Option<RoomHolder>> {
         let key = self.room_key(bot_type, namespace_prefix);
-        match self.store.get(&key).await {
-            Ok(object) => {
-                let version = UpdateVersion {
-                    e_tag: object.meta.e_tag.clone(),
-                    version: object.meta.version.clone(),
-                };
-                let id = String::from_utf8(object.bytes().await?.to_vec())
-                    .with_context(|| format!("{key}"))?;
-                Ok(Some(RoomHolder { id, version }))
-            }
-            Err(object_store::Error::NotFound { .. }) => Ok(None),
-            Err(error) => Err(error).with_context(|| format!("cannot read {key}")),
-        }
+        self.get_versioned(&key)
+            .await?
+            .map(|(bytes, version)| {
+                let id = String::from_utf8(bytes.to_vec()).with_context(|| format!("{key}"))?;
+                Ok(RoomHolder { id, version })
+            })
+            .transpose()
     }
 
-    /// A store without conditional updates (a `file://` directory) replaces the
-    /// holder unconditionally.
     pub(crate) async fn take_room(
         &self,
         bot_type: &str,
@@ -202,10 +212,16 @@ impl BotStore {
             None => PutMode::Create,
             Some(holder) => PutMode::Update(holder.version),
         };
-        let payload = PutPayload::from(id.to_string());
+        self.put_if(&key, PutPayload::from(id.to_string()), mode)
+            .await
+    }
+
+    /// Returns whether the object was written under `mode`. A store without
+    /// conditional updates (a `file://` directory) replaces it unconditionally.
+    async fn put_if(&self, key: &Path, payload: PutPayload, mode: PutMode) -> Result<bool> {
         let result = self
             .store
-            .put_opts(&key, payload.clone(), PutOptions::from(mode))
+            .put_opts(key, payload.clone(), PutOptions::from(mode))
             .await;
         match result {
             Ok(_) => Ok(true),
@@ -213,7 +229,7 @@ impl BotStore {
             | Err(object_store::Error::Precondition { .. }) => Ok(false),
             Err(object_store::Error::NotImplemented { .. }) => {
                 self.store
-                    .put(&key, payload)
+                    .put(key, payload)
                     .await
                     .with_context(|| format!("cannot write {key}"))?;
                 Ok(true)
@@ -316,8 +332,18 @@ impl BotStore {
     }
 
     async fn get(&self, key: &Path) -> Result<Option<bytes::Bytes>> {
+        Ok(self.get_versioned(key).await?.map(|(bytes, _)| bytes))
+    }
+
+    async fn get_versioned(&self, key: &Path) -> Result<Option<(bytes::Bytes, UpdateVersion)>> {
         match self.store.get(key).await {
-            Ok(object) => Ok(Some(object.bytes().await?)),
+            Ok(object) => {
+                let version = UpdateVersion {
+                    e_tag: object.meta.e_tag.clone(),
+                    version: object.meta.version.clone(),
+                };
+                Ok(Some((object.bytes().await?, version)))
+            }
             Err(object_store::Error::NotFound { .. }) => Ok(None),
             Err(error) => Err(error).with_context(|| format!("cannot read {key}")),
         }
