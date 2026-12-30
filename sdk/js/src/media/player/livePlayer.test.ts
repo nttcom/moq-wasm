@@ -1577,7 +1577,7 @@ function vodCatalog(withTimeline = true): string {
 }
 
 class VodSession extends FakeTextTrackSession {
-  readonly timelineFetches: { start: MoqLocation; end: MoqLocation; keys: unknown }[] = []
+  readonly timelineFetches: { namespace: string[]; start: MoqLocation; end: MoqLocation; keys: unknown }[] = []
   fetchObjects: ReceivedObject[] = []
   fetchRejection: Error | undefined
   fetchStreamError: Error | undefined
@@ -1596,7 +1596,7 @@ class VodSession extends FakeTextTrackSession {
   }
 
   async fetch(
-    _namespace: string[],
+    namespace: string[],
     track: string,
     start: MoqLocation,
     end: MoqLocation,
@@ -1607,7 +1607,7 @@ class VodSession extends FakeTextTrackSession {
         async *[Symbol.asyncIterator]() {}
       } as unknown as MoqFetch
     }
-    this.timelineFetches.push({ start, end, keys: options.keys })
+    this.timelineFetches.push({ namespace, start, end, keys: options.keys })
     if (this.holdFetch) {
       await new Promise<void>((resolve) => {
         this.releaseFetch = resolve
@@ -1642,6 +1642,24 @@ function startedVodPlayerIn(environment: FakeMediaEnvironment, session: VodSessi
 }
 
 const TIMELINE_DOCUMENT = timelineObject(100, 101)
+
+test('a media timeline is subscribed and fetched in the namespace its catalog entry names', async () => {
+  // Arrange
+  const session = new VodSession()
+  session.fetchObjects = [textObject(1n, TIMELINE_DOCUMENT)]
+  const player = new LivePlayer({ container: new FakePictureContainer() as unknown as HTMLElement })
+  await player.start(session.session, ['room'])
+  const tracks = [...vodTracks(4_000), { ...timeline('timeline', ['video', 'audio']), namespace: 'source/camera' }]
+
+  // Act
+  session.open(CATALOG_TRACK_NAME)[0].deliver(1n, JSON.stringify({ version: 'draft-02', tracks }))
+  await settle()
+
+  // Assert
+  expect(session.open('timeline')[0].namespace).toEqual(['source', 'camera'])
+  expect(session.timelineFetches.map(({ namespace }) => namespace)).toEqual([['source', 'camera']])
+  await player.dispose()
+})
 
 test('a CMAF player loading in a PlaybackGroup does not hold the group at its anchor', async () => {
   // Arrange: a CMAF recording whose media FETCH stays unanswered

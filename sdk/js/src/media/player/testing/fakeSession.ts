@@ -27,6 +27,8 @@ export class FakeSession {
   readonly calls: SubscribeCall[] = []
   readonly updates: string[] = []
   readonly fetches: string[] = []
+  /// FETCH and TRACK_STATUS with the full track name each asked for.
+  readonly requests: string[] = []
   private readonly endings = new Map<string, (done: PublishDone) => void>()
   failedClose: Error | undefined
   drained: Promise<void> = Promise.resolve()
@@ -80,7 +82,13 @@ export class FakeSession {
     return this.subscription(track)
   }
 
-  async fetch(_namespace: string[], track: string, start: MoqLocation, end: MoqLocation): Promise<MoqFetch> {
+  async trackStatus(namespace: string[], track: string): Promise<MoqLocation | undefined> {
+    this.requests.push(`TRACK_STATUS ${namespace.join('/')}/${track}`)
+    return undefined
+  }
+
+  async fetch(namespace: string[], track: string, start: MoqLocation, end: MoqLocation): Promise<MoqFetch> {
+    this.requests.push(`FETCH ${namespace.join('/')}/${track}`)
     const call = `${track} ${start.groupId}-${end.groupId}`
     this.fetches.push(call)
     const objects = (this.fetchable[track] ?? []).filter(

@@ -106,22 +106,14 @@ function reviewOf(
   session: FakeSession,
   timeline: SeekTimeline,
   host: ReviewHost,
-  groups: ReviewGroupStore<ReviewWindowResult>
+  groups: ReviewGroupStore<ReviewWindowResult>,
+  subscriptions = new TrackSubscriptions(session.context(), () => {})
 ): ReviewSession {
   const target = timeline.groups.resolveSeekTarget(groupStartMicros(FIRST_GROUP, groupId))
   if (!target) {
     throw new Error('the timeline lists no group')
   }
-  return new ReviewSession(
-    session.context(),
-    timeline,
-    new TrackSubscriptions(session.context(), () => {}),
-    host,
-    target,
-    target.captureMicros,
-    groups,
-    -1n
-  )
+  return new ReviewSession(session.context(), timeline, subscriptions, host, target, target.captureMicros, groups, -1n)
 }
 
 function videoFetches(session: FakeSession): string[] {
@@ -219,6 +211,56 @@ test('a review of a group an earlier review fetched beside it plays without fetc
   await expect
     .poll(() => videoFetches(session))
     .toEqual(['video 105-105', 'video 104-104', 'video 103-103', 'video 102-102'])
+})
+
+test('a rewind asks for a track in the namespace its catalog entry names, and for the others in the catalog namespace', async () => {
+  // Arrange: a live broadcast, paused, whose video another broadcast publishes
+  const session = new FakeSession(undefined, [], vodObjects())
+  const tracks = vodTracks(undefined).map((track) =>
+    track.name === 'video' ? { ...track, namespace: 'source/camera' } : track
+  )
+  const subscriptions = new TrackSubscriptions(session.context(), () => {})
+  for (const track of tracks) {
+    await subscriptions.subscribe(track.name as 'video' | 'audio', track.name, track, () => {})
+  }
+  subscriptions.pauseForward()
+  const { host } = recordingHost(tracks, true)
+  const review = reviewOf(105, session, vodTimeline(tracks), host, groupStore(), subscriptions)
+
+  // Act
+  review.start()
+
+  // Assert
+  await expect
+    .poll(() => [...new Set(session.requests)].sort())
+    .toEqual([
+      'FETCH room/audio',
+      'FETCH source/camera/video',
+      'TRACK_STATUS room/audio',
+      'TRACK_STATUS source/camera/video'
+    ])
+  review.end()
+})
+
+test('a review of a track with the name of an earlier one in another namespace fetches its own group', async () => {
+  // Arrange: group 105 of the catalog namespace's video is held by the store
+  const session = new FakeSession(undefined, [], vodObjects())
+  const tracks = vodTracks(20_000)
+  const timeline = vodTimeline(tracks)
+  const groups = groupStore()
+  const first = reviewOf(105, session, timeline, recordingHost(tracks, true).host, groups)
+  first.start()
+  await expect.poll(() => videoFetches(session)).toHaveLength(3)
+  first.end()
+  const moved = tracks.map((track) => ({ ...track, namespace: 'source/camera' }))
+
+  // Act
+  const second = reviewOf(105, session, timeline, recordingHost(moved, true).host, groups)
+  second.start()
+
+  // Assert
+  await expect.poll(() => session.requests).toContain('FETCH source/camera/video')
+  second.end()
 })
 
 test('a review through groups whose camera was off plays their sound and reaches the end', async () => {

@@ -15,6 +15,8 @@ import type { CatalogDecryptionError } from './broadcastCatalog'
 export type TextTrackHandler = (text: string, groupId: bigint, objectId: bigint) => void
 
 type TextTrackOptions = {
+  /// Where the track is published, when not in the catalog's namespace.
+  namespace?: string[]
   currentGroup?: boolean
   /// Called when the track has no object yet, or the FETCH of the `currentGroup`
   /// fails or returns no payload; live objects are still delivered, and may
@@ -42,7 +44,7 @@ export class TextTracks {
     onText: TextTrackHandler,
     options: TextTrackOptions = {}
   ): Promise<() => Promise<void>> {
-    const { namespace } = this.context
+    const namespace = options.namespace ?? this.context.namespace
     const session = sessionOf(this.context)
     const subscribe = {
       priority: options.priority ?? TEXT_PRIORITY,
@@ -82,7 +84,7 @@ export class TextTracks {
     const onMissing = options.currentGroup ? options.onCurrentGroupMissing : undefined
     const fetched =
       onMissing &&
-      this.fetchCurrentGroup(name, handle.largest, receive).catch((error: unknown) => {
+      this.fetchCurrentGroup(namespace, name, handle.largest, receive).catch((error: unknown) => {
         if (this.subscribed.includes(subscription)) {
           onMissing(error)
         }
@@ -111,6 +113,7 @@ export class TextTracks {
   }
 
   private async fetchCurrentGroup(
+    namespace: string[],
     name: string,
     largest: MoqLocation | undefined,
     receive: (object: ReceivedObject) => void
@@ -119,7 +122,7 @@ export class TextTracks {
       throw new Error('the track has no object')
     }
     const objects = await sessionOf(this.context).fetch(
-      this.context.namespace,
+      namespace,
       name,
       { groupId: largest.groupId, objectId: 0n },
       { groupId: largest.groupId, objectId: endAfter(largest) },
