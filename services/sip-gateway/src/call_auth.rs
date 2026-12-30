@@ -1,14 +1,9 @@
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 use app_registry::{Apps, RegistryStore, is_e164};
-use auth_token::{Access, ClaimPolicy, Rejection, VtsClient};
+use auth_token::{Access, ClaimPolicy, Rejection, VtsClient, app_of};
 use http_server::bearer_token;
 use hyper::{HeaderMap, StatusCode};
-
-const CALL_TOKEN_POLICY: ClaimPolicy = ClaimPolicy {
-    max_token_ttl: Duration::from_secs(5 * 60),
-    clock_leeway: Duration::from_secs(60),
-};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct AuthorizedCall {
@@ -47,11 +42,7 @@ impl CallAuth {
         }
         let Self::Vts { vts, registry } = self else {
             return Ok(AuthorizedCall {
-                app_id: namespace_prefix
-                    .split('/')
-                    .next()
-                    .unwrap_or_default()
-                    .to_string(),
+                app_id: app_of(namespace_prefix).to_string(),
                 secret: None,
                 from: None,
             });
@@ -61,7 +52,7 @@ impl CallAuth {
                 bearer_token(headers),
                 Access::Calls,
                 namespace_prefix,
-                CALL_TOKEN_POLICY,
+                ClaimPolicy::SHORT_LIVED,
             )
             .await?;
         let apps = registry.load().await.map_err(|_| Rejection {
