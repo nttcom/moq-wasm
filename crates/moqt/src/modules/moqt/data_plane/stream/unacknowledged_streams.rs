@@ -1,4 +1,5 @@
 use std::{
+    collections::VecDeque,
     sync::{Arc, Mutex},
     task::{Context, Poll, Wake, Waker},
 };
@@ -67,10 +68,17 @@ impl SharedSendStream {
     }
 }
 
+/// Streams `hold` checks for each one it adds. One pass over a list of n
+/// streams then takes n/2 calls, which add n/2 streams, so the list stays
+/// within twice the most streams that were unacknowledged at once. With one
+/// check, a stream the peer never reads would make the list grow without bound.
+const CHECKS_PER_HOLD: usize = 2;
+
 /// Closing a QUIC connection discards unacknowledged stream data (RFC 9000 §10.2).
 #[derive(Clone, Debug, Default)]
 pub(crate) struct UnacknowledgedStreams {
-    streams: Arc<Mutex<Vec<SharedSendStream>>>,
+    /// Oldest checked first.
+    streams: Arc<Mutex<VecDeque<SharedSendStream>>>,
     #[cfg(test)]
     pub(crate) steps: UnacknowledgedSteps,
 }
@@ -78,13 +86,20 @@ pub(crate) struct UnacknowledgedStreams {
 impl UnacknowledgedStreams {
     pub(crate) fn hold(&self, stream: SharedSendStream) {
         let mut streams = self.streams.lock().expect("unacknowledged streams lock");
-        streams.retain(|held| !is_acknowledged(held));
-        streams.push(stream);
+        for _ in 0..CHECKS_PER_HOLD.min(streams.len()) {
+            if let Some(checked) = streams.pop_front()
+                && !is_acknowledged(&checked)
+            {
+                streams.push_back(checked);
+            }
+        }
+        streams.push_back(stream);
     }
 
     pub(crate) async fn acknowledged(&self) {
-        let streams =
-            std::mem::take(&mut *self.streams.lock().expect("unacknowledged streams lock"));
+        let streams = Vec::from(std::mem::take(
+            &mut *self.streams.lock().expect("unacknowledged streams lock"),
+        ));
         #[cfg(test)]
         let _awaiting = self.steps.track_awaiting();
         #[cfg(test)]
@@ -130,7 +145,9 @@ mod tests {
     use std::time::Duration;
 
     use bytes::BytesMut;
+    use proptest::{prelude::*, sample::Index};
 
+    use super::model_based_tests::{FakeSendStream, ModelStream};
     use super::*;
     use crate::DEFAULT_VERSIONS;
     use crate::modules::{
@@ -245,6 +262,63 @@ mod tests {
 
             // Assert
             assert_eq!(within(stopped).await, None, "{scheme}");
+        }
+    }
+
+    #[derive(Debug, Clone)]
+    enum Step {
+        Close,
+        Acknowledge(Index),
+    }
+
+    fn step() -> impl Strategy<Value = Step> {
+        prop_oneof![
+            Just(Step::Close),
+            any::<Index>().prop_map(Step::Acknowledge),
+        ]
+    }
+
+    proptest! {
+        #[test]
+        fn every_unacknowledged_stream_is_held_in_a_list_bounded_by_their_peak(
+            first_is_never_acknowledged: bool,
+            steps in prop::collection::vec(step(), 0..200),
+        ) {
+            // Arrange
+            let unacknowledged = UnacknowledgedStreams::default();
+            let mut pending = Vec::new();
+            let mut closed = 0;
+            let mut peak = 0;
+
+            for step in steps {
+                // Act
+                match step {
+                    Step::Close => {
+                        let (fake, state) = FakeSendStream::new();
+                        let stream = SharedSendStream::new(Box::new(fake));
+                        unacknowledged.hold(stream.clone());
+                        let acknowledgeable = closed > 0 || !first_is_never_acknowledged;
+                        pending.push((stream, state, acknowledgeable));
+                        closed += 1;
+                        peak = peak.max(pending.len());
+                    }
+                    Step::Acknowledge(index) => {
+                        let acknowledgeable: Vec<usize> =
+                            (0..pending.len()).filter(|&i| pending[i].2).collect();
+                        if !acknowledgeable.is_empty() {
+                            let (_, state, _) = pending.remove(*index.get(&acknowledgeable));
+                            state.lock().unwrap().state = ModelStream::Acked;
+                        }
+                    }
+                }
+
+                // Assert
+                let held = unacknowledged.streams.lock().unwrap();
+                for (stream, ..) in &pending {
+                    prop_assert!(held.iter().any(|held| Arc::ptr_eq(&held.stream, &stream.stream)));
+                }
+                prop_assert!(held.len() <= 2 * peak, "{} held, peak {peak}", held.len());
+            }
         }
     }
 
