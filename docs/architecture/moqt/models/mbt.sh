@@ -20,6 +20,7 @@ files=("$@")
 [ ${#files[@]} -eq 0 ] && files=(../../*/models/*.qnt)
 echo "seed $SEED"
 for file in "${files[@]}"; do
+  [ -f "$file" ] || { echo "no model $file" >&2; exit 1; }
   package=$(basename "$(cd "$(dirname "$file")/.." && pwd)")
   while read -r main test options; do
     echo "== $main → $package $test"
