@@ -96,8 +96,9 @@
 //   the order they arrived.
 // - `currentRead` and the kind of `migration` are locals of the router,
 //   compared only through what the router does next.
-// - A GOAWAY on the last connection starts a migration the model has no
-//   connection for; the test fails it in the same step.
+// - A GOAWAY on the last connection, unless this side closed it, starts a
+//   migration the model has no connection for; the test fails it in the same
+//   step.
 // - A peer close reconnects after a lost connection or NO_ERROR after GOAWAY;
 //   GOAWAY_TIMEOUT and an expired token are not replayed.
 //
@@ -113,6 +114,8 @@
 module migration {
   // Connection ids; the session starts on 0 and each migration opens the next.
   const CONNECTIONS: Set[int]
+  // A GOAWAY read after this side closed the connection starts no migration.
+  const FIX_NO_MOVE_AFTER_CLOSE: bool
   // The `Ok` arm of a migration ends the session (closing the new
   // connection) when the connection it moves from was closed locally, and
   // retires that connection at once when the router already read its
@@ -193,6 +196,7 @@ module migration {
     // Observations of violations at the moment they happen.
     publishDoneDropped: bool,
     stayingCut: bool,
+    movedAfterClose: bool,
   }
 
   var s: State
@@ -345,13 +349,16 @@ module migration {
 
   // ---- router ----
 
-  // GOAWAY on the current connection: starts `migrate` unless one runs.
+  // GOAWAY on the current connection: starts `migrate` unless one runs or this
+  // side closed the connection.
   action routerReadsGoAway: bool = all {
     readsCurrent,
     s.goAwayQueued.contains(s.current),
     val read = { ...s, goAwayQueued: s.goAwayQueued.exclude(Set(s.current)) }
-    if (s.migration == NoMigration and CONNECTIONS.contains(nextConnection))
-      s' = { ...read, migration: Following(nextConnection) }
+    val closed = s.closedLocally.contains(s.current)
+    if (s.migration == NoMigration and CONNECTIONS.contains(nextConnection)
+        and not(FIX_NO_MOVE_AFTER_CLOSE and closed))
+      s' = { ...read, migration: Following(nextConnection), movedAfterClose: s.movedAfterClose or closed }
     else s' = read,
   }
 
@@ -485,6 +492,7 @@ module migration {
     sub: SubActive(0),
     publishDoneDropped: false,
     stayingCut: false,
+    movedAfterClose: false,
   }
 
   action closes = any {
@@ -557,6 +565,10 @@ module migration {
   val unsubscribedIsNotServed: bool =
     not(s.served and s.unsubscribe == Handled)
 
+  // No migration starts from a connection this side closed: it would dial for
+  // an ended session.
+  val closedConnectionStartsNoMove: bool = not(s.movedAfterClose)
+
   val safety: bool = and {
     closedPreviousIsNoticed,
     closedSessionStaysClosed,
@@ -564,6 +576,7 @@ module migration {
     stayingSubscriptionIsNotCut,
     publishDoneIsWrittenBeforeClose,
     unsubscribedIsNotServed,
+    closedConnectionStartsNoMove,
   }
 }
 
@@ -576,6 +589,7 @@ module migration_current {
     FIX_REPORT_STAYING_END = true,
     FIX_DONE_BEFORE_STOP = true,
     FIX_SERVE_ON_RECEIPT = true,
+    FIX_NO_MOVE_AFTER_CLOSE = true,
   ).*
 }
 
@@ -591,6 +605,7 @@ module migration_replay {
     FIX_REPORT_STAYING_END = true,
     FIX_DONE_BEFORE_STOP = true,
     FIX_SERVE_ON_RECEIPT = true,
+    FIX_NO_MOVE_AFTER_CLOSE = true,
   ) as model
 
   action init = model::init
@@ -620,6 +635,7 @@ module migration_without_fix_closed_during_migration {
     FIX_REPORT_STAYING_END = true,
     FIX_DONE_BEFORE_STOP = true,
     FIX_SERVE_ON_RECEIPT = true,
+    FIX_NO_MOVE_AFTER_CLOSE = true,
   ).*
 }
 
@@ -632,6 +648,7 @@ module migration_without_fix_finish_closes_previous {
     FIX_REPORT_STAYING_END = true,
     FIX_DONE_BEFORE_STOP = true,
     FIX_SERVE_ON_RECEIPT = true,
+    FIX_NO_MOVE_AFTER_CLOSE = true,
   ).*
 }
 
@@ -644,6 +661,7 @@ module migration_without_fix_report_staying_end {
     FIX_REPORT_STAYING_END = false,
     FIX_DONE_BEFORE_STOP = true,
     FIX_SERVE_ON_RECEIPT = true,
+    FIX_NO_MOVE_AFTER_CLOSE = true,
   ).*
 }
 
@@ -656,6 +674,7 @@ module migration_without_fix_done_before_stop {
     FIX_REPORT_STAYING_END = true,
     FIX_DONE_BEFORE_STOP = false,
     FIX_SERVE_ON_RECEIPT = true,
+    FIX_NO_MOVE_AFTER_CLOSE = true,
   ).*
 }
 
@@ -668,5 +687,19 @@ module migration_without_fix_serve_on_receipt {
     FIX_REPORT_STAYING_END = true,
     FIX_DONE_BEFORE_STOP = true,
     FIX_SERVE_ON_RECEIPT = false,
+    FIX_NO_MOVE_AFTER_CLOSE = true,
+  ).*
+}
+
+// expect: violation
+module migration_without_fix_no_move_after_close {
+  import migration(
+    CONNECTIONS = 0.to(2),
+    FIX_CLOSED_DURING_MIGRATION = true,
+    FIX_FINISH_CLOSES_PREVIOUS = true,
+    FIX_REPORT_STAYING_END = true,
+    FIX_DONE_BEFORE_STOP = true,
+    FIX_SERVE_ON_RECEIPT = true,
+    FIX_NO_MOVE_AFTER_CLOSE = false,
   ).*
 }

@@ -41,6 +41,11 @@ impl ScriptedEndpoint {
             .is_some_and(|attempt| !attempt.answer.is_closed())
     }
 
+    /// Whether a connection was asked for that `attempt` has not taken.
+    pub(crate) fn was_dialed(&self) -> bool {
+        self.attempt.lock().unwrap().is_some()
+    }
+
     pub(crate) async fn attempt(&self) -> Attempt {
         within(self.attempted.notified()).await;
         self.attempt.lock().unwrap().take().unwrap()
