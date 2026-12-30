@@ -142,9 +142,6 @@ impl FetchIngest {
                         FetchDeliveryTask::run(&session_repo, egress_start, running_fetch)
                             .await
                             .map(drop)
-                            .ok_or_else(|| {
-                                anyhow::anyhow!("downstream subscriber session not found")
-                            })
                     }
                     Ok(None) => Ok(()),
                     Err(error) => Err(error),

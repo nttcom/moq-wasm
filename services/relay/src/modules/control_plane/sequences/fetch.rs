@@ -127,14 +127,15 @@ impl CachedFetch {
             wait,
         };
         let key = fetch_request.key;
-        let delivery =
+        if let Err(error) =
             FetchDeliveryTask::run(&ctx.forwarder.repository, fetch_request, self.running_fetch)
-                .await;
-        if delivery.is_none() {
+                .await
+        {
             tracing::error!(
+                %error,
                 subscriber_session_id = key.session_id.as_u64(),
                 request_id = key.request_id,
-                "subscriber session not found; fetch not delivered"
+                "fetch not delivered"
             );
         }
     }

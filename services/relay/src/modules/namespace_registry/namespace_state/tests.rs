@@ -19,7 +19,7 @@ fn subscribe(
 }
 
 /// Declines whatever the session has been told of, as a cancel does.
-pub(super) fn cancel(
+fn cancel(
     state: &mut NamespaceState,
     session_id: SessionId,
     track_namespace: &TrackNamespace,
