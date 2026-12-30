@@ -1,14 +1,14 @@
 use std::sync::Arc;
 
 use observability::{
-    api_server::{self, ApiState, MAX_OPEN_APP_REQUESTS},
+    api_server::{self, ApiLimits, ApiState},
     app_verifier::AppVerifier,
     clickhouse::ClickHouse,
     client_telemetry::ClientTelemetry,
     config::ObservabilityConfig,
     schema,
 };
-use tokio::{net::TcpListener, sync::Semaphore};
+use tokio::net::TcpListener;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -38,7 +38,7 @@ async fn main() -> anyhow::Result<()> {
             clickhouse,
             verifier,
             client_telemetry,
-            open_app_permits: Semaphore::new(MAX_OPEN_APP_REQUESTS),
+            limits: ApiLimits::default(),
         },
     );
     tracing::info!(

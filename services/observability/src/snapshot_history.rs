@@ -1,5 +1,6 @@
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
+use auth_token::unix_now_ms;
 use serde::Deserialize;
 use telemetry::relay_stats::RelaySnapshot;
 
@@ -66,9 +67,6 @@ pub async fn snapshots_at(
 }
 
 pub async fn latest_snapshots(clickhouse: &ClickHouse) -> anyhow::Result<Vec<RelaySnapshot>> {
-    let now_ms = SystemTime::now()
-        .duration_since(UNIX_EPOCH)?
-        .as_millis()
-        .try_into()?;
+    let now_ms = unix_now_ms();
     Ok(snapshots_at(clickhouse, now_ms, now_ms).await?.snapshots)
 }
