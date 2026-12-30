@@ -136,17 +136,8 @@ function pumpJitterBuffer(): void {
 }
 
 function decodeBufferedEntry(entry: VideoJitterBufferEntry): void {
-  submitForDecode(entry).catch(logDecodeFailure)
+  decode(entry).catch(logDecodeFailure)
   schedulePop(0)
-}
-
-async function submitForDecode(entry: VideoJitterBufferEntry): Promise<void> {
-  const { groupId, chunk } = entry
-  if (keyFrames.waiting && chunk.type !== 'key') {
-    dropDelta(groupId)
-    return
-  }
-  await decode(entry)
 }
 
 function takeOutputIds(timestampUs: number): FrameIds | undefined {
@@ -225,7 +216,7 @@ self.onmessage = (event: MessageEvent<VideoDecoderInput>) => {
 }
 
 function enqueueDirectDecode(entry: VideoJitterBufferEntry): void {
-  directDecodeQueue = directDecodeQueue.then(() => submitForDecode(entry)).catch(logDecodeFailure)
+  directDecodeQueue = directDecodeQueue.then(() => decode(entry)).catch(logDecodeFailure)
 }
 
 function logDecodeFailure(error: unknown): void {
@@ -233,6 +224,10 @@ function logDecodeFailure(error: unknown): void {
 }
 
 async function decode({ groupId, objectId, receivedAtMs, videoConfig, codec, chunk }: VideoJitterBufferEntry) {
+  if (keyFrames.waiting && chunk.type !== 'key') {
+    dropDelta(groupId)
+    return
+  }
   if (isSupersededGroup(groupId)) {
     return
   }
