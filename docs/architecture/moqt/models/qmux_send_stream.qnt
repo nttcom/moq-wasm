@@ -23,19 +23,24 @@
 // - `close`: `QmuxSendStream::close` rejects an ended sender; sets
 //   `ended=true` and sends `Command::Finish` (which marks `finPending` when
 //   the stream is still present; failure returns ConnectionLost).
-// - `reset(code)`: sets `ended=true` and sends `Command::Reset`; if the
-//   command channel is open, `reset_stream` removes the stream/quota and
-//   records `ResetStream { final_size: offset, error_code }`.
+// - `reset(code)`: rejects only a sender that was already reset, so a closed
+//   one can still be abandoned. Sets `ended=true` and sends `Command::Reset`;
+//   if the command channel is open and the stream is still present,
+//   `reset_stream` removes the stream/quota and records
+//   `ResetStream { final_size: offset, error_code }`. Once the FIN is in a
+//   record (`finishing` or `finSent`) nothing more is sent.
 // - `senderDrop`: `Drop` resets an unfinished sender with code 0; a closed
 //   sender is just dropped. API borrow rules make drop/close/reset/poll
 //   happen only with no send continuation pending.
 // - `pollStopped`: `QmuxSendStream::poll_stopped` observation. A peer stop
-//   code is returned before the `ended` check; otherwise an ended or lost
-//   sender returns None; an open, un-stopped sender is Pending.
+//   code is returned first; otherwise a reset sender, a lost connection or a
+//   written FIN returns None, and anything else is Pending, a closed sender
+//   whose FIN is not written yet included (`Session::close` waits on it).
 // - `receiveStop(code)`: `QmuxReceiveTask` handles STOP_SENDING: if the send
-//   quota is still in `send_quotas`, `SendQuota::stopped(code)` sets the code
-//   and zeroes `quota.queued` (the queued bytes in the send task stay until
-//   `wake` resets the stream).
+//   quota is still in `send_quotas` (the stream is present, or its FIN is
+//   being written), `SendQuota::stopped(code)` sets the code and zeroes
+//   `quota.queued` (the queued bytes in the send task stay until `wake`
+//   resets the stream).
 // - `grantStreamCredit(maximum)` / `grantConnCredit(maximum)`: receive
 //   MAX_STREAM_DATA raises `quota.peer_limit`; MAX_DATA raises
 //   `session.peer_max_data`. Both are max-updates.
@@ -47,23 +52,26 @@
 // - `transmit(k)`: `append_stream_data` sends up to the stream and
 //   connection credit, releases the local send quota for k bytes (saturating
 //   at zero, like `SendQuota::release`), and when it drains the queue with
-//   `finPending` marks the stream finished and emits FIN in the same frame
-//   (removes stream/quota). `append_stream_data` does not check `stopped`, so
-//   a STOP_SENDING that lands between `refresh` and `build_record` still lets
-//   queued bytes out. `transmitFin` sends FIN for an already empty queue with
-//   no credit requirement.
+//   `finPending` emits FIN in the same frame and removes the stream; its quota
+//   stays in `send_quotas` (`finishing`) until the record is written.
+//   `append_stream_data` does not check `stopped`, so a STOP_SENDING that
+//   lands between `refresh` and `build_record` still lets queued bytes out.
+//   `transmitFin` sends FIN for an already empty queue with no credit
+//   requirement.
+// - `written`: the record holding the FIN was written to the transport; the
+//   quota is removed and marked `fin_written` (ghost `finSent`).
 // - `connectionLost`: `SessionState::set_closed` marks every send quota still
-//   in `send_quotas` as `connection_lost`, and the send task stops (stream
-//   map dropped, no FIN/Reset emitted). A pending send wakes with
-//   ConnectionLost; a already-stopped quota still reports stopped first.
+//   in `send_quotas` as `connection_lost`, one whose FIN is being written
+//   included, and the send task stops (stream map dropped). A pending send
+//   wakes with ConnectionLost; a already-stopped quota still reports stopped
+//   first.
 //
 // Bounds: one stream, bytes 0..3, queue/quota 0..2, pending send 0..2 bytes.
 // `lastSendResult` and `lastPollStopped` (-2 Pending, -1 None, >=0 code) are
-// independent observations of return values; `pollStoppedAt`, `pollEndedAt`,
-// `pollLostAt` and `pollChannelOpenAt` snapshot the inputs `pollStopped` read,
+// independent observations of return values; `pollStoppedAt`, `pollResetAt`,
+// `pollLostAt` and `pollFinAt` snapshot the inputs `pollStopped` read,
 // and an invariant recomputes the expected observation from that snapshot.
-// `resetFinalSize` (-1 none) is the ghost ResetStream final size. `finSent` is
-// a ghost FIN marker.
+// `resetFinalSize` (-1 none) is the ghost ResetStream final size.
 //
 // Switches:
 // - RESPECT_CONN_CREDIT (guard): `transmit` stops at `peer_max_data`.
@@ -102,10 +110,12 @@ module qmux_send_stream {
     lastSendResult: str,
     lastPollStopped: int,
     pollStoppedAt: int,
-    pollEndedAt: bool,
+    pollResetAt: bool,
     pollLostAt: bool,
-    pollChannelOpenAt: bool,
+    pollFinAt: bool,
+    resetCalled: bool,
     resetFinalSize: int,
+    finishing: bool,
     finSent: bool,
   }
 
@@ -135,10 +145,12 @@ module qmux_send_stream {
       lastSendResult: "none",
       lastPollStopped: -2,
       pollStoppedAt: -1,
-      pollEndedAt: false,
+      pollResetAt: false,
       pollLostAt: false,
-      pollChannelOpenAt: true,
+      pollFinAt: false,
+      resetCalled: false,
       resetFinalSize: -1,
+      finishing: false,
       finSent: false,
     },
   }
@@ -232,14 +244,15 @@ module qmux_send_stream {
   action reset(errorCode: int): bool = all {
     s.handleAlive, s.pendingRemaining == 0,
     0 <= errorCode and errorCode <= 7,
-    if (s.ended) all {
+    if (s.resetCalled) all {
       s' = { ...s, lastSendResult: "closed" }
     } else if (not(s.channelOpen)) all {
-      s' = { ...s, ended: true, lastSendResult: "lost" }
+      s' = { ...s, ended: true, resetCalled: true, lastSendResult: "lost" }
     } else if (s.streamPresent) all {
       s' = {
         ...s,
         ended: true,
+        resetCalled: true,
         streamPresent: false,
         queue: 0,
         finPending: false,
@@ -248,7 +261,7 @@ module qmux_send_stream {
         lastSendResult: "ok",
       }
     } else all {
-      s' = { ...s, ended: true, lastSendResult: "ok" }
+      s' = { ...s, ended: true, resetCalled: true, lastSendResult: "ok" }
     },
   }
 
@@ -272,9 +285,7 @@ module qmux_send_stream {
 
   action pollStopped: bool = {
     val result = if (s.quotaStopped != -1) s.quotaStopped
-      else if (s.ended) -1
-      else if (s.quotaLost) -1
-      else if (not(s.channelOpen)) -1
+      else if (s.resetCalled or s.quotaLost or s.finSent) -1
       else -2
     all {
       s.handleAlive, s.pendingRemaining == 0,
@@ -282,9 +293,9 @@ module qmux_send_stream {
         ...s,
         lastPollStopped: result,
         pollStoppedAt: s.quotaStopped,
-        pollEndedAt: s.ended,
+        pollResetAt: s.resetCalled,
         pollLostAt: s.quotaLost,
-        pollChannelOpenAt: s.channelOpen,
+        pollFinAt: s.finSent,
       },
     }
   }
@@ -292,7 +303,7 @@ module qmux_send_stream {
   action receiveStop(errorCode: int): bool = all {
     s.channelOpen,
     0 <= errorCode and errorCode <= 7,
-    if (s.streamPresent) all {
+    if (s.streamPresent or s.finishing) all {
       s' = {
         ...s,
         quotaStopped: errorCode,
@@ -306,7 +317,7 @@ module qmux_send_stream {
   action grantStreamCredit(maximum: int): bool = all {
     s.channelOpen,
     0 <= maximum and maximum <= STREAM_MAX_CREDIT,
-    if (s.streamPresent) all {
+    if (s.streamPresent or s.finishing) all {
       s' = { ...s, peerLimit: maxVal(s.peerLimit, maximum) }
     } else all {
       s' = s
@@ -363,7 +374,7 @@ module qmux_send_stream {
       (not(RESPECT_CONN_CREDIT) or s.sentTotal < s.peerMaxData),
       1 <= k and k <= sendable,
       if (newQueue == 0 and s.finPending) all {
-        s' = { ...afterSend, streamPresent: false, finPending: false, finSent: true }
+        s' = { ...afterSend, streamPresent: false, finPending: false, finishing: true }
       } else all {
         s' = afterSend
       },
@@ -373,7 +384,12 @@ module qmux_send_stream {
   action transmitFin: bool = all {
     s.channelOpen, s.streamPresent,
     s.queue == 0, s.finPending,
-    s' = { ...s, streamPresent: false, finPending: false, finSent: true },
+    s' = { ...s, streamPresent: false, finPending: false, finishing: true },
+  }
+
+  action written: bool = all {
+    s.channelOpen, s.finishing,
+    s' = { ...s, finishing: false, finSent: true },
   }
 
   action connectionLost: bool = all {
@@ -381,7 +397,8 @@ module qmux_send_stream {
     s' = {
       ...s,
       channelOpen: false,
-      quotaLost: s.quotaLost or s.streamPresent,
+      quotaLost: s.quotaLost or s.streamPresent or s.finishing,
+      finishing: false,
       streamPresent: false,
       queue: 0,
       finPending: false,
@@ -409,6 +426,7 @@ module qmux_send_stream {
     nondet k = 1.to(QUEUE_LIMIT).oneOf()
     transmit(k),
     transmitFin,
+    written,
     connectionLost,
     stutter,
   }
@@ -473,6 +491,10 @@ module qmux_send_stream {
         transmitFin,
         transmitFin,
         transmitFin,
+        written,
+        written,
+        written,
+        written,
         nondet code = 0.to(2).oneOf()
         receiveStop(code),
       }
@@ -501,6 +523,7 @@ module qmux_send_stream {
     s.streamPresent implies s.channelOpen,
     not(s.streamPresent) implies (s.queue == 0 and not(s.finPending)),
     s.finSent implies not(s.streamPresent),
+    s.finishing implies (not(s.streamPresent) and not(s.finSent) and s.channelOpen),
     not(s.finSent) or s.resetFinalSize == -1,
     s.resetFinalSize == -1 or
       (s.resetFinalSize == s.offset and not(s.streamPresent)),
@@ -517,7 +540,7 @@ module qmux_send_stream {
     Set("none", "ok", "closed", "stopped", "lost", "pending").contains(s.lastSendResult),
     s.lastPollStopped ==
       if (s.pollStoppedAt != -1) s.pollStoppedAt
-      else if (s.pollEndedAt or s.pollLostAt or not(s.pollChannelOpenAt)) -1
+      else if (s.pollResetAt or s.pollLostAt or s.pollFinAt) -1
       else -2,
   }
 
@@ -571,7 +594,11 @@ module qmux_send_stream {
     .then(sendCall(1))
     .expect(s.lastSendResult == "closed" and s.queue == 1 and safety)
     .then(transmit(1))
-    .expect(not(s.streamPresent) and s.finSent and s.offset == 1 and s.queue == 0 and safety)
+    .expect(not(s.streamPresent) and s.finishing and s.offset == 1 and s.queue == 0 and safety)
+    .then(pollStopped)
+    .expect(s.lastPollStopped == -2 and safety)
+    .then(written)
+    .expect(s.finSent and safety)
     .then(pollStopped)
     .expect(s.lastPollStopped == -1 and safety)
     .then(senderDrop)
@@ -592,6 +619,28 @@ module qmux_send_stream {
             s.queue == 0 and s.reserveQueued == 0 and s.lastSendResult == "ok" and safety)
     .then(sendCall(1))
     .expect(s.lastSendResult == "closed" and safety)
+
+  // A closed sender can still be reset: before its FIN is in a record, the
+  // queued byte is dropped and RESET_STREAM sent; after, nothing is.
+  run resetAfterCloseTest = init
+    .then(sendCall(1))
+    .then(close)
+    .then(reset(7))
+    .expect(not(s.streamPresent) and s.resetFinalSize == 0 and s.queue == 0 and
+            s.reserveQueued == 0 and s.lastSendResult == "ok" and safety)
+    .then(pollStopped)
+    .expect(s.lastPollStopped == -1 and safety)
+    .then(reset(7))
+    .expect(s.lastSendResult == "closed" and safety)
+
+  run resetWhileFinishingTest = init
+    .then(sendCall(1))
+    .then(close)
+    .then(transmit(1))
+    .then(reset(7))
+    .expect(s.finishing and s.resetFinalSize == -1 and s.lastSendResult == "ok" and safety)
+    .then(written)
+    .expect(s.finSent and s.resetFinalSize == -1 and safety)
 
   // STOP_SENDING wakes a pending send with Stopped{Some(code)} first; a
   // transmit that lands before the send task's next refresh still sends the
@@ -634,6 +683,16 @@ module qmux_send_stream {
     .then(sendCall(1))
     .expect(s.lastSendResult == "lost" and safety)
 
+  // A connection lost while the FIN is being written ends the wait.
+  run lostWhileFinishingTest = init
+    .then(sendCall(1))
+    .then(close)
+    .then(transmit(1))
+    .then(connectionLost)
+    .expect(s.quotaLost and not(s.finishing) and not(s.finSent) and safety)
+    .then(pollStopped)
+    .expect(s.lastPollStopped == -1 and safety)
+
   // Dropping an unfinished sender sends ResetStream with code 0 and
   // final_size at its current offset.
   run dropTest = init
@@ -648,6 +707,7 @@ module qmux_send_stream {
     .then(sendCall(1))
     .then(close)
     .then(transmit(1))
+    .then(written)
     .expect(not(s.streamPresent) and s.finSent and safety)
     .then(receiveStop(7))
     .expect(s.quotaStopped == -1 and s.resetFinalSize == -1 and safety)

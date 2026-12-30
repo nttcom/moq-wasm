@@ -48,7 +48,7 @@ impl UnacknowledgedSteps {
         self.inner.steps.before(()).await;
     }
 
-    /// Whether a task waits after `wait_stopped` for the test to release it.
+    /// Whether a task has seen the awaited stream end and waits for the test to release it.
     pub(crate) fn held_at_wait(&self) -> bool {
         !self.inner.steps.held_live().is_empty()
     }

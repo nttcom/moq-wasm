@@ -247,7 +247,7 @@ impl Driver {
                 let stream = after.stream.expect("lockStream picks x");
                 assert!(self.locks[stream].is_none());
                 let shared = self.shared[stream].clone();
-                self.locks[stream] = Some(shared.lock_owned().await);
+                self.locks[stream] = Some(shared.stream.lock_owned().await);
             }
             "unlockStream" => {
                 let stream = after.stream.expect("unlockStream picks x");
@@ -265,7 +265,7 @@ impl Driver {
                 assert_eq!(self.phase, Phase::Closing);
                 assert!(
                     self.unacknowledged.steps.held_at_wait(),
-                    "the close waits after wait_stopped before resolve"
+                    "the close has seen the stream end before resolve"
                 );
                 self.unacknowledged.steps.release();
             }
@@ -291,7 +291,7 @@ impl Driver {
         assert_eq!(
             self.unacknowledged.steps.held_at_wait(),
             past_wait,
-            "the close is past wait_stopped after step {}",
+            "the close is past the awaited stream after step {}",
             after.action
         );
     }
@@ -299,7 +299,7 @@ impl Driver {
     fn stream_index(&self, stream: &SharedSendStream) -> u64 {
         self.shared
             .iter()
-            .position(|shared| Arc::ptr_eq(shared, stream))
+            .position(|shared| Arc::ptr_eq(&shared.stream, &stream.stream))
             .map(|index| index as u64)
             .expect("the stream belongs to the model")
     }

@@ -224,8 +224,9 @@ module unacknowledged_streams {
 
   // `step` for the model-based test: closing early ends the trace, so it has
   // low weight compared with streams finishing, being acknowledged, stopping
-  // and resolving. The awaited head is not locked during `Closing` because
-  // `wait_stopped` holds its mutex while waiting.
+  // and resolving. An awaited head that is ready is not locked during
+  // `Closing`: the code is past its `poll_stopped` already, which this model
+  // only records at `resolve`.
   action traceStep = {
     nondet x = STREAMS.oneOf()
     any {
@@ -235,12 +236,12 @@ module unacknowledged_streams {
       stop(x), stop(x), stop(x), stop(x), stop(x), stop(x), stop(x), stop(x),
       all {
         not(s.phase == Closing and s.awaiting.length() > 0 and
-          s.awaiting.head() == x),
+          s.awaiting.head() == x and isReady(s.streams.get(x))),
         lockStream(x),
       },
       all {
         not(s.phase == Closing and s.awaiting.length() > 0 and
-          s.awaiting.head() == x),
+          s.awaiting.head() == x and isReady(s.streams.get(x))),
         lockStream(x),
       },
       unlockStream(x), unlockStream(x),

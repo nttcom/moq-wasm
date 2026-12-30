@@ -138,8 +138,9 @@ impl Session {
     /// alive. First waits, at most `CLOSE_ACKNOWLEDGEMENT_TIMEOUT`, until the
     /// peer acknowledged every subgroup and FETCH stream this side ended with
     /// a FIN, since the close discards data the peer has not acknowledged
-    /// (RFC 9000 §10.2). A stream not yet ended is not waited for and ends
-    /// with the connection.
+    /// (RFC 9000 §10.2). Over WebSocket, it waits until those streams are
+    /// written to the socket, which delivers them ahead of the close. A
+    /// stream not yet ended is not waited for and ends with the connection.
     /// On a client, resolves once the close has been sent and every other
     /// session opened on the same `Endpoint` has closed, so the process can
     /// exit right after.
@@ -295,11 +296,80 @@ mod tests {
         Version,
         modules::test_support::{
             DISCONNECT_TIMEOUT, DRAFTS, client_with_config, connect_sessions,
-            connect_sessions_from, connected_sessions, insecure_client_config,
-            native_client_with_config, next_event, published_track_over, receive_disconnected,
-            spawn_native_server, spawn_server, within,
+            connect_sessions_from, connected_sessions, connected_sessions_over,
+            first_subgroup_stream, insecure_client_config, native_client_with_config, next_event,
+            open_subgroup, published_track_between, published_track_over, receive_disconnected,
+            send_payload, spawn_native_server, spawn_server, subscribed_track_reader, within,
         },
     };
+
+    #[tokio::test]
+    async fn a_subgroup_closed_right_before_the_session_reaches_a_websocket_peer() {
+        for version in DRAFTS {
+            // Arrange
+            let (client, server) = connected_sessions_over("close-delivers", version, "wss").await;
+            let track = published_track_between(client, server).await;
+            let factory = track.client.publisher().create_stream(&track.published);
+            let mut reader = subscribed_track_reader(&track.server, &track.accepted).await;
+
+            // Act
+            let mut subgroup = open_subgroup(&factory, 0).await;
+            send_payload(&mut subgroup, b"object 0").await;
+            send_payload(&mut subgroup, b"object 1").await;
+            send_payload(&mut subgroup, b"object 2").await;
+            subgroup.sender.close().await.unwrap();
+            track.client.close().await;
+
+            // Assert
+            let mut payloads = Vec::new();
+            while payloads.len() < 3 {
+                let object = within(reader.next_object()).await.unwrap().unwrap();
+                payloads.push(object.payload);
+            }
+            assert_eq!(
+                payloads,
+                ["object 0", "object 1", "object 2"],
+                "{version:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn acknowledged_and_close_both_end_when_they_wait_for_the_same_stream() {
+        static CHUNK: [u8; 32 * 1024] = [7; 32 * 1024];
+        // Over WebSocket, 33 chunks pass the peer's stream window, so the FIN
+        // waits for the peer to read. QUIC and WebTransport wait for its ACK.
+        for (scheme, chunks) in [("wss", 33), ("moqt", 1), ("https", 1)] {
+            // Arrange
+            let (client, server) =
+                connected_sessions_over("close-two-waiters", Version::Draft18, scheme).await;
+            let track = published_track_between(client, server).await;
+            let factory = track.client.publisher().create_stream(&track.published);
+            let mut subgroup = open_subgroup(&factory, 0).await;
+            let mut stream = first_subgroup_stream(&track.server, &track.accepted).await;
+            for _ in 0..chunks {
+                send_payload(&mut subgroup, &CHUNK).await;
+            }
+            subgroup.sender.close().await.unwrap();
+            let sender = subgroup.sender;
+            let acknowledged = tokio::spawn(async move { sender.acknowledged().await });
+            tokio::task::yield_now().await;
+
+            // Act
+            let client = track.client;
+            let closing = tokio::spawn(async move { client.close().await });
+            tokio::task::yield_now().await;
+            let reading =
+                tokio::spawn(async move { while let Ok(Some(_)) = stream.receive().await {} });
+
+            // Assert
+            within(acknowledged)
+                .await
+                .unwrap_or_else(|error| panic!("{scheme}: {error}"));
+            within(closing).await.unwrap();
+            within(reading).await.unwrap();
+        }
+    }
 
     #[tokio::test]
     async fn server_observes_a_client_that_exits_right_after_close() {

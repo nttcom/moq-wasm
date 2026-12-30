@@ -241,7 +241,7 @@ Each outbound request runs in an `INFO` span (`moqt.subscriber.{subscribe,subscr
 
 **Scheduling, teardown & runtime**
 - **Priority before data**: Stream transport priority is set before writing the header.
-- **Clean teardown (`Session::close`)**: Waits up to 2 s for peer ACKs on FIN'd data/FETCH streams (`UnacknowledgedStreams`, RFC 9000 §10.2), then closes with `NO_ERROR` and awaits `Endpoint::wait_idle()` (unclosed streams terminate with the connection, never FIN).
+- **Clean teardown (`Session::close`)**: Waits up to 2 s for peer ACKs on FIN'd data/FETCH streams (`UnacknowledgedStreams`, RFC 9000 §10.2; over QMux, which has no ACK, for their FIN to be written to the WebSocket, since the send task drops unwritten stream data at `CONNECTION_CLOSE`), then closes with `NO_ERROR` and awaits `Endpoint::wait_idle()` (unclosed streams terminate with the connection, never FIN).
 - **Runtime abstraction (`modules/executor`)**: Session stack never calls Tokio I/O or `std::time::Instant` directly; uses `executor` (`set_spawn_wrapper` propagates telemetry scopes on native and `wasm32`).
 
 ### Performance Invariants (Must Hold for Every Draft)

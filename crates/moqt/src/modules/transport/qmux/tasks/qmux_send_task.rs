@@ -50,6 +50,7 @@ impl QmuxSendTask {
             peer_max_data: 0,
             sent_total: 0,
             streams: HashMap::new(),
+            finishing: Vec::new(),
             control: VecDeque::new(),
             next_ping: 1,
             last_ping_at: executor::now(),
@@ -76,6 +77,9 @@ struct Sender<K: MessageSink> {
     peer_max_data: u64,
     sent_total: u64,
     streams: HashMap<u64, SendStreamState>,
+    /// Streams whose FIN is in the record being written. They stay in
+    /// `send_quotas` until it is, so that `set_closed` still reaches them.
+    finishing: Vec<u64>,
     control: VecDeque<Frame>,
     next_ping: u64,
     last_ping_at: Duration,
@@ -422,16 +426,21 @@ impl<K: MessageSink> Sender<K> {
                 stream.quota.release(length);
                 if fin {
                     self.streams.remove(&stream_id);
-                    self.session
-                        .send_quotas
-                        .lock()
-                        .expect("send quotas lock")
-                        .remove(&stream_id);
+                    self.finishing.push(stream_id);
                     break;
                 }
             }
         }
         self.report_blocked();
+    }
+
+    fn fins_written(&mut self) {
+        let mut quotas = self.session.send_quotas.lock().expect("send quotas lock");
+        for stream_id in self.finishing.drain(..) {
+            if let Some(quota) = quotas.remove(&stream_id) {
+                quota.fin_written();
+            }
+        }
     }
 
     fn pick_stream(&self) -> Option<u64> {
@@ -480,6 +489,7 @@ impl<K: MessageSink> Sender<K> {
             result = executor::timeout(IDLE_TIMEOUT, self.sink.send(record.freeze())) => match result {
                 Ok(Ok(())) => {
                     Stats::add(&self.session.stats.sent_bytes, length);
+                    self.fins_written();
                     Flow::Continue
                 }
                 Ok(Err(error)) => {

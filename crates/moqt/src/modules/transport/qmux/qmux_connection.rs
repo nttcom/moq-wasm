@@ -487,6 +487,122 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_closed_sender_is_done_once_its_fin_is_written() {
+        // Arrange: the peer grants no stream data yet
+        let (client, mut raw_sink, _raw_source) = client_with_raw_peer(TransportParameters {
+            initial_max_data: 1,
+            initial_max_streams_uni: 1,
+            ..TransportParameters::default()
+        })
+        .await;
+        let mut send_stream = client.open_uni().await.unwrap();
+        send_stream.send(&payload(1)).await.unwrap();
+        send_stream.close().unwrap();
+        let before = send_stream.is_stopped();
+
+        // Act
+        raw_sink
+            .send(record(Frame::MaxStreamData {
+                stream_id: 2,
+                maximum: 1,
+            }))
+            .await
+            .unwrap();
+        let stopped = within(std::future::poll_fn(|cx| send_stream.poll_stopped(cx))).await;
+
+        // Assert
+        assert!(!before);
+        assert_eq!(stopped, None);
+        assert!(send_stream.is_stopped());
+    }
+
+    #[tokio::test]
+    async fn a_reset_after_close_abandons_the_unwritten_stream() {
+        // Arrange: the peer grants no stream data
+        let (client, _raw_sink, mut raw_source) = client_with_raw_peer(TransportParameters {
+            initial_max_streams_uni: 1,
+            ..TransportParameters::default()
+        })
+        .await;
+        let mut send_stream = client.open_uni().await.unwrap();
+        send_stream.send(&payload(1)).await.unwrap();
+        send_stream.close().unwrap();
+        let waiting = std::future::poll_fn(|cx| send_stream.poll_stopped(cx));
+        assert!(futures::FutureExt::now_or_never(waiting).is_none());
+
+        // Act
+        send_stream.reset(7).await.unwrap();
+        let stopped = within(std::future::poll_fn(|cx| send_stream.poll_stopped(cx))).await;
+        let again = send_stream.reset(7).await;
+        let reset = within(async {
+            loop {
+                let record = raw_source.receive().await.unwrap().unwrap();
+                let frames = Frame::decode_record(record).unwrap();
+                if let Some(reset) = frames
+                    .into_iter()
+                    .find(|frame| matches!(frame, Frame::ResetStream { .. }))
+                {
+                    return reset;
+                }
+            }
+        })
+        .await;
+
+        // Assert
+        assert_eq!(stopped, None);
+        assert!(matches!(again, Err(TransportSendError::ClosedStream)));
+        assert!(matches!(
+            reset,
+            Frame::ResetStream {
+                stream_id: 2,
+                error_code: 7,
+                final_size: 0
+            }
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_reset_after_the_fin_is_written_sends_nothing() {
+        // Arrange
+        let (client, _raw_sink, mut raw_source) = client_with_raw_peer(TransportParameters {
+            initial_max_data: 1,
+            initial_max_stream_data_uni: 1,
+            initial_max_streams_uni: 1,
+            max_datagram_frame_size: Some(100),
+            ..TransportParameters::default()
+        })
+        .await;
+        let mut send_stream = client.open_uni().await.unwrap();
+        send_stream.send(&payload(1)).await.unwrap();
+        send_stream.close().unwrap();
+        within(std::future::poll_fn(|cx| send_stream.poll_stopped(cx))).await;
+
+        // Act: a datagram marks how far to read
+        send_stream.reset(7).await.unwrap();
+        client.send_datagram(payload(1)).unwrap();
+        let frames = within(async {
+            let mut frames = Vec::new();
+            while !frames
+                .iter()
+                .any(|frame| matches!(frame, Frame::Datagram { .. }))
+            {
+                let record = raw_source.receive().await.unwrap().unwrap();
+                frames.extend(Frame::decode_record(record).unwrap());
+            }
+            frames
+        })
+        .await;
+
+        // Assert
+        assert!(
+            !frames
+                .iter()
+                .any(|frame| matches!(frame, Frame::ResetStream { .. })),
+            "{frames:?}"
+        );
+    }
+
+    #[tokio::test]
     async fn close_carries_the_application_code_to_the_peer() {
         // Arrange
         let (client, server) = connected().await;

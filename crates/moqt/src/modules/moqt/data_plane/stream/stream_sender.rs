@@ -1,7 +1,4 @@
-use std::{
-    sync::{Arc, OnceLock, Weak},
-    task::Poll,
-};
+use std::sync::{OnceLock, Weak};
 
 use crate::modules::{
     executor,
@@ -28,12 +25,9 @@ pub struct StreamSender {
 }
 
 impl StreamSender {
-    // `Arc`, not `Rc`: native builds share the stream across threads, while on
-    // wasm32 `BoxedSendStream` is not `Send`.
-    #[cfg_attr(target_arch = "wasm32", allow(clippy::arc_with_non_send_sync))]
     pub(crate) fn new(send_stream: BoxedSendStream) -> Self {
         Self {
-            send_stream: Arc::new(tokio::sync::Mutex::new(send_stream)),
+            send_stream: SharedSendStream::new(send_stream),
             unacknowledged: None,
             reset_requested: watch::Sender::new(false),
             control_of: OnceLock::new(),
@@ -59,7 +53,7 @@ impl StreamSender {
 
     #[cfg(test)]
     pub(crate) async fn lock(&self) -> tokio::sync::MutexGuard<'_, BoxedSendStream> {
-        self.send_stream.lock().await
+        self.send_stream.stream.lock().await
     }
 
     #[cfg(test)]
@@ -69,7 +63,7 @@ impl StreamSender {
 
     pub(crate) async fn queue(&self, bytes: BytesMut) -> QueuedMessage {
         QueuedMessage {
-            stream: self.send_stream.clone().lock_owned().await,
+            stream: self.send_stream.stream.clone().lock_owned().await,
             bytes,
             reset_requested: self.reset_requested.subscribe(),
             control_of: self.control_of.get().cloned(),
@@ -77,7 +71,7 @@ impl StreamSender {
     }
 
     pub async fn send(&self, bytes: &BytesMut) -> Result<(), TransportSendError> {
-        let mut stream = self.send_stream.lock().await;
+        let mut stream = self.send_stream.stream.lock().await;
         write(
             &mut stream,
             bytes,
@@ -88,11 +82,11 @@ impl StreamSender {
     }
 
     pub async fn set_priority(&self, priority: i32) -> Result<(), TransportSendError> {
-        self.send_stream.lock().await.set_priority(priority)
+        self.send_stream.stream.lock().await.set_priority(priority)
     }
 
     pub async fn close(&self) -> Result<(), TransportSendError> {
-        self.send_stream.lock().await.close()?;
+        self.send_stream.stream.lock().await.close()?;
         if let Some(unacknowledged) = &self.unacknowledged {
             unacknowledged.hold(self.send_stream.clone());
         }
@@ -103,7 +97,7 @@ impl StreamSender {
     /// `ClosedStream`, as does every send after a successful reset.
     pub async fn reset(&self, error_code: u64) -> Result<(), TransportSendError> {
         self.reset_requested.send_replace(true);
-        let reset = self.send_stream.lock().await.reset(error_code).await;
+        let reset = self.send_stream.stream.lock().await.reset(error_code).await;
         // A stream the transport did not reset answers later sends itself.
         if reset.is_err() {
             self.reset_requested.send_replace(false);
@@ -112,23 +106,7 @@ impl StreamSender {
     }
 
     pub(crate) async fn stopped(&self) -> Option<u64> {
-        loop {
-            let mut stream = self.send_stream.lock().await;
-            let polled = std::future::poll_fn(|cx| Poll::Ready(stream.poll_stopped(cx))).await;
-            drop(stream);
-            if let Poll::Ready(code) = polled {
-                return code;
-            }
-            let mut woken = false;
-            std::future::poll_fn(|_| {
-                if std::mem::replace(&mut woken, true) {
-                    Poll::Ready(())
-                } else {
-                    Poll::Pending
-                }
-            })
-            .await;
-        }
+        self.send_stream.stopped().await
     }
 }
 
