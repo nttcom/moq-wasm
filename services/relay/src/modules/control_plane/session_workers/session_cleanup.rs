@@ -4,8 +4,9 @@ use crate::modules::{
     control_plane::{
         relay_context::RelayContext,
         sequences::{
-            has_track_publisher, publish_namespace_done::PublishNamespaceDone, release_upstream,
-            unsubscribe_namespace::UnsubscribeNamespace, withdraw_released_track_route,
+            publish_namespace_done::PublishNamespaceDone, publisher_left_unless_replaced,
+            release_upstream, unsubscribe_namespace::UnsubscribeNamespace,
+            withdraw_released_track_route,
         },
     },
     directory::track::RemovedSessionSubscriptions,
@@ -74,9 +75,7 @@ async fn cleanup_removed_session(
     }
 
     for track_key in removed.upstream_track_keys {
-        if !has_track_publisher(ctx, &track_key) {
-            table.publisher_left(&ctx.cache_store, &track_key);
-        }
+        publisher_left_unless_replaced(ctx, &track_key);
         if was_client {
             ctx.namespace_routes.withdraw_track(&track_key, table).await;
         }

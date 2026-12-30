@@ -173,10 +173,17 @@ pub(crate) async fn release_upstream_subscriptions(
     withdraw_released_track_route(&ctx.directory, &ctx.namespace_routes, track_key, released).await;
 }
 
-pub(crate) fn has_track_publisher(ctx: &RelayContext, track_key: &TrackKey) -> bool {
+fn has_track_publisher(ctx: &RelayContext, track_key: &TrackKey) -> bool {
     ctx.directory.has_track(track_key)
         || ctx
             .namespaces
+/// Tells the cache that its publisher left, unless the track still has one.
+pub(crate) fn publisher_left_unless_replaced(ctx: &RelayContext, track_key: &TrackKey) {
+    if !has_track_publisher(ctx, track_key) {
+        ctx.directory.publisher_left(&ctx.cache_store, track_key);
+    }
+}
+
             .state()
             .has_client_publisher(&track_key.track_namespace)
 }
