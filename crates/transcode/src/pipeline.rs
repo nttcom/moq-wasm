@@ -19,11 +19,17 @@ pub(crate) fn clock_time(timestamp: Timestamp) -> Result<gst::ClockTime> {
 /// `events` without the samples whose timestamps [`clock_time`] rejects, which
 /// would fail the rest of the source with them.
 pub(crate) fn within_clock(events: EventSource) -> EventSource {
-    Box::new(events.filter(|event| match event {
-        Ok(MediaEvent::Video(sample)) => {
-            clock_time(sample.pts).is_ok() && clock_time(sample.dts).is_ok()
-        }
-        Ok(MediaEvent::Audio(sample)) => clock_time(sample.pts).is_ok(),
+    samples_within(events, |timestamp| clock_time(timestamp).is_ok())
+}
+
+/// `events` without the samples that have a timestamp `within` rejects.
+pub(crate) fn samples_within(
+    events: EventSource,
+    within: impl Fn(Timestamp) -> bool + Send + 'static,
+) -> EventSource {
+    Box::new(events.filter(move |event| match event {
+        Ok(MediaEvent::Video(sample)) => within(sample.pts) && within(sample.dts),
+        Ok(MediaEvent::Audio(sample)) => within(sample.pts),
         _ => true,
     }))
 }

@@ -3,12 +3,13 @@ use std::path::Path;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use gstreamer::{self as gst, prelude::*};
 use gstreamer_app::AppSrc;
-use mediapack::{AudioConfig, MediaEvent, Timestamp, VideoConfig, VideoSample};
+use mediapack::{AudioConfig, MediaEvent, VideoConfig, VideoSample};
 use tokio::sync::mpsc;
 
 use crate::pcm::MAX_TIMELINE_SECONDS;
 use crate::pipeline::{
-    app_source, bus_error, clock_time, end_of_stream, launch, run_feeder, video_buffer,
+    app_source, bus_error, clock_time, end_of_stream, launch, run_feeder, samples_within,
+    video_buffer,
 };
 
 mod layout;
@@ -223,12 +224,9 @@ fn pipeline_description(video_count: usize, audio_count: usize) -> String {
 /// `events` without the samples past the timeline limit: the compositor and
 /// the loudness meter hold the whole timeline up to the latest sample.
 fn within_timeline(events: EventSource) -> EventSource {
-    let within = |pts: Timestamp| pts.millis() < MAX_TIMELINE_SECONDS * 1000;
-    Box::new(events.filter(move |event| match event {
-        Ok(MediaEvent::Video(sample)) => within(sample.pts) && within(sample.dts),
-        Ok(MediaEvent::Audio(sample)) => within(sample.pts),
-        _ => true,
-    }))
+    samples_within(events, |timestamp| {
+        timestamp.millis() < MAX_TIMELINE_SECONDS * 1000
+    })
 }
 
 /// `None` when `events` ends without a sample: decodebin3 exposes no pad for
