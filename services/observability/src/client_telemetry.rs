@@ -85,7 +85,7 @@ impl ClientTelemetry {
         headers: &HeaderMap,
         body: Incoming,
     ) -> Result<(), Rejection> {
-        if !self.rate_limiter.allow(http_server::client_ip(
+        if !self.rate_limiter.allow(http_server::client_key(
             headers,
             peer,
             self.trusted_proxy_hops,

@@ -56,7 +56,7 @@ sequenceDiagram
 
 - **Stateless apps**: Only rate-limit counters live in memory; any instance serves any temporary app.
 - **No refresh after expiry**: An expired link stops working after 1 hour even if active pages keep refreshing newer tokens for the same app.
-- **Selective rate limits**: Only `POST /tokens` and `POST /bots/{type}` have separate counters per client network (`http_server::client_network`); refreshes require a valid token and create no new app.
+- **Selective rate limits**: Only `POST /tokens` and `POST /bots/{type}` have separate counters per client network (`http_server::client_key`); refreshes require a valid token and create no new app.
 - **Proxy-safe client IP**: Client IP comes from the `X-Forwarded-For` entry added by the outermost trusted proxy (`TEMPORARY_APPS_TRUSTED_PROXY_HOPS`), ignoring client-supplied prefixes; falls back to peer address when absent or `0`.
 - **Per-instance limits**: Multiple instances count independently, so effective limits scale with instance count.
 

@@ -1,6 +1,5 @@
 use std::{collections::HashMap, net::IpAddr, time::Duration};
 
-use http_server::client_network;
 use tokio::time::Instant;
 
 use crate::token_bucket::TokenBucket;
@@ -40,7 +39,7 @@ impl RateLimiter {
         }
         state
             .buckets
-            .entry(client_network(address))
+            .entry(address)
             .or_insert_with(|| TokenBucket::new(BURST, REFILL_PER_SECOND))
             .try_take()
     }
@@ -75,17 +74,5 @@ mod tests {
         // Assert
         assert!(limiter.allow(CLIENT));
         assert!(!limiter.allow(CLIENT));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn addresses_of_one_ipv6_network_share_a_bucket() {
-        // Arrange
-        let limiter = RateLimiter::new();
-        for _ in 0..BURST as usize {
-            assert!(limiter.allow("2001:db8:1:2::1".parse().unwrap()));
-        }
-
-        // Act / Assert
-        assert!(!limiter.allow("2001:db8:1:2:ffff::2".parse().unwrap()));
     }
 }
