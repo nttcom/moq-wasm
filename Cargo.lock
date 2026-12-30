@@ -1161,6 +1161,7 @@ dependencies = [
  "anyhow",
  "broadcast",
  "clap",
+ "futures-util",
  "mediapack",
  "moqt",
  "telemetry-otlp",
