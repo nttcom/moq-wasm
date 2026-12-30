@@ -101,6 +101,10 @@ env:
   CARGO_HTTP_MULTIPLEXING: "false"
   CARGO_NET_RETRY: "10"
   CARGO_INCREMENTAL: "0"
+  # The Python bots build sdk/python with the dev profile; release wheels pass --release.
+  MATURIN_PEP517_ARGS: --profile dev
+  # `npm run wasm` leaves out wasm-opt, which only shrinks the module.
+  WASM_PACK_ARGS: --no-opt
 
 jobs:
   changes:
@@ -392,6 +396,8 @@ jobs:
   # with save-if: false. Cargo resolves dependency features per invocation, so the
   # cache only serves a job whose builds below match its cargo invocations exactly.
   # A build missing here does not fail CI: that job compiles it on every run.
+  # The cache key covers only the toolchain and the Cargo files: after a change to
+  # the builds alone, delete the cache on master, or the old builds stay in it.
   rust_cache:
     if: ${{ github.ref == 'refs/heads/master' }}
     runs-on: ubuntu-latest
@@ -451,17 +457,23 @@ jobs:
           node tests/browser-e2e/setup-media-e2e.mjs
           # The Python bots build sdk/python through maturin.
           (cd examples/python/moq-system-one-bot && uv sync)
+          # The browser runners (buildBinaries in tests/browser-e2e/helpers.mjs).
+          browser_build() { cargo build "$@" -p vts -p auth-token --features auth-token/cli; }
+          browser_build
+          browser_build -p relay
+          browser_build -p relay -p ingest-gateway -p recorder -p bot-dispatcher
+          browser_build -p relay -p moq-robot-sim -p moq-robot-policy -p recorder -p bot-dispatcher
+          browser_build -p relay -p bot-dispatcher -p temporary-apps
+          browser_build -p relay -p bot-dispatcher -p temporary-apps -p moq-cli
+          browser_build -p relay -p temporary-apps -p live-translate
+          browser_build -p relay -p console -p recorder -p bot-dispatcher
+          # .github/workflows/relay-image.yml, then the tests/*/run.sh suites.
           cargo build -p relay
           cargo build -p vts
           cargo build -p auth-token --features cli
-          cargo build -p ingest-gateway -p recorder -p bot-dispatcher -p relay
-          cargo build -p moq-robot-sim -p moq-robot-policy -p recorder -p bot-dispatcher
-          cargo build -p bot-dispatcher -p temporary-apps
-          cargo build -p temporary-apps
-          cargo build -p live-translate
-          cargo build -p live-translate -p live-translate-e2e
-          cargo build -p console
           cargo build -p moq-cli
+          cargo build -p live-translate -p live-translate-e2e
+          cargo build -p relay -p vts -p sip-gateway -p sip-gateway-e2e
           cargo build -p vts -p relay -p cross-version-e2e
           cargo build -p auth-e2e
           cargo build -p cache-eviction-e2e
@@ -498,6 +510,9 @@ jobs:
     if: ${{ needs.changes.outputs.media == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      # This job tests the module the SDK ships, after wasm-opt.
+      WASM_PACK_ARGS: ""
     steps:
       - *checkout
       - *setup_node_js

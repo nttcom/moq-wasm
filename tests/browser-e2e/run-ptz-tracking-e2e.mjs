@@ -37,7 +37,12 @@ async function startCamera({ botDir, moqtUrl, app, childProcesses }) {
   return { PTZ_TRACKING_E2E_CAMERA_ORIGIN: `http://127.0.0.1:${cameraPort}` };
 }
 
-const [moqCliBinary] = buildBinaries(["moq-cli"]);
+const [moqCliBinary] = buildBinaries([
+  "moq-cli",
+  "relay",
+  "bot-dispatcher",
+  "temporary-apps",
+]);
 runSystemOneBotE2E({
   name: "ptz-tracking",
   answer: answerQuestions,

@@ -17,6 +17,7 @@ import {
 } from "../../scripts/dev-env.mjs";
 import {
   assertE2EPrerequisites,
+  buildBinaries,
   getDefaultBaseUrl,
   getDefaultMoqtUrl,
   getDefaultWebPort,
@@ -29,7 +30,7 @@ import { nativeRelayEnv, startVts } from "./vts-dev.mjs";
 /// `cleanup` terminates `childProcesses`, which the caller may push more
 /// processes to, in reverse order, then runs `onCleanup`; SIGINT and SIGTERM
 /// run it too.
-export function startRelayAndPage(pagePath, { timeoutMs, onCleanup } = {}) {
+export function startRelayAndPage(pagePath, { onCleanup } = {}) {
   const childProcesses = [];
   const cleanup = async () => {
     await terminateAll(childProcesses);
@@ -38,16 +39,17 @@ export function startRelayAndPage(pagePath, { timeoutMs, onCleanup } = {}) {
   registerSignalHandlers(cleanup);
 
   const ready = (async () => {
+    const [relayBinary] = buildBinaries(["relay"]);
     childProcesses.push(await startVts());
-    const server = spawnProcess("server", "cargo", ["run", "-p", "relay"], {
+    const server = spawnProcess("server", relayBinary, [], {
       cwd: repoRoot,
       env: { ...process.env, ...nativeRelayEnv() },
     });
     const vite = spawnViteServer(getDefaultWebPort());
     childProcesses.push(server, vite);
     await Promise.all([
-      waitForOutput(server, /Relay server started/, "relay", timeoutMs ?? 180_000),
-      waitForHttpOk(`${getDefaultBaseUrl()}${pagePath}`, timeoutMs ?? 120_000),
+      waitForOutput(server, /Relay server started/, "relay", 60_000),
+      waitForHttpOk(`${getDefaultBaseUrl()}${pagePath}`, 120_000),
     ]);
   })();
   // A caller may await `ready` only after other startup work; until then a

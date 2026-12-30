@@ -24,15 +24,28 @@ function assertPathExists(path, label, helpText) {
   }
 }
 
-/// One cargo invocation: a build per package resolves the features of the
-/// dependencies they share for that package alone, and compiles `moqt` again
-/// for each.
+const builtPackages = new Set();
+
+/// Builds `packages`, plus the VTS and the token CLI every runner needs, unless
+/// an earlier call built them. Name every package a runner needs in its first
+/// call: a build per package resolves the features of the dependencies they
+/// share for that package alone, and compiles `moqt` again for each.
+/// `rust_cache` in .github/workflows/e2e.yml repeats each set.
 export function buildBinaries(packages) {
-  execFileSync(
-    "cargo",
-    ["build", ...packages.flatMap((name) => ["-p", name])],
-    { cwd: repoRoot, stdio: "inherit" },
-  );
+  const wanted = new Set([...packages, "vts", "auth-token"]);
+  if (![...wanted].every((name) => builtPackages.has(name))) {
+    execFileSync(
+      "cargo",
+      [
+        "build",
+        ...[...wanted].flatMap((name) => ["-p", name]),
+        "--features",
+        "auth-token/cli",
+      ],
+      { cwd: repoRoot, stdio: "inherit" },
+    );
+    wanted.forEach((name) => builtPackages.add(name));
+  }
   return packages.map((name) => resolve(repoRoot, "target", "debug", name));
 }
 

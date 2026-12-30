@@ -13,6 +13,7 @@ import {
 } from "../../scripts/dev-env.mjs";
 import {
   assertE2EPrerequisites,
+  buildBinaries,
   findFreePort,
   getDefaultBaseUrl,
   getDefaultMoqtUrl,
@@ -57,11 +58,10 @@ async function main() {
   const moqtUrl = getDefaultMoqtUrl();
   const speech = synthesizeSpeech();
 
+  buildBinaries(["relay", "bot-dispatcher", "temporary-apps"]);
   process.env.VTS_TEMPORARY_APP_SECRET = temporaryAppSecret;
-  // Watched from now: the relay may start while the builds below run.
-  const { childProcesses, cleanup, ready } = startRelayAndPage(meetingPath, {
-    timeoutMs: 600_000,
-  });
+  // Watched from now: the relay may start while the build below runs.
+  const { childProcesses, cleanup, ready } = startRelayAndPage(meetingPath);
 
   try {
     // The first run builds the moq-wasm SDK into the bot's environment.
