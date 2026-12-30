@@ -1,14 +1,7 @@
+import { replaceGlobals } from '../../../testing/replaceGlobals'
+
 const MILLIS_PER_SECOND = 1_000
 const MICROS_PER_SECOND = 1_000_000
-const FAKED_GLOBALS = [
-  'performance',
-  'setTimeout',
-  'clearTimeout',
-  'AudioContext',
-  'AudioData',
-  'GainNode',
-  'AudioBufferSourceNode'
-] as const
 
 type Timer = { id: number; dueMs: number; callback: () => void }
 
@@ -27,7 +20,7 @@ export class FakeMediaEnvironment {
   readonly audioContexts: FakeAudioContext[] = []
   private timers: Timer[] = []
   private nextTimerId = 1
-  private readonly originals = new Map<string, PropertyDescriptor | undefined>()
+  private restoreGlobals = () => {}
 
   private constructor(private readonly outputLatencySeconds: number) {}
 
@@ -37,22 +30,12 @@ export class FakeMediaEnvironment {
 
   static install({ outputLatencySeconds }: { outputLatencySeconds: number }): FakeMediaEnvironment {
     const environment = new FakeMediaEnvironment(outputLatencySeconds)
-    const fakes = environment.fakeGlobals()
-    for (const name of FAKED_GLOBALS) {
-      environment.originals.set(name, Object.getOwnPropertyDescriptor(globalThis, name))
-      Object.defineProperty(globalThis, name, { value: fakes[name], configurable: true, writable: true })
-    }
+    environment.restoreGlobals = replaceGlobals(environment.fakeGlobals())
     return environment
   }
 
   uninstall(): void {
-    for (const [name, descriptor] of this.originals) {
-      if (descriptor) {
-        Object.defineProperty(globalThis, name, descriptor)
-      } else {
-        Reflect.deleteProperty(globalThis, name)
-      }
-    }
+    this.restoreGlobals()
   }
 
   advanceTo(targetMs: number): void {
@@ -69,7 +52,7 @@ export class FakeMediaEnvironment {
     return earliest && earliest.dueMs <= targetMs ? earliest : undefined
   }
 
-  private fakeGlobals(): Record<(typeof FAKED_GLOBALS)[number], unknown> {
+  private fakeGlobals(): Record<string, unknown> {
     const environment = this
     return {
       performance: { now: () => environment.nowMs, timeOrigin: 0 },

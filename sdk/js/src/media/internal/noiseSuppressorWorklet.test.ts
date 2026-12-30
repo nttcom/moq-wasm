@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { replaceGlobals } from '../../testing/replaceGlobals'
 
 type Processor = { process: (inputs: Float32Array[][], outputs: Float32Array[][]) => boolean }
 
@@ -25,14 +26,14 @@ scope.registerProcessor = (_name: string, processor: typeof registered) => {
   registered = processor
 }
 const loaded = import('./noiseSuppressorWorklet.js')
-const originalWebAssembly = globalThis.WebAssembly
+let restoreGlobals = () => {}
 
 test.beforeEach(() => {
-  scope.WebAssembly = { Module: class {}, Instance: FakeInstance }
+  restoreGlobals = replaceGlobals({ WebAssembly: { Module: class {}, Instance: FakeInstance } })
 })
 
 test.afterEach(() => {
-  scope.WebAssembly = originalWebAssembly
+  restoreGlobals()
 })
 
 test('each channel goes through its own instance, read back after the memory grows', async () => {

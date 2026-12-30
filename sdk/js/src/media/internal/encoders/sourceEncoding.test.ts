@@ -2,12 +2,10 @@ import { expect, test } from '@playwright/test'
 import { createBroadcast, type LocalBroadcast } from '../../localBroadcast'
 import { FakeCaptureEnvironment, FakeTrack } from '../../testing/fakeCaptureEnvironment'
 import { settle } from '../../../testing/settle'
-
-/// A page without MediaStreamTrackProcessor, as Safari.
-const WEB_AUDIO_GLOBALS = ['AudioContext', 'AudioWorkletNode'] as const
+import { replaceGlobals } from '../../../testing/replaceGlobals'
 
 let environment: FakeCaptureEnvironment
-const originals = new Map<string, PropertyDescriptor | undefined>()
+let restoreGlobals = () => {}
 const contexts: FakeAudioContext[] = []
 /// The port each capture handed to its worklet node.
 const workletPorts: unknown[] = []
@@ -40,23 +38,13 @@ class FakeAudioWorkletNode {
 
 test.beforeEach(() => {
   environment = FakeCaptureEnvironment.install()
-  const fakes = { AudioContext: FakeAudioContext, AudioWorkletNode: FakeAudioWorkletNode }
-  for (const name of WEB_AUDIO_GLOBALS) {
-    originals.set(name, Object.getOwnPropertyDescriptor(globalThis, name))
-    Object.defineProperty(globalThis, name, { value: fakes[name], configurable: true, writable: true })
-  }
+  restoreGlobals = replaceGlobals({ AudioContext: FakeAudioContext, AudioWorkletNode: FakeAudioWorkletNode })
   contexts.length = 0
   workletPorts.length = 0
 })
 
 test.afterEach(() => {
-  for (const [name, descriptor] of originals) {
-    if (descriptor) {
-      Object.defineProperty(globalThis, name, descriptor)
-    } else {
-      Reflect.deleteProperty(globalThis, name)
-    }
-  }
+  restoreGlobals()
   environment.uninstall()
 })
 

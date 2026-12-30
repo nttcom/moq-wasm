@@ -1,3 +1,5 @@
+import { replaceGlobals } from './replaceGlobals'
+
 type PostedMessage = { type?: string; captureTimestampMicros?: number }
 
 export type WorkerModule = {
@@ -22,24 +24,11 @@ export async function loadWorkerModule(
       onmessage = handler
     }
   }
-  const descriptors = new Map<string, PropertyDescriptor | undefined>()
-  const entries: [string, unknown][] = [['self', self], ...Object.entries(globals)]
-  for (const [name, value] of entries) {
-    descriptors.set(name, Object.getOwnPropertyDescriptor(globalThis, name))
-    Object.defineProperty(globalThis, name, { value, configurable: true, writable: true })
-  }
+  const restore = replaceGlobals({ self, ...globals })
   await import(new URL(`${moduleUrl.href}?${label}`).href)
   return {
     messages,
     send: (message) => onmessage?.({ data: message } as MessageEvent),
-    restore: () => {
-      for (const [name, descriptor] of descriptors) {
-        if (descriptor) {
-          Object.defineProperty(globalThis, name, descriptor)
-        } else {
-          Reflect.deleteProperty(globalThis, name)
-        }
-      }
-    }
+    restore
   }
 }

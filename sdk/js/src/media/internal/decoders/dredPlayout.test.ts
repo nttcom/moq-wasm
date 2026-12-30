@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test'
 import { type DredDecoder } from '../opusDred'
 import { DredPlayout, type DredRecovery } from './dredPlayout'
+import { replaceGlobals } from '../../../testing/replaceGlobals'
 
 const FRAME_SAMPLES = 960
 const FRAME_MICROS = 20_000
@@ -10,19 +11,14 @@ class RecordedAudioData {
   constructor(readonly init: AudioDataInit) {}
 }
 
-let originalAudioData: PropertyDescriptor | undefined
+let restoreGlobals = () => {}
 
 test.beforeEach(() => {
-  originalAudioData = Object.getOwnPropertyDescriptor(globalThis, 'AudioData')
-  Object.defineProperty(globalThis, 'AudioData', { value: RecordedAudioData, configurable: true, writable: true })
+  restoreGlobals = replaceGlobals({ AudioData: RecordedAudioData })
 })
 
 test.afterEach(() => {
-  if (originalAudioData) {
-    Object.defineProperty(globalThis, 'AudioData', originalAudioData)
-  } else {
-    Reflect.deleteProperty(globalThis, 'AudioData')
-  }
+  restoreGlobals()
 })
 
 class FakeDredDecoder {

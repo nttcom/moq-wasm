@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { alawToAudioData, isPcmAlawCodec } from './alaw'
+import { replaceGlobals } from '../../testing/replaceGlobals'
 
 const ALL_CODES = Array.from({ length: 256 }, (_, code) => code)
 const EVEN_BITS = 0x55
@@ -14,19 +15,14 @@ class RecordedAudioData {
   }
 }
 
-let originalAudioData: PropertyDescriptor | undefined
+let restoreGlobals = () => {}
 
 test.beforeEach(() => {
-  originalAudioData = Object.getOwnPropertyDescriptor(globalThis, 'AudioData')
-  Object.defineProperty(globalThis, 'AudioData', { value: RecordedAudioData, configurable: true, writable: true })
+  restoreGlobals = replaceGlobals({ AudioData: RecordedAudioData })
 })
 
 test.afterEach(() => {
-  if (originalAudioData) {
-    Object.defineProperty(globalThis, 'AudioData', originalAudioData)
-  } else {
-    Reflect.deleteProperty(globalThis, 'AudioData')
-  }
+  restoreGlobals()
 })
 
 function converted(payload: number[], channels = 1, sampleRate = 8_000, timestamp = 0): RecordedAudioData | undefined {

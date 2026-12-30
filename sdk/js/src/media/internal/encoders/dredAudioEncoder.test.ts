@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test'
 import { readTestFile } from '../../../testing/readTestFile'
 import { instantiateOpus, OPUS_SAMPLE_RATE } from '../opusDred'
 import type { PcmBatch } from './pcmCapture'
+import { replaceGlobals } from '../../../testing/replaceGlobals'
 
 type Posted = { type: string; captureTimestampMicros?: number }
 type Handler = (event: MessageEvent<PcmBatch>) => void
@@ -37,36 +38,28 @@ class FakePort {
   }
 }
 
-const scope = globalThis as Record<string, unknown>
-const originals = new Map<string, PropertyDescriptor | undefined>()
+let restoreGlobals = () => {}
 let posted: Posted[] = []
 let worker: typeof import('./dredAudioEncoder') | undefined
 
 test.beforeAll(async () => {
-  for (const name of ['self', 'EncodedAudioChunk']) {
-    originals.set(name, Object.getOwnPropertyDescriptor(globalThis, name))
-  }
-  scope.self = {
-    postMessage: (message: Posted) => posted.push(message)
-  }
-  scope.EncodedAudioChunk = class {
-    readonly timestamp: number
+  restoreGlobals = replaceGlobals({
+    self: {
+      postMessage: (message: Posted) => posted.push(message)
+    },
+    EncodedAudioChunk: class {
+      readonly timestamp: number
 
-    constructor(init: EncodedAudioChunkInit) {
-      this.timestamp = init.timestamp
+      constructor(init: EncodedAudioChunkInit) {
+        this.timestamp = init.timestamp
+      }
     }
-  }
+  })
   worker = await import('./dredAudioEncoder')
 })
 
 test.afterAll(() => {
-  for (const [name, descriptor] of originals) {
-    if (descriptor) {
-      Object.defineProperty(globalThis, name, descriptor)
-    } else {
-      Reflect.deleteProperty(globalThis, name)
-    }
-  }
+  restoreGlobals()
 })
 
 test.beforeEach(() => {
