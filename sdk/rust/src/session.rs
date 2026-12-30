@@ -43,6 +43,9 @@ pub enum SessionEnd {
 }
 
 /// Connect to a relay (`moqt://` QUIC, `https://` WebTransport, `wss://` WebSocket).
+/// The error of a connection the relay refused downcasts to
+/// [`ConnectError`](crate::ConnectError), whose `Unauthorized` says the same
+/// token is refused again.
 /// Fails if unreachable/rejected, if `refresh_token` is set without `token`, or if `token` lacks an `appId` claim.
 pub async fn connect(url: &str, options: ConnectOptions) -> anyhow::Result<Session> {
     let refresh = options.refresh_token;
@@ -125,7 +128,9 @@ impl Session {
         self.scope.scoped(future)
     }
 
-    pub(crate) fn telemetry_scope(&self) -> SessionScope {
+    /// The scope `scoped` polls in, for what outlives this borrow of the
+    /// session.
+    pub fn telemetry_scope(&self) -> SessionScope {
         self.scope
     }
 
@@ -159,8 +164,9 @@ fn end(end_sender: &watch::Sender<Option<SessionEnd>>, session_end: SessionEnd) 
 mod tests {
     use super::*;
     use crate::{
-        PublishTrackOptions,
-        test_support::{TEST_TIMEOUT, TestRelay, signed_token},
+        ConnectError, PublishTrackOptions, RequestFailure,
+        media::{AnnounceError, create_broadcast},
+        test_support::{Refusal, RefusingRelay, TEST_TIMEOUT, TestRelay, signed_token},
     };
     use auth_token::unix_now;
 
@@ -181,6 +187,57 @@ mod tests {
 
         // Assert
         assert_eq!(*end_receiver.borrow(), Some(SessionEnd::TokenExpired));
+    }
+
+    fn insecure() -> ConnectOptions {
+        ConnectOptions {
+            certificate_verification: CertificateVerification::Disabled,
+            ..ConnectOptions::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_token_downcasts_to_unauthorized() {
+        // Arrange
+        let relay = RefusingRelay::spawn("refused-connect", Refusal::Connect);
+
+        // Act
+        let error = within(connect(relay.url(), insecure()))
+            .await
+            .err()
+            .unwrap();
+
+        // Assert
+        assert!(
+            matches!(
+                error.downcast_ref::<ConnectError>(),
+                Some(ConnectError::Unauthorized(_))
+            ),
+            "{error:#}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_announce_downcasts_to_its_failure() {
+        // Arrange
+        let relay = RefusingRelay::spawn("refused-announce", Refusal::Namespaces);
+        let session = within(connect(relay.url(), insecure())).await.unwrap();
+
+        // Act
+        let builder = create_broadcast(&session, &["anon", "robot"]);
+        let error = within(builder.announce()).await.err().unwrap();
+
+        // Assert
+        assert!(
+            matches!(
+                error.downcast_ref::<AnnounceError>(),
+                Some(AnnounceError::Request {
+                    failure: RequestFailure::Rejected { .. },
+                    ..
+                })
+            ),
+            "{error:#}"
+        );
     }
 
     #[tokio::test]

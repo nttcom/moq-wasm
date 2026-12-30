@@ -74,7 +74,8 @@ impl BroadcastBuilder {
         event_timeline(&self.broadcast, name, retention).await
     }
 
-    /// PUBLISH_NAMESPACE (draft-14 §9.23). Fails when the relay refuses it.
+    /// PUBLISH_NAMESPACE (draft-14 §9.23). Fails when the relay refuses it,
+    /// with an error that downcasts to [`AnnounceError`](super::AnnounceError).
     pub async fn announce(self) -> anyhow::Result<LocalBroadcast> {
         self.broadcast.announce().await?;
         Ok(LocalBroadcast {
@@ -117,9 +118,12 @@ impl LocalBroadcast {
     /// queued, then PUBLISH_DONE ends their tracks, the other tracks and then
     /// the catalog, and PUBLISH_NAMESPACE_DONE (draft-14 §9.26) follows. The
     /// sources' pushes fail from the call on. Every step runs even when one
-    /// fails, as once the session ended; the first failure is returned.
-    pub async fn close(self) -> anyhow::Result<()> {
-        self.broadcast.close().await
+    /// fails, as once the session ended; the first failure is returned. A
+    /// later call awaits the first and returns its failure too. Calls that
+    /// run meanwhile are not waited for. The future does not borrow the
+    /// broadcast, so it can be passed to `tokio::spawn`.
+    pub fn close(&self) -> impl Future<Output = anyhow::Result<()>> + use<> {
+        self.broadcast.close()
     }
 
     pub(crate) fn broadcast(&self) -> &Broadcast {
@@ -234,6 +238,29 @@ mod tests {
 
         // Act
         broadcast.close().await.unwrap();
+
+        // Assert
+        assert_eq!(
+            relay.next_request().await,
+            "PUBLISH_NAMESPACE_DONE anon/robot"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_close_future_can_be_spawned_after_the_broadcast_is_gone() {
+        // Arrange
+        let mut relay = TestRelay::spawn("close-spawned");
+        let session = relay.connect().await;
+        let broadcast = create_broadcast(&session, &["anon", "robot"])
+            .announce()
+            .await
+            .unwrap();
+        relay.next_request().await;
+
+        // Act: `tokio::spawn` needs a future that borrows nothing
+        let closing = tokio::spawn(broadcast.close());
+        drop(broadcast);
+        closing.await.unwrap().unwrap();
 
         // Assert
         assert_eq!(

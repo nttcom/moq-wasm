@@ -5,14 +5,16 @@ pub mod media;
 pub mod robotics;
 mod session;
 pub mod telemetry;
-#[cfg(test)]
-mod test_support;
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub mod test_support;
 
 pub use moqt::RefreshToken;
 pub use moqt::client::{
-    Announcement, Fetch, FetchError, FetchReadError, FollowEvent, Group, GroupStartOptions,
-    NamespaceWatch, PublishDone, PublishTrackError, PublishTrackOptions, ReceivedObject,
-    RequestError, SubscribeOptions, Subscription, SubscriptionEvent, TrackFollower, TrackWriter,
+    Announcement, ConnectError, Fetch, FetchError, FetchReadError, FollowEvent, Group,
+    GroupStartOptions, NamespaceWatch, PublishDone, PublishTrackError, PublishTrackOptions,
+    ReceivedObject, RequestError, SubscribeOptions, Subscription, SubscriptionEvent, TrackFollower,
+    TrackWriter,
 };
 pub use moqt::namespace::NamespaceEvent;
 pub use moqt::object::{DataStreamResetCode, ExtensionHeaders, GroupOrder, Location, ObjectStatus};
