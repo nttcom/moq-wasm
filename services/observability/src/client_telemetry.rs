@@ -154,16 +154,13 @@ impl ClientTelemetry {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        sync::Arc,
-        time::{SystemTime, UNIX_EPOCH},
-    };
+    use std::sync::Arc;
 
     use http_server::{HttpServer, testing::StubServer};
     use hyper::StatusCode;
     use serde_json::{Value, json};
 
-    use super::{ClientTelemetry, MAX_BODY_BYTES};
+    use super::{ClientTelemetry, MAX_BODY_BYTES, unix_now_ms};
     use crate::{
         api_server::{ApiLimits, ApiState},
         app_verifier::AppVerifier,
@@ -328,10 +325,7 @@ mod tests {
         const IN_2100_MS: u64 = 4_102_444_800_000;
         let collector = collector().await;
         let observability = observability(&collector, None).await;
-        let now_ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_millis() as u64;
+        let now_ms = unix_now_ms();
         let logs: Vec<Value> = (2..=101)
             .map(|days| json!({ "timeMs": now_ms - days * DAY_MS, "level": "warn", "target": "moqt", "message": "m" }))
             .collect();

@@ -36,9 +36,8 @@ pub const TEMPORARY_APP_ID_PREFIX: &str = "temp-";
 /// The `appId` shared by anonymous clients and their telemetry.
 pub const ANONYMOUS_APP_ID: &str = "anon";
 
-/// The app whose share of a per-app limit `app_id` uses up: temporary apps
-/// have one share together, because one person can create many of them.
-pub fn limited_app(app_id: &str) -> &str {
+/// The app whose share of an [`AppLimit`] `app_id` uses up.
+fn limited_app(app_id: &str) -> &str {
     if app_id.starts_with(TEMPORARY_APP_ID_PREFIX) {
         TEMPORARY_APP_ID_PREFIX
     } else {
@@ -47,7 +46,8 @@ pub fn limited_app(app_id: &str) -> &str {
 }
 
 /// How many of something may run at once, in total and for one app, so that
-/// no app takes every place. Apps are told apart by [`limited_app`].
+/// no app takes every place. Temporary apps share one app's part, because one
+/// person can create many of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AppLimit {
     max: usize,

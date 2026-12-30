@@ -363,7 +363,7 @@ mod tests {
         args.insecure_skip_tls_verify = true;
         args.max_replays_per_app = max_replays_per_app;
         let store = RecordingStore::open(&args.store).unwrap();
-        serve::recordings(&args, store)
+        serve::recordings(&args, store).unwrap()
     }
 
     #[tokio::test]

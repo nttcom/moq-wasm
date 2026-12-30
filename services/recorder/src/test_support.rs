@@ -932,6 +932,7 @@ pub(crate) fn recordings(max_replays: usize) -> Recordings {
         &serve_args(max_replays, None),
         RecordingStore::open(&store_url).unwrap(),
     )
+    .unwrap()
 }
 
 /// The recording API of `args` on a directory store. Each follow-up job is a
@@ -976,7 +977,8 @@ impl BotApi {
         let public_url = format!("http://{}", public.local_addr().unwrap());
         let url = format!("http://{}", bot.local_addr().unwrap());
         let bot = Some((bot, follow_ups, tokens));
-        let server = RecorderApi::run(args, store.clone(), None, public, bot);
+        let recordings = serve::recordings(&args, store.clone()).unwrap();
+        let server = RecorderApi::run(args, recordings, store.clone(), None, public, bot);
         let bots = Arc::clone(&server.bot.as_ref().unwrap().1);
         Self {
             dir,
@@ -1030,7 +1032,7 @@ impl Drop for BotApi {
 }
 
 pub(crate) fn recordings_with_store(store: RecordingStore) -> Recordings {
-    serve::recordings(&serve_args(1, None), store)
+    serve::recordings(&serve_args(1, None), store).unwrap()
 }
 
 /// Recordings that verify tokens at `vts_url` and hold one finished
@@ -1041,7 +1043,7 @@ pub(crate) async fn authorized_recordings(vts_url: &str) -> Recordings {
         .write_state(&room_record(RoomState::Finished))
         .await
         .unwrap();
-    serve::recordings(&serve_args(1, Some(vts_url.to_string())), store)
+    serve::recordings(&serve_args(1, Some(vts_url.to_string())), store).unwrap()
 }
 
 pub(crate) fn serve_args(max_replays: usize, auth_vts_url: Option<String>) -> ServeArgs {

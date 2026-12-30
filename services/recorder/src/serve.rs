@@ -18,8 +18,8 @@ use crate::{
 };
 
 pub(crate) async fn serve(args: ServeArgs) -> Result<()> {
-    replay_limit(&args)?;
     let store = RecordingStore::open(&args.store)?;
+    let recordings = recordings(&args, store.clone())?;
     let search = args.search.to_index()?.map(Arc::new);
     let listen = args.listen;
     let retention = search
@@ -35,7 +35,7 @@ pub(crate) async fn serve(args: ServeArgs) -> Result<()> {
         bot = Some((bind(address).await?, follow_ups, tokens));
         tracing::info!(listen_address = %address, "recording bot API listening");
     }
-    let api = RecorderApi::run(args, store, search, listener, bot);
+    let api = RecorderApi::run(args, recordings, store, search, listener, bot);
     tracing::info!(listen_address = %listen, "recording API listening");
     http_server::shutdown_signal().await?;
     tracing::info!("shutting down");
@@ -43,12 +43,6 @@ pub(crate) async fn serve(args: ServeArgs) -> Result<()> {
     let _drained = api.stop().await;
     drop(retention);
     Ok(())
-}
-
-/// Zero would refuse every replay, and more than `--max-replays` never applies.
-fn replay_limit(args: &ServeArgs) -> Result<AppLimit> {
-    AppLimit::new(args.max_replays, args.max_replays_per_app)
-        .context("--max-replays-per-app is not between 1 and --max-replays")
 }
 
 async fn bind(address: SocketAddr) -> Result<TcpListener> {
@@ -69,15 +63,17 @@ fn vts_client(args: &ServeArgs) -> Option<VtsClient> {
     })
 }
 
-pub(crate) fn recordings(args: &ServeArgs, store: RecordingStore) -> Recordings {
+/// Fails when `--max-replays-per-app` is out of range.
+pub(crate) fn recordings(args: &ServeArgs, store: RecordingStore) -> Result<Recordings> {
     let replay_config = ReplayConfig {
         relay: args.relay.clone(),
         verify_certificate: !args.insecure_skip_tls_verify,
-        // `serve` refuses to start on limits `AppLimit` rejects.
-        replay_limit: replay_limit(args).expect("the replay limits were checked at startup"),
+        // Zero would refuse every replay, and more than `--max-replays` never applies.
+        replay_limit: AppLimit::new(args.max_replays, args.max_replays_per_app)
+            .context("--max-replays-per-app is not between 1 and --max-replays")?,
         temporary_apps_url: args.temporary_apps_url.clone(),
     };
-    Recordings::new(store, vts_client(args), replay_config)
+    Ok(Recordings::new(store, vts_client(args), replay_config))
 }
 
 /// Fails when the composite job of `--launcher` cannot be prepared.
@@ -171,6 +167,7 @@ pub(crate) struct RecorderApi {
 impl RecorderApi {
     pub(crate) fn run(
         args: ServeArgs,
+        recordings: Recordings,
         store: RecordingStore,
         search: Option<Arc<SearchIndex>>,
         listener: TcpListener,
@@ -178,13 +175,12 @@ impl RecorderApi {
     ) -> Self {
         let bot = bot.map(|(listener, follow_ups, tokens)| {
             let vts = vts_client(&args);
-            let bots = BotRecordings::new(store.clone(), vts, follow_ups, search.clone(), tokens);
+            let bots = BotRecordings::new(store, vts, follow_ups, search.clone(), tokens);
             let bots = Arc::new(bots);
             (api_server::run_bot(listener, Arc::clone(&bots)), bots)
         });
-        let recordings = Arc::new(recordings(&args, store));
         Self {
-            public: api_server::run(listener, recordings, args.allowed_origins, search),
+            public: api_server::run(listener, Arc::new(recordings), args.allowed_origins, search),
             bot,
         }
     }
@@ -218,7 +214,8 @@ mod tests {
         });
 
         // Act
-        let accepted = args.map(|args| replay_limit(&args).is_ok());
+        let store = RecordingStore::open(&args[0].store).unwrap();
+        let accepted = args.map(|args| recordings(&args, store.clone()).is_ok());
 
         // Assert
         assert_eq!(accepted, [true, false, true, true, false]);
