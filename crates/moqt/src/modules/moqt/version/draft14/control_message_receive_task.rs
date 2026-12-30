@@ -389,8 +389,10 @@ impl ControlMessageReceiveTask {
                     .end_peer_request(WireRequestId::new(fetch_cancel.request_id), |request| {
                         *request == PeerRequest::Fetch
                     });
-                let fetch_cancel_handler =
-                    FetchCancelHandler::new(session.clone(), connection, fetch_cancel);
+                let fetch_cancel_handler = FetchCancelHandler::for_request(
+                    session.clone(),
+                    connection.logical_request_id(WireRequestId::new(fetch_cancel.request_id)),
+                );
                 DepacketizeResult::SessionEvent(SessionEvent::FetchCancel(fetch_cancel_handler))
             }
             ReceivedMessage::PublishNamespaceCancel(publish_namespace_cancel) => {

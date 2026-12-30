@@ -4531,16 +4531,12 @@ mod tests {
                         FetchOption::default()
                     ),
                     async {
-                        let SessionEvent::Fetch(handler) = next_event(&peers.client).await
-                        else {
+                        let SessionEvent::Fetch(handler) = next_event(&peers.client).await else {
                             panic!("expected FETCH from the relay");
                         };
-                        let cancel = FetchCancelHandler::new(
+                        let cancel = FetchCancelHandler::for_request(
                             peers.client.context().clone(),
-                            &peers.client.context().connection(),
-                            crate::modules::moqt::control_plane::control_messages::messages::fetch_cancel::FetchCancel {
-                                request_id: handler.request_id,
-                            },
+                            LogicalRequestId::new(handler.request_id),
                         );
                         origin.serve_fetch(handler).await.unwrap();
                         origin.cancel_fetch(&cancel).await;
