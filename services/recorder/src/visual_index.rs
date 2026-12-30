@@ -335,7 +335,7 @@ async fn moq_video_sources(recording: Arc<StoredRecording>) -> Result<Vec<VideoS
     // Indexing nothing would delete the points of an earlier run.
     ensure!(
         !sources.is_empty() || !left_out,
-        "no video can be indexed: a catalog track is too large to read"
+        "no video can be indexed: a catalog track is too large to read or cannot be parsed"
     );
     Ok(sources)
 }
@@ -395,7 +395,7 @@ mod tests {
         test_support::{
             StoredArchive, fake_search_server, recorded_video_archive, room_record,
             room_record_key, scratch_dir, search_index, set_manifest_drafts, stored_room_in,
-            write_fixture_fmp4,
+            with_unreadable_catalog, write_fixture_fmp4,
         },
     };
 
@@ -876,6 +876,45 @@ mod tests {
         assert!(outcome.unwrap_err().is::<UnsupportedDraft>());
         assert!(sources.is_empty());
         assert!(!deleted);
+    }
+
+    #[tokio::test]
+    async fn fails_without_deleting_points_when_no_catalog_parses() {
+        // Act
+        let (outcome, sources, deleted) = index_moq_room(
+            vec![(
+                "anon/room/alice",
+                vec![with_unreadable_catalog(recorded_video_archive(0))],
+            )],
+            serde_json::Value::Null,
+        )
+        .await;
+
+        // Assert
+        let error = outcome.unwrap_err().to_string();
+        assert!(error.contains("cannot be parsed"), "{error}");
+        assert!(sources.is_empty());
+        assert!(!deleted);
+    }
+
+    #[tokio::test]
+    async fn indexes_the_others_when_one_participants_catalog_does_not_parse() {
+        // Act
+        let (outcome, sources, _) = index_moq_room(
+            vec![
+                ("anon/room/alice", vec![recorded_video_archive(0)]),
+                (
+                    "anon/room/mallory",
+                    vec![with_unreadable_catalog(recorded_video_archive(0))],
+                ),
+            ],
+            serde_json::Value::Null,
+        )
+        .await;
+
+        // Assert
+        outcome.unwrap();
+        assert_eq!(sources, ["anon/room/alice/camera"]);
     }
 
     #[tokio::test]

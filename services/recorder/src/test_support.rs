@@ -574,6 +574,13 @@ pub(crate) async fn set_manifest_drafts(
         .unwrap();
 }
 
+/// `archive` with its catalog replaced by one this build cannot parse.
+pub(crate) fn with_unreadable_catalog(mut archive: StoredArchive<'_>) -> StoredArchive<'_> {
+    assert_eq!(archive[0].0, "catalog");
+    archive[0].1 = vec![stored_object(0, 0, r#"{"version":"draft-99"}"#)];
+    archive
+}
+
 pub(crate) fn stored_object(
     group_id: u64,
     object_id: u64,

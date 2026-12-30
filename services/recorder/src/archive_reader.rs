@@ -1,7 +1,10 @@
 use std::{
     collections::{BTreeMap, VecDeque},
     path::{Path as LocalPath, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use anyhow::{Context, Result, ensure};
@@ -492,7 +495,8 @@ impl StoredRecording {
             .collect()
     }
 
-    /// `None` when the catalog track is left out, as [`Self::documents`] does.
+    /// `None` when the catalog track is left out: as [`Self::documents`] does,
+    /// or when it holds objects and none of them parses.
     pub(crate) async fn catalogs(
         &self,
         tracks: &[Arc<StoredTrack>],
@@ -501,8 +505,17 @@ impl StoredRecording {
         else {
             return Ok(Some(Vec::new()));
         };
-        self.documents(catalog_track, |payload| serde_json::from_slice(payload))
-            .await
+        let unreadable = AtomicBool::new(false);
+        let catalogs = self
+            .documents(catalog_track, |payload| {
+                serde_json::from_slice(payload).inspect_err(|_| {
+                    unreadable.fetch_or(!payload.is_empty(), Ordering::Relaxed);
+                })
+            })
+            .await?;
+        Ok(catalogs.filter(|catalogs: &Vec<Catalog>| {
+            !catalogs.is_empty() || !unreadable.load(Ordering::Relaxed)
+        }))
     }
 
     #[cfg(test)]

@@ -65,7 +65,7 @@ pub(crate) async fn build_tracks(recording: &StoredRecording) -> Result<Vec<Buil
     }
     ensure!(
         !built.is_empty() || !left_out,
-        "nothing can be replayed: a catalog track is too large to read"
+        "nothing can be replayed: a catalog track is too large to read or cannot be parsed"
     );
     Ok(built)
 }

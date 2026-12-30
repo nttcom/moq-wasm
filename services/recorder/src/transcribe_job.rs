@@ -174,7 +174,7 @@ async fn transcribe_archive(
     }
     ensure!(
         !segments.is_empty() || !left_out,
-        "nothing was transcribed: a catalog track is too large to read"
+        "nothing was transcribed: a catalog track is too large to read or cannot be parsed"
     );
     Ok(segments)
 }
@@ -228,7 +228,7 @@ mod tests {
         test_support::{
             ErrorLogs, StoredArchive, fake_search_server, oversized_catalog_archive,
             recorded_audio_archive, room_record, room_record_key, scratch_dir, set_manifest_drafts,
-            stored_room_in, write_fixture_fmp4,
+            stored_room_in, with_unreadable_catalog, write_fixture_fmp4,
         },
     };
 
@@ -622,6 +622,28 @@ mod tests {
         assert!(state.contains("MSF draft-99"), "{state}");
         assert!(!transcript_exists);
         assert!(requests.is_empty());
+    }
+
+    #[tokio::test]
+    async fn fails_when_no_catalog_parses() {
+        // Arrange
+        let (dir, store_dir, _store, args) = arrange_moq_room(vec![(
+            "anon/room/mallory",
+            vec![with_unreadable_catalog(recorded_audio_archive(0))],
+        )])
+        .await;
+
+        // Act
+        let result = run(args).await;
+
+        // Assert
+        let transcript_exists = store_dir
+            .join("anon/recordings/id/transcript.json")
+            .exists();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("cannot be parsed"), "{error}");
+        assert!(!transcript_exists);
     }
 
     #[tokio::test]
