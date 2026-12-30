@@ -8,13 +8,14 @@ license = "MIT"
 anyhow = { workspace = true }
 base64 = { workspace = true }
 bytes = { workspace = true }
+futures-util = { workspace = true }
 msf = { path = "../msf" }
 mediapack = { path = "../mediapack", features = ["moqt"] }
 moqt = { path = "../moqt" }
 secure-objects = { path = "../secure-objects" }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true, features = ["macros", "sync"] }
+tokio = { workspace = true, features = ["macros", "rt", "sync"] }
 tracing = { workspace = true }
 
 [dev-dependencies]
