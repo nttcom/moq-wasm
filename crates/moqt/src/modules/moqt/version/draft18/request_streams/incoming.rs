@@ -10,7 +10,8 @@ use tracing::Instrument;
 
 use super::{
     accept_request_error, accept_request_go_away, accept_request_id, accept_request_ok,
-    close_on_bad_message, close_on_violation, emit, refused_track, room_for_event,
+    accept_update_id, close_on_bad_message, close_on_violation, emit, end_stream, refused_track,
+    room_for_event,
     updates::{
         DueUpdate, UpdateAnswers, UpdateReply, after_answer, apply_update, emit_update,
         namespace_prefix_answer, send_update_answer, subscription_answer, update_baseline,
@@ -480,13 +481,10 @@ impl IncomingRequestTask {
         baseline: &mut Option<SubscribeUpdate>,
         message: Message,
     ) -> FollowUp {
-        if let Message::RequestUpdate(update) = &message {
-            if !accept_request_id(scope, WireRequestId::new(update.request_id)) {
-                return FollowUp::Done;
-            }
-            scope
-                .channel()
-                .mark_delivered(WireRequestId::new(update.request_id));
+        if let Message::RequestUpdate(update) = &message
+            && !accept_update_id(scope, WireRequestId::new(update.request_id))
+        {
+            return FollowUp::Done;
         }
         match (kind, message) {
             (RequestStreamKind::Subscribe, Message::RequestUpdate(update)) => {
@@ -752,11 +750,5 @@ async fn publish_done_received(scope: &Scope, request_id: WireRequestId) {
         .take_incoming(request_id, RequestEnd::PeerWithdrawal)
     {
         end_stream(&stream).await;
-    }
-}
-
-async fn end_stream(stream: &RequestStream) {
-    if let Err(error) = stream.sender.close().await {
-        tracing::debug!(%error, "could not end the stream of a request the peer ended");
     }
 }

@@ -262,24 +262,9 @@ impl ControlChannel {
         self.peer_requests().accept(request_id, opens)
     }
 
-    /// Ends the peer's request `request_id` if it is open and of a kind the
-    /// message can end.
-    pub(super) fn end_peer_request(
-        &self,
-        request_id: WireRequestId,
-        is: impl FnOnce(&PeerRequest) -> bool,
-    ) {
-        self.peer_requests().end(request_id, is);
-    }
-
-    /// Ends every request of the peer's equal to `ended`, for the messages
-    /// that name a namespace instead of a Request ID.
-    pub(super) fn end_peer_requests(&self, ended: &PeerRequest) {
-        self.peer_requests().end_matching(ended);
-    }
-
     pub(super) async fn end_peer_fetch(&self, request_id: WireRequestId) {
-        self.end_peer_request(request_id, |request| *request == PeerRequest::Fetch);
+        self.peer_requests()
+            .end(request_id, |request| *request == PeerRequest::Fetch);
         self.send_max_request_id().await;
     }
 
@@ -438,7 +423,8 @@ impl ControlChannel {
         let (message_type, payload) = match response {
             OutgoingResponse::SubscribeOk(ok) => (ControlMessageType::SubscribeOk, ok.encode()),
             OutgoingResponse::TrackStatusOk(ok) => {
-                self.end_peer_request(WireRequestId::new(ok.request_id), |_| true);
+                self.peer_requests()
+                    .end(WireRequestId::new(ok.request_id), |_| true);
                 (ControlMessageType::TrackStatusOk, ok.encode())
             }
             OutgoingResponse::PublishOk(ok) => (ControlMessageType::PublishOk, ok.encode()),
@@ -457,7 +443,7 @@ impl ControlChannel {
                 redirect: _,
             } => {
                 self.subscription_ended(request_id);
-                self.end_peer_request(request_id, |_| true);
+                self.peer_requests().end(request_id, |_| true);
                 let error = RequestError {
                     request_id: request_id.get(),
                     error_code: error_codes::request_error_code_to_wire(code, kind),
@@ -479,7 +465,8 @@ impl ControlChannel {
             Notification::Unsubscribe(m) => {
                 let request_id = WireRequestId::new(m.request_id);
                 self.subscription_ended(request_id);
-                self.end_peer_request(request_id, |request| *request == PeerRequest::Publish);
+                self.peer_requests()
+                    .end(request_id, |request| *request == PeerRequest::Publish);
                 (ControlMessageType::UnSubscribe, m.encode())
             }
             Notification::PublishDone {
@@ -489,7 +476,8 @@ impl ControlChannel {
                 reason,
             } => {
                 self.subscription_ended(request_id);
-                self.end_peer_request(request_id, |request| *request == PeerRequest::Subscribe);
+                self.peer_requests()
+                    .end(request_id, |request| *request == PeerRequest::Subscribe);
                 let publish_done = PublishDone::new(
                     request_id.get(),
                     error_codes::publish_done_code_to_wire(code),
@@ -507,7 +495,8 @@ impl ControlChannel {
                 code,
                 reason,
             } => {
-                self.end_peer_requests(&PeerRequest::PublishNamespace(namespace.clone()));
+                self.peer_requests()
+                    .end_matching(&PeerRequest::PublishNamespace(namespace.clone()));
                 let cancel = PublishNamespaceCancel::new(
                     namespace,
                     error_codes::request_error_code_to_wire(code, RequestKind::PublishNamespace),

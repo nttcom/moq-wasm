@@ -27,8 +27,11 @@ use crate::{
                 stream_open_queue::StreamOpenQueue, unacknowledged_streams::UnacknowledgedStreams,
             },
             domains::{group_cutover::GroupCutover, session_events::SessionEventSender},
-            runtime::dispatch::incoming_object::{
-                IncomingObject, IncomingObjectSendError, IncomingObjectSender,
+            runtime::{
+                dispatch::incoming_object::{
+                    IncomingObject, IncomingObjectSendError, IncomingObjectSender,
+                },
+                tasks::publish_done_expiry_task::PublishDoneExpiry,
             },
             version::{ControlChannel, OutgoingRequest, PendingResponse, RequestIdReservation},
         },
@@ -639,6 +642,23 @@ impl Connection {
         lock_ignoring_poison(&self.served)
             .requests
             .contains_key(&request_id)
+    }
+
+    /// Records what `event` ends before the application is told of it, and
+    /// returns the expiry that a PUBLISH_DONE leaves to schedule.
+    pub(crate) fn note_session_event(&self, event: &SessionEvent) -> Option<PublishDoneExpiry> {
+        let expiry = match event {
+            SessionEvent::PublishDone(handler) => handler.request().wire().map(|request_id| {
+                self.end_subscription(request_id);
+                PublishDoneExpiry {
+                    request_id,
+                    stream_count: handler.stream_count(),
+                }
+            }),
+            _ => None,
+        };
+        self.note_namespace_event(event);
+        expiry
     }
 
     pub(crate) fn note_namespace_event(&self, event: &SessionEvent) {

@@ -5,9 +5,9 @@ use tokio::sync::{Notify, watch};
 use tracing::Instrument;
 
 use super::{
-    accept_request_error, accept_request_go_away, accept_request_id, accept_request_ok,
-    close_on_bad_message, close_on_violation, emit, receive_unless_cancelled, refused_track,
-    room_for_event,
+    accept_request_error, accept_request_go_away, accept_request_ok, accept_update_id,
+    close_on_bad_message, close_on_violation, emit, end_stream, receive_unless_cancelled,
+    refused_track, room_for_event,
     updates::{
         UpdateAnswers, apply_update, emit_update, send_update_answer, subscription_answer,
         update_baseline,
@@ -347,12 +347,9 @@ impl OutgoingRequestTask {
                     return;
                 }
                 Ok(Some(Message::RequestUpdate(update))) if kind == RequestStreamKind::Publish => {
-                    if !accept_request_id(&context, WireRequestId::new(update.request_id)) {
+                    if !accept_update_id(&context, WireRequestId::new(update.request_id)) {
                         return;
                     }
-                    context
-                        .channel()
-                        .mark_delivered(WireRequestId::new(update.request_id));
                     let Some(baseline) = &mut baseline else {
                         unreachable!("an accepted PUBLISH keeps its baseline")
                     };
@@ -470,17 +467,15 @@ impl OutgoingRequestTask {
 
     /// Ends this side's half of a request stream the peer ended.
     async fn end_half(stream: RequestStream, end: PeerEnd) {
-        let ended = if end == PeerEnd::GoAway {
-            stream
-                .sender
-                .reset(error_codes::stream_reset_code_to_wire(
-                    DataStreamResetCode::GoingAway,
-                ))
-                .await
-        } else {
-            stream.sender.close().await
-        };
-        if let Err(error) = ended {
+        if end != PeerEnd::GoAway {
+            end_stream(&stream).await;
+        } else if let Err(error) = stream
+            .sender
+            .reset(error_codes::stream_reset_code_to_wire(
+                DataStreamResetCode::GoingAway,
+            ))
+            .await
+        {
             tracing::debug!(%error, "could not end the stream of a request the peer ended");
         }
     }
