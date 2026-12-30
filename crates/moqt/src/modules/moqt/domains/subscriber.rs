@@ -1627,15 +1627,7 @@ mod tests {
     }
 
     fn filter_of(option: SubscribeUpdateOption) -> FilterType {
-        match option.end_group_plus_one.checked_sub(1) {
-            Some(end_group) => FilterType::AbsoluteRange {
-                location: option.start_location,
-                end_group,
-            },
-            None => FilterType::AbsoluteStart {
-                location: option.start_location,
-            },
-        }
+        FilterType::absolute(option.start_location, option.end_group_plus_one)
     }
 
     #[tokio::test]

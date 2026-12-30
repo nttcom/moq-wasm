@@ -1149,15 +1149,7 @@ pub(crate) fn encode_request_update(
     request_id: u64,
     update: &SubscribeUpdate,
 ) -> anyhow::Result<BytesMut> {
-    let filter = match update.end_group_plus_one {
-        0 => FilterType::AbsoluteStart {
-            location: update.start_location,
-        },
-        end_group_plus_one => FilterType::AbsoluteRange {
-            location: update.start_location,
-            end_group: end_group_plus_one - 1,
-        },
-    };
+    let filter = FilterType::absolute(update.start_location, update.end_group_plus_one);
     let mut parameters = vec![
         Parameter::SubscriberPriority(update.subscriber_priority),
         Parameter::Forward(update.forward),
