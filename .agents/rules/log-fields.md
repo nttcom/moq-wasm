@@ -25,6 +25,7 @@ Use only field names from this table; add new names here before using them:
 | `sip_call_id` / `sip_status` | SIP dialog Call-ID and response status |
 | `bot_id` / `bot_type` / `bot_state` | Bot ID, type (`recorder`, …), and reported state (`running`, `finished`, …) |
 | `recording_id` / `stop_reason` | Recorder recording ID and why it stopped (`SIGTERM`, `bot-dispatcher`, a limit) |
+| `recorder_mode` | Mode of `recorder` that failed (`bot`, `composite`, `transcribe`, `serve`, …, `record`) |
 | `passage_count` | Number of search passages indexed for a recording |
 | `sampled_frame_count` / `kept_frame_count` / `indexed_frame_count` | Video frames sampled for visual search indexing, frames kept after near-duplicate filtering, and visual points indexed |
 | `indexed_count` / `skipped_count` / `failed_count` | Recordings indexed, skipped, and failed by a search backfill |

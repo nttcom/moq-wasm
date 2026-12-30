@@ -3,7 +3,7 @@ use std::path::Path as LocalPath;
 use anyhow::{Context, Result};
 
 use crate::{
-    CompositeArgs,
+    CompositeArgs, Logged,
     composite::{MemberFiles, composite_room},
     manifest::download_all,
     room_state::JobState,
@@ -33,7 +33,7 @@ pub(crate) async fn run(args: CompositeArgs) -> Result<()> {
         }
     };
     store.write_composite(&key, &state).await?;
-    result
+    result.map_err(|error| Logged(error).into())
 }
 
 async fn composite(store: &RecordingStore, key: &RecordingKey, work_dir: &LocalPath) -> Result<()> {

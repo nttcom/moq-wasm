@@ -10,7 +10,7 @@ use msf::{Catalog, KnownTrackRole};
 use transcode::EventSource;
 
 use crate::{
-    TranscribeArgs,
+    Logged, TranscribeArgs,
     archive_chunks::digest,
     archive_reader::{StoredRecording, StoredTrack, latest_listed_track, track_loc_events},
     composite::{MemberFiles, room_origin},
@@ -69,7 +69,7 @@ pub(crate) async fn run(args: TranscribeArgs) -> Result<()> {
     if state == JobState::Done {
         index_if_configured(&store, &key, search.as_ref()).await;
     }
-    result.map(|_| ())
+    result.map(|_| ()).map_err(|error| Logged(error).into())
 }
 
 async fn transcribe(
@@ -624,7 +624,8 @@ mod tests {
             .exists();
         let requests = asr.requests();
         std::fs::remove_dir_all(&dir).unwrap();
-        assert!(result.unwrap_err().is::<OpenError>());
+        let Logged(error) = result.unwrap_err().downcast().unwrap();
+        assert!(error.is::<OpenError>());
         assert!(state.contains(r#""state":"failed""#), "{state}");
         assert!(state.contains("MSF draft-99"), "{state}");
         assert!(!transcript_exists);

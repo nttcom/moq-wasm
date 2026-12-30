@@ -11,7 +11,7 @@ use tokio::{sync::watch, time::Instant};
 use url::Url;
 
 use crate::{
-    BotArgs, RoomArgs,
+    BotArgs, Logged, RoomArgs,
     bot_dispatcher_client::{BotDispatcherClient, BotState, BotToken},
     recorder::{BroadcastOptions, Content, RefusedCatalog},
     recording_api::{
@@ -243,6 +243,13 @@ impl RecordingJob {
         let request = FinishRequest::new(report, members);
         // Before the last heartbeat, which lets bot-dispatcher free the room.
         let finished = self.finish(&request).await;
+        if let Err(error) = &finished {
+            tracing::error!(
+                recording_id = %id,
+                error = format!("{error:#}"),
+                "cannot finish the recording"
+            );
+        }
         let (state, error) = match (&finished, request.report) {
             (Err(error), _) => (
                 BotState::Failed,
@@ -253,7 +260,9 @@ impl RecordingJob {
         };
         self.dispatcher.report(state, error.as_deref()).await;
         tracing::info!(recording_id = %id, bot_state = ?state, error, "recording job finished");
-        result.and(finished.map_err(|error| anyhow!("cannot finish the recording: {error:#}")))
+        result
+            .and(finished.map_err(|error| anyhow!("cannot finish the recording: {error:#}")))
+            .map_err(|error| Logged(error).into())
     }
 
     /// Finishes the recording through the recording API, telling
@@ -490,12 +499,22 @@ mod tests {
         let mut job = prepared(args, &dispatcher).await;
         job.recording = recording_at(refusing.url(), &job.key);
 
+        let key = job.key.clone();
+        let (errors, _guard) = ErrorLogs::capture();
+
         // Act
         let result = job.record().await;
 
         // Assert
         let last = last_heartbeat(&dispatcher);
-        assert!(result.is_err());
+        assert!(result.is_err_and(|error| error.is::<Logged>()));
+        assert_eq!(
+            errors.take(),
+            [(
+                "cannot finish the recording".to_string(),
+                Some(key.id().to_string())
+            )]
+        );
         assert_eq!(last["state"], "failed");
         let error = last["error"].as_str().unwrap();
         assert!(

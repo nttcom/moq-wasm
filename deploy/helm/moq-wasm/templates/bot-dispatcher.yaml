@@ -14,7 +14,7 @@
 {{- $maxSeconds := required (printf "bots.types.%s.maxSeconds is required" $type) $bot.maxSeconds }}
 {{- $launcher := $bot.launcher }}
 {{- if not $launcher }}
-{{- $job := include "moq-wasm.job" (dict "root" $ "type" $type "image" (required (printf "bots.types.%s.image is required" $type) $bot.image) "serviceAccountName" (printf "%s-bot-%s" $.Release.Name $type) "maxSeconds" $maxSeconds "env" $bot.env "envFromSecret" $bot.envFromSecret "resources" $bot.resources) | fromYaml }}
+{{- $job := include "moq-wasm.job" (dict "root" $ "type" $type "image" (required (printf "bots.types.%s.image is required" $type) $bot.image) "serviceAccountName" (printf "%s-bot-%s" $.Release.Name $type) "maxSeconds" $maxSeconds "env" $bot.env "envFromSecret" $bot.envFromSecret "resources" $bot.resources "ownEnvOnly" true) | fromYaml }}
 {{- $launcher = dict "kind" "kubernetes" "job" $job }}
 {{- end }}
 {{- $entry := dict "launcher" $launcher "args" ($bot.args | default list) "grace_seconds" (required (printf "bots.types.%s.graceSeconds is required" $type) $bot.graceSeconds) "max_seconds" $maxSeconds "max_running" (required (printf "bots.types.%s.maxRunning is required" $type) $bot.maxRunning) }}

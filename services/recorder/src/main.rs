@@ -44,7 +44,7 @@ mod visual_index;
 mod vod;
 mod work_dir;
 
-use std::{net::SocketAddr, path::PathBuf};
+use std::{ffi::OsString, net::SocketAddr, path::PathBuf, process::ExitCode};
 
 use anyhow::{Result, bail};
 use clap::{Parser, ValueEnum};
@@ -500,7 +500,7 @@ pub(crate) struct RoomArgs {
 }
 
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn main() -> Result<ExitCode> {
     let _telemetry = telemetry_otlp::init(telemetry_otlp::TelemetryConfig {
         service_name: "recorder",
         service_version: env!("CARGO_PKG_VERSION"),
@@ -514,28 +514,243 @@ async fn main() -> Result<()> {
         log_output: telemetry_otlp::LogOutput::Stderr,
         ..Default::default()
     })?;
+    match run(std::env::args_os().collect()).await {
+        Ok(()) => Ok(ExitCode::SUCCESS),
+        // clap's own text and exit code, printed here rather than by clap,
+        // which would exit before the telemetry guard drops.
+        Err(error) => match error.downcast::<clap::Error>() {
+            Ok(parse_error) => {
+                parse_error.print()?;
+                Ok(if parse_error.use_stderr() {
+                    ExitCode::from(2)
+                } else {
+                    ExitCode::SUCCESS
+                })
+            }
+            Err(error) => Err(error),
+        },
+    }
+}
+
+/// An error its mode has logged with more than `run` knows, so `run` does not
+/// log it again.
+#[derive(Debug, thiserror::Error)]
+#[error(transparent)]
+pub(crate) struct Logged(pub(crate) anyhow::Error);
+
+/// Runs the mode the command line names and logs the error it returns, which a
+/// Job would otherwise report only to stderr. A command line that does not
+/// parse returns clap's error, as do `--help` and `--version`, which are not
+/// logged.
+async fn run(args: Vec<OsString>) -> Result<()> {
     // One parser per mode instead of clap subcommands: with subcommands, a
     // recording flag filled from an environment variable (`MOQT_URL`) counts
     // as given, so clap parses the recording mode, ignores the mode name and
     // asks for `--namespace`.
-    let mode = std::env::args_os().nth(1);
-    let mode_args = || std::env::args_os().skip(1);
-    match mode.as_ref().and_then(|mode| mode.to_str()) {
-        Some("serve") => serve::serve(ServeArgs::parse_from(mode_args())).await,
-        Some("bot") => bot_job::run(BotArgs::parse_from(mode_args())).await,
-        Some("composite") => composite_job::run(CompositeArgs::parse_from(mode_args())).await,
-        Some("transcribe") => transcribe_job::run(TranscribeArgs::parse_from(mode_args())).await,
-        Some("index") => index_job::run(IndexArgs::parse_from(mode_args())).await,
-        Some("index-visual") => {
-            index_job::run_visual(VisualIndexArgs::parse_from(mode_args())).await
+    let recorder_mode = args
+        .get(1)
+        .and_then(|mode| mode.to_str())
+        .filter(|mode| {
+            [
+                "serve",
+                "bot",
+                "composite",
+                "transcribe",
+                "index",
+                "index-visual",
+            ]
+            .contains(mode)
+        })
+        .unwrap_or("record");
+    let mode_args = || args.iter().skip(1);
+    let mut bot_id = None;
+    let mut app_id = None;
+    let mut recording_id = None;
+    let result: Result<()> = async {
+        match recorder_mode {
+            "serve" => serve::serve(ServeArgs::try_parse_from(mode_args())?).await,
+            "bot" => {
+                let args = BotArgs::try_parse_from(mode_args())?;
+                bot_id = Some(args.bot_id.clone());
+                bot_job::run(args).await
+            }
+            "composite" => {
+                let args = CompositeArgs::try_parse_from(mode_args())?;
+                app_id = Some(args.app.clone());
+                recording_id = Some(args.id.clone());
+                composite_job::run(args).await
+            }
+            "transcribe" => {
+                let args = TranscribeArgs::try_parse_from(mode_args())?;
+                app_id = Some(args.app.clone());
+                recording_id = Some(args.id.clone());
+                transcribe_job::run(args).await
+            }
+            "index" => {
+                let args = IndexArgs::try_parse_from(mode_args())?;
+                app_id = Some(args.target.app.clone());
+                recording_id = args.target.id.clone();
+                index_job::run(args).await
+            }
+            "index-visual" => {
+                let args = VisualIndexArgs::try_parse_from(mode_args())?;
+                app_id = Some(args.target.app.clone());
+                recording_id = args.target.id.clone();
+                index_job::run_visual(args).await
+            }
+            _ => record_job::run(Args::try_parse_from(&args)?).await,
         }
-        _ => record_job::run(Args::parse()).await,
     }
+    .await;
+    if let Err(error) = &result
+        && !error.is::<Logged>()
+        && error
+            .downcast_ref::<clap::Error>()
+            .is_none_or(clap::Error::use_stderr)
+    {
+        tracing::error!(
+            recorder_mode,
+            bot_id = bot_id.as_deref(),
+            app_id = app_id.as_deref(),
+            recording_id = recording_id.as_deref(),
+            error = format!("{error:#}"),
+            "recorder failed"
+        );
+    }
+    result
 }
 
 #[cfg(test)]
 mod tests {
+    use url::Url;
+
     use super::*;
+    use crate::test_support::{ErrorLogs, scratch_dir};
+    use telemetry_otlp::testing::CapturedLogs;
+
+    fn command_line(args: &[&str]) -> Vec<OsString> {
+        std::iter::once("recorder")
+            .chain(args.iter().copied())
+            .map(OsString::from)
+            .collect()
+    }
+
+    /// A `file://` URL no store can be opened at, since its parent is a file.
+    fn unwritable_store(dir: &std::path::Path) -> Url {
+        let file = dir.join("file");
+        std::fs::write(&file, "").unwrap();
+        Url::from_directory_path(file.join("store")).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_job_that_fails_before_its_work_logs_the_reason_once() {
+        // Arrange
+        let dir = scratch_dir();
+        let store = unwritable_store(&dir);
+        let command_line = command_line(&[
+            "composite",
+            "--app",
+            "anon",
+            "--id",
+            "1",
+            "--store",
+            store.as_str(),
+        ]);
+        let (errors, _guard) = ErrorLogs::capture();
+
+        // Act
+        let result = run(command_line).await;
+
+        // Assert
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(result.is_err());
+        assert_eq!(
+            errors.take(),
+            [("recorder failed".to_string(), Some("1".to_string()))]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_command_line_that_does_not_parse_is_logged_once() {
+        // Arrange: `composite` without its --id
+        let command_line = command_line(&["composite", "--app", "anon"]);
+        let (errors, _guard) = ErrorLogs::capture();
+
+        // Act
+        let result = run(command_line).await;
+
+        // Assert
+        let parse_error = result.unwrap_err().downcast::<clap::Error>().unwrap();
+        assert!(parse_error.use_stderr());
+        assert_eq!(errors.take(), [("recorder failed".to_string(), None)]);
+    }
+
+    #[tokio::test]
+    async fn asking_for_help_or_the_version_is_not_a_failure() {
+        for flag in ["--help", "--version"] {
+            // Arrange
+            let command_line = command_line(&["composite", flag]);
+            let (errors, _guard) = ErrorLogs::capture();
+
+            // Act
+            let result = run(command_line).await;
+
+            // Assert
+            let answer = result.unwrap_err().downcast::<clap::Error>().unwrap();
+            assert!(!answer.use_stderr(), "{flag}");
+            assert_eq!(errors.take(), [], "{flag}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_backfill_of_an_app_that_fails_names_the_app() {
+        for mode in ["index", "index-visual"] {
+            // Arrange: no search index is configured
+            let command_line =
+                command_line(&[mode, "--app", "app-1", "--all", "--store", "memory:///"]);
+            let (logs, _guard) = CapturedLogs::start();
+
+            // Act
+            let result = run(command_line).await;
+
+            // Assert
+            assert!(result.is_err(), "{mode}");
+            let logs = logs.text();
+            assert!(logs.contains("recorder failed"), "{logs}");
+            assert!(logs.contains(r#"app_id="app-1""#), "{logs}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failure_its_job_has_logged_is_not_logged_again() {
+        // Arrange: a recording without a manifest
+        let dir = scratch_dir();
+        let store = Url::from_directory_path(dir.join("store")).unwrap();
+        let work_dir = dir.join("work");
+        let command_line = command_line(&[
+            "composite",
+            "--app",
+            "anon",
+            "--id",
+            "1",
+            "--store",
+            store.as_str(),
+            "--work-dir",
+            work_dir.to_str().unwrap(),
+        ]);
+        let (errors, _guard) = ErrorLogs::capture();
+
+        // Act
+        let result = run(command_line).await;
+
+        // Assert
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(result.is_err());
+        assert_eq!(
+            errors.take(),
+            [("compositing failed".to_string(), Some("1".to_string()))]
+        );
+    }
 
     #[test]
     fn search_args_require_both_urls_or_neither() {
