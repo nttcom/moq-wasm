@@ -39,7 +39,7 @@ use crate::modules::{
     },
     session::{
         data_receiver::receiver::DataReceiver, running_fetches::RunningFetches,
-        session_event::SessionEvent,
+        session_event::SessionEvent, session_repository::SessionEgress,
     },
 };
 
@@ -575,9 +575,11 @@ impl RelayHarness {
             Downstream {
                 session_id: DOWNSTREAM_SESSION_ID,
                 peer: SessionPeer::Client,
-                publisher: Arc::new(publisher),
-                preemptible_streams: Arc::default(),
-                sending_bytes: Arc::default(),
+                egress: SessionEgress {
+                    publisher: Arc::new(publisher),
+                    preemptible_streams: Arc::default(),
+                    sending_bytes: Arc::default(),
+                },
                 subscription,
             },
             ready_sender,

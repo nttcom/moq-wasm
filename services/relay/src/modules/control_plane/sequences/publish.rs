@@ -132,7 +132,6 @@ impl Publish {
     ) -> bool {
         let RelayContext {
             directory: table,
-            cache_store,
             namespace_routes,
             ..
         } = ctx;
@@ -156,9 +155,7 @@ impl Publish {
             .before(TrackRouteStep::RollBack)
             .await;
         table.end_upstream_subscription(key, PublishDoneReason::publisher_session_closed());
-        if !super::has_track_publisher(ctx, track_key) {
-            table.publisher_left(cache_store, track_key);
-        }
+        super::publisher_left_unless_replaced(ctx, track_key);
         namespace_routes.withdraw_track(track_key, table).await;
         self.send_publish_error(
             key.session_id,

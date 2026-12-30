@@ -768,7 +768,7 @@ impl InMemoryLocalPubSubDirectory {
         track_key: &TrackKey,
         new_group_request: u64,
         largest_group: Option<u64>,
-    ) -> Vec<(SessionId, UpstreamSubscription)> {
+    ) -> Vec<SessionId> {
         let Some(mut track) = self.upstream_tracks.get_mut(track_key) else {
             return Vec::new();
         };
@@ -781,6 +781,9 @@ impl InMemoryLocalPubSubDirectory {
             return Vec::new();
         }
         subscriptions
+            .into_iter()
+            .map(|(session_id, _)| session_id)
+            .collect()
     }
 
     /// The last NEW_GROUP_REQUEST admitted for the track, and the upstream
@@ -1779,8 +1782,7 @@ mod tests {
 
         // Assert: draft-18 §10.2.13
         assert!(without_dynamic_groups.is_empty());
-        let publishers: Vec<SessionId> = admitted.iter().map(|(session, _)| *session).collect();
-        assert_eq!(publishers, [SessionId::new(2)]);
+        assert_eq!(admitted, [SessionId::new(2)]);
     }
 
     #[tokio::test]

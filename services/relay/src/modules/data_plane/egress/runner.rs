@@ -11,14 +11,15 @@ use crate::modules::{
         runner_signals::DownstreamRunnerSignals, session_id::SessionId, session_peer::SessionPeer,
         track_key::TrackKey,
     },
-    session::{publisher::Publisher, subscription::DownstreamSubscription},
+    session::{
+        publisher::Publisher, session_repository::SessionEgress,
+        subscription::DownstreamSubscription,
+    },
 };
 
 use super::{
     group_sender::{DeliverySignals, GroupSender, subscriber_left_reason},
-    preemptible_streams::PreemptibleStreams,
     scheduler::{EgressScheduler, SchedulerExit},
-    sending_bytes::SendingBytes,
 };
 
 pub(crate) enum RunnerExit {
@@ -30,9 +31,7 @@ pub(crate) enum RunnerExit {
 pub(crate) struct Downstream {
     pub(crate) session_id: SessionId,
     pub(crate) peer: SessionPeer,
-    pub(crate) publisher: Arc<dyn Publisher>,
-    pub(crate) preemptible_streams: Arc<PreemptibleStreams>,
-    pub(crate) sending_bytes: Arc<SendingBytes>,
+    pub(crate) egress: SessionEgress,
     pub(crate) subscription: DownstreamSubscription,
 }
 
@@ -164,7 +163,7 @@ impl EgressRunner {
             && subscribe_ok_receiver.await.is_ok()
         {
             Self::send_publish_done(
-                downstream.publisher.as_ref(),
+                downstream.egress.publisher.as_ref(),
                 &track_key,
                 &downstream.subscription,
                 reason,

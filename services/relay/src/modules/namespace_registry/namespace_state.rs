@@ -747,13 +747,13 @@ impl NamespaceState {
     /// stood was skipped as already announced. `decide` sends it only when
     /// something new is left to tell.
     ///
-    /// A refusal names in `only` the announcement it answers, and changes
-    /// nothing if a newer announcement of the namespace replaced it.
+    /// `only` names the announcement refused or cancelled; nothing changes if a
+    /// newer announcement of the namespace replaced it.
     pub(crate) fn decline(
         &mut self,
         session_id: SessionId,
         track_namespace: &TrackNamespace,
-        only: Option<AnnouncementId>,
+        only: AnnouncementId,
     ) -> Option<Announcement> {
         let covering = self.covering_subscription(session_id, track_namespace);
         let record = self
@@ -767,7 +767,7 @@ impl NamespaceState {
         else {
             return None;
         };
-        if only.is_some_and(|only| only != announcement) {
+        if only != announcement {
             return None;
         }
         if covering.is_some_and(|covering| Some(covering.request_id) == subscription) {

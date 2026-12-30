@@ -10,18 +10,15 @@ use crate::logging::{link_span, relay_hostname};
 use crate::modules::{
     data_plane::{
         cache::track_cache::TrackCache,
-        egress::{
-            preemptible_streams::PreemptibleStreams,
-            runner::{Downstream, EgressRunner, RunnerExit},
-            sending_bytes::SendingBytes,
-        },
+        egress::runner::{Downstream, EgressRunner, RunnerExit},
     },
     domain::{
         runner_signals::DownstreamRunnerSignals, session_id::SessionId, session_peer::SessionPeer,
         track_key::TrackKey,
     },
     session::{
-        publisher::Publisher, session_event::SessionEvent, subscription::DownstreamSubscription,
+        session_event::SessionEvent, session_repository::SessionEgress,
+        subscription::DownstreamSubscription,
     },
 };
 
@@ -31,9 +28,7 @@ pub(crate) struct EgressStart {
     pub(crate) request_id: u64,
     pub(crate) track_key: TrackKey,
     pub(crate) downstream_subscription: DownstreamSubscription,
-    pub(crate) publisher: Box<dyn Publisher>,
-    pub(crate) preemptible_streams: Arc<PreemptibleStreams>,
-    pub(crate) sending_bytes: Arc<SendingBytes>,
+    pub(crate) egress: SessionEgress,
     pub(crate) subscriber_mailbox_sender: mpsc::UnboundedSender<SessionEvent>,
     pub(crate) cache: Arc<TrackCache>,
     pub(crate) parent_span: Span,
@@ -67,9 +62,7 @@ impl EgressTask {
             Downstream {
                 session_id: start.subscriber_session_id,
                 peer: start.subscriber_peer,
-                publisher: Arc::from(start.publisher),
-                preemptible_streams: start.preemptible_streams,
-                sending_bytes: start.sending_bytes,
+                egress: start.egress,
                 subscription: start.downstream_subscription,
             },
             start.ready_sender,
@@ -157,9 +150,11 @@ mod tests {
             request_id: DOWNSTREAM_SUBSCRIBE_ID,
             track_key: ctx.track_key.clone(),
             downstream_subscription: make_subscription(moqt::subscribe::FilterType::LargestObject),
-            publisher: Box::new(ctx.publisher.clone()),
-            preemptible_streams: Arc::default(),
-            sending_bytes: Arc::default(),
+            egress: SessionEgress {
+                publisher: Arc::new(ctx.publisher.clone()),
+                preemptible_streams: Arc::default(),
+                sending_bytes: Arc::default(),
+            },
             subscriber_mailbox_sender: ctx.subscriber_mailbox_sender.clone(),
             cache: ctx.cache.clone(),
             parent_span: Span::none(),

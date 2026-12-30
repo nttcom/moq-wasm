@@ -28,10 +28,7 @@ use crate::modules::{
     },
     data_plane::{
         cache::{cached_object::CacheStamp, store::TrackCacheStore},
-        egress::{
-            egress_task::{EgressStart, EgressTask},
-            fetch_delivery::{EgressFetchRequest, FetchDeliveryTask},
-        },
+        egress::egress_task::{EgressStart, EgressTask},
         ingress::ingest_task::{IngestStart, IngestTask},
     },
     directory::{
@@ -50,7 +47,6 @@ use crate::modules::{
     },
     namespace_registry::announcement::{Announcement, AnnouncementKind},
     session::{
-        running_fetches::RunningFetch,
         session_closed::session_left,
         subscription::{DownstreamSubscription, UpstreamSubscription},
     },
@@ -173,12 +169,19 @@ pub(crate) async fn release_upstream_subscriptions(
     withdraw_released_track_route(&ctx.directory, &ctx.namespace_routes, track_key, released).await;
 }
 
-pub(crate) fn has_track_publisher(ctx: &RelayContext, track_key: &TrackKey) -> bool {
+fn has_track_publisher(ctx: &RelayContext, track_key: &TrackKey) -> bool {
     ctx.directory.has_track(track_key)
         || ctx
             .namespaces
             .state()
             .has_client_publisher(&track_key.track_namespace)
+}
+
+/// Tells the cache that its publisher left, unless the track still has one.
+pub(crate) fn publisher_left_unless_replaced(ctx: &RelayContext, track_key: &TrackKey) {
+    if !has_track_publisher(ctx, track_key) {
+        ctx.directory.publisher_left(&ctx.cache_store, track_key);
+    }
 }
 
 pub(crate) async fn withdraw_released_track_route(
@@ -345,42 +348,13 @@ pub(crate) async fn start_egress(ctx: &RelayContext, request: EgressRequest) -> 
         cache: ctx.cache_store.get_or_create(&request.track_key),
         track_key: request.track_key,
         downstream_subscription: request.downstream_subscription,
-        publisher: egress.publisher,
-        preemptible_streams: egress.preemptible_streams,
-        sending_bytes: egress.sending_bytes,
+        egress,
         subscriber_mailbox_sender,
         parent_span: Span::current(),
         ready_sender: request.ready_sender,
         runner_signals: request.runner_signals,
         subscribe_ok_receiver: request.subscribe_ok_receiver,
     });
-    true
-}
-
-pub(crate) async fn start_fetch_delivery(
-    forwarder: &ControlMessageForwarder,
-    request: EgressFetchRequest,
-    running_fetch: RunningFetch,
-) -> bool {
-    let egress = forwarder
-        .repository
-        .lock()
-        .await
-        .egress(request.key.session_id);
-    let Some(egress) = egress else {
-        tracing::error!(
-            subscriber_session_id = request.key.session_id.as_u64(),
-            request_id = request.key.request_id,
-            "subscriber session not found; fetch not delivered"
-        );
-        return false;
-    };
-    let _delivery = FetchDeliveryTask::run(
-        egress.publisher,
-        request,
-        egress.sending_bytes,
-        running_fetch,
-    );
     true
 }
 

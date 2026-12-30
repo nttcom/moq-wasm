@@ -31,7 +31,6 @@ impl UpstreamPublishDone {
     ) {
         let RelayContext {
             directory: table,
-            cache_store,
             namespace_routes,
             ..
         } = ctx;
@@ -39,9 +38,7 @@ impl UpstreamPublishDone {
             tracing::debug!("PUBLISH_DONE for no active upstream subscription");
             return;
         };
-        if !super::has_track_publisher(ctx, &track_key) {
-            table.publisher_left(cache_store, &track_key);
-        }
+        super::publisher_left_unless_replaced(ctx, &track_key);
         namespace_routes.withdraw_track(&track_key, table).await;
     }
 }

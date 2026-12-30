@@ -654,6 +654,7 @@ impl GroupSender {
             .get_or_insert_with(|| {
                 Arc::from(
                     self.downstream
+                        .egress
                         .publisher
                         .new_stream_factory(&self.downstream.subscription),
                 )
@@ -667,7 +668,11 @@ impl GroupSender {
         let track_alias = self.downstream.subscription.track_alias();
         // draft-14 §10 gives a track one forwarding preference; a draft-18
         // upstream may mix them (§11).
-        let keeps_one_preference = !self.downstream.publisher.mixes_forwarding_preferences();
+        let keeps_one_preference = !self
+            .downstream
+            .egress
+            .publisher
+            .mixes_forwarding_preferences();
         let mut single_preference: Option<SinglePreference> = None;
 
         loop {
@@ -700,6 +705,7 @@ impl GroupSender {
                             object_id: task.object_id,
                             sender: self
                                 .downstream
+                                .egress
                                 .publisher
                                 .new_datagram(&self.downstream.subscription),
                             delivery_stats: self.delivery_stats.clone(),
@@ -718,9 +724,9 @@ impl GroupSender {
                         source: self.source(&task, Some(position)),
                         object_id: task.object_id,
                         factory,
-                        preemptible_streams: self.downstream.preemptible_streams.clone(),
+                        preemptible_streams: self.downstream.egress.preemptible_streams.clone(),
                         preemptible: None,
-                        sending_bytes: self.downstream.sending_bytes.clone(),
+                        sending_bytes: self.downstream.egress.sending_bytes.clone(),
                         delivery_stats: self.delivery_stats.clone(),
                         unencodable: self.unencodable.clone(),
                         keeps_one_preference,
@@ -1765,6 +1771,7 @@ mod tests {
         MAX_CONCURRENT_SEND_TASKS, NextObject, PIECE_BUFFER, PreemptibleStreams, RELAY_QUIET_TIME,
         STREAM_CREDIT_TIMEOUT, SendingBytes, SessionPeer, StreamSendTask, send_failure_reason,
     };
+    use crate::modules::session::session_repository::SessionEgress;
     use crate::modules::test_support::ns;
     use crate::modules::{
         data_plane::cache::{
@@ -1882,7 +1889,7 @@ mod tests {
             mpsc::channel(1).0,
             Arc::default(),
         );
-        group_sender.downstream.sending_bytes = sending_bytes;
+        group_sender.downstream.egress.sending_bytes = sending_bytes;
         tokio::spawn(async move {
             let _control_sender = control_sender;
             group_sender.run().await;
@@ -2405,9 +2412,11 @@ mod tests {
             Downstream {
                 session_id: SessionId::new(2),
                 peer: SessionPeer::Client,
-                publisher: Arc::new(publisher),
-                preemptible_streams,
-                sending_bytes: Arc::default(),
+                egress: SessionEgress {
+                    publisher: Arc::new(publisher),
+                    preemptible_streams,
+                    sending_bytes: Arc::default(),
+                },
                 subscription: make_subscription(moqt::subscribe::FilterType::LargestObject),
             },
             task_receiver,
