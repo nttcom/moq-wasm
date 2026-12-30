@@ -10,7 +10,7 @@ use tracing::{Instrument, Span};
 use incoming::IncomingRequestTask;
 
 use super::{
-    ControlChannel, RequestStream, RequestStreamKind, Scope,
+    ControlChannel, RequestStreamKind, Scope,
     message_stream::{MessageDecoder, MessageReceiver},
     messages::{
         self, Message, RequestErrorMessage, RequestOkMessage, has_mandatory_track_property,
@@ -43,19 +43,13 @@ use crate::{
 };
 
 fn emit(scope: &Scope, event: SessionEvent) {
-    if let Some(expiry) = scope.connection.note_session_event(&event)
+    if let Some(expiry) = scope.connection.apply_session_event(&event)
         && let Some(publish_done_sender) = scope.channel().publish_done_sender()
     {
         let _ = publish_done_sender.send(expiry);
     }
     if let Err(error) = scope.connection.event_sender.send(event) {
         tracing::debug!(?error, "session event dropped: the session is gone");
-    }
-}
-
-async fn end_stream(stream: &RequestStream) {
-    if let Err(error) = stream.sender.close().await {
-        tracing::debug!(%error, "could not end the stream of a request the peer ended");
     }
 }
 

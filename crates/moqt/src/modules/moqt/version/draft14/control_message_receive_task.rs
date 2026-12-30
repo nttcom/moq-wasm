@@ -487,7 +487,7 @@ async fn emit(
     event: SessionEvent,
 ) {
     session.room_for_event(connection).await;
-    if let Some(expiry) = connection.note_session_event(&event) {
+    if let Some(expiry) = connection.apply_session_event(&event) {
         let _ = publish_done_sender.send(expiry);
     }
     if let Err(error) = connection.event_sender.send(event) {

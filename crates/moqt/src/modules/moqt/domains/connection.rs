@@ -644,25 +644,20 @@ impl Connection {
             .contains_key(&request_id)
     }
 
-    /// Records what `event` ends before the application is told of it, and
-    /// returns the expiry that a PUBLISH_DONE leaves to schedule.
-    pub(crate) fn note_session_event(&self, event: &SessionEvent) -> Option<PublishDoneExpiry> {
-        let expiry = match event {
-            SessionEvent::PublishDone(handler) => handler.request().wire().map(|request_id| {
+    /// Applies `event` to the state of this connection, before the application
+    /// is told of it. Returns the expiry the caller must schedule, which only a
+    /// PUBLISH_DONE leaves.
+    #[must_use]
+    pub(crate) fn apply_session_event(&self, event: &SessionEvent) -> Option<PublishDoneExpiry> {
+        match event {
+            SessionEvent::PublishDone(handler) => {
+                let request_id = handler.request().wire()?;
                 self.end_subscription(request_id);
-                PublishDoneExpiry {
+                return Some(PublishDoneExpiry {
                     request_id,
                     stream_count: handler.stream_count(),
-                }
-            }),
-            _ => None,
-        };
-        self.note_namespace_event(event);
-        expiry
-    }
-
-    pub(crate) fn note_namespace_event(&self, event: &SessionEvent) {
-        match event {
+                });
+            }
             SessionEvent::PublishNamespace(handler) => {
                 lock_ignoring_poison(&self.announced_namespaces)
                     .insert(handler.track_namespace.clone());
@@ -672,6 +667,7 @@ impl Connection {
             }
             _ => {}
         }
+        None
     }
 
     pub(crate) fn announces_namespace(&self, namespace: &TrackNamespace) -> bool {

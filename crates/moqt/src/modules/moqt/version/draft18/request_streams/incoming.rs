@@ -10,7 +10,7 @@ use tracing::Instrument;
 
 use super::{
     accept_request_error, accept_request_go_away, accept_request_id, accept_request_ok,
-    accept_update_id, close_on_bad_message, close_on_violation, emit, end_stream, refused_track,
+    accept_update_id, close_on_bad_message, close_on_violation, emit, refused_track,
     room_for_event,
     updates::{
         DueUpdate, UpdateAnswers, UpdateReply, after_answer, apply_update, emit_update,
@@ -750,5 +750,11 @@ async fn publish_done_received(scope: &Scope, request_id: WireRequestId) {
         .take_incoming(request_id, RequestEnd::PeerWithdrawal)
     {
         end_stream(&stream).await;
+    }
+}
+
+async fn end_stream(stream: &RequestStream) {
+    if let Err(error) = stream.sender.close().await {
+        tracing::debug!(%error, "could not end the stream of a request the peer ended");
     }
 }

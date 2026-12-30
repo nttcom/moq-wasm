@@ -204,9 +204,12 @@ impl Drop for Attempt {
     }
 }
 
-/// The result of a move. `live` is the new connection until the router takes
-/// it, and the one being left from then on; `released` and `staying` are about
-/// the one being left.
+struct Previous {
+    live: Live,
+    released: BoxFuture<()>,
+    staying: Vec<LogicalRequestId>,
+}
+
 struct Migrated {
     live: Live,
     released: BoxFuture<()>,
@@ -238,7 +241,7 @@ struct Router {
 
 impl Router {
     async fn route(mut self, mut current: Live) {
-        let mut previous: Option<Migrated> = None;
+        let mut previous: Option<Previous> = None;
         let mut moving: Option<Move> = None;
         let mut violation_reported = false;
         loop {
@@ -348,8 +351,11 @@ impl Router {
                             if let Some(older) = previous.take() {
                                 self.retire(older).await;
                             }
-                            let mut moved_from = migrated;
-                            std::mem::swap(&mut current, &mut moved_from.live);
+                            let moved_from = Previous {
+                                live: std::mem::replace(&mut current, migrated.live),
+                                released: migrated.released,
+                                staying: migrated.staying,
+                            };
                             self.unsubscribe_held(&moved_from.live.connection, ended.held_unsubscribes);
                             if moved_from.live.connection.closed_locally() {
                                 current.connection.close(TerminationErrorCode::NoError, "");
@@ -436,7 +442,7 @@ impl Router {
             && self.reconnect.clone().yields_new_token().await
     }
 
-    async fn retire(&self, previous: Migrated) {
+    async fn retire(&self, previous: Previous) {
         let connection = &previous.live.connection;
         connection.close(TerminationErrorCode::NoError, "");
         for request_id in previous.staying {
@@ -467,7 +473,7 @@ impl Router {
         report_ended_requests(&self.session, connection);
     }
 
-    async fn finish(&self, current: &Live, previous: Option<Migrated>) {
+    async fn finish(&self, current: &Live, previous: Option<Previous>) {
         if let Some(previous) = previous {
             self.retire(previous).await;
         }
@@ -599,7 +605,7 @@ enum PreviousSignal {
     Released,
 }
 
-async fn previous_signal(previous: Option<&mut Migrated>) -> PreviousSignal {
+async fn previous_signal(previous: Option<&mut Previous>) -> PreviousSignal {
     let Some(previous) = previous else {
         return std::future::pending().await;
     };

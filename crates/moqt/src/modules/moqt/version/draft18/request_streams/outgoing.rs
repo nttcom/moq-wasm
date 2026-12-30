@@ -6,8 +6,8 @@ use tracing::Instrument;
 
 use super::{
     accept_request_error, accept_request_go_away, accept_request_ok, accept_update_id,
-    close_on_bad_message, close_on_violation, emit, end_stream, receive_unless_cancelled,
-    refused_track, room_for_event,
+    close_on_bad_message, close_on_violation, emit, receive_unless_cancelled, refused_track,
+    room_for_event,
     updates::{
         UpdateAnswers, apply_update, emit_update, send_update_answer, subscription_answer,
         update_baseline,
@@ -467,15 +467,17 @@ impl OutgoingRequestTask {
 
     /// Ends this side's half of a request stream the peer ended.
     async fn end_half(stream: RequestStream, end: PeerEnd) {
-        if end != PeerEnd::GoAway {
-            end_stream(&stream).await;
-        } else if let Err(error) = stream
-            .sender
-            .reset(error_codes::stream_reset_code_to_wire(
-                DataStreamResetCode::GoingAway,
-            ))
-            .await
-        {
+        let ended = if end == PeerEnd::GoAway {
+            stream
+                .sender
+                .reset(error_codes::stream_reset_code_to_wire(
+                    DataStreamResetCode::GoingAway,
+                ))
+                .await
+        } else {
+            stream.sender.close().await
+        };
+        if let Err(error) = ended {
             tracing::debug!(%error, "could not end the stream of a request the peer ended");
         }
     }
