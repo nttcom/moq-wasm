@@ -82,10 +82,6 @@ impl FillBudget {
             FetchWait::Never | FetchWait::Unlimited => std::future::pending().await,
         }
     }
-
-    fn fill_deadline(&self) -> Instant {
-        self.deadline
-    }
 }
 
 struct FillProgress {
@@ -219,6 +215,14 @@ impl FetchIngest {
         start: FetchIngestStart,
     ) -> anyhow::Result<Option<EgressFetchRequest>> {
         let cache = start.egress_start.cache.clone();
+        if !matches!(filled, FillOutcome::Finished(_)) {
+            Self::cancel_upstream_fetch(
+                session_repo.clone(),
+                start.upstream_publisher_session_id,
+                &start.fetch_handle,
+            )
+            .await;
+        }
         let start_eviction_generation = cache.eviction_generation();
         let mut progress = FillProgress::new(start.egress_start.start_location);
         let cancellation = start.running_fetch.cancellation();
@@ -226,7 +230,7 @@ impl FetchIngest {
             biased;
             _ = cancellation.cancelled() => FillOutcome::Cancelled,
             filled = tokio::time::timeout_at(
-                start.fill_budget.fill_deadline(),
+                start.fill_budget.deadline,
                 Self::ingest_fetch_stream(session_repo.clone(), &start, &cache, &mut progress),
             ) => match filled {
                 Ok(result) => FillOutcome::Finished(result),
@@ -249,12 +253,6 @@ impl FetchIngest {
                     request_id = start.egress_start.key.request_id,
                     "fill timeout ran out; serving the fetch with what arrived"
                 );
-                Self::cancel_upstream_fetch(
-                    session_repo.clone(),
-                    start.upstream_publisher_session_id,
-                    &start.fetch_handle,
-                )
-                .await;
                 None
             }
             FillOutcome::Cancelled => {
@@ -262,12 +260,6 @@ impl FetchIngest {
                     request_id = start.egress_start.key.request_id,
                     "fetch cancelled while filling; keeping what arrived"
                 );
-                Self::cancel_upstream_fetch(
-                    session_repo.clone(),
-                    start.upstream_publisher_session_id,
-                    &start.fetch_handle,
-                )
-                .await;
                 if !Self::record_known_ranges(&cache, progress, start_eviction_generation, None) {
                     tracing::warn!(
                         request_id = start.egress_start.key.request_id,
@@ -926,7 +918,7 @@ mod tests {
         let budget = FillBudget::new(Some(Duration::from_secs(600)), Duration::from_secs(20));
 
         // Assert: draft-18 §10.2.5 MAY use a shorter timeout
-        assert!(budget.fill_deadline() <= now + Duration::from_secs(21));
+        assert!(budget.deadline <= now + Duration::from_secs(21));
         assert!(!budget.forbids_waiting());
         assert!(FillBudget::new(Some(Duration::ZERO), Duration::from_secs(20)).forbids_waiting());
     }
@@ -1136,7 +1128,7 @@ mod tests {
         tokio::time::advance(Duration::from_secs(5)).await;
 
         // Act: the upstream FETCH_OK arrives and the fill starts
-        let deadline = budget.fill_deadline();
+        let deadline = budget.deadline;
 
         // Assert: the same limit a cache-served FETCH waits for (delivery_wait)
         assert_eq!(deadline, arrival + Duration::from_secs(20));
