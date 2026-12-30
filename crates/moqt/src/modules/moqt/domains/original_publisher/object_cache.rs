@@ -3,7 +3,7 @@ use std::{collections::VecDeque, fmt, time::Duration};
 use bytes::Bytes;
 
 use crate::{
-    modules::moqt::domains::fetch_range::{FetchRangeError, resolve_fetch_range},
+    modules::moqt::domains::fetch_range::{FetchRangeError, last_object, resolve_fetch_range},
     object::{ExtensionHeaders, ForwardingPreference, Location},
 };
 
@@ -167,7 +167,7 @@ impl ObjectCache {
             .entries
             .iter()
             .map(|entry| &entry.object)
-            .filter(|object| object.location >= start && before_end(object.location, end))
+            .filter(|object| object.location >= start && object.location <= last_object(end))
             .cloned()
             .collect();
         if objects.is_empty() {
@@ -178,12 +178,6 @@ impl ObjectCache {
             end_location,
         }
     }
-}
-
-fn before_end(location: Location, end: Location) -> bool {
-    location.group_id < end.group_id
-        || (location.group_id == end.group_id
-            && (end.object_id == 0 || location.object_id < end.object_id))
 }
 
 #[cfg(test)]

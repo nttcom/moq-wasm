@@ -11,7 +11,9 @@ use crate::{
             object_ledger::{CopySource, ObjectLedger},
             stream::stream_receiver::StreamReceiveError,
         },
-        domains::{fetch_handle::FetchRemainder, session_context::SessionContext},
+        domains::{
+            fetch_handle::FetchRemainder, fetch_range::last_object, session_context::SessionContext,
+        },
         version::{FetchReader, Version, draft18::sent_requests::FetchRequestEnd},
     },
     object::{GroupOrder, Location},
@@ -60,12 +62,7 @@ impl FetchCarry {
     }
 
     fn rest_is_empty(&self) -> bool {
-        let start = self.remainder.start;
-        if self.end.object_id == 0 {
-            start.group_id > self.end.group_id
-        } else {
-            (start.group_id, start.object_id) >= (self.end.group_id, self.end.object_id)
-        }
+        self.remainder.start > last_object(self.end)
     }
 
     /// The stream of the part not delivered yet, FETCHed on the current
