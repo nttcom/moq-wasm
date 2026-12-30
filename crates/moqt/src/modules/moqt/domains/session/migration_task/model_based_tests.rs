@@ -563,7 +563,7 @@ impl Driver {
         if self.unsubscribed || self.told.subscription_ended > 0 {
             return Subscribed::Ended;
         }
-        let id = LogicalRequestId::new(self.subscription.request_id());
+        let id = self.subscription.logical_id();
         let live = self.session.context().live_connections();
         match live
             .iter()

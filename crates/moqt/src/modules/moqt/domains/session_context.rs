@@ -36,7 +36,7 @@ use crate::{
             },
             data_plane::{
                 object_ledger::{self, LedgerBudget, ObjectLedger},
-                stream::{fetch_data_receiver::FetchDataReceiver, open_subgroups::OpenSubgroups},
+                stream::fetch_data_receiver::FetchDataReceiver,
             },
             domains::{
                 connection::{
@@ -852,18 +852,7 @@ impl SessionContext {
         let _sinks = connection
             .install_receiver(
                 track_alias,
-                SinkReceiver {
-                    request_id,
-                    sender,
-                    logical_alias,
-                    newest_group: None,
-                    cutover: None,
-                    open_subgroups: OpenSubgroups::new(),
-                    default_publisher_priority: connection
-                        .control
-                        .default_publisher_priority(request_id),
-                    arrived_streams: watch::Sender::new(0),
-                },
+                SinkReceiver::new(connection, request_id, sender, logical_alias, None),
             )
             .await?;
         self.receiver_map.lock().await.insert(

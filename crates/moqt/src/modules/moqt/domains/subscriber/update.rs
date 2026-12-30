@@ -51,9 +51,7 @@ impl Subscriber {
         let carried = self.session.read_carried().await;
         if let Some(carried) = &carried {
             carried.update(|carried| {
-                let Some(carried) = carried
-                    .subscriptions
-                    .get_mut(&LogicalRequestId::new(subscription.request_id()))
+                let Some(carried) = carried.subscriptions.get_mut(&subscription.logical_id())
                 else {
                     return;
                 };
@@ -67,8 +65,7 @@ impl Subscriber {
                 }
             });
         }
-        let connections =
-            self.on_open_subscription_connections(LogicalRequestId::new(subscription.request_id()));
+        let connections = self.on_open_subscription_connections(subscription.logical_id());
         #[cfg(test)]
         {
             let mask = connections.iter().fold(0u8, |mask, (connection, _)| {
@@ -79,7 +76,7 @@ impl Subscriber {
                 .before(UpdateStep::Acquired { connections: mask })
                 .await;
         }
-        let logical_id = LogicalRequestId::new(subscription.request_id());
+        let logical_id = subscription.logical_id();
         let mut sent_update = SentUpdate::new(&self.session, logical_id);
         for (connection, subscription_request_id) in connections {
             #[cfg(test)]
@@ -141,8 +138,7 @@ impl Subscriber {
             return Ok(false);
         };
         let mut sent = false;
-        let connections =
-            self.on_open_subscription_connections(LogicalRequestId::new(subscription.request_id()));
+        let connections = self.on_open_subscription_connections(subscription.logical_id());
         for (index, (connection, subscription_request_id)) in connections.into_iter().enumerate() {
             let request = async {
                 let reservation = connection.reserve_request_id().await?;
@@ -254,7 +250,7 @@ impl Subscriber {
         let start = option.start_location;
         self.write_update(subscription, option, recorded, |connection| {
             connection
-                .carried_start(LogicalRequestId::new(subscription.request_id()))
+                .carried_start(subscription.logical_id())
                 .map_or(start, |carried| carried.unwrap_or(Location::MAX).max(start))
         })
         .await

@@ -20,7 +20,7 @@ use crate::{
                     response_guard::ResponseGuard, subscribe_handler::delivered_group_order,
                 },
             },
-            domains::connection::{Connection, LogicalRequestId, WireRequestId},
+            domains::connection::{Connection, LogicalRequestId},
         },
         transport::transport_send_stream::TransportSendError,
     },
@@ -41,12 +41,7 @@ impl TrackStatusHandler {
     pub(crate) fn new(connection: Arc<Connection>, track_status: Subscribe) -> Self {
         let guard = ResponseGuard::new(
             connection,
-            RequestSummary::new(
-                RequestKind::TrackStatus,
-                WireRequestId::new(track_status.request_id),
-                Some(&track_status.track_namespace),
-                Some(&track_status.track_name),
-            ),
+            RequestSummary::of_subscribe(RequestKind::TrackStatus, &track_status),
         );
         Self {
             request_id: guard.connection().register_request(guard.request_id()),

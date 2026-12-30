@@ -134,7 +134,10 @@ fn response_end_location(requested_end: Location, largest: Location) -> Location
     }
 }
 
-fn last_object(end: Location) -> Location {
+/// The last Location a FETCH up to the End Location `end` asks for.
+/// An End Object ID of 0 asks for the whole group (draft-14 §9.16.1), so the
+/// result is that group's largest possible Object ID.
+pub(crate) fn last_object(end: Location) -> Location {
     Location {
         group_id: end.group_id,
         object_id: end.object_id.wrapping_sub(1),
@@ -433,6 +436,20 @@ mod tests {
         }
 
         proptest! {
+            #[test]
+            fn last_object_bounds_exactly_the_objects_an_end_location_names(
+                (start, end, _) in fetch(),
+            ) {
+                // Arrange
+                let points = grid(&[start, end]);
+                let first = Location { group_id: 0, object_id: 0 };
+
+                for at in points {
+                    // Act / Assert
+                    prop_assert_eq!(at <= last_object(end), named(at, first, end), "at {:?}", at);
+                }
+            }
+
             #[test]
             fn a_standalone_fetch_covers_the_named_objects_up_to_the_largest(
                 (start, end, largest) in fetch(),

@@ -1112,21 +1112,16 @@ async fn carry_subscription(
     if let Err(code) = connection
         .install_receiver(
             WireTrackAlias::new(subscribe_ok.track_alias),
-            SinkReceiver {
-                request_id: wire_request_id,
+            SinkReceiver::new(
+                connection,
+                wire_request_id,
                 sender,
                 logical_alias,
-                newest_group: None,
-                cutover: Some(SinkCutover {
+                Some(SinkCutover {
                     shared: cutover.clone(),
                     previous: false,
                 }),
-                open_subgroups: OpenSubgroups::new(),
-                default_publisher_priority: connection
-                    .control
-                    .default_publisher_priority(wire_request_id),
-                arrived_streams: watch::Sender::new(0),
-            },
+            ),
         )
         .await
     {
@@ -2297,7 +2292,7 @@ mod tests {
                 .update(|carried| {
                     carried
                         .subscriptions
-                        .contains_key(&LogicalRequestId::new(subscription.request_id()))
+                        .contains_key(&subscription.logical_id())
                 });
 
             // Assert
@@ -5545,7 +5540,7 @@ mod tests {
             assert!(
                 !client
                     .context()
-                    .has_publish_subscription(LogicalRequestId::new(published.request_id()))
+                    .has_publish_subscription(published.logical_id())
             );
         }
     }
@@ -8216,7 +8211,7 @@ mod tests {
             assert!(
                 client
                     .context()
-                    .publish_subscription_targets(LogicalRequestId::new(published.request_id()))
+                    .publish_subscription_targets(published.logical_id())
                     .is_empty(),
                 "{version:?}"
             );
@@ -8930,7 +8925,7 @@ mod tests {
         assert!(
             !client
                 .context()
-                .has_publish_subscription(LogicalRequestId::new(published.request_id()))
+                .has_publish_subscription(published.logical_id())
         );
     }
 

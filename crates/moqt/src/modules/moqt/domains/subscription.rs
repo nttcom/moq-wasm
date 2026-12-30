@@ -10,6 +10,7 @@ use crate::{
     },
     modules::moqt::control_plane::handler::publish_done_handler::PublishDoneHandler,
     modules::moqt::control_plane::options::SubscribeUpdateOption,
+    modules::moqt::domains::connection::LogicalRequestId,
     modules::moqt::domains::session_events::EndRegistration,
     object::GroupOrder,
     subscribe::{FilterType, SubscribeHandler, SubscribeOption},
@@ -27,6 +28,10 @@ impl Subscription {
             Self::PublisherInitiated(subscription) => subscription.request_id,
             Self::SubscriberInitiated(subscription) => subscription.request_id,
         }
+    }
+
+    pub(crate) fn logical_id(&self) -> LogicalRequestId {
+        LogicalRequestId::new(self.request_id())
     }
 
     pub fn track_namespace(&self) -> &TrackNamespace {

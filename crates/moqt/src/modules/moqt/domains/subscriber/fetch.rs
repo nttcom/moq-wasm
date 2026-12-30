@@ -119,7 +119,7 @@ impl Subscriber {
         joining_start: u64,
         option: FetchOption,
     ) -> Result<FetchHandle, RequestFailure> {
-        let logical_id = LogicalRequestId::new(subscription.request_id());
+        let logical_id = subscription.logical_id();
         let connection = match self.on_live_connection(logical_id) {
             Some((connection, _)) => connection,
             None => self.session.connection(),

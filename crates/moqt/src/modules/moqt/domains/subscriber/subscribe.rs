@@ -17,7 +17,7 @@ use crate::{
             enums::ResponseMessage,
         },
         domains::{
-            connection::{Connection, LogicalRequestId, WireRequestId, WireTrackAlias},
+            connection::{Connection, WireRequestId, WireTrackAlias},
             elapsed_ms,
             request_failure::record_outcome,
             session_context::CarriedSubscription,
@@ -210,15 +210,11 @@ impl Subscriber {
         self.session
             .event_sender
             .subscription_ends()
-            .forget(LogicalRequestId::new(subscription.request_id()));
+            .forget(subscription.logical_id());
         if let Some(carried) = self.session.read_carried().await {
-            carried.update(|carried| {
-                carried
-                    .subscriptions
-                    .remove(&LogicalRequestId::new(subscription.request_id()))
-            });
+            carried.update(|carried| carried.subscriptions.remove(&subscription.logical_id()));
         }
-        let logical_id = LogicalRequestId::new(subscription.request_id());
+        let logical_id = subscription.logical_id();
         self.session.stop_serving(logical_id);
         self.session.note_served_changed();
         let mut sent = Ok(());

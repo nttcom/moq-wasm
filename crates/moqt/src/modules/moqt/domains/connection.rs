@@ -166,6 +166,27 @@ impl SinkCutover {
 }
 
 impl SinkReceiver {
+    /// A sink no object has reached, with the default priority of `request_id`
+    /// on `connection`.
+    pub(crate) fn new(
+        connection: &Connection,
+        request_id: WireRequestId,
+        sender: IncomingObjectSender,
+        logical_alias: LogicalTrackAlias,
+        cutover: Option<SinkCutover>,
+    ) -> Self {
+        Self {
+            request_id,
+            sender,
+            logical_alias,
+            newest_group: None,
+            cutover,
+            open_subgroups: OpenSubgroups::new(),
+            default_publisher_priority: connection.control.default_publisher_priority(request_id),
+            arrived_streams: watch::Sender::new(0),
+        }
+    }
+
     fn deliver(&mut self, mut object: IncomingObject) -> IncomingObjectNotification {
         if let IncomingObject::Subgroup(_) = object {
             self.arrived_streams.send_modify(|count| *count += 1);

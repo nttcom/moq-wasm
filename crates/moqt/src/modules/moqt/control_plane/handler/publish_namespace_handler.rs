@@ -11,10 +11,10 @@ use crate::{
                 control_messages::messages::{
                     namespace_ok::NamespaceOk, publish_namespace::PublishNamespace,
                 },
-                error_codes::{RequestErrorCode, RequestKind},
+                error_codes::RequestErrorCode,
                 handler::response_guard::ResponseGuard,
             },
-            domains::connection::{Connection, LogicalRequestId, WireRequestId},
+            domains::connection::{Connection, LogicalRequestId},
         },
         transport::transport_send_stream::TransportSendError,
     },
@@ -34,7 +34,10 @@ impl PublishNamespaceHandler {
     }
 
     pub(crate) fn new(connection: Arc<Connection>, publish_namespace: PublishNamespace) -> Self {
-        let guard = ResponseGuard::new(connection, summary(&publish_namespace));
+        let guard = ResponseGuard::new(
+            connection,
+            RequestSummary::of_publish_namespace(&publish_namespace),
+        );
         Self::with_guard(guard, publish_namespace)
     }
 
@@ -45,7 +48,10 @@ impl PublishNamespaceHandler {
         connection: Arc<Connection>,
         publish_namespace: PublishNamespace,
     ) -> Self {
-        let guard = ResponseGuard::without_response(connection, summary(&publish_namespace));
+        let guard = ResponseGuard::without_response(
+            connection,
+            RequestSummary::of_publish_namespace(&publish_namespace),
+        );
         Self::with_guard(guard, publish_namespace)
     }
 
@@ -92,15 +98,6 @@ impl PublishNamespaceHandler {
     ) -> Result<(), TransportSendError> {
         self.guard.redirect(redirect, reason_phrase).await
     }
-}
-
-fn summary(publish_namespace: &PublishNamespace) -> RequestSummary {
-    RequestSummary::new(
-        RequestKind::PublishNamespace,
-        WireRequestId::new(publish_namespace.request_id),
-        Some(&publish_namespace.track_namespace),
-        None,
-    )
 }
 
 #[cfg(test)]

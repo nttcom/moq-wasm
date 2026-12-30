@@ -1,6 +1,6 @@
 # [S] End the subscription when `end_before_group` is given group 0
 
-Next: write a failing test for `end_before_group(&subscription, 0)`, then decide its result at `crates/moqt/src/modules/moqt/domains/subscriber/update.rs:225`.
+Next: write a failing test for `end_before_group(&subscription, 0)`, then decide its result at `crates/moqt/src/modules/moqt/domains/subscriber/update.rs:221`.
 
 ## Goal
 

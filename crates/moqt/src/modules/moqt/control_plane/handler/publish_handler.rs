@@ -14,13 +14,12 @@ use crate::{
                     publish_ok::PublishOk,
                 },
                 control_messages::wire_millis,
-                error_codes::{RequestErrorCode, RequestKind},
+                error_codes::RequestErrorCode,
                 handler::response_guard::ResponseGuard,
             },
             domains::{
                 connection::{
-                    Connection, LogicalRequestId, LogicalTrackAlias, ServedRequest, WireRequestId,
-                    WireTrackAlias,
+                    Connection, LogicalRequestId, LogicalTrackAlias, ServedRequest, WireTrackAlias,
                 },
                 session_context::SessionContext,
             },
@@ -64,15 +63,7 @@ impl PublishHandler {
         connection: Arc<Connection>,
         publish_message: Publish,
     ) -> Self {
-        let guard = ResponseGuard::new(
-            connection,
-            RequestSummary::new(
-                RequestKind::Publish,
-                WireRequestId::new(publish_message.request_id),
-                Some(&publish_message.track_namespace_tuple),
-                Some(&publish_message.track_name),
-            ),
-        );
+        let guard = ResponseGuard::new(connection, RequestSummary::of_publish(&publish_message));
         let request_id = guard.connection().register_request(guard.request_id());
         let wire_track_alias = WireTrackAlias::new(publish_message.track_alias);
         let track_alias = guard

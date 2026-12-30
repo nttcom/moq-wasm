@@ -42,7 +42,7 @@ use crate::{
             },
             data_plane::stream::{bi_stream_sender::BiStreamSender, stream_sender::QueuedMessage},
             domains::{
-                connection::{Connection, LogicalRequestId, WireRequestId, WireTrackAlias},
+                connection::{Connection, WireRequestId, WireTrackAlias},
                 session_context::SessionContext,
             },
             version::{
@@ -196,23 +196,10 @@ impl ControlChannel {
         channel
     }
 
-    fn subscriptions(&self) -> std::sync::MutexGuard<'_, TrackSubscriptions> {
+    pub(super) fn subscriptions(&self) -> std::sync::MutexGuard<'_, TrackSubscriptions> {
         self.subscriptions
             .lock()
             .expect("track subscriptions poisoned")
-    }
-
-    pub(super) fn reserve_sent_track(
-        &self,
-        logical_id: LogicalRequestId,
-        request: track_subscriptions::SubscriptionRequest,
-        track: FullTrackName,
-    ) {
-        self.subscriptions().reserve(logical_id, request, track);
-    }
-
-    pub(super) fn release_sent_track(&self, logical_id: LogicalRequestId) {
-        self.subscriptions().release(logical_id);
     }
 
     pub(super) async fn reserve_request_id(
@@ -629,11 +616,6 @@ impl ControlChannel {
         if let Err(error) = self.notify(unsubscribe).await {
             tracing::debug!(request_id = request_id.get(), %error, "failed to send UNSUBSCRIBE");
         }
-    }
-
-    #[cfg(test)]
-    pub(super) fn forget_track_subscriptions(&self) {
-        self.subscriptions().clear();
     }
 
     #[cfg(test)]
