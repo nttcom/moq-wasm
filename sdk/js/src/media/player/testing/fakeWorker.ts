@@ -1,4 +1,5 @@
 import { test } from '@playwright/test'
+import { replaceGlobals } from '../../../testing/replaceGlobals'
 
 export class FakeWorker {
   onmessage: ((event: MessageEvent) => void) | null = null
@@ -22,24 +23,19 @@ export class FakeWorker {
 
 export function collectFakeWorkers(): FakeWorker[] {
   const started: FakeWorker[] = []
-  let original: PropertyDescriptor | undefined
+  let restoreGlobals = () => {}
   test.beforeEach(() => {
     started.length = 0
-    original = Object.getOwnPropertyDescriptor(globalThis, 'Worker')
     const Worker = class extends FakeWorker {
       constructor() {
         super()
         started.push(this)
       }
     }
-    Object.defineProperty(globalThis, 'Worker', { value: Worker, configurable: true, writable: true })
+    restoreGlobals = replaceGlobals({ Worker })
   })
   test.afterEach(() => {
-    if (original) {
-      Object.defineProperty(globalThis, 'Worker', original)
-    } else {
-      Reflect.deleteProperty(globalThis, 'Worker')
-    }
+    restoreGlobals()
   })
   return started
 }

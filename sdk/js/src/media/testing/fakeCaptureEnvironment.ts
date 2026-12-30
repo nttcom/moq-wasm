@@ -1,6 +1,5 @@
 import type { MoqSession, PublishTrackOptions } from '../../core/session'
-
-const FAKED_GLOBALS = ['MediaStream', 'MediaStreamTrack', 'Worker', 'navigator', 'MediaStreamTrackProcessor'] as const
+import { replaceGlobals } from '../../testing/replaceGlobals'
 
 type Kind = 'video' | 'audio'
 
@@ -230,33 +229,23 @@ export class FakeCaptureEnvironment {
       return writer
     }
   } as unknown as MoqSession
-  private readonly originals = new Map<string, PropertyDescriptor | undefined>()
+  private restoreGlobals = () => {}
 
   static install(): FakeCaptureEnvironment {
     const environment = new FakeCaptureEnvironment()
-    const fakes = environment.fakeGlobals()
-    for (const name of FAKED_GLOBALS) {
-      environment.originals.set(name, Object.getOwnPropertyDescriptor(globalThis, name))
-      Object.defineProperty(globalThis, name, { value: fakes[name], configurable: true, writable: true })
-    }
+    environment.restoreGlobals = replaceGlobals(environment.fakeGlobals())
     return environment
   }
 
   uninstall(): void {
-    for (const [name, descriptor] of this.originals) {
-      if (descriptor) {
-        Object.defineProperty(globalThis, name, descriptor)
-      } else {
-        Reflect.deleteProperty(globalThis, name)
-      }
-    }
+    this.restoreGlobals()
   }
 
   encoders(track: FakeTrack): FakeWorker[] {
     return this.workers.filter((worker) => worker.encodes(track))
   }
 
-  private fakeGlobals(): Record<(typeof FAKED_GLOBALS)[number], unknown> {
+  private fakeGlobals(): Record<string, unknown> {
     const environment = this
     return {
       MediaStream: FakeMediaStream,

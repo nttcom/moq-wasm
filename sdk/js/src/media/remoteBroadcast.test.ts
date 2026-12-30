@@ -5,9 +5,9 @@ import { FakePictureElement } from './player/testing/fakePictureDocument'
 import { FakeTextTrackSession } from './player/testing/fakeTextTrackSession'
 import { collectFakeWorkers } from './player/testing/fakeWorker'
 import { settle } from '../testing/settle'
+import { replaceGlobals } from '../testing/replaceGlobals'
 
 const CAMERA: CatalogSource = { name: 'camera', label: 'Camera', video: 'camera' }
-const FAKED_GLOBALS = ['document', 'ResizeObserver', 'HTMLMediaElement'] as const
 
 /// The element members a view and its player use; connected while appended to a parent.
 class FakeElement extends FakePictureElement {
@@ -42,31 +42,21 @@ type Internals = { applySources(sources: CatalogSource[]): void }
 
 collectFakeWorkers()
 
-const originals = new Map<string, PropertyDescriptor | undefined>()
+let restoreGlobals = () => {}
 
 test.beforeEach(() => {
-  const fakes: Record<(typeof FAKED_GLOBALS)[number], unknown> = {
+  restoreGlobals = replaceGlobals({
     document: { createElement: () => new FakeElement() },
     ResizeObserver: class {
       observe(): void {}
       disconnect(): void {}
     },
     HTMLMediaElement: class {}
-  }
-  for (const name of FAKED_GLOBALS) {
-    originals.set(name, Object.getOwnPropertyDescriptor(globalThis, name))
-    Object.defineProperty(globalThis, name, { value: fakes[name], configurable: true, writable: true })
-  }
+  })
 })
 
 test.afterEach(() => {
-  for (const [name, descriptor] of originals) {
-    if (descriptor) {
-      Object.defineProperty(globalThis, name, descriptor)
-    } else {
-      Reflect.deleteProperty(globalThis, name)
-    }
-  }
+  restoreGlobals()
 })
 
 test('a source that leaves and returns is removed before it is added again, its element off the page', async () => {

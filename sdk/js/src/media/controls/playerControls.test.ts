@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test'
 import type { LivePlayer, LivePlayerState } from '../player/livePlayer'
 import { PlayerControls } from './playerControls'
+import { replaceGlobals } from '../../testing/replaceGlobals'
 
 const SECOND_MICROS = 1_000_000
 
@@ -156,7 +157,6 @@ let templateMarkup = ''
 let documentLang = ''
 
 test.beforeEach(() => {
-  const original = Object.getOwnPropertyDescriptor(globalThis, 'document')
   const fakeDocument = {
     createElement: () => ({
       content: { childNodes: [] as unknown[] },
@@ -172,14 +172,7 @@ test.beforeEach(() => {
     fullscreenElement: null as unknown,
     addEventListener: () => {}
   }
-  Object.defineProperty(globalThis, 'document', { value: fakeDocument, configurable: true, writable: true })
-  uninstallDocument = () => {
-    if (original) {
-      Object.defineProperty(globalThis, 'document', original)
-    } else {
-      Reflect.deleteProperty(globalThis, 'document')
-    }
-  }
+  uninstallDocument = replaceGlobals({ document: fakeDocument })
 })
 
 test.afterEach(() => {
