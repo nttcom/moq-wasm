@@ -1,6 +1,6 @@
 use crate::modules::moqt::{
     control_plane::error_codes::PublishDoneCode,
-    domains::connection::{LogicalRequestId, RequestRef, WireRequestId},
+    domains::connection::{LogicalRequestId, RequestRef},
 };
 
 #[derive(Clone, Debug)]
@@ -32,10 +32,6 @@ impl PublishDoneHandler {
 
     pub(crate) fn request(&self) -> RequestRef {
         self.request
-    }
-
-    pub(crate) fn wire_request_id(&self) -> Option<WireRequestId> {
-        self.request.wire()
     }
 
     pub(crate) fn with_request_id(self, request_id: LogicalRequestId) -> Self {

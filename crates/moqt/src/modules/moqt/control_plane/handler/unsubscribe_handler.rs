@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::modules::moqt::domains::{
-    connection::{LogicalRequestId, RequestRef, WireRequestId},
+    connection::{LogicalRequestId, RequestRef},
     session_context::SessionContext,
 };
 
@@ -34,9 +34,5 @@ impl UnsubscribeHandler {
 
     pub(crate) fn request(&self) -> RequestRef {
         self.request
-    }
-
-    pub(crate) fn wire_request_id(&self) -> Option<WireRequestId> {
-        self.request.wire()
     }
 }
