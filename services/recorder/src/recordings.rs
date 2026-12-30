@@ -6,7 +6,7 @@ use std::{
 };
 
 use anyhow::Result;
-use auth_token::{AuthorizeError, TEMPORARY_APP_ID_PREFIX, VtsClient, limited_app};
+use auth_token::{AppLimit, AuthorizeError, TEMPORARY_APP_ID_PREFIX, VtsClient};
 use futures_util::{StreamExt, TryStreamExt, future, stream};
 use hyper::HeaderMap;
 use serde::Serialize;
@@ -53,8 +53,8 @@ pub(crate) struct Replay {
 pub(crate) struct ReplayConfig {
     pub(crate) relay: String,
     pub(crate) verify_certificate: bool,
-    pub(crate) max_replays: usize,
-    pub(crate) max_replays_per_app: usize,
+    /// `--max-replays` and `--max-replays-per-app`.
+    pub(crate) replay_limit: AppLimit,
     /// Service that renews the token of a temporary app's room.
     pub(crate) temporary_apps_url: Option<String>,
 }
@@ -124,15 +124,13 @@ impl Recordings {
             let cell = {
                 let mut replays = self.replays.lock().await;
                 replays.retain(|_, cell| cell.get().is_none_or(ReplayTask::is_active));
-                if !replays.contains_key(key) {
-                    let of_app = replays
-                        .keys()
-                        .filter(|other| limited_app(other.app()) == limited_app(key.app()));
-                    if replays.len() >= self.replay_config.max_replays
-                        || of_app.count() >= self.replay_config.max_replays_per_app
-                    {
-                        return Err(PublishRejection::Capacity);
-                    }
+                if !replays.contains_key(key)
+                    && self
+                        .replay_config
+                        .replay_limit
+                        .is_full(key.app(), replays.keys().map(RecordingKey::app))
+                {
+                    return Err(PublishRejection::Capacity);
                 }
                 Arc::clone(replays.entry(key.clone()).or_default())
             };

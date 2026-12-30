@@ -1,6 +1,7 @@
 use std::{sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, ensure};
+use auth_token::app_of;
 use object_store::{
     ObjectMeta, ObjectStore, ObjectStoreExt, ObjectStoreScheme, PutPayload,
     gcp::{GcpCredentialProvider, GoogleCloudStorageBuilder},
@@ -487,10 +488,6 @@ fn leading_ms(name: &str) -> u64 {
     name.split_once('-')
         .and_then(|(ms, _)| ms.parse().ok())
         .unwrap_or(u64::MAX)
-}
-
-fn app_of(namespace_prefix: &str) -> &str {
-    namespace_prefix.split('/').next().unwrap_or_default()
 }
 
 fn record_key(record: &RoomRecord) -> Result<RecordingKey> {

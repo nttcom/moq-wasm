@@ -1,7 +1,7 @@
 use std::{net::SocketAddr, sync::Arc};
 
-use anyhow::{Context, Result, ensure};
-use auth_token::VtsClient;
+use anyhow::{Context, Result};
+use auth_token::{AppLimit, VtsClient};
 use google_cloud::{MetadataToken, ObjectTokens};
 use http_server::HttpServer;
 use job_launcher::JobLauncher;
@@ -18,7 +18,7 @@ use crate::{
 };
 
 pub(crate) async fn serve(args: ServeArgs) -> Result<()> {
-    check_replay_limits(&args)?;
+    replay_limit(&args)?;
     let store = RecordingStore::open(&args.store)?;
     let search = args.search.to_index()?.map(Arc::new);
     let listen = args.listen;
@@ -46,14 +46,9 @@ pub(crate) async fn serve(args: ServeArgs) -> Result<()> {
 }
 
 /// Zero would refuse every replay, and more than `--max-replays` never applies.
-fn check_replay_limits(args: &ServeArgs) -> Result<()> {
-    if let Some(per_app) = args.max_replays_per_app {
-        ensure!(
-            (1..=args.max_replays).contains(&per_app),
-            "--max-replays-per-app is not between 1 and --max-replays"
-        );
-    }
-    Ok(())
+fn replay_limit(args: &ServeArgs) -> Result<AppLimit> {
+    AppLimit::new(args.max_replays, args.max_replays_per_app)
+        .context("--max-replays-per-app is not between 1 and --max-replays")
 }
 
 async fn bind(address: SocketAddr) -> Result<TcpListener> {
@@ -78,10 +73,8 @@ pub(crate) fn recordings(args: &ServeArgs, store: RecordingStore) -> Recordings 
     let replay_config = ReplayConfig {
         relay: args.relay.clone(),
         verify_certificate: !args.insecure_skip_tls_verify,
-        max_replays: args.max_replays,
-        max_replays_per_app: args
-            .max_replays_per_app
-            .unwrap_or(args.max_replays.div_ceil(2)),
+        // `serve` refuses to start on limits `AppLimit` rejects.
+        replay_limit: replay_limit(args).expect("the replay limits were checked at startup"),
         temporary_apps_url: args.temporary_apps_url.clone(),
     };
     Recordings::new(store, vts_client(args), replay_config)
@@ -225,7 +218,7 @@ mod tests {
         });
 
         // Act
-        let accepted = args.map(|args| check_replay_limits(&args).is_ok());
+        let accepted = args.map(|args| replay_limit(&args).is_ok());
 
         // Assert
         assert_eq!(accepted, [true, false, true, true, false]);

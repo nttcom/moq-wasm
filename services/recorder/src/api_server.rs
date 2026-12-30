@@ -13,7 +13,6 @@ use hyper::{
 };
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
-use tracing::Instrument;
 
 use crate::{
     api_auth::SearchScope,
@@ -84,9 +83,7 @@ async fn traced<F: Future<Output = ApiResponse>>(
         "http.response.status_code" = tracing::field::Empty,
     );
     telemetry_otlp::continue_trace_from(&span, request.headers());
-    let response = route(request).instrument(span.clone()).await;
-    span.record("http.response.status_code", response.status().as_u16());
-    response
+    telemetry_otlp::record_response_status(span, route(request)).await
 }
 
 async fn route(request: Request<Incoming>, state: &ApiState) -> ApiResponse {
