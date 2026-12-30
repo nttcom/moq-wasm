@@ -255,6 +255,7 @@ async function decode({ groupId, objectId, receivedAtMs, videoConfig, codec, chu
     lastOutputMetaResetAtMs = performance.now()
   }
 
+  // The closed decoder's error callback can run during the await above.
   if (keyFrames.waiting && chunk.type !== 'key') {
     dropDelta(groupId)
     return

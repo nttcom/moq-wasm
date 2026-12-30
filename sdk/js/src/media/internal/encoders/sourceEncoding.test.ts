@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { createBroadcast, type LocalBroadcast } from '../../localBroadcast'
+import { createBroadcast, type LocalBroadcast, type LocalSource } from '../../localBroadcast'
 import { FakeCaptureEnvironment, FakeTrack } from '../../testing/fakeCaptureEnvironment'
 import { settle } from '../../../testing/settle'
 
@@ -145,32 +145,72 @@ test('a microphone replaced while unwanted is encoded once wanted again', async 
   expect(environment.encoders(microphone)).toHaveLength(0)
 })
 
-test('a video replaced while unwanted tells its new encoder only the unwanted renditions', async () => {
+const CHANGES: { change: string; apply: (source: LocalSource, next: FakeTrack) => unknown }[] = [
+  { change: 'track', apply: (source, next) => source.setVideo(next as unknown as MediaStreamTrack) },
+  { change: 'encoding', apply: (source) => source.setVideoEncoding({ encoding: { codec: 'vp8' } }) }
+]
+for (const { change, apply } of CHANGES) {
+  test(`after a new video ${change} an unwanted rendition stops once its key frame is in the catalog`, async () => {
+    // Arrange: only the 720p rendition is watched
+    const camera = new FakeTrack('video')
+    const next = new FakeTrack('video')
+    const broadcast = await createBroadcast(environment.session, ['room'])
+    const source = await broadcast.addSource('source', {
+      video: camera as unknown as MediaStreamTrack,
+      renditions: [
+        { name: '360p', label: '360p', bitrate: 100_000, scaleResolutionDownBy: 2 },
+        { name: '720p', label: '720p', bitrate: 500_000, scaleResolutionDownBy: 4 }
+      ]
+    })
+    await settle()
+    environment.broadcast.onDemandChange('source', false)
+    environment.broadcast.onDemandChange('source_360p', false)
+    await apply(source, next)
+    await settle()
+    const [encoder] = [...environment.encoders(next), ...environment.encoders(camera)]
+    const unwanted = () => encoder.messages.filter(({ type }) => type === 'wanted')
+    const unwantedBeforeKeyFrames = unwanted()
+
+    // Act
+    for (const rendition of [0, 1, 2]) {
+      encoder.outputKeyFrame(rendition, 'vp8')
+    }
+
+    // Assert
+    expect(unwantedBeforeKeyFrames).toEqual([])
+    expect(environment.broadcast.sources[0].videoCalls).toEqual([
+      ['configure', 'vp8'],
+      ['push'],
+      ['configure', '360p', 'vp8'],
+      ['push', '360p'],
+      ['configure', '720p', 'vp8'],
+      ['push', '720p']
+    ])
+    expect(unwanted()).toEqual([
+      { type: 'wanted', rendition: 0, wanted: false },
+      { type: 'wanted', rendition: 1, wanted: false }
+    ])
+  })
+}
+
+test('a rendition whose viewer leaves before its first key frame stops after it', async () => {
   // Arrange
   const camera = new FakeTrack('video')
-  const next = new FakeTrack('video')
-  const broadcast = await createBroadcast(environment.session, ['room'])
-  const source = await broadcast.addSource('source', {
-    video: camera as unknown as MediaStreamTrack,
-    renditions: [
-      { name: '360p', label: '360p', bitrate: 100_000, scaleResolutionDownBy: 2 },
-      { name: '720p', label: '720p', bitrate: 500_000, scaleResolutionDownBy: 4 }
-    ]
-  })
+  const broadcast = await publishing('video', camera)
+  environment.broadcast.onDemandChange('source', true)
+  broadcast.source('source')!.setVideoEncoding({ encoding: { codec: 'vp8' } })
   await settle()
-  environment.broadcast.onDemandChange('source', false)
-  environment.broadcast.onDemandChange('source_360p', false)
+  const [encoder] = environment.encoders(camera)
+  const wanted = () => encoder.messages.filter(({ type }) => type === 'wanted')
 
   // Act
-  await source.setVideo(next as unknown as MediaStreamTrack)
-  await settle()
+  environment.broadcast.onDemandChange('source', false)
+  const beforeKeyFrame = wanted()
+  encoder.outputKeyFrame(0, 'vp8')
 
   // Assert
-  const [encoder] = environment.encoders(next)
-  expect(encoder.messages.filter(({ type }) => type === 'wanted')).toEqual([
-    { type: 'wanted', rendition: 0, wanted: false },
-    { type: 'wanted', rendition: 1, wanted: false }
-  ])
+  expect(beforeKeyFrame).toEqual([])
+  expect(wanted()).toEqual([{ type: 'wanted', rendition: 0, wanted: false }])
 })
 
 test('a video replaced with no demand reported sends no wanted message to its new encoder', async () => {
@@ -183,9 +223,10 @@ test('a video replaced with no demand reported sends no wanted message to its ne
   // Act
   await source.setVideo(next as unknown as MediaStreamTrack)
   await settle()
+  const [encoder] = environment.encoders(next)
+  encoder.outputKeyFrame(0, 'vp8')
 
   // Assert
-  const [encoder] = environment.encoders(next)
   expect(encoder.messages.filter(({ type }) => type === 'wanted')).toEqual([])
 })
 
@@ -206,9 +247,11 @@ test('a rendition whose CMAF sibling is wanted stays wanted when the video is re
   // Act
   await source.setVideo(next as unknown as MediaStreamTrack)
   await settle()
+  const [encoder] = environment.encoders(next)
+  encoder.outputKeyFrame(0, 'vp8')
+  encoder.outputKeyFrame(1, 'vp8')
 
   // Assert
-  const [encoder] = environment.encoders(next)
   expect(encoder.messages.filter(({ type }) => type === 'wanted')).toEqual([
     { type: 'wanted', rendition: 0, wanted: false }
   ])
@@ -226,9 +269,10 @@ test('a video removed while unwanted sends no wanted message to its next encoder
   // Act
   await source.setVideo(next as unknown as MediaStreamTrack)
   await settle()
+  const [encoder] = environment.encoders(next)
+  encoder.outputKeyFrame(0, 'vp8')
 
   // Assert
-  const [encoder] = environment.encoders(next)
   expect(encoder.messages.filter(({ type }) => type === 'wanted')).toEqual([])
 })
 
@@ -245,8 +289,9 @@ test('a video muted and unmuted while unwanted sends no wanted message to its ne
   // Act
   await source.setVideo(next as unknown as MediaStreamTrack)
   await settle()
+  const [encoder] = environment.encoders(next)
+  encoder.outputKeyFrame(0, 'vp8')
 
   // Assert
-  const [encoder] = environment.encoders(next)
   expect(encoder.messages.filter(({ type }) => type === 'wanted')).toEqual([])
 })

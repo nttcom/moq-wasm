@@ -83,6 +83,7 @@ type FakeReadable = { track: FakeTrack }
 
 class FakeWorker {
   readonly messages: WorkerMessage[] = []
+  onmessage?: (event: { data: unknown }) => void
   private terminated = false
 
   postMessage(message: WorkerMessage): void {
@@ -91,6 +92,12 @@ class FakeWorker {
 
   terminate(): void {
     this.terminated = true
+  }
+
+  /// Posts the first chunk of a rendition, a key frame that carries its codec.
+  outputKeyFrame(rendition: number, codec: string): void {
+    const chunk = { type: 'key', timestamp: 0, duration: null, byteLength: 1, copyTo: () => {} }
+    this.onmessage?.({ data: { chunk, metadata: { decoderConfig: { codec } }, rendition } })
   }
 
   encodes(track: FakeTrack): boolean {
@@ -105,7 +112,28 @@ class FakeWorker {
 class FakeMediaSource {
   removal: Promise<void> = Promise.resolve()
 
-  addRendition(): void {}
+  /// The calls that put a video in the catalog, in order.
+  readonly videoCalls: unknown[][] = []
+
+  addRendition(name: string): string {
+    return name
+  }
+
+  configureVideo(codec: string): void {
+    this.videoCalls.push(['configure', codec])
+  }
+
+  configureRendition(rendition: string, codec: string): void {
+    this.videoCalls.push(['configure', rendition, codec])
+  }
+
+  pushVideo(): void {
+    this.videoCalls.push(['push'])
+  }
+
+  pushRenditionVideo(rendition: string): void {
+    this.videoCalls.push(['push', rendition])
+  }
 
   removeTrack(): Promise<void> {
     return this.removal
