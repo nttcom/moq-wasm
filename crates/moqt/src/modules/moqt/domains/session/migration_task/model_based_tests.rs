@@ -302,8 +302,12 @@ impl Driver {
     /// Takes one step of the model. Returns whether the code also took the next
     /// one, the release of the previous connection.
     async fn step(&mut self, before: &ModelState, after: &ModelState, releases_next: bool) -> bool {
-        let beyond_the_model =
-            after.action == "routerReadsGoAway" && before.observed.current + 1 == CONNECTIONS;
+        let beyond_the_model = after.action == "routerReadsGoAway"
+            && before.observed.current + 1 == CONNECTIONS
+            && !before
+                .observed
+                .closed_locally
+                .contains(&before.observed.current);
         self.timers_ran_out = match after.action.as_str() {
             "routerMigrated" => {
                 after.observed.subscribed != Subscribed::Active(after.observed.current)

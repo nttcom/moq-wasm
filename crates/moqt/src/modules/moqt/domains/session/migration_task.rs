@@ -248,7 +248,9 @@ impl Router {
             tokio::select! {
                 event = current.events.recv(), if moving.as_ref().is_none_or(Move::reads_current) => match event {
                     Some(SessionEvent::GoAway(go_away)) => {
-                        if moving.is_none() {
+                        // This side may have closed the connection before its
+                        // `Disconnected` is read: that ended the session.
+                        if moving.is_none() && !current.connection.closed_locally() {
                             if !go_away.new_session_uri().is_empty() {
                                 self.url = go_away.new_session_uri().to_string();
                             }
@@ -1293,6 +1295,8 @@ mod tests {
     const NO_EVENT_TIMEOUT: Duration = Duration::from_millis(500);
 
     use super::*;
+    use crate::modules::moqt::control_plane::control_messages::messages::go_away::GoAway;
+    use crate::modules::moqt::control_plane::handler::go_away_handler::GoAwayHandler;
     use crate::modules::moqt::domains::session_events::SessionEventSender;
     use crate::modules::transport::transport_connection::{BoxedConnection, TransportClose};
 
@@ -5813,6 +5817,41 @@ mod tests {
                 "{version:?}"
             );
             assert!(session_closed.is_ok(), "{version:?}: the session must end");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_go_away_read_after_this_side_closed_the_connection_starts_no_move() {
+        for version in DRAFTS {
+            // Arrange
+            let (client, _server_a, endpoint) = in_memory_migration(version).await;
+
+            // Act: the GOAWAY is queued and the close not yet reported
+            let connection = client.context().connection();
+            client.close_with_error(TerminationErrorCode::ProtocolViolation, "bad peer");
+            connection
+                .event_sender
+                .send(SessionEvent::GoAway(GoAwayHandler::new(GoAway::new(
+                    "moqt://localhost".to_string(),
+                ))))
+                .unwrap();
+            within(client.closed()).await;
+
+            // Assert: the close ends the session with nothing dialed
+            let first = next_event(&client).await;
+            assert!(
+                matches!(first, SessionEvent::ProtocolViolation()),
+                "{version:?}: {first:?}"
+            );
+            let second = next_event(&client).await;
+            assert!(
+                matches!(second, SessionEvent::Disconnected()),
+                "{version:?}: {second:?}"
+            );
+            assert!(
+                !endpoint.was_dialed(),
+                "{version:?}: the closed session must not dial"
+            );
         }
     }
 
