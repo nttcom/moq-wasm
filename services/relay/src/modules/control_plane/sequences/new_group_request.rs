@@ -30,9 +30,9 @@ impl NewGroupRequest {
             ..
         } = ctx;
         let largest_group = largest_known(cache_store, track_key).map(|location| location.group_id);
-        let subscriptions =
+        let publisher_session_ids =
             table.admit_new_group_request(track_key, new_group_request, largest_group);
-        if subscriptions.is_empty() {
+        if publisher_session_ids.is_empty() {
             tracing::debug!(
                 subscriber_session_id = session_id.as_u64(),
                 track_namespace = %track_key.track_namespace,
@@ -43,7 +43,7 @@ impl NewGroupRequest {
             );
             return;
         }
-        for (publisher_session_id, _) in subscriptions {
+        for publisher_session_id in publisher_session_ids {
             let table = table.clone();
             let latest = LatestJob::NewGroupRequest(track_key.clone());
             let track_key = track_key.clone();
