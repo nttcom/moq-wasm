@@ -10,7 +10,8 @@ use crate::validation;
 /// draft-ietf-moq-msf-02 §5: the catalog track MUST have this name.
 pub const CATALOG_TRACK_NAME: &str = "catalog";
 
-const MSF_VERSION: &str = "draft-02";
+/// The catalog `version` this crate writes and reads (draft-ietf-moq-msf-02 §5.1.1).
+pub const MSF_VERSION: &str = "draft-02";
 
 /// The largest catalog object `Catalog::parse` reads.
 const MAX_CATALOG_BYTES: usize = 1024 * 1024;
