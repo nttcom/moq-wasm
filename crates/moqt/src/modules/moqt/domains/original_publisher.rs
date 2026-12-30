@@ -138,6 +138,55 @@ impl OriginState {
             )
         })
     }
+
+    fn serve_subscription(
+        &mut self,
+        key: TrackKey,
+        publisher: Publisher,
+        subscription: Subscription,
+    ) -> Result<()> {
+        let request = (
+            publisher.session.id,
+            LogicalRequestId::new(subscription.request_id()),
+        );
+        let track = self.track_mut(&key)?;
+        let largest = track.numbering.largest();
+        let filter_type = subscription.filter_type();
+        let (kind, join_point, new_group_request) = match &subscription {
+            Subscription::PublisherInitiated(accepted) => {
+                (ServedTrack::Published, None, accepted.new_group_request)
+            }
+            Subscription::SubscriberInitiated(_) => (
+                ServedTrack::Subscribed,
+                Some(JoinPoint::new(&filter_type, largest)),
+                None,
+            ),
+        };
+        track.outlets.push(Outlet {
+            request,
+            state: OutletState::Serving(Serving {
+                kind,
+                start: filter_type.start_location(largest),
+                end_group: end_group(filter_type),
+                forward: subscription.forward(),
+                send_task: track.outlet_send_task(&publisher, &subscription),
+                publisher,
+                subscription,
+            }),
+        });
+        track.outlets_changed();
+        if let Some(new_group_request) = new_group_request {
+            track.request_new_group(new_group_request);
+        }
+        self.subscriptions.insert(
+            request,
+            OriginSubscription {
+                track: key,
+                join_point,
+            },
+        );
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -649,48 +698,13 @@ impl OriginalPublisher {
                 failure,
             })?,
         };
-        let request = (
-            key_of_session,
-            LogicalRequestId::new(subscription.request_id()),
-        );
         let track_alias = subscription.track_alias();
-        let (forward, new_group_request) = match &subscription {
-            Subscription::PublisherInitiated(accepted) => {
-                (accepted.forward, accepted.new_group_request)
-            }
-            Subscription::SubscriberInitiated(_) => {
-                unreachable!("a PUBLISH_OK gives a publisher-initiated subscription")
-            }
-        };
         let mut state = self.state.lock().await;
         let track = state.track_mut(&key).map_err(PublishTrackError::Other)?;
         track.lifecycle = Lifecycle::Live;
-        let start = subscription
-            .filter_type()
-            .start_location(track.numbering.largest());
-        track.outlets.push(Outlet {
-            request,
-            state: OutletState::Serving(Serving {
-                kind: ServedTrack::Published,
-                start,
-                end_group: end_group(subscription.filter_type()),
-                forward,
-                send_task: track.outlet_send_task(&publisher, &subscription),
-                publisher,
-                subscription,
-            }),
-        });
-        track.outlets_changed();
-        if let Some(new_group_request) = new_group_request {
-            track.request_new_group(new_group_request);
-        }
-        state.subscriptions.insert(
-            request,
-            OriginSubscription {
-                track: key,
-                join_point: None,
-            },
-        );
+        state
+            .serve_subscription(key, publisher, subscription)
+            .map_err(PublishTrackError::Other)?;
         tracing::debug!(
             track_namespace = %namespace,
             %track_name,
@@ -998,31 +1012,7 @@ impl OriginalPublisher {
         let publisher = Publisher {
             session: context.clone(),
         };
-        let track = state.track_mut(&key)?;
-        let start = handler
-            .filter_type
-            .start_location(track.numbering.largest());
-        let request = (context.id, handler.request_id);
-        track.outlets.push(Outlet {
-            request,
-            state: OutletState::Serving(Serving {
-                kind: ServedTrack::Subscribed,
-                start,
-                end_group: end_group(handler.filter_type),
-                forward: handler.forward,
-                send_task: track.outlet_send_task(&publisher, &subscription),
-                publisher,
-                subscription,
-            }),
-        });
-        track.outlets_changed();
-        state.subscriptions.insert(
-            request,
-            OriginSubscription {
-                track: key,
-                join_point: Some(JoinPoint::new(&handler.filter_type, largest)),
-            },
-        );
+        state.serve_subscription(key, publisher, subscription)?;
         tracing::info!(
             track_namespace = %handler.track_namespace,
             track_name = %handler.track_name,
