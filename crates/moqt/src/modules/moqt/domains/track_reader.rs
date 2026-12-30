@@ -200,7 +200,23 @@ impl TrackReader {
                             Ok(event)
                         }
                         Ok(Some(event)) => Ok(event),
-                        Ok(None) => return,
+                        Ok(None) => {
+                            // What was held is all that is left of the track.
+                            // No FETCH: nothing bounds one of an ended track
+                            // whose stream never arrives.
+                            if waiting {
+                                for object in held {
+                                    #[cfg(test)]
+                                    subscriber.session.track_reader_steps.before_replay().await;
+                                    if object_sender.send(Ok(object)).await.is_err() {
+                                        return;
+                                    }
+                                }
+                                #[cfg(test)]
+                                subscriber.session.track_reader_steps.before_replay().await;
+                            }
+                            return;
+                        }
                         Err(error) => Err(error),
                     },
                     () = &mut wait, if waiting => {

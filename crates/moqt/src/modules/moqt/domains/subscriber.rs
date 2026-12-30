@@ -2167,6 +2167,59 @@ mod tests {
         assert_eq!(payloads, ["fetched", "rest"]);
     }
 
+    /// A draft-18 group start reader holding one object of the current group.
+    async fn holding_an_object_of_the_current_group()
+    -> (Session, Session, Subscription, TrackReader) {
+        let (client, server) = in_memory_draft18_sessions().await;
+        let (mut reader, served) =
+            start_subscribe_group_start(&client, &server, largest(3, NEW_GROUP_AFTER), true).await;
+        next_request_update(&server).await;
+        send_subgroup_object(&server, &served, &fetch_object(location(3, 6), b"rest")).await;
+        // Let the paused runtime deliver it to the reader.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(1), reader.next_event())
+                .await
+                .is_err()
+        );
+        (client, server, served, reader)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn subscribe_group_start_keeps_what_it_held_when_the_session_closes() {
+        // Arrange
+        let (_client, server, _served, mut reader) = holding_an_object_of_the_current_group().await;
+
+        // Act: before the wait for a new group runs out
+        server.close_with_error(TerminationErrorCode::NoError, "");
+        let payloads = read_payloads(&mut reader, 1).await;
+        let next = within(reader.next_object()).await.unwrap();
+
+        // Assert
+        assert_eq!(payloads, ["rest"]);
+        assert!(next.is_none(), "{next:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn subscribe_group_start_yields_what_it_held_when_the_track_ends_while_it_waits() {
+        // Arrange
+        let (_client, server, served, mut reader) = holding_an_object_of_the_current_group().await;
+
+        // Act: PUBLISH_DONE, counting the one stream sent
+        server
+            .publisher()
+            .publish_done(&served, PublishDoneCode::TrackEnded, 1, String::new())
+            .await
+            .unwrap();
+        let payloads = read_payloads(&mut reader, 1).await;
+        let next = within(reader.next_object()).await.unwrap();
+        let sent = tokio::time::timeout(Duration::from_millis(1), server.receive_event()).await;
+
+        // Assert: and no FETCH was sent
+        assert_eq!(payloads, ["rest"]);
+        assert!(next.is_none(), "{next:?}");
+        assert!(sent.is_err(), "{:?}", sent.unwrap());
+    }
+
     #[tokio::test]
     async fn subscribe_group_start_sends_the_joining_fetch_after_subscribe_ok() {
         // Arrange
