@@ -127,6 +127,9 @@ async fn a_client_is_told_done_for_a_namespace_announced_to_it() {
 
     // Act
     registry
+        .state()
+        .unpublish(PUBLISHER, Some(0), &ns(NAMESPACE));
+    registry
         .deliver(&sessions, publisher_withdrew_from_client())
         .await;
 
@@ -150,6 +153,9 @@ async fn a_withdrawal_crossing_an_announcement_reaches_the_subscriber_after_it()
     let_tasks_run().await;
 
     // Act
+    registry
+        .state()
+        .unpublish(PUBLISHER, Some(0), &ns(NAMESPACE));
     let withdrawal = tokio::spawn({
         let (registry, sessions) = (registry.clone(), sessions.clone());
         async move {
@@ -237,6 +243,9 @@ async fn a_client_that_never_answers_an_announcement_is_told_when_the_namespace_
     );
     let_tasks_run().await;
     registry
+        .state()
+        .unpublish(PUBLISHER, Some(0), &ns(NAMESPACE));
+    registry
         .deliver(&sessions, publisher_withdrew_from_client())
         .await;
 
@@ -246,31 +255,32 @@ async fn a_client_that_never_answers_an_announcement_is_told_when_the_namespace_
 
 #[tokio::test]
 async fn queued_announcements_and_withdrawals_reach_the_subscriber_in_order() {
-    // Arrange: the subscriber takes nothing yet
-    let delay = Arc::new(tokio::sync::Semaphore::new(0));
-    let (session, recorded) = recorded_session_delaying_publish_namespace(delay.clone());
-    let (registry, sessions) = registry_with_session(SessionPeer::Client, session);
+    // Arrange: the PUBLISH_NAMESPACE of NAMESPACE holds the queue
+    let (registry, sessions, recorded, delay) = registry_with_delayed_sends();
+    registry.enqueue(&sessions, published_to_client()).await;
+    let_tasks_run().await;
 
     // Act
-    for _ in 0..2 {
-        registry.enqueue(&sessions, published_to_client()).await;
-        // The one being sent no longer waits.
-        let_tasks_run().await;
-        registry
-            .enqueue(&sessions, publisher_withdrew_from_client())
-            .await;
-    }
-    delay.add_permits(2);
     registry
-        .deliver(&sessions, publisher_withdrew_from_client())
+        .state()
+        .unpublish(PUBLISHER, Some(0), &ns(NAMESPACE));
+    registry
+        .enqueue(&sessions, publisher_withdrew_from_client())
         .await;
+    registry
+        .enqueue(&sessions, of_bob(published_to_client()))
+        .await;
+    delay.add_permits(2);
+    registry.flush_announcements().await;
 
     // Assert
-    let publish = format!("publish {NAMESPACE}");
-    let done = format!("done {NAMESPACE}");
     assert_eq!(
         recorded.namespace_announcements(),
-        [publish.clone(), done.clone(), publish, done]
+        [
+            format!("publish {NAMESPACE}"),
+            format!("done {NAMESPACE}"),
+            "publish room/bob".to_string(),
+        ]
     );
 }
 
@@ -314,13 +324,7 @@ async fn an_announcement_withdrawn_and_announced_again_while_waiting_ends_announ
         .state()
         .unpublish(PUBLISHER, Some(0), &ns(NAMESPACE));
     registry
-        .enqueue_followed_by(
-            &sessions,
-            publisher_withdrew_from_client(),
-            announcement(AnnouncementKind::StillPublishedBy {
-                publisher: PUBLISHER,
-            }),
-        )
+        .enqueue(&sessions, publisher_withdrew_from_client())
         .await;
     registry.state().publish(
         UpstreamRequestKey::new(PUBLISHER, 2),

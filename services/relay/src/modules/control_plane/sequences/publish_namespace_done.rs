@@ -5,7 +5,7 @@ use crate::modules::{
     control_plane::relay_context::RelayContext,
     domain::{session_id::SessionId, session_peer::SessionPeer},
     namespace_registry::{
-        announcement::{Announcement, AnnouncementKind},
+        announcement::AnnouncementKind,
         namespace_state::{PeerRemoval, Withdrawal},
     },
 };
@@ -90,17 +90,8 @@ impl PublishNamespaceDone {
             publisher_is_client,
         );
         for withdrawal in withdrawals {
-            // Sent if the publisher holds the namespace again, as after a DONE
-            // that arrives late.
-            let follow_up = Announcement {
-                session_id: withdrawal.session_id,
-                track_namespace: track_namespace.clone(),
-                kind: AnnouncementKind::StillPublishedBy {
-                    publisher: publisher_session_id,
-                },
-            };
             ctx.namespaces
-                .enqueue_followed_by(&ctx.forwarder.repository, withdrawal, follow_up)
+                .enqueue(&ctx.forwarder.repository, withdrawal)
                 .await;
         }
     }
@@ -172,6 +163,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::modules::namespace_registry::announcement::Announcement;
     use crate::modules::test_support::ns;
     use crate::modules::{
         auth::{
