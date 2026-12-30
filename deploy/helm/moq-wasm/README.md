@@ -17,7 +17,14 @@ Deploys MoQT [relays](../../../services/relay/README.md) with the [VTS](../../..
 
 ## Versions
 
-Each release of the services is a `services-v<version>` tag. To run one, check out its tag, install the chart from there, and set `image.tag=<version>`, which the relay and VTS images carry. Before you move to a newer release, read [UPGRADING.md](../../UPGRADING.md).
+Each release of the services is a `services-v<version>` tag. To run one, check out its tag, install the chart from there, and set `image.tag=<version>`. Only the relay and VTS images are published under `<version>`: if you enable another service or set your own `image.registry`, first build or mirror every image into your registry under that tag.
+
+To move a running installation to a newer release:
+
+1. Read [UPGRADING.md](../../UPGRADING.md).
+2. If `relay.image.tag` is empty, set it to the tag the relays run now. Otherwise the new `image.tag` restarts them in place.
+3. Upgrade the chart with the new `image.tag`.
+4. Move the relays as in [Updating the relays without downtime](#updating-the-relays-without-downtime).
 
 ## Install
 
@@ -98,7 +105,7 @@ The next update goes the other way:
 - Access to cloud services comes from the service accounts: annotate them through `vts.serviceAccount`, `botDispatcher.serviceAccount`, `recorder.serviceAccount`, `recorder.bot.serviceAccount`, `ingestGateway.serviceAccount` and each bot type's `serviceAccount`. Every bot type runs as an account of its own.
 - `recorder serve` starts the composite, transcribe and visual index Jobs; they run as `<release>-recorder` with it (`recorder.serviceAccount`). The `recorder` bot records as `<release>-bot-recorder` (`recorder.bot.serviceAccount`), which has no right in the cluster and calls the API for everything but its uploads, on port `8097` of the `recorder` Service, which the Ingress does not route.
 - With a `gs://` store, the account of `recorder.bot.serviceAccount` needs no role on the bucket: the API writes the recording's state and hands the bot a short-lived token for the objects of that one recording. The API's account (`recorder.serviceAccount`) needs what it has for the whole store, the bucket needs uniform bucket-level access, and the API must reach `sts.googleapis.com` (the Security Token Service API).
-- Upgrading: run the chart and images of the same version; where the two are upgraded apart, upgrade the recorder API before or with the bot. [UPGRADING.md](../../UPGRADING.md) lists what a particular release needs beyond that.
+- Upgrading: run the chart and images of the same version; where the two are upgraded apart, upgrade the recorder API before or with the bot. [UPGRADING.md](../../UPGRADING.md) lists what one release needs beyond that.
 
 ## Observability
 

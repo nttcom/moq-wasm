@@ -26,12 +26,13 @@ The owner decides when. A `services-v<version>` tag marks what is deployed: the 
 8. After the user merges, wait until `Publish Images` succeeded for the merge commit (`gh run list --workflow publish-images.yml --commit <merge commit>`). Then confirm with the user and tag it:
    `git tag services-v<version> <merge commit> && git push origin services-v<version>`
 9. Wait for `Services release` (`gh run list --workflow services-release.yml`), then report the GitHub Release URL.
-10. Deploy the tagged commit: the chart from the tag with `image.tag=<version>`, following the release's section of `deploy/UPGRADING.md`.
+10. Deploy the tag as *Versions* in `deploy/helm/moq-wasm/README.md` says.
 
 ## Writing the Section
 
 - Only what an operator must do or know; features belong in the service READMEs.
-- `Breaking:` entries first: something must be changed first, or services must be upgraded in a given order.
+- `Breaking:` entries first; `.github/pull_request_template.md` defines the prefix.
 - Name the flag, environment variable or value, and what to set it to. Say how to roll back when rolling back the images is not enough.
-- The section is also the GitHub Release body, so links are full `https://` URLs.
+- Name actions, not step numbers of another document, because the section is never rewritten.
+- The section is also the GitHub Release body, so links are full `https://` URLs, and links into this repository use the tag (`/blob/services-v<version>/`).
 - With nothing to do, write `No operator action needed.`

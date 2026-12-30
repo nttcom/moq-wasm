@@ -35,7 +35,7 @@
 
 
 ## 運用者向けの注意
-<!-- services/ や deploy/ の更新時に運用者の対応が必要な変更なら、deploy/UPGRADING.md にそのまま載せる英文の箇条書き（フラグ・環境変数・values、サービスの更新順、データや Redis の形式、relay と SDK の互換性）。先に何かを変える必要があれば `Breaking:` を付ける。不要ならこの節を消す -->
+<!-- services/ や deploy/ の更新時に運用者の対応が必要な変更なら、deploy/UPGRADING.md にそのまま載せる英文の箇条書き（フラグ・環境変数・values、サービスの更新順、データや Redis の形式、relay と SDK の互換性）。先に何かを変える必要がある、またはサービスの更新順が決まっている場合は `Breaking:` を付ける。deploy/UPGRADING.md はリリース PR だけが編集する。不要ならこの節を消す -->
 
 
 ## 備考
