@@ -22,6 +22,7 @@ Python bots share [moq-bot-job](python/moq-bot-job/README.md) and [moq-system-on
 
 - **Browser**: React/Vite pages built on [sdk/js](../sdk/js/README.md). Start with [examples/browser/README.md](browser/README.md) for setup, relay/access modes, and Safari notes.
 - **Python**: uv projects for Pipecat bots. Shared bot setup uses `uv sync --all-packages` in `examples/python`; run `uv run pytest` inside a project to test it.
+- **iOS**: [examples/ios](ios/README.md), a SwiftUI app with Watch, Publish and Call screens built on [sdk/swift](../sdk/swift/README.md).
 - **Rust**: workspace packages under `examples/rust/`, run from the repository root with `cargo run -p <package>` against a local relay (`make relay`). Each README lists its flags and prerequisites.
 
 Tests and browser E2E runners are listed in [tests/README.md](../tests/README.md).
