@@ -136,17 +136,8 @@ function pumpJitterBuffer(): void {
 }
 
 function decodeBufferedEntry(entry: VideoJitterBufferEntry): void {
-  void submitForDecode(entry)
+  decode(entry).catch(logDecodeFailure)
   schedulePop(0)
-}
-
-async function submitForDecode(entry: VideoJitterBufferEntry): Promise<void> {
-  const { groupId, chunk } = entry
-  if (keyFrames.waiting && chunk.type !== 'key') {
-    dropDelta(groupId)
-    return
-  }
-  await decode(entry)
 }
 
 function takeOutputIds(timestampUs: number): FrameIds | undefined {
@@ -225,14 +216,18 @@ self.onmessage = (event: MessageEvent<VideoDecoderInput>) => {
 }
 
 function enqueueDirectDecode(entry: VideoJitterBufferEntry): void {
-  directDecodeQueue = directDecodeQueue
-    .then(() => submitForDecode(entry))
-    .catch((error) => {
-      workerLog('error', TARGET, 'decode failed', { error })
-    })
+  directDecodeQueue = directDecodeQueue.then(() => decode(entry)).catch(logDecodeFailure)
+}
+
+function logDecodeFailure(error: unknown): void {
+  workerLog('error', TARGET, 'decode failed', { error })
 }
 
 async function decode({ groupId, objectId, receivedAtMs, videoConfig, codec, chunk }: VideoJitterBufferEntry) {
+  if (keyFrames.waiting && chunk.type !== 'key') {
+    dropDelta(groupId)
+    return
+  }
   if (isSupersededGroup(groupId)) {
     return
   }
@@ -255,6 +250,7 @@ async function decode({ groupId, objectId, receivedAtMs, videoConfig, codec, chu
     lastOutputMetaResetAtMs = performance.now()
   }
 
+  // The closed decoder's error callback can run during the await above.
   if (keyFrames.waiting && chunk.type !== 'key') {
     dropDelta(groupId)
     return

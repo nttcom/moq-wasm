@@ -208,7 +208,17 @@ export function publishSource(
       Math.round((performance.now() - startedAtMs) * 1000)
     )
     return kind === 'video'
-      ? encodeVideo(source, track, options, renditionIndices, timeline, videoStats, report, session)
+      ? encodeVideo(
+          source,
+          track,
+          options,
+          renditionIndices,
+          (rendition) => renditionWanted(videoTrackNames[rendition]),
+          timeline,
+          videoStats,
+          report,
+          session
+        )
       : encodeAudio(
           source,
           track,
@@ -276,15 +286,7 @@ export function publishSource(
           }
           encoding.encoder?.stop()
           encoding.paused = false
-          const encoder = encode(kind, track)
-          encoding.encoder = encoder
-          if (kind === 'video') {
-            for (const [rendition, name] of videoTrackNames.entries()) {
-              if (!renditionWanted(name)) {
-                encoder.setWanted?.(rendition, false)
-              }
-            }
-          }
+          encoding.encoder = encode(kind, track)
         }
       }),
     setVideoEncoding: ({ encoding, main }) => {
@@ -329,6 +331,7 @@ function encodeVideo(
   track: MediaStreamTrack,
   options: SourceOptions,
   renditionIndices: number[],
+  isWanted: (rendition: number) => boolean,
   timeline: EncoderTimeline,
   stats: VideoEncodeStats,
   report: (error: unknown) => void,
@@ -361,7 +364,8 @@ function encodeVideo(
     const renditionIndex = rendition === 0 ? undefined : renditionIndices[rendition - 1]
     try {
       const codec = metadata?.decoderConfig?.codec
-      if (codec && codec !== configuredCodecs[rendition]) {
+      const reconfigured = codec !== undefined && codec !== configuredCodecs[rendition]
+      if (reconfigured) {
         if (renditionIndex === undefined) {
           source.configureVideo(codec)
         } else {
@@ -374,6 +378,9 @@ function encodeVideo(
       } else {
         source.pushRenditionVideo(renditionIndex, copied(chunk), timestampMicros)
       }
+      if (reconfigured && !isWanted(rendition)) {
+        setWanted(rendition, false)
+      }
     } catch (error) {
       report(error)
     }
@@ -384,8 +391,13 @@ function encodeVideo(
     keyframeIntervalMicros: (options.encoding?.keyframeIntervalSeconds ?? DEFAULT_KEYFRAME_INTERVAL_SECONDS) * 1_000_000
   } satisfies VideoEncoderInput)
   const forceKeyframe = () => worker.postMessage({ type: 'forceKeyframe' } satisfies VideoEncoderInput)
-  const setWanted = (rendition: number, wanted: boolean) =>
-    worker.postMessage({ type: 'wanted', rendition, wanted } satisfies VideoEncoderInput)
+  // The catalog takes the codec and size of a rendition from its first key
+  // frame, so a rendition nobody watches stops only after that.
+  const setWanted = (rendition: number, wanted: boolean) => {
+    if (wanted || configuredCodecs[rendition] !== undefined) {
+      worker.postMessage({ type: 'wanted', rendition, wanted } satisfies VideoEncoderInput)
+    }
+  }
   worker.postMessage({ type: 'encoderConfig', config } satisfies VideoEncoderInput)
   if (options.stillFrameRepeat !== undefined) {
     worker.postMessage({ type: 'resendStillFrames' } satisfies VideoEncoderInput)

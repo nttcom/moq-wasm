@@ -293,3 +293,29 @@ test('a catalog update in the middle of a group leaves a backlog above 5 s askin
     expect(posted('keyFrameNeeded')).toEqual([{ type: 'keyFrameNeeded', groupId: 1n }])
   })
 })
+
+test('a held object whose decode fails is logged', async () => {
+  // Arrange
+  const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })
+  const worker = await startVideoDecoder('held-failure')
+  const decode = FakeVideoDecoder.prototype.decode
+  FakeVideoDecoder.prototype.decode = () => {
+    throw new Error('broken')
+  }
+  try {
+    worker.send({ type: 'config', holdMs: HOLD_MS, releaseMarginMs: 0 })
+    worker.send({ type: 'catalog', codec: 'avc1.42001f' })
+
+    // Act
+    sendObject(worker, 1n, 0n, CAPTURE_MICROS)
+    environment.advanceTo(environment.nowMs + HOLD_MS)
+    await settled()
+
+    // Assert
+    expect(worker.messages).toContainEqual(expect.objectContaining({ level: 'error', message: 'decode failed' }))
+  } finally {
+    FakeVideoDecoder.prototype.decode = decode
+    worker.restore()
+    environment.uninstall()
+  }
+})
