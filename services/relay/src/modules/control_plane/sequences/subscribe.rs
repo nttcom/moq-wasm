@@ -342,7 +342,15 @@ impl Subscribe {
                     .await
             }
             (Awaiting::Publisher(_), WaitEnd::TimedOut) => {
-                self.timeout(session_id, &*request.handler).await;
+                // draft-18 §10.2.6: no publisher appeared within its
+                // RENDEZVOUS_TIMEOUT.
+                self.refuse(
+                    session_id,
+                    &*request.handler,
+                    RequestErrorCode::Timeout,
+                    "No publisher appeared within the rendezvous timeout.".to_string(),
+                )
+                .await;
                 SubscribeStep::Answered
             }
             (Awaiting::Creation(track), WaitEnd::Creation) => {
@@ -356,7 +364,8 @@ impl Subscribe {
             }
             (awaiting, WaitEnd::Failed(failure)) => {
                 awaiting.release(ctx).await;
-                self.refuse(session_id, &*request.handler, failure).await;
+                self.refuse(session_id, &*request.handler, failure.code, failure.reason)
+                    .await;
                 SubscribeStep::Answered
             }
             // The worker resumes each SUBSCRIBE with the end of the wait
@@ -371,27 +380,6 @@ impl Subscribe {
     fn hold(&self, ctx: &RelayContext, handler: &dyn SubscribeHandler) -> Option<Duration> {
         let requested = handler.rendezvous_timeout()?;
         (!requested.is_zero()).then(|| requested.min(ctx.rendezvous_timeout))
-    }
-
-    /// Refuses the held SUBSCRIBE with TIMEOUT: no publisher appeared within
-    /// its RENDEZVOUS_TIMEOUT (draft-18 §10.2.6).
-    async fn timeout(&self, session_id: SessionId, handler: &dyn SubscribeHandler) {
-        if let Err(error) = self
-            .response_error(
-                session_id,
-                handler,
-                RequestErrorCode::Timeout,
-                "No publisher appeared within the rendezvous timeout.".to_string(),
-            )
-            .await
-        {
-            tracing::debug!(
-                session_id = %session_id,
-                request_id = handler.subscribe_id(),
-                ?error,
-                "failed to send the rendezvous SUBSCRIBE_ERROR"
-            );
-        }
     }
 
     /// `demand` keeps the publishers sending until the subscription is
@@ -437,7 +425,7 @@ impl Subscribe {
             }
             let access = match lookup {
                 Lookup::Malformed => {
-                    self.response_malformed(session_id, &*request.handler).await;
+                    self.refuse_malformed(session_id, &*request.handler).await;
                     return SubscribeStep::Answered;
                 }
                 Lookup::Found(access) => access,
@@ -517,7 +505,13 @@ impl Subscribe {
         request.acceptances_left -= 1;
         let handler = &*request.handler;
         if request.acceptances_left == 0 {
-            self.response_track_gone(session_id, handler).await;
+            self.refuse(
+                session_id,
+                handler,
+                RequestErrorCode::TrackDoesNotExist,
+                "track is no longer available".to_string(),
+            )
+            .await;
             return Some(SubscribeStep::Answered);
         }
         tracing::info!(
@@ -550,19 +544,18 @@ impl Subscribe {
     ) -> Acceptance {
         let track_key = entry.track_key.clone();
         if is_latched_malformed(&ctx.cache_store, &track_key) {
-            self.response_malformed(session_id, handler).await;
+            self.refuse_malformed(session_id, handler).await;
             return Acceptance::Answered;
         }
         let track_properties = upstream_track.track_properties();
         if !handler.understands(&track_properties) {
-            let _ = self
-                .response_error(
-                    session_id,
-                    handler,
-                    RequestErrorCode::UnsupportedExtension,
-                    "mandatory track property not understood".to_string(),
-                )
-                .await;
+            self.refuse(
+                session_id,
+                handler,
+                RequestErrorCode::UnsupportedExtension,
+                "mandatory track property not understood".to_string(),
+            )
+            .await;
             return Acceptance::Answered;
         }
 
@@ -663,60 +656,24 @@ impl Subscribe {
         Acceptance::Answered
     }
 
-    async fn response_malformed(&self, session_id: SessionId, handler: &dyn SubscribeHandler) {
-        let _ = self
-            .response_error(
-                session_id,
-                handler,
-                RequestErrorCode::MalformedTrack,
-                "malformed track".to_string(),
-            )
-            .await;
+    async fn refuse_malformed(&self, session_id: SessionId, handler: &dyn SubscribeHandler) {
+        self.refuse(
+            session_id,
+            handler,
+            RequestErrorCode::MalformedTrack,
+            "malformed track".to_string(),
+        )
+        .await;
     }
 
-    async fn response_track_gone(&self, session_id: SessionId, handler: &dyn SubscribeHandler) {
-        let _ = self
-            .response_error(
-                session_id,
-                handler,
-                RequestErrorCode::TrackDoesNotExist,
-                "track is no longer available".to_string(),
-            )
-            .await;
-    }
-
+    #[tracing::instrument(level = "debug", name = "relay.sequence.subscribe.refuse", skip_all)]
     async fn refuse(
-        &self,
-        session_id: SessionId,
-        handler: &dyn SubscribeHandler,
-        failure: CreationFailure,
-    ) {
-        if let Err(send_error) = self
-            .response_error(session_id, handler, failure.code, failure.reason)
-            .await
-        {
-            tracing::error!(
-                request_id = handler.subscribe_id(),
-                track_namespace = %handler.track_namespace(),
-                track_name = %handler.track_name(),
-                error = ?send_error,
-                "failed to send SUBSCRIBE_ERROR"
-            );
-        }
-    }
-
-    #[tracing::instrument(
-        level = "debug",
-        name = "relay.sequence.subscribe.response_error",
-        skip_all
-    )]
-    async fn response_error(
         &self,
         session_id: SessionId,
         handler: &dyn SubscribeHandler,
         code: RequestErrorCode,
         reason_phrase: String,
-    ) -> Result<(), moqt::TransportSendError> {
+    ) {
         let track_namespace = handler.track_namespace();
         let track_name = handler.track_name();
         tracing::warn!(
@@ -728,7 +685,16 @@ impl Subscribe {
             error_reason = %reason_phrase,
             "Sending `SUBSCRIBE_ERROR`"
         );
-        handler.error(code, reason_phrase).await
+        if let Err(error) = handler.error(code, reason_phrase).await {
+            tracing::warn!(
+                session_id = session_id.as_u64(),
+                request_id = handler.subscribe_id(),
+                track_namespace = %track_namespace,
+                track_name = %track_name,
+                ?error,
+                "failed to send SUBSCRIBE_ERROR"
+            );
+        }
     }
 }
 

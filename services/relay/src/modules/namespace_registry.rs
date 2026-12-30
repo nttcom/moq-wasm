@@ -66,26 +66,16 @@ impl NamespaceRegistry {
     /// Queues `announcement` behind those already waiting for its session.
     /// Whether to send it is decided when its turn comes, so one announcement
     /// of a namespace waits per session, and one withdrawal per publisher.
+    ///
+    /// A sent `PublisherWithdrew` is followed by its `StillPublishedBy`: a
+    /// waiting announcement of the namespace may run before the withdrawal and
+    /// stand for one queued after it.
     pub(crate) async fn enqueue(
         self: &Arc<Self>,
         sessions: &Arc<tokio::sync::Mutex<SessionRepository>>,
         announcement: Announcement,
     ) {
-        self.push(sessions, announcement, None, None).await;
-    }
-
-    /// Like `enqueue`; `follow_up` goes right after `announcement`, if that one
-    /// was sent. Every `PublisherWithdrew` needs its `StillPublishedBy`: a
-    /// waiting announcement of the namespace may run before the withdrawal and
-    /// stand for one queued after it.
-    pub(crate) async fn enqueue_followed_by(
-        self: &Arc<Self>,
-        sessions: &Arc<tokio::sync::Mutex<SessionRepository>>,
-        announcement: Announcement,
-        follow_up: Announcement,
-    ) {
-        self.push(sessions, announcement, Some(follow_up), None)
-            .await;
+        self.push(sessions, announcement, None).await;
     }
 
     /// Like `enqueue`, but waits until the announcement is sent or dropped and
@@ -98,7 +88,7 @@ impl NamespaceRegistry {
         announcement: Announcement,
     ) -> bool {
         let (done, delivered) = oneshot::channel();
-        self.push(sessions, announcement, None, Some(done)).await;
+        self.push(sessions, announcement, Some(done)).await;
         delivered.await.unwrap_or(false)
     }
 
@@ -121,7 +111,6 @@ impl NamespaceRegistry {
         self: &Arc<Self>,
         sessions: &Arc<tokio::sync::Mutex<SessionRepository>>,
         announcement: Announcement,
-        follow_up: Option<Announcement>,
         done: Option<oneshot::Sender<bool>>,
     ) {
         let session_id = announcement.session_id;
@@ -138,7 +127,19 @@ impl NamespaceRegistry {
             )),
             _ => None,
         };
-        let follow_up = follow_up.map(|follow_up| (follow_up.span(), follow_up));
+        // Sent if the publisher holds the namespace again, as after a DONE that
+        // arrives late.
+        let follow_up = match announcement.kind {
+            AnnouncementKind::PublisherWithdrew { publisher, .. } => {
+                let follow_up = Announcement {
+                    session_id,
+                    track_namespace: announcement.track_namespace.clone(),
+                    kind: AnnouncementKind::StillPublishedBy { publisher },
+                };
+                Some((follow_up.span(), follow_up))
+            }
+            _ => None,
+        };
         let registry = self.clone();
         let repository = sessions.clone();
         let job = async move {
