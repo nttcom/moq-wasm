@@ -1,6 +1,6 @@
 # [S] Accept a Track Alias reused after its subscription ended
 
-Next: write a failing test where PUBLISH_DONE ends track A and a SUBSCRIBE_OK gives its alias to track B, then change the check at `crates/moqt/src/modules/moqt/domains/connection.rs:278`.
+Next: write a failing test where PUBLISH_DONE ends track A and a SUBSCRIBE_OK gives its alias to track B, then change the check at `crates/moqt/src/modules/moqt/domains/connection.rs:309`.
 
 ## Goal
 
