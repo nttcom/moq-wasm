@@ -62,7 +62,7 @@ impl Drop for NamespaceWatch {
         let session = self.session.clone();
         let prefix = std::mem::take(&mut self.prefix);
         let unsubscribing = self.routes.unsubscribing(prefix.clone());
-        executor::try_spawn("unsubscribe a dropped namespace watch", async move {
+        executor::try_spawn(async move {
             let _unsubscribing = unsubscribing;
             if let Err(error) = session
                 .subscriber()

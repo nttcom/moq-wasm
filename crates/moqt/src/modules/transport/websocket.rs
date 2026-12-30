@@ -35,7 +35,7 @@ impl LiveConnections {
     pub(crate) fn track(self: &Arc<Self>, mut transport_ended: watch::Receiver<bool>) {
         *self.count.lock().expect("live connections lock") += 1;
         let live = self.clone();
-        executor::spawn("WebSocket Session Watcher", async move {
+        executor::spawn(async move {
             let _ = transport_ended.wait_for(|ended| *ended).await;
             *live.count.lock().expect("live connections lock") -= 1;
             live.notify.notify_waiters();

@@ -70,8 +70,7 @@ impl ControlMessageReceiveTask {
             .upgrade()
             .map(|connection| ControlChannel::of(&connection).fail_inflight_requests_on_drop());
         executor::spawn(
-            "Control Message Receiver",
-                async move {
+            async move {
                     let _fail_inflight_requests = fail_inflight_requests;
                     loop {
                         if let (Some(session), Some(connection)) =

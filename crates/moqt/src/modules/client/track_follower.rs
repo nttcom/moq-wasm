@@ -120,7 +120,7 @@ struct FollowTask {
 
 impl FollowTask {
     fn run(follow: Follow) -> Self {
-        let _handle = executor::spawn("moqt-client-track-follower", follow.run()).abort_on_drop();
+        let _handle = executor::spawn(follow.run()).abort_on_drop();
         Self { _handle }
     }
 }

@@ -12,7 +12,7 @@ pub(super) struct FlushTask {
 
 impl FlushTask {
     pub(super) fn run(reporter: Arc<Reporter>) -> Self {
-        let join_handle = executor::spawn("moq-wasm-telemetry-flush", async move {
+        let join_handle = executor::spawn(async move {
             loop {
                 tokio::time::sleep(FLUSH_INTERVAL).await;
                 reporter.flush().await;

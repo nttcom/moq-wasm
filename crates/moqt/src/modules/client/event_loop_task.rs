@@ -16,7 +16,7 @@ pub(super) struct EventLoopTask {
 impl EventLoopTask {
     pub(super) fn run(session: Arc<Session>, routes: Arc<Routes>) -> Self {
         let routed = Arc::clone(&routes);
-        let handle = executor::spawn("moqt-client-session-events", async move {
+        let handle = executor::spawn(async move {
             routed.route(&session).await;
         });
         Self { handle, routes }

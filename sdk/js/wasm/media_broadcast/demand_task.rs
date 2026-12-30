@@ -9,7 +9,7 @@ pub(super) struct DemandTask {
 
 impl DemandTask {
     pub(super) fn run(demand_changes: DemandChanges, on_demand_change: Function) -> Self {
-        let join_handle = executor::spawn("media-broadcast-demand", async move {
+        let join_handle = executor::spawn(async move {
             while let Some(demand) = demand_changes.next().await {
                 if let Err(error) = on_demand_change.call2(
                     &JsValue::NULL,

@@ -68,7 +68,7 @@ impl TokenKeeper {
         let token = session.current_token()?;
         let claims = read_claims.read(&token)?;
         let (expired_sender, expired) = watch::channel(false);
-        let task = executor::spawn("moqt-token-keeper", async move {
+        let task = executor::spawn(async move {
             if keep_fresh(&session, &refresh, &read_claims, token, claims)
                 .await
                 .is_err()

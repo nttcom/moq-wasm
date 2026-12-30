@@ -123,7 +123,7 @@ impl MigrationTask {
         };
         Self {
             session,
-            join_handle: executor::spawn("Session Migration", router.route(current)),
+            join_handle: executor::spawn(router.route(current)),
         }
     }
 }

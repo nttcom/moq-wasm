@@ -28,7 +28,6 @@ impl UniStreamReceiveTask {
         session_span: Span,
     ) -> JoinHandle {
         executor::spawn(
-            "Uni Stream Receiver",
             async move {
                 let connection = &end_object_sinks.connection;
                 tracing::debug!("Uni Stream Receiver started");

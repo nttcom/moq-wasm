@@ -796,7 +796,7 @@ impl Drop for ReceivedResponse {
         ) else {
             return;
         };
-        executor::try_spawn("Abandoned Response Withdrawal", async move {
+        executor::try_spawn(async move {
             handle_late_response(
                 &session,
                 &connection,
@@ -861,7 +861,7 @@ async fn handle_late_response(
                     session: session.clone(),
                 };
                 let connection = connection.clone();
-                executor::try_spawn("withdraw a late SUBSCRIBE_NAMESPACE_OK", async move {
+                executor::try_spawn(async move {
                     if let Err(error) = subscriber
                         .withdraw_late_subscribe_namespace(&connection, request_id, &namespace)
                         .await

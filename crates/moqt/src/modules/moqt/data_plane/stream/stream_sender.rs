@@ -174,7 +174,7 @@ impl QueuedMessage {
             control_of,
         } = self;
         let (result_sender, result_receiver) = tokio::sync::oneshot::channel();
-        executor::spawn("Control Message Write", async move {
+        executor::spawn(async move {
             let sent = write(&mut stream, &bytes, control_of.as_ref(), reset_requested).await;
             let _ = result_sender.send(sent);
         });

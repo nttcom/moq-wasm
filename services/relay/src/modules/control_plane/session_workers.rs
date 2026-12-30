@@ -51,35 +51,32 @@ impl SessionWorkers {
         mut session_added_receiver: mpsc::UnboundedReceiver<SessionAdded>,
         ctx: RelayContext,
     ) -> Self {
-        let join_handle = tokio::task::Builder::new()
-            .name("Relay Session Workers")
-            .spawn(async move {
-                let mut workers: JoinSet<SessionId> = JoinSet::new();
-                let mut worker_sessions: HashMap<Id, SessionId> = HashMap::new();
-                loop {
-                    tokio::select! {
-                        result = workers.join_next_with_id(), if !workers.is_empty() => {
-                            if let Some(result) = result {
-                                handle_worker_exit(result, &mut worker_sessions, &ctx, &mut workers);
-                            }
-                        }
-                        session_added = session_added_receiver.recv() => {
-                            let Some(SessionAdded { session_id, mailbox_receiver }) = session_added else {
-                                tracing::debug!("session registration channel closed; awaiting the workers");
-                                break;
-                            };
-                            let task_id = workers
-                                .spawn(SessionWorker::run(session_id, mailbox_receiver, ctx.clone()))
-                                .id();
-                            worker_sessions.insert(task_id, session_id);
+        let join_handle = tokio::spawn(async move {
+            let mut workers: JoinSet<SessionId> = JoinSet::new();
+            let mut worker_sessions: HashMap<Id, SessionId> = HashMap::new();
+            loop {
+                tokio::select! {
+                    result = workers.join_next_with_id(), if !workers.is_empty() => {
+                        if let Some(result) = result {
+                            handle_worker_exit(result, &mut worker_sessions, &ctx, &mut workers);
                         }
                     }
+                    session_added = session_added_receiver.recv() => {
+                        let Some(SessionAdded { session_id, mailbox_receiver }) = session_added else {
+                            tracing::debug!("session registration channel closed; awaiting the workers");
+                            break;
+                        };
+                        let task_id = workers
+                            .spawn(SessionWorker::run(session_id, mailbox_receiver, ctx.clone()))
+                            .id();
+                        worker_sessions.insert(task_id, session_id);
+                    }
                 }
-                while let Some(result) = workers.join_next_with_id().await {
-                    handle_worker_exit(result, &mut worker_sessions, &ctx, &mut workers);
-                }
-            })
-            .unwrap();
+            }
+            while let Some(result) = workers.join_next_with_id().await {
+                handle_worker_exit(result, &mut worker_sessions, &ctx, &mut workers);
+            }
+        });
         Self { join_handle }
     }
 }

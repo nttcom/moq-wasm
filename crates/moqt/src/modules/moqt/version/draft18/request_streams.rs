@@ -247,7 +247,6 @@ pub(crate) fn run_control_receiver(
         ControlChannel::of(&connection).bind(session, publish_done_sender);
     }
     executor::spawn(
-        "draft-18 control receiver",
         async move {
             let control = Box::pin(read_control_stream(control_stream, connection.clone()));
             let requests = Box::pin(accept_request_streams(connection));

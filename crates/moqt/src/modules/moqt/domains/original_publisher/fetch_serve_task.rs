@@ -23,7 +23,7 @@ impl FetchServeTask {
         objects: Vec<Object>,
         end_location: Location,
     ) -> Self {
-        let handle = executor::spawn("OriginalPublisher FETCH Serve", async move {
+        let handle = executor::spawn(async move {
             let request_id = handler.request_id;
             let publisher = Publisher {
                 session: handler.session_context.clone(),

@@ -247,7 +247,7 @@ impl Drop for PublishedNamespaceRecord {
         lock_ignoring_poison(&self.session.published_namespaces).remove(&self.request_id);
         let session = self.session.clone();
         let request_id = self.request_id;
-        executor::try_spawn("forget a dropped PUBLISH_NAMESPACE", async move {
+        executor::try_spawn(async move {
             session
                 .forget_carried_namespaces(None, |id, _| *id == request_id)
                 .await;
@@ -417,7 +417,7 @@ impl SessionContext {
     ) {
         lock_ignoring_poison(&self.published_namespaces).remove(&request_id);
         let session = self.clone();
-        executor::try_spawn("forget an ended PUBLISH_NAMESPACE", async move {
+        executor::try_spawn(async move {
             session
                 .forget_carried_namespaces(Some(from), |id, _| *id == request_id)
                 .await;
@@ -433,7 +433,7 @@ impl SessionContext {
         lock_ignoring_poison(&self.published_namespaces)
             .retain(|_, published| *published != namespace);
         let session = self.clone();
-        executor::try_spawn("forget a cancelled PUBLISH_NAMESPACE", async move {
+        executor::try_spawn(async move {
             session
                 .forget_carried_namespaces(Some(from), |_, carried| *carried == namespace)
                 .await;

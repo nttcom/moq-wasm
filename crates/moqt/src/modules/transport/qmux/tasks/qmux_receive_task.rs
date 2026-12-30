@@ -46,7 +46,7 @@ impl QmuxReceiveTask {
     ) -> Self {
         let receiver = Receiver::new(source, session, incoming);
         Self {
-            _handle: executor::spawn("QMux Receiver", async move {
+            _handle: executor::spawn(async move {
                 let _ended = ended;
                 receiver.run().await;
             }),

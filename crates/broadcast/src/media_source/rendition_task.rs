@@ -37,7 +37,7 @@ impl RenditionTask {
         let (command_sender, mut command_receiver) = mpsc::channel(CAPACITY);
         let track_namespace = TrackNamespace::from(track.broadcast().namespace());
         let track_name = track.track_name().to_string();
-        let join_handle = executor::spawn("media-source-rendition", {
+        let join_handle = executor::spawn({
             let track_namespace = track_namespace.clone();
             let track_name = track_name.clone();
             async move {

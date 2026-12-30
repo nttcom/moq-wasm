@@ -9,7 +9,7 @@ auth-token = { path = "../../crates/auth-token", features = ["vts-client"] }
 http-server = { path = "../../crates/http-server" }
 telemetry = { path = "../../crates/telemetry" }
 telemetry-otlp = { path = "../../crates/telemetry-otlp" }
-tokio = { workspace = true, features = ["full", "tracing"] }
+tokio = { workspace = true, features = ["full"] }
 tokio-util = { version = "0.7.18" }
 tracing = { workspace = true }
 async-trait = { workspace = true }

@@ -12,7 +12,7 @@ pub(super) struct NewGroupDelayTask {
 impl NewGroupDelayTask {
     pub(super) fn run(requested: Arc<Notify>, delay: Duration) -> Self {
         let delay_ended = Arc::new(Notify::new());
-        let handle = executor::spawn("OriginalPublisher New Group Delay", {
+        let handle = executor::spawn({
             let delay_ended = delay_ended.clone();
             async move {
                 tokio::select! {

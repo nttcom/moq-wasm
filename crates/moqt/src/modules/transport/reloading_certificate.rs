@@ -44,11 +44,8 @@ impl ReloadingCertificate {
             key: std::fs::read(&files.key_path).with_context(|| unreadable(&files.key_path))?,
         };
         let current = Arc::new(RwLock::new(Arc::new(pem.certified_key()?)));
-        let reload_task = executor::spawn(
-            "TLS Certificate Reload",
-            follow_files(files, pem, current.clone()),
-        )
-        .abort_on_drop();
+        let reload_task =
+            executor::spawn(follow_files(files, pem, current.clone())).abort_on_drop();
         Ok(Arc::new(Self {
             current,
             _reload_task: reload_task,

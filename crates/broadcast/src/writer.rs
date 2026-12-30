@@ -30,10 +30,7 @@ impl BroadcastWriter {
             source_tracks,
             timing,
             queue,
-            _publish_task: executor::spawn(
-                "broadcast-publish",
-                publish_queued_events(consumer, tracks),
-            ),
+            _publish_task: executor::spawn(publish_queued_events(consumer, tracks)),
         }
     }
 

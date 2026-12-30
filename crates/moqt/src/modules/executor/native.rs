@@ -31,46 +31,23 @@ impl JoinHandle {
 }
 
 /// Panics outside of a tokio runtime.
-pub fn spawn<F>(name: &str, future: F) -> JoinHandle
+pub fn spawn<F>(future: F) -> JoinHandle
 where
     F: Future<Output = ()> + Send + 'static,
 {
-    try_spawn(name, future).expect("spawn called outside of a tokio runtime")
+    try_spawn(future).expect("spawn called outside of a tokio runtime")
 }
 
-pub(crate) fn try_spawn<F>(name: &str, future: F) -> Option<JoinHandle>
+pub(crate) fn try_spawn<F>(future: F) -> Option<JoinHandle>
 where
     F: Future<Output = ()> + Send + 'static,
 {
     let runtime = tokio::runtime::Handle::try_current().ok()?;
     let inner = match SPAWN_WRAPPER.get() {
-        Some(wrap) => spawn_on(&runtime, name, wrap(Box::pin(future))),
-        None => spawn_on(&runtime, name, future),
+        Some(wrap) => runtime.spawn(wrap(Box::pin(future))),
+        None => runtime.spawn(future),
     };
     Some(JoinHandle { inner })
-}
-
-fn spawn_on<F>(
-    runtime: &tokio::runtime::Handle,
-    name: &str,
-    future: F,
-) -> tokio::task::JoinHandle<()>
-where
-    F: Future<Output = ()> + Send + 'static,
-{
-    // `.cargo/config.toml` sets `--cfg tokio_unstable` only for this workspace;
-    // crates depending on moqt build without it.
-    #[cfg(tokio_unstable)]
-    let inner = tokio::task::Builder::new()
-        .name(name)
-        .spawn_on(future, runtime)
-        .expect("tokio runtime is shutting down");
-    #[cfg(not(tokio_unstable))]
-    let inner = {
-        let _ = name;
-        runtime.spawn(future)
-    };
-    inner
 }
 
 pub(crate) async fn yield_now() {
@@ -124,7 +101,7 @@ mod tests {
         let (ran_sender, ran_receiver) = oneshot::channel();
 
         // Act
-        let _task = spawn("wrapped", async move {
+        let _task = spawn(async move {
             let _ = ran_sender.send(());
         });
 

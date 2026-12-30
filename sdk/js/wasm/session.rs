@@ -82,7 +82,7 @@ impl Session {
                 let token_keeper = token_refresh.map(|refresh| {
                     let session = session.clone();
                     let read_claims = auth_token::token_claims_reader();
-                    spawn("moq-wasm-token-keeper", async move {
+                    spawn(async move {
                         loop {
                             let generation = session.connection_generation();
                             let keeper = match session

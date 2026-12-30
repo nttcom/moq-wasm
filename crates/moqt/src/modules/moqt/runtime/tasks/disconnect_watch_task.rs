@@ -13,7 +13,6 @@ pub(crate) struct DisconnectWatchTask;
 impl DisconnectWatchTask {
     pub(crate) fn run(connection: Arc<Connection>, session_span: Span) -> JoinHandle {
         executor::spawn(
-            "Connection Close Watcher",
             async move {
                 connection.transport.closed().await;
                 connection.end_pending_fetches();

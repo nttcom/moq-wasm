@@ -20,7 +20,7 @@ impl TokenRefreshTask {
         client: Arc<client::Session>,
         end_sender: watch::Sender<Option<SessionEnd>>,
     ) -> Self {
-        let join_handle = executor::spawn("moq-wasm-token-refresh", async move {
+        let join_handle = executor::spawn(async move {
             keeper.expired().await;
             end(&end_sender, SessionEnd::TokenExpired);
             client.close().await;

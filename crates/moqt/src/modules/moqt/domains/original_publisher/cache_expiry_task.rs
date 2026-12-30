@@ -15,7 +15,7 @@ impl CacheExpiryTask {
         key: TrackKey,
         expires_at: Duration,
     ) -> Self {
-        let handle = executor::spawn("OriginalPublisher Cache Expiry", async move {
+        let handle = executor::spawn(async move {
             let mut expires_at = expires_at;
             loop {
                 executor::sleep(expires_at.saturating_sub(executor::now())).await;

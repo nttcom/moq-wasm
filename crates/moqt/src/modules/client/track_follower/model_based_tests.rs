@@ -373,7 +373,7 @@ impl Driver {
 /// events.
 fn pump(peer: Arc<Session>) -> (mpsc::UnboundedReceiver<SessionEvent>, AbortOnDrop) {
     let (event_sender, event_receiver) = mpsc::unbounded_channel();
-    let pump = executor::spawn("model-based-test-peer", async move {
+    let pump = executor::spawn(async move {
         while let Ok(event) = peer.receive_event().await {
             match event {
                 SessionEvent::SubscribeNameSpace(handler) => handler.ok().await.unwrap(),

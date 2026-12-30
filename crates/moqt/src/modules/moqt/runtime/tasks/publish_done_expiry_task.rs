@@ -40,7 +40,6 @@ impl PublishDoneExpiryTask {
         session_span: Span,
     ) -> JoinHandle {
         executor::spawn(
-            "Publish Done Expiry",
             async move {
                 let mut expiries = FuturesUnordered::new();
                 let mut waiting = HashSet::new();

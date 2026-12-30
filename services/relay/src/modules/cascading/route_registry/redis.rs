@@ -87,16 +87,13 @@ impl RedisRelayRouteRegistry {
 
     fn spawn_heartbeat(self: &Arc<Self>) {
         let registry = self.clone();
-        tokio::task::Builder::new()
-            .name("Relay Redis Heartbeat")
-            .spawn(async move {
-                let mut interval = tokio::time::interval(std::time::Duration::from_secs(5));
-                loop {
-                    interval.tick().await;
-                    registry.heartbeat().await;
-                }
-            })
-            .expect("failed to spawn relay redis heartbeat");
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(5));
+            loop {
+                interval.tick().await;
+                registry.heartbeat().await;
+            }
+        });
     }
 
     /// Counted as one call, failed when a write fails or a lost route is not

@@ -277,7 +277,7 @@ impl Drop for Subscription {
     fn drop(&mut self) {
         let session = self.session.clone();
         let subscription = self.subscription.clone();
-        executor::try_spawn("unsubscribe a dropped subscription", async move {
+        executor::try_spawn(async move {
             if let Err(error) = session.subscriber().unsubscribe(&subscription).await {
                 tracing::debug!(%error, request_id = subscription.request_id(), "UNSUBSCRIBE of a dropped subscription failed");
             }

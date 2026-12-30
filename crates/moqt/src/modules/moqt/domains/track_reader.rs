@@ -163,7 +163,7 @@ impl TrackReader {
             },
             subscription.clone(),
         );
-        let join_handle = executor::spawn("Track Reader (new group)", async move {
+        let join_handle = executor::spawn(async move {
             let mut subscriber = subscriber;
             let mut held = Vec::new();
             let mut waiting = true;
@@ -304,7 +304,7 @@ impl TrackReadTask {
         receiver: impl Future<Output = anyhow::Result<DataReceiver>> + MaybeSend + 'static,
         object_sender: mpsc::Sender<anyhow::Result<TrackEvent>>,
     ) -> Self {
-        let join_handle = executor::spawn("Track Reader", async move {
+        let join_handle = executor::spawn(async move {
             let mut receiver = match receiver.await {
                 Ok(receiver) => receiver,
                 Err(error) => {

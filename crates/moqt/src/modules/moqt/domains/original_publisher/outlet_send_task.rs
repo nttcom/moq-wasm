@@ -44,16 +44,13 @@ impl OutletSendTask {
     ) -> Self {
         let (command_sender, command_receiver) = mpsc::unbounded_channel();
         let cancellation = CancellationToken::new();
-        let join_handle = executor::spawn(
-            "OriginalPublisher Outlet Send",
-            serve(
-                writer,
-                publisher,
-                subscription,
-                command_receiver,
-                cancellation.clone(),
-            ),
-        );
+        let join_handle = executor::spawn(serve(
+            writer,
+            publisher,
+            subscription,
+            command_receiver,
+            cancellation.clone(),
+        ));
         Self {
             command_sender,
             cancellation,

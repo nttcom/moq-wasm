@@ -24,7 +24,7 @@ pub fn set_spawn_wrapper(wrapper: SpawnWrapper) {
     let _ = SPAWN_WRAPPER.set(wrapper);
 }
 
-pub fn spawn<F>(_name: &str, future: F) -> JoinHandle
+pub fn spawn<F>(future: F) -> JoinHandle
 where
     F: Future<Output = ()> + 'static,
 {
@@ -40,11 +40,11 @@ where
     JoinHandle { abort_handle }
 }
 
-pub(crate) fn try_spawn<F>(name: &str, future: F) -> Option<JoinHandle>
+pub(crate) fn try_spawn<F>(future: F) -> Option<JoinHandle>
 where
     F: Future<Output = ()> + 'static,
 {
-    Some(spawn(name, future))
+    Some(spawn(future))
 }
 
 pub(crate) async fn yield_now() {
