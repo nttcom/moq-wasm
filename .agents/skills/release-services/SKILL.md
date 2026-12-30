@@ -9,9 +9,9 @@ The owner decides when. A `services-v<version>` tag marks what is deployed: the 
 
 ## Steps
 
-1. Get the last release: `git fetch origin --tags && git tag --list 'services-v*' --sort=-v:refname | head -1`. With no tag yet, the version is `0.2.0` and `<last tag>` below is the commit that added `deploy/UPGRADING.md` (`git log --diff-filter=A --format=%H origin/master -- deploy/UPGRADING.md`).
+1. Get the last release: `git fetch origin --tags && git tag --list 'services-v*' --sort=-v:refname | head -1`. With no tag yet, the version is `0.2.0` and `<last tag>` below is the commit that is deployed now: ask the user.
 2. List the PRs merged since then that can change what is deployed (squash-merged subjects end in `(#<number>)`):
-   `git log --format='%s' <last tag>..origin/master -- services deploy docker crates`
+   `git log --format='%s' <last tag>..origin/master -- services deploy docker crates Cargo.toml Cargo.lock`
 3. Read each PR's title and body (prefer the PR read tool; fallback: `gh pr view <number> --json title,body`) and collect `## 運用者向けの注意`.
 4. Show the user the PRs without that section that change a flag, environment variable, chart value, stored data or Redis format, service API, or relay behavior toward SDKs; ask which need a note and write it per *Writing the Section*.
 5. Pick the version: minor bump (`0.x` → `0.(x+1).0`) if any entry starts with `Breaking:`, else patch bump. With no tag yet it stays `0.2.0`. Tell the user the version and reason.

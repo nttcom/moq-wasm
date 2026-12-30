@@ -22,7 +22,7 @@ Each release of the services is a `services-v<version>` tag. To run one, check o
 To move a running installation to a newer release:
 
 1. Read [UPGRADING.md](../../UPGRADING.md).
-2. If `relay.image.tag` is empty, set it to the tag the relays run now. Otherwise the new `image.tag` restarts them in place.
+2. If `relay.image.tag`, or the `image.tag` of a relay group in use, is empty, set it to the tag those relays run now. Otherwise the new `image.tag` restarts them in place.
 3. Upgrade the chart with the new `image.tag`.
 4. Move the relays as in [Updating the relays without downtime](#updating-the-relays-without-downtime).
 
