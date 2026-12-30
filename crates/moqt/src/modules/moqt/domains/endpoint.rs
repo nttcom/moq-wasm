@@ -286,7 +286,8 @@ impl<T: TransportProtocol> Endpoint<T> {
     }
 
     /// The UDP port the endpoint is bound to; for `ServerConfig { port: 0, .. }`
-    /// it is the port the OS picked. Fails on `BROWSER`, which has no socket.
+    /// it is the port the OS picked, and for a client that of its IPv4 socket.
+    /// Fails on `BROWSER`, which has no socket.
     pub fn local_port(&self) -> anyhow::Result<u16> {
         self.session_creator.transport_creator.local_port()
     }

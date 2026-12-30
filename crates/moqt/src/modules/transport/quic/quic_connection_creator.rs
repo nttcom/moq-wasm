@@ -1,6 +1,5 @@
 use crate::modules::moqt::domains::endpoint::{CertificateVerification, ServerConfig};
 use crate::modules::transport::transport_connection::BoxedConnection;
-use anyhow::Context;
 use async_trait::async_trait;
 use std::{
     path::Path,
@@ -10,7 +9,8 @@ use std::{
 use crate::modules::transport::{
     accept_error::AcceptError,
     application_protocol::ApplicationProtocols,
-    client_crypto::{client_crypto, client_endpoint, quic_client_config},
+    client_crypto::{client_crypto, quic_client_config},
+    client_endpoint::ClientEndpoint,
     connect_target::{ClientTransport, ConnectTarget},
     connect_timing::{ConnectPhase, ConnectTiming},
     dual_stack_bind::bind_dual_stack,
@@ -20,9 +20,34 @@ use crate::modules::transport::{
     transport_connection_creator::{TransportAccepting, TransportConnectionCreator},
 };
 
+enum QuicEndpoint {
+    Server(quinn::Endpoint),
+    Client(Box<QuicClient>),
+}
+
+struct QuicClient {
+    endpoint: ClientEndpoint,
+    config: quinn::ClientConfig,
+}
+
+impl QuicEndpoint {
+    async fn wait_idle(&self) {
+        match self {
+            Self::Server(endpoint) => endpoint.wait_idle().await,
+            Self::Client(client) => client.endpoint.wait_idle().await,
+        }
+    }
+
+    fn local_port(&self) -> anyhow::Result<u16> {
+        match self {
+            Self::Server(endpoint) => Ok(endpoint.local_addr()?.port()),
+            Self::Client(client) => client.endpoint.local_port(),
+        }
+    }
+}
+
 pub struct QUICConnectionCreator {
-    endpoint: quinn::Endpoint,
-    client_config: Option<quinn::ClientConfig>,
+    endpoint: QuicEndpoint,
     refusing: AtomicBool,
 }
 
@@ -34,16 +59,15 @@ impl TransportConnectionCreator for QUICConnectionCreator {
         max_concurrent_bidi_streams: u32,
     ) -> anyhow::Result<Self> {
         let crypto = client_crypto(verification)?;
-        let endpoint = client_endpoint()?;
-        let client_config = quic_client_config(
+        let endpoint = ClientEndpoint::new()?;
+        let config = quic_client_config(
             crypto,
             protocols.quic_alpn_list(),
             max_concurrent_bidi_streams,
         )?;
         tracing::debug!(local_addr = ?endpoint.local_addr()?, "QUIC client endpoint ready");
         Ok(QUICConnectionCreator {
-            endpoint,
-            client_config: Some(client_config),
+            endpoint: QuicEndpoint::Client(Box::new(QuicClient { endpoint, config })),
             refusing: AtomicBool::new(false),
         })
     }
@@ -60,8 +84,7 @@ impl TransportConnectionCreator for QUICConnectionCreator {
             Ok(endpoint)
         })?;
         Ok(QUICConnectionCreator {
-            endpoint,
-            client_config: None,
+            endpoint: QuicEndpoint::Server(endpoint),
             refusing: AtomicBool::new(false),
         })
     }
@@ -74,19 +97,22 @@ impl TransportConnectionCreator for QUICConnectionCreator {
         if target.transport != ClientTransport::Quic {
             anyhow::bail!("QUIC endpoint requires a moqt:// url, got {}", target.url);
         }
-        let config = self
-            .client_config
-            .clone()
-            .context("Cannot create_new_transport on a server endpoint")?;
-        let connection = target.connect_quic(&self.endpoint, config, timing).await?;
+        let QuicEndpoint::Client(client) = &self.endpoint else {
+            anyhow::bail!("Cannot create_new_transport on a server endpoint");
+        };
+        let connection = target
+            .connect_quic(&client.endpoint, client.config.clone(), timing)
+            .await?;
 
         Ok(Box::new(QUICConnection::new(connection)))
     }
 
     async fn accept_new_transport(&self) -> Result<TransportAccepting, AcceptError> {
+        let QuicEndpoint::Server(endpoint) = &self.endpoint else {
+            return Err(AcceptError::EndpointClosing);
+        };
         loop {
-            let incoming = self
-                .endpoint
+            let incoming = endpoint
                 .accept()
                 .await
                 .ok_or(AcceptError::EndpointClosing)?;
@@ -116,13 +142,13 @@ impl TransportConnectionCreator for QUICConnectionCreator {
     }
 
     fn local_port(&self) -> anyhow::Result<u16> {
-        Ok(self.endpoint.local_addr()?.port())
+        self.endpoint.local_port()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::QUICConnectionCreator;
+    use super::{QUICConnectionCreator, QuicEndpoint};
     use crate::CertificateVerification;
     use crate::modules::{
         moqt::version::{DEFAULT_VERSIONS, application_protocols},
@@ -140,7 +166,10 @@ mod tests {
     async fn accept_on_a_closed_endpoint_reports_endpoint_closing() {
         // Arrange
         let server: QUICConnectionCreator = server_transport_creator("quic-closed");
-        server.endpoint.close(0u32.into(), b"");
+        let QuicEndpoint::Server(endpoint) = &server.endpoint else {
+            panic!("a server transport creator holds a server endpoint");
+        };
+        endpoint.close(0u32.into(), b"");
 
         // Act
         let result = tokio::time::timeout(HANDSHAKE_TIMEOUT, server.accept_new_transport()).await;
