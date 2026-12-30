@@ -59,13 +59,13 @@ async function main() {
     })
     assertE2EPrerequisites()
 
-    childProcesses.push(await startVts(registryFile))
     const [consoleBinary, relayBinary, recorderBinary, botDispatcherBinary] = buildBinaries([
       'console',
       'relay',
       'recorder',
       'bot-dispatcher'
     ])
+    childProcesses.push(await startVts(registryFile))
 
     const moqtUrl = getDefaultMoqtUrl()
     const relay = spawnProcess('relay', relayBinary, [], {

@@ -12,6 +12,7 @@ import {
 } from "../../scripts/dev-env.mjs";
 import {
   assertE2EPrerequisites,
+  buildBinaries,
   getDefaultBaseUrl,
   getDefaultMoqtUrl,
   jsDir,
@@ -80,6 +81,7 @@ async function run({
 }) {
   ensureLinuxEnvironment();
   assertE2EPrerequisites();
+  buildBinaries(["relay", "bot-dispatcher", "temporary-apps"]);
 
   const botDir = resolve(repoRoot, `examples/python/moq-${name}`);
   const envPrefix = name.toUpperCase().replaceAll("-", "_");

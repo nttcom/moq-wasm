@@ -15,21 +15,6 @@ const relayAppId = "11111111-2222-3333-4444-555555555555";
 export const experimentAppId = "ac8adbc8-a2ff-4c41-9f5e-fdaed5e1e65e";
 export const vtsPort = Number(process.env.VTS_PORT ?? 8081);
 export const vtsVerifyUrl = `http://127.0.0.1:${vtsPort}/verify`;
-const vtsBinary = resolve(repoRoot, "target/debug/vts");
-const authTokenBinary = resolve(repoRoot, "target/debug/auth-token");
-
-let binariesBuilt = false;
-
-function ensureBinariesBuilt() {
-  if (!binariesBuilt) {
-    buildBinaries(["vts"]);
-    execFileSync("cargo", ["build", "-p", "auth-token", "--features", "cli"], {
-      cwd: repoRoot,
-      stdio: "inherit",
-    });
-    binariesBuilt = true;
-  }
-}
 
 function secretOf(appId) {
   const apps = JSON.parse(readFileSync(resolve(repoRoot, vtsAppsFile), "utf8"));
@@ -38,7 +23,7 @@ function secretOf(appId) {
 
 // Client tokens must stay within the relay's 24h ttl cap; relay tokens are exempt.
 export function mintToken(appId, ttl) {
-  ensureBinariesBuilt();
+  const [authTokenBinary] = buildBinaries(["auth-token"]);
   return execFileSync(
     authTokenBinary,
     ["--app-id", appId, "--publish", "", "--subscribe", "", "--ttl", ttl],
@@ -51,7 +36,7 @@ export function mintToken(appId, ttl) {
 }
 
 export async function startVts(appsFile = vtsAppsFile) {
-  ensureBinariesBuilt();
+  const [vtsBinary] = buildBinaries(["vts"]);
   const child = spawnProcess("vts", vtsBinary, [], {
     cwd: repoRoot,
     env: {

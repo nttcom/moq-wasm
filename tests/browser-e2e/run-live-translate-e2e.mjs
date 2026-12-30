@@ -8,6 +8,7 @@ import {
 } from "../../scripts/dev-env.mjs";
 import {
   assertE2EPrerequisites,
+  buildBinaries,
   getDefaultBaseUrl,
   getDefaultMoqtUrl,
   jsDir,
@@ -32,13 +33,18 @@ async function main() {
   const baseUrl = getDefaultBaseUrl();
   const moqtUrl = getDefaultMoqtUrl();
 
+  const [temporaryAppsBinary, liveTranslateBinary] = buildBinaries([
+    "temporary-apps",
+    "live-translate",
+    "relay",
+  ]);
   process.env.VTS_TEMPORARY_APP_SECRET = temporaryAppSecret;
   const { childProcesses, cleanup, ready } = startRelayAndPage(
     liveTranslateStreamerPath,
   );
 
   try {
-    const temporaryApps = spawnProcess("temporary-apps", "cargo", ["run", "-p", "temporary-apps"], {
+    const temporaryApps = spawnProcess("temporary-apps", temporaryAppsBinary, [], {
       cwd: repoRoot,
       env: {
         ...process.env,
@@ -55,14 +61,14 @@ async function main() {
     const nativeRelayUrl = moqtUrl.replace(/^https:/, "moqt:");
     const liveTranslate = spawnProcess(
       "live-translate",
-      "cargo",
-      ["run", "-p", "live-translate", "--", "--relay", nativeRelayUrl, "--insecure", "--echo", "--public-root"],
+      liveTranslateBinary,
+      ["--relay", nativeRelayUrl, "--insecure", "--echo", "--public-root"],
       { cwd: repoRoot, env: { ...process.env, PORT: String(liveTranslatePort) } },
     );
     childProcesses.push(liveTranslate);
     await Promise.all([
-      waitForOutput(liveTranslate, /waiting for broadcasts/, "live-translate", 600_000),
-      waitForHttpOk(`http://127.0.0.1:${temporaryAppsPort}/healthz`, 600_000),
+      waitForOutput(liveTranslate, /waiting for broadcasts/, "live-translate", 60_000),
+      waitForHttpOk(`http://127.0.0.1:${temporaryAppsPort}/healthz`),
     ]);
 
     await runCommand(resolveCommandName("npm"), ["run", "e2e:live-translate"], {

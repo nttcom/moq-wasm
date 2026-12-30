@@ -30,6 +30,7 @@ async function main() {
     "moq-robot-policy",
     "recorder",
     "bot-dispatcher",
+    "relay",
   ]);
 
   const room =

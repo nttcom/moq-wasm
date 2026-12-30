@@ -6,9 +6,9 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { runCommand, spawnProcess } from "./process.mjs";
-import { repoRoot, resolveCommandName } from "../../scripts/dev-env.mjs";
-import { findFreePort, waitForHttpOk } from "./helpers.mjs";
+import { spawnProcess } from "./process.mjs";
+import { repoRoot } from "../../scripts/dev-env.mjs";
+import { buildBinaries, findFreePort, waitForHttpOk } from "./helpers.mjs";
 import { vtsAppsFile, vtsVerifyUrl } from "./vts-dev.mjs";
 
 // The temporary-apps service signs the pages' tokens with this secret, the VTS verifies them with
@@ -20,14 +20,13 @@ export const temporaryAppSecret = "development-temporary-app-secret";
 /// temporary apps start those types. The VTS must be running. Pushes both processes to
 /// `childProcesses` and returns the URL the pages reach temporary-apps at.
 export async function startBotDispatcher(botTypes, childProcesses) {
-  await runCommand(
-    resolveCommandName("cargo"),
-    ["build", "-p", "bot-dispatcher", "-p", "temporary-apps"],
-    { cwd: repoRoot },
-  );
+  const [dispatcherBinary, temporaryAppsBinary] = buildBinaries([
+    "bot-dispatcher",
+    "temporary-apps",
+  ]);
   const dispatcherPort = await findFreePort();
   const dispatcherUrl = `http://127.0.0.1:${dispatcherPort}`;
-  const dispatcher = spawnProcess("bot-dispatcher", resolve(repoRoot, "target/debug/bot-dispatcher"), [], {
+  const dispatcher = spawnProcess("bot-dispatcher", dispatcherBinary, [], {
     cwd: repoRoot,
     env: {
       ...process.env,
@@ -44,7 +43,7 @@ export async function startBotDispatcher(botTypes, childProcesses) {
   const temporaryAppsUrl = `http://127.0.0.1:${temporaryAppsPort}`;
   const temporaryApps = spawnProcess(
     "temporary-apps",
-    resolve(repoRoot, "target/debug/temporary-apps"),
+    temporaryAppsBinary,
     [],
     {
       cwd: repoRoot,
