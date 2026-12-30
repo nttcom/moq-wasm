@@ -1112,21 +1112,16 @@ async fn carry_subscription(
     if let Err(code) = connection
         .install_receiver(
             WireTrackAlias::new(subscribe_ok.track_alias),
-            SinkReceiver {
-                request_id: wire_request_id,
+            SinkReceiver::new(
+                connection,
+                wire_request_id,
                 sender,
                 logical_alias,
-                newest_group: None,
-                cutover: Some(SinkCutover {
+                Some(SinkCutover {
                     shared: cutover.clone(),
                     previous: false,
                 }),
-                open_subgroups: OpenSubgroups::new(),
-                default_publisher_priority: connection
-                    .control
-                    .default_publisher_priority(wire_request_id),
-                arrived_streams: watch::Sender::new(0),
-            },
+            ),
         )
         .await
     {
