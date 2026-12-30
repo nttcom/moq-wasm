@@ -119,7 +119,7 @@ async fn transcribe(
         }
         RecordingFormat::Moq => {
             let Some(recording) =
-                StoredRecording::open_if_any(store, key, &record.namespace_prefix).await?
+                StoredRecording::open_if_any(store, key, &record.namespace_prefix).await??
             else {
                 return Ok(JobState::Skipped("the recording has no media".to_string()));
             };
@@ -222,11 +222,13 @@ mod tests {
     use super::*;
     use crate::{
         SearchArgs,
+        archive_reader::UnsupportedDraft,
         room_state::{MemberStatus, RoomState},
         search_index::EMBEDDING_DIMENSIONS,
         test_support::{
             ErrorLogs, StoredArchive, fake_search_server, oversized_catalog_archive,
-            recorded_audio_archive, room_record, scratch_dir, stored_room_in, write_fixture_fmp4,
+            recorded_audio_archive, room_record, room_record_key, scratch_dir, set_manifest_drafts,
+            stored_room_in, write_fixture_fmp4,
         },
     };
 
@@ -592,6 +594,34 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(result.unwrap_err().to_string().contains("too large"));
         assert!(!transcript_exists);
+    }
+
+    #[tokio::test]
+    async fn fails_a_recording_of_another_draft_without_asking_the_speech_service() {
+        // Arrange
+        let (dir, store_dir, store, mut args) =
+            arrange_moq_room(vec![("anon/room/alice", vec![recorded_audio_archive(0)])]).await;
+        let drafts = json!({ "msf": "draft-99", "loc": "draft-04" });
+        set_manifest_drafts(&store, &room_record_key(), drafts).await;
+        let asr = StubServer::run(StatusCode::OK, r#"{"text":"","words":[]}"#).await;
+        args.asr_url = asr.url().to_string();
+
+        // Act
+        let result = run(args).await;
+
+        // Assert
+        let state =
+            std::fs::read_to_string(store_dir.join("anon/state/id.transcript.json")).unwrap();
+        let transcript_exists = store_dir
+            .join("anon/recordings/id/transcript.json")
+            .exists();
+        let requests = asr.requests();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(result.unwrap_err().is::<UnsupportedDraft>());
+        assert!(state.contains(r#""state":"failed""#), "{state}");
+        assert!(state.contains("MSF draft-99"), "{state}");
+        assert!(!transcript_exists);
+        assert!(requests.is_empty());
     }
 
     #[tokio::test]

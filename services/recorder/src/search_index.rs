@@ -796,7 +796,7 @@ pub(crate) async fn index_recording(
     let (records, recorded_at_ms) = match state.format {
         RecordingFormat::Moq => {
             let Some(recording) =
-                StoredRecording::open_if_any(store, key, &state.namespace_prefix).await?
+                StoredRecording::open_if_any(store, key, &state.namespace_prefix).await??
             else {
                 tracing::debug!(recording_id = %key.id(), "recording has no media");
                 return Ok(IndexOutcome::Skipped);
@@ -1976,6 +1976,35 @@ mod tests {
         let points = upsert.body["points"].as_array().unwrap();
         assert_eq!(points.len(), 1);
         assert_eq!(points[0]["payload"]["text"], "batch text");
+    }
+
+    #[tokio::test]
+    async fn a_recording_of_another_draft_is_not_indexed_and_keeps_earlier_points() {
+        // Arrange
+        let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
+        let search = index(&server);
+        let (store, _) = crate::test_support::recorded_meeting_with_store(vec![json!([
+            crate::test_support::transcript_record(1_000, "alice"),
+        ])])
+        .await;
+        let key = room_record_key();
+        let drafts = json!({ "msf": "draft-99", "loc": "draft-04" });
+        crate::test_support::set_manifest_drafts(&store, &key, drafts).await;
+        let state = RoomRecord {
+            format: RecordingFormat::Moq,
+            ..room_record(RoomState::Finished)
+        };
+
+        // Act
+        let result = index_recording(&store, &key, &state, &search).await;
+
+        // Assert
+        assert!(
+            result
+                .unwrap_err()
+                .is::<crate::archive_reader::UnsupportedDraft>()
+        );
+        assert!(server.requests.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

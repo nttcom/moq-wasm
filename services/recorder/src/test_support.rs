@@ -550,7 +550,28 @@ pub(crate) async fn stored_room_at(
         )
         .await
         .unwrap();
-    StoredRecording::open(store, key, room).await.unwrap()
+    StoredRecording::open(store, key, room)
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+/// Rewrites the manifest of a stored MoQ recording to name `drafts`.
+pub(crate) async fn set_manifest_drafts(
+    store: &RecordingStore,
+    key: &RecordingKey,
+    drafts: serde_json::Value,
+) {
+    let path = store.recording_dir(key).join("manifest.json");
+    let stored = store.object_store().get(&path).await.unwrap();
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&stored.bytes().await.unwrap()).unwrap();
+    manifest["drafts"] = drafts;
+    store
+        .object_store()
+        .put(&path, PutPayload::from(manifest.to_string()))
+        .await
+        .unwrap();
 }
 
 pub(crate) fn stored_object(

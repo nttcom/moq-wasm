@@ -183,7 +183,7 @@ async fn index_sources(
         },
         RecordingFormat::Moq => {
             let Some(recording) =
-                StoredRecording::open_if_any(store, key, &state.namespace_prefix).await?
+                StoredRecording::open_if_any(store, key, &state.namespace_prefix).await??
             else {
                 tracing::warn!(
                     recording_id = %key.id(),
@@ -389,11 +389,13 @@ mod tests {
 
     use super::*;
     use crate::{
+        archive_reader::UnsupportedDraft,
         room_state::RoomState,
         search_index::EMBEDDING_DIMENSIONS,
         test_support::{
-            fake_search_server, recorded_video_archive, room_record, room_record_key, scratch_dir,
-            search_index, stored_room_in, write_fixture_fmp4,
+            StoredArchive, fake_search_server, recorded_video_archive, room_record,
+            room_record_key, scratch_dir, search_index, set_manifest_drafts, stored_room_in,
+            write_fixture_fmp4,
         },
     };
 
@@ -697,6 +699,7 @@ mod tests {
             .unwrap();
         let recording = StoredRecording::open(&store, &key, "anon/room")
             .await
+            .unwrap()
             .unwrap();
 
         // Act
@@ -818,6 +821,61 @@ mod tests {
             })
             .collect();
         assert_eq!(points, [("anon/room/alice/camera".to_string(), 2_333)]);
+    }
+
+    /// Runs the visual index over a finished MoQ recording of `members`, naming
+    /// `drafts` in its manifest, and returns the result with the upserted
+    /// sources and whether a delete was sent.
+    async fn index_moq_room(
+        members: Vec<(&str, Vec<StoredArchive<'_>>)>,
+        drafts: serde_json::Value,
+    ) -> (Result<IndexOutcome>, Vec<String>, bool) {
+        let store = RecordingStore::open(&url::Url::parse("memory:///").unwrap()).unwrap();
+        stored_room_in(&store, members).await;
+        set_manifest_drafts(&store, &room_record_key(), drafts).await;
+        let mut record = room_record(RoomState::Finished);
+        record.format = RecordingFormat::Moq;
+        store.write_state(&record).await.unwrap();
+        let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
+        let search = search_index(&server);
+        let dir = scratch_dir();
+
+        let outcome = index_visual_recording(
+            &store,
+            &room_record_key(),
+            &record,
+            &search,
+            &dir.join("work"),
+        )
+        .await;
+
+        std::fs::remove_dir_all(&dir).unwrap();
+        let requests = server.requests.lock().unwrap().clone();
+        let sources = requests
+            .iter()
+            .filter(|request| request.uri.ends_with("/points?wait=true"))
+            .flat_map(|request| request.body["points"].as_array().unwrap().clone())
+            .map(|point| point["payload"]["source"].as_str().unwrap().to_string())
+            .collect();
+        let deleted = requests
+            .iter()
+            .any(|request| request.uri.ends_with("/points/delete?wait=true"));
+        (outcome, sources, deleted)
+    }
+
+    #[tokio::test]
+    async fn a_recording_of_another_draft_is_not_indexed_and_keeps_earlier_points() {
+        // Act
+        let (outcome, sources, deleted) = index_moq_room(
+            vec![("anon/room/alice", vec![recorded_video_archive(0)])],
+            serde_json::json!({ "msf": "draft-02", "loc": "draft-99" }),
+        )
+        .await;
+
+        // Assert
+        assert!(outcome.unwrap_err().is::<UnsupportedDraft>());
+        assert!(sources.is_empty());
+        assert!(!deleted);
     }
 
     #[tokio::test]

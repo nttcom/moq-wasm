@@ -15,7 +15,7 @@ use tokio::sync::{Mutex, OnceCell};
 
 use crate::{
     api_auth::{self, Viewer},
-    archive_reader::StoredRecording,
+    archive_reader::{StoredRecording, UnsupportedDraft},
     recording::Layout,
     relay::ServiceToken,
     replay::{RENEW_AFTER, ReplayLease, ReplayTask},
@@ -35,6 +35,7 @@ const LISTED_AT_ONCE: usize = 16;
 pub(crate) enum PublishRejection {
     NotReady,
     NotMoq,
+    UnsupportedDraft(UnsupportedDraft),
     Capacity,
     Internal(anyhow::Error),
 }
@@ -42,6 +43,12 @@ pub(crate) enum PublishRejection {
 impl From<anyhow::Error> for PublishRejection {
     fn from(error: anyhow::Error) -> Self {
         Self::Internal(error)
+    }
+}
+
+impl From<UnsupportedDraft> for PublishRejection {
+    fn from(error: UnsupportedDraft) -> Self {
+        Self::UnsupportedDraft(error)
     }
 }
 
@@ -138,7 +145,7 @@ impl Recordings {
             let replay = cell
                 .get_or_try_init(|| async {
                     let archive =
-                        StoredRecording::open(&self.store, key, &record.namespace_prefix).await?;
+                        StoredRecording::open(&self.store, key, &record.namespace_prefix).await??;
                     let (replay, lease) = ReplayTask::run(
                         archive,
                         &self.replay_config.relay,
@@ -147,7 +154,7 @@ impl Recordings {
                     )
                     .await?;
                     first_lease = Some(lease);
-                    anyhow::Ok(replay)
+                    Ok::<_, PublishRejection>(replay)
                 })
                 .await;
             let (lease, started_at_ms) = match replay {
@@ -157,7 +164,7 @@ impl Recordings {
                 ),
                 Err(error) => {
                     self.forget_replay(key, &cell).await;
-                    return Err(error.into());
+                    return Err(error);
                 }
             };
             let Some(lease) = lease else {

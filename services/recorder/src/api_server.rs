@@ -244,6 +244,10 @@ async fn respond(
                 Err(PublishRejection::NotMoq) => {
                     error_response(StatusCode::CONFLICT, "recording_not_moq")
                 }
+                Err(PublishRejection::UnsupportedDraft(error)) => {
+                    tracing::warn!(recording_id = %key.id(), %error, "recording replay refused");
+                    error_response(StatusCode::CONFLICT, "recording_unsupported_draft")
+                }
                 Err(PublishRejection::Capacity) => {
                     error_response(StatusCode::SERVICE_UNAVAILABLE, "replay_busy")
                 }
@@ -911,9 +915,24 @@ mod tests {
         let finished = crate::test_support::room_record(crate::room_state::RoomState::Finished);
         let mut active = crate::test_support::room_record(crate::room_state::RoomState::Recording);
         active.id = "active".to_string();
-        for record in [&finished, &active] {
+        // `future` is a finished MoQ recording of a draft this build cannot read
+        let mut future = finished.clone();
+        future.id = "future".to_string();
+        future.format = crate::room_state::RecordingFormat::Moq;
+        for record in [&finished, &active, &future] {
             store.write_state(record).await.unwrap();
         }
+        let key = RecordingKey::in_room(&future.namespace_prefix, &future.id).unwrap();
+        store
+            .object_store()
+            .put(
+                &store.recording_dir(&key).join("manifest.json"),
+                PutPayload::from(
+                    r#"{"version":2,"format":"moq","drafts":{"msf":"draft-99","loc":"draft-04"}}"#,
+                ),
+            )
+            .await
+            .unwrap();
         let fake = fake_search_server(768).await;
         let api = ApiClient::with_recordings(
             crate::test_support::recordings_with_store(store),
@@ -943,6 +962,12 @@ mod tests {
                 "recording_not_finished",
             ),
             (&post, "recordings/id/publish", 409, "recording_not_moq"),
+            (
+                &post,
+                "recordings/future/publish",
+                409,
+                "recording_unsupported_draft",
+            ),
             (&get, "search?q=hello&limit=51", 400, "invalid_limit"),
         ] {
             // Act

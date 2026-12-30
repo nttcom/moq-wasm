@@ -32,6 +32,38 @@ const MAX_DOCUMENT_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_RANGE_INDEX_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_TRACKS: usize = 256;
 
+/// The manifest names a draft of its tracks' contents that this build cannot read.
+#[derive(Debug, thiserror::Error)]
+#[error("the recording uses {spec} {recorded}, but this build reads {spec} {supported}")]
+pub(crate) struct UnsupportedDraft {
+    spec: &'static str,
+    recorded: String,
+    supported: &'static str,
+}
+
+/// A manifest that names no draft is from before manifests did, and holds
+/// MSF draft-02 and LOC draft-04 whatever this build reads.
+fn check_drafts(manifest: &Value) -> Result<(), UnsupportedDraft> {
+    for (field, spec, unnamed, supported) in [
+        ("msf", "MSF", "draft-02", msf::MSF_VERSION),
+        ("loc", "LOC", "draft-04", loc::LOC_VERSION),
+    ] {
+        let recorded = match &manifest["drafts"][field] {
+            Value::Null => unnamed.to_string(),
+            Value::String(draft) => draft.clone(),
+            other => other.to_string(),
+        };
+        if recorded != supported {
+            return Err(UnsupportedDraft {
+                spec,
+                recorded,
+                supported,
+            });
+        }
+    }
+    Ok(())
+}
+
 pub(crate) struct StoredTrack {
     pub(crate) namespace: String,
     pub(crate) source_namespace: String,
@@ -314,10 +346,11 @@ impl StoredRecording {
         store: &RecordingStore,
         recording_key: &RecordingKey,
         room: &str,
-    ) -> Result<Self> {
-        Self::open_if_any(store, recording_key, room)
-            .await?
-            .context("recording contains no objects")
+    ) -> Result<Result<Self, UnsupportedDraft>> {
+        Ok(match Self::open_if_any(store, recording_key, room).await? {
+            Ok(recording) => Ok(recording.context("recording contains no objects")?),
+            Err(unsupported) => Err(unsupported),
+        })
     }
 
     /// `None` when the recording has no tracks, as an empty MoQ room does.
@@ -325,16 +358,16 @@ impl StoredRecording {
         store: &RecordingStore,
         recording_key: &RecordingKey,
         room: &str,
-    ) -> Result<Option<Self>> {
+    ) -> Result<Result<Option<Self>, UnsupportedDraft>> {
         let recording = Self::load(store, recording_key, room).await?;
-        Ok((!recording.tracks.is_empty()).then_some(recording))
+        Ok(recording.map(|recording| (!recording.tracks.is_empty()).then_some(recording)))
     }
 
     async fn load(
         store: &RecordingStore,
         recording_key: &RecordingKey,
         room: &str,
-    ) -> Result<Self> {
+    ) -> Result<Result<Self, UnsupportedDraft>> {
         let mut recording = Self {
             store: store.object_store(),
             prefix: store.recording_dir(recording_key),
@@ -358,6 +391,9 @@ impl StoredRecording {
             manifest["version"] == 2 && manifest["format"] == "moq",
             "unsupported recording format"
         );
+        if let Err(unsupported) = check_drafts(&manifest) {
+            return Ok(Err(unsupported));
+        }
         recording.started_at_ms = integer(&manifest, "started_at_ms")?;
         let members = manifest["members"]
             .as_array()
@@ -435,7 +471,7 @@ impl StoredRecording {
                 }
             }
         }
-        Ok(recording)
+        Ok(Ok(recording))
     }
 
     pub(crate) fn namespaces(&self) -> Vec<&str> {
@@ -946,6 +982,60 @@ mod tests {
         assert!(decode_object(&entry, &Bytes::new()).is_err());
         entry["offset"] = json!("0");
         assert!(decode_object(&entry, &Bytes::new()).is_err());
+    }
+
+    #[tokio::test]
+    async fn opens_a_recording_of_the_drafts_it_reads_or_of_none_named() {
+        // Arrange: `stored_room` writes a manifest without `drafts`
+        let (store, _) = crate::test_support::stored_room(vec![(
+            "anon/room/alice",
+            vec![crate::test_support::recorded_video_archive(0)],
+        )])
+        .await;
+        let key = crate::test_support::room_record_key();
+
+        // Act
+        let unnamed = StoredRecording::open(&store, &key, "anon/room").await;
+        let drafts = json!({ "msf": "draft-02", "loc": "draft-04" });
+        crate::test_support::set_manifest_drafts(&store, &key, drafts).await;
+        let named = StoredRecording::open(&store, &key, "anon/room").await;
+
+        // Assert
+        assert!(unnamed.unwrap().is_ok());
+        assert!(named.unwrap().is_ok());
+    }
+
+    #[tokio::test]
+    async fn refuses_a_recording_of_another_draft_naming_both() {
+        // Arrange
+        let (store, _) = crate::test_support::stored_room(vec![(
+            "anon/room/alice",
+            vec![crate::test_support::recorded_video_archive(0)],
+        )])
+        .await;
+        let key = crate::test_support::room_record_key();
+
+        for (drafts, message) in [
+            (
+                json!({ "msf": "draft-99", "loc": "draft-04" }),
+                "the recording uses MSF draft-99, but this build reads MSF draft-02",
+            ),
+            (
+                json!({ "msf": "draft-02", "loc": "draft-99" }),
+                "the recording uses LOC draft-99, but this build reads LOC draft-04",
+            ),
+        ] {
+            crate::test_support::set_manifest_drafts(&store, &key, drafts).await;
+
+            // Act
+            let opened = StoredRecording::open(&store, &key, "anon/room").await;
+
+            // Assert
+            let Err(error) = opened.unwrap() else {
+                panic!("opened a recording that {message}");
+            };
+            assert_eq!(error.to_string(), message);
+        }
     }
 
     #[tokio::test]

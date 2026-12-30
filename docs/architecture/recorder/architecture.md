@@ -158,7 +158,7 @@ Every refusal answers `{"error":"<code>"}` with a fixed code. One status covers 
 | `401` | `unauthorized` (no bearer token), `invalid_token`, `invalid_token_lifetime`, `invalid_recording_key` |
 | `403` | `forbidden` (the token does not cover the namespace or is not a recorder bot's, or the page's origin is not allowed) |
 | `404` | `no_recording` (unknown or outside the token's scope), `no_file`, `no_transcript`, `no_frame`, `no_storage_token` (the store is not `gs://`), `not_found` (no such route) |
-| `409` | `recording_not_finished`, `recording_not_moq`, `recording_ended` |
+| `409` | `recording_not_finished`, `recording_not_moq`, `recording_unsupported_draft`, `recording_ended` |
 | `500` | `internal_error` |
 | `503` | `vts_unavailable`, `search_unavailable` (search is not configured), `search_failed` (the warm-up failed), `replay_busy` (`--max-replays` or `--max-replays-per-app` reached) |
 
@@ -170,6 +170,7 @@ Every refusal answers `{"error":"<code>"}` with a fixed code. One status covers 
 - **Single recording clock (`RecordingClock`)**: Rewrites wall-clock LOC Timestamps into media time since `started_at_ms` (`Timescale = 1_000_000`, loc-04 §2.3.1.2) and event timeline `T` → `M` (msf-02 §8.2), dropping pre-start groups/events. Draft-14 extension encoding drops objects with draft-18 extension values ≥ 2^62 (`WARN`).
 - **Config/track switches**: Swapping a track or changing codec/config after media was stored closes the archive and starts `camera-<n>` / `screenshare-<n>` so each archive holds one track per kind (preserving `altGroup` time alignment §5.2.13).
 - **Integrity**: Identical duplicate objects keep the first payload; conflicting duplicates or any subscription/task/upload error fails the entire MoQ recording (unlike MP4, which skips failed participants). A refused catalog is none of these: a room pauses that participant. An optional current-group FETCH answered with no cached objects leaves a gap before the live subscription instead of failing it. Room manifest is written last.
+- **Drafts**: the room manifest names the MSF and LOC drafts of its contents (`drafts`; absent means MSF `draft-02` and LOC `draft-04`), and every reader refuses a recording with a draft this build cannot read.
 
 ### VOD Replay (`POST /apps/{app}/recordings/{id}/publish`, `replay::ReplayTask`)
 - **HTTP stream & namespaces**: Accepts finished MoQ archives (`409` on MP4), returns a long-lived NDJSON stream (`{namespace_prefix, renew_after_seconds, started_at_ms}` + 15 s empty keepalive lines), and announces `<room>/recordings/<id>/<member>/<content>/<session-index>` (`camera` / `screen_share`, skipping empty archives and transcriber namespace).
