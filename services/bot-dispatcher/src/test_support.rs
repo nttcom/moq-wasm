@@ -3,6 +3,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
+use anyhow::Result;
 use app_registry::testing::TemporaryRegistryFile;
 use auth_token::key_digest;
 use google_cloud::{IdTokenVerifier, MetadataToken, testing::TestRsaKey};
@@ -36,6 +37,10 @@ const ID_TOKEN_AUDIENCE: &str = "http://bot-dispatcher.test";
 const SERVICE_ACCOUNT: &str = "bot@project.iam.gserviceaccount.com";
 const ID_TOKEN_EXPIRES_AT: u64 = 1_800_000_600;
 
+pub(crate) fn parse_types(text: &str) -> Result<BotTypes> {
+    BotTypes::parse(text, &Arc::new(MetadataToken::new(reqwest::Client::new())))
+}
+
 pub(crate) fn temporary_store() -> BotStore {
     let dir = std::env::temp_dir().join(format!(
         "bot-dispatcher-store-{}-{}",
@@ -57,11 +62,7 @@ pub(crate) fn test_bots() -> TestBots {
 }
 
 pub(crate) fn test_bots_with_id_tokens(id_tokens: Option<IdTokenVerifier>) -> TestBots {
-    let types = BotTypes::parse(
-        TEST_TYPES,
-        &Arc::new(MetadataToken::new(reqwest::Client::new())),
-    )
-    .unwrap();
+    let types = parse_types(TEST_TYPES).unwrap();
     let registry = TemporaryRegistryFile::new();
     registry.put(&json!([{ "appId": "app", "secret": "app-secret", "isRelay": false }]));
     let store = temporary_store();

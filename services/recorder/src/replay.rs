@@ -637,10 +637,14 @@ mod tests {
             .expect("client close");
     }
 
-    #[tokio::test]
-    async fn a_fetch_within_one_chunk_reads_the_chunk_data_once() {
-        // Arrange
-        let objects = vec![stored_object(0, 0, "first"), stored_object(0, 1, "second")];
+    /// Fetches `start..end` of a video track recorded from `objects` in `chunk + 1` chunks, and
+    /// returns the payloads with the number of times the data of chunk `chunk` was read.
+    async fn fetch_counting_chunk_reads(
+        objects: Vec<Object>,
+        start: Location,
+        end: Location,
+        chunk: usize,
+    ) -> (Vec<Bytes>, usize) {
         let counting = Arc::new(FailingStore::new(Path::from("unused"), 0));
         let store = RecordingStore::from_object_store(counting.clone());
         let recording = stored_room_in(
@@ -648,7 +652,8 @@ mod tests {
             vec![("anon/room/alice", vec![vec![("video", objects)]])],
         )
         .await;
-        let data_key = Path::from(recording.tracks[0].chunks[0]["data"].as_str().unwrap());
+        assert_eq!(recording.tracks[0].chunks.len(), chunk + 1);
+        let data_key = Path::from(recording.tracks[0].chunks[chunk]["data"].as_str().unwrap());
         let namespace = parse_namespace_path(&recording.tracks[0].namespace);
         let pair = connected_sessions().await;
         let server = pair.server.clone();
@@ -657,21 +662,13 @@ mod tests {
         counting.reset_gets();
         tokio::spawn(async move { serve(&server, tracks, lease_receiver).await });
         let mut subscriber = pair.client.session.subscriber();
-
-        // Act
         let handle = tokio::time::timeout(
             Duration::from_secs(5),
             subscriber.fetch(
                 namespace,
                 "video".into(),
-                Location {
-                    group_id: 0,
-                    object_id: 0,
-                },
-                Location {
-                    group_id: 1,
-                    object_id: 0,
-                },
+                start,
+                end,
                 FetchOption::default(),
             ),
         )
@@ -693,14 +690,33 @@ mod tests {
         })
         .await
         .expect("FETCH completion");
+        let reads = counting.gets_of(&data_key);
+        pair.client.close().await;
+        (payloads, reads)
+    }
+
+    #[tokio::test]
+    async fn a_fetch_within_one_chunk_reads_the_chunk_data_once() {
+        // Arrange
+        let objects = vec![stored_object(0, 0, "first"), stored_object(0, 1, "second")];
+        let start = Location {
+            group_id: 0,
+            object_id: 0,
+        };
+        let end = Location {
+            group_id: 1,
+            object_id: 0,
+        };
+
+        // Act
+        let (payloads, reads) = fetch_counting_chunk_reads(objects, start, end, 0).await;
 
         // Assert
         assert_eq!(
             payloads,
             [Bytes::from_static(b"first"), Bytes::from_static(b"second")]
         );
-        assert_eq!(counting.gets_of(&data_key), 1);
-        pair.client.close().await;
+        assert_eq!(reads, 1);
     }
 
     #[tokio::test]
@@ -711,67 +727,24 @@ mod tests {
             stored_object(5, 60, vec![b'b'; 3 * 1024 * 1024]),
             stored_object(6, 1, "last"),
         ];
-        let counting = Arc::new(FailingStore::new(Path::from("unused"), 0));
-        let store = RecordingStore::from_object_store(counting.clone());
-        let recording = stored_room_in(
-            &store,
-            vec![("anon/room/alice", vec![vec![("video", objects)]])],
-        )
-        .await;
-        assert_eq!(recording.tracks[0].chunks.len(), 2);
-        let higher_data_key = Path::from(recording.tracks[0].chunks[1]["data"].as_str().unwrap());
-        let namespace = parse_namespace_path(&recording.tracks[0].namespace);
-        let pair = connected_sessions().await;
-        let server = pair.server.clone();
-        let (_lease_sender, lease_receiver) = mpsc::channel(1);
-        let tracks = Arc::new(ReplayTracks::open(recording).await.unwrap());
-        counting.reset_gets();
-        tokio::spawn(async move { serve(&server, tracks, lease_receiver).await });
-        let mut subscriber = pair.client.session.subscriber();
+        let start = Location {
+            group_id: 5,
+            object_id: 60,
+        };
+        let end = Location {
+            group_id: 6,
+            object_id: 1,
+        };
 
         // Act
-        let handle = tokio::time::timeout(
-            Duration::from_secs(5),
-            subscriber.fetch(
-                namespace,
-                "video".into(),
-                Location {
-                    group_id: 5,
-                    object_id: 60,
-                },
-                Location {
-                    group_id: 6,
-                    object_id: 1,
-                },
-                FetchOption::default(),
-            ),
-        )
-        .await
-        .expect("FETCH response")
-        .unwrap();
-        let mut fetched = tokio::time::timeout(
-            Duration::from_secs(5),
-            subscriber.accept_fetch_receiver(&handle),
-        )
-        .await
-        .expect("FETCH stream")
-        .unwrap();
-        let mut payloads = Vec::new();
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while let Fetch::Object(object) = fetched.receive().await.unwrap() {
-                payloads.push(object.payload);
-            }
-        })
-        .await
-        .expect("FETCH completion");
+        let (payloads, reads) = fetch_counting_chunk_reads(objects, start, end, 1).await;
 
         // Assert: the first entry's chunk stays loaded from before FETCH_OK through sending
         assert_eq!(
             payloads.iter().map(Bytes::len).collect::<Vec<_>>(),
             [3 * 1024 * 1024, 3 * 1024 * 1024]
         );
-        assert_eq!(counting.gets_of(&higher_data_key), 1);
-        pair.client.close().await;
+        assert_eq!(reads, 1);
     }
 
     #[tokio::test]
