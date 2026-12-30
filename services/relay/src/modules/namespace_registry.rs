@@ -261,9 +261,7 @@ impl NamespaceRegistry {
         let track_namespace = track_namespace.clone();
         self.announcements
             .run_in_turn(session_id, async move {
-                let next = registry
-                    .state()
-                    .decline(session_id, &track_namespace, Some(only));
+                let next = registry.state().decline(session_id, &track_namespace, only);
                 let Some(next) = next else {
                     return;
                 };
