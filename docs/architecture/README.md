@@ -109,6 +109,7 @@ The `Used by` column lists the packages whose use the ADR records. `cargo tree -
 | `pyo3-async-runtimes` | [pyo3-async-runtimes.md](decisions/pyo3-async-runtimes.md) | `python` |
 | `reqwest` | [reqwest.md](decisions/reqwest.md) | `auth-token`, `observability`, `recorder`, `google-cloud`, `console`, `moq-wasm`, `bot-dispatcher`, `temporary-apps` |
 | `rsipstack` | [rsipstack.md](decisions/rsipstack.md) | `sip-gateway` |
+| `rustls-platform-verifier` | [rustls-platform-verifier.md](decisions/rustls-platform-verifier.md) | `moqt` |
 | `rustrtc` | [rustrtc.md](decisions/rustrtc.md) | `sip-gateway` |
 | `serde` | [serde.md](decisions/serde.md) | `mediapack`, `telemetry` |
 | `serde_json` | [serde_json.md](decisions/serde_json.md) | `msf`, `python`, `telemetry` |

@@ -20,22 +20,38 @@ pub(crate) fn client_crypto(
     let builder = rustls::ClientConfig::builder_with_provider(default_crypto_provider())
         .with_safe_default_protocol_versions()
         .context("failed to configure the TLS client protocol versions")?;
-    let roots = match verification {
-        CertificateVerification::NativeRoots => {
-            let mut roots = rustls::RootCertStore::empty();
-            for cert in rustls_native_certs::load_native_certs().certs {
-                roots.add(cert)?;
-            }
-            roots
+    match verification {
+        CertificateVerification::NativeRoots => native_roots(builder),
+        CertificateVerification::TrustedCertificates(path) => {
+            let roots = trusted_certificates(path)?;
+            Ok(builder.with_root_certificates(roots).with_no_client_auth())
         }
-        CertificateVerification::TrustedCertificates(path) => trusted_certificates(path)?,
-        CertificateVerification::Disabled => {
-            return Ok(builder
-                .dangerous()
-                .with_custom_certificate_verifier(Arc::new(SkipVerification))
-                .with_no_client_auth());
-        }
-    };
+        CertificateVerification::Disabled => Ok(builder
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(SkipVerification))
+            .with_no_client_auth()),
+    }
+}
+
+#[cfg(any(target_os = "ios", target_os = "android"))]
+fn native_roots(
+    builder: rustls::ConfigBuilder<rustls::ClientConfig, rustls::WantsVerifier>,
+) -> anyhow::Result<rustls::ClientConfig> {
+    use rustls_platform_verifier::BuilderVerifierExt;
+    Ok(builder
+        .with_platform_verifier()
+        .context("failed to configure the platform certificate verifier")?
+        .with_no_client_auth())
+}
+
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+fn native_roots(
+    builder: rustls::ConfigBuilder<rustls::ClientConfig, rustls::WantsVerifier>,
+) -> anyhow::Result<rustls::ClientConfig> {
+    let mut roots = rustls::RootCertStore::empty();
+    for cert in rustls_native_certs::load_native_certs().certs {
+        roots.add(cert)?;
+    }
     Ok(builder.with_root_certificates(roots).with_no_client_auth())
 }
 
