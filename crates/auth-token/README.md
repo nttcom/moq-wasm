@@ -90,7 +90,7 @@ assert!(signed.covers(Access::Publish, "APP/site1/cam1"));
 
 | Feature | Adds |
 | --- | --- |
-| *(default)* | `Claims`, `SignedToken`, `ClaimPolicy`, `Access`, `sign_token`, `verify_signature`, `decode_unverified_payload`, `temporary_app_id`, `unix_now` |
+| *(default)* | `Claims`, `SignedToken`, `ClaimPolicy`, `Access`, `sign_token`, `verify_signature`, `decode_unverified_payload`, `temporary_app_id`, `unix_now`, `unix_now_ms`, `limited_app`, `AppLimit`, `app_of` |
 | `cli` | `auth-token` binary for minting tokens |
 | `moqt` | `token_claims_reader` for `moqt` token refresh |
 | `vts-client` | `VtsClient`, `VtsVerifyError`, and `AuthorizeError` for calling VTS `POST /verify` (`verify`) and checking a claim against a namespace prefix (`authorize`) |

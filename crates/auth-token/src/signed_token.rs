@@ -11,6 +11,15 @@ pub struct ClaimPolicy {
     pub clock_leeway: Duration,
 }
 
+impl ClaimPolicy {
+    /// For a token that asks a service to act, such as to start a bot or
+    /// place a call: it lives at most 5 minutes.
+    pub const SHORT_LIVED: Self = Self {
+        max_token_ttl: Duration::from_secs(5 * 60),
+        clock_leeway: Duration::from_secs(60),
+    };
+}
+
 impl Default for ClaimPolicy {
     fn default() -> Self {
         Self {
