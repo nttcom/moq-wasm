@@ -6,6 +6,7 @@ import type { SeekTimeline } from './seekTimeline'
 import { type MediaKind, type PlayedTrack, type TrackContext, sessionOf } from './trackContext'
 import type { TrackSubscriptions } from './trackSubscriptions'
 import { getErrorMessage } from '../internal/status'
+import { catalogTrackNamespace } from '../catalog'
 
 const REWIND_GROUP_COUNT = 4n
 const PAUSED_PREFETCH_GROUPS = 2n
@@ -176,7 +177,11 @@ export class ReviewSession {
     if (!video && !audio) {
       return Promise.resolve(undefined)
     }
-    const tracks = `${video?.name ?? ''} ${audio?.name ?? ''}`
+    const tracks = JSON.stringify(
+      [video, audio].map(
+        (played) => played && [catalogTrackNamespace(played.track, this.context.namespace), played.name]
+      )
+    )
     return this.groups.fetched(tracks, groupId, (isCurrent) => this.fetchWindow(groupId, 0n, isCurrent))
   }
 
@@ -218,11 +223,12 @@ export class ReviewSession {
   }
 
   private async largestLiveGroup(kind: MediaKind): Promise<bigint | undefined> {
-    const name = this.subscriptions.get(kind)?.name
-    if (!name) {
+    const subscription = this.subscriptions.get(kind)
+    if (!subscription) {
       return undefined
     }
-    const largest = await sessionOf(this.context).trackStatus(this.context.namespace, name)
+    const namespace = catalogTrackNamespace(subscription.track, this.context.namespace)
+    const largest = await sessionOf(this.context).trackStatus(namespace, subscription.name)
     return largest?.groupId
   }
 
@@ -259,16 +265,16 @@ export class ReviewSession {
       return end
     }
     const video = this.host.playedTrack('video')
-    const audioName = this.host.playedTrack('audio')?.name
+    const sound = this.host.playedTrack('audio')
     if (end === undefined) {
       return undefined
     }
     if (!video) {
-      return audioName ? this.fetchSoundWindow(audioName, start, end, isCurrent) : undefined
+      return sound ? this.fetchSoundWindow(sound, start, end, isCurrent) : undefined
     }
     const [frames, audio] = await Promise.all([
-      fetchFrames(this.context, video.name, start, end, isCurrent),
-      audioName ? this.fetchAudio(audioName, start, end, isCurrent) : Promise.resolve([])
+      fetchFrames(this.context, video, start, end, isCurrent),
+      sound ? this.fetchAudio(sound, start, end, isCurrent) : Promise.resolve([])
     ])
     if (!frames || !audio) {
       return undefined
@@ -277,7 +283,7 @@ export class ReviewSession {
       return { start, ...frames }
     }
     if (isFetchFailure(audio)) {
-      this.context.log('error', `fetch ${audioName}: ${audio.description}`)
+      this.context.log('error', `fetch ${sound?.name}: ${audio.description}`)
     }
     const audioFrames = isFetchFailure(audio) ? [] : sortReviewFrames(audio)
     const window = { start, nextGroup: end + 1n, audio: audioFrames }
@@ -299,12 +305,12 @@ export class ReviewSession {
   }
 
   private async fetchSoundWindow(
-    trackName: string,
+    sound: PlayedTrack,
     start: bigint,
     end: bigint,
     isCurrent: () => boolean
   ): Promise<ReviewWindowResult> {
-    const audio = await fetchFrames(this.context, trackName, start, end, isCurrent)
+    const audio = await fetchFrames(this.context, sound, start, end, isCurrent)
     if (!audio) {
       return undefined
     }
@@ -325,12 +331,12 @@ export class ReviewSession {
   }
 
   private async fetchAudio(
-    trackName: string,
+    sound: PlayedTrack,
     start: bigint,
     end: bigint,
     isCurrent: () => boolean
   ): Promise<ReviewFrame[] | FetchFailure | undefined> {
-    const range = await this.awaitAudioRange(trackName, start, end, isCurrent)
+    const range = await this.awaitAudioRange(sound.name, start, end, isCurrent)
     if (!isCurrent()) {
       return undefined
     }
@@ -338,7 +344,7 @@ export class ReviewSession {
       this.context.log('warn', `no audio group covers video groups ${start}-${end}`)
       return []
     }
-    return fetchFrames(this.context, trackName, range.start, range.end, isCurrent)
+    return fetchFrames(this.context, sound, range.start, range.end, isCurrent)
   }
 
   private async awaitAudioRange(

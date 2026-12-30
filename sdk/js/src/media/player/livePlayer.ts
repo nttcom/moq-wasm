@@ -48,6 +48,7 @@ import {
   CATALOG_TRACK_NAME,
   type LiveSource,
   type MediaCatalogTrack,
+  catalogTrackNamespace,
   extractCatalogTracks,
   mediaTimelineOf,
   sourceTracks
@@ -1359,6 +1360,7 @@ export class LivePlayer {
     }
     try {
       await this.textTracks.subscribe(track.name, onTimeline, {
+        namespace: catalogTrackNamespace(track, this.context.namespace),
         currentGroup: !this.timeline.live,
         delivery: this.subscriptions.delivery,
         onEnded: (done) => {

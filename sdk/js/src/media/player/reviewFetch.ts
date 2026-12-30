@@ -1,7 +1,8 @@
 import { RequestError, RequestErrorCode } from '../../core/requestError'
 import { StreamResetError, type StreamResetCode } from '../../core/session'
 import { type ReviewFrame, toReviewFrame } from './rewind'
-import { type TrackContext, nextDeliveryId, sessionOf } from './trackContext'
+import { type PlayedTrack, type TrackContext, nextDeliveryId, sessionOf } from './trackContext'
+import { catalogTrackNamespace } from '../catalog'
 import { getErrorMessage } from '../internal/status'
 
 const FETCH_DEADLINE_MS = 8_000
@@ -29,7 +30,7 @@ export function isFetchFailure(result: ReviewFrame[] | FetchFailure): result is 
 
 export async function fetchFrames(
   context: TrackContext,
-  trackName: string,
+  { name: trackName, track }: PlayedTrack,
   start: bigint,
   end: bigint,
   isCurrent: () => boolean
@@ -39,7 +40,7 @@ export async function fetchFrames(
   let response
   try {
     response = await sessionOf(context).fetch(
-      context.namespace,
+      catalogTrackNamespace(track, context.namespace),
       trackName,
       { groupId: start, objectId: 0n },
       { groupId: end, objectId: 0n },
