@@ -11,10 +11,11 @@ use std::{
 };
 
 use anyhow::{Context as _, bail, ensure};
-use async_trait::async_trait;
 use moqt::{
     ClientConfig, RequestErrorCode, RequestFailure, SessionEvent, TrackNamespace,
-    client::{EventHandler, NamespaceWatch, RequestError, Session, SubscribeOptions},
+    client::{
+        EventHandler, HandlerFuture, NamespaceWatch, RequestError, Session, SubscribeOptions,
+    },
     object::ContentExists,
     subscribe::SubscribeHandler,
 };
@@ -112,17 +113,18 @@ struct AcceptSubscribes {
     answered: Mutex<Vec<SubscribeHandler>>,
 }
 
-#[async_trait]
 impl EventHandler for AcceptSubscribes {
-    async fn handle(&self, event: SessionEvent) -> Option<SessionEvent> {
-        let SessionEvent::Subscribe(handler) = event else {
-            return Some(event);
-        };
-        match handler.ok(Duration::ZERO, ContentExists::False).await {
-            Ok(_) => self.answered.lock().unwrap().push(handler),
-            Err(error) => tracing::warn!(%error, "SUBSCRIBE_OK could not be sent"),
-        }
-        None
+    fn handle(&self, event: SessionEvent) -> HandlerFuture<'_> {
+        Box::pin(async move {
+            let SessionEvent::Subscribe(handler) = event else {
+                return Some(event);
+            };
+            match handler.ok(Duration::ZERO, ContentExists::False).await {
+                Ok(_) => self.answered.lock().unwrap().push(handler),
+                Err(error) => tracing::warn!(%error, "SUBSCRIBE_OK could not be sent"),
+            }
+            None
+        })
     }
 }
 

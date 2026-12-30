@@ -444,7 +444,6 @@ name = "broadcast"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "async-trait",
  "base64 0.23.1",
  "bytes",
  "mediapack",
@@ -2248,7 +2247,6 @@ name = "interop-client"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "async-trait",
  "clap",
  "futures",
  "moqt",
@@ -4136,7 +4134,6 @@ name = "robotics"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "async-trait",
  "broadcast",
  "bytes",
  "moqt",

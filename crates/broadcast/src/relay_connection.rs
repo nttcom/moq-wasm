@@ -8,11 +8,10 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use async_trait::async_trait;
 use bytes::Bytes;
 use moqt::{
     RequestErrorCode, SessionEvent, TrackName, TrackNamespace, TransportStats,
-    client::{self, EventHandler, HandlerId},
+    client::{self, EventHandler, HandlerFuture, HandlerId},
     publish::{OriginalPublisher, OutgoingObject, Retention, TrackDemand, WriteOutcome},
     subscribe::SubscribeHandler,
 };
@@ -703,42 +702,42 @@ impl ConnectedRelay {
     }
 }
 
-#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
-#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl EventHandler for RelayEvents {
-    async fn handle(&self, event: SessionEvent) -> Option<SessionEvent> {
-        match event {
-            SessionEvent::Subscribe(handler) => self
-                .serve_subscribe(handler)
-                .await
-                .map(SessionEvent::Subscribe),
-            SessionEvent::Unsubscribe(handler) => {
-                let request_id = handler.subscribe_id();
-                let subscribed = self.context.origin.subscribed_track(&handler).await;
-                let owned = match &subscribed {
-                    Some((namespace, track_name)) => self.owns(namespace, track_name).await,
-                    None => false,
-                };
-                if !owned {
-                    return Some(SessionEvent::Unsubscribe(handler));
+    fn handle(&self, event: SessionEvent) -> HandlerFuture<'_> {
+        Box::pin(async move {
+            match event {
+                SessionEvent::Subscribe(handler) => self
+                    .serve_subscribe(handler)
+                    .await
+                    .map(SessionEvent::Subscribe),
+                SessionEvent::Unsubscribe(handler) => {
+                    let request_id = handler.subscribe_id();
+                    let subscribed = self.context.origin.subscribed_track(&handler).await;
+                    let owned = match &subscribed {
+                        Some((namespace, track_name)) => self.owns(namespace, track_name).await,
+                        None => false,
+                    };
+                    if !owned {
+                        return Some(SessionEvent::Unsubscribe(handler));
+                    }
+                    // Released meanwhile, by `end_track` or another handler.
+                    let Some((namespace, track_name)) = self.context.origin.release(&handler).await
+                    else {
+                        return Some(SessionEvent::Unsubscribe(handler));
+                    };
+                    if let Some(track_name) = track_name.to_str() {
+                        self.context.ledger.finish(track_name);
+                    }
+                    tracing::info!(request_id, track_namespace = %namespace, %track_name, "UNSUBSCRIBE received; track released");
+                    None
                 }
-                // Released meanwhile, by `end_track` or another handler.
-                let Some((namespace, track_name)) = self.context.origin.release(&handler).await
-                else {
-                    return Some(SessionEvent::Unsubscribe(handler));
-                };
-                if let Some(track_name) = track_name.to_str() {
-                    self.context.ledger.finish(track_name);
+                event @ (SessionEvent::Disconnected() | SessionEvent::ProtocolViolation()) => {
+                    self.context.state.lock().await.disconnect();
+                    Some(event)
                 }
-                tracing::info!(request_id, track_namespace = %namespace, %track_name, "UNSUBSCRIBE received; track released");
-                None
+                event => self.context.origin.handle(event).await,
             }
-            event @ (SessionEvent::Disconnected() | SessionEvent::ProtocolViolation()) => {
-                self.context.state.lock().await.disconnect();
-                Some(event)
-            }
-            event => self.context.origin.handle(event).await,
-        }
+        })
     }
 }
 
@@ -1309,26 +1308,27 @@ mod tests {
         passed_on: mpsc::UnboundedSender<String>,
     }
 
-    #[async_trait]
     impl EventHandler for NextHandler {
-        async fn handle(&self, event: SessionEvent) -> Option<SessionEvent> {
-            let handler = match event {
-                SessionEvent::Subscribe(handler) => handler,
-                SessionEvent::Unsubscribe(_) => {
-                    let _ = self.passed_on.send("UNSUBSCRIBE".to_string());
-                    return Some(event);
-                }
-                _ => return Some(event),
-            };
-            let _ = self.passed_on.send(format!(
-                "{}/{}",
-                utf8_path(&handler.track_namespace),
-                utf8_name(&handler.track_name)
-            ));
-            let _ = handler
-                .error(RequestErrorCode::TrackDoesNotExist, String::new())
-                .await;
-            None
+        fn handle(&self, event: SessionEvent) -> HandlerFuture<'_> {
+            Box::pin(async move {
+                let handler = match event {
+                    SessionEvent::Subscribe(handler) => handler,
+                    SessionEvent::Unsubscribe(_) => {
+                        let _ = self.passed_on.send("UNSUBSCRIBE".to_string());
+                        return Some(event);
+                    }
+                    _ => return Some(event),
+                };
+                let _ = self.passed_on.send(format!(
+                    "{}/{}",
+                    utf8_path(&handler.track_namespace),
+                    utf8_name(&handler.track_name)
+                ));
+                let _ = handler
+                    .error(RequestErrorCode::TrackDoesNotExist, String::new())
+                    .await;
+                None
+            })
         }
     }
 

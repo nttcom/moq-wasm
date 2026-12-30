@@ -1,13 +1,12 @@
 use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 
-use async_trait::async_trait;
 use broadcast::{Broadcast, NamespaceKeys};
 use bytes::Bytes;
 use moqt::{
     CertificateVerification, ClientConfig, Endpoint, NATIVE, SessionEvent, TrackReader,
     client::{
-        self, EventHandler, GroupStartOptions, PublishTrackOptions, Subscription, TrackWriter,
-        WatchEvent,
+        self, EventHandler, GroupStartOptions, HandlerFuture, PublishTrackOptions, Subscription,
+        TrackWriter, WatchEvent,
     },
     object::ExtensionHeaders,
     publish::GroupBoundary,
@@ -297,33 +296,35 @@ struct AcceptCatalog {
     session: Arc<client::Session>,
 }
 
-#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
-#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl EventHandler for AcceptCatalog {
-    async fn handle(&self, event: SessionEvent) -> Option<SessionEvent> {
-        match event {
-            SessionEvent::Publish(handler) if handler.track_name.to_str() == Some("catalog") => {
-                handler.accept_data_receiver().await;
-                if let Ok(subscription) = handler
-                    .ok(0, FilterType::LargestObject, handler.forward)
-                    .await
+    fn handle(&self, event: SessionEvent) -> HandlerFuture<'_> {
+        Box::pin(async move {
+            match event {
+                SessionEvent::Publish(handler)
+                    if handler.track_name.to_str() == Some("catalog") =>
                 {
-                    let session = self.session.clone();
-                    tokio::spawn(async move {
-                        if let Ok(receiver) = session
-                            .subscriber()
-                            .accept_data_receiver(&subscription)
-                            .await
-                        {
-                            let mut reader = TrackReader::new(receiver);
-                            while let Ok(Some(_)) = reader.next_object().await {}
-                        }
-                    });
+                    handler.accept_data_receiver().await;
+                    if let Ok(subscription) = handler
+                        .ok(0, FilterType::LargestObject, handler.forward)
+                        .await
+                    {
+                        let session = self.session.clone();
+                        tokio::spawn(async move {
+                            if let Ok(receiver) = session
+                                .subscriber()
+                                .accept_data_receiver(&subscription)
+                                .await
+                            {
+                                let mut reader = TrackReader::new(receiver);
+                                while let Ok(Some(_)) = reader.next_object().await {}
+                            }
+                        });
+                    }
+                    None
                 }
-                None
+                event => Some(event),
             }
-            event => Some(event),
-        }
+        })
     }
 }
 
