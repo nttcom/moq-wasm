@@ -216,15 +216,16 @@ pub async fn shutdown_signal() -> io::Result<()> {
     }
 }
 
+/// The key of a per-client limit: the client's IPv4 address, or the /64 of its
+/// IPv6 address, which one client usually holds. An IPv4-mapped address counts
+/// as its IPv4 one.
+///
 /// `trusted_proxy_hops` proxies in front of the server append to
 /// `X-Forwarded-For`; the client address is the entry `trusted_proxy_hops` from
 /// the end across all `X-Forwarded-For` header lines, or `peer` when
 /// `trusted_proxy_hops == 0`, there are too few entries, or the entry is not an
 /// IP address.
-pub fn client_ip(headers: &HeaderMap, peer: IpAddr, trusted_proxy_hops: usize) -> IpAddr {
-    if trusted_proxy_hops == 0 {
-        return peer;
-    }
+pub fn client_key(headers: &HeaderMap, peer: IpAddr, trusted_proxy_hops: usize) -> IpAddr {
     let entries: Vec<&str> = headers
         .get_all("x-forwarded-for")
         .iter()
@@ -232,16 +233,11 @@ pub fn client_ip(headers: &HeaderMap, peer: IpAddr, trusted_proxy_hops: usize) -
         .flat_map(|value| value.split(','))
         .map(str::trim)
         .collect();
-    entries
+    let client: IpAddr = entries
         .len()
         .checked_sub(trusted_proxy_hops)
-        .and_then(|index| entries[index].parse().ok())
-        .unwrap_or(peer)
-}
-
-/// The key of a per-client limit. One IPv6 client usually holds a /64, so the
-/// limit counts that network; an IPv4-mapped address counts as its IPv4 one.
-pub fn client_network(client: IpAddr) -> IpAddr {
+        .and_then(|index| entries.get(index)?.parse().ok())
+        .unwrap_or(peer);
     match client.to_canonical() {
         IpAddr::V4(address) => IpAddr::V4(address),
         IpAddr::V6(address) => {
@@ -878,7 +874,7 @@ mod tests {
     }
 
     #[test]
-    fn client_ip_reads_across_multiple_forwarded_header_lines() {
+    fn client_key_reads_across_multiple_forwarded_header_lines() {
         // Arrange
         let peer: IpAddr = "10.0.0.2".parse().unwrap();
         let client: IpAddr = "203.0.113.7".parse().unwrap();
@@ -890,24 +886,36 @@ mod tests {
         );
 
         // Act / Assert
-        assert_eq!(client_ip(&headers, peer, 0), peer);
-        assert_eq!(client_ip(&headers, peer, 2), client);
-        assert_eq!(client_ip(&headers, peer, 4), peer);
+        assert_eq!(client_key(&headers, peer, 0), peer);
+        assert_eq!(client_key(&headers, peer, 2), client);
+        assert_eq!(client_key(&headers, peer, 4), peer);
     }
 
     #[test]
-    fn a_client_network_is_the_ipv4_address_or_the_ipv6_slash_64() {
+    fn a_forwarded_ipv6_client_is_keyed_by_its_slash_64() {
         // Arrange
-        let network = |address: &str| client_network(address.parse().unwrap()).to_string();
+        let peer: IpAddr = "10.0.0.2".parse().unwrap();
+        let mut headers = HeaderMap::new();
+        headers.append(
+            "x-forwarded-for",
+            HeaderValue::from_static("2001:db8:1:2::1"),
+        );
 
         // Act / Assert
-        assert_eq!(network("192.0.2.1"), "192.0.2.1");
-        assert_eq!(network("::ffff:192.0.2.1"), "192.0.2.1");
-        assert_eq!(network("2001:db8:1:2::1"), "2001:db8:1:2::");
-        assert_eq!(
-            network("2001:db8:1:2:ffff:ffff:ffff:ffff"),
-            "2001:db8:1:2::"
-        );
-        assert_eq!(network("2001:db8:1:3::1"), "2001:db8:1:3::");
+        assert_eq!(client_key(&headers, peer, 1).to_string(), "2001:db8:1:2::");
+    }
+
+    #[test]
+    fn a_client_key_is_the_ipv4_address_or_the_ipv6_slash_64() {
+        // Arrange
+        let key =
+            |address: &str| client_key(&HeaderMap::new(), address.parse().unwrap(), 0).to_string();
+
+        // Act / Assert
+        assert_eq!(key("192.0.2.1"), "192.0.2.1");
+        assert_eq!(key("::ffff:192.0.2.1"), "192.0.2.1");
+        assert_eq!(key("2001:db8:1:2::1"), "2001:db8:1:2::");
+        assert_eq!(key("2001:db8:1:2:ffff:ffff:ffff:ffff"), "2001:db8:1:2::");
+        assert_eq!(key("2001:db8:1:3::1"), "2001:db8:1:3::");
     }
 }

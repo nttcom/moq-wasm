@@ -6,7 +6,7 @@ use std::{
 
 use auth_token::unix_now;
 use http_server::{
-    HttpServer, JsonResponse, allow_any_origin, bearer_token, client_ip, empty_response,
+    HttpServer, JsonResponse, allow_any_origin, bearer_token, client_key, empty_response,
     error_response, healthz_response, json_response, raw_json_response, read_json,
 };
 use hyper::{Method, Request, StatusCode, body::Incoming, http::request::Parts};
@@ -70,7 +70,7 @@ async fn handle(
             (&Method::OPTIONS, _) => empty_response(StatusCode::NO_CONTENT),
             (&Method::GET, "/healthz") => healthz_response(),
             (&Method::POST, "/tokens") => {
-                let client = client_ip(&head.headers, peer.ip(), state.trusted_proxy_hops);
+                let client = client_key(&head.headers, peer.ip(), state.trusted_proxy_hops);
                 issue(&state, client)
             }
             (&Method::POST, "/tokens/refresh") => refresh(body, &state.issuer).await,
@@ -158,7 +158,7 @@ async fn bots(state: &ServerState, head: &Parts, peer: SocketAddr, body: Incomin
         return error_response(StatusCode::FORBIDDEN, "forbidden");
     }
     let body = if launches {
-        let client = client_ip(&head.headers, peer.ip(), state.trusted_proxy_hops);
+        let client = client_key(&head.headers, peer.ip(), state.trusted_proxy_hops);
         if !proxy.allow_launch(client, Instant::now()) {
             tracing::info!(%app_id, bot_type, error = "rate_limited", "bot request refused");
             return error_response(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
