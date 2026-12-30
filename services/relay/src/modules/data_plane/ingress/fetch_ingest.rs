@@ -139,7 +139,12 @@ impl FetchIngest {
             async move {
                 let filled = match Self::run_inner(session_repo.clone(), start).await {
                     Ok(Some(egress_start)) => {
-                        Self::deliver(&session_repo, egress_start, running_fetch).await
+                        FetchDeliveryTask::run(&session_repo, egress_start, running_fetch)
+                            .await
+                            .map(drop)
+                            .ok_or_else(|| {
+                                anyhow::anyhow!("downstream subscriber session not found")
+                            })
                     }
                     Ok(None) => Ok(()),
                     Err(error) => Err(error),
@@ -176,25 +181,6 @@ impl FetchIngest {
         let _ = self._join_handle.await;
     }
 
-    async fn deliver(
-        session_repo: &tokio::sync::Mutex<SessionRepository>,
-        egress_start: EgressFetchRequest,
-        running_fetch: RunningFetch,
-    ) -> anyhow::Result<()> {
-        let egress = session_repo
-            .lock()
-            .await
-            .egress(egress_start.key.session_id)
-            .ok_or_else(|| anyhow::anyhow!("downstream subscriber session not found"))?;
-        let _delivery = FetchDeliveryTask::run(
-            egress.publisher,
-            egress_start,
-            egress.sending_bytes,
-            running_fetch,
-        );
-        Ok(())
-    }
-
     fn record_known_ranges(
         cache: &TrackCache,
         progress: FillProgress,
@@ -215,14 +201,6 @@ impl FetchIngest {
         start: FetchIngestStart,
     ) -> anyhow::Result<Option<EgressFetchRequest>> {
         let cache = start.egress_start.cache.clone();
-        if !matches!(filled, FillOutcome::Finished(_)) {
-            Self::cancel_upstream_fetch(
-                session_repo.clone(),
-                start.upstream_publisher_session_id,
-                &start.fetch_handle,
-            )
-            .await;
-        }
         let start_eviction_generation = cache.eviction_generation();
         let mut progress = FillProgress::new(start.egress_start.start_location);
         let cancellation = start.running_fetch.cancellation();
@@ -237,6 +215,14 @@ impl FetchIngest {
                 Err(_) => FillOutcome::TimedOut,
             },
         };
+        if !matches!(filled, FillOutcome::Finished(_)) {
+            Self::cancel_upstream_fetch(
+                session_repo.clone(),
+                start.upstream_publisher_session_id,
+                &start.fetch_handle,
+            )
+            .await;
+        }
         let end = match filled {
             FillOutcome::Finished(result) => {
                 result?;

@@ -28,10 +28,7 @@ use crate::modules::{
     },
     data_plane::{
         cache::{cached_object::CacheStamp, store::TrackCacheStore},
-        egress::{
-            egress_task::{EgressStart, EgressTask},
-            fetch_delivery::{EgressFetchRequest, FetchDeliveryTask},
-        },
+        egress::egress_task::{EgressStart, EgressTask},
         ingress::ingest_task::{IngestStart, IngestTask},
     },
     directory::{
@@ -50,7 +47,6 @@ use crate::modules::{
     },
     namespace_registry::announcement::{Announcement, AnnouncementKind},
     session::{
-        running_fetches::RunningFetch,
         session_closed::session_left,
         subscription::{DownstreamSubscription, UpstreamSubscription},
     },
@@ -177,15 +173,15 @@ fn has_track_publisher(ctx: &RelayContext, track_key: &TrackKey) -> bool {
     ctx.directory.has_track(track_key)
         || ctx
             .namespaces
+            .state()
+            .has_client_publisher(&track_key.track_namespace)
+}
+
 /// Tells the cache that its publisher left, unless the track still has one.
 pub(crate) fn publisher_left_unless_replaced(ctx: &RelayContext, track_key: &TrackKey) {
     if !has_track_publisher(ctx, track_key) {
         ctx.directory.publisher_left(&ctx.cache_store, track_key);
     }
-}
-
-            .state()
-            .has_client_publisher(&track_key.track_namespace)
 }
 
 pub(crate) async fn withdraw_released_track_route(

@@ -20,7 +20,9 @@ use crate::modules::{
             store::TrackCacheStore,
             track_cache::{FetchContext, FetchRangeResolution, TrackCache},
         },
-        egress::fetch_delivery::{EgressFetchRequest, FetchWait, marks_every_gap},
+        egress::fetch_delivery::{
+            EgressFetchRequest, FetchDeliveryTask, FetchWait, marks_every_gap,
+        },
         ingress::fetch_ingest::{FetchIngest, FillBudget},
     },
     directory::InMemoryLocalPubSubDirectory,
@@ -124,7 +126,17 @@ impl CachedFetch {
             group_order: handler.group_order(),
             wait,
         };
-        super::start_fetch_delivery(&ctx.forwarder, fetch_request, self.running_fetch).await;
+        let key = fetch_request.key;
+        let delivery =
+            FetchDeliveryTask::run(&ctx.forwarder.repository, fetch_request, self.running_fetch)
+                .await;
+        if delivery.is_none() {
+            tracing::error!(
+                subscriber_session_id = key.session_id.as_u64(),
+                request_id = key.request_id,
+                "subscriber session not found; fetch not delivered"
+            );
+        }
     }
 }
 

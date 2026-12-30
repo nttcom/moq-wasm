@@ -12,7 +12,9 @@ use crate::modules::{
     },
     domain::request_key::DownstreamRequestKey,
     session::{
-        data_sender::fetch_sender::FetchSender, publisher::Publisher, running_fetches::RunningFetch,
+        data_sender::fetch_sender::FetchSender,
+        running_fetches::RunningFetch,
+        session_repository::{SessionEgress, SessionRepository},
     },
 };
 use moqt::{
@@ -41,12 +43,17 @@ pub(crate) struct FetchDeliveryTask {
 }
 
 impl FetchDeliveryTask {
-    pub(crate) fn run(
-        publisher: Box<dyn Publisher>,
+    /// `None`, delivering nothing, when the subscriber's session is gone.
+    pub(crate) async fn run(
+        session_repo: &tokio::sync::Mutex<SessionRepository>,
         request: EgressFetchRequest,
-        sending_bytes: Arc<SendingBytes>,
         running_fetch: RunningFetch,
-    ) -> Self {
+    ) -> Option<Self> {
+        let SessionEgress {
+            publisher,
+            sending_bytes,
+            ..
+        } = session_repo.lock().await.egress(request.key.session_id)?;
         let join_handle = tokio::spawn(
             async move {
                 let cancellation = running_fetch.cancellation();
@@ -66,9 +73,9 @@ impl FetchDeliveryTask {
             }
             .in_current_span(),
         );
-        Self {
+        Some(Self {
             _join_handle: join_handle,
-        }
+        })
     }
 }
 
