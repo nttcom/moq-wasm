@@ -1131,9 +1131,13 @@ async fn carry_subscription(
         .await
     {
         tracing::error!(
+            track_alias = subscribe_ok.track_alias,
             error_code = ?code,
             "SUBSCRIBE_OK reused an in-use track alias on the new connection"
         );
+        // The move still commits, and the router ends the session on a
+        // connection this side closed.
+        connection.close_with_error(code, "SUBSCRIBE_OK reused an in-use track alias");
         return (request_id, Carried::Stays);
     }
     (
@@ -5774,6 +5778,47 @@ mod tests {
         );
         assert!(matches!(read, Ok(None)), "the track must end, got {read:?}");
         refuse.abort();
+    }
+
+    #[tokio::test]
+    async fn a_new_server_that_reuses_a_track_alias_has_the_session_closed() {
+        for version in DRAFTS {
+            // Arrange
+            let Migration {
+                client,
+                server_a,
+                server_b,
+            } = Migration::connect("migration-duplicate-alias", Hop::within(version)).await;
+            let _x = subscribe_track(&client, &server_a, "x").await;
+            let _y = subscribe_track(&client, &server_a, "y").await;
+            let server_b = server_b.named_by(&server_a).await;
+            let mut resubscribes = Vec::new();
+            for _ in 0..2 {
+                let SessionEvent::Subscribe(handler) = next_event(&server_b).await else {
+                    panic!("{version:?}: expected the SUBSCRIBE sent again");
+                };
+                resubscribes.push(handler);
+            }
+
+            // Act
+            let track_alias = resubscribes[0].allocate_track_alias();
+            for handler in &resubscribes {
+                handler
+                    .ok_with_track_alias(track_alias, Duration::ZERO, ContentExists::False)
+                    .await
+                    .unwrap();
+            }
+            let new_closed = tokio::time::timeout(DISCONNECT_TIMEOUT, server_b.closed()).await;
+            let session_closed = tokio::time::timeout(DISCONNECT_TIMEOUT, client.closed()).await;
+
+            // Assert: DUPLICATE_TRACK_ALIAS (0x5) closes the new connection and ends the session
+            assert_eq!(
+                new_closed.map(|close| close.code),
+                Ok(Some(0x5)),
+                "{version:?}"
+            );
+            assert!(session_closed.is_ok(), "{version:?}: the session must end");
+        }
     }
 
     #[tokio::test]
