@@ -13,6 +13,7 @@ files=("$@")
 [ ${#files[@]} -eq 0 ] && files=(../../*/models/*.qnt)
 failed=0
 for file in "${files[@]}"; do
+  [ -f "$file" ] || { echo "no model $file" >&2; exit 1; }
   while read -r main; do
     echo "== $main"
     if ! $QUINT test --backend typescript --main "$main" "$file"; then failed=1; fi

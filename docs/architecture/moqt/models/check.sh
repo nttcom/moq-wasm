@@ -100,6 +100,7 @@ files=("$@")
 [ ${#files[@]} -eq 0 ] && files=(../../*/models/*.qnt)
 failed=0
 for file in "${files[@]}"; do
+  [ -f "$file" ] || { echo "no model $file" >&2; exit 1; }
   while read -r want main; do
     out=$($QUINT verify --backend tlc --server-endpoint "localhost:$port" --apalache-version "$APALACHE_VERSION" \
       --main "$main" --invariant safety "$file" 2>&1)
