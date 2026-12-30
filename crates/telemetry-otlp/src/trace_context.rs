@@ -92,7 +92,11 @@ pub fn continue_trace_from_traceparent(span: &Span, traceparent: &str) {
 
 #[cfg(test)]
 mod tests {
-    use http::HeaderMap;
+    use std::future::ready;
+    use std::pin::pin;
+    use std::task::{Context, Waker};
+
+    use http::{HeaderMap, Response};
     use opentelemetry::global;
     use opentelemetry::trace::{SpanId, TraceContextExt as _, TraceId, TracerProvider as _};
     use opentelemetry_sdk::propagation::TraceContextPropagator;
@@ -104,7 +108,7 @@ mod tests {
 
     use super::{
         continue_trace_from, continue_trace_from_traceparent, current_traceparent,
-        inject_trace_context,
+        inject_trace_context, record_response_status,
     };
 
     fn install_otel_subscriber() -> DefaultGuard {
@@ -212,6 +216,33 @@ mod tests {
         // Assert
         assert!(callee.context().span().span_context().is_valid());
         assert_ne!(trace_id(&callee), trace_id(&other));
+    }
+
+    #[test]
+    fn a_request_span_exports_the_status_of_its_response() {
+        // Arrange
+        let exporter = InMemorySpanExporter::default();
+        let _default = install_exporting_otel_subscriber(exporter.clone());
+        let span = tracing::info_span!(
+            "request",
+            "http.response.status_code" = tracing::field::Empty
+        );
+        let not_found = Response::builder().status(404).body(()).unwrap();
+
+        // Act
+        let handled = pin!(record_response_status(span, ready(not_found)))
+            .poll(&mut Context::from_waker(Waker::noop()));
+
+        // Assert
+        assert!(handled.is_ready());
+        let [request] = &exporter.get_finished_spans().unwrap()[..] else {
+            panic!("expected one span");
+        };
+        let status = request
+            .attributes
+            .iter()
+            .find(|attribute| attribute.key.as_str() == "http.response.status_code");
+        assert_eq!(status.unwrap().value.as_str(), "404");
     }
 
     #[test]
