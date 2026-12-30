@@ -111,3 +111,7 @@ Verifies `ArrivalClamp` across generated interleaved video and audio streams (pa
 Verifies interval frame sampling (`sample_frames`). `select_slot_frames` takes the first frame at or after each slot start: at most one frame per slot, each chosen frame is the first at or after its slot start, chosen timestamps are monotonic, and an empty input selects nothing.
 
 The generator biases toward duplicate timestamps, gaps longer than an interval, and backward steps, and includes a start at `0` and `u64::MAX`.
+
+### `mobile`
+
+Verifies the audio order gates of the player (`player/order.rs`) over generated arrivals, group ends and waits: each object is released at most once and in order, none is lost, and no hold outlives its limit.
