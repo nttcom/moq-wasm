@@ -4,10 +4,13 @@ use std::{
 };
 
 use async_trait::async_trait;
-use bytes::BytesMut;
+use bytes::{Bytes, BytesMut};
 use web_transport_quinn::generic::poll::SendStream as _;
 
-use crate::modules::transport::transport_send_stream::{TransportSendError, TransportSendStream};
+use crate::modules::transport::{
+    transport_send_stream::{TransportSendError, TransportSendStream},
+    unwritten_chunks::UnwrittenChunks,
+};
 
 #[derive(Debug)]
 pub struct WtSendStream {
@@ -34,6 +37,19 @@ impl TransportSendStream for WtSendStream {
             .write_all(buffer)
             .await
             .map_err(webtransport_write_error_to_transport_send_error)
+    }
+
+    async fn send_chunks(&mut self, chunks: &mut [Bytes]) -> Result<(), TransportSendError> {
+        let mut unwritten = UnwrittenChunks::new(chunks);
+        while let Some(rest) = unwritten.rest() {
+            let written = self
+                .send_stream
+                .write_chunks(rest)
+                .await
+                .map_err(webtransport_write_error_to_transport_send_error)?;
+            unwritten.advance(written.chunks);
+        }
+        Ok(())
     }
 
     fn close(&mut self) -> Result<(), TransportSendError> {

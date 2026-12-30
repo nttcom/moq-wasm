@@ -3,6 +3,7 @@ use bytes::{Bytes, BytesMut};
 use crate::modules::moqt::control_plane::error_codes::DataStreamResetCode;
 use crate::modules::moqt::data_plane::stream::unacknowledged_streams::UnacknowledgedStreams;
 use crate::modules::transport::transport_connection::BoxedSendStream;
+use crate::modules::transport::transport_send_stream::SHARED_PIECE_MIN_LEN;
 use std::marker::PhantomData;
 
 use crate::modules::moqt::{
@@ -19,6 +20,9 @@ use crate::modules::moqt::{
 pub struct Uninitialized;
 /// Typestate: header has been sent.
 pub struct HeaderSent;
+
+/// A payload shorter than this is copied into one buffer with its head.
+const SHARED_PAYLOAD_MIN_LEN: usize = 1024;
 
 pub type SubgroupHeaderSender = StreamDataSender<Uninitialized>;
 pub type SubgroupObjectSender = StreamDataSender<HeaderSent>;
@@ -60,12 +64,22 @@ impl WireStream {
 impl<S> StreamDataSender<S> {
     async fn send_encoded(
         &mut self,
+        payload: &Bytes,
         mut encode: impl FnMut(&mut SubgroupEncoder) -> anyhow::Result<BytesMut>,
     ) -> anyhow::Result<()> {
         let mut results = Vec::with_capacity(self.streams.len());
         for stream in &mut self.streams {
             let result = match encode(&mut stream.encoder) {
-                Ok(bytes) => stream.stream_sender.send(&bytes).await.map_err(Into::into),
+                Ok(head) if payload.len() >= SHARED_PAYLOAD_MIN_LEN => {
+                    let mut chunks = [head.freeze(), payload.clone()];
+                    let sent = stream.stream_sender.send_chunks(&mut chunks).await;
+                    sent.map_err(Into::into)
+                }
+                Ok(mut head) => {
+                    head.extend_from_slice(payload);
+                    let sent = stream.stream_sender.send_chunks(&mut [head.freeze()]).await;
+                    sent.map_err(Into::into)
+                }
                 Err(error) => Err(error),
             };
             results.push(result);
@@ -164,7 +178,8 @@ impl StreamDataSender<Uninitialized> {
         start: SubgroupStart,
     ) -> anyhow::Result<StreamDataSender<HeaderSent>> {
         tracing::debug!(?start, "Sending new subgroup header");
-        self.send_encoded(|encoder| encoder.header(start)).await?;
+        self.send_encoded(&Bytes::new(), |encoder| encoder.header(start))
+            .await?;
         Ok(self.into_header_sent())
     }
 
@@ -175,7 +190,7 @@ impl StreamDataSender<Uninitialized> {
         subgroup_id: crate::modules::moqt::data_plane::object::subgroup::SubgroupId,
         publisher_priority: u8,
     ) -> anyhow::Result<StreamDataSender<HeaderSent>> {
-        self.send_encoded(|encoder| {
+        self.send_encoded(&Bytes::new(), |encoder| {
             let SubgroupEncoder::Draft14(encoder) = encoder else {
                 panic!("raw draft-14 fields need a draft-14 session");
             };
@@ -197,10 +212,15 @@ impl StreamDataSender<Uninitialized> {
 impl StreamDataSender<HeaderSent> {
     /// Fails while a payload `begin_object` announced is incomplete, and with
     /// `UnencodableObject` in its chain, having written nothing, when the
-    /// session's draft cannot carry one of the object's fields.
+    /// session's draft cannot carry one of the object's fields. A payload of
+    /// 1 KiB or more may stay allocated, uncopied, until the peer
+    /// acknowledges it.
     pub async fn send_object(&mut self, object: &Object) -> anyhow::Result<()> {
         self.ensure_no_open_payload()?;
-        self.send_encoded(|encoder| encoder.object(object)).await
+        self.send_encoded(&object.payload, |encoder| {
+            encoder.object_head(object, object.payload.len())
+        })
+        .await
     }
 
     /// Sends `object` up to its payload; `send_payload` then delivers its
@@ -219,14 +239,18 @@ impl StreamDataSender<HeaderSent> {
             object.payload.is_empty(),
             "begin_object takes the payload through send_payload"
         );
-        self.send_encoded(|encoder| encoder.object_head(object, payload_len))
-            .await?;
+        self.send_encoded(&Bytes::new(), |encoder| {
+            encoder.object_head(object, payload_len)
+        })
+        .await?;
         self.payload_remaining = payload_len;
         Ok(())
     }
 
     /// Sends the next bytes of the payload `begin_object` announced. Fails
-    /// when `data` is longer than what remains of it.
+    /// when `data` is longer than what remains of it. `data` of 16 KiB or
+    /// more may stay allocated, with the whole buffer it is a slice of, until
+    /// the peer acknowledges it.
     pub async fn send_payload(&mut self, data: &Bytes) -> anyhow::Result<()> {
         anyhow::ensure!(
             data.len() <= self.payload_remaining,
@@ -234,10 +258,19 @@ impl StreamDataSender<HeaderSent> {
             data.len(),
             self.payload_remaining
         );
-        let bytes = BytesMut::from(&data[..]);
+        // quinn makes even an empty chunk wait for flow control credit.
+        if data.is_empty() {
+            return Ok(());
+        }
+        let piece = if data.len() >= SHARED_PIECE_MIN_LEN {
+            data.clone()
+        } else {
+            Bytes::copy_from_slice(data)
+        };
         let mut results = Vec::with_capacity(self.streams.len());
         for stream in &self.streams {
-            results.push(stream.stream_sender.send(&bytes).await.map_err(Into::into));
+            let sent = stream.stream_sender.send_chunks(&mut [piece.clone()]).await;
+            results.push(sent.map_err(Into::into));
         }
         self.settle(results)?;
         self.payload_remaining -= data.len();
@@ -250,7 +283,7 @@ impl StreamDataSender<HeaderSent> {
         object_id_delta: u64,
         subgroup_object: crate::modules::moqt::data_plane::object::subgroup::SubgroupObject,
     ) -> anyhow::Result<()> {
-        self.send_encoded(|encoder| {
+        self.send_encoded(&Bytes::new(), |encoder| {
             let SubgroupEncoder::Draft14(encoder) = encoder else {
                 panic!("raw draft-14 fields need a draft-14 session");
             };
@@ -262,6 +295,9 @@ impl StreamDataSender<HeaderSent> {
 
 #[cfg(test)]
 mod model_based_tests;
+
+#[cfg(test)]
+mod payload_sharing_tests;
 
 #[cfg(test)]
 mod tests {

@@ -212,6 +212,7 @@ Each outbound request runs in its own span, with the wire `request_id` of its la
 - **`ObjectLedger`** finds conflicting duplicates of a track's objects (draft-14 §8.1, draft-18 §9.1). It ignores extension headers and `DoesNotExist`.
   - It keeps the newest 1,000,000 objects, about 65 MB or 3.5 hours at 80 objects/s. A conflicting duplicate of an older object is not detected.
   - The ledgers of one session share that total (8,000,000 on inter-relay sessions). At the limit, the track being written forgets its own oldest object.
+- **`StreamDataSender`** lets the transport keep an object payload of 1 KiB or more, or a payload piece of 16 KiB or more, until the peer acknowledges it, instead of a copy, so the streams of different subscribers share it. Shorter ones are copied, so a small piece does not pin the read buffer it is a slice of. A write the transport takes only part of leaves a rest that is copied when short (`UnwrittenChunks`): quinn counts only the lengths it holds against its send window, so a few unacknowledged bytes would otherwise keep a whole payload allocated.
 - **`StreamDataReceiver`** can also hand over a payload in pieces, so a relay forwards an object before its last byte. `receive` is cancel-safe, and any error is final.
 - **Datagrams** that are too large are dropped and reported as `TooLarge` (§10.3, §11.3).
 - **FETCH responses** can mark a range as unknown on draft-18 (§11.4.4.2). Where the draft cannot say so, the response is reset instead.

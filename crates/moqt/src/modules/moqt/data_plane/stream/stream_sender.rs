@@ -10,7 +10,7 @@ use crate::modules::{
     },
     transport::{transport_connection::BoxedSendStream, transport_send_stream::TransportSendError},
 };
-use bytes::BytesMut;
+use bytes::{Bytes, BytesMut};
 use tokio::sync::watch;
 
 #[derive(Debug)]
@@ -73,8 +73,18 @@ impl StreamSender {
     pub async fn send(&self, bytes: &BytesMut) -> Result<(), TransportSendError> {
         let mut stream = self.send_stream.stream.lock().await;
         write(
-            &mut stream,
-            bytes,
+            stream.send(bytes),
+            self.control_of.get(),
+            self.reset_requested.subscribe(),
+        )
+        .await
+    }
+
+    /// `send`, for bytes the transport may hold instead of copying.
+    pub(crate) async fn send_chunks(&self, chunks: &mut [Bytes]) -> Result<(), TransportSendError> {
+        let mut stream = self.send_stream.stream.lock().await;
+        write(
+            stream.send_chunks(chunks),
             self.control_of.get(),
             self.reset_requested.subscribe(),
         )
@@ -118,14 +128,13 @@ pub(crate) struct QueuedMessage {
 }
 
 async fn send_unless_reset(
-    stream: &mut BoxedSendStream,
-    bytes: &BytesMut,
+    sending: impl Future<Output = Result<(), TransportSendError>>,
     mut reset_requested: watch::Receiver<bool>,
 ) -> Result<(), TransportSendError> {
     // Biased: a send that does not block is not cut short.
     tokio::select! {
         biased;
-        sent = stream.send(bytes) => sent,
+        sent = sending => sent,
         Ok(_) = reset_requested.wait_for(|requested| *requested) => {
             Err(TransportSendError::ClosedStream)
         }
@@ -133,12 +142,11 @@ async fn send_unless_reset(
 }
 
 async fn write(
-    stream: &mut BoxedSendStream,
-    bytes: &BytesMut,
+    sending: impl Future<Output = Result<(), TransportSendError>>,
     control_of: Option<&Weak<Connection>>,
     reset_requested: watch::Receiver<bool>,
 ) -> Result<(), TransportSendError> {
-    let sending = send_unless_reset(stream, bytes, reset_requested);
+    let sending = send_unless_reset(sending, reset_requested);
     let Some(connection) = control_of
         .and_then(Weak::upgrade)
         .filter(|connection| connection.is_server())
@@ -175,7 +183,8 @@ impl QueuedMessage {
         } = self;
         let (result_sender, result_receiver) = tokio::sync::oneshot::channel();
         executor::spawn(async move {
-            let sent = write(&mut stream, &bytes, control_of.as_ref(), reset_requested).await;
+            let sending = stream.send(&bytes);
+            let sent = write(sending, control_of.as_ref(), reset_requested).await;
             let _ = result_sender.send(sent);
         });
         async move {
@@ -190,7 +199,7 @@ impl QueuedMessage {
 mod tests {
     use std::time::Duration;
 
-    use bytes::BytesMut;
+    use bytes::{Bytes, BytesMut};
 
     use super::StreamSender;
     use crate::{
@@ -281,22 +290,31 @@ mod tests {
 
     #[tokio::test]
     async fn a_reset_ends_a_send_blocked_on_flow_control() {
-        // Arrange: more than the window of a peer that reads nothing
-        let mut stream = written_uni_stream("reset-blocked-send", "moqt", "").await;
-        let sender = StreamSender::new(stream.sender);
-        let payload = BytesMut::zeroed(16 << 20);
-        let sending = sender.send(&payload);
-        tokio::pin!(sending);
-        assert!(futures::poll!(&mut sending).is_pending());
+        for chunked in [false, true] {
+            // Arrange: more than the window of a peer that reads nothing
+            let mut stream = written_uni_stream("reset-blocked-send", "moqt", "").await;
+            let sender = StreamSender::new(stream.sender);
+            let payload = BytesMut::zeroed(16 << 20);
+            let mut chunks = [Bytes::from(vec![0; 16 << 20])];
+            let sending = async {
+                if chunked {
+                    sender.send_chunks(&mut chunks).await
+                } else {
+                    sender.send(&payload).await
+                }
+            };
+            tokio::pin!(sending);
+            assert!(futures::poll!(&mut sending).is_pending());
 
-        // Act
-        let (sent, reset) = within(async { tokio::join!(sending, sender.reset(7)) }).await;
+            // Act
+            let (sent, reset) = within(async { tokio::join!(sending, sender.reset(7)) }).await;
 
-        // Assert
-        assert!(matches!(sent, Err(TransportSendError::ClosedStream)));
-        reset.unwrap();
-        let read = within(read_to_end(&mut stream.receiver)).await;
-        assert_eq!(read, Err(ReadError::Reset(7)));
+            // Assert
+            assert!(matches!(sent, Err(TransportSendError::ClosedStream)));
+            reset.unwrap();
+            let read = within(read_to_end(&mut stream.receiver)).await;
+            assert_eq!(read, Err(ReadError::Reset(7)));
+        }
     }
 
     #[tokio::test]

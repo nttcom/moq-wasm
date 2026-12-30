@@ -4,7 +4,7 @@ use std::{
 };
 
 use async_trait::async_trait;
-use bytes::BytesMut;
+use bytes::{Bytes, BytesMut};
 use thiserror::Error;
 
 use crate::modules::executor::{MaybeSend, MaybeSync};
@@ -82,6 +82,11 @@ pub(crate) fn classify_send_failure(
     }
 }
 
+/// A piece a session received is a slice of a 64 KiB read buffer, which stays
+/// allocated as long as the transport holds the piece. Only a piece, or a rest
+/// of one, of a quarter of that or more is shared.
+pub(crate) const SHARED_PIECE_MIN_LEN: usize = 16 * 1024;
+
 /// The STOP_SENDING code `poll_stopped` returns when this side did not end the
 /// stream and the rejection `classify_send_failure` classified is `Stopped`.
 /// A code-less stop, as Chromium reports one, is code 0; a rejection after our
@@ -102,6 +107,23 @@ pub(crate) fn stopped_code(ended: bool, failure: SendFailure) -> Option<u64> {
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 pub(crate) trait TransportSendStream: MaybeSend + MaybeSync + 'static + Debug {
     async fn send(&mut self, buffer: &BytesMut) -> Result<(), TransportSendError>;
+    /// Sends the bytes of `chunks` in order. A transport may hold each chunk,
+    /// rather than a copy of it, until the peer acknowledges it. Leaves the
+    /// contents of `chunks` unspecified.
+    async fn send_chunks(&mut self, chunks: &mut [Bytes]) -> Result<(), TransportSendError> {
+        let joined = match chunks {
+            // Not copied when nothing else holds the chunk.
+            [chunk] => BytesMut::from(std::mem::take(chunk)),
+            _ => {
+                let mut joined = BytesMut::with_capacity(chunks.iter().map(Bytes::len).sum());
+                chunks
+                    .iter()
+                    .for_each(|chunk| joined.extend_from_slice(chunk));
+                joined
+            }
+        };
+        self.send(&joined).await
+    }
     fn close(&mut self) -> Result<(), TransportSendError>;
     async fn reset(&mut self, error_code: u64) -> Result<(), TransportSendError>;
     fn set_priority(&mut self, priority: i32) -> Result<(), TransportSendError>;

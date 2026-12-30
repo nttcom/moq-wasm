@@ -1,3 +1,4 @@
+use bytes::Bytes;
 use moqt::{
     TransportSendError,
     object::{
@@ -1830,10 +1831,17 @@ async fn forward_partial(
     let object_memory = arrived()?.loaded_memory_len();
     let _permit = sending_bytes.hold(object_memory).await;
     let payload = load(&*arrived()?).await?.payload;
-    // The transport copies what it writes, so one piece at a time.
+    // A transport that copies what it writes then copies one piece at a time.
     while sent_bytes < payload_len {
         let end = payload_len.min(sent_bytes + PIECE_BUFFER);
-        let data = payload.slice(sent_bytes..end);
+        // Once its write returns, only the transport counts a piece, by what is
+        // unacknowledged from it on. A shared piece near the end would keep the
+        // whole payload for a small part of its length.
+        let data = if payload_len > PIECE_BUFFER && 4 * (payload_len - sent_bytes) < payload_len {
+            Bytes::copy_from_slice(&payload[sent_bytes..end])
+        } else {
+            payload.slice(sent_bytes..end)
+        };
         let last = end == payload_len;
         sender
             .send_object(SubgroupPart::Payload { data, last })
@@ -2223,6 +2231,33 @@ mod tests {
             assert!(sent == (Bytes::copy_from_slice(data), last), "{}", sent.1);
         }
         assert_eq!(next_events(&mut observers.sent, 2).await, ["0/1", "fin"]);
+    }
+
+    #[tokio::test]
+    async fn the_last_quarter_of_a_completed_object_does_not_share_its_payload() {
+        // Arrange
+        let cache = Arc::new(TrackCache::new());
+        let rest = Bytes::from(vec![1; 16 * PIECE_BUFFER]);
+        let pieces = (Bytes::from_static(b"key"), rest);
+        let (mut observers, credit, _task_sender) =
+            complete_behind_a_blocked_piece(&cache, pieces).await;
+        let payload = cache.begun_object(location(0, 0)).unwrap();
+        let payload = payload.object.payload.as_ptr_range();
+
+        // Act
+        credit.add_permits(20);
+
+        // Assert: the first piece is the one that was blocked
+        next_payload(&mut observers.sent).await;
+        let mut shared = Vec::new();
+        loop {
+            let (data, last) = next_payload(&mut observers.sent).await;
+            shared.push(payload.contains(&data.as_ptr()));
+            if last {
+                break;
+            }
+        }
+        assert_eq!(shared, [[true; 12].as_slice(), &[false; 4]].concat());
     }
 
     #[tokio::test]
