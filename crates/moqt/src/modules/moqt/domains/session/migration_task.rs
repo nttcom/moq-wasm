@@ -2292,7 +2292,7 @@ mod tests {
                 .update(|carried| {
                     carried
                         .subscriptions
-                        .contains_key(&LogicalRequestId::new(subscription.request_id()))
+                        .contains_key(&subscription.logical_id())
                 });
 
             // Assert
@@ -5540,7 +5540,7 @@ mod tests {
             assert!(
                 !client
                     .context()
-                    .has_publish_subscription(LogicalRequestId::new(published.request_id()))
+                    .has_publish_subscription(published.logical_id())
             );
         }
     }
@@ -8211,7 +8211,7 @@ mod tests {
             assert!(
                 client
                     .context()
-                    .publish_subscription_targets(LogicalRequestId::new(published.request_id()))
+                    .publish_subscription_targets(published.logical_id())
                     .is_empty(),
                 "{version:?}"
             );
@@ -8925,7 +8925,7 @@ mod tests {
         assert!(
             !client
                 .context()
-                .has_publish_subscription(LogicalRequestId::new(published.request_id()))
+                .has_publish_subscription(published.logical_id())
         );
     }
 

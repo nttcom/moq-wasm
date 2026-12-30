@@ -194,7 +194,7 @@ impl Publisher {
         stream_count: u64,
         error_reason: String,
     ) -> anyhow::Result<()> {
-        let request_id = LogicalRequestId::new(subscription.request_id());
+        let request_id = subscription.logical_id();
         let done = PublishDoneInfo {
             code: status_code,
             error_reason: error_reason.clone(),
@@ -350,7 +350,7 @@ impl Publisher {
     }
 
     fn send_targets(&self, subscription: &Subscription) -> SendTargets {
-        let request_id = LogicalRequestId::new(subscription.request_id());
+        let request_id = subscription.logical_id();
         if self.session.has_publish_subscription(request_id) {
             return SendTargets::Publish {
                 session: self.session.clone(),
@@ -470,7 +470,7 @@ mod tests {
         modules::{
             moqt::{
                 domains::{
-                    connection::{LogicalRequestId, WireRequestId, WireTrackAlias},
+                    connection::{WireRequestId, WireTrackAlias},
                     session_context::{
                         PublishSubscription, PublishSubscriptionTarget, SessionContext,
                     },
@@ -1210,7 +1210,7 @@ mod tests {
             request_id,
         };
         client.context().add_publish_subscription(
-            LogicalRequestId::new(published.request_id()),
+            published.logical_id(),
             PublishSubscription {
                 track_namespace: published.track_namespace().clone(),
                 track_name: published.track_name().clone(),

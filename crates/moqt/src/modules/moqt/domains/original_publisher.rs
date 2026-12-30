@@ -145,10 +145,7 @@ impl OriginState {
         publisher: Publisher,
         subscription: Subscription,
     ) -> Result<()> {
-        let request = (
-            publisher.session.id,
-            LogicalRequestId::new(subscription.request_id()),
-        );
+        let request = (publisher.session.id, subscription.logical_id());
         let track = self.track_mut(&key)?;
         let largest = track.numbering.largest();
         let filter_type = subscription.filter_type();
