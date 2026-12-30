@@ -37,6 +37,7 @@ flowchart BT
 | [`moqt`](moqt/README.md) | External / Via SDK | native, `wasm32` | Core MoQT transport over QUIC, WebTransport, and QMux over WebSocket (draft-18 & draft-14) |
 | [`msf`](msf/README.md) | External | native, `wasm32` | Pure-Rust MSF catalog (`draft-ietf-moq-msf-02`) and CMSF (`draft-ietf-moq-cmsf-01`) types and validation |
 | [`mediapack`](mediapack/README.md) | External | native, `wasm32` | Pure-Rust container demuxers/muxers (MPEG-TS, FLV, fMP4, LOC, RTP) and bitstream helpers |
+| `playout` | Via SDK (mobile) | native, `wasm32` | Pure playback decisions: jitter buffer, A/V clock, pulled audio buffer, adaptive bitrate ([architecture](../docs/architecture/playout/architecture.md)) |
 | [`broadcast`](broadcast/README.md) | Via SDK / External | native, `wasm32` | Publishes and reads MSF broadcasts (`catalog`, LOC/CMAF tracks, timelines) over `moqt` |
 | [`robotics`](robotics/README.md) | Via SDK / External | native | Robot teleoperation records, synchronous `Arbiter` with dead-man hold, `Robot`, and `Driver` |
 
