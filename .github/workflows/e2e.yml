@@ -103,6 +103,8 @@ env:
   CARGO_INCREMENTAL: "0"
   # The Python bots build sdk/python with the dev profile; release wheels pass --release.
   MATURIN_PEP517_ARGS: --profile dev
+  # `npm run wasm` leaves out wasm-opt, which only shrinks the module.
+  WASM_PACK_ARGS: --no-opt
 
 jobs:
   changes:
@@ -508,6 +510,9 @@ jobs:
     if: ${{ needs.changes.outputs.media == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      # This job tests the module the SDK ships, after wasm-opt.
+      WASM_PACK_ARGS: ""
     steps:
       - *checkout
       - *setup_node_js
