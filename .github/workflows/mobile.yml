@@ -1,0 +1,316 @@
+name: Mobile SDK
+
+# Host clippy and `cargo test` of `mobile` and `playout` run in lint.yml.
+on:
+  pull_request:
+    paths: &paths
+      - ".github/workflows/mobile.yml"
+      - ".github/actions/list-changed-files/**"
+      - ".github/actions/setup-android/**"
+      - ".cargo/config.toml"
+      - "Package.swift"
+      - "examples/ios/**"
+      - "sdk/kotlin/**"
+      - "sdk/mobile/**"
+      - "sdk/rust/**"
+      - "sdk/swift/**"
+      - "crates/auth-token/**"
+      - "crates/broadcast/**"
+      - "crates/http-server/**"
+      - "crates/mediapack/**"
+      - "crates/moqt/**"
+      - "crates/msf/**"
+      - "crates/noise-suppressor/**"
+      - "crates/playout/**"
+      - "crates/robotics/**"
+      - "crates/secure-objects/**"
+      - "crates/telemetry/**"
+      - "crates/telemetry-otlp/**"
+      - "crates/telemetry-report/**"
+      - "examples/android/**"
+      - "services/relay/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain"
+      - "!**.md"
+  push:
+    branches:
+      - master
+    paths: *paths
+
+concurrency:
+  # Without the run_id fallback, master pushes would share one group and
+  # each new push would cancel the previous master run.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      android: ${{ steps.filter.outputs.android }}
+      ios: ${{ steps.filter.outputs.ios }}
+    steps:
+      - name: Checkout repository
+        # actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 = v7.0.0
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: List changed files
+        id: changed
+        uses: ./.github/actions/list-changed-files
+
+      - name: Detect changed Android and iOS inputs
+        id: filter
+        shell: bash
+        env:
+          DIFF_BASE: ${{ steps.changed.outputs.base }}
+        run: |
+          set -euo pipefail
+
+          android=false
+          ios=false
+          # on.paths except Cargo.lock, which is checked below. The first match wins.
+          while IFS= read -r path; do
+            case "$path" in
+              *.md) ;;
+              # The relay the tests connect to: one platform is enough.
+              services/relay/*|crates/http-server/*|crates/telemetry-otlp/*) android=true ;;
+              sdk/kotlin/*|examples/android/*|sdk/mobile/build-android.sh|.github/actions/setup-android/*) android=true ;;
+              examples/ios/*|sdk/swift/*|sdk/mobile/build-xcframework.sh|sdk/mobile/pin-xcframework.mjs|Package.swift) ios=true ;;
+              .github/workflows/mobile.yml|.github/actions/list-changed-files/*|.cargo/config.toml|sdk/mobile/*|sdk/rust/*|crates/auth-token/*|crates/broadcast/*|crates/mediapack/*|crates/moqt/*|crates/msf/*|crates/noise-suppressor/*|crates/playout/*|crates/robotics/*|crates/secure-objects/*|crates/telemetry/*|crates/telemetry-report/*|Cargo.toml|rust-toolchain) android=true; ios=true ;;
+            esac
+          done < changed-files.txt
+
+          # Cargo.lock selects the jobs only when it changes a package the mobile bindings depend on.
+          if [[ "$android$ios" != "truetrue" ]] && grep -qx Cargo.lock changed-files.txt; then
+            hits="$(python3 .github/scripts/cargo-lock-changes.py "$DIFF_BASE" mobile)"
+            if [[ -n "$hits" ]]; then android=true; ios=true; fi
+          fi
+
+          echo "android=$android" >> "$GITHUB_OUTPUT"
+          echo "ios=$ios" >> "$GITHUB_OUTPUT"
+
+  android:
+    needs: changes
+    if: needs.changes.outputs.android == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - &checkout
+        name: Checkout repository
+        # actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 = v7.0.0
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          persist-credentials: false
+
+      - &setup_android
+        name: Set up the Android build
+        uses: ./.github/actions/setup-android
+
+      - name: Setup Rust toolchain
+        # dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 = v1
+        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9
+        with:
+          toolchain: 1.100.0
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+          components: clippy
+
+      - &cache_rust
+        name: Cache Rust build artifacts
+        # Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 = v2.9.3
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+
+      - name: Run Clippy for Android
+        run: |
+          set -euo pipefail
+          ndk_bin="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CC_aarch64_linux_android="$ndk_bin/aarch64-linux-android29-clang" \
+          AR_aarch64_linux_android="$ndk_bin/llvm-ar" \
+            cargo clippy -p mobile --target aarch64-linux-android -- -D warnings
+
+      - name: Build the native libraries and the Kotlin bindings
+        run: sdk/mobile/build-android.sh
+
+      - name: Build the AAR, its release files, the test APK and the test app, and run Android lint
+        working-directory: sdk/kotlin
+        run: >-
+          ./gradlew :moqwasm:testDebugUnitTest :moqwasm:assembleRelease :moqwasm:releaseAssets
+          :moqwasm:lintRelease :testapp:lintRelease
+          :moqwasm:assembleDebugAndroidTest :testapp:assembleRelease
+
+      - name: Build the example app and run Android lint on it
+        working-directory: examples/android
+        run: ./gradlew :app:assembleRelease :app:lintRelease
+
+      - name: Upload the native libraries and bindings
+        # actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a = v7.0.1
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: android-native
+          path: |
+            sdk/kotlin/moqwasm/src/main/jniLibs
+            sdk/kotlin/moqwasm/src/main/generated
+          retention-days: 1
+
+  android-emulator:
+    needs: android
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      SYSTEM_IMAGE: system-images;android-36;google_apis;x86_64
+    steps:
+      - *checkout
+      - *setup_android
+
+      - name: Download the native libraries and bindings
+        # actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c = v8.0.1
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: android-native
+          path: sdk/kotlin/moqwasm/src/main
+
+      - name: Setup Rust toolchain
+        # dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 = v1
+        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9
+        with:
+          toolchain: 1.100.0
+
+      - *cache_rust
+
+      - name: Build the relay
+        run: cargo build -p relay
+
+      - name: Create the emulator
+        run: |
+          set -euo pipefail
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          "$tools/sdkmanager" emulator "$SYSTEM_IMAGE" > /dev/null
+          # On the runner, avdmanager and the emulator look in different default folders.
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          echo no | "$tools/avdmanager" create avd --name ci --package "$SYSTEM_IMAGE"
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -x ci
+
+      - name: Run the instrumentation tests against a relay
+        run: |
+          set -euo pipefail
+          RELAY_AUTH_DISABLED=true RELAY_PORT=4433 RELAY_CERT_DIR="$RUNNER_TEMP/keys" OTEL_SDK_DISABLED=true \
+            ./target/debug/relay > "$RUNNER_TEMP/relay.log" 2>&1 &
+          # The camera tests use both cameras.
+          "$ANDROID_HOME/emulator/emulator" -avd ci -no-window -no-audio -no-boot-anim -no-snapshot \
+            -gpu swiftshader_indirect -camera-back emulated -camera-front emulated > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          adb="$ANDROID_HOME/platform-tools/adb"
+          # The device's shell expands the command.
+          # shellcheck disable=SC2016
+          timeout 600 "$adb" wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 1; done'
+          "$adb" logcat > "$RUNNER_TEMP/logcat.log" &
+          cd sdk/kotlin
+          ./gradlew :moqwasm:connectedDebugAndroidTest \
+            -Pandroid.testInstrumentationRunnerArguments.relayUrl=moqt://10.0.2.2:4433
+
+      - name: Upload the test logs
+        if: failure()
+        # actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a = v7.0.1
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: android-emulator-logs
+          path: |
+            ${{ runner.temp }}/relay.log
+            ${{ runner.temp }}/emulator.log
+            ${{ runner.temp }}/logcat.log
+            sdk/kotlin/moqwasm/build/reports/androidTests
+          if-no-files-found: ignore
+
+  ios:
+    needs: changes
+    if: needs.changes.outputs.ios == 'true'
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      # The C compiler in aws-lc-sys otherwise targets the SDK's newest iOS.
+      IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+    steps:
+      - *checkout
+
+      - name: Setup Rust toolchain
+        # dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 = v1
+        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9
+        with:
+          toolchain: 1.100.0
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+          components: clippy
+
+      - *cache_rust
+
+      - name: Run Clippy for iOS
+        run: cargo clippy -p mobile --target aarch64-apple-ios -- -D warnings
+
+      - name: Build the XCFramework and the Swift bindings
+        run: sdk/mobile/build-xcframework.sh
+
+      - name: Boot the simulator
+        # It keeps the machine busy for minutes after its first boot, too busy
+        # for tests that play in real time. The builds below give it that time.
+        run: xcrun simctl boot 'iPhone 17'
+
+      - name: Build the package for a device
+        run: xcodebuild build -scheme MoqWasm -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO
+
+      - name: Build the example app
+        run: >-
+          xcodebuild build -project examples/ios/MoqExample.xcodeproj -scheme MoqExample -configuration Release
+          -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO
+
+      - name: Build the relay
+        run: cargo build -p relay
+
+      - name: Build the tests
+        run: xcodebuild build-for-testing -scheme MoqWasm -destination 'platform=iOS Simulator,name=iPhone 17'
+
+      - name: Wait until the simulator leaves the machine idle
+        run: |
+          set -euo pipefail
+          for _ in $(seq 80); do
+            uptime
+            if [ "$(sysctl -n vm.loadavg | awk '{ print int($2) }')" -lt 10 ]; then break; fi
+            sleep 15
+          done
+          ps -Aro %cpu,comm | sed -n 1,15p
+
+      - name: Run the tests on a simulator against a relay
+        run: |
+          set -euo pipefail
+          RELAY_AUTH_DISABLED=true RELAY_PORT=4433 RELAY_CERT_DIR="$RUNNER_TEMP/keys" OTEL_SDK_DISABLED=true \
+            ./target/debug/relay > "$RUNNER_TEMP/relay.log" 2>&1 &
+          TEST_RUNNER_MOQ_RELAY_URL=moqt://127.0.0.1:4433 xcodebuild test -scheme MoqWasm \
+            -destination 'platform=iOS Simulator,name=iPhone 17'
+
+      - name: Check the release can point Package.swift at a zip
+        run: |
+          set -euo pipefail
+          node sdk/mobile/pin-xcframework.mjs https://example.invalid/MoqWasmFFI.xcframework.zip 0
+          swift package dump-package > /dev/null
+
+      - name: Upload the relay log
+        if: failure()
+        # actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a = v7.0.1
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: ios-relay-log
+          path: ${{ runner.temp }}/relay.log
+          if-no-files-found: ignore
