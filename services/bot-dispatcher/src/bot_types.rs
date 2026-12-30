@@ -209,10 +209,7 @@ impl BotTypes {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn parse(text: &str) -> Result<BotTypes> {
-        BotTypes::parse(text, &Arc::new(MetadataToken::new(reqwest::Client::new())))
-    }
+    use crate::test_support::parse_types;
 
     #[test]
     fn reads_each_type_with_its_launcher() {
@@ -231,7 +228,7 @@ mod tests {
         }"#;
 
         // Act
-        let types = parse(text).unwrap();
+        let types = parse_types(text).unwrap();
 
         // Assert
         let recorder = types.get("recorder").unwrap();
@@ -250,7 +247,7 @@ mod tests {
                        "grace_seconds": 1, "max_seconds": 1, "max_running": 1}}"#;
 
         // Act / Assert
-        assert!(parse(text).is_err());
+        assert!(parse_types(text).is_err());
     }
 
     #[test]
@@ -260,11 +257,11 @@ mod tests {
                        "grace_seconds": 1, "max_seconds": 1, "max_running": 1}}"#;
 
         // Act / Assert
-        assert!(parse(text).is_err());
+        assert!(parse_types(text).is_err());
     }
 
     fn with_options(options: &str) -> Result<BotTypes> {
-        parse(&format!(
+        parse_types(&format!(
             r#"{{"recorder": {{"launcher": {{"kind": "local", "program": "/bin/x"}},
                  "grace_seconds": 1, "max_seconds": 1, "max_running": 1, "options": {options}}}}}"#
         ))
@@ -314,7 +311,7 @@ mod tests {
     fn a_per_app_maximum_is_between_one_and_the_types_maximum() {
         // Arrange
         let with_per_app = |per_app: usize| {
-            parse(&format!(
+            parse_types(&format!(
                 r#"{{"recorder": {{"launcher": {{"kind": "local", "program": "/bin/x"}},
                      "grace_seconds": 1, "max_seconds": 1, "max_running": 2,
                      "max_running_per_app": {per_app}}}}}"#
@@ -329,7 +326,7 @@ mod tests {
     }
 
     fn with_choices(choices: &str) -> Result<BotTypes> {
-        parse(&format!(
+        parse_types(&format!(
             r#"{{"transcriber": {{"launcher": {{"kind": "local", "program": "/bin/x"}},
                  "grace_seconds": 1, "max_seconds": 1, "max_running": 1, "choices": {choices}}}}}"#
         ))
@@ -392,13 +389,13 @@ mod tests {
                        "choices": [{"id": "haas-ja", "label": "Haas-ja", "options": {"asr": "haas-ja"}}]}}"#;
 
         // Act / Assert
-        assert!(parse(text).is_err());
+        assert!(parse_types(text).is_err());
     }
 
     #[test]
     fn a_type_without_a_table_accepts_any_options() {
         // Arrange
-        let types = parse(
+        let types = parse_types(
             r#"{"chat": {"launcher": {"kind": "local", "program": "/bin/chat"},
                          "grace_seconds": 30, "max_seconds": 3600, "max_running": 1}}"#,
         )
@@ -445,7 +442,7 @@ mod tests {
     #[test]
     fn a_type_without_a_table_returns_an_empty_option_table() {
         // Arrange
-        let types = parse(
+        let types = parse_types(
             r#"{"chat": {"launcher": {"kind": "local", "program": "/bin/chat"},
                          "grace_seconds": 30, "max_seconds": 3600, "max_running": 1}}"#,
         )

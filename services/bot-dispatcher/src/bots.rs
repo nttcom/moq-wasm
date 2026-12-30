@@ -530,7 +530,6 @@ mod tests {
     use std::{sync::Arc, time::Duration};
 
     use auth_token::{decode_unverified_payload, verify_signature};
-    use google_cloud::MetadataToken;
     use object_store::{
         memory::InMemory,
         throttle::{ThrottleConfig, ThrottledStore},
@@ -539,9 +538,8 @@ mod tests {
 
     use super::*;
     use crate::{
-        bot_types::BotTypes,
         store::BotAuth,
-        test_support::{TestBots, TestIdTokens, test_bots, test_bots_with_id_tokens},
+        test_support::{TestBots, TestIdTokens, parse_types, test_bots, test_bots_with_id_tokens},
     };
 
     const NOW: u64 = 1_800_000_000_000;
@@ -597,26 +595,22 @@ mod tests {
         }
     }
 
-    fn throttled_store(wait: Duration) -> BotStore {
-        BotStore::over(Arc::new(ThrottledStore::new(
-            InMemory::new(),
-            ThrottleConfig {
-                wait_get_per_call: wait,
-                ..ThrottleConfig::default()
-            },
-        )))
+    fn throttled_store(config: ThrottleConfig) -> BotStore {
+        BotStore::over(Arc::new(ThrottledStore::new(InMemory::new(), config)))
     }
 
     async fn throttled_bots_with_active_records(wait: Duration, count: usize) -> TestBots {
         let mut test = test_bots();
-        test.bots.types = BotTypes::parse(
+        test.bots.types = parse_types(
             r#"{"recorder": {"launcher": {"kind": "local", "program": "/usr/bin/true"},
                              "grace_seconds": 30, "max_seconds": 60, "max_running": 16,
                              "max_running_per_app": 16}}"#,
-            &Arc::new(MetadataToken::new(reqwest::Client::new())),
         )
         .unwrap();
-        let store = throttled_store(wait);
+        let store = throttled_store(ThrottleConfig {
+            wait_get_per_call: wait,
+            ..ThrottleConfig::default()
+        });
         test.store = store.clone();
         test.bots.store = store;
         for room in 0..count {
@@ -651,13 +645,12 @@ mod tests {
     async fn one_app_cannot_take_every_bot_of_a_type() {
         // Arrange: `half` leaves the per-app maximum to the default, `whole` raises it
         let mut test = test_bots();
-        test.bots.types = BotTypes::parse(
+        test.bots.types = parse_types(
             r#"{"half": {"launcher": {"kind": "local", "program": "/usr/bin/true"},
                          "grace_seconds": 30, "max_seconds": 60, "max_running": 2},
                 "whole": {"launcher": {"kind": "local", "program": "/usr/bin/true"},
                           "grace_seconds": 30, "max_seconds": 60, "max_running": 2,
                           "max_running_per_app": 2}}"#,
-            &Arc::new(MetadataToken::new(reqwest::Client::new())),
         )
         .unwrap();
         let start = async |app: &str, bot_type: &str, room: &str| {
@@ -681,10 +674,9 @@ mod tests {
     async fn temporary_apps_cannot_take_every_bot_of_a_type_together() {
         // Arrange
         let mut test = test_bots();
-        test.bots.types = BotTypes::parse(
+        test.bots.types = parse_types(
             r#"{"half": {"launcher": {"kind": "local", "program": "/usr/bin/true"},
                          "grace_seconds": 30, "max_seconds": 60, "max_running": 2}}"#,
-            &Arc::new(MetadataToken::new(reqwest::Client::new())),
         )
         .unwrap();
         let start =
@@ -742,22 +734,18 @@ mod tests {
             // Arrange: every store access waits on the paused clock, so the two
             // starts advance in step
             let mut test = test_bots();
-            test.bots.types = BotTypes::parse(
+            test.bots.types = parse_types(
                 r#"{"solo": {"launcher": {"kind": "local", "program": "/usr/bin/true"},
                              "grace_seconds": 30, "max_seconds": 60, "max_running": 1}}"#,
-                &Arc::new(MetadataToken::new(reqwest::Client::new())),
             )
             .unwrap();
             let wait = Duration::from_millis(1);
-            test.bots.store = BotStore::over(Arc::new(ThrottledStore::new(
-                InMemory::new(),
-                ThrottleConfig {
-                    wait_get_per_call: wait,
-                    wait_put_per_call: wait,
-                    wait_list_with_delimiter_per_call: wait,
-                    ..ThrottleConfig::default()
-                },
-            )));
+            test.bots.store = throttled_store(ThrottleConfig {
+                wait_get_per_call: wait,
+                wait_put_per_call: wait,
+                wait_list_with_delimiter_per_call: wait,
+                ..ThrottleConfig::default()
+            });
             let (first, second) = (launch("app/a"), launch("app/b"));
 
             // Act
@@ -1027,7 +1015,7 @@ mod tests {
     #[test]
     fn cloud_run_launches_use_a_binding_key_while_local_and_kubernetes_use_the_key_alone() {
         // Arrange
-        let types = BotTypes::parse(
+        let types = parse_types(
             r#"{"cloud": {"launcher": {"kind": "cloud-run", "job": "projects/p/locations/r/jobs/j"},
                           "grace_seconds": 30, "max_seconds": 60, "max_running": 1},
                 "service": {"launcher": {"kind": "cloud-run-service", "url": "https://bot.example"},
@@ -1038,7 +1026,6 @@ mod tests {
                                    "metadata": {"generateName": "bot-"},
                                    "spec": {"template": {"spec": {"containers": [{"image": "bot"}]}}}}},
                                "grace_seconds": 30, "max_seconds": 60, "max_running": 1}}"#,
-            &Arc::new(MetadataToken::new(reqwest::Client::new())),
         )
         .unwrap();
         let key = "launch-key";
