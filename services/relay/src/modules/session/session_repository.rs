@@ -37,8 +37,9 @@ struct SessionEntry {
 }
 
 /// What sending to a subscriber session takes.
+#[derive(Clone)]
 pub(crate) struct SessionEgress {
-    pub(crate) publisher: Box<dyn Publisher>,
+    pub(crate) publisher: Arc<dyn Publisher>,
     pub(crate) preemptible_streams: Arc<PreemptibleStreams>,
     pub(crate) sending_bytes: Arc<SendingBytes>,
 }
@@ -237,7 +238,7 @@ impl SessionRepository {
 
     pub(crate) fn egress(&self, session_id: SessionId) -> Option<SessionEgress> {
         self.sessions.get(&session_id).map(|entry| SessionEgress {
-            publisher: entry.session.as_publisher(),
+            publisher: Arc::from(entry.session.as_publisher()),
             preemptible_streams: entry.preemptible_streams.clone(),
             sending_bytes: entry.sending_bytes.clone(),
         })

@@ -348,42 +348,13 @@ pub(crate) async fn start_egress(ctx: &RelayContext, request: EgressRequest) -> 
         cache: ctx.cache_store.get_or_create(&request.track_key),
         track_key: request.track_key,
         downstream_subscription: request.downstream_subscription,
-        publisher: egress.publisher,
-        preemptible_streams: egress.preemptible_streams,
-        sending_bytes: egress.sending_bytes,
+        egress,
         subscriber_mailbox_sender,
         parent_span: Span::current(),
         ready_sender: request.ready_sender,
         runner_signals: request.runner_signals,
         subscribe_ok_receiver: request.subscribe_ok_receiver,
     });
-    true
-}
-
-pub(crate) async fn start_fetch_delivery(
-    forwarder: &ControlMessageForwarder,
-    request: EgressFetchRequest,
-    running_fetch: RunningFetch,
-) -> bool {
-    let egress = forwarder
-        .repository
-        .lock()
-        .await
-        .egress(request.key.session_id);
-    let Some(egress) = egress else {
-        tracing::error!(
-            subscriber_session_id = request.key.session_id.as_u64(),
-            request_id = request.key.request_id,
-            "subscriber session not found; fetch not delivered"
-        );
-        return false;
-    };
-    let _delivery = FetchDeliveryTask::run(
-        egress.publisher,
-        request,
-        egress.sending_bytes,
-        running_fetch,
-    );
     true
 }
 
