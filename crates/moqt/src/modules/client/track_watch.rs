@@ -1,13 +1,12 @@
 use std::sync::Arc;
 
-use async_trait::async_trait;
 use tokio::sync::{Mutex, mpsc, watch};
 
 use crate::{
     RequestErrorCode, Session, SessionEvent, TrackName, TrackNamespace,
     modules::{
         client::{
-            event_handler::{EventHandler, HandlerId},
+            event_handler::{EventHandler, HandlerFuture, HandlerId},
             routes::Routes,
             session::GroupStartOptions,
             subscription::Subscription,
@@ -157,37 +156,37 @@ struct WatchTaker {
     event_sender: mpsc::UnboundedSender<Watched>,
 }
 
-#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
-#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl EventHandler for WatchTaker {
-    async fn handle(&self, event: SessionEvent) -> Option<SessionEvent> {
-        let namespace = match &event {
-            SessionEvent::PublishNamespace(handler) => {
-                Some((handler.track_namespace.clone(), true))
+    fn handle(&self, event: SessionEvent) -> HandlerFuture<'_> {
+        Box::pin(async move {
+            let namespace = match &event {
+                SessionEvent::PublishNamespace(handler) => {
+                    Some((handler.track_namespace.clone(), true))
+                }
+                SessionEvent::PublishNamespaceDone(handler) => {
+                    Some((handler.track_namespace.clone(), false))
+                }
+                _ => None,
+            };
+            if let Some((namespace, active)) = namespace {
+                if namespace.starts_with(&self.prefix) {
+                    let _ = self
+                        .event_sender
+                        .send(Watched::Namespace(NamespaceEvent { namespace, active }));
+                }
+                return Some(event);
             }
-            SessionEvent::PublishNamespaceDone(handler) => {
-                Some((handler.track_namespace.clone(), false))
+            match event {
+                SessionEvent::Publish(handler)
+                    if handler.track_namespace.starts_with(&self.prefix)
+                        && !self.event_sender.is_closed() =>
+                {
+                    let _ = self.event_sender.send(Watched::Publish(Box::new(handler)));
+                    None
+                }
+                event => Some(event),
             }
-            _ => None,
-        };
-        if let Some((namespace, active)) = namespace {
-            if namespace.starts_with(&self.prefix) {
-                let _ = self
-                    .event_sender
-                    .send(Watched::Namespace(NamespaceEvent { namespace, active }));
-            }
-            return Some(event);
-        }
-        match event {
-            SessionEvent::Publish(handler)
-                if handler.track_namespace.starts_with(&self.prefix)
-                    && !self.event_sender.is_closed() =>
-            {
-                let _ = self.event_sender.send(Watched::Publish(Box::new(handler)));
-                None
-            }
-            event => Some(event),
-        }
+        })
     }
 }
 

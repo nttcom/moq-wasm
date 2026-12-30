@@ -1,6 +1,5 @@
 use std::{future::pending, sync::Arc};
 
-use async_trait::async_trait;
 use tokio::sync::{Mutex, mpsc};
 
 #[cfg(test)]
@@ -11,7 +10,7 @@ use crate::{
     RequestErrorCode, Session, SessionEvent, TrackName, TrackNamespace,
     modules::{
         client::{
-            event_handler::{EventHandler, HandlerId},
+            event_handler::{EventHandler, HandlerFuture, HandlerId},
             routes::Routes,
             subscription::{ReceivedObject, Subscription},
         },
@@ -98,20 +97,20 @@ struct PublishTaker {
     publish_sender: mpsc::UnboundedSender<PublishHandler>,
 }
 
-#[cfg_attr(not(target_arch = "wasm32"), async_trait)]
-#[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl EventHandler for PublishTaker {
-    async fn handle(&self, event: SessionEvent) -> Option<SessionEvent> {
-        match event {
-            SessionEvent::Publish(handler)
-                if handler.track_namespace == self.namespace
-                    && handler.track_name == self.track =>
-            {
-                let _ = self.publish_sender.send(handler);
-                None
+    fn handle(&self, event: SessionEvent) -> HandlerFuture<'_> {
+        Box::pin(async move {
+            match event {
+                SessionEvent::Publish(handler)
+                    if handler.track_namespace == self.namespace
+                        && handler.track_name == self.track =>
+                {
+                    let _ = self.publish_sender.send(handler);
+                    None
+                }
+                event => Some(event),
             }
-            event => Some(event),
-        }
+        })
     }
 }
 
@@ -380,29 +379,31 @@ mod tests {
     #[derive(Default)]
     struct RejectSubscribes(Notify);
 
-    #[async_trait]
     impl EventHandler for RejectSubscribes {
-        async fn handle(&self, event: SessionEvent) -> Option<SessionEvent> {
-            let SessionEvent::Subscribe(handler) = event else {
-                return Some(event);
-            };
-            let _ = handler
-                .error(RequestErrorCode::TrackDoesNotExist, "gone".to_string())
-                .await;
-            self.0.notify_one();
-            None
+        fn handle(&self, event: SessionEvent) -> HandlerFuture<'_> {
+            Box::pin(async move {
+                let SessionEvent::Subscribe(handler) = event else {
+                    return Some(event);
+                };
+                let _ = handler
+                    .error(RequestErrorCode::TrackDoesNotExist, "gone".to_string())
+                    .await;
+                self.0.notify_one();
+                None
+            })
         }
     }
 
     struct RecordSubscribes(mpsc::UnboundedSender<TrackNamespace>);
 
-    #[async_trait]
     impl EventHandler for RecordSubscribes {
-        async fn handle(&self, event: SessionEvent) -> Option<SessionEvent> {
-            if let SessionEvent::Subscribe(handler) = &event {
-                let _ = self.0.send(handler.track_namespace.clone());
-            }
-            Some(event)
+        fn handle(&self, event: SessionEvent) -> HandlerFuture<'_> {
+            Box::pin(async move {
+                if let SessionEvent::Subscribe(handler) = &event {
+                    let _ = self.0.send(handler.track_namespace.clone());
+                }
+                Some(event)
+            })
         }
     }
 

@@ -15,7 +15,6 @@ tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 tracing = "0.1"
 
 [dev-dependencies]
-async-trait = { workspace = true }
 moqt = { path = "../moqt", features = ["self-signed-cert"] }
 quint-replay = { path = "../../tests/quint-replay" }
 secure-objects = { path = "../secure-objects" }

@@ -595,14 +595,13 @@ impl Session {
 mod tests {
     use std::pin::pin;
 
-    use async_trait::async_trait;
     use bytes::Bytes;
     use futures::FutureExt;
 
     use super::*;
     use crate::{
         Redirect, RequestErrorCode, SessionEvent, TerminationErrorCode, TokenClaims, Version,
-        client::{GroupReadError, PublishTrackError, SubscriptionEvent},
+        client::{GroupReadError, HandlerFuture, PublishTrackError, SubscriptionEvent},
         modules::{
             client::subscription::ReceivedObject,
             test_support::{
@@ -1744,21 +1743,22 @@ mod tests {
 
     struct RecordRequests(mpsc::UnboundedSender<String>);
 
-    #[async_trait]
     impl EventHandler for RecordRequests {
-        async fn handle(&self, event: SessionEvent) -> Option<SessionEvent> {
-            let request = match &event {
-                SessionEvent::SubscribeNameSpace(handler) => {
-                    format!("SUBSCRIBE_NAMESPACE {}", handler.track_namespace_prefix)
-                }
-                SessionEvent::Unsubscribe(_) => "UNSUBSCRIBE".to_string(),
-                SessionEvent::UnsubscribeNamespace(handler) => {
-                    format!("UNSUBSCRIBE_NAMESPACE {}", handler.track_namespace_prefix)
-                }
-                _ => return Some(event),
-            };
-            let _ = self.0.send(request);
-            Some(event)
+        fn handle(&self, event: SessionEvent) -> HandlerFuture<'_> {
+            Box::pin(async move {
+                let request = match &event {
+                    SessionEvent::SubscribeNameSpace(handler) => {
+                        format!("SUBSCRIBE_NAMESPACE {}", handler.track_namespace_prefix)
+                    }
+                    SessionEvent::Unsubscribe(_) => "UNSUBSCRIBE".to_string(),
+                    SessionEvent::UnsubscribeNamespace(handler) => {
+                        format!("UNSUBSCRIBE_NAMESPACE {}", handler.track_namespace_prefix)
+                    }
+                    _ => return Some(event),
+                };
+                let _ = self.0.send(request);
+                Some(event)
+            })
         }
     }
 

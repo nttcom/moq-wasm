@@ -330,14 +330,13 @@ mod model_based_tests;
 mod tests {
     use std::{cell::RefCell, sync::atomic::AtomicUsize};
 
-    use async_trait::async_trait;
     use futures::FutureExt;
     use tracing::Span;
 
     use super::*;
     use crate::{
         RequestFailure, Subscription,
-        client::{PublishTrackOptions, Session as ClientSession},
+        client::{HandlerFuture, PublishTrackOptions, Session as ClientSession},
         modules::{
             moqt::control_plane::control_messages::messages::parameters::trace_context::TEST_TRACEPARENT,
             test_support::{
@@ -372,43 +371,46 @@ mod tests {
 
     struct RejectSubscribes;
 
-    #[async_trait]
     impl EventHandler for RejectSubscribes {
-        async fn handle(&self, event: SessionEvent) -> Option<SessionEvent> {
-            let SessionEvent::Subscribe(handler) = event else {
-                return Some(event);
-            };
-            let _ = handler
-                .error(RequestErrorCode::Unauthorized, "rejected".to_string())
-                .await;
-            None
+        fn handle(&self, event: SessionEvent) -> HandlerFuture<'_> {
+            Box::pin(async move {
+                let SessionEvent::Subscribe(handler) = event else {
+                    return Some(event);
+                };
+                let _ = handler
+                    .error(RequestErrorCode::Unauthorized, "rejected".to_string())
+                    .await;
+                None
+            })
         }
     }
 
     struct AcceptThroughOrigin(OriginalPublisher);
 
-    #[async_trait]
     impl EventHandler for AcceptThroughOrigin {
-        async fn handle(&self, event: SessionEvent) -> Option<SessionEvent> {
-            let SessionEvent::Subscribe(handler) = event else {
-                return Some(event);
-            };
-            self.0
-                .accept_subscribe(handler)
-                .await
-                .expect("accept SUBSCRIBE");
-            None
+        fn handle(&self, event: SessionEvent) -> HandlerFuture<'_> {
+            Box::pin(async move {
+                let SessionEvent::Subscribe(handler) = event else {
+                    return Some(event);
+                };
+                self.0
+                    .accept_subscribe(handler)
+                    .await
+                    .expect("accept SUBSCRIBE");
+                None
+            })
         }
     }
 
     #[derive(Default)]
     struct CountEvents(AtomicUsize);
 
-    #[async_trait]
     impl EventHandler for CountEvents {
-        async fn handle(&self, event: SessionEvent) -> Option<SessionEvent> {
-            self.0.fetch_add(1, Ordering::Relaxed);
-            Some(event)
+        fn handle(&self, event: SessionEvent) -> HandlerFuture<'_> {
+            Box::pin(async move {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                Some(event)
+            })
         }
     }
 

@@ -4,7 +4,6 @@ use std::{
     time::Duration,
 };
 
-use async_trait::async_trait;
 use futures::FutureExt;
 use serde_json::Value;
 use tokio::{sync::oneshot, task::AbortHandle};
@@ -17,7 +16,7 @@ use crate::{
     client::Session as ClientSession,
     modules::{
         client::{
-            event_handler::{EventHandler, HandlerId},
+            event_handler::{EventHandler, HandlerFuture, HandlerId},
             track_writer::TrackWriter,
         },
         moqt::{
@@ -172,25 +171,26 @@ impl TestHandler {
     }
 }
 
-#[async_trait]
 impl EventHandler for TestHandler {
-    async fn handle(&self, event: SessionEvent) -> Option<SessionEvent> {
-        let response = self
-            .response
-            .lock()
-            .unwrap()
-            .take()
-            .expect("the test sets the response before the handler is called");
-        match response {
-            HandlerResponse::Pass => Some(event),
-            HandlerResponse::Consume => None,
-            HandlerResponse::Serve => {
-                if let SessionEvent::Subscribe(handler) = event {
-                    let _ = self.origin.accept_subscribe(handler).await;
+    fn handle(&self, event: SessionEvent) -> HandlerFuture<'_> {
+        Box::pin(async move {
+            let response = self
+                .response
+                .lock()
+                .unwrap()
+                .take()
+                .expect("the test sets the response before the handler is called");
+            match response {
+                HandlerResponse::Pass => Some(event),
+                HandlerResponse::Consume => None,
+                HandlerResponse::Serve => {
+                    if let SessionEvent::Subscribe(handler) = event {
+                        let _ = self.origin.accept_subscribe(handler).await;
+                    }
+                    None
                 }
-                None
             }
-        }
+        })
     }
 }
 

@@ -112,7 +112,7 @@ session.close().await;
 - **再接続と GOAWAY**: `moqt::Session` に委譲し、`client` 層では追加しない。
 
 ### `broadcast` への振り分け
-`broadcast` は `moqt` に依存するため、`moqt::client` から直接参照できない。代わりに `client::EventHandler` trait（`async fn handle(&self, SessionEvent) -> Option<SessionEvent>`）を用意し、`Session::add_handler` で `OriginalPublisher` より前に登録・`remove_handler(HandlerId)` で解除する。`broadcast::Broadcast::new` が自身のハンドラを登録し、`Broadcast::close` か最後の clone の drop で解除する。
+`broadcast` は `moqt` に依存するため、`moqt::client` から直接参照できない。代わりに `client::EventHandler` trait（`fn handle(&self, SessionEvent) -> HandlerFuture<'_>`、中身は `Option<SessionEvent>` を返す future）を用意し、`Session::add_handler` で `OriginalPublisher` より前に登録・`remove_handler(HandlerId)` で解除する。`broadcast::Broadcast::new` が自身のハンドラを登録し、`Broadcast::close` か最後の clone の drop で解除する。
 
 ### `moqt` 内に置く理由
 
