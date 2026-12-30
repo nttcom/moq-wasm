@@ -1,9 +1,6 @@
-use std::{
-    sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::sync::Arc;
 
-use auth_token::Rejection;
+use auth_token::{Rejection, unix_now_ms};
 use http_server::{
     HttpServer, JsonResponse, bearer_token, empty_response, error_response, healthz_response,
     json_response, query_params, read_json,
@@ -52,7 +49,7 @@ async fn handle(request: Request<Incoming>, state: Arc<ServerState>) -> JsonResp
     telemetry_otlp::continue_trace_from(&span, &head.headers);
     let path = head.uri.path().to_string();
     let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
-    let response = async {
+    telemetry_otlp::record_response_status(span, async {
         match (&head.method, segments.as_slice()) {
             (&Method::GET, ["healthz"]) => healthz_response(),
             (&Method::GET, ["bot-types", bot_type]) => {
@@ -79,11 +76,8 @@ async fn handle(request: Request<Incoming>, state: Arc<ServerState>) -> JsonResp
             }
             _ => error_response(StatusCode::NOT_FOUND, "not_found"),
         }
-    }
-    .instrument(span.clone())
-    .await;
-    span.record("http.response.status_code", response.status().as_u16());
-    response
+    })
+    .await
 }
 
 async fn start(
@@ -117,7 +111,7 @@ async fn launch(
         let prefix = request.namespace_prefix.as_str();
         let result = state
             .bots
-            .start(&task_app_id, &task_bot_type, &request, now_ms())
+            .start(&task_app_id, &task_bot_type, &request, unix_now_ms())
             .await;
         let (status, error) = match result {
             Ok(bot) => {
@@ -197,7 +191,7 @@ async fn latest(
         Ok(authorized) => authorized,
         Err(rejection) => return rejection_response(&rejection),
     };
-    match state.bots.latest(bot_type, &prefix, now_ms()).await {
+    match state.bots.latest(bot_type, &prefix, unix_now_ms()).await {
         Ok(Some(bot)) => json_response(StatusCode::OK, &bot),
         Ok(None) => error_response(StatusCode::NOT_FOUND, "not_found"),
         Err(error) => internal(&error),
@@ -215,9 +209,9 @@ async fn room(state: &ServerState, headers: &HeaderMap, query: Option<&str>) -> 
         Err(rejection) => return rejection_response(&rejection),
     };
     let bots = if running {
-        state.bots.active(&app_id, &prefix, now_ms()).await
+        state.bots.active(&app_id, &prefix, unix_now_ms()).await
     } else {
-        state.bots.room(&prefix, now_ms()).await
+        state.bots.room(&prefix, unix_now_ms()).await
     };
     match bots {
         Ok(bots) => json_response(StatusCode::OK, &json!({ "bots": bots })),
@@ -246,7 +240,7 @@ async fn authorized_prefix(
 
 async fn show(state: &ServerState, headers: &HeaderMap, bot_type: &str, id: &str) -> JsonResponse {
     match authorized_record(state, headers, bot_type, id).await {
-        Ok(record) => match state.bots.view(&record, now_ms()).await {
+        Ok(record) => match state.bots.view(&record, unix_now_ms()).await {
             Ok(bot) => json_response(StatusCode::OK, &bot),
             Err(error) => internal(&error),
         },
@@ -259,7 +253,7 @@ async fn stop(state: &ServerState, headers: &HeaderMap, bot_type: &str, id: &str
         Ok(record) => record,
         Err(rejection) => return rejection_response(&rejection),
     };
-    match state.bots.stop(&record, now_ms()).await {
+    match state.bots.stop(&record, unix_now_ms()).await {
         Ok(()) => {
             tracing::info!(
                 bot_id = id,
@@ -317,7 +311,7 @@ async fn token(state: &ServerState, headers: &HeaderMap, bot_type: &str, id: &st
             id,
             bearer_token(headers),
             binding_key(headers),
-            now_ms(),
+            unix_now_ms(),
         )
         .await
     {
@@ -352,7 +346,7 @@ async fn heartbeat(
             bearer_token(headers),
             binding_key(headers),
             heartbeat,
-            now_ms(),
+            unix_now_ms(),
         )
         .await
     {
@@ -403,13 +397,6 @@ fn internal(error: &anyhow::Error) -> JsonResponse {
     error_response(StatusCode::INTERNAL_SERVER_ERROR, "internal_error")
 }
 
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("the system clock is after the Unix epoch")
-        .as_millis() as u64
-}
-
 #[cfg(test)]
 mod tests {
     use http_server::testing::StubServer;
@@ -445,7 +432,7 @@ mod tests {
         };
         let bot = test
             .bots
-            .start("app", "recorder", &launch, now_ms())
+            .start("app", "recorder", &launch, unix_now_ms())
             .await
             .unwrap();
         let (base, server) = serve(test.bots, vts).await;
@@ -487,7 +474,7 @@ mod tests {
             loop {
                 if let Some(bot) = state
                     .bots
-                    .latest("recorder", "app/room", now_ms())
+                    .latest("recorder", "app/room", unix_now_ms())
                     .await
                     .unwrap()
                 {
