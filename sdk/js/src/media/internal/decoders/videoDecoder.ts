@@ -136,7 +136,7 @@ function pumpJitterBuffer(): void {
 }
 
 function decodeBufferedEntry(entry: VideoJitterBufferEntry): void {
-  void submitForDecode(entry)
+  submitForDecode(entry).catch(logDecodeFailure)
   schedulePop(0)
 }
 
@@ -225,11 +225,11 @@ self.onmessage = (event: MessageEvent<VideoDecoderInput>) => {
 }
 
 function enqueueDirectDecode(entry: VideoJitterBufferEntry): void {
-  directDecodeQueue = directDecodeQueue
-    .then(() => submitForDecode(entry))
-    .catch((error) => {
-      workerLog('error', TARGET, 'decode failed', { error })
-    })
+  directDecodeQueue = directDecodeQueue.then(() => submitForDecode(entry)).catch(logDecodeFailure)
+}
+
+function logDecodeFailure(error: unknown): void {
+  workerLog('error', TARGET, 'decode failed', { error })
 }
 
 async function decode({ groupId, objectId, receivedAtMs, videoConfig, codec, chunk }: VideoJitterBufferEntry) {
