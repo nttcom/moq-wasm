@@ -239,9 +239,18 @@ pub(crate) struct ObjectSinks {
     sinks: HashMap<WireTrackAlias, ObjectSink>,
     pending_objects: usize,
     expiries: VecDeque<(Duration, WireTrackAlias)>,
+    ended: bool,
 }
 
 impl ObjectSinks {
+    /// Drops every reader's sender, so that the readers end once they have
+    /// read what is queued. Buffered objects stay for a receiver installed
+    /// later, which reads them and ends.
+    fn end(&mut self) {
+        self.sinks.retain(|_, sink| !sink.is_receiver_registered());
+        self.ended = true;
+    }
+
     fn notify(
         &mut self,
         track_alias: WireTrackAlias,
@@ -249,6 +258,9 @@ impl ObjectSinks {
         now: Duration,
     ) -> IncomingObjectNotification {
         self.remove_expired(now);
+        if self.ended {
+            return IncomingObjectNotification::Discarded;
+        }
         match self.sinks.entry(track_alias) {
             Entry::Vacant(_) if self.pending_objects >= MAX_PENDING_OBJECTS => {
                 IncomingObjectNotification::BufferFull
@@ -307,8 +319,12 @@ impl ObjectSinks {
                 receiver.deliver(incoming_object);
             }
         }
-        self.sinks
-            .insert(track_alias, ObjectSink::Receiver(receiver));
+        // Dropping the receiver after the end ends its reader: a SUBSCRIBE_OK
+        // can be handled just as the session ends.
+        if !self.ended {
+            self.sinks
+                .insert(track_alias, ObjectSink::Receiver(receiver));
+        }
         Ok(())
     }
 
@@ -695,6 +711,16 @@ impl Connection {
         Ok(sinks)
     }
 
+    /// For a connection that gets no more objects for any reader: the session
+    /// is over, or it moved on and no longer needs this one. Not for a lost
+    /// connection the session will replace, whose senders the new one takes.
+    pub(crate) async fn end_object_sinks(&self) {
+        // So `Subscription::done` has resolved by the time a reader ends. A
+        // session that follows GOAWAY ends its subscriptions on its own sender.
+        self.event_sender.subscription_ends().end_session();
+        self.object_sinks.lock().await.end();
+    }
+
     pub(crate) async fn receiver_progress(
         &self,
         wire_request_id: WireRequestId,
@@ -826,7 +852,7 @@ mod object_sinks_model_based_tests;
 mod tests {
     use std::time::Duration;
 
-    use tokio::sync::watch;
+    use tokio::sync::{mpsc::error::TryRecvError, watch};
 
     use super::{
         IncomingObjectNotification, LogicalRequestId, LogicalTrackAlias, MAX_PENDING_OBJECTS,
@@ -859,6 +885,26 @@ mod tests {
             IncomingObject::Datagram(IncomingDatagram::new(datagram_object(), Version::Draft18)),
             now,
         )
+    }
+
+    #[test]
+    fn a_receiver_installed_after_the_end_reads_what_was_buffered_and_ends() {
+        // Arrange
+        let mut sinks = ObjectSinks::default();
+        notify_datagram(&mut sinks, TRACK_ALIAS, START);
+        sinks.end();
+        let (sender, mut reader) = incoming_object_channel();
+
+        // Act
+        let installed = sinks.install(TRACK_ALIAS, sink_receiver_with(sender), START);
+        let notified = notify_datagram(&mut sinks, TRACK_ALIAS, START);
+
+        // Assert
+        assert!(installed.is_ok());
+        assert!(reader.try_recv().is_ok());
+        assert_eq!(reader.try_recv().unwrap_err(), TryRecvError::Disconnected);
+        assert!(matches!(notified, IncomingObjectNotification::Discarded));
+        assert_eq!(sinks.pending_objects, 0);
     }
 
     fn full_sinks() -> ObjectSinks {

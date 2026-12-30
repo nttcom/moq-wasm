@@ -112,7 +112,7 @@ impl MigrationTask {
         let current = Live {
             connection: session.connection(),
             events: Events::new(follow.connection_events),
-            _tasks: first_tasks,
+            tasks: first_tasks,
         };
         let router = Router {
             session: session.clone(),
@@ -132,13 +132,14 @@ impl Drop for MigrationTask {
     fn drop(&mut self) {
         self.join_handle.abort();
         self.session.end_moves();
+        self.session.event_sender.subscription_ends().end_session();
     }
 }
 
 struct Live {
     connection: Arc<Connection>,
     events: Events,
-    _tasks: ConnectionTasks,
+    tasks: ConnectionTasks,
 }
 
 struct Events {
@@ -263,7 +264,7 @@ impl Router {
                         let reconnects = self.reconnects(&current.connection, &close).await;
                         match &moving {
                             None if !reconnects => {
-                                self.finish(&current, previous.take()).await;
+                                self.finish(current, previous.take()).await;
                                 return;
                             }
                             None => {
@@ -369,7 +370,7 @@ impl Router {
                                     forward(&self.session, SessionEvent::ProtocolViolation());
                                 }
                                 self.retire(moved_from).await;
-                                self.finish(&current, None).await;
+                                self.finish(current, None).await;
                                 return;
                             }
                             if read_current {
@@ -384,7 +385,7 @@ impl Router {
                             tracing::warn!(error = format!("{error:#}"), "migration failed; staying on the current connection");
                             self.unsubscribe_held(&current.connection, ended.held_unsubscribes);
                             if !read_current {
-                                self.finish(&current, previous.take()).await;
+                                self.finish(current, previous.take()).await;
                                 return;
                             }
                         }
@@ -475,7 +476,7 @@ impl Router {
         report_ended_requests(&self.session, connection);
     }
 
-    async fn finish(&self, current: &Live, previous: Option<Previous>) {
+    async fn finish(&self, current: Live, previous: Option<Previous>) {
         if let Some(previous) = previous {
             self.retire(previous).await;
         }
@@ -483,6 +484,7 @@ impl Router {
         self.session.end_moves();
         self.closed_sender.send_replace(Some(close));
         forward(&self.session, SessionEvent::Disconnected());
+        current.tasks.drain();
     }
 }
 
@@ -937,7 +939,7 @@ async fn migrate(
         live: Live {
             connection,
             events,
-            _tasks: tasks,
+            tasks,
         },
         staying,
         released,
@@ -1297,6 +1299,7 @@ mod tests {
     use super::*;
     use crate::modules::moqt::control_plane::control_messages::messages::go_away::GoAway;
     use crate::modules::moqt::control_plane::handler::go_away_handler::GoAwayHandler;
+    use crate::modules::moqt::domains::connection::SinkState;
     use crate::modules::moqt::domains::session_events::SessionEventSender;
     use crate::modules::transport::transport_connection::{BoxedConnection, TransportClose};
 
@@ -5631,6 +5634,143 @@ mod tests {
                 matches!(second, SessionEvent::Disconnected()),
                 "{version:?}: {second:?}"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_reader_ends_once_a_session_that_follows_go_away_ends() {
+        for version in DRAFTS {
+            for local in [false, true] {
+                // Arrange
+                let (client, server) =
+                    connected_sessions_following_go_away("migration-reader-end", version).await;
+                let (subscription, sender, _served) = subscribe(&client, &server).await;
+                let mut reader = client.subscriber().track_reader(&subscription);
+                let mut group_1 = open_subgroup(&sender, 1).await;
+                send_payload(&mut group_1, b"g1-0").await;
+                next_payload(&mut reader).await;
+                let done = subscription.done();
+                let closing = if local { &client } else { &server };
+
+                // Act: without a GOAWAY the session does not reconnect
+                closing.close_with_error(TerminationErrorCode::NoError, "");
+                let next = within(reader.next_object()).await;
+                let done = done.now_or_never();
+
+                // Assert
+                assert!(next.unwrap().is_none(), "{version:?} local={local}");
+                assert!(matches!(done, Some(None)), "{version:?} local={local}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn done_resolves_once_a_session_that_follows_go_away_is_dropped() {
+        for version in DRAFTS {
+            // Arrange
+            let (client, server) =
+                connected_sessions_following_go_away("migration-dropped-done", version).await;
+            let (subscription, _sender, _served) = subscribe(&client, &server).await;
+            let done = subscription.done();
+
+            // Act
+            drop(client);
+            let done = done.now_or_never();
+
+            // Assert
+            assert!(matches!(done, Some(None)), "{version:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_reader_moved_to_a_new_server_ends_once_the_session_ends_there() {
+        for version in DRAFTS {
+            // Arrange
+            let Migration {
+                client,
+                server_a,
+                server_b,
+            } = Migration::connect("migration-moved-reader-end", Hop::within(version)).await;
+            let (subscription, _sender_a, _served_a) = subscribe(&client, &server_a).await;
+            let mut reader = client.subscriber().track_reader(&subscription);
+            let server_b = server_b.named_by(&server_a).await;
+            let (sender_b, _, _) = serve_subscribe(&server_b).await;
+            within(server_a.closed()).await;
+            let mut group_1 = open_subgroup(&sender_b, 1).await;
+            send_payload(&mut group_1, b"b1-0").await;
+            let moved = next_payload(&mut reader).await;
+
+            // Act
+            server_b.close_with_error(TerminationErrorCode::NoError, "");
+            let next = within(reader.next_object()).await;
+
+            // Assert
+            assert_eq!(moved, payload(1, b"b1-0"), "{version:?}");
+            assert!(next.unwrap().is_none(), "{version:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_reader_ends_when_a_failed_move_leaves_its_sender_on_a_connection_still_held() {
+        for version in DRAFTS {
+            // Arrange: the connection is lost, and on the new one the server
+            // accepts the reader's track, leaves the other one unanswered, and
+            // asks for a track of its own, which the application never answers
+            let (port, mut sessions, _accept) =
+                spawn_reconnectable_server_for("session-migration-failed-move-reader", version);
+            let client =
+                connect_with_version(port, numbered_tokens(Arc::new(AtomicU64::new(0))), version)
+                    .await;
+            let (_, server_a) = next_session(&mut sessions).await;
+            let (subscription, _served) = subscribe_track(&client, &server_a, "read").await;
+            let _other = subscribe_track(&client, &server_a, "unanswered").await;
+            let mut reader = client.subscriber().track_reader(&subscription);
+            server_a.close_with_error(TerminationErrorCode::ExpiredAuthToken, "expired");
+            let (_, server_b) = next_session(&mut sessions).await;
+            let mut resubscribes = Vec::new();
+            while resubscribes.len() < 2 {
+                if let SessionEvent::Subscribe(handler) = next_event(&server_b).await {
+                    resubscribes.push(handler);
+                }
+            }
+            let read = resubscribes
+                .iter()
+                .position(|handler| handler.track_name == "read")
+                .unwrap();
+            let alias = resubscribes
+                .swap_remove(read)
+                .ok(Duration::ZERO, ContentExists::False)
+                .await
+                .unwrap();
+            let mut subscriber = server_b.subscriber();
+            let _asked = tokio::spawn(async move {
+                subscriber
+                    .subscribe(
+                        TrackNamespace::from(["ns"]),
+                        "served".into(),
+                        SubscribeOption::default(),
+                    )
+                    .await
+            });
+            let _unanswered = loop {
+                if let SessionEvent::Subscribe(handler) = next_event(&client).await {
+                    break handler;
+                }
+            };
+            let attempt = client.context().migrating_connection().unwrap();
+            within(async {
+                while attempt.object_sinks.lock().await.sink_state(alias) == SinkState::Absent {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await;
+            drop(attempt);
+
+            // Act: the reconnect limit gives the attempt up
+            let next = within(reader.next_object()).await;
+
+            // Assert
+            assert!(next.unwrap().is_none(), "{version:?}");
         }
     }
 

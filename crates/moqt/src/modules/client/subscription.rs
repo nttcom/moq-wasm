@@ -144,9 +144,11 @@ impl Subscription {
         }
     }
 
-    /// The next object; `None` once the track has no more streams. Objects
-    /// of one subgroup come in order; status objects are skipped. Fails once
-    /// `next_group` read the subscription.
+    /// The next object; `None` once the track has no more streams or the
+    /// session ended (`done` tells the two apart: it is `None` for a session
+    /// that ended or a subscription that was closed). Objects of one subgroup
+    /// come in order; status objects are skipped. Fails once `next_group` read
+    /// the subscription.
     pub async fn next(&self) -> anyhow::Result<Option<ReceivedObject>> {
         loop {
             match self.next_event().await? {
@@ -186,9 +188,9 @@ impl Subscription {
         }))
     }
 
-    /// The next subgroup stream; `None` once the track has no more streams.
-    /// Fails for a track delivered in datagrams, and once `next` read the
-    /// subscription.
+    /// The next subgroup stream; `None` once the track has no more streams or
+    /// the session ended (`done` tells the two apart, as for `next`). Fails for
+    /// a track delivered in datagrams, and once `next` read the subscription.
     pub async fn next_group(&self) -> anyhow::Result<Option<Group>> {
         let reading = self
             .reading

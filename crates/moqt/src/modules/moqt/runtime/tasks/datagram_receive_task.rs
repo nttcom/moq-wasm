@@ -8,22 +8,26 @@ use crate::{
     modules::moqt::{
         control_plane::constants::TerminationErrorCode,
         domains::connection::Connection,
-        runtime::dispatch::{incoming_object::IncomingObject, subscription_notifier},
+        runtime::{
+            dispatch::{incoming_object::IncomingObject, subscription_notifier},
+            tasks::end_object_sinks::EndObjectSinks,
+        },
     },
 };
 
 pub(crate) struct DatagramReceiveTask;
 
 impl DatagramReceiveTask {
-    pub(crate) fn run(connection: Arc<Connection>, session_span: Span) -> JoinHandle {
+    pub(crate) fn run(end_object_sinks: Arc<EndObjectSinks>, session_span: Span) -> JoinHandle {
         executor::spawn(
             "Datagram Receiver",
             async move {
+                let connection = &end_object_sinks.connection;
                 tracing::debug!("Datagram Receiver started");
                 loop {
                     match connection.transport.receive_datagram().await {
                         Ok(mut data) => {
-                            if Self::on_datagram_received(&connection, &mut data)
+                            if Self::on_datagram_received(connection, &mut data)
                                 .await
                                 .is_break()
                             {

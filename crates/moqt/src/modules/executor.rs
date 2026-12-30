@@ -39,17 +39,26 @@ pub(crate) fn millis(duration: Duration) -> u64 {
 
 /// Owns a spawned task and aborts it when dropped; a bare `JoinHandle`
 /// detaches its task instead.
-pub struct AbortOnDrop(JoinHandle);
+pub struct AbortOnDrop(Option<JoinHandle>);
 
 impl JoinHandle {
     pub fn abort_on_drop(self) -> AbortOnDrop {
-        AbortOnDrop(self)
+        AbortOnDrop(Some(self))
+    }
+}
+
+impl AbortOnDrop {
+    /// Leaves the task to run to its end.
+    pub(crate) fn detach(mut self) {
+        self.0 = None;
     }
 }
 
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {
-        self.0.abort();
+        if let Some(task) = &self.0 {
+            task.abort();
+        }
     }
 }
 

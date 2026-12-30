@@ -13,6 +13,10 @@
 //   PUBLISH_DONE expiry, abandoned SUBSCRIBE_OK).
 // - `cancelUnclaimed`: `ObjectSinks::cancel_unclaimed` (PUBLISH_ERROR,
 //   abandoned SUBSCRIBE_OK whose alias was never installed).
+// - `endSinks`: `ObjectSinks::end` through `Connection::end_object_sinks`, when
+//   the connection's `EndObjectSinks` guard drops: both receive tasks stopped
+//   (the connection closed, or its `ConnectionTasks` dropped) and, for a
+//   session that follows GOAWAY, its `ConnectionTasks` dropped.
 // - `dropReader`: the application drops the `DataReceiver`; the sink keeps
 //   its sender and answers `ReceiverClosed`.
 // - `tick`: `executor::now()` advances by one unit.
@@ -29,6 +33,10 @@
 //   `notify` and `cancel` do. Off, a buffer whose period ended while the
 //   connection received nothing is drained into a new receiver
 //   (`noStaleDrain`).
+// - REMEMBER_END (guard the code relies on): after `endSinks`, `notify` discards
+//   and `install` drops the new receiver once it handed it the buffered objects.
+//   Off, a SUBSCRIBE_OK handled just as the session ends leaves a sender open
+//   (`noSenderAfterEnd`).
 // - CHECK_TOTAL (guard the code relies on): `notify` refuses a new object
 //   once the connection buffers TOTAL (`bufferBounded`).
 //
@@ -36,6 +44,7 @@
 //   quint typecheck object_sinks.qnt
 //   quint verify --backend tlc --main object_sinks_current --invariant safety object_sinks.qnt    # passes
 //   quint verify --backend tlc --main object_sinks_without_expire_on_install --invariant safety object_sinks.qnt  # violates noStaleDrain
+//   quint verify --backend tlc --main object_sinks_forgets_end --invariant safety object_sinks.qnt  # violates noSenderAfterEnd
 //   quint verify --backend tlc --main object_sinks_no_total_check --invariant safety object_sinks.qnt  # violates bufferBounded
 // Model-based test: mbt.sh replays traces of the instance marked `// mbt:`
 // on the code (connection/object_sinks_model_based_tests.rs).
@@ -47,6 +56,7 @@ module object_sinks {
   const TOTAL: int
   const EXPIRE_ON_INSTALL: bool
   const CHECK_TOTAL: bool
+  const REMEMBER_END: bool
 
   // `ObjectSink`, plus `Absent` for a track alias without an entry.
   type Sink =
@@ -69,6 +79,8 @@ module object_sinks {
   // Set when `install` found another receiver (DUPLICATE_TRACK_ALIAS closes
   // the session).
   var duplicate: bool
+  // Set by `endSinks`.
+  var ended: bool
 
   action init = all {
     sinks' = ALIASES.mapBy(_ => Absent),
@@ -76,6 +88,7 @@ module object_sinks {
     now' = 0,
     staleDrain' = false,
     duplicate' = false,
+    ended' = false,
   }
 
   def expired(sink: Sink): bool = match sink {
@@ -105,6 +118,7 @@ module object_sinks {
     now < MAX_TIME,
     now' = now + 1,
     sinks' = sinks, pending' = pending, staleDrain' = staleDrain, duplicate' = duplicate,
+    ended' = ended,
   }
 
   // `notify`
@@ -114,8 +128,9 @@ module object_sinks {
     val sink = live.get(a)
     val full = CHECK_TOTAL and p >= TOTAL
     all {
-      staleDrain' = staleDrain, duplicate' = duplicate, now' = now,
-      match sink {
+      staleDrain' = staleDrain, duplicate' = duplicate, now' = now, ended' = ended,
+      if (REMEMBER_END and ended) all { sinks' = live, pending' = p }
+      else match sink {
         | Absent =>
           if (full) all { sinks' = live, pending' = p }
           else all {
@@ -148,11 +163,12 @@ module object_sinks {
     val sink = live.get(a)
     all {
       now' = now,
+      ended' = ended,
       if (isReceiver(sink)) all {
         duplicate' = true, sinks' = live, pending' = p, staleDrain' = staleDrain,
       } else all {
         duplicate' = duplicate,
-        sinks' = live.set(a, Receiver({ readerOpen: true })),
+        sinks' = live.set(a, if (REMEMBER_END and ended) Absent else Receiver({ readerOpen: true })),
         pending' = p - bufferedIn(sink),
         staleDrain' = (staleDrain or match sink {
           | Buffer(b) => b.objects.length() > 0 and b.createdAt + PERIOD <= now
@@ -169,7 +185,7 @@ module object_sinks {
     all {
       sinks' = live.set(a, Cancelled(now)),
       pending' = p - bufferedIn(live.get(a)),
-      now' = now, staleDrain' = staleDrain, duplicate' = duplicate,
+      now' = now, staleDrain' = staleDrain, duplicate' = duplicate, ended' = ended,
     }
   }
 
@@ -181,10 +197,20 @@ module object_sinks {
     sinks.get(a) == Receiver({ readerOpen: true }),
     sinks' = sinks.set(a, Receiver({ readerOpen: false })),
     pending' = pending, now' = now, staleDrain' = staleDrain, duplicate' = duplicate,
+    ended' = ended,
+  }
+
+  // `end`
+  action endSinks = all {
+    sinks' = ALIASES.mapBy(a => if (isReceiver(sinks.get(a))) Absent else sinks.get(a)),
+    pending' = pending,
+    ended' = true,
+    now' = now, staleDrain' = staleDrain, duplicate' = duplicate,
   }
 
   action step = any {
     tick,
+    endSinks,
     nondet a = oneOf(ALIASES)
     any {
       arrive(a),
@@ -219,11 +245,15 @@ module object_sinks {
       | _ => true
     })
 
+  // After the end no sink holds an open sender, so every reader ends.
+  val noSenderAfterEnd: bool = ended implies ALIASES.forall(a => not(isReceiver(sinks.get(a))))
+
   val safety: bool = and {
     pendingCounted,
     bufferBounded,
     noStaleDrain,
     cancelledIsFresh,
+    noSenderAfterEnd,
   }
 }
 
@@ -238,9 +268,23 @@ module object_sinks_current {
     TOTAL = 3,
     EXPIRE_ON_INSTALL = true,
     CHECK_TOTAL = true,
+    REMEMBER_END = true,
   ).*
 }
 
+// expect: violation
+module object_sinks_forgets_end {
+  import object_sinks(
+    ALIASES = Set("a1", "a2"),
+    PERIOD = 2,
+    MAX_TIME = 3,
+    PER_ALIAS = 2,
+    TOTAL = 3,
+    EXPIRE_ON_INSTALL = true,
+    CHECK_TOTAL = true,
+    REMEMBER_END = false,
+  ).*
+}
 
 // expect: violation
 module object_sinks_no_total_check {
@@ -252,6 +296,7 @@ module object_sinks_no_total_check {
     TOTAL = 3,
     EXPIRE_ON_INSTALL = true,
     CHECK_TOTAL = false,
+    REMEMBER_END = true,
   ).*
 }
 
@@ -265,5 +310,6 @@ module object_sinks_without_expire_on_install {
     TOTAL = 3,
     EXPIRE_ON_INSTALL = false,
     CHECK_TOTAL = true,
+    REMEMBER_END = true,
   ).*
 }

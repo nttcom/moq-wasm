@@ -263,6 +263,21 @@ tokio::select! {
 
 The session follows `GOAWAY` and reconnects for up to 60 s automatically, restoring its namespaces and subscriptions. `session.closed()` resolves on unrecoverable connection loss, token expiry, or `session.close()`.
 
+`Subscription::next` also returns `None` when the session ends, so `work` can return before `session.closed()` does and win that `select!`. Do not take `None` alone for success; `done()` is `None` when the publisher did not end the track:
+
+```rust,no_run
+# async fn work(session: &moq_wasm::Session, track: moq_wasm::Subscription) -> anyhow::Result<()> {
+while let Some(object) = track.next().await? {
+    println!("{} bytes", object.payload.len());
+}
+if track.done().await.is_none() {
+    // The session ended: this code did not close the subscription.
+    anyhow::bail!("session ended: {:?}", session.closed().await);
+}
+# Ok(())
+# }
+```
+
 ## Logging & client telemetry
 
 The SDK logs through [`tracing`](https://docs.rs/tracing); install your own subscriber (e.g. `tracing-subscriber`). To send the logs and spans to an observability server's `/api/client-telemetry`, as the JavaScript and Python SDKs' `telemetry` option does, add `moq_wasm::telemetry::layer` to it before connecting. Records under a session (its own tasks, and futures passed to `session.scoped`) carry the session's latest token, so the server files them under its app; records outside any session are sent without a token:

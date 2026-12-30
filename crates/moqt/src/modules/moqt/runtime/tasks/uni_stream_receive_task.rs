@@ -9,8 +9,9 @@ use crate::modules::{
         control_plane::constants::TerminationErrorCode,
         data_plane::stream::stream_receiver::StreamReceiveError,
         domains::connection::{Connection, WireRequestId},
-        runtime::dispatch::{
-            fetch_notifier, incoming_object::IncomingObject, subscription_notifier,
+        runtime::{
+            dispatch::{fetch_notifier, incoming_object::IncomingObject, subscription_notifier},
+            tasks::end_object_sinks::EndObjectSinks,
         },
         version::IncomingStream,
     },
@@ -22,15 +23,16 @@ pub(crate) struct UniStreamReceiveTask;
 impl UniStreamReceiveTask {
     /// Reads `early_streams`, accepted during setup, and every stream after.
     pub(crate) fn run(
-        connection: Arc<Connection>,
+        end_object_sinks: Arc<EndObjectSinks>,
         early_streams: Vec<BoxedReceiveStream>,
         session_span: Span,
     ) -> JoinHandle {
         executor::spawn(
             "Uni Stream Receiver",
             async move {
+                let connection = &end_object_sinks.connection;
                 tracing::debug!("Uni Stream Receiver started");
-                let accepted_streams = stream::unfold(&connection, |connection| async move {
+                let accepted_streams = stream::unfold(connection, |connection| async move {
                     match connection.transport.accept_uni().await {
                         Ok(stream) => {
                             tracing::debug!("accepted incoming uni stream");
@@ -50,7 +52,7 @@ impl UniStreamReceiveTask {
                 stream::iter(early_streams)
                     .chain(accepted_streams)
                     .for_each_concurrent(None, |stream| async {
-                        Self::on_stream_received(&connection, stream).await;
+                        Self::on_stream_received(connection, stream).await;
                     })
                     .await;
             }
