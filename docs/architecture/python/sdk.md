@@ -23,7 +23,7 @@ Before the SDK, bots under `examples/python/` duplicated reconnection, token ref
 - **Extras**: Base package depends only on `_native`. `moq-wasm[codecs]` adds `av` (PyAV: Opus; H.264/VP8 encode; H.264/H.265/VP8/VP9/AV1 decode) + `numpy`. `moq-wasm[pipecat]` adds `pipecat-ai` + `[codecs]`.
 
 **GitHub Release** (abi3 wheels for Python 3.11+ on Linux x86_64, Linux aarch64, macOS arm64, Windows x64; not marked Latest):
-1. PRs add user-facing entries under `## リリースノート（Python）` (never editing `sdk/python/CHANGELOG.md` directly). The release PR collects them and bumps `[project] version` in `pyproject.toml` (`.agents/skills/release-python-sdk/SKILL.md`).
+1. PRs add user-facing entries under `## リリースノート（Python）` (never editing `sdk/python/CHANGELOG.md` directly). The release PR collects them and bumps `[project] version` in `pyproject.toml` (`.agents/skills/release-sdk/SKILL.md`).
 2. Push tag `python-sdk-v<version>` on the merge commit.
 3. `.github/workflows/python-release.yml` validates tag vs. version/changelog and builds wheels natively per platform (`manylinux_2_28` image on Linux so GCC builds `aws-lc-sys` without zig; supports Debian 10 / Ubuntu 20.04+).
 4. Runs binding tests against each wheel on Python 3.11 against a workspace relay + VTS, except on Windows where the tests' workspace binaries and Linux-container Redis are unavailable.

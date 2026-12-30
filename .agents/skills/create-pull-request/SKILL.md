@@ -1,6 +1,6 @@
 ---
 name: create-pull-request
-description: Open, create, or update a pull request for the current branch. Runs ponytail over-engineering review, reviews added comments and the Japanese PR body for redundancy and i-have-adhd rules, runs lint, fills the PR template, and adds a mermaid diagram when helpful.
+description: Open, create, or update a pull request for the current branch. Runs the ponytail quality review, reviews added comments and the Japanese PR body for redundancy and i-have-adhd rules, runs lint, fills the PR template, and adds a mermaid diagram when helpful.
 ---
 
 # Create Pull Request
@@ -8,9 +8,9 @@ description: Open, create, or update a pull request for the current branch. Runs
 ## Steps
 
 1. Inspect the branch: `git status`, `git diff origin/master...HEAD`, `git log origin/master..HEAD --oneline`. Split lower-layer or refactor changes into stacked PRs first (*Lower Layers* in `.agents/rules/coding-style.md`). After a parent PR is squash-merged, restack its children with `.github/scripts/restack.sh <old-parent-tip-or-branch> <child-branch>...` (it prints the force-push and `gh pr edit --base` commands).
-2. Run *Ponytail Review* and apply cuts until it replies `Lean already. Ship.`
+2. Run *Ponytail Review* until its verdict is `Ship.`
 3. Run *Comment Review* via subagent and apply its edits.
-4. Find TODOs in `docs/todos/` this branch resolves, even partly or without `todo-start` (grep `docs/todos/` for touched paths, types, and keywords). Delete resolved ones and trim partly resolved ones in this PR—never in a follow-up PR—and update stale docs.
+4. Find TODOs in `docs/todos/` this branch resolves, even partly or without `todo-start`. Delete resolved ones and trim partly resolved ones in this PR—never in a follow-up PR—and update stale docs.
 5. Run *Lint* for all touched areas and fix every failure.
 6. Commit remaining work (English, Conventional Commits per `AGENTS.md`).
 7. Push: `git push -u origin <branch>`.
@@ -20,26 +20,21 @@ description: Open, create, or update a pull request for the current branch. Runs
 
 ## Plugins
 
-Two steps rely on third-party plugin skills declared in `.claude/settings.json` (which sets `PONYTAIL_DEFAULT_MODE=off` so only skills load):
+Two steps use plugin skills that `.claude/settings.json` declares: `ponytail-review` ([ponytail](https://github.com/DietrichGebert/ponytail)) and [i-have-adhd](https://github.com/ayghri/i-have-adhd). When the Skill tool cannot load one (Codex, T3 Code, or `disable-model-invocation: true`), read the newest installed version from disk (`<plugin>` is `ponytail` or `i-have-adhd`):
 
-| Plugin | Skill |
-| --- | --- |
-| [ponytail](https://github.com/DietrichGebert/ponytail) | `ponytail-review` |
-| [i-have-adhd](https://github.com/ayghri/i-have-adhd) | `i-have-adhd` |
+```sh
+find "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins/cache/<plugin>" -maxdepth 5 -path '*/skills/<skill>/SKILL.md' | sort -V | tail -1
+```
 
-When Claude Code's Skill tool cannot load a skill (e.g. Codex, T3 Code, or `disable-model-invocation: true`), read the first existing file among:
-1. `~/.agents/skills/<skill>/SKILL.md`
-2. `<installPath>/skills/<skill>/SKILL.md` using the latest `installPath` of `<plugin>@<plugin>` in `~/.claude/plugins/installed_plugins.json`
-
-If not found on disk, stop and ask the user to install the plugin—do not improvise.
+Use `~/.agents/skills/<skill>/SKILL.md` only when that prints nothing: a copy there does not follow plugin updates. If neither exists, stop and ask the user to install the plugin; do not improvise.
 
 ## Ponytail Review
 
 Run `ponytail-review` on `git diff origin/master...HEAD` on every PR request (including desktop "Create PR" and even if QA was waived).
 
-- Invoke via Skill tool in Claude Code, or load from disk (*Plugins*) and follow it directly.
-- Apply every cut except items the user explicitly requested by name (an API, option, or test).
-- If a finding reveals a bug (e.g. diverged duplicate logic), fix it in a separate `fix` commit instead of folding it into the cut.
+- Fix its real `Must fix` and `Should fix` findings, then run it again.
+- Keep items the user explicitly requested by name (an API, option, or test).
+- Fix a bug it finds in a separate `fix` commit.
 
 ## Comment Review
 
@@ -72,11 +67,11 @@ Run checks for every touched area regardless of how files were edited (the PostT
 | Section | Rule |
 | --- | --- |
 | `## 概要` | ≤3 lines: why, what, and anything reviewers must know first. Never pad to 3. |
-| `## 関連タスク` | `#<IssueNumber>`. Public OSS repo: never paste internal tracker URLs. |
+| `## 関連タスク` | `#<IssueNumber>`. |
 | `## やらないこと` | Work deliberately excluded. |
 | `## 影響範囲` | Affected crates and whether breaking (`moqt` affects the whole workspace). For a `fix` affecting an SDK user, also state the first affected release (`git tag --contains <bug-commit> --list '<prefix>*' --sort=v:refname \| head -1`, prefix `js-sdk-v` / `python-sdk-v` / `rust-sdk-v`, or `未リリース`) and the MoQT draft version (`draft-14` / `draft-18`) if version-specific. |
 | `## テスト` | Commands actually run and results; note any skipped checks. |
-| `## リリースノート` / `## リリースノート（Python）` / `## リリースノート（Rust）` | Include only when visible to that SDK's users (API, behavior, or user-facing bug); add one per affected SDK tailored to its API. English bullets in the style of `sdk/js/CHANGELOG.md`, `sdk/python/CHANGELOG.md`, or `sdk/rust/CHANGELOG.md` (ready to copy verbatim); prefix breaking changes with `Breaking:` plus migration. Collected by `release-*` skills. Never edit those `CHANGELOG.md` files outside a release PR. |
+| `## リリースノート` / `## リリースノート（Python）` / `## リリースノート（Rust）` | Include only when visible to that SDK's users (API, behavior, or user-facing bug); add one per affected SDK tailored to its API. English bullets in the style of `sdk/js/CHANGELOG.md`, `sdk/python/CHANGELOG.md`, or `sdk/rust/CHANGELOG.md` (ready to copy verbatim); prefix breaking changes with `Breaking:` plus migration. The `release-sdk` skill collects them. Never edit those `CHANGELOG.md` files outside a release PR. |
 
 ### Do Not Write
 
@@ -84,9 +79,6 @@ Cut any sentence whose truth follows automatically from the change:
 - Expected benefits or significance (`「〜できるようになります」「〜が改善されます」「〜の負担が減ります」`)
 - Generic best-practice claims (`「規約が統一されていると保守しやすくなります」`)
 - Unmeasured effects (give a number + condition, or omit)
-
-Example cut from an `AGENTS.md` PR:
-> エージェントと人間が、同じ規約を読み込んだ状態で作業を始められます。
 
 ## Review Before Posting
 
@@ -98,11 +90,3 @@ Never post the first draft. Pass the drafted title and body to a subagent for bo
 ## Mermaid Diagrams
 
 Place under `## やったこと` only when prose is hard to follow (message flows, state transitions, new module dependencies). Skip for doc edits, dependency bumps, single-function fixes, or file-list restatements.
-
-```mermaid
-sequenceDiagram
-    Client->>Relay: SUBSCRIBE
-    Relay->>Publisher: SUBSCRIBE
-    Publisher-->>Relay: SUBSCRIBE_OK
-    Relay-->>Client: SUBSCRIBE_OK
-```

@@ -173,7 +173,7 @@ Re-exports the key and error types apps need without depending on `broadcast` or
 
 ### Release
 No build artifacts; users depend directly on the git tag:
-1. PRs add user-visible entries under `## リリースノート（Rust）` (never editing `sdk/rust/CHANGELOG.md` directly). A release PR collects them and bumps `sdk/rust/Cargo.toml` (`.agents/skills/release-rust-sdk/SKILL.md`).
+1. PRs add user-visible entries under `## リリースノート（Rust）` (never editing `sdk/rust/CHANGELOG.md` directly). A release PR collects them and bumps `sdk/rust/Cargo.toml` (`.agents/skills/release-sdk/SKILL.md`).
 2. Push tag `rust-sdk-v<version>` on the merge commit.
 3. `.github/workflows/rust-sdk-release.yml` validates tag vs. version/changelog, runs `cargo update && cargo test -p moq-wasm` (uncommitted, simulating external git dependency resolution) on Linux x86_64, Linux aarch64, and macOS arm64.
 4. Creates GitHub Release with the changelog section (not marked Latest).
