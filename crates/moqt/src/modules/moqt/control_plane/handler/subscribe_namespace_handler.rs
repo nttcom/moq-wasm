@@ -11,11 +11,11 @@ use crate::{
                 control_messages::messages::{
                     namespace_ok::NamespaceOk, subscribe_namespace::SubscribeNamespace,
                 },
-                error_codes::{RequestErrorCode, RequestKind},
+                error_codes::RequestErrorCode,
                 handler::response_guard::ResponseGuard,
                 namespace_interest::NamespaceInterest,
             },
-            domains::connection::{Connection, WireRequestId},
+            domains::connection::Connection,
         },
         transport::transport_send_stream::TransportSendError,
     },
@@ -63,12 +63,7 @@ impl SubscribeNamespaceHandler {
     ) -> Self {
         let guard = ResponseGuard::new(
             connection,
-            RequestSummary::new(
-                RequestKind::SubscribeNamespace,
-                WireRequestId::new(subscribe_namespace.request_id),
-                Some(&subscribe_namespace.track_namespace_prefix),
-                None,
-            ),
+            RequestSummary::of_subscribe_namespace(&subscribe_namespace),
         );
         Self {
             guard,

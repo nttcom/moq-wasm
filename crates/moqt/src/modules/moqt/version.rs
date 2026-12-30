@@ -588,7 +588,7 @@ macro_rules! log_request {
 }
 
 impl RequestSummary {
-    pub(crate) fn new(
+    fn new(
         kind: RequestKind,
         request_id: WireRequestId,
         track_namespace: Option<&TrackNamespace>,
@@ -604,40 +604,59 @@ impl RequestSummary {
 
     fn of(request: &OutgoingRequest) -> Self {
         match request {
-            OutgoingRequest::Subscribe(subscribe) => Self::new(
-                RequestKind::Subscribe,
-                WireRequestId::new(subscribe.request_id),
-                Some(&subscribe.track_namespace),
-                Some(&subscribe.track_name),
-            ),
-            OutgoingRequest::TrackStatus(track_status) => Self::new(
-                RequestKind::TrackStatus,
-                WireRequestId::new(track_status.request_id),
-                Some(&track_status.track_namespace),
-                Some(&track_status.track_name),
-            ),
+            OutgoingRequest::Subscribe(subscribe) => {
+                Self::of_subscribe(RequestKind::Subscribe, subscribe)
+            }
+            OutgoingRequest::TrackStatus(track_status) => {
+                Self::of_subscribe(RequestKind::TrackStatus, track_status)
+            }
             OutgoingRequest::Fetch(fetch) => Self::of_fetch(fetch),
-            OutgoingRequest::Publish(publish) => Self::new(
-                RequestKind::Publish,
-                WireRequestId::new(publish.request_id),
-                Some(&publish.track_namespace_tuple),
-                Some(&publish.track_name),
-            ),
+            OutgoingRequest::Publish(publish) => Self::of_publish(publish),
             OutgoingRequest::PublishNamespace(publish_namespace)
-            | OutgoingRequest::SubscribedNamespace(publish_namespace) => Self::new(
-                RequestKind::PublishNamespace,
-                WireRequestId::new(publish_namespace.request_id),
-                Some(&publish_namespace.track_namespace),
-                None,
-            ),
+            | OutgoingRequest::SubscribedNamespace(publish_namespace) => {
+                Self::of_publish_namespace(publish_namespace)
+            }
             OutgoingRequest::SubscribeNamespace(subscribe_namespace)
-            | OutgoingRequest::SubscribeTracks(subscribe_namespace) => Self::new(
-                RequestKind::SubscribeNamespace,
-                WireRequestId::new(subscribe_namespace.request_id),
-                Some(&subscribe_namespace.track_namespace_prefix),
-                None,
-            ),
+            | OutgoingRequest::SubscribeTracks(subscribe_namespace) => {
+                Self::of_subscribe_namespace(subscribe_namespace)
+            }
         }
+    }
+
+    pub(crate) fn of_subscribe(kind: RequestKind, subscribe: &Subscribe) -> Self {
+        Self::new(
+            kind,
+            WireRequestId::new(subscribe.request_id),
+            Some(&subscribe.track_namespace),
+            Some(&subscribe.track_name),
+        )
+    }
+
+    pub(crate) fn of_publish(publish: &Publish) -> Self {
+        Self::new(
+            RequestKind::Publish,
+            WireRequestId::new(publish.request_id),
+            Some(&publish.track_namespace_tuple),
+            Some(&publish.track_name),
+        )
+    }
+
+    pub(crate) fn of_publish_namespace(publish_namespace: &PublishNamespace) -> Self {
+        Self::new(
+            RequestKind::PublishNamespace,
+            WireRequestId::new(publish_namespace.request_id),
+            Some(&publish_namespace.track_namespace),
+            None,
+        )
+    }
+
+    pub(crate) fn of_subscribe_namespace(subscribe_namespace: &SubscribeNamespace) -> Self {
+        Self::new(
+            RequestKind::SubscribeNamespace,
+            WireRequestId::new(subscribe_namespace.request_id),
+            Some(&subscribe_namespace.track_namespace_prefix),
+            None,
+        )
     }
 
     pub(crate) fn of_fetch(fetch: &Fetch) -> Self {

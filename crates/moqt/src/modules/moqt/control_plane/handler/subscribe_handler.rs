@@ -21,7 +21,7 @@ use crate::{
                 handler::response_guard::ResponseGuard,
             },
             domains::{
-                connection::{Connection, LogicalRequestId, ServedRequest, WireRequestId},
+                connection::{Connection, LogicalRequestId, ServedRequest},
                 session_context::SessionContext,
             },
         },
@@ -98,12 +98,7 @@ impl SubscribeHandler {
     ) -> Self {
         let guard = ResponseGuard::new(
             connection,
-            RequestSummary::new(
-                RequestKind::Subscribe,
-                WireRequestId::new(subscribe_message.request_id),
-                Some(&subscribe_message.track_namespace),
-                Some(&subscribe_message.track_name),
-            ),
+            RequestSummary::of_subscribe(RequestKind::Subscribe, &subscribe_message),
         );
         let request_id = guard.connection().register_request(guard.request_id());
         let served = session_context.follows_go_away().then(|| {
