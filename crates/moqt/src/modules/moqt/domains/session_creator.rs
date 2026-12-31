@@ -11,7 +11,7 @@ use crate::modules::moqt::domains::session::{Follow, Session};
 use crate::modules::moqt::domains::session_context::SessionContext;
 use crate::modules::moqt::domains::session_events::{self, SessionEventSender};
 use crate::modules::moqt::protocol::TransportProtocol;
-use crate::modules::moqt::version::{self, ControlReceiver, Version};
+use crate::modules::moqt::version::{self, ClientSetupInput, ControlReceiver, Version};
 use crate::modules::transport::accept_error::AcceptError;
 use crate::modules::transport::connect_target::{ClientTransport, ConnectTarget};
 use crate::modules::transport::connect_timing::{ConnectPhase, ConnectTiming};
@@ -443,13 +443,12 @@ impl<T: TransportProtocol> SessionCreator<T> {
             ),
             None => None,
         };
-        let connecting = version::connect(
-            &transport_conn,
-            &self.versions,
-            token.as_deref(),
-            &self.implementation,
+        let input = ClientSetupInput {
+            authorization_token: token.as_deref(),
+            implementation: &self.implementation,
             target,
-        );
+        };
+        let connecting = version::connect(&transport_conn, &self.versions, &input);
         let (control, control_receiver) = match executor::timeout(SERVER_SETUP_TIMEOUT, connecting)
             .await
         {

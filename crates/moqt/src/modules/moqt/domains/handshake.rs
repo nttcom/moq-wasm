@@ -127,7 +127,10 @@ mod tests {
         ClientConfig, DEFAULT_MAX_CONCURRENT_BIDI_STREAMS, TerminationErrorCode,
         modules::{
             in_memory_sessions::in_memory_transports,
-            moqt::{control_plane::constants::MOQ_TRANSPORT_VERSION, version},
+            moqt::{
+                control_plane::constants::MOQ_TRANSPORT_VERSION,
+                version::{self, ClientSetupInput},
+            },
             test_support::{
                 DRAFTS, client_with_config, insecure_client_config, native_client,
                 spawn_native_server_handshake, spawn_native_server_handshake_offering,
@@ -150,7 +153,8 @@ mod tests {
             };
             let target = ConnectTarget::parse("moqt://localhost").unwrap();
             let versions = [version];
-            let connecting = version::connect(&client, &versions, None, "test", &target);
+            let input = ClientSetupInput::anonymous(&target);
+            let connecting = version::connect(&client, &versions, &input);
             tokio::pin!(connecting);
             let setup = tokio::select! {
                 setup = setup => setup,

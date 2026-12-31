@@ -12,7 +12,7 @@ use super::{
     objects::is_data_stream_type,
 };
 use crate::modules::moqt::version::{
-    IMPLEMENTATION, Version,
+    ClientSetupInput, IMPLEMENTATION, Version,
     setup_uri::{check_client_setup, check_server_setup},
 };
 use crate::modules::{
@@ -27,7 +27,6 @@ use crate::modules::{
     },
     telemetry::{current_traceparent, server_declares_trace_context},
     transport::{
-        connect_target::ConnectTarget,
         read_error::ReadError,
         transport_connection::{BoxedConnection, BoxedReceiveStream},
         transport_receive_stream::TransportReceiveStream,
@@ -154,20 +153,17 @@ async fn receive_setup(
     Err(error)
 }
 
-fn client_setup(
-    target: &ConnectTarget,
-    authorization_token: Option<&str>,
-    implementation: &str,
-) -> SetupMessage {
-    let (authority, path) = target.quic_uri_parts().unzip();
+fn client_setup(input: &ClientSetupInput<'_>) -> SetupMessage {
+    let (authority, path) = input.target.quic_uri_parts().unzip();
     SetupMessage {
         path,
         authority,
-        authorization_tokens: authorization_token
+        authorization_tokens: input
+            .authorization_token
             .map(AuthorizationToken::use_value_utf8)
             .into_iter()
             .collect(),
-        implementation: Some(implementation.to_string()),
+        implementation: Some(input.implementation.to_string()),
         declares_trace_context: true,
         traceparent: current_traceparent(),
     }
@@ -175,18 +171,10 @@ fn client_setup(
 
 pub(crate) async fn connect(
     transport_connection: &BoxedConnection,
-    authorization_token: Option<&str>,
-    implementation: &str,
-    target: &ConnectTarget,
+    input: &ClientSetupInput<'_>,
 ) -> anyhow::Result<(ControlChannel, PeerStreams)> {
     let control = StreamSender::new(transport_connection.open_uni().await?);
-    control
-        .send(&encode_setup(&client_setup(
-            target,
-            authorization_token,
-            implementation,
-        ))?)
-        .await?;
+    control.send(&encode_setup(&client_setup(input))?).await?;
     let (mut peer, early_streams) = accept_control_stream(transport_connection).await?;
     let setup = receive_setup(transport_connection, &mut peer).await?;
     tracing::debug!(?setup.implementation, "Received SETUP");
@@ -279,6 +267,7 @@ impl ServerHandshake {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::modules::transport::connect_target::ConnectTarget;
     use bytes::{Bytes, BytesMut};
     use proptest::prelude::*;
     use tracing::Span;
@@ -306,7 +295,10 @@ mod tests {
         let target = ConnectTarget::parse("moqt://relay.example:4443/moq?room=1").unwrap();
 
         // Act
-        let setup = client_setup(&target, Some("jwt"), IMPLEMENTATION);
+        let setup = client_setup(&ClientSetupInput {
+            authorization_token: Some("jwt"),
+            ..ClientSetupInput::anonymous(&target)
+        });
 
         // Assert
         assert_eq!(setup.authority.as_deref(), Some("relay.example:4443"));
@@ -320,7 +312,7 @@ mod tests {
         let target = ConnectTarget::parse("https://relay.example/moq").unwrap();
 
         // Act
-        let setup = client_setup(&target, None, IMPLEMENTATION);
+        let setup = client_setup(&ClientSetupInput::anonymous(&target));
 
         // Assert
         assert_eq!(setup.authority, None);
@@ -427,11 +419,11 @@ mod tests {
             server.closed().await.code
         };
 
+        let input = ClientSetupInput::anonymous(&target);
+
         // Act
-        let (connected, code) = within(async {
-            tokio::join!(connect(&client, None, IMPLEMENTATION, &target), server_task)
-        })
-        .await;
+        let (connected, code) =
+            within(async { tokio::join!(connect(&client, &input), server_task) }).await;
 
         // Assert: PROTOCOL_VIOLATION (0x3), draft-18 §3.3
         assert!(connected.is_err());
@@ -478,11 +470,11 @@ mod tests {
             server.closed().await.code
         };
 
+        let input = ClientSetupInput::anonymous(&target);
+
         // Act
-        let (connected, code) = within(async {
-            tokio::join!(connect(&client, None, IMPLEMENTATION, &target), server_task)
-        })
-        .await;
+        let (connected, code) =
+            within(async { tokio::join!(connect(&client, &input), server_task) }).await;
 
         // Assert: INVALID_AUTHORITY (0x19)
         assert!(connected.is_err());
@@ -512,7 +504,7 @@ mod tests {
             connect_transports_for("draft18-early-data", "moqt", Version::Draft18).await;
         let _data = send_uni(&client, &subgroup_stream(1)).await;
         let target = ConnectTarget::parse("moqt://localhost").unwrap();
-        let setup = encode_setup(&client_setup(&target, None, IMPLEMENTATION)).unwrap();
+        let setup = encode_setup(&client_setup(&ClientSetupInput::anonymous(&target))).unwrap();
         let _control = send_uni(&client, &setup).await;
 
         // Act
@@ -569,11 +561,11 @@ mod tests {
             (data, send_uni(&server, &setup).await)
         };
 
+        let input = ClientSetupInput::anonymous(&target);
+
         // Act
-        let (connected, _streams) = within(async {
-            tokio::join!(connect(&client, None, IMPLEMENTATION, &target), server_task)
-        })
-        .await;
+        let (connected, _streams) =
+            within(async { tokio::join!(connect(&client, &input), server_task) }).await;
 
         // Assert
         assert!(connected.is_ok(), "{:?}", connected.err());

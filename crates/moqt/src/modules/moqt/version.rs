@@ -124,6 +124,25 @@ pub(super) const CONTROL_MESSAGE_RESPONSE_TIMEOUT: Duration = Duration::from_sec
 
 pub const DEFAULT_VERSIONS: &[Version] = &[Version::Draft18, Version::Draft14];
 
+/// What a client's setup message states.
+pub(crate) struct ClientSetupInput<'a> {
+    pub(crate) authorization_token: Option<&'a str>,
+    pub(crate) implementation: &'a str,
+    pub(crate) target: &'a ConnectTarget,
+}
+
+#[cfg(test)]
+impl<'a> ClientSetupInput<'a> {
+    /// Without a token, naming the default implementation.
+    pub(crate) fn anonymous(target: &'a ConnectTarget) -> Self {
+        Self {
+            authorization_token: None,
+            implementation: IMPLEMENTATION,
+            target,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Version {
@@ -1195,32 +1214,18 @@ pub(crate) fn negotiated_version(
 pub(crate) async fn connect(
     transport_connection: &BoxedConnection,
     offered: &[Version],
-    authorization_token: Option<&str>,
-    implementation: &str,
-    target: &ConnectTarget,
+    input: &ClientSetupInput<'_>,
 ) -> anyhow::Result<(ControlChannel, ControlReceiver)> {
     match negotiated_version(transport_connection, offered)? {
         Version::Draft14 => {
-            let (channel, receiver) = draft14::setup::connect(
-                transport_connection,
-                authorization_token,
-                implementation,
-                target,
-            )
-            .await?;
+            let (channel, receiver) = draft14::setup::connect(transport_connection, input).await?;
             Ok((
                 ControlChannel::Draft14(Box::new(channel)),
                 ControlReceiver::Draft14(receiver),
             ))
         }
         Version::Draft18 => {
-            let (channel, receiver) = draft18::setup::connect(
-                transport_connection,
-                authorization_token,
-                implementation,
-                target,
-            )
-            .await?;
+            let (channel, receiver) = draft18::setup::connect(transport_connection, input).await?;
             Ok((
                 ControlChannel::Draft18(Box::new(channel)),
                 ControlReceiver::Draft18(receiver),

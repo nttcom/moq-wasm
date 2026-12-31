@@ -10,7 +10,10 @@ use crate::{
                 session_context::SessionContext,
                 session_events,
             },
-            version::{self, ControlChannel, ControlReceiver, Version, application_protocols},
+            version::{
+                self, ClientSetupInput, ControlChannel, ControlReceiver, Version,
+                application_protocols,
+            },
         },
         transport::{
             connect_target::ConnectTarget,
@@ -79,8 +82,13 @@ pub(crate) async fn connect_in_memory(
 ) -> ((ControlChannel, ControlReceiver), Session) {
     let target = ConnectTarget::parse("moqt://localhost").unwrap();
     let versions = [version];
+    let input = ClientSetupInput {
+        authorization_token: None,
+        implementation: "test",
+        target: &target,
+    };
     let (connected, server) = tokio::join!(
-        version::connect(client, &versions, None, "test", &target),
+        version::connect(client, &versions, &input),
         accept_in_memory(server, version)
     );
     (connected.unwrap(), server)
