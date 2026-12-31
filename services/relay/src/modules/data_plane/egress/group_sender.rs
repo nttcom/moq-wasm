@@ -5,7 +5,7 @@ use moqt::{
         UnencodableObject,
     },
 };
-use std::{pin::pin, sync::Arc, time::Duration};
+use std::{ops::Range, pin::pin, sync::Arc, time::Duration};
 
 use tokio::{
     sync::{mpsc, watch},
@@ -437,6 +437,23 @@ impl SubgroupSource {
         }
     }
 
+    /// Whether an object of the subgroup was received in one of these Object ID
+    /// gaps at or after the Start Location.
+    fn gaps_received_object(&self, gaps: &[Range<u64>]) -> bool {
+        if gaps.is_empty() {
+            return false;
+        }
+        let group_id = self.key.group_id();
+        let start = self
+            .delivery_control_receiver
+            .borrow()
+            .start
+            .filter(|start| start.group_id == group_id)
+            .map_or(0, |start| start.object_id);
+        let gaps = gaps.iter().map(|gap| gap.start.max(start)..gap.end);
+        self.cache.received_object_in(self.key, gaps)
+    }
+
     async fn released(&mut self, ended: impl Future<Output = ()>) -> Option<DeliveryControl> {
         let group_id = self.key.group_id();
         let releases = |control: &DeliveryControl| control.releases_held(group_id);
@@ -795,6 +812,8 @@ impl GroupSender {
         // Every object from the reader's start, or from where it last resumed,
         // up to here was sent.
         let mut given_until = task.object_id;
+        // The Object ID gaps the current downstream stream jumped over.
+        let mut gaps: Vec<Range<u64>> = Vec::new();
         // The bytes waited for, kept until the object is read from the cache again.
         let mut waited: Option<SendingPermit> = None;
         loop {
@@ -857,6 +876,18 @@ impl GroupSender {
                 SubgroupNext::Cache(NextObject::Finished) => {
                     drop(waited.take());
                     if let Some(mut sender) = sender {
+                        // draft-14 §10.4.3, draft-18 §11.4.3: a FIN also claims
+                        // an object that came after the stream passed its ID.
+                        if task.source.gaps_received_object(&gaps) {
+                            sent.end_reason = "passed_late_object";
+                            Self::reset(
+                                Some(sender),
+                                &task.delivery_stats,
+                                DataStreamResetCode::InternalError,
+                            )
+                            .await;
+                            return sent;
+                        }
                         if let Err(error) = sender.close().await {
                             tracing::warn!(?error, "failed to close egress stream sender");
                         }
@@ -991,6 +1022,7 @@ impl GroupSender {
                         });
                         sender = Some(opened);
                         stream_priority = Some(priority);
+                        gaps.clear();
                     }
                     // `source.next` reads the same control, and holds or ends the subgroup.
                     Ok(None) => {}
@@ -1026,6 +1058,9 @@ impl GroupSender {
                 }
                 continue;
             };
+            if let Some(unsent) = sent.unsent.object_id().filter(|&unsent| unsent < object_id) {
+                gaps.push(unsent..object_id);
+            }
             let (payload_len, received_at, written) = match next {
                 NextObject::Object(object) => {
                     let written = match load(&object).await {
