@@ -209,6 +209,7 @@ fn relay_server_authenticating(
                 fetch_fill_timeout: DEFAULT_FETCH_FILL_TIMEOUT,
             },
             rendezvous_timeout,
+            relay_token_expiry: None,
         },
     );
     OfferingRelay {

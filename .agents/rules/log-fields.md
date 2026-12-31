@@ -11,6 +11,7 @@ Use only field names from this table; add new names here before using them:
 | `session_peer` | `client` or `relay` |
 | `app_id` | Application of the session's token |
 | `expires_at` | Unix time a token expires |
+| `expires_in_secs` | Seconds until a token expires, negative once it has |
 | `client_id` | Browser page load ID sent with telemetry |
 | `request_id` | Draft Request ID (not `subscribe_id`) |
 | `message_type` | Control message type when not named in the message |

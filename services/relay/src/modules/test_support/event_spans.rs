@@ -36,11 +36,19 @@ impl EventSpans {
     }
 
     pub(crate) fn warnings(&self) -> Vec<String> {
+        self.messages_at(Level::WARN)
+    }
+
+    pub(crate) fn errors(&self) -> Vec<String> {
+        self.messages_at(Level::ERROR)
+    }
+
+    fn messages_at(&self, wanted: Level) -> Vec<String> {
         self.0
             .lock()
             .unwrap()
             .iter()
-            .filter(|logged| logged.level == Level::WARN)
+            .filter(|logged| logged.level == wanted)
             .map(|logged| logged.message.clone())
             .collect()
     }
