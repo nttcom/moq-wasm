@@ -23,7 +23,8 @@ use crate::modules::{
         },
         mock_session::{
             FetchAnswer, MockFetchHandler, MockUpstreamSession, RecordedControlMessages,
-            mock_session_answering_fetch, session_repository_with_sessions, wait_until,
+            mock_session_answering_fetch, recorded_session_answering_fetch,
+            session_repository_with_sessions, wait_until,
         },
         ns,
         relay_harness::fixtures::{
@@ -69,15 +70,16 @@ async fn fetch(
     answer: Option<FetchAnswer>,
     end: moqt::object::Location,
 ) -> (Vec<moqt::object::Location>, Vec<RequestErrorCode>) {
-    fetch_while(cache_store, directory, answer, end, || {}).await
+    let publisher = answer.map(mock_session_answering_fetch);
+    fetch_while(cache_store, directory, publisher, end, || {}).await
 }
 
-/// `fetch`, running `meanwhile` after the FETCH arrived and before any
-/// publisher is asked.
+/// `fetch` with the publisher's session, running `meanwhile` after the FETCH
+/// arrived and before any publisher is asked.
 async fn fetch_while(
     cache_store: Arc<TrackCacheStore>,
     directory: Arc<InMemoryLocalPubSubDirectory>,
-    answer: Option<FetchAnswer>,
+    publisher: Option<Box<dyn crate::modules::session::Session>>,
     end: moqt::object::Location,
     meanwhile: impl FnOnce(),
 ) -> (Vec<moqt::object::Location>, Vec<RequestErrorCode>) {
@@ -87,13 +89,13 @@ async fn fetch_while(
         SUBSCRIBER,
         Box::new(MockUpstreamSession::new(RecordedControlMessages::default())),
     )];
-    if let Some(answer) = answer {
+    if let Some(publisher) = publisher {
         namespaces.state().publish(
             UpstreamRequestKey::new(PUBLISHER, 0),
             SessionPeer::Client,
             &ns("ns"),
         );
-        sessions.push((PUBLISHER, mock_session_answering_fetch(answer)));
+        sessions.push((PUBLISHER, publisher));
     }
     let repository = session_repository_with_sessions(sessions, VerifiedToken::full_access()).await;
     let handler = MockFetchHandler::fetching(standalone_fetch_params(location(0, 0), end));
@@ -230,7 +232,7 @@ async fn a_largest_object_forgotten_while_the_publisher_is_asked_still_bounds_th
     let (oks, errors) = fetch_while(
         cache_store,
         directory,
-        Some(answer),
+        Some(mock_session_answering_fetch(answer)),
         location(0, 10),
         || cache.publisher_left(),
     )
@@ -253,7 +255,7 @@ async fn a_track_resumed_while_a_failing_publisher_is_asked_may_still_be_behind(
     let (oks, errors) = fetch_while(
         cache_store,
         directory.clone(),
-        Some(answer),
+        Some(mock_session_answering_fetch(answer)),
         location(0, 3),
         || {
             let _demand = directory.demand_resume(&track_key(), SessionPeer::Client);
@@ -288,15 +290,27 @@ async fn a_fetch_every_publisher_answers_short_of_what_is_known_is_an_internal_e
     let cache = cache_store.get_or_create(&track_key());
     insert_aborted_group(&cache, 0, &[0, 1]);
     cache.note_largest(location(0, 5));
-    let answer = FetchAnswer::FetchOkEnding(location(0, 1));
+    let (publisher, upstream) =
+        recorded_session_answering_fetch(FetchAnswer::FetchOkEnding(location(0, 1)));
 
     // Act
     let directory = Arc::new(InMemoryLocalPubSubDirectory::new());
-    let (oks, errors) = fetch(cache_store, directory, Some(answer), location(1, 0)).await;
+    let (oks, errors) = fetch_while(
+        cache_store,
+        directory,
+        Some(publisher),
+        location(1, 0),
+        || {},
+    )
+    .await;
 
-    // Assert
+    // Assert: the short response is not left running (draft-14 §9.19)
     assert!(oks.is_empty(), "{oks:?}");
     assert_eq!(errors, vec![RequestErrorCode::InternalError]);
+    assert_eq!(
+        *upstream.fetch_cancelled_request_ids.lock().unwrap(),
+        vec![0]
+    );
 }
 
 #[tokio::test]

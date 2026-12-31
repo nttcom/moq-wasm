@@ -406,14 +406,38 @@ mod tests {
         let open_end = FilterType::AbsoluteStart {
             location: location(3, 0),
         };
+        let ending_in = |end_group| FilterType::AbsoluteRange {
+            location: location(3, 0),
+            end_group,
+        };
 
         // Act
         let start_back = control.requested(128, true, Some(earlier_start), None);
-        let end_out = control.requested(128, true, Some(open_end), None);
+        let end_open = control.requested(128, true, Some(open_end), None);
+        let end_out = control.requested(128, true, Some(ending_in(8)), None);
+        let end_in = control.requested(128, true, Some(ending_in(6)), None);
+
+        // Assert: an End Group moved in narrows the subscription
+        assert!(control.widens_to(&start_back));
+        assert!(control.widens_to(&end_open));
+        assert!(control.widens_to(&end_out));
+        assert!(!control.widens_to(&end_in));
+    }
+
+    #[test]
+    fn an_update_with_a_filter_keeps_the_delivery_timeout() {
+        // Arrange
+        let timeout = Some(Duration::from_secs(1));
+        let mut control = bounded(location(3, 0), 8).with_delivery_timeout(timeout);
+        let filter = FilterType::AbsoluteStart {
+            location: location(4, 0),
+        };
+
+        // Act
+        control.apply_update(control.requested(128, true, Some(filter), None));
 
         // Assert
-        assert!(control.widens_to(&start_back));
-        assert!(control.widens_to(&end_out));
+        assert_eq!(control.delivery_timeout, timeout);
     }
 
     #[test]
