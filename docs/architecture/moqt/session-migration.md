@@ -122,7 +122,8 @@ With `follow_go_away`, a lost connection is replaced in the same way, at the cur
   - `EXPIRED_AUTH_TOKEN`, if `ClientConfig::authorization_token` now has a different token. Repeating the same one ends the session.
 - Local closes and all other codes end the session.
 - **Limit**: the backoff above, for at most 60 s (about the relay's cache TTL). `Session::closed` stays pending and no `Disconnected` fires meanwhile.
-- **No gap fill**: the lost connection retires at once. Subscriptions resume from the next group, and missed objects are not fetched.
+- **Readers go on**: the lost connection keeps the readers' senders until the session retires it or gives up, so a reader sees no end during the retries.
+- **No gap fill**: once the new connection takes over, the lost one retires at once. Subscriptions resume from the next group, and missed objects are not fetched.
 - **Closed during a GOAWAY move**: if the current connection closed before the commit, it retires at once, as in a reconnect. If `Session::close` closed it, the move closes the new connection and the session ends.
 - A `GOAWAY` read after this side closed the connection starts no move.
 
