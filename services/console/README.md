@@ -34,6 +34,23 @@ Backend for the internal MoQ console. Runs behind IAP on Cloud Run, reads user i
 
 Non-`GET` requests require `X-Console-Request`, except `POST /api/apps/{appId}/recordings/{id}/publish`, which also accepts a request without it when `Sec-Fetch-Site: same-origin` and `Origin` matches `Host`. The `/api/apps/{appId}` routes need membership of the app's project; a caller outside it gets `404`. A project named `moq-wasm developer` also lists the Demo App (`appId` `demo`), whose usage combines the public demos (`anon` and `temp-*` apps). The app `secret` is returned only on creation and rotation, and a stream key `secret` only on creation. `GET /api/projects` moves the caller's apps from before projects into a project named after their email.
 
+## Back up and restore the registry
+
+The registry object (`registry.json`) is the only copy of the apps' secrets and stream keys. Turn on object versioning on its bucket before it is needed, and limit who can read the bucket, since earlier generations hold earlier secrets:
+
+```shell
+gcloud storage buckets update gs://BUCKET --versioning
+```
+
+To restore, list the generations and copy the last good one over the current object:
+
+```shell
+gcloud storage ls --all-versions --long gs://BUCKET/registry.json
+gcloud storage cp 'gs://BUCKET/registry.json#GENERATION' gs://BUCKET/registry.json
+```
+
+Restoring turns the whole registry back to that moment: secrets rotated since then work again and their replacements stop, deleted apps and stream keys come back, and apps added since are gone. Running services pick up the restored object on their next read. `projects.json` is a separate object and is not restored with it: compare the `projectId`s of the restored apps with it, and give each app whose project is gone another `projectId`, or remove it. Nobody can see such an app in the console, while its secret still works.
+
 ## Signing tokens on your own server
 
 Sign a compact HS256 JWS (`{"alg":"HS256"}`) keyed by the raw UTF-8 bytes of the app secret (do not base64-decode it):

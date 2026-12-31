@@ -1149,6 +1149,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn fields_a_newer_version_wrote_are_kept_but_never_answered() {
+        // Arrange
+        const UNKNOWN: &str = "from-a-newer-version";
+        let console = start_console(development(ONE)).await;
+        let mut key = stream_key_row(&key_id(1));
+        key["xKey"] = json!(UNKNOWN);
+        put_stream_keys(&console, "app-1", json!([key]));
+        let mut registry = console.registry_file.body();
+        registry[0]["xApp"] = json!(UNKNOWN);
+        console.registry_file.put(&registry);
+        let mut projects = console.projects_file.body();
+        projects[0]["xProject"] = json!(UNKNOWN);
+        projects[0]["members"][0]["xMember"] = json!(UNKNOWN);
+        console.projects_file.put(&projects);
+        let requests = [
+            (reqwest::Method::GET, "/api/projects", None),
+            (reqwest::Method::GET, "/api/projects/p-1/apps", None),
+            (reqwest::Method::GET, "/api/projects/p-1/members", None),
+            (reqwest::Method::GET, "/api/apps/app-1/stream-keys", None),
+            (
+                reqwest::Method::PATCH,
+                "/api/projects/p-1",
+                Some(json!({ "name": "renamed" })),
+            ),
+            (
+                reqwest::Method::PATCH,
+                "/api/apps/app-1",
+                Some(json!({ "name": "renamed" })),
+            ),
+            (reqwest::Method::POST, "/api/apps/app-1/secret", None),
+        ];
+
+        // Act
+        let mut bodies = Vec::new();
+        for (method, path, body) in requests {
+            let response = send(&console, method, path, body).await;
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+            bodies.push(response.text().await.unwrap());
+        }
+
+        // Assert
+        for body in bodies {
+            assert!(!body.contains(UNKNOWN), "{body}");
+        }
+        let registry = console.registry_file.body();
+        assert_eq!(registry[0]["xApp"], UNKNOWN);
+        assert_eq!(registry[0]["streamKeys"][0]["xKey"], UNKNOWN);
+        let projects = console.projects_file.body();
+        assert_eq!(projects[0]["xProject"], UNKNOWN);
+        assert_eq!(projects[0]["members"][0]["xMember"], UNKNOWN);
+    }
+
+    #[tokio::test]
     async fn rename_app_answers_404_for_an_app_outside_the_callers_projects() {
         // Arrange
         let console = start_console(development(ONE)).await;

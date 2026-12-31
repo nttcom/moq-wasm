@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use anyhow::{Context, bail};
 use app_registry::Document;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 pub(crate) use changes::{
     Denied, add_member, change_role, create, delete, find_or_create_legacy, remove_member, rename,
@@ -67,6 +68,8 @@ pub struct Member {
     pub email: Email,
     pub role: Role,
     pub added_at: u64,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,6 +83,10 @@ pub struct Project {
     /// project again when it stopped between its projects write and its registry write.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub legacy_sub: Option<String>,
+    /// Fields a newer version wrote, kept so that a write by this one does not drop them, as in
+    /// `Member`. Never put them in a response.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
 }
 
 impl Project {
@@ -93,8 +100,10 @@ impl Project {
                 email: owner.clone(),
                 role: Role::Owner,
                 added_at: now,
+                extra: Map::new(),
             }],
             legacy_sub: None,
+            extra: Map::new(),
         }
     }
 

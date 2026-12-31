@@ -119,7 +119,7 @@ mod tests {
         let base_url = format!("http://{}", listener.local_addr().unwrap());
         let registry_file = TemporaryRegistryFile::new();
         registry_file.write(&test_apps_json());
-        let registry = Arc::new(Registry::load(registry_file.store()).await.unwrap());
+        let registry = Arc::new(Registry::load(registry_file.reader()).await.unwrap());
         TestServer {
             base_url,
             registry_file,

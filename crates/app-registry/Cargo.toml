@@ -12,9 +12,12 @@ serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["sync", "fs"] }
+tracing = { workspace = true }
 
 [features]
 testing = []
 
 [dev-dependencies]
+proptest = { workspace = true, features = ["std"] }
+telemetry-otlp = { path = "../telemetry-otlp", features = ["testing"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }

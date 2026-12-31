@@ -86,6 +86,7 @@ pub(crate) fn add_member(
         email: email.clone(),
         role,
         added_at: now,
+        extra: Default::default(),
     };
     project.members.push(member.clone());
     Ok(member)
@@ -221,9 +222,11 @@ mod tests {
                     email: email(name),
                     role: *role,
                     added_at: 1,
+                    extra: Default::default(),
                 })
                 .collect(),
             legacy_sub: None,
+            extra: Default::default(),
         }
     }
 
@@ -440,6 +443,7 @@ mod tests {
             email: email("other"),
             role: Role::Owner,
             added_at: 1,
+            extra: Default::default(),
         }];
 
         // Act

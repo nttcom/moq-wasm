@@ -69,7 +69,7 @@ pub(crate) fn test_bots_with_id_tokens(id_tokens: Option<IdTokenVerifier>) -> Te
     let bots = Bots::new(
         types,
         store.clone(),
-        Some(BotTokenSigner::new(registry.store(), None)),
+        Some(BotTokenSigner::new(registry.reader(), None)),
         id_tokens,
         "http://bot-dispatcher.test".to_string(),
     );

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use app_registry::{Apps, RegistryStore, is_e164};
+use app_registry::{Apps, RegistryReader, is_e164};
 use auth_token::{Access, ClaimPolicy, Rejection, VtsClient, app_of};
 use http_server::bearer_token;
 use hyper::{HeaderMap, StatusCode};
@@ -15,13 +15,13 @@ pub(crate) struct AuthorizedCall {
 pub(crate) enum CallAuth {
     Vts {
         vts: VtsClient,
-        registry: Arc<RegistryStore>,
+        registry: Arc<RegistryReader>,
     },
     Insecure,
 }
 
 impl CallAuth {
-    pub(crate) fn new(vts_url: String, registry: Arc<RegistryStore>) -> Self {
+    pub(crate) fn new(vts_url: String, registry: Arc<RegistryReader>) -> Self {
         Self::Vts {
             vts: VtsClient::new(vts_url),
             registry,

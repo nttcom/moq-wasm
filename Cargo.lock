@@ -161,10 +161,13 @@ dependencies = [
  "anyhow",
  "auth-token",
  "object_store",
+ "proptest",
  "serde",
  "serde_json",
+ "telemetry-otlp",
  "thiserror 2.0.21",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -2222,7 +2225,6 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tracing",
- "tracing-subscriber",
  "transcode",
 ]
 

@@ -39,7 +39,7 @@ mod tests {
         // Arrange
         let file = TemporaryRegistryFile::new();
         file.write("[]");
-        let registry = Arc::new(Registry::load(file.store()).await.unwrap());
+        let registry = Arc::new(Registry::load(file.reader()).await.unwrap());
         let _task = RegistryRefreshTask::run(registry.clone());
 
         // Act

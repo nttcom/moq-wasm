@@ -1,7 +1,7 @@
 use std::{path::PathBuf, sync::Arc};
 
 use anyhow::Context;
-use app_registry::{Location, LocationVariables, RegistryStore};
+use app_registry::{Location, LocationVariables, RegistryReader, RegistryStore};
 use telemetry_otlp::non_empty_env;
 use tokio::net::TcpListener;
 use vts::{Registry, RegistryRefreshTask, Secrets};
@@ -20,7 +20,8 @@ async fn main() -> anyhow::Result<()> {
         .parse()
         .context("VTS_PORT must be a port number")?;
 
-    let registry = Arc::new(Registry::load(RegistryStore::new(registry_location()?)?).await?);
+    let reader = RegistryReader::new(RegistryStore::new(registry_location()?)?);
+    let registry = Arc::new(Registry::load(reader).await?);
     let _registry_refresh = RegistryRefreshTask::run(registry.clone());
     let temporary_app_secret = non_empty_env("VTS_TEMPORARY_APP_SECRET");
 

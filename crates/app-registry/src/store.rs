@@ -126,14 +126,20 @@ impl<D: Document> DocumentStore<D> {
         Ok(self.load_snapshot().await?.document)
     }
 
-    pub(crate) async fn load_snapshot(&self) -> anyhow::Result<Snapshot<D>> {
-        let loaded = match &self.backend {
+    pub(crate) async fn read(&self) -> anyhow::Result<Option<Loaded>> {
+        match &self.backend {
             Backend::ObjectStorage(object) => object.load().await,
             Backend::File(file) => file.load().await,
-        }?;
-        let Some(loaded) = loaded else {
-            let document =
-                D::when_missing().with_context(|| format!("{} does not exist", self.location()))?;
+        }
+    }
+
+    pub(crate) fn missing(&self) -> String {
+        format!("{} does not exist", self.location())
+    }
+
+    pub(crate) async fn load_snapshot(&self) -> anyhow::Result<Snapshot<D>> {
+        let Some(loaded) = self.read().await? else {
+            let document = D::when_missing().with_context(|| self.missing())?;
             return Ok(Snapshot {
                 document,
                 generation: Generation::Missing,
@@ -301,6 +307,35 @@ mod tests {
             registry.body().await,
             json!([{ "appId": "a", "secret": "s", "isRelay": false, "sub": "sub-1" }])
         );
+    }
+
+    const KEY_ID: &str = "sk_0123456789abcdef0123456789abcdef";
+
+    #[tokio::test]
+    async fn update_keeps_fields_a_newer_version_wrote_at_every_level() {
+        // Arrange
+        let registry = FakeRegistry::run();
+        let key = json!({ "keyId": KEY_ID, "secret": "0123456789", "namespace": "live",
+                          "createdAt": 1, "xKey": 1 });
+        let phone = json!({ "allowedDestinations": ["+81"], "xPhone": [2] });
+        let row = json!({ "appId": "a", "secret": "s", "isRelay": false, "phone": phone,
+                          "streamKeys": [key], "xApp": { "nested": 3 } });
+        registry.put(&json!([row])).await;
+
+        // Act
+        registry
+            .store()
+            .update(|apps| {
+                apps[0].name = Some("renamed".into());
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        // Assert
+        let mut expected = row;
+        expected["name"] = json!("renamed");
+        assert_eq!(registry.body().await, json!([expected]));
     }
 
     #[tokio::test]

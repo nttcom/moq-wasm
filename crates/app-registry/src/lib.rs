@@ -2,6 +2,7 @@ mod app;
 mod file;
 mod location;
 mod object_storage;
+mod reader;
 mod store;
 #[cfg(test)]
 mod test_support;
@@ -13,4 +14,5 @@ pub use app::{
     is_stream_key_id, temporary_signing_secret,
 };
 pub use location::{Location, LocationVariables};
+pub use reader::RegistryReader;
 pub use store::{Document, DocumentStore, RegistryStore};
