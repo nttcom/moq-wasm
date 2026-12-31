@@ -55,7 +55,7 @@ services:
       - "8083:8083"
 
   relay-a:
-    image: moqt-relay:local
+    image: ${RELAY_A_IMAGE:-moqt-relay:local}
     env_file:
       - path: .env
         required: false
@@ -95,7 +95,7 @@ services:
         condition: service_started
 
   relay-b:
-    image: moqt-relay:local
+    image: ${RELAY_B_IMAGE:-moqt-relay:local}
     env_file:
       - path: .env
         required: false

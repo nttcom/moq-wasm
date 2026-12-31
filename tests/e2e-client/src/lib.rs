@@ -21,6 +21,7 @@ const DEFAULT_RELAY_URL: &str = "moqt://127.0.0.1:4433";
 const PUBLISHER_PRIORITY: u8 = 128;
 
 /// `MOQT_E2E_RELAY_URL`, or relay-a of `docker compose`.
+// tests/compat-e2e/run.sh sets it for released builds of the clients too, so do not rename it.
 pub fn relay_url() -> String {
     env::var("MOQT_E2E_RELAY_URL").unwrap_or_else(|_| DEFAULT_RELAY_URL.to_string())
 }

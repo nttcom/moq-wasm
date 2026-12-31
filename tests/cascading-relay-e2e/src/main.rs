@@ -77,6 +77,8 @@ impl Drop for PubSubResult {
 }
 
 impl Config {
+    // tests/compat-e2e/run.sh passes these flags to released builds of this
+    // client too, so do not rename one.
     fn from_args() -> anyhow::Result<Self> {
         let mut config = Self {
             relay_a_url: DEFAULT_RELAY_A_URL.to_string(),
