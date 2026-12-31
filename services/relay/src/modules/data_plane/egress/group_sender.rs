@@ -980,7 +980,7 @@ impl GroupSender {
                 match Self::open_stream(&task, group_id, subgroup_id, publisher_priority, deadline)
                     .await
                 {
-                    Ok((opened, priority)) => {
+                    Ok(Some((opened, priority))) => {
                         task.preemptible = deadline.map(|_| {
                             let live = task.source.live_priority(publisher_priority, subgroup_id);
                             let listed = live.clone();
@@ -992,6 +992,8 @@ impl GroupSender {
                         sender = Some(opened);
                         stream_priority = Some(priority);
                     }
+                    // `source.next` reads the same control, and holds or ends the subgroup.
+                    Ok(None) => {}
                     Err(end_reason) => {
                         sent.end_reason = end_reason;
                         return sent;
@@ -1213,13 +1215,15 @@ impl GroupSender {
         "delivery_timeout"
     }
 
+    /// `Ok(None)` when no stream was opened: while the open waited, the
+    /// subscription was paused or the group fell outside it.
     async fn open_stream(
         task: &StreamSendTask,
         group_id: u64,
         subgroup_id: u64,
         publisher_priority: u8,
         deadline: Option<Instant>,
-    ) -> Result<(Box<dyn DataSender>, moqt::object::StreamPriority), &'static str> {
+    ) -> Result<Option<(Box<dyn DataSender>, moqt::object::StreamPriority)>, &'static str> {
         let priority = task.source.stream_priority(publisher_priority, subgroup_id);
         tracing::debug!(
             group_position = priority.group_position,
@@ -1244,21 +1248,36 @@ impl GroupSender {
             tracing::debug!("preempting a lower-priority stream for its stream credit");
             std::future::pending().await
         };
+        let mut delivery_control_receiver = task.source.delivery_control_receiver.clone();
+        let resumes = task.source.resumes;
+        let interrupted = async {
+            let waited = delivery_control_receiver
+                .wait_for(|control| interruption(control, group_id, resumes, None).is_some());
+            if waited.await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        };
         let pending_open = task.delivery_stats.begin_open();
         let opened = within(Some(delivery_deadline.unwrap_or(credit_deadline)), async {
             tokio::select! {
                 biased;
-                opened = open => opened,
-                opened = preempting => opened,
+                // First, so that a pause wins over stream credit that came with
+                // it, and before `preempting`, so that a paused subscription
+                // resets no stream.
+                () = interrupted => None,
+                opened = open => Some(opened),
+                opened = preempting => Some(opened),
             }
         })
         .await;
+        // An interrupted open sent no header, so the Stream Count stays known.
         if opened.is_some() {
             pending_open.completed();
         }
         let mut sender = match opened {
-            Some(Ok(sender)) => sender,
-            Some(Err(e)) => {
+            Some(Some(Ok(sender))) => sender,
+            Some(None) => return Ok(None),
+            Some(Some(Err(e))) => {
                 tracing::error!(error = ?e, "failed to open stream sender");
                 return Err("open_failed");
             }
@@ -1302,7 +1321,7 @@ impl GroupSender {
                 .await;
             return Err("unencodable_object");
         }
-        Ok((sender, priority))
+        Ok(Some((sender, priority)))
     }
 
     async fn reset(
@@ -2576,6 +2595,142 @@ mod tests {
 
         // Assert: the group sender ends with every task, and nothing ended the subscription
         assert_eq!(within(end_receiver.recv()).await, None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_paused_subscription_waiting_for_stream_credit_is_not_too_far_behind() {
+        // Arrange: the subscriber grants no stream credit
+        let cache = Arc::new(TrackCache::new());
+        let _open = open_group(&cache, 0, &[0]);
+        let (publisher, mut observers) = MockPublisher::channel();
+        let (subscription_end_sender, mut subscription_end_receiver) = mpsc::channel(1);
+        let (task_sender, control_sender) = run_group_sender_controlled(
+            &cache,
+            publisher.stalling_stream_opens(),
+            delivery_control(true),
+            subscription_end_sender,
+            Arc::default(),
+        );
+        task_sender.send(send_task(0)).await.unwrap();
+        within(observers.priorities.recv())
+            .await
+            .expect("the stream is being opened");
+
+        // Act: Forward turns off while the open waits
+        control_sender.send_modify(|control| {
+            control.apply_update(control.requested(128, false, None, None));
+        });
+        tokio::time::sleep(STREAM_CREDIT_TIMEOUT + Duration::from_secs(1)).await;
+
+        // Assert: nothing is owed to a paused subscription
+        assert_eq!(
+            subscription_end_receiver
+                .try_recv()
+                .ok()
+                .map(|end| end.status_code),
+            None
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_pause_that_comes_with_stream_credit_sends_nothing() {
+        // Arrange: the open waits for stream credit
+        let cache = Arc::new(TrackCache::new());
+        let _open = open_group(&cache, 0, &[0]);
+        let (publisher, mut observers) = MockPublisher::channel();
+        let credit = Arc::new(Semaphore::new(0));
+        let (task_sender, control_sender) = run_group_sender_controlled(
+            &cache,
+            publisher.opening_on_credit(credit.clone()),
+            delivery_control(true),
+            mpsc::channel(1).0,
+            Arc::default(),
+        );
+        task_sender.send(send_task(0)).await.unwrap();
+        within(observers.priorities.recv())
+            .await
+            .expect("the stream is being opened");
+
+        // Act: Forward turns off and credit arrives before the task runs
+        control_sender.send_modify(|control| {
+            control.apply_update(control.requested(128, false, None, None));
+        });
+        credit.add_permits(1);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+
+        // Assert
+        let sent = observers.sent.try_recv();
+        assert!(sent.is_err(), "sent while paused: {sent:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_group_that_passes_the_end_group_waiting_for_stream_credit_ends_its_send_task() {
+        // Arrange: the subscriber grants no stream credit
+        let cache = Arc::new(TrackCache::new());
+        let _open = open_group(&cache, 0, &[0]);
+        let (publisher, mut observers) = MockPublisher::channel();
+        let (end_sender, mut end_receiver) = mpsc::channel(1);
+        let (task_sender, control_sender) = run_group_sender_controlled(
+            &cache,
+            publisher.stalling_stream_opens(),
+            delivery_control(true),
+            end_sender,
+            Arc::default(),
+        );
+        task_sender.send(send_task(0)).await.unwrap();
+        within(observers.priorities.recv())
+            .await
+            .expect("the stream is being opened");
+
+        // Act: the End Group moves before group 0 while the open waits
+        control_sender.send_modify(|control| control.end_group_exclusive = Some(0));
+        drop(task_sender);
+
+        // Assert: the group sender ends with every task, and nothing ended the subscription
+        assert_eq!(within(end_receiver.recv()).await, None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_subscription_resumed_after_a_pause_opens_a_new_stream_for_a_waiting_group() {
+        // Arrange: the open of group 0 waits for stream credit
+        let cache = Arc::new(TrackCache::new());
+        let _open = open_group(&cache, 0, &[0]);
+        let (publisher, mut observers) = MockPublisher::channel();
+        let credit = Arc::new(Semaphore::new(0));
+        let (task_sender, task_receiver) = mpsc::channel(1);
+        let (control_sender, control_receiver) = watch::channel(delivery_control(true));
+        let group_sender = group_sender(
+            &cache,
+            publisher.opening_on_credit(credit.clone()),
+            task_receiver,
+            control_receiver,
+            mpsc::channel(1).0,
+            Arc::default(),
+        );
+        let delivery_stats = group_sender.delivery_stats.clone();
+        tokio::spawn(group_sender.run());
+        task_sender.send(send_task(0)).await.unwrap();
+        within(observers.priorities.recv())
+            .await
+            .expect("the stream is being opened");
+
+        // Act: Forward turns off and on again, then one stream is granted
+        for forward in [false, true] {
+            control_sender.send_modify(|control| {
+                control.apply_update(control.requested(128, forward, None, None));
+            });
+        }
+        within(observers.priorities.recv())
+            .await
+            .expect("a stream is opened after the resume");
+        credit.add_permits(1);
+
+        // Assert: the open the pause ended leaves the Stream Count known
+        assert_eq!(
+            next_events(&mut observers.sent, 2).await,
+            ["header 0", "0/0"]
+        );
+        assert_eq!(delivery_stats.stream_count(), 1);
     }
 
     /// How the stream behind `sent` ends once a stream of subscriber priority 64
