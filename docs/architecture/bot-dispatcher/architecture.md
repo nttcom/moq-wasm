@@ -147,7 +147,7 @@ Unknown types or type/ID mismatches return `404`. App comes from the launch toke
 | `BOT_DISPATCHER_PUBLIC_URL` | Callback URL for bots and ID token `aud` |
 | `BOT_DISPATCHER_VTS_URL` | VTS endpoint for launch tokens |
 | `BOT_DISPATCHER_STORE_URL` | Bot state store (`gs://` or `file://`) |
-| `BOT_DISPATCHER_REGISTRY_FILE` / `BOT_DISPATCHER_REGISTRY_BUCKET` + `BOT_DISPATCHER_REGISTRY_OBJECT` | App registry (validated once at startup, retried for up to 60 s while Cloud Storage is unreachable; re-read per bot-token sign) |
+| `BOT_DISPATCHER_REGISTRY_FILE` / `BOT_DISPATCHER_REGISTRY_BUCKET` + `BOT_DISPATCHER_REGISTRY_OBJECT` | App registry (read once at startup, retried for up to 60 s while Cloud Storage is unreachable; re-read per bot-token sign; [tolerant of bad rows](../app-registry/architecture.md#invariants)) |
 | `BOT_DISPATCHER_TEMPORARY_APP_SECRET` | Secret for temporary app bot tokens |
 | `BOT_DISPATCHER_JOB_SERVICE_ACCOUNT` | Comma-separated allowed Cloud Run bot service accounts |
 | `BOT_DISPATCHER_GOOGLE_CERTS_URL` | JWKS URL for ID tokens (default Google) |
