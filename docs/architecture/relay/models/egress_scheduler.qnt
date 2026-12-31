@@ -8,11 +8,15 @@
 // the previous run, which a scan still takes up from the scan's position.
 // Locations encode (group, object) as 4*g+o.
 // The subscription is open-ended (`end` 2) or ends with group 0 (`end` 1).
-// `take` marks the delivery as resuming, `resume` applies the update with the
-// Largest Object of the take, `giveUp` drops it. The publisher may end the
-// track at any time, which the scheduler notices on a later wake. The control
-// channel closes once the subscription is gone and no resume is taken; a
-// value still unread then is read before the closure.
+// An update marks the delivery as resuming while it is applied: `take` marks
+// it and reads the Largest Object, `resume` applies the update with it,
+// `giveUp` drops the mark without applying. `update` is both in one step, with
+// no scheduler wake between. The scheduler waits for the mark to be dropped
+// before it handles an opened or updated wake it took, so those are enabled
+// only without the mark. The publisher may end the track at any time, which
+// the scheduler notices on a later wake. The control channel closes once the
+// subscription is gone and no update holds the mark; a value still unread
+// then is read before the closure.
 // An Opened wake can enqueue a cursor beyond the last cached object,
 // unlike a cache scan.
 // No eviction/pruning, datagram history, overflow, closure of the
@@ -36,12 +40,12 @@
 // Model-based test: mbt.sh replays traces on an EgressScheduler task
 // (egress/scheduler/model_based_tests.rs) over a TrackCache whose
 // subgroup-opened channel holds one run. `arrive` opens the run's subgroup,
-// caches its object and resets the stream; `update` and `resume` are
-// Consumer::update_delivery, `take` is Consumer::mark_resuming. The scheduler
-// stops before each `select!` until
-// the test picks the source of the wake (`SchedulerSteps`); a scan sends every
-// task before the scheduler stops again, and `send` takes the task of its run
-// from the channel.
+// caches its object and resets the stream; `take` is Consumer::mark_resuming,
+// `resume` is Consumer::update_delivery and the drop of the mark, `update` is
+// all three. The scheduler stops before each `select!` until the test picks
+// the source of the wake (`SchedulerSteps`); a scan sends every task before
+// the scheduler stops again, and `send` takes the task of its run from the
+// channel.
 // mbt: modules::data_plane::egress::scheduler::model_based_tests::the_code_follows_every_trace_of_the_model --max-steps 30
 module relay_egress_scheduler {
   pure val groups = Set(0, 1)
@@ -90,12 +94,11 @@ module relay_egress_scheduler {
     }
   }
 
-  // Consumer::update_delivery notifies the scheduler only when the update
-  // changes the control.
+  // Taking the mark, and clearing it, notify the scheduler even when the
+  // update changes nothing else.
   pure def apply(t: Sub, f: bool, at: int, end: int, largest: int): Sub = {
     val reset = at < t.start or (f and not(t.forward))
-    { ...t, forward: f, start: at, end: end, resuming: false,
-      changed: t.changed or t.resuming or f != t.forward or at != t.start or end != t.end,
+    { ...t, forward: f, start: at, end: end, resuming: false, changed: true,
       restart: reset or t.restart, floor: if (reset) largest else t.floor }
   }
 
@@ -105,14 +108,14 @@ module relay_egress_scheduler {
   }
 
   action take = all {
-    not(s.exited), not(s.resuming), not(s.closed), not(s.forward),
+    not(s.exited), not(s.resuming), not(s.closed),
     s' = { ...s, resuming: true, taken: s.largest, changed: true },
   }
 
   // What arrived since the take is past the Largest Object told.
-  action resume(at: int, end: int): bool = all {
+  action resume(f: bool, at: int, end: int): bool = all {
     not(s.exited), s.resuming,
-    s' = apply(s, true, at, end, s.taken),
+    s' = apply(s, f, at, end, s.taken),
   }
 
   action giveUp = all {
@@ -172,16 +175,14 @@ module relay_egress_scheduler {
       not(s.exited),
       s.work == Set(),
       match w {
-        | Opened => not(s.lag) and s.opened != 0
-        | Lagged => s.lag
-        | Updated => s.open and s.changed
+        | Opened => not(s.lag) and s.opened != 0 and not(s.resuming)
+        | Lagged => s.lag and not(s.resuming)
+        | Updated => s.open and s.changed and not(s.resuming)
         | Closed => s.open and s.closed and not(s.changed)
         | Ended => s.ended and not(s.noticed)
       },
       s' = if (w == Ended) leave(consumed)
         else if (w == Closed) leave({ ...consumed, open: false })
-        // The wake is dropped: applying the resume restarts delivery.
-        else if (s.resuming) leave(consumed)
         else if (past) { ...woken, work: Set(), exited: true,
           lost: left({ ...woken, work: Set() }) }
         // Without a scan, the group whose event is still unread is not looked
@@ -225,9 +226,10 @@ module relay_egress_scheduler {
     nondet end = Set(1, 2).oneOf()
     update(f, at, end),
     take,
+    nondet f = Set(false, true).oneOf()
     nondet at = Set(0, 1, 4).oneOf()
     nondet end = Set(1, 2).oneOf()
-    resume(at, end),
+    resume(f, at, end),
     giveUp,
     endUpstream,
     close,
@@ -273,36 +275,42 @@ module relay_egress_scheduler {
     .then(wake(Opened)).then(send(2))
     .then(all { s' = s, assert(quiescent and safety and s.position == 1 and s.observed == Set(2)) })
 
-  // Runs that open during the wait are found by the scan after it.
+  // Runs that open during the wait are taken up once it ends.
   run resumeAfterTheWaitTest = begin(false, 0, false, 2)
-    .then(take).then(wake(Updated)).then(arrive(0)).then(wake(Opened))
-    .then(resume(0, 2)).then(wake(Updated)).then(send(1))
+    .then(take).then(arrive(0)).then(resume(true, 0, 2))
+    .then(wake(Updated)).then(send(1)).then(wake(Opened)).then(send(1))
+    .then(all { s' = s, assert(quiescent and safety and s.observed == Set(1)) })
+
+  // So is one that opens during an update that restarts nothing, without a
+  // scan.
+  run openDuringUpdateTest = begin(true, 0, false, 2)
+    .then(take).then(arrive(0)).then(resume(true, 0, 2))
+    .then(wake(Updated)).then(wake(Opened)).then(send(1))
     .then(all { s' = s, assert(quiescent and safety and s.observed == Set(1)) })
 
   // Neither a group past the End Group nor the upstream ending decides while
-  // the resume is not applied.
+  // the update is not applied.
   run heldExitsTest = begin(false, 0, false, 1)
-    .then(take).then(wake(Updated)).then(arrive(0)).then(wake(Opened))
-    .then(arrive(1)).then(wake(Opened)).then(endUpstream).then(wake(Ended))
+    .then(take).then(arrive(0)).then(arrive(1)).then(endUpstream).then(wake(Ended))
     .then(all { s' = s, assert(not(s.exited)) })
-    .then(resume(0, 1)).then(wake(Updated))
+    .then(resume(true, 0, 1)).then(wake(Updated))
     .then(all { s' = s, assert(s.exited and safety and s.work == Set(1)) })
 
   run movedEndTest = begin(false, 0, false, 1)
-    .then(take).then(wake(Updated)).then(arrive(1)).then(wake(Opened))
-    .then(resume(0, 2)).then(wake(Updated)).then(send(3))
+    .then(take).then(arrive(1)).then(resume(true, 0, 2))
+    .then(wake(Updated)).then(send(3))
     .then(all { s' = s, assert(not(s.exited) and safety and s.observed == Set(3)) })
 
   // An update applied just before the closure is read before the exit.
   run closedUnreadTest = begin(false, 0, false, 2)
-    .then(take).then(wake(Updated)).then(arrive(0)).then(wake(Opened))
-    .then(resume(0, 2)).then(close).then(endUpstream).then(wake(Ended))
+    .then(take).then(arrive(0)).then(resume(true, 0, 2)).then(close)
+    .then(wake(Opened)).then(send(1)).then(endUpstream).then(wake(Ended))
     .then(all { s' = s, assert(not(s.exited)) })
-    .then(wake(Updated)).then(send(1)).then(wake(Closed))
+    .then(wake(Updated)).then(wake(Closed))
     .then(all { s' = s, assert(s.exited and safety and s.observed == Set(1)) })
 
   run givenUpTest = begin(false, 0, false, 1)
-    .then(take).then(wake(Updated)).then(endUpstream).then(wake(Ended))
+    .then(take).then(endUpstream).then(wake(Ended))
     .then(giveUp).then(wake(Updated))
     .then(all { s' = s, assert(s.exited and safety) })
 }

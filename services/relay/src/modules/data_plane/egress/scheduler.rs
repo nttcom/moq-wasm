@@ -187,7 +187,7 @@ impl EgressScheduler {
         // replaced, so the cache is to be scanned again.
         let mut missed = false;
         loop {
-            // A resume not yet applied, or a change not yet seen, can still
+            // An update not yet applied, or a change not yet seen, can still
             // give what the cache holds to be sent. `has_changed` fails on a
             // closed channel also with a value unread, which `changed` still
             // returns before it fails and closes the arm below.
@@ -233,13 +233,14 @@ impl EgressScheduler {
                     Wake::Updated
                 }
             };
+            // Where delivery starts and ends is not known while an update is
+            // being applied. Waited for on a clone, so that the apply still
+            // wakes the loop as `Updated`.
+            let _ = delivery_control_receiver
+                .clone()
+                .wait_for(|control| !control.resuming)
+                .await;
             let control = *delivery_control_receiver.borrow();
-            // Where delivery starts and ends is not known until the resume is
-            // applied or given up. Applying it restarts delivery, which scans
-            // for what the wakes dropped here announced.
-            if control.resuming {
-                continue;
-            }
             let restarted = position.follow(&control);
             let rescan = std::mem::take(&mut missed) | restarted | matches!(wake, Wake::Lagged);
             if !rescan && let Wake::Opened(run) = wake {
@@ -268,8 +269,8 @@ impl EgressScheduler {
     }
 
     /// Whether the subscription reached the End Group of `control`, and
-    /// `control` is still the one to decide by: not so while a resume is taken,
-    /// which may move the End Group out.
+    /// `control` is still the one to decide by: not so while an update is
+    /// taken, which may move the End Group out.
     fn range_ended(
         &self,
         position: &SchedulePosition,
@@ -847,12 +848,11 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn an_update_applied_just_before_its_control_closed_is_still_acted_on() {
         for datagram in [false, true] {
-            // Arrange: a resume is taken, and the wake of an arriving object is
-            // dropped for it
+            // Arrange: a paused subscription takes the wake of an arriving
+            // object and schedules nothing
             let cache = Arc::new(TrackCache::new());
             let filter_type = FilterType::LargestObject;
-            let mut control = DeliveryControl::new(128, false, &filter_type, None);
-            control.resuming = true;
+            let control = DeliveryControl::new(128, false, &filter_type, None);
             let steps = Arc::new(SchedulerSteps::default());
             steps.hold();
             let mut scheduler = start_scheduler_stepped(
@@ -878,7 +878,6 @@ mod tests {
             scheduler.delivery_control_sender.send_modify(|control| {
                 let requested = control.requested(128, true, None, None);
                 control.apply_update(requested);
-                control.resuming = false;
             });
             scheduler.delivery_control_sender = watch::Sender::new(control);
             scheduler.upstream_end_sender.send_replace(true);

@@ -218,7 +218,7 @@ impl Consumer {
         );
     }
 
-    /// The delivery control of a subscription whose resume is taken and not
+    /// The delivery control of a subscription whose update is taken and not
     /// yet applied.
     pub(crate) fn resuming_delivery(&self) -> Option<watch::Sender<DeliveryControl>> {
         self.delivery_control_sender

@@ -178,6 +178,7 @@ What came from a relay goes only to clients. The relay therefore forwards nothin
 
 ### Updates and Forward State
 - **Widening** the range of a subscription is a protocol violation on draft-14 (§9.10) and allowed on draft-18 (§10.9.1). A Start Location that moves back restarts delivery past the Largest Object, and `FETCH` serves the rest.
+- **Applying an update**: from reading the Largest Object to applying the update, the delivery is marked `resuming`: nothing is sent or skipped meanwhile. The scheduler then takes up what opened in between, and a send task reads again what it had read, so what arrived in between goes out as the update says.
 - **Early requests**: a request that may name a `PUBLISH` this relay forwarded is held until that `PUBLISH` was answered. The relay handles the peer's `PUBLISH_OK` and its next request in different tasks, so it may see the request first.
 - **`NEW_GROUP_REQUEST` (draft-18 §10.2.13)** goes to all publishers with `DYNAMIC_GROUPS`, unless the requested group already exists or an equal or larger request is outstanding. A request in an upstream `SUBSCRIBE` counts only from its `SUBSCRIBE_OK`, so that a refused one holds none back.
 
@@ -306,7 +307,7 @@ A consumer has a runner, which owns a scheduler and a group sender. The schedule
 - The Start Location is a lower bound. It need not exist, and the first cached group may lie above it.
 - The scheduler scans the cache again after it missed events and after every restart, so a missed event loses nothing.
 - A subgroup is scheduled once. When an update leaves out an object that an open stream would send next, or pauses delivery, the stream is reset. The next object goes on a new stream, because a stream must not skip an object (draft-18 §11.4.3).
-- While an update waits for a paused publisher, the scheduler ends the subscription neither for its End Group nor for the upstream's end. The update can still move the End Group and has objects to send.
+- While an update is taken and not yet applied, the scheduler ends the subscription neither for its End Group nor for the upstream's end. The update can still move the End Group and has objects to send.
 - Datagrams go out in arrival order, so reordered and late ones are each sent once.
 - A FIN never covers an object the stream passed: if one arrived in a skipped ID gap, the stream is reset.
 - A FIN never covers a lost object. After an eviction, a failed load, or an upstream stream that ended inside a payload, the stream is reset and the rest goes on a new stream (draft-14 §10.4.3).

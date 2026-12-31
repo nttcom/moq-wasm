@@ -294,6 +294,34 @@ async fn read_until_quiet<Read: Future>(
     read(subscriber_peer).await
 }
 
+/// What `read_until_quiet` returns while no update is being applied: nothing is
+/// sent, skipped or ended on meanwhile, as what was read may be owed only under
+/// the control the update is about to set. It is read again once that is
+/// applied, as it may have expired or been evicted by then.
+async fn once_applied<Read: Future>(
+    mut control: watch::Receiver<DeliveryControl>,
+    subscriber_peer: SessionPeer,
+    upstream_end_receiver: &mut watch::Receiver<bool>,
+    quiet_deadline: &mut Option<(ObjectCursor, Instant)>,
+    from: ObjectCursor,
+    read: impl Fn(SessionPeer) -> Read,
+) -> Read::Output {
+    loop {
+        let value = read_until_quiet(
+            subscriber_peer,
+            upstream_end_receiver,
+            quiet_deadline,
+            from,
+            &read,
+        )
+        .await;
+        if !control.borrow().resuming {
+            return value;
+        }
+        let _ = control.wait_for(|control| !control.resuming).await;
+    }
+}
+
 impl SubgroupSource {
     /// The instant after which an object received at `received_at` is not sent
     /// (draft-14 §9.2.1.2); `None` without a DELIVERY TIMEOUT.
@@ -337,6 +365,7 @@ impl SubgroupSource {
             interruption(control, group_id, resumes, stream_priority)
                 .or_else(|| (control.restarts != restarts).then_some(SubgroupNext::Restarted))
         };
+        let applied = self.delivery_control_receiver.clone();
         let receiver = &mut self.delivery_control_receiver;
         let interrupted = async {
             let interruption = receiver
@@ -350,7 +379,8 @@ impl SubgroupSource {
             }
         };
         let (cache, key, generation) = (&self.cache, self.key, self.generation);
-        let next = read_until_quiet(
+        let next = once_applied(
+            applied,
             self.subscriber_peer,
             &mut self.upstream_end_receiver,
             &mut self.quiet_deadline,
@@ -401,6 +431,7 @@ impl SubgroupSource {
     async fn next_datagram(&mut self, from_seq: u64) -> DatagramNext {
         let group_id = self.key.group_id();
         let resumes = self.resumes;
+        let applied = self.delivery_control_receiver.clone();
         let receiver = &mut self.delivery_control_receiver;
         let past_end = async {
             let waited = receiver.wait_for(|control| control.is_past_end(group_id));
@@ -409,7 +440,8 @@ impl SubgroupSource {
             }
         };
         let (cache, key, generation) = (&self.cache, self.key, self.generation);
-        let next = read_until_quiet(
+        let next = once_applied(
+            applied,
             self.subscriber_peer,
             &mut self.upstream_end_receiver,
             &mut self.quiet_deadline,
@@ -812,8 +844,10 @@ impl GroupSender {
         // Every object from the reader's start, or from where it last resumed,
         // up to here was sent.
         let mut given_until = task.object_id;
-        // The Object ID gaps the current downstream stream jumped over.
+        // The Object ID gaps the current downstream stream jumped over, and
+        // the first Object ID it was given.
         let mut gaps: Vec<Range<u64>> = Vec::new();
+        let mut first_object_id: Option<u64> = None;
         // The bytes waited for, kept until the object is read from the cache again.
         let mut waited: Option<SendingPermit> = None;
         loop {
@@ -937,14 +971,24 @@ impl GroupSender {
                 }
                 SubgroupNext::Restarted => {
                     // A stream cannot go back to a lower Object ID, so only a
-                    // task without one does. A stream opened after the Largest
-                    // Object was read for this update leaves out what lies
-                    // between.
-                    if let Some(first) = task.source.follow_restart()
-                        && sender.is_none()
-                    {
-                        sent.unsent = sent.unsent.min(first);
-                        given_until = given_until.min(first);
+                    // task whose stream was given no object does. An arriving
+                    // object goes out although the Largest Object told does
+                    // not count it, so a stream can owe IDs below its first
+                    // object: they are a gap of it, and it ends with a reset
+                    // if one of them came.
+                    if let Some(first) = task.source.follow_restart() {
+                        match first_object_id.filter(|_| sender.is_some()) {
+                            Some(given) => gaps.extend(
+                                first
+                                    .object_id()
+                                    .filter(|&owed| owed < given)
+                                    .map(|owed| owed..given),
+                            ),
+                            None => {
+                                sent.unsent = sent.unsent.min(first);
+                                given_until = given_until.min(first);
+                            }
+                        }
                     }
                     continue;
                 }
@@ -1023,6 +1067,7 @@ impl GroupSender {
                         sender = Some(opened);
                         stream_priority = Some(priority);
                         gaps.clear();
+                        first_object_id = None;
                     }
                     // `source.next` reads the same control, and holds or ends the subgroup.
                     Ok(None) => {}
@@ -1061,6 +1106,7 @@ impl GroupSender {
             if let Some(unsent) = sent.unsent.object_id().filter(|&unsent| unsent < object_id) {
                 gaps.push(unsent..object_id);
             }
+            first_object_id.get_or_insert(object_id);
             let (payload_len, received_at, written) = match next {
                 NextObject::Object(object) => {
                     let written = match load(&object).await {
@@ -1821,6 +1867,7 @@ mod tests {
     use moqt::{
         TransportSendError,
         object::{ExtensionHeaders, GroupOrder, KeyValuePair, VariantType},
+        subscribe::FilterType,
     };
     use tokio::sync::{Semaphore, mpsc, watch};
 
@@ -1840,7 +1887,7 @@ mod tests {
             track_cache::TrackCache,
         },
         domain::{
-            delivery_control::{DeliveryControl, Resumes},
+            delivery_control::{DeliveryControl, Resumes, ResumingDelivery},
             object_cursor::ObjectCursor,
             publish_done_reason::PublishDoneReason,
             session_id::SessionId,
@@ -1863,7 +1910,7 @@ mod tests {
                     subscription::make_subscription,
                 },
             },
-            within,
+            settle, within,
         },
     };
 
@@ -3425,6 +3472,126 @@ mod tests {
         assert_eq!(written, ["header 0", "0/0"]);
         assert_eq!(ended, ["reset InternalError"]);
         assert!(written_at.elapsed() >= RELAY_QUIET_TIME);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_object_that_expires_while_an_update_is_applied_is_not_sent() {
+        // Arrange: the reader got object 0
+        let cache = Arc::new(TrackCache::new());
+        let open = open_group(&cache, 0, &[0]);
+        let (publisher, mut observers) = MockPublisher::channel();
+        let (task_sender, control) = run_group_sender_controlled(
+            &cache,
+            publisher,
+            delivery_control(true),
+            mpsc::channel(1).0,
+            Arc::default(),
+        );
+        task_sender.send(send_task(0)).await.unwrap();
+        assert_eq!(
+            next_events(&mut observers.sent, 2).await,
+            ["header 0", "0/0"]
+        );
+
+        // Act: object 1 arrives and expires while an update is applied
+        let applying = ResumingDelivery::mark(control.clone());
+        let object = expiring_after(stream_object(0, 1), Duration::from_millis(1));
+        open.insert(object).unwrap();
+        settle().await;
+        tokio::time::advance(Duration::from_millis(2)).await;
+        drop(applying);
+
+        // Assert
+        assert_eq!(
+            next_events(&mut observers.sent, 1).await,
+            ["reset InternalError"]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_datagram_that_expires_while_an_update_is_applied_is_not_sent() {
+        // Arrange: the reader got datagram 0
+        let cache = Arc::new(TrackCache::new());
+        let key = SubgroupKey::Datagram { group_id: 0 };
+        let mut subgroup_opened_receiver = cache.subscribe_subgroup_opened();
+        let open = cache.open_subgroup(key);
+        let generation = subgroup_opened_receiver.try_recv().unwrap().generation;
+        open.insert(datagram_object(0, 0)).unwrap();
+        let (publisher, mut observers) = MockPublisher::channel();
+        let (task_sender, control) = run_group_sender_controlled(
+            &cache,
+            publisher,
+            delivery_control(true),
+            mpsc::channel(1).0,
+            Arc::default(),
+        );
+        task_sender
+            .send(GroupSendTask {
+                key,
+                ..send_task_in_generation(0, generation)
+            })
+            .await
+            .unwrap();
+        within(observers.sent.recv()).await;
+
+        // Act: datagram 1 arrives and expires while an update is applied
+        let applying = ResumingDelivery::mark(control.clone());
+        let object = expiring_after(datagram_object(0, 1), Duration::from_millis(1));
+        open.insert(object).unwrap();
+        settle().await;
+        tokio::time::advance(Duration::from_millis(2)).await;
+        drop(applying);
+        open.insert(datagram_object(0, 2)).unwrap();
+
+        // Assert
+        let sent = within(observers.sent.recv()).await;
+        assert!(
+            matches!(&sent, Some(Sent::Datagram(object)) if object.location.object_id == 2),
+            "{sent:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_start_moved_back_while_a_stream_waits_to_open_sends_what_it_now_owes() {
+        // Arrange: a subscription from object 2 whose stream waits for credit
+        let cache = Arc::new(TrackCache::new());
+        let open = open_group(&cache, 0, &[0, 2]);
+        let (publisher, mut observers) = MockPublisher::channel();
+        let credit = Arc::new(Semaphore::new(0));
+        let from = |object_id| FilterType::AbsoluteStart {
+            location: location(0, object_id),
+        };
+        let (task_sender, control) = run_group_sender_controlled(
+            &cache,
+            publisher.opening_on_credit(credit.clone()),
+            DeliveryControl::new(128, true, &from(2), None),
+            mpsc::channel(1).0,
+            Arc::default(),
+        );
+        task_sender
+            .send(GroupSendTask {
+                object_id: ObjectCursor::At(2),
+                ..send_task(0)
+            })
+            .await
+            .unwrap();
+        within(observers.priorities.recv()).await.unwrap();
+
+        // Act: the start moves back to 0 when object 0 is the Largest Object,
+        // and object 1 arrives, before the credit
+        control.send_modify(|control| {
+            let requested = control.requested(128, true, Some(from(0)), Some(location(0, 0)));
+            control.apply_update(requested);
+        });
+        open.insert(stream_object(0, 1)).unwrap();
+        open.finish();
+        credit.add_permits(1);
+
+        // Assert
+        assert_eq!(
+            next_events(&mut observers.sent, 4).await,
+            ["header 0", "0/1", "0/2", "fin"]
+        );
     }
 
     #[tokio::test]

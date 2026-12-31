@@ -192,8 +192,10 @@ impl quint_replay::Driver for Driver {
                 arrive(&self.cache, step.state.runs[group_id as usize]);
             }
             "update" => {
+                let resuming = self.consumer().mark_resuming();
                 let largest = self.cache.largest_location();
                 self.update(step.pick("f"), step.pick("at"), step.pick("end"), largest);
+                drop(resuming);
             }
             "take" => {
                 let largest = self.cache.largest_location();
@@ -201,7 +203,7 @@ impl quint_replay::Driver for Driver {
             }
             "resume" => {
                 let (resuming, largest) = self.resuming.take().expect("a resume was taken");
-                self.update(true, step.pick("at"), step.pick("end"), largest);
+                self.update(step.pick("f"), step.pick("at"), step.pick("end"), largest);
                 drop(resuming);
             }
             "giveUp" => drop(self.resuming.take()),

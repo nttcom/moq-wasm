@@ -1150,7 +1150,7 @@ impl InMemoryLocalPubSubDirectory {
 
     /// The subscription and delivery control an update applies to: of a
     /// registered subscription, or of an ended one whose egress still waits
-    /// for its resume to be applied.
+    /// for its update to be applied.
     pub(crate) fn updatable_subscription(
         &self,
         key: DownstreamRequestKey,

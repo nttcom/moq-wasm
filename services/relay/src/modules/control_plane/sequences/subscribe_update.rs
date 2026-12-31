@@ -66,16 +66,16 @@ impl SubscribeUpdate {
         let resume = (handler.may_widen() && !current.forward && handler.forward())
             .then(|| table.demand_resume(track_key, requester))
             .flatten();
+        // Marked before the take, until applied: what arrives after it may be
+        // past the Largest Object told, so no send task may leave with it.
+        let resuming = table.mark_resuming_delivery(key);
+        let taken_at = TakenAt::now(cache_store, track_key);
         let Some((demand, waits)) = resume else {
-            let taken_at = TakenAt::now(cache_store, track_key);
             return self.apply(key, table, cache_store, handler, &taken_at);
         };
-        // Marked before the take: what arrives after it may be past the
-        // Largest Object told, so no send task may leave with it.
-        let resuming = table.mark_resuming_delivery(key);
         UpdateVerdict::AwaitResume(
             ResumingUpdate {
-                taken_at: TakenAt::now(cache_store, track_key),
+                taken_at,
                 demand,
                 _resuming: resuming,
             },
@@ -172,23 +172,42 @@ fn too_late(session_id: SessionId, subscription_request_id: u64) -> UpdateVerdic
 
 #[cfg(test)]
 mod tests {
+    use std::{sync::Mutex, time::Duration};
+
     use moqt::{object::Location, subscribe::FilterType};
+    use tokio::sync::oneshot;
 
     use super::*;
     use crate::modules::domain::session_id::SessionId;
     use crate::modules::{
+        data_plane::{
+            cache::{subgroup_key::SubgroupKey, track_cache::TrackCache},
+            egress::runner::{Downstream, EgressRunner},
+        },
         directory::track::{ProducerState, SubscriptionInitiator},
         domain::{
             delivery_control::DeliveryControl, request_key::DownstreamRequestKey,
             runner_signals::DownstreamRunnerSignals, session_peer::SessionPeer,
         },
+        session::session_repository::SessionEgress,
         test_support::{
             directory_fixtures::{
                 PUBLISHER_SESSION, active_upstream, delivery_control, downstream_subscription,
                 producer_with, register_downstream, table_with_upstream, track_key,
             },
             mock_session::{MockSubscribeUpdateHandler, UpdateDraft},
-            relay_harness::fixtures::{cached_object::insert_closed_group, location},
+            relay_harness::{
+                MockPublisher, MockPublisherObservers, Sent,
+                fixtures::{
+                    cached_object::{
+                        arriving_object, datagram_object, insert_closed_group, stream_key,
+                        stream_object,
+                    },
+                    location,
+                    subscription::make_subscription,
+                },
+            },
+            settle,
         },
     };
 
@@ -574,5 +593,429 @@ mod tests {
         // Assert
         assert_eq!(*handler.answers.lock().unwrap(), vec![Some(location(3, 1))]);
         assert_eq!(joining_location(&updated), Some(location(1, 0)));
+    }
+
+    /// Stops the update in `ok`: it has read the Largest Object and is not
+    /// applied yet.
+    struct HeldAnswer {
+        answer: MockSubscribeUpdateHandler,
+        read: Mutex<Option<oneshot::Sender<()>>>,
+        apply: Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    impl SubscribeUpdateHandler for HeldAnswer {
+        fn request_id(&self) -> u64 {
+            self.answer.request_id()
+        }
+
+        fn subscription_request_id(&self) -> u64 {
+            self.answer.subscription_request_id()
+        }
+
+        fn subscriber_priority(&self) -> u8 {
+            self.answer.subscriber_priority()
+        }
+
+        fn forward(&self) -> bool {
+            self.answer.forward()
+        }
+
+        fn filter(&self) -> Option<FilterType> {
+            self.answer.filter()
+        }
+
+        fn new_group_request(&self) -> Option<u64> {
+            self.answer.new_group_request()
+        }
+
+        fn may_widen(&self) -> bool {
+            self.answer.may_widen()
+        }
+
+        fn ok(&self, largest: Option<Location>) -> UpdateAnswer {
+            self.read.lock().unwrap().take().unwrap().send(()).unwrap();
+            self.apply.lock().unwrap().recv().unwrap();
+            self.answer.ok(largest)
+        }
+    }
+
+    /// The egress scheduler and send tasks of one draft-18 subscription to a
+    /// track whose publisher is sending.
+    struct LiveEgress {
+        table: Arc<InMemoryLocalPubSubDirectory>,
+        cache_store: Arc<TrackCacheStore>,
+        cache: Arc<TrackCache>,
+        observers: MockPublisherObservers,
+    }
+
+    fn draft18_update(forward: bool, filter: Option<FilterType>) -> MockSubscribeUpdateHandler {
+        MockSubscribeUpdateHandler::new(UpdateDraft::Draft18, SUBSCRIPTION, forward, filter)
+    }
+
+    impl LiveEgress {
+        async fn start(control: DeliveryControl) -> Self {
+            let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
+            let cache_store = Arc::new(TrackCacheStore::new());
+            let cache = cache_store.get_or_create(&track_key);
+            let signals = register_downstream(
+                &table,
+                SUBSCRIBER_SESSION,
+                SUBSCRIPTION,
+                SessionPeer::Client,
+                downstream_subscription(track_key.clone(), None),
+                control,
+            )
+            .unwrap();
+            let (publisher, observers) = MockPublisher::channel();
+            let (ready_sender, ready_receiver) = oneshot::channel();
+            let runner = EgressRunner::new(
+                track_key,
+                cache.clone(),
+                Downstream {
+                    session_id: SUBSCRIBER_SESSION,
+                    peer: SessionPeer::Client,
+                    egress: SessionEgress {
+                        publisher: Arc::new(publisher),
+                        preemptible_streams: Arc::default(),
+                        sending_bytes: Arc::default(),
+                    },
+                    subscription: make_subscription(FilterType::LargestObject),
+                },
+                ready_sender,
+                signals,
+            );
+            // SUBSCRIBE_OK is written, so PUBLISH_DONE may follow.
+            let (subscribe_ok_sender, subscribe_ok_receiver) = oneshot::channel();
+            subscribe_ok_sender.send(()).unwrap();
+            tokio::spawn(runner.run(subscribe_ok_receiver));
+            ready_receiver.await.unwrap();
+            Self {
+                table: Arc::new(table),
+                cache_store,
+                cache,
+                observers,
+            }
+        }
+
+        async fn update(&self, handler: MockSubscribeUpdateHandler) {
+            let verdict = SubscribeUpdate.handle(
+                DownstreamRequestKey::new(SUBSCRIBER_SESSION, SUBSCRIPTION),
+                SessionPeer::Client,
+                &self.table,
+                &self.cache_store,
+                &handler,
+            );
+            assert!(matches!(verdict, UpdateVerdict::Done));
+            settle().await;
+        }
+
+        /// Handles the update on another thread, as a session worker does next
+        /// to the ingest tasks, and runs `ingest` between its read of the
+        /// Largest Object and its apply. Returns the Largest Object told.
+        async fn update_around(
+            &self,
+            answer: MockSubscribeUpdateHandler,
+            ingest: impl FnOnce(),
+        ) -> Vec<Option<Location>> {
+            let answers = answer.answers.clone();
+            let (read_sender, read_receiver) = oneshot::channel();
+            let (apply_sender, apply_receiver) = std::sync::mpsc::channel();
+            let handler = HeldAnswer {
+                answer,
+                read: Mutex::new(Some(read_sender)),
+                apply: Mutex::new(apply_receiver),
+            };
+            let (table, cache_store) = (self.table.clone(), self.cache_store.clone());
+            let runtime = tokio::runtime::Handle::current();
+            let worker = std::thread::spawn(move || {
+                let _runtime = runtime.enter();
+                SubscribeUpdate.handle(
+                    DownstreamRequestKey::new(SUBSCRIBER_SESSION, SUBSCRIPTION),
+                    SessionPeer::Client,
+                    &table,
+                    &cache_store,
+                    &handler,
+                )
+            });
+            read_receiver.await.unwrap();
+            ingest();
+            settle().await;
+            apply_sender.send(()).unwrap();
+            assert!(matches!(worker.join().unwrap(), UpdateVerdict::Done));
+            settle().await;
+            answers.lock().unwrap().clone()
+        }
+
+        fn sent(&mut self) -> Vec<String> {
+            std::iter::from_fn(|| self.observers.sent.try_recv().ok())
+                .map(|sent| match sent {
+                    Sent::Object(moqt::object::SubgroupPart::Header(start)) => {
+                        format!("header {}", start.group_id)
+                    }
+                    Sent::Object(moqt::object::SubgroupPart::Object(object)) => {
+                        format!("{}/{}", object.location.group_id, object.location.object_id)
+                    }
+                    Sent::Closed => "fin".to_string(),
+                    Sent::Datagram(object) => format!(
+                        "datagram {}/{}",
+                        object.location.group_id, object.location.object_id
+                    ),
+                    other => format!("{other:?}"),
+                })
+                .collect()
+        }
+    }
+
+    fn from_object(object_id: u64) -> FilterType {
+        FilterType::AbsoluteStart {
+            location: location(0, object_id),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_subgroup_that_ends_while_forward_is_turned_on_delivers_what_came_after_the_read() {
+        // Arrange: object 0 arrives while the send task of its subgroup is held
+        let mut egress = LiveEgress::start(delivery_control(true)).await;
+        let open = egress.cache.open_subgroup(stream_key(0));
+        settle().await;
+        egress.update(draft18_update(false, None)).await;
+        open.insert(stream_object(0, 0)).unwrap();
+        settle().await;
+
+        // Act: object 1 and the end of the subgroup arrive inside the update
+        let told = egress
+            .update_around(draft18_update(true, None), || {
+                open.insert(stream_object(0, 1)).unwrap();
+                open.finish();
+            })
+            .await;
+
+        // Assert: object 1 is past the Largest Object the subscriber was told
+        assert_eq!(told, [Some(location(0, 0))]);
+        assert_eq!(egress.sent(), ["header 0", "0/1", "fin"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_start_moved_back_while_a_later_object_is_sent_delivers_what_came_after_the_read() {
+        // Arrange: the subscription starts at object 2, ahead of the publisher
+        let control = DeliveryControl::new(128, true, &from_object(2), None);
+        let mut egress = LiveEgress::start(control).await;
+        let open = egress.cache.open_subgroup(stream_key(0));
+        open.insert(stream_object(0, 0)).unwrap();
+        settle().await;
+
+        // Act: objects 1 and 2 arrive inside the update
+        let told = egress
+            .update_around(draft18_update(true, Some(from_object(0))), || {
+                open.insert(stream_object(0, 1)).unwrap();
+                open.insert(stream_object(0, 2)).unwrap();
+            })
+            .await;
+        open.finish();
+        settle().await;
+
+        // Assert: object 1 is past the Largest Object the subscriber was told
+        assert_eq!(told, [Some(location(0, 0))]);
+        assert_eq!(egress.sent(), ["header 0", "0/1", "0/2", "fin"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_start_moved_back_while_the_subgroup_ends_delivers_what_came_after_the_read() {
+        // Arrange: the subscription starts at object 2, ahead of the publisher
+        let control = DeliveryControl::new(128, true, &from_object(2), None);
+        let mut egress = LiveEgress::start(control).await;
+        let open = egress.cache.open_subgroup(stream_key(0));
+        open.insert(stream_object(0, 0)).unwrap();
+        settle().await;
+
+        // Act: object 1 and the end of the subgroup arrive inside the update
+        let told = egress
+            .update_around(draft18_update(true, Some(from_object(0))), || {
+                open.insert(stream_object(0, 1)).unwrap();
+                open.finish();
+            })
+            .await;
+
+        // Assert: object 1 is past the Largest Object the subscriber was told
+        assert_eq!(told, [Some(location(0, 0))]);
+        assert_eq!(egress.sent(), ["header 0", "0/1", "fin"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_group_that_opens_while_the_priority_is_changed_is_sent() {
+        // Arrange
+        let mut egress = LiveEgress::start(delivery_control(true)).await;
+        let cache = egress.cache.clone();
+
+        // Act: a whole group arrives inside the update
+        egress
+            .update_around(
+                draft18_update(true, None).with_subscriber_priority(7),
+                || {
+                    let open = cache.open_subgroup(stream_key(0));
+                    open.insert(stream_object(0, 0)).unwrap();
+                    open.finish();
+                },
+            )
+            .await;
+
+        // Assert
+        assert_eq!(egress.sent(), ["header 0", "0/0", "fin"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_priority_update_does_not_resend_evicted_groups_a_fetch_brought_back() {
+        // Arrange: more groups than the scheduler remembers, the old ones
+        // evicted, and then a FETCH brings groups 1 and 2 back
+        let mut egress = LiveEgress::start(delivery_control(true)).await;
+        for group_id in 0..1100 {
+            insert_closed_group(&egress.cache, group_id, &[0]);
+            settle().await;
+            tokio::time::advance(Duration::from_secs(1)).await;
+            egress.cache.evict(Duration::from_secs(60));
+        }
+        for group_id in 1..3 {
+            egress.cache.insert(stream_object(group_id, 0)).unwrap();
+        }
+        settle().await;
+        egress.sent();
+
+        // Act
+        let update = draft18_update(true, None).with_subscriber_priority(7);
+        egress.update_around(update, || {}).await;
+
+        // Assert
+        assert_eq!(egress.sent(), [""; 0]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_priority_update_does_not_send_a_group_only_a_fetch_brought() {
+        // Arrange: groups 0 and 2 arrived live, and a FETCH brought part of
+        // group 1
+        let mut egress = LiveEgress::start(delivery_control(true)).await;
+        for group_id in [0, 2] {
+            insert_closed_group(&egress.cache, group_id, &[0]);
+        }
+        for object_id in 0..2 {
+            egress.cache.insert(stream_object(1, object_id)).unwrap();
+        }
+        settle().await;
+        egress.sent();
+
+        // Act
+        let update = draft18_update(true, None).with_subscriber_priority(7);
+        egress.update_around(update, || {}).await;
+
+        // Assert
+        assert_eq!(egress.sent(), [""; 0]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_start_moved_back_while_a_later_object_is_arriving_ends_without_a_fin() {
+        // Arrange: the subscription starts at object 2, which is arriving
+        let control = DeliveryControl::new(128, true, &from_object(2), None);
+        let mut egress = LiveEgress::start(control).await;
+        let cache = egress.cache.clone();
+        let whole = cache.open_subgroup(stream_key(0));
+        whole.insert(stream_object(0, 0)).unwrap();
+        let other = cache.open_subgroup(stream_key(0));
+        let object = stream_object(0, 2);
+        let arriving = other.begin_object(arriving_object(0, 2), object.object.payload.len());
+        settle().await;
+
+        // Act: the start moves back, object 1 arrives, then object 2 completes
+        let told = egress
+            .update_around(draft18_update(true, Some(from_object(0))), || {})
+            .await;
+        whole.insert(stream_object(0, 1)).unwrap();
+        settle().await;
+        arriving.append(object.object.payload.clone());
+        other.insert(object).unwrap();
+        arriving.finish();
+        settle().await;
+        whole.finish();
+        settle().await;
+
+        // Assert: object 1 is past the Largest Object the subscriber was told
+        // and can no longer go on the stream, so no FIN claims it
+        assert_eq!(told, [Some(location(0, 0))]);
+        let sent = egress.sent();
+        assert!(!sent.contains(&"0/1".to_string()), "{sent:?}");
+        assert_eq!(
+            sent.last(),
+            Some(&"Reset(InternalError)".to_string()),
+            "{sent:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_start_moved_back_while_datagrams_arrive_delivers_what_came_after_the_read() {
+        // Arrange: the subscription starts at object 2, ahead of the publisher
+        let control = DeliveryControl::new(128, true, &from_object(2), None);
+        let mut egress = LiveEgress::start(control).await;
+        let cache = egress.cache.clone();
+        let open = cache.open_subgroup(SubgroupKey::Datagram { group_id: 0 });
+        open.insert(datagram_object(0, 0)).unwrap();
+        settle().await;
+
+        // Act: datagrams 1 and 2 arrive inside the update
+        let told = egress
+            .update_around(draft18_update(true, Some(from_object(0))), || {
+                open.insert(datagram_object(0, 1)).unwrap();
+                open.insert(datagram_object(0, 2)).unwrap();
+            })
+            .await;
+
+        // Assert: datagram 1 is past the Largest Object the subscriber was told
+        assert_eq!(told, [Some(location(0, 0))]);
+        assert_eq!(egress.sent(), ["datagram 0/1", "datagram 0/2"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn datagrams_arriving_while_forward_is_turned_on_are_delivered() {
+        // Arrange: datagram 0 arrives while the send task of its group is held
+        let mut egress = LiveEgress::start(delivery_control(true)).await;
+        let cache = egress.cache.clone();
+        let open = cache.open_subgroup(SubgroupKey::Datagram { group_id: 0 });
+        settle().await;
+        egress.update(draft18_update(false, None)).await;
+        open.insert(datagram_object(0, 0)).unwrap();
+        settle().await;
+
+        // Act: datagram 1 arrives inside the update
+        let told = egress
+            .update_around(draft18_update(true, None), || {
+                open.insert(datagram_object(0, 1)).unwrap();
+            })
+            .await;
+
+        // Assert: datagram 1 is past the Largest Object the subscriber was told
+        assert_eq!(told, [Some(location(0, 0))]);
+        assert_eq!(egress.sent(), ["datagram 0/1"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_publisher_leaving_inside_an_update_loses_nothing_and_ends_the_subscription() {
+        // Arrange: the subscription starts at object 2, ahead of the publisher
+        let control = DeliveryControl::new(128, true, &from_object(2), None);
+        let mut egress = LiveEgress::start(control).await;
+        let open = egress.cache.open_subgroup(stream_key(0));
+        open.insert(stream_object(0, 0)).unwrap();
+        settle().await;
+        let table = egress.table.clone();
+
+        // Act: object 1 arrives and the publisher leaves inside the update
+        egress
+            .update_around(draft18_update(true, Some(from_object(0))), || {
+                open.insert(stream_object(0, 1)).unwrap();
+                open.finish();
+                table.remove_session(PUBLISHER_SESSION);
+            })
+            .await;
+
+        // Assert
+        assert_eq!(egress.sent(), ["header 0", "0/1", "fin"]);
+        let done = egress.observers.publish_done.try_recv().unwrap();
+        assert_eq!(done.stream_count, 1);
     }
 }
