@@ -22,7 +22,7 @@ Lower layers are shared crates: `moqt`, `broadcast`, `msf`, `mediapack`, `sdk/js
 ## Comments
 - Add doc comments to crate-exported items when the signature does not show failure conditions, required call order, or the implemented draft section.
 - Comment invariants behind `panic!`/`unreachable!` and abbreviation meanings in type declarations.
-- Keep change history, past implementations, migration notes, review discussion, TODO speculation, and future plans out of code (put them in commits, PRs, or architecture docs).
+- Keep change history, past implementations, migration notes, review discussion, TODO speculation, and future plans out of code (put them in commits or PRs; a reason that still holds goes in the architecture doc).
 
 ## Naming
 - Abbreviations are allowed.
