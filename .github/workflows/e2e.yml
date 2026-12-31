@@ -19,6 +19,7 @@ on:
       - "docker-compose.yml"
       - "docker/rust-service.Dockerfile"
       - "tests/compose-relays.sh"
+      - "tests/compat-e2e/**"
       - "examples/browser/**"
       - "examples/python/pyproject.toml"
       - "examples/python/uv.lock"
@@ -252,7 +253,7 @@ jobs:
             # Shared by every compose suite.
             case "$path" in
               docker/rust-service.Dockerfile|.github/workflows/e2e.yml|.github/workflows/relay-image.yml|scripts/dev-env.mjs|scripts/ensure-relay-certs.mjs|scripts/resolve-local-relay-url.mjs|docker-compose.yml|tests/compose-relays.sh|services/relay/*|crates/app-registry/*|crates/auth-token/*|crates/http-server/*|crates/telemetry/*|crates/telemetry-otlp/*|crates/moqt/*|crates/mediapack/*|crates/msf/*|crates/broadcast/*|crates/secure-objects/*|crates/transcode/*|services/vts/*|Cargo.toml|rust-toolchain)
-                compose_suites+=(cascading-relay auth cache-eviction fetch multiple-publishers moqtsink object-dedup live-translate)
+                compose_suites+=(cascading-relay auth cache-eviction fetch multiple-publishers moqtsink object-dedup live-translate compat)
                 ;;
             esac
 
@@ -263,6 +264,13 @@ jobs:
                   ;;
               esac
             done
+
+            # The old test clients come from the release tags, so HEAD's do not select it.
+            case "$path" in
+              tests/compat-e2e/*)
+                compose_suites+=(compat)
+                ;;
+            esac
 
             case "$path" in
               tests/e2e-client/*)
@@ -328,6 +336,7 @@ jobs:
           lock_selects "${compose[@]}" auth-e2e moq-cli && compose_suites+=(auth)
           lock_selects "${compose[@]}" live-translate live-translate-e2e && compose_suites+=(live-translate)
           lock_selects "${compose[@]}" cross-version-e2e && cross_version=true
+          lock_selects "${compose[@]}" && compose_suites+=(compat)
 
           relay=false
           [[ "$meeting" == "true" || ${#compose_suites[@]} -gt 0 ]] && relay=true
@@ -949,6 +958,11 @@ jobs:
       - name: Install GStreamer
         if: ${{ matrix.suite == 'moqtsink' || matrix.suite == 'live-translate' }}
         uses: ./.github/actions/install-media-deps
+
+      # The checkout has no tags; the suite builds the test clients of the released ones.
+      - name: Fetch release tags
+        if: ${{ matrix.suite == 'compat' }}
+        run: git fetch --depth=1 --tags origin
 
       - name: Run ${{ matrix.suite }} E2E
         run: ./tests/${{ matrix.suite }}-e2e/run.sh

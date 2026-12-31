@@ -22,6 +22,7 @@ EXPECTED_SUITES = frozenset(
         "camera_detection",
         "cascading-relay",
         "chat_moderation",
+        "compat",
         "console",
         "cross_version",
         "fetch",

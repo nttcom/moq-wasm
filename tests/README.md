@@ -30,9 +30,29 @@ Each suite directory contains a client crate and a `run.sh` that starts the stac
 | `./tests/multiple-publishers-e2e/run.sh` | Second publisher on the same track is ignored                                                                                                                       |
 | `./tests/object-dedup-e2e/run.sh`        | Republishing a group does not duplicate objects for `FETCH`                                                                                                         |
 | `./tests/cross-version-e2e/run.sh`       | Bidirectional relaying between draft-14 and draft-18 peers (local VTS/relay without Docker; `CROSS_VERSION_E2E_VTS_PORT=8081`, `CROSS_VERSION_E2E_RELAY_PORT=4633`) |
+| `./tests/compat-e2e/run.sh`              | Released SDKs' `moqt` and the previous relay against this checkout's relay (see [Compatibility E2E](#compatibility-e2e))                                             |
 | `./tests/moqtsink-e2e/run.sh`            | GStreamer `moqtsink` publishes expected tracks                                                                                                                      |
 | `./tests/live-translate-e2e/run.sh`      | `live-translate` catalog languages, source-aligned timestamps, and `text_ja` with a viewer on each of two relays                                                    |
 | `./tests/sip-gateway-e2e/run.sh`         | SIP gateway bridges Asterisk (TLS + SDES-SRTP) calls to a MoQT room and the phone example places/answers calls in Chromium                                          |
+
+## Compatibility E2E
+
+A relay update meets pages built with released SDKs and, while it rolls out, the previous relay in the same cluster. `./tests/compat-e2e/run.sh` checks both with the test clients of the old releases:
+
+- The `cross-version-e2e` client of the newest `js-sdk-v*`, `python-sdk-v*`, and `rust-sdk-v*` tag against `relay-a` of the compose stack. The TypeScript and Python layers of the SDKs are not covered.
+- The `cascading-relay-e2e` client of the newest `services-v*` tag (`COMPAT_PREVIOUS_RELAY_REF` overrides it), with that commit's published relay image next to a new one, in both positions, GOAWAY scenario included. With no tag and no override this part is skipped.
+
+It needs the release tags in the local repository (`git fetch --tags`).
+
+What a maintainer has to do:
+
+- You break an old release on purpose: add its tag to `BROKEN_TAGS` in the script, and say so in the PR.
+- An old release no longer builds: publish a new release, or add its tag to `BROKEN_TAGS`.
+- A new SDK gets release tags: add their prefix to the script.
+- The newest tag is newer than the base of your branch: rebase first. The old client expects fixes your branch does not have.
+- Do not rename what the script uses on a released client: the packages `cross-version-e2e` and `cascading-relay-e2e`, the flags of `cascading-relay-e2e`, and `MOQT_E2E_RELAY_URL`.
+- Do not rename a relay variable in `docker-compose.yml` at once: the previous relay reads them too. Keep the old name until the next `services-v*` tag.
+- A local run uses the existing `moqt-relay:local`, however old: run `docker compose build relay-common` first ([cause](../docs/todos/low/tests-compose-stale-relay-image.md)).
 
 ## Browser E2E
 
