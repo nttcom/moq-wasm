@@ -4,10 +4,10 @@
 Accepted (2026-10-16)
 
 ## What
-A client `Session` follows server `GOAWAY` transparently (draft-14 §3.5). Callers keep their `Session`, `Subscription`s, receivers, senders, handlers, logical request IDs, and track aliases across connections. Replaced `moqt::MigratingSession` and the browser's TypeScript switchover (both deleted).
+A client `Session` follows a server's `GOAWAY` by itself (draft-14 §3.5). Callers keep their `Session`, `Subscription`s, receivers, senders, handlers, logical request IDs and track aliases across connections. What happens to each kind of request is in one table: [Requests during a move](#requests-during-a-move).
 
 ## Context
-`MigratingSession` hid request IDs behind handles and only delivered objects. The browser's message-level API exposes request IDs and track aliases to JS, so it had to reimplement migration in TypeScript. Moving the ID map into `Session` gives Rust and browser callers one implementation.
+The browser's message-level API exposes request IDs and track aliases to JS. With the ID map inside `Session`, Rust and browser callers share one implementation.
 
 ## Design
 
@@ -21,7 +21,7 @@ sequenceDiagram
     participant New as New Connection
     Old-->>S: GOAWAY (target URI)
     S->>New: Dial new connection (backoff 0.5 s doubling to 10 s while Old lasts)
-    S->>New: Re-send carried namespaces and PUBLISHes, then carried SUBSCRIBEs
+    S->>New: Send again SUBSCRIBE_NAMESPACE, PUBLISH_NAMESPACE, PUBLISH, then SUBSCRIBE
     Note over S,New: While the attempt is pending, answer new track requests; namespace events and follow-ups wait for the move
     Note over Old,New: GroupCutover hands old groups from Old, new groups from New
     Note over Old,New: Publishers fan out to New (next group) and Old (until UNSUBSCRIBE)
@@ -29,82 +29,116 @@ sequenceDiagram
 ```
 
 ### Layering
-`Session` is the logical session; per-connection state lives in `Connection` (transport, `ControlChannel` + wire ID allocator, local track aliases, GOAWAY state, wire-alias object sinks, FETCH stream notifications) with reader tasks in `ConnectionTasks`.
+`Session` is the logical session. Per-connection state is in `Connection`, whose reader tasks are in `ConnectionTasks`.
 
-`Session` holds:
-- Current `Connection` (plus previous `Connection` during migration)
-- Logical request table and one shared event channel
-- Handle to the `Endpoint`'s connection creator (reuses socket/transport, including `BROWSER`)
-- `MigrationTask` (handles `GOAWAY`; dials the new connection with the reconnect backoff while the previous one lasts)
+- `Session` holds the current `Connection`, the previous one while it drains, the requests to send again (`carried`) and one event channel for all connections.
+- It dials through the `Endpoint`'s connection creator, so a move reuses the socket or, on `BROWSER`, the transport.
+- `Publisher`, `Subscriber` and outbound handlers pick the connection when they send. Outbound requests use the current connection until the move commits.
+- A handler of an incoming request stays on the connection the request arrived on, so its answer goes back there.
 
-Requests sent during migration wait for carried requests to re-send so none are missed. `Publisher`, `Subscriber`, and outbound handlers resolve the active connection at send time; incoming request handlers pin the connection the request arrived on so answers go back there.
-
-### Turning It Off
-Controlled by `ClientConfig::follow_go_away` (default `true`). When `false`, `GOAWAY` is delivered as a `SessionEvent` with no migration. Server-side sessions never migrate.
+### Turning it off
+`ClientConfig::follow_go_away` (default `true`). With `false`, `GOAWAY` arrives as a `SessionEvent` and the session stays where it is. Server-side sessions never move.
 
 | Client | `follow_go_away` | Reason |
 | --- | --- | --- |
-| `relay → relay` (`inter_relay_connection_manager`) | `false` | Relays handle peer `GOAWAY` by subscribing alternate publishers ("GOAWAY sequence"). |
-| `broadcast`, `recorder`, `egress-gateway`, `ingest-gateway` (pull commands), `moq-cli`, `wasm` | `true` | Transparent switchover. |
+| `relay → relay` (`inter_relay_connection_manager`) | `false` | A relay handles a peer's `GOAWAY` by subscribing to other publishers ("GOAWAY sequence"). |
+| Every other client | `true` | The move is transparent. |
 
-### Request IDs and Track Aliases
-Each connection numbers its own requests. The application keeps a logical ID across connections. The connection generation orders migrations and does not form part of an ID.
+### Request IDs and track aliases
+Each connection numbers its own requests. The application sees one logical ID per request for the whole session.
 
-- **Request IDs**. A fixed session keeps wire IDs unchanged. When the client follows GOAWAY, the first connection keeps wire IDs below `2^62`. Each connection maps other IDs in blocks of `2^32` from a shared session counter. Only new requests allocate blocks. Follow-ups look up the mapping.
-- **Carried requests**. A reissued SUBSCRIBE or PUBLISH keeps its original logical ID. The new connection records both directions of the mapping so a follow-up can use the correct wire ID. The migration task translates subscription references in queued SUBSCRIBE_UPDATE, UNSUBSCRIBE and PUBLISH_DONE events when it forwards them, after the connection has recorded the mappings.
-- **Track aliases**. This endpoint assigns aliases from a single session counter. Peer aliases follow the same identity rule as request IDs on the first connection. For other peer aliases, the session allocates one logical alias per track. Object sinks use the wire alias for lookup and pass the logical alias to the reader.
+- **Request IDs**: The first connection's IDs are their own logical IDs, below `2^62` when the session follows GOAWAY. Later connections map their IDs in blocks of `2^32` from a session counter that starts at `2^62`. Only new requests allocate blocks; follow-ups look the mapping up.
+- **Requests sent again** keep their logical ID. The new connection records the mapping both ways, so a follow-up finds the right wire ID.
+- **Track aliases**: This side assigns aliases from one session counter. A peer's alias on a later connection gets a new logical alias, except for a subscription sent again, which keeps its own. Object sinks look up the wire alias and hand the logical one to the reader.
+- **Exception**: `SUBSCRIBE_NAMESPACE`, `UNSUBSCRIBE_NAMESPACE`, namespace prefix updates and `PUBLISH_NAMESPACE_DONE` events carry the wire ID of their connection, which can repeat after a move.
 
-### Subscribing Side
+### Requests during a move
+Each cell states what the code does. `n/a`: nothing applies. **Not handled**: the code has a gap.
 
-**Re-send & filters**
-- **Filter**: Carried subscriptions re-send with current Forward state and `NextGroupStart`. `AbsoluteStart` and `AbsoluteRange` keep their Start Location, raised to the group after the newest handed-out one, and `AbsoluteRange` keeps its `End Group`.
-- **`SUBSCRIBE_UPDATE` state**: Updates replace carried Forward state and priority; setting `End Group` converts the carried filter into an `AbsoluteRange`.
-- **Updates across a move**: An update goes to the current connection and to a previous one still open, and only the current one's answer is waited for and decides it. A failed write to a previous one is ignored. An update whose answer fails after the session moved to a connection that took the subscription over succeeds, as the carried state already held it; it tells no Largest Object. An answer that times out (10 s) while the previous server is still open and no move has committed fails the update, even if the move commits later.
-- **Refused re-sends**: A subscription the new server does not accept stays on the previous connection and ends with it: its receiver ends and the application gets a `PublishDone` event (`GOING_AWAY`), as for a `PUBLISH_DONE`.
-- **Reused track alias**: A `SUBSCRIBE_OK` from the new server with a track alias already in use closes the new connection with `DUPLICATE_TRACK_ALIAS` and ends the session, as outside a move.
-- **Skipped re-sends**: Not re-sent if `PUBLISH_DONE` already ended it, or if an `AbsoluteRange`'s `End Group` already started on the previous connection (kept open up to 10 s until its streams finish).
-- **Ended while moving**: A `PUBLISH_DONE` that arrives while the `SUBSCRIBE` is unanswered or being retried gives it up (draft-18 resets its request stream; draft-14 sends `UNSUBSCRIBE` when the late `SUBSCRIBE_OK` arrives). The previous connection stays open until it drops the subscription's receiver, once the Stream Count of `PUBLISH_DONE` has arrived or its 10 s grace period has passed, so streams still to come are delivered. Once the new server has accepted the `SUBSCRIBE`, the subscription goes on there: the application gets the `PublishDone` event and still receives what the new server sends, whose own `PUBLISH` of the track is a duplicate.
-- **`PUBLISH_DONE` after the commit**: From the previous connection for a carried subscription it only signals drain and is suppressed.
+- **Attempt**: one try to move. It connects, sends the requests again and commits. **Commit** is the moment the new connection becomes the current one.
+- **Order**: `SUBSCRIBE_NAMESPACE`, `PUBLISH_NAMESPACE`, `PUBLISH` one by one, then all `SUBSCRIBE`s in parallel.
+- **Retry**: a rejected request is sent again every 0.5 s until 10 s after the attempt started sending. A `PUBLISH` is tried once. A timeout or a REDIRECT is not retried.
 
-**Deduplication & FETCH**
-- **`GroupCutover`**: Both connections feed the same `DataReceiver`. Because a `SUBSCRIBE` only delivers objects after `SUBSCRIBE_OK`'s Largest Object (draft-14 §9.7), `GroupCutover` leaves mid-way groups to the previous connection, taking groups before cutover from the previous connection and the rest from the new one (per subgroup stream or datagram), dropping duplicates before the app sees them. While the cutover is waiting, the next group from either connection is taken by whichever arrives first; the cutover is fixed at the group after the newest the previous connection handed out, and not before the new subscription's first whole group (for an absolute start the Largest Object has not passed, its start group), when the new connection first delivers. Releasing the previous connection neither fixes nor changes a waiting cutover: the release wait only asks whether the previous connection still owes a group before it, so a group arriving there between groups still reaches the app. The newest is kept after the previous connection closes, so a lagging relay's groups are not delivered twice. This relies on publishers never reusing a location: a publisher that numbers groups on the new connection lower delivers nothing there until its Group IDs pass that newest group.
-- **Cross-draft & `ObjectLedger`**: Streams/datagrams validate against their arriving connection's draft (a draft-14 → draft-18 move may mix subgroup streams and datagrams). `ObjectLedger` lives on the logical session so cross-migration and FETCH copies are still checked for conflicts.
-- **In-flight & Joining `FETCH`**: In-flight `FETCH` keeps reading on the previous connection and resumes on the new connection from after the last received location through `FETCH_OK`'s End Location if cut off (descending `FETCH`es are not retried). `fetch_relative_joining` uses a Joining `FETCH` only on the subscription's original connection (draft-14 §9.16.2 requires `LargestObject`); after migration, it sends a Standalone `FETCH` for the same range.
+| Request | Sent again on the new connection? | Not sent again when | New server refuses it | An answer, end or withdrawal arrives during the move | Released on the previous connection; event |
+| --- | --- | --- | --- | --- | --- |
+| `SUBSCRIBE` sent | Yes, with the current Forward State and priority and without NEW_GROUP_REQUEST. `LargestObject` and `NextGroupStart` become `NextGroupStart`. `AbsoluteStart` and `AbsoluteRange` keep their start, raised to the group after the newest one handed out. `AbsoluteRange` keeps its End Group. | `PUBLISH_DONE` ended it, a group at or past its End Group was handed out, its receiver is gone, or the peer's `PUBLISH` started it. | Retried. Then it stays on the previous connection and ends with it. A `SUBSCRIBE_OK` that reuses a track alias closes the new connection with `DUPLICATE_TRACK_ALIAS` and ends the session. | `PUBLISH_DONE` from the previous server: before the new answer, the new `SUBSCRIBE` is withdrawn; after it, the subscription goes on at the new server. The application gets `PublishDone` in both cases. After the commit it gets none. `PUBLISH_DONE` from the new server is delivered after the commit. The application's unsubscribe waits for the move, then goes to every live connection. | Moved: the [quiet release](#closing-the-previous-connection), no event. Ended by `PUBLISH_DONE`: once its receiver is removed. Finished range: once its open subgroups end, at most 10 s. Refused: `PublishDone` (`GOING_AWAY`). |
+| `SUBSCRIBE` served | No. The new server subscribes by itself. | Always | n/a | Answered on the connection it arrived on. One from the new server reaches the application during the move, its `UNSUBSCRIBE` after the commit. | On `UNSUBSCRIBE`, `PUBLISH_DONE` written, a refusal, or its handler dropped unanswered. It counts from its receipt. If the connection ends first: `Unsubscribe`. |
+| `PUBLISH` sent | Yes, with its original options. The new connection gets the track from the next subgroup on. | The application ended the track, or the peer unsubscribed on every connection. `OriginalPublisher::publish` sends the second kind again on a later connection. | Not retried. The track stays on the previous connection and ends with it. | Track ended before its turn: skipped. Ended while unanswered: `PUBLISH_DONE` with Stream Count 0. `UNSUBSCRIBE` from the previous server: draft-18 holds it until the move ends, draft-14 applies it at once. The application is told only when no connection takes the track. Forward State, filter and priority in the new `PUBLISH_OK`: **not handled** (ignored). | On `UNSUBSCRIBE`, or `PUBLISH_DONE` written. If the last connection that takes it ends first: `Unsubscribe`. |
+| `PUBLISH` accepted | No. The new server's `PUBLISH` is a new request, without a group hand-over. | Always | n/a | `PUBLISH_DONE` is delivered from either connection, from the new one after the commit. | It does not hold the connection. When the connection ends: `PublishDone` (`GOING_AWAY`). Accepted while the connection retires: **not handled** (its end is never reported). |
+| `PUBLISH_NAMESPACE` sent | Yes, every one the session still announces | Withdrawn, refused or cancelled before, or announced only to the peer's namespace subscriptions (`begin_publish_subscribed_namespace`) | Retried, then the attempt fails | A refusal or cancel by one server waits for the move, then withdraws the namespace on the other connections that announced it. If another request still announces it, draft-18 cancels only that request and draft-14 sends nothing. A cancel raises `PublishNamespaceCancel`. The application's withdrawal goes to every live connection. | It does not hold the connection; no event |
+| `PUBLISH_NAMESPACE` received | No. The new server announces it again, and the application answers again. | Always | n/a | Events from the new server wait for the commit. `PUBLISH_NAMESPACE_DONE` from the previous server is dropped if the current connection announces the namespace, and delivered otherwise. `publish_namespace_cancel` goes to the current connection only. | It does not hold the connection. The new server never announces the namespace: **not handled** (no `PublishNamespaceDone` when the previous connection ends). |
+| `SUBSCRIBE_NAMESPACE` sent | Yes, one request per namespace with all its interests | Unsubscribed, refused or timed out before | Retried, then the attempt fails | A refusal, a timeout or a late draft-14 `OK` drops this request, and withdraws the subscription where no other request needs it. Unsubscribing waits for the move, then goes to every live connection. | It does not hold the connection; no event |
+| `SUBSCRIBE_NAMESPACE` received | No. The new server subscribes by itself. | Always | n/a | Events from the new server wait for the commit. | It does not hold the connection. The connection ends: **not handled** (no `UnsubscribeNamespace`). |
+| `FETCH` sent | Only the rest, and only if the previous connection cuts the response off after the commit: from after the last received object to the End Location of `FETCH_OK`, with the fill timeout that is left. | Descending order, no `FETCH_OK` or no response stream yet, nothing left, or cut off before the commit (a lost connection). The `FETCH` then fails. | The original read error is returned | The response goes on over the previous connection. | It does not hold the connection; no event |
+| `FETCH` served | No. The fetcher sends the rest again. | Always | n/a | Answered on the connection it arrived on. One from the new server reaches the application during the move. | Once accepted, when its response ends (close, reset or drop). If the connection ends first: `FetchCancel`. An unanswered one does not hold the connection. |
+| `TRACK_STATUS` sent | No | Always. It fails if its connection closes first. | n/a | The answer is read from the connection it was sent on. | It does not hold the connection; no event |
+| `TRACK_STATUS` received | No | Always | n/a | Answered on the connection it arrived on. One from the new server reaches the application during the move. | It does not hold the connection; no event |
+| `SUBSCRIBE_UPDATE` / `REQUEST_UPDATE` sent | Not as a message. The new `SUBSCRIBE` carries the updated Forward State and priority, and an updated End Group as an `AbsoluteRange`. | NEW_GROUP_REQUEST is not carried. | As for `SUBSCRIBE` | It goes to every live connection, and the current one's answer decides. If that answer fails after a move that took the subscription over, the update succeeds without a Largest Object. An answer that times out (10 s) before a commit fails it. | n/a |
+| `SUBSCRIBE_UPDATE` / `REQUEST_UPDATE` received | No | Always | n/a | Delivered with the logical ID, from the new server after the commit. For a `PUBLISH` on both connections, a separate Forward State and filter per connection: **not handled** (the last update applies to both). | n/a |
 
-### Publishing Side
-`PUBLISH_NAMESPACE` and `PUBLISH` re-send on the new connection. `StreamDataSenderFactory` and `DatagramSender` fan out streams/datagrams to every connection whose peer still takes the track—the new one from the next group, and the previous one until `UNSUBSCRIBE` (draft-22 §7.6.1). Covers both `PUBLISH`- and `SUBSCRIBE`-initiated tracks, transparently below `OriginalPublisher`. A track ending with `publish_done` keeps its connections from closing until its `PUBLISH_DONE` is written there. On draft-18, an `UNSUBSCRIBE` that the connection being left sends for a `PUBLISH` while the move is pending waits for the move to end: the `PUBLISH` is sent again on the new connection, and the application is told only if that connection refuses it or the move fails. Otherwise, a `PUBLISH` the peer unsubscribed from on every connection it was on is not carried; `OriginalPublisher::publish` sends it again once the session is on a later connection (`UnsubscribeHandler` carries the generation of the connection that was current at the `UNSUBSCRIBE`). A `PUBLISH` the new connection did not accept ends with the previous connection and is not sent again on the new one.
+Two more rules apply to all requests:
+
+- New outbound `SUBSCRIBE`, `PUBLISH`, namespace requests and updates wait while the attempt sends the old ones again, so none is missed. If one of the first four is cut off before its response, it releases the lock and is sent again on the new connection. It fails only if the session ends.
+- `SUBSCRIBE` and `PUBLISH` tracks are reserved on the new connection before its tasks start, each until its own replay finishes or `PUBLISH_DONE` ends the subscription. A crossing request of the same role is refused as a duplicate meanwhile. Limit: a refused `PUBLISH` is not kept, so if the new server publishes a track whose `SUBSCRIBE` it never accepts, that track is not delivered.
+
+### Group cutover
+Both connections feed the same `DataReceiver`. `GroupCutover` picks one connection per group, so the application sees no duplicate.
+
+- A `SUBSCRIBE` only delivers objects after the Largest Object of `SUBSCRIBE_OK` (draft-14 §9.7). The previous connection therefore keeps the groups before the cutover, and the new one delivers the rest.
+- The cutover is fixed when the new connection first delivers: at the group after the newest one the previous connection handed out, and not before the new subscription's first whole group. Until then, the next group is taken from whichever connection brings it first.
+- Releasing the previous connection does not fix the cutover.
+- The newest group is remembered after the previous connection closes, so a lagging relay's groups are not delivered twice.
+- This relies on publishers never reusing a location. A publisher that numbers groups lower on the new connection delivers nothing until its Group IDs pass the newest group.
+- A stream or datagram is checked against the draft of its connection. A move from draft-14 to draft-18 may mix subgroup streams and datagrams.
+- `ObjectLedger` belongs to the session, so copies from both connections and from FETCH are still checked for conflicts.
+- `fetch_relative_joining` sends a Joining `FETCH` only on the subscription's first connection, because draft-14 §9.16.2 requires `LargestObject`. After a move it sends a Standalone `FETCH` for the same range.
+
+### Publishing to both connections
+A track goes to every connection whose peer still takes it (draft-22 §7.6.1). This covers tracks started by `PUBLISH` and by `SUBSCRIBE`, below `OriginalPublisher`.
+
+- draft-18 holds an `UNSUBSCRIBE` from the connection being left because the `PUBLISH` is about to be sent again. On draft-14 the track stays reachable by `SUBSCRIBE` through its announced namespace.
+- `UnsubscribeHandler` carries the generation of the connection that was current at the `UNSUBSCRIBE`. `OriginalPublisher` uses it to not publish again to the server that refused the track.
 
 ### Events
-- `receive_event` delivers events from all connections translated to logical IDs. Once the attempt has the carried writer lock and starts the new connection's tasks, requests on the connection being migrated that the application answers (`SUBSCRIBE`, `PUBLISH`, `FETCH`, `TRACK_STATUS`) are forwarded until the move commits; nothing from the new connection is read while the attempt waits for that lock. Namespace events (announcements, withdrawals, notifications and namespace subscriptions), follow-ups and life-cycle events wait until the move commits, preserving their arrival order. Deferred events still count against the connection's unread event budget, but the migrating connection's readers are not held back by that budget, so carried answers can still arrive while it is full; once more than 2 × `MAX_UNREAD_EVENTS` events are held back, the attempt fails and is retried.
-- A request received on the connection being migrated resolves its send targets (`Publisher::create_stream`, `create_fetch_stream`) to that connection while the move is pending and to it as current after the move; outbound requests stay on the current connection until the move commits.
-- A failed or cancelled attempt closes its connection, clears the pending connection, and reports each request it still holds as served or accepted as ended once with its kind's terminal event (`Unsubscribe` for a `SUBSCRIBE`, `PublishDone` for an accepted `PUBLISH`, `FetchCancel` for an unfinished `FETCH`); a finished `FETCH` and an unsubscribed `PUBLISH` are no longer held, so they are not reported. Retiring the previous connection reports its remaining ones the same way. Its carried `PUBLISH`es are cleaned from the publish subscriptions. A track that ended before its replay is skipped, and one that ends while its replay is pending gets `PUBLISH_DONE` on the new connection with Stream Count 0, since the new connection served no stream for it.
-- Carried `PUBLISH` and `SUBSCRIBE` tracks are reserved on the new connection from before its tasks start, each until its own replay finishes, including refusal or failure; a crossing `SUBSCRIBE` or `PUBLISH` of the same role is refused as a duplicate meanwhile, and a `SUBSCRIBE` the new server refused while its crossing `PUBLISH` was unanswered is retried. A subscription that is not sent again (Skipped re-sends) is not reserved, and a `PUBLISH_DONE` releases its reservation. Limit: a refused `PUBLISH` is not held until the `SUBSCRIBE` is answered, so when the new server `PUBLISH`es a track whose `SUBSCRIBE` it never accepts, that track is not delivered.
-- `GOAWAY` is consumed when `follow_go_away` is enabled.
-- `Disconnected` fires once when the current connection closes without replacement; previous connection `Disconnected` and `ProtocolViolation` events are dropped.
-- Re-announced `PUBLISH_NAMESPACE` from the new relay is delivered as-is so the app can re-acknowledge it.
-- A `PUBLISH_NAMESPACE_DONE` from the previous connection is dropped when the current connection has a live announcement of the same namespace. Each connection tracks the namespaces it announced to the application and has not since withdrawn (`Connection::announced_namespaces`), across both drafts.
+- Events that name a subscription carry its logical ID. The namespace events are the exception above.
+- `SUBSCRIBE`, `PUBLISH`, `FETCH` and `TRACK_STATUS` from the new server are forwarded during the move. Otherwise a peer waiting for those answers could block it. All other events wait for the commit and keep their order.
+- Nothing is read from the new connection while the attempt waits for unanswered outbound requests on the current one.
+- Deferred events do not hold back the new connection's readers, so its answers still arrive. Above 2 × `MAX_UNREAD_EVENTS` deferred events, the attempt fails and is retried.
+- A failed attempt closes its connection. It reports each request it still served or had accepted as ended, once, with the event in the table.
+- `GOAWAY` is consumed. `Disconnected` fires once, when the current connection closes without a replacement. `Disconnected` and `ProtocolViolation` of the previous connection are dropped.
 
 ### Dialing the GOAWAY target
-- **Target**: The New Session URI, or the current URL when it is empty (draft-14 §9.4, draft-18 §10.4: the client MUST use the URI). It also becomes the URL later reconnects dial.
-- **Retries**: A failed attempt (refused dial, rejected namespace, timeout, cancellation) closes the attempt's connection and is retried with the reconnect backoff for as long as the current connection lasts; the session keeps running on it meanwhile. A `SETUP` token rejection allows only one retry, after which the session stays on the current connection.
-- **Current connection closes**: A reconnect trigger below keeps the attempts going for at most 60 s from the close. Any other close lets only the attempt in flight finish.
+- **Target**: the New Session URI, or the current URL when it is empty (draft-14 §9.4, draft-18 §10.4). Later reconnects dial it too.
+- **Limits**: 10 s to connect.
+- **Retries**: a failed attempt is retried for as long as the current connection lasts, after 0.5 s, doubling up to 10 s. The session keeps running on the current connection. A token refused in `SETUP` allows one retry; then the session stays where it is.
+- **Current connection closes meanwhile**: a reconnect trigger below keeps the attempts going for at most 60 s from the close. Any other close lets only the running attempt finish.
 
 ### Reconnecting after a lost connection
-When `follow_go_away` is `true`, `Session` also replaces an unexpectedly lost connection via migration to its current URL:
+With `follow_go_away`, a lost connection is replaced in the same way, at the current URL.
 
-- **Triggers**: Connection closed without a termination code (network drop / relay restart), closed by the server with `GOAWAY_TIMEOUT` or `NO_ERROR` after a `GOAWAY` (the close the `GOAWAY` announced, as a relay restarting in place sends), or `EXPIRED_AUTH_TOKEN` when `ClientConfig::authorization_token` has a *different* token than the rejected one: a provider's next token, or one `Session::refresh_token` stored since (repeating the same token ends the session). Local closes and all other termination codes end the session.
-- **Backoff & cap**: Retries starting at 0.5 s, doubling up to 10 s, for at most 60 s (~relay cache TTL). A `SETUP` token rejection (`UNAUTHORIZED`, `EXPIRED_AUTH_TOKEN`) allows only one retry. `Session::closed` stays pending and no `Disconnected` fires during retries.
-- **Cut-off requests**: `SUBSCRIBE_NAMESPACE`, `PUBLISH_NAMESPACE`, `PUBLISH`, or `SUBSCRIBE` interrupted before a response release the `carried` lock and retry on the new connection (failing only if the session ends). Namespace requests enter `carried` on send (rejection/timeout, or dropping an unanswered `PendingPublishNamespace`, removes only that record; `UNSUBSCRIBE_NAMESPACE`/`PUBLISH_NAMESPACE_DONE` and an incoming draft-14 `PUBLISH_NAMESPACE_CANCEL` clear all records for the namespace; the end of a draft-18 `PUBLISH_NAMESPACE` request stream removes only that request's record). A `PUBLISH_NAMESPACE` refused or cancelled after a migration re-announced it is withdrawn with `PUBLISH_NAMESPACE_DONE` on the other live connections that announced it; while another request still announces the namespace, draft-18 cancels only that request there and draft-14, which cannot, sends nothing. A refused `SUBSCRIBE_NAMESPACE` is withdrawn with `UNSUBSCRIBE_NAMESPACE` from each live connection on which no other carried subscription keeps its wire subscription (the namespace on draft-14; the namespace and kind on draft-18). A draft-14 `SUBSCRIBE_NAMESPACE_OK` arriving after its request timed out removes that request's record and is withdrawn the same way, from its own connection only. Such a decision, and `unsubscribe_namespace`'s, is written while holding `namespace_writes`, which a `SUBSCRIBE_NAMESPACE` holds from recording itself through its own write, so a withdrawal never ends a subscription sent after its decision; the draft-18 wait for the peer to end its streams comes after. Other requests and timeouts still fail normally.
-- **No gap fill**: Once the new connection takes over, the lost connection retires immediately; subscriptions resume from the next group start without filling missed objects.
-- **Closed during a GOAWAY move**: A move that completes after the current connection closed retires that connection at once, like a reconnect; when `Session::close` closed it, the move closes the new connection and the session ends. A `GOAWAY` read after this side closed the connection starts no move.
+- **Triggers**:
+  - A close without a termination code (network drop, relay restart).
+  - A server close with `GOAWAY_TIMEOUT` or `NO_ERROR` after a `GOAWAY`, as a relay that restarts in place sends.
+  - `EXPIRED_AUTH_TOKEN`, if `ClientConfig::authorization_token` now has a different token. Repeating the same one ends the session.
+- Local closes and all other codes end the session.
+- **Limit**: the backoff above, for at most 60 s (about the relay's cache TTL). `Session::closed` stays pending and no `Disconnected` fires meanwhile.
+- **No gap fill**: the lost connection retires at once. Subscriptions resume from the next group, and missed objects are not fetched.
+- **Closed during a GOAWAY move**: if the current connection closed before the commit, it retires at once, as in a reconnect. If `Session::close` closed it, the move closes the new connection and the session ends.
+- A `GOAWAY` read after this side closed the connection starts no move.
 
-### Closing the Previous Connection
-Closes with `NO_ERROR` once the peer takes no published tracks there, every subscription not sent again because `PUBLISH_DONE` ended it has lost its receiver (Skipped re-sends and Ended while moving), and a single wait over all carried subscriptions finds a quiet moment; also when the server closes it, or when the session ends:
-- A `SUBSCRIBE` the peer sent counts as taken from its receipt until its `UNSUBSCRIBE`, its `PUBLISH_DONE` is written, or the application refuses it or drops its handler unanswered. An accepted `FETCH` counts until its response ends (close, reset or drop); an accepted `PUBLISH` from the peer does not keep the connection open and is only reported when the connection ends.
-- **Quiet release**: at one moment under the `object_sinks` lock, no carried track has an open subgroup stream on the previous connection and no track owes a group before its cutover (`previous_owes_group`). The previous connection is released once that has held for a **1 s** quiet period; a group taken from it restarts the wait, while streams the cutover refuses do not. No message tells that the peer will open no further stream, so a gap between two groups and an idle track (such as a catalog) differ only in time. Releasing leaves the cutover waiting, so the next group from either connection is delivered.
-- Long-lived groups are capped by a **5 s** grace once every track has cut over or is idle, which is waited for up to **10 s**.
-- Un-unsubscribed `SUBSCRIBE`s from the previous server, and `PUBLISH`es rejected by the new server, then emit an `Unsubscribe` event; remaining served requests emit their terminal event (`Unsubscribe`, `PublishDone` or `FetchCancel`).
+### Withdrawing a namespace request
+- `namespace_writes` is held from the decision to withdraw a namespace subscription through its write, and by a new `SUBSCRIBE_NAMESPACE` from its record through its own write. Otherwise a withdrawal could end a subscription sent after the decision.
+- The draft-18 wait for the peer to end its streams comes after the lock.
+- draft-14 compares subscriptions by namespace, draft-18 by namespace and kind.
+
+### Closing the previous connection
+It closes with `NO_ERROR` once every request that holds it (last column of the table) is released. It also closes when the server closes it or the session ends.
+
+- **Quiet release**: no moved track has an open subgroup stream there or is owed a group before its cutover, and this has held for **1 s**. A group taken from the previous connection restarts the wait. Streams the cutover refuses do not.
+- **Why a time**: no message says that the peer will open no more streams. A gap between two groups and an idle track, such as a catalog, differ only in time.
+- **Cap**: long groups get **5 s** after every track has cut over or is idle. That state is waited for at most **10 s**.
+- The cap covers moved subscriptions only. A track the peer still takes and an unfinished served `FETCH` hold the connection until they end.
 
 ## Alternatives
-- **Keep `MigratingSession` + add ID map in wasm**: Duplicates ID mapping in both wasm and `moqt` once Rust callers need stable IDs.
-- **Keep TypeScript switchover**: Forces maintaining migration logic in two languages.
+- **An ID map in `wasm` on top of a separate migrating session**: rejected. Both `wasm` and `moqt` would hold a map once Rust callers need stable IDs.
+- **Migration in TypeScript**: rejected. The logic would exist in two languages.
