@@ -186,6 +186,8 @@ mod tests {
             session_id,
             peer,
             app_id: app_id.to_string(),
+            moqt_version: None,
+            implementation: None,
             remote_address: Some("203.0.113.5:50123".to_string()),
             local_ip: None,
             dialed_relay_id: None,

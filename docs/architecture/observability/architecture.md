@@ -55,13 +55,14 @@ Counters are cumulative since start (rates derive from deltas, so dropped snapsh
   "relay_id": "relay-a",
   "timestamp_ms": 1791262800000,
   "process": { "rss_bytes": 123456789, "cache_tracks": 12, "cache_objects": 3456, "cache_payload_bytes": 98765432, "disk_cache_bytes": 1234567890, "disk_cache_max_bytes": 5368709120, "client_sessions": 3, "draining_since_ms": null },
-  "sessions": [{ "session_id": 7, "peer": "client", "app_id": "ac8adbc8-...", "remote_address": "203.0.113.5:50123", "local_ip": "10.0.0.2", "dialed_relay_id": null, "rtt_us": 12000, "current_mtu": 1452, "sent_bytes": 52428800, "sent_packets": 40000, "lost_packets": 120, "cwnd": 120000, "congestion_events": 3, "sent_stream_data_blocked": 0, "sent_data_blocked": 0, "received_stop_sending": 0, "received_bytes": 1048576, "received_stream_data_blocked": 0, "received_data_blocked": 0, "received_reset_stream": 0 }],
+  "sessions": [{ "session_id": 7, "peer": "client", "app_id": "ac8adbc8-...", "moqt_version": "draft-18", "implementation": "moq-wasm-js/0.15.1", "remote_address": "203.0.113.5:50123", "local_ip": "10.0.0.2", "dialed_relay_id": null, "rtt_us": 12000, "current_mtu": 1452, "sent_bytes": 52428800, "sent_packets": 40000, "lost_packets": 120, "cwnd": 120000, "congestion_events": 3, "sent_stream_data_blocked": 0, "sent_data_blocked": 0, "received_stop_sending": 0, "received_bytes": 1048576, "received_stream_data_blocked": 0, "received_data_blocked": 0, "received_reset_stream": 0 }],
   "tracks": [{ "namespace": "ac8adbc8-.../live/ch1", "name": "video", "publisher_session_id": 7, "bytes_received": 1234567, "max_arrival_gap_since_last_snapshot_us": 34000 }],
   "subscriptions": [{ "namespace": "ac8adbc8-.../live/ch1", "name": "video", "publisher_session_id": 7, "subscriber_session_id": 9, "request_id": 2, "bytes_sent": 1200000, "streams_reset": 0, "datagrams_dropped": 0, "lag_behind_newest_received_us": 40000 }]
 }
 ```
 
 - **`peer`**: `client` or `relay` from the accepting endpoint.
+- **`moqt_version` / `implementation`**: the negotiated draft and the peer's `MOQT_IMPLEMENTATION` (peer-chosen, at most 64 characters). `null` for sessions the relay dialed and from older relays.
 - **Identifying relay peers (`dialed_relay_id` / `local_ip`)**: Dialed inter-relay sessions set `dialed_relay_id` (`local_ip` is empty on `0.0.0.0`-bound quinn client sockets). Accepted relay sessions match remote IP against each relay's non-loopback `local_ip`s and dialed addresses (requires distinct relay IPs, true on GCP/Docker Compose).
 - **Delivery metrics**: `datagrams_dropped` counts datagrams exceeding peer max size (draft-14 §10.3 / draft-18 §11.3, defaulted `0`); `max_arrival_gap_since_last_snapshot_us` surfaces uplink loss via stream retransmission gaps; `lag_behind_newest_received_us` uses relay receive times (group IDs can be wall-clock with gaps).
 - **Process metrics**: `rss_bytes` (`VmRSS` on Linux; cache counters separate live cache growth from glibc retention); `disk_cache_bytes` / `disk_cache_max_bytes` (`#[serde(default)]`, charted as `disk_cache_mb` / `disk_cache_max_mb`); `client_sessions` and `draining_since_ms` (drain progress, defaulted `0` / `null`).

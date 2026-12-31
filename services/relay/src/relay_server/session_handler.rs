@@ -13,7 +13,7 @@ use crate::{
             session_id::{SessionId, generate_session_id},
             session_peer::SessionPeer,
         },
-        session::session_repository::{NewSession, SessionRepository},
+        session::session_repository::{NewSession, PeerSetup, SessionRepository},
     },
 };
 
@@ -39,6 +39,14 @@ impl SessionIntake {
                 return;
             }
         };
+        let peer_setup = PeerSetup::new(handshake.version(), handshake.peer_implementation());
+        session_span.record(
+            "selected_version",
+            tracing::field::display(peer_setup.version),
+        );
+        if let Some(implementation) = &peer_setup.implementation {
+            session_span.record("peer_implementation", implementation.as_str());
+        }
         let setup_span = session_setup_span(
             session_id,
             self.accepted_peer,
@@ -99,13 +107,14 @@ impl SessionIntake {
         );
         async {
             tracing::debug!("session accepted");
-            self.repo.lock().await.add(NewSession {
+            let new_session = NewSession {
                 session_id,
                 session: Box::new(session),
                 session_span: session_span.clone(),
                 peer: self.accepted_peer,
                 verified_token,
-            });
+            };
+            self.repo.lock().await.add_accepted(new_session, peer_setup);
         }
         .instrument(session_add_span)
         .await;
@@ -187,6 +196,8 @@ impl SessionHandler {
                     relay_hostname = %relay_hostname,
                     app_id = tracing::field::Empty,
                     peer_relay_id = tracing::field::Empty,
+                    selected_version = tracing::field::Empty,
+                    peer_implementation = tracing::field::Empty,
                 );
                 let intake = intake.clone();
                 tokio::spawn(async move {
@@ -236,9 +247,9 @@ impl Drop for SessionHandler {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::{sync::Arc, time::Duration};
 
-    use moqt::QUIC;
+    use moqt::{CertificateVerification, ClientConfig, Endpoint, QUIC};
 
     use opentelemetry::global;
     use opentelemetry::trace::{TraceContextExt as _, TracerProvider as _};
@@ -252,12 +263,14 @@ mod tests {
     use crate::modules::{
         auth::{
             test_support::{
-                client_endpoint, spawn_relay_and_connect_client, spawn_relay_with_verifier,
+                client_endpoint, connect, spawn_relay_and_connect_client, spawn_relay_offering,
+                spawn_relay_with_verifier,
             },
             verified_token::VerifiedToken,
         },
+        cascading::route_registry::NoopRelayRouteRegistry,
         domain::{session_id::SessionId, session_peer::SessionPeer},
-        test_support::{closed_spans::ClosedSpans, event_spans::EventSpans},
+        test_support::{closed_spans::ClosedSpans, event_spans::EventSpans, ns},
     };
 
     const TRACEPARENT: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
@@ -320,6 +333,51 @@ mod tests {
             event_spans.spans_of("SERVER_SETUP sent"),
             [Some("relay.session.setup")]
         );
+    }
+
+    #[tokio::test]
+    async fn a_session_is_logged_with_its_draft_and_the_peer_s_implementation_cleaned() {
+        // Arrange: a line break and more than 64 characters, some of 2 bytes
+        let event_spans = EventSpans::default();
+        let _default = telemetry_otlp::testing::set_default(
+            tracing_subscriber::registry().with(event_spans.clone()),
+        );
+        let drafts = [moqt::Version::Draft14, moqt::Version::Draft18];
+        let relay = spawn_relay_offering(
+            VerifiedToken::anonymous(),
+            Arc::new(NoopRelayRouteRegistry),
+            &drafts,
+        );
+
+        // Act: the relay answers PUBLISH_NAMESPACE once it has added the session
+        for version in drafts {
+            let endpoint = Endpoint::<QUIC>::create_client(&ClientConfig {
+                certificate_verification: CertificateVerification::Disabled,
+                authorization_token: Some("jwt".to_string().into()),
+                implementation: format!("app\n{}", "\u{e9}".repeat(100)),
+                versions: vec![version],
+                ..ClientConfig::default()
+            })
+            .unwrap();
+            let session = connect(relay.port, endpoint).await;
+            let namespace = ns(&format!("anon/{version}"));
+            session
+                .publisher()
+                .publish_namespace(namespace)
+                .await
+                .unwrap();
+        }
+
+        // Assert
+        let expected = format!("app\u{FFFD}{}", "\u{e9}".repeat(60));
+        let started = event_spans.fields_of("session started");
+        assert_eq!(started.len(), drafts.len());
+        for (version, (line, session_span)) in drafts.into_iter().zip(started) {
+            for fields in [line, session_span] {
+                assert_eq!(fields["selected_version"], version.to_string());
+                assert_eq!(fields["peer_implementation"], expected);
+            }
+        }
     }
 
     #[tokio::test]

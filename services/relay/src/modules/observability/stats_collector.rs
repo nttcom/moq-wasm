@@ -132,6 +132,7 @@ fn session_stats(session: SessionState, dialed_relay_id: Option<String>) -> Sess
         session_id,
         peer,
         app_id,
+        peer_setup,
         transport,
         addresses,
     } = session;
@@ -142,6 +143,8 @@ fn session_stats(session: SessionState, dialed_relay_id: Option<String>) -> Sess
             SessionPeer::Relay => SnapshotPeer::Relay,
         },
         app_id,
+        moqt_version: peer_setup.as_ref().map(|setup| setup.version.to_string()),
+        implementation: peer_setup.and_then(|setup| setup.implementation),
         remote_address: addresses.remote.map(|address| address.to_string()),
         local_ip: addresses.local_ip.map(|ip| ip.to_string()),
         dialed_relay_id,
@@ -241,7 +244,7 @@ mod tests {
             track::{ProducerState, SubscriptionInitiator},
         },
         domain::{session_id::SessionId, session_peer::SessionPeer, track_key::TrackKey},
-        session::session_repository::{NewSession, SessionRepository},
+        session::session_repository::{NewSession, PeerSetup, SessionRepository},
         test_support::{
             directory_fixtures::producer_with,
             mock_session::{detached_session_repository, mock_session_with_transport_stats},
@@ -377,6 +380,30 @@ mod tests {
         assert_eq!(snapshot.relay_id, RELAY_ID);
         assert_eq!(snapshot.timestamp_ms, 1_000);
         assert_eq!(snapshot.process.rss_bytes, Some(4_096));
+    }
+
+    #[tokio::test]
+    async fn an_accepted_session_reports_its_draft_and_implementation() {
+        // Arrange
+        let fixture = Fixture::new();
+        fixture.repo.lock().await.add_accepted(
+            NewSession {
+                session_id: SessionId::new(1),
+                session: mock_session_with_transport_stats(moqt::TransportStats::default()),
+                session_span: tracing::Span::none(),
+                peer: SessionPeer::Client,
+                verified_token: VerifiedToken::full_access(),
+            },
+            PeerSetup::new(moqt::Version::Draft18, Some("moq-wasm-js/1.2.0")),
+        );
+
+        // Act
+        let snapshot = fixture.collector().collect(1_000, None).await;
+
+        // Assert
+        let session = &snapshot.sessions[0];
+        assert_eq!(session.moqt_version.as_deref(), Some("draft-18"));
+        assert_eq!(session.implementation.as_deref(), Some("moq-wasm-js/1.2.0"));
     }
 
     #[tokio::test(start_paused = true)]
