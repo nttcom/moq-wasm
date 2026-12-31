@@ -185,3 +185,147 @@ async fn a_late_object_of_another_subgroup_leaves_the_reader_its_fin() {
     // Assert
     assert_eq!(sent_until_quiet(&mut egress).await, ["fin"]);
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_stream_joining_midway_does_not_finish_a_subgroup_whose_first_object_is_arriving() {
+    // Arrange: object 0 of the first stream is arriving
+    let harness = RelayHarness::new();
+    let mut egress = harness.start_egress(None).await;
+    let mut first_stream = harness.open_upstream_stream();
+    first_stream.header(0);
+    first_stream.send(make_object_start(0, 0, 8));
+    first_stream.send(make_payload_piece(b"keyf", false));
+    assert_eq!(sent_until_quiet(&mut egress).await, ["0"]);
+
+    // Act: a stream that starts at object 2 ends with a FIN, then the first one
+    // delivers the rest
+    let mut joining_stream = harness.open_upstream_stream();
+    joining_stream.header(0);
+    joining_stream.objects(&[2, 3]);
+    joining_stream.fin();
+    joining_stream.wait_reader_end().await;
+    first_stream.send(make_payload_piece(b"rame", true));
+    let mut events = sent_until_quiet(&mut egress).await;
+    first_stream.object_with_gap(1, 1);
+    first_stream.fin();
+    first_stream.wait_reader_end().await;
+    events.extend(sent_until_quiet(&mut egress).await);
+
+    // Assert: no FIN claims a stream that lacks object 1
+    assert!(
+        events.contains(&"1".to_string()) || !events.contains(&"fin".to_string()),
+        "{events:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stream_with_no_object_does_not_finish_a_subgroup_another_has_yet_to_bring() {
+    // Arrange: the first stream has sent its header only
+    let harness = RelayHarness::new();
+    let mut egress = harness.start_egress(None).await;
+    let mut first_stream = harness.open_upstream_stream();
+    first_stream.header(0);
+    assert_eq!(sent_until_quiet(&mut egress).await, [""; 0]);
+
+    // Act: a stream with no object ends with a FIN, then the first one delivers
+    let mut empty_stream = harness.open_upstream_stream();
+    empty_stream.header(0);
+    empty_stream.fin();
+    empty_stream.wait_reader_end().await;
+    let mut events = sent_until_quiet(&mut egress).await;
+    first_stream.objects(&[0, 1]);
+    first_stream.fin();
+    first_stream.wait_reader_end().await;
+    events.extend(sent_until_quiet(&mut egress).await);
+
+    // Assert
+    assert_eq!(events, ["0", "1", "fin"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reader_gets_its_fin_once_a_stream_that_delivered_nothing_is_reset() {
+    // Arrange: the reader starts at object 2, as does the stream that ends with a FIN
+    let harness = RelayHarness::new();
+    let mut egress = harness.start_egress(Some(location(0, 1))).await;
+    let mut silent_stream = harness.open_upstream_stream();
+    silent_stream.header(0);
+    let mut joining_stream = harness.open_upstream_stream();
+    joining_stream.header(0);
+    joining_stream.objects(&[2, 3]);
+    joining_stream.fin();
+    joining_stream.wait_reader_end().await;
+    assert_eq!(sent_until_quiet(&mut egress).await, ["2", "3"]);
+
+    // Act
+    silent_stream.reset();
+    silent_stream.wait_reader_end().await;
+
+    // Assert: the reader has every object from where it started
+    assert_eq!(sent_until_quiet(&mut egress).await, ["fin"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_fin_from_object_0_does_not_wait_for_a_stream_that_delivered_nothing() {
+    // Arrange: a stream has sent its header only
+    let harness = RelayHarness::new();
+    let mut egress = harness.start_egress(None).await;
+    let silent_stream = harness.open_upstream_stream();
+    silent_stream.header(0);
+
+    // Act
+    let mut whole_stream = harness.open_upstream_stream();
+    whole_stream.header(0);
+    whole_stream.objects(&[0, 1]);
+    whole_stream.fin();
+    whole_stream.wait_reader_end().await;
+
+    // Assert: nothing can come before object 0
+    assert_eq!(sent_until_quiet(&mut egress).await, ["0", "1", "fin"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_fin_that_waited_for_a_silent_stream_is_honoured_once_that_stream_ends_too() {
+    // Arrange: a stream has sent its header only when another, with objects 1
+    // and 3, ends with a FIN
+    let harness = RelayHarness::new();
+    let mut egress = harness.start_egress(None).await;
+    let mut slow_stream = harness.open_upstream_stream();
+    slow_stream.header(0);
+    let mut whole_stream = harness.open_upstream_stream();
+    whole_stream.header(0);
+    whole_stream.objects(&[1, 3]);
+    whole_stream.fin();
+    whole_stream.wait_reader_end().await;
+    assert_eq!(sent_until_quiet(&mut egress).await, ["1", "3"]);
+
+    // Act: the slow one starts at object 3 and ends with a FIN
+    slow_stream.objects(&[3]);
+    slow_stream.fin();
+    slow_stream.wait_reader_end().await;
+
+    // Assert
+    assert_eq!(sent_until_quiet(&mut egress).await, ["fin"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_reader_from_object_0_gets_its_fin_once_a_stream_that_delivered_nothing_is_reset() {
+    // Arrange: a stream has sent its header only when another, which starts at
+    // object 2, ends with a FIN
+    let harness = RelayHarness::new();
+    let mut egress = harness.start_egress(None).await;
+    let mut silent_stream = harness.open_upstream_stream();
+    silent_stream.header(0);
+    let mut joining_stream = harness.open_upstream_stream();
+    joining_stream.header(0);
+    joining_stream.objects(&[2, 3]);
+    joining_stream.fin();
+    joining_stream.wait_reader_end().await;
+    assert_eq!(sent_until_quiet(&mut egress).await, ["2", "3"]);
+
+    // Act
+    silent_stream.reset();
+    silent_stream.wait_reader_end().await;
+
+    // Assert: no stream can bring an earlier object any more
+    assert_eq!(sent_until_quiet(&mut egress).await, ["fin"]);
+}

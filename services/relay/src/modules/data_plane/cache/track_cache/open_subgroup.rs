@@ -29,7 +29,9 @@ use super::{FetchInterrupted, TrackCache, TrackMalformed, location};
 /// plain drop — reset, stop, decode error, task abort — leaves its tail unknown
 /// (draft-14 §10.4.3). Every publisher of a track sends the same objects
 /// (§2.1), so the FIN of a stream that delivered the subgroup from its earliest
-/// object seen completes it for all streams.
+/// object seen completes it for all streams. Unless that is Object ID 0, an
+/// open stream that has delivered nothing may still bring an earlier one, so
+/// each close decides again from the FINs so far.
 pub(crate) struct OpenSubgroupGuard<'a> {
     cache: &'a TrackCache,
     key: SubgroupKey,
@@ -183,6 +185,7 @@ fn open_in(ledger: &mut Ledger, key: SubgroupKey, publisher_peer: SessionPeer) -
             OpenSubgroup {
                 guards: 0,
                 client_guards: 0,
+                silent_guards: 0,
                 epoch: *last_open_epoch,
                 earliest_first_object_id: None,
                 any_finished: false,
@@ -190,6 +193,7 @@ fn open_in(ledger: &mut Ledger, key: SubgroupKey, publisher_peer: SessionPeer) -
         });
     open.guards += 1;
     open.client_guards += usize::from(publisher_peer == SessionPeer::Client);
+    open.silent_guards += 1;
     let epoch = open.epoch;
     Opened::Run {
         run: ledger.latest_run(key),
@@ -307,6 +311,7 @@ impl TrackCache {
         else {
             return;
         };
+        open.silent_guards -= 1;
         open.earliest_first_object_id = Some(
             open.earliest_first_object_id
                 .map_or(first_object_id, |earliest| earliest.min(first_object_id)),
@@ -337,17 +342,11 @@ impl TrackCache {
             };
             open.guards -= 1;
             open.client_guards -= usize::from(publisher_peer == SessionPeer::Client);
+            open.silent_guards -= usize::from(first_object_id.is_none());
             let is_stream = matches!(key, SubgroupKey::Stream { .. });
-            let covers_earliest_object = open
-                .earliest_first_object_id
-                .is_none_or(|earliest| first_object_id.is_some_and(|first| first <= earliest));
-            let finishes_every_stream = finished && is_stream && covers_earliest_object;
-            if finished && !is_stream {
-                open.any_finished = true;
-            }
+            open.any_finished |= finished;
             if finished
                 && is_stream
-                && !finishes_every_stream
                 && let Some(first) = first_object_id
             {
                 ledger
@@ -356,6 +355,13 @@ impl TrackCache {
                     .and_modify(|earliest| *earliest = first.min(*earliest))
                     .or_insert(first);
             }
+            let fin_first = ledger.fin_first_object_ids.get(&key).copied();
+            let covers_earliest_object = fin_first == Some(0)
+                || open.silent_guards == 0
+                    && open
+                        .earliest_first_object_id
+                        .is_none_or(|earliest| fin_first.is_some_and(|first| first <= earliest));
+            let finishes_every_stream = is_stream && open.any_finished && covers_earliest_object;
             if open.guards > 0 && !finishes_every_stream {
                 let left_to_relays = open.client_guards == 0;
                 drop(guard);
@@ -364,7 +370,7 @@ impl TrackCache {
                 }
                 return;
             }
-            let completed = finishes_every_stream || open.any_finished;
+            let completed = finishes_every_stream || !is_stream && open.any_finished;
             live.open_subgroups.remove(&key);
             let stream_group_closed = is_stream && !live.has_open_stream();
             let knowledge_frontier = live.knowledge_frontier;
@@ -1208,13 +1214,14 @@ mod tests {
         assert!(cache.covers(location(0, 0), location(0, 1)));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_stream_left_from_a_finished_subgroup_does_not_close_it_once_reopened() {
-        // Arrange: the empty group is forgotten once finished, so the subgroup opens again
+        // Arrange: the finished group is forgotten once empty, so the subgroup opens again
         let cache = TrackCache::new();
-        let first = cache.open_subgroup(stream_key(0));
+        let first = open_group(&cache, 0, &[0]);
         let left_behind = cache.open_subgroup(stream_key(0));
         first.finish();
+        tokio::time::advance(Duration::from_secs(11)).await;
         cache.evict(Duration::from_secs(10));
         let _reopened = cache.open_subgroup(stream_key(0));
         // Act
