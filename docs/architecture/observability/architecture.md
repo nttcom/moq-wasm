@@ -34,7 +34,7 @@ Relays emit a `telemetry::relay_stats::RelaySnapshot` every second as an OTLP lo
 - `LogAttributes['snapshot']`: JSON payload (stored as attribute rather than body so ClickStack does not expand keys twice; see [`telemetry/architecture.md`](../telemetry/architecture.md))
 - `Timestamp`: `timestamp_ms`
 
-Topology is derived directly from snapshots (which link publisher and subscriber sessions per track). Relays appear automatically upon logging and drop from the live view after 10 s of silence (`RELAY_SILENCE`). See [`relay/architecture.md`](../relay/architecture.md) ("Observability") for collector internals.
+Topology is derived directly from snapshots (which link publisher and subscriber sessions per track). Relays appear automatically upon logging and drop from the live view after 10 s of silence (`RELAY_SILENCE`). The collector is `services/relay/src/modules/observability/stats_collector.rs`.
 
 *Why OTLP instead of MoQT loopback tracks or cascading*: avoids a static relay list, keeps observer sessions out of relay metrics/traces, shares the existing log pipeline, and stays visible even if inter-relay routing breaks.
 

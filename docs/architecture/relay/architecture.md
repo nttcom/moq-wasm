@@ -43,7 +43,7 @@ flowchart TB
 
 A **producer** is one publisher's subscription that feeds a track. A **consumer** is one downstream subscription of a track.
 
-State has six owners. Three are aggregates: `Track`, `SessionEntry`, and `TrackCache`. Three are registries: `SessionRepository`, `InMemoryLocalPubSubDirectory`, and `NamespaceRegistry`. A state change under a lock returns what to send. The caller sends it after it releases the lock, never under a `Track` lock or in `Drop`.
+Each state has one owner. Three are aggregates: `Track`, `SessionEntry`, and `TrackCache`. Four hold what spans them: `SessionRepository`, `InMemoryLocalPubSubDirectory`, `NamespaceRegistry`, and `NamespaceRoutes` (the track routes and watched namespaces this relay registered in Redis). A state change under a lock returns what to send. The caller sends it after it releases the lock, never under a `Track` lock or in `Drop`.
 
 ## Startup and transport
 [`services/relay/README.md`](../../../services/relay/README.md#configuration) lists the environment variables. They are read once at startup and passed on as config, so the data plane reads none itself.
@@ -154,8 +154,8 @@ A `SUBSCRIBE` that has to wait does so outside the session worker, so answers go
 3. The `PUBLISH` is forwarded to local `SUBSCRIBE_TRACKS` subscribers and to subscribed relays.
 4. `PUBLISH_OK` goes out with the Forward State the relay wants.
 
-- A session never gets its own track back (draft-18 §6.1).
-- An offer is checked again just before it is sent. A session that cancelled, moved its prefix or now publishes the track gets nothing.
+- On draft-18 a session never gets its own track back (§6.1). On draft-14 it does (§6.1).
+- An offer is checked again just before it is sent. A session that cancelled, moved its prefix or, on draft-18, now publishes the track gets nothing.
 - The namespace announcement goes before the forwarded `PUBLISH`. A relay that subscribes in return would otherwise be refused.
 - A track started by `PUBLISH` lives without consumers.
 
@@ -173,7 +173,7 @@ The prefix is registered here and in Redis first. The OK goes out next, and the 
 What came from a relay goes only to clients. The relay therefore forwards nothing between two other relays, and two relays can neither feed each other in a loop nor wait for each other.
 
 - A relay peer sees only the namespaces and tracks of this relay's clients.
-- A relay consumer is served only while the track has a client producer or an attempt that is not overdue. When the last of them goes, the relay ends its relay consumers with `PUBLISH_DONE` at once and keeps the client consumers. The reason `publisher_session_closed` makes the peer look for the publisher again. While a lost publisher is looked for, the relay consumers stay.
+- A relay consumer is served only while the track has a client producer or an attempt that is not overdue. When the last of them goes, the relay ends its relay consumers with `PUBLISH_DONE` at once and keeps the client consumers. They get the reason the last producer ended with or, while other relays still feed the track, `publisher_session_closed`, which makes the peer look for the publisher again. While a lost publisher is looked for, the relay consumers stay.
 - A `SUBSCRIBE` from a relay waits only for attempts to client publishers. It never waits for an attempt to a third relay. The asking relay looks elsewhere meanwhile, because its own attempt here becomes overdue.
 
 ### Updates and Forward State
@@ -354,14 +354,14 @@ Without `REDIS_URL` the relay is standalone. With it, these Redis keys are the c
 | `route:subscriber:namespace:<prefix>` | The relays whose clients subscribed to the prefix |
 | `route:subscriber:watched:<ns>` | The relays whose clients watch, or wait for, a track in the namespace. Each prefix of the namespace has a key too |
 
-Each route key is a hash from relay ID to status. Names use the text form of draft-18 §1.5.
+Each route key is a hash from relay ID to status. The status is always `active`; whether a relay drains is read from its `relay:<RELAY_ID>`. A route key expires after 15 s unless the heartbeat of a relay in it renews it, and a reader removes the entry of a relay whose own key is gone. Names use the text form of draft-18 §1.5.
 
 - **Client demand only**: routes and inter-relay subscriptions exist only for clients of the relay. This keeps the cascade to one hop between relays.
 - **Reconcile, do not patch**: a route is derived from the relay's current state while the route's lock is held, so that crossing withdrawals and new requests converge. The heartbeat registers lost routes again.
 - **Route before answer**: `PUBLISH_NAMESPACE` and `SUBSCRIBE_NAMESPACE` get their OK only once Redis has the route. A failure rolls back and refuses the request.
 - **Order for other relays**: subscribed relays hear of a withdrawal only when the route itself is withdrawn. The route's lock is held until they were told, so they see changes in order. A slow dial delays only that namespace.
 - **Watched namespaces** are refreshed every 5 s and dropped after two passes in a row without a watcher.
-- **Connections** are dialed on first use, once per relay at a time, with a 3 s limit. One session carries everything between two relays. The peer's certificate must name its `RELAY_ADVERTISE_HOST`, and `AUTH_RELAY_TOKEN` authenticates the dialing relay.
+- **Connections** are dialed on first use, once per relay at a time, with a 3 s limit. A relay sends everything to a peer over the one session it dialed, so two relays that dial each other have two sessions, and per-session limits apply to each. The peer's certificate must name its `RELAY_ADVERTISE_HOST`, and `AUTH_RELAY_TOKEN` authenticates the dialing relay.
 
 ## Observability
 With OTLP on, the relay exports one `relay.stats.snapshot` and its process gauges per second. [`observability/architecture.md`](../observability/architecture.md) describes the receiving side.
