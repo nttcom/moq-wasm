@@ -116,8 +116,7 @@ impl InterRelayConnectionManager {
             moqt::Endpoint::<moqt::QUIC>::create_client(&moqt::ClientConfig {
                 certificate_verification: self.client_config.certificate_verification.clone(),
                 authorization_token: Some(self.client_config.relay_token.clone().into()),
-                implementation: concat!(env!("CARGO_PKG_NAME"), "/", env!("CARGO_PKG_VERSION"))
-                    .to_string(),
+                implementation: env!("CARGO_PKG_NAME").to_string(),
                 follow_go_away: false,
                 versions: self.client_config.versions.clone(),
                 max_concurrent_bidi_streams: INTER_RELAY_MAX_CONCURRENT_BIDI_STREAMS,
