@@ -45,6 +45,8 @@ impl RelayConnection {
                 verify_certificate,
             ),
             authorization_token: authorization_token.map(Into::into),
+            implementation: concat!(env!("CARGO_PKG_NAME"), "/", env!("CARGO_PKG_VERSION"))
+                .to_string(),
             ..ClientConfig::default()
         })?;
         tracing::info!(%url, "connecting to relay");
