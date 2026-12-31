@@ -80,7 +80,7 @@ pub(crate) async fn connect_in_memory(
     let target = ConnectTarget::parse("moqt://localhost").unwrap();
     let versions = [version];
     let (connected, server) = tokio::join!(
-        version::connect(client, &versions, None, &target),
+        version::connect(client, &versions, None, "test", &target),
         accept_in_memory(server, version)
     );
     (connected.unwrap(), server)

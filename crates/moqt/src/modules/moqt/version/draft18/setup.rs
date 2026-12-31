@@ -154,7 +154,11 @@ async fn receive_setup(
     Err(error)
 }
 
-fn client_setup(target: &ConnectTarget, authorization_token: Option<&str>) -> SetupMessage {
+fn client_setup(
+    target: &ConnectTarget,
+    authorization_token: Option<&str>,
+    implementation: &str,
+) -> SetupMessage {
     let (authority, path) = target.quic_uri_parts().unzip();
     SetupMessage {
         path,
@@ -163,7 +167,7 @@ fn client_setup(target: &ConnectTarget, authorization_token: Option<&str>) -> Se
             .map(AuthorizationToken::use_value_utf8)
             .into_iter()
             .collect(),
-        implementation: Some(IMPLEMENTATION.to_string()),
+        implementation: Some(implementation.to_string()),
         declares_trace_context: true,
         traceparent: current_traceparent(),
     }
@@ -172,11 +176,16 @@ fn client_setup(target: &ConnectTarget, authorization_token: Option<&str>) -> Se
 pub(crate) async fn connect(
     transport_connection: &BoxedConnection,
     authorization_token: Option<&str>,
+    implementation: &str,
     target: &ConnectTarget,
 ) -> anyhow::Result<(ControlChannel, PeerStreams)> {
     let control = StreamSender::new(transport_connection.open_uni().await?);
     control
-        .send(&encode_setup(&client_setup(target, authorization_token))?)
+        .send(&encode_setup(&client_setup(
+            target,
+            authorization_token,
+            implementation,
+        ))?)
         .await?;
     let (mut peer, early_streams) = accept_control_stream(transport_connection).await?;
     let setup = receive_setup(transport_connection, &mut peer).await?;
@@ -297,7 +306,7 @@ mod tests {
         let target = ConnectTarget::parse("moqt://relay.example:4443/moq?room=1").unwrap();
 
         // Act
-        let setup = client_setup(&target, Some("jwt"));
+        let setup = client_setup(&target, Some("jwt"), IMPLEMENTATION);
 
         // Assert
         assert_eq!(setup.authority.as_deref(), Some("relay.example:4443"));
@@ -311,7 +320,7 @@ mod tests {
         let target = ConnectTarget::parse("https://relay.example/moq").unwrap();
 
         // Act
-        let setup = client_setup(&target, None);
+        let setup = client_setup(&target, None, IMPLEMENTATION);
 
         // Assert
         assert_eq!(setup.authority, None);
@@ -419,8 +428,10 @@ mod tests {
         };
 
         // Act
-        let (connected, code) =
-            within(async { tokio::join!(connect(&client, None, &target), server_task) }).await;
+        let (connected, code) = within(async {
+            tokio::join!(connect(&client, None, IMPLEMENTATION, &target), server_task)
+        })
+        .await;
 
         // Assert: PROTOCOL_VIOLATION (0x3), draft-18 §3.3
         assert!(connected.is_err());
@@ -468,8 +479,10 @@ mod tests {
         };
 
         // Act
-        let (connected, code) =
-            within(async { tokio::join!(connect(&client, None, &target), server_task) }).await;
+        let (connected, code) = within(async {
+            tokio::join!(connect(&client, None, IMPLEMENTATION, &target), server_task)
+        })
+        .await;
 
         // Assert: INVALID_AUTHORITY (0x19)
         assert!(connected.is_err());
@@ -499,7 +512,7 @@ mod tests {
             connect_transports_for("draft18-early-data", "moqt", Version::Draft18).await;
         let _data = send_uni(&client, &subgroup_stream(1)).await;
         let target = ConnectTarget::parse("moqt://localhost").unwrap();
-        let setup = encode_setup(&client_setup(&target, None)).unwrap();
+        let setup = encode_setup(&client_setup(&target, None, IMPLEMENTATION)).unwrap();
         let _control = send_uni(&client, &setup).await;
 
         // Act
@@ -557,8 +570,10 @@ mod tests {
         };
 
         // Act
-        let (connected, _streams) =
-            within(async { tokio::join!(connect(&client, None, &target), server_task) }).await;
+        let (connected, _streams) = within(async {
+            tokio::join!(connect(&client, None, IMPLEMENTATION, &target), server_task)
+        })
+        .await;
 
         // Assert
         assert!(connected.is_ok(), "{:?}", connected.err());

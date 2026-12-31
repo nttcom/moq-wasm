@@ -117,7 +117,8 @@ const DRAFT14_ALPN: &str = "moq-00";
 
 const DRAFT18_PROTOCOL: &str = "moqt-18";
 
-const IMPLEMENTATION: &str = "MOQ-WASM";
+/// The MOQT_IMPLEMENTATION of a server, and of a client that sets none.
+pub(crate) const IMPLEMENTATION: &str = "MOQ-WASM";
 
 pub(super) const CONTROL_MESSAGE_RESPONSE_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -141,6 +142,16 @@ impl std::str::FromStr for Version {
             "draft-18" => Ok(Self::Draft18),
             _ => anyhow::bail!("unknown MoQT version {name:?}; expected draft-14 or draft-18"),
         }
+    }
+}
+
+/// The name `from_str` parses, such as `draft-18`.
+impl std::fmt::Display for Version {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Draft14 => "draft-14",
+            Self::Draft18 => "draft-18",
+        })
     }
 }
 
@@ -1185,20 +1196,31 @@ pub(crate) async fn connect(
     transport_connection: &BoxedConnection,
     offered: &[Version],
     authorization_token: Option<&str>,
+    implementation: &str,
     target: &ConnectTarget,
 ) -> anyhow::Result<(ControlChannel, ControlReceiver)> {
     match negotiated_version(transport_connection, offered)? {
         Version::Draft14 => {
-            let (channel, receiver) =
-                draft14::setup::connect(transport_connection, authorization_token, target).await?;
+            let (channel, receiver) = draft14::setup::connect(
+                transport_connection,
+                authorization_token,
+                implementation,
+                target,
+            )
+            .await?;
             Ok((
                 ControlChannel::Draft14(Box::new(channel)),
                 ControlReceiver::Draft14(receiver),
             ))
         }
         Version::Draft18 => {
-            let (channel, receiver) =
-                draft18::setup::connect(transport_connection, authorization_token, target).await?;
+            let (channel, receiver) = draft18::setup::connect(
+                transport_connection,
+                authorization_token,
+                implementation,
+                target,
+            )
+            .await?;
             Ok((
                 ControlChannel::Draft18(Box::new(channel)),
                 ControlReceiver::Draft18(receiver),
@@ -1240,6 +1262,17 @@ impl ServerHandshake {
                 &handshake.client_setup.setup_parameters.authorization_token
             }
             Self::Draft18(handshake) => &handshake.client_setup.authorization_tokens,
+        }
+    }
+
+    pub(crate) fn peer_implementation(&self) -> Option<&str> {
+        match self {
+            Self::Draft14(handshake) => handshake
+                .client_setup
+                .setup_parameters
+                .moq_implementation
+                .as_deref(),
+            Self::Draft18(handshake) => handshake.client_setup.implementation.as_deref(),
         }
     }
 

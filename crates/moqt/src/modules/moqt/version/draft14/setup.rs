@@ -31,6 +31,7 @@ use crate::modules::{
 fn client_setup_parameters(
     target: &ConnectTarget,
     authorization_token: Option<&str>,
+    implementation: &str,
 ) -> SetupParameter {
     let (authority, path) = target.quic_uri_parts().unzip();
     SetupParameter {
@@ -42,7 +43,7 @@ fn client_setup_parameters(
             .collect(),
         max_auth_token_cache_size: None,
         authority,
-        moq_implementation: Some(IMPLEMENTATION.to_string()),
+        moq_implementation: Some(implementation.to_string()),
         trace_context: true,
         traceparent: current_traceparent(),
     }
@@ -127,6 +128,7 @@ async fn send_server_setup(send_stream: &mut BiStreamSender) -> anyhow::Result<(
 pub(crate) async fn connect(
     transport_connection: &BoxedConnection,
     authorization_token: Option<&str>,
+    implementation: &str,
     target: &ConnectTarget,
 ) -> anyhow::Result<(ControlChannel, BiStreamReceiver)> {
     let (send_stream, receive_stream) = transport_connection.open_bi().await?;
@@ -134,7 +136,7 @@ pub(crate) async fn connect(
     let mut receive_stream = BiStreamReceiver::new(receive_stream, ControlMessageDecoder);
     send_client_setup(
         &mut send_stream,
-        client_setup_parameters(target, authorization_token),
+        client_setup_parameters(target, authorization_token, implementation),
     )
     .await?;
     let server_setup = receive_server_setup(&mut receive_stream).await?;
@@ -220,7 +222,7 @@ mod tests {
         let target = ConnectTarget::parse("moqt://relay.example:4443/moq?room=1").unwrap();
 
         // Act
-        let parameters = client_setup_parameters(&target, Some("jwt"));
+        let parameters = client_setup_parameters(&target, Some("jwt"), IMPLEMENTATION);
 
         // Assert
         assert_eq!(parameters.authority.as_deref(), Some("relay.example:4443"));
@@ -234,7 +236,7 @@ mod tests {
         let target = ConnectTarget::parse("https://relay.example/moq").unwrap();
 
         // Act
-        let parameters = client_setup_parameters(&target, None);
+        let parameters = client_setup_parameters(&target, None, IMPLEMENTATION);
 
         // Assert
         assert_eq!(parameters.authority, None);
@@ -249,8 +251,11 @@ mod tests {
         let (client, server) =
             connect_transports_for("draft14-client-setup-uri", scheme, Version::Draft14).await;
         let (send_stream, _receive_stream) = client.open_bi().await.unwrap();
-        let mut parameters =
-            client_setup_parameters(&ConnectTarget::parse("https://localhost").unwrap(), None);
+        let mut parameters = client_setup_parameters(
+            &ConnectTarget::parse("https://localhost").unwrap(),
+            None,
+            IMPLEMENTATION,
+        );
         parameters.authority = authority.map(str::to_string);
         parameters.path = path.map(str::to_string);
         let mut send_stream = BiStreamSender::new(send_stream);
@@ -295,7 +300,7 @@ mod tests {
             let (send_stream, receive_stream) = server.accept_bi().await.unwrap();
             let mut receive_stream = BiStreamReceiver::new(receive_stream, ControlMessageDecoder);
             receive_client_setup(&mut receive_stream).await.unwrap();
-            let mut parameters = client_setup_parameters(&target, None);
+            let mut parameters = client_setup_parameters(&target, None, IMPLEMENTATION);
             parameters.authority = None;
             let payload = ServerSetup::new(MOQ_TRANSPORT_VERSION, parameters)
                 .encode()
@@ -309,8 +314,10 @@ mod tests {
         };
 
         // Act
-        let (connected, code) =
-            within(async { tokio::join!(connect(&client, None, &target), server_task) }).await;
+        let (connected, code) = within(async {
+            tokio::join!(connect(&client, None, IMPLEMENTATION, &target), server_task)
+        })
+        .await;
 
         // Assert: INVALID_PATH (0x8)
         assert!(connected.is_err());

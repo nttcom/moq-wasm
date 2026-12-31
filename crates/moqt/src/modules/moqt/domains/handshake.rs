@@ -17,7 +17,7 @@ use crate::{
             session_creator::close_setup,
             session_events,
         },
-        version::{CONTROL_MESSAGE_RESPONSE_TIMEOUT, ServerHandshake},
+        version::{CONTROL_MESSAGE_RESPONSE_TIMEOUT, ServerHandshake, Version},
     },
 };
 
@@ -36,6 +36,17 @@ impl Handshake {
 
     pub fn trace_context(&self) -> Option<&TraceContext> {
         self.setup.trace_context()
+    }
+
+    /// The draft negotiated with the client.
+    pub fn version(&self) -> Version {
+        self.setup.version()
+    }
+
+    /// The client's MOQT_IMPLEMENTATION, if it sent one. The client chooses
+    /// the string: bound and clean it before logging or storing it.
+    pub fn peer_implementation(&self) -> Option<&str> {
+        self.setup.peer_implementation()
     }
 
     #[cfg(test)]
@@ -113,12 +124,13 @@ mod tests {
 
     use super::Handshake;
     use crate::{
-        DEFAULT_MAX_CONCURRENT_BIDI_STREAMS, TerminationErrorCode,
+        ClientConfig, DEFAULT_MAX_CONCURRENT_BIDI_STREAMS, TerminationErrorCode,
         modules::{
             in_memory_sessions::in_memory_transports,
             moqt::{control_plane::constants::MOQ_TRANSPORT_VERSION, version},
             test_support::{
-                DRAFTS, native_client, spawn_native_server_handshake,
+                DRAFTS, client_with_config, insecure_client_config, native_client,
+                spawn_native_server_handshake, spawn_native_server_handshake_offering,
                 stalled_writes::stalling_writes, within,
             },
             transport::connect_target::ConnectTarget,
@@ -138,7 +150,7 @@ mod tests {
             };
             let target = ConnectTarget::parse("moqt://localhost").unwrap();
             let versions = [version];
-            let connecting = version::connect(&client, &versions, None, &target);
+            let connecting = version::connect(&client, &versions, None, "test", &target);
             tokio::pin!(connecting);
             let setup = tokio::select! {
                 setup = setup => setup,
@@ -184,6 +196,34 @@ mod tests {
                 .contains(&MOQ_TRANSPORT_VERSION)
         );
         client.abort();
+    }
+
+    #[tokio::test]
+    async fn the_handshake_tells_the_client_s_implementation_and_draft() {
+        for version in DRAFTS {
+            // Arrange
+            let (port, accept) =
+                spawn_native_server_handshake_offering("handshake-implementation", &[version]);
+            let url = format!("moqt://127.0.0.1:{port}");
+            let config = ClientConfig {
+                implementation: "my-app/1.2.0".to_string(),
+                ..insecure_client_config()
+            };
+            let endpoint = client_with_config(config, version);
+            let client = tokio::spawn(async move { endpoint.connect(&url).await?.await });
+
+            // Act
+            let handshake = within(accept).await.unwrap();
+
+            // Assert
+            assert_eq!(handshake.version(), version);
+            assert_eq!(
+                handshake.peer_implementation(),
+                Some("my-app/1.2.0"),
+                "{version}"
+            );
+            client.abort();
+        }
     }
 
     #[tokio::test]

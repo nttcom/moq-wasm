@@ -100,6 +100,7 @@ fn dial_transport(target: &ConnectTarget) -> &'static str {
 pub(crate) struct SessionCreator<T: TransportProtocol> {
     pub(crate) transport_creator: T::ConnectionCreator,
     pub(crate) authorization_token: Option<AuthorizationTokenSource>,
+    implementation: String,
     pub(crate) follow_go_away: bool,
     pub(super) web_socket_head_start: Option<Duration>,
     pub(crate) versions: Vec<Version>,
@@ -165,6 +166,7 @@ impl<T: TransportProtocol> SessionCreator<T> {
     pub(crate) fn new(
         transport_creator: T::ConnectionCreator,
         authorization_token: Option<AuthorizationTokenSource>,
+        implementation: String,
         follow_go_away: bool,
         versions: Vec<Version>,
         max_concurrent_bidi_streams: u32,
@@ -172,6 +174,7 @@ impl<T: TransportProtocol> SessionCreator<T> {
         Self {
             transport_creator,
             authorization_token,
+            implementation,
             follow_go_away,
             web_socket_head_start: T::ConnectionCreator::WEB_SOCKET_HEAD_START,
             versions,
@@ -440,8 +443,13 @@ impl<T: TransportProtocol> SessionCreator<T> {
             ),
             None => None,
         };
-        let connecting =
-            version::connect(&transport_conn, &self.versions, token.as_deref(), target);
+        let connecting = version::connect(
+            &transport_conn,
+            &self.versions,
+            token.as_deref(),
+            &self.implementation,
+            target,
+        );
         let (control, control_receiver) = match executor::timeout(SERVER_SETUP_TIMEOUT, connecting)
             .await
         {

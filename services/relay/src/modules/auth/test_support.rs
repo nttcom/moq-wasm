@@ -229,6 +229,7 @@ fn client_endpoint_offering(
     Endpoint::<QUIC>::create_client(&ClientConfig {
         certificate_verification: CertificateVerification::Disabled,
         authorization_token: authorization_token.map(Into::into),
+        implementation: "relay-test".to_string(),
         follow_go_away: false,
         versions: versions.to_vec(),
         max_concurrent_bidi_streams: moqt::DEFAULT_MAX_CONCURRENT_BIDI_STREAMS,
