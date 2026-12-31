@@ -1,10 +1,7 @@
 use std::{
     collections::{BTreeMap, VecDeque},
     path::{Path as LocalPath, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::Arc,
 };
 
 use anyhow::{Context, Result, ensure};
@@ -53,8 +50,10 @@ pub(crate) fn current_drafts() -> Value {
     serde_json::json!({ "msf": msf::MSF_VERSION, "loc": loc::LOC_VERSION })
 }
 
-/// A manifest that names no draft is from before manifests did, and holds
-/// MSF draft-02 and LOC draft-04 whatever this build reads.
+/// A manifest that names no drafts is from before manifests did. It is read as
+/// MSF draft-02 and LOC draft-04 whatever this build reads; its catalogs are
+/// draft-01 when recorded before 2026-11-18, which [`StoredRecording::catalogs`]
+/// reads too.
 fn check_drafts(manifest: &Value) -> Result<(), OpenError> {
     for (field, spec, unnamed, supported) in [
         ("msf", "MSF", "draft-02", msf::MSF_VERSION),
@@ -489,8 +488,9 @@ impl StoredRecording {
             .collect()
     }
 
-    /// `None` when the catalog track is left out: as [`Self::documents`] does,
-    /// or when it holds objects and none of them parses.
+    /// `None` when the catalog track is left out, as [`Self::documents`] does.
+    /// Read with plain serde: [`Catalog::parse`] would refuse the draft-01
+    /// catalogs of recordings made before 2026-11-18.
     pub(crate) async fn catalogs(
         &self,
         tracks: &[Arc<StoredTrack>],
@@ -499,17 +499,8 @@ impl StoredRecording {
         else {
             return Ok(Some(Vec::new()));
         };
-        let unreadable = AtomicBool::new(false);
-        let catalogs = self
-            .documents(catalog_track, |payload| {
-                serde_json::from_slice(payload).inspect_err(|_| {
-                    unreadable.fetch_or(!payload.is_empty(), Ordering::Relaxed);
-                })
-            })
-            .await?;
-        Ok(catalogs.filter(|catalogs: &Vec<Catalog>| {
-            !catalogs.is_empty() || !unreadable.load(Ordering::Relaxed)
-        }))
+        self.documents(catalog_track, |payload| serde_json::from_slice(payload))
+            .await
     }
 
     #[cfg(test)]
@@ -615,6 +606,8 @@ impl StoredRecording {
         store::get_json(&*self.store, &key).await
     }
 
+    /// `None` when the track is left out: too large to read, or holding
+    /// payloads none of which parses.
     pub(crate) async fn documents<T>(
         &self,
         track: &StoredTrack,
@@ -628,7 +621,7 @@ impl StoredRecording {
             );
             return Ok(None);
         };
-        let documents = objects
+        let documents: Vec<T> = objects
             .iter()
             .filter_map(|object| match parse(&object.payload) {
                 Ok(document) => Some(document),
@@ -643,7 +636,9 @@ impl StoredRecording {
                 }
             })
             .collect();
-        Ok(Some(documents))
+        let unreadable =
+            documents.is_empty() && objects.iter().any(|object| !object.payload.is_empty());
+        Ok((!unreadable).then_some(documents))
     }
 
     pub(crate) async fn entries(
@@ -1042,6 +1037,39 @@ mod tests {
             };
             assert_eq!(error.to_string(), message);
         }
+    }
+
+    #[tokio::test]
+    async fn a_track_is_left_out_when_it_holds_payloads_and_none_parses() {
+        // Arrange: catalog tracks of an empty payload, of garbage, and of
+        // garbage before a catalog
+        let catalog = String::from_utf8(Catalog::new(Vec::new(), 0).to_json()).unwrap();
+        let archive = |payloads: &[&str]| {
+            let objects = (0..)
+                .zip(payloads)
+                .map(|(group, payload)| {
+                    crate::test_support::stored_object(group, 0, payload.to_string())
+                })
+                .collect();
+            vec![vec![(CATALOG_TRACK_NAME, objects)]]
+        };
+        let (_, recording) = crate::test_support::stored_room(vec![
+            ("anon/room/empty", archive(&[""])),
+            ("anon/room/garbage", archive(&["not a catalog"])),
+            ("anon/room/mixed", archive(&["not a catalog", &catalog])),
+        ])
+        .await;
+
+        // Act
+        let mut parsed = Vec::new();
+        for namespace in recording.namespaces() {
+            let tracks = recording.namespace_tracks(namespace);
+            let catalogs = recording.catalogs(&tracks).await.unwrap();
+            parsed.push(catalogs.map(|catalogs| catalogs.len()));
+        }
+
+        // Assert
+        assert_eq!(parsed, [Some(0), None, Some(1)]);
     }
 
     #[tokio::test]

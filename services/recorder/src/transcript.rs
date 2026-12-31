@@ -50,7 +50,8 @@ pub(crate) fn records_from_transcript(transcript: &Transcript, room: &str) -> Ve
 }
 
 /// A recording's transcript records (`{"M": <ms>, "data": {"speaker", "text", ...}}`), deduplicated and sorted by `M`.
-/// `None` when a track was left out as too large and no record is left.
+/// `None` when a track was left out (too large to read or cannot be parsed)
+/// and no record is left.
 pub(crate) async fn records(recording: &StoredRecording) -> Result<Option<Vec<(u64, Value)>>> {
     if let Some(transcript) = recording.transcript().await? {
         return Ok(Some(records_from_transcript(&transcript, &recording.room)));

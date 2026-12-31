@@ -803,7 +803,7 @@ pub(crate) async fn index_recording(
             };
             let records = transcript::records(&recording)
                 .await?
-                .context("a transcript track is too large to read")?;
+                .context("a transcript track is too large to read or cannot be parsed")?;
             (records, recording.started_at_ms)
         }
         RecordingFormat::Mp4 => {
@@ -2000,6 +2000,28 @@ mod tests {
 
         // Assert
         assert!(result.unwrap_err().is::<crate::archive_reader::OpenError>());
+        assert!(server.requests.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_unparseable_transcript_track_is_not_indexed_and_keeps_earlier_points() {
+        // Arrange: a live transcript whose only object is not a list of records
+        let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
+        let search = index(&server);
+        let (store, _) =
+            crate::test_support::recorded_meeting_with_store(vec![json!("not a list of records")])
+                .await;
+        let state = RoomRecord {
+            format: RecordingFormat::Moq,
+            ..room_record(RoomState::Finished)
+        };
+
+        // Act
+        let result = index_recording(&store, &room_record_key(), &state, &search).await;
+
+        // Assert
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("cannot be parsed"), "{error}");
         assert!(server.requests.lock().unwrap().is_empty());
     }
 

@@ -576,24 +576,30 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn fails_when_every_catalog_is_too_large() {
-        // Arrange
-        let (dir, store_dir, _store, args) = arrange_moq_room(vec![(
-            "anon/room/mallory",
-            vec![oversized_catalog_archive()],
-        )])
-        .await;
+    async fn fails_when_every_catalog_is_too_large_or_cannot_be_parsed() {
+        for archive in [
+            oversized_catalog_archive(),
+            with_unreadable_catalog(recorded_audio_archive(0)),
+        ] {
+            // Arrange
+            let (dir, store_dir, _store, args) =
+                arrange_moq_room(vec![("anon/room/mallory", vec![archive])]).await;
 
-        // Act
-        let result = run(args).await;
+            // Act
+            let result = run(args).await;
 
-        // Assert
-        let transcript_exists = store_dir
-            .join("anon/recordings/id/transcript.json")
-            .exists();
-        std::fs::remove_dir_all(&dir).unwrap();
-        assert!(result.unwrap_err().to_string().contains("too large"));
-        assert!(!transcript_exists);
+            // Assert
+            let transcript_exists = store_dir
+                .join("anon/recordings/id/transcript.json")
+                .exists();
+            std::fs::remove_dir_all(&dir).unwrap();
+            let error = result.unwrap_err().to_string();
+            assert!(
+                error.contains("too large to read or cannot be parsed"),
+                "{error}"
+            );
+            assert!(!transcript_exists);
+        }
     }
 
     #[tokio::test]
@@ -622,28 +628,6 @@ mod tests {
         assert!(state.contains("MSF draft-99"), "{state}");
         assert!(!transcript_exists);
         assert!(requests.is_empty());
-    }
-
-    #[tokio::test]
-    async fn fails_when_no_catalog_parses() {
-        // Arrange
-        let (dir, store_dir, _store, args) = arrange_moq_room(vec![(
-            "anon/room/mallory",
-            vec![with_unreadable_catalog(recorded_audio_archive(0))],
-        )])
-        .await;
-
-        // Act
-        let result = run(args).await;
-
-        // Assert
-        let transcript_exists = store_dir
-            .join("anon/recordings/id/transcript.json")
-            .exists();
-        std::fs::remove_dir_all(&dir).unwrap();
-        let error = result.unwrap_err().to_string();
-        assert!(error.contains("cannot be parsed"), "{error}");
-        assert!(!transcript_exists);
     }
 
     #[tokio::test]

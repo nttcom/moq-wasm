@@ -185,7 +185,8 @@ async fn namespace_tracks(
 }
 
 async fn transcripts(recording: &StoredRecording) -> Result<HashMap<&str, Vec<Value>>> {
-    // The replay is served without a transcript too large to read.
+    // The replay is served without a transcript that is too large to read or
+    // cannot be parsed.
     let records = transcript::records(recording).await?.unwrap_or_default();
     let sessions: Vec<(&str, String, (u64, u64))> = recording
         .namespaces()
