@@ -15,6 +15,17 @@ Deploys MoQT [relays](../../../services/relay/README.md) with the [VTS](../../..
 
 [`values.yaml`](values.yaml) documents every value.
 
+## Versions
+
+Each release of the services is a `services-v<version>` tag. To run one, check out its tag, install the chart from there, and set `image.tag=<version>`. Only the relay and VTS images are published under `<version>`: if you enable another service or set your own `image.registry`, first build or mirror every image into your registry under that tag.
+
+To move a running installation to a newer release:
+
+1. Read [UPGRADING.md](../../UPGRADING.md).
+2. If `relay.image.tag`, or the `image.tag` of a relay group in use, is empty, set it to the tag those relays run now. Otherwise the new `image.tag` restarts them in place.
+3. Upgrade the chart with the new `image.tag`.
+4. Move the relays as in [Updating the relays without downtime](#updating-the-relays-without-downtime).
+
 ## Install
 
 1. Relay and VTS images (linux/amd64 only) are published to GHCR as `ghcr.io/nttcom/moq-wasm/relay:master` and `ghcr.io/nttcom/moq-wasm/vts:master`. The defaults use them, so skip this step unless you enable other services or want your own build. `master` moves with every push; pin production with `image.tag=<full commit SHA>`, which is published for every master commit. `image.registry` applies to every service, so enabling another service means building or mirroring the relay and VTS into your registry too. Build and push the images of the services you enable as `<registry>/<service>:<tag>`. VTS, temporary apps, bot-dispatcher, and observability share [`docker/rust-service.Dockerfile`](../../../docker/rust-service.Dockerfile) with `--build-arg PACKAGE=<service> --build-arg PORT=<port>`; the other services use `services/<service>/Dockerfile` (the relay with `--build-arg RELAY_BUILD_PROFILE=release`). Set `image.registry` and `image.tag` when you use your own images.
@@ -56,8 +67,6 @@ To renew the certificate, update the Secret. The relays and `ingest-gateway` ser
 
 `relay.groups` runs more relays beside the main group (`relay.replicas`, `relay.image.tag`, `relay.nodeSelector`) in the same mesh. Each group has its own StatefulSet (`<release>-relay-<group>`), image tag, `publicHost`, `nodeSelector` and `LoadBalancer` Services, and shares every other relay value.
 
-Before you upgrade a release that has a shared address, check its affinity with `kubectl get service <release>-relay -o jsonpath='{.spec.sessionAffinity}'`. If it prints `None`, this chart changes it to `ClientIP`, which stops most sessions opened through the shared address about 25 s later. Make that change in the upgrade that drains the old relays, in either direction below: do step 1 with the chart version already installed and with `relay.service.shared.group` naming the group that serves now (`main` if it was empty), and switch to this chart in step 2.
-
 To move the relays to a new image:
 
 1. Add a group on the new image and wait until its relays are ready. With `relay.replicas: 1`, the first group also adds Redis, which restarts the main relay once.
@@ -96,7 +105,7 @@ The next update goes the other way:
 - Access to cloud services comes from the service accounts: annotate them through `vts.serviceAccount`, `botDispatcher.serviceAccount`, `recorder.serviceAccount`, `recorder.bot.serviceAccount`, `ingestGateway.serviceAccount` and each bot type's `serviceAccount`. Every bot type runs as an account of its own.
 - `recorder serve` starts the composite, transcribe and visual index Jobs; they run as `<release>-recorder` with it (`recorder.serviceAccount`). The `recorder` bot records as `<release>-bot-recorder` (`recorder.bot.serviceAccount`), which has no right in the cluster and calls the API for everything but its uploads, on port `8097` of the `recorder` Service, which the Ingress does not route.
 - With a `gs://` store, the account of `recorder.bot.serviceAccount` needs no role on the bucket: the API writes the recording's state and hands the bot a short-lived token for the objects of that one recording. The API's account (`recorder.serviceAccount`) needs what it has for the whole store, the bucket needs uniform bucket-level access, and the API must reach `sts.googleapis.com` (the Security Token Service API).
-- Upgrading: run the chart and images of the same version; where the two are upgraded apart, upgrade the recorder API before or with the bot. With a `gs://` store, remove the bot account's role on the bucket only after the bots of the previous version have ended (up to 2 h 15 min). To roll back, give the role back first, then roll back both images.
+- Upgrading: run the chart and images of the same version; where the two are upgraded apart, upgrade the recorder API before or with the bot. [UPGRADING.md](../../UPGRADING.md) lists what one release needs beyond that.
 
 ## Observability
 

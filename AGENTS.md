@@ -116,6 +116,7 @@ Use only field names from `.agents/rules/log-fields.md`. Read it before adding o
   - Browser (`moq-wasm`): `.agents/skills/release-sdk/SKILL.md`
   - Python (`sdk/python`): `.agents/skills/release-python-sdk/SKILL.md`
   - Rust (`sdk/rust`): `.agents/skills/release-rust-sdk/SKILL.md`
+- **Services releases** (relay, VTS, chart): `.agents/skills/release-services/SKILL.md`
 
 ## 9. Enforced Rules
 When the user corrects a repeated mistake, fix it, add a row, and enforce it at the highest level that works: architecture, types, a lint or CI check, then prose. Drop a row once its mistake cannot happen.

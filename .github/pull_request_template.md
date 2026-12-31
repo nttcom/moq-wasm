@@ -34,5 +34,9 @@
 <!-- Rust SDK（sdk/rust の moq-wasm）の利用者に見える変更なら、sdk/rust/CHANGELOG.md にそのまま載せる英文の箇条書き。見えない変更ならこの節を消す -->
 
 
+## 運用者向けの注意
+<!-- services/ や deploy/ の更新時に運用者の対応が必要な変更なら、deploy/UPGRADING.md にそのまま載せる英文の箇条書き（フラグ・環境変数・values、サービスの更新順、データや Redis の形式、relay と SDK の互換性）。先に何かを変える必要がある、またはサービスの更新順が決まっている場合は `Breaking:` を付ける。deploy/UPGRADING.md はリリース PR だけが編集する。不要ならこの節を消す -->
+
+
 ## 備考
 <!-- レビュワーへの伝達事項や残しておきたい情報 -->
