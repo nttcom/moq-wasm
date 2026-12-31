@@ -796,7 +796,7 @@ pub(crate) async fn index_recording(
     let (records, recorded_at_ms) = match state.format {
         RecordingFormat::Moq => {
             let Some(recording) =
-                StoredRecording::open_if_any(store, key, &state.namespace_prefix).await??
+                StoredRecording::open_if_any(store, key, &state.namespace_prefix).await?
             else {
                 tracing::debug!(recording_id = %key.id(), "recording has no media");
                 return Ok(IndexOutcome::Skipped);
@@ -1999,11 +1999,7 @@ mod tests {
         let result = index_recording(&store, &key, &state, &search).await;
 
         // Assert
-        assert!(
-            result
-                .unwrap_err()
-                .is::<crate::archive_reader::UnsupportedDraft>()
-        );
+        assert!(result.unwrap_err().is::<crate::archive_reader::OpenError>());
         assert!(server.requests.lock().unwrap().is_empty());
     }
 

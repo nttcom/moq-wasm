@@ -119,7 +119,7 @@ async fn transcribe(
         }
         RecordingFormat::Moq => {
             let Some(recording) =
-                StoredRecording::open_if_any(store, key, &record.namespace_prefix).await??
+                StoredRecording::open_if_any(store, key, &record.namespace_prefix).await?
             else {
                 return Ok(JobState::Skipped("the recording has no media".to_string()));
             };
@@ -222,7 +222,7 @@ mod tests {
     use super::*;
     use crate::{
         SearchArgs,
-        archive_reader::UnsupportedDraft,
+        archive_reader::OpenError,
         room_state::{MemberStatus, RoomState},
         search_index::EMBEDDING_DIMENSIONS,
         test_support::{
@@ -617,7 +617,7 @@ mod tests {
             .exists();
         let requests = asr.requests();
         std::fs::remove_dir_all(&dir).unwrap();
-        assert!(result.unwrap_err().is::<UnsupportedDraft>());
+        assert!(result.unwrap_err().is::<OpenError>());
         assert!(state.contains(r#""state":"failed""#), "{state}");
         assert!(state.contains("MSF draft-99"), "{state}");
         assert!(!transcript_exists);

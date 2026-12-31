@@ -550,10 +550,7 @@ pub(crate) async fn stored_room_at(
         )
         .await
         .unwrap();
-    StoredRecording::open(store, key, room)
-        .await
-        .unwrap()
-        .unwrap()
+    StoredRecording::open(store, key, room).await.unwrap()
 }
 
 /// Rewrites the manifest of a stored MoQ recording to name `drafts`.

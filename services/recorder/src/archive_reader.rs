@@ -35,18 +35,22 @@ const MAX_DOCUMENT_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_RANGE_INDEX_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_TRACKS: usize = 256;
 
-/// The manifest names a draft of its tracks' contents that this build cannot read.
 #[derive(Debug, thiserror::Error)]
-#[error("the recording uses {spec} {recorded}, but this build reads {spec} {supported}")]
-pub(crate) struct UnsupportedDraft {
-    spec: &'static str,
-    recorded: String,
-    supported: &'static str,
+pub(crate) enum OpenError {
+    /// The manifest names a draft of its tracks' contents that this build cannot read.
+    #[error("the recording uses {spec} {recorded}, but this build reads {spec} {supported}")]
+    UnsupportedDraft {
+        spec: &'static str,
+        recorded: String,
+        supported: &'static str,
+    },
+    #[error(transparent)]
+    Other(#[from] anyhow::Error),
 }
 
 /// A manifest that names no draft is from before manifests did, and holds
 /// MSF draft-02 and LOC draft-04 whatever this build reads.
-fn check_drafts(manifest: &Value) -> Result<(), UnsupportedDraft> {
+fn check_drafts(manifest: &Value) -> Result<(), OpenError> {
     for (field, spec, unnamed, supported) in [
         ("msf", "MSF", "draft-02", msf::MSF_VERSION),
         ("loc", "LOC", "draft-04", loc::LOC_VERSION),
@@ -57,7 +61,7 @@ fn check_drafts(manifest: &Value) -> Result<(), UnsupportedDraft> {
             other => other.to_string(),
         };
         if recorded != supported {
-            return Err(UnsupportedDraft {
+            return Err(OpenError::UnsupportedDraft {
                 spec,
                 recorded,
                 supported,
@@ -349,11 +353,10 @@ impl StoredRecording {
         store: &RecordingStore,
         recording_key: &RecordingKey,
         room: &str,
-    ) -> Result<Result<Self, UnsupportedDraft>> {
-        Ok(match Self::open_if_any(store, recording_key, room).await? {
-            Ok(recording) => Ok(recording.context("recording contains no objects")?),
-            Err(unsupported) => Err(unsupported),
-        })
+    ) -> Result<Self, OpenError> {
+        Ok(Self::open_if_any(store, recording_key, room)
+            .await?
+            .context("recording contains no objects")?)
     }
 
     /// `None` when the recording has no tracks, as an empty MoQ room does.
@@ -361,17 +364,8 @@ impl StoredRecording {
         store: &RecordingStore,
         recording_key: &RecordingKey,
         room: &str,
-    ) -> Result<Result<Option<Self>, UnsupportedDraft>> {
-        let recording = Self::load(store, recording_key, room).await?;
-        Ok(recording.map(|recording| (!recording.tracks.is_empty()).then_some(recording)))
-    }
-
-    async fn load(
-        store: &RecordingStore,
-        recording_key: &RecordingKey,
-        room: &str,
-    ) -> Result<Result<Self, UnsupportedDraft>> {
-        let mut recording = Self {
+    ) -> Result<Option<Self>, OpenError> {
+        let recording = Self {
             store: store.object_store(),
             prefix: store.recording_dir(recording_key),
             room: room.to_string(),
@@ -379,32 +373,27 @@ impl StoredRecording {
             tracks: Vec::new(),
             transcriber: Vec::new(),
         };
-        let manifest: Value = serde_json::from_slice(
-            &recording
-                .read(
-                    store
-                        .recording_dir(recording_key)
-                        .join("manifest.json")
-                        .as_ref(),
-                    MAX_MANIFEST_BYTES,
-                )
-                .await?,
-        )?;
+        let path = recording.prefix.clone().join("manifest.json");
+        let manifest = recording.read(path.as_ref(), MAX_MANIFEST_BYTES).await?;
+        let manifest: Value = serde_json::from_slice(&manifest).context("invalid manifest")?;
+        check_drafts(&manifest)?;
+        let recording = recording.load(&manifest, recording_key.id()).await?;
+        Ok((!recording.tracks.is_empty()).then_some(recording))
+    }
+
+    async fn load(mut self, manifest: &Value, recording_id: &str) -> Result<Self> {
         ensure!(
             manifest["version"] == 2 && manifest["format"] == "moq",
             "unsupported recording format"
         );
-        if let Err(unsupported) = check_drafts(&manifest) {
-            return Ok(Err(unsupported));
-        }
-        recording.started_at_ms = integer(&manifest, "started_at_ms")?;
+        self.started_at_ms = integer(manifest, "started_at_ms")?;
         let members = manifest["members"]
             .as_array()
             .context("recording has no members")?;
         for member in members {
             let source_namespace = string(member, "namespace")?;
-            let replay_prefix = member_replay_prefix(room, recording_key.id(), source_namespace)?;
-            let is_transcriber = source_namespace == format!("{room}/{TRANSCRIBER_MEMBER}");
+            let replay_prefix = member_replay_prefix(&self.room, recording_id, source_namespace)?;
+            let is_transcriber = source_namespace == format!("{}/{TRANSCRIBER_MEMBER}", self.room);
             for (content, kind) in [
                 ("camera", Content::Camera),
                 ("screen_share", Content::ScreenShare),
@@ -414,7 +403,7 @@ impl StoredRecording {
                     .context("member has no archive list")?;
                 for (source_index, source) in sources.iter().enumerate() {
                     let key = source.as_str().context("archive key is not a string")?;
-                    let bytes = recording.read(key, MAX_MANIFEST_BYTES).await?;
+                    let bytes = self.read(key, MAX_MANIFEST_BYTES).await?;
                     let archive: Value = serde_json::from_slice(&bytes)?;
                     ensure!(
                         archive["version"] == 2 && archive["namespace"] == source_namespace,
@@ -425,7 +414,7 @@ impl StoredRecording {
                         .context("archive has no tracks")?
                     {
                         ensure!(
-                            recording.tracks.len() + recording.transcriber.len() < MAX_TRACKS,
+                            self.tracks.len() + self.transcriber.len() < MAX_TRACKS,
                             "recording has too many tracks"
                         );
                         let chunks = track["chunks"]
@@ -466,15 +455,15 @@ impl StoredRecording {
                             last,
                         };
                         if is_transcriber {
-                            recording.transcriber.push(track);
+                            self.transcriber.push(track);
                         } else {
-                            recording.tracks.push(Arc::new(track));
+                            self.tracks.push(Arc::new(track));
                         }
                     }
                 }
             }
         }
-        Ok(Ok(recording))
+        Ok(self)
     }
 
     pub(crate) fn namespaces(&self) -> Vec<&str> {
@@ -1014,8 +1003,8 @@ mod tests {
         let named = StoredRecording::open(&store, &key, "anon/room").await;
 
         // Assert
-        assert!(unnamed.unwrap().is_ok());
-        assert!(named.unwrap().is_ok());
+        assert!(unnamed.is_ok());
+        assert!(named.is_ok());
     }
 
     #[tokio::test]
@@ -1044,7 +1033,7 @@ mod tests {
             let opened = StoredRecording::open(&store, &key, "anon/room").await;
 
             // Assert
-            let Err(error) = opened.unwrap() else {
+            let Err(error) = opened else {
                 panic!("opened a recording that {message}");
             };
             assert_eq!(error.to_string(), message);

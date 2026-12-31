@@ -183,7 +183,7 @@ async fn index_sources(
         },
         RecordingFormat::Moq => {
             let Some(recording) =
-                StoredRecording::open_if_any(store, key, &state.namespace_prefix).await??
+                StoredRecording::open_if_any(store, key, &state.namespace_prefix).await?
             else {
                 tracing::warn!(
                     recording_id = %key.id(),
@@ -389,7 +389,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        archive_reader::UnsupportedDraft,
+        archive_reader::OpenError,
         room_state::RoomState,
         search_index::EMBEDDING_DIMENSIONS,
         test_support::{
@@ -699,7 +699,6 @@ mod tests {
             .unwrap();
         let recording = StoredRecording::open(&store, &key, "anon/room")
             .await
-            .unwrap()
             .unwrap();
 
         // Act
@@ -873,7 +872,7 @@ mod tests {
         .await;
 
         // Assert
-        assert!(outcome.unwrap_err().is::<UnsupportedDraft>());
+        assert!(outcome.unwrap_err().is::<OpenError>());
         assert!(sources.is_empty());
         assert!(!deleted);
     }
