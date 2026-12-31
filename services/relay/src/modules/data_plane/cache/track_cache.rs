@@ -934,11 +934,16 @@ impl TrackCache {
         }
         let mut group_id = start.group_id;
         while group_id <= end.group_id {
-            let Some(range_end) = ledger
-                .known_ranges
-                .end_of_range_containing(location(group_id, 0))
-            else {
-                return false;
+            // What is unknown before the start is not owed.
+            let from = if group_id == start.group_id {
+                start
+            } else {
+                location(group_id, 0)
+            };
+            let range_end = match ledger.known_ranges.end_of_range_containing(from) {
+                Some(range_end) => range_end,
+                None if from.object_id > 0 => LocationCursor::At(from),
+                None => return false,
             };
             let LocationCursor::At(range_end) = range_end else {
                 return true;
@@ -2423,6 +2428,114 @@ mod fetch_tests {
                 end_location: location(1, 1)
             }
         );
+    }
+
+    #[test]
+    fn resolve_fetch_range_ignores_what_is_unknown_before_the_start() {
+        // Object 0 was never received, or arrived before a gap
+        for held in [&[3, 4][..], &[0, 3, 4]] {
+            // Arrange: group 0 is still open after group 1 started
+            let cache = TrackCache::new();
+            cache.begin_live_ingest();
+            let _older = open_group(&cache, 0, held);
+            let _newer = open_group(&cache, 1, &[0]);
+
+            // Act
+            let [skipped, held_start, coming_start] = [1, 3, 5].map(|start| {
+                cache.resolve_fetch_range(
+                    location(0, start),
+                    location(1, 1),
+                    FetchContext::default(),
+                )
+            });
+
+            // Assert: 1 never arrives live, and 5 still can
+            let serve = FetchRangeResolution::Serve {
+                end_location: location(1, 1),
+            };
+            assert_eq!(skipped, FetchRangeResolution::NotCovered, "{held:?}");
+            assert_eq!(held_start, serve, "{held:?}");
+            assert_eq!(coming_start, serve, "{held:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn fetch_from_the_middle_of_a_group_without_its_head_waits_for_its_tail() {
+        // Arrange: group 0 was received from object 3 on and is still open
+        let cache = Arc::new(TrackCache::new());
+        cache.begin_live_ingest();
+        let older = open_group(&cache, 0, &[3, 4]);
+        insert_closed_group(&cache, 1, &[0]);
+        let resolution =
+            cache.resolve_fetch_range(location(0, 3), location(1, 1), FetchContext::default());
+        let fetch = spawn_fetch(&cache, location(0, 3), location(1, 1));
+        tokio::task::yield_now().await;
+
+        // Act
+        let _ = older.insert(stream_object(0, 5));
+        older.finish();
+        let objects = fetch.await.unwrap().unwrap();
+
+        // Assert: served from the cache, not sent upstream
+        assert_eq!(
+            resolution,
+            FetchRangeResolution::Serve {
+                end_location: location(1, 1)
+            }
+        );
+        assert_eq!(object_ids(&objects), vec![(0, 3), (0, 4), (0, 5), (1, 0)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_fetch_that_loses_an_object_it_owes_to_eviction_fails_at_once() {
+        // Object 0 was never received, or is known
+        for held in [&[3, 4][..], &[0, 1, 2, 3, 4]] {
+            // Arrange: a FETCH of [0:3, 1:1) has read object 3
+            let cache = TrackCache::new();
+            cache.begin_live_ingest();
+            let older = open_group(&cache, 0, held);
+            insert_closed_group(&cache, 1, &[0]);
+            let mut cursor = FetchCursor::new(
+                &cache,
+                location(0, 3),
+                location(1, 1),
+                moqt::object::GroupOrder::Ascending,
+            );
+            let first = cursor.next().await.unwrap().unwrap().object.location;
+
+            // Act: object 4 is evicted before it is read, and its stream goes on
+            tokio::time::advance(Duration::from_secs(61)).await;
+            cache.evict(Duration::from_secs(60));
+            let _ = older.insert(stream_object(0, 5));
+            let next = tokio::time::timeout(Duration::from_secs(60), cursor.next()).await;
+
+            // Assert
+            assert_eq!(first, location(0, 3));
+            assert!(
+                matches!(next, Ok(Err(FetchInterrupted::Incomplete))),
+                "{held:?}: {next:?}"
+            );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn resolve_fetch_range_does_not_wait_for_evicted_objects_of_an_open_older_group() {
+        // Arrange: group 0 is still open, and all of it has outlived the cache
+        // TTL
+        let cache = TrackCache::new();
+        cache.begin_live_ingest();
+        let _older = open_group(&cache, 0, &[0, 1, 2, 3, 4]);
+        tokio::time::advance(Duration::from_secs(55)).await;
+        let _newer = open_group(&cache, 1, &[0]);
+        tokio::time::advance(Duration::from_secs(10)).await;
+        cache.evict(Duration::from_secs(60));
+
+        // Act
+        let resolution =
+            cache.resolve_fetch_range(location(0, 3), location(1, 1), FetchContext::default());
+
+        // Assert: the live streams have passed object 3, so it is asked for
+        assert_eq!(resolution, FetchRangeResolution::NotCovered);
     }
 
     #[test]
