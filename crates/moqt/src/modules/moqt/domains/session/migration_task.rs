@@ -1113,7 +1113,7 @@ async fn carry_subscription(
     };
     let wire_request_id = WireRequestId::new(subscribe_ok.request_id);
     connection.carry_subscription(request_id, wire_request_id, start);
-    if let Err(code) = connection
+    let installed = connection
         .install_receiver(
             WireTrackAlias::new(subscribe_ok.track_alias),
             SinkReceiver::new(
@@ -1127,16 +1127,10 @@ async fn carry_subscription(
                 }),
             ),
         )
-        .await
-    {
-        tracing::error!(
-            track_alias = subscribe_ok.track_alias,
-            error_code = ?code,
-            "SUBSCRIBE_OK reused an in-use track alias on the new connection"
-        );
+        .await;
+    if installed.is_err() {
         // The move still commits, and the router ends the session on a
         // connection this side closed.
-        connection.close_with_error(code, "SUBSCRIBE_OK reused an in-use track alias");
         return (request_id, Carried::Stays);
     }
     (

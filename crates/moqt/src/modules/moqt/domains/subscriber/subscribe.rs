@@ -108,7 +108,7 @@ impl Subscriber {
             .before(SubscriptionStep::Register)
             .await;
         let wire_request_id = WireRequestId::new(message.request_id);
-        let logical_alias = match self
+        let Ok(logical_alias) = self
             .session
             .register_data_receiver(
                 &connection,
@@ -116,19 +116,11 @@ impl Subscriber {
                 WireTrackAlias::new(message.track_alias),
             )
             .await
-        {
-            Ok(logical_alias) => logical_alias,
-            Err(code) => {
-                tracing::error!(
-                    track_alias = message.track_alias,
-                    "SUBSCRIBE_OK reused an in-use track alias; closing session"
-                );
-                connection.close_with_error(code, "SUBSCRIBE_OK reused an in-use track alias");
-                response.accept();
-                return Err(RequestFailure::ProtocolViolation(
-                    "SUBSCRIBE_OK reused an in-use track alias",
-                ));
-            }
+        else {
+            response.accept();
+            return Err(RequestFailure::ProtocolViolation(
+                "SUBSCRIBE_OK reused an in-use track alias",
+            ));
         };
         tracing::debug!(
             track_alias = message.track_alias,
