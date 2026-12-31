@@ -149,7 +149,9 @@ fn frame_name(start_ms: u64, source: &str, identity: &str) -> String {
 
 /// Indexes the video frames of a finished recording. The room comes from the
 /// stored recording state, and `recorded_at` from the manifest's `started_at_ms`
-/// for MoQ or the room's earliest capture origin for MP4.
+/// for MoQ or the room's earliest capture origin for MP4. Points of an earlier
+/// run are deleted only when no participant was left out as unreadable; until
+/// such a complete run the stale points stay.
 pub(crate) async fn index_visual_recording(
     store: &RecordingStore,
     key: &RecordingKey,
@@ -170,9 +172,9 @@ async fn index_sources(
     search: &SearchIndex,
     work_dir: &LocalPath,
 ) -> Result<IndexOutcome> {
-    let (sources, recorded_at_ms) = match state.format {
+    let (sources, recorded_at_ms, left_out) = match state.format {
         RecordingFormat::Mp4 => match mp4_sources(store, key, work_dir).await? {
-            Some(found) => found,
+            Some((sources, recorded_at_ms)) => (sources, recorded_at_ms, false),
             None => {
                 tracing::warn!(
                     recording_id = %key.id(),
@@ -193,7 +195,8 @@ async fn index_sources(
             };
             let recording = Arc::new(recording);
             let started_at_ms = recording.started_at_ms;
-            (moq_video_sources(recording).await?, started_at_ms)
+            let (sources, left_out) = moq_video_sources(recording).await?;
+            (sources, started_at_ms, left_out)
         }
     };
     let mut sampled_frame_count = 0usize;
@@ -246,7 +249,10 @@ async fn index_sources(
                 .await?,
         );
     }
-    search.delete_stale_visual(key, &keep_ids).await?;
+    // The points of a participant left out are not among `keep_ids`.
+    if !left_out {
+        search.delete_stale_visual(key, &keep_ids).await?;
+    }
     tracing::info!(
         recording_id = %key.id(),
         sampled_frame_count,
@@ -301,9 +307,10 @@ async fn mp4_sources(
     Ok(Some((sources, origin.micros() / 1_000)))
 }
 
-async fn moq_video_sources(recording: Arc<StoredRecording>) -> Result<Vec<VideoSource>> {
+/// The video sources of the readable participants, and whether one was left out.
+async fn moq_video_sources(recording: Arc<StoredRecording>) -> Result<(Vec<VideoSource>, bool)> {
     let mut sources = Vec::new();
-    let mut left_out = false;
+    let (mut readable, mut left_out) = (false, false);
     for namespace in recording.namespaces() {
         let tracks = recording.namespace_tracks(namespace);
         let Some(first) = tracks.first() else {
@@ -316,6 +323,7 @@ async fn moq_video_sources(recording: Arc<StoredRecording>) -> Result<Vec<VideoS
             left_out = true;
             continue;
         };
+        readable = true;
         let Some((track, codec)) = video_track(&catalogs, &tracks)? else {
             continue;
         };
@@ -332,12 +340,11 @@ async fn moq_video_sources(recording: Arc<StoredRecording>) -> Result<Vec<VideoS
             },
         });
     }
-    // Indexing nothing would delete the points of an earlier run.
     ensure!(
-        !sources.is_empty() || !left_out,
+        readable || !left_out,
         "no video can be indexed: a catalog track is too large to read or cannot be parsed"
     );
-    Ok(sources)
+    Ok((sources, left_out))
 }
 
 fn video_track(
@@ -393,9 +400,9 @@ mod tests {
         room_state::RoomState,
         search_index::EMBEDDING_DIMENSIONS,
         test_support::{
-            StoredArchive, fake_search_server, recorded_video_archive, room_record,
-            room_record_key, scratch_dir, search_index, set_manifest_drafts, stored_room_in,
-            with_unreadable_catalog, write_fixture_fmp4,
+            StoredArchive, fake_search_server, recorded_audio_archive, recorded_video_archive,
+            room_record, room_record_key, scratch_dir, search_index, set_manifest_drafts,
+            stored_room_in, with_unreadable_catalog, write_fixture_fmp4,
         },
     };
 
@@ -702,7 +709,7 @@ mod tests {
             .unwrap();
 
         // Act
-        let sources = moq_video_sources(Arc::new(recording)).await.unwrap();
+        let (sources, _) = moq_video_sources(Arc::new(recording)).await.unwrap();
 
         // Assert
         assert_eq!(
@@ -901,7 +908,7 @@ mod tests {
     #[tokio::test]
     async fn indexes_the_others_when_one_participants_catalog_does_not_parse() {
         // Act
-        let (outcome, sources, _) = index_moq_room(
+        let (outcome, sources, deleted) = index_moq_room(
             vec![
                 ("anon/room/alice", vec![recorded_video_archive(0)]),
                 (
@@ -913,9 +920,31 @@ mod tests {
         )
         .await;
 
-        // Assert
+        // Assert: mallory's points of an earlier run stay
         outcome.unwrap();
         assert_eq!(sources, ["anon/room/alice/camera"]);
+        assert!(!deleted);
+    }
+
+    #[tokio::test]
+    async fn indexes_no_video_when_the_only_readable_participant_has_none() {
+        // Act
+        let (outcome, sources, deleted) = index_moq_room(
+            vec![
+                ("anon/room/alice", vec![recorded_audio_archive(0)]),
+                (
+                    "anon/room/mallory",
+                    vec![with_unreadable_catalog(recorded_video_archive(0))],
+                ),
+            ],
+            None,
+        )
+        .await;
+
+        // Assert
+        assert!(matches!(outcome, Ok(IndexOutcome::Indexed)), "{outcome:?}");
+        assert!(sources.is_empty());
+        assert!(!deleted);
     }
 
     #[tokio::test]

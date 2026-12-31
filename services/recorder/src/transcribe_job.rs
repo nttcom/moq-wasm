@@ -145,7 +145,7 @@ async fn transcribe_archive(
     work_dir: &LocalPath,
 ) -> Result<Vec<TranscriptSegment>> {
     let mut segments = Vec::new();
-    let mut left_out = false;
+    let (mut readable, mut left_out) = (false, false);
     for namespace in recording.namespaces() {
         let tracks = recording.namespace_tracks(namespace);
         let Some(first) = tracks.first() else {
@@ -160,6 +160,7 @@ async fn transcribe_archive(
             left_out = true;
             continue;
         };
+        readable = true;
         let member_dir = work_dir.join(digest(namespace.as_bytes()));
         let result: Result<Vec<TranscriptSegment>> = async {
             let Some(audio) = audio_events(recording, &catalogs, &tracks, &member_dir).await?
@@ -173,7 +174,7 @@ async fn transcribe_archive(
         segments.extend(result?);
     }
     ensure!(
-        !segments.is_empty() || !left_out,
+        readable || !left_out,
         "nothing was transcribed: a catalog track is too large to read or cannot be parsed"
     );
     Ok(segments)
@@ -628,6 +629,34 @@ mod tests {
         assert!(state.contains("MSF draft-99"), "{state}");
         assert!(!transcript_exists);
         assert!(requests.is_empty());
+    }
+
+    #[tokio::test]
+    async fn finishes_when_the_only_readable_participant_said_nothing() {
+        // Arrange
+        let (dir, store_dir, _store, mut args) = arrange_moq_room(vec![
+            ("anon/room/alice", vec![recorded_audio_archive(0)]),
+            (
+                "anon/room/mallory",
+                vec![with_unreadable_catalog(recorded_audio_archive(0))],
+            ),
+        ])
+        .await;
+        let asr = StubServer::run(StatusCode::OK, r#"{"text":"","words":[]}"#).await;
+        args.asr_url = asr.url().to_string();
+
+        // Act
+        let result = run(args).await;
+
+        // Assert
+        let state =
+            std::fs::read_to_string(store_dir.join("anon/state/id.transcript.json")).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        result.unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&state).unwrap(),
+            json!({ "state": "done", "error": null })
+        );
     }
 
     #[tokio::test]
