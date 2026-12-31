@@ -5,12 +5,40 @@ use std::{collections::BTreeMap, path::PathBuf, sync::Arc, time::Duration};
 use anyhow::{Context, Result};
 use google_cloud::{MetadataToken, identity_token};
 use serde_json::{Value, json};
+use telemetry_otlp::{Dependency, Outcome, counted_dependency_call};
 
 pub use kubernetes::KubernetesApi;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const CLOUD_RUN_SERVICE_START_TIMEOUT: Duration = Duration::from_secs(30);
 const ERROR_BODY_CHARS: usize = 200;
+
+/// A launch the API or the service answered with a failure status, told apart
+/// from one that never got an answer.
+#[derive(Debug, thiserror::Error)]
+#[error("{message}")]
+struct Answered {
+    status: reqwest::StatusCode,
+    message: String,
+}
+
+/// The one check of a launch's answer, so that `launch` sees every failure
+/// status. The error reads `{what} answered {status}: {body}`, with at most
+/// `body_chars` characters of the body.
+async fn check_status(
+    response: reqwest::Response,
+    what: &str,
+    body_chars: usize,
+) -> Result<reqwest::Response> {
+    let status = response.status();
+    if status.is_success() {
+        return Ok(response);
+    }
+    let body = response.text().await.unwrap_or_default();
+    let body: String = body.chars().take(body_chars).collect();
+    let message = format!("{what} answered {status}: {body}");
+    Err(Answered { status, message }.into())
+}
 
 /// Starts one job without waiting for it: as a child process locally, as an
 /// execution of a Cloud Run Job whose container arguments are replaced by the
@@ -74,6 +102,21 @@ impl JobLauncher {
         args: Vec<String>,
         env: Vec<(String, String)>,
     ) -> Result<()> {
+        counted_dependency_call(
+            Dependency::JobLauncher,
+            self.start(name, args, env),
+            |started| match started {
+                Ok(()) => Outcome::Ok,
+                Err(error) => match error.downcast_ref::<Answered>() {
+                    Some(answer) if answer.status.is_client_error() => Outcome::Refused,
+                    _ => Outcome::Error,
+                },
+            },
+        )
+        .await
+    }
+
+    async fn start(&self, name: &str, args: Vec<String>, env: Vec<(String, String)>) -> Result<()> {
         match self {
             Self::Local { program } => {
                 let mut child = tokio::process::Command::new(program)
@@ -105,11 +148,7 @@ impl JobLauncher {
                     .send()
                     .await
                     .with_context(|| format!("cannot run {job}"))?;
-                let status = response.status();
-                if !status.is_success() {
-                    let body = response.text().await.unwrap_or_default();
-                    anyhow::bail!("running {job} answered {status}: {body}");
-                }
+                check_status(response, &format!("running {job}"), usize::MAX).await?;
             }
             Self::CloudRunService { url, client } => {
                 let token = identity_token(client, url)
@@ -162,13 +201,7 @@ async fn cloud_run_service_request(
             )
         })?
         .with_context(|| format!("cannot launch on {url}"))?;
-    let status = response.status();
-    if !status.is_success() {
-        let body = response.text().await.unwrap_or_default();
-        let body: String = body.chars().take(ERROR_BODY_CHARS).collect();
-        anyhow::bail!("{url} answered {status}: {body}");
-    }
-    Ok(response)
+    check_status(response, url, ERROR_BODY_CHARS).await
 }
 
 async fn drain_cloud_run_service(response: reqwest::Response) {

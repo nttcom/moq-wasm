@@ -33,7 +33,7 @@ use crate::{
     room_state::{MemberStatus, RecordingFormat, RoomRecord, RoomState},
     state_sync_task::now_ms,
     transcript::TRANSCRIPT_TRACK_NAME,
-    upload_task::UploadTask,
+    upload_task::{UploadTask, counted_store_call},
 };
 
 pub(crate) const TRANSCRIBER_MEMBER: &str = "bots/transcriber";
@@ -153,9 +153,7 @@ pub(crate) async fn record(
             })).collect::<Vec<_>>(),
         }),
     }.to_string();
-    config
-        .store
-        .put(&key, PutPayload::from(manifest))
+    counted_store_call(config.store.put(&key, PutPayload::from(manifest)))
         .await
         .with_context(|| format!("cannot upload {key}"))?;
     Ok(RoomRecording::Recorded)
@@ -736,7 +734,9 @@ pub(crate) fn lock(record_state: &Mutex<RoomRecord>) -> std::sync::MutexGuard<'_
 
 #[cfg(test)]
 mod tests {
+    use futures_util::TryStreamExt;
     use mediapack::Timestamp;
+    use telemetry_otlp::{Dependency, Outcome, testing::take_dependency_calls};
 
     use super::*;
     use crate::test_support::camera_options;
@@ -1135,6 +1135,8 @@ mod tests {
             paused
         };
 
+        take_dependency_calls();
+
         // Act
         let (result, paused) = tokio::time::timeout(Duration::from_secs(5), async {
             tokio::join!(record(config, stop, &record_state, &dispatcher), publish)
@@ -1142,7 +1144,12 @@ mod tests {
         .await
         .expect("the room recording did not end");
 
-        // Assert
+        // Assert: every object the room wrote is counted
+        let written: Vec<_> = store.list(None).try_collect().await.unwrap();
+        assert_eq!(
+            take_dependency_calls(),
+            vec![(Dependency::ObjectStore, Outcome::Ok); written.len()]
+        );
         assert!(!paused.finished);
         assert_eq!(result.unwrap(), RoomRecording::Recorded);
         let error = member_status(&record_state, ALICE).unwrap().error.unwrap();

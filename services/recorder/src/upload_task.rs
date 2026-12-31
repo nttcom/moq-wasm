@@ -7,6 +7,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use mediapack::mp4::{AtomHeader, ProgressiveMp4, ProgressivePlan, parse_atom_header};
 use object_store::{ObjectStore, buffered::BufWriter, path::Path};
+use telemetry_otlp::{Dependency, Outcome, count_dependency_call, counted_dependency_call};
 use tokio::{
     io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
     sync::mpsc,
@@ -38,20 +39,26 @@ impl UploadTask {
         let handle = tokio::spawn(async move {
             let mut failed = Vec::new();
             while let Some(upload) = upload_receiver.recv().await {
-                if !try_upload(&store, &upload).await {
-                    failed.push(upload);
+                if let Err(error) = try_upload(&store, &upload).await {
+                    failed.push((upload, error));
                 }
             }
             let mut retry = failed.into_iter();
             let mut still_failed = Vec::new();
-            while let Some(upload) = retry.next() {
-                if !try_upload(&store, &upload).await {
-                    still_failed.push(upload);
+            while let Some((upload, _)) = retry.next() {
+                if let Err(error) = try_upload(&store, &upload).await {
+                    still_failed.push((upload, error));
                     still_failed.extend(retry);
                     break;
                 }
             }
             still_failed
+                .into_iter()
+                .map(|(upload, error)| {
+                    count_failed_upload(&error);
+                    upload
+                })
+                .collect()
         });
         Self {
             handle,
@@ -90,22 +97,52 @@ impl UploadQueue {
     }
 }
 
-async fn try_upload(store: &Arc<dyn ObjectStore>, upload: &Upload) -> bool {
-    match upload_file(store, upload).await {
-        Ok(()) => {
-            tracing::info!(object_key = %upload.key, "uploaded");
-            true
-        }
-        Err(error) => {
+/// Writes one recording object and counts it by how the store answered.
+pub(crate) async fn counted_store_call<T>(
+    write: impl Future<Output = object_store::Result<T>>,
+) -> object_store::Result<T> {
+    counted_dependency_call(Dependency::ObjectStore, write, |written| {
+        written.as_ref().err().map_or(Outcome::Ok, store_outcome)
+    })
+    .await
+}
+
+/// Counts a file that was not uploaded, unless it failed short of the store,
+/// such as on reading the local file.
+fn count_failed_upload(error: &anyhow::Error) {
+    let store_error = error.chain().find_map(|cause| {
+        let cause = match cause.downcast_ref::<std::io::Error>() {
+            Some(error) => error.get_ref()? as &(dyn std::error::Error + 'static),
+            None => cause,
+        };
+        cause.downcast_ref::<object_store::Error>()
+    });
+    if let Some(error) = store_error {
+        count_dependency_call(Dependency::ObjectStore, store_outcome(error));
+    }
+}
+
+fn store_outcome(error: &object_store::Error) -> Outcome {
+    match error {
+        object_store::Error::PermissionDenied { .. }
+        | object_store::Error::Unauthenticated { .. } => Outcome::Refused,
+        _ => Outcome::Error,
+    }
+}
+
+/// Uploads the file and deletes it, logging a failure.
+async fn try_upload(store: &Arc<dyn ObjectStore>, upload: &Upload) -> Result<()> {
+    upload_file(store, upload)
+        .await
+        .inspect(|()| tracing::info!(object_key = %upload.key, "uploaded"))
+        .inspect_err(|error| {
             tracing::error!(
                 file_path = %upload.path.display(),
                 object_key = %upload.key,
                 error = format!("{error:#}"),
                 "upload failed; the file stays on disk"
             );
-            false
-        }
-    }
+        })
 }
 
 async fn upload_file(store: &Arc<dyn ObjectStore>, upload: &Upload) -> Result<()> {
@@ -149,6 +186,7 @@ async fn upload_file(store: &Arc<dyn ObjectStore>, upload: &Upload) -> Result<()
         .shutdown()
         .await
         .with_context(|| format!("cannot upload {}", upload.key))?;
+    count_dependency_call(Dependency::ObjectStore, Outcome::Ok);
     tokio::fs::remove_file(&upload.path)
         .await
         .with_context(|| format!("uploaded, but cannot delete {}", upload.path.display()))
@@ -291,6 +329,7 @@ mod tests {
 
     use object_store::{ObjectStoreExt, local::LocalFileSystem, memory::InMemory};
     use proptest::{collection::vec, prelude::*, sample::Index};
+    use telemetry_otlp::testing::take_dependency_calls;
     use tokio::io::{AsyncRead, AsyncSeek, ReadBuf};
 
     use super::*;
@@ -816,6 +855,82 @@ mod tests {
             vec![first, second]
         );
         assert_eq!(puts, 3);
+    }
+
+    #[tokio::test]
+    async fn a_file_that_cannot_be_read_is_not_counted_against_the_store() {
+        // Arrange: a directory, which opens but cannot be read, and a missing file
+        let dir = scratch_dir();
+        let task = UploadTask::run(Arc::new(InMemory::new()));
+        for (path, name) in [(dir.clone(), "a.mp4"), (dir.join("missing.mp4"), "b.mp4")] {
+            task.queue().upload(Upload {
+                path,
+                key: Path::from("recordings/anon/live").join(name),
+                format: UploadFormat::ProgressiveMp4,
+            });
+        }
+        take_dependency_calls();
+
+        // Act
+        let failed = task.finish(None).await;
+
+        // Assert
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(failed.len(), 2);
+        assert_eq!(take_dependency_calls(), []);
+    }
+
+    #[tokio::test]
+    async fn each_file_is_counted_once_by_its_final_result() {
+        // Arrange: one file that succeeds on its retry and two that never do
+        let dir = scratch_dir();
+        let retried = Path::from("recordings/anon/live/1.mp4");
+        let store = Arc::new(FailingStore::new(retried.clone(), 1));
+        let broken = Arc::new(FailingStore::new(
+            Path::from("recordings/anon/live"),
+            usize::MAX,
+        ));
+        let queue = |task: &UploadTask, name: &str, key: &Path| {
+            let path = dir.join(name);
+            std::fs::write(&path, b"content").unwrap();
+            task.queue().upload(Upload {
+                path,
+                key: key.clone(),
+                format: UploadFormat::ProgressiveMp4,
+            });
+        };
+        take_dependency_calls();
+
+        // Act
+        let task = UploadTask::run(store);
+        queue(&task, "a.mp4", &retried);
+        task.finish(None).await;
+        let after_a_retry = take_dependency_calls();
+        let task = UploadTask::run(broken);
+        queue(&task, "b.mp4", &retried);
+        queue(&task, "c.mp4", &Path::from("recordings/anon/live/2.mp4"));
+        task.finish(None).await;
+        let after_two_failures = take_dependency_calls();
+
+        // Assert
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(after_a_retry, [(Dependency::ObjectStore, Outcome::Ok)]);
+        assert_eq!(
+            after_two_failures,
+            [(Dependency::ObjectStore, Outcome::Error); 2]
+        );
+    }
+
+    #[test]
+    fn a_store_that_denies_an_upload_refused_it() {
+        // Arrange
+        let denied = object_store::Error::PermissionDenied {
+            path: "recordings/anon/live/1.mp4".to_string(),
+            source: "403".into(),
+        };
+
+        // Act / Assert
+        assert_eq!(store_outcome(&denied), Outcome::Refused);
     }
 
     #[tokio::test]

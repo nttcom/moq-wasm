@@ -1,9 +1,9 @@
 use std::path::PathBuf;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use serde_json::{Map, Value, json};
 
-use crate::REQUEST_TIMEOUT;
+use crate::{REQUEST_TIMEOUT, check_status};
 
 #[derive(Clone)]
 pub struct KubernetesApi {
@@ -139,9 +139,8 @@ async fn post(client: &reqwest::Client, token: &str, url: &str, body: &Value) ->
         .json(body)
         .send()
         .await?;
-    let status = response.status();
+    let response = check_status(response, url, usize::MAX).await?;
     let text = response.text().await.unwrap_or_default();
-    ensure!(status.is_success(), "{url} answered {status}: {text}");
     serde_json::from_str(&text).with_context(|| format!("{url} did not answer JSON"))
 }
 
@@ -155,9 +154,11 @@ mod tests {
     use http_body_util::{BodyExt, Full};
     use http_server::HttpServer;
     use hyper::{Method, Request, Response, StatusCode, body::Bytes, body::Incoming};
+    use telemetry_otlp::{Dependency, Outcome, testing::take_dependency_calls};
     use tokio::net::TcpListener;
 
     use super::*;
+    use crate::JobLauncher;
 
     const TEST_CA_PEM: &str = "-----BEGIN CERTIFICATE-----
 MIIBajCCARCgAwIBAgIURqe5eNjmG1JzzO1Gqvdy+xUUO4owCgYIKoZIzj0EAwIw
@@ -365,6 +366,32 @@ RcNGP/3tB+ZWJw/7d6zhDEx/PkjzN9Q4JyUgfut1
         assert_eq!(
             last.path,
             "/apis/batch/v1/namespaces/bots/jobs/bot-recorder-0d90e0a9?propagationPolicy=Background"
+        );
+    }
+
+    #[tokio::test]
+    async fn each_launch_is_counted_by_what_the_api_answered() {
+        // Arrange
+        let created = FakeApi::run(StatusCode::CREATED).await;
+        let forbidden = FakeApi::run(StatusCode::FORBIDDEN).await;
+        let failing = FakeApi::run(StatusCode::INTERNAL_SERVER_ERROR).await;
+        take_dependency_calls();
+
+        // Act
+        for fake in [&created, &forbidden, &failing] {
+            let launcher = JobLauncher::Kubernetes {
+                job: template(),
+                api: fake.api.clone(),
+            };
+            let env = vec![("BOT_KEY".to_string(), "k".to_string())];
+            let _ = launcher.launch("0d90e0a9", Vec::new(), env).await;
+        }
+
+        // Assert
+        assert_eq!(
+            take_dependency_calls(),
+            [Outcome::Ok, Outcome::Refused, Outcome::Error]
+                .map(|outcome| (Dependency::JobLauncher, outcome))
         );
     }
 

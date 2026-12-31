@@ -43,6 +43,8 @@ OTLP exporters start **only** when `OTEL_EXPORTER_OTLP_ENDPOINT` is set and `OTE
 ## Metrics (`Meter`)
 `TelemetryGuard::meter` returns `Some(Meter)` when OTLP is enabled. Export interval defaults to `OTEL_METRIC_EXPORT_INTERVAL` = **10 s** (instead of OTel's 60 s) so 1-hour HyperDX charts have sufficient resolution. The relay exports process gauges through `ProcessGauges` ([`observability/architecture.md`](../observability/architecture.md)).
 
+The one metric this crate defines itself is `dependency.calls` (`count_dependency_call`, or `counted_dependency_call` around an async call): the final result of each call to a dependency, with `dependency` and `outcome` as closed enums so that it never grows with apps or hosts. A call given up before an answer counts as `error`.
+
 ## Trace Context
 
 | Helper | Carrier | Role |

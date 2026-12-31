@@ -10,7 +10,7 @@ use mediapack::loc::{self, LocObject};
 use object_store::{ObjectStore, PutMode, PutPayload, path::Path};
 use serde_json::{Value, json};
 
-use crate::archive_receiver::Event;
+use crate::{archive_receiver::Event, upload_task::counted_store_call};
 
 const CHUNK_BYTES: usize = 4 * 1024 * 1024;
 const CHUNK_ENTRIES: usize = 4096;
@@ -233,12 +233,8 @@ async fn flush(store: &Arc<dyn ObjectStore>, prefix: &Path, track: &mut Track) -
 }
 
 async fn put_new(store: &Arc<dyn ObjectStore>, key: &Path, data: Vec<u8>) -> Result<()> {
-    store
-        .put_opts(
-            key,
-            PutPayload::from(Bytes::from(data)),
-            PutMode::Create.into(),
-        )
+    let payload = PutPayload::from(Bytes::from(data));
+    counted_store_call(store.put_opts(key, payload, PutMode::Create.into()))
         .await
         .with_context(|| format!("cannot write archive object {key}"))?;
     Ok(())
@@ -285,6 +281,8 @@ mod tests {
         memory::InMemory,
         throttle::{ThrottleConfig, ThrottledStore},
     };
+
+    use telemetry_otlp::{Dependency, Outcome, testing::take_dependency_calls};
 
     use super::*;
     use crate::test_support::stored_object;
@@ -362,7 +360,13 @@ mod tests {
             )
             .await
             .unwrap();
+        take_dependency_calls();
         assert!(duplicate.finish().await.is_err());
+        // Assert: a put the store turns down is counted as a failure
+        assert!(
+            take_dependency_calls().contains(&(Dependency::ObjectStore, Outcome::Error)),
+            "no failed put was counted"
+        );
     }
 
     #[tokio::test(start_paused = true)]

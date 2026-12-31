@@ -270,6 +270,9 @@ observability:
   # OTLP gRPC endpoint of a collector outside the chart, such as
   # `http://collector:4317`. Used only while `enabled` is false.
   otlpEndpoint: ""
+  # How counters reach the `otlpEndpoint` collector: `delta`, `cumulative` or
+  # `lowmemory`. Empty leaves the OTLP default, cumulative.
+  otlpMetricsTemporality: ""
   # Proxies in front of the statistics API that append to X-Forwarded-For. The
   # per-address limit on browser telemetry counts the address they report. The
   # default fits GKE Ingress.

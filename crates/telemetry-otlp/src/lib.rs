@@ -16,11 +16,13 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{EnvFilter, Layer, Registry, fmt};
 
+mod dependency_calls;
 mod event_logger;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 mod trace_context;
 
+pub use dependency_calls::{Dependency, Outcome, count_dependency_call, counted_dependency_call};
 pub use event_logger::EventLogger;
 pub use trace_context::{
     continue_trace_from, continue_trace_from_traceparent, current_trace_headers,
@@ -295,6 +297,9 @@ pub fn init(config: TelemetryConfig) -> Result<TelemetryGuard> {
     if let Some(provider) = tracer_provider.as_ref() {
         global::set_text_map_propagator(TraceContextPropagator::new());
         global::set_tracer_provider(provider.clone());
+    }
+    if let Some(provider) = meter_provider.as_ref() {
+        global::set_meter_provider(provider.clone());
     }
 
     Registry::default()

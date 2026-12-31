@@ -8,6 +8,8 @@ anyhow = { workspace = true }
 google-cloud = { path = "../google-cloud" }
 reqwest = { workspace = true, features = ["json", "rustls"] }
 serde_json = { workspace = true }
+telemetry-otlp = { path = "../telemetry-otlp" }
+thiserror = { workspace = true }
 tokio = { workspace = true, features = ["fs", "process", "rt", "time"] }
 tracing = { workspace = true }
 
@@ -15,4 +17,5 @@ tracing = { workspace = true }
 http-body-util = { workspace = true }
 http-server = { path = "../http-server" }
 hyper = { workspace = true }
+telemetry-otlp = { path = "../telemetry-otlp", features = ["testing"] }
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "sync"] }

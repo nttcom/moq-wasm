@@ -71,38 +71,16 @@ impl ProcessGauges {
 
 #[cfg(test)]
 mod tests {
-    use opentelemetry::metrics::MeterProvider as _;
-    use opentelemetry_sdk::metrics::{
-        InMemoryMetricExporter, PeriodicReader, SdkMeterProvider,
-        data::{AggregatedMetrics, MetricData},
-    };
     use telemetry::relay_stats::ProcessStats;
+    use telemetry_otlp::testing::CapturedMetrics;
 
     use super::ProcessGauges;
-
-    fn last_value(exporter: &InMemoryMetricExporter, name: &str) -> Option<u64> {
-        let exported = exporter.get_finished_metrics().unwrap();
-        let metric = exported
-            .iter()
-            .flat_map(|resource| resource.scope_metrics())
-            .flat_map(|scope| scope.metrics())
-            .find(|metric| metric.name() == name)?;
-        match metric.data() {
-            AggregatedMetrics::U64(MetricData::Gauge(gauge)) => {
-                gauge.data_points().last().map(|point| point.value())
-            }
-            _ => None,
-        }
-    }
 
     #[test]
     fn a_snapshot_s_process_stats_become_gauges() {
         // Arrange
-        let exporter = InMemoryMetricExporter::default();
-        let provider = SdkMeterProvider::builder()
-            .with_reader(PeriodicReader::builder(exporter.clone()).build())
-            .build();
-        let gauges = ProcessGauges::new(&provider.meter("relay"));
+        let metrics = CapturedMetrics::default();
+        let gauges = ProcessGauges::new(&metrics.meter());
         let process = ProcessStats {
             rss_bytes: None,
             cache_tracks: 3,
@@ -113,45 +91,28 @@ mod tests {
 
         // Act
         gauges.record(&process);
-        provider.force_flush().unwrap();
 
         // Assert: an unknown RSS sends no point rather than 0
-        assert_eq!(last_value(&exporter, "relay.cache.tracks"), Some(3));
-        assert_eq!(last_value(&exporter, "relay.client_sessions"), Some(2));
-        assert_eq!(last_value(&exporter, "relay.draining"), Some(1));
-        assert_eq!(last_value(&exporter, "relay.process.rss"), None);
+        let exported = metrics.collect();
+        let value = |name: &str| exported.get(name).map(|points| points[0].1);
+        assert_eq!(value("relay.cache.tracks"), Some(3));
+        assert_eq!(value("relay.client_sessions"), Some(2));
+        assert_eq!(value("relay.draining"), Some(1));
+        assert_eq!(value("relay.process.rss"), None);
     }
 
     #[test]
     fn a_passed_relay_token_expiry_is_a_negative_gauge() {
         // Arrange
-        let exporter = InMemoryMetricExporter::default();
-        let provider = SdkMeterProvider::builder()
-            .with_reader(PeriodicReader::builder(exporter.clone()).build())
-            .build();
-        let gauges =
-            ProcessGauges::new(&provider.meter("relay")).with_relay_token_expiry(Some(1_000));
+        let metrics = CapturedMetrics::default();
+        let gauges = ProcessGauges::new(&metrics.meter()).with_relay_token_expiry(Some(1_000));
 
         // Act
         gauges.record(&ProcessStats::default());
-        provider.force_flush().unwrap();
 
         // Assert
-        let exported = exporter.get_finished_metrics().unwrap();
-        let expires_in = exported
-            .iter()
-            .flat_map(|resource| resource.scope_metrics())
-            .flat_map(|scope| scope.metrics())
-            .find(|metric| metric.name() == "relay.token.expires_in")
-            .and_then(|metric| match metric.data() {
-                AggregatedMetrics::I64(MetricData::Gauge(gauge)) => {
-                    gauge.data_points().last().map(|point| point.value())
-                }
-                _ => None,
-            });
-        assert!(
-            expires_in.is_some_and(|seconds| seconds < 0),
-            "{expires_in:?}"
-        );
+        let exported = metrics.collect();
+        let points = &exported["relay.token.expires_in"];
+        assert!(points[0].1 < 0, "{points:?}");
     }
 }

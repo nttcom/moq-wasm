@@ -121,7 +121,21 @@ The next update goes the other way:
 
 With `observability.enabled` the services export to the collector, which writes to ClickHouse; rows expire after seven days. HyperDX must sit behind an authenticating proxy: its first visitor creates the team, so do not expose it bare; annotate `hyperdx.service` for the proxy and set `hyperdx.url` to its URL (the default only works through `kubectl port-forward service/<release>-hyperdx 8080`). To let services outside the cluster export OTLP to the collector, set `collector.service.type` to `LoadBalancer` and the other `collector.service` fields as needed.
 
-To keep a collector you already run, leave `observability.enabled` off and set `observability.otlpEndpoint`: the services export there instead.
+To keep a collector you already run, leave `observability.enabled` off and set `observability.otlpEndpoint`: the services export there instead. Counters are then cumulative; if your backend needs the increase since the last export instead, as the chart's HyperDX does, set `observability.otlpMetricsTemporality` to `delta`.
+
+### What to alert on
+
+The chart creates no alerts; set these in HyperDX or your own monitoring.
+
+| Condition | Meaning | Check first |
+| --- | --- | --- |
+| `dependency.calls` with `outcome=error`, by `dependency` | A dependency is unreachable or failing: `vts` (token verification), `redis` (relay route registry), `relay` (dial of another relay, including one the other relay turns down for the relay token), `object_store` (recording upload), `job_launcher` (bot and follow-up Jobs). A call given up before an answer counts here too | That dependency's Pods or service, then the `ERROR` and `WARN` logs of the service that counted it |
+| `dependency.calls` with `outcome=refused` rising | A dependency answered no: invalid tokens (`vts`), missing permission (`object_store`), any 4xx to a launch (`job_launcher`: missing permission, quota or a name conflict). A refused relay token is not here but under `outcome=error` of `relay` | Whether clients send expired tokens; the calling service account's permissions; the Job quota |
+| `relay.token.expires_in` below 2592000 (30 days; the unit is seconds) | The relay token expires soon; below 0, relays cannot connect to each other | Renew it as under [Install](#install) |
+| `relay.process.rss` near the relay's memory request or limit | The node may evict or OOM-kill the relay | `relay.cache.payload` and `relay.client_sessions`; `relay.resources` |
+| `relay.draining` stays 1 | A relay is shutting down but has not exited | That Pod's status and logs |
+| Certificate near expiry, probed from outside the cluster | Browsers will stop connecting | Whatever renews `relay.tls.secretName` |
+| No metrics arriving from the relays | The relays, the collector or ClickHouse are down, so none of the above can fire | `kubectl get pods`, then the collector's logs |
 
 ## Ingest
 
