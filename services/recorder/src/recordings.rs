@@ -35,7 +35,7 @@ const LISTED_AT_ONCE: usize = 16;
 pub(crate) enum PublishRejection {
     NotReady,
     NotMoq,
-    UnsupportedDraft(OpenError),
+    Unreadable(OpenError),
     Capacity,
     Internal(anyhow::Error),
 }
@@ -50,7 +50,7 @@ impl From<OpenError> for PublishRejection {
     fn from(error: OpenError) -> Self {
         match error {
             OpenError::Other(error) => Self::Internal(error),
-            unsupported => Self::UnsupportedDraft(unsupported),
+            unreadable => Self::Unreadable(unreadable),
         }
     }
 }

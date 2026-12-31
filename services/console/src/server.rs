@@ -2731,7 +2731,7 @@ mod tests {
             ),
             (
                 StatusCode::CONFLICT,
-                r#"{"error":"recording_unsupported_draft"}"#,
+                r#"{"error":"recording_unreadable"}"#,
                 StatusCode::CONFLICT,
                 "recording_not_replayable",
             ),

@@ -244,9 +244,9 @@ async fn respond(
                 Err(PublishRejection::NotMoq) => {
                     error_response(StatusCode::CONFLICT, "recording_not_moq")
                 }
-                Err(PublishRejection::UnsupportedDraft(error)) => {
+                Err(PublishRejection::Unreadable(error)) => {
                     tracing::warn!(recording_id = %key.id(), %error, "recording replay refused");
-                    error_response(StatusCode::CONFLICT, "recording_unsupported_draft")
+                    error_response(StatusCode::CONFLICT, "recording_unreadable")
                 }
                 Err(PublishRejection::Capacity) => {
                     error_response(StatusCode::SERVICE_UNAVAILABLE, "replay_busy")
@@ -472,7 +472,8 @@ mod tests {
 
     use super::*;
     use crate::test_support::{
-        authorized_recordings, fake_search_server, recordings, search_index,
+        authorized_recordings, fake_search_server, recorded_video_archive, recordings,
+        search_index, stored_room_at, with_unreadable_catalog,
     };
 
     #[test]
@@ -919,9 +920,20 @@ mod tests {
         let mut future = finished.clone();
         future.id = "future".to_string();
         future.format = crate::room_state::RecordingFormat::Moq;
-        for record in [&finished, &active, &future] {
+        // `garbled` is one whose only catalog cannot be parsed
+        let mut garbled = future.clone();
+        garbled.id = "garbled".to_string();
+        for record in [&finished, &active, &future, &garbled] {
             store.write_state(record).await.unwrap();
         }
+        let archive = with_unreadable_catalog(recorded_video_archive(0));
+        stored_room_at(
+            &store,
+            &RecordingKey::in_room(&garbled.namespace_prefix, &garbled.id).unwrap(),
+            &garbled.namespace_prefix,
+            vec![("anon/room/alice", vec![archive])],
+        )
+        .await;
         let key = RecordingKey::in_room(&future.namespace_prefix, &future.id).unwrap();
         store
             .object_store()
@@ -966,7 +978,13 @@ mod tests {
                 &post,
                 "recordings/future/publish",
                 409,
-                "recording_unsupported_draft",
+                "recording_unreadable",
+            ),
+            (
+                &post,
+                "recordings/garbled/publish",
+                409,
+                "recording_unreadable",
             ),
             (&get, "search?q=hello&limit=51", 400, "invalid_limit"),
         ] {

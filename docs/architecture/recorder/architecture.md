@@ -158,7 +158,7 @@ Every refusal answers `{"error":"<code>"}` with a fixed code. One status covers 
 | `401` | `unauthorized` (no bearer token), `invalid_token`, `invalid_token_lifetime`, `invalid_recording_key` |
 | `403` | `forbidden` (the token does not cover the namespace or is not a recorder bot's, or the page's origin is not allowed) |
 | `404` | `no_recording` (unknown or outside the token's scope), `no_file`, `no_transcript`, `no_frame`, `no_storage_token` (the store is not `gs://`), `not_found` (no such route) |
-| `409` | `recording_not_finished`, `recording_not_moq`, `recording_unsupported_draft`, `recording_ended` |
+| `409` | `recording_not_finished`, `recording_not_moq`, `recording_unreadable` (a draft this build cannot read, or no readable catalog), `recording_ended` |
 | `500` | `internal_error` |
 | `503` | `vts_unavailable`, `search_unavailable` (search is not configured), `search_failed` (the warm-up failed), `replay_busy` (`--max-replays` or `--max-replays-per-app` reached) |
 

@@ -32,6 +32,7 @@ const MAX_DOCUMENT_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_RANGE_INDEX_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_TRACKS: usize = 256;
 
+/// Why a recording cannot be opened to be read or replayed.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum OpenError {
     /// The manifest names a draft of its tracks' contents that this build cannot read.
@@ -41,6 +42,9 @@ pub(crate) enum OpenError {
         recorded: String,
         supported: &'static str,
     },
+    /// Every namespace that could be replayed was left out for its catalog.
+    #[error("nothing can be replayed: a catalog track is too large to read or cannot be parsed")]
+    NoReadableCatalog,
     #[error(transparent)]
     Other(#[from] anyhow::Error),
 }
