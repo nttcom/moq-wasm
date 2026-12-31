@@ -450,6 +450,18 @@ impl Ledger {
             .push(first_object_id);
     }
 
+    /// A datagram run has no Object ID range, so its reopening is recorded as
+    /// starting at 0: every `reopen_count_in_group` counts it, and
+    /// `subgroup_runs_in_group` adds no run for it.
+    pub(super) fn record_if_reopening_aborted_datagrams(&mut self, key: SubgroupKey) {
+        if self.aborted_subgroups.remove(&key) {
+            self.reopened_run_first_object_ids
+                .entry(key)
+                .or_default()
+                .push(ObjectCursor::At(0));
+        }
+    }
+
     pub(super) fn latest_run(&self, key: SubgroupKey) -> SubgroupRun {
         if matches!(key, SubgroupKey::Datagram { .. }) {
             let generation = self
@@ -480,11 +492,7 @@ impl Ledger {
             .iter()
             .filter(|(key, _)| key.group_id() == group_id)
             .map(|(_, first_object_ids)| first_object_ids.len())
-            .sum::<usize>()
-            + self
-                .datagram_runs
-                .get(&SubgroupKey::Datagram { group_id })
-                .map_or(0, Vec::len)
+            .sum()
     }
 
     pub(super) fn superseded_run_end(

@@ -1407,15 +1407,19 @@ mod tests {
     }
 
     #[test]
-    fn reopen_count_counts_datagram_runs() {
+    fn reopen_count_counts_only_datagram_runs_that_follow_an_abort() {
         // Arrange
         let cache = TrackCache::new();
         let key = SubgroupKey::Datagram { group_id: 0 };
-        let open = cache.open_subgroup(key);
-        open.finish();
-        let _reopened = cache.open_subgroup(key);
-        // Act / Assert
-        assert_eq!(cache.read().reopen_count_in_group(0), 2);
+        cache.open_subgroup(key).finish();
+        let after_fin = cache.open_subgroup(key);
+        let count_after_fin = cache.read().reopen_count_in_group(0);
+        // Act
+        drop(after_fin);
+        let _after_abort = cache.open_subgroup(key);
+        // Assert
+        assert_eq!(count_after_fin, 0);
+        assert_eq!(cache.read().reopen_count_in_group(0), 1);
     }
 
     #[tokio::test]
@@ -3078,6 +3082,41 @@ mod fetch_tests {
         assert!(rest.is_empty(), "objects sent after the hole: {rest:?}");
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn an_eviction_past_the_fetch_end_does_not_fail_a_running_fetch() {
+        // Arrange: object 2 arrived first, so only it is past the TTL when
+        // eviction runs; the group closed and a FETCH of [0:0, 0:2) took object 0
+        let ttl = Duration::from_secs(10);
+        let cache = TrackCache::new();
+        let group = cache.open_subgroup(stream_key(0));
+        let _ = group.insert(stream_object(0, 2));
+        tokio::time::advance(Duration::from_secs(6)).await;
+        let _ = group.insert(stream_object(0, 0));
+        let _ = group.insert(stream_object(0, 1));
+        group.finish();
+        let mut cursor = FetchCursor::new(
+            &cache,
+            location(0, 0),
+            location(0, 2),
+            moqt::object::GroupOrder::Ascending,
+        );
+        assert!(cursor.next().await.unwrap().is_some());
+
+        // Act
+        tokio::time::advance(Duration::from_secs(5)).await;
+        cache.evict(ttl);
+        let second = cursor.next().await;
+        let end = cursor.next().await;
+
+        // Assert: every position the FETCH owes is still decided
+        assert_eq!(cache.occupancy().objects, 2);
+        assert!(
+            matches!(&second, Ok(Some(object)) if object.object.location == location(0, 1)),
+            "{second:?}"
+        );
+        assert!(matches!(end, Ok(None)), "{end:?}");
+    }
+
     #[tokio::test]
     async fn fetch_objects_is_incomplete_when_a_waited_subgroup_reopens_before_the_fetch_wakes() {
         // Arrange
@@ -3166,6 +3205,39 @@ mod max_cache_duration_tests {
 
         // Assert
         assert!(matches!(result, Err(FetchInterrupted::Incomplete)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_expired_object_past_the_fetch_end_does_not_fail_a_fetch_of_known_positions() {
+        // Arrange: a fill decided that 1 and 2 do not exist, and object 3 expired
+        let cache = TrackCache::new();
+        let _ = cache.insert(stream_object(0, 0));
+        let _ = cache.insert(expiring_after(stream_object(0, 3), MAX_CACHE_DURATION));
+        cache.insert_fetch_known_range(location(0, 0), location(0, 4));
+        tokio::time::advance(MAX_CACHE_DURATION).await;
+        let resolution =
+            cache.resolve_fetch_range(location(0, 0), location(0, 2), FetchContext::default());
+
+        // Act
+        let result = fetch_all(
+            &cache,
+            location(0, 0),
+            location(0, 2),
+            moqt::object::GroupOrder::Ascending,
+        )
+        .await;
+
+        // Assert: object 3 is past the range, which is served whole
+        assert_eq!(
+            resolution,
+            FetchRangeResolution::Serve {
+                end_location: location(0, 2)
+            }
+        );
+        assert!(
+            matches!(&result, Ok(objects) if objects.len() == 1),
+            "{result:?}"
+        );
     }
 
     #[tokio::test(start_paused = true)]

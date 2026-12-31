@@ -166,7 +166,7 @@ fn open_in(ledger: &mut Ledger, key: SubgroupKey, publisher_peer: SessionPeer) -
         return Opened::Finished;
     }
     if matches!(key, SubgroupKey::Datagram { .. }) {
-        ledger.aborted_subgroups.remove(&key);
+        ledger.record_if_reopening_aborted_datagrams(key);
         if !ledger.is_open(key) {
             ledger.open_datagram_run(key);
         }

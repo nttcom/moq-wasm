@@ -127,18 +127,18 @@ impl<'a> FetchCursor<'a> {
                     .await?
             };
             match found {
+                Some(object)
+                    if group.reached_end(ObjectCursor::At(object.object.location.object_id)) =>
+                {
+                    self.current = None;
+                }
                 // draft-14 §9.2.1.3: an expired object must not start to be
                 // forwarded, so the FETCH cannot be completed from cache.
                 Some(object) if object.is_expired(Instant::now()) => {
                     return Err(FetchInterrupted::Incomplete);
                 }
                 Some(object) => {
-                    let object_id = object.object.location.object_id;
-                    group.next = ObjectCursor::after(object_id);
-                    if group.reached_end(ObjectCursor::At(object_id)) {
-                        self.current = None;
-                        continue;
-                    }
+                    group.next = ObjectCursor::after(object.object.location.object_id);
                     return Ok(Some(object));
                 }
                 None if group.is_fully_known() => self.current = None,
@@ -158,10 +158,6 @@ impl<'a> FetchCursor<'a> {
 
     fn enter_group(&self, group_id: u64) -> GroupCursor {
         let ledger = self.cache.read();
-        let reopen_count = ledger.reopen_count_in_group(group_id);
-        let known_end = ledger
-            .known_ranges
-            .end_of_range_containing(location(group_id, 0));
         let next = if group_id == self.start.group_id {
             ObjectCursor::At(self.start.object_id)
         } else {
@@ -172,6 +168,15 @@ impl<'a> FetchCursor<'a> {
         } else {
             None
         };
+        let reopen_count = ledger.reopen_count_in_group(group_id);
+        // Losing a position past the FETCH's end must not interrupt it.
+        let known_end = ledger
+            .known_ranges
+            .end_of_range_containing(location(group_id, 0))
+            .map(|known_end| match end_exclusive {
+                Some(end) => known_end.min(LocationCursor::At(location(group_id, end))),
+                None => known_end,
+            });
         GroupCursor {
             group_id,
             reopen_count,
@@ -188,9 +193,10 @@ mod tests {
 
     use super::*;
     use crate::modules::{
-        data_plane::cache::subgroup_key::SubgroupKey,
+        data_plane::cache::{cached_object::CacheStamp, subgroup_key::SubgroupKey},
         test_support::relay_harness::fixtures::cached_object::{
-            fetch_all, open_group, stream_object_in_subgroup,
+            arriving_object, datagram_object, fetch_all, open_group, stream_object,
+            stream_object_in_subgroup, subgroup_key,
         },
     };
 
@@ -264,6 +270,160 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_reopening_past_the_fetch_end_fails_a_waiting_fetch_that_lost_an_object() {
+        // Arrange: a FETCH of [0:0, 0:4) waits at object 2, an earlier FETCH
+        // brought object 5, and subgroup 1 keeps the group open
+        let cache = TrackCache::new();
+        cache.begin_live_ingest();
+        let other = cache.open_subgroup(subgroup_key(0, 1));
+        let stream = open_group(&cache, 0, &[0, 1]);
+        cache.insert(stream_object(0, 5)).unwrap();
+        cache.insert_fetch_known_range(location(0, 5), location(0, 6));
+        let mut cursor = FetchCursor::new(
+            &cache,
+            location(0, 0),
+            location(0, 4),
+            moqt::object::GroupOrder::Ascending,
+        );
+        for _ in 0..2 {
+            cursor.next().await.unwrap().unwrap();
+        }
+
+        // Act: the publisher is lost inside object 2, and its next stream has
+        // nothing left to send
+        let ((), next) = tokio::join!(
+            async {
+                tokio::task::yield_now().await;
+                drop(stream.begin_object(arriving_object(0, 2), 8));
+                drop(stream);
+                cache.open_subgroup(subgroup_key(0, 0)).finish();
+                other.finish();
+            },
+            cursor.next(),
+        );
+
+        // Assert: the new run starts past the range, but object 2 is lost
+        assert!(
+            matches!(next, Err(FetchInterrupted::Incomplete)),
+            "{next:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_first_datagram_of_a_group_does_not_fail_a_waiting_fetch() {
+        // Arrange: a FETCH of [0:0, 0:3) waits at object 1 of a group on a stream
+        let cache = TrackCache::new();
+        let subgroup = open_group(&cache, 0, &[0]);
+        let mut cursor = FetchCursor::new(
+            &cache,
+            location(0, 0),
+            location(0, 3),
+            moqt::object::GroupOrder::Ascending,
+        );
+        let first = cursor.next().await.unwrap().unwrap();
+
+        // Act: object 1 is the group's first datagram
+        let (_datagrams, second) = tokio::join!(
+            async {
+                tokio::task::yield_now().await;
+                let datagrams = cache.open_subgroup(SubgroupKey::Datagram { group_id: 0 });
+                let _ = datagrams.insert(datagram_object(0, 1));
+                datagrams
+            },
+            cursor.next(),
+        );
+        let _ = subgroup.insert(stream_object(0, 2));
+        let third = cursor.next().await;
+        let end = cursor.next().await;
+
+        // Assert
+        assert_eq!(first.object.location, location(0, 0));
+        assert!(
+            matches!(&second, Ok(Some(object)) if object.object.location == location(0, 1)),
+            "{second:?}"
+        );
+        assert!(
+            matches!(&third, Ok(Some(object)) if object.object.location == location(0, 2)),
+            "{third:?}"
+        );
+        assert!(matches!(end, Ok(None)), "{end:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn evicting_an_old_datagram_run_does_not_fail_a_waiting_fetch() {
+        // Arrange: a late datagram gave the group a second run; object 5 of
+        // the first one expires
+        let cache = TrackCache::new();
+        let subgroup = open_group(&cache, 0, &[0]);
+        let key = SubgroupKey::Datagram { group_id: 0 };
+        let first_run = cache.open_subgroup(key);
+        let expiring = CacheStamp {
+            max_cache_duration: Some(Duration::from_millis(1)),
+            ..CacheStamp::default()
+        };
+        let _ = first_run.insert(expiring.apply(datagram_object(0, 5)));
+        first_run.finish();
+        let second_run = cache.open_subgroup(key);
+        let _ = second_run.insert(datagram_object(0, 6));
+        let mut cursor = FetchCursor::new(
+            &cache,
+            location(0, 0),
+            location(0, 2),
+            moqt::object::GroupOrder::Ascending,
+        );
+        assert!(cursor.next().await.unwrap().is_some());
+
+        // Act: the eviction forgets the first run while the FETCH waits
+        let ((), second) = tokio::join!(
+            async {
+                tokio::task::yield_now().await;
+                tokio::time::advance(Duration::from_millis(2)).await;
+                cache.evict(Duration::from_secs(10));
+                let _ = subgroup.insert(stream_object(0, 1));
+            },
+            cursor.next(),
+        );
+
+        // Assert
+        assert!(
+            matches!(&second, Ok(Some(object)) if object.object.location == location(0, 1)),
+            "{second:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_datagram_run_reopened_after_an_abort_fails_a_waiting_fetch() {
+        // Arrange: a FETCH of [0:0, 0:3) waits at object 1
+        let cache = TrackCache::new();
+        let _subgroup = open_group(&cache, 0, &[0]);
+        let key = SubgroupKey::Datagram { group_id: 0 };
+        let datagrams = cache.open_subgroup(key);
+        let mut cursor = FetchCursor::new(
+            &cache,
+            location(0, 0),
+            location(0, 3),
+            moqt::object::GroupOrder::Ascending,
+        );
+        assert!(cursor.next().await.unwrap().is_some());
+
+        // Act: the datagrams are cut off and start again
+        let (_reopened, second) = tokio::join!(
+            async {
+                tokio::task::yield_now().await;
+                drop(datagrams);
+                cache.open_subgroup(key)
+            },
+            cursor.next(),
+        );
+
+        // Assert: a datagram of the range may have been lost
+        assert!(
+            matches!(second, Err(FetchInterrupted::Incomplete)),
+            "{second:?}"
+        );
+    }
+
+    #[tokio::test]
     async fn fetch_over_fully_decided_group_ends_with_fin() {
         // Arrange: every position of the closed group is decided
         let cache = TrackCache::new();
@@ -300,7 +460,7 @@ mod tests {
         use super::*;
         use crate::modules::test_support::{
             location_strategies::{Groups, groups},
-            relay_harness::fixtures::{cached_object::stream_object, location},
+            relay_harness::fixtures::location,
         };
 
         #[derive(Debug)]
