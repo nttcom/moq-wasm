@@ -203,9 +203,14 @@ true
 A Job that bot-dispatcher or the recorder starts. The starter appends the
 arguments and names the Job `generateName` followed by the bot ID
 (32 characters) or the recording ID. A Job name is 63 characters at most,
-so `generateName` is cut to 31.
+so `generateName` is cut to 31. Every Job gets the OTLP settings of the
+services unless `ownEnvOnly` is set, for a bot type of the user's own.
 */}}
 {{- define "moq-wasm.job" -}}
+{{- $extraEnv := .extraEnv | default list }}
+{{- if not .ownEnvOnly }}
+{{- $extraEnv = concat $extraEnv (include "moq-wasm.otelEnv" .root | fromYamlArray) }}
+{{- end }}
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -240,12 +245,12 @@ spec:
         - name: main
           image: {{ .image }}
           imagePullPolicy: {{ .root.Values.image.pullPolicy }}
-          {{- if or .env .extraEnv }}
+          {{- if or .env $extraEnv }}
           env:
             {{- with .env }}
             {{- include "moq-wasm.env" . | nindent 12 }}
             {{- end }}
-            {{- with .extraEnv }}
+            {{- with $extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
           {{- end }}
