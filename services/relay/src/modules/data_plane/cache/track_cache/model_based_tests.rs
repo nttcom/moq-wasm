@@ -10,9 +10,7 @@ use quint_replay::{
 };
 use tokio::{sync::broadcast, time::Instant};
 
-use super::{
-    Eviction, GroupRunsToken, NextObject, OpenSubgroupGuard, SubgroupRun, TrackCache, location,
-};
+use super::{GroupRunsToken, NextObject, OpenSubgroupGuard, SubgroupRun, TrackCache, location};
 use crate::modules::{
     data_plane::cache::cached_object::CachedObject,
     domain::object_cursor::ObjectCursor,
@@ -175,15 +173,6 @@ fn expiry_ordinals(steps: &[Step]) -> BTreeMap<usize, u32> {
     ordinals
 }
 
-/// What `TrackCache::evict` does to each object it removes: which objects an
-/// eviction removes is the retention policy, outside the model.
-fn evict(cache: &TrackCache, at: moqt::object::Location) {
-    let mut ledger = cache.write();
-    let mut eviction = Eviction::default();
-    eviction.remove(&mut ledger, at);
-    cache.finish_eviction(&mut ledger, eviction, None, false);
-}
-
 struct Driver<'a> {
     cache: &'a TrackCache,
     _runs: GroupRunsToken,
@@ -247,7 +236,7 @@ impl<'a> Driver<'a> {
                 .insert(self.object(index, step.i()))
                 .expect("the track is well formed"),
             "expire" => tokio::time::advance(EXPIRY_STEP).await,
-            "removeObject" => evict(self.cache, location(GROUP_ID, step.i())),
+            "removeObject" => self.cache.evict_object(location(GROUP_ID, step.i())),
             "finish" => self.take_guard().finish(),
             "reset" => drop(self.take_guard()),
             "reopen" => self.open(),

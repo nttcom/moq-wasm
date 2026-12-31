@@ -383,7 +383,7 @@ With OTLP on, the relay exports one `relay.stats.snapshot` and its process gauge
 - With two subgroups of a group open, a position between their last objects goes upstream although it may still arrive live.
 
 ## Quint models
-The models are in [`models/`](models/). The [guide](../moqt/models/README.md) explains how to run them. Model-based tests replay the traces of all but `relay_handover.qnt` and the last three on the relay's code.
+The models are in [`models/`](models/). The [guide](../moqt/models/README.md) explains how to run them. Model-based tests replay the traces of all but `relay_handover.qnt` and the last two on the relay's code.
 
 | Model | Checks |
 | --- | --- |

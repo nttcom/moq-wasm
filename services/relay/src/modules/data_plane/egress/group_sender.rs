@@ -41,6 +41,9 @@ use crate::modules::{
     },
 };
 
+#[cfg(test)]
+use crate::modules::test_support::send_task_steps::{SendTaskStep, SendTaskSteps};
+
 use super::{
     group_positions::{GroupPosition, GroupPositions},
     preemptible_streams::{PreemptibleStream, PreemptibleStreams},
@@ -175,6 +178,8 @@ struct SubgroupSource {
     schedule_over_receiver: watch::Receiver<bool>,
     position: Option<Arc<GroupPosition>>,
     _group_runs: GroupRunsToken,
+    #[cfg(test)]
+    steps: Arc<SendTaskSteps>,
 }
 
 enum SubgroupNext {
@@ -692,6 +697,8 @@ impl GroupSender {
             schedule_over_receiver: self.schedule_over_sender.subscribe(),
             position,
             _group_runs: self.cache.hold_group_runs(task.key.group_id()),
+            #[cfg(test)]
+            steps: Arc::default(),
         }
     }
 
@@ -851,6 +858,8 @@ impl GroupSender {
         // The bytes waited for, kept until the object is read from the cache again.
         let mut waited: Option<SendingPermit> = None;
         loop {
+            #[cfg(test)]
+            task.source.steps.before(SendTaskStep::Read).await;
             let next = {
                 let mut next = pin!(task.source.next(sent.unsent, stream_priority));
                 let next = std::future::poll_fn(|cx| {
@@ -1012,6 +1021,8 @@ impl GroupSender {
                     }
                     Self::abandon_stream(&mut task, &mut sender, DataStreamResetCode::Cancelled)
                         .await;
+                    #[cfg(test)]
+                    task.source.steps.before(SendTaskStep::Held).await;
                     match task.source.held(sent.unsent).await {
                         Some(object_id) => {
                             sent.unsent = object_id;
@@ -1852,6 +1863,9 @@ async fn forward_partial(
 }
 
 #[cfg(test)]
+mod model_based_tests;
+
+#[cfg(test)]
 mod tests {
     use std::{
         collections::BTreeMap,
@@ -1874,7 +1888,8 @@ mod tests {
     use super::{
         DeliverySignals, Downstream, GroupPositions, GroupSendTask, GroupSender,
         MAX_CONCURRENT_SEND_TASKS, NextObject, PIECE_BUFFER, PreemptibleStreams, RELAY_QUIET_TIME,
-        STREAM_CREDIT_TIMEOUT, SendingBytes, SessionPeer, StreamSendTask, send_failure_reason,
+        STREAM_CREDIT_TIMEOUT, SendingBytes, SessionPeer, SharedStreamSenderFactory,
+        StreamSendTask, send_failure_reason,
     };
     use crate::modules::session::session_repository::SessionEgress;
     use crate::modules::test_support::ns;
@@ -2503,7 +2518,7 @@ mod tests {
         (task_sender, control_sender)
     }
 
-    fn group_sender(
+    pub(super) fn group_sender(
         cache: &Arc<TrackCache>,
         publisher: MockPublisher,
         task_receiver: mpsc::Receiver<GroupSendTask>,
@@ -2548,22 +2563,32 @@ mod tests {
             Arc::default(),
         );
         let task = send_task(0);
-        let sent = within(GroupSender::send_stream(StreamSendTask {
-            source: group_sender.source(&task, None),
+        let factory = group_sender.stream_factory(&mut None);
+        let task = stream_send_task(&group_sender, &task, factory);
+        let sent = within(GroupSender::send_stream(task)).await;
+        (sent.object_count, sent.end_reason)
+    }
+
+    /// The task `run` would spawn for `task`, but for its group position.
+    pub(super) fn stream_send_task(
+        group_sender: &GroupSender,
+        task: &GroupSendTask,
+        factory: SharedStreamSenderFactory,
+    ) -> StreamSendTask {
+        StreamSendTask {
+            source: group_sender.source(task, None),
             object_id: task.object_id,
-            factory: group_sender.stream_factory(&mut None),
+            factory,
             preemptible_streams: Arc::default(),
             preemptible: None,
             sending_bytes: Arc::default(),
             delivery_stats: Arc::default(),
             unencodable: group_sender.unencodable.clone(),
             keeps_one_preference: false,
-        }))
-        .await;
-        (sent.object_count, sent.end_reason)
+        }
     }
 
-    fn send_task(group_id: u64) -> GroupSendTask {
+    pub(super) fn send_task(group_id: u64) -> GroupSendTask {
         send_task_in_generation(group_id, 0)
     }
 
