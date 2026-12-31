@@ -12,8 +12,14 @@ use tracing_subscriber::{Layer, layer::Context, registry::LookupSpan};
 
 pub(crate) type Fields = BTreeMap<&'static str, String>;
 
-/// Message, level, span, fields, and the fields of the outermost span.
-type LoggedEvent = (String, Level, Option<&'static str>, Fields, Fields);
+#[derive(Clone)]
+pub(crate) struct LoggedEvent {
+    message: String,
+    level: Level,
+    span: Option<&'static str>,
+    pub(crate) fields: Fields,
+    pub(crate) root_span_fields: Fields,
+}
 
 #[derive(Clone, Default)]
 pub(crate) struct EventSpans(Arc<Mutex<Vec<LoggedEvent>>>);
@@ -24,8 +30,8 @@ impl EventSpans {
             .lock()
             .unwrap()
             .iter()
-            .filter(|(logged, ..)| logged == message)
-            .map(|(_, _, span, ..)| *span)
+            .filter(|logged| logged.message == message)
+            .map(|logged| logged.span)
             .collect()
     }
 
@@ -34,19 +40,18 @@ impl EventSpans {
             .lock()
             .unwrap()
             .iter()
-            .filter(|(_, level, ..)| *level == Level::WARN)
-            .map(|(message, ..)| message.clone())
+            .filter(|logged| logged.level == Level::WARN)
+            .map(|logged| logged.message.clone())
             .collect()
     }
 
-    /// The fields of each event with `message`, and of its outermost span.
-    pub(crate) fn fields_of(&self, message: &str) -> Vec<(Fields, Fields)> {
+    pub(crate) fn events_of(&self, message: &str) -> Vec<LoggedEvent> {
         self.0
             .lock()
             .unwrap()
             .iter()
-            .filter(|(logged, ..)| logged == message)
-            .map(|(.., fields, root)| (fields.clone(), root.clone()))
+            .filter(|logged| logged.message == message)
+            .cloned()
             .collect()
     }
 }
@@ -86,17 +91,19 @@ where
     fn on_event(&self, event: &Event<'_>, ctx: Context<'_, S>) {
         let mut fields = Fields::new();
         event.record(&mut FieldVisitor(&mut fields));
-        let root_fields = ctx
+        let root_span_fields = ctx
             .event_scope(event)
             .and_then(|scope| scope.from_root().next())
             .and_then(|span| span.extensions().get::<Fields>().cloned())
             .unwrap_or_default();
         let span = ctx.event_span(event).map(|span| span.name());
         let message = fields.remove("message").unwrap_or_default();
-        let level = *event.metadata().level();
-        self.0
-            .lock()
-            .unwrap()
-            .push((message, level, span, fields, root_fields));
+        self.0.lock().unwrap().push(LoggedEvent {
+            message,
+            level: *event.metadata().level(),
+            span,
+            fields,
+            root_span_fields,
+        });
     }
 }

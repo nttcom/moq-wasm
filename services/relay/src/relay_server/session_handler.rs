@@ -370,10 +370,10 @@ mod tests {
 
         // Assert
         let expected = format!("app\u{FFFD}{}", "\u{e9}".repeat(60));
-        let started = event_spans.fields_of("session started");
+        let started = event_spans.events_of("session started");
         assert_eq!(started.len(), drafts.len());
-        for (version, (line, session_span)) in drafts.into_iter().zip(started) {
-            for fields in [line, session_span] {
+        for (version, event) in drafts.into_iter().zip(started) {
+            for fields in [event.fields, event.root_span_fields] {
                 assert_eq!(fields["selected_version"], version.to_string());
                 assert_eq!(fields["peer_implementation"], expected);
             }
