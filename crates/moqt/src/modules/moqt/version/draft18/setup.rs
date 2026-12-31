@@ -197,7 +197,7 @@ pub(crate) async fn accept(
 ) -> anyhow::Result<ServerHandshake> {
     let (mut peer, early_streams) = accept_control_stream(transport_connection).await?;
     let client_setup = receive_setup(transport_connection, &mut peer).await?;
-    tracing::debug!(?client_setup.implementation, "Received SETUP");
+    tracing::debug!("Received SETUP");
     if let Err(violation) = check_client_setup(
         &transport_connection.negotiated_protocol(),
         client_setup.authority.as_deref(),
