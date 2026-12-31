@@ -145,7 +145,7 @@ async fn transcribe_archive(
     work_dir: &LocalPath,
 ) -> Result<Vec<TranscriptSegment>> {
     let mut segments = Vec::new();
-    let mut left_out = false;
+    let (mut readable, mut left_out) = (false, false);
     for namespace in recording.namespaces() {
         let tracks = recording.namespace_tracks(namespace);
         let Some(first) = tracks.first() else {
@@ -160,6 +160,7 @@ async fn transcribe_archive(
             left_out = true;
             continue;
         };
+        readable = true;
         let member_dir = work_dir.join(digest(namespace.as_bytes()));
         let result: Result<Vec<TranscriptSegment>> = async {
             let Some(audio) = audio_events(recording, &catalogs, &tracks, &member_dir).await?
@@ -173,8 +174,8 @@ async fn transcribe_archive(
         segments.extend(result?);
     }
     ensure!(
-        !segments.is_empty() || !left_out,
-        "nothing was transcribed: a catalog track is too large to read"
+        readable || !left_out,
+        "nothing was transcribed: a catalog track is too large to read or cannot be parsed"
     );
     Ok(segments)
 }
@@ -222,11 +223,13 @@ mod tests {
     use super::*;
     use crate::{
         SearchArgs,
+        archive_reader::{OpenError, current_drafts},
         room_state::{MemberStatus, RoomState},
         search_index::EMBEDDING_DIMENSIONS,
         test_support::{
             ErrorLogs, StoredArchive, fake_search_server, oversized_catalog_archive,
-            recorded_audio_archive, room_record, scratch_dir, stored_room_in, write_fixture_fmp4,
+            recorded_audio_archive, room_record, room_record_key, scratch_dir, set_manifest_drafts,
+            stored_room_in, with_unreadable_catalog, write_fixture_fmp4,
         },
     };
 
@@ -574,24 +577,86 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn fails_when_every_catalog_is_too_large() {
+    async fn fails_when_every_catalog_is_too_large_or_cannot_be_parsed() {
+        for archive in [
+            oversized_catalog_archive(),
+            with_unreadable_catalog(recorded_audio_archive(0)),
+        ] {
+            // Arrange
+            let (dir, store_dir, _store, args) =
+                arrange_moq_room(vec![("anon/room/mallory", vec![archive])]).await;
+
+            // Act
+            let result = run(args).await;
+
+            // Assert
+            let transcript_exists = store_dir
+                .join("anon/recordings/id/transcript.json")
+                .exists();
+            std::fs::remove_dir_all(&dir).unwrap();
+            let error = result.unwrap_err().to_string();
+            assert!(
+                error.contains("too large to read or cannot be parsed"),
+                "{error}"
+            );
+            assert!(!transcript_exists);
+        }
+    }
+
+    #[tokio::test]
+    async fn fails_a_recording_of_another_draft_without_asking_the_speech_service() {
         // Arrange
-        let (dir, store_dir, _store, args) = arrange_moq_room(vec![(
-            "anon/room/mallory",
-            vec![oversized_catalog_archive()],
-        )])
-        .await;
+        let (dir, store_dir, store, mut args) =
+            arrange_moq_room(vec![("anon/room/alice", vec![recorded_audio_archive(0)])]).await;
+        let drafts = json!({ "msf": "draft-99", "loc": "draft-04" });
+        set_manifest_drafts(&store, &room_record_key(), Some(drafts)).await;
+        let asr = StubServer::run(StatusCode::OK, r#"{"text":"","words":[]}"#).await;
+        args.asr_url = asr.url().to_string();
 
         // Act
         let result = run(args).await;
 
         // Assert
+        let state =
+            std::fs::read_to_string(store_dir.join("anon/state/id.transcript.json")).unwrap();
         let transcript_exists = store_dir
             .join("anon/recordings/id/transcript.json")
             .exists();
+        let requests = asr.requests();
         std::fs::remove_dir_all(&dir).unwrap();
-        assert!(result.unwrap_err().to_string().contains("too large"));
+        assert!(result.unwrap_err().is::<OpenError>());
+        assert!(state.contains(r#""state":"failed""#), "{state}");
+        assert!(state.contains("MSF draft-99"), "{state}");
         assert!(!transcript_exists);
+        assert!(requests.is_empty());
+    }
+
+    #[tokio::test]
+    async fn finishes_when_the_only_readable_participant_said_nothing() {
+        // Arrange
+        let (dir, store_dir, _store, mut args) = arrange_moq_room(vec![
+            ("anon/room/alice", vec![recorded_audio_archive(0)]),
+            (
+                "anon/room/mallory",
+                vec![with_unreadable_catalog(recorded_audio_archive(0))],
+            ),
+        ])
+        .await;
+        let asr = StubServer::run(StatusCode::OK, r#"{"text":"","words":[]}"#).await;
+        args.asr_url = asr.url().to_string();
+
+        // Act
+        let result = run(args).await;
+
+        // Assert
+        let state =
+            std::fs::read_to_string(store_dir.join("anon/state/id.transcript.json")).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        result.unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&state).unwrap(),
+            json!({ "state": "done", "error": null })
+        );
     }
 
     #[tokio::test]
@@ -798,11 +863,11 @@ mod tests {
         store.write_state(&record).await.unwrap();
         let recording_dir = store_dir.join("anon/recordings/id");
         std::fs::create_dir_all(&recording_dir).unwrap();
-        std::fs::write(
-            recording_dir.join("manifest.json"),
-            r#"{"version":2,"format":"moq","started_at_ms":"1700000000000","members":[]}"#,
-        )
-        .unwrap();
+        let manifest = json!({
+            "version": 2, "format": "moq", "started_at_ms": "1700000000000", "members": [],
+            "drafts": current_drafts(),
+        });
+        std::fs::write(recording_dir.join("manifest.json"), manifest.to_string()).unwrap();
         let asr = StubServer::run(StatusCode::OK, r#"{"text":"","words":[]}"#).await;
         let args = TranscribeArgs {
             app: "anon".to_string(),

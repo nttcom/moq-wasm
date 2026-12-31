@@ -30,6 +30,7 @@ tokio = { workspace = true, features = ["full"] }
 tracing = { workspace = true }
 transcode = { path = "../../crates/transcode" }
 telemetry-otlp = { path = "../../crates/telemetry-otlp" }
+thiserror = { workspace = true }
 url = { workspace = true }
 
 [dev-dependencies]

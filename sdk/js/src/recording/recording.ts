@@ -13,7 +13,8 @@ export type OpenRecordingOptions = {
 
 /// The recorder refused a request. `message` is the `error` code of its answer, such as `unauthorized`,
 /// `invalid_token`, `forbidden`, `no_recording` (unknown or outside the token's scope),
-/// `recording_not_finished`, `recording_not_moq`, `replay_busy` or `vts_unavailable` (the token could not be verified);
+/// `recording_not_finished`, `recording_not_moq`, `recording_unreadable`, `replay_busy` or `vts_unavailable` (the token
+/// could not be verified);
 /// one `status` covers several codes. An answer without a code gives a sentence naming the status.
 export class RecorderError extends Error {
   constructor(

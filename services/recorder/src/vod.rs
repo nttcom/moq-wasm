@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use broadcast::selection;
 use bytes::Bytes;
 use moqt::object::{ExtensionHeaders, ForwardingPreference, Location, Object, ObjectStatus};
@@ -11,7 +11,7 @@ use msf::{
 use serde_json::Value;
 
 use crate::{
-    archive_reader::{StoredRecording, StoredTrack},
+    archive_reader::{OpenError, StoredRecording, StoredTrack},
     recorder::Content,
     recording_clock::MICROS_PER_MILLI,
     transcript::{self, TRANSCRIPT_TRACK_NAME},
@@ -52,7 +52,9 @@ impl BuiltTrack {
 /// Builds the tracks from the stored objects alone, so every replay serves the
 /// same bytes at the same location
 /// (draft-ietf-moq-transport-14 §2.1).
-pub(crate) async fn build_tracks(recording: &StoredRecording) -> Result<Vec<BuiltTrack>> {
+pub(crate) async fn build_tracks(
+    recording: &StoredRecording,
+) -> Result<Vec<BuiltTrack>, OpenError> {
     let mut transcripts = transcripts(recording).await?;
     let mut built = Vec::new();
     let mut left_out = false;
@@ -63,10 +65,9 @@ pub(crate) async fn build_tracks(recording: &StoredRecording) -> Result<Vec<Buil
             None => left_out = true,
         }
     }
-    ensure!(
-        !built.is_empty() || !left_out,
-        "nothing can be replayed: a catalog track is too large to read"
-    );
+    if built.is_empty() && left_out {
+        return Err(OpenError::NoReadableCatalog);
+    }
     Ok(built)
 }
 
@@ -185,7 +186,8 @@ async fn namespace_tracks(
 }
 
 async fn transcripts(recording: &StoredRecording) -> Result<HashMap<&str, Vec<Value>>> {
-    // The replay is served without a transcript too large to read.
+    // The replay is served without a transcript that is too large to read or
+    // cannot be parsed.
     let records = transcript::records(recording).await?.unwrap_or_default();
     let sessions: Vec<(&str, String, (u64, u64))> = recording
         .namespaces()

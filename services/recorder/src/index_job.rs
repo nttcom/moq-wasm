@@ -155,6 +155,7 @@ mod tests {
 
     use super::*;
     use crate::{
+        archive_reader::current_drafts,
         room_state::{RecordingFormat, RoomState},
         search_index::EMBEDDING_DIMENSIONS,
         test_support::{fake_search_server, room_record, room_record_key, scratch_dir},
@@ -213,11 +214,11 @@ mod tests {
         store.write_state(&record).await.unwrap();
         let recording_dir = root.join("anon/recordings/id");
         std::fs::create_dir_all(&recording_dir).unwrap();
-        std::fs::write(
-            recording_dir.join("manifest.json"),
-            r#"{"version":2,"format":"moq","started_at_ms":"1700000000000","members":[]}"#,
-        )
-        .unwrap();
+        let manifest = serde_json::json!({
+            "version": 2, "format": "moq", "started_at_ms": "1700000000000", "members": [],
+            "drafts": current_drafts(),
+        });
+        std::fs::write(recording_dir.join("manifest.json"), manifest.to_string()).unwrap();
         let args = IndexArgs {
             target: IndexTarget {
                 app: "anon".to_string(),
@@ -331,7 +332,10 @@ mod tests {
         let mut record = room_record(RoomState::Finished);
         record.format = RecordingFormat::Moq;
         store.write_state(&record).await.unwrap();
-        let manifest = serde_json::json!({"version": 2, "format": "moq", "started_at_ms": "1700000000000", "members": []});
+        let manifest = serde_json::json!({
+            "version": 2, "format": "moq", "started_at_ms": "1700000000000", "members": [],
+            "drafts": current_drafts(),
+        });
         store
             .object_store()
             .put(

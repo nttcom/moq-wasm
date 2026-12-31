@@ -23,7 +23,9 @@ use tokio::{
 };
 
 use crate::{
-    archive_reader::{StoredEntry, StoredRecording, StoredTrack, decode_object, in_fetch_range},
+    archive_reader::{
+        OpenError, StoredEntry, StoredRecording, StoredTrack, decode_object, in_fetch_range,
+    },
     relay::{RelayConnection, ServiceToken},
     vod::{BuiltTrack, build_tracks},
 };
@@ -56,7 +58,7 @@ impl ReplayTask {
         relay: &str,
         verify_certificate: bool,
         token: &ServiceToken,
-    ) -> Result<(Self, ReplayLease)> {
+    ) -> Result<(Self, ReplayLease), OpenError> {
         let started_at_ms = recording.started_at_ms;
         let tracks = ReplayTracks::open(recording).await?;
         let connection = RelayConnection::connect_service(relay, verify_certificate, token).await?;
@@ -68,7 +70,7 @@ impl ReplayTask {
                 .await
             {
                 connection.close().await;
-                return Err(error.into());
+                return Err(anyhow::Error::from(error).into());
             }
         }
         let session = connection.session.clone();
@@ -115,7 +117,7 @@ struct ReplayTracks {
 }
 
 impl ReplayTracks {
-    async fn open(recording: StoredRecording) -> Result<Self> {
+    async fn open(recording: StoredRecording) -> Result<Self, OpenError> {
         let built = build_tracks(&recording)
             .await?
             .into_iter()

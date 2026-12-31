@@ -2783,6 +2783,12 @@ mod tests {
                 "recording_not_replayable",
             ),
             (
+                StatusCode::CONFLICT,
+                r#"{"error":"recording_unreadable"}"#,
+                StatusCode::CONFLICT,
+                "recording_not_replayable",
+            ),
+            (
                 StatusCode::SERVICE_UNAVAILABLE,
                 r#"{"error":"replay_busy"}"#,
                 StatusCode::SERVICE_UNAVAILABLE,

@@ -18,6 +18,7 @@ use tokio::{
 use crate::{
     archive::{ArchiveSource, record_broadcast as record_archive, record_event_track},
     archive_chunks::ChunkWriter,
+    archive_reader::current_drafts,
     archive_receiver::{CatalogFeed, CurrentGroup},
     bot_dispatcher_client::{BotDispatcherClient, BotState},
     composite::MemberFiles,
@@ -144,6 +145,7 @@ pub(crate) async fn record(
             "version": 2,
             "format": "moq",
             "started_at_ms": clock.started_at_ms().to_string(),
+            "drafts": current_drafts(),
             "members": members.iter().map(|member| serde_json::json!({
                 "namespace": member.namespace,
                 "camera": member.files.iter().filter_map(|file| file.key.as_ref().map(|key| key.as_ref())).collect::<Vec<_>>(),
@@ -1148,6 +1150,10 @@ mod tests {
         assert_eq!(member_status(&record_state, BOB).unwrap().error, None);
         let manifest = stored(&store, &format!("recording/{MANIFEST_NAME}")).await;
         let manifest: serde_json::Value = serde_json::from_slice(&manifest).unwrap();
+        assert_eq!(
+            manifest["drafts"],
+            serde_json::json!({ "msf": "draft-02", "loc": "draft-04" })
+        );
         let members = manifest["members"].as_array().unwrap();
         assert_eq!(members.len(), 2, "{manifest}");
         for member in members {

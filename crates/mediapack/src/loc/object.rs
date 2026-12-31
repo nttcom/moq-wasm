@@ -4,6 +4,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::sample::{AudioLevel, Timestamp};
 
+/// The LOC draft this module reads and writes: draft-ietf-moq-loc-04.
+pub const LOC_VERSION: &str = "draft-04";
+
 // draft-ietf-moq-loc-04 §6.1 property ids.
 pub const TIMESCALE_ID: u64 = 0x08;
 pub const AUDIO_LEVEL_ID: u64 = 0x0C;
