@@ -64,6 +64,7 @@ impl Session {
                 tracing::info!(%url, wasm_load_wait_ms, supported_versions = ?versions, "session connect requested");
                 let endpoint = Endpoint::<BROWSER>::create_client(&ClientConfig {
                     authorization_token,
+                    implementation: crate::IMPLEMENTATION.to_string(),
                     versions,
                     ..ClientConfig::default()
                 })
