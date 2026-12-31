@@ -4,6 +4,17 @@ This directory holds the design docs of the workspace packages, the Quint models
 
 The docs of a package live in `docs/architecture/<package>/`, where `<package>` is the Cargo `package.name`, not the repository path. For example, the browser SDK in `sdk/js` is the package `wasm`. Designs that span packages have a folder named after the topic. The tables below map each documented package's repository path to its package name and docs. Docs marked (Japanese) are written in Japanese.
 
+## What an architecture doc holds
+
+An architecture doc says what the code cannot show in one place:
+
+1. **Parts**: the scope, the parts, who owns which state, and what flows between them.
+2. **Invariants**: what must stay true, and what breaks if it does not.
+3. **Reasons**: why a choice that is not obvious was made, which alternative was rejected and why, the limits accepted on purpose, the draft sections that force a behaviour, and the measurements behind a constant.
+4. **External contracts**: what other processes rely on, such as Redis keys, environment variables that change behaviour, and the order of steps between processes.
+
+It leaves out what a reader gets by opening the named file: the steps of a function, private function and field names, and the tests that exist. It also leaves out restated draft text and history. A change that touches none of the four kinds needs no change to the doc.
+
 ## Protocol and media crates
 
 | Repository path | Package | Docs |
