@@ -1,6 +1,7 @@
 use std::{collections::VecDeque, sync::Arc, time::Duration};
 
 use anyhow::Context;
+use futures_util::FutureExt;
 use moqt::{
     TrackName, TrackNamespace,
     client::{
@@ -84,10 +85,19 @@ impl TrackFollower {
         self.namespace.join("/")
     }
 
-    /// The next object. It never ends by itself.
+    /// The next object. It never ends by itself: once the session is over, it
+    /// stays pending.
     pub async fn next(&mut self) -> ReceivedObject {
         loop {
             if self.subscription.is_none() {
+                // A session that is over takes no SUBSCRIBE. `unconstrained`:
+                // an exhausted task budget would report it as open.
+                if tokio::task::unconstrained(self.client.closed())
+                    .now_or_never()
+                    .is_some()
+                {
+                    std::future::pending::<()>().await;
+                }
                 match self.subscribe().await {
                     Ok(subscription) => self.subscription = Some(subscription),
                     Err(error) => {
@@ -269,7 +279,8 @@ impl EventTimelineFollower {
     }
 
     /// The next record. An object that is not a JSON array is logged and
-    /// skipped. It never ends by itself.
+    /// skipped. It never ends by itself: once the session is over, it stays
+    /// pending.
     pub async fn next(&mut self) -> Value {
         loop {
             if let Some(record) = self.records.pop_front() {
@@ -311,7 +322,7 @@ mod tests {
     use super::*;
     use crate::{
         parse_namespace_path,
-        test_support::{FakePublisher, TEST_TIMEOUT, connect},
+        test_support::{FakePublisher, TEST_TIMEOUT, capture_logs, connect},
     };
 
     const NAMESPACE: &str = "anon/remote";
@@ -486,6 +497,30 @@ mod tests {
         })
         .await
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn follow_stays_pending_without_subscribing_once_the_session_is_over() {
+        // Arrange
+        let (logs, _guard) = capture_logs(tracing::Level::INFO);
+        let publisher = FakePublisher::spawn("following-session-over");
+        let session = client_session(&publisher).await;
+        write_track(&publisher, "status", 0, b"old", GroupBoundary::Next).await;
+        let mut followed =
+            TrackFollower::new(session.clone(), namespace(), "status", follow_start());
+        next_written(&publisher, &mut followed, b"new").await;
+        session.close().await;
+        tokio::time::pause();
+
+        // Act / Assert: long enough for many attempts, and dropped and resumed
+        // as a `select!` loop would
+        for _ in 0..3 {
+            let next = tokio::time::timeout(RESUBSCRIBE_DELAY * 10, followed.next()).await;
+            assert!(next.is_err(), "{next:?}");
+        }
+        let logs = logs.text();
+        assert!(logs.contains("track ended"), "{logs}");
+        assert!(!logs.contains("SUBSCRIBE failed"), "{logs}");
     }
 
     #[tokio::test]

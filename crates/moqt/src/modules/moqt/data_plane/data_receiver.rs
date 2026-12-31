@@ -51,7 +51,7 @@ impl DataReceiver {
     }
 
     /// Waits for the next subgroup stream or datagram; `None` once the
-    /// subscription has ended. Fails when a draft-14 track mixes the two
+    /// subscription or the session has ended. Fails when a draft-14 track mixes the two
     /// (§2.5) or a datagram conflicts with an earlier copy of its object. A
     /// subgroup stream's objects are checked as they are read from it.
     pub async fn next(&mut self) -> Result<Option<TrackData>, MalformedTrackError> {
@@ -84,12 +84,12 @@ impl DataReceiver {
 mod tests {
     use crate::object::StreamPriority;
     use crate::{
-        Version,
+        TerminationErrorCode, Version,
         modules::moqt::data_plane::object::subgroup::SubgroupId,
         modules::test_support::{
-            PublishedTrack, data_receiver, datagram_object, next_datagram, next_subgroup,
+            DRAFTS, PublishedTrack, data_receiver, datagram_object, next_datagram, next_subgroup,
             object_with_extensions, open_raw_subgroup, published_track, published_track_over,
-            within,
+            receive_disconnected, within,
         },
         object::{
             DataReceiver, ForwardingPreference, MalformedTrackError, ObjectStatus,
@@ -206,6 +206,34 @@ mod tests {
 
         // Assert
         assert_eq!(received, expected);
+    }
+
+    #[tokio::test]
+    async fn objects_queued_before_the_session_ends_are_read_first() {
+        for version in DRAFTS {
+            // Arrange
+            let track = published_track_over("data-receiver-queued-at-end", version).await;
+            let mut receiver = data_receiver(&track.server, &track.accepted).await;
+            send_datagram(&track, 0).await;
+            within(async {
+                while receiver.receiver.queued() == 0 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await;
+            track
+                .client
+                .close_with_error(TerminationErrorCode::NoError, "");
+            receive_disconnected(&track.server).await.unwrap();
+
+            // Act
+            let queued = next_group(&mut receiver).await;
+            let after = within(receiver.next()).await;
+
+            // Assert
+            assert_eq!(queued, (true, 0), "{version:?}");
+            assert!(after.unwrap().is_none(), "{version:?}");
+        }
     }
 
     #[tokio::test]

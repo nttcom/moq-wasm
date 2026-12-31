@@ -17,6 +17,7 @@ anyhow = "1.0.102"
 auth-token = { path = "../../crates/auth-token", default-features = false, features = ["moqt"] }
 broadcast = { path = "../../crates/broadcast" }
 bytes = "1.11.1"
+futures-util = "0.3.32"
 telemetry-report = { path = "../../crates/telemetry-report" }
 mediapack = { path = "../../crates/mediapack", features = ["moqt"] }
 moqt = { path = "../../crates/moqt" }

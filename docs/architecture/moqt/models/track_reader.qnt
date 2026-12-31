@@ -5,6 +5,7 @@
 //   ("live"); its `wait` arm fetching the current group
 //   (`Subscriber::fetch_relative_joining`, `send_fetched_group`; "fetch") and
 //   then forwarding the events it held ("drain"); the task returned ("done").
+//   The end of the inner reader while waiting drains without a FETCH.
 // - `held`: the task's `held`; while draining, the ones not forwarded yet.
 // - `output`: what `TrackReader::next_event` returns.
 // - `live(e)` / `finish(e)`: the `select!` takes `e`, or the end or
@@ -115,15 +116,17 @@ module track_reader {
 
   action replay = all {
     phase == "drain",
-    phase' = if (held.length() == 0) "live" else phase,
+    phase' = if (held.length() != 0) phase else if (terminal == eof) "done" else "live",
     output' = if (held.length() == 0) output else output.append(held.head()),
     held' = if (held.length() == 0) held else held.tail(),
     fetched' = fetched, timers' = timers, unchangedLive, terminal' = terminal,
   }
 
+  // An end while waiting forwards the held events without a FETCH.
   action finish(e: int): bool = all {
     phase == "wait" or phase == "live",
-    phase' = "done", terminal' = e,
+    phase' = if (e == eof and phase == "wait") "drain" else "done",
+    terminal' = e,
     output' = if (e == malformed) output.append(e) else output,
     held' = held, fetched' = fetched, timers' = timers, unchangedLive,
   }
@@ -166,18 +169,21 @@ module track_reader {
 
   val prefix = bypass.concat(fetched)
   val suffix = if (terminal == malformed) direct.append(malformed) else direct
+  val endedWaiting = terminal == eof and timers == 0 and direct.length() == 0
+  val replays = timers == 1 or endedWaiting
   val safety = and {
     timers <= 1,
-    (phase == "done") == (terminal != 0),
+    phase != "done" or terminal != 0,
+    terminal == 0 or phase == "done" or (endedWaiting and phase == "drain"),
     (phase == "wait") == (undecided and terminal == 0),
     timers == 1 or fetched.length() == 0,
     if (phase == "fetch" or phase == "drain")
       and {
-        timers == 1, direct.length() == 0,
+        replays, direct.length() == 0,
         output.concat(held) == prefix.concat(before),
         phase != "fetch" or output == prefix,
       }
-    else if (timers == 1)
+    else if (replays)
       output == prefix.concat(before).concat(suffix) and held.length() == 0
     else
       output == bypass.concat(suffix) and held == before,
@@ -203,7 +209,8 @@ module track_reader {
     .then(live(fresh)).expect(safety and output == [fresh])
 
   run earlyEofTest = init.then(live(old)).then(finish(eof))
-    .expect(safety and output == [])
+    .then(replay).then(replay)
+    .expect(safety and output == [old] and phase == "done")
 
   run earlyErrorTest = init.then(live(oldEnd)).then(finish(malformed))
     .expect(safety and output == [malformed])

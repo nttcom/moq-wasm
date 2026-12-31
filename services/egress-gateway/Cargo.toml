@@ -7,6 +7,7 @@ edition = "2024"
 anyhow = { workspace = true }
 broadcast = { path = "../../crates/broadcast" }
 clap = { workspace = true, features = ["derive", "env"] }
+futures-util = { workspace = true }
 mediapack = { path = "../../crates/mediapack", features = ["moqt"] }
 moqt = { path = "../../crates/moqt" }
 tokio = { workspace = true, features = ["full"] }

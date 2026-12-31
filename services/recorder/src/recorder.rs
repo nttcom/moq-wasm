@@ -100,10 +100,12 @@ pub(crate) async fn record_broadcast(
 ) -> Result<()> {
     let mut catalog = catalog.reader()?;
     let selection = tokio::select! {
-        selection = next_selection(&mut catalog, namespace, options) => selection?,
+        biased;
         _ = stop_requested(&mut stop) => return Ok(()),
+        selection = next_selection(&mut catalog, namespace, options) => selection?,
     };
     let Some(selection) = selection else {
+        relay::fail_if_session_lost(session)?;
         tracing::info!(recording_content = ?options.content, "catalog ended before it listed a track to record");
         return Ok(());
     };
@@ -309,10 +311,6 @@ async fn record_live(
                 tracing::info!("stopping");
                 return Ok(());
             }
-            close = session.closed() => {
-                tracing::warn!(error = %close, "session closed");
-                return Ok(());
-            }
             payload = next_catalog_payload(&mut tracks.catalog), if catalog_open => match payload {
                 Ok(Some(payload)) => match read_catalog(&payload) {
                     Ok(catalog) => follow_catalog(session, namespace, &catalog, tracks, options, recording).await?,
@@ -352,7 +350,8 @@ async fn record_live(
         }
     }
     tracing::info!("catalog and media tracks ended");
-    Ok(())
+    // They end by themselves once the session is lost.
+    relay::fail_if_session_lost(session)
 }
 
 async fn follow_catalog(
@@ -627,6 +626,156 @@ mod tests {
         assert_eq!(audio_samples(&demux(&file)).len(), 2);
         connection.close().await;
         tokio::fs::remove_dir_all(dir).await.unwrap();
+    }
+
+    /// Loses the session of a running recording of audio, after asking it to
+    /// stop with `stop_first`, and returns its result, the files it reported,
+    /// and the audio samples in its file.
+    async fn lose_the_session_of_a_recording(stop_first: bool) -> (Result<()>, usize, usize) {
+        let dir = crate::test_support::scratch_dir();
+        let path = dir.join("out.mp4");
+        let namespace = "anon/test";
+        let publisher = FakePublisher::spawn();
+        let participant = AudioParticipant::publish(&publisher, namespace).await;
+        let connection = crate::relay::RelayConnection::connect(&publisher.url, false, None)
+            .await
+            .unwrap();
+        let feed = CatalogFeed::subscribe(&connection.session, namespace, CurrentGroup::Optional)
+            .await
+            .unwrap();
+        let options = camera_options();
+        let (stop_sender, stop) = watch::channel(false);
+        let mut files = Vec::new();
+        let result = {
+            let recording = record_broadcast(
+                &connection.session,
+                namespace,
+                path.clone(),
+                &options,
+                &feed,
+                stop,
+                &mut files,
+            );
+            tokio::pin!(recording);
+            let publish = async {
+                participant.write_audio(0..2).await;
+                // The first group reaches the file once the second one arrived.
+                while tokio::fs::metadata(&path)
+                    .await
+                    .map_or(0, |file| file.len())
+                    == 0
+                {
+                    tokio::task::yield_now().await;
+                }
+            };
+            tokio::select! {
+                result = &mut recording => panic!("the recording ended: {result:?}"),
+                () = publish => {}
+            }
+            if stop_first {
+                stop_sender.send(true).unwrap();
+            }
+            connection
+                .session
+                .close_with_error(moqt::TerminationErrorCode::InternalError, "relay lost");
+            tokio::time::timeout(Duration::from_secs(5), recording)
+                .await
+                .expect("the recording did not end")
+        };
+        let samples = audio_samples(&demux(&tokio::fs::read(&path).await.unwrap())).len();
+        tokio::fs::remove_dir_all(dir).await.unwrap();
+        (result, files.len(), samples)
+    }
+
+    #[tokio::test]
+    async fn a_session_lost_while_recording_fails_the_recording_after_its_file_is_closed() {
+        // Act
+        let (result, files, samples) = lose_the_session_of_a_recording(false).await;
+
+        // Assert
+        let error = format!("{:#}", result.unwrap_err());
+        assert!(error.starts_with("relay session closed"), "{error}");
+        assert_eq!(files, 1);
+        assert!(samples > 0);
+    }
+
+    #[tokio::test]
+    async fn a_recording_asked_to_stop_is_finished_even_if_its_session_is_lost() {
+        // Act
+        let (result, files, _) = lose_the_session_of_a_recording(true).await;
+
+        // Assert
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(files, 1);
+    }
+
+    /// Loses the session of a recording whose publisher has no catalog yet,
+    /// after asking it to stop with `stop_first`.
+    async fn lose_the_session_before_a_track_is_listed(stop_first: bool) -> Result<()> {
+        let dir = crate::test_support::scratch_dir();
+        let namespace = "anon/test";
+        let publisher = FakePublisher::spawn();
+        publisher
+            .origin
+            .ensure_track(
+                &broadcast::parse_namespace_path(namespace),
+                &moqt::TrackName::from(msf::CATALOG_TRACK_NAME),
+                0,
+                moqt::publish::Retention::NewestOnly,
+            )
+            .await
+            .unwrap();
+        let connection = crate::relay::RelayConnection::connect(&publisher.url, false, None)
+            .await
+            .unwrap();
+        let feed = CatalogFeed::subscribe(&connection.session, namespace, CurrentGroup::Optional)
+            .await
+            .unwrap();
+        let options = camera_options();
+        let (stop_sender, stop) = watch::channel(false);
+        let mut files = Vec::new();
+        if stop_first {
+            stop_sender.send(true).unwrap();
+        }
+        connection
+            .session
+            .close_with_error(moqt::TerminationErrorCode::InternalError, "relay lost");
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            record_broadcast(
+                &connection.session,
+                namespace,
+                dir.join("out.mp4"),
+                &options,
+                &feed,
+                stop,
+                &mut files,
+            ),
+        )
+        .await
+        .expect("the recording did not end");
+
+        tokio::fs::remove_dir_all(dir).await.unwrap();
+        result
+    }
+
+    #[tokio::test]
+    async fn a_session_lost_before_a_track_is_listed_fails_the_recording() {
+        // Act
+        let result = lose_the_session_before_a_track_is_listed(false).await;
+
+        // Assert
+        let error = format!("{:#}", result.unwrap_err());
+        assert!(error.starts_with("relay session closed"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_recording_asked_to_stop_before_a_track_is_listed_ignores_the_lost_session() {
+        // Act
+        let result = lose_the_session_before_a_track_is_listed(true).await;
+
+        // Assert
+        assert!(result.is_ok(), "{result:?}");
     }
 
     #[tokio::test]

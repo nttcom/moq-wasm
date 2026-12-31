@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use broadcast::parse_namespace_path;
+use futures_util::FutureExt;
 use moqt::{
     CertificateVerification, ClientConfig, Endpoint, NATIVE, RefreshToken, Session, Subscription,
     TokenKeeper, TrackName, TrackReader,
@@ -16,6 +17,16 @@ use crate::token_renewal::TokenRenewal;
 pub(crate) struct ServiceToken {
     pub(crate) token: Option<String>,
     pub(crate) renewal: Option<TokenRenewal>,
+}
+
+/// Fails once the session is lost. For work that ended normally: a lost session
+/// ends its tracks too, and their end may be read before `closed` is.
+/// Unconstrained, so that a spent task budget cannot make `closed` look pending.
+pub(crate) fn fail_if_session_lost(session: &Session) -> Result<()> {
+    if let Some(close) = tokio::task::unconstrained(session.closed()).now_or_never() {
+        anyhow::bail!("relay session closed: {close}");
+    }
+    Ok(())
 }
 
 pub(crate) struct RelayConnection {

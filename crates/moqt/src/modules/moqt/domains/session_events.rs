@@ -125,7 +125,7 @@ impl SubscriptionEnds {
         }
     }
 
-    fn end_session(&self) {
+    pub(crate) fn end_session(&self) {
         let mut ends = self.lock();
         ends.session_ended = true;
         ends.open.clear();

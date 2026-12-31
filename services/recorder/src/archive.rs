@@ -19,6 +19,7 @@ use crate::{
     file_writer::suffixed_path,
     recorder::{BroadcastOptions, Content, choice},
     recording_clock::RecordingClock,
+    relay::fail_if_session_lost,
 };
 
 fn part_path(path: &Path, index: usize) -> PathBuf {
@@ -92,7 +93,6 @@ async fn record_part(
     loop {
         tokio::select! {
             _ = &mut stop => break,
-            close = source.session.closed() => anyhow::bail!("relay session closed: {close}"),
             item = catalog.next(), if catalog_open => match item? {
                 Some(event) => {
                     let document = match catalog_document(&event) {
@@ -178,6 +178,7 @@ async fn record_part(
             },
         }
         if !catalog_open && video.is_none() && audio.is_none() && event_timelines.is_empty() {
+            fail_if_session_lost(source.session)?;
             break;
         }
     }
@@ -282,10 +283,12 @@ pub(crate) async fn record_event_track(
     loop {
         tokio::select! {
             _ = &mut stop => break,
-            close = session.closed() => anyhow::bail!("relay session closed: {close}"),
             event = track.next() => match event? {
                 Some(event) => archive.write_event(name, event_timeline_on_clock(Some(clock), event)).await?,
-                None => break,
+                None => {
+                    fail_if_session_lost(session)?;
+                    break;
+                }
             }
         }
     }
@@ -538,12 +541,16 @@ mod tests {
         assert!(malformed.is_err());
     }
 
-    #[tokio::test]
-    async fn a_refused_catalog_fails_a_running_archive_after_it_is_finished() {
-        // Arrange
-        let dir = scratch_dir();
-        let path = dir.join("archive.jsonl");
-        let namespace = "anon/test";
+    /// A participant publishing audio, and a recorder's connection to it with
+    /// the catalog subscribed.
+    async fn audio_room(
+        namespace: &str,
+    ) -> (
+        FakePublisher,
+        AudioParticipant,
+        crate::relay::RelayConnection,
+        CatalogFeed,
+    ) {
         let publisher = FakePublisher::spawn();
         let participant = AudioParticipant::publish(&publisher, namespace).await;
         let connection = crate::relay::RelayConnection::connect(&publisher.url, false, None)
@@ -552,6 +559,137 @@ mod tests {
         let feed = CatalogFeed::subscribe(&connection.session, namespace, CurrentGroup::Required)
             .await
             .unwrap();
+        (publisher, participant, connection, feed)
+    }
+
+    /// Waits until the file at `path` contains `text` `count` times.
+    async fn written(path: &std::path::Path, text: &str, count: usize) {
+        while tokio::fs::read_to_string(path)
+            .await
+            .map_or(0, |archive| archive.matches(text).count())
+            < count
+        {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn an_archive_whose_tracks_end_with_the_session_reports_the_lost_session() {
+        // Arrange
+        let dir = scratch_dir();
+        let path = dir.join("archive.jsonl");
+        let namespace = "anon/test";
+        let (_publisher, participant, connection, feed) = audio_room(namespace).await;
+        let source = ArchiveSource {
+            session: &connection.session,
+            namespace,
+            catalog: &feed,
+        };
+        let options = camera_options();
+        let mut keys = Vec::new();
+        let recording = record_broadcast(
+            &source,
+            Some(path.clone()),
+            &options,
+            None,
+            None,
+            std::future::pending(),
+            &mut keys,
+        );
+        tokio::pin!(recording);
+        let publish = async {
+            participant.write_audio(0..2).await;
+            written(&path, r#""track":"audio""#, 2).await;
+        };
+        tokio::select! {
+            result = &mut recording => panic!("the recording ended: {result:?}"),
+            () = publish => {}
+        }
+
+        // Act
+        connection
+            .session
+            .close_with_error(moqt::TerminationErrorCode::NoError, "");
+        let result = tokio::time::timeout(Duration::from_secs(5), recording)
+            .await
+            .expect("the recording did not end");
+
+        // Assert
+        let error = format!("{:#}", result.unwrap_err());
+        assert!(error.starts_with("relay session closed"), "{error}");
+        tokio::fs::remove_dir_all(dir).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_event_track_that_ends_with_the_session_reports_the_lost_session() {
+        // Arrange
+        let dir = scratch_dir();
+        let path = dir.join("transcript.jsonl");
+        let publisher = FakePublisher::spawn();
+        let namespace = "anon/room/bots/transcriber";
+        publisher
+            .origin
+            .ensure_track(
+                &parse_namespace_path(namespace),
+                &TrackName::from("transcript"),
+                0,
+                Retention::NewestOnly,
+            )
+            .await
+            .unwrap();
+        publisher
+            .origin
+            .write(
+                &parse_namespace_path(namespace),
+                &TrackName::from("transcript"),
+                OutgoingObject::plain(GroupBoundary::Next, Bytes::from_static(b"first")),
+            )
+            .await
+            .unwrap();
+        let connection = crate::relay::RelayConnection::connect(&publisher.url, false, None)
+            .await
+            .unwrap();
+        let chunks = ChunkWriter::new(
+            Arc::new(object_store::memory::InMemory::new()),
+            object_store::path::Path::from("transcript"),
+            namespace.to_string(),
+        );
+        let recording = record_event_track(
+            &connection.session,
+            namespace,
+            "transcript",
+            Some(path.clone()),
+            chunks,
+            RecordingClock::started_at(0),
+            std::future::pending(),
+        );
+        tokio::pin!(recording);
+        tokio::select! {
+            result = &mut recording => panic!("the recording ended: {result:?}"),
+            () = written(&path, "Zmlyc3Q=", 1) => {}
+        }
+
+        // Act
+        connection
+            .session
+            .close_with_error(moqt::TerminationErrorCode::NoError, "");
+        let result = tokio::time::timeout(Duration::from_secs(5), recording)
+            .await
+            .expect("the recording did not end");
+
+        // Assert
+        let error = format!("{:#}", result.unwrap_err());
+        assert!(error.starts_with("relay session closed"), "{error}");
+        tokio::fs::remove_dir_all(dir).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_refused_catalog_fails_a_running_archive_after_it_is_finished() {
+        // Arrange
+        let dir = scratch_dir();
+        let path = dir.join("archive.jsonl");
+        let namespace = "anon/test";
+        let (_publisher, participant, connection, feed) = audio_room(namespace).await;
         let source = ArchiveSource {
             session: &connection.session,
             namespace,
@@ -563,13 +701,7 @@ mod tests {
         let mut keys = Vec::new();
         let publish = async {
             participant.write_audio(0..2).await;
-            while tokio::fs::read_to_string(&path)
-                .await
-                .map_or(0, |archive| archive.matches(r#""track":"audio""#).count())
-                < 2
-            {
-                tokio::task::yield_now().await;
-            }
+            written(&path, r#""track":"audio""#, 2).await;
             participant.refuse_catalog().await;
         };
 

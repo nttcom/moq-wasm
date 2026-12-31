@@ -3,6 +3,7 @@ use std::{
     time::Duration,
 };
 
+use futures_util::FutureExt;
 use moqt::{
     AuthorizationTokenSource, CertificateVerification, ClientConfig, Endpoint, NATIVE, TrackName,
     TrackNamespace, Version,
@@ -390,6 +391,13 @@ impl Session {
         let closed = self.session.closed();
         self.scope
             .future_into_py(py, async move { Ok(CloseInfo::from(closed.await)) })
+    }
+
+    /// Whether `closed` has something to resolve with already.
+    fn is_closed(&self) -> bool {
+        tokio::task::unconstrained(self.session.closed())
+            .now_or_never()
+            .is_some()
     }
 
     fn transport_stats(&self) -> TransportStats {

@@ -200,7 +200,23 @@ impl TrackReader {
                             Ok(event)
                         }
                         Ok(Some(event)) => Ok(event),
-                        Ok(None) => return,
+                        Ok(None) => {
+                            // What was held is all that is left of the track.
+                            // No FETCH: nothing bounds one of an ended track
+                            // whose stream never arrives.
+                            if waiting {
+                                for object in held {
+                                    #[cfg(test)]
+                                    subscriber.session.track_reader_steps.before_replay().await;
+                                    if object_sender.send(Ok(object)).await.is_err() {
+                                        return;
+                                    }
+                                }
+                                #[cfg(test)]
+                                subscriber.session.track_reader_steps.before_replay().await;
+                            }
+                            return;
+                        }
                         Err(error) => Err(error),
                     },
                     () = &mut wait, if waiting => {
@@ -245,7 +261,9 @@ impl TrackReader {
     /// Returns `Ok(None)` once the track has no more data. A failed subgroup
     /// stream only ends that stream. The only `Err` is a
     /// `MalformedTrackError`, which ends the track after the streams already
-    /// accepted are drained.
+    /// accepted are drained. The end of the session ends the track too, but
+    /// dropping `moqt::Session` while a handle of it is held does not end a
+    /// subgroup stream still open, which this waits for.
     pub async fn next_object(&mut self) -> anyhow::Result<Option<TrackObject>> {
         loop {
             match self.next_event().await? {
@@ -388,15 +406,18 @@ mod model_based_tests;
 mod tests {
     use std::{collections::BTreeSet, time::Duration};
 
-    use bytes::Bytes;
+    use bytes::{Bytes, BytesMut};
+    use futures::FutureExt;
 
     use crate::{
-        TrackEvent, TrackObject, TrackReader,
+        CertificateVerification, ClientConfig, TerminationErrorCode, TrackEvent, TrackNamespace,
+        TrackObject, TrackReader,
         modules::moqt::data_plane::object::subgroup::{SubgroupId, SubgroupObject},
         modules::test_support::{
-            DRAFTS, datagram_object, open_raw_subgroup, open_subgroup, published_track,
+            DRAFTS, accept_namespace, client_with_config, connect_sessions_from, datagram_object,
+            open_raw_subgroup, open_subgroup, published_track, published_track_between,
             published_track_over, send_payload, send_raw_payload, send_subgroup_object,
-            subscribed_track_reader, within,
+            spawn_server, subscribed_track_reader, within,
         },
         object::{
             DataStreamResetCode, ExtensionHeaders, ForwardingPreference, Location,
@@ -533,6 +554,189 @@ mod tests {
                 (2, Some(7), 8, Bytes::from_static(b"o8")),
             ])
         );
+    }
+
+    #[tokio::test]
+    async fn a_reader_ends_once_either_side_closes_the_session() {
+        for version in DRAFTS {
+            for local in [false, true] {
+                // Arrange
+                let track =
+                    published_track_over(&format!("reader-session-end-{local}"), version).await;
+                let factory = track.client.publisher().create_stream(&track.published);
+                let mut group_0 = open_subgroup(&factory, 0).await;
+                send_payload(&mut group_0, b"g0-o0").await;
+                let mut reader = subscribed_track_reader(&track.server, &track.accepted).await;
+                collect_objects(&mut reader, 1).await;
+                let done = track.accepted.done();
+                let closing = if local { &track.server } else { &track.client };
+
+                // Act: both sessions stay held
+                closing.close_with_error(TerminationErrorCode::NoError, "");
+                let next = within(reader.next_object()).await;
+                let done = done.now_or_never();
+
+                // Assert
+                assert!(next.unwrap().is_none(), "{version:?} local={local}");
+                assert!(matches!(done, Some(None)), "{version:?} local={local}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_reader_ends_once_its_session_is_dropped_while_a_handle_outlives_it() {
+        for version in DRAFTS {
+            // Arrange
+            let track = published_track_over("reader-session-dropped", version).await;
+            let mut reader = subscribed_track_reader(&track.server, &track.accepted).await;
+            let _subscriber = track.server.subscriber();
+            let done = track.accepted.done();
+
+            // Act: the dropped session no longer reads its connection
+            drop(track.server);
+            let next = within(reader.next_object()).await;
+            let done = done.now_or_never();
+
+            // Assert
+            assert!(next.unwrap().is_none(), "{version:?}");
+            assert!(matches!(done, Some(None)), "{version:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn done_has_resolved_when_ending_the_sinks_ends_a_reader() {
+        for version in DRAFTS {
+            // Arrange
+            let track = published_track_over("reader-done-before-end", version).await;
+            let mut reader = subscribed_track_reader(&track.server, &track.accepted).await;
+            let done = track.accepted.done();
+
+            // Act: before anything else learned that the session is over
+            track.server.context().connection().end_object_sinks().await;
+            let next = within(reader.next_object()).await;
+            let done = done.now_or_never();
+
+            // Assert
+            assert!(next.unwrap().is_none(), "{version:?}");
+            assert!(matches!(done, Some(None)), "{version:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn what_arrived_with_the_close_is_read_before_the_reader_ends() {
+        for version in DRAFTS {
+            for (scheme, datagrams) in [
+                ("moqt", true),
+                ("moqt", false),
+                ("wss", true),
+                ("wss", false),
+            ] {
+                // A session that follows GOAWAY, which the application may
+                // also drop as soon as it has closed
+                for (follows_go_away, dropped) in [(false, false), (true, false), (true, true)] {
+                    // Arrange: the receive tasks wait for the sinks, so that
+                    // what arrives is still undelivered when the connection has
+                    // closed
+                    let (port, accept) = spawn_server("reader-arrived-with-close", version);
+                    let endpoint = client_with_config(
+                        ClientConfig {
+                            certificate_verification: CertificateVerification::Disabled,
+                            follow_go_away: follows_go_away,
+                            ..ClientConfig::default()
+                        },
+                        version,
+                    );
+                    let url = format!("{scheme}://127.0.0.1:{port}");
+                    let (receiving, sending) = connect_sessions_from(&endpoint, &url, accept)
+                        .await
+                        .unwrap();
+                    let track = published_track_between(sending, receiving).await;
+                    let mut reader = subscribed_track_reader(&track.server, &track.accepted).await;
+                    let connection = track.server.context().connection();
+                    let sinks = connection.object_sinks.lock().await;
+                    let publisher = track.client.publisher();
+                    if datagrams {
+                        let mut sender = publisher.create_datagram(&track.published);
+                        for group_id in 0..3 {
+                            let mut datagram = datagram_object();
+                            datagram.location.group_id = group_id;
+                            sender.send_object(&datagram).await.unwrap();
+                        }
+                    } else {
+                        let factory = publisher.create_stream(&track.published);
+                        let mut group = open_subgroup(&factory, 0).await;
+                        for _ in 0..3 {
+                            send_payload(&mut group, b"object").await;
+                        }
+                        group.sender.close().await.unwrap();
+                    }
+
+                    // A stream that stops inside its header, so that nothing but
+                    // the close ends its read
+                    let mut headerless = track
+                        .client
+                        .publisher()
+                        .session
+                        .connection()
+                        .transport
+                        .open_uni()
+                        .await
+                        .unwrap();
+                    headerless.send(&BytesMut::from(&[0x10][..])).await.unwrap();
+
+                    // A round trip after them, so that they are at the receiver
+                    let asked = tokio::spawn(async move {
+                        let publisher = publisher;
+                        publisher
+                            .publish_namespace(TrackNamespace::from(["sent"]))
+                            .await
+                    });
+                    accept_namespace(&track.server).await;
+                    within(asked).await.unwrap().unwrap();
+
+                    // Act
+                    track.client.close().await;
+                    within(track.server.closed()).await;
+                    // Whatever else reacts to the close queues for the sinks first
+                    for _ in 0..10 {
+                        tokio::task::yield_now().await;
+                    }
+                    let server = (!dropped).then_some(track.server);
+                    drop(sinks);
+                    let mut objects = 0;
+                    while within(reader.next_object()).await.unwrap().is_some() {
+                        objects += 1;
+                    }
+
+                    // Assert
+                    assert_eq!(
+                        objects, 3,
+                        "{version:?} {scheme} datagrams={datagrams} \
+                     follows_go_away={follows_go_away} dropped={dropped}"
+                    );
+                    drop(server);
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_reader_ends_once_its_session_is_dropped_off_the_runtime() {
+        for version in DRAFTS {
+            // Arrange
+            let track = published_track_over("reader-session-dropped-thread", version).await;
+            let mut reader = subscribed_track_reader(&track.server, &track.accepted).await;
+            let _subscriber = track.server.subscriber();
+
+            // Act
+            std::thread::spawn(move || drop(track.server))
+                .join()
+                .unwrap();
+            let next = within(reader.next_object()).await;
+
+            // Assert
+            assert!(next.unwrap().is_none(), "{version:?}");
+        }
     }
 
     #[tokio::test]

@@ -4,6 +4,7 @@ use std::{net::IpAddr, path::PathBuf};
 
 use anyhow::{Context, Result, bail};
 use clap::Parser;
+use futures_util::FutureExt;
 use mediapack::rtp::{
     Destination, MuxerOptions,
     muxer::{AUDIO_PAYLOAD_TYPE, VIDEO_PAYLOAD_TYPE},
@@ -142,9 +143,16 @@ fn normalize_namespace(text: &str) -> Result<String> {
 async fn run(session: &Session, namespace: &str, output: &RtpOutput) -> Result<()> {
     let mut reader = BroadcastReader::run(session, namespace, TrackChoice::default(), None).await?;
     tokio::select! {
-        result = rtp::run_rtp_output(&mut reader, output) => result,
         close = session.closed() => bail!("relay session ended: {close}"),
+        result = rtp::run_rtp_output(&mut reader, output) => result?,
     }
+    // A lost session ends the broadcast too, and its end may be read before
+    // `closed` is. Unconstrained, so that a spent task budget cannot make
+    // `closed` look pending.
+    if let Some(close) = tokio::task::unconstrained(session.closed()).now_or_never() {
+        bail!("relay session ended: {close}");
+    }
+    Ok(())
 }
 
 #[cfg(test)]

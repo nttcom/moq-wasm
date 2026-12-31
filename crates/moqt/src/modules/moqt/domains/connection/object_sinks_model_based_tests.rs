@@ -1,7 +1,7 @@
 use std::{collections::HashMap, time::Duration};
 
 use serde_json::Value;
-use tokio::sync::watch;
+use tokio::sync::{mpsc::error::TryRecvError, watch};
 
 use super::*;
 use crate::modules::{
@@ -40,6 +40,7 @@ struct ModelState {
     sinks: HashMap<u64, ModelSink>,
     now: u64,
     duplicate: bool,
+    ended: bool,
 }
 
 struct Driver {
@@ -65,6 +66,14 @@ impl Driver {
 
     fn step(&mut self, before: &ModelState, after: &ModelState) {
         let now = TIME_UNIT * u32::try_from(after.now).unwrap();
+        if after.action == "endSinks" {
+            self.sinks.end();
+            for reader in self.readers.values_mut() {
+                assert!(is_ended(reader), "a reader is left open after the end");
+            }
+            self.readers.clear();
+            return;
+        }
         let Some(alias) = after.alias else {
             return;
         };
@@ -99,6 +108,10 @@ impl Driver {
                 .sinks
                 .notify(WireTrackAlias::new(alias), datagram(), now);
             match after.sinks[&alias] {
+                _ if after.ended => assert!(
+                    matches!(notification, IncomingObjectNotification::Discarded),
+                    "an ended sink got {notification:?}"
+                ),
                 ModelSink::Receiver { reader_open: true } => assert!(
                     matches!(notification, IncomingObjectNotification::Notified),
                     "an open reader got {notification:?}"
@@ -144,6 +157,13 @@ impl Driver {
             _ => 0,
         };
         assert_eq!(delivered, expected, "objects handed to the new receiver");
+        if after.ended {
+            assert!(
+                is_ended(&mut reader),
+                "a receiver installed after the end stays open"
+            );
+            return;
+        }
         self.readers.insert(alias, reader);
     }
 
@@ -185,6 +205,11 @@ fn datagram() -> IncomingObject {
 
 fn drain(reader: &mut IncomingObjectReceiver) -> usize {
     std::iter::from_fn(|| reader.try_recv().ok()).count()
+}
+
+fn is_ended(reader: &mut IncomingObjectReceiver) -> bool {
+    drain(reader);
+    matches!(reader.try_recv(), Err(TryRecvError::Disconnected))
 }
 
 fn model_time(time: Duration) -> u64 {
@@ -239,6 +264,7 @@ fn model_state(state: &Value) -> ModelState {
             .collect(),
         now: uint(var(state, "now")),
         duplicate: boolean(var(state, "duplicate")),
+        ended: boolean(var(state, "ended")),
     }
 }
 

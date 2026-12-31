@@ -168,6 +168,29 @@ mod tests {
         assert_eq!(unacknowledged.streams.lock().unwrap().len(), 1);
     }
 
+    #[tokio::test]
+    async fn holding_a_stream_keeps_the_ones_not_acknowledged_yet() {
+        // Arrange
+        let (client, _server) =
+            connect_transports_for("unacknowledged-kept", "moqt", crate::Version::Draft18).await;
+        let unacknowledged = UnacknowledgedStreams::default();
+        let first = StreamSender::held_until_acknowledged(
+            client.open_uni().await.unwrap(),
+            &unacknowledged,
+        );
+        let second = StreamSender::held_until_acknowledged(
+            client.open_uni().await.unwrap(),
+            &unacknowledged,
+        );
+
+        // Act: neither close yields, so no acknowledgement is read in between
+        first.close().await.unwrap();
+        second.close().await.unwrap();
+
+        // Assert
+        assert_eq!(unacknowledged.streams.lock().unwrap().len(), 2);
+    }
+
     async fn stopped_wakes_after_the_next_close(scheme: &str) -> bool {
         // Arrange
         let (client, _server) = connect_transports_for(

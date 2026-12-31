@@ -273,7 +273,8 @@ impl Subscriber {
     /// ID is `new_group_after` or more, the Original Publisher is asked for
     /// a new group (§10.2.13) and the reader yields from that group on; when
     /// none arrives within `NEW_GROUP_WAIT`, the current group is fetched
-    /// after all. For any other track a Joining FETCH of the current group
+    /// after all, unless the track ended first: the reader then yields only
+    /// what had arrived. For any other track a Joining FETCH of the current group
     /// is sent, and the reader yields its objects before the live ones.
     /// `option`'s `filter_type`, `forward` and `new_group_request` are replaced
     /// by Largest Object, Forward 1 and none.

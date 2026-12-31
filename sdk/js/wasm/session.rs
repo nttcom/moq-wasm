@@ -632,9 +632,10 @@ impl Subscription {
         *self.decryption_outcome_listener.borrow_mut() = Some(listener);
     }
 
-    /// The next object; `undefined` once the track has no more streams.
-    /// Objects of one subgroup come in order; status objects are skipped.
-    /// Rejects once `nextGroup` read the subscription.
+    /// The next object; `undefined` once the track has no more streams or the
+    /// session ended (`done` tells the two apart). Objects of one subgroup
+    /// come in order; status objects are skipped. Rejects once `nextGroup` read
+    /// the subscription.
     pub async fn next(&self) -> Result<Option<MoqObject>, JsValue> {
         loop {
             let object = self.scope.run(self.subscription.next()).await?;
@@ -673,9 +674,9 @@ impl Subscription {
         }
     }
 
-    /// The next subgroup stream; `undefined` once the track has no more
-    /// streams. Rejects for a track delivered in datagrams, and once `next` read
-    /// the subscription.
+    /// The next subgroup stream; `undefined` once the track has no more streams
+    /// or the session ended, as for `next`. Rejects for a track delivered in
+    /// datagrams, and once `next` read the subscription.
     #[wasm_bindgen(js_name = nextGroup)]
     pub async fn next_group(&self) -> Result<Option<Group>, JsValue> {
         self.scope

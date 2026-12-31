@@ -184,6 +184,8 @@ class Session:
         """
     def closed(self) -> asyncio.Future[CloseInfo]:
         """Resolves with how the session's final connection closed."""
+    def is_closed(self) -> bool:
+        """Whether the session's final connection has closed."""
     def close(self) -> asyncio.Future[None]: ...
     def transport_stats(self) -> TransportStats:
         """Cumulative bytes carried across the session's connections (including reconnects)."""

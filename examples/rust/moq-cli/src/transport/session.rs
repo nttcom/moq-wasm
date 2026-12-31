@@ -1,6 +1,7 @@
 use std::{path::PathBuf, time::Duration};
 
 use anyhow::{Result, anyhow};
+use futures_util::FutureExt;
 use moq_wasm::{CertificateVerification, ConnectOptions, RefreshToken, Session};
 use tracing::{info, warn};
 
@@ -57,6 +58,20 @@ pub async fn run_until_closed(
             let result = tokio::select! {
                 result = work => result,
                 end = session.closed() => Err(anyhow!("the relay session ended: {end:?}")),
+            };
+            // A lost session ends the work's tracks too, and `session.closed`
+            // learns of it later than the client under it does.
+            let lost = result.is_ok()
+                && tokio::task::unconstrained((**session).closed())
+                    .now_or_never()
+                    .is_some();
+            let result = if lost {
+                Err(anyhow!(
+                    "the relay session ended: {:?}",
+                    session.closed().await
+                ))
+            } else {
+                result
             };
             session.close().await;
             result

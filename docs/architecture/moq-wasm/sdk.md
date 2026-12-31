@@ -94,7 +94,7 @@ tokio::select! {
 
 **Lifecycle & logging**
 - **Token refresh**: `moqt::client::Session::keep_token_fresh` with the caller's `RefreshToken` (`moqt::RefreshToken`, re-exported); the policy lives in `moqt::TokenKeeper` ([`moqt/architecture.md`](../moqt/architecture.md) "Token refresh"). The SDK session ends with `TokenExpired` once the keeper reports the token expired. New connections use the latest token.
-- **`closed()`**: Resolves once with `ConnectionLost(TransportClose)`, `TokenExpired`, or `Closed`. Callers race their work against `closed()` with `tokio::select!`.
+- **`closed()`**: Resolves once with `ConnectionLost(TransportClose)`, `TokenExpired`, or `Closed`. Callers race their work against `closed()` with `tokio::select!`. A read loop also ends with `None` on a lost session and may win that race, so work that ends with its track checks `Subscription::done()` (`None`: the publisher did not end it) before it returns `Ok`.
 - **Logs**: Emits `tracing` events using `AGENTS.md` fields without installing a subscriber (no `init`/`on_log`/`on_span`); `moq_wasm::telemetry` forwards them to client telemetry (below).
 
 ### Client Telemetry: `moq_wasm::telemetry`

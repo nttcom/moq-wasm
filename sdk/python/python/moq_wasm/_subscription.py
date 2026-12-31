@@ -35,7 +35,14 @@ class _Reads(Generic[T]):
             if self._session._done.done():
                 pending.cancel()
                 self._session._raise_if_ended()
-            return pending.result()
+            try:
+                return pending.result()
+            except StopAsyncIteration:
+                # A lost session ends its reads too, and one may end before `_done` is set.
+                if self._session._native.is_closed():
+                    await wait([self._session._done])
+                    self._session._raise_if_ended()
+                raise
         finally:
             self._reading = False
 
