@@ -47,6 +47,7 @@ pub struct Session {
     _driver: Driver,
     closed: Option<watch::Receiver<Option<TransportClose>>>,
     endpoint: Option<Arc<dyn ClientEndpoint>>,
+    peer_implementation: Option<String>,
 }
 
 enum Driver {
@@ -93,15 +94,29 @@ impl Session {
             _driver: driver,
             closed,
             endpoint,
+            peer_implementation: None,
         }
+    }
+
+    pub(crate) fn with_peer_implementation(mut self, peer_implementation: Option<String>) -> Self {
+        self.peer_implementation = peer_implementation;
+        self
     }
 
     pub(crate) fn context(&self) -> &Arc<SessionContext> {
         &self.inner
     }
 
-    pub(crate) fn version(&self) -> Version {
+    /// The draft negotiated on the current connection.
+    pub fn version(&self) -> Version {
         self.inner.connection().control.version()
+    }
+
+    /// The MOQT_IMPLEMENTATION of the client an accepted session serves;
+    /// `None` if it sent none, and on a client session. The client chooses
+    /// the string: bound and clean it before logging or storing it.
+    pub fn peer_implementation(&self) -> Option<&str> {
+        self.peer_implementation.as_deref()
     }
 
     pub fn publisher(&self) -> Publisher {

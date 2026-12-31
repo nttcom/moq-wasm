@@ -792,6 +792,14 @@ impl Session for MockUpstreamSession {
         moqt::server::TransportAddresses::default()
     }
 
+    fn version(&self) -> moqt::Version {
+        moqt::Version::Draft18
+    }
+
+    fn cleaned_peer_implementation(&self) -> Option<String> {
+        Some("mock-peer/1.0.0".to_string())
+    }
+
     fn url_scheme(&self) -> &'static str {
         "moqt"
     }

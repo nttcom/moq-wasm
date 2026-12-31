@@ -13,7 +13,7 @@ use crate::{
             session_id::{SessionId, generate_session_id},
             session_peer::SessionPeer,
         },
-        session::session_repository::{NewSession, PeerSetup, SessionRepository},
+        session::session_repository::{NewSession, SessionRepository},
     },
 };
 
@@ -39,14 +39,6 @@ impl SessionIntake {
                 return;
             }
         };
-        let peer_setup = PeerSetup::new(handshake.version(), handshake.peer_implementation());
-        session_span.record(
-            "selected_version",
-            tracing::field::display(peer_setup.version),
-        );
-        if let Some(implementation) = &peer_setup.implementation {
-            session_span.record("peer_implementation", implementation.as_str());
-        }
         let setup_span = session_setup_span(
             session_id,
             self.accepted_peer,
@@ -107,14 +99,13 @@ impl SessionIntake {
         );
         async {
             tracing::debug!("session accepted");
-            let new_session = NewSession {
+            self.repo.lock().await.add(NewSession {
                 session_id,
                 session: Box::new(session),
                 session_span: session_span.clone(),
                 peer: self.accepted_peer,
                 verified_token,
-            };
-            self.repo.lock().await.add_accepted(new_session, peer_setup);
+            });
         }
         .instrument(session_add_span)
         .await;
@@ -196,7 +187,7 @@ impl SessionHandler {
                     relay_hostname = %relay_hostname,
                     app_id = tracing::field::Empty,
                     peer_relay_id = tracing::field::Empty,
-                    selected_version = tracing::field::Empty,
+                    moqt_version = tracing::field::Empty,
                     peer_implementation = tracing::field::Empty,
                 );
                 let intake = intake.clone();
@@ -374,7 +365,7 @@ mod tests {
         assert_eq!(started.len(), drafts.len());
         for (version, event) in drafts.into_iter().zip(started) {
             for fields in [event.fields, event.root_span_fields] {
-                assert_eq!(fields["selected_version"], version.to_string());
+                assert_eq!(fields["moqt_version"], version.to_string());
                 assert_eq!(fields["peer_implementation"], expected);
             }
         }

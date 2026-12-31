@@ -17,7 +17,7 @@ use crate::{
             session_creator::close_setup,
             session_events,
         },
-        version::{CONTROL_MESSAGE_RESPONSE_TIMEOUT, ServerHandshake, Version},
+        version::{CONTROL_MESSAGE_RESPONSE_TIMEOUT, ServerHandshake},
     },
 };
 
@@ -38,17 +38,6 @@ impl Handshake {
         self.setup.trace_context()
     }
 
-    /// The draft negotiated with the client.
-    pub fn version(&self) -> Version {
-        self.setup.version()
-    }
-
-    /// The client's MOQT_IMPLEMENTATION, if it sent one. The client chooses
-    /// the string: bound and clean it before logging or storing it.
-    pub fn peer_implementation(&self) -> Option<&str> {
-        self.setup.peer_implementation()
-    }
-
     #[cfg(test)]
     pub(crate) fn client_setup(&self) -> &ClientSetup {
         let ServerHandshake::Draft14(handshake) = &self.setup else {
@@ -62,6 +51,7 @@ impl Handshake {
     /// is sent. Fails when the client does not let it be sent in time.
     pub async fn accept(self, session_span: &Span) -> anyhow::Result<Session> {
         let version = self.setup.version();
+        let peer_implementation = self.setup.peer_implementation().map(str::to_owned);
         let accepting = self.setup.accept(
             &self.transport_connection,
             u64::from(self.max_open_peer_requests),
@@ -94,14 +84,15 @@ impl Handshake {
         )
         .with_max_ledger_objects(max_ledger_objects(self.max_open_peer_requests));
         tracing::debug!("session established");
-        Ok(Session::new(
+        let session = Session::new(
             control_receiver,
             context,
             event_receiver,
             None,
             None,
             session_span.clone(),
-        ))
+        );
+        Ok(session.with_peer_implementation(peer_implementation))
     }
 
     pub async fn reject(self, code: TerminationErrorCode, reason: &str) {
@@ -203,7 +194,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_handshake_tells_the_client_s_implementation_and_draft() {
+    async fn an_accepted_session_tells_the_client_s_implementation_and_draft() {
         for version in DRAFTS {
             // Arrange
             let (port, accept) =
@@ -218,15 +209,17 @@ mod tests {
 
             // Act
             let handshake = within(accept).await.unwrap();
+            let server = handshake.accept(&tracing::Span::current()).await.unwrap();
+            let client = within(client).await.unwrap().unwrap();
 
-            // Assert
-            assert_eq!(handshake.version(), version);
+            // Assert: only the accepting side holds the peer's implementation
+            assert_eq!(server.version(), version);
             assert_eq!(
-                handshake.peer_implementation(),
+                server.peer_implementation(),
                 Some("my-app/1.2.0"),
                 "{version}"
             );
-            client.abort();
+            assert_eq!(client.peer_implementation(), None);
         }
     }
 

@@ -24,38 +24,10 @@ pub(crate) struct SessionAdded {
     pub(crate) mailbox_receiver: mpsc::UnboundedReceiver<SessionEvent>,
 }
 
-/// Longest MOQT_IMPLEMENTATION kept, in characters.
-const MAX_IMPLEMENTATION_CHARS: usize = 64;
-
-/// What an accepted session negotiated. A dialed session has none.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PeerSetup {
-    pub(crate) version: moqt::Version,
-    /// The peer chooses this string, so `new` bounds and cleans it.
-    pub(crate) implementation: Option<String>,
-}
-
-impl PeerSetup {
-    pub(crate) fn new(version: moqt::Version, implementation: Option<&str>) -> Self {
-        let implementation = implementation.map(|implementation| {
-            implementation
-                .chars()
-                .take(MAX_IMPLEMENTATION_CHARS)
-                .map(|c| if c.is_control() { '\u{FFFD}' } else { c })
-                .collect()
-        });
-        Self {
-            version,
-            implementation,
-        }
-    }
-}
-
 struct SessionEntry {
     session: Arc<dyn Session>,
     span: Span,
     peer: SessionPeer,
-    peer_setup: Option<PeerSetup>,
     verified_token: Arc<VerifiedToken>,
     expiry_task: Option<SessionExpiryTask>,
     _remote_address_watch_task: RemoteAddressWatchTask,
@@ -76,7 +48,8 @@ pub(crate) struct SessionState {
     pub(crate) session_id: SessionId,
     pub(crate) peer: SessionPeer,
     pub(crate) app_id: String,
-    pub(crate) peer_setup: Option<PeerSetup>,
+    pub(crate) moqt_version: moqt::Version,
+    pub(crate) peer_implementation: Option<String>,
     pub(crate) transport: moqt::TransportStats,
     pub(crate) addresses: moqt::server::TransportAddresses,
 }
@@ -119,17 +92,7 @@ impl SessionRepository {
         self.client_session_count.send_replace(count);
     }
 
-    /// Adds a session this relay dialed.
     pub(crate) fn add(&mut self, new_session: NewSession) {
-        self.insert(new_session, None);
-    }
-
-    /// Adds a session a peer opened, with what its setup said.
-    pub(crate) fn add_accepted(&mut self, new_session: NewSession, peer_setup: PeerSetup) {
-        self.insert(new_session, Some(peer_setup));
-    }
-
-    fn insert(&mut self, new_session: NewSession, peer_setup: Option<PeerSetup>) {
         let NewSession {
             session_id,
             session,
@@ -138,16 +101,16 @@ impl SessionRepository {
             verified_token,
         } = new_session;
         let session: Arc<dyn Session> = Arc::from(session);
+        let moqt_version = session.version();
+        let peer_implementation = session.cleaned_peer_implementation();
+        session_span.record("moqt_version", tracing::field::display(moqt_version));
+        session_span.record("peer_implementation", peer_implementation.as_deref());
         tracing::info!(
             session_id = %session_id,
             session_peer = peer.kind(),
             app_id = %verified_token.app_id,
-            selected_version = peer_setup
-                .as_ref()
-                .map(|setup| tracing::field::display(setup.version)),
-            peer_implementation = peer_setup
-                .as_ref()
-                .and_then(|setup| setup.implementation.as_deref()),
+            moqt_version = %moqt_version,
+            peer_implementation = peer_implementation.as_deref(),
             "session started"
         );
         let expiry_task = expiry_task(&session, &verified_token);
@@ -160,7 +123,6 @@ impl SessionRepository {
                 session,
                 span: session_span,
                 peer,
-                peer_setup,
                 verified_token: Arc::new(verified_token),
                 expiry_task,
                 _remote_address_watch_task: remote_address_watch_task,
@@ -297,7 +259,8 @@ impl SessionRepository {
                 session_id: *session_id,
                 peer: entry.peer,
                 app_id: entry.verified_token.app_id.clone(),
-                peer_setup: entry.peer_setup.clone(),
+                moqt_version: entry.session.version(),
+                peer_implementation: entry.session.cleaned_peer_implementation(),
                 transport: entry.session.transport_stats(),
                 addresses: entry.session.transport_addresses(),
             })

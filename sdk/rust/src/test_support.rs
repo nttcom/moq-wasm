@@ -30,7 +30,7 @@ pub(crate) struct TestRelay {
     url: String,
     session_receiver: Option<oneshot::Receiver<Arc<moqt::Session>>>,
     session: Option<Arc<moqt::Session>>,
-    implementation_receiver: Option<oneshot::Receiver<Option<String>>>,
+    implementation_receiver: oneshot::Receiver<Option<String>>,
     request_receiver: mpsc::UnboundedReceiver<String>,
     /// The PUBLISHes the relay accepted, in order.
     published_receiver: mpsc::UnboundedReceiver<moqt::Subscription>,
@@ -48,8 +48,8 @@ impl TestRelay {
         let serving = origin.clone();
         tokio::spawn(async move {
             let handshake = endpoint.accept().await.unwrap().await.unwrap();
-            let _ = implementation_sender.send(handshake.peer_implementation().map(str::to_owned));
             let session = Arc::new(handshake.accept(&tracing::Span::current()).await.unwrap());
+            let _ = implementation_sender.send(session.peer_implementation().map(str::to_owned));
             let _ = session_sender.send(session.clone());
             let (watching_sender, watching_receiver) = watch::channel(false);
             while let Ok(event) = session.receive_event().await {
@@ -137,7 +137,7 @@ impl TestRelay {
             url,
             session_receiver: Some(session_receiver),
             session: None,
-            implementation_receiver: Some(implementation_receiver),
+            implementation_receiver,
             request_receiver,
             published_receiver,
         }
@@ -155,10 +155,8 @@ impl TestRelay {
         connect(&self.url, options).await.unwrap()
     }
 
-    /// The first client's MOQT_IMPLEMENTATION.
     pub(crate) async fn client_implementation(&mut self) -> Option<String> {
-        let receiver = self.implementation_receiver.take().expect("read once");
-        tokio::time::timeout(TEST_TIMEOUT, receiver)
+        tokio::time::timeout(TEST_TIMEOUT, &mut self.implementation_receiver)
             .await
             .expect("no client connected")
             .expect("the relay stopped")

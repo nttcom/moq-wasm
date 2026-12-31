@@ -47,11 +47,11 @@ pub struct SessionStats {
     pub session_id: u64,
     pub peer: SessionPeer,
     pub app_id: String,
-    /// The negotiated draft, such as `draft-18`. `None` on a session the relay
-    /// dialed, and from an older relay.
+    /// The negotiated draft, such as `draft-18`. `None` from an older relay.
     #[serde(default)]
     pub moqt_version: Option<String>,
     /// The peer's MOQT_IMPLEMENTATION, cut to 64 characters by the relay.
+    /// `None` on a session the relay dialed, and from an older relay.
     #[serde(default)]
     pub implementation: Option<String>,
     pub remote_address: Option<String>,
