@@ -53,6 +53,7 @@ pub async fn connect(url: &str, options: ConnectOptions) -> anyhow::Result<Sessi
     let config = ClientConfig {
         certificate_verification: options.certificate_verification,
         authorization_token: current_token.clone().map(AuthorizationTokenSource::shared),
+        implementation: concat!("moq-wasm-rust/", env!("CARGO_PKG_VERSION")).to_string(),
         versions: if options.versions.is_empty() {
             DEFAULT_VERSIONS.to_vec()
         } else {
@@ -281,6 +282,21 @@ mod tests {
 
         // Assert
         assert_eq!(ended, SessionEnd::TokenExpired);
+    }
+
+    #[tokio::test]
+    async fn the_relay_is_told_the_sdk_and_its_released_version() {
+        // Arrange
+        let mut relay = TestRelay::spawn("implementation");
+
+        // Act
+        let _session = relay.connect().await;
+
+        // Assert
+        assert_eq!(
+            relay.client_implementation().await.as_deref(),
+            Some(concat!("moq-wasm-rust/", env!("CARGO_PKG_VERSION")))
+        );
     }
 
     #[tokio::test]
