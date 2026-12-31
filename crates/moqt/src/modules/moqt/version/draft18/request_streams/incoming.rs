@@ -19,7 +19,9 @@ use super::{
 };
 use crate::modules::moqt::names::{FullTrackName, TrackNamespace};
 #[cfg(test)]
-use crate::modules::moqt::version::draft18::served_fetch::fetch_steps::FetchStep;
+use crate::modules::moqt::version::draft18::{
+    namespace_subscriptions::NamespaceAdvertiseStep, served_fetch::fetch_steps::FetchStep,
+};
 use crate::{
     SessionEvent,
     modules::{
@@ -574,6 +576,12 @@ impl IncomingRequestTask {
             return;
         }
         if let Some(stream) = Self::withdraw(scope, request_id, kind) {
+            #[cfg(test)]
+            scope
+                .channel()
+                .namespace_advertise_steps
+                .before(NamespaceAdvertiseStep::PeerEndClose)
+                .await;
             end_stream(&stream).await;
         }
     }

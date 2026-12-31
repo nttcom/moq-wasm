@@ -13,13 +13,20 @@ use crate::{
     },
 };
 
-/// Where the namespace subscription tests pause a namespace write: after the
-/// NAMESPACE message is written and before the namespace is recorded advertised.
+/// Where the namespace subscription tests pause.
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum NamespaceAdvertiseStep {
+    /// After REQUEST_OK, before the held namespaces are taken.
+    AcceptTakeHeld,
+    /// Before a held namespace's NAMESPACE is written.
+    AcceptSend,
+    /// After it, before the namespace is recorded advertised.
     AcceptInsert,
+    /// As `AcceptInsert`, for a namespace advertised after the answer.
     AdvertiseInsert,
+    /// Before this side ends its half of a request the peer ended.
+    PeerEndClose,
 }
 
 impl ControlChannel {
@@ -75,6 +82,10 @@ impl ControlChannel {
         let _namespace_writes = self.namespace_writes.lock().await;
         let message = messages::encode_empty_request_ok();
         self.send_on_incoming(request_id, message, false).await?;
+        #[cfg(test)]
+        self.namespace_advertise_steps
+            .before(NamespaceAdvertiseStep::AcceptTakeHeld)
+            .await;
         let held = self
             .requests()
             .incoming
@@ -95,6 +106,10 @@ impl ControlChannel {
                 &namespace.fields_from(prefix.fields().len()),
             )
             .map_err(encode_error)?;
+            #[cfg(test)]
+            self.namespace_advertise_steps
+                .before(NamespaceAdvertiseStep::AcceptSend)
+                .await;
             stream.sender.send(&message).await?;
             #[cfg(test)]
             self.namespace_advertise_steps
@@ -169,3 +184,6 @@ impl ControlChannel {
         moved
     }
 }
+
+#[cfg(test)]
+mod model_based_tests;

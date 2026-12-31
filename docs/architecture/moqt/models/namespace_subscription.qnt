@@ -12,32 +12,39 @@
 // - `deliver`: `deliver_request` inserts the request with
 //   `held_namespaces = Some(empty)` for SUBSCRIBE_NAMESPACE.
 // - `acceptLock`, `acceptSendOk`, `acceptTakeHeld`, `acceptSendHeld(ns)`,
-//   `acceptSkipHeld(ns)`, `acceptInsert`, `acceptRelease` (and the early
-//   aborts on a closed sender or missing request): `respond`
+//   `acceptInsert`, `acceptRelease` (and the early aborts on a closed sender
+//   or missing request): `respond`
 //   `SubscribeNamespaceOk` -> `accept_namespace_subscription`, under
 //   `namespace_writes`. Sending REQUEST_OK and each held NAMESPACE is one
 //   `StreamSender` lock hold; recording `advertised` is one `Requests` lock
-//   hold; `advertised` is inserted after the send returns. A held namespace
-//   the current prefix left out is skipped. The accept task keeps its
-//   cloned stream and taken `held_namespaces` if peer removal runs meanwhile.
-// - `announceNamespace`: `publish_namespace`'s `advertise_namespace` under
-//   `namespace_writes`: while unanswered a matching namespace is held; once
-//   accepted it is sent as NAMESPACE (unless already advertised on this
-//   request) and recorded in `advertised`; if the request does not match or
-//   the prefix does not cover it, the ordinary outgoing PUBLISH_NAMESPACE
-//   path is not modeled. The action is atomic; the code's
-//   `advertise_namespace` has the same send-then-insert gap as the accept
-//   path (`accept_namespace_subscription`), which the model does not show.
+//   hold; `advertised` is inserted after the send returns. The accept task
+//   keeps its cloned stream and taken `held_namespaces` if peer removal runs
+//   meanwhile. Looking the request up and sending on it are one action,
+//   although a peer removal can land between them in the code.
+// - `announceNamespace`, `announceInsert`: `publish_namespace`'s
+//   `advertise_namespace` under `namespace_writes`: while unanswered a
+//   matching namespace is held; once accepted it is sent as NAMESPACE (unless
+//   already advertised on this request) and then, in a second action,
+//   recorded in `advertised`. If the request does not match or the prefix
+//   does not cover it, the ordinary outgoing PUBLISH_NAMESPACE path is not
+//   modeled. Lookup and send are one action, as in the accept, though the peer
+//   can end its request between them: if this side's half closes before the
+//   send, `publish_namespace` returns `Err(Send(ClosedStream))` on a live
+//   session and nothing is announced, while a request that ended just before
+//   the lookup leads to an ordinary PUBLISH_NAMESPACE.
 //   `withdrawNamespace`: `Notification::PublishNamespaceDone`: the code drops
 //   the held entry, cancels the namespace's outgoing PUBLISH_NAMESPACE
 //   requests and withdraws the advertised entry (NAMESPACE_DONE). The model's
 //   either/or (a held namespace is dropped from `held`; otherwise an
 //   advertised one is dropped from `advertised`) suffices because it models
 //   one subscription.
-// - `updatePrefix`: `move_namespace_subscription` on an accepted
-//   REQUEST_UPDATE: updates the kind's prefix and retains only advertised
-//   namespaces under the new prefix. It does not prune `held`; accept skips
-//   stale held namespaces.
+// - `updatePrefix`: `move_namespace_subscription` on a REQUEST_UPDATE the
+//   application accepted: updates the kind's prefix and retains only
+//   advertised namespaces under the new prefix. It runs only once the request
+//   itself is answered (`after_answer` in draft18/request_streams/updates.rs),
+//   and takes `namespace_writes`, so after the accept. An update that arrived
+//   earlier is one that runs right after `acceptRelease`, so every held
+//   namespace is under the prefix it is sent with.
 // - `peerEndTake` / `peerEndForget` / `peerEndClose`: `peer_ended`:
 //   `take_incoming` removes the stream (dropping its `held_namespaces` and
 //   `blocked_tracks`), then `forget_advertised` removes `advertised` entries
@@ -48,15 +55,16 @@
 //   matching accepted SUBSCRIBE_TRACKS: records the track in
 //   `blocked_tracks` and sends PUBLISH_BLOCKED. `publishTrack`: the same call
 //   with a stream available: sends PUBLISH unless `is_publish_blocked` says
-//   the track was blocked.
+//   the track was blocked, and then refuses it.
+//
+// The model-based test never starts an action while another one holds
+// `namespace_writes`, so it does not test who waits for that lock.
 //
 // Switches:
 // - FIX_RECORD_ONLY_LIVE: `record_advertised` inserts into `advertised` only
 //   while `requests.incoming` still holds the request, in the same lock hold
 //   (on models today's code; off lets a peer removal between a send and the
-//   insert leave a stale `advertised` entry after the request is gone). The
-//   model shows this window for the accept path only: `announceNamespace` is
-//   atomic, though `advertise_namespace` has the same send-then-insert step.
+//   insert leave a stale `advertised` entry after the request is gone).
 // - FILTER_ADVERTISED_ON_MOVE: `move_namespace_subscription` drops
 //   advertised entries outside the new prefix (true in the code).
 // - DEDUP_ADVERTISED: `advertise_namespace` does not send a second NAMESPACE
@@ -73,8 +81,6 @@
 //   npx -y @informalsystems/quint@0.34.0 test --main=namespace_subscription_tests namespace_subscription.qnt
 //   npx -y @informalsystems/quint@0.34.0 run --main=namespace_subscription_current --invariant=safety --max-samples=10000 --seed=1 namespace_subscription.qnt
 //   ./check.sh namespace_subscription.qnt
-// models: crates/moqt/src/modules/moqt/version/draft18/namespace_subscriptions.rs
-// models: crates/moqt/src/modules/moqt/version/draft18/publish_blocked.rs
 module namespace_subscription {
   const NAMESPACES: bool
   const FIX_RECORD_ONLY_LIVE: bool
@@ -98,9 +104,11 @@ module namespace_subscription {
     | PDraining(Set[int])
     | PInserting({ ns: int, rest: Set[int] })
     | PRelease
+    // `advertise_namespace` sent NAMESPACE and has not recorded it.
+    | PAdvertising(int)
 
   type State = {
-    // `namespace_writes` is held by an accept or a removal.
+    // `namespace_writes` is held by an accept or an announcement.
     nsLock: bool,
     phase: Phase,
     delivered: bool,
@@ -246,7 +254,6 @@ module namespace_subscription {
   action acceptSendHeld(ns) = all {
     IDS.contains(ns),
     drainSet(s).contains(ns),
-    covers(s.prefix, ns),
     not(s.senderClosed),
     s' = {
       ...s,
@@ -256,28 +263,23 @@ module namespace_subscription {
     },
   }
 
-  action acceptSkipHeld(ns) = all {
-    IDS.contains(ns),
-    drainSet(s).contains(ns),
-    not(covers(s.prefix, ns)),
-    s' = { ...s, phase: nextDrain(drainSet(s).exclude(Set(ns))) },
-  }
-
   action acceptSendHeldFails(ns) = all {
     IDS.contains(ns),
     drainSet(s).contains(ns),
-    covers(s.prefix, ns),
     s.senderClosed,
     s' = { ...s, nsLock: false, phase: PNone },
   }
+
+  pure def recordAdvertised(st: State, ns: int): Set[int] =
+    if (FIX_RECORD_ONLY_LIVE and not(st.incoming)) st.advertised
+    else st.advertised.union(Set(ns))
 
   action acceptInsert = all {
     isInserting(s),
     val ns = insertingNs(s)
     s' = {
       ...s,
-      advertised: if (FIX_RECORD_ONLY_LIVE and not(s.incoming)) s.advertised
-        else s.advertised.union(Set(ns)),
+      advertised: recordAdvertised(s, ns),
       phase: nextDrain(insertingRest(s)),
     },
   }
@@ -297,7 +299,8 @@ module namespace_subscription {
         if (DEDUP_ADVERTISED and st.advertised.contains(ns)) st
         else {
           ...st,
-          advertised: st.advertised.union(Set(ns)),
+          nsLock: true,
+          phase: PAdvertising(ns),
           peerAnnounced: st.peerAnnounced.union(Set(ns)),
           duplicateAnnounce: st.duplicateAnnounce or st.peerAnnounced.contains(ns),
         }
@@ -310,6 +313,22 @@ module namespace_subscription {
     not(s.nsLock),
     s.incoming,
     s' = announceNamespaceState(s, ns),
+  }
+
+  pure def advertisingNs(st: State): int =
+    match st.phase {
+    | PAdvertising(ns) => ns
+    | _ => -1
+    }
+
+  action announceInsert = all {
+    advertisingNs(s) >= 0,
+    s' = {
+      ...s,
+      nsLock: false,
+      phase: PNone,
+      advertised: recordAdvertised(s, advertisingNs(s)),
+    },
   }
 
   pure def withdrawAdvertised(st: State, ns: int): State = {
@@ -339,6 +358,7 @@ module namespace_subscription {
   action updatePrefix(newPrefix) = all {
     PREFIXES.contains(newPrefix),
     s.incoming,
+    s.accepted,
     not(s.nsLock),
     newPrefix != s.prefix,
     s' = {
@@ -377,10 +397,11 @@ module namespace_subscription {
     s.accepted,
     covers(s.prefix, track),
     not(s.nsLock),
-    not(CHECK_BLOCKED_BEFORE_PUBLISH) or not(s.blocked.contains(track)),
+    val refused = CHECK_BLOCKED_BEFORE_PUBLISH and s.blocked.contains(track)
     s' = {
       ...s,
-      publishedBlockedTrack: s.publishedBlockedTrack or s.sentBlocked.contains(track),
+      publishedBlockedTrack: s.publishedBlockedTrack or
+        (not(refused) and s.sentBlocked.contains(track)),
     },
   }
 
@@ -427,13 +448,12 @@ module namespace_subscription {
     nondet ns = IDS.oneOf()
     acceptSendHeld(ns),
     nondet ns = IDS.oneOf()
-    acceptSkipHeld(ns),
-    nondet ns = IDS.oneOf()
     acceptSendHeldFails(ns),
     acceptInsert,
     acceptRelease,
     nondet ns = IDS.oneOf()
     announceNamespace(ns),
+    announceInsert,
     nondet ns = IDS.oneOf()
     withdrawNamespace(ns),
     nondet p = PREFIXES.oneOf()
@@ -445,6 +465,61 @@ module namespace_subscription {
     peerEndTake,
     peerEndForget,
     peerEndClose,
+  }
+
+  // For `mbt.sh`: `step` ends most traces before the request is accepted, so
+  // the peer ends its stream less often here and then finishes ending it
+  // sooner. A removed request gets no more withdrawals once nothing is left to
+  // withdraw, so a trace does not end in steps that change nothing.
+  action traceStep = {
+    nondet roll = 1.to(5).oneOf()
+    any {
+      deliver,
+      acceptLock,
+      acceptAbortOk,
+      acceptSendOk,
+      acceptSendOk,
+      acceptFailOk,
+      acceptTakeHeld,
+      acceptTakeHeld,
+      nondet ns = IDS.oneOf()
+      acceptSendHeld(ns),
+      nondet ns = IDS.oneOf()
+      acceptSendHeld(ns),
+      nondet ns = IDS.oneOf()
+      acceptSendHeld(ns),
+      nondet ns = IDS.oneOf()
+      acceptSendHeldFails(ns),
+      acceptInsert,
+      acceptInsert,
+      acceptRelease,
+      acceptRelease,
+      nondet ns = IDS.oneOf()
+      announceNamespace(ns),
+      nondet ns = IDS.oneOf()
+      announceNamespace(ns),
+      announceInsert,
+      announceInsert,
+      nondet ns = IDS.oneOf()
+      all { s.incoming or s.advertised.size() > 0, withdrawNamespace(ns) },
+      nondet p = PREFIXES.oneOf()
+      updatePrefix(p),
+      nondet t = IDS.oneOf()
+      blockTrack(t),
+      nondet t = IDS.oneOf()
+      blockTrack(t),
+      nondet t = IDS.oneOf()
+      publishTrack(t),
+      nondet t = IDS.oneOf()
+      publishTrack(t),
+      all { roll == 1, peerEndTake },
+      peerEndForget,
+      peerEndForget,
+      peerEndForget,
+      peerEndClose,
+      peerEndClose,
+      peerEndClose,
+    }
   }
 
   pure def settled(st: State): bool =
@@ -499,6 +574,7 @@ module namespace_subscription {
 }
 
 // expect: ok
+// mbt: modules::moqt::version::draft18::namespace_subscriptions::model_based_tests::the_code_follows_every_trace_of_the_model --step traceStep
 module namespace_subscription_current {
   import namespace_subscription(
     NAMESPACES = true,
@@ -527,6 +603,7 @@ module namespace_subscription_without_record_only_live {
 }
 
 // expect: ok
+// mbt: modules::moqt::version::draft18::namespace_subscriptions::model_based_tests::the_code_follows_every_trace_of_the_model --step traceStep
 module namespace_subscription_tracks_current {
   import namespace_subscription(
     NAMESPACES = false,
@@ -652,14 +729,15 @@ module namespace_subscription_tests {
     .then(acceptRelease)
     .then(check(s.accepted and s.phase == PNone and safety))
     .then(announceNamespace(0))
-    .then(check(s.advertised == Set(0) and s.peerAnnounced == Set(0) and safety))
+    .then(check(s.peerAnnounced == Set(0) and s.advertised == Set() and safety))
+    .then(announceInsert)
+    .then(check(s.advertised == Set(0) and not(s.nsLock) and safety))
     .then(announceNamespace(0))
     .then(check(s.advertised == Set(0) and not(s.duplicateAnnounce) and safety))
     .then(withdrawNamespace(0))
     .then(check(s.advertised == Set() and safety))
 
-  // A prefix move drops advertised namespaces outside the new prefix, but an
-  // accepted held namespace under the old prefix is skipped on accept.
+  // A prefix move drops advertised namespaces outside the new prefix.
   run prefixMoveFiltersTest = init
     .then(deliver)
     .then(acceptLock)
@@ -668,25 +746,23 @@ module namespace_subscription_tests {
     .then(acceptRelease)
     .then(updatePrefix(0))
     .then(announceNamespace(2))
+    .then(announceInsert)
     .then(check(s.advertised == Set(2) and safety))
     .then(updatePrefix(1))
     .then(check(s.advertised == Set() and safety))
 
-  // A held namespace the current prefix leaves out is not sent on accept.
-  run staleHeldSkippedTest = init
+  // A peer removal between the NAMESPACE and its record records nothing.
+  run announcedAsRequestEndsNotRecordedTest = init
     .then(deliver)
-    .then(updatePrefix(0))
-    .then(announceNamespace(2))
-    .then(check(s.held == Set(2) and safety))
-    .then(updatePrefix(1))
     .then(acceptLock)
     .then(acceptSendOk)
     .then(acceptTakeHeld)
-    .then(check(s.phase == PDraining(Set(2)) and safety))
-    .then(acceptSkipHeld(2))
-    .then(check(s.phase == PRelease and safety))
     .then(acceptRelease)
-    .then(check(s.advertised == Set() and s.peerAnnounced == Set() and safety))
+    .then(announceNamespace(0))
+    .then(peerEndTake)
+    .then(peerEndForget)
+    .then(announceInsert)
+    .then(check(s.advertised == Set() and s.peerAnnounced == Set(0) and safety))
 
   // Peer removal after the accept released the lock forgets the request.
   run peerEndForgetsTest = init
@@ -696,6 +772,7 @@ module namespace_subscription_tests {
     .then(acceptTakeHeld)
     .then(acceptRelease)
     .then(announceNamespace(0))
+    .then(announceInsert)
     .then(peerEndTake)
     .then(peerEndForget)
     .then(peerEndClose)
@@ -726,6 +803,8 @@ module namespace_subscription_tracks_tests {
     .then(acceptRelease)
     .then(blockTrack(0))
     .then(check(s.blocked == Set(0) and s.sentBlocked == Set(0) and safety))
+    .then(publishTrack(0))
+    .then(check(not(s.publishedBlockedTrack) and safety))
     .then(updatePrefix(0))
     .then(check(s.blocked == Set(0) and safety))
     .then(peerEndTake)

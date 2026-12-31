@@ -5439,7 +5439,10 @@ mod tests {
             .unwrap()
     }
 
-    fn request_update(request_id: u64, parameters: &[parameters::Parameter]) -> BytesMut {
+    pub(super) fn request_update(
+        request_id: u64,
+        parameters: &[parameters::Parameter],
+    ) -> BytesMut {
         let mut payload = BytesMut::new();
         codec::put_vi64(&mut payload, request_id);
         parameters::put_parameters(&mut payload, parameters).unwrap();
@@ -6925,7 +6928,7 @@ mod tests {
         );
     }
 
-    async fn raw_namespace_subscription_requested(
+    pub(super) async fn raw_namespace_subscription_requested(
         client: &crate::Session,
         server: &crate::Session,
         tracks: bool,
@@ -6977,16 +6980,18 @@ mod tests {
         (sender, receiver)
     }
 
+    /// Lets a task through the other stops until it waits at `wanted`.
     async fn held_at_namespace_step(
         steps: &TaskSteps<NamespaceAdvertiseStep>,
         wanted: NamespaceAdvertiseStep,
     ) -> tokio::task::Id {
         within(async {
             loop {
-                if let Some((Some(task), _)) =
-                    steps.held().into_iter().find(|(_, step)| *step == wanted)
-                {
-                    break task;
+                if let Some((Some(task), step)) = steps.held().into_iter().next() {
+                    if step == wanted {
+                        break task;
+                    }
+                    steps.release(task);
                 }
                 tokio::task::yield_now().await;
             }
@@ -7093,6 +7098,67 @@ mod tests {
             panic!("expected PUBLISH_NAMESPACE_DONE, got {withdrawn:?}");
         };
         assert_eq!(withdrawn.track_namespace, namespace);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_prefix_update_accepted_before_the_subscribe_namespace_answer_follows_its_namespaces()
+    {
+        // Arrange: the client holds "live/a" and "live/b" for its accept and has accepted an update
+        let (client, server) = in_memory_draft18_sessions().await;
+        let (sender, mut receiver, subscription) =
+            raw_namespace_subscription_requested(&server, &client, false).await;
+        for name in ["a", "b"] {
+            client
+                .publisher()
+                .publish_namespace(TrackNamespace::from(["live", name]))
+                .await
+                .unwrap();
+        }
+        let update = requested_namespace_update(&server, &client, &sender, &["live", "a"]).await;
+        let updating = tokio::spawn(async move { update.ok().await });
+        let connection = client.publisher().session.connection();
+        let channel = ControlChannel::of(&connection);
+        let steps = &channel.namespace_advertise_steps;
+        let request_id = WireRequestId::new(subscription.request_id());
+        steps.hold();
+
+        // Act: the accept stops between its REQUEST_OK and the held namespaces
+        let accepting = tokio::spawn(async move { subscription.ok().await });
+        held_at_namespace_step(steps, NamespaceAdvertiseStep::AcceptTakeHeld).await;
+        settle().await;
+
+        // Assert: the update waits for the accept
+        assert_eq!(
+            channel.requests().incoming[&request_id].kind,
+            RequestStreamKind::SubscribeNamespace(TrackNamespace::from(["live"]))
+        );
+
+        // Act
+        steps.pass();
+        let mut received = Vec::new();
+        for _ in 0..4 {
+            received.push(within(receiver.receive()).await.unwrap());
+        }
+        accepting.await.unwrap().unwrap();
+        let updated = within(updating).await.unwrap();
+
+        // Assert: draft-18 §10.9.2, only what follows the update's REQUEST_OK is under its prefix
+        assert!(
+            matches!(received[0], Some(messages::Message::RequestOk(_))),
+            "{received:?}"
+        );
+        for name in ["a", "b"] {
+            let namespace = messages::Message::Namespace(TrackNamespace::from([name]));
+            assert!(
+                received[1..3].contains(&Some(namespace)),
+                "{name}: {received:?}"
+            );
+        }
+        assert!(
+            matches!(received[3], Some(messages::Message::RequestOk(_))),
+            "{received:?}"
+        );
+        assert_eq!(updated, PrefixUpdateAnswer::Accepted);
     }
 
     #[tokio::test]
