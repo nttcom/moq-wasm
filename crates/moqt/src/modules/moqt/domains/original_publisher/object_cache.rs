@@ -7,6 +7,9 @@ use crate::{
     object::{ExtensionHeaders, ForwardingPreference, Location},
 };
 
+#[cfg(test)]
+mod model_based_tests;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct CachedObject {
     pub(super) location: Location,

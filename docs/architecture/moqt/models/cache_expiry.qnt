@@ -4,12 +4,12 @@
 // (crates/moqt/src/modules/moqt/domains/original_publisher/object_cache.rs).
 //
 // One action is one lock hold of `store` (`write`), `ObjectCache::resolve`
-// (`fetch`) or the task's wake (`taskEvict`), or one tick of the clock.
-// `dropOldest` is the part of `store` that evicts beyond the `For` byte limit;
-// sizes are not modeled, so it may drop any oldest entry but the newest. Time
-// is integer ticks; retention is 2 ticks; `nextId` bounds writes to ids 0..3.
+// (`fetch`) or the task's wake (`taskEvict`), or one tick of the clock. Sizes
+// are not modeled, so the `For` byte limit may drop any number of the oldest
+// entries in a `write`, never the newest. Time is integer ticks; retention is 2
+// ticks; `nextId` bounds writes to ids 0..3.
 // `ObjectCache::insert` clears old entries for `NewestOnly`; for `For` it
-// evicts before appending, and `next_expiry` is the front's `cached_at +
+// appends and then evicts, and `next_expiry` is the front's `cached_at +
 // retention` (or none). `CacheExpiryTask` sleeps until its armed deadline,
 // evicts at `now`, and either re-arms at the next expiry or clears
 // `cache_expiry` and exits. The spawned task is represented by the
@@ -29,17 +29,20 @@
 // Limits: only one track; writes are bounded to four objects and time to
 // MAX_TIME; a wake is one action when `now >= deadline` (no separate token
 // between sleep and lock acquisition); `Retention::NewestOnly` is modeled by
-// the separate instance `cache_expiry_newest_only`; `resolve` evicting before
-// serving is left to the `object_cache.rs` proptest.
+// the separate instance `cache_expiry_newest_only`; a retention too long for
+// the clock, which needs no task, is left to the `object_cache.rs` tests.
+// The replay does not compare the deadline of an armed task: a late wake leaves
+// an entry behind, an early one changes nothing. Objects have no groups:
+// the replay writes each as a group of its own, so a `resolve` skipping the
+// rest of a group that lost objects to the byte limit is left to the
+// `object_cache.rs` unit tests.
 //
 // Check (from docs/architecture/moqt/models, Java 21+):
 //   npx -y @informalsystems/quint@0.34.0 typecheck cache_expiry.qnt
 //   npx -y @informalsystems/quint@0.34.0 test --main=cache_expiry_tests cache_expiry.qnt
 //   npx -y @informalsystems/quint@0.34.0 run --main=cache_expiry_current --invariant=safety --max-samples=10000 --seed=1 cache_expiry.qnt
 //   ./check.sh cache_expiry.qnt
-//
-// models: crates/moqt/src/modules/moqt/domains/original_publisher/cache_expiry_task.rs
-// models: crates/moqt/src/modules/moqt/domains/original_publisher/object_cache.rs
+//   ./mbt.sh cache_expiry.qnt
 module cache_expiry {
   const NEWEST_ONLY: bool
   const ARM_ON_STORE: bool
@@ -98,14 +101,18 @@ module cache_expiry {
     s' = { ...s, now: s.now + 1 },
   }
 
-  // `OriginTrack::store`: `cache.insert` then arm the task if none.
-  action write = all {
-    s.nextId < MAX_WRITES,
-    val id = s.nextId
-    val at = s.now
-    val before = if (s.retention == NewestOnly) List() else s.entries
-    val inserted = before.append({ id: id, at: at })
-    val kept = evictFor(s.retention, inserted, at)
+  // What `cache.insert` of the next object holds once it has evicted the
+  // expired entries.
+  pure def withNext(st: State): List[Entry] =
+    val before = if (st.retention == NewestOnly) List() else st.entries
+    evictFor(st.retention, before.append({ id: st.nextId, at: st.now }), st.now)
+
+  // `OriginTrack::store`: `cache.insert`, whose byte limit drops the `dropped`
+  // oldest entries, then arm the task if none. An armed task keeps its
+  // deadline.
+  action writeDropping(dropped: int): bool =
+    val unexpired = withNext(s)
+    val kept = unexpired.slice(dropped, unexpired.length())
     val expiry = nextExpiry(s.retention, kept)
     val armed =
       if (ARM_ON_STORE and s.task == NoTask)
@@ -114,25 +121,23 @@ module cache_expiry {
         | NoExpiry => s.task
         }
       else s.task
-    s' = {
-      ...s,
-      entries: kept,
-      nextId: id + 1,
-      task: armed,
-    },
+    all {
+      s.nextId < MAX_WRITES,
+      s' = {
+        ...s,
+        entries: kept,
+        nextId: s.nextId + 1,
+        task: armed,
+      },
+    }
+
+  action write = {
+    nondet dropped = 0.to(withNext(s).length() - 1).oneOf()
+    writeDropping(dropped)
   }
 
-  // `ObjectCache::insert` over `MAX_CACHED_BYTES`: the oldest entry goes,
-  // never the newest, and the armed task keeps its deadline.
-  action dropOldest = all {
-    s.retention == For,
-    s.entries.length() > 1,
-    s' = { ...s, entries: s.entries.slice(1, s.entries.length()) },
-  }
-
-  // `ObjectCache::resolve`: evict expired entries (the served objects are
-  // recorded in `lastServed`; what `resolve` returns must be unexpired is
-  // covered by the `object_cache.rs` proptest).
+  // `ObjectCache::resolve`: evict expired entries; `lastServed` records the
+  // served objects.
   action fetch = all {
     val kept = evictFor(s.retention, s.entries, s.now)
     s' = {
@@ -166,7 +171,6 @@ module cache_expiry {
   action step = any {
     tick,
     write,
-    dropOldest,
     fetch,
     taskEvict,
   }
@@ -206,6 +210,7 @@ module cache_expiry {
 }
 
 // expect: ok
+// mbt: modules::moqt::domains::original_publisher::object_cache::model_based_tests::the_code_follows_every_trace_of_the_model
 module cache_expiry_current {
   import cache_expiry(
     NEWEST_ONLY = false,
@@ -216,6 +221,7 @@ module cache_expiry_current {
 }
 
 // expect: ok
+// mbt: modules::moqt::domains::original_publisher::object_cache::model_based_tests::the_code_follows_every_trace_of_the_model
 module cache_expiry_newest_only {
   import cache_expiry(
     NEWEST_ONLY = true,
@@ -271,7 +277,7 @@ module cache_expiry_tests {
 
   run writeArmsAndEvictsAtExpiryTest = init
     .expect(s.entries == List() and s.task == NoTask and safety)
-    .then(write)
+    .then(writeDropping(0))
     .expect(s.entries.length() == 1 and s.task == Armed(2) and s.nextId == 1 and safety)
     .then(tick)
     .then(tick)
@@ -280,9 +286,9 @@ module cache_expiry_tests {
     .expect(s.entries == List() and s.task == NoTask and safety)
 
   run evictRearmsForLaterEntryTest = init
-    .then(write)
+    .then(writeDropping(0))
     .then(tick)
-    .then(write)
+    .then(writeDropping(0))
     .expect(s.entries.length() == 2 and s.task == Armed(2) and safety)
     .then(tick)
     .then(taskEvict)
@@ -292,7 +298,7 @@ module cache_expiry_tests {
     .expect(s.entries == List() and s.task == NoTask and safety)
 
   run fetchEvictsExpiredBeforeServingTest = init
-    .then(write)
+    .then(writeDropping(0))
     .then(tick)
     .then(tick)
     .expect(s.now == 2 and safety)
@@ -312,7 +318,7 @@ module cache_expiry_newest_only_tests {
   ).*
 
   run newestOnlyKeepsNewestWithoutTaskTest = init
-    .then(write)
+    .then(writeDropping(0))
     .expect(s.retention == NewestOnly and s.task == NoTask and
             s.entries.length() == 1 and safety)
     .then(tick)
@@ -320,6 +326,6 @@ module cache_expiry_newest_only_tests {
     .then(tick)
     .then(fetch)
     .expect(s.lastServed == Set(0) and safety)
-    .then(write)
+    .then(writeDropping(0))
     .expect(s.entries == List({ id: 1, at: 3 }) and s.task == NoTask and safety)
 }
