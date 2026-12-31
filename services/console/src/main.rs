@@ -14,7 +14,7 @@ async fn main() -> anyhow::Result<()> {
     let _telemetry = telemetry_otlp::init(telemetry_otlp::TelemetryConfig {
         service_name: "console",
         service_version: env!("CARGO_PKG_VERSION"),
-        default_directives: &["console=info", "app_registry=info", "auth_token=info"],
+        default_directives: &["console=info", "auth_token=info"],
         ..Default::default()
     })?;
 

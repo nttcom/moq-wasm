@@ -1,7 +1,7 @@
 use std::{fmt, iter, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result};
-use app_registry::{App, Apps, RegistryStore, StreamKey};
+use app_registry::{App, Apps, RegistryReader, StreamKey};
 use auth_token::{Claims, sign_token, unix_now};
 use aws_lc_rs::constant_time::verify_slices_are_equal;
 use moqt::RefreshToken;
@@ -74,14 +74,14 @@ pub(crate) enum Refusal {
 pub(crate) struct StreamKeys(Option<Arc<CachedRegistry>>);
 
 struct CachedRegistry {
-    store: RegistryStore,
+    reader: RegistryReader,
     snapshot: Mutex<Option<(Instant, Arc<Apps>)>>,
 }
 
 impl StreamKeys {
-    pub(crate) fn new(store: RegistryStore) -> Self {
+    pub(crate) fn new(reader: RegistryReader) -> Self {
         Self(Some(Arc::new(CachedRegistry {
-            store,
+            reader,
             snapshot: Mutex::default(),
         })))
     }
@@ -94,8 +94,7 @@ impl StreamKeys {
         {
             return Ok(apps.clone());
         }
-        let apps = registry.store.load_skipping_invalid().await;
-        let apps = Arc::new(apps.map_err(Refusal::Unavailable)?);
+        let apps = Arc::new(registry.reader.load().await.map_err(Refusal::Unavailable)?);
         *snapshot = Some((Instant::now(), apps.clone()));
         Ok(apps)
     }
@@ -294,8 +293,8 @@ mod tests {
     async fn an_unreadable_registry_refuses_as_unavailable_with_its_cause() {
         // Arrange: a registry file that was never written
         let file = TemporaryRegistryFile::new();
-        let keys = StreamKeys::new(file.store());
-        let cause = file.store().load().await.unwrap_err();
+        let keys = StreamKeys::new(file.reader());
+        let cause = file.reader().load().await.unwrap_err();
 
         // Act
         let refusal = presented(KEY_SECRET)

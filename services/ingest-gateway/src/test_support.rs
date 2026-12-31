@@ -1,8 +1,4 @@
-use std::{
-    io::Write,
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use std::{sync::Arc, time::Duration};
 
 use app_registry::testing::TemporaryRegistryFile;
 use moqt::{
@@ -12,9 +8,10 @@ use moqt::{
     subscribe::FilterType,
 };
 use tokio::sync::{mpsc, oneshot};
-use tracing::subscriber::DefaultGuard;
 
 use crate::{listen::StreamKeys, relay_target::RelayTarget};
+
+pub(crate) use telemetry_otlp::testing::CapturedLogs;
 
 pub(crate) const TEST_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -39,7 +36,7 @@ pub(crate) fn registry_json(app_secret: &str) -> serde_json::Value {
 pub(crate) fn keyed_registry(app_secret: &str) -> (TemporaryRegistryFile, StreamKeys) {
     let file = TemporaryRegistryFile::new();
     file.put(&registry_json(app_secret));
-    let keys = StreamKeys::new(file.store());
+    let keys = StreamKeys::new(file.reader());
     (file, keys)
 }
 
@@ -223,44 +220,4 @@ pub(crate) fn token_values(tokens: &[AuthorizationToken]) -> Vec<&[u8]> {
             _ => None,
         })
         .collect()
-}
-
-#[derive(Clone, Default)]
-pub(crate) struct CapturedLogs(Arc<Mutex<Vec<u8>>>);
-
-impl CapturedLogs {
-    /// Captures the `DEBUG` and higher logs of this thread, which runs every
-    /// task of a `#[tokio::test]`, until the guard drops.
-    pub(crate) fn start() -> (Self, DefaultGuard) {
-        let logs = Self::default();
-        let subscriber = tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::DEBUG)
-            .with_ansi(false)
-            .with_writer(logs.clone())
-            .finish();
-        (logs, telemetry_otlp::testing::set_default(subscriber))
-    }
-
-    pub(crate) fn text(&self) -> String {
-        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
-    }
-}
-
-impl Write for CapturedLogs {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturedLogs {
-    type Writer = Self;
-
-    fn make_writer(&'a self) -> Self::Writer {
-        self.clone()
-    }
 }

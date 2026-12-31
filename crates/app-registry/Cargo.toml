@@ -21,4 +21,3 @@ testing = []
 proptest = { workspace = true, features = ["std"] }
 telemetry-otlp = { path = "../telemetry-otlp", features = ["testing"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
-tracing-subscriber = { workspace = true, default-features = true }

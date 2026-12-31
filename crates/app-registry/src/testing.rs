@@ -5,6 +5,7 @@ use std::{
 
 use crate::{
     location::Location,
+    reader::RegistryReader,
     store::{Document, DocumentStore, RegistryStore},
 };
 
@@ -26,6 +27,10 @@ impl TemporaryRegistryFile {
 
     pub fn store(&self) -> RegistryStore {
         self.document_store()
+    }
+
+    pub fn reader(&self) -> RegistryReader {
+        RegistryReader::new(self.store())
     }
 
     pub fn document_store<D: Document>(&self) -> DocumentStore<D> {

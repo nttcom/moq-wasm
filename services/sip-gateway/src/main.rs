@@ -9,7 +9,7 @@ mod webhook;
 use std::{sync::Arc, time::Duration};
 
 use anyhow::Context;
-use app_registry::{Location, LocationVariables, RegistryStore};
+use app_registry::{Location, LocationVariables, RegistryReader, RegistryStore};
 use telemetry_otlp::non_empty_env;
 use tokio::net::TcpListener;
 
@@ -27,12 +27,7 @@ async fn main() -> anyhow::Result<()> {
         service_version: env!("CARGO_PKG_VERSION"),
         // rsipstack logs every SIP message whole at INFO, SRTP keys and
         // digest responses included.
-        default_directives: &[
-            "sip_gateway=info",
-            "app_registry=info",
-            "broadcast=info",
-            "rsipstack=warn",
-        ],
+        default_directives: &["sip_gateway=info", "broadcast=info", "rsipstack=warn"],
         ..Default::default()
     })?;
     // rsipstack's TLS and reqwest both use rustls; the process picks its
@@ -112,7 +107,7 @@ async fn main() -> anyhow::Result<()> {
             object: "SIP_GATEWAY_REGISTRY_OBJECT",
         })?
         .context("set SIP_GATEWAY_REGISTRY_FILE or SIP_GATEWAY_REGISTRY_BUCKET")?;
-        let registry = Arc::new(RegistryStore::new(registry)?);
+        let registry = Arc::new(RegistryReader::new(RegistryStore::new(registry)?));
         (
             CallAuth::new(required("SIP_GATEWAY_VTS_URL")?, registry.clone()),
             Some(registry),

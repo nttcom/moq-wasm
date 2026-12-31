@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
-use app_registry::{RegistryStore, temporary_signing_secret};
+use app_registry::{RegistryReader, temporary_signing_secret};
 use auth_token::{Claims, sign_token};
 
 /// A token already issued stays valid after a stop until it expires, so the
@@ -9,12 +9,12 @@ use auth_token::{Claims, sign_token};
 const BOT_TOKEN_LIFETIME: Duration = Duration::from_secs(15 * 60);
 
 pub(crate) struct BotTokenSigner {
-    registry: RegistryStore,
+    registry: RegistryReader,
     temporary_app_secret: Option<String>,
 }
 
 impl BotTokenSigner {
-    pub(crate) fn new(registry: RegistryStore, temporary_app_secret: Option<String>) -> Self {
+    pub(crate) fn new(registry: RegistryReader, temporary_app_secret: Option<String>) -> Self {
         Self {
             registry,
             temporary_app_secret,
@@ -44,7 +44,7 @@ impl BotTokenSigner {
         {
             return sign_token(&claims, signing?.secret);
         }
-        let apps = self.registry.load_skipping_invalid().await?;
+        let apps = self.registry.load().await?;
         let signing = apps.signing_secret(app_id, None)?;
         ensure!(!signing.is_relay, "{app_id} is a relay");
         sign_token(&claims, signing.secret)
@@ -64,7 +64,7 @@ mod tests {
             { "appId": "app", "secret": "app-secret", "isRelay": false },
             { "appId": "relay", "secret": "relay-secret", "isRelay": true },
         ]));
-        BotTokenSigner::new(file.store(), Some("temporary-secret".into()))
+        BotTokenSigner::new(file.reader(), Some("temporary-secret".into()))
     }
 
     #[tokio::test]
@@ -108,7 +108,7 @@ mod tests {
         // Arrange: the registry does not parse, so any load fails
         let file = TemporaryRegistryFile::new();
         file.write("not json");
-        let signer = BotTokenSigner::new(file.store(), Some("temporary-secret".into()));
+        let signer = BotTokenSigner::new(file.reader(), Some("temporary-secret".into()));
 
         // Act
         let token = signer
@@ -127,7 +127,7 @@ mod tests {
         file.put(&json!([
             { "appId": "temp-1", "secret": "registered-temporary-secret", "isRelay": false },
         ]));
-        let signer = BotTokenSigner::new(file.store(), None);
+        let signer = BotTokenSigner::new(file.reader(), None);
 
         // Act / Assert
         assert!(

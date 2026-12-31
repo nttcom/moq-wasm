@@ -3,7 +3,7 @@ use std::{
     time::Duration,
 };
 
-use app_registry::{Apps, RegistryStore};
+use app_registry::{Apps, RegistryReader};
 use tokio::time::{Instant, timeout};
 
 /// Longer than the store's own request timeout (2 s), and short enough to answer a rejected token
@@ -11,19 +11,19 @@ use tokio::time::{Instant, timeout};
 const REFRESH_TIMEOUT: Duration = Duration::from_millis(2500);
 
 pub struct Registry {
-    store: RegistryStore,
+    reader: RegistryReader,
     apps: Mutex<Arc<Apps>>,
     /// When the last read started; held during a read so that reads never overlap.
     last_read_started: tokio::sync::Mutex<Instant>,
 }
 
 impl Registry {
-    pub async fn load(store: RegistryStore) -> anyhow::Result<Self> {
+    pub async fn load(reader: RegistryReader) -> anyhow::Result<Self> {
         let started = Instant::now();
-        let apps = store.load_skipping_invalid().await?;
+        let apps = reader.load().await?;
         tracing::info!(app_count = apps.len(), "registry loaded");
         Ok(Self {
-            store,
+            reader,
             apps: Mutex::new(Arc::new(apps)),
             last_read_started: tokio::sync::Mutex::new(started),
         })
@@ -58,7 +58,7 @@ impl Registry {
         let mut last_read_started = self.last_read_started.lock().await;
         if *last_read_started <= asked_at {
             *last_read_started = Instant::now();
-            *self.lock_apps() = Arc::new(self.store.load_skipping_invalid().await?);
+            *self.lock_apps() = Arc::new(self.reader.load().await?);
         }
         Ok(())
     }
@@ -89,7 +89,7 @@ mod tests {
     async fn load_app_with_old_secret() -> (TemporaryRegistryFile, Arc<Registry>) {
         let file = TemporaryRegistryFile::new();
         write_app(&file, "old");
-        let registry = Arc::new(Registry::load(file.store()).await.unwrap());
+        let registry = Arc::new(Registry::load(file.reader()).await.unwrap());
         (file, registry)
     }
 
@@ -137,6 +137,18 @@ mod tests {
 
         // Act
         file.write("not a registry");
+
+        // Assert
+        assert_eq!(registry.refresh().await.get("a").unwrap().secret, "old");
+    }
+
+    #[tokio::test]
+    async fn refresh_keeps_the_last_loaded_registry_when_no_app_can_be_read() {
+        // Arrange
+        let (file, registry) = load_app_with_old_secret().await;
+
+        // Act: a projects document takes the registry's place
+        file.put(&json!([{ "projectId": "p", "name": "team", "members": [] }]));
 
         // Assert
         assert_eq!(registry.refresh().await.get("a").unwrap().secret, "old");

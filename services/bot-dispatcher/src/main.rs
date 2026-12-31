@@ -11,7 +11,7 @@ mod test_support;
 use std::sync::Arc;
 
 use anyhow::Context;
-use app_registry::{Location, LocationVariables, RegistryStore};
+use app_registry::{Location, LocationVariables, RegistryReader, RegistryStore};
 use google_cloud::{GOOGLE_CERTS_URL, IdTokenVerifier, MetadataToken};
 use telemetry_otlp::non_empty_env;
 use tokio::net::TcpListener;
@@ -26,11 +26,7 @@ async fn main() -> anyhow::Result<()> {
     let _telemetry = telemetry_otlp::init(telemetry_otlp::TelemetryConfig {
         service_name: "bot-dispatcher",
         service_version: env!("CARGO_PKG_VERSION"),
-        default_directives: &[
-            "bot_dispatcher=info",
-            "job_launcher=info",
-            "app_registry=info",
-        ],
+        default_directives: &["bot_dispatcher=info", "job_launcher=info"],
         ..Default::default()
     })?;
 
@@ -58,8 +54,8 @@ async fn main() -> anyhow::Result<()> {
             object: "BOT_DISPATCHER_REGISTRY_OBJECT",
         })?
         .context("set BOT_DISPATCHER_REGISTRY_FILE or BOT_DISPATCHER_REGISTRY_BUCKET")?;
-        let registry = RegistryStore::new(registry)?;
-        let apps = retry_while_unreachable(|| registry.load_skipping_invalid()).await?;
+        let registry = RegistryReader::new(RegistryStore::new(registry)?);
+        let apps = retry_while_unreachable(|| registry.load()).await?;
         tracing::info!(app_count = apps.len(), "registry loaded");
         let signer = BotTokenSigner::new(
             registry,

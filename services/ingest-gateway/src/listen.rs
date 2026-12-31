@@ -10,7 +10,7 @@ mod stats_panel;
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::Result;
-use app_registry::{Location, LocationVariables, RegistryStore};
+use app_registry::{Location, LocationVariables, RegistryReader, RegistryStore};
 use clap::ArgGroup;
 use tokio::sync::Semaphore;
 
@@ -160,7 +160,8 @@ fn stream_keys() -> Result<StreamKeys> {
     match location {
         Some(location) => {
             tracing::info!("stream keys are checked against the app registry");
-            Ok(StreamKeys::new(RegistryStore::new(location)?))
+            let registry = RegistryReader::new(RegistryStore::new(location)?);
+            Ok(StreamKeys::new(registry))
         }
         None => Ok(StreamKeys::default()),
     }

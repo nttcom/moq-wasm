@@ -1,6 +1,6 @@
 use std::{collections::HashSet, ops::RangeInclusive};
 
-use anyhow::{Context, anyhow, bail};
+use anyhow::{Context, anyhow, bail, ensure};
 use auth_token::TEMPORARY_APP_ID_PREFIX;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
@@ -70,8 +70,8 @@ pub fn is_stream_key_id(text: &str) -> bool {
 }
 
 impl StreamKey {
-    fn validate(&self, index: usize, key_index: usize) -> anyhow::Result<()> {
-        let field = format!("apps[{index}].streamKeys[{key_index}]");
+    fn validate(&self, key_index: usize, first_of_its_id: bool) -> anyhow::Result<()> {
+        let field = format!("streamKeys[{key_index}]");
         if !is_stream_key_id(&self.key_id) {
             bail!("{field}.keyId must be {STREAM_KEY_ID_PREFIX:?} and 32 lowercase hex digits");
         }
@@ -85,6 +85,11 @@ impl StreamKey {
         if self.namespace.split('/').any(str::is_empty) {
             bail!("{field}.namespace must be `/`-separated non-empty elements");
         }
+        ensure!(
+            first_of_its_id,
+            "{field}.keyId {:?} is duplicated",
+            self.key_id
+        );
         Ok(())
     }
 }
@@ -119,14 +124,14 @@ impl Phone {
                 .any(|prefix| number.starts_with(prefix.as_str()))
     }
 
-    fn validate(&self, index: usize) -> anyhow::Result<()> {
+    fn validate(&self) -> anyhow::Result<()> {
         for number in self.numbers.iter().chain(&self.allowed_destinations) {
             if !is_e164(number) {
-                bail!("apps[{index}].phone: {number:?} is not + and 1 to 15 digits");
+                bail!("phone: {number:?} is not + and 1 to 15 digits");
             }
         }
         if !self.numbers.is_empty() && self.call_webhook.as_deref().is_none_or(str::is_empty) {
-            bail!("apps[{index}].phone.callWebhook is required with numbers");
+            bail!("phone.callWebhook is required with numbers");
         }
         Ok(())
     }
@@ -173,49 +178,15 @@ pub fn temporary_signing_secret<'a>(
     })
 }
 
-/// The IDs and numbers the rows accepted so far claim, so that `Apps::new` and
-/// `Apps::parse_skipping_invalid` apply the same rules.
-#[derive(Default)]
-struct Claimed {
-    app_ids: HashSet<String>,
-    numbers: HashSet<String>,
-    key_ids: HashSet<String>,
-}
-
-impl Claimed {
-    fn app(&mut self, index: usize, app: &App) -> anyhow::Result<()> {
-        if app.app_id.is_empty() {
-            bail!("apps[{index}].appId must be a non-empty string");
+impl App {
+    fn validate(&self, first_of_its_id: bool) -> anyhow::Result<()> {
+        if self.app_id.is_empty() {
+            bail!("appId must be a non-empty string");
         }
-        if app.secret.is_empty() {
-            bail!("apps[{index}].secret must be a non-empty string");
+        if self.secret.is_empty() {
+            bail!("secret must be a non-empty string");
         }
-        if !self.app_ids.insert(app.app_id.clone()) {
-            bail!("apps[{index}].appId {:?} is duplicated", app.app_id);
-        }
-        Ok(())
-    }
-
-    fn number(&mut self, index: usize, number: &str) -> anyhow::Result<()> {
-        if !self.numbers.insert(number.to_owned()) {
-            bail!("apps[{index}].phone number {number} belongs to another app");
-        }
-        Ok(())
-    }
-
-    fn stream_key(
-        &mut self,
-        index: usize,
-        key_index: usize,
-        key: &StreamKey,
-    ) -> anyhow::Result<()> {
-        key.validate(index, key_index)?;
-        if !self.key_ids.insert(key.key_id.clone()) {
-            bail!(
-                "apps[{index}].streamKeys[{key_index}].keyId {:?} is duplicated",
-                key.key_id
-            );
-        }
+        ensure!(first_of_its_id, "appId {:?} is duplicated", self.app_id);
         Ok(())
     }
 }
@@ -231,9 +202,94 @@ pub(crate) struct Skipped {
     pub(crate) reason: String,
 }
 
+impl Skipped {
+    fn new(app_id: &str, part: &'static str, error: anyhow::Error) -> Self {
+        Self {
+            app_id: app_id.to_owned(),
+            part,
+            reason: error.to_string(),
+        }
+    }
+}
+
+/// A row as the rules see it. A part that does not deserialize is left with only the IDs its raw
+/// value names, which it takes all the same.
+struct Row {
+    /// Empty when the row names none.
+    app_id: String,
+    /// `None` when the row does not deserialize; its parts are in the fields below, not in the app.
+    app: Option<App>,
+    /// `Err` holds the numbers an unreadable phone names.
+    phone: Result<Option<Phone>, Vec<String>>,
+    /// `Err` holds the `keyId` an unreadable key names.
+    stream_keys: Vec<Result<StreamKey, Option<String>>>,
+}
+
+impl From<App> for Row {
+    fn from(mut app: App) -> Self {
+        Self {
+            app_id: app.app_id.clone(),
+            phone: Ok(app.phone.take()),
+            stream_keys: std::mem::take(&mut app.stream_keys)
+                .into_iter()
+                .map(Ok)
+                .collect(),
+            app: Some(app),
+        }
+    }
+}
+
 /// A serde error may quote the value it refused, which may be a secret.
 fn deserialize<T: DeserializeOwned>(value: Value) -> anyhow::Result<T> {
     serde_json::from_value(value).map_err(|_| anyhow!("a field is missing or has the wrong type"))
+}
+
+/// Deserializes the row part by part, so that one bad part does not take the others with it. A row
+/// that does not deserialize is reported once, not part by part.
+fn read_row(mut row: Value, skipped: &mut Vec<Skipped>) -> Row {
+    let app_id = row["appId"].as_str().unwrap_or_default().to_owned();
+    let mut take = |field| row.as_object_mut().and_then(|row| row.remove(field));
+    let phone = take("phone").unwrap_or_default();
+    let keys = take("streamKeys").map_or(Ok(Vec::new()), deserialize::<Vec<Value>>);
+    let mut skip = |part, error| skipped.push(Skipped::new(&app_id, part, error));
+    let app = deserialize::<App>(row)
+        .map_err(|error| skip("app", error))
+        .ok();
+    let readable = app.is_some();
+    let mut skip_part = |part, error| {
+        if readable {
+            skip(part, error);
+        }
+    };
+    let numbers = phone["numbers"].as_array().into_iter().flatten();
+    let numbers: Vec<String> = numbers
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    let phone = deserialize(phone).map_err(|error| {
+        skip_part("phone", error);
+        numbers
+    });
+    let keys = keys.unwrap_or_else(|error| {
+        skip_part("stream_key", error);
+        Vec::new()
+    });
+    let stream_keys = keys
+        .into_iter()
+        .map(|key| {
+            let key_id = key["keyId"].as_str().map(str::to_owned);
+            deserialize(key).map_err(|error| {
+                skip_part("stream_key", error);
+                key_id
+            })
+        })
+        .collect();
+    Row {
+        app_id,
+        app,
+        phone,
+        stream_keys,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -241,89 +297,119 @@ pub struct Apps(Vec<App>);
 
 impl Apps {
     pub fn new(apps: Vec<App>) -> anyhow::Result<Self> {
-        let mut claimed = Claimed::default();
-        for (index, app) in apps.iter().enumerate() {
-            claimed.app(index, app)?;
-            if let Some(phone) = &app.phone {
-                phone.validate(index)?;
-                for number in &phone.numbers {
-                    claimed.number(index, number)?;
-                }
-            }
-            for (key_index, key) in app.stream_keys.iter().enumerate() {
-                claimed.stream_key(index, key_index, key)?;
-            }
-        }
-        Ok(Self(apps))
+        Self::check(apps.into_iter().map(Row::from), |index, broken| {
+            bail!("apps[{index}].{}", broken.reason)
+        })
     }
 
-    /// Like `parse`, but leaves out what breaks a rule instead of failing: a phone number another
-    /// app has, an invalid phone, an invalid or duplicated stream key, or a whole invalid app.
-    /// The first of duplicates stays. Fails only when `text` is not a JSON array.
-    ///
-    /// For readers only: writing the result back would delete what was left out.
-    pub(crate) fn parse_skipping_invalid(text: &str) -> anyhow::Result<(Self, Vec<Skipped>)> {
-        let rows: Vec<Value> = serde_json::from_str(text).context(NOT_AN_ARRAY)?;
-        let mut claimed = Claimed::default();
+    /// The registry's rules. `on_broken` gets the row's index and each part that breaks one: an
+    /// error ends the check, otherwise the part is left out. An app ID, phone number or `keyId`
+    /// belongs to the first row or part that names it, even when that one is left out.
+    fn check(
+        rows: impl IntoIterator<Item = Row>,
+        mut on_broken: impl FnMut(usize, Skipped) -> anyhow::Result<()>,
+    ) -> anyhow::Result<Self> {
+        let mut app_ids = HashSet::new();
+        let mut numbers = HashSet::new();
+        let mut key_ids = HashSet::new();
         let mut apps = Vec::new();
-        let mut skipped = Vec::new();
-        for (index, mut row) in rows.into_iter().enumerate() {
-            let fields = row.as_object_mut();
-            let (phone, keys) = fields.map_or((None, None), |fields| {
-                (fields.remove("phone"), fields.remove("streamKeys"))
-            });
-            let app_id = row.get("appId").and_then(Value::as_str);
-            let app_id = app_id.unwrap_or_default().to_owned();
-            let mut skip = |part, error: anyhow::Error| {
-                skipped.push(Skipped {
-                    app_id: app_id.clone(),
-                    part,
-                    reason: error.to_string(),
-                });
-            };
-            let mut app = match deserialize::<App>(row)
-                .and_then(|app| claimed.app(index, &app).map(|()| app))
-            {
-                Ok(app) => app,
-                Err(error) => {
-                    skip("app", error);
-                    continue;
+        for (index, row) in rows.into_iter().enumerate() {
+            let Row {
+                app_id,
+                app,
+                phone,
+                stream_keys,
+            } = row;
+            let mut leave_out = |part, error| on_broken(index, Skipped::new(&app_id, part, error));
+            let first = app_ids.insert(app_id.clone());
+            let app = match app.map(|app| app.validate(first).map(|()| app)) {
+                Some(Ok(app)) => Some(app),
+                Some(Err(error)) => {
+                    leave_out("app", error)?;
+                    None
                 }
+                None => None,
             };
-            match deserialize::<Option<Phone>>(phone.unwrap_or_default()).and_then(|phone| {
-                phone
-                    .as_ref()
-                    .map_or(Ok(()), |phone| phone.validate(index))?;
-                Ok(phone)
-            }) {
-                Ok(phone) => app.phone = phone,
-                Err(error) => skip("phone", error),
+            let Some(mut app) = app else {
+                numbers.extend(phone.map_or_else(
+                    |named| named,
+                    |phone| phone.map(|phone| phone.numbers).unwrap_or_default(),
+                ));
+                key_ids.extend(
+                    stream_keys
+                        .into_iter()
+                        .filter_map(|key| key.map_or_else(|named| named, |key| Some(key.key_id))),
+                );
+                continue;
+            };
+            match phone {
+                Err(named) => numbers.extend(named),
+                Ok(None) => {}
+                Ok(Some(mut phone)) => match phone.validate() {
+                    Err(error) => {
+                        numbers.extend(phone.numbers);
+                        leave_out("phone", error)?;
+                    }
+                    Ok(()) => {
+                        for number in std::mem::take(&mut phone.numbers) {
+                            if numbers.insert(number.clone()) {
+                                phone.numbers.push(number);
+                            } else {
+                                let error = anyhow!("phone number {number} belongs to another app");
+                                leave_out("phone_number", error)?;
+                            }
+                        }
+                        app.phone = Some(phone);
+                    }
+                },
             }
-            if let Some(phone) = &mut app.phone {
-                phone.numbers.retain(|number| {
-                    claimed
-                        .number(index, number)
-                        .map_err(|error| skip("phone_number", error))
-                        .is_ok()
-                });
-            }
-            let keys = keys.map_or(Ok(Vec::new()), deserialize::<Vec<Value>>);
-            let keys = keys.unwrap_or_else(|error| {
-                skip("stream_key", error);
-                Vec::new()
-            });
-            for (key_index, key) in keys.into_iter().enumerate() {
-                match deserialize::<StreamKey>(key).and_then(|key| {
-                    claimed.stream_key(index, key_index, &key)?;
-                    Ok(key)
-                }) {
-                    Ok(key) => app.stream_keys.push(key),
-                    Err(error) => skip("stream_key", error),
+            for (key_index, key) in stream_keys.into_iter().enumerate() {
+                match key {
+                    Err(named) => key_ids.extend(named),
+                    Ok(key) => {
+                        let first = key_ids.insert(key.key_id.clone());
+                        match key.validate(key_index, first) {
+                            Ok(()) => app.stream_keys.push(key),
+                            Err(error) => leave_out("stream_key", error)?,
+                        }
+                    }
                 }
             }
             apps.push(app);
         }
-        Ok((Self(apps), skipped))
+        Ok(Self(apps))
+    }
+
+    /// Like `parse`, but leaves out what breaks a rule or does not deserialize, as little as
+    /// possible, instead of failing. Fails when `text` is not a JSON array, when no app is left of
+    /// an array that had some, and when nothing is left out but an object repeats a field.
+    ///
+    /// For readers only: writing the result back would delete what was left out.
+    pub(crate) fn parse_skipping_invalid(text: &str) -> anyhow::Result<(Self, Vec<Skipped>)> {
+        let rows: Vec<Value> = serde_json::from_str(text).context(NOT_AN_ARRAY)?;
+        let mut skipped = Vec::new();
+        let rows: Vec<Row> = rows
+            .into_iter()
+            .map(|row| read_row(row, &mut skipped))
+            .collect();
+        let apps = Self::check(rows, |_, broken| {
+            skipped.push(broken);
+            Ok(())
+        })?;
+        let Some(first) = skipped.first() else {
+            // `Value` keeps only the last of a repeated field; the strict parse refuses it. Its
+            // error is not passed on, since it may quote a secret.
+            let apps = Self::parse(text)
+                .map_err(|_| anyhow!("an object of the registry repeats a field"))?;
+            return Ok((apps, skipped));
+        };
+        if apps.is_empty() {
+            bail!(
+                "no app of the registry is valid; the first problem: {}",
+                first.reason
+            );
+        }
+        Ok((apps, skipped))
     }
 
     pub fn parse(text: &str) -> anyhow::Result<Self> {
@@ -648,6 +734,7 @@ mod tests {
 
     const KEY_1: &str = "sk_0123456789abcdef0123456789abcdef";
     const KEY_2: &str = "sk_fedcba9876543210fedcba9876543210";
+    const KEY_3: &str = "sk_00000000000000000000000000000003";
 
     fn stream_key_json(key_id: &str, secret: &str, namespace: &str) -> serde_json::Value {
         json!({ "keyId": key_id, "secret": secret, "namespace": namespace, "createdAt": 1 })
@@ -869,15 +956,17 @@ mod tests {
         row
     }
 
-    /// The kept rows and the `(app_id, part)` of everything left out.
+    /// The kept rows and, sorted, the `(app_id, part)` of everything left out.
     fn parse_skipping(rows: Value) -> (Value, Vec<(String, &'static str)>) {
         let (apps, skipped) = Apps::parse_skipping_invalid(&rows.to_string()).unwrap();
+        let mut skipped: Vec<_> = skipped
+            .into_iter()
+            .map(|skipped| (skipped.app_id, skipped.part))
+            .collect();
+        skipped.sort();
         (
             serde_json::from_slice(&apps.to_json().unwrap()).unwrap(),
-            skipped
-                .into_iter()
-                .map(|skipped| (skipped.app_id, skipped.part))
-                .collect(),
+            skipped,
         )
     }
 
@@ -905,11 +994,11 @@ mod tests {
         assert_eq!(
             apps,
             [
-                ("a", "app"),
                 ("", "app"),
+                ("", "app"),
+                ("a", "app"),
                 ("empty", "app"),
-                ("typed", "app"),
-                ("", "app")
+                ("typed", "app")
             ]
         );
     }
@@ -941,8 +1030,8 @@ mod tests {
             skipped,
             [
                 ("number".into(), "phone"),
-                ("webhook".into(), "phone"),
-                ("type".into(), "phone")
+                ("type".into(), "phone"),
+                ("webhook".into(), "phone")
             ]
         );
     }
@@ -975,7 +1064,7 @@ mod tests {
             with(
                 app_row("a"),
                 "streamKeys",
-                json!([valid, stream_key_json(KEY_2, "short", "live"), 7])
+                json!([valid, stream_key_json(KEY_3, "short", "live"), 7])
             ),
             with(app_row("b"), "streamKeys", json!([valid, other])),
             with(app_row("c"), "streamKeys", json!("none")),
@@ -1002,6 +1091,119 @@ mod tests {
                 ("c".into(), "stream_key"),
             ]
         );
+    }
+
+    #[test]
+    fn a_number_app_id_or_key_id_stays_taken_when_the_one_naming_it_is_left_out() {
+        // Arrange: an invalid phone, a row without `isRelay`, and a key with a short secret come
+        // before rows that name the same number, app ID and `keyId`
+        let rows = json!([
+            with(app_row("phone"), "phone", json!({ "numbers": [PHONE] })),
+            with(app_row("number"), "phone", phone_json(PHONE)),
+            { "appId": "a", "secret": "s" },
+            with(app_row("a"), "secret", json!("second")),
+            with(
+                app_row("short"),
+                "streamKeys",
+                json!([stream_key_json(KEY_1, "short", "live")])
+            ),
+            with(
+                app_row("key"),
+                "streamKeys",
+                json!([stream_key_json(KEY_1, "0123456789", "live")])
+            ),
+        ]);
+
+        // Act
+        let (kept, skipped) = parse_skipping(rows);
+
+        // Assert
+        assert_eq!(
+            kept,
+            json!([
+                app_row("phone"),
+                with(
+                    app_row("number"),
+                    "phone",
+                    json!({ "callWebhook": "https://app.example/calls" })
+                ),
+                app_row("short"),
+                app_row("key"),
+            ])
+        );
+        assert_eq!(
+            skipped,
+            [
+                ("a".into(), "app"),
+                ("a".into(), "app"),
+                ("key".into(), "stream_key"),
+                ("number".into(), "phone_number"),
+                ("phone".into(), "phone"),
+                ("short".into(), "stream_key"),
+            ]
+        );
+    }
+
+    #[test]
+    fn what_does_not_deserialize_or_belongs_to_a_left_out_app_takes_its_ids_too() {
+        // Arrange
+        const PHONE_2: &str = "+815022222222";
+        const PHONE_3: &str = "+815033333333";
+        let key = |key_id| stream_key_json(key_id, "0123456789", "live");
+        let mut unreadable_row = with(app_row("row"), "isRelay", json!("no"));
+        unreadable_row["phone"] = phone_json(PHONE);
+        unreadable_row["streamKeys"] = json!([key(KEY_1)]);
+        let mut unreadable_parts = app_row("parts");
+        unreadable_parts["phone"] = json!({ "numbers": [PHONE_2], "callWebhook": 5 });
+        unreadable_parts["streamKeys"] = json!([{ "keyId": KEY_2 }]);
+        let mut empty_secret = with(app_row("secret"), "secret", json!(""));
+        empty_secret["phone"] = phone_json(PHONE_3);
+        empty_secret["streamKeys"] = json!([key(KEY_3)]);
+        let mut late = app_row("late");
+        late["phone"] = phone_json(PHONE);
+        late["phone"]["numbers"] = json!([PHONE, PHONE_2, PHONE_3]);
+        late["streamKeys"] = json!([key(KEY_1), key(KEY_2), key(KEY_3)]);
+
+        // Act
+        let (kept, _) = parse_skipping(json!([
+            unreadable_row,
+            unreadable_parts,
+            empty_secret,
+            late
+        ]));
+
+        // Assert
+        assert_eq!(
+            kept[1],
+            with(
+                app_row("late"),
+                "phone",
+                json!({ "callWebhook": "https://app.example/calls" })
+            )
+        );
+    }
+
+    #[test]
+    fn skipping_invalid_fails_when_no_app_is_left_of_a_non_empty_array() {
+        // Arrange: a projects document in place of the registry
+        let projects = json!([{ "projectId": "p", "name": "team", "members": [] }]);
+
+        // Act
+        let from_projects = Apps::parse_skipping_invalid(&projects.to_string());
+        let from_empty = Apps::parse_skipping_invalid("[]");
+
+        // Assert
+        assert!(from_projects.is_err());
+        assert!(from_empty.unwrap().0.is_empty());
+    }
+
+    #[test]
+    fn skipping_invalid_rejects_a_field_repeated_in_one_object() {
+        // Arrange
+        let text = r#"[{ "appId": "a", "secret": "s", "isRelay": true, "isRelay": false }]"#;
+
+        // Act / Assert
+        assert!(Apps::parse_skipping_invalid(text).is_err());
     }
 
     #[test]
@@ -1100,16 +1302,27 @@ mod tests {
             rows in prop::collection::vec(any_row(), 0..5),
         ) {
             // Arrange
+            let first = rows.first().map(|row| Value::Array(vec![row.clone()]).to_string());
+            let first = first.and_then(|first| Apps::parse(&first).ok());
             let text = Value::Array(rows).to_string();
 
             // Act
-            let (kept, skipped) = Apps::parse_skipping_invalid(&text).unwrap();
+            let tolerant = Apps::parse_skipping_invalid(&text);
 
-            // Assert: the result passes the strict rules, and nothing changes when they pass
-            prop_assert!(Apps::new(kept.0.clone()).is_ok());
-            match Apps::parse(&text) {
-                Ok(strict) => prop_assert_eq!((kept, skipped), (strict, Vec::new())),
-                Err(_) => prop_assert!(!skipped.is_empty()),
+            // Assert: the result passes the strict rules, nothing changes when the whole text
+            // does, and no later row takes anything from a valid first one
+            match (Apps::parse(&text), tolerant) {
+                (Ok(strict), tolerant) => {
+                    prop_assert_eq!(tolerant.unwrap(), (strict, Vec::new()));
+                }
+                (Err(_), Ok((kept, skipped))) => {
+                    prop_assert!(!kept.is_empty() && !skipped.is_empty());
+                    prop_assert!(Apps::new(kept.0.clone()).is_ok());
+                    if let Some(first) = first {
+                        prop_assert_eq!(&kept.0[0], &first.0[0]);
+                    }
+                }
+                (Err(_), Err(error)) => prop_assert!(first.is_none(), "{}", error),
             }
         }
     }

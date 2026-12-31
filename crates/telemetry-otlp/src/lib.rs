@@ -183,11 +183,11 @@ fn tracing_filter(config: &TelemetryConfig, output: &str) -> EnvFilter {
         .or_else(|| non_empty_env("RUST_LOG"))
         .unwrap_or_default();
 
-    for directive in config
-        .default_directives
-        .iter()
-        .chain(&["telemetry_otlp=info", "http_server=warn"])
-    {
+    for directive in config.default_directives.iter().chain(&[
+        "telemetry_otlp=info",
+        "http_server=warn",
+        "app_registry=info",
+    ]) {
         append_directive_if_missing(&mut filter, directive);
     }
     EnvFilter::new(filter)

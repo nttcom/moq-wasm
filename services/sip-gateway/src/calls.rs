@@ -5,7 +5,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use app_registry::{App, RegistryStore};
+use app_registry::{App, RegistryReader};
 use auth_token::{Claims, random_hex, sign_token, unix_now};
 use rsipstack::{
     dialog::dialog::{DialogState, DialogStateReceiver},
@@ -31,7 +31,7 @@ const RELAY_TOKEN_MARGIN: Duration = Duration::from_secs(5 * 60);
 
 pub(crate) struct Calls {
     context: Arc<CallContext>,
-    registry: Option<Arc<RegistryStore>>,
+    registry: Option<Arc<RegistryReader>>,
     webhook: CallWebhook,
     slots: CallSlots,
 }
@@ -123,7 +123,7 @@ impl Calls {
     pub(crate) fn new(
         context: CallContext,
         max_calls_per_app: usize,
-        registry: Option<Arc<RegistryStore>>,
+        registry: Option<Arc<RegistryReader>>,
     ) -> Self {
         Self {
             context: Arc::new(context),
@@ -169,7 +169,7 @@ impl Calls {
         let Some(registry) = &self.registry else {
             return reject(&invite.dialog, StatusCode::NotFound);
         };
-        let Ok(apps) = registry.load_skipping_invalid().await else {
+        let Ok(apps) = registry.load().await else {
             return reject(&invite.dialog, StatusCode::ServiceUnavailable);
         };
         let Some((app, webhook_url)) = apps.iter().find_map(|app| {

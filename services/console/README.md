@@ -49,7 +49,7 @@ gcloud storage ls --all-versions --long gs://BUCKET/registry.json
 gcloud storage cp 'gs://BUCKET/registry.json#GENERATION' gs://BUCKET/registry.json
 ```
 
-Restoring turns the whole registry back to that moment: secrets rotated since then work again and their replacements stop, deleted apps and stream keys come back, and apps added since are gone. Running services pick up the restored object on their next read. `projects.json` is a separate object and is not restored with it.
+Restoring turns the whole registry back to that moment: secrets rotated since then work again and their replacements stop, deleted apps and stream keys come back, and apps added since are gone. Running services pick up the restored object on their next read. `projects.json` is a separate object and is not restored with it: compare the `projectId`s of the restored apps with it, and give each app whose project is gone another `projectId`, or remove it. Nobody can see such an app in the console, while its secret still works.
 
 ## Signing tokens on your own server
 
