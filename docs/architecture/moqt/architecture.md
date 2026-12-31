@@ -209,7 +209,7 @@ Each outbound request runs in its own span, with the wire `request_id` of its la
 - **`Object`** is independent of draft and transport form. Extension headers keep their order and unknown entries, so a relay forwards them unmodified (draft-14 §10.2.1.2).
 - **`ObjectLedger`** finds conflicting duplicates of a track's objects (draft-14 §8.1, draft-18 §9.1). It ignores extension headers and `DoesNotExist`.
   - It keeps the newest 1,000,000 objects, about 65 MB or 3.5 hours at 80 objects/s. A conflicting duplicate of an older object is not detected.
-  - The ledgers of one connection share that total (8,000,000 on inter-relay connections). At the limit, the track being written forgets its own oldest object.
+  - The ledgers of one session share that total (8,000,000 on inter-relay sessions). At the limit, the track being written forgets its own oldest object.
 - **`StreamDataReceiver`** can also hand over a payload in pieces, so a relay forwards an object before its last byte. `receive` is cancel-safe, and any error is final.
 - **Datagrams** that are too large are dropped and reported as `TooLarge` (§10.3, §11.3).
 - **FETCH responses** can mark a range as unknown on draft-18 (§11.4.4.2). Where the draft cannot say so, the response is reset instead.
@@ -232,7 +232,7 @@ Each outbound request runs in its own span, with the wire `request_id` of its la
 - **No gaps**: writes are serialized with their Request IDs, and a peer's gap closes with `INVALID_REQUEST_ID` (§9.1).
 - **Open requests on draft-14** are bounded by `max_concurrent_bidi_streams` on the accepting side, as draft-18's streams bound them. The connecting side bounds nothing: it chose its server, and a relay keeps one `PUBLISH_NAMESPACE` open per watched namespace.
 - **One spare Request ID**: a peer with all its requests open can still send `SUBSCRIBE_UPDATE`. A new request on that ID gets an error answer. The session stays open, because `TOO_MANY_REQUESTS` is only for an ID at or above the limit (§9.5).
-- **Unknown IDs**: a live track alias used twice closes with `DUPLICATE_TRACK_ALIAS` (§9.8). A response or `SUBSCRIBE_UPDATE` with an unknown ID closes with `PROTOCOL_VIOLATION`, a `PUBLISH_DONE` with a future ID with `INVALID_REQUEST_ID`.
+- **Unknown IDs**: a live track alias used twice closes with `DUPLICATE_TRACK_ALIAS` (§9.8). A response with an unknown ID or a `SUBSCRIBE_UPDATE` with a future one closes with `PROTOCOL_VIOLATION`, a `PUBLISH_DONE` with a future ID with `INVALID_REQUEST_ID`.
 
 **Timeouts and withdrawals**
 - **Requests**: 10 s for an answer, then `RequestFailure::Timeout`, and the session stays open. More than 100 abandoned draft-14 requests close it. SUBSCRIBEs withdrawn for the peer's PUBLISH do not count, because the peer need not answer them.
@@ -245,7 +245,7 @@ Each outbound request runs in its own span, with the wire `request_id` of its la
 - **Bounded queues**: 1,024 unread datagrams per subscription, dropping the newest. 1,024 unread events, then the connection's reader waits, which pushes back on the transport.
 - **After an unsubscribe**, late objects of the alias are discarded for 10 s.
 - **After `PUBLISH_DONE`**, a subscription ends once Stream Count streams have arrived, or after 10 s. It is always 10 s for a count of 0 and for datagrams. A receiver nobody claimed stays readable.
-- **The end of a subscription is recorded before its `OK`** is accepted or written, so a `PUBLISH_DONE` right behind it is not missed. The session makes up a `PublishDone` when none came: `INTERNAL_ERROR` for a draft-18 stream that just ended, `GOING_AWAY` for a connection left behind.
+- **The end of a subscription is recorded before its `OK`** is accepted or written, so a `PUBLISH_DONE` right behind it is not missed. The session makes up a `PublishDone` when none came: `INTERNAL_ERROR` for a draft-18 stream that just ended, `GOING_AWAY` for a connection left behind or a GOAWAY on a draft-18 request stream.
 - **The end of the session ends its readers**, after what is queued. The `EndObjectSinks` guard drops their senders when its last owner drops:
   - The two receive tasks own it, so a closed connection first delivers what the transport still holds.
   - In a session that follows GOAWAY, `ConnectionTasks` owns it too. A lost connection keeps its senders until the session retires it or gives up, because the new connection takes them over.
