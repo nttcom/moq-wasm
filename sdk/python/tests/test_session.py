@@ -8,6 +8,7 @@ import socket
 import ssl
 import subprocess
 import sys
+import tomllib
 import uuid
 from contextlib import asynccontextmanager
 from urllib.parse import urlsplit
@@ -18,7 +19,7 @@ import moq_wasm
 from moq_wasm import _native
 from moq_wasm.media import create_broadcast
 from tests.cancellation import CancellableTask
-from tests.conftest import REPO_ROOT, started_relay
+from tests.conftest import REPO_ROOT, logged, started_relay, wait_until
 from tests.relay_sessions import TIMEOUT_SECONDS, TRACK, connect, publisher_with_track, room, within
 
 CONNECT_DEADLINE_SECONDS = 30.0
@@ -26,6 +27,21 @@ CONNECT_DEADLINE_SECONDS = 30.0
 PUBLISH_DONE_GRACE_SECONDS = 10
 DRAIN_SECONDS = 30
 RECONNECT_SECONDS = 60
+
+
+async def test_the_relay_logs_the_sdk_and_its_released_version(relay_url, relay_auth):
+    # Arrange
+    manifest = tomllib.loads((REPO_ROOT / "sdk" / "python" / "pyproject.toml").read_text())
+    implementation = f"moq-wasm-python/{manifest['project']['version']}"
+
+    # Act
+    await connect(relay_url)
+
+    # Assert
+    wait_until(
+        lambda: any(logged(log, implementation) for log in relay_auth.logs.glob("relay-*.log")),
+        f"a relay log with {implementation}",
+    )
 
 
 async def test_a_published_namespace_and_its_withdrawal_reach_the_prefix_subscriber(relay_url):
