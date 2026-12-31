@@ -2,6 +2,7 @@ use std::time::{Duration, SystemTime};
 
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
+use telemetry_otlp::{Dependency, Outcome, counted_dependency_call};
 
 use crate::{Access, ClaimError, ClaimPolicy, SignedToken};
 
@@ -92,6 +93,19 @@ impl VtsClient {
     }
 
     pub async fn verify(&self, token: &str) -> Result<SignedToken, VtsVerifyError> {
+        counted_dependency_call(
+            Dependency::Vts,
+            self.request_verification(token),
+            |verified| match verified {
+                Ok(_) => Outcome::Ok,
+                Err(VtsVerifyError::Unauthorized(_)) => Outcome::Refused,
+                Err(VtsVerifyError::Unavailable(_)) => Outcome::Error,
+            },
+        )
+        .await
+    }
+
+    async fn request_verification(&self, token: &str) -> Result<SignedToken, VtsVerifyError> {
         let response = self
             .http
             .post(&self.verify_url)
@@ -163,6 +177,7 @@ mod tests {
     use http_server::testing::{REFUSED_URL, StubServer};
     use hyper::StatusCode;
     use serde_json::json;
+    use telemetry_otlp::testing::take_dependency_calls;
 
     use super::*;
 
@@ -195,6 +210,22 @@ mod tests {
             long_lived,
             Err(AuthorizeError::InvalidClaims(ClaimError::TtlTooLong))
         ));
+    }
+
+    #[tokio::test]
+    async fn a_verification_given_up_before_the_vts_answers_is_counted_as_an_error() {
+        // Arrange: a server that accepts the connection and never answers
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/verify", listener.local_addr().unwrap());
+        let client = VtsClient::new(url);
+        take_dependency_calls();
+
+        // Act
+        let answered = tokio::time::timeout(Duration::from_millis(100), client.verify("jwt")).await;
+
+        // Assert
+        assert!(answered.is_err());
+        assert_eq!(take_dependency_calls(), [(Dependency::Vts, Outcome::Error)]);
     }
 
     #[test]
@@ -349,6 +380,28 @@ mod tests {
         );
         assert!(
             matches!(err_fallback, VtsVerifyError::Unauthorized(ref reason) if reason == "unauthorized")
+        );
+    }
+
+    #[tokio::test]
+    async fn each_verification_is_counted_by_its_result() {
+        // Arrange
+        let body =
+            r#"{"appId":"app-1","isRelay":false,"claims":{"appId":"app-1","iat":100,"exp":200}}"#;
+        let ok = StubServer::run(StatusCode::OK, body).await;
+        let rejecting = StubServer::run(StatusCode::UNAUTHORIZED, r#"{"error":"bad"}"#).await;
+        take_dependency_calls();
+
+        // Act
+        for url in [ok.url(), rejecting.url(), REFUSED_URL] {
+            let _ = VtsClient::new(format!("{url}/verify")).verify("jwt").await;
+        }
+
+        // Assert
+        assert_eq!(
+            take_dependency_calls(),
+            [Outcome::Ok, Outcome::Refused, Outcome::Error]
+                .map(|outcome| (Dependency::Vts, outcome))
         );
     }
 

@@ -2471,6 +2471,8 @@ dependencies = [
  "hyper 1.13.1",
  "reqwest",
  "serde_json",
+ "telemetry-otlp",
+ "thiserror 2.0.21",
  "tokio",
  "tracing",
 ]

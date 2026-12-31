@@ -27,7 +27,7 @@ auth-token = { path = "../../crates/auth-token", features = ["moqt"] }
 http-server = { path = "../../crates/http-server", features = ["testing"] }
 quint-replay = { path = "../../tests/quint-replay" }
 moqt = { path = "../../crates/moqt", features = ["test-support"] }
-opentelemetry_sdk = { workspace = true, features = ["testing", "metrics"] }
+opentelemetry_sdk = { workspace = true }
 tracing-subscriber = { workspace = true, default-features = true }
 telemetry-otlp = { path = "../../crates/telemetry-otlp", features = ["testing"] }
 tokio = { workspace = true, features = ["test-util"] }

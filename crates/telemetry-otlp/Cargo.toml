@@ -18,7 +18,7 @@ tracing-opentelemetry = { workspace = true }
 tracing-subscriber = { workspace = true, default-features = true, features = ["env-filter"] }
 
 [features]
-testing = []
+testing = ["opentelemetry_sdk/testing"]
 
 [dev-dependencies]
 opentelemetry_sdk = { workspace = true, features = ["testing"] }

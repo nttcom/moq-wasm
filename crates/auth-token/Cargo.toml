@@ -20,7 +20,8 @@ telemetry-otlp = { path = "../telemetry-otlp", optional = true }
 http-server = { path = "../http-server", features = ["testing"] }
 hyper = { workspace = true }
 proptest = { workspace = true, features = ["std"] }
-tokio = { workspace = true, features = ["macros", "net", "rt"] }
+telemetry-otlp = { path = "../telemetry-otlp", features = ["testing"] }
+tokio = { workspace = true, features = ["macros", "net", "rt", "time"] }
 
 [features]
 default = ["hmac"]

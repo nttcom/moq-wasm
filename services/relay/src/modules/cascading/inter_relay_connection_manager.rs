@@ -9,6 +9,7 @@ use std::{
 
 use dashmap::DashMap;
 use moqt::CertificateVerification;
+use telemetry_otlp::{Dependency, Outcome, counted_dependency_call};
 use tracing::Instrument;
 
 use crate::{
@@ -92,7 +93,15 @@ impl InterRelayConnectionManager {
                 relay.relay_id
             );
         }
-        self.dial(relay).await.inspect_err(|_| {
+        let dialed = counted_dependency_call(Dependency::Relay, self.dial(relay), |dialed| {
+            if dialed.is_ok() {
+                Outcome::Ok
+            } else {
+                Outcome::Error
+            }
+        })
+        .await;
+        dialed.inspect_err(|_| {
             dial.failures.fetch_add(1, Ordering::Relaxed);
         })
     }
@@ -160,6 +169,7 @@ mod tests {
     use std::path::PathBuf;
 
     use moqt::server::write_self_signed_cert;
+    use telemetry_otlp::testing::take_dependency_calls;
     use tracing_subscriber::layer::SubscriberExt;
 
     use super::*;
@@ -258,6 +268,8 @@ mod tests {
             write_self_signed_cert(other_cert_dir.path(), &["localhost", "127.0.0.1"]).unwrap();
         let manager = manager_trusting(PathBuf::from(other_cert.cert_path));
 
+        take_dependency_calls();
+
         // Act
         let result = manager.get_or_connect(&relay_info(&relay)).await;
 
@@ -265,6 +277,37 @@ mod tests {
         let error = format!("{:#}", result.unwrap_err());
         assert!(error.contains("invalid peer certificate"), "{error}");
         assert!(manager.dialed_relay_ids().is_empty());
+        assert_eq!(
+            take_dependency_calls(),
+            [(Dependency::Relay, Outcome::Error)]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_dial_given_up_before_the_relay_answers_is_counted_as_an_error() {
+        // Arrange: a port that reads nothing and answers nothing
+        let silent = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let other_cert_dir = TempDir::new("inter-relay-silent");
+        let cert =
+            write_self_signed_cert(other_cert_dir.path(), &["localhost", "127.0.0.1"]).unwrap();
+        let manager = manager_trusting(PathBuf::from(cert.cert_path));
+        let relay = RelayInfo {
+            relay_id: "relay-1".to_string(),
+            host: "127.0.0.1".to_string(),
+            port: silent.local_addr().unwrap().port(),
+        };
+        take_dependency_calls();
+
+        // Act
+        let dialed =
+            tokio::time::timeout(Duration::from_millis(100), manager.get_or_connect(&relay)).await;
+
+        // Assert
+        assert!(dialed.is_err());
+        assert_eq!(
+            take_dependency_calls(),
+            [(Dependency::Relay, Outcome::Error)]
+        );
     }
 
     #[tokio::test]

@@ -2,7 +2,7 @@
 
 Shared `tracing` and OpenTelemetry (OTLP) bootstrap for workspace server binaries: stdout/stderr logs, optional OTLP traces/logs/metrics, `EventLogger` for structured data records, and W3C Trace Context propagation.
 
-> **Workspace crate**: Internal library used by every service under `services/` (`relay`, `ingest-gateway`, `egress-gateway`, `sip-gateway`, `recorder`, `vts`, `console`, `bot-dispatcher`, `observability`, `temporary-apps`) and `auth-token` (`vts-client`). Native-only.
+> **Workspace crate**: Internal library used by every service under `services/` (`relay`, `ingest-gateway`, `egress-gateway`, `sip-gateway`, `recorder`, `vts`, `console`, `bot-dispatcher`, `observability`, `temporary-apps`), `auth-token` (`vts-client`) and `job-launcher`. Native-only.
 
 ## Usage
 
@@ -49,9 +49,11 @@ let _entered = req_span.entered();
 | `EventLogger::emit` | Writes a structured record directly to the OTLP logger provider (bypasses `tracing` filters and stdout) |
 | `current_trace_headers`, `continue_trace_from` | W3C Trace Context propagation over HTTP headers |
 | `current_traceparent`, `continue_trace_from_traceparent` | Raw W3C `traceparent` propagation (used for MoQT `TRACE_CONTEXT` parameters) |
+| `count_dependency_call(Dependency, Outcome)` | Adds one to the `dependency.calls` counter; nothing while OTLP is off. Call it only after `init`, since the first call binds the counter to the meter provider of that moment |
+| `counted_dependency_call(Dependency, call, outcome)` | Awaits `call` and counts it once, by what `outcome` makes of its result; a call dropped before it returns counts as `error` |
 | `non_empty_env(name)` | Returns `None` if `name` is unset or empty (`""`); whitespace-only values return `Some` |
 
-Optional Cargo feature: `testing` exposes `testing::set_default` to avoid `tracing-core` single-dispatcher interest caching in parallel tests.
+Optional Cargo feature `testing`: `testing::set_default` avoids `tracing-core` single-dispatcher interest caching in parallel tests, `CapturedLogs` and `CapturedMetrics` read back logs and instruments, and `take_dependency_calls` returns the calls this thread counted.
 
 ## Environment variables
 
@@ -70,6 +72,7 @@ Optional Cargo feature: `testing` exposes `testing::set_default` to avoid `traci
 | --- | --- |
 | `OTEL_SERVICE_NAME` | Overrides `service.name` resource attribute (does not change filter env var prefix) |
 | `OTEL_METRIC_EXPORT_INTERVAL` | Metric export interval in ms (defaults to `10000` ms instead of OTel's 60 s) |
+| `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE` | `cumulative` (default), `delta` or `lowmemory` (read by `opentelemetry-otlp`); `delta` sends each counter's increase since the last export |
 | `<SERVICE>_STDOUT_FILTER`, `<SERVICE>_OTEL_FILTER`, `<SERVICE>_LOG_FILTER` | Per-layer `EnvFilter` (`<SERVICE>` is uppercased `service_name` with `-` → `_`); falls back to `RUST_LOG` + `default_directives` |
 
 ## Behavior & caveats

@@ -132,9 +132,17 @@ true
 {{- if .Values.observability.enabled -}}
 - name: OTEL_EXPORTER_OTLP_ENDPOINT
   value: http://{{ .Release.Name }}-otel-collector:4317
+# HyperDX draws nothing for the first point of a cumulative counter, such as
+# the one failure a Job counts before it exits.
+- name: OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE
+  value: delta
 {{- else if .Values.observability.otlpEndpoint -}}
 - name: OTEL_EXPORTER_OTLP_ENDPOINT
   value: {{ .Values.observability.otlpEndpoint | quote }}
+{{- with .Values.observability.otlpMetricsTemporality }}
+- name: OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE
+  value: {{ . | quote }}
+{{- end }}
 {{- end -}}
 {{- end -}}
 

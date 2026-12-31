@@ -9,6 +9,7 @@ use std::{
 use async_trait::async_trait;
 use futures::{StreamExt, TryStreamExt, future::ready, stream};
 use redis::AsyncCommands;
+use telemetry_otlp::{Dependency, Outcome, counted_dependency_call};
 use tokio::sync::watch;
 
 use super::{MigrationCandidate, RelayInfo, RelayRouteRegistry, Route};
@@ -17,6 +18,19 @@ use crate::modules::{
     domain::track_key::{TrackKey, TrackNamespace},
     namespace_registry::routes::NamespaceRoute,
 };
+
+/// Counts `command`, one operation on the registry, by whether it succeeded.
+async fn counted<T>(command: impl Future<Output = anyhow::Result<T>>) -> anyhow::Result<T> {
+    counted_dependency_call(Dependency::Redis, command, |result| outcome(result.is_ok())).await
+}
+
+fn outcome(succeeded: bool) -> Outcome {
+    if succeeded {
+        Outcome::Ok
+    } else {
+        Outcome::Error
+    }
+}
 
 pub(crate) struct RedisRelayRouteRegistry {
     relay: RelayInfo,
@@ -44,17 +58,21 @@ impl RedisRelayRouteRegistry {
         client_sessions: watch::Receiver<usize>,
     ) -> anyhow::Result<Arc<Self>> {
         let client = redis::Client::open(redis_url)?;
-        let connection = redis::aio::ConnectionManager::new(client).await?;
-        let registry = Arc::new(Self {
-            relay,
-            public_host,
-            migration_target: AtomicBool::new(true),
-            draining: AtomicBool::new(false),
-            client_sessions,
-            connection,
-            owned_routes: tokio::sync::Mutex::new(HashSet::new()),
-        });
-        registry.register_relay().await?;
+        let registry = counted(async {
+            let connection = redis::aio::ConnectionManager::new(client).await?;
+            let registry = Arc::new(Self {
+                relay,
+                public_host,
+                migration_target: AtomicBool::new(true),
+                draining: AtomicBool::new(false),
+                client_sessions,
+                connection,
+                owned_routes: tokio::sync::Mutex::new(HashSet::new()),
+            });
+            registry.register_relay().await?;
+            Ok(registry)
+        })
+        .await?;
         registry.spawn_heartbeat();
         Ok(registry)
     }
@@ -75,15 +93,27 @@ impl RedisRelayRouteRegistry {
                 let mut interval = tokio::time::interval(std::time::Duration::from_secs(5));
                 loop {
                     interval.tick().await;
-                    if let Err(err) = registry.register_relay().await {
-                        tracing::warn!(error = ?err, relay_id = %registry.relay.relay_id, "failed to refresh relay heartbeat");
-                    }
-                    if let Err(err) = registry.refresh_owned_routes().await {
-                        tracing::warn!(error = ?err, relay_id = %registry.relay.relay_id, "failed to refresh owned routes");
-                    }
+                    registry.heartbeat().await;
                 }
             })
             .expect("failed to spawn relay redis heartbeat");
+    }
+
+    /// Counted as one call, failed when a write fails or a lost route is not
+    /// restored.
+    async fn heartbeat(&self) {
+        let beat = async {
+            let registered = self.register_relay().await;
+            if let Err(err) = &registered {
+                tracing::warn!(error = ?err, relay_id = %self.relay.relay_id, "failed to refresh relay heartbeat");
+            }
+            let refreshed = self.refresh_owned_routes().await;
+            if let Err(err) = &refreshed {
+                tracing::warn!(error = ?err, relay_id = %self.relay.relay_id, "failed to refresh owned routes");
+            }
+            registered.is_ok() && refreshed.unwrap_or(false)
+        };
+        counted_dependency_call(Dependency::Redis, beat, |succeeded| outcome(*succeeded)).await;
     }
 
     async fn register_relay(&self) -> anyhow::Result<()> {
@@ -127,7 +157,9 @@ impl RedisRelayRouteRegistry {
         })
     }
 
-    async fn refresh_owned_routes(&self) -> anyhow::Result<()> {
+    /// `false` when a route lost from Redis could not be restored.
+    async fn refresh_owned_routes(&self) -> anyhow::Result<bool> {
+        let mut all_restored = true;
         let keys: Vec<String> = self.owned_routes.lock().await.iter().cloned().collect();
         let mut connection = self.connection.clone();
         for chunk in keys.chunks(Self::ROUTE_REFRESH_CHUNK) {
@@ -152,12 +184,13 @@ impl RedisRelayRouteRegistry {
                 match self.invoke_register_script(key).await {
                     Ok(()) => tracing::warn!(route_key = %key, "restored route lost from redis"),
                     Err(err) => {
+                        all_restored = false;
                         tracing::warn!(error = ?err, route_key = %key, "failed to restore route lost from redis")
                     }
                 }
             }
         }
-        Ok(())
+        Ok(all_restored)
     }
 
     /// SCAN rather than KEYS, which blocks Redis for the whole keyspace. SCAN
@@ -248,6 +281,82 @@ impl RedisRelayRouteRegistry {
         Ok(())
     }
 
+    async fn scan_migration_candidates(&self) -> anyhow::Result<Vec<MigrationCandidate>> {
+        let mut connection = self.connection.clone();
+        let keys = self
+            .scan_keys(format!("{}*", Self::RELAY_KEY_PREFIX))
+            .await?;
+        let mut relays = Vec::with_capacity(keys.len());
+        for key in keys {
+            let Some(relay_id) = key.strip_prefix(Self::RELAY_KEY_PREFIX) else {
+                continue;
+            };
+            let values: HashMap<String, String> = connection.hgetall(&key).await?;
+            relays.push((relay_id.to_string(), values));
+        }
+        Ok(Self::migration_candidates(&self.relay.relay_id, &relays))
+    }
+
+    async fn scan_namespace_publishers(
+        &self,
+        track_namespace_prefix: &TrackNamespace,
+    ) -> anyhow::Result<Vec<(TrackNamespace, Vec<RelayInfo>)>> {
+        let pattern = Self::publisher_namespace_pattern(track_namespace_prefix);
+        let keys = self.scan_keys(pattern).await?;
+        let lookups = keys.into_iter().filter_map(|key| {
+            let track_namespace = key
+                .strip_prefix(Self::PUBLISHER_NAMESPACE_KEY_PREFIX)
+                .and_then(|track_namespace| track_namespace.parse::<TrackNamespace>().ok())
+                .filter(|track_namespace| track_namespace.starts_with(track_namespace_prefix))?;
+            Some(async move { anyhow::Ok((track_namespace, self.find_active_routes(key).await?)) })
+        });
+        stream::iter(lookups)
+            .buffered(32)
+            .try_filter(|(_, relays)| ready(!relays.is_empty()))
+            .try_collect()
+            .await
+    }
+
+    async fn run_find_namespace_subscribers(
+        &self,
+        track_namespace: &TrackNamespace,
+    ) -> anyhow::Result<Vec<RelayInfo>> {
+        let mut prefixes: Vec<TrackNamespace> = track_namespace.prefixes().collect();
+        prefixes.reverse();
+        let keys: Vec<String> = prefixes
+            .iter()
+            .map(Self::subscriber_namespace_key)
+            .chain([Self::watched_namespace_key(track_namespace)])
+            .collect();
+
+        let script = redis::Script::new(include_str!("scripts/find_namespace_subscribers.lua"));
+        let mut invocation = script.prepare_invoke();
+        invocation.arg(&self.relay.relay_id);
+        for key in &keys {
+            invocation.key(key);
+        }
+        let raw: Vec<String> = invocation
+            .invoke_async(&mut self.connection.clone())
+            .await?;
+
+        let mut routes = Vec::new();
+        for chunk in raw.chunks(4) {
+            let [relay_id, host, port_str, _active_status] = chunk else {
+                continue;
+            };
+            let port = port_str
+                .parse::<u16>()
+                .map_err(|_| anyhow::anyhow!("invalid port in relay info: {port_str}"))?;
+            routes.push(RelayInfo {
+                relay_id: relay_id.clone(),
+                host: host.clone(),
+                port,
+            });
+        }
+
+        Ok(routes)
+    }
+
     fn relay_key(relay_id: &str) -> String {
         format!("{}{relay_id}", Self::RELAY_KEY_PREFIX)
     }
@@ -326,115 +435,58 @@ impl RelayRouteRegistry for RedisRelayRouteRegistry {
         self.migration_target.store(false, Ordering::SeqCst);
         // The client notices a lost connection, and opens a new one, only when
         // a command fails.
-        if self.register_relay().await.is_ok() {
-            return Ok(());
-        }
-        self.register_relay().await
+        counted(async {
+            if self.register_relay().await.is_ok() {
+                return Ok(());
+            }
+            self.register_relay().await
+        })
+        .await
     }
 
     async fn mark_draining(&self) -> anyhow::Result<()> {
         self.draining.store(true, Ordering::SeqCst);
-        self.register_relay().await
+        counted(self.register_relay()).await
     }
 
     async fn find_migration_candidates(&self) -> anyhow::Result<Vec<MigrationCandidate>> {
-        let mut connection = self.connection.clone();
-        let keys = self
-            .scan_keys(format!("{}*", Self::RELAY_KEY_PREFIX))
-            .await?;
-        let mut relays = Vec::with_capacity(keys.len());
-        for key in keys {
-            let Some(relay_id) = key.strip_prefix(Self::RELAY_KEY_PREFIX) else {
-                continue;
-            };
-            let values: HashMap<String, String> = connection.hgetall(&key).await?;
-            relays.push((relay_id.to_string(), values));
-        }
-        Ok(Self::migration_candidates(&self.relay.relay_id, &relays))
+        counted(self.scan_migration_candidates()).await
     }
 
     async fn register(&self, route: Route<'_>) -> anyhow::Result<()> {
-        self.register_route(Self::route_key(route)).await
+        counted(self.register_route(Self::route_key(route))).await
     }
 
     async fn unregister(&self, route: Route<'_>) -> anyhow::Result<()> {
-        self.unregister_route(&Self::route_key(route)).await
+        counted(self.unregister_route(&Self::route_key(route))).await
     }
 
     async fn find_active_namespace_publishers(
         &self,
         track_namespace: &TrackNamespace,
     ) -> anyhow::Result<Vec<RelayInfo>> {
-        self.find_active_routes(Self::publisher_namespace_key(track_namespace))
-            .await
+        counted(self.find_active_routes(Self::publisher_namespace_key(track_namespace))).await
     }
 
     async fn find_active_track_publishers(
         &self,
         track_key: &TrackKey,
     ) -> anyhow::Result<Vec<RelayInfo>> {
-        self.find_active_routes(Self::publisher_track_key(track_key))
-            .await
+        counted(self.find_active_routes(Self::publisher_track_key(track_key))).await
     }
 
     async fn find_namespace_publishers_by_prefix(
         &self,
         track_namespace_prefix: &TrackNamespace,
     ) -> anyhow::Result<Vec<(TrackNamespace, Vec<RelayInfo>)>> {
-        let pattern = Self::publisher_namespace_pattern(track_namespace_prefix);
-        let keys = self.scan_keys(pattern).await?;
-        let lookups = keys.into_iter().filter_map(|key| {
-            let track_namespace = key
-                .strip_prefix(Self::PUBLISHER_NAMESPACE_KEY_PREFIX)
-                .and_then(|track_namespace| track_namespace.parse::<TrackNamespace>().ok())
-                .filter(|track_namespace| track_namespace.starts_with(track_namespace_prefix))?;
-            Some(async move { anyhow::Ok((track_namespace, self.find_active_routes(key).await?)) })
-        });
-        stream::iter(lookups)
-            .buffered(32)
-            .try_filter(|(_, relays)| ready(!relays.is_empty()))
-            .try_collect()
-            .await
+        counted(self.scan_namespace_publishers(track_namespace_prefix)).await
     }
 
     async fn find_namespace_subscribers(
         &self,
         track_namespace: &TrackNamespace,
     ) -> anyhow::Result<Vec<RelayInfo>> {
-        let mut prefixes: Vec<TrackNamespace> = track_namespace.prefixes().collect();
-        prefixes.reverse();
-        let keys: Vec<String> = prefixes
-            .iter()
-            .map(Self::subscriber_namespace_key)
-            .chain([Self::watched_namespace_key(track_namespace)])
-            .collect();
-
-        let script = redis::Script::new(include_str!("scripts/find_namespace_subscribers.lua"));
-        let mut invocation = script.prepare_invoke();
-        invocation.arg(&self.relay.relay_id);
-        for key in &keys {
-            invocation.key(key);
-        }
-        let raw: Vec<String> = invocation
-            .invoke_async(&mut self.connection.clone())
-            .await?;
-
-        let mut routes = Vec::new();
-        for chunk in raw.chunks(4) {
-            let [relay_id, host, port_str, _active_status] = chunk else {
-                continue;
-            };
-            let port = port_str
-                .parse::<u16>()
-                .map_err(|_| anyhow::anyhow!("invalid port in relay info: {port_str}"))?;
-            routes.push(RelayInfo {
-                relay_id: relay_id.clone(),
-                host: host.clone(),
-                port,
-            });
-        }
-
-        Ok(routes)
+        counted(self.run_find_namespace_subscribers(track_namespace)).await
     }
 }
 
@@ -446,13 +498,14 @@ mod tests {
         time::Duration,
     };
 
+    use telemetry_otlp::testing::take_dependency_calls;
     use tokio::{
         io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
         net::TcpListener,
         sync::{mpsc, watch},
     };
 
-    use super::{RedisRelayRouteRegistry, RelayInfo, RelayRouteRegistry};
+    use super::{Dependency, Outcome, RedisRelayRouteRegistry, RelayInfo, RelayRouteRegistry};
     use crate::modules::{cascading::route_registry::MigrationCandidate, test_support::ns};
 
     /// Speaks enough RESP to hand each command to the test, which decides when
@@ -763,6 +816,142 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_command_given_up_before_redis_answers_is_counted_as_an_error() {
+        // Arrange: redis that never replies, as the drain's time limit meets it
+        let (registry, _redis) = registry_on_scripted_redis(&[]).await;
+        take_dependency_calls();
+
+        // Act
+        let answered =
+            tokio::time::timeout(Duration::from_millis(100), registry.mark_draining()).await;
+
+        // Assert
+        assert!(answered.is_err());
+        assert_eq!(
+            take_dependency_calls(),
+            [(Dependency::Redis, Outcome::Error)]
+        );
+    }
+
+    async fn connect_registry(url: &str) -> anyhow::Result<Arc<RedisRelayRouteRegistry>> {
+        let relay = RelayInfo {
+            relay_id: "relay-self".to_string(),
+            host: "localhost".to_string(),
+            port: 4433,
+        };
+        let client_sessions = watch::channel(0).1;
+        RedisRelayRouteRegistry::connect(
+            url,
+            relay,
+            "self.example:4433".to_string(),
+            client_sessions,
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn connecting_and_registering_at_start_count_as_one_call() {
+        // Arrange: redis that accepts every command
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("redis://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (read, mut write) = stream.into_split();
+            let mut read = BufReader::new(read);
+            while read_command(&mut read).await.is_some() {
+                write.write_all(b"+OK\r\n").await.unwrap();
+            }
+        });
+        take_dependency_calls();
+
+        // Act: the heartbeat it starts has not run yet
+        let connected = connect_registry(&url).await;
+
+        // Assert
+        assert!(connected.is_ok());
+        assert_eq!(take_dependency_calls(), [(Dependency::Redis, Outcome::Ok)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_redis_that_cannot_be_reached_at_start_counts_one_error() {
+        // Arrange: a port nothing listens on
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("redis://{}", listener.local_addr().unwrap());
+        drop(listener);
+        take_dependency_calls();
+
+        // Act
+        let connected = connect_registry(&url).await;
+
+        // Assert
+        assert!(connected.is_err());
+        assert_eq!(
+            take_dependency_calls(),
+            [(Dependency::Redis, Outcome::Error)]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_heartbeat_that_cannot_restore_a_lost_route_is_counted_as_an_error() {
+        // Arrange
+        let (registry, mut redis) = registry_on_scripted_redis(&["route:a"]).await;
+        take_dependency_calls();
+        let heartbeat = tokio::spawn(async move { registry.heartbeat().await });
+
+        // Act: both writes succeed, the route is gone and its restore fails
+        for reply in ["+OK\r\n", ":1\r\n"] {
+            redis.command().await;
+            redis.reply(reply);
+        }
+        redis.command().await;
+        redis.command().await;
+        redis.reply(":0\r\n");
+        redis.reply(":0\r\n");
+        assert_eq!(redis.command().await[0], "EVALSHA");
+        redis.reply("-ERR refused\r\n");
+        heartbeat.await.unwrap();
+
+        // Assert
+        assert_eq!(
+            take_dependency_calls(),
+            [(Dependency::Redis, Outcome::Error)]
+        );
+    }
+
+    #[tokio::test]
+    async fn each_operation_is_counted_once_by_its_result() {
+        // Arrange
+        let (registry, mut redis) = registry_on_scripted_redis(&[]).await;
+        take_dependency_calls();
+
+        // Act: a heartbeat of two commands succeeds, then a lookup fails
+        let heartbeat = tokio::spawn({
+            let registry = registry.clone();
+            async move { registry.heartbeat().await }
+        });
+        redis.command().await;
+        redis.reply("+OK\r\n");
+        redis.command().await;
+        redis.reply(":1\r\n");
+        heartbeat.await.unwrap();
+        let lookup = tokio::spawn(async move {
+            registry
+                .find_active_namespace_publishers(&ns("APP/a"))
+                .await
+        });
+        redis.command().await;
+        redis.reply("-ERR unavailable\r\n");
+        let found = lookup.await.unwrap();
+
+        // Assert
+        assert!(found.is_err());
+        assert_eq!(
+            take_dependency_calls(),
+            [Outcome::Ok, Outcome::Error].map(|outcome| (Dependency::Redis, outcome))
+        );
+    }
+
+    #[tokio::test]
     async fn a_route_withdrawn_during_a_refresh_is_not_restored() {
         // Arrange: the refresh waits for redis to answer
         let (registry, mut redis) = registry_on_scripted_redis(&["route:a"]).await;
@@ -786,7 +975,7 @@ mod tests {
         // Assert: the refresh finishes without registering it again
         withdrawal.await.unwrap().unwrap();
         tokio::select! {
-            result = &mut refresh => result.unwrap().unwrap(),
+            result = &mut refresh => assert!(result.unwrap().unwrap()),
             command = redis.command() => panic!("sent {command:?} for a withdrawn route"),
         }
     }
@@ -812,7 +1001,7 @@ mod tests {
         assert!(restore.contains(&"route:a".to_string()));
         assert!(registry.owned_routes.try_lock().is_err());
         redis.reply(":1\r\n");
-        refresh.await.unwrap().unwrap();
+        assert!(refresh.await.unwrap().unwrap());
     }
 
     #[tokio::test]
