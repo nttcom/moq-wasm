@@ -48,6 +48,8 @@ pub(crate) struct SessionState {
     pub(crate) session_id: SessionId,
     pub(crate) peer: SessionPeer,
     pub(crate) app_id: String,
+    pub(crate) moqt_version: moqt::Version,
+    pub(crate) peer_implementation: Option<String>,
     pub(crate) transport: moqt::TransportStats,
     pub(crate) addresses: moqt::server::TransportAddresses,
 }
@@ -99,10 +101,16 @@ impl SessionRepository {
             verified_token,
         } = new_session;
         let session: Arc<dyn Session> = Arc::from(session);
+        let moqt_version = session.version();
+        let peer_implementation = session.cleaned_peer_implementation();
+        session_span.record("moqt_version", tracing::field::display(moqt_version));
+        session_span.record("peer_implementation", peer_implementation.as_deref());
         tracing::info!(
             session_id = %session_id,
             session_peer = peer.kind(),
             app_id = %verified_token.app_id,
+            moqt_version = %moqt_version,
+            peer_implementation = peer_implementation.as_deref(),
             "session started"
         );
         let expiry_task = expiry_task(&session, &verified_token);
@@ -251,6 +259,8 @@ impl SessionRepository {
                 session_id: *session_id,
                 peer: entry.peer,
                 app_id: entry.verified_token.app_id.clone(),
+                moqt_version: entry.session.version(),
+                peer_implementation: entry.session.cleaned_peer_implementation(),
                 transport: entry.session.transport_stats(),
                 addresses: entry.session.transport_addresses(),
             })

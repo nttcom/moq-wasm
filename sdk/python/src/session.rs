@@ -57,6 +57,8 @@ pub fn connect(
                 verify_certificate,
             ),
             authorization_token,
+            implementation: concat!("moq-wasm-python/", env!("MOQ_WASM_PYTHON_VERSION"))
+                .to_string(),
             versions,
             ..ClientConfig::default()
         })?;

@@ -132,6 +132,8 @@ fn session_stats(session: SessionState, dialed_relay_id: Option<String>) -> Sess
         session_id,
         peer,
         app_id,
+        moqt_version,
+        peer_implementation,
         transport,
         addresses,
     } = session;
@@ -142,6 +144,8 @@ fn session_stats(session: SessionState, dialed_relay_id: Option<String>) -> Sess
             SessionPeer::Relay => SnapshotPeer::Relay,
         },
         app_id,
+        moqt_version: Some(moqt_version.to_string()),
+        implementation: peer_implementation,
         remote_address: addresses.remote.map(|address| address.to_string()),
         local_ip: addresses.local_ip.map(|ip| ip.to_string()),
         dialed_relay_id,
@@ -370,6 +374,8 @@ mod tests {
             panic!("expected two sessions, got {:?}", snapshot.sessions);
         };
         assert_eq!(client.peer, SnapshotPeer::Client);
+        assert_eq!(client.moqt_version.as_deref(), Some("draft-18"));
+        assert_eq!(client.implementation.as_deref(), Some("mock-peer/1.0.0"));
         assert_eq!(client.rtt_us, 12_000);
         assert_eq!(client.lost_packets, 3);
         assert_eq!(client.received_reset_stream, 2);

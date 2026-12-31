@@ -33,6 +33,21 @@ pub(crate) trait Session: 'static + Send + Sync {
     fn transport_stats(&self) -> moqt::TransportStats;
     fn transport_addresses(&self) -> moqt::server::TransportAddresses;
     fn url_scheme(&self) -> &'static str;
+    fn version(&self) -> moqt::Version;
+    /// The only form of the peer's string the relay may log or store.
+    fn cleaned_peer_implementation(&self) -> Option<String>;
+}
+
+const MAX_IMPLEMENTATION_CHARS: usize = 64;
+
+/// The peer chooses its MOQT_IMPLEMENTATION, so it is bounded and stripped of
+/// control characters.
+fn cleaned_implementation(implementation: &str) -> String {
+    implementation
+        .chars()
+        .take(MAX_IMPLEMENTATION_CHARS)
+        .map(|c| if c.is_control() { '\u{FFFD}' } else { c })
+        .collect()
 }
 
 impl Session for moqt::Session {
@@ -62,6 +77,14 @@ impl Session for moqt::Session {
 
     fn url_scheme(&self) -> &'static str {
         moqt::Session::url_scheme(self)
+    }
+
+    fn version(&self) -> moqt::Version {
+        moqt::Session::version(self)
+    }
+
+    fn cleaned_peer_implementation(&self) -> Option<String> {
+        moqt::Session::peer_implementation(self).map(cleaned_implementation)
     }
 
     fn receive_moqt_session_event(&self) -> BoxFuture<'_, anyhow::Result<MoqtSessionEvent>> {

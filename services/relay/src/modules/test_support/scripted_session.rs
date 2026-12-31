@@ -659,6 +659,14 @@ impl Session for ScriptedSession {
         moqt::server::TransportAddresses::default()
     }
 
+    fn version(&self) -> moqt::Version {
+        moqt::Version::Draft18
+    }
+
+    fn cleaned_peer_implementation(&self) -> Option<String> {
+        None
+    }
+
     fn url_scheme(&self) -> &'static str {
         "moqt"
     }

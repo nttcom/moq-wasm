@@ -47,6 +47,13 @@ pub struct SessionStats {
     pub session_id: u64,
     pub peer: SessionPeer,
     pub app_id: String,
+    /// The negotiated draft, such as `draft-18`. `None` from an older relay.
+    #[serde(default)]
+    pub moqt_version: Option<String>,
+    /// The peer's MOQT_IMPLEMENTATION, cut to 64 characters by the relay.
+    /// `None` on a session the relay dialed, and from an older relay.
+    #[serde(default)]
+    pub implementation: Option<String>,
     pub remote_address: Option<String>,
     pub local_ip: Option<String>,
     pub dialed_relay_id: Option<String>,
@@ -123,6 +130,8 @@ mod tests {
                 session_id: 7,
                 peer: SessionPeer::Client,
                 app_id: "app".to_string(),
+                moqt_version: Some("draft-18".to_string()),
+                implementation: Some("moq-wasm-js/1.2.0".to_string()),
                 remote_address: Some("192.0.2.1:50000".to_string()),
                 local_ip: Some("192.0.2.2".to_string()),
                 dialed_relay_id: Some("relay-b".to_string()),
@@ -201,6 +210,22 @@ mod tests {
         // Assert
         assert_eq!(decoded.process.client_sessions, 0);
         assert_eq!(decoded.process.draining_since_ms, None);
+    }
+
+    #[test]
+    fn a_session_from_a_relay_without_the_setup_fields_reads_as_unknown() {
+        // Arrange
+        let mut json: serde_json::Value = serde_json::from_slice(&snapshot().to_json()).unwrap();
+        let session = json["sessions"][0].as_object_mut().unwrap();
+        session.remove("moqt_version");
+        session.remove("implementation");
+
+        // Act
+        let decoded = RelaySnapshot::from_json(&serde_json::to_vec(&json).unwrap()).unwrap();
+
+        // Assert
+        assert_eq!(decoded.sessions[0].moqt_version, None);
+        assert_eq!(decoded.sessions[0].implementation, None);
     }
 
     #[test]

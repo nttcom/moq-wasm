@@ -50,6 +50,8 @@ const TABLES: &[Table] = &[
             ("session_id", COUNTER),
             ("peer", "LowCardinality(String)"),
             ("app_id", "LowCardinality(String)"),
+            ("moqt_version", "Nullable(String)"),
+            ("implementation", "Nullable(String)"),
             ("remote_address", "Nullable(String)"),
             ("local_ip", "Nullable(String)"),
             ("dialed_relay_id", "Nullable(String)"),

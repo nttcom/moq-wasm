@@ -49,6 +49,8 @@ impl Settings {
                 !self.insecure_skip_tls_verify,
             ),
             authorization_token: self.auth_token.clone().map(Into::into),
+            implementation: concat!(env!("CARGO_PKG_NAME"), "/", env!("CARGO_PKG_VERSION"))
+                .to_string(),
             ..ClientConfig::default()
         };
         Ok((url, config))

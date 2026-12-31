@@ -35,6 +35,8 @@ Use only field names from this table; add new names here before using them:
 | `forward` | Forward State set by a message or held by a subscription |
 | `new_group_request` | `NEW_GROUP_REQUEST` value: largest known Group ID + 1, or `0` |
 | `supported_versions` / `selected_version` | Versions offered by `CLIENT_SETUP` and picked by `SERVER_SETUP` |
+| `moqt_version` | Negotiated draft of a session (`draft-14`, `draft-18`) |
+| `peer_implementation` | A peer's `MOQT_IMPLEMENTATION` (SDK or service name and version), cut to 64 characters with control characters replaced |
 | `error` | Failure, formatted as `%error` or `?error` |
 | `dropped_records` | Telemetry records evicted before they were reported |
 | `memory_cache_bytes` | Bytes the cached and unfinished objects of all tracks count against the memory cap after an eviction pass |

@@ -30,6 +30,7 @@ pub(crate) struct TestRelay {
     url: String,
     session_receiver: Option<oneshot::Receiver<Arc<moqt::Session>>>,
     session: Option<Arc<moqt::Session>>,
+    implementation_receiver: oneshot::Receiver<Option<String>>,
     request_receiver: mpsc::UnboundedReceiver<String>,
     /// The PUBLISHes the relay accepted, in order.
     published_receiver: mpsc::UnboundedReceiver<moqt::Subscription>,
@@ -40,6 +41,7 @@ impl TestRelay {
         let endpoint = Endpoint::<NATIVE>::create_server(&self_signed_server_config(name)).unwrap();
         let url = format!("moqt://127.0.0.1:{}", endpoint.local_port().unwrap());
         let (session_sender, session_receiver) = oneshot::channel();
+        let (implementation_sender, implementation_receiver) = oneshot::channel();
         let (request_sender, request_receiver) = mpsc::unbounded_channel();
         let (published_sender, published_receiver) = mpsc::unbounded_channel();
         let origin = OriginalPublisher::default();
@@ -47,6 +49,7 @@ impl TestRelay {
         tokio::spawn(async move {
             let handshake = endpoint.accept().await.unwrap().await.unwrap();
             let session = Arc::new(handshake.accept(&tracing::Span::current()).await.unwrap());
+            let _ = implementation_sender.send(session.peer_implementation().map(str::to_owned));
             let _ = session_sender.send(session.clone());
             let (watching_sender, watching_receiver) = watch::channel(false);
             while let Ok(event) = session.receive_event().await {
@@ -134,6 +137,7 @@ impl TestRelay {
             url,
             session_receiver: Some(session_receiver),
             session: None,
+            implementation_receiver,
             request_receiver,
             published_receiver,
         }
@@ -149,6 +153,13 @@ impl TestRelay {
             ..options
         };
         connect(&self.url, options).await.unwrap()
+    }
+
+    pub(crate) async fn client_implementation(&mut self) -> Option<String> {
+        tokio::time::timeout(TEST_TIMEOUT, &mut self.implementation_receiver)
+            .await
+            .expect("no client connected")
+            .expect("the relay stopped")
     }
 
     pub(crate) async fn next_request(&mut self) -> String {

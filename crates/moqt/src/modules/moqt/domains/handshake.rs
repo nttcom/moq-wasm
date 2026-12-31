@@ -51,6 +51,7 @@ impl Handshake {
     /// is sent. Fails when the client does not let it be sent in time.
     pub async fn accept(self, session_span: &Span) -> anyhow::Result<Session> {
         let version = self.setup.version();
+        let peer_implementation = self.setup.peer_implementation().map(str::to_owned);
         let accepting = self.setup.accept(
             &self.transport_connection,
             u64::from(self.max_open_peer_requests),
@@ -83,14 +84,15 @@ impl Handshake {
         )
         .with_max_ledger_objects(max_ledger_objects(self.max_open_peer_requests));
         tracing::debug!("session established");
-        Ok(Session::new(
+        let session = Session::new(
             control_receiver,
             context,
             event_receiver,
             None,
             None,
             session_span.clone(),
-        ))
+        );
+        Ok(session.with_peer_implementation(peer_implementation))
     }
 
     pub async fn reject(self, code: TerminationErrorCode, reason: &str) {
@@ -113,12 +115,16 @@ mod tests {
 
     use super::Handshake;
     use crate::{
-        DEFAULT_MAX_CONCURRENT_BIDI_STREAMS, TerminationErrorCode,
+        ClientConfig, DEFAULT_MAX_CONCURRENT_BIDI_STREAMS, TerminationErrorCode,
         modules::{
             in_memory_sessions::in_memory_transports,
-            moqt::{control_plane::constants::MOQ_TRANSPORT_VERSION, version},
+            moqt::{
+                control_plane::constants::MOQ_TRANSPORT_VERSION,
+                version::{self, ClientSetupInput},
+            },
             test_support::{
-                DRAFTS, native_client, spawn_native_server_handshake,
+                DRAFTS, client_with_config, insecure_client_config, native_client,
+                spawn_native_server_handshake, spawn_native_server_handshake_offering,
                 stalled_writes::stalling_writes, within,
             },
             transport::connect_target::ConnectTarget,
@@ -138,7 +144,8 @@ mod tests {
             };
             let target = ConnectTarget::parse("moqt://localhost").unwrap();
             let versions = [version];
-            let connecting = version::connect(&client, &versions, None, &target);
+            let input = ClientSetupInput::anonymous(&target);
+            let connecting = version::connect(&client, &versions, &input);
             tokio::pin!(connecting);
             let setup = tokio::select! {
                 setup = setup => setup,
@@ -184,6 +191,36 @@ mod tests {
                 .contains(&MOQ_TRANSPORT_VERSION)
         );
         client.abort();
+    }
+
+    #[tokio::test]
+    async fn an_accepted_session_tells_the_client_s_implementation_and_draft() {
+        for version in DRAFTS {
+            // Arrange
+            let (port, accept) =
+                spawn_native_server_handshake_offering("handshake-implementation", &[version]);
+            let url = format!("moqt://127.0.0.1:{port}");
+            let config = ClientConfig {
+                implementation: "my-app/1.2.0".to_string(),
+                ..insecure_client_config()
+            };
+            let endpoint = client_with_config(config, version);
+            let client = tokio::spawn(async move { endpoint.connect(&url).await?.await });
+
+            // Act
+            let handshake = within(accept).await.unwrap();
+            let server = handshake.accept(&tracing::Span::current()).await.unwrap();
+            let client = within(client).await.unwrap().unwrap();
+
+            // Assert: only the accepting side holds the peer's implementation
+            assert_eq!(server.version(), version);
+            assert_eq!(
+                server.peer_implementation(),
+                Some("my-app/1.2.0"),
+                "{version}"
+            );
+            assert_eq!(client.peer_implementation(), None);
+        }
     }
 
     #[tokio::test]

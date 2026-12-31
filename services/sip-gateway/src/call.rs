@@ -149,6 +149,7 @@ impl Call {
                         context.verify_relay_certificate,
                     ),
                     authorization_token: plan.relay_token.clone().map(Into::into),
+                    implementation: env!("CARGO_PKG_NAME").to_string(),
                     ..ClientConfig::default()
                 },
             )

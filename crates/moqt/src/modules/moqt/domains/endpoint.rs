@@ -8,7 +8,8 @@ use crate::{
         moqt::{
             domains::session_creator::SessionCreator,
             version::{
-                DEFAULT_VERSIONS, Version, application_protocols, server_application_protocols,
+                DEFAULT_VERSIONS, IMPLEMENTATION, Version, application_protocols,
+                server_application_protocols,
             },
         },
         transport::{
@@ -146,6 +147,10 @@ impl CertificateVerification {
 pub struct ClientConfig {
     pub certificate_verification: CertificateVerification,
     pub authorization_token: Option<AuthorizationTokenSource>,
+    /// The name and version of the application or SDK, such as `my-app/1.2.0`,
+    /// sent to the server as MOQT_IMPLEMENTATION (draft-14 §9.3.2.6, draft-18
+    /// §10.3.1.5).
+    pub implementation: String,
     /// A session follows the server's GOAWAY by itself (draft-14 §3.5):
     /// it connects to the New Session URI, retrying while its connection
     /// lasts, sends its subscriptions there again and keeps the request ids
@@ -176,6 +181,7 @@ impl Default for ClientConfig {
         Self {
             certificate_verification: CertificateVerification::NativeRoots,
             authorization_token: None,
+            implementation: IMPLEMENTATION.to_string(),
             follow_go_away: true,
             versions: DEFAULT_VERSIONS.to_vec(),
             max_concurrent_bidi_streams: DEFAULT_MAX_CONCURRENT_BIDI_STREAMS,
@@ -227,6 +233,7 @@ impl<T: TransportProtocol> Endpoint<T> {
         let session_creator = SessionCreator::new(
             client,
             config.authorization_token.clone(),
+            config.implementation.clone(),
             config.follow_go_away,
             config.versions.clone(),
             config.max_concurrent_bidi_streams,
@@ -244,6 +251,7 @@ impl<T: TransportProtocol> Endpoint<T> {
         let session_creator = SessionCreator::new(
             server,
             None,
+            IMPLEMENTATION.to_string(),
             false,
             server_config.versions.clone(),
             server_config.max_concurrent_bidi_streams,

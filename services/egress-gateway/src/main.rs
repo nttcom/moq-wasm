@@ -98,6 +98,7 @@ async fn main() -> Result<()> {
             !args.insecure_skip_tls_verify,
         ),
         authorization_token: args.auth_token.map(Into::into),
+        implementation: env!("CARGO_PKG_NAME").to_string(),
         ..ClientConfig::default()
     })?;
     tracing::info!(url = %args.moqt_url, "connecting to relay");

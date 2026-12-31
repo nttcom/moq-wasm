@@ -15,6 +15,10 @@ mod session;
 
 use wasm_bindgen::prelude::*;
 
+/// MOQT_IMPLEMENTATION of a browser session: the released package version.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) const IMPLEMENTATION: &str = concat!("moq-wasm-js/", env!("MOQ_WASM_JS_VERSION"));
+
 #[wasm_bindgen(start)]
 fn main() {
     #[cfg(feature = "console_error_panic_hook")]
@@ -29,4 +33,19 @@ pub(crate) fn js_error(message: impl Into<String>) -> JsValue {
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub(crate) fn anyhow_error(error: anyhow::Error) -> JsValue {
     js_error(format!("{error:#}"))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_implementation_names_the_released_package_version() {
+        // Arrange
+        let manifest = include_str!("../package.json");
+
+        // Act
+        let version = crate::IMPLEMENTATION.strip_prefix("moq-wasm-js/").unwrap();
+
+        // Assert
+        assert!(manifest.contains(&format!("\n  \"version\": \"{version}\",\n")));
+    }
 }

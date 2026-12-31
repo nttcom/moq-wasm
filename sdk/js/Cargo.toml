@@ -2,6 +2,7 @@
 name = "wasm"
 version = "0.1.0"
 edition = "2024"
+build = "wasm/build.rs"
 
 [lib]
 path = "wasm/lib.rs"

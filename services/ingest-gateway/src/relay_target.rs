@@ -54,6 +54,7 @@ impl RelayTarget {
                 self.verify_certificate,
             ),
             authorization_token: token.clone().map(Into::into),
+            implementation: env!("CARGO_PKG_NAME").to_string(),
             ..ClientConfig::default()
         };
         let session = Session::connect(&self.url, &config)
