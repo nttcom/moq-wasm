@@ -109,6 +109,7 @@ impl InterRelayConnectionManager {
             relay_hostname = %relay_hostname,
             peer_relay_host = %relay.host,
             peer_relay_port = relay.port,
+            moqt_version = tracing::field::Empty,
         );
         // quinn spawns the endpoint driver in the span current at creation, which
         // would hold the dialing request's span open for the endpoint's lifetime.
@@ -170,7 +171,8 @@ mod tests {
         },
         cascading::route_registry::NoopRelayRouteRegistry,
         test_support::{
-            closed_spans::ClosedSpans, mock_session::detached_session_repository,
+            closed_spans::ClosedSpans, event_spans::EventSpans,
+            mock_session::detached_session_repository,
             relay_harness::fixtures::disk_cache::TempDir,
         },
     };
@@ -291,6 +293,10 @@ mod tests {
     #[tokio::test]
     async fn a_relay_dials_another_in_the_drafts_it_is_configured_with() {
         // Arrange: the other relay accepts draft-18 only
+        let event_spans = EventSpans::default();
+        let _default = telemetry_otlp::testing::set_default(
+            tracing_subscriber::registry().with(event_spans.clone()),
+        );
         let other = relay_server_offering(
             VerifiedToken::full_access(),
             Arc::new(NoopRelayRouteRegistry),
@@ -315,7 +321,11 @@ mod tests {
         .await
         .expect("the dial should end");
 
-        // Assert
-        assert!(dialed.is_ok(), "{:?}", dialed.err());
+        // Assert: the dialed session's span names the draft
+        let session_id = dialed.unwrap();
+        let session_span = manager.repo.lock().await.session_span(session_id).unwrap();
+        session_span.in_scope(|| tracing::info!("in the dialed session"));
+        let event = event_spans.events_of("in the dialed session").remove(0);
+        assert_eq!(event.root_span_fields["moqt_version"], "draft-18");
     }
 }
