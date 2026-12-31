@@ -48,6 +48,11 @@ pub(crate) enum OpenError {
     Other(#[from] anyhow::Error),
 }
 
+/// The `drafts` of a room manifest this build writes.
+pub(crate) fn current_drafts() -> Value {
+    serde_json::json!({ "msf": msf::MSF_VERSION, "loc": loc::LOC_VERSION })
+}
+
 /// A manifest that names no draft is from before manifests did, and holds
 /// MSF draft-02 and LOC draft-04 whatever this build reads.
 fn check_drafts(manifest: &Value) -> Result<(), OpenError> {
@@ -988,7 +993,7 @@ mod tests {
 
     #[tokio::test]
     async fn opens_a_recording_of_the_drafts_it_reads_or_of_none_named() {
-        // Arrange: `stored_room` writes a manifest without `drafts`
+        // Arrange: `stored_room` names the drafts this build writes
         let (store, _) = crate::test_support::stored_room(vec![(
             "anon/room/alice",
             vec![crate::test_support::recorded_video_archive(0)],
@@ -997,10 +1002,9 @@ mod tests {
         let key = crate::test_support::room_record_key();
 
         // Act
-        let unnamed = StoredRecording::open(&store, &key, "anon/room").await;
-        let drafts = json!({ "msf": "draft-02", "loc": "draft-04" });
-        crate::test_support::set_manifest_drafts(&store, &key, drafts).await;
         let named = StoredRecording::open(&store, &key, "anon/room").await;
+        crate::test_support::set_manifest_drafts(&store, &key, None).await;
+        let unnamed = StoredRecording::open(&store, &key, "anon/room").await;
 
         // Assert
         assert!(unnamed.is_ok());
@@ -1027,7 +1031,7 @@ mod tests {
                 "the recording uses LOC draft-99, but this build reads LOC draft-04",
             ),
         ] {
-            crate::test_support::set_manifest_drafts(&store, &key, drafts).await;
+            crate::test_support::set_manifest_drafts(&store, &key, Some(drafts)).await;
 
             // Act
             let opened = StoredRecording::open(&store, &key, "anon/room").await;

@@ -39,7 +39,7 @@ use object_store::{
 use crate::{
     ServeArgs,
     archive_chunks::ChunkWriter,
-    archive_reader::StoredRecording,
+    archive_reader::{StoredRecording, current_drafts},
     archive_receiver::Event,
     bot_dispatcher_client::BotDispatcherClient,
     bot_recordings::BotRecordings,
@@ -541,6 +541,7 @@ pub(crate) async fn stored_room_at(
     }
     let manifest = serde_json::json!({
         "version": 2, "format": "moq", "started_at_ms": "1700000000000", "members": listed,
+        "drafts": current_drafts(),
     });
     store
         .object_store()
@@ -553,17 +554,21 @@ pub(crate) async fn stored_room_at(
     StoredRecording::open(store, key, room).await.unwrap()
 }
 
-/// Rewrites the manifest of a stored MoQ recording to name `drafts`.
+/// Rewrites the manifest of a stored MoQ recording to name `drafts`, or none.
 pub(crate) async fn set_manifest_drafts(
     store: &RecordingStore,
     key: &RecordingKey,
-    drafts: serde_json::Value,
+    drafts: Option<serde_json::Value>,
 ) {
     let path = store.recording_dir(key).join("manifest.json");
     let stored = store.object_store().get(&path).await.unwrap();
     let mut manifest: serde_json::Value =
         serde_json::from_slice(&stored.bytes().await.unwrap()).unwrap();
-    manifest["drafts"] = drafts;
+    let fields = manifest.as_object_mut().unwrap();
+    match drafts {
+        Some(drafts) => fields.insert("drafts".to_string(), drafts),
+        None => fields.remove("drafts"),
+    };
     store
         .object_store()
         .put(&path, PutPayload::from(manifest.to_string()))

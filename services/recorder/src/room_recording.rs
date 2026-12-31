@@ -18,6 +18,7 @@ use tokio::{
 use crate::{
     archive::{ArchiveSource, record_broadcast as record_archive, record_event_track},
     archive_chunks::ChunkWriter,
+    archive_reader::current_drafts,
     archive_receiver::{CatalogFeed, CurrentGroup},
     bot_dispatcher_client::{BotDispatcherClient, BotState},
     composite::MemberFiles,
@@ -144,7 +145,7 @@ pub(crate) async fn record(
             "version": 2,
             "format": "moq",
             "started_at_ms": clock.started_at_ms().to_string(),
-            "drafts": { "msf": msf::MSF_VERSION, "loc": mediapack::loc::LOC_VERSION },
+            "drafts": current_drafts(),
             "members": members.iter().map(|member| serde_json::json!({
                 "namespace": member.namespace,
                 "camera": member.files.iter().filter_map(|file| file.key.as_ref().map(|key| key.as_ref())).collect::<Vec<_>>(),

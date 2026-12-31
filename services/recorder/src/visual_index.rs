@@ -822,16 +822,18 @@ mod tests {
         assert_eq!(points, [("anon/room/alice/camera".to_string(), 2_333)]);
     }
 
-    /// Runs the visual index over a finished MoQ recording of `members`, naming
-    /// `drafts` in its manifest, and returns the result with the upserted
+    /// Runs the visual index over a finished MoQ recording of `members`, its
+    /// manifest naming `drafts` in place of the current ones when given, and returns the result with the upserted
     /// sources and whether a delete was sent.
     async fn index_moq_room(
         members: Vec<(&str, Vec<StoredArchive<'_>>)>,
-        drafts: serde_json::Value,
+        drafts: Option<serde_json::Value>,
     ) -> (Result<IndexOutcome>, Vec<String>, bool) {
         let store = RecordingStore::open(&url::Url::parse("memory:///").unwrap()).unwrap();
         stored_room_in(&store, members).await;
-        set_manifest_drafts(&store, &room_record_key(), drafts).await;
+        if drafts.is_some() {
+            set_manifest_drafts(&store, &room_record_key(), drafts).await;
+        }
         let mut record = room_record(RoomState::Finished);
         record.format = RecordingFormat::Moq;
         store.write_state(&record).await.unwrap();
@@ -867,7 +869,7 @@ mod tests {
         // Act
         let (outcome, sources, deleted) = index_moq_room(
             vec![("anon/room/alice", vec![recorded_video_archive(0)])],
-            serde_json::json!({ "msf": "draft-02", "loc": "draft-99" }),
+            Some(serde_json::json!({ "msf": "draft-02", "loc": "draft-99" })),
         )
         .await;
 
@@ -885,7 +887,7 @@ mod tests {
                 "anon/room/alice",
                 vec![with_unreadable_catalog(recorded_video_archive(0))],
             )],
-            serde_json::Value::Null,
+            None,
         )
         .await;
 
@@ -907,7 +909,7 @@ mod tests {
                     vec![with_unreadable_catalog(recorded_video_archive(0))],
                 ),
             ],
-            serde_json::Value::Null,
+            None,
         )
         .await;
 

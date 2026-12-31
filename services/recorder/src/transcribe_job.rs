@@ -222,7 +222,7 @@ mod tests {
     use super::*;
     use crate::{
         SearchArgs,
-        archive_reader::OpenError,
+        archive_reader::{OpenError, current_drafts},
         room_state::{MemberStatus, RoomState},
         search_index::EMBEDDING_DIMENSIONS,
         test_support::{
@@ -602,7 +602,7 @@ mod tests {
         let (dir, store_dir, store, mut args) =
             arrange_moq_room(vec![("anon/room/alice", vec![recorded_audio_archive(0)])]).await;
         let drafts = json!({ "msf": "draft-99", "loc": "draft-04" });
-        set_manifest_drafts(&store, &room_record_key(), drafts).await;
+        set_manifest_drafts(&store, &room_record_key(), Some(drafts)).await;
         let asr = StubServer::run(StatusCode::OK, r#"{"text":"","words":[]}"#).await;
         args.asr_url = asr.url().to_string();
 
@@ -850,11 +850,11 @@ mod tests {
         store.write_state(&record).await.unwrap();
         let recording_dir = store_dir.join("anon/recordings/id");
         std::fs::create_dir_all(&recording_dir).unwrap();
-        std::fs::write(
-            recording_dir.join("manifest.json"),
-            r#"{"version":2,"format":"moq","started_at_ms":"1700000000000","members":[]}"#,
-        )
-        .unwrap();
+        let manifest = json!({
+            "version": 2, "format": "moq", "started_at_ms": "1700000000000", "members": [],
+            "drafts": current_drafts(),
+        });
+        std::fs::write(recording_dir.join("manifest.json"), manifest.to_string()).unwrap();
         let asr = StubServer::run(StatusCode::OK, r#"{"text":"","words":[]}"#).await;
         let args = TranscribeArgs {
             app: "anon".to_string(),

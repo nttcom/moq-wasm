@@ -1989,7 +1989,7 @@ mod tests {
         .await;
         let key = room_record_key();
         let drafts = json!({ "msf": "draft-99", "loc": "draft-04" });
-        crate::test_support::set_manifest_drafts(&store, &key, drafts).await;
+        crate::test_support::set_manifest_drafts(&store, &key, Some(drafts)).await;
         let state = RoomRecord {
             format: RecordingFormat::Moq,
             ..room_record(RoomState::Finished)
