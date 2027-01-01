@@ -384,13 +384,15 @@ export class MoqSession {
   /// from `moq-wasm/media`.
   async publishTrack(namespace: string[], track: string, options: PublishTrackOptions = {}): Promise<Moqt.TrackWriter> {
     checkInteger('publisher priority', options.priority, 0, 0xff)
-    return this.inner.publishTrack(
-      namespace,
-      track,
-      options.retentionMs,
-      options.publish,
-      options.datagram,
-      options.priority
+    return request('PUBLISH', () =>
+      this.inner.publishTrack(
+        namespace,
+        track,
+        options.retentionMs,
+        options.publish,
+        options.datagram,
+        options.priority
+      )
     )
   }
 
@@ -403,7 +405,10 @@ export class MoqSession {
   /// Throws when `index` has no H.264 video.
   /** @internal */
   mp4Broadcast(namespace: string[], index: Moqt.Mp4Index): Moqt.Mp4Broadcast {
-    return this.inner.mp4Broadcast(namespace, index)
+    const broadcast = this.inner.mp4Broadcast(namespace, index)
+    const announce = broadcast.announce.bind(broadcast)
+    broadcast.announce = () => request('PUBLISH_NAMESPACE', announce)
+    return broadcast
   }
 
   close(): void {
@@ -696,7 +701,8 @@ function location(location: Moqt.MoqLocation): MoqLocation {
   return copy
 }
 
-async function request<T>(messageType: string, send: () => Promise<T>): Promise<T> {
+/// @internal
+export async function request<T>(messageType: string, send: () => Promise<T>): Promise<T> {
   try {
     return await send()
   } catch (error) {

@@ -4,6 +4,7 @@ import { FakeCaptureEnvironment, FakeTrack } from './testing/fakeCaptureEnvironm
 import { settle } from '../testing/settle'
 import { collectReportedErrors } from './internal/testing/reportedErrors'
 import type { AudioProcessor } from './audioProcessor'
+import { RequestError } from '../core/requestError'
 
 const reported = collectReportedErrors()
 
@@ -687,6 +688,30 @@ test('publishTrack forwards its options to the native broadcast', async () => {
     datagram: true
   })
   expect(writer).toBe(environment.publishedTracks[0].writer)
+})
+
+test('a namespace or track the relay rejects rejects with a RequestError with its code', async () => {
+  // Arrange
+  const rejection = Object.assign(new Error('unauthorized'), { code: 0x1n })
+  const refused = {
+    broadcast: () => ({
+      announce: async () => {
+        throw rejection
+      }
+    })
+  } as unknown as Parameters<typeof createBroadcast>[0]
+  const broadcast = await createBroadcast(environment.session, ['room'])
+  environment.publishTrackFailure = rejection
+
+  // Act
+  const errors = await Promise.all(
+    [createBroadcast(refused, ['room']), broadcast.publishTrack('events', { publish: true })].map((refusal) =>
+      refusal.catch((error: unknown) => error)
+    )
+  )
+
+  // Assert
+  expect(errors.map((error) => error instanceof RequestError && error.errorCode)).toEqual([0x1n, 0x1n])
 })
 
 test('publishTrack rejects a priority outside 0 to 255 without publishing', async () => {
