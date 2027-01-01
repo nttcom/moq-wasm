@@ -79,7 +79,7 @@ impl SessionServer {
             }
             drop(listener);
             if timeout(DRAIN_LIMIT, connections.shutdown()).await.is_err() {
-                tracing::warn!("requests cut by the shutdown");
+                tracing::debug!("requests cut by the shutdown");
             }
         });
         Self {
