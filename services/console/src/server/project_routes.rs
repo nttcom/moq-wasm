@@ -804,6 +804,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_non_member_cannot_list_the_members_of_a_project() {
+        // Arrange
+        let console = start_console(development(TWO)).await;
+
+        // Act
+        let response = console.get("/api/projects/p-1/members").await;
+
+        // Assert
+        assert_eq!(
+            error_of(response).await,
+            (StatusCode::NOT_FOUND, json!("no_project"))
+        );
+    }
+
+    #[tokio::test]
     async fn change_role_promotes_a_member_and_keeps_the_last_owner() {
         // Arrange
         let console = start_console(development(ONE)).await;
