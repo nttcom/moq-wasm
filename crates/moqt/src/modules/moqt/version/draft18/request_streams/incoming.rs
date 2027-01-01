@@ -23,27 +23,21 @@ use crate::modules::moqt::version::draft18::served_fetch::fetch_steps::FetchStep
 use crate::{
     SessionEvent,
     modules::{
-        executor,
+        executor::{self, BoxFuture},
         moqt::{
             control_plane::{
                 control_messages::messages::{
-                    fetch::FetchParams, publish_namespace_done::PublishNamespaceDone,
-                    subscribe_update::SubscribeUpdate, unsubscribe_namespace::UnsubscribeNamespace,
+                    fetch::FetchParams, subscribe_update::SubscribeUpdate,
                 },
                 error_codes::{PublishDoneCode, RequestErrorCode},
                 handler::{
-                    fetch_cancel_handler::FetchCancelHandler,
-                    fetch_handler::FetchHandler,
-                    publish_done_handler::PublishDoneHandler,
-                    publish_handler::PublishHandler,
+                    fetch_cancel_handler::FetchCancelHandler, fetch_handler::FetchHandler,
+                    publish_done_handler::PublishDoneHandler, publish_handler::PublishHandler,
                     publish_namespace_done_handler::PublishNamespaceDoneHandler,
                     publish_namespace_handler::PublishNamespaceHandler,
                     subscribe_handler::SubscribeHandler,
                     subscribe_namespace_handler::SubscribeNamespaceHandler,
-                    subscribe_namespace_update_handler::{
-                        NamespaceUpdateAnswerReceiver, SubscribeNamespaceUpdateHandler,
-                    },
-                    subscribe_update_handler::UpdateAnswerReceiver,
+                    subscribe_namespace_update_handler::SubscribeNamespaceUpdateHandler,
                     track_status_handler::TrackStatusHandler,
                     unsubscribe_handler::UnsubscribeHandler,
                     unsubscribe_namespace_handler::UnsubscribeNamespaceHandler,
@@ -216,49 +210,13 @@ impl IncomingRequestTask {
                     match Self::follow_up(
                         &context,
                         request_id,
-                        &updated_kind,
+                        &mut updated_kind,
                         &mut baseline,
                         message,
                     ) {
                         FollowUp::Continue => {}
-                        FollowUp::AcceptUpdate => {
-                            update_answers
-                                .push(Box::pin(after_answer(answer_written.clone(), async {
-                                    DueUpdate::Subscription(UpdateReply::Answered(None))
-                                })));
-                        }
-                        FollowUp::AnswerUpdate(answer_receiver) => {
-                            update_answers.push(Box::pin(after_answer(
-                                answer_written.clone(),
-                                async {
-                                    DueUpdate::Subscription(
-                                        subscription_answer(answer_receiver).await,
-                                    )
-                                },
-                            )));
-                        }
-                        FollowUp::AnswerNamespaceUpdate(answer_receiver, prefix) => {
-                            updated_kind = updated_kind.with_namespace_prefix(prefix.clone());
-                            update_answers.push(Box::pin(after_answer(
-                                answer_written.clone(),
-                                namespace_prefix_answer(answer_receiver, prefix),
-                            )));
-                        }
-                        FollowUp::RefuseNamespaceUpdate(prefix) => {
-                            update_answers.push(Box::pin(after_answer(
-                                answer_written.clone(),
-                                async {
-                                    DueUpdate::NamespacePrefix {
-                                        prefix,
-                                        decision: Err((
-                                            RequestErrorCode::TrackDoesNotExist,
-                                            NOT_FOR_APPLICATIONS.to_string(),
-                                        )),
-                                        moved_sender: None,
-                                    }
-                                },
-                            )));
-                        }
+                        FollowUp::Answer(answer) => update_answers
+                            .push(Box::pin(after_answer(answer_written.clone(), answer))),
                         FollowUp::Done => return,
                         FollowUp::Finish => {
                             publish_done_received(&context, request_id).await;
@@ -477,7 +435,7 @@ impl IncomingRequestTask {
     fn follow_up(
         scope: &Scope,
         request_id: WireRequestId,
-        kind: &RequestStreamKind,
+        updated_kind: &mut RequestStreamKind,
         baseline: &mut Option<SubscribeUpdate>,
         message: Message,
     ) -> FollowUp {
@@ -486,7 +444,7 @@ impl IncomingRequestTask {
         {
             return FollowUp::Done;
         }
-        match (kind, message) {
+        match (&*updated_kind, message) {
             (RequestStreamKind::Subscribe, Message::RequestUpdate(update)) => {
                 let Some(baseline) = baseline else {
                     unreachable!("a SUBSCRIBE stream keeps its baseline")
@@ -496,7 +454,8 @@ impl IncomingRequestTask {
                     WireRequestId::new(update.request_id),
                     update.parameters,
                 );
-                FollowUp::AnswerUpdate(emit_update(scope, update, filter))
+                let answer = subscription_answer(emit_update(scope, update, filter));
+                FollowUp::Answer(Box::pin(answer.map(DueUpdate::Subscription)))
             }
             (
                 RequestStreamKind::SubscribeNamespace(prefix)
@@ -512,25 +471,38 @@ impl IncomingRequestTask {
                     })
                     .last();
                 let Some(new_prefix) = new_prefix else {
-                    return FollowUp::AcceptUpdate;
+                    return FollowUp::accept_update();
                 };
                 if is_not_for_applications(&new_prefix) {
-                    return FollowUp::RefuseNamespaceUpdate(new_prefix);
+                    return FollowUp::Answer(Box::pin(std::future::ready(
+                        DueUpdate::NamespacePrefix {
+                            prefix: new_prefix,
+                            decision: Err((
+                                RequestErrorCode::TrackDoesNotExist,
+                                NOT_FOR_APPLICATIONS.to_string(),
+                            )),
+                            moved_sender: None,
+                        },
+                    )));
                 }
-                let interest = match kind {
+                let interest = match updated_kind {
                     RequestStreamKind::SubscribeNamespace(_) => NamespaceInterest::Namespaces,
                     _ => NamespaceInterest::Tracks,
                 };
                 let (handler, answer_receiver) =
                     SubscribeNamespaceUpdateHandler::new(request_id, prefix, &new_prefix, interest);
                 emit(scope, SessionEvent::SubscribeNamespaceUpdate(handler));
-                FollowUp::AnswerNamespaceUpdate(answer_receiver, new_prefix)
+                *updated_kind = updated_kind.with_namespace_prefix(new_prefix.clone());
+                FollowUp::Answer(Box::pin(namespace_prefix_answer(
+                    answer_receiver,
+                    new_prefix,
+                )))
             }
             (RequestStreamKind::TrackStatus, Message::RequestUpdate(_)) => {
                 close_on_violation(scope, "REQUEST_UPDATE on a TRACK_STATUS stream");
                 FollowUp::Done
             }
-            (_, Message::RequestUpdate(_)) => FollowUp::AcceptUpdate,
+            (_, Message::RequestUpdate(_)) => FollowUp::accept_update(),
             (RequestStreamKind::Publish, Message::RequestOk(ok)) => {
                 if !accept_request_ok(scope, None, &ok) {
                     return FollowUp::Done;
@@ -596,25 +568,25 @@ impl IncomingRequestTask {
             )),
             RequestStreamKind::Fetch => unreachable!("`peer_ended` handles a FETCH"),
             RequestStreamKind::PublishNamespace(namespace) => {
-                SessionEvent::PublishNamespaceDone(PublishNamespaceDoneHandler::new(
-                    PublishNamespaceDone::new(namespace),
-                    Some(request_id.get()),
-                ))
+                SessionEvent::PublishNamespaceDone(PublishNamespaceDoneHandler {
+                    track_namespace: namespace,
+                    request_id: Some(request_id.get()),
+                })
             }
             RequestStreamKind::SubscribeNamespace(prefix) => {
                 scope.channel().forget_advertised(request_id);
-                SessionEvent::UnsubscribeNamespace(UnsubscribeNamespaceHandler::new(
-                    UnsubscribeNamespace::new(prefix),
-                    NamespaceInterest::Namespaces,
-                    Some(request_id.get()),
-                ))
+                SessionEvent::UnsubscribeNamespace(UnsubscribeNamespaceHandler {
+                    track_namespace_prefix: prefix,
+                    interest: NamespaceInterest::Namespaces,
+                    request_id: Some(request_id.get()),
+                })
             }
             RequestStreamKind::SubscribeTracks(prefix) => {
-                SessionEvent::UnsubscribeNamespace(UnsubscribeNamespaceHandler::new(
-                    UnsubscribeNamespace::new(prefix),
-                    NamespaceInterest::Tracks,
-                    Some(request_id.get()),
-                ))
+                SessionEvent::UnsubscribeNamespace(UnsubscribeNamespaceHandler {
+                    track_namespace_prefix: prefix,
+                    interest: NamespaceInterest::Tracks,
+                    request_id: Some(request_id.get()),
+                })
             }
             RequestStreamKind::Publish => SessionEvent::PublishDone(PublishDoneHandler::new(
                 RequestRef::Wire(request_id),
@@ -693,12 +665,16 @@ enum Next {
 
 enum FollowUp {
     Continue,
-    AcceptUpdate,
-    AnswerUpdate(UpdateAnswerReceiver),
-    AnswerNamespaceUpdate(NamespaceUpdateAnswerReceiver, TrackNamespace),
-    RefuseNamespaceUpdate(TrackNamespace),
+    Answer(BoxFuture<DueUpdate>),
     Done,
     Finish,
+}
+
+impl FollowUp {
+    fn accept_update() -> Self {
+        let accepted = DueUpdate::Subscription(UpdateReply::Answered(None));
+        Self::Answer(Box::pin(std::future::ready(accepted)))
+    }
 }
 
 const NOT_FOR_APPLICATIONS: &str = "reserved or session-level namespace";

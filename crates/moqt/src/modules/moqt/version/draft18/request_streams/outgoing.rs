@@ -20,10 +20,8 @@ use crate::{
         executor,
         moqt::{
             control_plane::{
-                constants::TerminationErrorCode,
                 control_messages::messages::{
                     parameters::group_order::GroupOrder, publish_namespace::PublishNamespace,
-                    publish_namespace_done::PublishNamespaceDone,
                 },
                 enums::ResponseMessage,
                 error_codes::{DataStreamResetCode, PublishDoneCode, RequestErrorCode},
@@ -58,15 +56,6 @@ enum PeerEnd {
     PublishDone,
 }
 
-enum FirstMessage {
-    Cancelled,
-    Received(Message),
-    Finished,
-    Reset(u64),
-    Closed,
-    Malformed(Option<TerminationErrorCode>, String),
-}
-
 const MOVED_BY_GOAWAY: &str = "request moved by GOAWAY";
 
 struct SignalPeerEnded(watch::Sender<bool>);
@@ -94,19 +83,6 @@ async fn drain_until_peer_ends(receiver: &mut MessageReceiver, reader_stop: &Not
                     return;
                 }
             }
-        }
-    }
-}
-
-impl FirstMessage {
-    fn of(received: Option<Result<Option<Message>, FrameReceiveError>>) -> Self {
-        match received {
-            None => Self::Cancelled,
-            Some(Ok(Some(message))) => Self::Received(message),
-            Some(Ok(None)) => Self::Finished,
-            Some(Err(FrameReceiveError::Closed(ReadError::Reset(code)))) => Self::Reset(code),
-            Some(Err(FrameReceiveError::Closed(_))) => Self::Closed,
-            Some(Err(FrameReceiveError::Decode { code, reason })) => Self::Malformed(code, reason),
         }
     }
 }
@@ -189,20 +165,17 @@ impl OutgoingRequestTask {
                 drain_until_peer_ends(&mut receiver, &reader_stop).await;
                 return;
             }
-            received = receive_unless_cancelled(&mut receiver, &reader_stop, no_wait) => {
-                FirstMessage::of(received)
-            }
+            received = receive_unless_cancelled(&mut receiver, &reader_stop, no_wait) => received,
         };
-        if let FirstMessage::Cancelled = first {
+        let Some(first) = first else {
             let _ = response.send(None);
             return;
-        }
+        };
         let Some(context) = Scope::of(&connection) else {
             return;
         };
         let (message, unanswered_end) = match first {
-            FirstMessage::Cancelled => return,
-            FirstMessage::Received(Message::GoAway(go_away)) => {
+            Ok(Some(Message::GoAway(go_away))) => {
                 if !accept_request_go_away(&context, false, &go_away.new_session_uri) {
                     return;
                 }
@@ -218,20 +191,20 @@ impl OutgoingRequestTask {
                 };
                 (Message::RequestError(rejection), Some(PeerEnd::GoAway))
             }
-            FirstMessage::Received(message) => (message, None),
-            FirstMessage::Reset(code) => (
+            Ok(Some(message)) => (message, None),
+            Err(FrameReceiveError::Closed(ReadError::Reset(code))) => (
                 Message::RequestError(reset_rejection(code)),
                 Some(PeerEnd::Closed),
             ),
-            FirstMessage::Closed => {
+            Err(FrameReceiveError::Closed(_)) => {
                 Self::end_unanswered(&context, request_id, PeerEnd::Closed).await;
                 return;
             }
-            FirstMessage::Finished => {
+            Ok(None) => {
                 close_on_violation(&context, "request stream ended before its response");
                 return;
             }
-            FirstMessage::Malformed(code, reason) => {
+            Err(FrameReceiveError::Decode { code, reason }) => {
                 close_on_bad_message(&context, code, &reason);
                 return;
             }
@@ -389,11 +362,11 @@ impl OutgoingRequestTask {
                     );
                     emit(
                         &context,
-                        SessionEvent::PublishBlocked(PublishBlockedHandler::new(
-                            prefix,
-                            &blocked.track_namespace_suffix,
-                            &blocked.track_name,
-                        )),
+                        SessionEvent::PublishBlocked(PublishBlockedHandler {
+                            track_namespace_prefix: prefix.clone(),
+                            track_namespace: prefix.concat(&blocked.track_namespace_suffix),
+                            track_name: blocked.track_name,
+                        }),
                     );
                 }
                 Ok(Some(Message::Namespace(suffix))) => {
@@ -508,10 +481,10 @@ impl OutgoingRequestTask {
     fn namespace_withdrawn(scope: &Scope, namespace: TrackNamespace, request_id: WireRequestId) {
         emit(
             scope,
-            SessionEvent::PublishNamespaceDone(PublishNamespaceDoneHandler::new(
-                PublishNamespaceDone::new(namespace),
-                Some(request_id.get()),
-            )),
+            SessionEvent::PublishNamespaceDone(PublishNamespaceDoneHandler {
+                track_namespace: namespace,
+                request_id: Some(request_id.get()),
+            }),
         );
     }
 

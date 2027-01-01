@@ -22,7 +22,7 @@
 // `take_outgoing`; draft18/sent_requests.rs `PendingResponse`,
 // `RequestCancel(CallerState)`, `ReceivedResponse`, `end_outgoing`;
 // draft18/request_streams/outgoing.rs `OutgoingRequestTask::read`,
-// `FirstMessage`, `abandoned`, `peer_ended`;
+// `abandoned`, `peer_ended`;
 // domains/subscriber/subscribe.rs `subscribe_ok` / `register_data_receiver` /
 // `accept`; domains/connection.rs `ObjectSinks`).
 // The request is written and `outgoing[id]` inserted before the first
@@ -33,8 +33,8 @@
 //   `ObjectSinks` (a Buffer when no receiver is registered).
 // - `taskFirst`: `OutgoingRequestTask::read` up to its first message. Its
 //   `receive_unless_cancelled` races the response against `reader_stop`
-//   (notified by this side's cancel; `FirstMessage::Cancelled` / `Received` /
-//   `Finished` / `Reset` / `Closed` / `Malformed`). It polls `reader_stop`
+//   (notified by this side's cancel): cancelled, a message, a FIN, a reset,
+//   another close or a decode error. It polls `reader_stop`
 //   first, so a cancel that landed before the read wins; the read wins only
 //   when the cancel lands on another thread while it completes
 //   (CANCEL_MID_READ). A SUBSCRIBE_OK whose `response.send` fails (the

@@ -1887,27 +1887,9 @@ mod tests {
                 varint_property(0x0E, 9),
             ],
         ];
-        for properties in cases {
-            let mut payload = BytesMut::new();
-            put_vi64(&mut payload, 1);
-            put_parameters(&mut payload, &[]).unwrap();
-            put_key_value_pairs(&mut payload, &properties).unwrap();
 
-            // Act
-            let result = decode_message(SUBSCRIBE_OK, payload.freeze());
-
-            // Assert: §12.4
-            assert!(
-                matches!(
-                    result,
-                    Err(DecodeError::Violation {
-                        code: TerminationErrorCode::ProtocolViolation,
-                        ..
-                    })
-                ),
-                "{properties:?}: {result:?}"
-            );
-        }
+        // Act / Assert: §12.4
+        assert_subscribe_ok_violations(&cases);
     }
 
     #[test]
@@ -1918,27 +1900,9 @@ mod tests {
             vec![varint_property(0x30, 2)],
             vec![immutable(&[varint_property(0x30, 2)])],
         ];
-        for properties in cases {
-            let mut payload = BytesMut::new();
-            put_vi64(&mut payload, 1);
-            put_parameters(&mut payload, &[]).unwrap();
-            put_key_value_pairs(&mut payload, &properties).unwrap();
 
-            // Act
-            let result = decode_message(SUBSCRIBE_OK, payload.freeze());
-
-            // Assert: §12.6
-            assert!(
-                matches!(
-                    result,
-                    Err(DecodeError::Violation {
-                        code: TerminationErrorCode::ProtocolViolation,
-                        ..
-                    })
-                ),
-                "{properties:?}: {result:?}"
-            );
-        }
+        // Act / Assert: §12.6
+        assert_subscribe_ok_violations(&cases);
     }
 
     #[test]
@@ -1954,16 +1918,18 @@ mod tests {
                 varint_property(0x22, 1),
             ],
         ];
+
+        // Act / Assert: §12.5
+        assert_subscribe_ok_violations(&cases);
+    }
+
+    fn assert_subscribe_ok_violations(cases: &[Vec<KeyValuePair>]) {
         for properties in cases {
             let mut payload = BytesMut::new();
             put_vi64(&mut payload, 1);
             put_parameters(&mut payload, &[]).unwrap();
-            put_key_value_pairs(&mut payload, &properties).unwrap();
-
-            // Act
+            put_key_value_pairs(&mut payload, properties).unwrap();
             let result = decode_message(SUBSCRIBE_OK, payload.freeze());
-
-            // Assert: §12.5
             assert!(
                 matches!(
                     result,

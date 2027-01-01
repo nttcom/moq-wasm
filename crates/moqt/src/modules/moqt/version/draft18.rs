@@ -976,9 +976,9 @@ mod tests {
                 mandatory_track_properties, next_datagram, next_event, next_subgroup,
                 notify_datagram, published_track_between, read_fetch_objects, sent_update, settle,
                 spawn_connected_draft18_sessions,
-                spawn_connected_draft18_sessions_following_go_away, subscribe_requested,
-                subscribed_track_reader, subscription, unread_events_at_the_limit,
-                use_up_bidi_streams, wait_for_control_delivery, within,
+                spawn_connected_draft18_sessions_following_go_away, subscribe_namespace_accepted,
+                subscribe_requested, subscribed_track_reader, subscription,
+                unread_events_at_the_limit, use_up_bidi_streams, wait_for_control_delivery, within,
             },
             transport::{
                 read_error::ReadError,
@@ -3211,20 +3211,8 @@ mod tests {
         // Arrange
         let (client, server) =
             spawn_connected_draft18_sessions("draft18-subscribed-namespace", "moqt").await;
-        let subscriber = client.subscriber();
-        let request = tokio::spawn(async move {
-            subscriber
-                .subscribe_namespace(
-                    TrackNamespace::from(["live"]),
-                    NamespaceInterest::Namespaces,
-                )
-                .await
-        });
-        let SessionEvent::SubscribeNameSpace(handler) = next_event(&server).await else {
-            panic!("expected SUBSCRIBE_NAMESPACE");
-        };
-        handler.ok().await.unwrap();
-        request.await.unwrap().unwrap();
+        subscribe_namespace_accepted(&client, &server, &["live"], NamespaceInterest::Namespaces)
+            .await;
 
         // Act
         let sent = server
@@ -3279,20 +3267,8 @@ mod tests {
     async fn a_namespace_subscriber_hears_namespaces_as_publish_namespace() {
         // Arrange
         let (client, server) = spawn_connected_draft18_sessions("draft18-namespaces", "moqt").await;
-        let subscriber = client.subscriber();
-        let request = tokio::spawn(async move {
-            subscriber
-                .subscribe_namespace(
-                    TrackNamespace::from(["live"]),
-                    NamespaceInterest::Namespaces,
-                )
-                .await
-        });
-        let SessionEvent::SubscribeNameSpace(handler) = next_event(&server).await else {
-            panic!("expected SUBSCRIBE_NAMESPACE");
-        };
-        handler.ok().await.unwrap();
-        request.await.unwrap().unwrap();
+        subscribe_namespace_accepted(&client, &server, &["live"], NamespaceInterest::Namespaces)
+            .await;
 
         // Act
         server
@@ -3514,20 +3490,8 @@ mod tests {
         // Arrange
         let (client, server) =
             spawn_connected_draft18_sessions("draft18-namespace-done-request-id", "moqt").await;
-        let subscriber = client.subscriber();
-        let request = tokio::spawn(async move {
-            subscriber
-                .subscribe_namespace(
-                    TrackNamespace::from(["live"]),
-                    NamespaceInterest::Namespaces,
-                )
-                .await
-        });
-        let SessionEvent::SubscribeNameSpace(handler) = next_event(&server).await else {
-            panic!("expected SUBSCRIBE_NAMESPACE");
-        };
-        handler.ok().await.unwrap();
-        request.await.unwrap().unwrap();
+        subscribe_namespace_accepted(&client, &server, &["live"], NamespaceInterest::Namespaces)
+            .await;
         let mut announced = Vec::new();
         for namespace in [["live", "room"], ["live", "hall"]] {
             server
@@ -3561,20 +3525,8 @@ mod tests {
         // Arrange: live/late may reach the client before or after it unsubscribes
         let (client, server) =
             spawn_connected_draft18_sessions("draft18-unsubscribe-namespace-ended", "moqt").await;
-        let subscriber = client.subscriber();
-        let request = tokio::spawn(async move {
-            subscriber
-                .subscribe_namespace(
-                    TrackNamespace::from(["live"]),
-                    NamespaceInterest::Namespaces,
-                )
-                .await
-        });
-        let SessionEvent::SubscribeNameSpace(handler) = next_event(&server).await else {
-            panic!("expected SUBSCRIBE_NAMESPACE");
-        };
-        handler.ok().await.unwrap();
-        request.await.unwrap().unwrap();
+        subscribe_namespace_accepted(&client, &server, &["live"], NamespaceInterest::Namespaces)
+            .await;
         let publisher = server.publisher();
         publisher
             .publish_namespace(TrackNamespace::from(["live", "room"]))
@@ -3622,17 +3574,8 @@ mod tests {
     async fn unsubscribing_a_namespace_waits_for_the_peer_to_end_the_old_stream() {
         // Arrange: the client holds its half of the SUBSCRIBE_NAMESPACE request stream open
         let (client, server, gate) = in_memory_draft18_sessions_holding_accepted_close().await;
-        let subscriber = server.subscriber();
-        let subscribing = tokio::spawn(async move {
-            subscriber
-                .subscribe_namespace(["live"].into(), NamespaceInterest::Namespaces)
-                .await
-        });
-        let SessionEvent::SubscribeNameSpace(handler) = next_event(&client).await else {
-            panic!("expected SUBSCRIBE_NAMESPACE");
-        };
-        handler.ok().await.unwrap();
-        subscribing.await.unwrap().unwrap();
+        subscribe_namespace_accepted(&server, &client, &["live"], NamespaceInterest::Namespaces)
+            .await;
 
         // Act: the server unsubscribes, then subscribes the same prefix again
         let subscriber = server.subscriber();
@@ -3692,17 +3635,8 @@ mod tests {
         let (client, server, gate) = in_memory_draft18_sessions_holding_accepted_close().await;
         gate.open();
         let client = Arc::new(client);
-        let subscriber = server.subscriber();
-        let subscribing = tokio::spawn(async move {
-            subscriber
-                .subscribe_namespace(["live"].into(), NamespaceInterest::Namespaces)
-                .await
-        });
-        let SessionEvent::SubscribeNameSpace(handler) = next_event(&client).await else {
-            panic!("expected SUBSCRIBE_NAMESPACE");
-        };
-        handler.ok().await.unwrap();
-        subscribing.await.unwrap().unwrap();
+        subscribe_namespace_accepted(&server, &client, &["live"], NamespaceInterest::Namespaces)
+            .await;
         let queued = event_queued_at_close(&gate, &client);
 
         // Act: returns once the client ended the stream
@@ -3749,17 +3683,8 @@ mod tests {
     async fn unsubscribing_a_namespace_gives_up_waiting_after_the_control_timeout() {
         // Arrange
         let (client, server, gate) = in_memory_draft18_sessions_holding_accepted_close().await;
-        let subscriber = server.subscriber();
-        let subscribing = tokio::spawn(async move {
-            subscriber
-                .subscribe_namespace(["live"].into(), NamespaceInterest::Namespaces)
-                .await
-        });
-        let SessionEvent::SubscribeNameSpace(handler) = next_event(&client).await else {
-            panic!("expected SUBSCRIBE_NAMESPACE");
-        };
-        handler.ok().await.unwrap();
-        subscribing.await.unwrap().unwrap();
+        subscribe_namespace_accepted(&server, &client, &["live"], NamespaceInterest::Namespaces)
+            .await;
         tokio::time::pause();
 
         // Act
@@ -3902,20 +3827,8 @@ mod tests {
         // Arrange
         let (client, server) =
             spawn_connected_draft18_sessions("draft18-local-namespace-request-ids", "moqt").await;
-        let subscriber = client.subscriber();
-        let request = tokio::spawn(async move {
-            subscriber
-                .subscribe_namespace(
-                    TrackNamespace::from(["live"]),
-                    NamespaceInterest::Namespaces,
-                )
-                .await
-        });
-        let SessionEvent::SubscribeNameSpace(handler) = next_event(&server).await else {
-            panic!("expected SUBSCRIBE_NAMESPACE");
-        };
-        handler.ok().await.unwrap();
-        request.await.unwrap().unwrap();
+        subscribe_namespace_accepted(&client, &server, &["live"], NamespaceInterest::Namespaces)
+            .await;
         let publisher = server.publisher();
 
         // Act
@@ -3946,20 +3859,13 @@ mod tests {
         announcer: &crate::Session,
         namespaces: &[TrackNamespace],
     ) -> Vec<PublishNamespaceHandler> {
-        let namespace_subscriber = subscriber.subscriber();
-        let request = tokio::spawn(async move {
-            namespace_subscriber
-                .subscribe_namespace(
-                    TrackNamespace::from(["live"]),
-                    NamespaceInterest::Namespaces,
-                )
-                .await
-        });
-        let SessionEvent::SubscribeNameSpace(handler) = next_event(announcer).await else {
-            panic!("expected SUBSCRIBE_NAMESPACE");
-        };
-        handler.ok().await.unwrap();
-        request.await.unwrap().unwrap();
+        subscribe_namespace_accepted(
+            subscriber,
+            announcer,
+            &["live"],
+            NamespaceInterest::Namespaces,
+        )
+        .await;
         let mut heard = Vec::new();
         for namespace in namespaces {
             announcer
@@ -4534,20 +4440,8 @@ mod tests {
             handler.ok().await.unwrap();
             tracks_streams.push((sender, receiver));
         }
-        let subscriber = client.subscriber();
-        let request = tokio::spawn(async move {
-            subscriber
-                .subscribe_namespace(
-                    TrackNamespace::from(["live"]),
-                    NamespaceInterest::Namespaces,
-                )
-                .await
-        });
-        let SessionEvent::SubscribeNameSpace(handler) = next_event(&server).await else {
-            panic!("expected SUBSCRIBE_NAMESPACE");
-        };
-        handler.ok().await.unwrap();
-        request.await.unwrap().unwrap();
+        subscribe_namespace_accepted(&client, &server, &["live"], NamespaceInterest::Namespaces)
+            .await;
 
         // Act
         server
@@ -5347,20 +5241,8 @@ mod tests {
         // Arrange
         let (client, server) =
             spawn_connected_draft18_sessions("draft18-namespace-goaway", "moqt").await;
-        let subscriber = client.subscriber();
-        let request = tokio::spawn(async move {
-            subscriber
-                .subscribe_namespace(
-                    TrackNamespace::from(["live"]),
-                    NamespaceInterest::Namespaces,
-                )
-                .await
-        });
-        let SessionEvent::SubscribeNameSpace(handler) = next_event(&server).await else {
-            panic!("expected SUBSCRIBE_NAMESPACE");
-        };
-        handler.ok().await.unwrap();
-        request.await.unwrap().unwrap();
+        subscribe_namespace_accepted(&client, &server, &["live"], NamespaceInterest::Namespaces)
+            .await;
         for namespace in [["live", "room"], ["live", "hall"]] {
             server
                 .publisher()
@@ -7562,20 +7444,8 @@ mod tests {
     async fn a_namespace_announcement_on_a_shared_prefix_goes_to_the_accepted_subscription() {
         // Arrange: one accepted subscription and a second unanswered one on the same prefix
         let (client, server) = in_memory_draft18_sessions().await;
-        let subscriber = client.subscriber();
-        let subscribing = tokio::spawn(async move {
-            subscriber
-                .subscribe_namespace(
-                    TrackNamespace::from(["live"]),
-                    NamespaceInterest::Namespaces,
-                )
-                .await
-        });
-        let SessionEvent::SubscribeNameSpace(accepted) = next_event(&server).await else {
-            panic!("expected SUBSCRIBE_NAMESPACE");
-        };
-        accepted.ok().await.unwrap();
-        subscribing.await.unwrap().unwrap();
+        subscribe_namespace_accepted(&client, &server, &["live"], NamespaceInterest::Namespaces)
+            .await;
         let (_sender, _receiver, pending) =
             raw_namespace_subscription_requested(&client, &server, false).await;
 
@@ -7910,20 +7780,8 @@ mod tests {
         const NAMESPACES: usize = 2 * MAX_UNREAD_EVENTS;
         let (client, server) =
             spawn_connected_draft18_sessions("unread-events-one-stream", "moqt").await;
-        let subscriber = client.subscriber();
-        let request = tokio::spawn(async move {
-            subscriber
-                .subscribe_namespace(
-                    TrackNamespace::from(["live"]),
-                    NamespaceInterest::Namespaces,
-                )
-                .await
-        });
-        let SessionEvent::SubscribeNameSpace(handler) = next_event(&server).await else {
-            panic!("expected SUBSCRIBE_NAMESPACE");
-        };
-        handler.ok().await.unwrap();
-        request.await.unwrap().unwrap();
+        subscribe_namespace_accepted(&client, &server, &["live"], NamespaceInterest::Namespaces)
+            .await;
         let publisher = server.publisher();
 
         // Act: every NAMESPACE arrives on the SUBSCRIBE_NAMESPACE stream
