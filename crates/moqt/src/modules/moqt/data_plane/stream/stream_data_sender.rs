@@ -262,10 +262,6 @@ impl StreamDataSender<HeaderSent> {
             data.len(),
             self.payload_remaining
         );
-        // quinn makes even an empty chunk wait for flow control credit.
-        if data.is_empty() {
-            return Ok(());
-        }
         let piece = if data.len() >= SHARED_PIECE_MIN_LEN {
             data.clone()
         } else {

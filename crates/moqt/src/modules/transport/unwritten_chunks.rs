@@ -25,9 +25,11 @@ impl<'a> UnwrittenChunks<'a> {
         }
     }
 
-    /// The chunks to offer the next write, `None` once all are written.
+    /// The chunks to offer the next write, `None` once no byte is left: quinn
+    /// makes even an empty chunk wait for flow control credit.
     pub(crate) fn rest(&mut self) -> Option<&mut [Bytes]> {
-        (!self.chunks.is_empty()).then_some(&mut *self.chunks)
+        let unwritten = self.chunks.iter().any(|chunk| !chunk.is_empty());
+        unwritten.then_some(&mut *self.chunks)
     }
 
     /// Takes what a write left of `rest`, whose first `whole` chunks it took
@@ -93,6 +95,11 @@ mod tests {
                 }
             })
             .await;
+
+            // Act / Assert: with no credit left, an empty chunk still goes through
+            within(stream.sender.send_chunks(&mut [Bytes::new()]))
+                .await
+                .unwrap();
         }
     }
 

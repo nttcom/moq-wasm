@@ -284,22 +284,3 @@ async fn a_payload_piece_is_shared_only_from_16_kib() {
     assert_eq!(calls[3][0].1, payload.len());
     assert_ne!(calls[3][0].0, address(&payload).0, "a copy");
 }
-
-#[tokio::test]
-async fn an_empty_payload_piece_reaches_no_transport() {
-    // Arrange
-    let calls = Calls::default();
-    let stream = wire_stream(Version::Draft14, Box::new(ChunkSendStream(calls.clone())));
-    let mut sender = StreamDataSender::on_streams(vec![stream])
-        .start(START)
-        .await
-        .unwrap();
-    sender.begin_object(&object(0, 0), 1).await.unwrap();
-
-    // Act
-    sender.send_payload(&Bytes::new()).await.unwrap();
-
-    // Assert: the header and the object's head only; quinn would hold an
-    // empty chunk back until the peer grants credit
-    assert_eq!(calls.lock().unwrap().len(), 2);
-}
