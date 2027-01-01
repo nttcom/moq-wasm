@@ -36,7 +36,12 @@ export class AddedAudioTrack {
     onClosed: () => void,
     deliveryTimeoutMs?: number
   ): Promise<AddedAudioTrack> {
-    const lane = new AudioLane(track, playout, (dueMs) => callPage(() => listener.onFirstScheduled?.(dueMs)))
+    const lane = new AudioLane(
+      track,
+      playout,
+      (dueMs) => callPage(() => listener.onFirstScheduled?.(dueMs)),
+      context.session
+    )
     const added = new AddedAudioTrack(lane, onClosed)
     try {
       added.unsubscribe = await subscribeAddedTrack(

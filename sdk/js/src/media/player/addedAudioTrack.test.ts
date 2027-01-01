@@ -279,3 +279,21 @@ test('an added audio track silent when it is caught up with reports it, and star
   expect(startsInSilence).toBe(startsBefore)
   expect(environment.sourceStarts).toHaveLength(startsBefore + 1)
 })
+
+test('what the audio decoder worker logs is written to the SDK log', async () => {
+  // Arrange
+  const { decoder } = await openOnPlayout(playout())
+  const written: unknown[] = []
+  const consoleError = console.error
+  console.error = (line: unknown) => written.push(line)
+
+  // Act
+  try {
+    decoder.post({ type: 'log', level: 'error', target: 'decoder', message: 'decode failed', fields: {} })
+  } finally {
+    console.error = consoleError
+  }
+
+  // Assert
+  expect(written).toEqual(['[decoder] decode failed'])
+})
