@@ -155,7 +155,7 @@ impl Publish {
             .before(TrackRouteStep::RollBack)
             .await;
         table.end_upstream_subscription(key, PublishDoneReason::publisher_session_closed());
-        super::publisher_left_unless_replaced(ctx, track_key);
+        table.publisher_left(&ctx.cache_store, track_key);
         namespace_routes.withdraw_track(track_key, table).await;
         self.send_publish_error(
             key.session_id,
