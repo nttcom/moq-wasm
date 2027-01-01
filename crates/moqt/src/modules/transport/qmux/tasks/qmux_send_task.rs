@@ -40,25 +40,7 @@ impl QmuxSendTask {
         commands: mpsc::UnboundedReceiver<Command>,
         ended: Arc<TransportEnded>,
     ) -> Self {
-        let closed = session.closed();
-        let sender = Sender {
-            sink,
-            session,
-            commands,
-            closed,
-            peer: None,
-            peer_max_data: 0,
-            sent_total: 0,
-            streams: HashMap::new(),
-            finishing: Vec::new(),
-            control: VecDeque::new(),
-            next_ping: 1,
-            last_ping_at: executor::now(),
-            served: 0,
-            data_blocked_reported: false,
-            granted_bidirectional: 0,
-            granted_unidirectional: 0,
-        };
+        let sender = Sender::new(sink, session, commands);
         Self {
             _handle: executor::spawn("QMux Sender", async move {
                 let _ended = ended;
@@ -85,8 +67,8 @@ struct Sender<K: MessageSink> {
     last_ping_at: Duration,
     served: u64,
     data_blocked_reported: bool,
-    granted_bidirectional: u64,
-    granted_unidirectional: u64,
+    /// MAX_STREAMS credit sent beyond the initial limit, indexed by `StreamKind`.
+    granted: [u64; 2],
 }
 
 struct SendStreamState {
@@ -116,6 +98,30 @@ enum Flow {
 }
 
 impl<K: MessageSink> Sender<K> {
+    fn new(
+        sink: K,
+        session: Arc<SessionState>,
+        commands: mpsc::UnboundedReceiver<Command>,
+    ) -> Self {
+        Self {
+            sink,
+            closed: session.closed(),
+            session,
+            commands,
+            peer: None,
+            peer_max_data: 0,
+            sent_total: 0,
+            streams: HashMap::new(),
+            finishing: Vec::new(),
+            control: VecDeque::new(),
+            next_ping: 1,
+            last_ping_at: executor::now(),
+            served: 0,
+            data_blocked_reported: false,
+            granted: [0; 2],
+        }
+    }
+
     async fn run(mut self) {
         loop {
             if !self.has_work() {
@@ -282,23 +288,14 @@ impl<K: MessageSink> Sender<K> {
 
     fn grant_released_streams(&mut self, kind: StreamKind) {
         let released = self.session.released_peer_streams(kind);
-        let (granted, initial) = match kind {
-            StreamKind::Bidirectional => (
-                &mut self.granted_bidirectional,
-                self.session.local.initial_max_streams_bidi,
-            ),
-            StreamKind::Unidirectional => (
-                &mut self.granted_unidirectional,
-                self.session.local.initial_max_streams_uni,
-            ),
-        };
+        let granted = &mut self.granted[kind as usize];
         if released <= *granted {
             return;
         }
         *granted = released;
         self.control.push_back(Frame::MaxStreams {
             bidirectional: kind == StreamKind::Bidirectional,
-            maximum: initial + released,
+            maximum: self.session.local.initial_max_streams(kind) + released,
         });
     }
 

@@ -355,19 +355,19 @@ impl Driver {
             "peer parameters stored"
         );
 
-        let (next_bidi, next_uni, peer_max_bidi, peer_max_uni) = {
+        {
             let opening = self.session.opening.lock().expect("opening lock");
-            (
-                i64::try_from(opening.next_bidi).unwrap(),
-                i64::try_from(opening.next_uni).unwrap(),
-                i64::try_from(opening.peer_max_bidi).unwrap(),
-                i64::try_from(opening.peer_max_uni).unwrap(),
-            )
-        };
-        assert_eq!(model.next_bidi, next_bidi, "nextBidi");
-        assert_eq!(model.next_uni, next_uni, "nextUni");
-        assert_eq!(model.peer_max_bidi, peer_max_bidi, "peerMaxBidi");
-        assert_eq!(model.peer_max_uni, peer_max_uni, "peerMaxUni");
+            let next = opening.next.map(|index| i64::try_from(index).unwrap());
+            assert_eq!([model.next_bidi, model.next_uni], next, "nextBidi, nextUni");
+            let peer_max = opening
+                .peer_max
+                .map(|maximum| i64::try_from(maximum).unwrap());
+            assert_eq!(
+                [model.peer_max_bidi, model.peer_max_uni],
+                peer_max,
+                "peerMaxBidi, peerMaxUni"
+            );
+        }
 
         let peer_opened = self.receiver.peer_opened_unidirectional();
         assert_eq!(

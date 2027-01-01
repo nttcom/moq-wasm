@@ -189,15 +189,11 @@ pub(crate) struct QmuxReceiveStream {
 }
 
 impl QmuxReceiveStream {
-    pub(crate) fn new(
-        stream_id: u64,
-        session: Arc<SessionState>,
-        shared: Arc<ReceiveShared>,
-    ) -> Self {
+    pub(crate) fn open(session: &Arc<SessionState>, stream_id: u64, window: u64) -> Self {
         Self {
             stream_id,
-            session,
-            shared,
+            shared: session.register_receive_stream(stream_id, window),
+            session: session.clone(),
             stop_sent: false,
         }
     }
@@ -328,8 +324,8 @@ mod tests {
             ..TransportParameters::default()
         };
         let session = Arc::new(SessionState::new(Role::Server, parameters, commands));
-        let shared = Arc::new(ReceiveShared::new(FRAMES));
-        let mut stream = QmuxReceiveStream::new(0, session, shared.clone());
+        let mut stream = QmuxReceiveStream::open(&session, 0, FRAMES);
+        let shared = stream.shared.clone();
 
         // Act
         for offset in 0..FRAMES {

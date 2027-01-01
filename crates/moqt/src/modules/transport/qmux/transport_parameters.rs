@@ -5,7 +5,10 @@ use std::time::Duration;
 
 use bytes::{Buf, Bytes, BytesMut};
 
-use super::frame::{ProtocolError, TransportErrorCode, put_quic_varint};
+use super::{
+    frame::{ProtocolError, TransportErrorCode, put_quic_varint},
+    stream_id::StreamKind,
+};
 use crate::modules::extensions::buf_get_ext::BufGetExt;
 
 const MAX_IDLE_TIMEOUT: u64 = 0x01;
@@ -61,6 +64,13 @@ impl Default for TransportParameters {
 }
 
 impl TransportParameters {
+    pub(crate) fn initial_max_streams(&self, kind: StreamKind) -> u64 {
+        match kind {
+            StreamKind::Bidirectional => self.initial_max_streams_bidi,
+            StreamKind::Unidirectional => self.initial_max_streams_uni,
+        }
+    }
+
     pub(crate) fn encode(&self) -> Bytes {
         let mut out = BytesMut::new();
         if let Some(timeout) = self.max_idle_timeout {
