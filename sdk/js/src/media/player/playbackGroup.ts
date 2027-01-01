@@ -81,8 +81,8 @@ export class PlaybackGroup {
   /// The player takes the group's pause and position. A VOD player joining a
   /// live group starts the group at the earliest start of the known ranges,
   /// the same way a VOD player starts once its media timeline arrives. Added
-  /// to an ended group, the player leaves it paused and clears `state.ended`,
-  /// unless the position is past the new player's range too. Throws when the
+  /// to an ended group, the player leaves it paused, and clears `state.ended`
+  /// once its range is known to reach past the position. Throws when the
   /// player is in another group, or was given another
   /// `LivePlayerOptions.audioContext` than a player in this group.
   add(player: LivePlayer): void {
@@ -309,6 +309,9 @@ export class PlaybackGroup {
       for (const entry of this.members.values()) {
         this.place(entry)
       }
+      if (this.clearEnd()) {
+        this.changed()
+      }
       this.endIfPastEveryRange()
       this.watch()
     }, PLACE_INTERVAL_MS)
@@ -326,23 +329,35 @@ export class PlaybackGroup {
   }
 
   private pastEveryRange(positionMicros: number): boolean {
-    const ranges = [...this.members.values()]
-      .filter(({ member }) => !member.rangeFailed())
-      .map(({ member }) => member.range())
-    if (this.events) {
-      ranges.push({ ...this.events, live: false })
-    }
+    const ranges = this.endingRanges()
     return (
       ranges.length > 0 &&
       ranges.every((range) => range !== undefined && !range.live && positionMicros >= range.endMicros)
     )
   }
 
-  private clearEnd(): void {
+  /// A range still loading does not clear the end: it may turn out to be over,
+  /// and `play` restarts only an ended group.
+  private clearEnd(): boolean {
     const positionMicros = this.clock.positionMicros()
-    if (this.ended && positionMicros !== undefined && !this.pastEveryRange(positionMicros)) {
-      this.ended = false
+    if (
+      !this.ended ||
+      positionMicros === undefined ||
+      !this.endingRanges().some((range) => range && (range.live || positionMicros < range.endMicros))
+    ) {
+      return false
     }
+    this.ended = false
+    return true
+  }
+
+  /// The ranges that decide the end: `undefined` while one loads, and none from
+  /// a player whose range failed to load.
+  private endingRanges(): (PlayableRange | undefined)[] {
+    const ranges = [...this.members.values()]
+      .filter(({ member }) => !member.rangeFailed())
+      .map(({ member }) => member.range())
+    return this.events ? [...ranges, { ...this.events, live: false }] : ranges
   }
 
   private hasLivePlayer(): boolean {

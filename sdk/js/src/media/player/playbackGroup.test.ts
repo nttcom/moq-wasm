@@ -691,6 +691,23 @@ test('a member whose range failed does not block the group from ending', () => {
   expect(group.state).toMatchObject({ ended: true, paused: true })
 })
 
+test('an older longer range of a member whose range failed does not clear the end', () => {
+  // Arrange
+  const failed = new FakeMember(vod(0, 60))
+  failed.failed = true
+  const group = groupOf(new FakeMember(vod(0, 1)), failed)
+
+  // Act
+  advanceSeconds(1.5)
+  advanceSeconds(1)
+  const ended = group.state
+  group.play()
+
+  // Assert: still ended a second later, so play starts over
+  expect(ended).toMatchObject({ ended: true, paused: true })
+  expect(group.state.positionMicros).toBe(T0)
+})
+
 test('a member whose range is still loading blocks the end until it fails', () => {
   // Arrange: one VOD member has a range and another's media timeline is still pending
   const healthy = new FakeMember(vod(0, 1))
@@ -745,16 +762,44 @@ test('a live player added to an ended group is no longer ended', () => {
   expect(group.state.ended).toBe(false)
 })
 
-test('a player still loading its range added to an ended group is no longer ended', () => {
+test('an ended group a loading player joins is restarted by one play when that range turns out to be over', () => {
   // Arrange
-  const group = groupOf(new FakeMember(vod(0, 1)))
+  const first = new FakeMember(vod(0, 1))
+  const group = groupOf(first)
   advanceSeconds(1.5)
+  const joining = new FakeMember(undefined)
+  group.add(fakePlayer(joining))
 
   // Act
-  group.add(fakePlayer(new FakeMember(undefined)))
+  joining.playable = vod(0, 0.5)
+  advanceSeconds(0.5)
+  group.play()
+  advanceSeconds(0.5)
 
-  // Assert
-  expect(group.state.ended).toBe(false)
+  // Assert: from the start, 500 ms less the clock's 150 ms lead
+  expect(group.state).toMatchObject({ ended: false, paused: false })
+  expect(group.state.positionMicros).toBeCloseTo(T0 + 0.35 * SECOND)
+})
+
+test('an ended group is no longer ended once a joining player’s range turns out to reach further', () => {
+  // Arrange
+  let stateChanges = 0
+  const group = new PlaybackGroup({ onStateChange: () => (stateChanges += 1) })
+  group.add(fakePlayer(new FakeMember(vod(0, 1))))
+  advanceSeconds(1.5)
+  const joining = new FakeMember(undefined)
+  group.add(fakePlayer(joining))
+  const whileLoading = group.state
+  const changesBefore = stateChanges
+
+  // Act
+  joining.playable = vod(0, 60)
+  advanceSeconds(0.5)
+
+  // Assert: the group stays paused where it ended, and reports the change
+  expect(whileLoading).toMatchObject({ ended: true, paused: true })
+  expect(group.state).toMatchObject({ ended: false, paused: true })
+  expect(stateChanges).toBeGreaterThan(changesBefore)
 })
 
 test('a player already past its end added to an ended group leaves it ended', () => {
