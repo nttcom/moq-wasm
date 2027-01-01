@@ -1,14 +1,17 @@
 import asyncio
+import contextlib
 import json
 from dataclasses import dataclass, field
 
 from moq_wasm import Location
 from moq_wasm.pipecat import MoqWasmTrackMessage
 from pipecat.frames.frames import (
+    EndWorkerFrame,
     InputTransportMessageFrame,
     UserImageRawFrame,
     UserImageRequestFrame,
 )
+from pipecat.processors.frame_processor import FrameDirection
 from pipecat.tests.utils import SleepFrame, run_test
 
 from moq_camera_detection.detector import EVENT_TIMELINE_TRACK, CameraDetector
@@ -67,16 +70,47 @@ async def test_a_pictures_answer_is_recorded_at_its_location_with_the_prompts():
     assert down[-1].message.track == EVENT_TIMELINE_TRACK
 
 
+async def requests_around(detector: CameraDetector, fail_request, within: float) -> list[UserImageRequestFrame]:
+    """The first picture `detector` asks for after a prompt and, if it asks for one within `within` seconds
+    of `fail_request`, run on the first, the next one."""
+    requests = asyncio.Queue()
+    push_frame = detector.push_frame
+
+    async def push_and_note(frame, direction=FrameDirection.DOWNSTREAM):
+        if isinstance(frame, UserImageRequestFrame):
+            requests.put_nowait(frame)
+        await push_frame(frame, direction)
+
+    detector.push_frame = push_and_note
+
+    async def take_requests() -> list[UserImageRequestFrame]:
+        try:
+            asked = [await asyncio.wait_for(requests.get(), 5)]
+            await fail_request()
+            with contextlib.suppress(TimeoutError):
+                asked.append(await asyncio.wait_for(requests.get(), within))
+            return asked
+        finally:
+            await detector.push_frame(EndWorkerFrame())
+
+    # A failure in `take_requests` is raised once the pipeline has ended; raised earlier, as
+    # `asyncio.gather` would, it leaves the pipeline running and pytest hangs closing the loop.
+    taking = asyncio.create_task(take_requests())
+    await run_test(detector, frames_to_send=[prompt_message()], send_end_frame=False)
+    return await taking
+
+
 async def test_pictures_are_asked_for_only_once_a_prompt_came():
+    async def leave_unanswered():
+        pass
+
     # Act
     _, up_without = await run_test(CameraDetector(StubVision(answers=["yes"])), frames_to_send=[SleepFrame(0.3)])
-    _, up_with = await run_test(
-        CameraDetector(StubVision(answers=["yes"])), frames_to_send=[prompt_message(), SleepFrame(0.3)]
-    )
+    requests = await requests_around(CameraDetector(StubVision(answers=["yes"])), leave_unanswered, within=0.3)
 
     # Assert: one request waits for its picture before the next is made
     assert not [frame for frame in up_without if isinstance(frame, UserImageRequestFrame)]
-    assert [frame.user_id for frame in up_with if isinstance(frame, UserImageRequestFrame)] == ["camera"]
+    assert [frame.user_id for frame in requests] == ["camera"]
 
 
 async def test_an_answer_returned_after_a_newer_one_is_not_recorded():
@@ -90,27 +124,18 @@ async def test_an_answer_returned_after_a_newer_one_is_not_recorded():
     assert records(down) == [{"L": [44, 1], "data": {"prompt": (7, 0), "answers": ["no"]}}]
 
 
-async def requests_while(detector: CameraDetector, fail_requests) -> list[UserImageRequestFrame]:
-    """The pictures `detector` asks for in 0.5 s after a prompt, while `fail_requests` runs."""
-    failing = asyncio.create_task(fail_requests())
-    _, up = await run_test(detector, frames_to_send=[prompt_message(), SleepFrame(0.5)])
-    await failing
-    return [frame for frame in up if isinstance(frame, UserImageRequestFrame)]
-
-
 async def test_a_request_no_picture_answers_is_asked_again():
     # Arrange
     detector = CameraDetector(StubVision(answers=["yes"]))
 
     async def time_out():
-        await asyncio.sleep(0.15)
         await detector._request_failed({"error": "no picture of camera of camera came in time"})
 
     # Act
-    requests = await requests_while(detector, time_out)
+    requests = await requests_around(detector, time_out, within=5)
 
     # Assert: the prompt is kept while the camera is paused
-    assert len(requests) > 1
+    assert len(requests) == 2
 
 
 async def test_a_camera_that_left_is_asked_for_no_more_pictures():
@@ -118,12 +143,11 @@ async def test_a_camera_that_left_is_asked_for_no_more_pictures():
     detector = CameraDetector(StubVision(answers=["yes"]))
 
     async def leave():
-        await asyncio.sleep(0.15)
         detector.camera_left()
         await detector._request_failed({"error": "camera left"})
 
     # Act
-    requests = await requests_while(detector, leave)
+    requests = await requests_around(detector, leave, within=0.5)
 
     # Assert
     assert len(requests) == 1
