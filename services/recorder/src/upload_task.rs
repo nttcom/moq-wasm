@@ -31,22 +31,28 @@ pub(crate) struct Upload {
 pub(crate) struct UploadTask {
     handle: JoinHandle<Vec<Upload>>,
     upload_sender: Option<mpsc::UnboundedSender<Upload>>,
+    /// The recording the uploads belong to, for the logs; a single
+    /// `recorder record` has none.
+    recording_id: Option<Arc<str>>,
 }
 
 impl UploadTask {
-    pub(crate) fn run(store: Arc<dyn ObjectStore>) -> Self {
+    pub(crate) fn run(store: Arc<dyn ObjectStore>, recording_id: Option<&str>) -> Self {
         let (upload_sender, mut upload_receiver) = mpsc::unbounded_channel::<Upload>();
+        let recording_id: Option<Arc<str>> = recording_id.map(Into::into);
+        let task_recording_id = recording_id.clone();
         let handle = tokio::spawn(async move {
+            let recording_id = task_recording_id.as_deref();
             let mut failed = Vec::new();
             while let Some(upload) = upload_receiver.recv().await {
-                if let Err(error) = try_upload(&store, &upload).await {
+                if let Err(error) = try_upload(&store, &upload, recording_id).await {
                     failed.push((upload, error));
                 }
             }
             let mut retry = failed.into_iter();
             let mut still_failed = Vec::new();
             while let Some((upload, _)) = retry.next() {
-                if let Err(error) = try_upload(&store, &upload).await {
+                if let Err(error) = try_upload(&store, &upload, recording_id).await {
                     still_failed.push((upload, error));
                     still_failed.extend(retry);
                     break;
@@ -63,6 +69,7 @@ impl UploadTask {
         Self {
             handle,
             upload_sender: Some(upload_sender),
+            recording_id,
         }
     }
 
@@ -70,11 +77,15 @@ impl UploadTask {
         let Some(sender) = &self.upload_sender else {
             unreachable!("only `finish` clears the sender, and it consumes the task");
         };
-        UploadQueue(sender.downgrade())
+        UploadQueue {
+            sender: sender.downgrade(),
+            recording_id: self.recording_id.clone(),
+        }
     }
 
-    pub(crate) async fn finish(mut self, recording_id: Option<&str>) -> Vec<Upload> {
+    pub(crate) async fn finish(mut self) -> Vec<Upload> {
         self.upload_sender = None;
+        let recording_id = self.recording_id.as_deref();
         (&mut self.handle).await.unwrap_or_else(|error| {
             tracing::error!(recording_id, %error, "upload task failed");
             Vec::new()
@@ -83,16 +94,23 @@ impl UploadTask {
 }
 
 #[derive(Clone)]
-pub(crate) struct UploadQueue(mpsc::WeakUnboundedSender<Upload>);
+pub(crate) struct UploadQueue {
+    sender: mpsc::WeakUnboundedSender<Upload>,
+    recording_id: Option<Arc<str>>,
+}
 
 impl UploadQueue {
     pub(crate) fn upload(&self, upload: Upload) {
-        let queued = match self.0.upgrade() {
+        let queued = match self.sender.upgrade() {
             Some(sender) => sender.send(upload).map_err(|error| error.0),
             None => Err(upload),
         };
         if let Err(upload) = queued {
-            tracing::error!(file_path = %upload.path.display(), "upload task gone; the file stays on disk");
+            tracing::error!(
+                recording_id = self.recording_id.as_deref(),
+                file_path = %upload.path.display(),
+                "upload task gone; the file stays on disk"
+            );
         }
     }
 }
@@ -131,12 +149,17 @@ fn store_outcome(error: &object_store::Error) -> Outcome {
 }
 
 /// Uploads the file and deletes it, logging a failure.
-async fn try_upload(store: &Arc<dyn ObjectStore>, upload: &Upload) -> Result<()> {
+async fn try_upload(
+    store: &Arc<dyn ObjectStore>,
+    upload: &Upload,
+    recording_id: Option<&str>,
+) -> Result<()> {
     upload_file(store, upload)
         .await
         .inspect(|()| tracing::info!(object_key = %upload.key, "uploaded"))
         .inspect_err(|error| {
             tracing::error!(
+                recording_id,
                 file_path = %upload.path.display(),
                 object_key = %upload.key,
                 error = format!("{error:#}"),
@@ -715,14 +738,14 @@ mod tests {
         let path = dir.join(name);
         tokio::fs::write(&path, bytes).await.unwrap();
         let store = Arc::new(InMemory::new());
-        let task = UploadTask::run(store.clone());
+        let task = UploadTask::run(store.clone(), None);
         let key = Path::from("recordings/anon/live/1700000000000-1.mp4");
         task.queue().upload(Upload {
             path: path.clone(),
             key: key.clone(),
             format: UploadFormat::FragmentedMp4,
         });
-        let failed = task.finish(None).await;
+        let failed = task.finish().await;
         assert!(failed.is_empty());
         let uploaded = store
             .get(&key)
@@ -757,7 +780,7 @@ mod tests {
         let failed_key = Path::from("recordings/anon/live/1.mp4");
         let next_key = Path::from("recordings/anon/live/2.mp4");
         let store = Arc::new(FailingStore::new(failed_key.clone(), usize::MAX));
-        let task = UploadTask::run(store.clone());
+        let task = UploadTask::run(store.clone(), None);
         let queue = task.queue();
 
         // Act
@@ -771,7 +794,7 @@ mod tests {
             key: next_key.clone(),
             format: UploadFormat::ProgressiveMp4,
         });
-        let failed = task.finish(None).await;
+        let failed = task.finish().await;
 
         // Assert: the failed upload is reported, the next one succeeds
         assert_eq!(
@@ -796,7 +819,7 @@ mod tests {
         tokio::fs::write(&path, b"content").await.unwrap();
         let key = Path::from("recordings/anon/live/1.mp4");
         let store = Arc::new(FailingStore::new(key.clone(), 1));
-        let task = UploadTask::run(store.clone());
+        let task = UploadTask::run(store.clone(), None);
 
         // Act
         task.queue().upload(Upload {
@@ -804,7 +827,7 @@ mod tests {
             key: key.clone(),
             format: UploadFormat::ProgressiveMp4,
         });
-        let failed = task.finish(None).await;
+        let failed = task.finish().await;
 
         // Assert: the file was retried, uploaded, and deleted
         let uploaded = store.get(&key).await.unwrap().bytes().await.unwrap();
@@ -829,7 +852,7 @@ mod tests {
             Path::from("recordings/anon/live"),
             usize::MAX,
         ));
-        let task = UploadTask::run(store.clone());
+        let task = UploadTask::run(store.clone(), None);
 
         // Act
         task.queue().upload(Upload {
@@ -842,7 +865,7 @@ mod tests {
             key: Path::from("recordings/anon/live/2.mp4"),
             format: UploadFormat::ProgressiveMp4,
         });
-        let failed = task.finish(None).await;
+        let failed = task.finish().await;
 
         // Assert: both are reported and the second file was not retried
         let puts = store.puts();
@@ -861,7 +884,7 @@ mod tests {
     async fn a_file_that_cannot_be_read_is_not_counted_against_the_store() {
         // Arrange: a directory, which opens but cannot be read, and a missing file
         let dir = scratch_dir();
-        let task = UploadTask::run(Arc::new(InMemory::new()));
+        let task = UploadTask::run(Arc::new(InMemory::new()), None);
         for (path, name) in [(dir.clone(), "a.mp4"), (dir.join("missing.mp4"), "b.mp4")] {
             task.queue().upload(Upload {
                 path,
@@ -872,7 +895,7 @@ mod tests {
         take_dependency_calls();
 
         // Act
-        let failed = task.finish(None).await;
+        let failed = task.finish().await;
 
         // Assert
         std::fs::remove_dir_all(&dir).unwrap();
@@ -902,14 +925,14 @@ mod tests {
         take_dependency_calls();
 
         // Act
-        let task = UploadTask::run(store);
+        let task = UploadTask::run(store, None);
         queue(&task, "a.mp4", &retried);
-        task.finish(None).await;
+        task.finish().await;
         let after_a_retry = take_dependency_calls();
-        let task = UploadTask::run(broken);
+        let task = UploadTask::run(broken, None);
         queue(&task, "b.mp4", &retried);
         queue(&task, "c.mp4", &Path::from("recordings/anon/live/2.mp4"));
-        task.finish(None).await;
+        task.finish().await;
         let after_two_failures = take_dependency_calls();
 
         // Assert
@@ -940,7 +963,7 @@ mod tests {
         let path = dir.join("rec-1.mp4");
         tokio::fs::write(&path, b"fragmented mp4").await.unwrap();
         let store = Arc::new(InMemory::new());
-        let task = UploadTask::run(store.clone());
+        let task = UploadTask::run(store.clone(), None);
         let key = Path::from("recordings/anon/live/1700000000000-1.mp4");
 
         // Act
@@ -949,7 +972,7 @@ mod tests {
             key: key.clone(),
             format: UploadFormat::ProgressiveMp4,
         });
-        let failed = task.finish(None).await;
+        let failed = task.finish().await;
 
         // Assert
         assert!(failed.is_empty());
@@ -968,7 +991,7 @@ mod tests {
         let source = std::fs::read(&path).unwrap();
         let expected_events = demux(&source);
         let store = Arc::new(InMemory::new());
-        let task = UploadTask::run(store.clone());
+        let task = UploadTask::run(store.clone(), None);
         let key = Path::from("recordings/anon/live/1700000000000-1.mp4");
 
         // Act
@@ -977,7 +1000,7 @@ mod tests {
             key: key.clone(),
             format: UploadFormat::FragmentedMp4,
         });
-        let failed = task.finish(None).await;
+        let failed = task.finish().await;
 
         // Assert
         assert!(failed.is_empty());
@@ -1224,12 +1247,12 @@ mod tests {
     #[tokio::test]
     async fn a_failed_upload_task_logs_the_recording_it_belongs_to() {
         // Arrange: a task that ends without returning
-        let task = UploadTask::run(Arc::new(InMemory::new()));
+        let task = UploadTask::run(Arc::new(InMemory::new()), Some("1"));
         task.handle.abort();
         let (errors, _guard) = ErrorLogs::capture();
 
         // Act
-        let failed = task.finish(Some("1")).await;
+        let failed = task.finish().await;
 
         // Assert
         assert!(failed.is_empty());
@@ -1240,14 +1263,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_errors_of_an_upload_log_the_recording_it_belongs_to() {
+        // Arrange: a store that refuses the file and its retry
+        let dir = scratch_dir();
+        let path = dir.join("rec-1.mp4");
+        tokio::fs::write(&path, b"recording").await.unwrap();
+        let upload = || Upload {
+            path: path.clone(),
+            key: Path::from("1/anon/live/1700000000000-1.mp4"),
+            format: UploadFormat::ProgressiveMp4,
+        };
+        let store = Arc::new(FailingStore::new(Path::from("1"), 2));
+        let task = UploadTask::run(store, Some("1"));
+        let queue = task.queue();
+        let (errors, _guard) = ErrorLogs::capture();
+
+        // Act: the upload fails twice, then one is queued after the task ended
+        queue.upload(upload());
+        let failed = task.finish().await;
+        queue.upload(upload());
+
+        // Assert
+        assert_eq!(failed.len(), 1);
+        let logged = |message: &str| (message.to_string(), Some("1".to_string()));
+        assert_eq!(
+            errors.take(),
+            [
+                logged("upload failed; the file stays on disk"),
+                logged("upload failed; the file stays on disk"),
+                logged("upload task gone; the file stays on disk"),
+            ]
+        );
+        tokio::fs::remove_dir_all(&dir).await.unwrap();
+    }
+
+    #[tokio::test]
     async fn finish_returns_while_a_queue_is_still_held() {
         // Arrange
         let store = Arc::new(InMemory::new());
-        let task = UploadTask::run(store);
+        let task = UploadTask::run(store, None);
         let queue = task.queue();
 
         // Act
-        let finished = tokio::time::timeout(Duration::from_secs(5), task.finish(None)).await;
+        let finished = tokio::time::timeout(Duration::from_secs(5), task.finish()).await;
 
         // Assert
         assert!(finished.unwrap().is_empty());
@@ -1263,7 +1321,7 @@ mod tests {
         let store_dir = dir.join("store");
         tokio::fs::create_dir(&store_dir).await.unwrap();
         let store = Arc::new(LocalFileSystem::new_with_prefix(&store_dir).unwrap());
-        let task = UploadTask::run(store);
+        let task = UploadTask::run(store, None);
 
         // Act
         task.queue().upload(Upload {
@@ -1271,7 +1329,7 @@ mod tests {
             key: Path::from("1/anon/live/1700000000000-1.mp4"),
             format: UploadFormat::ProgressiveMp4,
         });
-        let failed = task.finish(None).await;
+        let failed = task.finish().await;
 
         // Assert
         let uploaded = std::fs::read(store_dir.join("1/anon/live/1700000000000-1.mp4")).unwrap();
