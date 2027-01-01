@@ -1,6 +1,6 @@
 use std::{
     ops::Range,
-    sync::{Arc, OnceLock},
+    sync::{Arc, Mutex, OnceLock, PoisonError},
 };
 
 use tokio::time::Instant;
@@ -38,12 +38,14 @@ pub(crate) struct OpenSubgroupGuard<'a> {
     publisher_peer: SessionPeer,
     epoch: SubgroupEpoch,
     first_object_id: OnceLock<u64>,
+    last_object_id: Mutex<Option<u64>>,
     finished: bool,
 }
 
 impl<'a> OpenSubgroupGuard<'a> {
-    pub(crate) fn insert(&self, object: CachedObject) -> Result<(), TrackMalformed> {
+    pub(crate) fn insert(&self, mut object: CachedObject) -> Result<(), TrackMalformed> {
         let object_id = object.object.location.object_id;
+        object.follows = self.last_object_id().replace(object_id);
         if self.first_object_id.set(object_id).is_ok() {
             self.cache
                 .record_stream_start(self.key, self.epoch, object_id);
@@ -55,12 +57,19 @@ impl<'a> OpenSubgroupGuard<'a> {
         self.finished = true;
     }
 
+    fn last_object_id(&self) -> std::sync::MutexGuard<'_, Option<u64>> {
+        self.last_object_id
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub(crate) fn begin_object(
         &self,
         object: moqt::object::Object,
         payload_len: usize,
     ) -> PartialObjectWriter<'a> {
-        let partial = Arc::new(PartialObject::new(object, payload_len));
+        let follows = *self.last_object_id();
+        let partial = Arc::new(PartialObject::new(object, payload_len, follows));
         let published = self.cache.publish_partial(&partial);
         PartialObjectWriter {
             cache: self.cache,
@@ -270,6 +279,7 @@ impl TrackCache {
             publisher_peer,
             epoch,
             first_object_id: OnceLock::new(),
+            last_object_id: Mutex::new(None),
             finished: false,
         }
     }
@@ -499,6 +509,16 @@ impl TrackCache {
     /// forwarding from starting (draft-14 §9.2.1.3), and this one's began.
     pub(crate) fn begun_object(&self, at: moqt::object::Location) -> Option<Arc<CachedObject>> {
         self.read().objects().get(&at).cloned()
+    }
+
+    /// Whether the cache knows of every Object ID from `from` up to `until`
+    /// that it is an object it holds or does not exist (`KnownRanges`).
+    pub(crate) fn positions_decided(&self, group_id: u64, from: u64, until: u64) -> bool {
+        self.read().positions_decided(
+            group_id,
+            ObjectCursor::At(from),
+            LocationCursor::At(location(group_id, until)),
+        )
     }
 
     /// Whether a reader that read an aborted run to its end and missed no

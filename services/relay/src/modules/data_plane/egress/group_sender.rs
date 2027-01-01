@@ -1088,6 +1088,33 @@ impl GroupSender {
                 }
                 continue;
             }
+            let follows = match &next {
+                NextObject::Object(object) => object.follows,
+                NextObject::Partial(partial) => partial.follows,
+                NextObject::Evicted { .. } | NextObject::Finished | NextObject::Aborted => {
+                    unreachable!("only objects reach this point")
+                }
+            };
+            // draft-14 §10.4.3, draft-18 §11.4.3: an object goes on a new
+            // stream unless it is known to be the next one: an upstream stream
+            // sent it right after what this one has, or no Object ID between
+            // them is still unknown.
+            if first_object_id.is_some()
+                && let Some(unsent) = sent.unsent.object_id().filter(|&unsent| unsent < object_id)
+                && follows.is_none_or(|follows| follows >= unsent)
+                && !task
+                    .source
+                    .cache
+                    .positions_decided(group_id, unsent, object_id)
+            {
+                drop(next);
+                waited = None;
+                stream_priority = None;
+                last_deadline = None;
+                Self::abandon_stream(&mut task, &mut sender, DataStreamResetCode::InternalError)
+                    .await;
+                continue;
+            }
             let Some(open) = sender.as_mut() else {
                 unreachable!("the stream was opened above");
             };

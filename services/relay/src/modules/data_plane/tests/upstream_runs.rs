@@ -380,3 +380,41 @@ async fn a_reader_from_object_0_gets_its_fin_once_a_stream_that_delivered_nothin
     // Assert: no stream can bring an earlier object any more
     assert_eq!(sent_until_quiet(&mut egress).await, ["fin"]);
 }
+
+#[tokio::test(start_paused = true)]
+async fn an_object_past_a_gap_no_upstream_stream_explains_goes_on_a_new_stream() {
+    // Arrange: one stream brought object 0
+    let harness = RelayHarness::new();
+    let mut egress = harness.start_egress(None).await;
+    let first_stream = harness.open_upstream_stream();
+    first_stream.header(0);
+    first_stream.objects(&[0]);
+    assert_eq!(sent_until_quiet(&mut egress).await, ["0"]);
+
+    // Act: another starts at object 2, so object 1 may still come
+    let second_stream = harness.open_upstream_stream();
+    second_stream.header(0);
+    second_stream.objects(&[2]);
+
+    // Assert
+    assert_eq!(sent_until_quiet(&mut egress).await, ["reset", "2"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_gap_one_upstream_stream_skipped_stays_on_the_downstream_stream() {
+    // Arrange: one stream brought object 0
+    let harness = RelayHarness::new();
+    let mut egress = harness.start_egress(None).await;
+    let first_stream = harness.open_upstream_stream();
+    first_stream.header(0);
+    first_stream.objects(&[0]);
+    assert_eq!(sent_until_quiet(&mut egress).await, ["0"]);
+
+    // Act: another brings 0 and then 2, so there is no object 1
+    let second_stream = harness.open_upstream_stream();
+    second_stream.header(0);
+    second_stream.objects(&[0, 2]);
+
+    // Assert
+    assert_eq!(sent_until_quiet(&mut egress).await, ["2"]);
+}

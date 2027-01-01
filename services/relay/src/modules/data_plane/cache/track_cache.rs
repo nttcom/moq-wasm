@@ -416,6 +416,7 @@ impl TrackCache {
         let allocated_arrival = live_datagram.then(|| ledger.allocate_datagram_arrival());
         let mut recorded_arrival = None;
         let memory_bytes = object.memory_len();
+        let object_follows = object.follows;
         let inserted = match ledger.objects().get(&at).cloned() {
             Some(cached) if cached.conflicts_with(&object) => {
                 drop(guard);
@@ -475,7 +476,13 @@ impl TrackCache {
                 true
             }
         };
-        if let Some(cached) = ledger.objects().get(&at).cloned() {
+        if let Some(mut cached) = ledger.objects().get(&at).cloned() {
+            if object_follows
+                .is_some_and(|follows| cached.follows.is_none_or(|known| follows < known))
+            {
+                Arc::make_mut(&mut cached).follows = object_follows;
+                ledger.put_object(cached.clone());
+            }
             ledger.record_forwarding(&cached.object);
         }
         if let Some(seq) = recorded_arrival {

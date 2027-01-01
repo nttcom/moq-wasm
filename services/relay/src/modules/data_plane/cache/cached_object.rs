@@ -65,6 +65,10 @@ pub(crate) struct CachedObject {
     pub(crate) arrival: u64,
     /// The copy cached first came on a live subscription, not from a FETCH.
     pub(crate) arrived_live: bool,
+    /// The lowest Object ID that some upstream stream sent just before this
+    /// object: that stream has no object of the subgroup between the two
+    /// (draft-14 §10.4.3). `None` when none did.
+    pub(crate) follows: Option<u64>,
 }
 
 impl CachedObject {
@@ -80,6 +84,7 @@ impl CachedObject {
             datagram_arrival_seq: None,
             arrival: 0,
             arrived_live: false,
+            follows: None,
         }
     }
 
