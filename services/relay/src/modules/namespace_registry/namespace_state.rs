@@ -694,7 +694,15 @@ impl NamespaceState {
         subscriber_peer: SessionPeer,
         track_namespace: &TrackNamespace,
     ) -> Result<Delivery, Skipped> {
-        let announced = self.forget_one(session_id, track_namespace);
+        // A refusal stands while a publication it may cover remains (draft-14
+        // §6.2): one publisher session can hold several of a namespace.
+        let refused = matches!(
+            self.announced
+                .get(&session_id)
+                .and_then(|announced| announced.get(track_namespace)),
+            Some(Announced::Declined(_))
+        ) && self.announces_to(subscriber_peer, track_namespace);
+        let announced = !refused && self.forget_one(session_id, track_namespace);
         if !announced && subscriber_peer == SessionPeer::Client {
             return Err(Skipped::NotAnnounced);
         }
