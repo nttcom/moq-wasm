@@ -1368,16 +1368,7 @@ test('a player its delivery observer takes out of the PlaybackGroup during a gro
 
 test('a rendition its publisher ends before it takes over leaves the selection on the playing one', async () => {
   // Arrange: a switch to the other rendition of the altGroup, before its first object
-  const environment = installEnvironment()
-  ;(globalThis as Record<string, unknown>).VideoDecoder = { isConfigSupported: async () => ({ supported: true }) }
-  const session = new SwitchableVideoSession()
-  const player = new LivePlayer({ container: new FakePictureContainer() as unknown as HTMLElement })
-  await player.start(session.session, ['room'])
-  session.open(CATALOG_TRACK_NAME)[0].deliver(1n, switchableVideoCatalog())
-  await flushEnvironment(environment)
-  const playing = player.state.selectedVideoTrack
-  const other = playing === 'video' ? 'video2' : 'video'
-  await player.selectVideoTrack(other)
+  const { environment, session, player, playing, other } = await switchingPlayer(new SwitchableVideoSession())
   const picked = player.state.selectedVideoTrack
 
   // Act
@@ -1416,6 +1407,65 @@ class LevelReviewSession extends AudioOnlySession {
       }
     } as unknown as MoqFetch
   }
+}
+
+test('setDeliveryTimeout during a pending switch subscribes the rendition picked and keeps it selected', async () => {
+  // Arrange: a switch to the other rendition of the altGroup, before its first object
+  const { environment, session, player, other } = await switchingPlayer(new SwitchableVideoSession())
+
+  // Act
+  await player.setDeliveryTimeout(500)
+  await flushEnvironment(environment)
+
+  // Assert
+  const subscribed = [...session.open('video'), ...session.open('video2')]
+  expect([
+    player.state.selectedVideoTrack,
+    subscribed.map(({ track, options }) => [track, options.deliveryTimeoutMs])
+  ]).toEqual([other, [[other, 500]]])
+  await player.dispose()
+})
+
+test('turning the video off during a pending switch keeps the rendition picked', async () => {
+  // Arrange: a switch to the other rendition of the altGroup, before its first object
+  const { session, player, other } = await switchingPlayer(new SwitchableVideoSession())
+
+  // Act
+  await player.setVideoEnabled(false)
+  await player.setVideoEnabled(true)
+
+  // Assert
+  const subscribed = [...session.open('video'), ...session.open('video2')]
+  expect([player.state.selectedVideoTrack, subscribed.map(({ track }) => track)]).toEqual([other, [other]])
+  await player.dispose()
+})
+
+test('a rendition that takes over while setDeliveryTimeout unsubscribes does not keep the old timeout', async () => {
+  // Arrange
+  const session = new HandOverSession()
+  const { environment, player, other } = await switchingPlayer(session)
+  session.onVideoClose = () => session.deliverIncoming()
+
+  // Act
+  await player.setDeliveryTimeout(500)
+  await flushEnvironment(environment)
+
+  // Assert
+  expect(session.open(other).map(({ options }) => options.deliveryTimeoutMs)).toEqual([500])
+  await player.dispose()
+})
+
+async function switchingPlayer(session: SwitchableVideoSession) {
+  const environment = installEnvironment()
+  ;(globalThis as Record<string, unknown>).VideoDecoder = { isConfigSupported: async () => ({ supported: true }) }
+  const player = new LivePlayer({ container: new FakePictureContainer() as unknown as HTMLElement })
+  await player.start(session.session, ['room'])
+  session.open(CATALOG_TRACK_NAME)[0].deliver(1n, switchableVideoCatalog())
+  await flushEnvironment(environment)
+  const playing = player.state.selectedVideoTrack
+  const other = playing === 'video' ? 'video2' : 'video'
+  await player.selectVideoTrack(other)
+  return { environment, session, player, playing, other }
 }
 
 function switchableVideoCatalog(): string {
@@ -1459,6 +1509,52 @@ class SwitchableVideoSession extends LevelReviewSession {
       return super.fetch(namespace, track, start, end)
     }
     return { async *[Symbol.asyncIterator]() {} } as unknown as MoqFetch
+  }
+}
+
+/// Calls `onVideoClose` while the first video subscription is being unsubscribed, and
+/// `deliverIncoming` sends the first object of the rendition switched to.
+class HandOverSession extends SwitchableVideoSession {
+  onVideoClose = () => {}
+  deliverIncoming = () => {}
+  private videoSubscribes = 0
+
+  override async subscribeCurrentGroup(
+    namespace: string[],
+    track: string,
+    options?: MoqSubscribeGroupStartOptions
+  ): Promise<MoqSubscription> {
+    const subscription = await super.subscribeCurrentGroup(namespace, track, options)
+    if (!track.startsWith('video')) {
+      return subscription
+    }
+    this.videoSubscribes += 1
+    const close = subscription.close.bind(subscription)
+    if (this.videoSubscribes === 1) {
+      return Object.assign(subscription, {
+        close: async () => {
+          this.onVideoClose()
+          await flushMicrotasks()
+          await close()
+        }
+      })
+    }
+    if (this.videoSubscribes > 2) {
+      return subscription
+    }
+    const first = Promise.withResolvers<void>()
+    this.deliverIncoming = first.resolve
+    return Object.assign(subscription, {
+      async *groups() {
+        await first.promise
+        yield {
+          groupId: 2n,
+          async *[Symbol.asyncIterator]() {
+            yield textObject(2n, 'key frame')
+          }
+        }
+      }
+    })
   }
 }
 
