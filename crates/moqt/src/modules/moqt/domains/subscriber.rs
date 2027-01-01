@@ -408,6 +408,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn unsubscribe_namespace_reaches_the_other_connection_after_one_send_fails() {
+        // Arrange: a client on two connections, as while it follows a GOAWAY
+        let (client, server) = in_memory_draft18_sessions().await;
+        let (next, next_server, gate) =
+            in_memory_draft18_sessions_deferring(DeferredSendKind::FailedReset).await;
+        for (client, server) in [(&client, &server), (&next, &next_server)] {
+            subscribe_namespace_accepted(client, server, &["ns"], NamespaceInterest::Namespaces)
+                .await;
+        }
+        client.context().move_to(next.context().connection());
+        gate.open();
+
+        // Act
+        let unsubscribed = within(
+            client
+                .subscriber()
+                .unsubscribe_namespace(TrackNamespace::from(["ns"])),
+        )
+        .await;
+        let event = next_event(&server).await;
+
+        // Assert
+        assert!(unsubscribed.is_err());
+        assert!(
+            matches!(event, SessionEvent::UnsubscribeNamespace(_)),
+            "{event:?}"
+        );
+    }
+
+    #[tokio::test]
     async fn unsubscribe_reaches_the_other_connection_after_one_send_fails() {
         // Arrange: a client on two connections, as while it follows a GOAWAY
         let (client, server) = in_memory_draft18_sessions().await;
