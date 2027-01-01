@@ -145,9 +145,10 @@ module namespace_announcements {
     again: str -> Set[str],
     // History the properties read and no guard does: the publications of each
     // announcement the subscriber refused or cancelled, unless it was sent
-    // without a subscription. A withdrawal resets `refusedAnnounced`, which
-    // `reoffered` reads, and not `refusedSeen`: the refused publications the
-    // session still holds with another Request ID need not be told.
+    // without a subscription. A withdrawal that forgets the record resets
+    // `refusedAnnounced`, which `reoffered` reads, and not `refusedSeen`: the
+    // refused publications the session still holds with another Request ID
+    // need not be told.
     refusedAnnounced: str -> Set[Publication],
     refusedSeen: str -> Set[Publication],
     reoffered: bool,
@@ -277,10 +278,12 @@ module namespace_announcements {
         if (announced or not(covered) or refusedBy(st, x, n)) { st: st, sent: false }
         else { st: recordSent(st, x, n), sent: true }
       | Withdrawal =>
-        // A withdrawal forgets a refusal too, also while the session still
-        // publishes the namespace with another Request ID; `reoffered` does
-        // not count that one.
-        { st: { ...forget(st, x, n), refusedAnnounced: setOf(st.refusedAnnounced, x, n, Set()) }, sent: announced }
+        // A refusal stands while the session still publishes the namespace
+        // with another Request ID.
+        if (not(announced) and published(st, n) and st.refusedPubs.get(x).exists(q => q.ns == n))
+          { st: st, sent: false }
+        else
+          { st: { ...forget(st, x, n), refusedAnnounced: setOf(st.refusedAnnounced, x, n, Set()) }, sent: announced }
     }
 
   // What the subscriber's application was told, net: by NAMESPACE on its
@@ -501,17 +504,20 @@ module namespace_announcements {
 
   // draft-18 names the request; draft-14 (slot -1) ends all of the session's
   // publications of the namespace. A DONE of nothing published is ignored.
-  action publishNamespaceDone(p: str): bool = all {
-    s.pubTasks.get(p).phase == PIdle,
-    nondet n = oneOf(NAMESPACES)
-    nondet k = oneOf(SLOTS.union(Set(-1)))
+  action doneAt(p: str, n: str, k: int): bool =
     val ended = s.pubs.filter(q => q.pub == p and q.ns == n and (k == -1 or q.slot == k))
     val left = s.pubs.exclude(ended)
     all {
       ended != Set(),
       s' = setPub({ ...s, pubs: left }, p,
         { ...idlePub, phase: PUnregistered, ns: n, slot: k, reconciles: not(left.exists(q => q.ns == n)) }),
-    },
+    }
+
+  action publishNamespaceDone(p: str): bool = all {
+    s.pubTasks.get(p).phase == PIdle,
+    nondet n = oneOf(NAMESPACES)
+    nondet k = oneOf(SLOTS.union(Set(-1)))
+    doneAt(p, n, k),
   }
 
   // `notify_local_subscribers` queues the withdrawal for every subscriber,
@@ -901,6 +907,21 @@ module relay_namespace_announcements_refusals {
       .then(refuse("x1", "a/b"))
       .then(offerAgain("x1"))
       .expect(toldTo(s, "x1") == Set())
+
+  // p1 publishes a/b with two requests and withdraws one after x1's refusal:
+  // the refusal stands.
+  run withdrawOneOfTwoAfterTheRefusalTest =
+    publishedToASubscriber
+      .then(announceAt("p1", "a/b", 1))
+      .then(publishRouted("p1"))
+      .then(send("x1"))
+      .then(send("x1"))
+      .then(refuse("x1", "a/b"))
+      .then(offerAgain("x1"))
+      .then(doneAt("p1", "a/b", 1))
+      .then(withdrawalRead("p1"))
+      .then(send("x1"))
+      .expect(s.refusedPubs.get("x1").exists(q => q.ns == "a/b"))
 
   // x1 refuses and unsubscribes before the next turn: nothing is sent.
   run refuseThenUnsubscribeTest =

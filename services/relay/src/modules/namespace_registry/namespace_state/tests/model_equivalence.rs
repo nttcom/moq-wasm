@@ -425,7 +425,11 @@ impl Model {
         track_namespace: &str,
         subscriber: SessionPeer,
     ) -> Result<Delivery, Skipped> {
-        let announced = self.forget(session, track_namespace);
+        let refused = self
+            .declined
+            .contains_key(&(session, track_namespace.to_string()))
+            && self.announces_to(subscriber, track_namespace);
+        let announced = !refused && self.forget(session, track_namespace);
         if !announced && subscriber == SessionPeer::Client {
             return Err(Skipped::NotAnnounced);
         }

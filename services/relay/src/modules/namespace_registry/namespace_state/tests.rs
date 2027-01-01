@@ -1190,6 +1190,33 @@ fn a_refusal_of_an_announcement_sent_without_a_subscription_is_forgotten() {
 }
 
 #[test]
+fn a_refusal_stands_while_the_session_still_publishes_the_namespace() {
+    // Arrange: session 2 refused session 1's two publications of the namespace
+    let mut state = state_subscribed_by_session_2();
+    for request_id in [0, 2] {
+        state.publish(
+            UpstreamRequestKey::new(SessionId::new(1), request_id),
+            SessionPeer::Client,
+            &ns("room/alice"),
+        );
+    }
+    let announcement = namespace_announcement_to_client("room/alice");
+    state.decide(&announcement).unwrap();
+    cancel(&mut state, SessionId::new(2), &ns("room/alice"));
+
+    // Act: session 1 withdraws one of them
+    state.unpublish(SessionId::new(1), Some(2), &ns("room/alice"));
+    let withdrawal = state.decide(&namespace_withdrawal_from_client(
+        SessionId::new(1),
+        "room/alice",
+    ));
+
+    // Assert
+    assert_eq!(withdrawal, Err(Skipped::NotAnnounced));
+    assert_eq!(state.decide(&announcement), Err(Skipped::Declined));
+}
+
+#[test]
 fn a_declined_publication_made_again_is_announced() {
     // Arrange
     let mut state = state_subscribed_by_session_2();
