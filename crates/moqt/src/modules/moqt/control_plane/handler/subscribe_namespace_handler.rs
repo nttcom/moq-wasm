@@ -15,7 +15,7 @@ use crate::{
                 handler::response_guard::ResponseGuard,
                 namespace_interest::NamespaceInterest,
             },
-            domains::connection::Connection,
+            domains::connection::{Connection, LogicalRequestId},
         },
         transport::transport_send_stream::TransportSendError,
     },
@@ -23,6 +23,7 @@ use crate::{
 
 #[derive(Debug, Clone)]
 pub struct SubscribeNamespaceHandler {
+    request_id: LogicalRequestId,
     pub track_namespace_prefix: TrackNamespace,
     pub interest: NamespaceInterest,
     /// The Forward State of the PUBLISH requests this subscription leads to:
@@ -34,9 +35,10 @@ pub struct SubscribeNamespaceHandler {
 }
 
 impl SubscribeNamespaceHandler {
-    /// The Request ID this request arrived under; identifies the subscription.
+    /// Identifies the subscription:
+    /// `UnsubscribeNamespaceHandler::request_id` names it on draft-18.
     pub fn request_id(&self) -> u64 {
-        self.guard.request_id().get()
+        self.request_id.get()
     }
 
     pub fn trace_context(&self) -> Option<&TraceContext> {
@@ -66,6 +68,7 @@ impl SubscribeNamespaceHandler {
             RequestSummary::of_subscribe_namespace(&subscribe_namespace),
         );
         Self {
+            request_id: guard.connection().register_request(guard.request_id()),
             guard,
             trace_context: subscribe_namespace.trace_context,
             track_namespace_prefix: subscribe_namespace.track_namespace_prefix,

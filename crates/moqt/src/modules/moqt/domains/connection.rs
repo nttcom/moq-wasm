@@ -14,7 +14,7 @@ use crate::modules::extensions::mutex::lock_ignoring_poison;
 #[cfg(test)]
 use crate::modules::test_support::pending_fetch_steps::PendingFetchSteps;
 use crate::{
-    RequestFailure, SessionEvent, TrackNamespace,
+    RequestFailure, SessionEvent,
     modules::{
         executor,
         moqt::{
@@ -51,11 +51,13 @@ const MAX_PENDING_OBJECTS: usize = 1024;
 const TRANSPORT_CLOSE_WAIT: Duration = Duration::from_secs(1);
 const STREAM_LIMIT_WARNING_DELAY: Duration = Duration::from_secs(1);
 mod logical_ids;
+mod peer_namespaces;
 
 use logical_ids::ConnectionIds;
 pub(crate) use logical_ids::{
     Lineage, LogicalRequestId, LogicalTrackAlias, RequestRef, WireRequestId, WireTrackAlias,
 };
+pub(crate) use peer_namespaces::{PeerNamespace, PeerNamespaces};
 
 /// One transport connection of a session and the state draft-14 scopes to
 /// it: the control stream and its request ids (§9.1) with their logical ids,
@@ -84,9 +86,9 @@ pub(crate) struct Connection {
     /// sent PUBLISH_DONE or this side sent UNSUBSCRIBE. Kept for the
     /// connection's lifetime.
     ended_subscriptions: watch::Sender<HashSet<WireRequestId>>,
-    /// The namespaces announced to the application on this connection and not
-    /// since withdrawn through it.
-    announced_namespaces: std::sync::Mutex<HashSet<TrackNamespace>>,
+    /// Shared with the router, which holds a retired connection's until it
+    /// reports what is left in it.
+    pub(crate) peer_namespaces: Arc<PeerNamespaces>,
     pub(crate) object_sinks: tokio::sync::Mutex<ObjectSinks>,
     pub(crate) fetch_notification_map:
         std::sync::Mutex<HashMap<WireRequestId, mpsc::UnboundedSender<FetchDataReceiver>>>,
@@ -463,6 +465,7 @@ impl Connection {
     ) -> Self {
         Self {
             transport,
+            peer_namespaces: Arc::new(PeerNamespaces::new(control.version())),
             control,
             generation: lineage.generation,
             event_sender,
@@ -473,7 +476,6 @@ impl Connection {
             ids: std::sync::Mutex::new(ConnectionIds::new(lineage)),
             served: std::sync::Mutex::default(),
             ended_subscriptions: watch::Sender::default(),
-            announced_namespaces: std::sync::Mutex::default(),
             object_sinks: tokio::sync::Mutex::default(),
             fetch_notification_map: std::sync::Mutex::new(HashMap::new()),
             #[cfg(test)]
@@ -665,29 +667,15 @@ impl Connection {
     /// PUBLISH_DONE leaves.
     #[must_use]
     pub(crate) fn apply_session_event(&self, event: &SessionEvent) -> Option<PublishDoneExpiry> {
-        match event {
-            SessionEvent::PublishDone(handler) => {
-                let request_id = handler.request().wire()?;
-                self.end_subscription(request_id);
-                return Some(PublishDoneExpiry {
-                    request_id,
-                    stream_count: handler.stream_count(),
-                });
-            }
-            SessionEvent::PublishNamespace(handler) => {
-                lock_ignoring_poison(&self.announced_namespaces)
-                    .insert(handler.track_namespace.clone());
-            }
-            SessionEvent::PublishNamespaceDone(handler) => {
-                lock_ignoring_poison(&self.announced_namespaces).remove(&handler.track_namespace);
-            }
-            _ => {}
-        }
-        None
-    }
-
-    pub(crate) fn announces_namespace(&self, namespace: &TrackNamespace) -> bool {
-        lock_ignoring_poison(&self.announced_namespaces).contains(namespace)
+        let SessionEvent::PublishDone(handler) = event else {
+            return None;
+        };
+        let request_id = handler.request().wire()?;
+        self.end_subscription(request_id);
+        Some(PublishDoneExpiry {
+            request_id,
+            stream_count: handler.stream_count(),
+        })
     }
 
     pub(crate) async fn notify_incoming_object(

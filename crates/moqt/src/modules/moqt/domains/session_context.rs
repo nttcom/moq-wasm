@@ -17,6 +17,8 @@ use crate::modules::test_support::namespace_withdraw_steps::NamespaceWithdrawSte
 #[cfg(test)]
 use crate::modules::test_support::pending_fetch_steps::PendingFetchSteps;
 #[cfg(test)]
+use crate::modules::test_support::retire_steps::RetireSteps;
+#[cfg(test)]
 use crate::modules::test_support::subscription_steps::SubscriptionSteps;
 #[cfg(test)]
 use crate::modules::test_support::track_reader_steps::TrackReaderSteps;
@@ -41,8 +43,8 @@ use crate::{
             },
             domains::{
                 connection::{
-                    Connection, LogicalRequestId, LogicalTrackAlias, ServedRequest, SinkReceiver,
-                    WireRequestId, WireTrackAlias,
+                    Connection, LogicalRequestId, LogicalTrackAlias, PeerNamespaces, ServedRequest,
+                    SinkReceiver, WireRequestId, WireTrackAlias,
                 },
                 request_failure::RequestFailure,
                 session_events::SessionEventSender,
@@ -77,6 +79,9 @@ pub(crate) struct SessionContext {
     /// withdrawal decided from the records never ends a subscription sent
     /// after its decision.
     pub(crate) namespace_writes: tokio::sync::Mutex<()>,
+    /// The record of every connection, so `publish_namespace_cancel` reaches a
+    /// held one too.
+    peer_namespaces: std::sync::Mutex<Vec<Weak<PeerNamespaces>>>,
     published_namespaces: std::sync::Mutex<BTreeMap<LogicalRequestId, TrackNamespace>>,
     publish_subscriptions: std::sync::Mutex<PublishSubscriptions>,
     served_changed: watch::Sender<()>,
@@ -85,6 +90,8 @@ pub(crate) struct SessionContext {
     pub(crate) subscription_steps: SubscriptionSteps,
     #[cfg(test)]
     pub(crate) namespace_steps: NamespaceSteps,
+    #[cfg(test)]
+    pub(crate) retire_steps: RetireSteps,
     #[cfg(test)]
     pub(crate) namespace_withdraw_steps: NamespaceWithdrawSteps,
     #[cfg(test)]
@@ -338,6 +345,7 @@ impl SessionContext {
         event_sender: SessionEventSender,
         follows_go_away: bool,
     ) -> Self {
+        let first_peer_namespaces = Arc::downgrade(&connection.peer_namespaces);
         Self {
             id: NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed),
             connections: std::sync::Mutex::new(Connections {
@@ -353,6 +361,7 @@ impl SessionContext {
             ledger_budget: Arc::new(LedgerBudget::new(object_ledger::MAX_ENTRIES)),
             carried: follows_go_away.then(tokio::sync::RwLock::default),
             namespace_writes: tokio::sync::Mutex::new(()),
+            peer_namespaces: std::sync::Mutex::new(vec![first_peer_namespaces]),
             published_namespaces: std::sync::Mutex::default(),
             publish_subscriptions: std::sync::Mutex::default(),
             served_changed: watch::channel(()).0,
@@ -361,6 +370,8 @@ impl SessionContext {
             subscription_steps: SubscriptionSteps::default(),
             #[cfg(test)]
             namespace_steps: NamespaceSteps::default(),
+            #[cfg(test)]
+            retire_steps: RetireSteps::default(),
             #[cfg(test)]
             namespace_withdraw_steps: NamespaceWithdrawSteps::default(),
             #[cfg(test)]
@@ -564,6 +575,10 @@ impl SessionContext {
     /// Makes `connection` the target of requests received while a migration
     /// attempt prepares it.
     pub(crate) fn set_migrating(&self, connection: Arc<Connection>) {
+        let mut records = lock_ignoring_poison(&self.peer_namespaces);
+        records.retain(|record| record.strong_count() > 0);
+        records.push(Arc::downgrade(&connection.peer_namespaces));
+        drop(records);
         lock_ignoring_poison(&self.connections).migrating = Some(connection);
     }
 
@@ -581,6 +596,14 @@ impl SessionContext {
         if cleared {
             self.publish_subscriptions().ended.clear();
         }
+    }
+
+    /// The records of every connection still open or held after it retired.
+    pub(crate) fn peer_namespaces(&self) -> Vec<Arc<PeerNamespaces>> {
+        lock_ignoring_poison(&self.peer_namespaces)
+            .iter()
+            .filter_map(Weak::upgrade)
+            .collect()
     }
 
     pub(crate) fn migrating_connection(&self) -> Option<Arc<Connection>> {

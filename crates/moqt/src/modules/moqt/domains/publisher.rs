@@ -26,7 +26,9 @@ use crate::{
             stream_priority::FETCH_TRANSPORT_PRIORITY,
         },
         domains::{
-            connection::{Connection, LogicalRequestId, WireRequestId, WireTrackAlias},
+            connection::{
+                Connection, LogicalRequestId, PeerNamespace, WireRequestId, WireTrackAlias,
+            },
             elapsed_ms,
             pending_publish_namespace::{NamespaceRecord, PendingPublishNamespace},
             request_failure::record_outcome,
@@ -174,6 +176,10 @@ impl Publisher {
         code: RequestErrorCode,
         error_reason: String,
     ) -> anyhow::Result<()> {
+        let cancelled = PeerNamespace::Announced(namespace.clone());
+        for record in self.session.peer_namespaces() {
+            record.remove(&cancelled);
+        }
         self.session
             .connection()
             .control
