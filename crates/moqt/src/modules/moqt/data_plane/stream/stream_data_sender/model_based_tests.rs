@@ -193,6 +193,7 @@ impl quint_replay::Driver for Driver {
                 subgroup_id: 0,
                 publisher_priority: 7,
                 ends_group: false,
+                first_object: false,
             })
             .await
             .expect("the subgroup header is sent on both streams");

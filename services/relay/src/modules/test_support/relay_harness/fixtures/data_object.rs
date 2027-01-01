@@ -16,6 +16,7 @@ pub(crate) fn subgroup_start(group_id: u64, subgroup_id: u64, ends_group: bool) 
         subgroup_id,
         publisher_priority: FIXTURE_PRIORITY,
         ends_group,
+        first_object: false,
     }
 }
 

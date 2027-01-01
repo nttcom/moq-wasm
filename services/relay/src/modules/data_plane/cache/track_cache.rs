@@ -435,12 +435,16 @@ impl TrackCache {
                 let first_arrival =
                     allocated_arrival.filter(|_| cached.datagram_arrival_seq.is_none());
                 let supplies_forwarding = cached.forwarding_inferred && !object.forwarding_inferred;
-                if supplies_forwarding || first_arrival.is_some() {
-                    // A fetched copy arrived first. Take the forwarding preference from the
-                    // copy that carries it, so a FETCH serves the object as live delivery did,
-                    // and from a live datagram its arrival order and End of Group type, which
-                    // FETCH cannot carry.
+                let supplies_start = object.starts_subgroup && !cached.starts_subgroup;
+                if supplies_forwarding || supplies_start || first_arrival.is_some() {
+                    // The first copy lacks something: a fetched one has no forwarding
+                    // preference, and neither it nor one from a stream that joined late says
+                    // it starts the subgroup. Take the forwarding preference from the copy
+                    // that carries it, so a FETCH serves the object as live delivery did,
+                    // and from a live datagram its arrival order and End of Group type,
+                    // which FETCH cannot carry.
                     let mut upgraded = (*cached).clone();
+                    upgraded.starts_subgroup |= object.starts_subgroup;
                     upgraded.object.forwarding = object.object.forwarding;
                     if let Some(seq) = first_arrival {
                         upgraded.datagram_arrival_seq = Some(seq);

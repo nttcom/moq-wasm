@@ -38,12 +38,28 @@ pub(crate) struct OpenSubgroupGuard<'a> {
     publisher_peer: SessionPeer,
     epoch: SubgroupEpoch,
     first_object_id: OnceLock<u64>,
+    /// The stream's header said its first object is the subgroup's first.
+    from_first_object: bool,
     finished: bool,
 }
 
 impl<'a> OpenSubgroupGuard<'a> {
-    pub(crate) fn insert(&self, object: CachedObject) -> Result<(), TrackMalformed> {
+    pub(crate) fn with_first_object(mut self, from_first_object: bool) -> Self {
+        self.from_first_object = from_first_object;
+        self
+    }
+
+    fn starts_subgroup(&self, object_id: u64) -> bool {
+        self.from_first_object
+            && self
+                .first_object_id
+                .get()
+                .is_none_or(|&first| first == object_id)
+    }
+
+    pub(crate) fn insert(&self, mut object: CachedObject) -> Result<(), TrackMalformed> {
         let object_id = object.object.location.object_id;
+        object.starts_subgroup = self.starts_subgroup(object_id);
         if self.first_object_id.set(object_id).is_ok() {
             self.cache
                 .record_stream_start(self.key, self.epoch, object_id);
@@ -60,7 +76,8 @@ impl<'a> OpenSubgroupGuard<'a> {
         object: moqt::object::Object,
         payload_len: usize,
     ) -> PartialObjectWriter<'a> {
-        let partial = Arc::new(PartialObject::new(object, payload_len));
+        let starts_subgroup = self.starts_subgroup(object.location.object_id);
+        let partial = Arc::new(PartialObject::new(object, payload_len, starts_subgroup));
         let published = self.cache.publish_partial(&partial);
         PartialObjectWriter {
             cache: self.cache,
@@ -151,8 +168,17 @@ pub(crate) struct GroupRunsToken {
     _token: Arc<()>,
 }
 
-#[cfg(test)]
 impl NextObject {
+    /// See `CachedObject::starts_subgroup`.
+    pub(crate) fn starts_subgroup(&self) -> bool {
+        match self {
+            Self::Object(object) => object.starts_subgroup,
+            Self::Partial(partial) => partial.starts_subgroup,
+            Self::Evicted { .. } | Self::Finished | Self::Aborted => false,
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn unwrap(self) -> Arc<CachedObject> {
         match self {
             Self::Object(object) => object,
@@ -270,6 +296,7 @@ impl TrackCache {
             publisher_peer,
             epoch,
             first_object_id: OnceLock::new(),
+            from_first_object: false,
             finished: false,
         }
     }

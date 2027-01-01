@@ -854,6 +854,9 @@ impl GroupSender {
         // the first Object ID it was given.
         let mut gaps: Vec<Range<u64>> = Vec::new();
         let mut first_object_id: Option<u64> = None;
+        // The Object ID the current downstream stream's header named as the
+        // subgroup's first.
+        let mut claimed_first: Option<u64> = None;
         // The bytes waited for, kept until the object is read from the cache again.
         let mut waited: Option<SendingPermit> = None;
         loop {
@@ -1036,6 +1039,8 @@ impl GroupSender {
                 }
             };
             if sender.is_none() {
+                // No object of a group precedes Object ID 0.
+                let first_object = object_id == 0 || next.starts_subgroup();
                 // Every object of a subgroup has this priority (draft-14 §10.4.2).
                 drop(next);
                 waited = None;
@@ -1062,9 +1067,14 @@ impl GroupSender {
                     sent.end_reason = "reserved_subgroup_id";
                     return sent;
                 }
-                match Self::open_stream(&task, group_id, subgroup_id, publisher_priority, deadline)
-                    .await
-                {
+                let start = moqt::object::SubgroupStart {
+                    group_id,
+                    subgroup_id,
+                    publisher_priority,
+                    ends_group: false,
+                    first_object,
+                };
+                match Self::open_stream(&task, start, deadline).await {
                     Ok(Some((opened, priority))) => {
                         task.preemptible = deadline.map(|_| {
                             let live = task.source.live_priority(publisher_priority, subgroup_id);
@@ -1078,6 +1088,7 @@ impl GroupSender {
                         stream_priority = Some(priority);
                         gaps.clear();
                         first_object_id = None;
+                        claimed_first = first_object.then_some(object_id);
                     }
                     // `source.next` reads the same control, and holds or ends the subgroup.
                     Ok(None) => {}
@@ -1086,6 +1097,16 @@ impl GroupSender {
                         return sent;
                     }
                 }
+                continue;
+            }
+            // The object was read again after the header was written and can be
+            // another one: the header cannot be taken back, and its bit must not
+            // name a later object (draft-18 §11.4.2).
+            if first_object_id.is_none() && claimed_first.is_some_and(|first| first != object_id) {
+                Self::abandon_stream(&mut task, &mut sender, DataStreamResetCode::InternalError)
+                    .await;
+                stream_priority = None;
+                last_deadline = None;
                 continue;
             }
             let Some(open) = sender.as_mut() else {
@@ -1314,11 +1335,15 @@ impl GroupSender {
     /// subscription was paused or the group fell outside it.
     async fn open_stream(
         task: &StreamSendTask,
-        group_id: u64,
-        subgroup_id: u64,
-        publisher_priority: u8,
+        start: moqt::object::SubgroupStart,
         deadline: Option<Instant>,
     ) -> Result<Option<(Box<dyn DataSender>, moqt::object::StreamPriority)>, &'static str> {
+        let moqt::object::SubgroupStart {
+            group_id,
+            subgroup_id,
+            publisher_priority,
+            ..
+        } = start;
         let priority = task.source.stream_priority(publisher_priority, subgroup_id);
         tracing::debug!(
             group_position = priority.group_position,
@@ -1400,12 +1425,6 @@ impl GroupSender {
         };
         task.delivery_stats.record_stream_opened();
 
-        let start = moqt::object::SubgroupStart {
-            group_id,
-            subgroup_id,
-            publisher_priority,
-            ends_group: false,
-        };
         tracing::debug!("egress sending subgroup header");
         if let Err(error) = sender.send_object(SubgroupPart::Header(start)).await {
             let Some(field) = UnencodableObject::in_chain(&error) else {
@@ -1477,6 +1496,7 @@ impl GroupSender {
                 subgroup_id,
                 publisher_priority: object.object.publisher_priority,
                 ends_group: object.object.ends_group,
+                first_object: object_id == 0,
             };
             let priority = datagrams
                 .source
@@ -2751,6 +2771,54 @@ mod tests {
         // Assert
         let sent = observers.sent.try_recv();
         assert!(sent.is_err(), "sent while paused: {sent:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_first_object_lost_before_it_is_written_leaves_the_next_unclaimed() {
+        // Arrange: object 0 is arriving and the open waits for stream credit
+        let cache = Arc::new(TrackCache::new());
+        let source = cache.open_subgroup(stream_key(0));
+        let partial = source.begin_object(arriving_object(0, 0), 7);
+        let (publisher, mut observers) = MockPublisher::channel();
+        let credit = Arc::new(Semaphore::new(0));
+        let task_sender = run_group_sender(&cache, publisher.opening_on_credit(credit.clone()));
+        task_sender.send(send_task(0)).await.unwrap();
+        within(observers.priorities.recv())
+            .await
+            .expect("the stream is being opened");
+
+        // Act: object 0 is lost, and another publisher brings object 2
+        let other = open_group(&cache, 0, &[2]);
+        drop(partial);
+        drop(source);
+        other.finish();
+        credit.add_permits(2);
+        let mut events = Vec::new();
+        while events.last().is_none_or(|event| event != "fin") {
+            events.push(match within(observers.sent.recv()).await {
+                Some(Sent::Object(moqt::object::SubgroupPart::Header(start))) => {
+                    format!("header first_object={}", start.first_object)
+                }
+                Some(Sent::Object(moqt::object::SubgroupPart::Object(object))) => {
+                    format!("object {}", object.location.object_id)
+                }
+                Some(Sent::Reset(code)) => format!("reset {code:?}"),
+                Some(Sent::Closed) => "fin".to_string(),
+                other => panic!("unexpected downstream event: {other:?}"),
+            });
+        }
+
+        // Assert: draft-18 §11.4.2, no stream claims object 2 starts the subgroup
+        assert_eq!(
+            events,
+            [
+                "header first_object=true",
+                "reset InternalError",
+                "header first_object=false",
+                "object 2",
+                "fin"
+            ]
+        );
     }
 
     #[tokio::test(start_paused = true)]

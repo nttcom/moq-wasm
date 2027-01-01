@@ -155,13 +155,15 @@ pub(crate) fn draft18_subgroup() -> impl Strategy<Value = (SubgroupStart, Vec<Ob
         prop_oneof![Just(0u64), vi64()],
         any::<u8>(),
         any::<bool>(),
+        any::<bool>(),
     )
-        .prop_flat_map(|(group_id, subgroup_id, publisher_priority, ends_group)| {
+        .prop_flat_map(|(group_id, subgroup_id, publisher_priority, ends_group, first_object)| {
             let start = SubgroupStart {
                 group_id,
                 subgroup_id,
                 publisher_priority,
                 ends_group,
+                first_object,
             };
             let body = prop_oneof![
                 3 => (draft18_properties(), payload())

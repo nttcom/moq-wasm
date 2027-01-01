@@ -69,7 +69,7 @@ impl TrackWriter {
 
     pub async fn start_group(&mut self) -> anyhow::Result<()> {
         self.finish_current_group().await;
-        self.slot = GroupSlot::Open(self.open_group().await?);
+        self.slot = GroupSlot::Open(self.open_group(0).await?);
         Ok(())
     }
 
@@ -108,8 +108,7 @@ impl TrackWriter {
         } else {
             self.numbering.skip_to(group_id)?;
         }
-        let mut group = self.open_group().await?;
-        group.next_object_id = object_id;
+        let group = self.open_group(object_id).await?;
         self.slot = GroupSlot::Open(group);
         Ok(())
     }
@@ -171,7 +170,7 @@ impl TrackWriter {
         extension_headers: ExtensionHeaders,
     ) -> anyhow::Result<()> {
         self.finish_current_group().await;
-        let mut group = self.open_group().await?;
+        let mut group = self.open_group(0).await?;
         let extension_headers = self
             .numbering
             .with_pending_gap(group.group_id, extension_headers);
@@ -226,7 +225,7 @@ impl TrackWriter {
         }
     }
 
-    async fn open_group(&mut self) -> anyhow::Result<GroupSender> {
+    async fn open_group(&mut self, first_object_id: u64) -> anyhow::Result<GroupSender> {
         let group_id = self.numbering.next()?;
         let stream = self
             .factory
@@ -244,13 +243,14 @@ impl TrackWriter {
                 subgroup_id: SUBGROUP_ID,
                 publisher_priority: self.publisher_priority,
                 ends_group: false,
+                first_object: first_object_id == 0,
             })
             .await?;
         self.numbering.opened(group_id);
         Ok(GroupSender {
             sender,
             group_id,
-            next_object_id: 0,
+            next_object_id: first_object_id,
             publisher_priority: self.publisher_priority,
         })
     }
@@ -716,10 +716,59 @@ mod tests {
                 panic!("expected the next group's subgroup header");
             };
             assert_eq!(header.group_id, 8);
+            assert_eq!(header.first_object, version == Version::Draft18);
             let Some(Subgroup::Object(object)) = object else {
                 panic!("expected the next group's first object");
             };
             assert_eq!(object.payload, Bytes::from_static(b"b"));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_stream_that_joins_a_group_late_does_not_claim_its_first_object() {
+        for version in DRAFTS {
+            // Arrange
+            let (client, server) = connected_sessions("track-writer-join", version).await;
+            let publisher = client.publisher();
+            let (published, accepted) = within(async {
+                tokio::join!(
+                    publisher.publish(
+                        TrackNamespace::from(["ns"]),
+                        "track".into(),
+                        PublishOption::default()
+                    ),
+                    accept_publish(&server)
+                )
+            })
+            .await;
+            let mut writer = TrackWriter::new(publisher.create_stream(&published.unwrap()), 7);
+
+            // Act: join a group at object 3, then leave it and rejoin at object 5
+            writer.join_group_at(7, 3).await.unwrap();
+            writer
+                .write(Bytes::from_static(b"joined"), vec![])
+                .await
+                .unwrap();
+            let mut streams = data_receiver(&server, &accepted).await;
+            let mut joined_stream = next_subgroup(&mut streams).await;
+            let joined = within(joined_stream.receive()).await.unwrap();
+            writer.abandon_group();
+            writer.join_group_at(7, 5).await.unwrap();
+            writer
+                .write(Bytes::from_static(b"rejoined"), vec![])
+                .await
+                .unwrap();
+            let mut rejoined_stream = next_subgroup(&mut streams).await;
+            let rejoined = within(rejoined_stream.receive()).await.unwrap();
+
+            // Assert
+            for header in [joined, rejoined] {
+                let Some(Subgroup::Header(header)) = header else {
+                    panic!("expected a subgroup header");
+                };
+                assert_eq!(header.group_id, 7);
+                assert!(!header.first_object);
+            }
         }
     }
 

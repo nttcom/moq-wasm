@@ -10,6 +10,8 @@ pub(crate) struct PartialObject {
     pub(crate) object: moqt::object::Object,
     pub(crate) payload_len: usize,
     pub(crate) received_at: Instant,
+    /// See `CachedObject::starts_subgroup`.
+    pub(crate) starts_subgroup: bool,
     progress_sender: watch::Sender<Progress>,
 }
 
@@ -26,11 +28,16 @@ pub(crate) enum PartialEnd {
 }
 
 impl PartialObject {
-    pub(crate) fn new(object: moqt::object::Object, payload_len: usize) -> Self {
+    pub(crate) fn new(
+        object: moqt::object::Object,
+        payload_len: usize,
+        starts_subgroup: bool,
+    ) -> Self {
         Self {
             object,
             payload_len,
             received_at: Instant::now(),
+            starts_subgroup,
             progress_sender: watch::Sender::new(Progress::default()),
         }
     }
@@ -78,7 +85,7 @@ mod tests {
     fn partial() -> PartialObject {
         let mut object = stream_object(0, 0).object.clone();
         object.payload = bytes::Bytes::new();
-        PartialObject::new(object, 8)
+        PartialObject::new(object, 8, false)
     }
 
     #[test]
