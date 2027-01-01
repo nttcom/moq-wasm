@@ -44,37 +44,12 @@ impl QmuxReceiveTask {
         incoming: IncomingStreams,
         ended: Arc<TransportEnded>,
     ) -> Self {
-        let closed = session.closed();
-        let receiver = Receiver {
-            source,
-            session,
-            incoming,
-            closed,
-            parameters_received: false,
-            peer_opened: Opened::default(),
-            connection_received: 0,
-            last_ping_received: None,
-        };
+        let receiver = Receiver::new(source, session, incoming);
         Self {
             _handle: executor::spawn("QMux Receiver", async move {
                 let _ended = ended;
                 receiver.run().await;
             }),
-        }
-    }
-}
-
-#[derive(Default)]
-struct Opened {
-    bidirectional: u64,
-    unidirectional: u64,
-}
-
-impl Opened {
-    fn get(&mut self, kind: StreamKind) -> &mut u64 {
-        match kind {
-            StreamKind::Bidirectional => &mut self.bidirectional,
-            StreamKind::Unidirectional => &mut self.unidirectional,
         }
     }
 }
@@ -85,12 +60,26 @@ struct Receiver<S: MessageSource> {
     incoming: IncomingStreams,
     closed: watch::Receiver<Option<TransportClose>>,
     parameters_received: bool,
-    peer_opened: Opened,
+    /// Indexed by `StreamKind`.
+    peer_opened: [u64; 2],
     connection_received: u64,
     last_ping_received: Option<u64>,
 }
 
 impl<S: MessageSource> Receiver<S> {
+    fn new(source: S, session: Arc<SessionState>, incoming: IncomingStreams) -> Self {
+        Self {
+            source,
+            closed: session.closed(),
+            session,
+            incoming,
+            parameters_received: false,
+            peer_opened: [0; 2],
+            connection_received: 0,
+            last_ping_received: None,
+        }
+    }
+
     async fn run(mut self) {
         loop {
             let received = tokio::select! {
@@ -190,14 +179,10 @@ impl<S: MessageSource> Receiver<S> {
                     .session
                     .commands
                     .send(Command::PeerParameters(parameters.clone()));
-                self.session.set_peer_max_streams(
-                    StreamKind::Bidirectional,
-                    parameters.initial_max_streams_bidi,
-                );
-                self.session.set_peer_max_streams(
-                    StreamKind::Unidirectional,
-                    parameters.initial_max_streams_uni,
-                );
+                for kind in [StreamKind::Bidirectional, StreamKind::Unidirectional] {
+                    self.session
+                        .set_peer_max_streams(kind, parameters.initial_max_streams(kind));
+                }
                 self.session.peer_parameters.send_replace(Some(parameters));
             }
             Frame::Stream {
@@ -394,7 +379,7 @@ impl<S: MessageSource> Receiver<S> {
             return Ok(None);
         }
         let index = stream_index(stream_id);
-        let opened = *self.peer_opened.get(kind);
+        let opened = self.peer_opened[kind as usize];
         if index < opened {
             return Ok(None);
         }
@@ -407,7 +392,7 @@ impl<S: MessageSource> Receiver<S> {
         for implicit in opened..=index {
             self.open_peer_stream(self.session.role.peer_stream_id(kind, implicit));
         }
-        *self.peer_opened.get(kind) = index + 1;
+        self.peer_opened[kind as usize] = index + 1;
         let shared = self
             .session
             .receive_streams
@@ -420,34 +405,21 @@ impl<S: MessageSource> Receiver<S> {
     }
 
     fn open_peer_stream(&self, stream_id: u64) {
-        let local = &self.session.local;
+        let session = &self.session;
         match StreamKind::of(stream_id) {
             StreamKind::Bidirectional => {
-                let shared = self
-                    .session
-                    .register_receive_stream(stream_id, local.initial_max_stream_data_bidi_remote);
-                let quota = self.session.register_send_stream(stream_id);
-                let _ = self.incoming.bidirectional.send((
-                    Box::new(QmuxSendStream::new(stream_id, self.session.clone(), quota)),
-                    Box::new(QmuxReceiveStream::new(
-                        stream_id,
-                        self.session.clone(),
-                        shared,
-                    )),
-                ));
-            }
-            StreamKind::Unidirectional => {
-                let shared = self
-                    .session
-                    .register_receive_stream(stream_id, local.initial_max_stream_data_uni);
+                let window = session.local.initial_max_stream_data_bidi_remote;
+                let receive_stream = QmuxReceiveStream::open(session, stream_id, window);
+                let send_stream = QmuxSendStream::open(session, stream_id);
                 let _ = self
                     .incoming
-                    .unidirectional
-                    .send(Box::new(QmuxReceiveStream::new(
-                        stream_id,
-                        self.session.clone(),
-                        shared,
-                    )));
+                    .bidirectional
+                    .send((Box::new(send_stream), Box::new(receive_stream)));
+            }
+            StreamKind::Unidirectional => {
+                let window = session.local.initial_max_stream_data_uni;
+                let receive_stream = QmuxReceiveStream::open(session, stream_id, window);
+                let _ = self.incoming.unidirectional.send(Box::new(receive_stream));
             }
         }
     }
@@ -462,11 +434,7 @@ impl<S: MessageSource> Receiver<S> {
     }
 
     fn advertised_max_streams(&self, kind: StreamKind) -> u64 {
-        let initial = match kind {
-            StreamKind::Bidirectional => self.session.local.initial_max_streams_bidi,
-            StreamKind::Unidirectional => self.session.local.initial_max_streams_uni,
-        };
-        initial + self.session.released_peer_streams(kind)
+        self.session.local.initial_max_streams(kind) + self.session.released_peer_streams(kind)
     }
 
     fn stream_ended(&mut self, stream_id: u64) {

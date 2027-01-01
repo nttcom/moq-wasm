@@ -100,17 +100,17 @@ pub(crate) struct SessionState {
     pub(crate) ping_in_flight: Mutex<Option<(u64, Duration)>>,
     pub(crate) pending_ping_response: Mutex<Option<u64>>,
     pub(crate) peer_max_data: AtomicU64,
-    released_bidirectional: AtomicU64,
-    released_unidirectional: AtomicU64,
+    /// Peer streams released so far, indexed by `StreamKind`.
+    released: [AtomicU64; 2],
     pub(crate) wake_pending: AtomicBool,
     transport_ended: watch::Sender<bool>,
 }
 
+/// Indexed by `StreamKind`.
+#[derive(Default)]
 struct Opening {
-    next_bidi: u64,
-    next_uni: u64,
-    peer_max_bidi: u64,
-    peer_max_uni: u64,
+    next: [u64; 2],
+    peer_max: [u64; 2],
 }
 
 impl SessionState {
@@ -128,12 +128,7 @@ impl SessionState {
             stats: Stats::default(),
             closed: watch::Sender::new(None),
             peer_parameters: watch::Sender::new(None),
-            opening: Mutex::new(Opening {
-                next_bidi: 0,
-                next_uni: 0,
-                peer_max_bidi: 0,
-                peer_max_uni: 0,
-            }),
+            opening: Mutex::default(),
             opening_notify: Notify::new(),
             receive_streams: Mutex::new(HashMap::new()),
             send_quotas: Mutex::new(HashMap::new()),
@@ -141,8 +136,7 @@ impl SessionState {
             ping_in_flight: Mutex::new(None),
             pending_ping_response: Mutex::new(None),
             peer_max_data: AtomicU64::new(0),
-            released_bidirectional: AtomicU64::new(0),
-            released_unidirectional: AtomicU64::new(0),
+            released: Default::default(),
             wake_pending: AtomicBool::new(false),
             transport_ended: watch::Sender::new(false),
         }
@@ -174,19 +168,12 @@ impl SessionState {
     }
 
     pub(crate) fn release_peer_stream(&self, kind: StreamKind) {
-        self.released(kind).fetch_add(1, Ordering::AcqRel);
+        self.released[kind as usize].fetch_add(1, Ordering::AcqRel);
         self.wake();
     }
 
     pub(crate) fn released_peer_streams(&self, kind: StreamKind) -> u64 {
-        self.released(kind).load(Ordering::Acquire)
-    }
-
-    fn released(&self, kind: StreamKind) -> &AtomicU64 {
-        match kind {
-            StreamKind::Bidirectional => &self.released_bidirectional,
-            StreamKind::Unidirectional => &self.released_unidirectional,
-        }
+        self.released[kind as usize].load(Ordering::Acquire)
     }
 
     pub(crate) fn closed(&self) -> watch::Receiver<Option<TransportClose>> {
@@ -224,10 +211,7 @@ impl SessionState {
 
     pub(crate) fn set_peer_max_streams(&self, kind: StreamKind, maximum: u64) {
         let mut opening = self.opening.lock().expect("opening lock");
-        let current = match kind {
-            StreamKind::Bidirectional => &mut opening.peer_max_bidi,
-            StreamKind::Unidirectional => &mut opening.peer_max_uni,
-        };
+        let current = &mut opening.peer_max[kind as usize];
         *current = (*current).max(maximum);
         drop(opening);
         self.opening_notify.notify_waiters();
@@ -242,14 +226,8 @@ impl SessionState {
             return Some(Err(anyhow::anyhow!("QMux session closed")));
         }
         let mut opening = self.opening.lock().expect("opening lock");
-        let limit = match kind {
-            StreamKind::Bidirectional => opening.peer_max_bidi,
-            StreamKind::Unidirectional => opening.peer_max_uni,
-        };
-        let next = match kind {
-            StreamKind::Bidirectional => &mut opening.next_bidi,
-            StreamKind::Unidirectional => &mut opening.next_uni,
-        };
+        let limit = opening.peer_max[kind as usize];
+        let next = &mut opening.next[kind as usize];
         if *next >= limit {
             return None;
         }

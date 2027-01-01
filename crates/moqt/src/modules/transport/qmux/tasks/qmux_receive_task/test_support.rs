@@ -6,7 +6,10 @@ use tokio::sync::mpsc;
 
 use super::{IncomingStreams, Receiver};
 use crate::modules::transport::{
-    qmux::{frame::Frame, message_transport::MessageSource, session_state::SessionState},
+    qmux::{
+        frame::Frame, message_transport::MessageSource, session_state::SessionState,
+        stream_id::StreamKind,
+    },
     transport_connection::{BoxedReceiveStream, BoxedSendStream},
 };
 
@@ -34,20 +37,15 @@ impl ReceiverHarness {
         let (bidirectional_sender, bidirectional) = mpsc::unbounded_channel();
         let (unidirectional_sender, unidirectional) = mpsc::unbounded_channel();
         let (datagram_sender, datagrams) = mpsc::channel(64);
-        let receiver = Receiver {
-            source: NullSource,
-            session: session.clone(),
-            incoming: IncomingStreams {
+        let receiver = Receiver::new(
+            NullSource,
+            session,
+            IncomingStreams {
                 bidirectional: bidirectional_sender,
                 unidirectional: unidirectional_sender,
                 datagrams: datagram_sender,
             },
-            closed: session.closed(),
-            parameters_received: false,
-            peer_opened: Default::default(),
-            connection_received: 0,
-            last_ping_received: None,
-        };
+        );
         Self {
             receiver,
             _bidirectional: bidirectional,
@@ -78,7 +76,7 @@ impl ReceiverHarness {
     }
 
     pub(crate) fn peer_opened_unidirectional(&self) -> u64 {
-        self.receiver.peer_opened.unidirectional
+        self.receiver.peer_opened[StreamKind::Unidirectional as usize]
     }
 
     pub(crate) fn take_unidirectional(&mut self) -> Option<BoxedReceiveStream> {

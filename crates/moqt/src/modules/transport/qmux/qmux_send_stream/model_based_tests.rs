@@ -130,10 +130,10 @@ impl Driver {
         }));
         assert!(!session.is_closed(), "setup parameters are accepted");
         sender.handle_queued();
-        let quota = session.register_send_stream(STREAM_ID);
+        let stream = QmuxSendStream::open(&session, STREAM_ID);
+        let quota = stream.quota.clone();
         sender.handle_queued();
         sender.refresh();
-        let stream = QmuxSendStream::new(STREAM_ID, session.clone(), quota.clone());
         Self {
             session,
             receiver,

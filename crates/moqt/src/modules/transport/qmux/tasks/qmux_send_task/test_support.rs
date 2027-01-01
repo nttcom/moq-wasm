@@ -1,18 +1,15 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 
 use async_trait::async_trait;
 use bytes::{Bytes, BytesMut};
 use tokio::sync::mpsc;
 
 use super::{Flow, SendStreamState, Sender};
-use crate::modules::{
-    executor,
-    transport::qmux::{
-        frame::{Frame, stream_frame_overhead},
-        message_transport::MessageSink,
-        session_state::{Command, SessionState},
-        stream_id::StreamKind,
-    },
+use crate::modules::transport::qmux::{
+    frame::{Frame, stream_frame_overhead},
+    message_transport::MessageSink,
+    session_state::{Command, SessionState},
+    stream_id::StreamKind,
 };
 
 struct NullSink;
@@ -36,6 +33,7 @@ pub(crate) struct StreamView {
     pub(crate) fin_pending: bool,
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct SenderSnapshot {
     pub(crate) peer_max_data: u64,
     pub(crate) sent_total: u64,
@@ -54,26 +52,8 @@ impl SenderHarness {
         session: std::sync::Arc<SessionState>,
         commands: mpsc::UnboundedReceiver<Command>,
     ) -> Self {
-        let closed = session.closed();
         Self {
-            sender: Some(Sender {
-                sink: NullSink,
-                session,
-                commands,
-                closed,
-                peer: None,
-                peer_max_data: 0,
-                sent_total: 0,
-                streams: HashMap::new(),
-                finishing: Vec::new(),
-                control: VecDeque::new(),
-                next_ping: 1,
-                last_ping_at: executor::now(),
-                served: 0,
-                data_blocked_reported: false,
-                granted_bidirectional: 0,
-                granted_unidirectional: 0,
-            }),
+            sender: Some(Sender::new(NullSink, session, commands)),
             snapshot: None,
         }
     }
@@ -115,10 +95,7 @@ impl SenderHarness {
     }
 
     pub(crate) fn granted_unidirectional(&self) -> u64 {
-        self.sender
-            .as_ref()
-            .expect("sender alive")
-            .granted_unidirectional
+        self.sender.as_ref().expect("sender alive").granted[StreamKind::Unidirectional as usize]
     }
 
     fn stream_state(&self, stream_id: u64) -> &SendStreamState {
@@ -230,12 +207,7 @@ impl SenderHarness {
                 .map(|stream| stream.max_stream_data),
             reset_final_size: reset_final_size(&sender.control),
         };
-        self.snapshot = Some(SenderSnapshot {
-            peer_max_data: snapshot.peer_max_data,
-            sent_total: snapshot.sent_total,
-            stream_max_stream_data: snapshot.stream_max_stream_data,
-            reset_final_size: snapshot.reset_final_size,
-        });
+        self.snapshot = Some(snapshot);
         snapshot
     }
 

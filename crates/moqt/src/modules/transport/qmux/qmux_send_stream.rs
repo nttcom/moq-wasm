@@ -127,11 +127,11 @@ pub(crate) struct QmuxSendStream {
 }
 
 impl QmuxSendStream {
-    pub(crate) fn new(stream_id: u64, session: Arc<SessionState>, quota: Arc<SendQuota>) -> Self {
+    pub(crate) fn open(session: &Arc<SessionState>, stream_id: u64) -> Self {
         Self {
             stream_id,
-            session,
-            quota,
+            quota: session.register_send_stream(stream_id),
+            session: session.clone(),
             ended: false,
             reset: false,
             stopped: None,

@@ -118,27 +118,14 @@ impl QmuxConnection {
         self.session.transport_ended()
     }
 
-    async fn open(&self, kind: StreamKind) -> anyhow::Result<(u64, BoxedSendStream)> {
-        let stream_id = self.session.allocate_stream_id(kind).await?;
-        Ok(self.opened(stream_id))
-    }
-
-    fn opened(&self, stream_id: u64) -> (u64, BoxedSendStream) {
-        let quota = self.session.register_send_stream(stream_id);
-        let send_stream = QmuxSendStream::new(stream_id, self.session.clone(), quota);
-        (stream_id, Box::new(send_stream))
-    }
-
-    fn bidi_halves(
-        &self,
-        (stream_id, send_stream): (u64, BoxedSendStream),
-    ) -> (BoxedSendStream, BoxedReceiveStream) {
-        let shared = self.session.register_receive_stream(
+    fn bidi_halves(&self, stream_id: u64) -> (BoxedSendStream, BoxedReceiveStream) {
+        let send_stream = QmuxSendStream::open(&self.session, stream_id);
+        let receive_stream = QmuxReceiveStream::open(
+            &self.session,
             stream_id,
             self.session.local.initial_max_stream_data_bidi_local,
         );
-        let receive_stream = QmuxReceiveStream::new(stream_id, self.session.clone(), shared);
-        (send_stream, Box::new(receive_stream))
+        (Box::new(send_stream), Box::new(receive_stream))
     }
 }
 
@@ -185,18 +172,17 @@ impl TransportConnection for QmuxConnection {
     }
 
     async fn open_bi(&self) -> anyhow::Result<(BoxedSendStream, BoxedReceiveStream)> {
-        let opened = self.open(StreamKind::Bidirectional).await?;
-        Ok(self.bidi_halves(opened))
+        let kind = StreamKind::Bidirectional;
+        let stream_id = self.session.allocate_stream_id(kind).await?;
+        Ok(self.bidi_halves(stream_id))
     }
 
     async fn try_open_bi(&self) -> anyhow::Result<Option<(BoxedSendStream, BoxedReceiveStream)>> {
-        let Some(stream_id) = self
+        let stream_id = self
             .session
             .try_allocate_stream_id(StreamKind::Bidirectional)
-        else {
-            return Ok(None);
-        };
-        Ok(Some(self.bidi_halves(self.opened(stream_id?))))
+            .transpose()?;
+        Ok(stream_id.map(|stream_id| self.bidi_halves(stream_id)))
     }
 
     async fn accept_bi(&self) -> anyhow::Result<(BoxedSendStream, BoxedReceiveStream)> {
@@ -209,8 +195,9 @@ impl TransportConnection for QmuxConnection {
     }
 
     async fn open_uni(&self) -> anyhow::Result<BoxedSendStream> {
-        let (_, send_stream) = self.open(StreamKind::Unidirectional).await?;
-        Ok(send_stream)
+        let kind = StreamKind::Unidirectional;
+        let stream_id = self.session.allocate_stream_id(kind).await?;
+        Ok(Box::new(QmuxSendStream::open(&self.session, stream_id)))
     }
 
     async fn accept_uni(&self) -> anyhow::Result<BoxedReceiveStream> {
