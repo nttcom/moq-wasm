@@ -64,6 +64,7 @@ class RustFixedWaits(unittest.TestCase):
             ("services/x/tests/a.rs", "loop { tokio::time::sleep(Duration::from_millis(1)).await; }\n"),
             ("services/x/tests/a.rs", "#[tokio::test(start_paused = true)]\nasync fn t() { tokio::time::sleep(Duration::from_secs(1)).await; }\n"),
             ("services/x/tests/a.rs", "async fn t() { tokio::time::pause(); tokio::time::sleep(Duration::from_secs(1)).await; }\n"),
+            ("services/x/tests/a.rs", "#[tokio::test(start_paused = true)]\nasync fn t(key: [u8; 4]) { tokio::time::sleep(Duration::from_secs(1)).await; }\n"),
             ("services/x/tests/a.rs", "clock.sleep(D).await;\n"),
             ("services/x/tests/a.rs", "tokio::select! { _ = done => {} _ = tokio::time::sleep(f(D)) => panic!() }\n"),
             ("services/x/src/a.rs", "async fn t() { tokio::time::sleep(Duration::from_secs(1)).await; }\n"),

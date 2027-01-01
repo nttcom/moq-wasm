@@ -273,12 +273,24 @@ def closing_end(masked, start, brackets="()"):
     return index + 1
 
 
+def body_opening(masked, start):
+    """The `{` that opens the body of the signature at `start`, or None for a declaration without one."""
+    depth = 0
+    for token in re.compile(r"[\[\]{;]").finditer(masked, start):
+        if token[0] == "[":
+            depth += 1
+        elif token[0] == "]":
+            depth -= 1
+        elif depth == 0:  # The `;` of an array type such as `[u8; 4]` is inside brackets.
+            return token.start() if token[0] == "{" else None
+    return None
+
+
 def rust_functions(masked, brace_pairs):
     functions = []
     for match in FUNCTION.finditer(masked):
-        opening = masked.find("{", match.end())
-        semicolon = masked.find(";", match.end())
-        if opening == -1 or (semicolon != -1 and semicolon < opening) or opening not in brace_pairs:
+        opening = body_opening(masked, match.end())
+        if opening not in brace_pairs:
             continue
         start = match.start()
         while True:
