@@ -50,7 +50,7 @@ class FakeVideoDecoder {
 }
 
 async function settled(): Promise<void> {
-  for (let turn = 0; turn < 10; turn += 1) {
+  for (let turn = 0; turn < 200; turn += 1) {
     await Promise.resolve()
   }
 }
@@ -315,6 +315,77 @@ test('a held object whose decode fails is logged', async () => {
     expect(worker.messages).toContainEqual(expect.objectContaining({ level: 'error', message: 'decode failed' }))
   } finally {
     FakeVideoDecoder.prototype.decode = decode
+    worker.restore()
+    environment.uninstall()
+  }
+})
+
+/// Holds every `isConfigSupported` until the returned function is called, as a
+/// real decoder does while it looks for a codec.
+function delayConfigSupport(): () => void {
+  const answers: (() => void)[] = []
+  const original = FakeVideoDecoder.isConfigSupported
+  FakeVideoDecoder.isConfigSupported = () =>
+    new Promise((resolve) => answers.push(() => resolve({ supported: true, config: {} })))
+  return () => {
+    FakeVideoDecoder.isConfigSupported = original
+    answers.splice(0).forEach((answer) => answer())
+  }
+}
+
+test('delta frames released while the decoder starts are decoded after the key frame', async () => {
+  // Arrange
+  const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })
+  const worker = await startVideoDecoder('starting')
+  const supportConfig = delayConfigSupport()
+  const captures = [0, 1, 2, 3, 4].map((index) => CAPTURE_MICROS + index)
+  try {
+    worker.send({ type: 'config', holdMs: HOLD_MS, releaseMarginMs: 0 })
+    worker.send({ type: 'catalog', codec: 'avc1.42001f' })
+    for (const [objectId, capture] of captures.slice(0, 4).entries()) {
+      sendObject(worker, 1n, BigInt(objectId), capture)
+    }
+    environment.advanceTo(environment.nowMs + HOLD_MS + 1)
+    await settled()
+
+    // Act
+    supportConfig()
+    await settled()
+    sendObject(worker, 1n, 4n, captures[4])
+    environment.advanceTo(environment.nowMs + HOLD_MS + 1)
+    await settled()
+
+    // Assert
+    expect(FakeVideoDecoder.instance.decodedTimestamps).toEqual(captures)
+  } finally {
+    supportConfig()
+    worker.restore()
+    environment.uninstall()
+  }
+})
+
+test('a held key frame decoded after the hold is dropped leaves the next track playable', async () => {
+  // Arrange: the key frame of group 5 is still held when the player stops holding
+  const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })
+  const worker = await startVideoDecoder('drained')
+  const supportConfig = delayConfigSupport()
+  try {
+    worker.send({ type: 'config', holdMs: HOLD_MS, releaseMarginMs: 0 })
+    worker.send({ type: 'catalog', codec: 'avc1.42001f' })
+    sendObject(worker, 5n, 0n, CAPTURE_MICROS)
+    await settled()
+
+    // Act: another track, whose groups start lower
+    worker.send({ type: 'config', holdMs: 0, releaseMarginMs: 0 })
+    worker.send({ type: 'catalog', codec: 'avc1.42001f' })
+    sendObject(worker, 1n, 0n, CAPTURE_MICROS + 1)
+    supportConfig()
+    await settled()
+
+    // Assert
+    expect(FakeVideoDecoder.instance.decodedTimestamps).toEqual([CAPTURE_MICROS, CAPTURE_MICROS + 1])
+  } finally {
+    supportConfig()
     worker.restore()
     environment.uninstall()
   }
