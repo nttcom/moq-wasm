@@ -13,7 +13,6 @@ use moqt::{
     },
     executor::{AbortOnDrop, spawn},
     object::{DataStreamResetCode, GroupOrder, Location},
-    publish::Retention,
     subscribe::FilterType,
     wire::request_error_code_to_wire,
 };
@@ -28,6 +27,7 @@ use crate::{
     media_broadcast::MediaBroadcast,
     mp4::Mp4Index,
     mp4_broadcast::Mp4Broadcast,
+    retention::retention,
 };
 
 /// Requests reject with an `Error` whose `code` is the draft-14 request error
@@ -416,7 +416,8 @@ impl Session {
     ) -> Result<TrackWriter, JsValue> {
         self.scope
             .scoped(async {
-                let options = publish_track_options(retention_ms, publish, datagram, priority);
+                let options = publish_track_options(retention_ms, publish, datagram, priority)
+                    .map_err(anyhow_error)?;
                 let writer = self
                     .session
                     .publish_track(&namespace, &track, options)
@@ -1005,30 +1006,20 @@ async fn call_token_provider(provider: &Function, scope: SessionScope) -> anyhow
     Ok(token)
 }
 
-/// `retention_ms` as `publishTrack` takes it: 60 s when absent, and only the
-/// newest object when 0.
-pub(crate) fn retention(retention_ms: Option<f64>) -> Retention {
-    match retention_ms {
-        None => PublishTrackOptions::default().retention,
-        Some(0.0) => Retention::NewestOnly,
-        Some(ms) => Retention::For(Duration::from_secs_f64(ms / 1000.0)),
-    }
-}
-
 pub(crate) fn publish_track_options(
     retention_ms: Option<f64>,
     publish: Option<bool>,
     datagram: Option<bool>,
     priority: Option<u8>,
-) -> PublishTrackOptions {
+) -> anyhow::Result<PublishTrackOptions> {
     let defaults = PublishTrackOptions::default();
-    PublishTrackOptions {
-        retention: retention(retention_ms),
+    Ok(PublishTrackOptions {
+        retention: retention(retention_ms)?,
         publish: publish.unwrap_or(false),
         datagram: datagram.unwrap_or(false),
         priority: priority.unwrap_or(defaults.priority),
         on_demand: false,
-    }
+    })
 }
 
 fn filter_type(filter: Option<&str>) -> Result<FilterType, JsValue> {
