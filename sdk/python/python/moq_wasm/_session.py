@@ -3,7 +3,7 @@ import functools
 import logging
 import weakref
 from collections import deque
-from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Generator, Hashable
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Generator
 from dataclasses import dataclass
 from typing import Any, Literal, TypeVar
 
@@ -22,6 +22,7 @@ T = TypeVar("T")
 H = TypeVar("H")
 DEFAULT_RETENTION_SECONDS = 60.0
 DEFAULT_PRIORITY = 128
+_PUBLISHED_TRACK = "published track"
 Dial = Callable[[str | None], Awaitable[_native.Session]]
 
 
@@ -363,7 +364,7 @@ class Session:
         self._held_enders: weakref.WeakKeyDictionary[Any, Callable[[Any, BaseException], None]] = (
             weakref.WeakKeyDictionary()
         )
-        self._releases: dict[asyncio.Task, Hashable] = {}
+        self._releases: dict[asyncio.Task, tuple] = {}
         self._done: asyncio.Future[None] = asyncio.get_running_loop().create_future()
         self._closing: Once[None] = Once()
         self._joined: list[asyncio.Task] = []
@@ -549,7 +550,7 @@ class Session:
         return announcement
 
     async def _acquire(
-        self, key: Hashable, request: Callable[[], Awaitable[T]], release: Callable[[T], Awaitable[None]]
+        self, key: tuple, request: Callable[[], Awaitable[T]], release: Callable[[T], Awaitable[None]]
     ) -> T:
         await self._released(key)
         acquiring = asyncio.ensure_future(request())
@@ -561,7 +562,7 @@ class Session:
             raise
         return acquiring.result()
 
-    def _release_later(self, key: Hashable, releasing: Coroutine[Any, Any, None]) -> None:
+    def _release_later(self, key: tuple, releasing: Coroutine[Any, Any, None]) -> None:
         task = asyncio.create_task(releasing)
         self._releases[task] = key
         task.add_done_callback(self._releases.pop)
@@ -575,7 +576,7 @@ class Session:
         except Exception as error:
             logger.debug("releasing what a cancelled request acquired failed: %r", error)
 
-    async def _released(self, key: Hashable) -> None:
+    async def _released(self, key: tuple) -> None:
         if releasing := self._releasing(key):
             await asyncio.wait(releasing)
 
@@ -584,12 +585,12 @@ class Session:
         releasing = {
             task
             for task, key in self._releases.items()
-            if isinstance(key, tuple) and key[:2] == ("published track", namespace)
+            if key[:2] == (_PUBLISHED_TRACK, namespace)
         }
         if releasing:
             await asyncio.wait(releasing)
 
-    def _releasing(self, key: Hashable) -> set[asyncio.Task]:
+    def _releasing(self, key: tuple) -> set[asyncio.Task]:
         return {task for task, released in self._releases.items() if released == key}
 
     async def publish_track(
@@ -871,16 +872,16 @@ async def _cancel_work(running: asyncio.Future) -> None:
         logger.debug("the work run in the session failed while it was cancelled: %r", error)
 
 
-def _namespace_key(namespace: list[str]) -> Hashable:
+def _namespace_key(namespace: list[str]) -> tuple:
     return ("namespace", tuple(namespace))
 
 
-def _subscription_key(namespace: list[str], name: str) -> Hashable:
+def _subscription_key(namespace: list[str], name: str) -> tuple:
     return ("track", tuple(namespace), name)
 
 
-def _published_track_key(namespace: tuple[str, ...], name: str) -> Hashable:
-    return ("published track", namespace, name)
+def _published_track_key(namespace: tuple[str, ...], name: str) -> tuple:
+    return (_PUBLISHED_TRACK, namespace, name)
 
 
 class _Connecting:
