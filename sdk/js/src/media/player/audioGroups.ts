@@ -9,6 +9,9 @@ export type GroupRange = { start: bigint; end: bigint }
 export class AudioGroups {
   private readonly starts = new Map<bigint, number>()
   private readonly ended = new Set<bigint>()
+  /// The groups whose start is when a TRACK_STATUS poll saw them, which may be
+  /// well after they began.
+  private readonly polledStarts = new Set<bigint>()
   private readonly arrivalLag = new ArrivalLag()
   newestGroupId: bigint | undefined
 
@@ -33,6 +36,7 @@ export class AudioGroups {
     const start = this.starts.get(groupId)
     if (start === undefined || captureMicros < start) {
       this.starts.set(groupId, captureMicros)
+      this.polledStarts.delete(groupId)
     }
     this.forgetBefore(captureMicros - 2 * RELAY_CACHE_TTL_MICROS)
   }
@@ -45,11 +49,17 @@ export class AudioGroups {
     const captureMicros = this.arrivalLag.liveCaptureMicros()
     if (captureMicros !== undefined) {
       this.starts.set(groupId, captureMicros)
+      this.polledStarts.add(groupId)
     }
   }
 
   get latestLiveObjectMicros(): number | undefined {
     return this.arrivalLag.latestLiveObjectMicros
+  }
+
+  /// Whether any group can be found by its capture time.
+  get hasStarts(): boolean {
+    return this.starts.size > 0
   }
 
   endGroup(groupId: bigint): void {
@@ -59,18 +69,26 @@ export class AudioGroups {
   reset(): void {
     this.starts.clear()
     this.ended.clear()
+    this.polledStarts.clear()
     this.arrivalLag.reset()
     this.newestGroupId = undefined
   }
 
-  sharesVideoIds(videoStartOf: (groupId: bigint) => number | undefined): boolean {
+  /// `whenUnknown` is returned when no group ID is known in both tracks. Polled
+  /// audio starts are not compared.
+  sharesVideoIds(videoStartOf: (groupId: bigint) => number | undefined, whenUnknown = true): boolean {
+    let shared = whenUnknown
     for (const [groupId, audioStart] of this.starts) {
       const videoStart = videoStartOf(groupId)
-      if (videoStart !== undefined && Math.abs(videoStart - audioStart) > ALIGNED_TOLERANCE_MICROS) {
+      if (videoStart === undefined || this.polledStarts.has(groupId)) {
+        continue
+      }
+      if (Math.abs(videoStart - audioStart) > ALIGNED_TOLERANCE_MICROS) {
         return false
       }
+      shared = true
     }
-    return true
+    return shared
   }
 
   closedUntil(untilMicros: number): boolean {
@@ -101,9 +119,11 @@ export class AudioGroups {
         this.starts.delete(groupId)
       }
     }
-    for (const groupId of this.ended) {
-      if (!this.starts.has(groupId)) {
-        this.ended.delete(groupId)
+    for (const groupIds of [this.ended, this.polledStarts]) {
+      for (const groupId of groupIds) {
+        if (!this.starts.has(groupId)) {
+          groupIds.delete(groupId)
+        }
       }
     }
   }
