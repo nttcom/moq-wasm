@@ -271,7 +271,7 @@ export class ReviewSession {
       return undefined
     }
     const [fetched, audio] = await Promise.all([
-      fetchFrames(this.context, main, start, end, isCurrent),
+      this.fetch(main, start, end, isCurrent),
       video && sound ? this.fetchAudio(sound, start, end, isCurrent) : Promise.resolve([])
     ])
     if (!fetched || !audio) {
@@ -306,6 +306,10 @@ export class ReviewSession {
     return { ...window, frames: sorted }
   }
 
+  private fetch(played: PlayedTrack, start: bigint, end: bigint, isCurrent: () => boolean) {
+    return fetchFrames(this.context, played, start, end, isCurrent, this.subscriptions.hasReceived(played))
+  }
+
   private async fetchAudio(
     sound: PlayedTrack,
     start: bigint,
@@ -320,7 +324,7 @@ export class ReviewSession {
       this.context.log('warn', `no audio group covers video groups ${start}-${end}`)
       return []
     }
-    return fetchFrames(this.context, sound, range.start, range.end, isCurrent)
+    return this.fetch(sound, range.start, range.end, isCurrent)
   }
 
   private async awaitAudioRange(
