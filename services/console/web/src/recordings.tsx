@@ -618,16 +618,13 @@ function RecordingDetail({
               )}
             </div>
             <ErrorText message={failure ? describeError(failure) : null} />
-            {transcript && transcript.segments.length > 0 && (
+            {transcript && (
               <TranscriptList
                 segments={transcript.segments}
                 room={recording.namespace_prefix}
                 highlightedIndex={highlightedIndex}
                 onSeek={isMoq || hasComposite ? onSeek : undefined}
               />
-            )}
-            {transcript && transcript.segments.length === 0 && (
-              <p className="mt-2 text-xs text-muted">文字起こしはありません。</p>
             )}
             {transcriptDone && !transcript && !failure && <p className="mt-2 text-xs text-muted">読み込み中…</p>}
           </section>
@@ -658,6 +655,10 @@ function TranscriptList({
     }
     clickedIndexRef.current = -1
   }, [highlightedIndex, segments])
+
+  if (segments.length === 0) {
+    return <p className="mt-2 text-xs text-muted">文字起こしはありません。</p>
+  }
 
   return (
     <ol className="mt-2 flex flex-col gap-1 text-[13px]">
@@ -801,10 +802,9 @@ function SearchTranscript({ appId, hit, startMs }: { appId: string; hit: Recordi
       className="mb-4.5"
     >
       <ErrorText message={failure && !missing ? describeError(failure) : null} />
-      {transcript && transcript.segments.length > 0 && (
+      {transcript && (
         <TranscriptList segments={transcript.segments} room={hit.room} highlightedIndex={highlightedIndex} />
       )}
-      {transcript && transcript.segments.length === 0 && <p className="text-xs text-muted">文字起こしはありません。</p>}
       {missing && (
         <>
           <p className="text-xs text-muted">全文の文字起こしはまだありません。検索に一致した箇所だけ表示します。</p>
