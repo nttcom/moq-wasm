@@ -2,7 +2,7 @@ import { checkInteger, type MoqSession, type PublishTrackOptions } from '../core
 import type { MediaBroadcast, TrackWriter } from '../../pkg/moqt'
 import { forwardSdkLog, sdkLog } from '../core/log'
 import { registerPublisherStats } from '../core/telemetry'
-import { audioTrackName, rejectedName, sourceTrackNames } from './sourceNames'
+import { CHAT_TRACK_NAME, audioTrackName, rejectedName, sourceTrackNames } from './sourceNames'
 import { noteOwnBroadcast } from './ownBroadcasts'
 import { callPage } from './internal/callPage'
 import { type KeyRing, validateKeyRing } from './keyRing'
@@ -27,7 +27,6 @@ import {
 } from './eventTimelineWriter'
 
 const TARGET = 'moq-wasm::media::local_broadcast'
-const CHAT_TRACK_NAME = 'chat'
 
 const AUDIO_TRACK_EVENT_MESSAGES = {
   mute: 'audio track muted',

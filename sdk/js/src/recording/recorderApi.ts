@@ -1,5 +1,5 @@
 import { type RecordingToken, bearerHeaders } from './http'
-import { RecorderError } from './recording'
+import { RecorderError, recorderError } from './recording'
 
 export type RecordingLayout = 'combined' | 'per-track'
 export type RecordingFormat = 'mp4' | 'moq'
@@ -38,14 +38,11 @@ export async function listRecordings(recorder: Recorder, namespacePrefix: string
   })
   const body: { recordings?: RoomRecording[]; error?: unknown } | null = await response.json().catch(() => ({}))
   if (!response.ok) {
-    throw new RecorderError(
-      response.status,
-      typeof body?.error === 'string' ? body.error : `recorder answered ${response.status}`
-    )
+    throw recorderError(response.status, body)
   }
   const recordings = body?.recordings
   if (!Array.isArray(recordings)) {
-    throw new RecorderError(response.status, 'recorder answered without a recordings list')
+    throw new RecorderError(response.status, 'the recorder answered without a recordings list')
   }
   return recordings
 }

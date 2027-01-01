@@ -3,7 +3,7 @@ import { CATALOG_TRACK_NAME, type LiveSource, type MediaCatalogTrack } from './c
 const AUDIO_SUFFIX = '_audio'
 const TIMELINE_SUFFIX = '_timeline'
 const DERIVED_SUFFIXES = [AUDIO_SUFFIX, '_cmaf', TIMELINE_SUFFIX]
-const CHAT_TRACK_NAME = 'chat'
+export const CHAT_TRACK_NAME = 'chat'
 const DEFAULT_VIDEO_TRACK = 'video'
 const DEFAULT_AUDIO_TRACK = 'audio'
 

@@ -2178,3 +2178,13 @@ async function flushMicrotasks(): Promise<void> {
     await Promise.resolve()
   }
 }
+
+test('a video priority that is not an integer from 0 to 255 is refused', () => {
+  // Arrange
+  const player = new LivePlayer({ container: new FakePictureContainer() as unknown as HTMLElement })
+
+  for (const priority of [undefined, -1, 1.5, 256]) {
+    // Act / Assert
+    expect(() => player.setVideoPriority(priority as number)).toThrow(RangeError)
+  }
+})

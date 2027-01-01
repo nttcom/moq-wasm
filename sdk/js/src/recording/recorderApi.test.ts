@@ -55,7 +55,7 @@ test('a recorder error is rejected as a RecorderError with its error code, or th
   // Assert
   expect(withoutError).toBeInstanceOf(RecorderError)
   expect((withoutError as RecorderError).status).toBe(503)
-  expect((withoutError as RecorderError).message).toBe('recorder answered 503')
+  expect((withoutError as RecorderError).message).toBe('the recorder answered 503')
 
   // Arrange
   globalThis.fetch = async () => Response.json(null, { status: 502 })
@@ -66,7 +66,7 @@ test('a recorder error is rejected as a RecorderError with its error code, or th
   // Assert
   expect(nullError).toBeInstanceOf(RecorderError)
   expect((nullError as RecorderError).status).toBe(502)
-  expect((nullError as RecorderError).message).toBe('recorder answered 502')
+  expect((nullError as RecorderError).message).toBe('the recorder answered 502')
 })
 
 for (const [name, response] of [
@@ -85,6 +85,6 @@ for (const [name, response] of [
     // Assert
     expect(refused).toBeInstanceOf(RecorderError)
     expect((refused as RecorderError).status).toBe(200)
-    expect((refused as RecorderError).message).toBe('recorder answered without a recordings list')
+    expect((refused as RecorderError).message).toBe('the recorder answered without a recordings list')
   })
 }
