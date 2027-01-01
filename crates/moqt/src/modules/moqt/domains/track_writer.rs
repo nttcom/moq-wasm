@@ -67,18 +67,6 @@ impl TrackWriter {
         self.numbering.next
     }
 
-    pub(crate) async fn rejoin_group_at(&mut self, object_id: u64) -> anyhow::Result<()> {
-        let Some(group_id) = self.abandoned_group_id() else {
-            return Ok(());
-        };
-        self.reset_abandoned_group().await;
-        self.numbering.rewind_to(group_id);
-        let mut group = self.open_group().await?;
-        group.next_object_id = object_id;
-        self.slot = GroupSlot::Open(group);
-        Ok(())
-    }
-
     pub async fn start_group(&mut self) -> anyhow::Result<()> {
         self.finish_current_group().await;
         self.slot = GroupSlot::Open(self.open_group().await?);
@@ -113,8 +101,13 @@ impl TrackWriter {
         group_id: u64,
         object_id: u64,
     ) -> anyhow::Result<()> {
+        let rejoins = self.abandoned_group_id() == Some(group_id);
         self.reset_abandoned_group().await;
-        self.numbering.skip_to(group_id)?;
+        if rejoins {
+            self.numbering.rewind_to(group_id);
+        } else {
+            self.numbering.skip_to(group_id)?;
+        }
         let mut group = self.open_group().await?;
         group.next_object_id = object_id;
         self.slot = GroupSlot::Open(group);

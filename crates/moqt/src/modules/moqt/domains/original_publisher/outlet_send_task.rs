@@ -1,18 +1,17 @@
 use std::future::Future;
 
 use anyhow::{Context, Result};
-use bytes::Bytes;
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
-use super::{OutgoingObject, Placement};
+use super::Placement;
 use crate::{
     Publisher, Subscription, TrackWriter,
     modules::{
         executor::{self, JoinHandle},
         moqt::control_plane::error_codes::PublishDoneCode,
     },
-    object::{ExtensionHeaders, Location},
+    object::{Location, Object},
 };
 
 pub(super) struct OutletSendTask {
@@ -21,20 +20,11 @@ pub(super) struct OutletSendTask {
     _join_handle: JoinHandle,
 }
 
-#[derive(Clone)]
-pub(super) enum Payload {
-    Object(OutgoingObject),
-    Group {
-        payload: Bytes,
-        extension_headers: ExtensionHeaders,
-    },
-}
-
 enum OutletCommand {
     Send {
         placement: Placement,
-        payload: Payload,
-        publisher_priority: u8,
+        object: Object,
+        end_group: bool,
         reply: oneshot::Sender<Result<bool>>,
     },
     LeaveGroup,
@@ -74,14 +64,14 @@ impl OutletSendTask {
     pub(super) fn send(
         &self,
         placement: Placement,
-        payload: Payload,
-        publisher_priority: u8,
+        object: Object,
+        end_group: bool,
     ) -> impl Future<Output = Result<bool>> + use<> {
         let (reply, sent) = oneshot::channel();
         self.queue(OutletCommand::Send {
             placement,
-            payload,
-            publisher_priority,
+            object,
+            end_group,
             reply,
         });
         async move { sent.await.unwrap_or(Ok(false)) }
@@ -127,12 +117,12 @@ async fn serve(
         match command {
             OutletCommand::Send {
                 placement,
-                payload,
-                publisher_priority,
+                object,
+                end_group,
                 reply,
             } => {
-                writer.set_publisher_priority(publisher_priority);
-                let send = send(&mut writer, placement, payload);
+                writer.set_publisher_priority(object.publisher_priority);
+                let send = send(&mut writer, placement, object, end_group);
                 let Some(result) = cancellation.run_until_cancelled(send).await else {
                     break;
                 };
@@ -151,36 +141,28 @@ async fn serve(
     writer.cancel().await;
 }
 
-async fn send(writer: &mut TrackWriter, placement: Placement, payload: Payload) -> Result<bool> {
-    match payload {
-        Payload::Object(object) => send_placed(writer, placement, object).await,
-        Payload::Group {
-            payload,
-            extension_headers,
-        } => {
-            writer
-                .write_group_at(
-                    placement.location.group_id,
-                    placement.prior_group_id_gap,
-                    payload,
-                    extension_headers,
-                )
-                .await
-                .context("send group")?;
-            Ok(true)
-        }
-    }
-}
-
-async fn send_placed(
+async fn send(
     writer: &mut TrackWriter,
     placement: Placement,
-    object: OutgoingObject,
+    object: Object,
+    end_group: bool,
 ) -> Result<bool> {
     let Location {
         group_id,
         object_id,
     } = placement.location;
+    if end_group {
+        writer
+            .write_group_at(
+                group_id,
+                placement.prior_group_id_gap,
+                object.payload,
+                object.extension_headers,
+            )
+            .await
+            .context("send group")?;
+        return Ok(true);
+    }
     if placement.starts_group {
         writer
             .start_numbered_group(group_id, placement.prior_group_id_gap)
@@ -188,7 +170,7 @@ async fn send_placed(
             .context("start group")?;
     } else if writer.abandoned_group_id() == Some(group_id) {
         writer
-            .rejoin_group_at(object_id)
+            .join_group_at(group_id, object_id)
             .await
             .context("rejoin group")?;
     } else if writer.current_group_id() != Some(group_id) {

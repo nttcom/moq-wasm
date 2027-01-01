@@ -101,34 +101,19 @@ pub struct TrackReader {
 
 impl TrackReader {
     pub fn new(receiver: DataReceiver) -> Self {
-        let (object_sender, object_receiver) = mpsc::channel(OBJECT_CHANNEL_CAPACITY);
-        Self {
-            object_receiver,
-            _track_read_task: TrackReadTask::run(async move { Ok(receiver) }, object_sender),
-        }
+        Self::reading(|_| async move { Ok(receiver) })
     }
 
-    pub(crate) fn of(subscriber: Subscriber, subscription: Subscription) -> Self {
-        let (object_sender, object_receiver) = mpsc::channel(OBJECT_CHANNEL_CAPACITY);
-        let receiver = async move {
-            let mut subscriber = subscriber;
-            subscriber.accept_data_receiver(&subscription).await
-        };
-        Self {
-            object_receiver,
-            _track_read_task: TrackReadTask::run(receiver, object_sender),
-        }
+    pub(crate) fn of(mut subscriber: Subscriber, subscription: Subscription) -> Self {
+        Self::reading(|_| async move { subscriber.accept_data_receiver(&subscription).await })
     }
 
     pub(crate) fn joining_current_group(
-        subscriber: Subscriber,
+        mut subscriber: Subscriber,
         subscription: Subscription,
         joining_fetch: Option<SentFetch>,
     ) -> Self {
-        let (object_sender, object_receiver) = mpsc::channel(OBJECT_CHANNEL_CAPACITY);
-        let fetch_sender = object_sender.clone();
-        let receiver = async move {
-            let mut subscriber = subscriber;
+        Self::reading(|fetch_sender| async move {
             if let Some(sent) = joining_fetch {
                 let option = FetchOption::default();
                 let remainder = joining_remainder(&subscription, 0, &option);
@@ -136,21 +121,14 @@ impl TrackReader {
                 send_fetched_group(&mut subscriber, fetch, fetch_sender).await;
             }
             subscriber.accept_data_receiver(&subscription).await
-        };
-        Self {
-            object_receiver,
-            _track_read_task: TrackReadTask::run(receiver, object_sender),
-        }
+        })
     }
 
     pub(crate) fn fetching_current_group(
-        subscriber: Subscriber,
+        mut subscriber: Subscriber,
         subscription: Subscription,
     ) -> Self {
-        let (object_sender, object_receiver) = mpsc::channel(OBJECT_CHANNEL_CAPACITY);
-        let fetch_sender = object_sender.clone();
-        let receiver = async move {
-            let mut subscriber = subscriber;
+        Self::reading(|fetch_sender| async move {
             if matches!(subscription.content_exists(), ContentExists::True { .. }) {
                 let fetch = subscriber
                     .fetch_relative_joining(&subscription, 0, FetchOption::default())
@@ -158,10 +136,18 @@ impl TrackReader {
                 send_fetched_group(&mut subscriber, fetch, fetch_sender).await;
             }
             subscriber.accept_data_receiver(&subscription).await
-        };
+        })
+    }
+
+    /// `accept` is given a sender for objects that go before the live ones.
+    fn reading<F>(accept: impl FnOnce(mpsc::Sender<anyhow::Result<TrackEvent>>) -> F) -> Self
+    where
+        F: Future<Output = anyhow::Result<DataReceiver>> + MaybeSend + 'static,
+    {
+        let (object_sender, object_receiver) = mpsc::channel(OBJECT_CHANNEL_CAPACITY);
         Self {
             object_receiver,
-            _track_read_task: TrackReadTask::run(receiver, object_sender),
+            _track_read_task: TrackReadTask::run(accept(object_sender.clone()), object_sender),
         }
     }
 

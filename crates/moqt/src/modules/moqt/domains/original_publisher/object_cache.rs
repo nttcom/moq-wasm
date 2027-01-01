@@ -1,23 +1,12 @@
 use std::{collections::VecDeque, fmt, time::Duration};
 
-use bytes::Bytes;
-
 use crate::{
     modules::moqt::domains::fetch_range::{FetchRangeError, last_object, resolve_fetch_range},
-    object::{ExtensionHeaders, ForwardingPreference, Location},
+    object::{Location, Object},
 };
 
 #[cfg(test)]
 mod model_based_tests;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct CachedObject {
-    pub(super) location: Location,
-    pub(super) forwarding: ForwardingPreference,
-    pub(super) publisher_priority: u8,
-    pub(super) extension_headers: ExtensionHeaders,
-    pub(super) payload: Bytes,
-}
 
 /// The bytes one `Retention::For` cache holds (`Entry::bytes`), unless its
 /// newest object alone is larger: the default 60 s of a 35 Mbps track.
@@ -28,7 +17,7 @@ const MAX_CACHED_BYTES: usize = 256 * 1024 * 1024;
 const OBJECT_OVERHEAD_BYTES: usize = 256;
 
 struct Entry {
-    object: CachedObject,
+    object: Object,
     cached_at: Duration,
 }
 
@@ -73,10 +62,10 @@ pub(super) struct ObjectCache {
     dropped_until: Option<Location>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(super) enum FetchRange {
     Serve {
-        objects: Vec<CachedObject>,
+        objects: Vec<Object>,
         end_location: Location,
     },
     InvalidRange,
@@ -97,7 +86,7 @@ impl ObjectCache {
         self.retention
     }
 
-    pub(super) fn insert(&mut self, object: CachedObject, now: Duration) {
+    pub(super) fn insert(&mut self, object: Object, now: Duration) {
         if self.retention == Retention::NewestOnly {
             self.entries.clear();
             self.cached_bytes = 0;
@@ -166,7 +155,7 @@ impl ObjectCache {
             },
             _ => start,
         };
-        let objects: Vec<CachedObject> = self
+        let objects: Vec<Object> = self
             .entries
             .iter()
             .map(|entry| &entry.object)
@@ -185,21 +174,26 @@ impl ObjectCache {
 
 #[cfg(test)]
 mod tests {
+    use bytes::Bytes;
+
     use super::*;
     use crate::modules::{
         moqt::control_plane::control_messages::key_value_pair::KeyValuePair, test_support::location,
     };
+    use crate::object::{ExtensionHeaders, ForwardingPreference, ObjectStatus};
 
     const RETENTION: Duration = Duration::from_secs(30);
     const START: Duration = Duration::from_secs(1_000);
 
-    fn object(group_id: u64, object_id: u64) -> CachedObject {
-        CachedObject {
+    fn object(group_id: u64, object_id: u64) -> Object {
+        Object {
             location: location(group_id, object_id),
             forwarding: ForwardingPreference::Subgroup { subgroup_id: 0 },
             publisher_priority: 128,
+            status: ObjectStatus::Normal,
             extension_headers: ExtensionHeaders::default(),
             payload: Bytes::from(format!("g{group_id}o{object_id}")),
+            ends_group: false,
         }
     }
 
@@ -350,8 +344,8 @@ mod tests {
         assert_eq!(kept, [(2, 0)]);
     }
 
-    fn object_of_bytes(group_id: u64, object_id: u64, bytes: usize) -> CachedObject {
-        CachedObject {
+    fn object_of_bytes(group_id: u64, object_id: u64, bytes: usize) -> Object {
+        Object {
             payload: Bytes::from(vec![0; bytes - OBJECT_OVERHEAD_BYTES]),
             ..object(group_id, object_id)
         }
@@ -536,7 +530,7 @@ mod tests {
                     // Act
                     let group_id = written.len() as u64;
                     cache.insert(
-                        CachedObject {
+                        Object {
                             payload: bytes.slice(..payload),
                             extension_headers: ExtensionHeaders::from_immutable_extensions(
                                 vec![bytes.slice(..extension)],
