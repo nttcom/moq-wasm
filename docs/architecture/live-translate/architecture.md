@@ -24,6 +24,8 @@ When `PORT` is set, the HTTP server binds before dialing the relay (all response
 | `GET /events` | SSE keepalive (comment every 15 s) held by streamer pages so Cloud Run stays alive while broadcasting and scales to zero when idle. |
 | `GET /healthz` | Health check. |
 
+On `SIGTERM` the server stops accepting, waits up to 8 s for open requests, then cuts the `/events` streams.
+
 With `--public-root` (local dev and E2E), the service also watches `anon/live-translate` without a token. With `LIVE_TRANSLATE_TELEMETRY_URL`, logs and spans also go to that observability server's client telemetry through `moq_wasm::telemetry`, filed under each temporary app's token (stdout only otherwise). Tokens are never refreshed; the relay closes the session at expiry (≤ 1 hour), ending translation. Callers are unauthenticated; cost is bounded by session/time limits and project Gemini billing caps.
 
 ## Runtime Flow

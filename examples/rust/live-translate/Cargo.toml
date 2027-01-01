@@ -13,7 +13,7 @@ gstreamer = { workspace = true }
 gstreamer-app = { workspace = true }
 http-body-util = { workspace = true }
 hyper = { workspace = true, features = ["http1", "server"] }
-hyper-util = { workspace = true, features = ["tokio"] }
+hyper-util = { workspace = true, features = ["server-graceful", "tokio"] }
 moq-wasm = { path = "../../../sdk/rust" }
 reqwest = { workspace = true, features = ["rustls", "json"] }
 rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }

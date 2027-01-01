@@ -161,7 +161,7 @@ async fn run(args: Args) -> Result<()> {
         capacity: Arc::new(Semaphore::new(args.max_sessions)),
         policy,
     };
-    let _session_server = match args.http_port {
+    let session_server = match args.http_port {
         Some(port) => {
             let listener = TcpListener::bind(("0.0.0.0", port))
                 .await
@@ -186,6 +186,7 @@ async fn run(args: Args) -> Result<()> {
         tracing::info!("waiting for temporary apps");
         shutdown_signal().await?;
         tracing::info!("live-translate shutting down");
+        drain(session_server).await;
         return Ok(());
     }
     let options = ConnectOptions {
@@ -203,9 +204,15 @@ async fn run(args: Args) -> Result<()> {
         signal = shutdown_signal() => {
             signal?;
             tracing::info!("live-translate shutting down");
-            session.close().await;
+            tokio::join!(drain(session_server), session.close());
             Ok(())
         }
+    }
+}
+
+async fn drain(session_server: Option<SessionServer>) {
+    if let Some(session_server) = session_server {
+        session_server.drain().await;
     }
 }
 
