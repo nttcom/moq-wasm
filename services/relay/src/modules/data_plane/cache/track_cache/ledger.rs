@@ -13,8 +13,8 @@ use crate::modules::{
         cache::{cached_object::CachedObject, known_ranges::KnownRanges},
     },
     domain::{
-        location_cursor::LocationCursor, object_cursor::ObjectCursor, session_peer::SessionPeer,
-        single_preference::CONVERTED_DATAGRAM_SUBGROUPS,
+        id_ranges::insert_id, location_cursor::LocationCursor, object_cursor::ObjectCursor,
+        session_peer::SessionPeer, single_preference::CONVERTED_DATAGRAM_SUBGROUPS,
     },
 };
 
@@ -429,21 +429,10 @@ impl Ledger {
                     first_object_ids.partition_point(|first| *first <= ObjectCursor::At(object_id))
                 });
         let generation = self.first_run_generation(key.group_id()) + reopens_before;
-        let ranges = self.evicted_ranges.entry((key, generation)).or_default();
-        let mut start = object_id;
-        if let Some((&prev, &end)) = ranges.range(..=object_id).next_back() {
-            if end >= object_id {
-                return;
-            }
-            if end + 1 == object_id {
-                start = prev;
-            }
-        }
-        let end = object_id
-            .checked_add(1)
-            .and_then(|next| ranges.remove(&next))
-            .unwrap_or(object_id);
-        ranges.insert(start, end);
+        insert_id(
+            self.evicted_ranges.entry((key, generation)).or_default(),
+            object_id,
+        );
     }
 
     /// Whether an object of `key` with an ID in `ids` was evicted, in any run.

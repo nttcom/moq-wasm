@@ -1,6 +1,7 @@
 pub(crate) mod delivery_control;
 pub(crate) mod delivery_stats;
 pub(crate) mod ending_subscription;
+pub(crate) mod id_ranges;
 pub(crate) mod location_cursor;
 pub(crate) mod new_group_request_gate;
 pub(crate) mod object_cursor;
