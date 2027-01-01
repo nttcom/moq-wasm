@@ -70,18 +70,17 @@ jobs:
           set -euo pipefail
 
           build=false
-          # on.paths except Cargo.lock, which is checked below.
           while IFS= read -r path; do
             case "$path" in
               sdk/js/README.md|sdk/python/README.md|sdk/rust/README.md) build=true ;;
               *.md|tests/browser-e2e/*|examples/browser/test-pages/*|sdk/gstreamer/*|sdk/python/tests/*|sdk/js/src/*.test.ts) ;;
-              .github/workflows/deploy.yml|.github/actions/setup-wasm-pack/*|examples/browser/*|sdk/*|crates/auth-token/*|crates/broadcast/*|crates/mediapack/*|crates/moqt/*|crates/msf/*|crates/noise-suppressor/*|crates/robotics/*|crates/secure-objects/*|crates/telemetry/*|crates/telemetry-report/*|package.json|package-lock.json|Cargo.toml|rust-toolchain|.cargo/config.toml) build=true ;;
+              .github/workflows/deploy.yml|.github/actions/setup-wasm-pack/*|examples/browser/*|sdk/*|package.json|package-lock.json|Cargo.toml|rust-toolchain|.cargo/config.toml) build=true ;;
             esac
           done < changed-files.txt
 
-          # Cargo.lock selects the build only when it changes a package the three SDKs depend on.
-          if [[ "$build" == "false" ]] && grep -qx Cargo.lock changed-files.txt; then
-            hits="$(python3 .github/scripts/cargo-lock-changes.py "$DIFF_BASE" wasm noise-suppressor python moq-wasm)"
+          # The packages the three SDKs build from.
+          if [[ "$build" == "false" ]]; then
+            hits="$(python3 .github/scripts/cargo_changes.py "$DIFF_BASE" wasm noise-suppressor python moq-wasm < changed-files.txt)"
             if [[ -n "$hits" ]]; then build=true; fi
           fi
 

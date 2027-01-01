@@ -3,38 +3,9 @@ name: Python bindings
 on:
   pull_request:
     paths: &paths
-      - ".github/workflows/python.yml"
-      - ".cargo/config.toml"
-      - "sdk/python/**"
-      - "examples/python/pyproject.toml"
-      - "examples/python/uv.lock"
-      - "examples/python/moq-meeting-transcriber/**"
-      - "examples/python/moq-bot-job/**"
-      - "examples/python/moq-system-one-bot/**"
-      - "examples/python/moq-ai-voice-agent/**"
-      - "services/model-servers/system-one-server/**"
-      - "services/model-servers/haas-asr-server/**"
-      - "crates/moqt/**"
-      - "crates/broadcast/**"
-      - "crates/mediapack/**"
-      - "crates/msf/**"
-      - "crates/telemetry-report/**"
-      - "crates/telemetry/**"
-      - "services/relay/**"
-      - "services/vts/**"
-      - "crates/auth-token/**"
-      - "crates/telemetry-otlp/**"
-      - "crates/app-registry/**"
-      - "crates/google-cloud/**"
-      - "crates/http-server/**"
-      - "crates/secure-objects/**"
-      - "crates/noise-suppressor/**"
-      - "docker-compose.yml"
-      - "docker/rust-service.Dockerfile"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "rust-toolchain"
+      - "**"
       - "!**.md"
+      - "!docs/**"
   push:
     branches:
       - master
@@ -75,17 +46,16 @@ jobs:
           set -euo pipefail
 
           pytest=false
-          # on.paths except Cargo.lock, which is checked below.
           while IFS= read -r path; do
             case "$path" in
               *.md) ;;
-              .github/workflows/python.yml|.cargo/config.toml|sdk/python/*|examples/python/pyproject.toml|examples/python/uv.lock|examples/python/moq-meeting-transcriber/*|examples/python/moq-bot-job/*|examples/python/moq-system-one-bot/*|examples/python/moq-ai-voice-agent/*|services/model-servers/system-one-server/*|services/model-servers/haas-asr-server/*|crates/moqt/*|crates/broadcast/*|crates/mediapack/*|crates/msf/*|crates/telemetry-report/*|crates/telemetry/*|services/relay/*|docker/rust-service.Dockerfile|services/vts/*|crates/auth-token/*|crates/telemetry-otlp/*|crates/app-registry/*|crates/google-cloud/*|crates/http-server/*|crates/secure-objects/*|crates/noise-suppressor/*|docker-compose.yml|Cargo.toml|rust-toolchain) pytest=true ;;
+              .github/workflows/python.yml|.cargo/config.toml|sdk/python/*|examples/python/pyproject.toml|examples/python/uv.lock|examples/python/moq-meeting-transcriber/*|examples/python/moq-bot-job/*|examples/python/moq-system-one-bot/*|examples/python/moq-ai-voice-agent/*|services/model-servers/system-one-server/*|services/model-servers/haas-asr-server/*|docker/rust-service.Dockerfile|docker-compose.yml|Cargo.toml|rust-toolchain) pytest=true ;;
             esac
           done < changed-files.txt
 
-          # Cargo.lock selects the tests only when it changes a package the bindings or the servers they start depend on.
-          if [[ "$pytest" == "false" ]] && grep -qx Cargo.lock changed-files.txt; then
-            hits="$(python3 .github/scripts/cargo-lock-changes.py "$DIFF_BASE" python relay vts auth-token)"
+          # The bindings and the servers the tests start. sdk/python is listed above because its tests select themselves.
+          if [[ "$pytest" == "false" ]]; then
+            hits="$(python3 .github/scripts/cargo_changes.py "$DIFF_BASE" python relay vts auth-token < changed-files.txt)"
             if [[ -n "$hits" ]]; then pytest=true; fi
           fi
 

@@ -3,7 +3,8 @@
 import re
 import unittest
 
-from e2e_workflow import WORKFLOW, dependency_closure
+from cargo_changes import dependency_closure, package_directories
+from e2e_workflow import REPO, WORKFLOW
 
 
 def relay_image_hash_globs():
@@ -18,7 +19,8 @@ def relay_image_hash_globs():
 class RelayImageHashInputs(unittest.TestCase):
     def test_relay_image_hash_matches_path_dependencies(self):
         # Arrange
-        expected = dependency_closure(["relay"])
+        built = dependency_closure(REPO, ["relay"])
+        expected = {directory for name, directory in package_directories(REPO).items() if name in built}
 
         # Act
         actual = relay_image_hash_globs()
