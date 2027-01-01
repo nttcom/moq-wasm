@@ -126,7 +126,7 @@ Use only field names from this table; add new names here before using them:
 | `track_count` | Number of tracks a departing upstream relay fed |
 | `disk_cache_dir` / `disk_cache_max_bytes` | Disk cache directory and byte limit |
 | `dropped_objects` | Objects left in memory because the disk cache write queue was full |
-| `object_count` | Objects served to a `FETCH` |
+| `object_count` | Objects served to a `FETCH`, or stored so far in a recorded track |
 | `pending_objects` | Objects buffered for track aliases not yet registered |
 | `lagged_messages` | Broadcast messages skipped by a lagging receiver |
 | `error_code` | MoQT request or termination error code |
