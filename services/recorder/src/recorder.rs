@@ -362,26 +362,25 @@ async fn follow_catalog(
     options: &BroadcastOptions,
     recording: &mut Recording,
 ) -> Result<()> {
-    if tracks
+    // The publisher may keep an unlisted track, so it is unsubscribed.
+    if let Some(video) = tracks
         .video
-        .as_ref()
-        .is_some_and(|video| !keeps(catalog, choice(options), &video.name))
+        .take_if(|video| !keeps(catalog, choice(options), &video.name))
     {
         tracing::info!(
             "catalog no longer lists the video track; recording audio until it lists one"
         );
-        tracks.video = None;
+        relay::unsubscribe(session, video).await;
         recording.end_video().await?;
     }
-    if tracks
+    if let Some(audio) = tracks
         .audio
-        .as_ref()
-        .is_some_and(|audio| !keeps(catalog, choice(options), &audio.name))
+        .take_if(|audio| !keeps(catalog, choice(options), &audio.name))
     {
         tracing::info!(
             "catalog no longer lists the audio track; recording video until it lists one"
         );
-        tracks.audio = None;
+        relay::unsubscribe(session, audio).await;
     }
     if tracks.video.is_none() {
         match add_listed_video(session, namespace, catalog, options, recording).await {
@@ -624,6 +623,57 @@ mod tests {
         );
         let file = tokio::fs::read(&path).await.unwrap();
         assert_eq!(audio_samples(&demux(&file)).len(), 2);
+        connection.close().await;
+        tokio::fs::remove_dir_all(dir).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_track_the_catalog_no_longer_lists_is_unsubscribed() {
+        // Arrange
+        let dir = crate::test_support::scratch_dir();
+        let path = dir.join("out.mp4");
+        let namespace = "anon/test";
+        let publisher = FakePublisher::spawn();
+        let participant = AudioParticipant::publish(&publisher, namespace).await;
+        let connection = crate::relay::RelayConnection::connect(&publisher.url, false, None)
+            .await
+            .unwrap();
+        let feed = CatalogFeed::subscribe(&connection.session, namespace, CurrentGroup::Optional)
+            .await
+            .unwrap();
+        let options = camera_options();
+        let (stop_sender, stop) = watch::channel(false);
+        let publish = async {
+            participant.write_audio(0..2).await;
+            participant.unlist_audio().await;
+            participant.audio_released().await;
+            participant.publish_catalog().await;
+            participant.write_audio(2..4).await;
+            stop_sender.send(true).unwrap();
+        };
+        let mut files = Vec::new();
+
+        // Act
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                record_broadcast(
+                    &connection.session,
+                    namespace,
+                    path.clone(),
+                    &options,
+                    &feed,
+                    stop,
+                    &mut files,
+                ),
+                publish
+            )
+        })
+        .await
+        .expect("the unlisted track was not unsubscribed");
+
+        // Assert: listing it again does not subscribe it a second time
+        result.unwrap();
+        assert_eq!(publisher.max_concurrent("audio"), 1);
         connection.close().await;
         tokio::fs::remove_dir_all(dir).await.unwrap();
     }

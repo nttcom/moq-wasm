@@ -804,6 +804,12 @@ impl AudioParticipant {
         self.write_catalog(self.catalog.clone()).await;
     }
 
+    /// Writes a catalog listing no track, while the publisher keeps them.
+    pub(crate) async fn unlist_audio(&self) {
+        self.write_catalog(msf::Catalog::new(Vec::new(), 0).to_json())
+            .await;
+    }
+
     pub(crate) async fn end_catalog(&self) {
         let catalog = TrackName::from(msf::CATALOG_TRACK_NAME);
         self.origin
