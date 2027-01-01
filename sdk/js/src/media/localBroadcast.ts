@@ -162,7 +162,8 @@ export interface LocalBroadcast {
   /// `removeSource` for every source, then ends the catalog with PUBLISH_DONE
   /// and withdraws the namespace with PUBLISH_NAMESPACE_DONE (MSF §11.4). The
   /// session stays open. Rejects with a source's failure once every source
-  /// closed and the namespace is withdrawn.
+  /// closed and the namespace is withdrawn. A later call returns the first's
+  /// promise.
   close(): Promise<void>
   /// Writes the offered event timeline `name`, registering its track with the
   /// offered `priority` and `retentionMs`. Throws for a name the broadcast does
@@ -225,6 +226,7 @@ class Broadcast implements LocalBroadcast {
   private readonly timelines = new Map<string, EventTimelineWriter>()
   private readonly startedAtMs = performance.now()
   private closed = false
+  private closeResult: Promise<void> | undefined
 
   constructor(
     private readonly session: MoqSession,
@@ -279,9 +281,7 @@ class Broadcast implements LocalBroadcast {
       const tracks = await capture(input)
       try {
         await processAudio(tracks, input.audioProcessor)
-        const source = await this.publish(name, trackNames, input, tracks)
-        this.sources.set(name, source)
-        return source
+        return await this.publish(name, trackNames, input, tracks)
       } catch (error) {
         release(tracks)
         throw error
@@ -359,7 +359,7 @@ class Broadcast implements LocalBroadcast {
       this.report,
       this.session
     )
-    return new Source(
+    const source = new Source(
       { session: this.session, namespace: this.namespace, name },
       trackNames,
       encoding,
@@ -367,6 +367,9 @@ class Broadcast implements LocalBroadcast {
       audioProcessor,
       () => this.removeSource(name)
     )
+    // Listed here: a `close` before `addSource` resumes must find it.
+    this.sources.set(name, source)
+    return source
   }
 
   source(name: string): LocalSource | undefined {
@@ -387,13 +390,15 @@ class Broadcast implements LocalBroadcast {
     }
   }
 
-  async close(): Promise<void> {
-    if (this.closed) {
-      return
-    }
+  close(): Promise<void> {
+    return (this.closeResult ??= this.closeSources())
+  }
+
+  private async closeSources(): Promise<void> {
     this.closed = true
     const timelinesClosed = Promise.allSettled([...this.timelines.values()].map((timeline) => timeline.close()))
-    const sources = [...this.sources.values()]
+    // One `removeSource` is still closing holds its devices until that ends.
+    const sources = [...this.sources.values(), ...this.closing]
     this.sources.clear()
     try {
       // Every source closes before the broadcast does, even when one of them
