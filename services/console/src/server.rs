@@ -194,26 +194,24 @@ fn json_body(response: JsonResponse) -> ApiResponse {
 
 type ApiResult = Result<JsonResponse, Refusal>;
 
-/// What every API handler takes from the request. A handler authenticates
-/// before it reads the body.
+/// What every API handler takes from the request. Holding the `Caller`, it
+/// exists only for an authenticated request.
 #[derive(Clone, Copy)]
 struct Call<'a> {
-    headers: &'a HeaderMap,
+    caller: &'a Caller,
     query: Option<&'a str>,
     state: &'a ConsoleState,
 }
 
-impl Call<'_> {
-    async fn authenticate(&self) -> Result<Caller, Refusal> {
-        self.state
-            .identity
-            .caller(self.headers, unix_now())
-            .await
-            .map_err(|error| {
-                tracing::info!(error = format!("{error:#}"), "request not authenticated");
-                Refusal(StatusCode::UNAUTHORIZED, "unauthenticated")
-            })
-    }
+async fn authenticate(headers: &HeaderMap, state: &ConsoleState) -> Result<Caller, Refusal> {
+    state
+        .identity
+        .caller(headers, unix_now())
+        .await
+        .map_err(|error| {
+            tracing::info!(error = format!("{error:#}"), "request not authenticated");
+            Refusal(StatusCode::UNAUTHORIZED, "unauthenticated")
+        })
 }
 
 async fn handle(request: Request<Incoming>, state: Arc<ConsoleState>) -> ApiResponse {
@@ -226,23 +224,36 @@ async fn handle(request: Request<Incoming>, state: Arc<ConsoleState>) -> ApiResp
     );
     telemetry_otlp::continue_trace_from(&span, &head.headers);
     let replay = replay_route(&head.method, head.uri.path());
-    let call = Call {
-        headers: &head.headers,
-        query: head.uri.query(),
-        state: &state,
-    };
     let mut response = telemetry_otlp::record_response_status(span, async {
         if head.method != Method::GET
             && !is_same_origin_request(&head.headers)
             && !(replay.is_some() && is_same_origin_fetch(&head.headers))
         {
             json_body(error_response(StatusCode::FORBIDDEN, "forbidden"))
-        } else if let Some((app_id, id)) = replay {
-            recording_routes::recording_publish(call, app_id, id)
-                .await
-                .unwrap_or_else(|refusal| json_body(refusal.response()))
+        } else if !head.uri.path().starts_with("/api/") {
+            json_body(if head.method == Method::GET {
+                static_file(head.uri.path(), &state).await
+            } else {
+                NOT_FOUND.response()
+            })
         } else {
-            json_body(route(head.method.clone(), head.uri.path(), call, body).await)
+            match authenticate(&head.headers, &state).await {
+                Err(refusal) => json_body(refusal.response()),
+                Ok(caller) => {
+                    let call = Call {
+                        caller: &caller,
+                        query: head.uri.query(),
+                        state: &state,
+                    };
+                    if let Some((app_id, id)) = replay {
+                        recording_routes::recording_publish(call, app_id, id)
+                            .await
+                            .unwrap_or_else(|refusal| json_body(refusal.response()))
+                    } else {
+                        json_body(route(head.method.clone(), head.uri.path(), call, body).await)
+                    }
+                }
+            }
         }
     })
     .await;
@@ -293,9 +304,6 @@ async fn route(method: Method, path: &str, call: Call<'_>, body: Incoming) -> Js
             (Method::GET, "/api/me") => me(call).await,
             (Method::GET, "/api/projects") => project_routes::list(call).await,
             (Method::POST, "/api/projects") => project_routes::create(call, body).await,
-            (Method::GET, path) if !path.starts_with("/api/") => {
-                return static_file(path, call.state).await;
-            }
             _ => Err(NOT_FOUND),
         }
     };
@@ -337,11 +345,10 @@ async fn static_file(path: &str, state: &ConsoleState) -> JsonResponse {
 }
 
 async fn me(call: Call<'_>) -> ApiResult {
-    let caller = call.authenticate().await?;
     Ok(json_response(
         StatusCode::OK,
         &json!({
-            "email": caller.email.as_str(),
+            "email": call.caller.email.as_str(),
             "relayUrl": call.state.relay_url,
             "ingestHost": call.state.ingest_host,
         }),
@@ -817,10 +824,8 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn me_rejects_a_request_without_an_iap_assertion() {
-        // Arrange
-        let identity = Identity::new(
+    fn iap_only() -> Identity {
+        Identity::new(
             IdentitySettings {
                 iap_audience: Some(AUDIENCE.into()),
                 development_sub: None,
@@ -829,8 +834,32 @@ mod tests {
             },
             Url::parse("http://127.0.0.1:9/keys").unwrap(),
         )
-        .unwrap();
-        let console = start_console(identity).await;
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn every_api_path_rejects_a_request_without_credentials_before_routing() {
+        // Arrange
+        let console = start_console(iap_only()).await;
+
+        // Act: the replay `publish` is dispatched apart from the other routes
+        let unknown = console.get("/api/no-such-route").await;
+        let replay = console
+            .post(
+                "/api/apps/app-1/recordings/1700000000000-000001/publish",
+                None,
+            )
+            .await;
+
+        // Assert
+        assert_eq!(unknown.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(replay.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn me_rejects_a_request_without_an_iap_assertion() {
+        // Arrange
+        let console = start_console(iap_only()).await;
 
         // Act
         let response = get_me(&console, None).await;

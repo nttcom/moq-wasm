@@ -38,8 +38,8 @@ pub(super) async fn route(
 
 /// Lists the caller's projects, after moving the apps they owned before projects into one.
 pub(super) async fn list(call: Call<'_>) -> ApiResult {
-    let caller = call.authenticate().await?;
-    migration::move_legacy_apps(&call.state.store, &call.state.projects, &caller, unix_now())
+    let caller = call.caller;
+    migration::move_legacy_apps(&call.state.store, &call.state.projects, caller, unix_now())
         .await
         .map_err(registry_unavailable)?;
     let projects = call.state.load_projects().await?;
@@ -54,7 +54,7 @@ pub(super) async fn list(call: Call<'_>) -> ApiResult {
 }
 
 pub(super) async fn create(call: Call<'_>, body: Incoming) -> ApiResult {
-    let caller = call.authenticate().await?;
+    let caller = call.caller;
     let request: NameRequest = read_json(body).await?;
     let name = request.name().map_err(invalid_input)?;
     let project_id = apps::random_uuid().map_err(registry_unavailable)?;
@@ -71,7 +71,7 @@ pub(super) async fn create(call: Call<'_>, body: Incoming) -> ApiResult {
 }
 
 async fn rename(call: Call<'_>, body: Incoming, project_id: &str) -> ApiResult {
-    let caller = call.authenticate().await?;
+    let caller = call.caller;
     let request: NameRequest = read_json(body).await?;
     let name = request.name().map_err(invalid_input)?;
     let project = change(call.state, |projects| {
@@ -88,7 +88,7 @@ async fn rename(call: Call<'_>, body: Incoming, project_id: &str) -> ApiResult {
 /// Refuses a project that still has apps. An app another member creates between the registry read
 /// here and the projects write is left in no project.
 async fn delete(call: Call<'_>, project_id: &str) -> ApiResult {
-    let caller = call.authenticate().await?;
+    let caller = call.caller;
     let apps = call.state.load_apps().await?;
     let has_apps = apps.iter().any(|app| apps::in_project(app, project_id));
     change(call.state, |projects| {
@@ -100,7 +100,7 @@ async fn delete(call: Call<'_>, project_id: &str) -> ApiResult {
 }
 
 async fn list_apps(call: Call<'_>, project_id: &str) -> ApiResult {
-    let caller = call.authenticate().await?;
+    let caller = call.caller;
     let shows_demo = {
         let projects = call.state.load_projects().await?;
         let (project, _) = projects
@@ -129,7 +129,7 @@ async fn list_apps(call: Call<'_>, project_id: &str) -> ApiResult {
 }
 
 async fn create_app(call: Call<'_>, body: Incoming, project_id: &str) -> ApiResult {
-    let caller = call.authenticate().await?;
+    let caller = call.caller;
     let request: NameRequest = read_json(body).await?;
     let name = request.name().map_err(invalid_input)?;
     call.state
@@ -153,7 +153,7 @@ async fn create_app(call: Call<'_>, body: Incoming, project_id: &str) -> ApiResu
 }
 
 async fn list_members(call: Call<'_>, project_id: &str) -> ApiResult {
-    let caller = call.authenticate().await?;
+    let caller = call.caller;
     let projects = call.state.load_projects().await?;
     let (project, role) = projects
         .for_member(project_id, &caller.email)
@@ -166,7 +166,7 @@ async fn list_members(call: Call<'_>, project_id: &str) -> ApiResult {
 }
 
 async fn add_member(call: Call<'_>, body: Incoming, project_id: &str) -> ApiResult {
-    let caller = call.authenticate().await?;
+    let caller = call.caller;
     let request: AddMemberRequest = read_json(body).await?;
     let email = request.email().map_err(invalid_input)?;
     let now = unix_now();
@@ -189,7 +189,7 @@ async fn add_member(call: Call<'_>, body: Incoming, project_id: &str) -> ApiResu
 }
 
 async fn change_role(call: Call<'_>, body: Incoming, project_id: &str) -> ApiResult {
-    let caller = call.authenticate().await?;
+    let caller = call.caller;
     let email = queried_email(call.query)?;
     let request: ChangeRoleRequest = read_json(body).await?;
     let member = change(call.state, |projects| {
@@ -204,7 +204,7 @@ async fn change_role(call: Call<'_>, body: Incoming, project_id: &str) -> ApiRes
 }
 
 async fn remove_member(call: Call<'_>, project_id: &str) -> ApiResult {
-    let caller = call.authenticate().await?;
+    let caller = call.caller;
     let email = queried_email(call.query)?;
     change(call.state, |projects| {
         projects::remove_member(projects, &caller.email, project_id, &email)
