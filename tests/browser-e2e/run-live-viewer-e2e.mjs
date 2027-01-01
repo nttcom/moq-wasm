@@ -29,17 +29,7 @@ const transcode = process.env.LIVE_VIEWER_E2E_TRANSCODE !== "0";
 const specs =
   process.argv.length > 2
     ? process.argv.slice(2)
-    : [
-        "tests/browser-e2e/specs/live-viewer/live-viewer-e2e.spec.ts",
-        "tests/browser-e2e/specs/live-viewer/live-viewer-mp4-e2e.spec.ts",
-        "tests/browser-e2e/specs/live-viewer/recorder-serve-e2e.spec.ts",
-        "tests/browser-e2e/specs/live-viewer/recorder-archive-e2e.spec.ts",
-        "tests/browser-e2e/specs/live-viewer/playback-group-e2e.spec.ts",
-        "tests/browser-e2e/specs/live-viewer/live-viewer-vod-e2e.spec.ts",
-        "tests/browser-e2e/specs/live-viewer/live-viewer-delivery-e2e.spec.ts",
-        "tests/browser-e2e/specs/live-viewer/embed-e2e.spec.ts",
-        "tests/browser-e2e/specs/live-viewer/onvif-e2e.spec.ts",
-      ];
+    : ["tests/browser-e2e/specs/live-viewer/"];
 
 async function main() {
   ensureLinuxEnvironment();
