@@ -164,7 +164,7 @@ jobs:
             esac
 
             case "$path" in
-              .github/workflows/relay-image.yml|tests/browser-e2e/run-meeting-e2e.mjs|tests/browser-e2e/specs/meeting/meeting-e2e.spec.ts|tests/browser-e2e/meeting-e2e-arrange.ts|scripts/chrome_linux.sh|docker-compose.yml|examples/browser/examples/meeting/*)
+              .github/workflows/relay-image.yml|tests/browser-e2e/run-meeting-e2e.mjs|tests/browser-e2e/specs/meeting/meeting-e2e.spec.ts|tests/browser-e2e/meeting-e2e-arrange.ts|tests/browser-e2e/fake-microphone.ts|scripts/chrome_linux.sh|docker-compose.yml|examples/browser/examples/meeting/*)
                 meeting=true
                 ;;
             esac
