@@ -64,7 +64,8 @@ async function main() {
         "[setup] Relay ports 4433/4434 already occupied — reusing existing relay containers.",
       );
     } else {
-      if (relayImageExists()) {
+      // CI pulls the image before this runs. A local image may hold older code.
+      if (process.env.CI && relayImageExists()) {
         console.error(
           "[setup] Reusing existing moqt-relay:local image (skipping build).",
         );

@@ -46,8 +46,8 @@ stop_vts() {
 start_compose_relays() {
   node scripts/ensure-relay-certs.mjs
 
-  # CI pulls moqt-relay:local from the registry before this runs.
-  if docker image inspect moqt-relay:local >/dev/null 2>&1; then
+  # CI pulls moqt-relay:local from the registry before this runs. A local image may hold older code.
+  if [[ -n "${CI:-}" ]] && docker image inspect moqt-relay:local >/dev/null 2>&1; then
     echo "Reusing existing moqt-relay:local image (skipping build)."
   else
     docker compose build relay-common
