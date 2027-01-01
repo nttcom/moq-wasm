@@ -1544,7 +1544,8 @@ mod tests {
     use crate::modules::test_support::location;
     use crate::{
         AuthorizationTokenSource, CertificateVerification, ClientConfig, RequestFailure,
-        SessionEvent, Subscription, TerminationErrorCode, TrackObject, TrackReader, Version,
+        SessionEvent, Subscription, TerminationErrorCode, TrackObject, TrackReader,
+        TransportSendError, Version,
         fetch::{FetchHandle, FetchOption},
         modules::test_support::{
             DRAFTS, accept_publish, client_with_config, connect_sessions_from, connected_sessions,
@@ -1907,7 +1908,13 @@ mod tests {
     ) -> crate::publish::PublishDoneHandler {
         // draft-18 fails this write once the server has read the withdrawn
         // PUBLISH's reset and closed its half; PUBLISH_DONE arrives either way.
-        let _ = handler.ok(128, FilterType::LargestObject, true).await;
+        if let Err(error) = handler.ok(128, FilterType::LargestObject, true).await {
+            assert_eq!(peers.server.version(), Version::Draft18, "{error:?}");
+            assert!(
+                matches!(error, TransportSendError::ClosedStream),
+                "{error:?}"
+            );
+        }
         let SessionEvent::PublishDone(done) = next_event(&peers.server).await else {
             panic!("expected PUBLISH_DONE");
         };
