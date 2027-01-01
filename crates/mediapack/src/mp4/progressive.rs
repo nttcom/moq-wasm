@@ -688,6 +688,7 @@ mod tests {
         mp4::{
             Demuxer, Fmp4Muxer, Mp4Index, SampleKind,
             atom::{atoms, find, full_atom, parse_atom_header, read_i64, read_u32, read_u64},
+            isobmff::{full_box, plain_box},
         },
         sample::{AudioConfig, AudioSample, StreamSet, VideoSample},
         test_support::{
@@ -949,13 +950,9 @@ mod tests {
         let (moov_bytes, mut moof, moof_offset, mdat_size) = audio_fragment();
         let track_id = atom_offsets(&moof, b"tfhd")[0] + 12;
         moof[track_id..track_id + 4].copy_from_slice(&9999_u32.to_be_bytes());
-        let mut builder = ProgressiveMp4::new(&moov_bytes).unwrap();
 
         // Act
-        let error = builder
-            .push_fragment(&moof, moof_offset, mdat_size)
-            .unwrap_err()
-            .to_string();
+        let error = rejection(&moov_bytes, &moof, moof_offset, mdat_size);
 
         // Assert
         assert!(
@@ -969,7 +966,116 @@ mod tests {
         // Arrange
         let (moov_bytes, moof, _, mdat_size) = audio_fragment();
         let moof_offset = u64::MAX - moof.len() as u64 - 8;
+
+        // Act
+        let error = rejection(&moov_bytes, &moof, moof_offset, mdat_size);
+
+        // Assert
+        assert!(error.contains("fragment offset overflow"), "{error}");
+    }
+
+    /// `audio_fragment` with its `trun` twice: two runs of one 2-byte sample,
+    /// the second one `second_sample_at` bytes into the `mdat`.
+    fn two_run_fragment(second_sample_at: u32) -> (Vec<u8>, Vec<u8>, u64, u64) {
+        let (moov_bytes, mut moof, moof_offset, _) = audio_fragment();
+        let trun = atom_offsets(&moof, b"trun")[0];
+        let traf = atom_offsets(&moof, b"traf")[0];
+        let trun_length = read_u32(&moof, trun).unwrap();
+        for container in [0, traf] {
+            let grown = read_u32(&moof, container).unwrap() + trun_length;
+            moof[container..container + 4].copy_from_slice(&grown.to_be_bytes());
+        }
+        let data_offset = read_u32(&moof, trun + 16).unwrap() + trun_length;
+        moof[trun + 16..trun + 20].copy_from_slice(&data_offset.to_be_bytes());
+        let mut second = moof[trun..trun + trun_length as usize].to_vec();
+        second[16..20].copy_from_slice(&(data_offset + second_sample_at).to_be_bytes());
+        moof.extend(second);
+        let mdat_size = 8 + u64::from(second_sample_at) + 2;
+        (moov_bytes, moof, moof_offset, mdat_size)
+    }
+
+    fn rejection(moov: &[u8], moof: &[u8], moof_offset: u64, mdat_size: u64) -> String {
+        ProgressiveMp4::new(moov)
+            .unwrap()
+            .push_fragment(moof, moof_offset, mdat_size)
+            .unwrap_err()
+            .to_string()
+    }
+
+    #[test]
+    fn push_fragment_rejects_a_gap_between_samples() {
+        // Arrange
+        let (moov_bytes, moof, moof_offset, mdat_size) = two_run_fragment(3);
+
+        // Act
+        let error = rejection(&moov_bytes, &moof, moof_offset, mdat_size);
+
+        // Assert
+        assert!(error.contains("1-byte gap at offset 2"), "{error}");
+    }
+
+    #[test]
+    fn push_fragment_rejects_overlapping_samples() {
+        // Arrange
+        let (moov_bytes, moof, moof_offset, mdat_size) = two_run_fragment(0);
+
+        // Act
+        let error = rejection(&moov_bytes, &moof, moof_offset, mdat_size);
+
+        // Assert
+        assert!(error.contains("overlaps the previous sample"), "{error}");
+    }
+
+    #[test]
+    fn copies_adjacent_samples_as_one_range() {
+        // Arrange
+        let (moov_bytes, moof, moof_offset, mdat_size) = two_run_fragment(2);
         let mut builder = ProgressiveMp4::new(&moov_bytes).unwrap();
+
+        // Act
+        builder
+            .push_fragment(&moof, moof_offset, mdat_size)
+            .unwrap();
+        let plan = builder.finish().unwrap();
+
+        // Assert
+        let payload = moof_offset + moof.len() as u64 + 8;
+        assert_eq!(plan.ranges, std::slice::from_ref(&(payload..payload + 4)));
+    }
+
+    #[test]
+    fn push_fragment_rejects_a_sample_past_the_mdat() {
+        // Arrange
+        let (moov_bytes, mut moof, moof_offset, mdat_size) = audio_fragment();
+        let sample_size = atom_offsets(&moof, b"trun")[0] + 24;
+        moof[sample_size..sample_size + 4].copy_from_slice(&3_u32.to_be_bytes());
+
+        // Act
+        let error = rejection(&moov_bytes, &moof, moof_offset, mdat_size);
+
+        // Assert
+        assert!(error.contains("mdat is shorter than sample"), "{error}");
+    }
+
+    #[test]
+    fn push_fragment_rejects_a_fragment_without_samples() {
+        // Arrange: a moof without a traf
+        let (moov_bytes, _, _, _) = audio_fragment();
+        let moof = plain_box(b"moof", &full_box(b"mfhd", 0, 0, &1_u32.to_be_bytes()));
+
+        // Act
+        let error = rejection(&moov_bytes, &moof, 0, 8);
+
+        // Assert
+        assert!(error.contains("fragment has no samples"), "{error}");
+    }
+
+    #[test]
+    fn push_fragment_rejects_a_payload_that_overflows_the_output() {
+        // Arrange
+        let (moov_bytes, moof, moof_offset, mdat_size) = audio_fragment();
+        let mut builder = ProgressiveMp4::new(&moov_bytes).unwrap();
+        builder.payload_offset = u64::MAX;
 
         // Act
         let error = builder
@@ -978,7 +1084,54 @@ mod tests {
             .to_string();
 
         // Assert
-        assert!(error.contains("fragment offset overflow"), "{error}");
+        assert!(error.contains("mdat payload size overflow"), "{error}");
+    }
+
+    #[test]
+    fn push_fragment_rejects_a_decode_time_that_overflows() {
+        // Arrange
+        let (moov_bytes, mut moof, moof_offset, mdat_size) = audio_fragment();
+        let decode_time = atom_offsets(&moof, b"tfdt")[0] + 12;
+        moof[decode_time..decode_time + 8].copy_from_slice(&u64::MAX.to_be_bytes());
+
+        // Act
+        let error = rejection(&moov_bytes, &moof, moof_offset, mdat_size);
+
+        // Assert
+        assert!(error.contains("decode time overflow"), "{error}");
+    }
+
+    #[test]
+    fn demuxes_a_sample_above_65535_bytes() {
+        // Arrange
+        let fragmented = mux(&[
+            MediaEvent::Streams(StreamSet {
+                has_video: false,
+                has_audio: true,
+            }),
+            MediaEvent::AudioConfig(AudioConfig::Aac(mono_48k())),
+            MediaEvent::Audio(AudioSample {
+                data: sample_data(70_000),
+                pts: Timestamp::ZERO,
+                audio_level: None,
+            }),
+        ]);
+
+        // Act
+        let from_fragments = demux(&fragmented);
+        let from_progressive = demux(&convert(&fragmented));
+
+        // Assert
+        for events in [from_fragments, from_progressive] {
+            let sizes: Vec<usize> = events
+                .iter()
+                .filter_map(|event| match event {
+                    MediaEvent::Audio(sample) => Some(sample.data.len()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(sizes, [70_000]);
+        }
     }
 
     #[test]
