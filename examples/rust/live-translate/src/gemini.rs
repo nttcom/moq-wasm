@@ -5,4 +5,4 @@ mod translate_session;
 
 pub(crate) use metadata_token::MetadataToken;
 pub(crate) use platform::{AgentPlatform, Credentials as GeminiCredentials};
-pub(crate) use translate_session::GeminiTranslation;
+pub(crate) use translate_session::translate;

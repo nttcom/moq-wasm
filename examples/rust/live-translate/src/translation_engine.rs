@@ -1,10 +1,11 @@
 use std::{sync::Arc, time::Duration};
 
 use tokio::sync::mpsc;
+use tokio_util::task::AbortOnDropHandle;
 
 use crate::{
-    echo_translation::EchoTranslation,
-    gemini::{AgentPlatform, GeminiTranslation},
+    echo_translation,
+    gemini::{self, AgentPlatform},
     target_language::TargetLanguage,
 };
 
@@ -33,30 +34,25 @@ pub(crate) enum TranslationEngine {
     Echo,
 }
 
-pub(crate) enum RunningTranslation {
-    Gemini { _translation: GeminiTranslation },
-    Echo { _translation: EchoTranslation },
-}
-
 impl TranslationEngine {
     pub(crate) fn start(
         &self,
         language: &'static TargetLanguage,
         pcm_receiver: mpsc::Receiver<Vec<i16>>,
         translated_sender: mpsc::Sender<TranslationOutput>,
-    ) -> RunningTranslation {
-        match self {
-            Self::Gemini { platform } => RunningTranslation::Gemini {
-                _translation: GeminiTranslation::run(
-                    platform.clone(),
-                    language.code,
-                    pcm_receiver,
-                    translated_sender,
-                ),
-            },
-            Self::Echo => RunningTranslation::Echo {
-                _translation: EchoTranslation::run(GEMINI_DELAY, pcm_receiver, translated_sender),
-            },
-        }
+    ) -> AbortOnDropHandle<()> {
+        AbortOnDropHandle::new(match self {
+            Self::Gemini { platform } => tokio::spawn(gemini::translate(
+                platform.clone(),
+                language.code,
+                pcm_receiver,
+                translated_sender,
+            )),
+            Self::Echo => tokio::spawn(echo_translation::translate(
+                GEMINI_DELAY,
+                pcm_receiver,
+                translated_sender,
+            )),
+        })
     }
 }

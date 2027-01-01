@@ -14,7 +14,8 @@ use hyper::{
     service::service_fn,
 };
 use hyper_util::rt::TokioIo;
-use tokio::{net::TcpListener, task::JoinHandle, time::interval};
+use tokio::{net::TcpListener, time::interval};
+use tokio_util::task::AbortOnDropHandle;
 use tracing::Instrument;
 
 use crate::temporary_apps::{Refusal, TemporaryApps};
@@ -26,7 +27,7 @@ const EVENTS_HEARTBEAT: Duration = Duration::from_secs(15);
 /// lives while a request is in flight, so the `/events` streams the pages hold
 /// are what keeps the translator running.
 pub(crate) struct SessionServer {
-    accept_handle: JoinHandle<()>,
+    _accept_handle: AbortOnDropHandle<()>,
 }
 
 impl SessionServer {
@@ -56,13 +57,9 @@ impl SessionServer {
                 });
             }
         });
-        Self { accept_handle }
-    }
-}
-
-impl Drop for SessionServer {
-    fn drop(&mut self) {
-        self.accept_handle.abort();
+        Self {
+            _accept_handle: AbortOnDropHandle::new(accept_handle),
+        }
     }
 }
 

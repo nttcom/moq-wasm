@@ -7,9 +7,9 @@ use moq_wasm::{
 };
 use tokio::{
     sync::{Semaphore, mpsc},
-    task::JoinHandle,
     time::Instant,
 };
+use tokio_util::task::AbortOnDropHandle;
 
 use crate::{
     broadcast_namespace::TRANSLATED_SUFFIX,
@@ -17,7 +17,7 @@ use crate::{
     language_translation::{LanguageTranslation, LanguageWriters},
     root_translation::{TranslationPolicy, TranslationResources},
     source_audio::SourceAudio,
-    source_catalog::SourceCatalog,
+    source_catalog::follow_source_catalog,
     target_language::{SOURCE_TEXT_TRACK, TARGET_LANGUAGES, TargetLanguage, find_by_code},
     translated_catalog::{build_translated_catalog, source_audio_track},
     translation_engine::TranslationEngine,
@@ -71,7 +71,7 @@ struct OnDemandTrack {
     writer: Arc<BroadcastTrackWriter>,
     generation: u64,
     wanted: bool,
-    demand_watch: JoinHandle<()>,
+    _demand_watch: AbortOnDropHandle<()>,
 }
 
 impl OnDemandTrack {
@@ -102,14 +102,8 @@ impl OnDemandTrack {
             writer,
             generation,
             wanted: false,
-            demand_watch,
+            _demand_watch: AbortOnDropHandle::new(demand_watch),
         }
-    }
-}
-
-impl Drop for OnDemandTrack {
-    fn drop(&mut self) {
-        self.demand_watch.abort();
     }
 }
 
@@ -128,7 +122,7 @@ pub(crate) async fn serve(
 ) -> Result<()> {
     let broadcast_namespace = source.namespace().join("/");
     let (catalog_sender, mut catalog_receiver) = mpsc::unbounded_channel();
-    let _source_catalog = SourceCatalog::run(&session, source.clone(), catalog_sender);
+    let _source_catalog = follow_source_catalog(&session, source.clone(), catalog_sender);
     let (source_catalog, translated_catalog) = tokio::time::timeout(
         FIRST_CATALOG_TIMEOUT,
         first_translatable_catalog(&mut catalog_receiver, &broadcast_namespace),
@@ -249,8 +243,7 @@ impl TranslatedTracks {
     }
 
     /// Ends each of `keys` a subscriber wants with PUBLISH_DONE and publishes
-    /// it again, so a viewer can subscribe anew. Viewers of an ended
-    /// `audio_<lang>` fall back to the original audio.
+    /// it again, so a viewer can subscribe anew.
     async fn end(&mut self, session: &Session, keys: &[TrackKey], reason: &str) {
         for &key in keys {
             if !self.wanted(key) {
@@ -298,7 +291,6 @@ struct Serving {
     source_text_language: Option<&'static str>,
     source_audio: Option<SourceAudio>,
     source_catalog: Catalog,
-    /// Languages whose engine gave up report their code here.
     language_ended_sender: mpsc::UnboundedSender<&'static str>,
 }
 
@@ -319,8 +311,6 @@ impl Serving {
         }
     }
 
-    /// A language runs while its audio or its transcript is wanted, and
-    /// idles once neither is.
     async fn language_demand_changed(&mut self, language: &'static TargetLanguage) {
         let code = language.code;
         let keys = [TrackKey::Audio(language), TrackKey::Text(language)];
@@ -349,10 +339,8 @@ impl Serving {
         }
     }
 
-    /// The source transcript comes with every Gemini session, so one running
-    /// language writes it; without any, the track is ended rather than
-    /// paying for a session only to transcribe. Its demand does not keep the
-    /// language from idling.
+    /// One running language writes the source transcript. Its demand neither
+    /// starts a language nor keeps one from idling.
     async fn source_text_demand_changed(&mut self, wanted: bool) {
         if !wanted {
             if let Some(slot) = self
@@ -464,9 +452,7 @@ impl Serving {
         }
     }
 
-    /// Rebuilds the translated catalog after the source catalog changed, for
-    /// example once the video's codec is known, or a language started or
-    /// stopped. The audio track being translated stays the one of the first
+    /// The audio track being translated stays the one of the first source
     /// catalog.
     fn update_catalog(&self) {
         let Some(translated) = build_translated_catalog(
@@ -484,8 +470,6 @@ impl Serving {
         }
     }
 
-    /// Ends every language that has run for `language_time_limit`, except the
-    /// always-on ones.
     async fn enforce_limits(&mut self) {
         let now = Instant::now();
         let ended: Vec<&'static str> = self
@@ -529,14 +513,13 @@ impl Serving {
         }
     }
 
-    /// Drops the language, which stops its Gemini session, and ends its
-    /// tracks. `text_ja` goes on with another running language, if any.
     async fn end_language(&mut self, code: &'static str, reason: &str) {
         let (Some(language), Some(slot)) = (find_by_code(code), self.languages.remove(code)) else {
             return;
         };
         let ran_minutes = slot.started_at.elapsed().as_secs() / 60;
-        // Stops the language's writes before its tracks end and are published again.
+        // Stops the language's Gemini session and writes before its tracks end
+        // and are published again.
         drop(slot);
         self.update_catalog();
         let keys = [TrackKey::Audio(language), TrackKey::Text(language)];

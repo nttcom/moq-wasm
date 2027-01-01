@@ -5,39 +5,27 @@ use moq_wasm::{
     Session,
     media::{Catalog, Catalogs, RemoteBroadcast},
 };
-use tokio::{sync::mpsc, task::JoinHandle};
+use tokio::sync::mpsc;
+use tokio_util::task::AbortOnDropHandle;
 
 const SUBSCRIBE_ATTEMPTS: u32 = 5;
 const SUBSCRIBE_RETRY_DELAY: Duration = Duration::from_secs(2);
 
-/// Follows the source broadcast's catalog: the one the relay caches when the
-/// subscription starts, then every one the source publishes after it. The
-/// browser publisher lists each track only once its encoder runs, so the
-/// first catalog may lack the video or the audio.
-pub(crate) struct SourceCatalog {
-    join_handle: JoinHandle<()>,
-}
-
-impl SourceCatalog {
-    pub(crate) fn run(
-        session: &Session,
-        source: RemoteBroadcast,
-        catalog_sender: mpsc::UnboundedSender<Catalog>,
-    ) -> Self {
-        let join_handle = tokio::spawn(session.scoped(async move {
-            if let Err(error) = follow(&source, &catalog_sender).await {
-                let track_namespace = source.namespace().join("/");
-                tracing::warn!(track_namespace, ?error, "source catalog ended");
-            }
-        }));
-        Self { join_handle }
-    }
-}
-
-impl Drop for SourceCatalog {
-    fn drop(&mut self) {
-        self.join_handle.abort();
-    }
+/// Follows the source broadcast's catalog until the handle is dropped: the one
+/// the relay caches when the subscription starts, then every one the source
+/// publishes after it. The browser publisher lists each track only once its
+/// encoder runs, so the first catalog may lack the video or the audio.
+pub(crate) fn follow_source_catalog(
+    session: &Session,
+    source: RemoteBroadcast,
+    catalog_sender: mpsc::UnboundedSender<Catalog>,
+) -> AbortOnDropHandle<()> {
+    AbortOnDropHandle::new(tokio::spawn(session.scoped(async move {
+        if let Err(error) = follow(&source, &catalog_sender).await {
+            let track_namespace = source.namespace().join("/");
+            tracing::warn!(track_namespace, ?error, "source catalog ended");
+        }
+    })))
 }
 
 async fn follow(
@@ -172,7 +160,7 @@ mod tests {
         let session = within(moq_wasm::connect(&url, options)).await.unwrap();
         let (catalog_sender, mut catalogs) = mpsc::unbounded_channel();
         let watch = watch_broadcasts(&session, &["anon"], WatchOptions::default(), |source| {
-            let follower = SourceCatalog::run(&session, source, catalog_sender.clone());
+            let follower = follow_source_catalog(&session, source, catalog_sender.clone());
             async move {
                 let _follower = follower;
                 std::future::pending().await

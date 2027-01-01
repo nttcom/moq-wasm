@@ -2,7 +2,8 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use moq_wasm::{Session, media::BroadcastTrackWriter};
-use tokio::{sync::watch, task::JoinHandle};
+use tokio::sync::watch;
+use tokio_util::task::AbortOnDropHandle;
 
 const CATALOG_REFRESH_INTERVAL: Duration = Duration::from_secs(10);
 
@@ -11,7 +12,7 @@ const CATALOG_REFRESH_INTERVAL: Duration = Duration::from_secs(10);
 /// for each new subscriber, since a SUBSCRIBE starts after the objects
 /// already written.
 pub(crate) struct CatalogTrack {
-    join_handle: JoinHandle<()>,
+    _join_handle: AbortOnDropHandle<()>,
     payload_sender: watch::Sender<Bytes>,
 }
 
@@ -38,7 +39,7 @@ impl CatalogTrack {
             }
         }));
         Self {
-            join_handle,
+            _join_handle: AbortOnDropHandle::new(join_handle),
             payload_sender,
         }
     }
@@ -52,11 +53,5 @@ impl CatalogTrack {
             }
             changed
         })
-    }
-}
-
-impl Drop for CatalogTrack {
-    fn drop(&mut self) {
-        self.join_handle.abort();
     }
 }
