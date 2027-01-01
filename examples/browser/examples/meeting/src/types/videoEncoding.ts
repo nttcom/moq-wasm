@@ -31,7 +31,6 @@ export const VIDEO_RESOLUTION_OPTIONS: VideoResolutionOption[] = [
   { id: '1440p', label: '2560 x 1440 (1440p)', width: 2560, height: 1440 },
   { id: '2160p', label: '3840 x 2160 (2160p)', width: 3840, height: 2160 },
   { id: '4320p', label: '7680 x 4320 (4320p)', width: 7680, height: 4320 },
-  // Portrait presets
   { id: '720p-portrait', label: '720 x 1280 (Portrait 720p)', width: 720, height: 1280 },
   { id: '1080p-portrait', label: '1080 x 1920 (Portrait 1080p)', width: 1080, height: 1920 },
   { id: '1440p-portrait', label: '1440 x 2560 (Portrait 1440p)', width: 1440, height: 2560 }

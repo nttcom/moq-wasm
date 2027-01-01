@@ -56,7 +56,6 @@ impl ObjectTokens {
         }
     }
 
-    /// Reads the source token from `metadata_url` and exchanges it at `sts_url`.
     #[cfg(any(test, feature = "testing"))]
     pub(crate) fn with_urls(mut self, metadata_url: String, sts_url: String) -> Self {
         self.source = MetadataToken::refreshing(

@@ -5,9 +5,8 @@ export function capturesOnlyOnChange(track: MediaStreamTrack): boolean {
 }
 
 /// Has the last frame encoded again while the source brings no newer one.
-/// Chrome captures a still screen or canvas only when it changes, and a player
-/// counts a picture that stands still as held up on the path. The repeat of an
-/// unchanged picture encodes to a small delta frame.
+/// Chrome captures a still screen or canvas only when it changes: see
+/// *静止映像の再送* in docs/architecture/wasm/browser-sdk.md.
 export class StillFrameResend {
   private held: { frame: VideoFrame; atMs: number } | undefined
   private timer: ReturnType<typeof setTimeout> | undefined

@@ -372,8 +372,7 @@ class MoqWasmParticipantInput(_ReceivingInput):
         if receiving is not None:
             receiving.cancel()
             await asyncio.wait([receiving])
-            # Its cancellation's traceback keeps the receiving's locals: an input the application
-            # still holds once it stopped keeps none of them.
+            # Its traceback keeps the receiving's locals.
             self._receiving = None
         self._receiver = None
 
@@ -456,10 +455,8 @@ class MoqWasmOutputTransport(_OneRun, BaseOutputTransport):
             await sender.cleanup()
 
     async def stop(self, frame: EndFrame):
-        # pipecat writes the audio queued before the EndFrame, in chunks of `audio_out_10ms_chunks`;
-        # the speech's last chunk, short of one, is queued ahead of it, padded with silence, as
-        # pipecat does at a TTSStoppedFrame. The audio task writes the speech's last packet after
-        # it.
+        # pipecat's `stop` writes only the whole chunks queued: the speech's last, short one is
+        # queued first, padded with silence, as pipecat does at a TTSStoppedFrame.
         try:
             try:
                 if self._params.audio_out_enabled:
@@ -499,10 +496,8 @@ class MoqWasmOutputTransport(_OneRun, BaseOutputTransport):
                 sender.drop_interruptible_audio()
             if audio_in is not None:
                 audio_in.interrupt()
-        # pipecat's media sender cuts the audio of consecutive frames into chunks, each labelled
-        # with the output's sample rate and the channel count of the frame that completed it, and
-        # its own resampler takes one input rate and mono only: each frame is queued at the output's
-        # rate and channel count, and one that cannot be is dropped here.
+        # pipecat labels a chunk with the output's rate and its last frame's channel count, and
+        # resamples from one rate and mono only: each frame is converted first, or dropped here.
         elif direction == FrameDirection.DOWNSTREAM and audio_in is not None and isinstance(frame, OutputAudioRawFrame):
             try:
                 frame = audio_in.normalized(frame)
@@ -510,12 +505,8 @@ class MoqWasmOutputTransport(_OneRun, BaseOutputTransport):
                 await FrameProcessor.process_frame(self, frame, direction)
                 await self.push_error(f"cannot write audio: {error}", error)
                 return
-        # The end of the speech, which makes pipecat write its last chunk. pipecat queues that
-        # chunk, short of `audio_out_10ms_chunks`, only at a TTSStoppedFrame, and the output's
-        # `stop` does at an EndFrame; the senders a StopFrame leaves are replaced at the next
-        # StartFrame, which would drop it, and the pipeline flush probe of
-        # `PipelineWorker.flush_pipeline` tells that all the frames before it were handled, which
-        # that chunk would belie.
+        # pipecat queues a short last chunk only at a TTSStoppedFrame, and `stop` at an EndFrame: a
+        # StopFrame would drop it, and a flush probe would report it handled while it is held.
         elif (
             direction == FrameDirection.DOWNSTREAM
             and audio_in is not None
@@ -524,25 +515,19 @@ class MoqWasmOutputTransport(_OneRun, BaseOutputTransport):
             await self._queue_end_of_speech(
                 audio_in, direction, last_chunk=isinstance(frame, (StopFrame, PipelineFlushFrame))
             )
-        # pipecat writes an urgent message with `send_message` as it comes, either way, and passes
-        # on none: one this transport does not write goes on the way it came instead, to the next
-        # processor, such as another transport's output.
+        # pipecat passes no urgent message on: one this transport does not write goes on the way it
+        # came, to the next processor, such as another transport's output.
         elif isinstance(frame, OutputTransportMessageUrgentFrame):
             await FrameProcessor.process_frame(self, frame, direction)
             if not await self._write_message(frame.message):
                 await self.push_frame(frame, direction)
             return
-        # pipecat passes a message on behind the audio queued or once its `pts` is due, writing it
-        # then too (`_MediaSender._handle_frame` and `_write_frame` skip that), and drops it when an
-        # interruption or a StopFrame comes first: each is written as it comes instead, timed or
-        # not, in frame order, so a group opened by one is the group the next one continues, and a
-        # flush probe or a StopFrame after it finds it written.
+        # Written as it comes, in frame order: pipecat would wait for the audio or the `pts`, and
+        # drop it at an interruption or a StopFrame. `_MediaSender` skips pipecat's own write.
         elif direction == FrameDirection.DOWNSTREAM and isinstance(frame, OutputTransportMessageFrame):
             await self._write_message(frame.message)
-        # pipecat's video sender cycles a sprite's pictures and resizes each picture before
-        # `write_video_frame`, and an empty sprite or a picture it cannot resize would end its task
-        # for good: each picture is queued as the encoder reads it, and a frame the encoder would
-        # refuse or pipecat could not show is dropped here.
+        # An empty sprite, or a picture pipecat cannot resize, would end its video task for good:
+        # such a frame is dropped here, as is one the encoder would refuse.
         elif (
             direction == FrameDirection.DOWNSTREAM
             and self._params.video_out_enabled
@@ -554,15 +539,8 @@ class MoqWasmOutputTransport(_OneRun, BaseOutputTransport):
                 await FrameProcessor.process_frame(self, frame, direction)
                 await self.push_error(f"cannot write a picture: {error}", error)
                 return
-            # pipecat shows a sprite, and a picture synchronized with the audio once the audio
-            # queued before it was written, by making them the pictures its video sender cycles,
-            # which a live sender does not read: a sprite's pictures go to the live queue one after
-            # the other, each as interruptible as the sprite, an assistant image among them too,
-            # which stays out of the assistant's context, as pipecat passes on no picture of a
-            # sprite. A synchronized picture goes behind the chunks queued as a `_SyncedPicture`
-            # noting the speech before it that the resampler and pipecat's last chunk hold, which is
-            # queued only after it; once pipecat's sender reached it, `write_transport_frame` has it
-            # written at the timestamp where that speech ends.
+            # A synchronized picture is queued behind the audio, to be written where the speech before it
+            # ends. A live sender does not read the pictures pipecat cycles, so a sprite's are queued too.
             sender = self._media_senders.get(frame.transport_destination)
             if isinstance(sender, _MediaSender) and isinstance(frame, OutputImageRawFrame) and frame.sync_with_audio:
                 await FrameProcessor.process_frame(self, frame, direction)
@@ -597,9 +575,8 @@ class MoqWasmOutputTransport(_OneRun, BaseOutputTransport):
 
     async def _handle_frame(self, frame: Frame):
         # pipecat drops a frame for which it has no media sender, and an output whose room never
-        # opened has none, which pipecat's default ProcessorUnusablePolicy.CONTINUE keeps running:
-        # such a frame goes on, so a StopFrame still stops the pipeline, but the audio and pictures
-        # the output did not write do not, and pipecat passed a system frame on already.
+        # opened has none: such a frame goes on, so a StopFrame still stops the pipeline. Unwritten
+        # audio and pictures do not, and pipecat passed a system frame on already.
         if frame.transport_destination not in self._media_senders and not isinstance(
             frame, (SystemFrame, OutputAudioRawFrame, OutputImageRawFrame, SpriteFrame)
         ):
@@ -644,11 +621,8 @@ class MoqWasmOutputTransport(_OneRun, BaseOutputTransport):
             await sender.write_given_pictures(frame)
         await super().push_frame(frame, direction)
 
-    # pipecat's media sender writes the audio and the messages in one task and the pictures in
-    # another, which a write that raises would end for good: a failed write is pushed upstream as an
-    # ErrorFrame instead, and the frames after it are written. Once publishing the media source
-    # failed, which it does for good, the room drops the audio and pictures after it, and the write
-    # returns False, so pipecat does not pass the audio on as sent.
+    # A write that raises would end pipecat's media task for good, so a failure becomes an
+    # ErrorFrame, and False keeps pipecat from passing the audio on as sent.
 
     async def write_audio_frame(self, frame: OutputAudioRawFrame) -> bool:
         try:

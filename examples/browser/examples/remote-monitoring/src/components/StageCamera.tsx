@@ -32,7 +32,6 @@ export function StageCamera({ cameraId, host, mode, connState, lost, behindSecon
       )}
       onClick={onClick}
     >
-      {/* video feed */}
       <div
         className="absolute inset-0 bg-neutral-950"
         style={{
@@ -51,7 +50,6 @@ export function StageCamera({ cameraId, host, mode, connState, lost, behindSecon
         )}
       </div>
 
-      {/* banners */}
       {isUnhealthy && cameraId && (
         <div className="absolute inset-0 z-10 flex items-center justify-center bg-black/60 text-white backdrop-blur-[2px]">
           <span className="text-base font-medium">⚠ {t('接続が切れました', 'Connection lost')}</span>
@@ -65,7 +63,6 @@ export function StageCamera({ cameraId, host, mode, connState, lost, behindSecon
         </div>
       )}
 
-      {/* LIVE / REVIEW badge */}
       {cameraId && !lost && (
         <div className="absolute top-3 left-3 z-10">
           {isReview ? (
@@ -82,7 +79,6 @@ export function StageCamera({ cameraId, host, mode, connState, lost, behindSecon
         </div>
       )}
 
-      {/* click hint */}
       {!isReview && cameraId && !lost && (
         <div
           className="absolute bottom-11 right-3 z-10 flex items-center gap-1 rounded bg-black/55 px-2 py-0.5 text-xs text-white/80 backdrop-blur-sm"
@@ -92,7 +88,6 @@ export function StageCamera({ cameraId, host, mode, connState, lost, behindSecon
         </div>
       )}
 
-      {/* meta row */}
       <div className="relative z-10 flex items-center justify-between px-3 py-2.5 bg-gradient-to-t from-black/80 to-transparent">
         <span className="text-sm font-medium text-white">{cameraId ?? ''}</span>
         <span className="font-mono text-xs text-white/70">{cameraId ? timestamp : ''}</span>

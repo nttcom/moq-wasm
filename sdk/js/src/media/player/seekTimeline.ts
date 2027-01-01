@@ -91,27 +91,20 @@ export class SeekTimeline {
     this.audio.reset()
   }
 
-  /// Clamps a live position to the oldest retained group: a relative skip
-  /// back from the start of the window restarts that group instead of asking
-  /// `resolveSeekTarget` for a position in the aged-out part. A broadcast
-  /// that is not live, or a live timeline with no group, is left alone.
+  /// For a relative skip back from the start of the live window, which
+  /// `resolveSeekTarget` would report as unavailable.
   clampToReplayableStart(captureMicros: number): number {
     const oldest = this.groups.oldest
     return this.live && oldest ? Math.max(captureMicros, oldest.captureMicros) : captureMicros
   }
 
-  /// The capture time at or past which a live seek goes live: the start of the
-  /// newest group, which may still be open, or the live edge with no group.
   liveSeekBoundaryMicros(): number | undefined {
     return this.live ? this.groups.liveSeekBoundaryMicros : undefined
   }
 
-  /// Where a skip back from live lands: the requested capture time, unless the
-  /// target is past the newest group's start and no live object has arrived
-  /// past it (silence after an idle newest group, or an audio-only group with
-  /// no data past the target). Then it lands at the newest closed group's
-  /// start so the last replayable group plays instead of going live. A skip
-  /// back inside the data an open newest group has received keeps the target.
+  /// The requested capture time, or the newest closed group's start when nothing
+  /// live has arrived past the target. See *Replayable window* in
+  /// docs/architecture/browser-examples/live-player.md.
   skipBackFromLiveMicros(targetMicros: number): number {
     const boundary = this.liveSeekBoundaryMicros()
     if (boundary === undefined || targetMicros < boundary) {

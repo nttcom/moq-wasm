@@ -146,9 +146,8 @@ const BOT_BUTTON_LABELS: Record<BotPresence, string> = {
   present: t('bot 参加中', 'Bot joined')
 }
 
-/// The button that starts the room's bot of `type` for the page of a temporary app. It can be pressed
-/// while the page is in the room and the bot is not, says the bot is starting until its broadcast
-/// appears, and shows in `notice` why no bot could be started.
+/// The button that starts the room's bot of `type` for the page of a temporary app, and shows in
+/// `notice` why no bot could be started.
 export class RoomBotButton {
   private inRoom = false
   private presence: BotPresence = 'absent'

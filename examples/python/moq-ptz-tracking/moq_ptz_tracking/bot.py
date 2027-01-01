@@ -74,9 +74,6 @@ async def track_in_session(
     session: moq_wasm.Session,
 ) -> None:
     """Returns once no one has published in the page's room for the grace period."""
-    # The tracker takes part in two rooms: the page's, where it reads the viewer's prompt and writes
-    # its event timeline and status, and ingest-gateway pull's, where it watches the camera and writes the
-    # camera's commands.
     page = MoqWasmTransport(
         session,
         MoqWasmParams(

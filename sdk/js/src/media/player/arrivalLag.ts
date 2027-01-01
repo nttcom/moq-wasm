@@ -24,13 +24,9 @@ export class ArrivalLag {
   private pendingShift: PendingShift | undefined
   private latestLiveObjectCaptureMicros: number | undefined
 
-  /// Returns the capture timestamp of the object and updates the lag for a
-  /// live object only: cached joining FETCH frames and media-time objects do
-  /// not update it. The fastest observed lag is kept so the estimated live
-  /// capture time never moves backwards as jitter varies; a shift further than
-  /// `STEP_DEVIATION_MICROS` from that minimum and sustained for
-  /// `STEP_CONFIRM_MICROS` re-baselines it, so a clock step or a bad timestamp
-  /// recovers instead of skewing the live edge.
+  /// Returns the capture timestamp of the object, and updates the lag for a live
+  /// object only. See *Live-edge tracking* in
+  /// docs/architecture/browser-examples/live-player.md.
   observe(locHeader: LocHeader | undefined, cached = false): ArrivalObservation {
     const { timestampMicros, mediaTime } = readLocHeader(locHeader)
     if (cached || timestampMicros === undefined || mediaTime) {

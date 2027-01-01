@@ -1,6 +1,5 @@
 import { type Lang, lang, switchLang } from './i18n'
 
-/// The EN / JP switch of the top bar.
 export function createLangSwitch(): HTMLElement {
   const group = document.createElement('div')
   group.className = 'segmented lang-switch'

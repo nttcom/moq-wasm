@@ -8,7 +8,6 @@ pub(crate) const MAX_MEMBERS_PER_PROJECT: usize = 50;
 pub(crate) enum Denied {
     /// The project does not exist or the caller is not a member of it.
     NoProject,
-    /// Only an owner may make the change.
     NotOwner,
     /// The change would leave the project without an owner.
     LastOwner,
@@ -17,11 +16,9 @@ pub(crate) enum Denied {
     TooManyMembers,
     /// The email already belongs to `MAX_PROJECTS_PER_EMAIL` projects.
     TooManyProjects,
-    /// The project still has apps.
     HasApps,
 }
 
-/// Adds a project whose only member is `caller`, as its owner.
 pub(crate) fn create(
     projects: &mut Vec<Project>,
     caller: &Email,

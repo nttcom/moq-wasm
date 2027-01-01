@@ -55,7 +55,6 @@ const DATAGRAM_SEND_BUFFER: usize = 1 << 20;
 /// its allocation.
 const DATAGRAM_OVERHEAD: usize = 64;
 
-/// The datagrams waiting to be sent.
 #[derive(Default)]
 pub(crate) struct DatagramSendBuffer {
     queue: VecDeque<Bytes>,

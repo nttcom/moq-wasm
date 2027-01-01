@@ -126,6 +126,7 @@ Process-wide (first `init` wins):
 - **Open failure**: Withdraws partial state, fires `on_error`, pushes permanent `ErrorFrame` (`force_treat_as_permanent`; build workers with `ProcessorUnusablePolicy.CANCEL` rather than pipecat's default `CONTINUE`). Failed tracks fire `on_error` and retry with 1 s → 30 s exponential backoff.
 - **Peers**: Every broadcast 1 level under `room` is a participant (last element = `participant_id`). Transport's own broadcast (`[*room, participant_id]` or explicit `broadcast`, e.g., `[*room, "bots", "<type>"]`) is excluded. Room is watched even with no media inputs so presence and `empty_timeout` work.
 - **Per-participant pipelines**: `MoqWasmParticipantInput(broadcast, MoqWasmInputParams(...))` runs an isolated input per speaker (required for single-speaker VAD and stateful `audio_in_filter`; `MoqWasmTransport` rejects `audio_in_filter` with `ValueError`). Reports failed tracks as non-fatal `ErrorFrame`s.
+- **Finished tasks hold memory**: The traceback of a cancelled or failed `asyncio.Task` keeps the locals of its frames, such as a decoder, an encoder or the last picture. Code that has waited for a task drops its references to it at once, so a room, receiver or input the application still holds does not keep them alive.
 
 #### Audio & Video Input
 - **Audio in**: Picks lowest-bitrate Opus LOC track per participant, decodes in order (dropping older out-of-order groups, resetting decoder on gaps/resubscribe/sample-rate change), resamples to pipeline rate and `audio_in_channels` (mono default—Silero/Smart Turn require mono at pipeline sample rate), emits `UserAudioRawFrame(user_id=participant_id)`. Honors `audio_in_stream_on_start=False` until `InputTransportStartAudioStreamingFrame`.
@@ -142,6 +143,8 @@ Process-wide (first `init` wins):
 - Live queue bounded at 2 s (drops oldest interruptible first on overflow, emitting non-fatal `ErrorFrame`).
 - `sync_with_audio` pictures write off the audio task at the exact audio-clock end of preceding speech (bounded at 2 s; `EndFrame`/`StopFrame`/flush wait ≤ 3 s).
 - `AssistantImageRawFrame` writes behind preceding audio and forwards to assistant context only once drawn (preserving still-frame ordering and interruption semantics).
+- pipecat shows a sprite or a synchronized picture by making it the pictures its video sender cycles, which a live sender does not read. With live video, the output queues a sprite's pictures on the live queue one after the other, each as interruptible as the sprite; an assistant image inside a sprite stays out of the assistant's context, as pipecat passes on no picture of a sprite.
+- A synchronized picture is queued behind the audio chunks as a `_SyncedPicture`, which notes how much earlier speech the resampler and pipecat's unfinished last chunk still hold. When pipecat's sender reaches it, `write_transport_frame` has it written at the timestamp where that speech ends.
 - Non-fatal write errors emit `ErrorFrame` and continue; permanent media-source publish failure marks output unusable (unless data tracks remain active).
 
 #### Codecs (`moq_wasm.codecs`)

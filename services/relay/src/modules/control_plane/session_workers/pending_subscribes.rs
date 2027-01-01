@@ -38,7 +38,6 @@ impl FollowUp {
     }
 }
 
-/// A request whose answer waits.
 pub(super) enum HeldRequest {
     Subscribe(PendingSubscribe),
     Update(Box<dyn SubscribeUpdateHandler>, ResumingUpdate),
@@ -101,14 +100,14 @@ impl PendingSubscribes {
         None
     }
 
-    /// Takes out the SUBSCRIBE `request_id` still waiting to be answered.
     pub(super) fn take_subscribe(&mut self, request_id: u64) -> Option<Pending> {
         self.take_if(request_id, |held| matches!(held, HeldRequest::Subscribe(_)))
     }
 
-    /// Takes out the unanswered update of the subscription `request_id`.
-    pub(super) fn take_update(&mut self, request_id: u64) -> Option<Pending> {
-        self.take_if(request_id, |held| matches!(held, HeldRequest::Update(..)))
+    pub(super) fn take_update(&mut self, subscribe_request_id: u64) -> Option<Pending> {
+        self.take_if(subscribe_request_id, |held| {
+            matches!(held, HeldRequest::Update(..))
+        })
     }
 
     fn take_if(&mut self, request_id: u64, wanted: fn(&HeldRequest) -> bool) -> Option<Pending> {

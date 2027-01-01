@@ -140,7 +140,7 @@ impl RobotLoop {
         }
         self.driver_tracks.clear();
         self.candidates.clear();
-        let outputs = self.arbiter.session_lost(now_ms());
+        let outputs = self.arbiter.session_lost();
         self.act(outputs);
         self.episode = None;
     }

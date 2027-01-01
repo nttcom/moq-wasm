@@ -85,14 +85,11 @@ impl JobLauncher {
     }
 
     /// `name` tells the launcher's jobs apart and names the Kubernetes Job,
-    /// so it must be lowercase letters, digits and `-`.
-    /// `env` is a local child's environment, a Kubernetes Secret its container
-    /// reads as environment, and a Cloud Run execution's container override
-    /// environment, or a Cloud Run service request's JSON body. A Cloud Run
-    /// execution's overrides are visible to whoever can view the execution,
-    /// so they must never carry a credential that is sufficient on its own: a
-    /// bot's binding key only works with its Google ID token. A Cloud Run
-    /// service launch still uses that binding key.
+    /// so it must be lowercase letters, digits and `-`. Whoever can view a
+    /// Cloud Run execution can read its `env`, so `env` must never carry a
+    /// credential that is sufficient on its own: a bot's binding key also
+    /// needs its Google ID token.
+    ///
     /// Fails when the child process cannot be spawned, the metadata server
     /// does not answer, the Cloud Run service does not answer within 30 s, or
     /// the Cloud Run Admin API or the Kubernetes API refuses the job.

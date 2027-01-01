@@ -692,8 +692,8 @@ impl TrackCache {
         self.memory_bytes.load(AtomicOrdering::Relaxed)
     }
 
-    pub(crate) fn disk_only_bytes(&self) -> u64 {
-        self.read().eviction_queues.disk_only_bytes()
+    pub(crate) fn disk_only_memory_bytes(&self) -> u64 {
+        self.read().eviction_queues.disk_only_memory_bytes()
     }
 
     /// When the next candidate of `class` arrived.

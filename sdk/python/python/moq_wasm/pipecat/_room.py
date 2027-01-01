@@ -98,8 +98,8 @@ class Room:
     async def _start(self, closing: asyncio.Task[None] | None) -> "_OpenedRoom":
         if closing is not None:
             await asyncio.wait([closing])
-        # This opening's failure, which its rollback's failure links to, keeps this frame's locals:
-        # the teardown before, failed too, would keep its own opening's encoders in turn.
+        # A kept failure of this opening keeps these locals. Without the `del` it would also keep an
+        # earlier failed teardown, and with it the encoders of an opening that has ended.
         del closing
         opened = _OpenedRoom()
         try:
@@ -144,8 +144,8 @@ class Room:
         if previous is not None:
             await asyncio.wait([previous])
         opened = None if opening.cancelled() or opening.exception() is not None else opening.result()
-        # A failed teardown's traceback, which the room keeps until the next teardown, keeps these
-        # locals: the teardown before, failed too, would keep its own opening's encoders in turn.
+        # The room keeps a failed teardown, and its traceback keeps these locals. Without the `del` it
+        # would also keep an earlier failed teardown, and with it the encoders of an opening that has ended.
         del opening, previous
         if opened is None:
             return

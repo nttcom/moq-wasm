@@ -227,7 +227,7 @@ impl Arbiter {
     /// already holds for this reason, and forgets the drivers, the episode
     /// and every sender's `seq`. It emits no `control`, which could not be
     /// published.
-    pub fn session_lost(&mut self, _now_ms: u64) -> Vec<Output> {
+    pub fn session_lost(&mut self) -> Vec<Output> {
         self.operator = None;
         self.policy_may_drive = false;
         self.last_seqs.clear();
@@ -775,8 +775,8 @@ mod tests {
         arbiter.action(1100, ALICE, &chunk(9, 1100, 0, 1));
 
         // Act
-        let lost = arbiter.session_lost(1110);
-        let lost_again = arbiter.session_lost(1120);
+        let lost = arbiter.session_lost();
+        let lost_again = arbiter.session_lost();
         let restarted = arbiter.action(1200, ALICE, &chunk(1, 1200, 0, 1));
 
         // Assert
@@ -798,10 +798,7 @@ mod tests {
         arbiter.tick(1500);
 
         // Act / Assert
-        assert_eq!(
-            arbiter.session_lost(1510),
-            [Output::Hold(HoldReason::Session)]
-        );
+        assert_eq!(arbiter.session_lost(), [Output::Hold(HoldReason::Session)]);
     }
 
     #[test]
@@ -1024,7 +1021,7 @@ mod tests {
                         }
                         Event::EndEpisode => arbiter.end_episode(now_ms),
                         Event::Tick => arbiter.tick(now_ms),
-                        Event::SessionLost => arbiter.session_lost(now_ms),
+                        Event::SessionLost => arbiter.session_lost(),
                     };
                     Traced {
                         now_ms,

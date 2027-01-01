@@ -77,7 +77,6 @@ pub(crate) struct BotRecordings {
     records: Mutex<HashMap<RecordingKey, Weak<tokio::sync::Mutex<()>>>>,
     /// Read by each finish until it has started its jobs.
     running: Arc<RwLock<()>>,
-    /// Recordings being indexed for search.
     indexing: Mutex<HashSet<RecordingKey>>,
 }
 

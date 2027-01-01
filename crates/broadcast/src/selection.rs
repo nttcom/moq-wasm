@@ -45,7 +45,6 @@ pub struct TrackFields<'a> {
 }
 
 impl<'a> TrackFields<'a> {
-    /// The fields of `track` that `select_track` matches.
     pub fn of(track: &'a Track) -> Self {
         Self {
             role: track.role.as_ref().map(|role| role.as_str()),
@@ -56,9 +55,8 @@ impl<'a> TrackFields<'a> {
     }
 }
 
-/// The index of the track `query` takes among `tracks`: the first match, or
-/// the lowest or highest bitrate among matches. A track without a bitrate
-/// counts as the highest; on a tie the first in the catalog wins.
+/// The index of the track `query` takes among `tracks`; on a bitrate tie the
+/// first in the catalog wins.
 pub fn select_track<'a>(
     tracks: impl IntoIterator<Item = TrackFields<'a>>,
     query: &TrackQuery<'_>,

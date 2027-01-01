@@ -18,9 +18,8 @@ const COUNT_MAX = 10_000
 const ACTIVITY_THRESHOLD = 0.1
 // Noise within 25 dB of the loudest recent activity still counts as activity.
 const PSEUDO_SNR_THRESHOLD = 316.23
-// The quietest talker, -50 dBov, until one is heard: quieter rooms than -75 dBov are not sent before the
-// first word. libopus starts from 0 and sends any. A higher one costs a quiet talker the soft parts of
-// words.
+// The quietest talker, -50 dBov, assumed until one is heard; libopus starts from 0
+// (docs/architecture/wasm/browser-sdk.md, 無音の省略).
 const ASSUMED_VOICE_ENERGY = 1e-5
 // What libopus takes as digital silence from float input (lsb_depth 24).
 const SILENCE = 1 / (1 << 24)

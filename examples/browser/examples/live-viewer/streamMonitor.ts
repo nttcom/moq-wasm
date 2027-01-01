@@ -230,7 +230,6 @@ export function streamKbps(records: StreamRecord[], windowSeconds: number, now =
   return (bytes * 8) / 1000 / windowSeconds
 }
 
-/// FETCH streams come first, then subscriptions by track name.
 function compareRecords(a: StreamRecord, b: StreamRecord): number {
   if (a.kind !== b.kind) {
     return a.kind === 'fetch' ? -1 : 1
@@ -262,8 +261,6 @@ export function layoutSlots(records: StreamRecord[], slotsPerTrack: number): Slo
   return slots
 }
 
-/// A subscribe stream is one group; a FETCH stream covers every group of its
-/// range.
 export function playheadRecord(records: StreamRecord[], playhead?: Playhead): StreamRecord | undefined {
   if (!playhead) {
     return undefined

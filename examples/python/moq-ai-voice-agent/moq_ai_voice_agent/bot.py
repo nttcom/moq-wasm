@@ -25,12 +25,10 @@ from moq_ai_voice_agent.options import parse_options
 # The transcript is kept for FETCH as long as the bot service lets a room's bot run.
 TRANSCRIPT_RETENTION_SECONDS = 60 * 60
 VOICE = "Kore"
-# Gemini Live closes a session that gets no audio for a minute, and pipecat's Gemini STT gives up after
-# three such closes in a row. Nobody may speak for longer than that: before the first participant
-# joins, or while the one the bot listens to is muted. Silence sent after this many seconds without
-# audio keeps the session open. Only Gemini Live STT receives this keepalive: pipecat's
-# GoogleSTTService (chirp_3) does not implement it and reconnects after inactivity (see
-# GeminiServices.stt).
+# Gemini Live closes a session after a minute without audio, and pipecat gives up after three such
+# closes in a row. Nobody may speak for that long before the first participant joins or while the
+# speaker is muted, so silence is sent after this many seconds without audio. Only Gemini Live STT
+# uses it (see GeminiServices.stt).
 STT_KEEPALIVE_SECONDS = 10.0
 
 

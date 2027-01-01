@@ -50,8 +50,7 @@ impl AuthorizeError {
 }
 
 /// The HTTP answer to a request a service refuses: the status and the `error`
-/// code of its body. `From<AuthorizeError>` takes them from
-/// `AuthorizeError::http_error`.
+/// code of its body.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Rejection {
     pub status: StatusCode,

@@ -9,18 +9,16 @@ export type DredFrame = { captureMicros: number; durationMicros: number } & (
   { kind: 'packet'; packet: Uint8Array } | { kind: 'recover'; from: Uint8Array; offsetMicros: number }
 )
 
-/// Fills the gaps before the packets of an Opus track with DRED as they
-/// arrive. A packet plays at once, after the lost frames within `reachMs`
-/// before it are rebuilt from its DRED in capture order; frames older than
-/// `reachMs` are left out, and a packet older than the next expected frame
-/// (late or duplicate) is dropped.
+/// Fills the gaps before the packets of an Opus track as they arrive: see
+/// `DredPlayout` in docs/architecture/wasm/browser-sdk.md.
 export class DredGapFiller {
   private nextMicros: number | undefined
   private frameMicros = 0
 
   constructor(private readonly reachMs: number) {}
 
-  /// The frames `packet` plays now, in capture order.
+  /// The frames `packet` plays now, in capture order: the lost ones within
+  /// `reachMs` before it, then its own. None for a late or duplicate packet.
   push(packet: DredPacket): DredFrame[] {
     if (!Number.isFinite(packet.captureMicros)) {
       return []

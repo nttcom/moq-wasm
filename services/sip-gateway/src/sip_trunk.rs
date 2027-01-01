@@ -205,8 +205,7 @@ impl SipTrunk {
     }
 }
 
-/// Not async: a peer that does not read its answer must not stop the loop that
-/// takes every request.
+/// Not async, so that the request loop never waits here (`reply_in_own_task`).
 fn receive_invite(
     router: &DialogLayer,
     signalling_addresses: &[AddressRange],

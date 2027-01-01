@@ -13,7 +13,6 @@ pub const CATALOG_TRACK_NAME: &str = "catalog";
 /// The catalog `version` this crate writes and reads (draft-ietf-moq-msf-02 §5.1.1).
 pub const MSF_VERSION: &str = "draft-02";
 
-/// The largest catalog object `Catalog::parse` reads.
 const MAX_CATALOG_BYTES: usize = 1024 * 1024;
 
 /// An independent catalog (draft-ietf-moq-msf-02 §5.1).

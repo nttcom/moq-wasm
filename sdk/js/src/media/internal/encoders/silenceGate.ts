@@ -18,11 +18,10 @@ type State<Frame> =
       sinceSilenceMicros: number
     }
 
-/// Which encoded frames of a microphone to send. Every frame is encoded, so
-/// the encoder's timeline has no holes; while the microphone is silent, a
-/// `silence` goes out in place of one frame every 400 ms and the others are
-/// dropped. When the sound resumes, the frame before it goes first, since the
-/// start of a word can be too soft to be scored as speech.
+/// Which encoded frames of a microphone to send: see *無音の省略* in
+/// docs/architecture/wasm/browser-sdk.md. When the sound resumes, the frame
+/// before it goes first, since the start of a word can be too soft to be scored
+/// as speech.
 export class SilenceGate<Frame> {
   private state: State<Frame> = { talking: true, quietMicros: 0 }
 

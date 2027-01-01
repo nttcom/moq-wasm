@@ -76,8 +76,7 @@ class Room:
     async def _follow_participants(
         self, session: moq_wasm.Session, timeline: EventTimeline, status_track: TrackWriter, captions_track: TrackWriter
     ) -> None:
-        # Audio is subscribed only once the recognizer answers, so a GPU service starting from zero
-        # does not receive every utterance of its startup minutes at once.
+        # Awaited before any audio is subscribed: a cold GPU service would get its startup's utterances at once.
         ready = asyncio.ensure_future(self._recognizer.ready())
         try:
             done, _ = await asyncio.wait([ready], timeout=STARTING_NOTICE_AFTER_SECONDS)
@@ -90,9 +89,8 @@ class Room:
         logger.info(f"room {self._key}: {self._recognizer.name} is ready")
         await status.write_status(status_track, self._recognizer.name, status.READY)
         stopping = asyncio.Event()
-        # The participants in the room, and the pipelines of those who left, still transcribing what
-        # they said.
         present: set[asyncio.Task] = set()
+        # The pipelines of those who left, still transcribing what they said.
         departed: set[asyncio.Task] = set()
         joined = asyncio.Event()
         watching = asyncio.ensure_future(

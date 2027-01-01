@@ -5,13 +5,12 @@ const GAP_THRESHOLD_MICROS = 20_000
 /// restarts near zero. A step back this large is such a restart, not jitter.
 const CLOCK_RESTART_MICROS = 100_000
 
-/// Where Chrome's audio encoder places an input on its output timeline. An
-/// output is stamped with the timestamp of the first input since `configure`
-/// plus the duration of the samples encoded since, ignoring the timestamps of
-/// later inputs. A gap in the input timestamps leaves every later output that
-/// far from its input's timestamp; keyed by this position, a capture time
-/// still finds its output. `gapMicros` is the capture time lost since the last
-/// reset, so a restamped output after a gap keeps its true time.
+/// Where Chrome's audio encoder places an input on its output timeline: the
+/// timestamp of the first input since `configure` plus the samples encoded
+/// since, whatever the later inputs' timestamps say. Capture times are keyed by
+/// this position, because after a gap an input's own timestamp no longer matches
+/// its output. `gapMicros` is the capture time lost since the last reset, which
+/// gives an output its true time back.
 export class EncoderSamplePosition {
   private nextMicros: number | undefined
   private gapMicros = 0

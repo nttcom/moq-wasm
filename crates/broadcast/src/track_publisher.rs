@@ -111,10 +111,8 @@ impl TrackPublisher {
         self.timing.clone()
     }
 
-    /// Ends the open audio-only group after the audio pushed before it, so
-    /// the next audio sample opens a new group. Audio that follows video
-    /// keyframe groups and a source without audio or an open audio-only group
-    /// are left unchanged.
+    /// Ends the open audio-only group, so the next audio sample opens a new
+    /// one. Does nothing without one, as when the audio follows video groups.
     pub(crate) async fn end_audio_group(&mut self) -> Result<()> {
         let Some(audio) = self.tracks.audio.clone() else {
             return Ok(());

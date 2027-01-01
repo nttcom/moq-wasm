@@ -9,10 +9,8 @@ const MICROS_PER_SECOND = 1_000_000
 /// FEC (LBRR) of a later packet, from its DRED, or concealed.
 export type DredRecovery = 'lbrr' | 'dred' | 'concealed'
 
-/// Plays an Opus track whose packets carry DRED and LBRR: decodes each frame
-/// with libopus as its packet arrives, from its packet, from the LBRR of the
-/// packet that follows an immediately lost frame, from the DRED of the packet
-/// that follows a lost one, or by concealment.
+/// Decodes an Opus track whose packets carry DRED and LBRR with libopus, each
+/// packet as it arrives, and makes the frames lost before it (`DredRecovery`).
 export class DredPlayout {
   private readonly gapFiller = new DredGapFiller(DRED_DURATION_MS)
   /// The packet whose DRED and LBRR the decoder read last.

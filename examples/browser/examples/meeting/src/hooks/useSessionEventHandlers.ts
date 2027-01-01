@@ -9,7 +9,6 @@ interface EventHandlerParams {
   session: LocalSession
   setRoom: Dispatch<SetStateAction<Room>>
   setChatMessages: Dispatch<SetStateAction<ChatMessage[]>>
-  /// Whether the transcriber bot's namespace is published in the room.
   setTranscriberPresent: Dispatch<SetStateAction<boolean>>
 }
 
