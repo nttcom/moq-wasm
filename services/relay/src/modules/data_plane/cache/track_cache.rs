@@ -2049,6 +2049,21 @@ mod tests {
         assert!(matches!(dropped, Ok(NextObject::Finished)), "{dropped:?}");
     }
 
+    #[tokio::test]
+    async fn memory_cap_eviction_forgets_the_runs_of_a_group_whose_reader_left() {
+        // Arrange: an aborted run a reader held and then dropped
+        let cache = TrackCache::new();
+        insert_aborted_group(&cache, 0, &[0]);
+        drop(cache.hold_group_runs(0));
+
+        // Act
+        cache.evict_one_for_memory_cap();
+        let next = next_subgroup_object(&cache, stream_key(0), 0, ObjectCursor::At(0)).await;
+
+        // Assert: no periodic eviction is needed to forget the group
+        assert!(matches!(next, Ok(NextObject::Finished)), "{next:?}");
+    }
+
     #[test]
     fn reacquiring_a_group_token_replaces_a_dead_one() {
         // Arrange: acquire and drop the token repeatedly for one open group,
@@ -3254,8 +3269,9 @@ mod max_cache_duration_tests {
     use super::*;
     use crate::modules::data_plane::cache::cached_object::{CacheStamp, RETENTION_LIMIT};
     use crate::modules::test_support::relay_harness::fixtures::cached_object::{
-        fetch_all, next_subgroup_object, stream_key, stream_object,
+        fetch_all, next_subgroup_object, open_group, stream_key, stream_object,
     };
+    use crate::modules::test_support::within;
 
     const MAX_CACHE_DURATION: Duration = Duration::from_secs(2);
 
@@ -3354,6 +3370,30 @@ mod max_cache_duration_tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn an_expired_object_at_the_fetch_end_does_not_fail_a_waiting_fetch() {
+        // Arrange: a FETCH of [(0, 0), (0, 2)) took object 0 while 1 is undecided
+        let cache = TrackCache::new();
+        let open = cache.open_subgroup(stream_key(0));
+        let _ = open.insert(stream_object(0, 0));
+        let _ = open.insert(expiring_after(stream_object(0, 2), MAX_CACHE_DURATION));
+        tokio::time::advance(MAX_CACHE_DURATION).await;
+        let mut cursor = FetchCursor::new(
+            &cache,
+            location(0, 0),
+            location(0, 2),
+            moqt::object::GroupOrder::Ascending,
+        );
+        assert!(cursor.next().await.unwrap().is_some());
+
+        // Act: a fill decides that object 1 does not exist
+        cache.insert_fetch_known_range(location(0, 1), location(0, 2));
+        let rest = within(cursor.next()).await;
+
+        // Assert: object 2 is past the range, so its age does not matter
+        assert!(matches!(rest, Ok(None)), "{rest:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_fetch_range_holding_an_expired_object_goes_upstream() {
         // Arrange: the range is fully known, so only the expiry stops serving it
         let cache = TrackCache::new();
@@ -3432,5 +3472,23 @@ mod max_cache_duration_tests {
 
         // Assert
         assert_eq!(cache.occupancy().objects, 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_evicted_tail_of_the_newest_open_group_is_asked_upstream() {
+        // Arrange: object 1 left the cache while its stream is still open
+        let cache = TrackCache::new();
+        cache.begin_live_ingest();
+        let open = open_group(&cache, 0, &[0]);
+        let _ = open.insert(expiring_after(stream_object(0, 1), MAX_CACHE_DURATION));
+        tokio::time::advance(MAX_CACHE_DURATION).await;
+        cache.evict(RELAY_TTL);
+
+        // Act
+        let resolution =
+            cache.resolve_fetch_range(location(0, 0), location(0, 2), FetchContext::default());
+
+        // Assert: it is not sent live again, so a wait for it would not give it
+        assert_eq!(resolution, FetchRangeResolution::NotCovered);
     }
 }
