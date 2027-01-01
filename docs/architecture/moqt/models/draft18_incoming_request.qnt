@@ -15,7 +15,7 @@
 //   reset or STOP_SENDING cancels once.
 // - `peerPublishDone` before the PUBLISH is answered releases the role, ends
 //   the reading and keeps the entry: `appOkWritten` or `appError` then ends it
-//   (§5.1).
+//   (§5.1). An early PUBLISH_DONE drops the update answers still pending.
 // - `answerUpdate` writes a queued REQUEST_UPDATE answer (`UpdateAnswers`,
 //   ordering and timeouts are modeled by `draft18_request_update.qnt`) only
 //   once the request's own answer was written; a refused or cancelled
@@ -28,8 +28,7 @@
 //
 // Omitted: an application ending an incoming request with
 // `Notification::PublishDone` (writes the answered updates, PUBLISH_DONE and
-// FIN, then stops the reader); after
-// STOP_SENDING on a FETCH the task keeps reading its request stream; track
+// FIN, then stops the reader); track
 // properties, redirects, namespace prefix moves, advertised namespace
 // bookkeeping, FETCH response streams (`draft18_fetch.qnt`), UPDATE answer
 // ordering/timeouts (`draft18_request_update.qnt`), and connection loss.
@@ -52,10 +51,11 @@
 //   npx -y @informalsystems/quint@0.34.0 test --main draft18_incoming_request_subscribe_tests draft18_incoming_request.qnt
 //   npx -y @informalsystems/quint@0.34.0 run --main draft18_incoming_request_subscribe_current --invariant=safety --max-samples=10000 --seed=1 draft18_incoming_request.qnt
 //   ./check.sh draft18_incoming_request.qnt
-// models: crates/moqt/src/modules/moqt/version/draft18/request_streams/incoming.rs
-// models: crates/moqt/src/modules/moqt/version/draft18/request_streams.rs
-// models: crates/moqt/src/modules/moqt/version/draft18/request_streams/updates.rs
-// models: crates/moqt/src/modules/moqt/version/track_subscriptions.rs
+//
+// Model-based test (version/draft18/request_streams/incoming/model_based_tests.rs):
+// mbt.sh replays every `*_current` instance (`traceStep`) on a real draft-18
+// server session. The peer is a bare QMux transport, and the OK write of the
+// request completes only when the test says so.
 module draft18_incoming_request {
   // Request stream kinds as in `RequestStreamKind`.
   const KIND: int
@@ -108,6 +108,8 @@ module draft18_incoming_request {
   type Violation = VNone | VProtocol | VInvalidId
 
   type State = {
+    // `KIND`, so the replay knows which instance a trace is of.
+    kind: int,
     // `IncomingRequestTask::serve` position (`reading`, `watching_stop`,
     // task locals folded into the phase and the flags below).
     phase: Phase,
@@ -306,6 +308,7 @@ module draft18_incoming_request {
   }
 
   action init = s' = {
+    kind: KIND,
     phase: Accepting,
     requestId: -1,
     peerIds: Set(),
@@ -677,7 +680,10 @@ module draft18_incoming_request {
     s' = if (s.publishDoneDeferred)
       { ...removeEntry(sendFin(written)), phase: Ended }
     else
-      { ...written, phase: AnsweredReading },
+      {
+        ...written,
+        phase: if (s.phase == HalfClosed) HalfClosed else AnsweredReading,
+      },
   }
 
   action appError = all {
@@ -699,9 +705,11 @@ module draft18_incoming_request {
     },
   }
 
-  // `Notification::Unsubscribe` / `PublishNamespaceCancel` /
-  // `cancel_incoming(take_incoming(id, Closed))`.
+  // `Subscriber::unsubscribe` of a PUBLISH or
+  // `Publisher::publish_namespace_cancel`, both ending in `cancel_incoming`. No
+  // application cancels another incoming request this way.
   action appCancel = all {
+    KIND == K_PUB or KIND == K_PUB_NS,
     not(s.sessionClosed),
     s.phase != Ended,
     s.entryPresent,
@@ -767,6 +775,98 @@ module draft18_incoming_request {
     appCancel,
     answerUpdate,
   }
+
+  // A release woke the waiting task and it has not re-evaluated the role yet.
+  pure def woken(st: State): bool =
+    st.phase == WaitingForRole and not(roleIsSameHeld(st.role))
+
+  // `step` for the model-based test. A woken task runs `waitRecheck` before
+  // the next await of the test, so only other requests move in between. The
+  // repeated actions reach the answered and the waiting states more often than
+  // the many ways a trace ends.
+  action traceStep = if (woken(s))
+    any {
+      extClaimSame,
+      extClaimOpp,
+      extOppAccepted,
+      extReleaseOpp,
+      waitRecheck,
+      waitRecheck,
+    }
+  else
+    any {
+      nondet id = oneOf(Set(0, 2, 4))
+      nondet refuse = oneOf(Set(true, false))
+      peerFirst(id, refuse),
+      nondet id = oneOf(Set(0, 2, 4))
+      peerFirst(id, false),
+      nondet id = oneOf(Set(0, 2, 4))
+      peerFirst(id, false),
+      nondet id = oneOf(Set(0, 2, 4))
+      peerFirst(id, false),
+      nondet id = oneOf(IDS)
+      peerFirst(id, false),
+      peerFirstInvalid,
+      peerFirstEnd,
+      extClaimSame,
+      extClaimSame,
+      extClaimOpp,
+      extClaimOpp,
+      extOppAccepted,
+      extReleaseSame,
+      extReleaseSame,
+      extReleaseOpp,
+      nondet form = oneOf(IDS)
+      waitPrefetchUpdate(form),
+      nondet form = oneOf(IDS)
+      waitPrefetchUpdate(form),
+      nondet uri = oneOf(Set(true, false))
+      waitPrefetchGoAway(uri),
+      nondet uri = oneOf(Set(true, false))
+      waitPrefetchGoAway(uri),
+      waitStreamEnd,
+      waitGarbage,
+      waitTimeout,
+      prefetchNext,
+      prefetchNext,
+      prefetchNext,
+      prefetchNext,
+      prefetchNext,
+      prefetchNext,
+      prefetchNext,
+      prefetchNext,
+      nondet id = oneOf(IDS)
+      peerUpdate(id),
+      nondet id = oneOf(Set(0, 2, 4))
+      peerUpdate(id),
+      nondet id = oneOf(Set(0, 2, 4))
+      peerUpdate(id),
+      nondet uri = oneOf(Set(true, false))
+      peerGoAway(uri),
+      peerFin,
+      peerReset,
+      peerUnexpected,
+      peerPublishDone,
+      peerPublishDone,
+      peerStop,
+      peerStop,
+      appOk,
+      appOk,
+      appOk,
+      appOk,
+      appOkWritten,
+      appOkWritten,
+      appOkWritten,
+      appOkWritten,
+      appError,
+      appCancel,
+      answerUpdate,
+      answerUpdate,
+      answerUpdate,
+      answerUpdate,
+      answerUpdate,
+      answerUpdate,
+    }
 
   // Independent observable assertions.
 
@@ -927,6 +1027,7 @@ module draft18_incoming_request {
 
 // The implementation, guarded, for each request-stream behavior class.
 // expect: ok
+// mbt: modules::moqt::version::draft18::request_streams::incoming::model_based_tests::the_code_follows_every_trace_of_the_model --step traceStep
 module draft18_incoming_request_subscribe_current {
   import draft18_incoming_request(
     KIND = 0,
@@ -942,6 +1043,7 @@ module draft18_incoming_request_subscribe_current {
 }
 
 // expect: ok
+// mbt: modules::moqt::version::draft18::request_streams::incoming::model_based_tests::the_code_follows_every_trace_of_the_model --step traceStep
 module draft18_incoming_request_publish_current {
   import draft18_incoming_request(
     KIND = 1,
@@ -957,6 +1059,7 @@ module draft18_incoming_request_publish_current {
 }
 
 // expect: ok
+// mbt: modules::moqt::version::draft18::request_streams::incoming::model_based_tests::the_code_follows_every_trace_of_the_model --step traceStep
 module draft18_incoming_request_fetch_current {
   import draft18_incoming_request(
     KIND = 2,
@@ -972,6 +1075,7 @@ module draft18_incoming_request_fetch_current {
 }
 
 // expect: ok
+// mbt: modules::moqt::version::draft18::request_streams::incoming::model_based_tests::the_code_follows_every_trace_of_the_model --step traceStep
 module draft18_incoming_request_publish_namespace_current {
   import draft18_incoming_request(
     KIND = 3,
@@ -987,6 +1091,7 @@ module draft18_incoming_request_publish_namespace_current {
 }
 
 // expect: ok
+// mbt: modules::moqt::version::draft18::request_streams::incoming::model_based_tests::the_code_follows_every_trace_of_the_model --step traceStep
 module draft18_incoming_request_subscribe_namespace_current {
   import draft18_incoming_request(
     KIND = 4,
@@ -1002,6 +1107,7 @@ module draft18_incoming_request_subscribe_namespace_current {
 }
 
 // expect: ok
+// mbt: modules::moqt::version::draft18::request_streams::incoming::model_based_tests::the_code_follows_every_trace_of_the_model --step traceStep
 module draft18_incoming_request_track_status_current {
   import draft18_incoming_request(
     KIND = 6,
@@ -1017,6 +1123,7 @@ module draft18_incoming_request_track_status_current {
 }
 
 // expect: ok
+// mbt: modules::moqt::version::draft18::request_streams::incoming::model_based_tests::the_code_follows_every_trace_of_the_model --step traceStep
 module draft18_incoming_request_subscribe_tracks_current {
   import draft18_incoming_request(
     KIND = 5,
@@ -1230,20 +1337,6 @@ module draft18_incoming_request_subscribe_tests {
     .expect(safety and s.response == RError and s.pendingUpdateAnswers == 1 and
       s.updateAnswersSent == 0)
 
-  // A non-ending OK leaves the entry accepted and open; cancel with an
-  // accepted stream closes it with FIN.
-  run acceptedCancelTest = init
-    .then(peerFirst(0, false))
-    .then(appOk)
-    .expect(safety and s.entryPresent and not(s.entryAccepted) and
-      s.response == ROk and s.senderEnd == SNone)
-    .then(appOkWritten)
-    .expect(safety and s.phase == AnsweredReading and s.entryPresent and
-      s.entryAccepted and s.response == ROk and s.senderEnd == SNone)
-    .then(appCancel)
-    .expect(safety and s.phase == Ended and not(s.entryPresent) and
-      s.role == RFree and s.senderEnd == SFin)
-
   // An error answer takes the entry, releases the role, FINs and stops the
   // reader.
   run errorAnswerCleanupTest = init
@@ -1252,23 +1345,6 @@ module draft18_incoming_request_subscribe_tests {
     .expect(safety and s.phase == Ended and not(s.reading) and
       not(s.entryPresent) and not(s.holdsRole) and s.response == RError and
       s.senderEnd == SFin and s.unsubscribeEvents == 0)
-
-  // Cancel before any answer resets the stream with CANCELLED.
-  run cancelUnacceptedTest = init
-    .then(peerFirst(0, false))
-    .then(appCancel)
-    .expect(safety and s.phase == Ended and s.senderEnd == SReset and
-      not(s.entryPresent) and s.role == RFree)
-
-  // A cancel during the OK write still sees `accepted = false` and resets.
-  run cancelDuringOkWriteTest = init
-    .then(peerFirst(0, false))
-    .then(appOk)
-    .expect(safety and s.phase != Ended and s.entryPresent and
-      not(s.entryAccepted) and s.response == ROk)
-    .then(appCancel)
-    .expect(safety and s.phase == Ended and s.senderEnd == SReset and
-      not(s.entryPresent) and s.appCancelled)
 
   // A session violation closes the session without taking the entry or role.
   run violationKeepsEntryTest = init
@@ -1389,6 +1465,37 @@ module draft18_incoming_request_publish_tests {
     .then(appError)
     .expect(safety and s.response == RError and not(s.entryPresent) and
       s.senderEnd == SFin)
+
+  // A non-ending OK leaves the entry accepted and open; cancel with an
+  // accepted stream closes it with FIN.
+  run acceptedCancelTest = init
+    .then(peerFirst(0, false))
+    .then(appOk)
+    .expect(safety and s.entryPresent and not(s.entryAccepted) and
+      s.response == ROk and s.senderEnd == SNone)
+    .then(appOkWritten)
+    .expect(safety and s.phase == AnsweredReading and s.entryPresent and
+      s.entryAccepted and s.response == ROk and s.senderEnd == SNone)
+    .then(appCancel)
+    .expect(safety and s.phase == Ended and not(s.entryPresent) and
+      s.role == RFree and s.senderEnd == SFin)
+
+  // Cancel before any answer resets the stream with CANCELLED.
+  run cancelUnacceptedTest = init
+    .then(peerFirst(0, false))
+    .then(appCancel)
+    .expect(safety and s.phase == Ended and s.senderEnd == SReset and
+      not(s.entryPresent) and s.role == RFree)
+
+  // A cancel during the OK write still sees `accepted = false` and resets.
+  run cancelDuringOkWriteTest = init
+    .then(peerFirst(0, false))
+    .then(appOk)
+    .expect(safety and s.phase != Ended and s.entryPresent and
+      not(s.entryAccepted) and s.response == ROk)
+    .then(appCancel)
+    .expect(safety and s.phase == Ended and s.senderEnd == SReset and
+      not(s.entryPresent) and s.appCancelled)
 }
 
 // Deterministic run tests for the FETCH behavior class.

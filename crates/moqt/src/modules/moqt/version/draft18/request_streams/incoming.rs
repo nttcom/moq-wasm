@@ -742,3 +742,6 @@ async fn end_stream(stream: &RequestStream) {
         tracing::debug!(%error, "could not end the stream of a request the peer ended");
     }
 }
+
+#[cfg(test)]
+mod model_based_tests;
