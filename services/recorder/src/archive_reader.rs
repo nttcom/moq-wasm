@@ -151,12 +151,6 @@ pub(crate) struct StoredEntry {
     pub(crate) location: Location,
 }
 
-pub(crate) struct TrackChunks {
-    start: Location,
-    end: Location,
-    chunks: Vec<ChunkFiles>,
-}
-
 struct ChunkFiles {
     first: Location,
     last: Location,
@@ -164,24 +158,9 @@ struct ChunkFiles {
     index: PathBuf,
 }
 
-impl TrackChunks {
-    /// Streams the track's normal objects in location order, reading and
-    /// parsing overlapping chunks together.
-    pub(crate) fn objects(self) -> TrackObjects {
-        TrackObjects {
-            start: self.start,
-            end: self.end,
-            chunks: self.chunks.into_iter().peekable(),
-            pending: VecDeque::new(),
-            data: Vec::new(),
-            failed: false,
-        }
-    }
-}
-
+/// Streams the track's normal objects in location order, reading and parsing
+/// overlapping chunks together.
 pub(crate) struct TrackObjects {
-    start: Location,
-    end: Location,
     chunks: std::iter::Peekable<std::vec::IntoIter<ChunkFiles>>,
     pending: VecDeque<PendingEntry>,
     data: Vec<Bytes>,
@@ -240,7 +219,7 @@ impl TrackObjects {
         let mut entries = Vec::new();
         let mut data = Vec::new();
         for chunk in &run {
-            let values = chunk_entries(chunk, self.start, self.end)?;
+            let values = chunk_entries(chunk)?;
             if values.is_empty() {
                 continue;
             }
@@ -272,10 +251,10 @@ pub(crate) async fn track_loc_events(
     demuxer: loc::Demuxer,
     dir: &LocalPath,
 ) -> Result<EventSource> {
-    let chunks = recording.download_track_chunks(track, dir).await?;
+    let objects = recording.download_track_chunks(track, dir).await?;
     Ok(Box::new(LocEvents {
         demuxer,
-        objects: chunks.objects(),
+        objects,
         pending: VecDeque::new(),
         failed: false,
     }))
@@ -321,21 +300,15 @@ impl Iterator for LocEvents {
     }
 }
 
-fn chunk_entries(
-    chunk: &ChunkFiles,
-    start: Location,
-    end: Location,
-) -> Result<Vec<(Location, Value)>> {
+fn chunk_entries(chunk: &ChunkFiles) -> Result<Vec<(Location, Value)>> {
     let index = std::fs::read(&chunk.index)
         .with_context(|| format!("cannot read {}", chunk.index.display()))?;
-    ranged_entries(&index, (chunk.first, chunk.last), start, end)
+    index_entries(&index, (chunk.first, chunk.last))
 }
 
-fn ranged_entries(
+fn index_entries(
     index: &[u8],
     (first, last): (Location, Location),
-    start: Location,
-    end: Location,
 ) -> Result<Vec<(Location, Value)>> {
     let values: Vec<Value> = serde_json::from_slice(index)?;
     ensure!(
@@ -349,9 +322,7 @@ fn ranged_entries(
             at >= first && at <= last,
             "object is outside its indexed location range"
         );
-        if in_fetch_range(at, start, end) {
-            entries.push((at, value));
-        }
+        entries.push((at, value));
     }
     Ok(entries)
 }
@@ -567,20 +538,15 @@ impl StoredRecording {
         &self,
         track: &StoredTrack,
         dir: &LocalPath,
-    ) -> Result<TrackChunks> {
+    ) -> Result<TrackObjects> {
         tokio::fs::create_dir_all(dir)
             .await
             .with_context(|| format!("cannot create {}", dir.display()))?;
-        let start = track.first;
-        let end = track.last.end_after();
         let mut chunks = Vec::new();
         for (chunk_index, chunk) in track.chunks.iter().enumerate() {
             let Some((first, last)) = chunk_range(chunk)? else {
                 continue;
             };
-            if !in_chunk_range(first, last, start, end) {
-                continue;
-            }
             let data_path = dir.join(format!("{chunk_index:08}.data"));
             let index_path = dir.join(format!("{chunk_index:08}.index"));
             let (data, index) = tokio::try_join!(
@@ -602,7 +568,12 @@ impl StoredRecording {
             });
         }
         chunks.sort_by_key(|chunk| chunk.first);
-        Ok(TrackChunks { start, end, chunks })
+        Ok(TrackObjects {
+            chunks: chunks.into_iter().peekable(),
+            pending: VecDeque::new(),
+            data: Vec::new(),
+            failed: false,
+        })
     }
 
     pub(crate) async fn transcript(&self) -> Result<Option<Transcript>> {
@@ -668,12 +639,14 @@ impl StoredRecording {
                 index_bytes <= MAX_RANGE_INDEX_BYTES,
                 "FETCH range indexes exceed 32 MiB; request a smaller range"
             );
-            for (at, value) in ranged_entries(&index, (first, last), start, end)? {
-                entries.push(StoredEntry {
-                    chunk: chunk_index,
-                    value,
-                    location: at,
-                });
+            for (at, value) in index_entries(&index, (first, last))? {
+                if in_fetch_range(at, start, end) {
+                    entries.push(StoredEntry {
+                        chunk: chunk_index,
+                        value,
+                        location: at,
+                    });
+                }
             }
         }
         entries.sort_by_key(|entry| entry.location);
@@ -1128,8 +1101,8 @@ mod tests {
         let dir = crate::test_support::scratch_dir();
 
         // Act
-        let chunks = recording.download_track_chunks(&track, &dir).await.unwrap();
-        let streamed: Vec<Object> = chunks.objects().collect::<Result<_>>().unwrap();
+        let objects = recording.download_track_chunks(&track, &dir).await.unwrap();
+        let streamed: Vec<Object> = objects.collect::<Result<_>>().unwrap();
         let loaded = recording.track_objects(&track).await.unwrap().unwrap();
 
         // Assert
@@ -1188,8 +1161,8 @@ mod tests {
         let dir = crate::test_support::scratch_dir();
 
         // Act
-        let chunks = recording.download_track_chunks(&track, &dir).await.unwrap();
-        let streamed: Vec<Object> = chunks.objects().collect::<Result<_>>().unwrap();
+        let objects = recording.download_track_chunks(&track, &dir).await.unwrap();
+        let streamed: Vec<Object> = objects.collect::<Result<_>>().unwrap();
         let loaded = recording.track_objects(&track).await.unwrap().unwrap();
 
         // Assert: the late group-5 object is yielded before group 6
