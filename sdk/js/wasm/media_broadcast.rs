@@ -13,10 +13,12 @@ use moqt::client;
 use wasm_bindgen::prelude::*;
 
 use crate::{
+    anyhow_error,
     e2ee::{self, KeyRing},
     js_error,
     log_sink::SessionScope,
-    session::{TrackWriter, publish_track_options, retention},
+    retention::retention,
+    session::{TrackWriter, publish_track_options},
 };
 use demand_task::DemandTask;
 use keyframe_request_task::KeyframeRequestTask;
@@ -94,7 +96,8 @@ impl MediaBroadcast {
         datagram: Option<bool>,
         priority: Option<u8>,
     ) -> Result<TrackWriter, JsValue> {
-        let options = publish_track_options(retention_ms, publish, datagram, priority);
+        let options = publish_track_options(retention_ms, publish, datagram, priority)
+            .map_err(anyhow_error)?;
         let broadcast = self.broadcast.clone();
         let scope = self.scope;
         scope
@@ -139,7 +142,7 @@ impl MediaBroadcast {
                 .offer_event_timeline(
                     track,
                     priority.unwrap_or(moqt::client::PublishTrackOptions::default().priority),
-                    retention(retention_ms),
+                    retention(retention_ms)?,
                 )
                 .await
         })
