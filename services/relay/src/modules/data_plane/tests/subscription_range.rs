@@ -266,6 +266,26 @@ async fn a_waiting_task_leaves_out_the_objects_below_a_start_moved_forward() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_late_object_below_a_start_moved_forward_leaves_the_fin() {
+    // Arrange: the start moved to 3, and object 5 went on the stream that carried 0
+    let harness = RelayHarness::new();
+    let open = open_group(harness.cache(), 0, &[0]);
+    let mut egress = egress_that_sent(&harness, &[0]).await;
+    egress.apply_subscribe_update(start_at(3));
+    let _ = open.insert(stream_object(0, 5));
+    egress.expect_sent_object().await;
+
+    // Act: object 1 comes late, below the start
+    let _ = harness.cache().insert(stream_object(0, 1));
+    open.finish();
+
+    // Assert: draft-14 §10.4.3, a FIN leaves out what lies before the start
+    let (objects, end) = receive_objects_until_end(&mut egress).await;
+    assert_eq!(downstream_object_ids(&objects), Vec::<u64>::new());
+    assert!(matches!(end, Sent::Closed), "got {end:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_arriving_object_below_the_start_opens_no_stream() {
     // Arrange
     let harness = RelayHarness::new();

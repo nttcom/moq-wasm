@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
-    ops::RangeInclusive,
+    ops::{Range, RangeInclusive},
     sync::{Arc, Weak},
 };
 
@@ -408,6 +408,18 @@ impl Ledger {
             .and_then(|next| ranges.remove(&next))
             .unwrap_or(object_id);
         ranges.insert(start, end);
+    }
+
+    /// Whether an object of `key` with an ID in `ids` was evicted, in any run.
+    pub(super) fn evicted_in(&self, key: SubgroupKey, ids: &Range<u64>) -> bool {
+        let runs = (key, 0)..=(key, usize::MAX);
+        !ids.is_empty()
+            && self.evicted_ranges.range(runs).any(|(_, evicted)| {
+                evicted
+                    .range(..ids.end)
+                    .next_back()
+                    .is_some_and(|(_, &end)| end >= ids.start)
+            })
     }
 
     pub(super) fn group_holds_payload(&self, group_id: u64) -> bool {

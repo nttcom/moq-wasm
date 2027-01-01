@@ -1,4 +1,7 @@
-use std::sync::{Arc, OnceLock};
+use std::{
+    ops::Range,
+    sync::{Arc, OnceLock},
+};
 
 use tokio::time::Instant;
 
@@ -503,6 +506,27 @@ impl TrackCache {
                 .fin_first_object_ids
                 .get(&key)
                 .is_some_and(|&first| ObjectCursor::At(first) <= given_until)
+    }
+
+    /// Whether an object of `key` was received in one of these Object ID
+    /// ranges of its group: it is cached, was evicted, or is still arriving.
+    pub(crate) fn received_object_in(
+        &self,
+        key: SubgroupKey,
+        ranges: impl IntoIterator<Item = Range<u64>>,
+    ) -> bool {
+        let ledger = self.read();
+        ranges.into_iter().any(|range| {
+            let from = ObjectCursor::At(range.start);
+            ledger
+                .group_objects(key.group_id(), from)
+                .take_while(|object| object.object.location.object_id < range.end)
+                .any(|object| object.subgroup_key() == key)
+                || ledger
+                    .next_subgroup_partial(key, from)
+                    .is_some_and(|partial| partial.object.location.object_id < range.end)
+                || ledger.evicted_in(key, &range)
+        })
     }
 
     #[cfg(test)]
