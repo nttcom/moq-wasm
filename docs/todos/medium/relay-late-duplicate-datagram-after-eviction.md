@@ -8,7 +8,7 @@ With two publishers of a track, a live copy that arrives after the relay evicted
 
 ## Plan
 
-Keep the Object IDs that took an arrival number for as long as the group's run record lives; bound that memory.
+Open: tell a copy that was delivered from one evicted before delivery.
 
 ## What was tried
 
