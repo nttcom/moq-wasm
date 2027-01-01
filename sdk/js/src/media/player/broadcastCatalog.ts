@@ -52,6 +52,10 @@ type Latest = { kind: 'catalog'; text: string } | { kind: 'absent'; done: Publis
 /// the next SUBSCRIBE waits until this one is answered and, if stale, unsubscribed.
 type Unanswered = { settled: Promise<void>; waitsForPublisher: boolean }
 
+/// By session and namespace, not by `BroadcastCatalog`: a `LivePlayer` started
+/// again creates another one while the SUBSCRIBE of the closed one is unanswered.
+const unansweredSubscribes = new WeakMap<MoqSession, Map<string, Unanswered>>()
+
 /// The catalog of one broadcast, subscribed once for every reader on the
 /// session: draft-ietf-moq-transport-14 §9.7 forbids a second subscription to
 /// the same track on one session, so `LivePlayer`s that play sources of one
@@ -63,7 +67,6 @@ export class BroadcastCatalog {
   private latest: Latest | undefined
   private newestGroupId: bigint | undefined
   private starting: Promise<void> | undefined
-  private unanswered: Unanswered | undefined
   private generation = 0
   private readonly decryptionErrors = new Set<CatalogDecryptionError>()
 
@@ -136,7 +139,13 @@ export class BroadcastCatalog {
   /// Resolves `'subscribed'` also when a later `close` made this SUBSCRIBE
   /// needless, as nothing is left to wait for.
   private async subscribe(generation: number, rendezvousTimeoutMs?: number): Promise<'subscribed' | PublisherAbsence> {
-    const unanswered = this.unanswered
+    let sessionSubscribes = unansweredSubscribes.get(this.session)
+    if (!sessionSubscribes) {
+      sessionSubscribes = new Map()
+      unansweredSubscribes.set(this.session, sessionSubscribes)
+    }
+    const track = JSON.stringify(this.namespace)
+    const unanswered = sessionSubscribes.get(track)
     if (unanswered) {
       // The relay still holds it for the publisher, so this `start` does not wait for the answer.
       if (unanswered.waitsForPublisher && rendezvousTimeoutMs === undefined) {
@@ -147,11 +156,11 @@ export class BroadcastCatalog {
       return generation === this.generation ? this.subscribe(generation, rendezvousTimeoutMs) : 'subscribed'
     }
     const { promise, resolve } = Promise.withResolvers<void>()
-    this.unanswered = { settled: promise, waitsForPublisher: rendezvousTimeoutMs !== undefined }
+    sessionSubscribes.set(track, { settled: promise, waitsForPublisher: rendezvousTimeoutMs !== undefined })
     try {
       return await this.sendSubscribe(generation, rendezvousTimeoutMs)
     } finally {
-      this.unanswered = undefined
+      sessionSubscribes.delete(track)
       resolve()
     }
   }
