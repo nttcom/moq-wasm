@@ -1,6 +1,7 @@
-import { useState, type FormEvent, type ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 
-import { api, describeError, formatUnixTime, type ConsoleApp, type IssuedToken } from './api'
+import { api, formatUnixTime, type ConsoleApp, type IssuedToken } from './api'
+import { useSubmit } from './hooks'
 import type { SoonPage } from './navigation'
 import { NameForm } from './nameForm'
 import { displayName } from './Sidebar'
@@ -229,29 +230,17 @@ export function TokensPage({ app, onIssued }: TokensProps) {
   const [subscribe, setSubscribe] = useState(true)
   const [path, setPath] = useState('')
   const [hours, setHours] = useState(24)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
-  const submit = async (event: FormEvent) => {
-    event.preventDefault()
-    setBusy(true)
-    setError(null)
-    try {
-      const issued = await api.issueToken(app.appId, {
-        publish: publish ? path : undefined,
-        subscribe: subscribe ? path : undefined,
-        ttlSeconds: hours * 3600
-      })
-      onIssued(issued, {
-        operations: [publish && '配信', subscribe && '視聴'].filter(Boolean).join('・'),
-        scope: path === '' ? `${app.appId}/（app 全体）` : `${app.appId}/${path}`
-      })
-    } catch (caught) {
-      setError(describeError(caught))
-    } finally {
-      setBusy(false)
-    }
-  }
+  const { busy, error, submit } = useSubmit(async () => {
+    const issued = await api.issueToken(app.appId, {
+      publish: publish ? path : undefined,
+      subscribe: subscribe ? path : undefined,
+      ttlSeconds: hours * 3600
+    })
+    onIssued(issued, {
+      operations: [publish && '配信', subscribe && '視聴'].filter(Boolean).join('・'),
+      scope: path === '' ? `${app.appId}/（app 全体）` : `${app.appId}/${path}`
+    })
+  })
 
   return (
     <>

@@ -38,36 +38,28 @@ function placeholderOption(kind: MediaKind): HTMLOptionElement {
 
 export function setUpCatalogPicker(
   session: () => MoqSession | undefined,
-  form: HTMLFormElement,
-  onSelect?: (kind: MediaKind, track: MediaCatalogTrack) => void
+  form: HTMLFormElement
 ): { pick: CatalogPick; reset: () => void } {
   const pick: CatalogPick = { video: { tracks: [] }, audio: { tracks: [] } }
-  const selects: Record<MediaKind, HTMLSelectElement | null> = {
-    video: document.getElementById('selected-video-track') as HTMLSelectElement | null,
-    audio: document.getElementById('selected-audio-track') as HTMLSelectElement | null
+  const selects: Record<MediaKind, HTMLSelectElement> = {
+    video: element('selected-video-track'),
+    audio: element('selected-audio-track')
   }
 
   const choose = (kind: MediaKind, name: string | undefined) => {
-    const track = pick[kind].tracks.find((entry) => entry.name === name)
-    pick[kind].selected = track
-    if (track) {
-      onSelect?.(kind, track)
-    }
+    pick[kind].selected = pick[kind].tracks.find((entry) => entry.name === name)
   }
 
   const render = () => {
     for (const kind of KINDS) {
       const { tracks, selected } = pick[kind]
       const name = tracks.find((track) => track.name === selected?.name)?.name ?? tracks[0]?.name
-      const select = selects[kind]
-      if (select) {
-        select.replaceChildren(
-          ...(tracks.length
-            ? tracks.map((track) => new Option(formatTrackLabel(kind, track), track.name))
-            : [placeholderOption(kind)])
-        )
-        select.value = name ?? ''
-      }
+      selects[kind].replaceChildren(
+        ...(tracks.length
+          ? tracks.map((track) => new Option(formatTrackLabel(kind, track), track.name))
+          : [placeholderOption(kind)])
+      )
+      selects[kind].value = name ?? ''
       choose(kind, name)
     }
     setStatusText(
@@ -88,8 +80,7 @@ export function setUpCatalogPicker(
   }
 
   for (const kind of KINDS) {
-    const select = selects[kind]
-    select?.addEventListener('change', () => choose(kind, select.value))
+    selects[kind].addEventListener('change', () => choose(kind, selects[kind].value))
   }
 
   element('sendCatalogSubscribeBtn').addEventListener('click', async () => {

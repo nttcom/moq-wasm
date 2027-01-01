@@ -11,7 +11,7 @@ import {
 } from 'moq-wasm/media'
 import { type Recording, RecorderError, openRecording } from 'moq-wasm/recording'
 
-import { ApiError, api, describeError } from './api'
+import { ApiError, api, describeError, errorDetail } from './api'
 
 const TOKEN_TTL_SECONDS = 300
 const RENDER_INTERVAL_MS = 250
@@ -80,10 +80,6 @@ type Options = {
 }
 
 export class RecordingPlayback {
-  private readonly appId: string
-  private readonly relayUrl: string | null
-  private readonly recordingId: string
-  private readonly onChange: (snapshot: PlayerSnapshot) => void
   private startMs: number | null
   private closed = false
   private released = false
@@ -93,7 +89,6 @@ export class RecordingPlayback {
   private group: PlaybackGroup | undefined
   private watch: MoqNamespaceWatch | undefined
   private audioContext: AudioContext | undefined
-  private readonly catalogs = new Map<string, BroadcastCatalog>()
   private readonly sources = new Map<string, Source>()
   private readonly tiles = new Map<string, Tile>()
   private events: RecordedEvent[] = []
@@ -102,18 +97,14 @@ export class RecordingPlayback {
   private deadline = 0
   private timer: number | undefined
 
-  constructor(options: Options) {
-    this.appId = options.appId
-    this.relayUrl = options.relayUrl
-    this.recordingId = options.recordingId
+  constructor(private readonly options: Options) {
     this.startMs = options.startMs
-    this.onChange = options.onChange
   }
 
   async open(): Promise<void> {
     this.timer = window.setInterval(() => this.emit(), RENDER_INTERVAL_MS)
     this.emit()
-    if (!this.relayUrl) {
+    if (!this.options.relayUrl) {
       this.fail('録画を再生する relay の URL が設定されていません。')
       return
     }
@@ -128,13 +119,13 @@ export class RecordingPlayback {
     try {
       const token = async () => {
         try {
-          return (await api.issueToken(this.appId, { subscribe: '', ttlSeconds: TOKEN_TTL_SECONDS })).token
+          return (await api.issueToken(this.options.appId, { subscribe: '', ttlSeconds: TOKEN_TTL_SECONDS })).token
         } catch (caught) {
           tokenError = describeError(caught)
           throw caught
         }
       }
-      const session = await MoqSession.connect(this.relayUrl, { token })
+      const session = await MoqSession.connect(this.options.relayUrl, { token })
       if (!this.isActive()) {
         session.close()
         return
@@ -146,7 +137,7 @@ export class RecordingPlayback {
         }
       })
       stage = 'open'
-      const recording = await openRecording(session, '/api', this.appId, this.recordingId)
+      const recording = await openRecording(session, '/api', this.options.appId, this.options.recordingId)
       if (!this.isActive()) {
         recording.close()
         return
@@ -285,7 +276,6 @@ export class RecordingPlayback {
     const participant = rest.slice(0, -2).join('/')
     const content = rest.at(-2) ?? ''
     const catalog = new BroadcastCatalog(session, namespace)
-    this.catalogs.set(key, catalog)
     const container = document.createElement('div')
     container.className = 'recording-source absolute inset-0 overflow-hidden'
     container.hidden = true
@@ -301,7 +291,6 @@ export class RecordingPlayback {
     } catch {
       if (!this.isActive()) return
       source.state = 'failed'
-      this.catalogs.delete(key)
       void catalog.close().catch(() => undefined)
       this.emit()
       return
@@ -357,7 +346,7 @@ export class RecordingPlayback {
     this.emitting = true
     try {
       this.maybeStart()
-      this.onChange(this.buildSnapshot())
+      this.options.onChange(this.buildSnapshot())
     } finally {
       this.emitting = false
     }
@@ -365,14 +354,7 @@ export class RecordingPlayback {
 
   private buildSnapshot(): PlayerSnapshot {
     if (this.error !== null) {
-      return {
-        phase: 'error',
-        error: this.error,
-        range: undefined,
-        positionMicros: undefined,
-        paused: true,
-        tiles: []
-      }
+      return { ...EMPTY_SNAPSHOT, phase: 'error', error: this.error }
     }
     const state = this.group?.state
     const span = state?.range
@@ -445,14 +427,7 @@ export class RecordingPlayback {
       }
     } else if (!span && allSettled && pastDeadline) {
       if ([...this.sources.values()].some((source) => sourceFailed(source))) {
-        return {
-          phase: 'error',
-          error: '録画を読み込めませんでした。',
-          range: undefined,
-          positionMicros: undefined,
-          paused: true,
-          tiles
-        }
+        return { ...EMPTY_SNAPSHOT, phase: 'error', error: '録画を読み込めませんでした。', tiles }
       }
       phase = 'empty'
     } else {
@@ -487,8 +462,6 @@ export class RecordingPlayback {
     void watch?.close().catch(() => undefined)
     const group = this.group
     const sources = [...this.sources.values()]
-    const catalogs = [...this.catalogs.values()]
-    this.catalogs.clear()
     group?.pause()
     for (const source of sources) {
       if (!source.player) continue
@@ -501,7 +474,7 @@ export class RecordingPlayback {
     for (const source of sources) {
       void source.player?.dispose().catch(() => undefined)
     }
-    for (const catalog of catalogs) {
+    for (const { catalog } of sources) {
       void catalog.close().catch(() => undefined)
     }
     const audioContext = this.audioContext
@@ -542,11 +515,6 @@ function describeReplayError(error: unknown): string {
     return describeError(new ApiError(error.status, error.message))
   }
   return `録画を再生できませんでした。${errorDetail(error)}`
-}
-
-function errorDetail(error: unknown): string {
-  const message = error instanceof Error ? error.message : String(error)
-  return message ? `（${message}）` : ''
 }
 
 function clamp(value: number, min: number, max: number): number {

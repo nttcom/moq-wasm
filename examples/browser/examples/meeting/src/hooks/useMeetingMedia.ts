@@ -18,42 +18,9 @@ function sameMembers(a: Set<string>, b: Set<string>): boolean {
   return a.size === b.size && [...a].every((member) => b.has(member))
 }
 
-interface UseMeetingMediaResult {
-  /// The remote member to focus, from the LOC Audio Level of their audio.
-  activeSpeakerId: string | undefined
-  speakingMemberIds: Set<string>
-  cameraEnabled: boolean
-  screenShareEnabled: boolean
-  microphoneEnabled: boolean
-  cameraBusy: boolean
-  microphoneBusy: boolean
-  localVideoStream: MediaStream | null
-  localScreenShareStream: MediaStream | null
-  /// Changes whenever a remote member's view on the session's `RemotePlayers` does.
-  remoteViewVersion: number
-  toggleCamera: () => Promise<void>
-  toggleScreenShare: () => Promise<void>
-  toggleMicrophone: () => Promise<void>
-  playoutSettings: Map<string, PlayoutSettings>
-  setPlayoutSettings: (userId: string, settings: PlayoutSettings) => void
-  selectedVideoEncoding: VideoEncodingSettings
-  selectVideoEncoding: (settings: Partial<VideoEncodingSettings>) => Promise<void>
-  selectedScreenShareEncoding: VideoEncodingSettings
-  selectScreenShareEncoding: (settings: Partial<VideoEncodingSettings>) => Promise<void>
-  videoDevices: MediaDeviceInfo[]
-  audioDevices: MediaDeviceInfo[]
-  selectedVideoDeviceId: string | null
-  selectedAudioDeviceId: string | null
-  selectVideoDevice: (deviceId: string) => Promise<void>
-  selectAudioDevice: (deviceId: string) => Promise<void>
-  captureSettings: CaptureSettingsState
-  updateCaptureSettings: (settings: Partial<CaptureSettingsState>) => void
-  applyCaptureSettings: () => Promise<void>
-  /// A transient message for the user.
-  notice: string | null
-}
+export type MeetingMedia = ReturnType<typeof useMeetingMedia>
 
-export function useMeetingMedia(session: LocalSession | null): UseMeetingMediaResult {
+export function useMeetingMedia(session: LocalSession) {
   const [microphoneEnabled, setMicrophoneEnabled] = useState(false)
   const [cameraBusy, setCameraBusy] = useState(false)
   const [microphoneBusy, setMicrophoneBusy] = useState(false)
@@ -61,7 +28,9 @@ export function useMeetingMedia(session: LocalSession | null): UseMeetingMediaRe
   const [localScreenShareStream, setLocalScreenShareStream] = useState<MediaStream | null>(null)
   const cameraEnabled = localVideoStream !== null
   const screenShareEnabled = localScreenShareStream !== null
+  // Changes whenever a remote member's view on the session's `RemotePlayers` does.
   const [remoteViewVersion, setRemoteViewVersion] = useState(0)
+  // The remote member to focus, from the LOC Audio Level of their audio.
   const [activeSpeakerId, setActiveSpeakerId] = useState<string | undefined>(undefined)
   const [speakingMemberIds, setSpeakingMemberIds] = useState<Set<string>>(new Set())
   const [playoutSettings, setPlayoutSettingsState] = useState<Map<string, PlayoutSettings>>(new Map())
@@ -104,14 +73,6 @@ export function useMeetingMedia(session: LocalSession | null): UseMeetingMediaRe
   }, [selectedAudioDeviceId, selectedVideoDeviceId])
 
   useEffect(() => {
-    if (!session) {
-      setLocalVideoStream(null)
-      setLocalScreenShareStream(null)
-      setMicrophoneEnabled(false)
-      setPlayoutSettingsState(new Map())
-      return
-    }
-
     const { publisher, players } = session
     publisher.setHandlers({
       onLocalCameraStream: setLocalVideoStream,
@@ -141,10 +102,6 @@ export function useMeetingMedia(session: LocalSession | null): UseMeetingMediaRe
       window.clearInterval(speakerTimer)
       publisher.setHandlers({})
       players.setHandlers({})
-      setLocalVideoStream(null)
-      setLocalScreenShareStream(null)
-      setMicrophoneEnabled(false)
-      setPlayoutSettingsState(new Map())
     }
   }, [session])
 
@@ -166,23 +123,14 @@ export function useMeetingMedia(session: LocalSession | null): UseMeetingMediaRe
   }, [refreshDevices])
 
   useEffect(() => {
-    if (!session) {
-      return
-    }
     session.publisher.setVideoEncodingSettings(selectedVideoEncoding)
   }, [selectedVideoEncoding, session])
 
   useEffect(() => {
-    if (!session) {
-      return
-    }
     session.publisher.setScreenShareEncodingSettings(selectedScreenShareEncoding)
   }, [selectedScreenShareEncoding, session])
 
   useEffect(() => {
-    if (!session) {
-      return
-    }
     const { publisher } = session
     publisher.setVideoCaptureConstraints({
       frameRate: captureSettings.frameRate,
@@ -205,13 +153,13 @@ export function useMeetingMedia(session: LocalSession | null): UseMeetingMediaRe
   ])
 
   useEffect(() => {
-    session?.publisher
+    session.publisher
       .setNoiseSuppression(captureSettings.rnnoise)
       .catch((error: unknown) => console.warn('Failed to switch noise suppression', error))
   }, [captureSettings.rnnoise, session])
 
   const toggleCamera = useCallback(async () => {
-    if (!session || cameraBusy) {
+    if (cameraBusy) {
       return
     }
     const { publisher } = session
@@ -225,7 +173,7 @@ export function useMeetingMedia(session: LocalSession | null): UseMeetingMediaRe
   }, [cameraBusy, cameraEnabled, session, selectedVideoDeviceId])
 
   const toggleScreenShare = useCallback(async () => {
-    if (!session || cameraBusy) {
+    if (cameraBusy) {
       return
     }
     const { publisher } = session
@@ -239,7 +187,7 @@ export function useMeetingMedia(session: LocalSession | null): UseMeetingMediaRe
   }, [cameraBusy, screenShareEnabled, session])
 
   const toggleMicrophone = useCallback(async () => {
-    if (!session || microphoneBusy) {
+    if (microphoneBusy) {
       return
     }
     const { publisher } = session
@@ -255,9 +203,6 @@ export function useMeetingMedia(session: LocalSession | null): UseMeetingMediaRe
 
   const setPlayoutSettings = useCallback(
     (userId: string, settings: PlayoutSettings) => {
-      if (!session) {
-        return
-      }
       session.players.setPlayoutSettings(userId, settings)
       setPlayoutSettingsState((prev) => {
         const updated = new Map(prev)
@@ -270,7 +215,7 @@ export function useMeetingMedia(session: LocalSession | null): UseMeetingMediaRe
 
   const selectVideoDevice = useCallback(
     async (deviceId: string) => {
-      if (!session || !cameraEnabled) {
+      if (!cameraEnabled) {
         setSelectedVideoDeviceId(deviceId)
         return
       }
@@ -288,7 +233,7 @@ export function useMeetingMedia(session: LocalSession | null): UseMeetingMediaRe
 
   const selectAudioDevice = useCallback(
     async (deviceId: string) => {
-      if (!session || !microphoneEnabled) {
+      if (!microphoneEnabled) {
         setSelectedAudioDeviceId(deviceId)
         return
       }
@@ -304,30 +249,19 @@ export function useMeetingMedia(session: LocalSession | null): UseMeetingMediaRe
     [microphoneBusy, microphoneEnabled, session]
   )
 
-  const selectVideoEncoding = useCallback(
-    async (settings: Partial<VideoEncodingSettings>) => {
-      const next = { ...selectedVideoEncoding, ...settings }
-      setSelectedVideoEncoding(next)
-    },
-    [selectedVideoEncoding]
-  )
+  const selectVideoEncoding = useCallback((settings: Partial<VideoEncodingSettings>) => {
+    setSelectedVideoEncoding((prev) => ({ ...prev, ...settings }))
+  }, [])
 
-  const selectScreenShareEncoding = useCallback(
-    async (settings: Partial<VideoEncodingSettings>) => {
-      const next = { ...selectedScreenShareEncoding, ...settings }
-      setSelectedScreenShareEncoding(next)
-    },
-    [selectedScreenShareEncoding]
-  )
+  const selectScreenShareEncoding = useCallback((settings: Partial<VideoEncodingSettings>) => {
+    setSelectedScreenShareEncoding((prev) => ({ ...prev, ...settings }))
+  }, [])
 
   const updateCaptureSettings = useCallback((settings: Partial<CaptureSettingsState>) => {
     setCaptureSettings((prev) => ({ ...prev, ...settings }))
   }, [])
 
   const applyCaptureSettings = useCallback(async () => {
-    if (!session) {
-      return
-    }
     const { publisher } = session
     const setCaptureBusy = (busy: boolean) => {
       setCameraBusy(busy)

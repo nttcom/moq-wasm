@@ -39,8 +39,19 @@ export type RewindSnapshot = {
 
 type Scrub = { value: number; min: number; max: number }
 
-/// Controls the bot player's review of the last minute of its audio: scrub the replayable window,
-/// jump back ten seconds, pause or resume the review, return to live, or seek to an answer.
+/// How many seconds a key moves the scrubber.
+const KEY_STEPS = new Map([
+  ['ArrowLeft', -1],
+  ['ArrowDown', -1],
+  ['ArrowRight', 1],
+  ['ArrowUp', 1],
+  ['PageDown', -10],
+  ['PageUp', 10],
+  ['Home', -Infinity],
+  ['End', Infinity]
+])
+
+/// Controls the bot player's review of the last minute of its audio.
 export class RewindControls {
   private view: SourceView | undefined
   private unlisten: (() => void) | undefined
@@ -96,12 +107,12 @@ export class RewindControls {
       })
     }
     elements.scrubber.addEventListener('keydown', (event) => {
-      const key = (event as KeyboardEvent).key
-      if (!isHandledKey(key) || !this.view || elements.scrubber.disabled) {
+      const step = KEY_STEPS.get((event as KeyboardEvent).key)
+      if (step === undefined || !this.view || elements.scrubber.disabled) {
         return
       }
       event.preventDefault()
-      this.handleKey(key)
+      this.moveBy(step)
     })
     elements.back.addEventListener('click', () => this.view?.player.skip(-10))
     elements.play.addEventListener('click', () => {
@@ -195,7 +206,7 @@ export class RewindControls {
     return view ? replayWindow(view.player.state.seek) : undefined
   }
 
-  private handleKey(key: string): void {
+  private moveBy(seconds: number): void {
     const view = this.view
     const scrubber = this.elements.scrubber
     const window = this.window()
@@ -208,41 +219,9 @@ export class RewindControls {
     }
     const rendered = Number(scrubber.value)
     const current = Number.isFinite(rendered) ? rendered : window.endSeconds
-    let target: number
-    switch (key) {
-      case 'ArrowLeft':
-      case 'ArrowDown':
-        target = current - 1
-        break
-      case 'ArrowRight':
-      case 'ArrowUp':
-        target = current + 1
-        break
-      case 'PageDown':
-        target = current - 10
-        break
-      case 'PageUp':
-        target = current + 10
-        break
-      case 'Home':
-        target = axis.min
-        break
-      case 'End':
-        target = axis.max
-        break
-      default:
-        return
-    }
     this.scrubbing = false
     this.scrub = undefined
-    const clamped = Math.min(axis.max, Math.max(axis.min, target))
-    const action = scrubAction(clamped, window)
-    if (action.kind === 'live') {
-      view.player.goLive()
-    } else {
-      view.player.seek(action.captureSeconds * 1_000_000)
-    }
-    this.render()
+    this.scrubTo(view, Math.min(axis.max, Math.max(axis.min, current + seconds)), window)
   }
 
   private applyScrub({ value, max }: Scrub): void {
@@ -252,7 +231,11 @@ export class RewindControls {
     if (!view || !window || scrubber.disabled) {
       return
     }
-    const action = scrubAction(value, { ...window, endSeconds: max })
+    this.scrubTo(view, value, { ...window, endSeconds: max })
+  }
+
+  private scrubTo(view: SourceView, seconds: number, window: ReplayWindow): void {
+    const action = scrubAction(seconds, window)
     if (action.kind === 'live') {
       view.player.goLive()
     } else {
@@ -407,17 +390,4 @@ export class RewindControls {
       })
     )
   }
-}
-
-function isHandledKey(key: string): boolean {
-  return (
-    key === 'ArrowLeft' ||
-    key === 'ArrowDown' ||
-    key === 'ArrowRight' ||
-    key === 'ArrowUp' ||
-    key === 'PageDown' ||
-    key === 'PageUp' ||
-    key === 'Home' ||
-    key === 'End'
-  )
 }

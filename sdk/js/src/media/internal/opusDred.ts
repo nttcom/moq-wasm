@@ -2,6 +2,8 @@
 /// sdk/js/opus. The encoder and the decoder are separate modules, each
 /// fetched the first time a worker asks for it.
 
+import { fetchBytes, loadOnce } from './assets'
+
 export const OPUS_SAMPLE_RATE = 48_000
 /// How far back a publisher's DRED reaches, and how far back a player rebuilds
 /// the frames lost before a packet from it: a player cannot use redundancy
@@ -52,35 +54,16 @@ export async function instantiateOpus<Exports extends OpusExports>(bytes: Buffer
   return exports
 }
 
-let encoderModule: Promise<EncoderExports> | undefined
-let decoderModule: Promise<DecoderExports> | undefined
+export const loadDredEncoderModule = /* @__PURE__ */ loadOnce(() =>
+  fetchModule<EncoderExports>(new URL('../../../opus/opus_dred_encoder.wasm', import.meta.url))
+)
 
-export function loadDredEncoderModule(): Promise<EncoderExports> {
-  encoderModule ??= fetchModule<EncoderExports>(new URL('../../../opus/opus_dred_encoder.wasm', import.meta.url)).catch(
-    (error: unknown) => {
-      encoderModule = undefined
-      throw error
-    }
-  )
-  return encoderModule
-}
-
-export function loadDredDecoderModule(): Promise<DecoderExports> {
-  decoderModule ??= fetchModule<DecoderExports>(new URL('../../../opus/opus_dred_decoder.wasm', import.meta.url)).catch(
-    (error: unknown) => {
-      decoderModule = undefined
-      throw error
-    }
-  )
-  return decoderModule
-}
+export const loadDredDecoderModule = /* @__PURE__ */ loadOnce(() =>
+  fetchModule<DecoderExports>(new URL('../../../opus/opus_dred_decoder.wasm', import.meta.url))
+)
 
 async function fetchModule<Exports extends OpusExports>(url: URL): Promise<Exports> {
-  const response = await fetch(url)
-  if (!response.ok) {
-    throw new Error(`${url.pathname.split('/').pop()}: HTTP ${response.status}`)
-  }
-  return instantiateOpus<Exports>(await response.arrayBuffer())
+  return instantiateOpus<Exports>(await fetchBytes(url))
 }
 
 export type DredEncoderOptions = {
@@ -99,44 +82,56 @@ function allocate(opus: OpusExports, size: number): number {
   return pointer
 }
 
-export class DredEncoder {
-  private readonly encoder: number
-  private readonly pcm: number
-  private readonly packet: number
+/// A libopus encoder or decoder with the PCM and packet buffers its calls use.
+class OpusCodec<Exports extends OpusExports> {
+  protected readonly pcm: number
+  protected readonly packet: number
   private closed = false
 
   constructor(
-    private readonly opus: EncoderExports,
+    protected readonly opus: Exports,
     readonly channels: number,
-    options: DredEncoderOptions
+    private readonly kind: 'encoder' | 'decoder',
+    protected readonly codec: number,
+    private readonly destroy: (codec: number) => void
   ) {
-    const encoder = opus.dred_encoder_create(
-      channels,
-      options.bitrate,
-      Math.round(options.dredDurationMs / 10),
-      options.packetLossPercent
-    )
-    if (encoder === 0) {
-      throw new Error(`opus_encoder_create failed for ${channels} channels`)
+    if (codec === 0) {
+      throw new Error(`opus_${kind}_create failed for ${channels} channels`)
     }
-    let pcm: number
+    let pcm = 0
     try {
       pcm = allocate(opus, MAX_FRAME_SAMPLES * channels * Float32Array.BYTES_PER_ELEMENT)
-    } catch (error) {
-      opus.dred_encoder_destroy(encoder)
-      throw error
-    }
-    let packet: number
-    try {
-      packet = allocate(opus, MAX_PACKET_BYTES)
+      this.packet = allocate(opus, MAX_PACKET_BYTES)
     } catch (error) {
       opus.free(pcm)
-      opus.dred_encoder_destroy(encoder)
+      destroy(codec)
       throw error
     }
-    this.encoder = encoder
     this.pcm = pcm
-    this.packet = packet
+  }
+
+  close(): void {
+    if (this.closed) {
+      return
+    }
+    this.closed = true
+    this.destroy(this.codec)
+    this.opus.free(this.pcm)
+    this.opus.free(this.packet)
+  }
+
+  protected checkOpen(): void {
+    if (this.closed) {
+      throw new Error(`the DRED ${this.kind} is closed`)
+    }
+  }
+}
+
+export class DredEncoder extends OpusCodec<EncoderExports> {
+  constructor(opus: EncoderExports, channels: number, options: DredEncoderOptions) {
+    const { bitrate, dredDurationMs, packetLossPercent } = options
+    const encoder = opus.dred_encoder_create(channels, bitrate, Math.round(dredDurationMs / 10), packetLossPercent)
+    super(opus, channels, 'encoder', encoder, opus.dred_encoder_destroy)
   }
 
   /// Encodes one frame of interleaved 48 kHz samples, at most 120 ms.
@@ -147,7 +142,7 @@ export class DredEncoder {
     }
     new Float32Array(this.opus.memory.buffer, this.pcm, pcm.length).set(pcm)
     const length = this.opus.dred_encoder_encode(
-      this.encoder,
+      this.codec,
       this.pcm,
       pcm.length / this.channels,
       this.packet,
@@ -158,58 +153,13 @@ export class DredEncoder {
     }
     return new Uint8Array(this.opus.memory.buffer, this.packet, length).slice()
   }
-
-  close(): void {
-    if (this.closed) {
-      return
-    }
-    this.closed = true
-    this.opus.dred_encoder_destroy(this.encoder)
-    this.opus.free(this.pcm)
-    this.opus.free(this.packet)
-  }
-
-  private checkOpen(): void {
-    if (this.closed) {
-      throw new Error('the DRED encoder is closed')
-    }
-  }
 }
 
 /// Decodes one stream. Every call that writes samples returns them
 /// interleaved, `channels` per sample, and throws on a libopus error.
-export class DredDecoder {
-  private readonly decoder: number
-  private readonly pcm: number
-  private readonly packet: number
-  private closed = false
-
-  constructor(
-    private readonly opus: DecoderExports,
-    readonly channels: number
-  ) {
-    const decoder = opus.dred_decoder_create(channels)
-    if (decoder === 0) {
-      throw new Error(`opus_decoder_create failed for ${channels} channels`)
-    }
-    let pcm: number
-    try {
-      pcm = allocate(opus, MAX_FRAME_SAMPLES * channels * Float32Array.BYTES_PER_ELEMENT)
-    } catch (error) {
-      opus.dred_decoder_destroy(decoder)
-      throw error
-    }
-    let packet: number
-    try {
-      packet = allocate(opus, MAX_PACKET_BYTES)
-    } catch (error) {
-      opus.free(pcm)
-      opus.dred_decoder_destroy(decoder)
-      throw error
-    }
-    this.decoder = decoder
-    this.pcm = pcm
-    this.packet = packet
+export class DredDecoder extends OpusCodec<DecoderExports> {
+  constructor(opus: DecoderExports, channels: number) {
+    super(opus, channels, 'decoder', opus.dred_decoder_create(channels), opus.dred_decoder_destroy)
   }
 
   /// Samples per channel `packet` decodes to.
@@ -221,7 +171,7 @@ export class DredDecoder {
     const length = this.write(packet)
     return this.samples(
       'opus_decode_float',
-      this.opus.dred_decoder_decode(this.decoder, this.packet, length, this.pcm, MAX_FRAME_SAMPLES)
+      this.opus.dred_decoder_decode(this.codec, this.packet, length, this.pcm, MAX_FRAME_SAMPLES)
     )
   }
 
@@ -240,7 +190,7 @@ export class DredDecoder {
     const length = this.write(packet)
     return this.samples(
       'opus_decode_float',
-      this.opus.dred_decoder_decode_fec(this.decoder, this.packet, length, this.pcm, frameSize)
+      this.opus.dred_decoder_decode_fec(this.codec, this.packet, length, this.pcm, frameSize)
     )
   }
 
@@ -248,14 +198,14 @@ export class DredDecoder {
   conceal(frameSize: number): Float32Array<ArrayBuffer> {
     this.checkOpen()
     this.checkFrameSize(frameSize)
-    return this.samples('opus_decode_float', this.opus.dred_decoder_conceal(this.decoder, this.pcm, frameSize))
+    return this.samples('opus_decode_float', this.opus.dred_decoder_conceal(this.codec, this.pcm, frameSize))
   }
 
   /// Reads the DRED in `packet` and returns how many samples per channel
   /// before the packet it reaches, 0 when the packet carries none.
   parse(packet: Uint8Array): number {
     const length = this.write(packet)
-    return this.opus.dred_decoder_parse(this.decoder, this.packet, length)
+    return this.opus.dred_decoder_parse(this.codec, this.packet, length)
   }
 
   /// Decodes the frame of `frameSize` samples per channel that starts
@@ -265,18 +215,8 @@ export class DredDecoder {
     this.checkFrameSize(frameSize)
     return this.samples(
       'opus_decoder_dred_decode_float',
-      this.opus.dred_decoder_recover(this.decoder, offset, this.pcm, frameSize)
+      this.opus.dred_decoder_recover(this.codec, offset, this.pcm, frameSize)
     )
-  }
-
-  close(): void {
-    if (this.closed) {
-      return
-    }
-    this.closed = true
-    this.opus.dred_decoder_destroy(this.decoder)
-    this.opus.free(this.pcm)
-    this.opus.free(this.packet)
   }
 
   private write(packet: Uint8Array): number {
@@ -299,12 +239,6 @@ export class DredDecoder {
       throw new Error(`${call} failed: ${result}`)
     }
     return result
-  }
-
-  private checkOpen(): void {
-    if (this.closed) {
-      throw new Error('the DRED decoder is closed')
-    }
   }
 
   private checkFrameSize(frameSize: number): void {

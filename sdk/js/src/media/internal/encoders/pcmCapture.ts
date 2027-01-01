@@ -1,4 +1,5 @@
 import workletSource from './pcmCaptureWorklet.js?raw'
+import { addWorkletModule } from '../assets'
 
 export type PcmBatch = {
   timestampMicros: number
@@ -19,14 +20,7 @@ export type PcmCapture = {
 export async function capturePcm(track: MediaStreamTrack, sampleRate?: number): Promise<PcmCapture> {
   const context = new AudioContext(sampleRate === undefined ? undefined : { sampleRate })
   try {
-    // A Blob URL, not an asset: a consumer's bundler would inline the small
-    // module as a data URL, or not emit it at all.
-    const workletUrl = URL.createObjectURL(new Blob([workletSource], { type: 'text/javascript' }))
-    try {
-      await context.audioWorklet.addModule(workletUrl)
-    } finally {
-      URL.revokeObjectURL(workletUrl)
-    }
+    await addWorkletModule(context, workletSource)
     const source = context.createMediaStreamSource(new MediaStream([track]))
     const node = new AudioWorkletNode(context, 'pcm-capture')
     const { port1, port2 } = new MessageChannel()

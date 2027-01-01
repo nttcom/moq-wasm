@@ -16,6 +16,7 @@ import {
   type Transcript,
   type TranscriptSegment
 } from './api'
+import { whileMounted } from './hooks'
 import { PageHeading } from './pages'
 import { displayName } from './Sidebar'
 import { formatClock, formatTranscriptText, formatTranscriptVtt, speakerName } from './transcript'
@@ -90,23 +91,19 @@ export function RecordingsPage({ app, relayUrl }: { app: ConsoleApp; relayUrl: s
   const pendingFocusRef = useRef<string | null>(null)
 
   const load = useCallback(() => {
-    let stopped = false
     setLoading(true)
     setError(null)
-    api
-      .recordings(app.appId)
-      .then((answer) => {
-        if (!stopped) setRecordings(answer.recordings)
-      })
-      .catch((reason: unknown) => {
-        if (!stopped) setError(describeError(reason))
-      })
-      .finally(() => {
-        if (!stopped) setLoading(false)
-      })
-    return () => {
-      stopped = true
-    }
+    return whileMounted(
+      api.recordings(app.appId),
+      (answer) => {
+        setRecordings(answer.recordings)
+        setLoading(false)
+      },
+      (reason) => {
+        setError(describeError(reason))
+        setLoading(false)
+      }
+    )
   }, [app.appId])
 
   useEffect(load, [load])
@@ -782,18 +779,7 @@ function useTranscript(appId: string, id: string, enabled = true) {
     if (!enabled) {
       return
     }
-    let stopped = false
-    api
-      .transcript(appId, id)
-      .then((answer) => {
-        if (!stopped) setTranscript(answer)
-      })
-      .catch((reason: unknown) => {
-        if (!stopped) setFailure(reason)
-      })
-    return () => {
-      stopped = true
-    }
+    return whileMounted(api.transcript(appId, id), setTranscript, setFailure)
   }, [appId, id, enabled])
 
   return { transcript, failure }

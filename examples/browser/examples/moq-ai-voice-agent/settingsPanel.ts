@@ -32,53 +32,31 @@ export interface BotSettingsElements {
   summary: HTMLElement
 }
 
-interface SituationCopy {
-  labelJa: string
-  labelEn: string
-  descriptionJa: string
-  descriptionEn: string
-  hintJa?: string
-  hintEn?: string
-}
-
-const SITUATION_COPY: Record<string, SituationCopy> = {
+const SITUATION_COPY: Record<string, { label: string; description: string; hint?: string }> = {
   assistant: {
-    labelJa: 'アシスタント',
-    labelEn: 'Assistant',
-    descriptionJa: '雑談や質問に答える汎用アシスタント',
-    descriptionEn: 'A general assistant for chat and questions'
+    label: t('アシスタント', 'Assistant'),
+    description: t('雑談や質問に答える汎用アシスタント', 'A general assistant for chat and questions')
   },
   'english-teacher': {
-    labelJa: '英会話講師',
-    labelEn: 'English tutor',
-    descriptionJa: '英語で会話を練習する講師',
-    descriptionEn: 'An English tutor for conversation practice',
-    hintJa: '会話は英語。言語は解説の言語',
-    hintEn: 'Conversation in English; language sets explanations'
+    label: t('英会話講師', 'English tutor'),
+    description: t('英語で会話を練習する講師', 'An English tutor for conversation practice'),
+    hint: t('会話は英語。言語は解説の言語', 'Conversation in English; language sets explanations')
   },
   'mental-health': {
-    labelJa: 'メンタルヘルスケア',
-    labelEn: 'Mental health care',
-    descriptionJa: '気持ちを整理するための傾聴相手',
-    descriptionEn: 'A listening ear for talking through how you feel'
+    label: t('メンタルヘルスケア', 'Mental health care'),
+    description: t('気持ちを整理するための傾聴相手', 'A listening ear for talking through how you feel')
   },
   'online-friend': {
-    labelJa: 'ネッ友',
-    labelEn: 'Online friend',
-    descriptionJa: '気軽に話せるオンラインの友だち',
-    descriptionEn: 'A casual online friend to chat with'
+    label: t('ネッ友', 'Online friend'),
+    description: t('気軽に話せるオンラインの友だち', 'A casual online friend to chat with')
   },
   'moq-wasm-support': {
-    labelJa: 'moq-wasm テクニカルサポート',
-    labelEn: 'moq-wasm tech support',
-    descriptionJa: 'moq-wasm の使い方を案内',
-    descriptionEn: 'Guides you through using moq-wasm'
+    label: t('moq-wasm テクニカルサポート', 'moq-wasm tech support'),
+    description: t('moq-wasm の使い方を案内', 'Guides you through using moq-wasm')
   },
   'clinic-reception': {
-    labelJa: 'クリニック予約受付',
-    labelEn: 'Clinic reception',
-    descriptionJa: 'クリニックの予約受付を担当',
-    descriptionEn: 'Handles clinic appointment reception'
+    label: t('クリニック予約受付', 'Clinic reception'),
+    description: t('クリニックの予約受付を担当', 'Handles clinic appointment reception')
   }
 }
 
@@ -106,21 +84,6 @@ const LANGUAGE_LABELS: Record<string, string> = {
 
 const MODEL_KEYS: ModelKey[] = ['stt', 'llm', 'tts']
 
-function situationLabel(value: string): string {
-  const copy = SITUATION_COPY[value]
-  return copy ? t(copy.labelJa, copy.labelEn) : value
-}
-
-function situationDescription(value: string): string {
-  const copy = SITUATION_COPY[value]
-  return copy ? t(copy.descriptionJa, copy.descriptionEn) : ''
-}
-
-function situationHint(value: string): string {
-  const copy = SITUATION_COPY[value]
-  return copy ? t(copy.hintJa ?? '', copy.hintEn ?? '') : ''
-}
-
 function languageLabel(value: string): string {
   return LANGUAGE_LABELS[value] ?? value
 }
@@ -132,7 +95,7 @@ function modelLabel(key: ModelKey, value: string): string {
 function labelFor(key: VoiceAgentOptionKey, value: string): string {
   switch (key) {
     case 'situation':
-      return situationLabel(value)
+      return SITUATION_COPY[value]?.label ?? value
     case 'language':
       return languageLabel(value)
     case 'stt':
@@ -223,36 +186,21 @@ export class BotSettingsPanel {
       const label = document.createElement('label')
       label.className = 'voice-agent-situation-option'
 
-      const input = document.createElement('input')
-      input.type = 'radio'
-      input.name = 'voice-agent-situation'
-      input.value = value
-      input.dataset.testid = `voice-agent-situation-${value}`
-      input.addEventListener('change', () => {
-        if (input.checked) {
-          this.choose('situation', value)
-        }
-      })
-
+      const input = this.radio('situation', value)
       const text = document.createElement('span')
       text.className = 'voice-agent-situation-text'
       const name = document.createElement('span')
       name.className = 'voice-agent-situation-label'
-      name.textContent = situationLabel(value)
+      name.textContent = labelFor('situation', value)
       text.append(name)
-      const description = situationDescription(value)
-      if (description) {
-        const desc = document.createElement('span')
-        desc.className = 'voice-agent-situation-desc'
-        desc.textContent = description
-        text.append(desc)
-      }
-      const hint = situationHint(value)
-      if (hint) {
-        const note = document.createElement('span')
-        note.className = 'voice-agent-situation-desc'
-        note.textContent = hint
-        text.append(note)
+      const copy = SITUATION_COPY[value]
+      for (const line of [copy?.description, copy?.hint]) {
+        if (line) {
+          const desc = document.createElement('span')
+          desc.className = 'voice-agent-situation-desc'
+          desc.textContent = line
+          text.append(desc)
+        }
       }
 
       label.append(input, text)
@@ -267,22 +215,26 @@ export class BotSettingsPanel {
       const label = document.createElement('label')
       label.className = 'voice-agent-segmented-option'
 
-      const input = document.createElement('input')
-      input.type = 'radio'
-      input.name = 'voice-agent-language'
-      input.value = value
-      input.dataset.testid = `voice-agent-language-${value}`
-      input.addEventListener('change', () => {
-        if (input.checked) {
-          this.choose('language', value)
-        }
-      })
-
+      const input = this.radio('language', value)
       const text = document.createElement('span')
       text.textContent = languageLabel(value)
       label.append(input, text)
       this.elements.languageOptions.append(label)
     }
+  }
+
+  private radio(key: 'situation' | 'language', value: string): HTMLInputElement {
+    const input = document.createElement('input')
+    input.type = 'radio'
+    input.name = `voice-agent-${key}`
+    input.value = value
+    input.dataset.testid = `voice-agent-${key}-${value}`
+    input.addEventListener('change', () => {
+      if (input.checked) {
+        this.choose(key, value)
+      }
+    })
+    return input
   }
 
   private renderModelSelect(key: ModelKey, select: HTMLSelectElement): void {

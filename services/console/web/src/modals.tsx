@@ -1,8 +1,7 @@
-import { useState, type FormEvent, type ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 
 import {
   api,
-  describeError,
   formatUnixTime,
   type AppWithSecret,
   type ConsoleApp,
@@ -12,6 +11,7 @@ import {
   type StreamKey,
   type StreamKeyWithSecret
 } from './api'
+import { useSubmit } from './hooks'
 import { Checkbox, type TokenSummary } from './pages'
 import { displayName } from './Sidebar'
 import { Alert, Button, CopyButton, ErrorText, Modal } from './ui'
@@ -82,21 +82,8 @@ function NameModal({
   children?: ReactNode
 }) {
   const [name, setName] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
   const trimmed = name.trim()
-
-  const submit = async (event?: FormEvent) => {
-    event?.preventDefault()
-    setBusy(true)
-    setError(null)
-    try {
-      await onSubmit(trimmed)
-    } catch (caught) {
-      setError(describeError(caught))
-      setBusy(false)
-    }
-  }
+  const { busy, error, submit } = useSubmit(() => onSubmit(trimmed))
 
   return (
     <Modal
@@ -387,18 +374,7 @@ function ConfirmModal({
   onClose: () => void
   children: ReactNode
 }) {
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const confirm = async () => {
-    setBusy(true)
-    setError(null)
-    try {
-      await onConfirm()
-    } catch (caught) {
-      setError(describeError(caught))
-      setBusy(false)
-    }
-  }
+  const { busy, error, submit } = useSubmit(onConfirm)
   return (
     <Modal
       title={title}
@@ -409,7 +385,7 @@ function ConfirmModal({
           <Button variant="ghost" onClick={onClose}>
             キャンセル
           </Button>
-          <Button variant="danger" onClick={confirm} disabled={busy}>
+          <Button variant="danger" onClick={() => submit()} disabled={busy}>
             {confirmLabel}
           </Button>
         </>

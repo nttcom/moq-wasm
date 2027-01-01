@@ -1,6 +1,6 @@
-import { useState, type FormEvent } from 'react'
+import { useState } from 'react'
 
-import { describeError } from './api'
+import { useSubmit } from './hooks'
 import { Button, ErrorText } from './ui'
 
 const maxNameChars = 64
@@ -14,22 +14,8 @@ type Props = {
 
 export function NameForm({ id, label, initialName, onRename }: Props) {
   const [name, setName] = useState(initialName)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
   const trimmed = name.trim()
-
-  const submit = async (event: FormEvent) => {
-    event.preventDefault()
-    setBusy(true)
-    setError(null)
-    try {
-      await onRename(trimmed)
-    } catch (caught) {
-      setError(describeError(caught))
-    } finally {
-      setBusy(false)
-    }
-  }
+  const { busy, error, submit } = useSubmit(() => onRename(trimmed))
 
   return (
     <form onSubmit={submit} className="flex flex-col gap-1.5">

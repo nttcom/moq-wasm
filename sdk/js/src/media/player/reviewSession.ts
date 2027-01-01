@@ -266,68 +266,44 @@ export class ReviewSession {
     }
     const video = this.host.playedTrack('video')
     const sound = this.host.playedTrack('audio')
-    if (end === undefined) {
+    const main = video ?? sound
+    if (end === undefined || !main) {
       return undefined
     }
-    if (!video) {
-      return sound ? this.fetchSoundWindow(sound, start, end, isCurrent) : undefined
-    }
-    const [frames, audio] = await Promise.all([
-      fetchFrames(this.context, video, start, end, isCurrent),
-      sound ? this.fetchAudio(sound, start, end, isCurrent) : Promise.resolve([])
+    const [fetched, audio] = await Promise.all([
+      fetchFrames(this.context, main, start, end, isCurrent),
+      video && sound ? this.fetchAudio(sound, start, end, isCurrent) : Promise.resolve([])
     ])
-    if (!frames || !audio) {
+    if (!fetched || !audio) {
       return undefined
     }
-    if (isFetchFailure(frames) && !frames.evicted) {
-      return { start, ...frames }
+    if (isFetchFailure(fetched) && !fetched.evicted) {
+      return { start, ...fetched }
     }
     if (isFetchFailure(audio)) {
       this.context.log('error', `fetch ${sound?.name}: ${audio.description}`)
     }
     const audioFrames = isFetchFailure(audio) ? [] : sortReviewFrames(audio)
-    const window = { start, nextGroup: end + 1n, audio: audioFrames }
-    if (isFetchFailure(frames) || frames.length === 0) {
-      const description = isFetchFailure(frames) ? frames.description : 'no cached objects'
+    const window = { start, nextGroup: end + 1n, frames: [], audio: audioFrames }
+    if (isFetchFailure(fetched) || fetched.length === 0) {
+      const description = isFetchFailure(fetched) ? fetched.description : 'no cached objects'
       if (audioFrames.length > 0 || !this.timeline.live) {
-        this.context.log('warn', `no video in groups ${start}-${end}: ${description}`)
-        return { ...window, frames: [] }
+        this.context.log('warn', `no ${video ? 'video' : 'audio'} in groups ${start}-${end}: ${description}`)
+        return window
       }
       return { start, evicted: true, description }
     }
-    const sorted = sortReviewFrames(frames)
+    const sorted = sortReviewFrames(fetched)
+    if (!video) {
+      this.context.log('info', `fetched ${sorted.length} audio objects from group ${start}`)
+      return { ...window, audio: sorted }
+    }
     const [first] = sorted
     if (first.objectId !== 0n) {
       return { start, evicted: true, description: `group ${first.groupId} starts at object ${first.objectId}` }
     }
-    this.context.log('info', `fetched ${frames.length} objects from group ${start}`)
+    this.context.log('info', `fetched ${sorted.length} objects from group ${start}`)
     return { ...window, frames: sorted }
-  }
-
-  private async fetchSoundWindow(
-    sound: PlayedTrack,
-    start: bigint,
-    end: bigint,
-    isCurrent: () => boolean
-  ): Promise<ReviewWindowResult> {
-    const audio = await fetchFrames(this.context, sound, start, end, isCurrent)
-    if (!audio) {
-      return undefined
-    }
-    if (isFetchFailure(audio) && !audio.evicted) {
-      return { start, ...audio }
-    }
-    const window = { start, nextGroup: end + 1n, frames: [] }
-    if (isFetchFailure(audio) || audio.length === 0) {
-      const description = isFetchFailure(audio) ? audio.description : 'no cached objects'
-      if (this.timeline.live) {
-        return { start, evicted: true, description }
-      }
-      this.context.log('warn', `no audio in groups ${start}-${end}: ${description}`)
-      return { ...window, audio: [] }
-    }
-    this.context.log('info', `fetched ${audio.length} audio objects from group ${start}`)
-    return { ...window, audio: sortReviewFrames(audio) }
   }
 
   private async fetchAudio(
