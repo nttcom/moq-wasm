@@ -86,10 +86,7 @@ impl Transcoder {
             keyframe_times.push(times);
         }
         forward_bus_errors(&pipeline, message_sender)?;
-        pipeline
-            .set_state(gst::State::Playing)
-            .context("start transcode pipeline")?;
-        Ok(Self {
+        let transcoder = Self {
             pipeline,
             input: TranscodeInput {
                 source,
@@ -97,7 +94,12 @@ impl Transcoder {
             },
             message_receiver,
             open_renditions: renditions.len(),
-        })
+        };
+        transcoder
+            .pipeline
+            .set_state(gst::State::Playing)
+            .context("start transcode pipeline")?;
+        Ok(transcoder)
     }
 
     pub fn input(&self) -> TranscodeInput {

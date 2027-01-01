@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -8,8 +8,7 @@ use mediapack::MediaEvent;
 
 use crate::compositor::{EventSource, push, source_properties, video_caps, with_samples};
 use crate::pipeline::{
-    app_sink, app_source, check_failure, end_of_stream, launch, run_feeder, video_buffer,
-    within_clock,
+    app_sink, app_source, check_failure, end_of_stream, launch, run_fed, video_buffer, within_clock,
 };
 
 const PULL_TIMEOUT: gst::ClockTime = gst::ClockTime::from_mseconds(100);
@@ -18,7 +17,6 @@ const LUMA_WIDTH: u32 = 64;
 const LUMA_HEIGHT: u32 = 36;
 const LUMA_BYTES: usize = (LUMA_WIDTH * LUMA_HEIGHT) as usize;
 
-/// One frame sampled from a video source.
 #[derive(Debug)]
 pub struct SampledFrame {
     /// Presentation time on the input's timeline, in microseconds.
@@ -29,15 +27,13 @@ pub struct SampledFrame {
     pub luma: Vec<u8>,
 }
 
-/// Decodes a video event source and returns one frame per non-empty `interval` slot.
-/// For each interval slot it takes the first decoded frame at or after the slot
-/// start (slot k starts at first_pts + k*interval); slots with no frames get no frame,
-/// and no more than 2,160 frames are returned. Samples whose timestamps do
-/// not fit GStreamer's clock are left out.
-/// Output ignores pixel aspect ratio.
-/// The luma thumbnail is stretched to 64x36.
-/// Blocks until the whole source is read. Returns an empty Vec for a source
-/// without video frames. Fails when the source or the decoder fails.
+/// Decodes a video event source and returns the first frame of every `interval`
+/// slot that has one, at most 2,160 frames; slot k starts at
+/// `first_pts + k * interval`. Samples whose timestamps do not fit GStreamer's
+/// clock are left out. Pixel aspect ratio is ignored, and the luma thumbnail is
+/// stretched to 64x36. Blocks until the whole source is read. Returns an empty
+/// Vec for a source without video frames. Fails when the source or the decoder
+/// fails.
 pub fn sample_frames(
     events: EventSource,
     interval: Duration,
@@ -77,45 +73,23 @@ pub fn sample_frames(
     let gate_src = gate
         .static_pad("src")
         .context("identity gate has no src pad")?;
-    let probe_error = Arc::new(Mutex::new(None::<String>));
+    let (failure_sender, failure_receiver) = std::sync::mpsc::channel();
     install_gate_probe(
         &gate_src,
         jpeg_caps,
         interval_us,
         max_side,
-        probe_error.clone(),
+        failure_sender.clone(),
     )?;
-    if let Err(error) = pipeline.set_state(gst::State::Playing) {
-        let _ = pipeline.set_state(gst::State::Null);
-        return Err(error).context("start frames pipeline");
-    }
-    let (failure_sender, failure_receiver) = std::sync::mpsc::channel();
-    let feeder = match std::thread::Builder::new()
-        .name("frames-video".to_string())
-        .spawn(move || {
-            if let Err(error) = run_feeder(|| feed_video_samples(&source, events)) {
-                let _ = failure_sender.send(error);
-            }
-        }) {
-        Ok(feeder) => feeder,
-        Err(error) => {
-            let _ = pipeline.set_state(gst::State::Null);
-            return Err(error).context("spawn frames feeder");
-        }
-    };
-    let sampled = pull_frames(
-        &jpeg_sink,
-        &luma_sink,
-        &bus,
-        &failure_receiver,
-        &probe_error,
-    );
-    // Unblocks a feeder still pushing into a stopped pipeline.
-    let _ = pipeline.set_state(gst::State::Null);
-    feeder
-        .join()
-        .map_err(|_| anyhow!("frames feeder panicked"))?;
-    sampled
+    run_fed(
+        &pipeline,
+        "frames",
+        "video",
+        "feed video frames".to_string(),
+        failure_sender,
+        move || feed_video_samples(&source, events),
+        || pull_frames(&jpeg_sink, &luma_sink, &bus, &failure_receiver),
+    )
 }
 
 fn feed_video_samples(source: &AppSrc, events: EventSource) -> Result<()> {
@@ -147,7 +121,7 @@ fn install_gate_probe(
     jpeg_caps: gst::Element,
     interval_us: u128,
     max_side: u32,
-    error: Arc<Mutex<Option<String>>>,
+    failure_sender: std::sync::mpsc::Sender<anyhow::Error>,
 ) -> Result<()> {
     let state = Mutex::new(GateState {
         selector: SlotSelector::new(interval_us),
@@ -158,8 +132,7 @@ fn install_gate_probe(
             return gst::PadProbeReturn::Ok;
         };
         let Some(pts) = buffer.pts() else {
-            *error.lock().expect("gate error lock") =
-                Some("decoded video frame without a timestamp".to_string());
+            let _ = failure_sender.send(anyhow!("decoded video frame without a timestamp"));
             return gst::PadProbeReturn::Drop;
         };
         let mut state = state.lock().expect("gate state lock");
@@ -167,8 +140,7 @@ fn install_gate_probe(
             return gst::PadProbeReturn::Drop;
         }
         let Some((width, height)) = pad.current_caps().as_deref().and_then(video_dimensions) else {
-            *error.lock().expect("gate error lock") =
-                Some("decoded video frame without width and height".to_string());
+            let _ = failure_sender.send(anyhow!("decoded video frame without width and height"));
             return gst::PadProbeReturn::Drop;
         };
         let target = scaled_size(width, height, max_side);
@@ -211,7 +183,6 @@ fn pull_frames(
     luma_sink: &AppSink,
     bus: &gst::Bus,
     failure_receiver: &std::sync::mpsc::Receiver<anyhow::Error>,
-    probe_error: &Arc<Mutex<Option<String>>>,
 ) -> Result<Vec<SampledFrame>> {
     let mut frames = Vec::new();
     let mut jpeg_pending: Option<gst::Sample> = None;
@@ -229,10 +200,7 @@ fn pull_frames(
             frames.push(sampled_frame(&jpeg, &luma)?);
             continue;
         }
-        if let Some(message) = probe_error.lock().expect("gate error lock").take() {
-            return Err(anyhow!(message));
-        }
-        check_failure(bus, failure_receiver, "frames", "feed video frames")?;
+        check_failure(bus, failure_receiver, "frames")?;
         if jpeg_sink.is_eos() && luma_sink.is_eos() {
             if jpeg_pending.is_some() || luma_pending.is_some() {
                 bail!("unpaired sample at end of frames pipeline");

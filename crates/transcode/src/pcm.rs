@@ -3,7 +3,7 @@ use gstreamer::{self as gst, prelude::*};
 use gstreamer_app::AppSink;
 
 use crate::compositor::{EventSource, feed_audio, source_properties, with_samples};
-use crate::pipeline::{app_sink, app_source, check_failure, launch, run_feeder, within_clock};
+use crate::pipeline::{app_sink, app_source, check_failure, launch, run_fed, within_clock};
 
 const NANOS_PER_SECOND: u128 = 1_000_000_000;
 /// The longest timeline decoded or composited.
@@ -36,25 +36,16 @@ pub(crate) fn decode_audio(
     let bus = pipeline
         .bus()
         .with_context(|| format!("{name} pipeline has no bus"))?;
-    pipeline
-        .set_state(gst::State::Playing)
-        .with_context(|| format!("start {name} pipeline"))?;
     let (failure_sender, failure_receiver) = std::sync::mpsc::channel();
-    let feeder = std::thread::Builder::new()
-        .name(format!("{name}-audio"))
-        .spawn(move || {
-            if let Err(error) = run_feeder(|| feed_audio(&source, events)) {
-                let _ = failure_sender.send(error);
-            }
-        })
-        .with_context(|| format!("spawn {name} feeder"))?;
-    let decoded = pull_audio(&sink, &bus, &failure_receiver, name, &mut on_buffer);
-    // Unblocks a feeder still pushing into a stopped pipeline.
-    let _ = pipeline.set_state(gst::State::Null);
-    feeder
-        .join()
-        .map_err(|_| anyhow!("{name} feeder panicked"))?;
-    decoded
+    run_fed(
+        &pipeline,
+        name,
+        "audio",
+        format!("feed {name} audio"),
+        failure_sender,
+        move || feed_audio(&source, events),
+        || pull_audio(&sink, &bus, &failure_receiver, name, &mut on_buffer),
+    )
 }
 
 fn pull_audio(
@@ -64,7 +55,6 @@ fn pull_audio(
     name: &str,
     on_buffer: &mut impl FnMut(gst::ClockTime, &[u8]) -> Result<()>,
 ) -> Result<()> {
-    let feed_context = format!("feed {name} audio");
     loop {
         if let Some(sample) = sink.try_pull_sample(PULL_TIMEOUT) {
             let buffer = sample
@@ -77,7 +67,7 @@ fn pull_audio(
             on_buffer(pts, map.as_slice())?;
             continue;
         }
-        check_failure(bus, failure_receiver, name, &feed_context)?;
+        check_failure(bus, failure_receiver, name)?;
         if sink.is_eos() {
             return Ok(());
         }
