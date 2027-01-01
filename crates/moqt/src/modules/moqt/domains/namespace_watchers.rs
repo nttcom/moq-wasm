@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use tokio::sync::Notify;
@@ -15,8 +15,84 @@ pub struct NamespaceEvent {
     pub active: bool,
 }
 
+/// The peer's live PUBLISH_NAMESPACE and NAMESPACE announcements. A namespace
+/// is active while one is left, so the end of one request, such as the older
+/// one of a namespace published again, leaves the others.
+#[derive(Default)]
+pub(crate) struct AnnouncedNamespaces {
+    namespaces: HashMap<TrackNamespace, Announcements>,
+}
+
+/// The Request IDs on the newest connection that announced a namespace: the
+/// end of an announcement a previous server made is not told when the new one
+/// repeats it.
+struct Announcements {
+    generation: u64,
+    request_ids: HashSet<u64>,
+}
+
+impl AnnouncedNamespaces {
+    /// What `event` changes about a namespace: `None` for an event about no
+    /// namespace, and for an end that leaves the namespace announced.
+    pub(crate) fn apply(&mut self, event: &SessionEvent) -> Option<NamespaceEvent> {
+        match event {
+            SessionEvent::PublishNamespace(handler) => {
+                self.announce(
+                    handler.track_namespace.clone(),
+                    handler.request_id(),
+                    handler.connection_generation(),
+                );
+                Some(NamespaceEvent {
+                    namespace: handler.track_namespace.clone(),
+                    active: true,
+                })
+            }
+            SessionEvent::PublishNamespaceDone(handler) => self
+                .end(&handler.track_namespace, handler.request_id)
+                .then(|| NamespaceEvent {
+                    namespace: handler.track_namespace.clone(),
+                    active: false,
+                }),
+            _ => None,
+        }
+    }
+
+    fn announce(&mut self, namespace: TrackNamespace, request_id: u64, generation: u64) {
+        let announcements = self
+            .namespaces
+            .entry(namespace)
+            .or_insert_with(|| Announcements {
+                generation,
+                request_ids: HashSet::new(),
+            });
+        if generation > announcements.generation {
+            announcements.generation = generation;
+            announcements.request_ids.clear();
+        }
+        if generation == announcements.generation {
+            announcements.request_ids.insert(request_id);
+        }
+    }
+
+    /// Whether the end of `request_id`, or of every request when `None`
+    /// (draft-14), leaves `namespace` with no announcement.
+    fn end(&mut self, namespace: &TrackNamespace, request_id: Option<u64>) -> bool {
+        if let Some(request_id) = request_id
+            && let Some(announcements) = self.namespaces.get_mut(namespace)
+        {
+            announcements.request_ids.remove(&request_id);
+            if !announcements.request_ids.is_empty() {
+                return false;
+            }
+        }
+        self.namespaces.remove(namespace);
+        true
+    }
+}
+
 #[derive(Default)]
 struct Registry {
+    announced: AnnouncedNamespaces,
     watchers: Vec<Arc<Watcher>>,
     closed: bool,
 }
@@ -60,22 +136,23 @@ impl NamespaceWatchers {
     }
 
     pub(crate) async fn handle(&self, event: SessionEvent) -> Option<SessionEvent> {
-        match event {
+        match &event {
             SessionEvent::PublishNamespace(handler) => {
                 tracing::info!(track_namespace = %handler.track_namespace, "PUBLISH_NAMESPACE received");
                 if let Err(error) = handler.ok().await {
                     tracing::warn!(track_namespace = %handler.track_namespace, %error, "failed to acknowledge PUBLISH_NAMESPACE");
                 }
-                self.notify(handler.track_namespace, true);
-                None
             }
             SessionEvent::PublishNamespaceDone(handler) => {
                 tracing::info!(track_namespace = %handler.track_namespace, "PUBLISH_NAMESPACE_DONE received");
-                self.notify(handler.track_namespace, false);
-                None
             }
-            event => Some(event),
+            _ => return Some(event),
         }
+        let change = lock_ignoring_poison(&self.registry).announced.apply(&event);
+        if let Some(change) = change {
+            self.notify(change.namespace, change.active);
+        }
+        None
     }
 
     pub(crate) fn close(&self) {
@@ -214,7 +291,10 @@ mod model_based_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::modules::test_support::{next_event, spawn_connected_native_sessions};
+    use crate::Version;
+    use crate::modules::test_support::{
+        connected_sessions, next_event, spawn_connected_native_sessions, within,
+    };
 
     async fn handle_next(client: &crate::Session, watchers: &NamespaceWatchers) {
         let event = next_event(client).await;
@@ -259,6 +339,32 @@ mod tests {
         );
         assert!(published.is_ok());
         assert!(other.watcher.queue().pop().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_namespace_published_again_outlives_the_end_of_the_older_request() {
+        // Arrange: one namespace, published twice
+        let (client, server) =
+            connected_sessions("namespace-published-again", Version::Draft18).await;
+        let watchers = NamespaceWatchers::default();
+        let room = watchers.watch(TrackNamespace::from(["anon", "room"]));
+        let publisher = server.publisher();
+        let namespace = TrackNamespace::from(["anon", "room", "alice"]);
+        let older = publisher
+            .begin_publish_namespace(namespace.clone())
+            .await
+            .unwrap();
+        handle_next(&client, &watchers).await;
+        let _newer = publisher.begin_publish_namespace(namespace).await.unwrap();
+        handle_next(&client, &watchers).await;
+
+        // Act: the older request's stream is reset
+        drop(older);
+        within(handle_next(&client, &watchers)).await;
+
+        // Assert
+        assert_eq!(room.recv().await, Some(event("anon/room/alice", true)));
+        assert!(room.watcher.queue().pop().is_none());
     }
 
     #[tokio::test]
@@ -349,6 +455,33 @@ mod tests {
 
         fn namespace(index: usize) -> TrackNamespace {
             TrackNamespace::from(["room".to_string(), index.to_string()])
+        }
+
+        proptest! {
+            #[test]
+            fn a_namespace_is_active_while_the_newest_connection_announces_it(
+                ops in vec((0..4u64, 0..3u64, 0..3u8), 0..64)
+            ) {
+                // Arrange: the model is the live (Request ID, generation) pairs
+                let namespace = namespace(0);
+                let mut announced = AnnouncedNamespaces::default();
+                let mut model: Vec<(u64, u64)> = Vec::new();
+
+                for (request_id, generation, op) in ops {
+                    // Act / Assert
+                    if op == 0 {
+                        announced.announce(namespace.clone(), request_id, generation);
+                        if model.iter().all(|(_, live)| *live <= generation) {
+                            model.retain(|(id, live)| *live == generation && *id != request_id);
+                            model.push((request_id, generation));
+                        }
+                    } else {
+                        let ended = (op == 1).then_some(request_id);
+                        model.retain(|(id, _)| ended.is_some_and(|ended| ended != *id));
+                        prop_assert_eq!(announced.end(&namespace, ended), model.is_empty());
+                    }
+                }
+            }
         }
 
         proptest! {

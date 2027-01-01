@@ -170,7 +170,7 @@ Opt-in state of an Original Publisher; relays do not use it. Each track has one 
 
 ### `NamespaceWatchers` & `client`
 
-`NamespaceWatchers` (crate-internal) answers `PUBLISH_NAMESPACE` and tells every watcher whose prefix matches. A watcher holds at most one pending event per namespace, the latest, so a slow reader's memory is bounded by the peer's namespaces.
+`NamespaceWatchers` (crate-internal) answers `PUBLISH_NAMESPACE` and tells every watcher whose prefix matches. A namespace is withdrawn only once no request that announced it is left: on draft-18 the end of an older request can arrive after the namespace was published again. A watcher holds at most one pending event per namespace, the latest, so a slow reader's memory is bounded by the peer's namespaces.
 
 #### `client` — the client session
 The client entry point for every language (`modules/client/`, API in [`sdk.md`](sdk.md)). It wraps `moqt::Session`, and one event loop passes each event through `Routes`.
