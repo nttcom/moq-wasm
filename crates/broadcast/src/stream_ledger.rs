@@ -1,4 +1,4 @@
-use std::{sync::Mutex, time::Duration};
+use std::{collections::HashMap, sync::Mutex, time::Duration};
 
 use moqt::{executor, publish::WriteOutcome};
 
@@ -7,6 +7,9 @@ const FINISHED_RETENTION: Duration = Duration::from_secs(5);
 #[derive(Default)]
 pub(crate) struct StreamLedger {
     records: Mutex<Vec<StreamRecord>>,
+    /// How often `finish` ran for each track, so that a write it overtook
+    /// does not leave the group that write opened recorded as open.
+    finishes: Mutex<HashMap<String, u64>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,7 +76,29 @@ impl StreamLedger {
             .any(|record| record.track_name == track_name && record.is_open())
     }
 
+    /// Ends the track's open record from outside a write: its group ended or
+    /// its subscription was released.
     pub(crate) fn finish(&self, track_name: &str) {
+        *self
+            .finishes
+            .lock()
+            .unwrap()
+            .entry(track_name.to_string())
+            .or_default() += 1;
+        self.close(track_name);
+    }
+
+    /// Read before a write and handed to `record_object` after it.
+    pub(crate) fn finishes(&self, track_name: &str) -> u64 {
+        self.finishes
+            .lock()
+            .unwrap()
+            .get(track_name)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    fn close(&self, track_name: &str) {
         let now = executor::now();
         let mut records = self.records.lock().unwrap();
         for record in records.iter_mut() {
@@ -86,9 +111,18 @@ impl StreamLedger {
     pub(crate) fn record_object(
         &self,
         track_name: &str,
+        finishes_before: u64,
         outcome: &WriteOutcome,
         bytes: usize,
     ) -> bool {
+        let sent = self.record(track_name, outcome, bytes);
+        if self.finishes(track_name) != finishes_before {
+            self.close(track_name);
+        }
+        sent
+    }
+
+    fn record(&self, track_name: &str, outcome: &WriteOutcome, bytes: usize) -> bool {
         let (WriteOutcome::Sent(placement) | WriteOutcome::Stopped(placement)) = outcome else {
             return false;
         };
@@ -99,7 +133,7 @@ impl StreamLedger {
         if sent {
             self.add_object(track_name, bytes);
         } else {
-            self.finish(track_name);
+            self.close(track_name);
         }
         sent
     }
@@ -110,9 +144,9 @@ impl StreamLedger {
         outcome: &WriteOutcome,
         bytes: usize,
     ) -> bool {
-        let sent = self.record_object(track_name, outcome, bytes);
+        let sent = self.record(track_name, outcome, bytes);
         if sent {
-            self.finish(track_name);
+            self.close(track_name);
         }
         sent
     }

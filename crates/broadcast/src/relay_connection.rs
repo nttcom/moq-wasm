@@ -201,8 +201,11 @@ impl BroadcastContext {
         object: OutgoingObject,
     ) -> Result<(WriteOutcome, bool)> {
         self.origin_track(track_name).await?;
+        let finishes = self.ledger.finishes(track_name);
         let (outcome, bytes) = self.write_object(track_name, object).await?;
-        let sent = self.ledger.record_object(track_name, &outcome, bytes);
+        let sent = self
+            .ledger
+            .record_object(track_name, finishes, &outcome, bytes);
         Ok((outcome, sent))
     }
 
@@ -718,6 +721,13 @@ impl EventHandler for RelayEvents {
                         None => false,
                     };
                     if !owned {
+                        // A write still in flight may yet open a record of the track.
+                        if let Some((namespace, track_name)) = &subscribed
+                            && *namespace == self.context.track_namespace
+                            && let Some(track_name) = track_name.to_str()
+                        {
+                            self.context.ledger.finish(track_name);
+                        }
                         return Some(SessionEvent::Unsubscribe(handler));
                     }
                     // Released meanwhile, by `end_track` or another handler.
@@ -1992,6 +2002,52 @@ mod tests {
         // Assert
         assert_stream_open(&second, "back_cmaf", false);
         assert_stream_open(&first, "front_cmaf", true);
+    }
+
+    #[tokio::test]
+    async fn a_group_ended_while_its_first_object_is_being_sent_is_not_recorded_as_open() {
+        // Arrange: the relay subscribes, and the next send waits for its stream
+        let mut relay = FakeRelay::spawn("end-group-in-flight");
+        let broadcast = relay.broadcast(&["live"]).await;
+        broadcast.announce().await.unwrap();
+        broadcast
+            .send_object("data", keyframe_object(1))
+            .await
+            .unwrap();
+        let _subscription = relay.subscribe("live", "data").await;
+        let mut send = std::pin::pin!(broadcast.send_object("data", keyframe_object(2)));
+        assert!(futures_util::poll!(&mut send).is_pending());
+
+        // Act
+        broadcast.end_group("data").await.unwrap();
+        let sent = send.await.unwrap();
+
+        // Assert
+        assert!(sent);
+        assert!(!broadcast.streams().iter().any(|stream| stream.is_open()));
+    }
+
+    #[tokio::test]
+    async fn an_unsubscribe_while_an_uncataloged_track_s_object_is_being_sent_leaves_none_open() {
+        // Arrange: no record is open, so the broadcast does not own the track
+        let mut relay = FakeRelay::spawn("unsubscribe-in-flight");
+        let broadcast = relay.broadcast(&["live"]).await;
+        broadcast.announce().await.unwrap();
+        broadcast
+            .send_object("data", keyframe_object(1))
+            .await
+            .unwrap();
+        let subscription = relay.subscribe("live", "data").await;
+        let mut send = std::pin::pin!(broadcast.send_object("data", keyframe_object(2)));
+        assert!(futures_util::poll!(&mut send).is_pending());
+
+        // Act
+        unsubscribe_and_wait(&mut relay, &subscription, "live", "data").await;
+        let sent = send.await.unwrap();
+
+        // Assert
+        assert!(sent);
+        assert!(!broadcast.streams().iter().any(|stream| stream.is_open()));
     }
 
     #[tokio::test]
