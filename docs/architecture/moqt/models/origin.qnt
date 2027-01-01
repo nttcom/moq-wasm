@@ -22,7 +22,7 @@
 // decide, and the SUBSCRIBE, UNSUBSCRIBE or PUBLISH_OK goes out in
 // `handleSubscribe`, `releaseSubscriber`, `releasePeer` or
 // `registerPublish`. In `withdrawPublish`, the peer answers PUBLISH_OK once
-// `publish` failed. Not replayed: a `release` waiting for `publishing`,
+// `publish` failed. Not replayed: a `release` waiting for its PUBLISH,
 // since `canRelease` holds when its UNSUBSCRIBE arrives.
 module origin {
   // Subscribers, each with at most one SUBSCRIBE in flight.
@@ -148,10 +148,9 @@ module origin {
     s' = { ...s, subscribers: s.subscribers.set(r, SUnsubscribing) },
   }
 
-  // `release` through `lock_state_knowing`: waits for `publishing` unless it
-  // already knows the request.
-  def canRelease(r: str): bool =
-    s.subscriptions.contains(r) or s.publishing == NOBODY
+  // `release` through `lock_state_knowing`: waits while `publish` awaits the
+  // answer to the request.
+  def canRelease(r: str): bool = s.publishing != r
 
   def released(r: str): str -> Publication =
     if (not(s.subscriptions.contains(r))) s.outlets
