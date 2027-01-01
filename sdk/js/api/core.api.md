@@ -255,6 +255,7 @@ export const RequestErrorCode: {
     readonly InvalidRange: 0x5n;
     readonly NoObjects: 0x6n;
     readonly UnknownStatusInRange: 0x8n;
+    readonly DuplicateSubscription: 0x19n;
 };
 
 // @public (undocumented)

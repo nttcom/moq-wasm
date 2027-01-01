@@ -20,6 +20,13 @@ const TRANSCRIBER_BOT_TYPE = 'transcriber'
 const TRANSCRIPT_TRACK_NAME = 'transcript'
 const RESUBSCRIBE_DELAY_MS = 1_000
 const READ_FAILED = 'read failed'
+/// `DuplicateSubscription` passes once the session's other subscription to the
+/// transcript has ended.
+const TRANSIENT_ERROR_CODES: readonly bigint[] = [
+  RequestErrorCode.InternalError,
+  RequestErrorCode.Timeout,
+  RequestErrorCode.DuplicateSubscription
+]
 /// Subscribing again would end the same way. The others can happen while the transcriber stays.
 const FINAL_DONE_CODES: readonly PublishDoneCode[] = [
   'TRACK_ENDED',
@@ -45,7 +52,7 @@ export type TranscriptSubscription = {
 /// published them, each time they change; a record that came with history from
 /// the joining FETCH is not `live`.
 /// Subscribes again after 1 s when the relay rejects the SUBSCRIBE with
-/// `InternalError` or `Timeout`, when reading fails, and when a PUBLISH_DONE
+/// `InternalError`, `Timeout` or `DuplicateSubscription`, when reading fails, and when a PUBLISH_DONE
 /// other than `TRACK_ENDED`, `SUBSCRIPTION_ENDED`, `UNAUTHORIZED` or
 /// `MALFORMED_TRACK` ends the subscription. A record published in between is
 /// not `live`.
@@ -148,10 +155,7 @@ export async function subscribeTranscript(
 }
 
 function isTransient(error: unknown): boolean {
-  return (
-    error instanceof RequestError &&
-    (error.errorCode === RequestErrorCode.InternalError || error.errorCode === RequestErrorCode.Timeout)
-  )
+  return error instanceof RequestError && TRANSIENT_ERROR_CODES.includes(error.errorCode)
 }
 
 /// Rejects once `signal` is aborted.

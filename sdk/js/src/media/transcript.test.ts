@@ -166,6 +166,22 @@ test('an onRecords that throws is reported and the later records are still hande
   expect(heard).toEqual([1, 2])
 })
 
+test('a first SUBSCRIBE the relay rejects as a duplicate subscription is sent again after 1 s', async () => {
+  // Arrange
+  const clock = fakeTimers()
+  const fake = new FakeTextTrackSession()
+  fake.refuseNextSubscribe(RequestErrorCode.DuplicateSubscription)
+
+  // Act
+  const subscribing = subscribeTranscript(fake.session, ROOM, () => {}).catch((reason: unknown) => reason)
+  await settleReal()
+  clock.advanceTo(clock.nowMs + 1_000)
+  await subscribing
+
+  // Assert
+  expect(fake.subscriptions).toHaveLength(1)
+})
+
 test('a first SUBSCRIBE the relay rejects with an internal error or timeout is sent again after 1 s', async () => {
   // Arrange
   const clock = fakeTimers()
