@@ -117,8 +117,6 @@ struct LanguageSlot {
     translation: LanguageTranslation,
     idle_since: Option<Instant>,
     started_at: Instant,
-    /// An always-on language: neither viewers leaving nor the time limit stop it.
-    pinned: bool,
 }
 
 /// Publishes `{broadcast}/translated` for one source broadcast until the
@@ -332,7 +330,7 @@ impl Serving {
             }
             return;
         }
-        match self.start_language(language, false) {
+        match self.start_language(language) {
             Ok(()) => {
                 if let Some(slot) = self.languages.get_mut(code) {
                     slot.idle_since = None;
@@ -390,13 +388,7 @@ impl Serving {
         self.source_text_language = Some(code);
     }
 
-    /// `pinned` marks an always-on language; a start for a language that
-    /// already runs leaves its `pinned` as it is.
-    fn start_language(
-        &mut self,
-        language: &'static TargetLanguage,
-        pinned: bool,
-    ) -> Result<(), StartRefusal> {
+    fn start_language(&mut self, language: &'static TargetLanguage) -> Result<(), StartRefusal> {
         if self.languages.contains_key(language.code) {
             return Ok(());
         }
@@ -439,7 +431,6 @@ impl Serving {
                 translation,
                 idle_since: None,
                 started_at: Instant::now(),
-                pinned,
             },
         );
         self.update_catalog();
@@ -452,7 +443,7 @@ impl Serving {
             if self.languages.contains_key(language.code) {
                 continue;
             }
-            match self.start_language(language, true) {
+            match self.start_language(language) {
                 Ok(()) => {
                     tracing::info!(language = language.code, "translation started, always on")
                 }
@@ -493,14 +484,16 @@ impl Serving {
         }
     }
 
-    /// Ends every unpinned language that has run for `language_time_limit`.
+    /// Ends every language that has run for `language_time_limit`, except the
+    /// always-on ones.
     async fn enforce_limits(&mut self) {
         let now = Instant::now();
         let ended: Vec<&'static str> = self
             .languages
             .iter()
-            .filter(|(_, slot)| {
-                !slot.pinned && now >= slot.started_at + self.policy.language_time_limit
+            .filter(|(code, slot)| {
+                !self.policy.is_always_on(code)
+                    && now >= slot.started_at + self.policy.language_time_limit
             })
             .map(|(code, _)| *code)
             .collect();
@@ -511,9 +504,9 @@ impl Serving {
 
     fn earliest_idle_deadline(&self) -> Option<Instant> {
         self.languages
-            .values()
-            .filter(|slot| !slot.pinned)
-            .filter_map(|slot| slot.idle_since)
+            .iter()
+            .filter(|(code, _)| !self.policy.is_always_on(code))
+            .filter_map(|(_, slot)| slot.idle_since)
             .min()
             .map(|idle_since| idle_since + LANGUAGE_IDLE_GRACE)
     }
@@ -523,8 +516,8 @@ impl Serving {
         let expired: Vec<&'static str> = self
             .languages
             .iter()
-            .filter(|(_, slot)| {
-                !slot.pinned
+            .filter(|(code, slot)| {
+                !self.policy.is_always_on(code)
                     && slot
                         .idle_since
                         .is_some_and(|idle_since| idle_since + LANGUAGE_IDLE_GRACE <= now)
