@@ -2,7 +2,7 @@ import { AudioGroups } from './audioGroups'
 import { MediaTimeline } from './mediaTimeline'
 import { type GroupTimelineState, GroupTimeline } from './rewind'
 import { RELAY_CACHE_TTL_MICROS } from './streamConventions'
-import type { MediaCatalogTrack } from '../catalog'
+import { type CatalogMediaTimeline, type MediaCatalogTrack, type NamedTrack, sameTrack } from '../catalog'
 
 const MICROS_PER_SECOND = 1_000_000
 const MICROS_PER_MILLI = 1_000
@@ -34,7 +34,7 @@ export class SeekTimeline {
   readonly groups = new GroupTimeline(RELAY_CACHE_TTL_MICROS)
   readonly media = new MediaTimeline()
   readonly audio = new AudioGroups()
-  private mediaTrack: { name: string; namespace: string; depends: string[] } | undefined
+  private mediaTrack: { name: string; namespace: string; covers: NamedTrack[] } | undefined
   private durationMicros: number | undefined
 
   get mediaTimelineTrackName(): string | undefined {
@@ -51,24 +51,24 @@ export class SeekTimeline {
     this.durationMicros = this.groups.live || durationMs === 0 ? undefined : durationMs * MICROS_PER_MILLI
   }
 
-  /// Whether `track`, published in `namespace`, is to be subscribed: the first
-  /// media timeline, or the followed one moved to another namespace. While live,
-  /// the document of the namespace it left is dropped at once; otherwise it
-  /// stays until the new one arrives.
-  followMediaTimeline(track: MediaCatalogTrack, namespace: string): boolean {
+  /// Whether `timeline` is to be subscribed: the first media timeline, or the
+  /// followed one moved to another namespace. While live, the document of the
+  /// namespace it left is dropped at once; otherwise it stays until the new one
+  /// arrives.
+  followMediaTimeline({ track, namespace, covers }: CatalogMediaTimeline): boolean {
     const followed = this.mediaTrack
     if (followed && followed.name !== track.name) {
       return false
     }
     if (followed && followed.namespace === namespace) {
-      followed.depends = track.depends ?? []
+      followed.covers = covers
       return false
     }
     if (followed && this.live) {
       this.media.reset()
       this.groups.replaceListed([])
     }
-    this.mediaTrack = { name: track.name, namespace, depends: track.depends ?? [] }
+    this.mediaTrack = { name: track.name, namespace, covers }
     return true
   }
 
@@ -76,17 +76,17 @@ export class SeekTimeline {
     this.mediaTrack = undefined
   }
 
-  replaceMediaTimeline(document: string, videoTrackName: string | undefined): void {
+  replaceMediaTimeline(document: string, video: NamedTrack | undefined): void {
     this.media.replace(document)
-    this.groups.replaceListed(this.stampedByMediaTimeline(videoTrackName) ? this.media.groupMarks() : [])
+    this.groups.replaceListed(this.stampedByMediaTimeline(video) ? this.media.groupMarks() : [])
   }
 
-  stampedByMediaTimeline(trackName: string | undefined): boolean {
-    return trackName !== undefined && (this.mediaTrack?.depends.includes(trackName) ?? false)
+  stampedByMediaTimeline(track: NamedTrack | undefined): boolean {
+    return track !== undefined && (this.mediaTrack?.covers.some((covered) => sameTrack(covered, track)) ?? false)
   }
 
-  audioSharesVideoIds(videoTrackName: string | undefined, audioTrackName: string): boolean {
-    if (this.stampedByMediaTimeline(videoTrackName) && this.stampedByMediaTimeline(audioTrackName)) {
+  audioSharesVideoIds(video: NamedTrack | undefined, audio: NamedTrack): boolean {
+    if (this.stampedByMediaTimeline(video) && this.stampedByMediaTimeline(audio)) {
       return true
     }
     return this.audio.sharesVideoIds((groupId) => this.groups.startOf(groupId))

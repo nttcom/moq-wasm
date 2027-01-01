@@ -11,7 +11,9 @@ import {
   timeline,
   timelineAt,
   timelineObject,
-  vodTracks
+  vodTracks,
+  roomTrack,
+  listedTimeline
 } from './testing/mediaTimelineFixtures'
 
 const MICROS_PER_MILLI = 1_000
@@ -30,7 +32,7 @@ test.afterEach(() => {
 
 function audioOnlyTimeline(): SeekTimeline {
   const seek = new SeekTimeline()
-  seek.followMediaTimeline(timeline('audio_timeline', ['audio']), 'room')
+  seek.followMediaTimeline(listedTimeline('audio_timeline', ['audio']))
   seek.applyCatalogTracks([{ name: 'audio', label: 'audio', isLive: true }])
   return seek
 }
@@ -42,27 +44,38 @@ function locate(captureMs: number): LocHeader {
 test('a later catalog updates the tracks the followed timeline depends on', () => {
   // Arrange: the source's video is muted when the first catalog arrives
   const seek = new SeekTimeline()
-  const first = seek.followMediaTimeline(timeline('video_timeline', ['audio']), 'room')
+  const first = seek.followMediaTimeline(listedTimeline('video_timeline', ['audio']))
 
   // Act
-  const again = seek.followMediaTimeline(timeline('video_timeline', ['video', 'audio']), 'room')
-  const other = seek.followMediaTimeline(timeline('screenshare_timeline', ['screenshare']), 'room')
+  const again = seek.followMediaTimeline(listedTimeline('video_timeline', ['video', 'audio']))
+  const other = seek.followMediaTimeline(listedTimeline('screenshare_timeline', ['screenshare']))
 
   // Assert
   expect([first, again, other]).toEqual([true, false, false])
   expect(seek.mediaTimelineTrackName).toBe('video_timeline')
-  expect(seek.stampedByMediaTimeline('video')).toBe(true)
-  expect(seek.stampedByMediaTimeline('screenshare')).toBe(false)
+  expect(seek.stampedByMediaTimeline(roomTrack('video'))).toBe(true)
+  expect(seek.stampedByMediaTimeline(roomTrack('screenshare'))).toBe(false)
+})
+
+test('the media timeline does not place the groups of the same name in another namespace', () => {
+  // Arrange
+  const seek = followingVideoTimeline()
+
+  // Act
+  seek.replaceMediaTimeline(timelineObject(100, 120), { name: 'video', namespace: 'room/screen' })
+
+  // Assert
+  expect(seek.groups.oldest).toBeUndefined()
 })
 
 test('a timeline whose SUBSCRIBE failed is followed again at the next catalog', () => {
   // Arrange
   const seek = new SeekTimeline()
-  seek.followMediaTimeline(timeline('video_timeline', ['video']), 'room')
+  seek.followMediaTimeline(listedTimeline('video_timeline', ['video']))
 
   // Act
   seek.forgetMediaTimeline()
-  const again = seek.followMediaTimeline(timeline('video_timeline', ['video']), 'room')
+  const again = seek.followMediaTimeline(listedTimeline('video_timeline', ['video']))
 
   // Assert
   expect(again).toBe(true)
@@ -72,10 +85,10 @@ test('the groups of a finished broadcast stay listed while its timeline moves to
   // Arrange
   const seek = followingVideoTimeline()
   seek.applyCatalogTracks(vodTracks(40_000))
-  seek.replaceMediaTimeline(timelineObject(100, 120), 'video')
+  seek.replaceMediaTimeline(timelineObject(100, 120), roomTrack('video'))
 
   // Act
-  const moved = seek.followMediaTimeline(timeline('video_timeline', ['video']), 'room/camera')
+  const moved = seek.followMediaTimeline(listedTimeline('video_timeline', ['video'], 'room/camera'))
 
   // Assert
   expect(moved).toBe(true)
@@ -85,7 +98,7 @@ test('the groups of a finished broadcast stay listed while its timeline moves to
 test('a seek reaches a group only the media timeline lists', () => {
   // Arrange
   const seek = followingVideoTimeline()
-  seek.replaceMediaTimeline(timelineObject(100, 120), 'video')
+  seek.replaceMediaTimeline(timelineObject(100, 120), roomTrack('video'))
 
   // Act
   const target = seek.groups.resolveSeekTarget((FIRST_ENCODED_AT_MS + 5 * GROUP_MS + 500) * 1_000)
@@ -101,7 +114,7 @@ test('the groups of another source are no seek targets', () => {
   const seek = followingVideoTimeline()
 
   // Act
-  seek.replaceMediaTimeline(timelineObject(100, 120), 'screenshare')
+  seek.replaceMediaTimeline(timelineObject(100, 120), roomTrack('screenshare'))
 
   // Assert
   expect(seek.groups.latest).toBeUndefined()
@@ -111,12 +124,12 @@ test('the groups of another source are no seek targets', () => {
 test('a group a FETCH found evicted stays forgotten while the timeline still lists it', () => {
   // Arrange
   const seek = followingVideoTimeline()
-  seek.replaceMediaTimeline(timelineObject(100, 120), 'video')
+  seek.replaceMediaTimeline(timelineObject(100, 120), roomTrack('video'))
   seek.groups.forget(100n)
   seek.groups.forget(101n)
 
   // Act
-  seek.replaceMediaTimeline(timelineObject(100, 121), 'video')
+  seek.replaceMediaTimeline(timelineObject(100, 121), roomTrack('video'))
   const beforeOldest = seek.groups.resolveSeekTarget(0)
   const next = seek.groups.resolveSeekTarget((FIRST_ENCODED_AT_MS + 2 * GROUP_MS) * MICROS_PER_MILLI)
   const evicted = seek.groups.resolveSeekTarget((FIRST_ENCODED_AT_MS + GROUP_MS) * MICROS_PER_MILLI)
@@ -133,12 +146,12 @@ test('a timeline object replaces the groups the previous one listed', () => {
   const baseMs = FIRST_ENCODED_AT_MS + 10_000
   const oldEntries = [0, 1, 2].map((index): [number, number] => [100 + index, baseMs + index * GROUP_MS])
   const seek = followingVideoTimeline()
-  seek.replaceMediaTimeline(timelineAt(oldEntries), 'video')
+  seek.replaceMediaTimeline(timelineAt(oldEntries), roomTrack('video'))
 
   // Act: the publisher replaces them with groups 110 to 112 starting 10 s later
   const newStartMs = baseMs + 10_000
   const newEntries = [0, 1, 2].map((index): [number, number] => [110 + index, newStartMs + index * GROUP_MS])
-  seek.replaceMediaTimeline(timelineAt(newEntries), 'video')
+  seek.replaceMediaTimeline(timelineAt(newEntries), roomTrack('video'))
 
   // Assert: the old groups and their capture times are unreachable
   expect(seek.groups.oldest?.groupId).toBe(110n)
@@ -152,7 +165,7 @@ test('a timeline object replaces the groups the previous one listed', () => {
 test('a group the publisher ended with End of Group is a closed seek target while it is the newest', () => {
   // Arrange: the newest listed group 102 is still open
   const seek = followingVideoTimeline()
-  seek.replaceMediaTimeline(timelineObject(100, 102), 'video')
+  seek.replaceMediaTimeline(timelineObject(100, 102), roomTrack('video'))
   const inNewest = (FIRST_ENCODED_AT_MS + 2 * GROUP_MS + 500) * MICROS_PER_MILLI
 
   // Act: the publisher ends group 102
@@ -169,15 +182,15 @@ test('a group the publisher ended with End of Group is a closed seek target whil
 test('the audio of the source the timeline follows shares the video ids even when its groups start later', () => {
   // Arrange: the first audio of group 101 starts 800 ms after its video keyframe
   const seek = followingVideoTimeline()
-  seek.replaceMediaTimeline(timelineObject(100, 120), 'video')
+  seek.replaceMediaTimeline(timelineObject(100, 120), roomTrack('video'))
   const audioStart: LocHeader = [
     { id: TIMESTAMP_ID, value: { varint: (FIRST_ENCODED_AT_MS + GROUP_MS + 800) * 1_000 } }
   ]
   seek.audio.record(101n, audioStart)
 
   // Act
-  const sameSource = seek.audioSharesVideoIds('video', 'audio')
-  const otherSource = seek.audioSharesVideoIds('screenshare', 'audio')
+  const sameSource = seek.audioSharesVideoIds(roomTrack('video'), roomTrack('audio'))
+  const otherSource = seek.audioSharesVideoIds(roomTrack('screenshare'), roomTrack('audio'))
 
   // Assert
   expect([sameSource, otherSource]).toEqual([true, false])
@@ -193,7 +206,7 @@ test('a live axis is the replayable window, whatever presentation times the time
   ])
 
   // Act
-  seek.replaceMediaTimeline(JSON.stringify(records), 'video')
+  seek.replaceMediaTimeline(JSON.stringify(records), roomTrack('video'))
 
   // Assert
   const liveEdgeSeconds = (FIRST_ENCODED_AT_MS + 10 * GROUP_MS) / 1_000
@@ -212,7 +225,7 @@ test('the axis of a broadcast that is not live runs from the first timeline reco
   seek.applyCatalogTracks(vodTracks(20_000))
 
   // Act
-  seek.replaceMediaTimeline(timelineObject(100, 109), 'video')
+  seek.replaceMediaTimeline(timelineObject(100, 109), roomTrack('video'))
 
   // Assert
   const startSeconds = FIRST_ENCODED_AT_MS / 1_000
@@ -230,7 +243,7 @@ test('the newest group of a broadcast that is not live is closed and a seek targ
   // Arrange
   const seek = followingVideoTimeline()
   seek.applyCatalogTracks(vodTracks(20_000))
-  seek.replaceMediaTimeline(timelineObject(100, 109), 'video')
+  seek.replaceMediaTimeline(timelineObject(100, 109), roomTrack('video'))
 
   // Act
   const target = seek.groups.resolveSeekTarget((FIRST_ENCODED_AT_MS + 30_000) * 1_000)
@@ -260,7 +273,7 @@ test('the live edge advances through a silent publisher while the window keeps i
   const firstCaptureMs = FIRST_ENCODED_AT_MS + 10_000
   const entries = [0, 1, 2, 3, 4].map((index): [number, number] => [100 + index, firstCaptureMs + index * 1_000])
   const seek = audioOnlyTimeline()
-  seek.replaceMediaTimeline(timelineAt(entries), 'audio')
+  seek.replaceMediaTimeline(timelineAt(entries), roomTrack('audio'))
   environment.advanceTo(firstCaptureMs + 4_000 + ARRIVAL_LAG_MS)
   seek.groups.record(104n, locate(firstCaptureMs + 4_000))
   environment.advanceTo(firstCaptureMs + 4_000 + ARRIVAL_LAG_MS + 16_000)
@@ -282,7 +295,7 @@ function audioTimelineAfterGap(): { seek: SeekTimeline; oldStartMs: number; newS
   const oldEntries = [0, 1, 2, 3, 4].map((index): [number, number] => [100 + index, oldStartMs + index * 1_000])
   const newStartMs = oldStartMs + 70_000
   const seek = audioOnlyTimeline()
-  seek.replaceMediaTimeline(timelineAt(oldEntries), 'audio')
+  seek.replaceMediaTimeline(timelineAt(oldEntries), roomTrack('audio'))
   environment.advanceTo(oldStartMs + 4_000 + ARRIVAL_LAG_MS)
   seek.groups.record(104n, locate(oldStartMs + 4_000))
   environment.advanceTo(newStartMs + ARRIVAL_LAG_MS)
@@ -343,7 +356,7 @@ test('clampToReplayableStart leaves a position alone for a broadcast that is not
   // Arrange: a VOD timeline whose first group starts after the requested position
   const seek = followingVideoTimeline()
   seek.applyCatalogTracks(vodTracks(20_000))
-  seek.replaceMediaTimeline(timelineObject(100, 109), 'video')
+  seek.replaceMediaTimeline(timelineObject(100, 109), roomTrack('video'))
   const beforeStart = FIRST_ENCODED_AT_MS * MICROS_PER_MILLI - 1
 
   // Act
@@ -457,7 +470,7 @@ test('a live timeline keeps one retention horizon and a monotonic live edge as l
   const baseMs = FIRST_ENCODED_AT_MS + 100_000
   const listed = [0, 1, 2, 3, 4].map((index): [number, number] => [100 + index, baseMs + index * 1_000])
   const seek = audioOnlyTimeline()
-  seek.replaceMediaTimeline(timelineAt(listed), 'audio')
+  seek.replaceMediaTimeline(timelineAt(listed), roomTrack('audio'))
   environment.advanceTo(baseMs + 5_000 + ARRIVAL_LAG_MS)
   seek.groups.record(105n, locate(baseMs + 5_000))
   const random = seededRandom(0x5eed)
@@ -551,7 +564,7 @@ test('a live timeline keeps one retention horizon and a monotonic live edge as l
         knownIds.push(nextListedId)
         nextListedId += 1n
       }
-      seek.replaceMediaTimeline(timelineAt(entries), 'audio')
+      seek.replaceMediaTimeline(timelineAt(entries), roomTrack('audio'))
     } else if (operation < 0.8 && knownIds.length > 0) {
       const forgottenId = knownIds[Math.floor(random() * knownIds.length)]!
       seek.groups.forget(forgottenId)
@@ -567,7 +580,7 @@ test('a live timeline keeps one retention horizon and a monotonic live edge as l
           [nextBoundaryId + 2n, edgeMs - RETENTION_MS - 1]
         ] as [bigint, number][]
         nextBoundaryId += 3n
-        seek.replaceMediaTimeline(timelineAt(listedBoundary.map(([id, ms]) => [Number(id), ms])), 'audio')
+        seek.replaceMediaTimeline(timelineAt(listedBoundary.map(([id, ms]) => [Number(id), ms])), roomTrack('audio'))
         const markBoundary = listedBoundary.map(([id, ms]) => [id + 10n, ms] as [bigint, number])
         for (const [id, ms] of markBoundary) {
           seek.groups.record(id, locate(ms), true)
@@ -581,7 +594,7 @@ test('a live timeline keeps one retention horizon and a monotonic live edge as l
           }
         }
         const [expiredId, expiredMs] = listedBoundary[2]!
-        seek.replaceMediaTimeline(timelineAt([[Number(expiredId), expiredMs]]), 'audio')
+        seek.replaceMediaTimeline(timelineAt([[Number(expiredId), expiredMs]]), roomTrack('audio'))
         if (seek.groups.startOf(expiredId) !== undefined) {
           violations.push(`step ${step}: an expired listed group returned`)
         }

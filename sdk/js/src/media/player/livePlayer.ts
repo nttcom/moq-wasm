@@ -52,7 +52,8 @@ import {
   catalogTrackNamespacePath,
   extractCatalogTracks,
   mediaTimelineOf,
-  sourceTracks
+  sourceTracks,
+  namedTrack
 } from '../catalog'
 import { parseCatalog } from '../../../pkg/moqt'
 
@@ -1326,19 +1327,17 @@ export class LivePlayer {
     if (!this.started) {
       return
     }
-    const track = mediaTimelineOf(
-      catalog,
-      [...this.tracks.video, ...this.tracks.audio].map(({ name }) => name)
-    )
-    if (!track) {
+    const found = mediaTimelineOf(catalog, [...this.tracks.video, ...this.tracks.audio], this.context.namespace)
+    if (!found) {
       if (!this.timeline.live) {
         this.mediaTimelineFailed('the catalog lists no media timeline for its tracks')
       }
       return
     }
-    if (!this.timeline.followMediaTimeline(track, catalogTrackNamespacePath(track, this.context.namespace))) {
+    if (!this.timeline.followMediaTimeline(found)) {
       return
     }
+    const { track } = found
     const leaving = this.unsubscribeMediaTimeline
     this.unsubscribeMediaTimeline = undefined
     await leaving?.()
@@ -1354,7 +1353,7 @@ export class LivePlayer {
         return
       }
       try {
-        this.timeline.replaceMediaTimeline(text, this.seekedTrack()?.name)
+        this.timeline.replaceMediaTimeline(text, this.seekedName())
         newest = { groupId, objectId }
       } catch (error) {
         this.context.log('error', `media timeline: ${getErrorMessage(error)}`)
@@ -1659,6 +1658,11 @@ export class LivePlayer {
     return this.playedTrack('video') ?? this.playedTrack('audio')
   }
 
+  private seekedName() {
+    const seeked = this.seekedTrack()
+    return seeked && namedTrack(seeked.name, seeked.track, this.context.namespace)
+  }
+
   private cmafSourceOf(played: PlayedTrack | undefined): MseTrackSource | undefined {
     const track = this.cmafTracks.find((candidate) => candidate.name === played?.name)
     return track && cmafSource(track)
@@ -1735,7 +1739,7 @@ export class LivePlayer {
   }
 
   private observeLiveGroup(groupId: bigint): void {
-    if (!this.timeline.stampedByMediaTimeline(this.seekedTrack()?.name)) {
+    if (!this.timeline.stampedByMediaTimeline(this.seekedName())) {
       this.timeline.groups.recordLiveGroup(groupId)
     }
     this.changed()

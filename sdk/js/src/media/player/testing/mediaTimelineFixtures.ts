@@ -1,4 +1,4 @@
-import type { MediaCatalogTrack } from '../../catalog'
+import type { CatalogMediaTimeline, MediaCatalogTrack, NamedTrack } from '../../catalog'
 import { SeekTimeline } from '../seekTimeline'
 
 export const GROUP_MS = 2_000
@@ -8,8 +8,17 @@ export function groupStartMicros(first: number, groupId: number): number {
   return (FIRST_ENCODED_AT_MS + (groupId - first) * GROUP_MS) * 1_000
 }
 
+export function roomTrack(name: string): NamedTrack {
+  return { name, namespace: 'room' }
+}
+
 export function timeline(name: string, depends: string[]): MediaCatalogTrack {
   return { name, label: name, packaging: 'mediatimeline', depends }
+}
+
+/// `timeline`, as a catalog lists it with the tracks it covers in `namespace`.
+export function listedTimeline(name: string, depends: string[], namespace = 'room'): CatalogMediaTimeline {
+  return { track: timeline(name, depends), namespace, covers: depends.map((covered) => ({ name: covered, namespace })) }
 }
 
 /// A media timeline listing groups at the wall-clock capture times `captureMs`
@@ -30,7 +39,7 @@ export function timelineObject(first: number, last: number): string {
 
 export function followingVideoTimeline(): SeekTimeline {
   const seek = new SeekTimeline()
-  seek.followMediaTimeline(timeline('video_timeline', ['video', 'audio']), 'room')
+  seek.followMediaTimeline(listedTimeline('video_timeline', ['video', 'audio']))
   return seek
 }
 

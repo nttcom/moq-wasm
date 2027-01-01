@@ -286,12 +286,18 @@ test('a player finds the media timeline of its own source', () => {
   }
 
   // Act
-  const camera = mediaTimelineOf(catalog, ['video', 'audio'])
-  const cameraWithoutVideo = mediaTimelineOf(catalog, ['audio'])
-  const screen = mediaTimelineOf(catalog, ['screenshare'])
+  const timelineOf = (...names: string[]) =>
+    mediaTimelineOf(
+      catalog,
+      extractCatalogTracks(catalog).filter(({ name }) => names.includes(name)),
+      ['room']
+    )
+  const camera = timelineOf('video', 'audio')
+  const cameraWithoutVideo = timelineOf('audio')
+  const screen = timelineOf('screenshare')
 
   // Assert
-  expect([camera?.name, cameraWithoutVideo?.name, screen?.name]).toEqual([
+  expect([camera, cameraWithoutVideo, screen].map((found) => found?.track.name)).toEqual([
     'video_timeline',
     'video_timeline',
     'screenshare_timeline'
@@ -314,4 +320,20 @@ test('a dependency on a render group names every other track of it', () => {
 
   // Assert
   expect(timeline.depends).toEqual(['video', 'audio', 'screenshare'])
+})
+
+test('a media timeline depending on a renderGroup does not describe the same name in another namespace', () => {
+  // Arrange: two broadcasts that name their video alike, and the timeline of the second in the catalog's namespace
+  const catalog = {
+    tracks: [
+      { name: 'video', packaging: 'loc', role: 'video', isLive: true, renderGroup: 1 },
+      { name: 'video', namespace: 'room/screen', packaging: 'loc', role: 'video', isLive: true, renderGroup: 2 },
+      { name: 'timeline', packaging: 'mediatimeline', isLive: true, depends: [2] }
+    ]
+  }
+  const [camera, screen] = extractCatalogTracks(catalog, 'video')
+
+  // Act / Assert
+  expect(mediaTimelineOf(catalog, [camera], ['room'])).toBeUndefined()
+  expect(mediaTimelineOf(catalog, [screen], ['room'])?.covers).toEqual([{ name: 'video', namespace: 'room/screen' }])
 })
