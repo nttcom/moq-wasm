@@ -1,4 +1,4 @@
-use crate::pull::onvif::onvif_requests::{PtzMoveSpaces, PtzVelocitySpaces};
+use crate::pull::onvif::onvif_requests::{PtzSpaces, PtzVector};
 use roxmltree::{Document, Node};
 
 #[derive(Clone, Copy, Debug)]
@@ -32,76 +32,56 @@ pub(crate) struct ZoomRange {
 }
 
 #[derive(Clone, Debug, Default)]
+pub(crate) struct Axes {
+    pub(crate) pan_tilt: Option<PanTiltRange>,
+    pub(crate) zoom: Option<ZoomRange>,
+}
+
+impl Axes {
+    /// Clamps to `fallback`'s range on an axis this one has no range for.
+    pub(crate) fn clamp(&self, vector: PtzVector, fallback: &Self) -> PtzVector {
+        let pan_tilt = self.pan_tilt.as_ref().or(fallback.pan_tilt.as_ref());
+        let zoom = self.zoom.as_ref().or(fallback.zoom.as_ref());
+        let default_axis = AxisRange::new(-1.0, 1.0);
+        let (pan, tilt) = pan_tilt.map_or((default_axis, default_axis), |range| (range.x, range.y));
+        let zoom = zoom.map_or(AxisRange::new(0.0, 1.0), |range| range.x);
+        PtzVector {
+            pan: pan.clamp(vector.pan),
+            tilt: tilt.clamp(vector.tilt),
+            zoom: zoom.clamp(vector.zoom),
+        }
+    }
+
+    pub(crate) fn spaces(&self) -> PtzSpaces<'_> {
+        PtzSpaces {
+            pan_tilt: self
+                .pan_tilt
+                .as_ref()
+                .and_then(|range| range.uri.as_deref()),
+            zoom: self.zoom.as_ref().and_then(|range| range.uri.as_deref()),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
 pub(crate) struct PtzRange {
-    pub(crate) abs_pan_tilt: Option<PanTiltRange>,
-    pub(crate) abs_zoom: Option<ZoomRange>,
-    pub(crate) rel_pan_tilt: Option<PanTiltRange>,
-    pub(crate) rel_zoom: Option<ZoomRange>,
-    pub(crate) cont_pan_tilt: Option<PanTiltRange>,
-    pub(crate) cont_zoom: Option<ZoomRange>,
-    pub(crate) speed_pan_tilt: Option<PanTiltRange>,
-    pub(crate) speed_zoom: Option<ZoomRange>,
+    pub(crate) absolute: Axes,
+    pub(crate) relative: Axes,
+    pub(crate) continuous: Axes,
+    pub(crate) speed: Axes,
 }
 
 impl PtzRange {
-    pub(crate) fn absolute_pan_tilt_range(&self) -> (AxisRange, AxisRange) {
-        pan_tilt_or_default(self.abs_pan_tilt.as_ref(), None)
-    }
-
-    pub(crate) fn absolute_zoom_range(&self) -> AxisRange {
-        zoom_or_default(self.abs_zoom.as_ref(), None)
-    }
-
-    pub(crate) fn relative_pan_tilt_range(&self) -> (AxisRange, AxisRange) {
-        pan_tilt_or_default(self.rel_pan_tilt.as_ref(), self.abs_pan_tilt.as_ref())
-    }
-
-    pub(crate) fn relative_zoom_range(&self) -> AxisRange {
-        zoom_or_default(self.rel_zoom.as_ref(), self.abs_zoom.as_ref())
-    }
-
-    pub(crate) fn continuous_pan_tilt_range(&self) -> (AxisRange, AxisRange) {
-        pan_tilt_or_default(self.cont_pan_tilt.as_ref(), self.abs_pan_tilt.as_ref())
-    }
-
-    pub(crate) fn continuous_zoom_range(&self) -> AxisRange {
-        zoom_or_default(self.cont_zoom.as_ref(), self.abs_zoom.as_ref())
-    }
-
     pub(crate) fn speed_range(&self) -> AxisRange {
-        if let Some(range) = &self.speed_pan_tilt {
+        if let Some(range) = &self.speed.pan_tilt {
             let min = range.x.min.min(range.y.min);
             let max = range.x.max.max(range.y.max);
             return AxisRange::new(min, max);
         }
-        if let Some(range) = &self.speed_zoom {
+        if let Some(range) = &self.speed.zoom {
             return range.x;
         }
         AxisRange::new(0.0, 1.0)
-    }
-
-    pub(crate) fn absolute_spaces(&self) -> PtzMoveSpaces<'_> {
-        PtzMoveSpaces {
-            pan_tilt: pan_tilt_space(self.abs_pan_tilt.as_ref(), None),
-            zoom: zoom_space(self.abs_zoom.as_ref(), None),
-            pan_tilt_speed: pan_tilt_space(self.speed_pan_tilt.as_ref(), None),
-            zoom_speed: zoom_space(self.speed_zoom.as_ref(), None),
-        }
-    }
-
-    pub(crate) fn relative_spaces(&self) -> PtzMoveSpaces<'_> {
-        PtzMoveSpaces {
-            pan_tilt: pan_tilt_space(self.rel_pan_tilt.as_ref(), self.abs_pan_tilt.as_ref()),
-            zoom: zoom_space(self.rel_zoom.as_ref(), self.abs_zoom.as_ref()),
-            ..self.absolute_spaces()
-        }
-    }
-
-    pub(crate) fn continuous_spaces(&self) -> PtzVelocitySpaces<'_> {
-        PtzVelocitySpaces {
-            pan_tilt: pan_tilt_space(self.cont_pan_tilt.as_ref(), self.abs_pan_tilt.as_ref()),
-            zoom: zoom_space(self.cont_zoom.as_ref(), self.abs_zoom.as_ref()),
-        }
     }
 }
 
@@ -125,52 +105,9 @@ pub(crate) fn extract_range_from_config(body: &str, token: &str) -> PtzRange {
     else {
         return PtzRange::default();
     };
-    let node_token = find_text(config, "NodeToken").unwrap_or_else(|| "-".to_string());
-    tracing::debug!("token={token} node_token={node_token}");
-
-    let mut spaces = Vec::new();
-    push_kv(
-        &mut spaces,
-        "abs_pan_tilt",
-        find_text(config, "DefaultAbsolutePantTiltPositionSpace"),
-    );
-    push_kv(
-        &mut spaces,
-        "rel_pan_tilt",
-        find_text(config, "DefaultRelativePanTiltTranslationSpace"),
-    );
-    push_kv(
-        &mut spaces,
-        "cont_pan_tilt",
-        find_text(config, "DefaultContinuousPanTiltVelocitySpace"),
-    );
-    if !spaces.is_empty() {
-        tracing::debug!("spaces: {}", spaces.join(", "));
-    }
-
     let mut range = PtzRange::default();
-    if let Some(limits) = pan_tilt_limits(config) {
-        tracing::debug!(
-            "pan/tilt limits: space={} x=[{:.3}..{:.3}] y=[{:.3}..{:.3}]",
-            limits.uri.as_deref().unwrap_or("-"),
-            limits.x.min,
-            limits.x.max,
-            limits.y.min,
-            limits.y.max
-        );
-        range.abs_pan_tilt = Some(limits);
-    }
-    if let Some((space, x, y)) = default_pan_tilt_speed(config) {
-        tracing::debug!(
-            "default speed: pan_tilt x={:.3} y={:.3} space={}",
-            x,
-            y,
-            space.as_deref().unwrap_or("-")
-        );
-    }
-    if let Some(timeout) = find_text(config, "DefaultPTZTimeout") {
-        tracing::debug!("timeout: {timeout}");
-    }
+    range.absolute.pan_tilt = pan_tilt_limits(config);
+    tracing::debug!(ptz_limits = ?range.absolute.pan_tilt, "PTZ pan/tilt limits read");
     range
 }
 
@@ -189,60 +126,18 @@ pub(crate) fn update_range_from_options(mut range: PtzRange, body: &str) -> PtzR
     };
     for space in spaces.children().filter(|node| node.is_element()) {
         match space.tag_name().name() {
-            "AbsolutePanTiltPositionSpace" => set_pan_tilt(&mut range.abs_pan_tilt, space),
-            "AbsoluteZoomPositionSpace" => set_zoom(&mut range.abs_zoom, space),
-            "RelativePanTiltTranslationSpace" => set_pan_tilt(&mut range.rel_pan_tilt, space),
-            "RelativeZoomTranslationSpace" => set_zoom(&mut range.rel_zoom, space),
-            "ContinuousPanTiltVelocitySpace" => set_pan_tilt(&mut range.cont_pan_tilt, space),
-            "ContinuousZoomVelocitySpace" => set_zoom(&mut range.cont_zoom, space),
-            "PanTiltSpeedSpace" => set_pan_tilt(&mut range.speed_pan_tilt, space),
-            "ZoomSpeedSpace" => set_zoom(&mut range.speed_zoom, space),
+            "AbsolutePanTiltPositionSpace" => set_pan_tilt(&mut range.absolute.pan_tilt, space),
+            "AbsoluteZoomPositionSpace" => set_zoom(&mut range.absolute.zoom, space),
+            "RelativePanTiltTranslationSpace" => set_pan_tilt(&mut range.relative.pan_tilt, space),
+            "RelativeZoomTranslationSpace" => set_zoom(&mut range.relative.zoom, space),
+            "ContinuousPanTiltVelocitySpace" => set_pan_tilt(&mut range.continuous.pan_tilt, space),
+            "ContinuousZoomVelocitySpace" => set_zoom(&mut range.continuous.zoom, space),
+            "PanTiltSpeedSpace" => set_pan_tilt(&mut range.speed.pan_tilt, space),
+            "ZoomSpeedSpace" => set_zoom(&mut range.speed.zoom, space),
             _ => {}
         }
     }
     range
-}
-
-fn pan_tilt_or_default(
-    primary: Option<&PanTiltRange>,
-    fallback: Option<&PanTiltRange>,
-) -> (AxisRange, AxisRange) {
-    let range = primary.or(fallback);
-    let fallback_axis = AxisRange::new(-1.0, 1.0);
-    let x = range.map(|r| r.x).unwrap_or(fallback_axis);
-    let y = range.map(|r| r.y).unwrap_or(fallback_axis);
-    (x, y)
-}
-
-fn zoom_or_default(primary: Option<&ZoomRange>, fallback: Option<&ZoomRange>) -> AxisRange {
-    primary
-        .or(fallback)
-        .map(|r| r.x)
-        .unwrap_or_else(|| AxisRange::new(0.0, 1.0))
-}
-
-fn pan_tilt_space<'a>(
-    primary: Option<&'a PanTiltRange>,
-    fallback: Option<&'a PanTiltRange>,
-) -> Option<&'a str> {
-    primary
-        .and_then(|range| range.uri.as_deref())
-        .or_else(|| fallback.and_then(|range| range.uri.as_deref()))
-}
-
-fn zoom_space<'a>(
-    primary: Option<&'a ZoomRange>,
-    fallback: Option<&'a ZoomRange>,
-) -> Option<&'a str> {
-    primary
-        .and_then(|range| range.uri.as_deref())
-        .or_else(|| fallback.and_then(|range| range.uri.as_deref()))
-}
-
-fn push_kv(items: &mut Vec<String>, key: &str, value: Option<String>) {
-    if let Some(value) = value {
-        items.push(format!("{key}={value}"));
-    }
 }
 
 fn pan_tilt_limits(config: Node) -> Option<PanTiltRange> {
@@ -250,17 +145,6 @@ fn pan_tilt_limits(config: Node) -> Option<PanTiltRange> {
         .descendants()
         .find(|node| has_tag(*node, "PanTiltLimits"))?;
     parse_pan_tilt_space(limits.descendants().find(|node| has_tag(*node, "Range"))?)
-}
-
-fn default_pan_tilt_speed(config: Node) -> Option<(Option<String>, f32, f32)> {
-    let speed = config
-        .descendants()
-        .find(|node| has_tag(*node, "DefaultPTZSpeed"))?;
-    let pan_tilt = speed.descendants().find(|node| has_tag(*node, "PanTilt"))?;
-    let space = pan_tilt.attribute("space").map(str::to_string);
-    let x = parse_f32(pan_tilt.attribute("x")?)?;
-    let y = parse_f32(pan_tilt.attribute("y")?)?;
-    Some((space, x, y))
 }
 
 fn set_pan_tilt(slot: &mut Option<PanTiltRange>, space: Node) {

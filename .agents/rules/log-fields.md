@@ -60,7 +60,7 @@ Use only field names from this table; add new names here before using them:
 | `service` | Service a request was sent to (`ASR`, `embedding`, `recorder`) |
 | `encoding` | RTP encoding name of an RTSP or RTP stream (`H264`, `MPEG4-GENERIC`, …) |
 | `profile_token` / `profile_name` | ONVIF media profile token and name |
-| `soap_operation` / `ptz_command` | ONVIF SOAP operation and received PTZ command |
+| `soap_operation` / `ptz_command` / `ptz_limits` | ONVIF SOAP operation, received PTZ command, and the camera's pan/tilt limits |
 | `transport` | Opened transport: `QUIC`, `WebTransport`, or `WebSocket` |
 | `remote_address` / `previous_remote_address` | Peer address (or SIP trunk TLS address) and the address replaced on migration |
 | `duration_ms` | Milliseconds from writing a request to receiving its response |

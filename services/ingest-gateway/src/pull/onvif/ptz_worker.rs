@@ -1,7 +1,7 @@
 use crate::pull::onvif::app_config::Target;
 use crate::pull::onvif::onvif_client::OnvifClient;
 use crate::pull::onvif::onvif_requests::{self, OnvifRequest, PtzVector};
-use crate::pull::onvif::ptz_config::{AxisRange, PtzRange};
+use crate::pull::onvif::ptz_config::PtzRange;
 use crate::pull::onvif::soap_client;
 use serde::Deserialize;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -67,6 +67,7 @@ fn ptz_request(
     profile: &str,
 ) -> OnvifRequest {
     let speed_range = range.speed_range();
+    let (spaces, speed_spaces) = (range.absolute.spaces(), range.speed.spaces());
     match command {
         Command::Absolute {
             pan,
@@ -76,7 +77,7 @@ fn ptz_request(
         } => {
             *position = absolute_position(PtzVector { pan, tilt, zoom }, range);
             let speed = speed_range.clamp(speed);
-            onvif_requests::absolute_move(profile, *position, speed, range.absolute_spaces())
+            onvif_requests::absolute_move(profile, *position, speed, spaces, speed_spaces)
         }
         Command::Relative {
             pan,
@@ -84,11 +85,9 @@ fn ptz_request(
             zoom,
             speed,
         } => {
-            let translation = clamp(
-                PtzVector { pan, tilt, zoom },
-                range.relative_pan_tilt_range(),
-                range.relative_zoom_range(),
-            );
+            let translation = range
+                .relative
+                .clamp(PtzVector { pan, tilt, zoom }, &range.absolute);
             let moved = PtzVector {
                 pan: position.pan + translation.pan,
                 tilt: position.tilt + translation.tilt,
@@ -96,7 +95,8 @@ fn ptz_request(
             };
             *position = absolute_position(moved, range);
             let speed = speed_range.clamp(speed);
-            onvif_requests::relative_move(profile, translation, speed, range.relative_spaces())
+            let spaces = range.relative.spaces().or(spaces);
+            onvif_requests::relative_move(profile, translation, speed, spaces, speed_spaces)
         }
         Command::Continuous {
             pan,
@@ -105,16 +105,14 @@ fn ptz_request(
             speed,
         } => {
             let speed = speed_range.clamp(speed);
-            let velocity = clamp(
-                PtzVector {
-                    pan: pan * speed,
-                    tilt: tilt * speed,
-                    zoom: zoom * speed,
-                },
-                range.continuous_pan_tilt_range(),
-                range.continuous_zoom_range(),
-            );
-            onvif_requests::continuous_move(profile, velocity, range.continuous_spaces())
+            let velocity = PtzVector {
+                pan: pan * speed,
+                tilt: tilt * speed,
+                zoom: zoom * speed,
+            };
+            let velocity = range.continuous.clamp(velocity, &range.absolute);
+            let spaces = range.continuous.spaces().or(spaces);
+            onvif_requests::continuous_move(profile, velocity, spaces)
         }
         Command::Stop => onvif_requests::stop(profile),
         Command::Center { speed } => {
@@ -124,23 +122,546 @@ fn ptz_request(
             };
             *position = absolute_position(centered, range);
             let speed = speed_range.clamp(speed);
-            onvif_requests::absolute_move(profile, *position, speed, range.absolute_spaces())
+            onvif_requests::absolute_move(profile, *position, speed, spaces, speed_spaces)
         }
     }
 }
 
 fn absolute_position(vector: PtzVector, range: &PtzRange) -> PtzVector {
-    clamp(
-        vector,
-        range.absolute_pan_tilt_range(),
-        range.absolute_zoom_range(),
-    )
+    range.absolute.clamp(vector, &range.absolute)
 }
 
-fn clamp(vector: PtzVector, (pan, tilt): (AxisRange, AxisRange), zoom: AxisRange) -> PtzVector {
-    PtzVector {
-        pan: pan.clamp(vector.pan),
-        tilt: tilt.clamp(vector.tilt),
-        zoom: zoom.clamp(vector.zoom),
+#[cfg(test)]
+mod tests {
+    use roxmltree::Document;
+
+    use super::*;
+    use crate::pull::onvif::ptz_config;
+
+    const CONFIGURATIONS: &str = r#"<GetConfigurationsResponse>
+        <PTZConfiguration token="other">
+            <PanTiltLimits><Range>
+                <URI>space:other-pt</URI>
+                <XRange><Min>-100</Min><Max>100</Max></XRange>
+                <YRange><Min>-100</Min><Max>100</Max></YRange>
+            </Range></PanTiltLimits>
+        </PTZConfiguration>
+        <PTZConfiguration token="main">
+            <NodeToken>node</NodeToken>
+            <DefaultAbsolutePantTiltPositionSpace>space:default-pt</DefaultAbsolutePantTiltPositionSpace>
+            <DefaultPTZSpeed><PanTilt x="0.5" y="0.5" space="space:default-speed"/></DefaultPTZSpeed>
+            <DefaultPTZTimeout>PT10S</DefaultPTZTimeout>
+            <PanTiltLimits><Range>
+                <URI>space:config-pt</URI>
+                <XRange><Min>-7</Min><Max>7</Max></XRange>
+                <YRange><Min>-6</Min><Max>6</Max></YRange>
+            </Range></PanTiltLimits>
+        </PTZConfiguration>
+    </GetConfigurationsResponse>"#;
+
+    fn pan_tilt(tag: &str, uri: &str, x: [f32; 2], y: [f32; 2]) -> String {
+        let ([x_min, x_max], [y_min, y_max]) = (x, y);
+        format!(
+            "<{tag}><URI>{uri}</URI><XRange><Min>{x_min}</Min><Max>{x_max}</Max></XRange><YRange><Min>{y_min}</Min><Max>{y_max}</Max></YRange></{tag}>"
+        )
+    }
+
+    fn zoom(tag: &str, uri: &str, [min, max]: [f32; 2]) -> String {
+        format!("<{tag}><URI>{uri}</URI><XRange><Min>{min}</Min><Max>{max}</Max></XRange></{tag}>")
+    }
+
+    /// The ranges the worker gets from a camera with `CONFIGURATIONS` and these option spaces.
+    fn camera(spaces: &[String]) -> PtzRange {
+        let range = ptz_config::extract_range_from_config(CONFIGURATIONS, "main");
+        let options = format!(
+            "<GetConfigurationOptionsResponse><PTZConfigurationOptions><Spaces>{}</Spaces></PTZConfigurationOptions></GetConfigurationOptionsResponse>",
+            spaces.concat()
+        );
+        ptz_config::update_range_from_options(range, &options)
+    }
+
+    fn absolute_pan_tilt() -> String {
+        let tag = "AbsolutePanTiltPositionSpace";
+        pan_tilt(tag, "space:abs-pt", [-10.0, 10.0], [-5.0, 5.0])
+    }
+
+    fn absolute_zoom() -> String {
+        zoom("AbsoluteZoomPositionSpace", "space:abs-z", [1.0, 9.0])
+    }
+
+    fn relative_pan_tilt(uri: &str) -> String {
+        let tag = "RelativePanTiltTranslationSpace";
+        pan_tilt(tag, uri, [-4.0, 4.0], [-3.0, 3.0])
+    }
+
+    fn relative_zoom(uri: &str) -> String {
+        zoom("RelativeZoomTranslationSpace", uri, [-2.0, 2.0])
+    }
+
+    fn continuous_pan_tilt(uri: &str) -> String {
+        let tag = "ContinuousPanTiltVelocitySpace";
+        pan_tilt(tag, uri, [-0.6, 0.6], [-0.4, 0.4])
+    }
+
+    fn continuous_zoom(uri: &str) -> String {
+        zoom("ContinuousZoomVelocitySpace", uri, [-0.3, 0.3])
+    }
+
+    /// Speeds from 0.1 to 0.8: the union of both axes.
+    fn pan_tilt_speed() -> String {
+        pan_tilt(
+            "PanTiltSpeedSpace",
+            "space:speed-pt",
+            [0.2, 0.8],
+            [0.1, 0.6],
+        )
+    }
+
+    fn zoom_speed() -> String {
+        zoom("ZoomSpeedSpace", "space:speed-z", [0.3, 0.7])
+    }
+
+    fn full_camera() -> PtzRange {
+        camera(&[
+            absolute_pan_tilt(),
+            absolute_zoom(),
+            relative_pan_tilt("space:rel-pt"),
+            relative_zoom("space:rel-z"),
+            continuous_pan_tilt("space:cont-pt"),
+            continuous_zoom("space:cont-z"),
+            pan_tilt_speed(),
+            zoom_speed(),
+        ])
+    }
+
+    /// A camera that reports neither limits nor option spaces.
+    fn bare_camera() -> PtzRange {
+        let range = ptz_config::extract_range_from_config("<Empty/>", "main");
+        ptz_config::update_range_from_options(range, "<Empty/>")
+    }
+
+    fn absolute(value: f32, speed: f32) -> Command {
+        Command::Absolute {
+            pan: value,
+            tilt: value,
+            zoom: value,
+            speed,
+        }
+    }
+
+    fn relative(value: f32, speed: f32) -> Command {
+        Command::Relative {
+            pan: value,
+            tilt: value,
+            zoom: value,
+            speed,
+        }
+    }
+
+    fn continuous(value: f32, speed: f32) -> Command {
+        Command::Continuous {
+            pan: value,
+            tilt: value,
+            zoom: value,
+            speed,
+        }
+    }
+
+    fn send(range: &PtzRange, position: &mut PtzVector, command: Command) -> OnvifRequest {
+        ptz_request(command, range, position, "profile-1")
+    }
+
+    /// One line per `PanTilt` and `Zoom` element: its parent, its values and its space.
+    fn elements(request: &OnvifRequest) -> Vec<String> {
+        let document = Document::parse(&request.body).unwrap();
+        document
+            .descendants()
+            .filter(|node| matches!(node.tag_name().name(), "PanTilt" | "Zoom"))
+            .map(|node| {
+                let mut line = node.parent_element().unwrap().tag_name().name().to_string();
+                for name in ["x", "y", "space"] {
+                    if let Some(value) = node.attribute(name) {
+                        line.push(' ');
+                        line.push_str(&value.replace("http://www.onvif.org/ver10/tptz/", "onvif:"));
+                    }
+                }
+                line
+            })
+            .collect()
+    }
+
+    fn assert_moves(range: &PtzRange, cases: &[(Command, &[&str])]) {
+        for (command, expected) in cases {
+            let request = send(range, &mut PtzVector::default(), *command);
+            assert_eq!(elements(&request), *expected, "{command:?}");
+        }
+    }
+
+    #[test]
+    fn request_bodies_are_exact() {
+        // Arrange
+        let (full, bare) = (full_camera(), bare_camera());
+        let cases = [
+            (
+                &full,
+                absolute(0.5, 0.5),
+                "AbsoluteMove",
+                r#"<AbsoluteMove xmlns="http://www.onvif.org/ver20/ptz/wsdl"><ProfileToken>profile-1</ProfileToken><Position><PanTilt x="0.500" y="0.500" xmlns="http://www.onvif.org/ver10/schema" space="space:abs-pt"></PanTilt><Zoom x="1.000" xmlns="http://www.onvif.org/ver10/schema" space="space:abs-z"></Zoom></Position><Speed><PanTilt x="0.500" y="0.500" xmlns="http://www.onvif.org/ver10/schema" space="space:speed-pt"/><Zoom x="0.500" xmlns="http://www.onvif.org/ver10/schema" space="space:speed-z"/></Speed></AbsoluteMove>"#,
+            ),
+            (
+                &full,
+                relative(-0.5, 0.5),
+                "RelativeMove",
+                r#"<RelativeMove xmlns="http://www.onvif.org/ver20/ptz/wsdl"><ProfileToken>profile-1</ProfileToken><Translation><PanTilt x="-0.500" y="-0.500" xmlns="http://www.onvif.org/ver10/schema" space="space:rel-pt"></PanTilt><Zoom x="-0.500" xmlns="http://www.onvif.org/ver10/schema" space="space:rel-z"></Zoom></Translation><Speed><PanTilt x="0.500" y="0.500" xmlns="http://www.onvif.org/ver10/schema" space="space:speed-pt"/><Zoom x="0.500" xmlns="http://www.onvif.org/ver10/schema" space="space:speed-z"/></Speed></RelativeMove>"#,
+            ),
+            (
+                &full,
+                continuous(0.5, 0.5),
+                "ContinuousMove",
+                r#"<ContinuousMove xmlns="http://www.onvif.org/ver20/ptz/wsdl"><ProfileToken>profile-1</ProfileToken><Velocity><PanTilt x="0.250" y="0.250" xmlns="http://www.onvif.org/ver10/schema" space="space:cont-pt"></PanTilt><Zoom x="0.250" xmlns="http://www.onvif.org/ver10/schema" space="space:cont-z"></Zoom></Velocity></ContinuousMove>"#,
+            ),
+            (
+                &bare,
+                absolute(0.5, 0.5),
+                "AbsoluteMove",
+                r#"<AbsoluteMove xmlns="http://www.onvif.org/ver20/ptz/wsdl"><ProfileToken>profile-1</ProfileToken><Position><PanTilt x="0.500" y="0.500" xmlns="http://www.onvif.org/ver10/schema" space="http://www.onvif.org/ver10/tptz/PanTiltSpaces/PositionGenericSpace"></PanTilt><Zoom x="0.500" xmlns="http://www.onvif.org/ver10/schema" space="http://www.onvif.org/ver10/tptz/ZoomSpaces/PositionGenericSpace"></Zoom></Position><Speed><PanTilt x="0.500" y="0.500" xmlns="http://www.onvif.org/ver10/schema" space="http://www.onvif.org/ver10/tptz/PanTiltSpaces/GenericSpeedSpace"/><Zoom x="0.500" xmlns="http://www.onvif.org/ver10/schema" space="http://www.onvif.org/ver10/tptz/ZoomSpaces/ZoomGenericSpeedSpace"/></Speed></AbsoluteMove>"#,
+            ),
+            (
+                &bare,
+                relative(-0.5, 0.5),
+                "RelativeMove",
+                r#"<RelativeMove xmlns="http://www.onvif.org/ver20/ptz/wsdl"><ProfileToken>profile-1</ProfileToken><Translation><PanTilt x="-0.500" y="-0.500" xmlns="http://www.onvif.org/ver10/schema" space="http://www.onvif.org/ver10/tptz/PanTiltSpaces/TranslationGenericSpace"></PanTilt><Zoom x="0.000" xmlns="http://www.onvif.org/ver10/schema" space="http://www.onvif.org/ver10/tptz/ZoomSpaces/TranslationGenericSpace"></Zoom></Translation><Speed><PanTilt x="0.500" y="0.500" xmlns="http://www.onvif.org/ver10/schema" space="http://www.onvif.org/ver10/tptz/PanTiltSpaces/GenericSpeedSpace"/><Zoom x="0.500" xmlns="http://www.onvif.org/ver10/schema" space="http://www.onvif.org/ver10/tptz/ZoomSpaces/ZoomGenericSpeedSpace"/></Speed></RelativeMove>"#,
+            ),
+            (
+                &bare,
+                continuous(0.5, 0.5),
+                "ContinuousMove",
+                r#"<ContinuousMove xmlns="http://www.onvif.org/ver20/ptz/wsdl"><ProfileToken>profile-1</ProfileToken><Velocity><PanTilt x="0.250" y="0.250" xmlns="http://www.onvif.org/ver10/schema" space="http://www.onvif.org/ver10/tptz/PanTiltSpaces/VelocityGenericSpace"></PanTilt><Zoom x="0.250" xmlns="http://www.onvif.org/ver10/schema" space="http://www.onvif.org/ver10/tptz/ZoomSpaces/VelocityGenericSpace"></Zoom></Velocity></ContinuousMove>"#,
+            ),
+            (
+                &full,
+                Command::Stop,
+                "Stop",
+                r#"<Stop xmlns="http://www.onvif.org/ver20/ptz/wsdl"><ProfileToken>profile-1</ProfileToken><PanTilt>true</PanTilt><Zoom>true</Zoom></Stop>"#,
+            ),
+        ];
+
+        for (range, command, operation, body) in cases {
+            // Act
+            let request = send(range, &mut PtzVector::default(), command);
+
+            // Assert
+            assert_eq!(request.namespace, "http://www.onvif.org/ver20/ptz/wsdl");
+            assert_eq!(request.operation, operation);
+            assert_eq!(request.body, body, "{command:?}");
+        }
+    }
+
+    #[test]
+    fn moves_are_clamped_to_both_ends_of_each_range() {
+        // Arrange
+        let range = full_camera();
+
+        // Act / Assert
+        assert_moves(
+            &range,
+            &[
+                (
+                    absolute(1000.0, 1000.0),
+                    &[
+                        "Position 10.000 5.000 space:abs-pt",
+                        "Position 9.000 space:abs-z",
+                        "Speed 0.800 0.800 space:speed-pt",
+                        "Speed 0.800 space:speed-z",
+                    ],
+                ),
+                (
+                    absolute(-1000.0, -1000.0),
+                    &[
+                        "Position -10.000 -5.000 space:abs-pt",
+                        "Position 1.000 space:abs-z",
+                        "Speed 0.100 0.100 space:speed-pt",
+                        "Speed 0.100 space:speed-z",
+                    ],
+                ),
+                (
+                    relative(1000.0, 1000.0),
+                    &[
+                        "Translation 4.000 3.000 space:rel-pt",
+                        "Translation 2.000 space:rel-z",
+                        "Speed 0.800 0.800 space:speed-pt",
+                        "Speed 0.800 space:speed-z",
+                    ],
+                ),
+                (
+                    relative(-1000.0, -1000.0),
+                    &[
+                        "Translation -4.000 -3.000 space:rel-pt",
+                        "Translation -2.000 space:rel-z",
+                        "Speed 0.100 0.100 space:speed-pt",
+                        "Speed 0.100 space:speed-z",
+                    ],
+                ),
+                (
+                    continuous(1000.0, 1000.0),
+                    &[
+                        "Velocity 0.600 0.400 space:cont-pt",
+                        "Velocity 0.300 space:cont-z",
+                    ],
+                ),
+                (
+                    continuous(-1000.0, 1000.0),
+                    &[
+                        "Velocity -0.600 -0.400 space:cont-pt",
+                        "Velocity -0.300 space:cont-z",
+                    ],
+                ),
+                // The velocity is scaled by the clamped speed before it is clamped.
+                (
+                    continuous(1.0, -1000.0),
+                    &[
+                        "Velocity 0.100 0.100 space:cont-pt",
+                        "Velocity 0.100 space:cont-z",
+                    ],
+                ),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_camera_without_option_spaces_uses_the_configuration_limits() {
+        // Arrange: options without spaces, and an options body that is not XML
+        let unreadable = ptz_config::update_range_from_options(
+            ptz_config::extract_range_from_config(CONFIGURATIONS, "main"),
+            "not xml",
+        );
+
+        for range in [camera(&[]), unreadable] {
+            // Act / Assert
+            assert_moves(
+                &range,
+                &[
+                    (
+                        absolute(1000.0, 1000.0),
+                        &[
+                            "Position 7.000 6.000 space:config-pt",
+                            "Position 1.000 onvif:ZoomSpaces/PositionGenericSpace",
+                            "Speed 1.000 1.000 onvif:PanTiltSpaces/GenericSpeedSpace",
+                            "Speed 1.000 onvif:ZoomSpaces/ZoomGenericSpeedSpace",
+                        ],
+                    ),
+                    (
+                        relative(-1000.0, -1000.0),
+                        &[
+                            "Translation -7.000 -6.000 space:config-pt",
+                            "Translation 0.000 onvif:ZoomSpaces/TranslationGenericSpace",
+                            "Speed 0.000 0.000 onvif:PanTiltSpaces/GenericSpeedSpace",
+                            "Speed 0.000 onvif:ZoomSpaces/ZoomGenericSpeedSpace",
+                        ],
+                    ),
+                    (
+                        continuous(-1000.0, 1.0),
+                        &[
+                            "Velocity -7.000 -6.000 space:config-pt",
+                            "Velocity 0.000 onvif:ZoomSpaces/VelocityGenericSpace",
+                        ],
+                    ),
+                ],
+            );
+        }
+    }
+
+    #[test]
+    fn relative_and_continuous_moves_fall_back_to_the_absolute_spaces() {
+        // Arrange
+        let absolute_only = camera(&[absolute_pan_tilt(), absolute_zoom()]);
+        let without_uris = camera(&[
+            absolute_pan_tilt(),
+            absolute_zoom(),
+            relative_pan_tilt(""),
+            relative_zoom(""),
+            continuous_pan_tilt(""),
+            continuous_zoom(""),
+        ]);
+        let own_pan_tilt = camera(&[
+            absolute_pan_tilt(),
+            absolute_zoom(),
+            relative_pan_tilt("space:rel-pt"),
+            continuous_pan_tilt("space:cont-pt"),
+        ]);
+
+        // Act / Assert: both the ranges and the URIs come from the absolute spaces
+        assert_moves(
+            &absolute_only,
+            &[
+                (
+                    relative(-1000.0, 1000.0),
+                    &[
+                        "Translation -10.000 -5.000 space:abs-pt",
+                        "Translation 1.000 space:abs-z",
+                        "Speed 1.000 1.000 onvif:PanTiltSpaces/GenericSpeedSpace",
+                        "Speed 1.000 onvif:ZoomSpaces/ZoomGenericSpeedSpace",
+                    ],
+                ),
+                (
+                    continuous(1000.0, 1.0),
+                    &[
+                        "Velocity 10.000 5.000 space:abs-pt",
+                        "Velocity 9.000 space:abs-z",
+                    ],
+                ),
+            ],
+        );
+        // Assert: a space without a URI keeps its own range
+        assert_moves(
+            &without_uris,
+            &[
+                (
+                    relative(1000.0, 1.0),
+                    &[
+                        "Translation 4.000 3.000 space:abs-pt",
+                        "Translation 2.000 space:abs-z",
+                        "Speed 1.000 1.000 onvif:PanTiltSpaces/GenericSpeedSpace",
+                        "Speed 1.000 onvif:ZoomSpaces/ZoomGenericSpeedSpace",
+                    ],
+                ),
+                (
+                    continuous(1000.0, 1.0),
+                    &[
+                        "Velocity 0.600 0.400 space:abs-pt",
+                        "Velocity 0.300 space:abs-z",
+                    ],
+                ),
+            ],
+        );
+        // Assert: each axis falls back on its own
+        assert_moves(
+            &own_pan_tilt,
+            &[
+                (
+                    relative(1000.0, 1000.0),
+                    &[
+                        "Translation 4.000 3.000 space:rel-pt",
+                        "Translation 9.000 space:abs-z",
+                        "Speed 1.000 1.000 onvif:PanTiltSpaces/GenericSpeedSpace",
+                        "Speed 1.000 onvif:ZoomSpaces/ZoomGenericSpeedSpace",
+                    ],
+                ),
+                (
+                    continuous(1000.0, 1.0),
+                    &[
+                        "Velocity 0.600 0.400 space:cont-pt",
+                        "Velocity 9.000 space:abs-z",
+                    ],
+                ),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_camera_without_zoom_spaces_zooms_from_zero_to_one() {
+        // Arrange
+        let range = camera(&[
+            absolute_pan_tilt(),
+            relative_pan_tilt("space:rel-pt"),
+            continuous_pan_tilt("space:cont-pt"),
+            pan_tilt_speed(),
+        ]);
+
+        // Act / Assert
+        assert_moves(
+            &range,
+            &[
+                (
+                    absolute(1000.0, 1000.0),
+                    &[
+                        "Position 10.000 5.000 space:abs-pt",
+                        "Position 1.000 onvif:ZoomSpaces/PositionGenericSpace",
+                        "Speed 0.800 0.800 space:speed-pt",
+                        "Speed 0.800 onvif:ZoomSpaces/ZoomGenericSpeedSpace",
+                    ],
+                ),
+                (
+                    relative(-1000.0, -1000.0),
+                    &[
+                        "Translation -4.000 -3.000 space:rel-pt",
+                        "Translation 0.000 onvif:ZoomSpaces/TranslationGenericSpace",
+                        "Speed 0.100 0.100 space:speed-pt",
+                        "Speed 0.100 onvif:ZoomSpaces/ZoomGenericSpeedSpace",
+                    ],
+                ),
+                (
+                    continuous(1000.0, 1000.0),
+                    &[
+                        "Velocity 0.600 0.400 space:cont-pt",
+                        "Velocity 1.000 onvif:ZoomSpaces/VelocityGenericSpace",
+                    ],
+                ),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_camera_with_only_a_zoom_speed_space_takes_its_speed_range() {
+        // Arrange
+        let range = camera(&[absolute_pan_tilt(), absolute_zoom(), zoom_speed()]);
+
+        // Act / Assert
+        assert_moves(
+            &range,
+            &[
+                (
+                    absolute(0.0, 1000.0),
+                    &[
+                        "Position 0.000 0.000 space:abs-pt",
+                        "Position 1.000 space:abs-z",
+                        "Speed 0.700 0.700 onvif:PanTiltSpaces/GenericSpeedSpace",
+                        "Speed 0.700 space:speed-z",
+                    ],
+                ),
+                (
+                    absolute(0.0, -1000.0),
+                    &[
+                        "Position 0.000 0.000 space:abs-pt",
+                        "Position 1.000 space:abs-z",
+                        "Speed 0.300 0.300 onvif:PanTiltSpaces/GenericSpeedSpace",
+                        "Speed 0.300 space:speed-z",
+                    ],
+                ),
+            ],
+        );
+    }
+
+    #[test]
+    fn center_keeps_the_zoom_that_earlier_moves_reached() {
+        // Arrange
+        let range = full_camera();
+        let mut position = absolute_position(PtzVector::default(), &range);
+        let cases = [
+            (relative(1000.0, 1.0), "Position 3.000 space:abs-z"),
+            (absolute(5.0, 1.0), "Position 5.000 space:abs-z"),
+            (relative(-1.5, 1.0), "Position 3.500 space:abs-z"),
+            (relative(-1000.0, 1.0), "Position 1.500 space:abs-z"),
+            (relative(-1000.0, 1.0), "Position 1.000 space:abs-z"),
+        ];
+
+        for (command, zoom) in cases {
+            // Act
+            send(&range, &mut position, command);
+            let center = send(&range, &mut position, Command::Center { speed: 1000.0 });
+
+            // Assert
+            assert_eq!(center.operation, "AbsoluteMove");
+            assert_eq!(
+                elements(&center),
+                [
+                    "Position 0.000 0.000 space:abs-pt",
+                    zoom,
+                    "Speed 0.800 0.800 space:speed-pt",
+                    "Speed 0.800 space:speed-z",
+                ],
+                "after {command:?}"
+            );
+        }
     }
 }
