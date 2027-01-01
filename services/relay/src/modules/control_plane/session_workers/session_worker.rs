@@ -377,15 +377,9 @@ impl SessionWorker {
     /// session whose place the PUBLISH took, whether the PUBLISH was
     /// accepted or refused (draft-18 §5.1).
     fn publish_handled(&self, track_key: &TrackKey) {
-        if self
-            .ctx
+        self.ctx
             .directory
-            .publish_handled(self.session_id, track_key)
-        {
-            self.ctx
-                .directory
-                .publisher_left(&self.ctx.cache_store, track_key);
-        }
+            .publish_handled(&self.ctx.cache_store, self.session_id, track_key);
     }
 
     async fn handle_moqt_event(&mut self, event: MoqtSessionEvent) {
