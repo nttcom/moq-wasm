@@ -229,9 +229,11 @@ impl quint_replay::Driver for Driver {
             // test's clock never gets there by itself.
             "taskOverdue" => {
                 let task = &self.tasks[&step.pick::<Task>("t").upstream()];
-                self.ctx
-                    .directory
-                    .attempt_overdue(&task.entry, task.attempt);
+                self.ctx.directory.attempt_overdue(
+                    &self.ctx.cache_store,
+                    &task.entry,
+                    task.attempt,
+                );
                 settle().await;
             }
             "taskAdmit" => {
@@ -530,7 +532,9 @@ impl Driver {
         let session_id = publisher.peer.session_id;
         let answered = publisher.peer.scripted.sent().len();
         Publish.handle(&self.ctx, session_id, handler).await;
-        self.ctx.directory.publish_handled(session_id, &track_key());
+        self.ctx
+            .directory
+            .publish_handled(&self.ctx.cache_store, session_id, &track_key());
         for sent in &publisher.peer.scripted.sent()[answered..] {
             if let Sent::PublishOk { request_id } = sent {
                 publisher.accepted.insert(*request_id);

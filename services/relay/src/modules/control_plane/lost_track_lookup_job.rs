@@ -411,6 +411,7 @@ mod tests {
         let entry = relay.ctx.directory.track_entry(&relay.track_key).unwrap();
         let attempt = start_attempt(&relay.ctx.directory, &entry, Attempt::EXACT_CLIENT);
         relay.ctx.directory.pending_producer_ended(
+            &relay.ctx.cache_store,
             &entry,
             Some(moqt::RequestFailure::Timeout.into()),
             attempt,
@@ -882,6 +883,7 @@ mod tests {
             )],
         )[0];
         relay.ctx.directory.pending_producer_ended(
+            &relay.ctx.cache_store,
             &entry,
             Some(moqt::RequestFailure::Timeout.into()),
             attempt,
