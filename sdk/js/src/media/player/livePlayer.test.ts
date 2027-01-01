@@ -1967,6 +1967,39 @@ test('a seek while the MediaSource of the review before is opening does not leav
   void player.dispose()
 })
 
+for (const order of ['the replaced review first', 'the new review first'] as const) {
+  test(`a review replaced while its MediaSource opens leaves no element taken, opening ${order}`, async () => {
+    // Arrange: a review of group 100 whose MediaSource has not opened yet
+    installFakeMediaSource()
+    const environment = installEnvironment()
+    const { player, elements } = await cmafRecordingPlayer(environment, new CmafRecordingSession(), 130)
+    const heldOpens: (() => void)[] = []
+    const open = FakeMediaSource.prototype.open
+    FakeMediaSource.prototype.open = function (this: FakeMediaSource) {
+      heldOpens.push(() => open.call(this))
+    }
+    cleanups.push(() => (FakeMediaSource.prototype.open = open))
+    player.seek((FIRST_ENCODED_AT_MS + 500) * MICROS_PER_MILLI)
+    await flushEnvironment(environment)
+
+    // Act: a second review's media arrives, then both MediaSources open
+    player.seek((FIRST_ENCODED_AT_MS + 1_500) * MICROS_PER_MILLI)
+    await flushEnvironment(environment)
+    if (order === 'the new review first') {
+      heldOpens.reverse()
+    }
+    for (const finish of heldOpens) {
+      finish()
+      await flushEnvironment(environment)
+    }
+
+    // Assert
+    expect(heldOpens).toHaveLength(2)
+    expect(elements.filter((element) => element.getAttribute())).toHaveLength(1)
+    void player.dispose()
+  })
+}
+
 test('a CMAF player seeked while paused stays paused once it shows its frame', async () => {
   // Arrange
   installFakeMediaSource()

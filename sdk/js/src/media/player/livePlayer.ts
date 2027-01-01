@@ -1806,13 +1806,14 @@ export class LivePlayer {
         return false
       }
       const origin = session.originMicros
-      const previous = await this.cmafReview.open(
+      const opened = await this.cmafReview.open(
         this.stage.freeMseElement(),
         {
           video,
           audio: this.cmafSourceOf(this.playedTrack('audio')),
           startAtSeconds: (session.anchorMicros - origin) / MICROS_PER_SECOND
         },
+        session.isCurrent,
         {
           onPosition: (secondsFromStart) => {
             if (session.isCurrent()) {
@@ -1827,12 +1828,12 @@ export class LivePlayer {
           mayPlay: () => !this.paused && !this.cmafReviewHeld()
         }
       )
-      const next = this.cmafReview.sink
+      if (!opened) {
+        return false
+      }
       this.applyVolume()
       this.applyPlaybackRate()
-      if (next) {
-        this.stage.replace(next.element, session.isCurrent, previous)
-      }
+      this.stage.replace(opened.sink.element, session.isCurrent, opened.previous)
     }
     if (window.frames.length === 0 || (window.audio.length === 0 && this.cmafReview.sink?.waitsForAudio)) {
       // The element cannot show a frame of this window to release the clock with.
