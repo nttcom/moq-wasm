@@ -33,7 +33,9 @@ enum OutletCommand {
         end_group: bool,
         reply: oneshot::Sender<Result<bool>>,
     },
-    LeaveGroup,
+    LeaveGroup {
+        group_id: u64,
+    },
     EndGroup {
         done: oneshot::Sender<Result<()>>,
     },
@@ -85,8 +87,8 @@ impl OutletSendTask {
         async move { sent.await.unwrap_or(Ok(false)) }
     }
 
-    pub(super) fn leave_group(&self) {
-        self.queue(OutletCommand::LeaveGroup);
+    pub(super) fn leave_group(&self, group_id: u64) {
+        self.queue(OutletCommand::LeaveGroup { group_id });
     }
 
     pub(super) fn end_group(&self) -> impl Future<Output = Result<()>> + use<> {
@@ -137,7 +139,7 @@ async fn serve(
                 };
                 let _ = reply.send(result);
             }
-            OutletCommand::LeaveGroup => writer.abandon_group(),
+            OutletCommand::LeaveGroup { group_id } => writer.leave_group(group_id).await,
             OutletCommand::EndGroup { done } => {
                 let _ = done.send(writer.end_group().await);
             }

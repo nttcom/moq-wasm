@@ -8,9 +8,10 @@
 // queued with the state lock held by OriginalPublisher; `end` queues `End`
 // before the outlet handle drops, and `release` cancels a task it does not
 // also end. The writer is abstracted to an open-group flag: a send opens it,
-// `leave_group` abandons it, `end_group` and `end` finish it, and cancellation
-// resets it. Placements, stream failures and stream priorities are not
-// modeled; at most MAX_QUEUE commands and send IDs 0..3.
+// `leave_group` abandons it or, for an object of a later group, finishes it,
+// `end_group` and `end` finish it, and cancellation resets it. Placements,
+// group IDs, stream failures and stream priorities are not modeled; at most
+// MAX_QUEUE commands and send IDs 0..3.
 //
 // Switches:
 // - DRAIN_ON_CLOSE: `recv` drains commands buffered before the sender
@@ -212,7 +213,8 @@ module outlet_send_task {
     s' = { ...s, queue: s.queue.tail(), phase: Ending },
   }
 
-  // `LeaveGroup => writer.abandon_group()`.
+  // `LeaveGroup => writer.leave_group(group_id).await`, for an object of the
+  // open group or with no group open.
   action taskLeave = all {
     s.phase == Idle,
     s.queue.length() > 0,
@@ -220,6 +222,18 @@ module outlet_send_task {
     s.channelOpen or DRAIN_ON_CLOSE,
     not(s.cancelled) or not(CANCEL_INTERRUPTS_SEND),
     s' = { ...s, queue: s.queue.tail(), writer: abandon(s.writer) },
+  }
+
+  // `writer.leave_group` for an object of a later group: the open group got
+  // every object of its own, so it is finished.
+  action taskLeaveEnds = all {
+    s.phase == Idle,
+    s.queue.length() > 0,
+    s.queue.head() == LeaveGroup,
+    s.writer == Open,
+    s.channelOpen or DRAIN_ON_CLOSE,
+    not(s.cancelled) or not(CANCEL_INTERRUPTS_SEND),
+    s' = { ...s, queue: s.queue.tail(), writer: NoGroup },
   }
 
   // `EndGroup => writer.end_group().await`: resets any abandoned group and
@@ -301,6 +315,7 @@ module outlet_send_task {
       taskBeginSend(id),
       taskBeginEnd,
       taskLeave,
+      taskLeaveEnds,
       taskEndGroup,
       completeSend(id),
       abortSend(id),
@@ -467,6 +482,14 @@ module outlet_send_task_tests {
     .then(taskExitOnCancel)
     .then(finishCancel)
     .expect(s.phase == Exited and s.writer == NoGroup and safety)
+
+  run leaveGroupForLaterGroupFinishesOpenGroupTest = init
+    .then(queueSend(0))
+    .then(taskBeginSend(0))
+    .then(completeSend(0))
+    .then(queueLeave)
+    .then(taskLeaveEnds)
+    .expect(s.writer == NoGroup and s.queue == List() and safety)
 
   run publishDoneFailureStillClosesWriterTest = init
     .then(queueEnd)

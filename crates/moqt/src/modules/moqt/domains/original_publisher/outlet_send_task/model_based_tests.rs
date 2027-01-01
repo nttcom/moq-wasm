@@ -240,7 +240,7 @@ impl quint_replay::Driver for Driver {
             return;
         };
         if !self.forward {
-            self.writer.abandon_group();
+            self.writer.leave_group(placement.location.group_id).await;
             return;
         }
         let (payload, end_group) = match payload {

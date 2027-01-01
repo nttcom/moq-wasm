@@ -163,7 +163,7 @@ Opt-in state of an Original Publisher; relays do not use it. Each track has one 
 - `publish` calls run one at a time. `release` and `end_track` wait for them, so an `UNSUBSCRIBE` right after `PUBLISH_OK` finds its outlet.
 - A `PUBLISH` the peer unsubscribed from is not sent again on that connection, only after the session moved to a later one.
 - A session never has both a subscribed and a published outlet for one track.
-- In Forward State 0 an outlet sends nothing and leaves its group. That stream is reset, because a FIN would say the group is complete. On resume, the outlet opens a new stream inside the current group (§11.4.3). A group whose stream was lost, as after STOP_SENDING, stays skipped.
+- In Forward State 0 an outlet sends nothing. A group that got every object ends as usual once a later one starts. A group that has an object withheld is left, and its stream is reset when the outlet next opens one or ends, because a FIN would say the group is complete, and an earlier reset would discard what the peer has not read yet. On resume, the outlet opens a new stream inside the current group (§11.4.3). A group whose stream was lost, as after STOP_SENDING, stays skipped.
 - `publish_on_demand` starts in Forward State 0 and reports whether anyone wants the objects (§10.10). `subscribed` tells a track nobody takes from one that is only paused.
 - `end_track` withdraws an unanswered `PUBLISH`, finishes the open groups, and sends `PUBLISH_DONE` with the exact Stream Count. Numbering and cache stay for FETCH and a later publish.
 - `handle(event)` answers the requests of registered tracks and returns every other event. An update is applied and also returned.

@@ -58,6 +58,17 @@ impl TrackWriter {
         self.slot.abandon();
     }
 
+    /// An object of `group_id` is not sent to this writer. An open group before
+    /// it got every object of its own, so it ends as usual; the open group
+    /// `group_id` is left unfinished (`abandon_group`).
+    pub(crate) async fn leave_group(&mut self, group_id: u64) {
+        if self.current_group_id().is_some_and(|open| open < group_id) {
+            self.finish_current_group().await;
+        } else {
+            self.abandon_group();
+        }
+    }
+
     pub(crate) fn abandoned_group_id(&self) -> Option<u64> {
         self.slot.abandoned_id()
     }

@@ -1,12 +1,13 @@
-# [S] End the abandoned group's stream when a later group starts during a pause
+# [S] End the stream of a group a paused subscription was withheld an object of
 
-Next: in `queue_sends` (`crates/moqt/src/modules/moqt/domains/original_publisher.rs:1290`), tell a paused outlet the group id, and reset its abandoned stream once a later group starts.
+Next: find a way to end the stream `leave_group` abandons (`crates/moqt/src/modules/moqt/domains/track_writer.rs`) that keeps what was sent on it.
 
 ## Goal
 
-A subscriber's group stream ends once the track has moved on. Today a subscription in Forward State 0 keeps it open, neither FIN nor reset, until it is resumed or ended.
-Found by reading.
+A subscriber's group stream ends once the track has moved on. A group that had an object withheld in Forward State 0 keeps its stream open, neither FIN nor reset, until the subscription resumes or ends. Found by reading.
 
 ## Plan
 
-`moqt-end-group-forward-0-outlets.md` changes the same outlets: do them together if both are open.
+- A reset once a later group starts loses objects: what the peer has not read yet is discarded with the reset.
+- A FIN would say the group is complete.
+- `moqt-end-group-forward-0-outlets.md` changes the same outlets: do them together if both are open.

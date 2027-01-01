@@ -1048,8 +1048,10 @@ impl OriginalPublisher {
                 serving.end_group = end_group(filter);
                 // The open group is cut short. The next write resets its stream, or
                 // goes on in the group if an update has moved the end out again.
-                if largest.is_some_and(|largest| serving.is_past_end(largest.group_id)) {
-                    serving.send_task.leave_group();
+                if let Some(largest) = largest
+                    && serving.is_past_end(largest.group_id)
+                {
+                    serving.send_task.leave_group(largest.group_id);
                 }
             }
         }
@@ -1424,7 +1426,7 @@ fn queue_sends(
             // The track moved on, so a group still open is complete.
             drop(serving.send_task.end_group());
         } else {
-            serving.send_task.leave_group();
+            serving.send_task.leave_group(placement.location.group_id);
         }
     }
     sends
@@ -1563,8 +1565,8 @@ mod tests {
             spawn_server, subscribed_track_reader, unread_events_at_the_limit, within,
         },
         object::{
-            DataReceiver, DataStreamResetCode, GroupOrder, KeyValuePair, Object, ObjectStatus,
-            ReadError, StreamDataReceiver, StreamReceiveError, Subgroup, VariantType,
+            DataReceiver, GroupOrder, KeyValuePair, Object, ObjectStatus, StreamDataReceiver,
+            Subgroup, VariantType,
         },
         subscribe::SubscribeOption,
     };
@@ -2355,13 +2357,13 @@ mod tests {
             write(GroupBoundary::Within, b"d").await.unwrap();
             let received_d = within(joined.receive()).await;
 
-            // Assert: the group left behind is reset, not finished
-            let Err(StreamReceiveError::Closed(ReadError::Reset(code))) = after_leaving else {
-                panic!("expected a reset, got {after_leaving:?}");
-            };
-            assert_eq!(
-                version.data_stream_reset_code_from_wire(code),
-                DataStreamResetCode::Cancelled
+            // Assert: the group left behind, sent in full, is finished
+            assert!(
+                matches!(
+                    &after_leaving,
+                    Ok(Some(Subgroup::Object(object))) if object.status == ObjectStatus::EndOfGroup
+                ),
+                "{version:?}: {after_leaving:?}"
             );
             assert_eq!(received_c.location, location(FIRST_GROUP_ID + 1, 1));
             assert_eq!(received_c.payload, Bytes::from_static(b"c"));
@@ -2446,6 +2448,82 @@ mod tests {
             };
             assert_eq!(object.location, location(FIRST_GROUP_ID, 2));
             assert_eq!(object.payload, Bytes::from_static(b"c"));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_later_group_in_forward_state_0_finishes_the_group_sent_in_full() {
+        for version in DRAFTS {
+            // Arrange: the subscription pauses with the stream of a group open
+            let peers =
+                origin_with_track("origin-forward-off-next-group", RETENTION, version).await;
+            let accepted = publish(&peers).await;
+            write_one(&peers, GroupBoundary::Next).await;
+            let mut streams = data_receiver(&peers.server, &accepted).await;
+            let mut left = within(next_subgroup(&mut streams)).await;
+            assert_eq!(next_object_id(&mut left).await, Some(0));
+            for _ in 0..2 {
+                write_one(&peers, GroupBoundary::Within).await;
+            }
+            update_forward(&peers, &accepted, false).await;
+
+            // Act: nothing reads the stream until the later group was written
+            write_one(&peers, GroupBoundary::Next).await;
+            let received = [
+                next_object_id(&mut left).await,
+                next_object_id(&mut left).await,
+            ];
+            let end_of_group = within(left.receive()).await;
+            let fin = within(left.receive()).await;
+
+            // Assert
+            assert_eq!(received, [Some(1), Some(2)], "{version:?}");
+            assert!(
+                matches!(
+                    &end_of_group,
+                    Ok(Some(Subgroup::Object(object))) if object.status == ObjectStatus::EndOfGroup
+                ),
+                "{version:?}: {end_of_group:?}"
+            );
+            assert!(matches!(fin, Ok(None)), "{version:?}: {fin:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_group_with_an_object_withheld_keeps_what_was_sent_past_the_next_group() {
+        for version in DRAFTS {
+            // Arrange: the subscription misses an object of the open group
+            let peers = origin_with_track("origin-forward-off-withheld", RETENTION, version).await;
+            let accepted = publish(&peers).await;
+            write_one(&peers, GroupBoundary::Next).await;
+            let mut streams = data_receiver(&peers.server, &accepted).await;
+            let mut left = within(next_subgroup(&mut streams)).await;
+            assert_eq!(next_object_id(&mut left).await, Some(0));
+            for _ in 0..2 {
+                write_one(&peers, GroupBoundary::Within).await;
+            }
+            update_forward(&peers, &accepted, false).await;
+            write_one(&peers, GroupBoundary::Within).await;
+
+            // Act
+            write_one(&peers, GroupBoundary::Next).await;
+            // A reset sent by then arrives before this round trip ends.
+            fetch(
+                &peers,
+                &TRACK,
+                location(FIRST_GROUP_ID, 0),
+                location(FIRST_GROUP_ID + 1, 0),
+                GroupOrder::Ascending,
+            )
+            .await
+            .unwrap();
+            let received = [
+                next_object_id(&mut left).await,
+                next_object_id(&mut left).await,
+            ];
+
+            // Assert
+            assert_eq!(received, [Some(1), Some(2)], "{version:?}");
         }
     }
 
