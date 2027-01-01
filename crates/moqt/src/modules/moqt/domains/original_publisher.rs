@@ -55,9 +55,9 @@ pub use object_numbering::{GroupBoundary, Placement};
 use cache_expiry_task::CacheExpiryTask;
 use fetch_serve_task::FetchServeTask;
 use new_group_requests::NewGroupRequests;
-use object_cache::{CachedObject, FetchRange, ObjectCache};
+use object_cache::{FetchRange, ObjectCache};
 use object_numbering::ObjectNumbering;
-use outlet_send_task::{OutletSendTask, Payload};
+use outlet_send_task::OutletSendTask;
 
 /// An OriginalPublisher never ends a subscription on a timer (draft-ietf-moq-transport-14
 /// §9.8). Relays forward this value, and some subscribers (moq-ffi before
@@ -387,30 +387,13 @@ impl OriginTrack {
         state: Weak<Mutex<OriginState>>,
         key: &TrackKey,
         placement: Placement,
-        publisher_priority: u8,
-        extension_headers: ExtensionHeaders,
-        payload: Bytes,
+        object: Object,
     ) {
         let now = executor::now();
         if let Some(requests) = &mut self.new_group_requests {
             requests.object_placed(placement, now);
         }
-        self.cache.insert(
-            CachedObject {
-                location: placement.location,
-                forwarding: if self.delivery.datagrams() {
-                    ForwardingPreference::Datagram
-                } else {
-                    ForwardingPreference::Subgroup {
-                        subgroup_id: SUBGROUP_ID,
-                    }
-                },
-                publisher_priority,
-                extension_headers,
-                payload,
-            },
-            now,
-        );
+        self.cache.insert(object, now);
         if self.cache_expiry.is_none()
             && let Some(expires_at) = self.cache.next_expiry()
         {
@@ -794,39 +777,28 @@ impl OriginalPublisher {
             if end_group && !track.delivery.datagrams() {
                 track.numbering.end_group();
             }
-            track.store(
-                Arc::downgrade(&self.state),
-                &key,
-                placement,
-                priority,
-                extension_headers.clone(),
-                payload.clone(),
-            );
+            let object = Object {
+                location: placement.location,
+                forwarding: if track.delivery.datagrams() {
+                    ForwardingPreference::Datagram
+                } else {
+                    ForwardingPreference::Subgroup {
+                        subgroup_id: SUBGROUP_ID,
+                    }
+                },
+                publisher_priority: priority,
+                status: ObjectStatus::Normal,
+                extension_headers,
+                payload,
+                ends_group: false,
+            };
+            track.store(Arc::downgrade(&self.state), &key, placement, object.clone());
             if track.delivery.datagrams() {
                 let senders = datagram_senders(track, placement);
                 drop(state);
-                let object = OutgoingObject {
-                    group,
-                    extension_headers,
-                    payload,
-                };
-                return send_datagrams(senders, placement, priority, object)
-                    .await
-                    .map(Ok);
+                return send_datagrams(senders, placement, &object).await.map(Ok);
             }
-            let payload = if end_group {
-                Payload::Group {
-                    payload,
-                    extension_headers,
-                }
-            } else {
-                Payload::Object(OutgoingObject {
-                    group,
-                    extension_headers,
-                    payload,
-                })
-            };
-            let sends = queue_sends(track, placement, payload, priority);
+            let sends = queue_sends(track, placement, &object, end_group);
             (placement, sends)
         };
         write_outcome(&key, placement, join_all(sends).await).map(Ok)
@@ -1281,17 +1253,13 @@ fn fetch_target(
 fn queue_sends(
     track: &OriginTrack,
     placement: Placement,
-    payload: Payload,
-    publisher_priority: u8,
+    object: &Object,
+    end_group: bool,
 ) -> Vec<impl Future<Output = Result<bool>> + use<>> {
     let mut sends = Vec::new();
     for serving in track.outlets.iter().filter_map(Outlet::serving) {
         if serving.forward && serving.passes_filter(placement.location) {
-            sends.push(
-                serving
-                    .send_task
-                    .send(placement, payload.clone(), publisher_priority),
-            );
+            sends.push(serving.send_task.send(placement, object.clone(), end_group));
         } else if serving.forward && serving.is_past_end(placement.location.group_id) {
             // The track moved on, so a group still open is complete.
             drop(serving.send_task.end_group());
@@ -1315,21 +1283,11 @@ fn datagram_senders(track: &OriginTrack, placement: Placement) -> Vec<DatagramSe
 async fn send_datagrams(
     senders: Vec<DatagramSender>,
     placement: Placement,
-    publisher_priority: u8,
-    object: OutgoingObject,
+    object: &Object,
 ) -> Result<WriteOutcome> {
-    let object = Object {
-        location: placement.location,
-        forwarding: ForwardingPreference::Datagram,
-        publisher_priority,
-        status: ObjectStatus::Normal,
-        extension_headers: object.extension_headers,
-        payload: object.payload,
-        ends_group: false,
-    };
     let (mut sent, mut too_large, mut failure) = (false, false, None);
     for mut sender in senders {
-        match sender.send_object(&object).await {
+        match sender.send_object(object).await {
             Ok(DatagramDelivery::Sent) => sent = true,
             Ok(DatagramDelivery::TooLarge) => too_large = true,
             Err(error) => {

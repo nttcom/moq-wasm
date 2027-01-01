@@ -376,6 +376,20 @@ mod tests {
             .unwrap();
     }
 
+    async fn publish_keys(publisher: &ClientSession) {
+        let writer = within(publisher.publish_track(
+            NAMESPACE,
+            TRACK,
+            PublishTrackOptions {
+                publish: true,
+                ..PublishTrackOptions::default()
+            },
+        ))
+        .await
+        .unwrap();
+        write(&writer, b"keys", true).await;
+    }
+
     #[derive(Default)]
     struct RejectSubscribes(Notify);
 
@@ -450,24 +464,7 @@ mod tests {
         let (_session, follower, publisher) = follower_and_publisher("follow-published").await;
 
         // Act
-        let writer = within(publisher.publish_track(
-            NAMESPACE,
-            TRACK,
-            PublishTrackOptions {
-                publish: true,
-                ..PublishTrackOptions::default()
-            },
-        ))
-        .await
-        .unwrap();
-        writer
-            .write(
-                Bytes::from_static(b"keys"),
-                true,
-                ExtensionHeaders::default(),
-            )
-            .await
-            .unwrap();
+        publish_keys(&publisher).await;
         let event = within(follower.next()).await;
 
         // Assert
@@ -506,24 +503,7 @@ mod tests {
         publisher.remove_handler(handler);
 
         // Act
-        let writer = within(publisher.publish_track(
-            NAMESPACE,
-            TRACK,
-            PublishTrackOptions {
-                publish: true,
-                ..PublishTrackOptions::default()
-            },
-        ))
-        .await
-        .unwrap();
-        writer
-            .write(
-                Bytes::from_static(b"keys"),
-                true,
-                ExtensionHeaders::default(),
-            )
-            .await
-            .unwrap();
+        publish_keys(&publisher).await;
         let event = within(follower.next()).await;
 
         // Assert

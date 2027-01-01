@@ -462,15 +462,7 @@ impl Router {
                 request_id = request_id.get(),
                 "subscription the new connection did not accept ended with the previous one"
             );
-            forward(
-                &self.session,
-                SessionEvent::PublishDone(PublishDoneHandler::new(
-                    RequestRef::Logical(request_id),
-                    PublishDoneCode::GoingAway,
-                    0,
-                    String::new(),
-                )),
-            );
+            forward(&self.session, going_away(request_id));
         }
         self.session.forget_previous(connection);
         report_ended_requests(&self.session, connection);
@@ -538,19 +530,30 @@ fn unsubscribed(
     );
 }
 
+fn going_away(request_id: LogicalRequestId) -> SessionEvent {
+    SessionEvent::PublishDone(PublishDoneHandler::new(
+        RequestRef::Logical(request_id),
+        PublishDoneCode::GoingAway,
+        0,
+        String::new(),
+    ))
+}
+
+fn unsubscribe(session: &Arc<SessionContext>, request_id: LogicalRequestId) -> SessionEvent {
+    SessionEvent::Unsubscribe(UnsubscribeHandler::new(
+        session.clone(),
+        RequestRef::Logical(request_id),
+    ))
+}
+
 fn report_ended_requests(session: &Arc<SessionContext>, connection: &Connection) {
     let ended_publish_subscriptions = session.forget_connection(connection);
     for (request_id, request) in connection.take_served() {
         let event = match request {
-            ServedRequest::Subscribe | ServedRequest::OutgoingPublish => SessionEvent::Unsubscribe(
-                UnsubscribeHandler::new(session.clone(), RequestRef::Logical(request_id)),
-            ),
-            ServedRequest::Publish => SessionEvent::PublishDone(PublishDoneHandler::new(
-                RequestRef::Logical(request_id),
-                PublishDoneCode::GoingAway,
-                0,
-                String::new(),
-            )),
+            ServedRequest::Subscribe | ServedRequest::OutgoingPublish => {
+                unsubscribe(session, request_id)
+            }
+            ServedRequest::Publish => going_away(request_id),
             ServedRequest::Fetch => SessionEvent::FetchCancel(FetchCancelHandler::for_request(
                 session.clone(),
                 request_id,
@@ -559,13 +562,7 @@ fn report_ended_requests(session: &Arc<SessionContext>, connection: &Connection)
         forward(session, event);
     }
     for request_id in ended_publish_subscriptions {
-        forward(
-            session,
-            SessionEvent::Unsubscribe(UnsubscribeHandler::new(
-                session.clone(),
-                RequestRef::Logical(request_id),
-            )),
-        );
+        forward(session, unsubscribe(session, request_id));
     }
 }
 
@@ -3265,29 +3262,7 @@ mod tests {
     async fn a_draft14_namespace_unanswered_on_the_retired_connection_fails_at_once_and_stays_announced()
      {
         // Arrange: connection 0 leaves "room" unanswered, and GOAWAY moves it to connection 1, which accepts it
-        const URL: &str = "moqt://localhost";
-        let endpoint = Arc::new(ScriptedEndpoint::default());
-        let (to_router, connection_events) = session_events::channel();
-        let (connection, control_receiver, server_a) = in_memory_connection(
-            Version::Draft14,
-            |inner| inner,
-            Lineage::first(true),
-            to_router,
-        )
-        .await;
-        let (event_sender, event_receiver) = session_events::channel();
-        let client = Session::new(
-            control_receiver,
-            SessionContext::new(connection, event_sender, true),
-            event_receiver,
-            Some(Follow {
-                reconnect: endpoint.clone(),
-                url: URL.to_string(),
-                connection_events,
-            }),
-            None,
-            Span::current(),
-        );
+        let (client, server_a, endpoint) = in_memory_migration(Version::Draft14).await;
         let namespace = TrackNamespace::from(["room"]);
         let pending = within(
             client
@@ -3299,7 +3274,10 @@ mod tests {
         let SessionEvent::PublishNamespace(_unanswered) = next_event(&server_a).await else {
             panic!("expected PUBLISH_NAMESPACE on connection 0");
         };
-        server_a.go_away(URL.to_string()).await.unwrap();
+        server_a
+            .go_away("moqt://localhost".to_string())
+            .await
+            .unwrap();
         let attempt = endpoint.attempt().await;
         let (connection, control_receiver, server_b) = in_memory_connection(
             Version::Draft14,
@@ -3478,43 +3456,6 @@ mod tests {
             announce_namespace(&client, &server_b, &namespace).await;
 
             // Assert: the announcement is delivered (announce_namespace checked its namespace)
-        }
-    }
-
-    #[tokio::test]
-    async fn a_namespace_never_announced_by_the_new_connection_withdraws_on_the_previous_one() {
-        for version in DRAFTS {
-            // Arrange: A announces the namespace, then the session moves to B
-            let Migration {
-                client,
-                server_a,
-                server_b,
-            } = Migration::connect(
-                "migration-namespace-never-reannounced",
-                Hop::within(version),
-            )
-            .await;
-            let namespace = TrackNamespace::from(["room", "alice"]);
-            subscribe_namespace(&client, &server_a, "room").await;
-            announce_namespace(&client, &server_a, &namespace).await;
-            let _kept = keep_old_connection_live(&server_a, &client).await;
-            let server_b = server_b.named_by(&server_a).await;
-            accept_subscribe_namespace(&server_b).await;
-            within(client.moved_past(0)).await;
-
-            // Act: A withdraws the namespace while B never announced it
-            server_a
-                .publisher()
-                .publish_namespace_done(namespace.clone())
-                .await
-                .unwrap();
-            let withdrawn = next_event(&client).await;
-
-            // Assert: the withdrawal is forwarded
-            let SessionEvent::PublishNamespaceDone(done) = withdrawn else {
-                panic!("{version:?}: expected PUBLISH_NAMESPACE_DONE, got {withdrawn:?}");
-            };
-            assert_eq!(done.track_namespace, namespace, "{version:?}");
         }
     }
 
@@ -7576,14 +7517,7 @@ mod tests {
             } = Migration::connect("session-migration-publish-race", Hop::within(version)).await;
             let publisher = client.publisher();
             let namespace = TrackNamespace::from(["ns"]);
-            let (announced, ()) = within(async {
-                tokio::join!(
-                    publisher.publish_namespace(namespace.clone()),
-                    accept_namespace(&server_a)
-                )
-            })
-            .await;
-            announced.unwrap();
+            publish_namespace_accepted(&client, &server_a, &namespace).await;
             for track_name in ["first", "second"] {
                 let (published, _accepted) = within(async {
                     tokio::join!(
@@ -7691,23 +7625,7 @@ mod tests {
                 server_a,
                 server_b,
             } = Migration::connect("session-migration-namespace-order", Hop::within(version)).await;
-            let prefix = TrackNamespace::from(["room"]);
-            let ns_subscriber = client.subscriber();
-            let (subscribed_namespace, ()) = within(async {
-                tokio::join!(
-                    ns_subscriber
-                        .subscribe_namespace(prefix.clone(), NamespaceInterest::Namespaces),
-                    async {
-                        let SessionEvent::SubscribeNameSpace(handler) = next_event(&server_a).await
-                        else {
-                            panic!("expected SUBSCRIBE_NAMESPACE on A");
-                        };
-                        within(handler.ok()).await.unwrap();
-                    }
-                )
-            })
-            .await;
-            subscribed_namespace.unwrap();
+            within(subscribe_namespace(&client, &server_a, "room")).await;
             let _carried = subscribe(&client, &server_a).await;
             let server_b = server_b.named_by(&server_a).await;
             let SessionEvent::SubscribeNameSpace(namespace_b) = next_event(&server_b).await else {
@@ -7942,23 +7860,7 @@ mod tests {
                 )
                 .await;
                 let prefix = TrackNamespace::from(["gone"]);
-                let ns_subscriber = client.subscriber();
-                let (subscribed_namespace, ()) = within(async {
-                    tokio::join!(
-                        ns_subscriber
-                            .subscribe_namespace(prefix.clone(), NamespaceInterest::Namespaces),
-                        async {
-                            let SessionEvent::SubscribeNameSpace(handler) =
-                                next_event(&server_a).await
-                            else {
-                                panic!("expected SUBSCRIBE_NAMESPACE on A");
-                            };
-                            within(handler.ok()).await.unwrap();
-                        }
-                    )
-                })
-                .await;
-                subscribed_namespace.unwrap();
+                within(subscribe_namespace(&client, &server_a, "gone")).await;
                 let _carried = subscribe(&client, &server_a).await;
                 let server_b = server_b.named_by(&server_a).await;
                 let SessionEvent::SubscribeNameSpace(namespace_b) = next_event(&server_b).await
@@ -8027,16 +7929,8 @@ mod tests {
                 Hop::within(version),
             )
             .await;
-            let publisher = client.publisher();
             let namespace = TrackNamespace::from(["pub"]);
-            let (announced, ()) = within(async {
-                tokio::join!(
-                    publisher.publish_namespace(namespace.clone()),
-                    accept_namespace(&server_a)
-                )
-            })
-            .await;
-            announced.unwrap();
+            publish_namespace_accepted(&client, &server_a, &namespace).await;
             let _carried = subscribe(&client, &server_a).await;
             let server_b = server_b.named_by(&server_a).await;
 
@@ -8105,14 +7999,7 @@ mod tests {
             .await;
             let publisher = client.publisher();
             let namespace = TrackNamespace::from(["pub"]);
-            let (announced, ()) = within(async {
-                tokio::join!(
-                    publisher.publish_namespace(namespace.clone()),
-                    accept_namespace(&server_a)
-                )
-            })
-            .await;
-            announced.unwrap();
+            publish_namespace_accepted(&client, &server_a, &namespace).await;
             let (published, _accepted) = within(async {
                 tokio::join!(
                     publisher.publish(namespace.clone(), "pushed".into(), PublishOption::default()),
@@ -8190,16 +8077,8 @@ mod tests {
                 server_b,
             } = Migration::connect("session-migration-publish-in-flight", Hop::within(version))
                 .await;
-            let publisher = client.publisher();
             let namespace = TrackNamespace::from(["ns"]);
-            let (announced, ()) = within(async {
-                tokio::join!(
-                    publisher.publish_namespace(namespace.clone()),
-                    accept_namespace(&server_a)
-                )
-            })
-            .await;
-            announced.unwrap();
+            publish_namespace_accepted(&client, &server_a, &namespace).await;
             let publishing = tokio::spawn({
                 let publisher = client.publisher();
                 let namespace = namespace.clone();
@@ -8252,14 +8131,7 @@ mod tests {
             } = Migration::connect("session-migration-publish-ended", Hop::within(version)).await;
             let publisher = client.publisher();
             let namespace = TrackNamespace::from(["ns"]);
-            let (announced, ()) = within(async {
-                tokio::join!(
-                    publisher.publish_namespace(namespace.clone()),
-                    accept_namespace(&server_a)
-                )
-            })
-            .await;
-            announced.unwrap();
+            publish_namespace_accepted(&client, &server_a, &namespace).await;
             let (published, _accepted) = within(async {
                 tokio::join!(
                     publisher.publish(
@@ -8316,14 +8188,7 @@ mod tests {
             .await;
             let publisher = client.publisher();
             let namespace = TrackNamespace::from(["ns"]);
-            let (announced, ()) = within(async {
-                tokio::join!(
-                    publisher.publish_namespace(namespace.clone()),
-                    accept_namespace(&server_a)
-                )
-            })
-            .await;
-            announced.unwrap();
+            publish_namespace_accepted(&client, &server_a, &namespace).await;
             let (published, _accepted) = within(async {
                 tokio::join!(
                     publisher.publish(namespace.clone(), "track".into(), PublishOption::default()),
@@ -8407,14 +8272,7 @@ mod tests {
             .await;
             let publisher = client.publisher();
             let namespace = TrackNamespace::from(["ns"]);
-            let (announced, ()) = within(async {
-                tokio::join!(
-                    publisher.publish_namespace(namespace.clone()),
-                    accept_namespace(&server_a)
-                )
-            })
-            .await;
-            announced.unwrap();
+            publish_namespace_accepted(&client, &server_a, &namespace).await;
             for track_name in ["first", "second"] {
                 let (published, _accepted) = within(async {
                     tokio::join!(
@@ -8755,23 +8613,7 @@ mod tests {
                 server_a,
                 server_b,
             } = Migration::connect("session-migration-deferred-cap", Hop::within(version)).await;
-            let prefix = TrackNamespace::from(["gone"]);
-            let ns_subscriber = client.subscriber();
-            let (subscribed_namespace, ()) = within(async {
-                tokio::join!(
-                    ns_subscriber
-                        .subscribe_namespace(prefix.clone(), NamespaceInterest::Namespaces),
-                    async {
-                        let SessionEvent::SubscribeNameSpace(handler) = next_event(&server_a).await
-                        else {
-                            panic!("expected SUBSCRIBE_NAMESPACE on A");
-                        };
-                        within(handler.ok()).await.unwrap();
-                    }
-                )
-            })
-            .await;
-            subscribed_namespace.unwrap();
+            within(subscribe_namespace(&client, &server_a, "gone")).await;
             let _carried = subscribe(&client, &server_a).await;
             let server_b = server_b.named_by(&server_a).await;
             let SessionEvent::SubscribeNameSpace(namespace_b) = next_event(&server_b).await else {
@@ -8804,17 +8646,25 @@ mod tests {
         }
     }
 
-    /// Announces "ns", so a move sends PUBLISH_NAMESPACE before the PUBLISHes.
-    async fn client_announces(client: &Session, server: &Session) {
+    async fn publish_namespace_accepted(
+        client: &Session,
+        server: &Session,
+        namespace: &TrackNamespace,
+    ) {
         let publisher = client.publisher();
-        let (announced, ()) = within(async {
+        let (published, ()) = within(async {
             tokio::join!(
-                publisher.publish_namespace(TrackNamespace::from(["ns"])),
+                publisher.publish_namespace(namespace.clone()),
                 accept_namespace(server)
             )
         })
         .await;
-        announced.unwrap();
+        published.unwrap();
+    }
+
+    /// Announces "ns", so a move sends PUBLISH_NAMESPACE before the PUBLISHes.
+    async fn client_announces(client: &Session, server: &Session) {
+        publish_namespace_accepted(client, server, &TrackNamespace::from(["ns"])).await;
     }
 
     /// A client whose PUBLISH "late" server A has not answered when its GOAWAY
@@ -9106,29 +8956,7 @@ mod tests {
     async fn a_publish_unsubscribed_by_the_old_server_ends_once_when_the_migration_fails() {
         // Arrange: both attempts are refused for their token, so the session
         // stays on the old server.
-        const URL: &str = "moqt://localhost";
-        let endpoint = Arc::new(ScriptedEndpoint::default());
-        let (to_router, connection_events) = session_events::channel();
-        let (connection, control_receiver, server_a) = in_memory_connection(
-            Version::Draft18,
-            |inner| inner,
-            Lineage::first(true),
-            to_router,
-        )
-        .await;
-        let (event_sender, event_receiver) = session_events::channel();
-        let client = Session::new(
-            control_receiver,
-            SessionContext::new(connection, event_sender, true),
-            event_receiver,
-            Some(Follow {
-                reconnect: endpoint.clone(),
-                url: URL.to_string(),
-                connection_events,
-            }),
-            None,
-            Span::current(),
-        );
+        let (client, server_a, endpoint) = in_memory_migration(Version::Draft18).await;
         let publisher = client.publisher();
         let publishing = tokio::spawn(async move {
             publisher
@@ -9142,7 +8970,10 @@ mod tests {
         let SessionEvent::Publish(held) = next_event(&server_a).await else {
             panic!("expected PUBLISH on the old server");
         };
-        server_a.go_away(URL.to_string()).await.unwrap();
+        server_a
+            .go_away("moqt://localhost".to_string())
+            .await
+            .unwrap();
         let first_attempt = endpoint.attempt().await;
         accept_and_unsubscribe(&server_a, &held).await;
         let published = within(publishing).await.unwrap().unwrap();

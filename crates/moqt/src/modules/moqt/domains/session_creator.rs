@@ -155,10 +155,8 @@ impl<T: TransportProtocol> ClientEndpoint for SessionCreator<T> {
             let target = ConnectTarget::parse(&url)?;
             let connect_span = connect_span(&url);
             let transport_conn = self.open_transport_for(&target, &connect_span).await?;
-            let (connection, control_receiver) = self
-                .set_up_in(connect_span, transport_conn, &target, lineage, event_sender)
-                .await?;
-            Ok((connection, control_receiver))
+            self.set_up_in(connect_span, transport_conn, &target, lineage, event_sender)
+                .await
         })
     }
 
@@ -305,22 +303,23 @@ impl<T: TransportProtocol> SessionCreator<T> {
         let head_start = self
             .web_socket_head_start
             .filter(|_| target.web_socket_fallback().is_some());
-        let Some(head_start) = head_start else {
+        let (attempt, connection) = if let Some(head_start) = head_start {
+            if !target.is_resolved() {
+                connect.enter(ConnectPhase::Dns);
+            }
+            let target = target.clone().resolved().await?;
+            let web_socket = target
+                .web_socket_fallback()
+                .expect("a target that falls back still does once resolved");
+            connect.enter(ConnectPhase::Transport);
+            self.race(&target, &web_socket, head_start, connect).await?
+        } else {
             connect.enter(ConnectPhase::Transport);
             let attempt = connect.attempt(dial_transport(target));
-            let (attempt, connection) = self.dial(target, attempt).await?;
-            connect.take_over(attempt);
-            return Ok(connection);
+            self.dial(target, attempt).await?
         };
-        if !target.is_resolved() {
-            connect.enter(ConnectPhase::Dns);
-        }
-        let target = target.clone().resolved().await?;
-        let web_socket = target
-            .web_socket_fallback()
-            .expect("a target that falls back still does once resolved");
-        connect.enter(ConnectPhase::Transport);
-        self.race(&target, &web_socket, head_start, connect).await
+        connect.take_over(attempt);
+        Ok(connection)
     }
 
     async fn dial(
@@ -333,13 +332,7 @@ impl<T: TransportProtocol> SessionCreator<T> {
             .create_new_transport(target, &mut attempt)
             .await;
         attempt.complete(&dialed);
-        match dialed {
-            Ok(connection) => Ok((attempt, connection)),
-            Err(error) => {
-                drop(attempt);
-                Err(error)
-            }
-        }
+        dialed.map(|connection| (attempt, connection))
     }
 
     async fn race(
@@ -347,15 +340,12 @@ impl<T: TransportProtocol> SessionCreator<T> {
         target: &ConnectTarget,
         web_socket: &ConnectTarget,
         head_start: Duration,
-        connect: &mut ConnectTiming,
-    ) -> anyhow::Result<BoxedConnection> {
+        connect: &ConnectTiming,
+    ) -> anyhow::Result<(ConnectTiming, BoxedConnection)> {
         let primary_attempt = connect.attempt(dial_transport(target));
         let mut primary = pin!(self.dial(target, primary_attempt));
         let early_failure = match executor::timeout(head_start, primary.as_mut()).await {
-            Ok(Ok((attempt, connection))) => {
-                connect.take_over(attempt);
-                return Ok(connection);
-            }
+            Ok(Ok(won)) => return Ok(won),
             Ok(Err(error)) => Some(error),
             Err(()) => None,
         };
@@ -366,49 +356,35 @@ impl<T: TransportProtocol> SessionCreator<T> {
             None => tokio::select! {
                 biased;
                 result = primary.as_mut() => match result {
-                    Ok((attempt, connection)) => {
-                        connect.take_over(attempt);
-                        return Ok(connection);
-                    }
+                    Ok(won) => return Ok(won),
                     Err(error) => error,
                 },
                 result = fallback.as_mut() => match result {
-                    Ok((attempt, connection)) => {
-                        connect.take_over(attempt);
+                    Ok(won) => {
                         tracing::warn!(
                             url = %target.url,
                             fallback_url = %web_socket.url,
                             "WebSocket won the transport race"
                         );
-                        return Ok(connection);
+                        return Ok(won);
                     }
                     Err(web_socket_error) => {
-                        return match primary.await {
-                            Ok((attempt, connection)) => {
-                                connect.take_over(attempt);
-                                Ok(connection)
-                            }
-                            Err(error) => Err(Self::both_failed(
-                                target,
-                                &error,
-                                web_socket,
-                                &web_socket_error,
-                            )),
-                        };
+                        return primary.await.map_err(|error| {
+                            Self::both_failed(target, &error, web_socket, &web_socket_error)
+                        });
                     }
                 },
             },
         };
         match fallback.await {
-            Ok((attempt, connection)) => {
-                connect.take_over(attempt);
+            Ok(won) => {
                 tracing::warn!(
                     url = %target.url,
                     fallback_url = %web_socket.url,
                     error = %format!("{primary_error:#}"),
                     "falling back to WebSocket"
                 );
-                Ok(connection)
+                Ok(won)
             }
             Err(web_socket_error) => Err(Self::both_failed(
                 target,

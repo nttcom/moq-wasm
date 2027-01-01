@@ -10,11 +10,12 @@
 // and gets commands in numbering order, so running each command at once
 // loses no interleaving that matters to the writer; the Forward State only
 // matters at the moment `queue_sends` reads it.
-// - Forward State 1: `send_placed` (outlet_send_task.rs :175-211) →
+// - Forward State 1: `send` (outlet_send_task.rs) →
 //   `start_numbered_group` = `GroupNumbering::skip_to` + `set_gap` +
-//   `finish_current_group` + `open_group`; or `rejoin_group_at`; or
-//   `join_group_at`; then `write_with_extension_headers`, which takes the
-//   pending gap. `Payload::Group` → `write_group_at` → `write_group`.
+//   `finish_current_group` + `open_group`; or `join_group_at`, which rewinds
+//   to a group it left and skips to one it never opened; then
+//   `write_with_extension_headers`, which takes the pending gap. A write that
+//   ends its group goes `write_group_at` → `write_group`.
 // - Forward State 0: `LeaveGroup` → `abandon_group`.
 // - `endGroup`: `OriginalPublisher::end_group` closes the group in
 //   `ObjectNumbering` and the outlet task's `writer.end_group` ends its open
@@ -166,7 +167,7 @@ module track_writer {
     if (openFails) { w: opened(w, true), r: r }
     else written(opened(w, false), r, p.group, writeFails)
 
-  // `send_placed`
+  // `send` of a write that does not end its group
   pure def sendPlaced(w: Writer, r: Receiver, p: Placement, openFails: bool, writeFails: bool): Sent =
     if (p.startsGroup)
       openThenWrite(numberedGap(finishCurrent(skipTo(w, p.group)), p.gap), r, p, openFails, writeFails)

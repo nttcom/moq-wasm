@@ -3,12 +3,12 @@ use std::sync::Weak;
 use anyhow::Result;
 use tokio::sync::Mutex;
 
-use super::{OriginState, RequestKey, object_cache::CachedObject};
+use super::{OriginState, RequestKey};
 use crate::{
     Publisher,
     fetch::FetchHandler,
     modules::executor::{self, AbortOnDrop},
-    object::{GroupOrder, Location, Object, ObjectStatus},
+    object::{GroupOrder, Location, Object},
 };
 
 pub(super) struct FetchServeTask {
@@ -20,7 +20,7 @@ impl FetchServeTask {
         state: Weak<Mutex<OriginState>>,
         request_key: RequestKey,
         handler: FetchHandler,
-        objects: Vec<CachedObject>,
+        objects: Vec<Object>,
         end_location: Location,
     ) -> Self {
         let handle = executor::spawn("OriginalPublisher FETCH Serve", async move {
@@ -43,28 +43,18 @@ impl FetchServeTask {
 async fn respond(
     publisher: &Publisher,
     handler: &FetchHandler,
-    objects: Vec<CachedObject>,
+    objects: Vec<Object>,
     end_location: Location,
 ) -> Result<()> {
     handler.ok(false, end_location).await?;
     let sender = publisher.create_fetch_stream(handler.request_id).await?;
     for object in in_group_order(objects, handler.group_order) {
-        sender
-            .send_object(&Object {
-                location: object.location,
-                forwarding: object.forwarding,
-                publisher_priority: object.publisher_priority,
-                status: ObjectStatus::Normal,
-                extension_headers: object.extension_headers,
-                payload: object.payload,
-                ends_group: false,
-            })
-            .await?;
+        sender.send_object(&object).await?;
     }
     sender.close().await
 }
 
-fn in_group_order(mut objects: Vec<CachedObject>, order: GroupOrder) -> Vec<CachedObject> {
+fn in_group_order(mut objects: Vec<Object>, order: GroupOrder) -> Vec<Object> {
     if order == GroupOrder::Descending {
         objects.sort_by(|a, b| {
             b.location
@@ -81,22 +71,24 @@ mod tests {
     use bytes::Bytes;
 
     use super::*;
-    use crate::object::{ExtensionHeaders, ForwardingPreference};
+    use crate::object::{ExtensionHeaders, ForwardingPreference, ObjectStatus};
 
-    fn object(group_id: u64, object_id: u64) -> CachedObject {
-        CachedObject {
+    fn object(group_id: u64, object_id: u64) -> Object {
+        Object {
             location: Location {
                 group_id,
                 object_id,
             },
             forwarding: ForwardingPreference::Subgroup { subgroup_id: 0 },
             publisher_priority: 128,
+            status: ObjectStatus::Normal,
             extension_headers: ExtensionHeaders::default(),
             payload: Bytes::new(),
+            ends_group: false,
         }
     }
 
-    fn ids(objects: Vec<CachedObject>) -> Vec<(u64, u64)> {
+    fn ids(objects: Vec<Object>) -> Vec<(u64, u64)> {
         objects
             .iter()
             .map(|object| (object.location.group_id, object.location.object_id))

@@ -14,11 +14,8 @@ use bytes::{Bytes, BytesMut};
 use serde_json::Value;
 
 use super::{
-    super::{
-        OutgoingObject,
-        object_numbering::{GroupBoundary, ObjectNumbering},
-    },
-    Payload, send,
+    super::object_numbering::{GroupBoundary, ObjectNumbering},
+    send,
 };
 use crate::{
     Session, TrackNamespace, TrackWriter,
@@ -36,7 +33,8 @@ use crate::{
         },
     },
     object::{
-        DataReceiver, ExtensionHeaders, ObjectStatus, StreamDataReceiver, Subgroup, TrackData,
+        DataReceiver, ExtensionHeaders, ForwardingPreference, Object, ObjectStatus,
+        StreamDataReceiver, Subgroup, TrackData,
     },
     publish::PublishOption,
 };
@@ -229,18 +227,22 @@ impl Driver {
             self.writer.abandon_group();
             return;
         }
-        let payload = match payload {
-            PayloadKind::Object => {
-                Payload::Object(OutgoingObject::plain(boundary, Bytes::from_static(b"o")))
-            }
-            PayloadKind::Group => Payload::Group {
-                payload: Bytes::from_static(b"g"),
-                extension_headers: ExtensionHeaders::default(),
-            },
+        let (payload, end_group) = match payload {
+            PayloadKind::Object => (Bytes::from_static(b"o"), false),
+            PayloadKind::Group => (Bytes::from_static(b"g"), true),
+        };
+        let object = Object {
+            location: placement.location,
+            forwarding: ForwardingPreference::Subgroup { subgroup_id: 0 },
+            publisher_priority: 128,
+            status: ObjectStatus::Normal,
+            extension_headers: ExtensionHeaders::default(),
+            payload,
+            ends_group: false,
         };
         self.faults.open.store(model.open_fails, Ordering::SeqCst);
         self.faults.write.store(model.write_fails, Ordering::SeqCst);
-        let _ = send(&mut self.writer, placement, payload).await;
+        let _ = send(&mut self.writer, placement, object, end_group).await;
         self.faults.open.store(false, Ordering::SeqCst);
         self.faults.write.store(false, Ordering::SeqCst);
     }
