@@ -1,4 +1,6 @@
-use crate::pull::onvif::onvif_requests::{PtzSpaces, PtzVector};
+use crate::pull::onvif::onvif_requests::{
+    PtzSpaces, PtzVector, ZOOM_TRANSLATION_SPACE, ZOOM_VELOCITY_SPACE,
+};
 use roxmltree::{Document, Node};
 
 #[derive(Clone, Copy, Debug)]
@@ -35,10 +37,17 @@ pub(crate) struct ZoomRange {
 pub(crate) struct Axes {
     pub(crate) pan_tilt: Option<PanTiltRange>,
     pub(crate) zoom: Option<ZoomRange>,
+    /// The generic zoom space, when the configuration says the camera zooms
+    /// with this move type.
+    configured_zoom: Option<ZoomRange>,
+    /// The camera listed its spaces, and neither they nor its configuration
+    /// name a zoom space for this move type.
+    zoomless: bool,
 }
 
 impl Axes {
-    /// Clamps to `fallback`'s range on an axis this one has no range for.
+    /// Clamps to `fallback`'s range on an axis this one has no range for. Zoom
+    /// is `None` for a move type the camera is known not to zoom with.
     pub(crate) fn clamp(&self, vector: PtzVector, fallback: &Self) -> PtzVector {
         let pan_tilt = self.pan_tilt.as_ref().or(fallback.pan_tilt.as_ref());
         let zoom = self.zoom.as_ref().or(fallback.zoom.as_ref());
@@ -48,7 +57,7 @@ impl Axes {
         PtzVector {
             pan: pan.clamp(vector.pan),
             tilt: tilt.clamp(vector.tilt),
-            zoom: zoom.clamp(vector.zoom),
+            zoom: (!self.zoomless).then(|| zoom.clamp(vector.zoom.unwrap_or_default())),
         }
     }
 
@@ -107,6 +116,16 @@ pub(crate) fn extract_range_from_config(body: &str, token: &str) -> PtzRange {
     };
     let mut range = PtzRange::default();
     range.absolute.pan_tilt = pan_tilt_limits(config);
+    // The configuration only says which move types zoom: its default space may
+    // be in a unit of the camera's own, and disabled limits are infinite.
+    let named = |tag| find_text(config, tag).is_some();
+    let limited = config.descendants().any(|node| has_tag(node, "ZoomLimits"));
+    range.absolute.configured_zoom =
+        (limited || named("DefaultAbsoluteZoomPositionSpace")).then(|| generic_zoom(None, 0.0));
+    range.relative.configured_zoom = named("DefaultRelativeZoomTranslationSpace")
+        .then(|| generic_zoom(Some(ZOOM_TRANSLATION_SPACE), -1.0));
+    range.continuous.configured_zoom = named("DefaultContinuousZoomVelocitySpace")
+        .then(|| generic_zoom(Some(ZOOM_VELOCITY_SPACE), -1.0));
     tracing::debug!(ptz_limits = ?range.absolute.pan_tilt, "PTZ pan/tilt limits read");
     range
 }
@@ -137,6 +156,19 @@ pub(crate) fn update_range_from_options(mut range: PtzRange, body: &str) -> PtzR
             _ => {}
         }
     }
+    // An empty list says nothing about what the camera can do.
+    if spaces.children().any(|node| node.is_element()) {
+        for (axes, zoom_space) in [
+            (&mut range.absolute, "AbsoluteZoomPositionSpace"),
+            (&mut range.relative, "RelativeZoomTranslationSpace"),
+            (&mut range.continuous, "ContinuousZoomVelocitySpace"),
+        ] {
+            axes.zoom = axes.zoom.take().or_else(|| axes.configured_zoom.take());
+            // A listed space whose range cannot be read is not an absent one.
+            axes.zoomless =
+                axes.zoom.is_none() && !spaces.children().any(|node| has_tag(node, zoom_space));
+        }
+    }
     range
 }
 
@@ -145,6 +177,16 @@ fn pan_tilt_limits(config: Node) -> Option<PanTiltRange> {
         .descendants()
         .find(|node| has_tag(*node, "PanTiltLimits"))?;
     parse_pan_tilt_space(limits.descendants().find(|node| has_tag(*node, "Range"))?)
+}
+
+/// A generic zoom space with its range (ONVIF PTZ §5.7), which ends at 1.
+/// Absolute zoom takes no `uri`: relative and continuous moves borrow the
+/// absolute URI, and `absolute_move` names the generic space itself.
+fn generic_zoom(uri: Option<&str>, min: f32) -> ZoomRange {
+    ZoomRange {
+        uri: uri.map(str::to_string),
+        x: AxisRange::new(min, 1.0),
+    }
 }
 
 fn set_pan_tilt(slot: &mut Option<PanTiltRange>, space: Node) {

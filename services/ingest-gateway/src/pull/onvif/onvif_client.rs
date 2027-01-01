@@ -122,3 +122,70 @@ fn select_ptz_config_token(tokens: &[String], hint: Option<&str>) -> Option<Stri
     hint.and_then(|hint| tokens.iter().find(|token| token.as_str() == hint).cloned())
         .or_else(|| tokens.first().cloned())
 }
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+
+    use super::*;
+    use crate::pull::onvif::{OnvifArgs, onvif_requests::PtzVector};
+
+    #[derive(Parser)]
+    struct Cli {
+        #[command(flatten)]
+        onvif: OnvifArgs,
+    }
+
+    /// The URL of a PTZ service that has one configuration and fails GetConfigurationOptions.
+    async fn ptz_service_without_options() -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                while !String::from_utf8_lossy(&request).contains("</s:Envelope>") {
+                    assert_ne!(socket.read_buf(&mut request).await.unwrap(), 0);
+                }
+                let (status, body) =
+                    if String::from_utf8_lossy(&request).contains("<GetConfigurationOptions") {
+                        (500, "")
+                    } else {
+                        (200, r#"<R><PTZConfiguration token="main"/></R>"#)
+                    };
+                let response = format!(
+                    "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        url
+    }
+
+    #[tokio::test]
+    async fn a_camera_whose_options_cannot_be_read_keeps_zoom() {
+        // Arrange
+        let args = "x --onvif-ip 127.0.0.1 --onvif-username u --onvif-password p";
+        let target = Target::from_args(&Cli::parse_from(args.split(' ')).onvif).unwrap();
+        let mut onvif = OnvifClient::new(soap_client::build(&target).unwrap(), target);
+        onvif.ptz_endpoint = ptz_service_without_options().await;
+        let wanted = PtzVector {
+            zoom: Some(0.5),
+            ..PtzVector::default()
+        };
+
+        // Act
+        onvif.init_ptz(None).await;
+
+        // Assert
+        let range = onvif.ptz_range();
+        for axes in [&range.absolute, &range.relative, &range.continuous] {
+            assert_eq!(axes.clamp(wanted, &range.absolute).zoom, Some(0.5));
+        }
+    }
+}

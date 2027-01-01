@@ -30,7 +30,9 @@ pub(crate) struct OnvifRequest {
 pub(crate) struct PtzVector {
     pub(crate) pan: f32,
     pub(crate) tilt: f32,
-    pub(crate) zoom: f32,
+    /// `None` leaves Zoom out of the request, which ONVIF's PTZVector and
+    /// PTZSpeed allow.
+    pub(crate) zoom: Option<f32>,
 }
 
 #[derive(Clone, Copy)]
@@ -111,12 +113,13 @@ pub(crate) fn absolute_move(
     spaces: PtzSpaces<'_>,
     speed_spaces: PtzSpaces<'_>,
 ) -> OnvifRequest {
+    let position_zoom = position.zoom;
     let position = vector_elements(
         position,
         spaces.pan_tilt.unwrap_or(PAN_TILT_POSITION_SPACE),
         spaces.zoom.unwrap_or(ZOOM_POSITION_SPACE),
     );
-    let speed = speed_elements(speed, speed_spaces);
+    let speed = speed_elements(speed, position_zoom.is_some(), speed_spaces);
     build(
         PTZ_ACTION_NS,
         "AbsoluteMove",
@@ -133,12 +136,13 @@ pub(crate) fn relative_move(
     spaces: PtzSpaces<'_>,
     speed_spaces: PtzSpaces<'_>,
 ) -> OnvifRequest {
+    let translation_zoom = translation.zoom;
     let translation = vector_elements(
         translation,
         spaces.pan_tilt.unwrap_or(PAN_TILT_TRANSLATION_SPACE),
         spaces.zoom.unwrap_or(ZOOM_TRANSLATION_SPACE),
     );
-    let speed = speed_elements(speed, speed_spaces);
+    let speed = speed_elements(speed, translation_zoom.is_some(), speed_spaces);
     build(
         PTZ_ACTION_NS,
         "RelativeMove",
@@ -186,20 +190,21 @@ fn build(namespace: &'static str, operation: &'static str, body: String) -> Onvi
 }
 
 fn vector_elements(vector: PtzVector, pan_tilt_space: &str, zoom_space: &str) -> String {
-    format!(
-        "{}{}",
-        pan_tilt_element(vector.pan, vector.tilt, pan_tilt_space),
-        zoom_element(vector.zoom, zoom_space)
-    )
+    let pan_tilt = pan_tilt_element(vector.pan, vector.tilt, pan_tilt_space);
+    let zoom = vector.zoom.map(|zoom| zoom_element(zoom, zoom_space));
+    pan_tilt + &zoom.unwrap_or_default()
 }
 
-fn speed_elements(speed: f32, spaces: PtzSpaces<'_>) -> String {
+fn speed_elements(speed: f32, zooms: bool, spaces: PtzSpaces<'_>) -> String {
     let speed = format_float(speed);
     let pan_tilt_space = spaces.pan_tilt.unwrap_or(PAN_TILT_SPEED_SPACE);
     let zoom_space = spaces.zoom.unwrap_or(ZOOM_SPEED_SPACE);
-    format!(
-        r#"<PanTilt x="{speed}" y="{speed}" xmlns="{TT_NS}" space="{pan_tilt_space}"/><Zoom x="{speed}" xmlns="{TT_NS}" space="{zoom_space}"/>"#
-    )
+    let pan_tilt =
+        format!(r#"<PanTilt x="{speed}" y="{speed}" xmlns="{TT_NS}" space="{pan_tilt_space}"/>"#);
+    if !zooms {
+        return pan_tilt;
+    }
+    format!(r#"{pan_tilt}<Zoom x="{speed}" xmlns="{TT_NS}" space="{zoom_space}"/>"#)
 }
 
 fn pan_tilt_element(pan: f32, tilt: f32, space: &str) -> String {
