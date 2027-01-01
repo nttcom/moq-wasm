@@ -1,12 +1,12 @@
-# [S] Find why a filmstrip tile once started on the high rendition
+# [S] List a source's renditions together so a small tile never starts on the high one
 
-Next: run `a member who starts the camera into a filmstrip tile plays on the low rendition from the first frame` (`tests/browser-e2e/specs/meeting/meeting-e2e.spec.ts:625`) repeatedly with a trace, until it fails.
+Next: decide how `crates/broadcast/src/rendition_track.rs:96`, which adds a rendition to the catalog at its first key frame, waits for the source's other renditions.
 
 ## Goal
 
-The tile's first decoded frame is always 320 px wide.
-It failed once on `master` at 2a3726902a (run 52252290127, `meeting_e2e`): the widths were `[640, 320]`, so the tile played the high rendition first. The next 8 `master` runs passed; the cause was not looked into.
+The tile's first decoded frame is always 320 px wide. A viewer that reads the catalog before the low rendition is listed subscribes the 640 px one and switches later, which likely explains the widths `[640, 320]` that `meeting_e2e` once saw.
+Reproduced by delaying the low rendition's chunks by 500 ms in `sdk/js/src/media/internal/encoders/sourceEncoding.ts`.
 
 ## Plan
 
-Open: whether the player chose the high rendition before the tile had its size, or the test measured too early.
+Open: list a source's video once every rendition is configured (recommended; a rendition whose encoder fails must not hide the others), or leave it and let the E2E test accept the first switch.
