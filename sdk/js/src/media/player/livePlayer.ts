@@ -703,6 +703,8 @@ export class LivePlayer {
       if (!this.started) {
         return
       }
+      // Otherwise the rendition switched to can take over during the unsubscribe, with the old timeout.
+      this.videoSwitcher.abandon()
       for (const kind of ['video', 'audio'] as const) {
         await this.subscriptions.unsubscribe(kind)
         try {
@@ -1423,7 +1425,8 @@ export class LivePlayer {
     }
 
     if (kind === 'video') {
-      this.abandonVideoSwitch()
+      // The selection already names the track subscribed here, so it is not reverted.
+      this.videoSwitcher.abandon()
       this.newestVideoGroup = undefined
       this.adaptiveBitrate.restart(monotonicUnixMicros() / 1_000)
       this.timeline.groups.reset()
