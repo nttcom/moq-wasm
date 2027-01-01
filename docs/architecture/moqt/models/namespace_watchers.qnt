@@ -48,7 +48,9 @@
 // Bounds and abstractions: at most two watcher instances (one registration
 // each; no re-registration after Drop), three namespaces, and at most
 // `MAX_OUTPUTS` recorded `recv` results per watcher so TLC stays finite.
-// The mutex poisoning, the `handler.ok().await` before notifying, the
+// The mutex poisoning, the `handler.ok().await` before notifying,
+// `AnnouncedNamespaces` keeping back an end that leaves the namespace
+// announced, the
 // client `NamespaceWatch`/`TrackWatch` UNSUBSCRIBE on drop, two concurrent
 // `recv` calls on one receiver, and a cancelled `recv` future are not
 // modeled.

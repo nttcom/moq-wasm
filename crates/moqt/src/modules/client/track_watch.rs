@@ -11,7 +11,8 @@ use crate::{
             session::GroupStartOptions,
             subscription::Subscription,
         },
-        moqt::domains::track_reader::TrackReader,
+        extensions::mutex::lock_ignoring_poison,
+        moqt::domains::{namespace_watchers::AnnouncedNamespaces, track_reader::TrackReader},
     },
     namespace::NamespaceEvent,
     publish::PublishHandler,
@@ -48,6 +49,7 @@ impl TrackWatch {
         let (event_sender, event_receiver) = mpsc::unbounded_channel();
         let handler = routes.add_handler(Arc::new(WatchTaker {
             prefix: prefix.clone(),
+            announced: std::sync::Mutex::default(),
             event_sender,
         }));
         Self {
@@ -168,26 +170,21 @@ enum Watched {
 
 struct WatchTaker {
     prefix: TrackNamespace,
+    announced: std::sync::Mutex<AnnouncedNamespaces>,
     event_sender: mpsc::UnboundedSender<Watched>,
 }
 
 impl EventHandler for WatchTaker {
     fn handle(&self, event: SessionEvent) -> HandlerFuture<'_> {
         Box::pin(async move {
-            let namespace = match &event {
-                SessionEvent::PublishNamespace(handler) => {
-                    Some((handler.track_namespace.clone(), true))
-                }
-                SessionEvent::PublishNamespaceDone(handler) => {
-                    Some((handler.track_namespace.clone(), false))
-                }
-                _ => None,
-            };
-            if let Some((namespace, active)) = namespace {
-                if namespace.starts_with(&self.prefix) {
-                    let _ = self
-                        .event_sender
-                        .send(Watched::Namespace(NamespaceEvent { namespace, active }));
+            if let SessionEvent::PublishNamespace(_) | SessionEvent::PublishNamespaceDone(_) =
+                &event
+            {
+                if let Some(change) = lock_ignoring_poison(&self.announced)
+                    .apply(&event)
+                    .filter(|change| change.namespace.starts_with(&self.prefix))
+                {
+                    let _ = self.event_sender.send(Watched::Namespace(change));
                 }
                 return Some(event);
             }

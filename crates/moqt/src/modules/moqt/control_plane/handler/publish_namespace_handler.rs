@@ -68,6 +68,10 @@ impl PublishNamespaceHandler {
         self.request_id.get()
     }
 
+    pub(crate) fn connection_generation(&self) -> u64 {
+        self.guard.connection().generation
+    }
+
     pub async fn ok(&self) -> Result<(), TransportSendError> {
         let publish_namespace_ok = NamespaceOk {
             request_id: self.guard.request_id().get(),
