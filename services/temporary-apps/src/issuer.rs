@@ -108,10 +108,8 @@ mod tests {
 
     #[test]
     fn a_launch_token_covers_the_apps_bots_and_nothing_on_the_relay() {
-        // Act
         let token = issuer().sign_launch("temp-1", NOW).unwrap();
 
-        // Assert
         verify_signature(&token, SECRET).unwrap();
         assert_eq!(
             claims_of(&token),
@@ -121,10 +119,8 @@ mod tests {
 
     #[test]
     fn issue_signs_a_one_hour_token_for_the_whole_root_of_a_new_temporary_app() {
-        // Act
         let issued = issuer().issue(NOW).unwrap();
 
-        // Assert
         verify_signature(&issued.token, SECRET).unwrap();
         assert!(issued.app_id.starts_with(TEMPORARY_APP_ID_PREFIX));
         assert_eq!(issued.expires_at, NOW + 3600);
@@ -142,43 +138,34 @@ mod tests {
 
     #[test]
     fn issue_gives_every_token_another_app() {
-        // Arrange
         let issuer = issuer();
 
-        // Act
         let (first, second) = (issuer.issue(NOW).unwrap(), issuer.issue(NOW).unwrap());
 
-        // Assert
         assert_ne!(first.app_id, second.app_id);
     }
 
     #[test]
     fn refresh_keeps_the_app_and_restarts_the_hour() {
-        // Arrange
         let issuer = issuer();
         let issued = issuer.issue(NOW).unwrap();
 
-        // Act
         let refreshed = issuer.refresh(&issued.token, NOW + 3000).unwrap();
 
-        // Assert
         assert_eq!(refreshed.app_id, issued.app_id);
         assert_eq!(refreshed.expires_at, NOW + 3000 + 3600);
     }
 
     #[test]
     fn refresh_keeps_the_scope_of_a_room_scoped_token() {
-        // Arrange
         let token = sign_token(
             &json!({ "appId": "temp-1", "publish": "room/bots/recorder", "subscribe": "room", "iat": NOW, "exp": NOW + 3600 }),
             SECRET,
         )
         .unwrap();
 
-        // Act
         let refreshed = issuer().refresh(&token, NOW + 3000).unwrap();
 
-        // Assert
         assert_eq!(
             claims_of(&refreshed.token),
             json!({
@@ -193,11 +180,9 @@ mod tests {
 
     #[test]
     fn refresh_rejects_a_launch_token() {
-        // Arrange
         let issuer = issuer();
         let token = issuer.sign_launch("temp-1", NOW).unwrap();
 
-        // Act / Assert
         assert!(matches!(
             issuer.refresh(&token, NOW + 30),
             Err(RefreshError::NotIssuedHere)
@@ -206,14 +191,12 @@ mod tests {
 
     #[test]
     fn refresh_rejects_any_token_with_a_bots_claim() {
-        // Arrange
         let token = sign_token(
             &json!({ "appId": "temp-1", "publish": "", "subscribe": "", "bots": "room", "iat": NOW, "exp": NOW + 60 }),
             SECRET,
         )
         .unwrap();
 
-        // Act / Assert
         assert!(matches!(
             issuer().refresh(&token, NOW),
             Err(RefreshError::NotIssuedHere)
@@ -222,11 +205,9 @@ mod tests {
 
     #[test]
     fn refresh_rejects_an_expired_token() {
-        // Arrange
         let issuer = issuer();
         let issued = issuer.issue(NOW).unwrap();
 
-        // Act / Assert
         assert!(matches!(
             issuer.refresh(&issued.token, NOW + 3600),
             Err(RefreshError::Expired)
@@ -235,14 +216,12 @@ mod tests {
 
     #[test]
     fn refresh_rejects_a_token_signed_with_another_secret() {
-        // Arrange
         let token = sign_token(
             &json!({ "appId": "temp-x", "publish": "", "subscribe": "", "iat": NOW, "exp": NOW + 60 }),
             "another-secret",
         )
         .unwrap();
 
-        // Act / Assert
         assert!(matches!(
             issuer().refresh(&token, NOW),
             Err(RefreshError::NotIssuedHere)
@@ -251,14 +230,12 @@ mod tests {
 
     #[test]
     fn refresh_rejects_an_app_that_is_not_temporary() {
-        // Arrange
         let token = sign_token(
             &json!({ "appId": "registered", "publish": "", "subscribe": "", "iat": NOW, "exp": NOW + 60 }),
             SECRET,
         )
         .unwrap();
 
-        // Act / Assert
         assert!(matches!(
             issuer().refresh(&token, NOW),
             Err(RefreshError::NotIssuedHere)

@@ -163,15 +163,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_bot_presents_its_key_and_stops_once_bot_dispatcher_takes_it_as_ended() {
-        // Arrange
         let fake = fake_bot_dispatcher(Some("key"), None).await;
         let (client, calls) = (&fake.client, &fake.calls);
 
-        // Act
         let token = client.token().await.unwrap();
         let stop = client.heartbeat(BotState::Running, None).await.unwrap();
 
-        // Assert
         assert_eq!(token, BotToken::Issued(Some("jwt".to_string())));
         assert!(stop);
         let calls = calls.lock().unwrap();
@@ -196,15 +193,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_bot_sends_its_binding_key_header_alongside_the_bearer() {
-        // Arrange
         let fake = fake_bot_dispatcher(Some("key"), Some("binding-key")).await;
         let (client, calls) = (&fake.client, &fake.calls);
 
-        // Act
         client.token().await.unwrap();
         client.heartbeat(BotState::Running, None).await.unwrap();
 
-        // Assert
         let calls = calls.lock().unwrap();
         let seen: Vec<_> = calls
             .iter()
@@ -231,11 +225,9 @@ mod tests {
 
     #[tokio::test]
     async fn heartbeats_report_the_recording_once_it_exists() {
-        // Arrange
         let fake = fake_bot_dispatcher(Some("key"), None).await;
         let (client, calls) = (&fake.client, &fake.calls);
 
-        // Act
         client
             .heartbeat(BotState::Failed, Some("early"))
             .await
@@ -245,7 +237,6 @@ mod tests {
         client.clear_recording_id();
         client.heartbeat(BotState::Finished, None).await.unwrap();
 
-        // Assert
         let calls = calls.lock().unwrap();
         assert_eq!(calls[0].3, json!({ "state": "failed", "error": "early" }));
         assert_eq!(
@@ -257,7 +248,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_cancelled_bot_learns_that_its_token_call_ended() {
-        // Arrange
         let fake = fake_bot_dispatcher_with(
             Some("key"),
             None,
@@ -268,10 +258,8 @@ mod tests {
         )
         .await;
 
-        // Act
         let token = fake.client.token().await.unwrap();
 
-        // Assert
         assert_eq!(token, BotToken::Ended);
     }
 }

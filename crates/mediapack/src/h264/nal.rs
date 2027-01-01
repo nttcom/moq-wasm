@@ -145,13 +145,10 @@ mod tests {
 
     #[test]
     fn parses_baseline_sps_dimensions_and_codec() {
-        // Arrange
         let sps = FIXTURE_SPS;
 
-        // Act
         let parsed = SequenceParameterSet::parse(&sps).unwrap();
 
-        // Assert
         assert_eq!(
             (
                 parsed.profile_idc,
@@ -165,22 +162,18 @@ mod tests {
 
     #[test]
     fn rejects_non_sps_nal_unit() {
-        // Arrange
         let pps = [0x68, 0xCE, 0x3C, 0x80];
 
-        // Act / Assert
         assert!(SequenceParameterSet::parse(&pps).is_err());
     }
 
     #[test]
     fn classifies_nal_unit_types() {
-        // Arrange
         let idr = [0x65, 0x88];
         let sps = [0x67, 0x42];
         let non_idr = [0x41];
         let delimiter = [0x09];
 
-        // Act / Assert
         assert_eq!(nal_unit_type(&idr), Some(IDR_SLICE));
         assert_eq!(nal_unit_type(&sps), Some(SPS));
         assert_eq!(nal_unit_type(&non_idr), Some(1));
@@ -189,13 +182,10 @@ mod tests {
 
     #[test]
     fn removes_emulation_prevention_bytes() {
-        // Arrange
         let payload = [0x00, 0x00, 0x03, 0x01, 0x00, 0x00, 0x03, 0x00];
 
-        // Act
         let rbsp = rbsp_from_nal_payload(&payload);
 
-        // Assert
         assert_eq!(rbsp, [0x00, 0x00, 0x01, 0x00, 0x00, 0x00]);
     }
 }

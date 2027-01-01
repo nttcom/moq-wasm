@@ -28,7 +28,6 @@ def picture(index: int) -> bytes:
 
 
 async def test_a_broadcast_with_media_publishes_its_namespace_through_the_media_broadcast(session, native):
-    # Act
     async with create_broadcast(session, BOT) as bot:
         bot.publish_track("status")
         media = bot.add_media_source(label="bot")
@@ -36,7 +35,6 @@ async def test_a_broadcast_with_media_publishes_its_namespace_through_the_media_
         await bot.published()
         media.push_audio(b"frame", 0)
 
-    # Assert
     assert native.calls == [
         ("publish_track", "status"),
         ("media_announce", BOT),
@@ -47,69 +45,56 @@ async def test_a_broadcast_with_media_publishes_its_namespace_through_the_media_
 
 
 async def test_a_keyframe_request_of_a_subscriber_resolves_keyframe_request(session, native):
-    # Arrange
     async with create_broadcast(session, BOT) as bot:
         media = bot.add_media_source(label="bot")
         await bot.published()
         requested = asyncio.create_task(media.keyframe_request())
         await asyncio.sleep(0)
 
-        # Act
         native.media_broadcasts[0].sources[0].keyframe_requested.set()
 
-        # Assert
         await within(requested)
 
 
 async def test_a_media_source_added_after_the_broadcast_is_published_is_refused(session):
-    # Arrange
     async with create_broadcast(session, BOT) as bot:
         await bot.published()
 
-        # Act / Assert
         with pytest.raises(RuntimeError, match="before the broadcast is published"):
             bot.add_media_source(label="bot")
 
 
 async def test_a_frame_pushed_after_leaving_the_broadcast_is_not_sent(session, native):
-    # Arrange
     async with create_broadcast(session, BOT) as bot:
         media = bot.add_media_source(label="bot")
         media.configure_audio("opus", 48000, 1)
         await bot.published()
 
-    # Act
     taken = media.push_audio(b"late", 0)
 
-    # Assert
     assert taken is False
     assert native.media_broadcasts[0].sources[0].calls == [("configure_audio", "opus", 48000, 1)]
 
 
 async def test_a_push_tells_whether_the_native_source_took_it(session):
-    # Arrange
     bot = create_broadcast(session, BOT)
     media = bot.add_media_source(label="bot")
     media.configure_audio("opus", 48000, 1)
     low = media.add_rendition("low", label="180p")
     low.configure_video("vp8")
 
-    # Act
     before_entering = (media.push_audio(b"early", 0), low.push_video(b"early", 0))
     async with bot:
         await bot.published()
         published = (media.push_audio(b"frame", 0), low.push_video(b"frame", 0))
 
-    # Assert
     assert before_entering == (False, False)
     assert published == (True, True)
 
 
 def test_a_codec_the_broadcast_does_not_publish_is_refused_at_once():
-    # Arrange
     media = MediaSource("video", "audio", label="bot")
 
-    # Act / Assert
     with pytest.raises(ValueError, match="h264"):
         media.configure_video("h264")
     with pytest.raises(ValueError, match="aac"):
@@ -117,18 +102,15 @@ def test_a_codec_the_broadcast_does_not_publish_is_refused_at_once():
 
 
 async def test_a_frame_before_its_configuration_is_refused(session):
-    # Arrange
     async with create_broadcast(session, BOT) as bot:
         media = bot.add_media_source(label="bot")
         await bot.published()
 
-        # Act / Assert
         with pytest.raises(RuntimeError, match="configure_video"):
             media.push_video(b"frame", 0)
 
 
 async def test_a_subscriber_gets_the_media_with_its_catalog_and_the_broadcasts_own_tracks(relay_url):
-    # Arrange
     namespace = ["anon", f"room-{uuid.uuid4().hex[:8]}", "bot"]
     publisher = await moq_wasm.connect(relay_url, verify_certificate=False)
     subscriber = await moq_wasm.connect(relay_url, verify_certificate=False)
@@ -150,7 +132,6 @@ async def test_a_subscriber_gets_the_media_with_its_catalog_and_the_broadcasts_o
         media.push_audio(b"opus frame 1", 20_000)
         await status.write(b"ready", new_group=True)
 
-        # Assert
         assert catalog.select(role="audio").codec == "opus"
         assert (await within(anext(audio))).payload == b"opus frame 1"
         assert (await within(anext(statuses))).payload == b"ready"
@@ -160,7 +141,6 @@ async def test_a_subscriber_gets_the_media_with_its_catalog_and_the_broadcasts_o
 
 
 async def test_leaving_a_media_broadcast_ends_its_media_and_catalog_for_their_subscribers(relay_url):
-    # Arrange
     namespace = ["anon", f"room-{uuid.uuid4().hex[:8]}", "bot"]
     publisher = await moq_wasm.connect(relay_url, verify_certificate=False)
     subscriber = await moq_wasm.connect(relay_url, verify_certificate=False)
@@ -179,7 +159,6 @@ async def test_leaving_a_media_broadcast_ends_its_media_and_catalog_for_their_su
     media.push_audio(b"opus frame 1", 20_000)
     await within(anext(audio))
 
-    # Act
     await bot.__aexit__(None, None, None)
 
     # Assert: PUBLISH_DONE for each, so a later broadcast of the namespace does not reach them
@@ -214,7 +193,6 @@ async def test_leaving_a_media_broadcast_sends_the_frames_pushed_before_it(relay
         media.push_audio(frame, index * 20_000)
     await bot.__aexit__(None, None, None)
 
-    # Assert
     assert [(await within(anext(audio))).payload for _ in frames] == frames
     await catalogs.aclose()
     for session in (subscriber, publisher):
@@ -257,7 +235,6 @@ async def test_a_media_track_name_never_configured_is_free_for_a_datagram_track_
         media.configure_audio("opus", 48000, 1)
         await within(bot.published())
 
-    # Act
     track = await within(publisher.publish_track(namespace, "unused-video", datagram=True))
     await within(publisher.announce(namespace))
     objects = await within(subscriber.subscribe(namespace, "unused-video"))
@@ -292,7 +269,6 @@ async def test_entering_a_broadcast_refuses_a_media_track_registered_in_datagram
     track = await within(session.publish_track(BOT, "mic", datagram=True))
     await within(track.close())
 
-    # Act / Assert
     with pytest.raises(ValueError, match="track mic of .* sends its objects in datagrams"):
         await bot.__aenter__()
 
@@ -351,28 +327,23 @@ async def test_a_media_catalog_registered_again_with_another_retention_is_refuse
 
 
 async def test_a_rendition_declared_before_publishing_is_built_with_its_source(session, native):
-    # Arrange
     async with create_broadcast(session, BOT) as bot:
         media = bot.add_media_source(label="bot")
         low = media.add_rendition("low", label="180p", bitrate=200_000)
         low.configure_video("vp8")
         await bot.published()
 
-        # Act
         low.push_video(b"frame", 0)
 
-        # Assert
         rendition = native.media_broadcasts[0].sources[0].renditions[0]
         assert rendition.name == "low"
         assert rendition.calls == [("configure_video", "vp8"), ("push_video", b"frame")]
 
 
 async def test_source_options_the_native_broadcast_would_refuse_raise_before_anything_is_built(session, native):
-    # Arrange
     async with create_broadcast(session, BOT) as bot:
         media = bot.add_media_source(label="camera")
 
-        # Act / Assert
         with pytest.raises(ValueError, match="video_bitrate"):
             bot.add_media_source("screen", "screen_audio", label="screen", video_bitrate=-1)
         with pytest.raises(ValueError, match="framerate"):
@@ -391,23 +362,19 @@ async def test_a_media_broadcast_is_not_entered_while_a_writer_of_the_session_pu
     bot = create_broadcast(session, BOT)
     bot.add_media_source(label="bot")
 
-    # Act
     with pytest.raises(RuntimeError, match="already publishes track catalog"):
         await bot.__aenter__()
 
-    # Assert
     assert native.media_broadcasts == []
 
 
 @pytest.mark.parametrize("name", ["catalog", "video", "audio", "video_timeline", "video_cmaf", "video_low", "video_low_cmaf"])
 async def test_no_writer_takes_a_track_of_a_media_broadcast_until_it_was_left(name, session):
-    # Arrange
     async with create_broadcast(session, BOT) as bot:
         media = bot.add_media_source(label="bot", cmaf=True)
         await bot.published()
         media.add_rendition("low", label="180p")
 
-        # Act / Assert
         with pytest.raises(RuntimeError, match=f"already publishes track {name} "):
             await session.publish_track(BOT, name)
         with pytest.raises(RuntimeError, match=f"already publishes track {name} "):
@@ -425,7 +392,6 @@ async def test_no_writer_takes_a_track_the_native_catalog_lists_next_to_a_source
     declared = create_broadcast(session, BOT)
     declared.publish_track(implied)
 
-    # Act / Assert
     with pytest.raises(RuntimeError, match=f"already publishes track {implied} "):
         declared.add_media_source(video, audio, label="bot")
     async with create_broadcast(session, BOT) as bot:
@@ -438,7 +404,6 @@ async def test_no_writer_takes_a_track_the_native_catalog_lists_next_to_a_source
 
 
 async def test_sources_share_the_tracks_the_native_catalog_lists_next_to_them(session):
-    # Arrange
     bot = create_broadcast(session, BOT)
 
     # Act: the first source's default video brings the chat, the second its audio
@@ -457,19 +422,15 @@ async def test_sources_share_the_tracks_the_native_catalog_lists_next_to_them(se
 
 
 async def test_a_source_with_another_audio_name_does_not_claim_the_default_audio_track(session):
-    # Arrange
     bot = create_broadcast(session, BOT)
     bot.add_media_source("video", "mic", label="camera")
 
-    # Act
     writer = bot.publish_track("audio")
 
-    # Assert
     assert writer.name == "audio"
 
 
 async def test_a_source_naming_its_video_as_its_audio_is_refused(session):
-    # Arrange
     bot = create_broadcast(session, BOT)
     bot.add_media_source("video", "mic", label="camera")
 
@@ -480,10 +441,8 @@ async def test_a_source_naming_its_video_as_its_audio_is_refused(session):
 
 
 async def test_a_video_only_source_claims_no_audio_and_refuses_audio(session):
-    # Arrange
     bot = create_broadcast(session, BOT)
 
-    # Act
     media = bot.add_media_source(audio=None, label="camera")
 
     # Assert: the default video still brings the chat, but no audio placeholder
@@ -495,7 +454,6 @@ async def test_a_video_only_source_claims_no_audio_and_refuses_audio(session):
 
 
 async def test_the_native_catalog_of_a_video_only_source_lists_no_audio(relay_url):
-    # Arrange
     namespace = ["anon", f"room-{uuid.uuid4().hex[:8]}", "bot"]
     publisher = await moq_wasm.connect(relay_url, verify_certificate=False)
     subscriber = await moq_wasm.connect(relay_url, verify_certificate=False)
@@ -514,13 +472,11 @@ async def test_the_native_catalog_of_a_video_only_source_lists_no_audio(relay_ur
                 camera.push_video(packet, frames * 1_000_000 // FRAMERATE)
             frames += 1
 
-        # Act
         push_frame()
         catalogs = remote.catalogs()
         catalog = await within(catalog_listing(catalogs, "video", push_frame))
         await catalogs.aclose()
 
-    # Assert
     assert "audio" not in {track.name for track in catalog.tracks}
     for session in (subscriber, publisher):
         await session.close()
@@ -549,7 +505,6 @@ async def test_every_track_of_a_native_catalog_is_one_the_broadcast_claimed(rela
             screen.push_audio(b"opus frame", frames * 1_000_000 // FRAMERATE)
             frames += 1
 
-        # Act
         push_frame()
         catalogs = remote.catalogs()
         catalog = await within(catalog_listing(catalogs, {"video", "screen_audio"}, push_frame))
@@ -601,12 +556,10 @@ async def test_a_media_broadcast_is_refused_a_track_until_a_cancelled_publish_tr
 
 
 async def test_a_track_or_rendition_named_as_another_track_of_the_broadcast_is_refused(session):
-    # Arrange
     bot = create_broadcast(session, BOT)
     bot.publish_track("screen_timeline")
     media = bot.add_media_source(label="camera")
 
-    # Act / Assert
     with pytest.raises(RuntimeError, match="already publishes track screen_timeline"):
         bot.add_media_source("screen", "screen_audio", label="screen")
     with pytest.raises(RuntimeError, match="already publishes track video_timeline"):
@@ -616,7 +569,6 @@ async def test_a_track_or_rendition_named_as_another_track_of_the_broadcast_is_r
 
 
 async def test_the_track_names_of_a_media_source_and_its_renditions_cannot_be_changed_after_their_claim(session):
-    # Arrange
     bot = create_broadcast(session, BOT)
     media = bot.add_media_source(label="camera")
     rendition = media.add_rendition("low", label="180p")
@@ -634,11 +586,9 @@ async def test_the_track_names_of_a_media_source_and_its_renditions_cannot_be_ch
 async def test_source_options_of_a_type_the_native_broadcast_would_refuse_raise_before_anything_is_built(
     session, native,
 ):
-    # Arrange
     async with create_broadcast(session, BOT) as bot:
         media = bot.add_media_source(label="camera")
 
-        # Act / Assert
         with pytest.raises(TypeError, match="video_framerate"):
             bot.add_media_source("screen", "screen_audio", label="screen", video_framerate=29.97)  # type: ignore[arg-type]
         with pytest.raises(TypeError, match="cmaf"):
@@ -656,12 +606,10 @@ async def test_source_options_of_a_type_the_native_broadcast_would_refuse_raise_
 async def test_an_audio_configuration_without_its_sample_rate_or_channels_is_refused_at_once(
     sample_rate, channels, session, native,
 ):
-    # Arrange
     bot = create_broadcast(session, BOT)
     status = bot.publish_track("status")
     media = bot.add_media_source(label="bot")
 
-    # Act
     with pytest.raises(TypeError, match="sample_rate|channels"):
         media.configure_audio("opus", sample_rate, channels)  # type: ignore[arg-type]
 
@@ -694,7 +642,6 @@ async def test_a_media_broadcast_that_fails_to_build_withdraws_its_namespace_and
     bot.add_media_source(label="camera")
     bot.add_media_source("screen", "screen_audio", label="screen")
 
-    # Act
     with pytest.raises(RuntimeError, match="refused the source"):
         await within(bot.published())
     await within(called(native, ("media_close", BOT)))
@@ -726,7 +673,6 @@ async def test_a_media_broadcast_that_fails_to_build_after_a_source_published_le
     with pytest.raises(RuntimeError, match="refused the source"):
         await within(bot.published())
 
-    # Act
     await within(bot.__aexit__(None, None, None))
 
     # Assert: the namespace the camera published was withdrawn
@@ -743,24 +689,20 @@ async def test_a_media_broadcast_that_fails_to_build_after_a_source_published_le
 
 
 async def test_aac_audio_needs_its_audio_specific_config(session, native):
-    # Arrange
     async with create_broadcast(session, BOT) as bot:
         media = bot.add_media_source(label="bot")
 
-        # Act
         with pytest.raises(ValueError, match="AudioSpecificConfig"):
             media.configure_audio("mp4a.40.2", 48000, 1)
         media.configure_audio("mp4a.40.2", 48000, 1, description=AAC_LC_48K_MONO)
         await bot.published()
 
-        # Assert
         assert native.media_broadcasts[0].sources[0].calls == [
             ("configure_audio", "mp4a.40.2", 48000, 1, AAC_LC_48K_MONO)
         ]
 
 
 async def test_a_subscriber_reads_a_rendition_in_another_codec_as_an_alternative_to_the_video(relay_url):
-    # Arrange
     namespace = ["anon", f"room-{uuid.uuid4().hex[:8]}", "bot"]
     publisher = await moq_wasm.connect(relay_url, verify_certificate=False)
     subscriber = await moq_wasm.connect(relay_url, verify_certificate=False)
@@ -785,7 +727,6 @@ async def test_a_subscriber_reads_a_rendition_in_another_codec_as_an_alternative
                 alternative.push_video(packet, timestamp)
             frames += 1
 
-        # Act
         push_frame()
         catalogs = remote.catalogs()
         catalog = await within(catalog_listing(catalogs, "video_vp8", push_frame))
@@ -805,7 +746,6 @@ async def test_a_subscriber_reads_a_rendition_in_another_codec_as_an_alternative
 
 
 async def test_a_subscriber_gets_aac_audio_listed_with_its_codec_and_loc_properties(relay_url):
-    # Arrange
     namespace = ["anon", f"room-{uuid.uuid4().hex[:8]}", "bot"]
     publisher = await moq_wasm.connect(relay_url, verify_certificate=False)
     subscriber = await moq_wasm.connect(relay_url, verify_certificate=False)
@@ -816,7 +756,6 @@ async def test_a_subscriber_gets_aac_audio_listed_with_its_codec_and_loc_propert
         media.configure_audio("mp4a.40.2", 48000, 1, description=AAC_LC_48K_MONO)
         await bot.published()
 
-        # Act
         media.push_audio(b"aac frame 0", 0, level=30, voice_activity=True)
         catalogs = remote.catalogs()
         catalog = await within(anext(catalogs))
@@ -838,7 +777,6 @@ async def test_a_subscriber_gets_aac_audio_listed_with_its_codec_and_loc_propert
 
 
 async def test_a_follower_gets_the_audio_a_source_sends_in_datagrams(relay_url):
-    # Arrange
     namespace = ["anon", f"room-{uuid.uuid4().hex[:8]}", "bot"]
     publisher = await moq_wasm.connect(relay_url, verify_certificate=False)
     subscriber = await moq_wasm.connect(relay_url, verify_certificate=False)
@@ -849,7 +787,6 @@ async def test_a_follower_gets_the_audio_a_source_sends_in_datagrams(relay_url):
         media.configure_audio("opus", 48000, 1)
         await bot.published()
 
-        # Act
         media.push_audio(b"opus frame 0", 0)
         catalogs = remote.catalogs()
         catalog = await within(anext(catalogs))
@@ -858,7 +795,6 @@ async def test_a_follower_gets_the_audio_a_source_sends_in_datagrams(relay_url):
         await within(wanted(media, "audio"))
         media.push_audio(b"opus frame 1", 20_000)
 
-        # Assert
         assert catalog.select(role="audio").fields.get("io.skyway.research.moqt.datagram") is True
         received = await within(receiving)
         assert received.payload == b"opus frame 1"
@@ -1002,7 +938,6 @@ async def test_a_rendition_push_its_full_queue_drops_reports_it_was_not_taken(re
             ]
             relay.process.send_signal(signal.SIGSTOP)
             try:
-                # Act
                 taken = [low.push_video(packet, timestamp) for timestamp, packet in packets]
             finally:
                 relay.process.send_signal(signal.SIGCONT)
@@ -1014,16 +949,13 @@ async def test_a_rendition_push_its_full_queue_drops_reports_it_was_not_taken(re
 
 
 def test_aac_with_bytes_that_are_no_audio_specific_config_is_refused_at_once():
-    # Arrange
     media = MediaSource("video", "audio", label="bot")
 
-    # Act / Assert
     with pytest.raises(ValueError):
         media.configure_audio("mp4a.40.2", 48000, 1, description=b"\xff")
 
 
 async def test_frames_of_a_rendition_are_dropped_once_the_session_ended(relay_url):
-    # Arrange
     namespace = ["anon", f"room-{uuid.uuid4().hex[:8]}", "bot"]
     publisher = await moq_wasm.connect(relay_url, verify_certificate=False)
     encoder = VideoEncoder("VP8", *SIZE, FRAMERATE)
@@ -1033,7 +965,6 @@ async def test_frames_of_a_rendition_are_dropped_once_the_session_ended(relay_ur
         low.configure_video(encoder.codec_string)
         await bot.published()
 
-        # Act
         await publisher.close()
         taken = [
             low.push_video(packet, index * 1_000_000 // FRAMERATE)
@@ -1046,7 +977,6 @@ async def test_frames_of_a_rendition_are_dropped_once_the_session_ended(relay_ur
 
 
 async def test_an_h264_access_unit_without_nal_units_is_not_taken(relay_url):
-    # Arrange
     namespace = ["anon", f"room-{uuid.uuid4().hex[:8]}", "bot"]
     publisher = await moq_wasm.connect(relay_url, verify_certificate=False)
     encoder = VideoEncoder("H264", *SIZE, FRAMERATE)
@@ -1058,11 +988,9 @@ async def test_an_h264_access_unit_without_nal_units_is_not_taken(relay_url):
         await bot.published()
         keyframe = encoder.encode(picture(0), SIZE, "RGB")[0]
 
-        # Act
         empty = (media.push_video(b"\x00\x00\x00\x01", 0), low.push_video(b"\x00\x00\x00\x01", 0))
         pictured = (media.push_video(keyframe, 0), low.push_video(keyframe, 0))
 
-        # Assert
         assert empty == (False, False)
         assert pictured == (True, True)
     await publisher.close()
@@ -1114,7 +1042,6 @@ async def test_an_h264_access_unit_without_a_slice_is_not_taken_and_its_paramete
 
 
 async def test_a_source_whose_native_publishing_failed_raises_from_its_pushes_and_requests(session, native):
-    # Arrange
     async with create_broadcast(session, BOT) as bot:
         media = bot.add_media_source(label="bot")
         media.configure_video("avc1.42e01f")
@@ -1127,7 +1054,6 @@ async def test_a_source_whose_native_publishing_failed_raises_from_its_pushes_an
         source.renditions[0].failure = RuntimeError("rendition publishing stopped")
         source.failure = RuntimeError("media publishing stopped")
 
-        # Act / Assert
         with pytest.raises(RuntimeError, match="rendition publishing stopped"):
             low.push_video(b"frame", 0)
         with pytest.raises(RuntimeError, match="media publishing stopped"):
@@ -1153,7 +1079,6 @@ async def test_once_a_push_failed_a_new_rendition_and_the_configurations_raise(s
         with pytest.raises(RuntimeError, match="media publishing stopped"):
             media.push_video(b"frame", 0)
 
-        # Act / Assert
         with pytest.raises(RuntimeError, match="stopped publishing"):
             media.add_rendition("high", label="720p")
         with pytest.raises(RuntimeError, match="stopped publishing"):
@@ -1175,24 +1100,20 @@ async def test_once_a_push_failed_remove_track_raises_the_failure_instead_of_doi
         with pytest.raises(RuntimeError, match="media publishing stopped"):
             media.push_audio(b"frame", 0)
 
-        # Act / Assert
         with pytest.raises(RuntimeError, match="stopped publishing"):
             await within(media.remove_track("audio"))
         assert ("remove_track", "audio") not in source.calls
 
 
 async def test_a_configuration_the_native_source_refuses_in_a_live_session_stops_the_source(session, native):
-    # Arrange
     async with create_broadcast(session, BOT) as bot:
         media = bot.add_media_source(label="bot")
         await bot.published()
         native.media_broadcasts[0].sources[0].failure = RuntimeError("media publishing stopped")
 
-        # Act
         with pytest.raises(RuntimeError, match="media publishing stopped"):
             media.configure_audio("opus", 48000, 1)
 
-        # Assert
         with pytest.raises(RuntimeError, match="media publishing stopped"):
             await within(media.keyframe_request())
         with pytest.raises(RuntimeError, match="stopped publishing"):
@@ -1200,7 +1121,6 @@ async def test_a_configuration_the_native_source_refuses_in_a_live_session_stops
 
 
 async def test_a_frame_the_native_source_refuses_once_the_session_ended_is_dropped():
-    # Arrange
     relay = FakeRelay()
     session = await open_session(relay)
     async with create_broadcast(session, BOT) as bot:
@@ -1209,10 +1129,8 @@ async def test_a_frame_the_native_source_refuses_once_the_session_ended_is_dropp
         await bot.published()
         relay.sessions[0].media_broadcasts[0].sources[0].failure = RuntimeError("media publishing stopped")
 
-        # Act
         await session.close()
 
-        # Assert
         assert media.push_video(b"frame", 0) is False
 
 
@@ -1228,33 +1146,27 @@ async def test_a_frame_pushed_once_the_session_ended_is_dropped_before_the_nativ
         await bot.published()
         native = relay.sessions[0].media_broadcasts[0].sources[0]
 
-        # Act
         await session.close()
 
-        # Assert
         assert (media.push_audio(b"late", 0), low.push_video(b"late", 0)) == (False, False)
         assert ("push_audio", b"late") not in native.calls
         assert native.renditions[0].calls == [("configure_video", "vp8")]
 
 
 async def test_demand_changes_reach_a_source_published_on_demand(session, native):
-    # Arrange
     async with create_broadcast(session, BOT) as bot:
         media = bot.add_media_source(label="bot", cmaf=True)
         await bot.published()
         source = native.media_broadcasts[0].sources[0]
 
-        # Act
         source.demands.put_nowait("audio wanted")
         demand = await within(media.demand_change())
 
-        # Assert
         assert demand == "audio wanted"
         assert (source.options["cmaf"], source.options["on_demand"]) == (True, True)
 
 
 async def test_a_cancelled_demand_change_leaves_the_next_change_to_the_next_caller(session, native):
-    # Arrange
     async with create_broadcast(session, BOT) as bot:
         media = bot.add_media_source(label="bot")
         await bot.published()
@@ -1264,17 +1176,14 @@ async def test_a_cancelled_demand_change_leaves_the_next_change_to_the_next_call
         abandoned.cancel()
         await asyncio.gather(abandoned, return_exceptions=True)
 
-        # Act
         source.demands.put_nowait("audio wanted")
         demand = await within(media.demand_change())
 
-        # Assert
         assert demand == "audio wanted"
 
 
 @pytest.mark.parametrize("request_kind", ["demand_change", "keyframe_request"])
 async def test_an_answer_that_came_as_its_caller_was_cancelled_goes_to_the_next_caller(request_kind, session, native):
-    # Arrange
     async with create_broadcast(session, BOT) as bot:
         media = bot.add_media_source(label="bot")
         await bot.published()
@@ -1291,13 +1200,11 @@ async def test_an_answer_that_came_as_its_caller_was_cancelled_goes_to_the_next_
         await asyncio.gather(abandoned, return_exceptions=True)
         answer = await within(getattr(media, request_kind)())
 
-        # Assert
         assert answer == ("audio wanted" if request_kind == "demand_change" else None)
 
 
 @pytest.mark.parametrize("request_kind", ["demand_change", "keyframe_request"])
 async def test_a_second_caller_while_one_waits_is_refused_and_the_first_gets_the_answer(request_kind, session, native):
-    # Arrange
     async with create_broadcast(session, BOT) as bot:
         media = bot.add_media_source(label="bot")
         await bot.published()
@@ -1305,7 +1212,6 @@ async def test_a_second_caller_while_one_waits_is_refused_and_the_first_gets_the
         first = asyncio.ensure_future(getattr(media, request_kind)())
         await asyncio.sleep(0.01)
 
-        # Act
         with pytest.raises(RuntimeError, match="already"):
             await within(getattr(media, request_kind)())
         if request_kind == "demand_change":
@@ -1313,33 +1219,27 @@ async def test_a_second_caller_while_one_waits_is_refused_and_the_first_gets_the
         else:
             source.keyframe_requested.set()
 
-        # Assert
         assert await within(first) == ("audio wanted" if request_kind == "demand_change" else None)
 
 
 async def test_a_source_is_published_on_demand_unless_it_opts_out(session, native):
-    # Act
     async with create_broadcast(session, BOT) as bot:
         bot.add_media_source("video", "audio", label="camera")
         bot.add_media_source("cache", "cache_audio", label="cached", on_demand=False)
         await bot.published()
 
-    # Assert
     sources = native.media_broadcasts[0].sources
     assert [source.options["on_demand"] for source in sources] == [True, False]
 
 
 async def test_demand_change_of_a_source_not_published_on_demand_is_refused():
-    # Arrange
     media = MediaSource("video", "audio", label="bot", on_demand=False)
 
-    # Act / Assert
     with pytest.raises(RuntimeError, match="on_demand"):
         await media.demand_change()
 
 
 async def test_a_cmaf_source_sends_the_video_as_cmaf_to_its_subscriber(relay_url):
-    # Arrange
     namespace = ["anon", f"room-{uuid.uuid4().hex[:8]}", "bot"]
     publisher = await moq_wasm.connect(relay_url, verify_certificate=False)
     subscriber = await moq_wasm.connect(relay_url, verify_certificate=False)
@@ -1358,7 +1258,6 @@ async def test_a_cmaf_source_sends_the_video_as_cmaf_to_its_subscriber(relay_url
                 media.push_video(packet, frames * 1_000_000 // FRAMERATE)
             frames += 1
 
-        # Act
         push_frame()
         catalogs = remote.catalogs()
         catalog = await within(catalog_listing(catalogs, "video_cmaf", push_frame))
@@ -1368,7 +1267,6 @@ async def test_a_cmaf_source_sends_the_video_as_cmaf_to_its_subscriber(relay_url
         push_frame()
         received = await within(anext(cmaf))
 
-        # Assert
         assert catalog.select(packaging="cmaf").name == "video_cmaf"
         assert received.payload
         await catalogs.aclose()
@@ -1377,7 +1275,6 @@ async def test_a_cmaf_source_sends_the_video_as_cmaf_to_its_subscriber(relay_url
 
 
 async def test_a_source_published_on_demand_reports_a_subscriber_coming_and_going(relay_url):
-    # Arrange
     namespace = ["anon", f"room-{uuid.uuid4().hex[:8]}", "bot"]
     publisher = await moq_wasm.connect(relay_url, verify_certificate=False)
     subscriber = await moq_wasm.connect(relay_url, verify_certificate=False)
@@ -1389,13 +1286,11 @@ async def test_a_source_published_on_demand_reports_a_subscriber_coming_and_goin
         media.push_audio(b"opus frame 0", 0)
         published = await within(media.demand_change())
 
-        # Act
         audio = await within(subscriber.subscribe(namespace, "audio"))
         taken = await within(media.demand_change())
         await within(audio.close())
         left = await within(media.demand_change())
 
-        # Assert
         assert [(demand.track_name, demand.wanted) for demand in (published, taken, left)] == [
             ("audio", False),
             ("audio", True),
@@ -1406,7 +1301,6 @@ async def test_a_source_published_on_demand_reports_a_subscriber_coming_and_goin
 
 
 async def test_demand_change_raises_once_the_session_ends():
-    # Arrange
     relay = FakeRelay()
     session = await open_session(relay)
     async with create_broadcast(session, BOT) as bot:
@@ -1415,17 +1309,14 @@ async def test_demand_change_raises_once_the_session_ends():
         waiting = asyncio.ensure_future(media.demand_change())
         await asyncio.sleep(0)
 
-        # Act
         relay.sessions[0].drop()
 
-        # Assert
         with pytest.raises(RuntimeError, match="stopped publishing"):
             await within(waiting)
 
 
 @pytest.mark.parametrize("request_kind", ["keyframe_request", "demand_change"])
 async def test_a_request_waiting_as_the_broadcast_is_left_raises_that_the_source_stopped(request_kind, session):
-    # Arrange
     async with create_broadcast(session, BOT) as bot:
         media = bot.add_media_source(label="bot")
         await bot.published()
@@ -1450,13 +1341,11 @@ async def test_media_pushed_while_the_namespace_is_being_published_is_dropped_an
         await within(called(native, ("media_announce", BOT)))
         media.configure_video("vp8")
 
-        # Act
         pending = (media.push_audio(b"early", 0), media.push_video(b"early", 0), low.push_video(b"early", 0))
         native.media_announce_gate.set()
         await within(bot.published())
         published = (media.push_audio(b"frame", 0), low.push_video(b"frame", 0))
 
-        # Assert
         source = native.media_broadcasts[0].sources[0]
         assert pending == (False, False, False)
         assert published == (True, True)
@@ -1481,12 +1370,10 @@ async def test_a_refused_media_announce_fails_the_pushes_the_renditions_and_the_
         await within(status.registered())
         waiting = asyncio.ensure_future(status.next_subscriber())
 
-        # Act
         native.media_announce_gate.set()
         with pytest.raises(RuntimeError, match="PUBLISH_NAMESPACE refused"):
             await within(bot.published())
 
-        # Assert
         with pytest.raises(RuntimeError, match="stopped publishing") as pushed:
             media.push_audio(b"frame", 0)
         assert str(pushed.value.__cause__) == "PUBLISH_NAMESPACE refused"
@@ -1541,16 +1428,13 @@ async def test_a_request_waiting_as_the_relay_refuses_the_media_announce_raises_
         waiting = asyncio.ensure_future(getattr(media, request_kind)())
         await asyncio.sleep(0.01)
 
-        # Act
         gate.set()
 
-        # Assert
         with pytest.raises(RuntimeError, match="PUBLISH_NAMESPACE refused"):
             await within(waiting)
 
 
 async def test_remove_track_before_publishing_forgets_the_kind_and_after_it_reaches_the_native_source(session, native):
-    # Arrange
     async with create_broadcast(session, BOT) as bot:
         media = bot.add_media_source(label="bot")
         media.configure_video("vp8")
@@ -1560,7 +1444,6 @@ async def test_remove_track_before_publishing_forgets_the_kind_and_after_it_reac
         await media.remove_track("video")
         await bot.published()
 
-        # Act
         await media.remove_track("audio")
 
         # Assert: the removal before publishing reached no native source; the video was never configured
@@ -1581,7 +1464,6 @@ async def test_a_removal_whose_caller_timed_out_runs_to_its_end_and_a_retry_join
         source = native.media_broadcasts[0].sources[0]
         source.remove_gate = asyncio.Event()
 
-        # Act
         with pytest.raises(TimeoutError):
             await asyncio.wait_for(media.remove_track("video"), 0.05)
         retry = asyncio.create_task(media.remove_track("video"))
@@ -1595,7 +1477,6 @@ async def test_a_removal_whose_caller_timed_out_runs_to_its_end_and_a_retry_join
 
 
 async def test_removing_the_video_ends_it_and_its_renditions_and_drops_them_from_the_catalog(relay_url):
-    # Arrange
     namespace = ["anon", f"room-{uuid.uuid4().hex[:8]}", "bot"]
     publisher = await moq_wasm.connect(relay_url, verify_certificate=False)
     subscriber = await moq_wasm.connect(relay_url, verify_certificate=False)
@@ -1627,7 +1508,6 @@ async def test_removing_the_video_ends_it_and_its_renditions_and_drops_them_from
         await within(catalog_listing(catalogs, "video_vp8", push_frame))
         video = await within(subscriber.subscribe(namespace, "video"))
 
-        # Act
         await within(media.remove_track("video"))
         done = await within(video.done())
         catalog = await within(catalog_without(catalogs, {"video", "video_vp8"}))
@@ -1643,17 +1523,14 @@ async def test_removing_the_video_ends_it_and_its_renditions_and_drops_them_from
 async def test_end_audio_group_before_publishing_is_dropped_and_after_publishing_reaches_the_native_source(
     session, native,
 ):
-    # Arrange
     async with create_broadcast(session, BOT) as bot:
         media = bot.add_media_source(label="bot")
         media.configure_audio("opus", 48000, 1)
 
-        # Act
         early = media.end_audio_group()
         await bot.published()
         published = media.end_audio_group()
 
-        # Assert
         source = native.media_broadcasts[0].sources[0]
         assert early is False
         assert published is True
@@ -1661,7 +1538,6 @@ async def test_end_audio_group_before_publishing_is_dropped_and_after_publishing
 
 
 async def test_end_audio_group_is_a_no_op_for_a_video_only_source_and_requires_configured_audio():
-    # Arrange
     media = MediaSource("video", None, label="bot")
 
     # Act / Assert: a video-only source has nothing to end
@@ -1674,7 +1550,6 @@ async def test_end_audio_group_is_a_no_op_for_a_video_only_source_and_requires_c
 async def test_end_audio_group_closes_the_current_group_with_end_of_group_and_the_next_audio_starts_a_new_one(
     relay_url,
 ):
-    # Arrange
     namespace = ["anon", f"room-{uuid.uuid4().hex[:8]}", "bot"]
     publisher = await moq_wasm.connect(relay_url, verify_certificate=False)
     subscriber = await moq_wasm.connect(relay_url, verify_certificate=False)
@@ -1718,7 +1593,6 @@ async def test_end_audio_group_closes_the_current_group_with_end_of_group_and_th
 
 
 async def test_continuous_audio_still_starts_a_new_group_every_second_without_ending_it(relay_url):
-    # Arrange
     namespace = ["anon", f"room-{uuid.uuid4().hex[:8]}", "bot"]
     publisher = await moq_wasm.connect(relay_url, verify_certificate=False)
     subscriber = await moq_wasm.connect(relay_url, verify_certificate=False)

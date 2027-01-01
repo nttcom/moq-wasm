@@ -748,7 +748,6 @@ mod tests {
 
     #[tokio::test]
     async fn keeps_uploading_after_a_failed_upload_completion() {
-        // Arrange
         let dir = scratch_dir();
         let failed_path = dir.join("rec-1.mp4");
         let next_path = dir.join("rec-2.mp4");
@@ -760,7 +759,6 @@ mod tests {
         let task = UploadTask::run(store.clone());
         let queue = task.queue();
 
-        // Act
         queue.upload(Upload {
             path: failed_path.clone(),
             key: failed_key,
@@ -798,7 +796,6 @@ mod tests {
         let store = Arc::new(FailingStore::new(key.clone(), 1));
         let task = UploadTask::run(store.clone());
 
-        // Act
         task.queue().upload(Upload {
             path: path.clone(),
             key: key.clone(),
@@ -831,7 +828,6 @@ mod tests {
         ));
         let task = UploadTask::run(store.clone());
 
-        // Act
         task.queue().upload(Upload {
             path: first.clone(),
             key: Path::from("recordings/anon/live/1.mp4"),
@@ -871,10 +867,8 @@ mod tests {
         }
         take_dependency_calls();
 
-        // Act
         let failed = task.finish(None).await;
 
-        // Assert
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(failed.len(), 2);
         assert_eq!(take_dependency_calls(), []);
@@ -901,7 +895,6 @@ mod tests {
         };
         take_dependency_calls();
 
-        // Act
         let task = UploadTask::run(store);
         queue(&task, "a.mp4", &retried);
         task.finish(None).await;
@@ -912,7 +905,6 @@ mod tests {
         task.finish(None).await;
         let after_two_failures = take_dependency_calls();
 
-        // Assert
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(after_a_retry, [(Dependency::ObjectStore, Outcome::Ok)]);
         assert_eq!(
@@ -923,19 +915,16 @@ mod tests {
 
     #[test]
     fn a_store_that_denies_an_upload_refused_it() {
-        // Arrange
         let denied = object_store::Error::PermissionDenied {
             path: "recordings/anon/live/1.mp4".to_string(),
             source: "403".into(),
         };
 
-        // Act / Assert
         assert_eq!(store_outcome(&denied), Outcome::Refused);
     }
 
     #[tokio::test]
     async fn uploads_a_closed_file_and_deletes_it() {
-        // Arrange
         let dir = scratch_dir();
         let path = dir.join("rec-1.mp4");
         tokio::fs::write(&path, b"fragmented mp4").await.unwrap();
@@ -943,7 +932,6 @@ mod tests {
         let task = UploadTask::run(store.clone());
         let key = Path::from("recordings/anon/live/1700000000000-1.mp4");
 
-        // Act
         task.queue().upload(Upload {
             path: path.clone(),
             key: key.clone(),
@@ -951,7 +939,6 @@ mod tests {
         });
         let failed = task.finish(None).await;
 
-        // Assert
         assert!(failed.is_empty());
         let object = store.get(&key).await.unwrap();
         assert_eq!(&object.bytes().await.unwrap()[..], b"fragmented mp4");
@@ -961,7 +948,6 @@ mod tests {
 
     #[tokio::test]
     async fn uploads_a_fragmented_recording_as_progressive_mp4() {
-        // Arrange
         let dir = scratch_dir();
         let path = dir.join("rec-1.mp4");
         write_fixture_fmp4(&path);
@@ -971,7 +957,6 @@ mod tests {
         let task = UploadTask::run(store.clone());
         let key = Path::from("recordings/anon/live/1700000000000-1.mp4");
 
-        // Act
         task.queue().upload(Upload {
             path: path.clone(),
             key: key.clone(),
@@ -979,7 +964,6 @@ mod tests {
         });
         let failed = task.finish(None).await;
 
-        // Assert
         assert!(failed.is_empty());
         assert!(!path.exists());
         let uploaded = store.get(&key).await.unwrap().bytes().await.unwrap();
@@ -1084,11 +1068,9 @@ mod tests {
             ("missing-tfdt", missing_tfdt, "tfdt"),
         ];
         for (name, corrupt, expected) in cases {
-            // Act
             let error = scan_error(&corrupt);
             let (uploaded, exists) = upload_fragmented(&format!("{name}.mp4"), &corrupt).await;
 
-            // Assert
             assert!(error.contains(expected), "{name}: {error}");
             assert_eq!(uploaded, corrupt, "{name}");
             assert!(!exists, "{name}");
@@ -1120,11 +1102,9 @@ mod tests {
         let mut bad_nal_length_size = complete.to_vec();
         bad_nal_length_size[avcc + 8] = 0xfc;
 
-        // Act
         let converted_bad_timescale = check_upload(&bad_timescale).unwrap();
         let converted_bad_nal_length_size = check_upload(&bad_nal_length_size).unwrap();
 
-        // Assert
         assert!(!converted_bad_timescale);
         assert!(converted_bad_nal_length_size);
     }
@@ -1134,10 +1114,8 @@ mod tests {
         fn mutated_recordings_are_converted_exactly_or_uploaded_unchanged(
             mutations in vec(mutation(), 1..=4),
         ) {
-            // Arrange
             let source = mutate_fixture(&mutations);
 
-            // Act / Assert
             check_upload(&source)?;
         }
     }
@@ -1207,12 +1185,10 @@ mod tests {
         };
         let mut output = Vec::new();
 
-        // Act
         write_progressive(&mut output, &mut reader, &plan)
             .await
             .unwrap();
 
-        // Assert
         let mut expected = b"header".to_vec();
         for range in &plan.ranges {
             expected.extend_from_slice(&source[range.start as usize..range.end as usize]);
@@ -1228,10 +1204,8 @@ mod tests {
         task.handle.abort();
         let (errors, _guard) = ErrorLogs::capture();
 
-        // Act
         let failed = task.finish(Some("1")).await;
 
-        // Assert
         assert!(failed.is_empty());
         assert_eq!(
             errors.take(),
@@ -1241,22 +1215,18 @@ mod tests {
 
     #[tokio::test]
     async fn finish_returns_while_a_queue_is_still_held() {
-        // Arrange
         let store = Arc::new(InMemory::new());
         let task = UploadTask::run(store);
         let queue = task.queue();
 
-        // Act
         let finished = tokio::time::timeout(Duration::from_secs(5), task.finish(None)).await;
 
-        // Assert
         assert!(finished.unwrap().is_empty());
         drop(queue);
     }
 
     #[tokio::test]
     async fn uploads_into_a_directory_store() {
-        // Arrange
         let dir = scratch_dir();
         let path = dir.join("rec-1.mp4");
         tokio::fs::write(&path, b"fragmented mp4").await.unwrap();
@@ -1265,7 +1235,6 @@ mod tests {
         let store = Arc::new(LocalFileSystem::new_with_prefix(&store_dir).unwrap());
         let task = UploadTask::run(store);
 
-        // Act
         task.queue().upload(Upload {
             path: path.clone(),
             key: Path::from("1/anon/live/1700000000000-1.mp4"),
@@ -1273,7 +1242,6 @@ mod tests {
         });
         let failed = task.finish(None).await;
 
-        // Assert
         let uploaded = std::fs::read(store_dir.join("1/anon/live/1700000000000-1.mp4")).unwrap();
         tokio::fs::remove_dir_all(&dir).await.unwrap();
         assert!(failed.is_empty());

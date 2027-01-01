@@ -171,10 +171,8 @@ mod tests {
         );
         let keys = NamespaceKeys::new(KeyId::new(1), base_key(1));
 
-        // Act
         let result = remote.with_keys(keys);
 
-        // Assert
         assert!(matches!(
             result,
             Err(E2eeError::UnsupportedMoqtVersion(Version::Draft14))

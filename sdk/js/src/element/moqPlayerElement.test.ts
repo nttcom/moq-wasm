@@ -86,7 +86,6 @@ test('a src attribute set to the same value after the session ended restarts pla
   await internals.work
   restarts.length = 0
 
-  // Act
   element.setAttribute('src', SOURCE)
   await internals.work
 
@@ -104,7 +103,6 @@ test('a src attribute set to the same value on a live session does not reconnect
   const watch = watching(false)
   internals.watch = watch
 
-  // Act
   element.setAttribute('src', SOURCE)
   await internals.work
 

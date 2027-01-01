@@ -337,7 +337,6 @@ mod tests {
             ("video_low", 3_000),
         ];
 
-        // Act
         let viewers = joins.map(|(track, join_after)| {
             tokio::spawn(keyframe_wait(track, Duration::from_millis(join_after)))
         });
@@ -369,14 +368,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_pushed_keyframe_publishes_the_video() {
-        // Arrange
         let mut relay = TestRelay::spawn("media-source-video");
         let session = relay.connect().await;
         let broadcast = announced(&mut relay, &session).await;
         let source = broadcast.add_media_source(MediaSourceOptions::new("camera"));
         source.configure_video("vp8").unwrap();
 
-        // Act
         source.push_video(vp8_keyframe(), 0).unwrap();
 
         // Assert: the catalog and media timeline may be published first
@@ -385,7 +382,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_source_published_always_reports_no_demand() {
-        // Arrange
         let mut relay = TestRelay::spawn("media-source-always");
         let session = relay.connect().await;
         let broadcast = announced(&mut relay, &session).await;
@@ -394,10 +390,8 @@ mod tests {
             ..MediaSourceOptions::new("camera")
         });
 
-        // Act
         let demand = source.demand_change().await;
 
-        // Assert
         assert!(demand.is_err());
     }
 
@@ -410,7 +404,6 @@ mod tests {
         let source = broadcast.add_media_source(MediaSourceOptions::new("camera"));
         source.configure_video("vp8").unwrap();
 
-        // Act
         let before_publish = timeout(TEST_TIMEOUT, source.unsubscribed(TrackKind::Video)).await;
         source.push_video(vp8_keyframe(), 0).unwrap();
         let subscribed = timeout(TEST_TIMEOUT, source.subscribed(TrackKind::Video)).await;
@@ -420,7 +413,6 @@ mod tests {
         )
         .await;
 
-        // Assert
         assert!(before_publish.is_ok_and(|unsubscribed| unsubscribed.is_ok()));
         assert!(subscribed.is_ok_and(|subscribed| subscribed.is_ok()));
         assert!(unsubscribed.is_err());
@@ -441,7 +433,6 @@ mod tests {
         let published = relay.published("video").await;
         let taken = timeout(TEST_TIMEOUT, source.subscribed(TrackKind::Video)).await;
 
-        // Act
         relay.unsubscribe(&published).await;
         let dropped = timeout(TEST_TIMEOUT, source.unsubscribed(TrackKind::Video)).await;
         let pushed = source.push_video(vp8_keyframe(), 1_000_000);
@@ -460,7 +451,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_datagram_source_sends_its_audio_in_datagrams() {
-        // Arrange
         let mut relay = TestRelay::spawn("media-source-datagram-audio");
         let session = relay.connect().await;
         let broadcast = announced(&mut relay, &session).await;
@@ -471,7 +461,6 @@ mod tests {
         });
         source.configure_audio("opus", 48_000, 1, None).unwrap();
 
-        // Act
         for index in 0..3u8 {
             source
                 .push_audio(vec![index], u64::from(index) * 20_000, None)
@@ -542,14 +531,12 @@ mod tests {
         let mut audio = remote.follow("audio", FollowOptions::default()).unwrap();
         let object = timeout(TEST_TIMEOUT, audio.next()).await.unwrap();
 
-        // Assert
         assert!(audio_track.datagram);
         assert_eq!(object.payload.as_ref(), [0xAA]);
     }
 
     #[tokio::test]
     async fn a_video_only_source_refuses_audio() {
-        // Arrange
         let mut relay = TestRelay::spawn("media-source-video-only");
         let session = relay.connect().await;
         let broadcast = announced(&mut relay, &session).await;
@@ -558,16 +545,13 @@ mod tests {
             ..MediaSourceOptions::new("camera")
         });
 
-        // Act
         let configured = source.configure_audio("opus", 48_000, 1, None);
 
-        // Assert
         assert!(matches!(configured, Err(MediaSourceError::InvalidMedia(_))));
     }
 
     #[tokio::test]
     async fn a_rendition_stops_with_its_broadcast() {
-        // Arrange
         let mut relay = TestRelay::spawn("media-source-rendition-stop");
         let session = relay.connect().await;
         let broadcast = announced(&mut relay, &session).await;
@@ -576,10 +560,8 @@ mod tests {
             .add_rendition("low", "camera low", None, None)
             .unwrap();
 
-        // Act
         broadcast.close().await.unwrap();
 
-        // Assert
         assert!(matches!(
             rendition.configure_video("vp8"),
             Err(MediaSourceError::Stopped(_))

@@ -86,7 +86,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_request_without_a_token_reads_the_anonymous_app() {
-        // Act / Assert
         assert_eq!(
             viewer_app(&HeaderMap::new(), None).await,
             Ok("anon".to_string())
@@ -95,11 +94,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_token_covering_its_whole_app_reads_that_app() {
-        // Arrange
         let (verifier, _vts) =
             verifier_answering(StatusCode::OK, vts_answer("app-1", Some(""))).await;
 
-        // Act / Assert
         assert_eq!(
             viewer_app(&bearer("jwt"), Some(&verifier)).await,
             Ok("app-1".to_string())
@@ -108,13 +105,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_token_for_part_of_its_app_or_for_publishing_only_is_forbidden() {
-        // Arrange
         let (room, _room_vts) =
             verifier_answering(StatusCode::OK, vts_answer("app-1", Some("room"))).await;
         let (publisher, _publisher_vts) =
             verifier_answering(StatusCode::OK, vts_answer("app-1", None)).await;
 
-        // Act / Assert
         assert_eq!(
             viewer_app(&bearer("jwt"), Some(&room)).await,
             Err(FORBIDDEN)
@@ -127,13 +122,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_rejected_or_malformed_token_is_unauthorized() {
-        // Arrange
         let (verifier, _vts) =
             verifier_answering(StatusCode::UNAUTHORIZED, r#"{"error":"bad"}"#.to_string()).await;
         let mut basic = HeaderMap::new();
         basic.insert(AUTHORIZATION, "Basic abc".parse().unwrap());
 
-        // Act / Assert
         assert_eq!(
             viewer_app(&bearer("jwt"), Some(&verifier)).await,
             Err(Rejection {
@@ -149,19 +142,16 @@ mod tests {
 
     #[tokio::test]
     async fn a_token_without_a_vts_cannot_be_verified() {
-        // Act / Assert
         assert_eq!(viewer_app(&bearer("jwt"), None).await, Err(VTS_UNAVAILABLE));
     }
 
     #[tokio::test]
     async fn the_demo_usage_needs_a_relay_token() {
-        // Arrange
         let (client, _client_vts) =
             verifier_answering(StatusCode::OK, vts_answer("app-1", Some(""))).await;
         let (relay, _relay_vts) =
             verifier_answering(StatusCode::OK, vts_relay_answer("relay")).await;
 
-        // Act / Assert
         assert_eq!(
             viewer_demos(&HeaderMap::new(), None).await,
             Err(MISSING_TOKEN)
@@ -175,7 +165,6 @@ mod tests {
 
     #[tokio::test]
     async fn the_demo_usage_rejects_a_token_without_a_vts() {
-        // Act / Assert
         assert_eq!(
             viewer_demos(&bearer("jwt"), None).await,
             Err(VTS_UNAVAILABLE)

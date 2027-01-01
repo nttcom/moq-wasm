@@ -478,14 +478,12 @@ mod tests {
 
     #[test]
     fn a_route_naming_an_empty_app_or_room_is_refused_before_authorization() {
-        // Arrange
         let parse = |method, uri: &'static str| match parse(&method, &Uri::from_static(uri)) {
             Ok(route) => Ok(route),
             Err(Refusal::Status(status, error)) => Err((status.as_u16(), error)),
             Err(Refusal::Internal(error)) => panic!("{error:#}"),
         };
 
-        // Act / Assert
         for (method, uri) in [
             (Method::GET, "/apps//recordings"),
             (Method::GET, "/recordings?namespace_prefix="),
@@ -513,7 +511,6 @@ mod tests {
 
     #[tokio::test]
     async fn every_route_but_the_health_check_and_preflight_needs_a_token() {
-        // Arrange
         let vts = StubServer::run(StatusCode::OK, "{}").await;
         let api = ApiClient::run(vts.url(), None).await;
 
@@ -528,11 +525,9 @@ mod tests {
             (Method::GET, "apps/anon/search?q=hello"),
             (Method::POST, "apps/anon/search/warm-up"),
         ] {
-            // Act
             let (status, body) = api.send(&method, route).await;
             let preflight = api.send(&Method::OPTIONS, route).await;
 
-            // Assert
             assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {route}");
             assert_eq!(body, r#"{"error":"unauthorized"}"#, "{method} {route}");
             assert_eq!(preflight.0, StatusCode::NO_CONTENT, "OPTIONS {route}");
@@ -556,7 +551,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_caller_who_may_not_view_a_recording_cannot_tell_whether_it_exists() {
-        // Arrange
         let now = unix_now();
         let token = |subscribe: &str| {
             json!({
@@ -600,12 +594,10 @@ mod tests {
         for (caller, vts, bearer, expected) in callers {
             let api = ApiClient::run(vts.url(), bearer).await;
             for (method, route) in &routes {
-                // Act
                 let existing = api.send(method, &url(route, "anon", "id")).await;
                 let missing = api.send(method, &url(route, "anon", "missing")).await;
                 let in_another_app = api.send(method, &url(route, "other", "id")).await;
 
-                // Assert
                 assert_eq!(existing, missing, "{caller}: {method} {route}");
                 assert_eq!(existing, in_another_app, "{caller}: {method} {route}");
                 assert_eq!(existing.0, expected, "{caller}: {method} {route}");
@@ -642,7 +634,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_token_scoped_outside_the_namespace_may_not_list_it() {
-        // Arrange
         let now = unix_now();
         let token = json!({
             "appId": "anon",
@@ -656,10 +647,8 @@ mod tests {
             "recordings?namespace_prefix=anon/room",
             "apps/anon/recordings",
         ] {
-            // Act
             let (status, body) = api.send(&Method::GET, route).await;
 
-            // Assert
             assert_eq!(status, StatusCode::FORBIDDEN, "{route}");
             assert_eq!(body, r#"{"error":"forbidden"}"#, "{route}");
         }
@@ -750,7 +739,6 @@ mod tests {
         )
         .await;
 
-        // Act
         let (status, content_type, body) = api
             .send_bytes("apps/anon/recordings/id/frames/1000-anon_room_a_camera.jpg")
             .await;
@@ -769,7 +757,6 @@ mod tests {
         }
         std::fs::remove_dir_all(&dir).unwrap();
 
-        // Assert
         assert_eq!(status, StatusCode::OK);
         assert_eq!(content_type.as_deref(), Some("image/jpeg"));
         assert_eq!(body, jpeg);
@@ -829,12 +816,10 @@ mod tests {
         )
         .await;
 
-        // Act
         let (status, body) = api.send(&Method::GET, "apps/anon/recordings").await;
         std::fs::remove_dir_all(&dir).unwrap();
         let listed: Value = serde_json::from_str(&body).unwrap();
 
-        // Assert
         assert_eq!(status, StatusCode::OK);
         let recordings = listed["recordings"].as_array().unwrap();
         let with_frames = recordings
@@ -857,7 +842,6 @@ mod tests {
 
     #[tokio::test]
     async fn search_refuses_missing_blank_and_too_long_queries() {
-        // Arrange
         let fake = fake_search_server(768).await;
         let api =
             ApiClient::with_recordings(recordings(1), None, Some(Arc::new(search_index(&fake))))
@@ -870,7 +854,6 @@ mod tests {
             format!("apps/anon/search?q={long}"),
         ];
 
-        // Act / Assert
         for route in &routes {
             let (status, body) = api.send(&Method::GET, route).await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{route}");
@@ -887,7 +870,6 @@ mod tests {
 
     #[tokio::test]
     async fn an_unreachable_vts_has_its_own_code_whether_or_not_search_is_configured() {
-        // Arrange
         let fake = fake_search_server(768).await;
         for search in [None, Some(Arc::new(search_index(&fake)))] {
             let recordings = authorized_recordings("http://127.0.0.1:1/verify").await;
@@ -896,10 +878,8 @@ mod tests {
                 (Method::GET, "apps/anon/search?q=hello"),
                 (Method::POST, "apps/anon/search/warm-up"),
             ] {
-                // Act
                 let (status, body) = api.send(&method, route).await;
 
-                // Assert
                 assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{route}");
                 assert_eq!(body, r#"{"error":"vts_unavailable"}"#, "{route}");
             }
@@ -988,10 +968,8 @@ mod tests {
             ),
             (&get, "search?q=hello&limit=51", 400, "invalid_limit"),
         ] {
-            // Act
             let (status, body) = api.send(method, &format!("apps/anon/{route}")).await;
 
-            // Assert
             assert_eq!(status, expected, "{route}");
             assert_eq!(body, json!({ "error": code }).to_string(), "{route}");
         }
@@ -1000,20 +978,16 @@ mod tests {
 
     #[tokio::test]
     async fn search_answers_503_when_it_is_not_configured() {
-        // Arrange
         let api = ApiClient::with_recordings(recordings(1), None, None).await;
 
-        // Act
         let (status, body) = api.send(&Method::GET, "apps/anon/search?q=hello").await;
 
-        // Assert
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(body, r#"{"error":"search_unavailable"}"#);
     }
 
     #[tokio::test]
     async fn search_filters_by_the_viewers_prefix_and_anyone_filters_by_app_only() {
-        // Arrange
         let now = unix_now();
         let token = json!({
             "appId": "anon",
@@ -1044,7 +1018,6 @@ mod tests {
         )
         .await;
 
-        // Act
         let (status, body) = scoped
             .send(&Method::GET, "apps/anon/search?q=hello&limit=5")
             .await;
@@ -1083,7 +1056,6 @@ mod tests {
             .send(&Method::GET, "apps/anon/search?q=hello")
             .await;
 
-        // Assert
         assert_eq!(status, StatusCode::OK);
         let requests = fake.requests.lock().unwrap().clone();
         let query = requests[before..]
@@ -1099,7 +1071,6 @@ mod tests {
 
     #[tokio::test]
     async fn search_returns_no_results_for_a_relay_token() {
-        // Arrange
         let now = unix_now();
         let relay = json!({
             "appId": "anon",
@@ -1116,10 +1087,8 @@ mod tests {
         )
         .await;
 
-        // Act
         let (status, body) = api.send(&Method::GET, "apps/anon/search?q=hello").await;
 
-        // Assert
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body, r#"{"results":[]}"#);
         assert!(fake.requests.lock().unwrap().is_empty());
@@ -1127,13 +1096,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_post_from_a_page_of_another_origin_is_refused_before_it_acts() {
-        // Arrange
         let fake = fake_search_server(768).await;
         let api =
             ApiClient::with_recordings(recordings(1), None, Some(Arc::new(search_index(&fake))))
                 .await;
 
-        // Act
         let response = api
             .http
             .post(format!("{}/apps/anon/search/warm-up", api.base_url))
@@ -1142,7 +1109,6 @@ mod tests {
             .await
             .unwrap();
 
-        // Assert
         assert_eq!(response.status().as_u16(), 403);
         assert_eq!(response.text().await.unwrap(), r#"{"error":"forbidden"}"#);
         assert!(fake.requests.lock().unwrap().is_empty());
@@ -1150,16 +1116,13 @@ mod tests {
 
     #[tokio::test]
     async fn search_warm_up_requests_health_once_and_answers_204() {
-        // Arrange
         let fake = fake_search_server(768).await;
         let api =
             ApiClient::with_recordings(recordings(1), None, Some(Arc::new(search_index(&fake))))
                 .await;
 
-        // Act
         let (status, body) = api.send(&Method::POST, "apps/anon/search/warm-up").await;
 
-        // Assert
         assert_eq!(status, StatusCode::NO_CONTENT);
         assert!(body.is_empty());
         let requests = fake.requests.lock().unwrap().clone();
@@ -1170,17 +1133,14 @@ mod tests {
 
     #[tokio::test]
     async fn search_warm_up_answers_503_when_the_embedding_server_is_unhealthy() {
-        // Arrange
         let fake = fake_search_server(768).await;
         fake.set_health_status(503);
         let api =
             ApiClient::with_recordings(recordings(1), None, Some(Arc::new(search_index(&fake))))
                 .await;
 
-        // Act
         let (status, body) = api.send(&Method::POST, "apps/anon/search/warm-up").await;
 
-        // Assert
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(body, r#"{"error":"search_failed"}"#);
         assert_eq!(fake.requests.lock().unwrap().len(), 1);
@@ -1188,7 +1148,6 @@ mod tests {
 
     #[tokio::test]
     async fn search_warm_up_without_a_valid_token_contacts_nothing() {
-        // Arrange
         let rejecting = StubServer::run(StatusCode::UNAUTHORIZED, r#"{"error":"bad"}"#).await;
         let fake = fake_search_server(768).await;
         let api = ApiClient::with_recordings(
@@ -1198,17 +1157,14 @@ mod tests {
         )
         .await;
 
-        // Act
         let (status, _) = api.send(&Method::POST, "apps/anon/search/warm-up").await;
 
-        // Assert
         assert_eq!(status, StatusCode::UNAUTHORIZED);
         assert!(fake.requests.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
     async fn search_warm_up_for_a_relay_token_contacts_nothing_and_answers_204() {
-        // Arrange
         let now = unix_now();
         let relay = json!({
             "appId": "anon",
@@ -1225,33 +1181,26 @@ mod tests {
         )
         .await;
 
-        // Act
         let (status, _) = api.send(&Method::POST, "apps/anon/search/warm-up").await;
 
-        // Assert
         assert_eq!(status, StatusCode::NO_CONTENT);
         assert!(fake.requests.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
     async fn search_warm_up_answers_503_when_search_is_not_configured() {
-        // Arrange
         let api = ApiClient::with_recordings(recordings(1), None, None).await;
 
-        // Act
         let (status, body) = api.send(&Method::POST, "apps/anon/search/warm-up").await;
 
-        // Assert
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(body, r#"{"error":"search_unavailable"}"#);
     }
 
     #[tokio::test]
     async fn an_internal_error_answers_500_without_its_detail() {
-        // Act
         let response = internal_error(&anyhow::anyhow!("gs://recordings/app/room unreadable"));
 
-        // Assert
         assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
         let body = response.into_body().collect().await.unwrap().to_bytes();
         assert_eq!(body, r#"{"error":"internal_error"}"#);
@@ -1259,14 +1208,12 @@ mod tests {
 
     #[test]
     fn answers_cors_only_for_an_allowed_origin() {
-        // Arrange
         let allowed = vec!["http://localhost:5173".to_string()];
         let mut from_meeting = HeaderMap::new();
         from_meeting.insert(ORIGIN, HeaderValue::from_static("http://localhost:5173"));
         let mut from_elsewhere = HeaderMap::new();
         from_elsewhere.insert(ORIGIN, HeaderValue::from_static("http://evil.example"));
 
-        // Act / Assert
         assert_eq!(
             allowed_origin(&from_meeting, &allowed),
             Some(HeaderValue::from_static("http://localhost:5173"))

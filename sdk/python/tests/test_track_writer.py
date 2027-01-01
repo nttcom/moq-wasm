@@ -10,7 +10,6 @@ from tests.relay_sessions import TRACK, close_all, connect, publisher_with_track
 
 
 async def test_a_published_track_reaches_the_relay_before_anyone_subscribes(relay_url):
-    # Arrange
     namespace = [*room(), "alice"]
     publisher = await connect(relay_url)
     await within(publisher.announce(namespace))
@@ -35,20 +34,16 @@ async def test_a_published_track_reaches_the_relay_before_anyone_subscribes(rela
 
 
 async def test_an_unpublished_track_without_subscribers_takes_no_object(relay_url):
-    # Arrange
     namespace = [*room(), "alice"]
     publisher, track = await publisher_with_track(relay_url, namespace)
 
-    # Act
     taken = await within(track.write(b"v1", new_group=True))
 
-    # Assert
     assert taken is None
     await publisher.close()
 
 
 async def test_a_datagram_track_delivers_its_objects(relay_url):
-    # Arrange
     namespace = [*room(), "alice"]
     publisher = await connect(relay_url)
     track = await within(publisher.publish_track(namespace, TRACK, datagram=True))
@@ -56,7 +51,6 @@ async def test_a_datagram_track_delivers_its_objects(relay_url):
     subscriber = await connect(relay_url)
     objects = await within(subscriber.subscribe(namespace, TRACK))
 
-    # Act
     await within(track.write(b"d1", new_group=True))
     received = await within(objects.__anext__())
 
@@ -78,13 +72,11 @@ async def test_a_closed_datagram_track_registered_again_in_datagrams_delivers_it
     await within(track.close())
     await within(objects.close())
 
-    # Act
     reopened = await within(publisher.publish_track(namespace, TRACK, datagram=True))
     later = await within(subscriber.subscribe(namespace, TRACK))
     await within(reopened.write(b"d2", new_group=True))
     received = await within(later.__anext__())
 
-    # Assert
     assert reopened.datagram
     assert (received.payload, received.subgroup_id) == (b"d2", 0)
     await close_all(subscriber, publisher)
@@ -137,7 +129,6 @@ async def test_a_datagram_track_whose_retention_was_refused_is_sent_in_datagrams
     with pytest.raises(ValueError, match="invalid retention_seconds"):
         await within(publisher.publish_track(namespace, TRACK, datagram=True, retention_seconds=-1))
 
-    # Act
     track = await within(publisher.publish_track(namespace, TRACK, datagram=True))
     await within(publisher.announce(namespace))
     subscriber = await connect(relay_url)
@@ -168,13 +159,11 @@ async def test_a_datagram_track_whose_publish_was_refused_keeps_its_datagrams(re
 
 
 async def test_writes_report_the_group_each_object_went_into(relay_url):
-    # Arrange
     namespace = [*room(), "alice"]
     publisher, track = await publisher_with_track(relay_url, namespace)
     subscriber = await connect(relay_url)
     objects = await within(subscriber.subscribe(namespace, TRACK))
 
-    # Act
     first = await within(track.write(b"v1", new_group=True))
     same = await within(track.write(b"v1b"))
     second = await within(track.write(b"v2", new_group=True))
@@ -193,30 +182,25 @@ async def test_writes_report_the_group_each_object_went_into(relay_url):
 
 
 async def test_next_subscriber_resolves_when_a_subscribe_is_answered(relay_url):
-    # Arrange
     namespace = [*room(), "alice"]
     publisher, track = await publisher_with_track(relay_url, namespace)
     waiting = asyncio.ensure_future(track.next_subscriber())
     subscriber = await connect(relay_url)
 
-    # Act
     await within(subscriber.subscribe(namespace, TRACK))
     subscribed = await within(waiting)
 
-    # Assert
     assert subscribed is True
     await close_all(subscriber, publisher)
 
 
 async def test_concurrent_writes_each_reach_the_subscriber_in_the_order_they_were_made(relay_url):
-    # Arrange
     namespace = [*room(), "alice"]
     publisher, track = await publisher_with_track(relay_url, namespace)
     subscriber = await connect(relay_url)
     objects = await within(subscriber.subscribe(namespace, TRACK))
     payloads = [f"group {index}".encode() for index in range(32)]
 
-    # Act
     groups = await within(asyncio.gather(*(track.write_group(payload) for payload in payloads)))
     received = [await within(objects.__anext__()) for _ in payloads]
 
@@ -227,7 +211,6 @@ async def test_concurrent_writes_each_reach_the_subscriber_in_the_order_they_wer
 
 
 async def test_a_write_whose_caller_timed_out_mid_send_leaves_later_writes_to_the_subscriber(relay_url):
-    # Arrange
     namespace = [*room(), "alice"]
     publisher, track = await publisher_with_track(relay_url, namespace)
     subscriber = await connect(relay_url)
@@ -239,7 +222,6 @@ async def test_a_write_whose_caller_timed_out_mid_send_leaves_later_writes_to_th
         await asyncio.wait_for(track.write_group(large), 0.001)
     later = await within(track.write_group(b"later"))
 
-    # Assert
     received = [await within(objects.__anext__()) for _ in range(2)]
     assert later is not None
     assert sorted(obj.payload for obj in received) == sorted([large, b"later"])

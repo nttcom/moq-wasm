@@ -28,17 +28,14 @@ ARGS = argparse.Namespace(
 )
 async def test_the_option_picks_the_recognizer(name, expected):
     async with aiohttp.ClientSession() as http:
-        # Act
         recognizer = recognizer_named(ARGS, http, name)
 
-    # Assert
     assert type(recognizer) is expected
     assert recognizer.name == name
 
 
 async def test_a_recognizer_the_bot_was_not_started_with_is_refused():
     async with aiohttp.ClientSession() as http:
-        # Act / Assert
         with pytest.raises(ValueError, match="unknown asr"):
             recognizer_named(ARGS, http, "https://elsewhere.example")
 
@@ -50,6 +47,5 @@ async def test_a_recognizer_the_bot_was_not_started_with_is_refused():
 )
 async def test_a_style_the_recognizer_does_not_offer_is_refused(name, style):
     async with aiohttp.ClientSession() as http:
-        # Act / Assert
         with pytest.raises(ValueError, match="style"):
             recognizer_named(ARGS, http, name, style)

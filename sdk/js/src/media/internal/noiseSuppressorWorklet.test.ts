@@ -37,7 +37,6 @@ test.afterEach(() => {
 })
 
 test('each channel goes through its own instance, read back after the memory grows', async () => {
-  // Arrange
   await loaded
   const processor = new registered!({ processorOptions: { wasm: new ArrayBuffer(0) } })
   const quantum = (first: number) => Float32Array.from({ length: QUANTUM_FRAMES }, (_, index) => first + index / 1000)
@@ -47,7 +46,6 @@ test('each channel goes through its own instance, read back after the memory gro
   processor.process([[quantum(0), quantum(1)]], [outputs])
   processor.process([[quantum(2), quantum(3)]], [outputs])
 
-  // Assert
   expect([...outputs[0]]).toEqual([...quantum(2)].map((sample) => Math.fround(Math.fround(sample) + 0.5)))
   expect([...outputs[1]]).toEqual([...quantum(3)].map((sample) => Math.fround(Math.fround(sample) + 0.5)))
 })

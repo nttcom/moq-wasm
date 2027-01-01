@@ -53,7 +53,6 @@ mod tests {
 
     #[test]
     fn the_value_travels_as_an_attribute_beside_a_body_naming_the_event() {
-        // Arrange
         let exporter = InMemoryLogExporter::default();
         let provider = SdkLoggerProvider::builder()
             .with_simple_exporter(exporter.clone())
@@ -61,10 +60,8 @@ mod tests {
         let logger = EventLogger::new(&provider, "test");
         let timestamp = UNIX_EPOCH + Duration::from_millis(1_793_578_680_991);
 
-        // Act
         logger.emit("test.event", timestamp, "data", r#"{"a":1}"#.to_string());
 
-        // Assert
         let logs = exporter.get_emitted_logs().unwrap();
         let record = &logs[0].record;
         assert_eq!(record.event_name(), Some("test.event"));

@@ -40,28 +40,22 @@ mod tests {
 
     #[test]
     fn samples_beyond_whole_frames_wait_for_the_next_push() {
-        // Arrange
         let mut framer = PcmFramer::new(4);
 
-        // Act
         let first = framer.push(&[1, 2, 3, 4, 5, 6]);
         let second = framer.push(&[7, 8]);
 
-        // Assert
         assert_eq!(first, vec![vec![1, 2, 3, 4]]);
         assert_eq!(second, vec![vec![5, 6, 7, 8]]);
     }
 
     #[test]
     fn flush_pads_the_partial_frame_with_silence() {
-        // Arrange
         let mut framer = PcmFramer::new(4);
         framer.push(&[1, 2, 3, 4, 5]);
 
-        // Act
         let flushed = framer.flush_padded();
 
-        // Assert
         assert_eq!(flushed, Some(vec![5, 0, 0, 0]));
         assert_eq!(framer.flush_padded(), None);
     }

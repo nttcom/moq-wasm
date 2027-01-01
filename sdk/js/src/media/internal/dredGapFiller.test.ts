@@ -25,25 +25,19 @@ const summary = (frames: DredFrame[]) =>
   )
 
 test('the first packet plays as it arrives', () => {
-  // Arrange
   const filler = new DredGapFiller(REACH_MS)
 
-  // Act
   const frames = filler.push(packet(0))
 
-  // Assert
   expect(summary(frames)).toEqual(['0 packet'])
   expect(frames[0]).toMatchObject({ durationMicros: FRAME_MICROS, packet: payload(0) })
 })
 
 test('packets in order play one by one', () => {
-  // Arrange
   const filler = new DredGapFiller(REACH_MS)
 
-  // Act
   const frames = [0, 1, 2].flatMap((frame) => filler.push(packet(frame)))
 
-  // Assert
   expect(summary(frames)).toEqual(['0 packet', '1 packet', '2 packet'])
 })
 
@@ -51,10 +45,8 @@ test('a single gap is rebuilt from the packet after it in capture order', () => 
   // Arrange: frames 1 and 2 are lost
   const filler = new DredGapFiller(REACH_MS)
 
-  // Act
   const frames = [0, 3].flatMap((frame) => filler.push(packet(frame)))
 
-  // Assert
   expect(summary(frames)).toEqual(['0 packet', '1 recover 2', '2 recover 1', '3 packet'])
   expect(frames[1]).toMatchObject({ from: payload(3), durationMicros: FRAME_MICROS })
 })
@@ -63,10 +55,8 @@ test('a gap longer than the reach drops its oldest frames and rebuilds the rest'
   // Arrange: frames 1 to 6 are lost, and frame 1 is further than the reach from frame 7
   const filler = new DredGapFiller(REACH_MS)
 
-  // Act
   const frames = [0, 7].flatMap((frame) => filler.push(packet(frame)))
 
-  // Assert
   expect(summary(frames)).toEqual([
     '0 packet',
     '2 recover 5',
@@ -83,12 +73,10 @@ test('a packet older than the next expected frame is dropped', () => {
   const filler = new DredGapFiller(REACH_MS)
   const first = [0, 2].flatMap((frame) => filler.push(packet(frame)))
 
-  // Act
   const late = filler.push(packet(1))
   const duplicate = filler.push(packet(2))
   const next = filler.push(packet(3))
 
-  // Assert
   expect(summary(first)).toEqual(['0 packet', '1 recover 1', '2 packet'])
   expect(late).toEqual([])
   expect(duplicate).toEqual([])
@@ -97,10 +85,8 @@ test('a packet older than the next expected frame is dropped', () => {
 
 test('a packet without a finite capture time is ignored', () => {
   for (const captureMicros of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
-    // Arrange
     const filler = new DredGapFiller(REACH_MS)
 
-    // Act
     const ignored = filler.push({ ...packet(0), captureMicros })
     const frames = filler.push(packet(0))
 
@@ -111,11 +97,9 @@ test('a packet without a finite capture time is ignored', () => {
 })
 
 test('a jump to a capture time far ahead does not step through the skipped frames', () => {
-  // Arrange
   const filler = new DredGapFiller(REACH_MS)
   filler.push(packet(0))
 
-  // Act
   const jumpedMicros = T0 + 10 ** 18
   const frames = filler.push({ captureMicros: jumpedMicros, durationMicros: FRAME_MICROS, packet: payload(1) })
 
@@ -134,11 +118,9 @@ test('a capture time finer than the float step does not spin on frames it cannot
   const filler = new DredGapFiller(REACH_MS)
   filler.push({ captureMicros: hugeMicros, durationMicros: FRAME_MICROS, packet: payload(0) })
 
-  // Act
   const captureMicros = hugeMicros + 10 * floatStepMicros
   const frames = filler.push({ captureMicros, durationMicros: FRAME_MICROS, packet: payload(1) })
 
-  // Assert
   expect(frames).toEqual([{ kind: 'packet', captureMicros, durationMicros: FRAME_MICROS, packet: payload(1) }])
 })
 
@@ -176,7 +158,6 @@ test('random loss, reorder and large forward jumps keep output ordered and recov
     arrivals.sort((left, right) => left.atMs - right.atMs || left.frame - right.frame)
     const frameOfCapture = new Map(captures.map((capture, frame) => [capture, frame]))
 
-    // Act
     const filler = new DredGapFiller(REACH_MS)
     const output: { frame: DredFrame; fromFrame: number }[] = []
     const received = new Map<number, Uint8Array>()

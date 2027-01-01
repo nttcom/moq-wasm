@@ -34,22 +34,17 @@ mod tests {
 
     #[test]
     fn serializes_as_the_three_item_array_of_the_draft_example() {
-        // Arrange
         let record = MediaTimelineRecord::new(2002, 1, 0, 1_759_924_160_383);
 
-        // Act
         let json = serde_json::to_string(&record).unwrap();
 
-        // Assert
         assert_eq!(json, "[2002,[1,0],1759924160383]");
     }
 
     #[test]
     fn reads_back_the_items_it_was_built_from() {
-        // Act
         let record = MediaTimelineRecord::new(2002, 7, 3, 1_759_924_160_383);
 
-        // Assert
         assert_eq!(
             (record.presentation_time_ms(), record.location()),
             (2002, (7, 3))
@@ -58,13 +53,10 @@ mod tests {
 
     #[test]
     fn deserializes_the_draft_example_document() {
-        // Arrange
         let document = "[[0,[0,0],1759924158381],[2002,[1,0],1759924160383]]";
 
-        // Act
         let records: Vec<MediaTimelineRecord> = serde_json::from_str(document).unwrap();
 
-        // Assert
         assert_eq!(
             records,
             vec![

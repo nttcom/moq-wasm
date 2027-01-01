@@ -43,13 +43,10 @@ pub(crate) fn anyhow_error(error: anyhow::Error) -> JsValue {
 mod tests {
     #[test]
     fn the_implementation_names_the_released_package_version() {
-        // Arrange
         let manifest = include_str!("../package.json");
 
-        // Act
         let version = crate::IMPLEMENTATION.strip_prefix("moq-wasm-js/").unwrap();
 
-        // Assert
         assert!(manifest.contains(&format!("\n  \"version\": \"{version}\",\n")));
     }
 }

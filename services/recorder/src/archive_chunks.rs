@@ -279,7 +279,6 @@ mod tests {
 
     #[tokio::test]
     async fn commits_data_and_index_before_manifest_without_overwriting() {
-        // Arrange
         let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
         let prefix = Path::from("recording");
         let mut writer =
@@ -297,7 +296,6 @@ mod tests {
             ends_group: true,
         };
 
-        // Act
         writer.push("video", &Event::Object(object)).await.unwrap();
         assert!(
             store
@@ -331,7 +329,6 @@ mod tests {
             .unwrap();
         let entries: Value = serde_json::from_slice(&index).unwrap();
 
-        // Assert
         assert_eq!(&data[..], b"payload");
         assert_eq!(chunk["data_sha256"], digest(&data));
         assert_eq!(chunk["index_sha256"], digest(&index));
@@ -361,7 +358,6 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn writes_a_chunks_data_and_index_at_the_same_time() {
-        // Arrange
         let delay = Duration::from_millis(100);
         let store: Arc<dyn ObjectStore> = Arc::new(ThrottledStore::new(
             InMemory::new(),
@@ -376,7 +372,6 @@ mod tests {
             .await
             .unwrap();
 
-        // Act
         let started = tokio::time::Instant::now();
         writer.finish().await.unwrap();
         let elapsed = started.elapsed();
@@ -387,7 +382,6 @@ mod tests {
 
     #[tokio::test]
     async fn keeps_the_first_duplicate_and_rejects_conflicting_payloads() {
-        // Arrange
         let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
         let mut writer = ChunkWriter::new(store.clone(), Path::from("dedup"), "anon/a".into());
         let mut object = Object {
@@ -402,7 +396,7 @@ mod tests {
             payload: Bytes::from_static(b"first"),
             ends_group: false,
         };
-        // Act
+
         writer
             .push("chat", &Event::Object(object.clone()))
             .await
@@ -413,7 +407,7 @@ mod tests {
             .unwrap();
         object.payload = Bytes::from_static(b"conflict");
         let conflict = writer.push("chat", &Event::Object(object)).await;
-        // Assert
+
         assert!(conflict.is_err());
         assert_eq!(writer.tracks["chat"].entries.len(), 1);
         assert_eq!(writer.tracks["chat"].data, b"first");
@@ -421,7 +415,6 @@ mod tests {
 
     #[tokio::test]
     async fn lists_the_first_object_of_each_group_with_its_timestamp() {
-        // Arrange
         let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
         let mut writer = ChunkWriter::new(store.clone(), Path::from("starts"), "anon/a".into());
         let object = |group_id, object_id, timestamp_us| {
@@ -437,12 +430,10 @@ mod tests {
             writer.push("video", &event).await.unwrap();
         }
 
-        // Act
         let key = writer.finish().await.unwrap();
         let bytes = store.get(&key).await.unwrap().bytes().await.unwrap();
         let manifest: Value = serde_json::from_slice(&bytes).unwrap();
 
-        // Assert
         let chunk = &manifest["tracks"][0]["chunks"][0];
         assert_eq!(
             chunk["groups"],
@@ -459,7 +450,6 @@ mod tests {
 
     #[tokio::test]
     async fn lists_the_groups_whose_media_a_chunk_holds_in_numeric_order() {
-        // Arrange
         let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
         let mut writer = ChunkWriter::new(store.clone(), Path::from("groups"), "anon/a".into());
         let object = |group_id, status| {
@@ -488,7 +478,6 @@ mod tests {
             writer.push("video", &event).await.unwrap();
         }
 
-        // Act
         let key = writer.finish().await.unwrap();
         let bytes = store.get(&key).await.unwrap().bytes().await.unwrap();
         let manifest: Value = serde_json::from_slice(&bytes).unwrap();
@@ -505,7 +494,6 @@ mod tests {
 
     #[tokio::test]
     async fn rotates_chunks_without_losing_object_boundaries() {
-        // Arrange
         let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
         let mut writer =
             ChunkWriter::new(store.clone(), Path::from("rotation"), "anon/a".to_string());
@@ -524,7 +512,6 @@ mod tests {
             })
         };
 
-        // Act
         writer
             .push("video", &object(0, Bytes::from(vec![7; CHUNK_BYTES])))
             .await
@@ -537,7 +524,6 @@ mod tests {
         let bytes = store.get(&key).await.unwrap().bytes().await.unwrap();
         let manifest: Value = serde_json::from_slice(&bytes).unwrap();
 
-        // Assert
         let chunks = manifest["tracks"][0]["chunks"].as_array().unwrap();
         assert_eq!(chunks.len(), 2);
         assert_eq!(chunks[0]["data_size"], CHUNK_BYTES.to_string());

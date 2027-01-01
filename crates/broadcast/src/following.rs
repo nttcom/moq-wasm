@@ -409,7 +409,6 @@ mod tests {
 
     #[tokio::test]
     async fn catalogs_start_from_the_one_the_relay_holds_and_fail_on_one_that_is_refused() {
-        // Arrange
         let publisher = FakePublisher::spawn("following-catalogs");
         let session = client_session(&publisher).await;
         let catalog = Bytes::from(msf::Catalog::new(Vec::new(), 0).to_json());
@@ -418,7 +417,6 @@ mod tests {
             .await
             .unwrap();
 
-        // Act
         let first = tokio::time::timeout(TEST_TIMEOUT, catalogs.next()).await;
         let draft_03 = br#"{"version":"draft-03","tracks":[]}"#;
         write_track(&publisher, "catalog", 0, draft_03, GroupBoundary::Next).await;
@@ -426,7 +424,6 @@ mod tests {
         write_track(&publisher, "catalog", 0, &catalog, GroupBoundary::Next).await;
         let later = tokio::time::timeout(TEST_TIMEOUT, catalogs.next()).await;
 
-        // Assert
         assert!(first.unwrap().unwrap().is_some());
         let error = format!("{:#}", refused.unwrap().unwrap_err());
         assert!(
@@ -493,7 +490,6 @@ mod tests {
             .unwrap()
             .unwrap();
 
-        // Assert
         assert_eq!(newest.tracks[0].name, "video-newest");
         assert!(after_older.is_none(), "{after_older:?}");
     }
@@ -521,7 +517,6 @@ mod tests {
 
     #[tokio::test]
     async fn follow_stays_pending_without_subscribing_once_the_session_is_over() {
-        // Arrange
         let (logs, _guard) = capture_logs(tracing::Level::INFO);
         let publisher = FakePublisher::spawn("following-session-over");
         let session = client_session(&publisher).await;
@@ -545,7 +540,6 @@ mod tests {
 
     #[tokio::test]
     async fn follow_yields_the_objects_written_after_it_subscribed() {
-        // Arrange
         let publisher = FakePublisher::spawn("following-follow");
         let session = client_session(&publisher).await;
         write_track(&publisher, "status", 0, b"old", GroupBoundary::Next).await;
@@ -555,20 +549,17 @@ mod tests {
         // Act: the subscription starts after the largest object
         let object = next_written(&publisher, &mut followed, b"new").await;
 
-        // Assert
         assert_eq!(object.payload.as_ref(), b"new");
     }
 
     #[tokio::test]
     async fn a_followed_track_is_subscribed_again_after_it_ends() {
-        // Arrange
         let publisher = FakePublisher::spawn("following-follow-ended");
         let session = client_session(&publisher).await;
         let mut followed =
             TrackFollower::new(session.clone(), namespace(), "status", follow_start());
         next_written(&publisher, &mut followed, b"before").await;
 
-        // Act
         publisher
             .origin
             .end_track(&parse_namespace_path(NAMESPACE), &TrackName::from("status"))
@@ -576,7 +567,6 @@ mod tests {
             .unwrap();
         let object = next_written(&publisher, &mut followed, b"after").await;
 
-        // Assert
         assert_eq!(object.payload.as_ref(), b"after");
     }
 
@@ -588,10 +578,8 @@ mod tests {
         let mut followed =
             TrackFollower::new(session.clone(), namespace(), "status", follow_start());
 
-        // Act
         let object = next_written(&publisher, &mut followed, b"first").await;
 
-        // Assert
         assert_eq!(object.payload.as_ref(), b"first");
     }
 
@@ -612,13 +600,11 @@ mod tests {
             let session = client_session(&publisher).await;
             let mut followed = TrackFollower::new(session, namespace(), "status", start);
 
-            // Act
             let subscribe = tokio::select! {
                 subscribe = publisher.next_subscribe() => subscribe,
                 object = followed.next() => panic!("{start:?} yielded {object:?}"),
             };
 
-            // Assert
             assert_eq!(
                 (subscribe.priority, subscribe.delivery_timeout),
                 (7, Some(Duration::from_millis(300))),
@@ -629,7 +615,6 @@ mod tests {
 
     #[tokio::test]
     async fn an_event_timeline_starts_with_the_records_the_relay_keeps() {
-        // Arrange
         let publisher = FakePublisher::spawn("following-event-timeline");
         let session = client_session(&publisher).await;
         write_track(&publisher, "events", 0, b"[]", GroupBoundary::Next).await;
@@ -643,7 +628,6 @@ mod tests {
         .await;
         let mut timeline = timeline(&session, "events");
 
-        // Act
         let kept = tokio::time::timeout(TEST_TIMEOUT, timeline.next())
             .await
             .unwrap();
@@ -659,7 +643,6 @@ mod tests {
             .await
             .unwrap();
 
-        // Assert
         assert_eq!(kept, json!({"T": 1, "data": "a"}));
         assert_eq!(later, json!({"T": 2, "data": "b"}));
     }

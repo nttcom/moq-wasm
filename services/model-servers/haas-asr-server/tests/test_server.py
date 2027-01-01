@@ -73,24 +73,18 @@ async def served():
 
 
 async def test_health_answers_ok(served):
-    # Arrange
     client, _ = served
 
-    # Act
     response = await client.get("/health")
 
-    # Assert
     assert response.status == 200
 
 
 async def test_transcriptions_hand_the_wav_to_the_model_as_float32(served):
-    # Arrange
     client, transcriber = served
 
-    # Act
     response = await client.post("/v1/audio/transcriptions", data=form(wav([0, 16384, -32768])))
 
-    # Assert
     assert response.status == 200
     assert await response.json() == {"text": "こんにちは"}
     [audio] = transcriber.audios
@@ -100,25 +94,19 @@ async def test_transcriptions_hand_the_wav_to_the_model_as_float32(served):
 
 
 async def test_transcriptions_pass_the_requested_mode_to_the_model(served):
-    # Arrange
     client, transcriber = served
 
-    # Act
     response = await client.post("/v1/audio/transcriptions", data=form(wav([0]), mode="intended"))
 
-    # Assert
     assert response.status == 200
     assert transcriber.modes == ["intended"]
 
 
 async def test_transcriptions_refuse_an_unknown_mode(served):
-    # Arrange
     client, transcriber = served
 
-    # Act
     response = await client.post("/v1/audio/transcriptions", data=form(wav([0]), mode="summary"))
 
-    # Assert
     assert response.status == 400
     assert transcriber.audios == []
 
@@ -129,13 +117,10 @@ async def test_transcriptions_refuse_an_unknown_mode(served):
     ids=["no file", "unreadable", "not 16 kHz", "stereo"],
 )
 async def test_transcriptions_refuse_audio_the_model_cannot_take(served, audio):
-    # Arrange
     client, transcriber = served
 
-    # Act
     response = await client.post("/v1/audio/transcriptions", data=form(audio))
 
-    # Assert
     assert response.status == 400
     assert transcriber.audios == []
 
@@ -145,10 +130,8 @@ async def test_transcriptions_take_an_utterance_longer_than_a_mebibyte(served):
     client, transcriber = served
     samples = [0] * (45 * SAMPLE_RATE)
 
-    # Act
     response = await client.post("/v1/audio/transcriptions", data=form(wav(samples)))
 
-    # Assert
     assert response.status == 200
     assert len(transcriber.audios[0]) == len(samples)
 
@@ -158,11 +141,9 @@ def pcm(samples: list[int]) -> bytes:
 
 
 async def test_stream_sends_the_text_as_it_grows_then_the_final_text(served):
-    # Arrange
     client, transcriber = served
     socket = await client.ws_connect("/v1/stream?mode=intended")
 
-    # Act
     await socket.send_bytes(pcm([16384] * 100))
     await socket.send_bytes(pcm([0] * 100))
     await socket.send_bytes(pcm([0] * 50))
@@ -178,13 +159,10 @@ async def test_stream_sends_the_text_as_it_grows_then_the_final_text(served):
 
 
 async def test_stream_refuses_an_unknown_mode(served):
-    # Arrange
     client, transcriber = served
 
-    # Act
     response = await client.get("/v1/stream?mode=summary")
 
-    # Assert
     assert response.status == 400
     assert transcriber.streams == []
 
@@ -193,33 +171,27 @@ async def test_stream_refuses_an_unknown_mode(served):
     "send", [lambda s: s.send_bytes(b"\x00"), lambda s: s.send_str("end")], ids=["odd bytes", "unknown text"]
 )
 async def test_stream_closes_on_a_message_it_cannot_take(served, send):
-    # Arrange
     client, transcriber = served
     socket = await client.ws_connect("/v1/stream")
 
-    # Act
     await send(socket)
     messages = [message async for message in socket]
 
-    # Assert
     assert messages == []
     assert socket.close_code == 1003
     assert not transcriber.streams[0].finished
 
 
 async def test_stream_refuses_one_more_than_its_limit_and_takes_one_again_once_another_closes():
-    # Arrange
     transcriber = FakeTranscriber()
     async with TestClient(TestServer(app(transcriber, max_streams=1))) as client:
         first = await client.ws_connect("/v1/stream")
 
-        # Act
         refused = await client.get("/v1/stream")
         await first.send_json({"type": "end"})
         [message async for message in first]
         second = await client.ws_connect("/v1/stream")
 
-        # Assert
         assert refused.status == 503
         assert not second.closed
         await second.close()

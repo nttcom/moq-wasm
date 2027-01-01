@@ -102,20 +102,16 @@ mod tests {
 
     #[test]
     fn cmaf_packaging_serializes_to_the_cmsf_value() {
-        // Arrange
         let packaging = Packaging::Known(KnownPackaging::Cmaf);
 
-        // Act
         let json = serde_json::to_string(&packaging).unwrap();
 
-        // Assert
         assert_eq!(json, "\"cmaf\"");
         assert_eq!(serde_json::from_str::<Packaging>(&json).unwrap(), packaging);
     }
 
     #[test]
     fn as_str_is_the_string_serde_writes() {
-        // Arrange
         let roles = [
             TrackRole::Known(KnownTrackRole::AudioDescription),
             TrackRole::Known(KnownTrackRole::Video),
@@ -136,7 +132,6 @@ mod tests {
             Packaging::Other("mpegts".to_string()),
         ];
 
-        // Act / Assert
         for role in &roles {
             assert_eq!(serde_json::to_value(role).unwrap(), role.as_str());
         }

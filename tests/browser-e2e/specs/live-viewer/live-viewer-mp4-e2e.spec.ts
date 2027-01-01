@@ -43,25 +43,20 @@ const LATE_PUBLISHER_NAMESPACE = `${liveViewerE2EConfig.mp4Namespace}-late`
 const PUBLISHER_RETURN_TIMEOUT_MS = 10_000
 
 test('live viewer publishes an uploaded MP4 from the browser and plays it back', async ({ browser }) => {
-  // Arrange
   const fixturePath = ensureMp4Fixture('aac')
   const session = await arrangeLiveViewerE2ESession(browser, liveViewerE2EConfig.mp4Namespace)
   const { viewer } = session
 
   try {
-    // Act
     await viewer.mp4FileInput.setInputFiles(fixturePath)
     await viewer.publishButton.click()
 
-    // Assert
     await expect(viewer.publishStatus).toHaveText(
       publishingStatus(mp4FixtureFileName('aac'), liveViewerE2EConfig.mp4Namespace, 'mp4a.40.2')
     )
 
-    // Act
     await viewer.watchButton.click()
 
-    // Assert
     await expect(viewer.connectionStatus).toContainText('接続しました:')
     await expectPlayerStatus(viewer.catalogStatus, 'tracksLoaded', {
       source: 'catalog',
@@ -113,23 +108,18 @@ test('live viewer publishes an uploaded MP4 from the browser and plays it back',
     await viewer.seekbar.focus()
     await viewer.seekbar.press('Home')
 
-    // Assert
     await expectPlayerStatus(viewer.rewindStatus, 'rewound')
     await expectPlayerStatus(viewer.playbackStatus, 'reviewing')
     await expect(viewer.reviewCanvas).toBeVisible()
     await expect(viewer.logPanel).toContainText(/fetched \d+ objects/)
 
-    // Act
     await viewer.liveButton.click()
 
-    // Assert
     await expect(viewer.liveButton).not.toHaveClass(/reviewing/)
     await expectPlayerStatus(viewer.playbackStatus, 'playing', { 'track-name': 'video' })
 
-    // Act
     await viewer.stopPublishButton.click()
 
-    // Assert
     await expect(viewer.publishStatus).toHaveText('Publish を停止しました')
     await expect(viewer.publishStreams).toBeHidden()
     await expect(viewer.publishPreview).toBeHidden()
@@ -165,7 +155,6 @@ test('live viewer publishes an uploaded MP4 from the browser and plays it back',
 })
 
 test('a viewer started before the publisher plays once it publishes', async ({ browser }) => {
-  // Arrange
   const fixturePath = ensureMp4Fixture('aac')
   const session = await arrangeLiveViewerE2ESession(browser, LATE_PUBLISHER_NAMESPACE)
   const { viewer } = session
@@ -174,11 +163,9 @@ test('a viewer started before the publisher plays once it publishes', async ({ b
     await viewer.watchButton.click()
     await expectPlayerStatus(viewer.catalogStatus, 'waitingForPublisher', { returning: 'false' })
 
-    // Act
     await viewer.mp4FileInput.setInputFiles(fixturePath)
     await viewer.publishButton.click()
 
-    // Assert
     await expectPlayerStatus(
       viewer.catalogStatus,
       'tracksLoaded',
@@ -194,25 +181,20 @@ test('a viewer started before the publisher plays once it publishes', async ({ b
 })
 
 test('live viewer publishes the MP3 audio of an uploaded MP4 as it is', async ({ browser }) => {
-  // Arrange
   const fixturePath = ensureMp4Fixture('mp3')
   const session = await arrangeLiveViewerE2ESession(browser, liveViewerE2EConfig.mp4Namespace)
   const { viewer } = session
 
   try {
-    // Act
     await viewer.mp4FileInput.setInputFiles(fixturePath)
     await viewer.publishButton.click()
 
-    // Assert
     await expect(viewer.publishStatus).toHaveText(
       publishingStatus(mp4FixtureFileName('mp3'), liveViewerE2EConfig.mp4Namespace, 'mp3')
     )
 
-    // Act
     await viewer.watchButton.click()
 
-    // Assert
     await expectPlayerStatus(viewer.catalogStatus, 'tracksLoaded', {
       source: 'catalog',
       'video-tracks': '1',
@@ -228,7 +210,6 @@ test('live viewer publishes the MP3 audio of an uploaded MP4 as it is', async ({
 test('the recorder writes the cached and the live part of a browser MP3 broadcast into one MP4', async ({
   browser
 }) => {
-  // Arrange
   const fixturePath = ensureMp4Fixture('mp3')
   const session = await arrangeLiveViewerE2ESession(browser, RECORDER_NAMESPACE)
   const { viewer } = session
@@ -241,7 +222,6 @@ test('the recorder writes the cached and the live part of a browser MP3 broadcas
     )
     await new Promise((resolve) => setTimeout(resolve, RECORDER_CACHED_SECONDS * 1_000))
 
-    // Act
     const recording = await recordFromCache(RECORDER_NAMESPACE, RECORDER_LIVE_SECONDS)
 
     // Assert: the cached part precedes the live part without a gap, and every frame decodes
@@ -257,7 +237,6 @@ test('the recorder writes the cached and the live part of a browser MP3 broadcas
 })
 
 test('a FETCH reaching before the relay cache is answered by the browser MP4 publisher', async ({ browser }) => {
-  // Arrange
   const fixturePath = ensureMp4Fixture('aac')
   const session = await arrangeLiveViewerE2ESession(browser, FETCH_NAMESPACE)
   const { viewer } = session
@@ -279,7 +258,6 @@ test('a FETCH reaching before the relay cache is answered by the browser MP4 pub
     await fetcher.fetchEndGroupInput.fill(LARGEST_VARINT)
     await fetcher.fetchEndObjectInput.fill('0')
 
-    // Act
     await fetcher.fetchButton.click()
 
     // Assert: the relay cached the track only from the viewer's SUBSCRIBE, so it forwards the FETCH upstream;
@@ -304,7 +282,6 @@ function publishingStatus(fileName: string, namespace: string, audioCodec: strin
 }
 
 test('a paused viewer steps through still frames and resumes from the last one', async ({ browser }) => {
-  // Arrange
   const fixturePath = ensureMp4Fixture('aac')
   const namespace = `${liveViewerE2EConfig.mp4Namespace}-paused`
   const session = await arrangeLiveViewerE2ESession(browser, namespace)
@@ -328,7 +305,6 @@ test('a paused viewer steps through still frames and resumes from the last one',
     await viewer.playPauseButton.click()
     await expect(viewer.playPauseButton).toHaveAttribute('aria-pressed', 'true')
 
-    // Act
     await skipBack1Button.click()
 
     // Assert: the review opens on the frame at the position and holds it while paused
@@ -339,7 +315,6 @@ test('a paused viewer steps through still frames and resumes from the last one',
     await viewer.page.waitForTimeout(STILL_FRAME_HOLD_MS)
     expect(await canvasDigest(viewer.reviewCanvas)).toBe(firstStill)
 
-    // Act
     await skipBack1Button.click()
 
     // Assert: the next step shows another frame and holds it as well
@@ -348,7 +323,6 @@ test('a paused viewer steps through still frames and resumes from the last one',
     await viewer.page.waitForTimeout(STILL_FRAME_HOLD_MS)
     expect(await canvasDigest(viewer.reviewCanvas)).toBe(secondStill)
 
-    // Act
     await viewer.playPauseButton.click()
 
     // Assert: resuming plays on from the still frame with the audio of that position

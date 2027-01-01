@@ -174,21 +174,18 @@ def import_closure(entries):
 
 class BrowserE2EFilterPaths(unittest.TestCase):
     def test_browser_job_entries_exist(self):
-        # Act / Assert
         for job, entries in BROWSER_JOBS.items():
             for entry in entries:
                 with self.subTest(job=job, entry=entry):
                     self.assertTrue((REPO / entry).is_file(), f"{entry} does not exist")
 
     def test_every_spec_is_run(self):
-        # Arrange
         listed = {entry for entries in BROWSER_JOBS.values() for entry in entries}
         specs = {
             path.relative_to(REPO).as_posix()
             for path in REPO.glob("tests/browser-e2e/specs/**/*.spec.ts")
         }
 
-        # Act / Assert
         self.assertEqual(sorted(specs - listed), [])
 
     def test_matrix_specs_in_table_are_run(self):
@@ -199,21 +196,16 @@ class BrowserE2EFilterPaths(unittest.TestCase):
             if entry.startswith("tests/browser-e2e/specs/live-viewer/")
         }
 
-        # Act / Assert
         self.assertEqual(sorted(matrix_specs - workflow_commands()), [])
 
     def test_runners_in_table_are_run(self):
-        # Arrange
         runners = {entry for entries in BROWSER_JOBS.values() for entry in entries if entry.endswith(".mjs")}
 
-        # Act / Assert
         self.assertEqual(sorted(runners - workflow_commands()), [])
 
     def test_workflow_commands_are_in_table(self):
-        # Arrange
         listed = {entry for entries in BROWSER_JOBS.values() for entry in entries}
 
-        # Act / Assert
         self.assertEqual(
             sorted(workflow_commands() - listed - WORKFLOW_SETUP),
             [],
@@ -221,10 +213,8 @@ class BrowserE2EFilterPaths(unittest.TestCase):
         )
 
     def test_import_closures_are_selected_by_changes_job(self):
-        # Arrange
         patterns = suite_patterns()
 
-        # Act / Assert
         for job, entries in BROWSER_JOBS.items():
             with self.subTest(job=job):
                 job_patterns = patterns.get(job, [])

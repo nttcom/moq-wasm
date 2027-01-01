@@ -420,11 +420,9 @@ mod tests {
 
     #[test]
     fn sends_each_nal_unit_and_marks_the_end_of_the_access_unit() {
-        // Arrange
         let mut muxer = Muxer::default();
         let keyframe = MediaEvent::Video(keyframe_sample(Timestamp::from_millis(1_000)));
 
-        // Act
         let packets = muxer.push(&keyframe).unwrap();
         let headers = headers(&packets);
 
@@ -456,7 +454,6 @@ mod tests {
 
     #[test]
     fn advances_timestamps_in_the_stream_clock() {
-        // Arrange
         let mut muxer = Muxer::default();
         muxer
             .push(&MediaEvent::AudioConfig(AudioConfig::Aac(mono_48k())))
@@ -469,7 +466,6 @@ mod tests {
             })
         };
 
-        // Act
         let first = headers(&muxer.push(&sample(1_000)).unwrap());
         let second = headers(&muxer.push(&sample(1_500)).unwrap());
 
@@ -481,7 +477,6 @@ mod tests {
 
     #[test]
     fn uses_the_given_payload_types_and_ssrcs() {
-        // Arrange
         let mut muxer = Muxer::new(MuxerOptions {
             video_payload_type: 102,
             audio_payload_type: 111,
@@ -492,7 +487,6 @@ mod tests {
             muxer.push(&event).unwrap();
         }
 
-        // Act
         let video = headers(
             &muxer
                 .push(&MediaEvent::Video(keyframe_sample(Timestamp::ZERO)))
@@ -500,7 +494,6 @@ mod tests {
         );
         let description = muxer.session_description(&DESTINATION).unwrap();
 
-        // Assert
         assert_eq!((video[0].payload_type, video[0].ssrc), (102, 2_222));
         let [video_media, audio_media] = &description.media[..] else {
             panic!("expected a video and an audio section");
@@ -538,7 +531,6 @@ mod tests {
                 .unwrap(),
         );
 
-        // Act
         let reports = muxer.sender_reports(
             Timestamp::from_micros(10_000_000_000),
             Timestamp::from_micros(10_002_000_000),
@@ -574,13 +566,11 @@ mod tests {
 
     #[test]
     fn sends_rtcp_to_the_port_above_or_the_rtp_port_when_muxed() {
-        // Arrange
         let muxed = Destination {
             rtcp_mux: true,
             ..DESTINATION
         };
 
-        // Act / Assert
         assert_eq!(DESTINATION.rtcp(MediaKind::Video).port(), 5_005);
         assert_eq!(DESTINATION.rtcp(MediaKind::Audio).port(), 5_007);
         assert_eq!(muxed.rtcp(MediaKind::Audio).port(), 5_006);
@@ -589,7 +579,6 @@ mod tests {
 
     #[test]
     fn rejects_audio_it_cannot_packetize() {
-        // Arrange
         let mut muxer = Muxer::default();
         let mp3 = MediaEvent::AudioConfig(AudioConfig::Mp3 {
             sample_rate: 44_100,
@@ -600,7 +589,6 @@ mod tests {
             channels: 0,
         });
 
-        // Act / Assert
         assert!(muxer.push(&mp3).is_err());
         assert!(muxer.push(&silent).is_err());
     }
@@ -626,7 +614,6 @@ mod tests {
             audio_level: None,
         });
 
-        // Act
         let packets = muxer.push(&frame).unwrap();
         let following = headers(&muxer.push(&next).unwrap());
         let first = headers(&packets);
@@ -663,11 +650,9 @@ mod tests {
             })
         };
 
-        // Act
         let first = muxer.push(&packet(1_000)).unwrap();
         let second = muxer.push(&packet(1_020)).unwrap();
 
-        // Assert
         assert_eq!((first.len(), first[0].data.len()), (1, 12 + 1_400));
         assert_eq!(
             headers(&second)[0]
@@ -679,7 +664,6 @@ mod tests {
 
     #[test]
     fn describes_a_law_and_opus_streams() {
-        // Arrange
         let describe = |config: AudioConfig| {
             let mut muxer = Muxer::default();
             muxer
@@ -697,7 +681,6 @@ mod tests {
             (media.codec, media.clock_rate)
         };
 
-        // Act
         let pcma = describe(AudioConfig::Pcma {
             sample_rate: 8_000,
             channels: 1,
@@ -707,17 +690,14 @@ mod tests {
             channels: 2,
         });
 
-        // Assert
         assert_eq!(pcma, (Codec::Pcma { channels: 1 }, 8_000));
         assert_eq!(opus, (Codec::Opus { channels: 2 }, 48_000));
     }
 
     #[test]
     fn needs_the_audio_config_before_audio_samples() {
-        // Arrange
         let mut muxer = Muxer::default();
 
-        // Act / Assert
         assert!(
             muxer
                 .push(&MediaEvent::Audio(AudioSample {
@@ -731,7 +711,6 @@ mod tests {
 
     #[test]
     fn describes_the_session_once_every_stream_is_configured() {
-        // Arrange
         let mut muxer = Muxer::default();
         muxer
             .push(&MediaEvent::Streams(StreamSet {
@@ -743,14 +722,12 @@ mod tests {
             .push(&MediaEvent::VideoConfig(fixture_video_config()))
             .unwrap();
 
-        // Act
         let without_audio = muxer.session_description(&DESTINATION);
         muxer
             .push(&MediaEvent::AudioConfig(AudioConfig::Aac(mono_48k())))
             .unwrap();
         let description = muxer.session_description(&DESTINATION).unwrap();
 
-        // Assert
         assert!(without_audio.is_none());
         assert_eq!(description.destination, Some(DESTINATION.address));
         assert_eq!(description.media.len(), 2);
@@ -761,7 +738,6 @@ mod tests {
 
     #[test]
     fn describes_a_video_only_session_without_audio_config() {
-        // Arrange
         let mut muxer = Muxer::default();
         muxer
             .push(&MediaEvent::Streams(StreamSet {
@@ -773,10 +749,8 @@ mod tests {
             .push(&MediaEvent::VideoConfig(fixture_video_config()))
             .unwrap();
 
-        // Act
         let description = muxer.session_description(&DESTINATION).unwrap();
 
-        // Assert
         assert_eq!(description.media.len(), 1);
         assert_eq!(description.media[0].kind, MediaKind::Video);
     }

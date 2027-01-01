@@ -36,13 +36,11 @@ test('a transferred track is read in the worker and stopped at stop', async () =
   let stopped = false
   const track = { stop: () => (stopped = true) }
 
-  // Act
   const start = { type: 'start', keyframeIntervalMicros: 1_000_000, configs: [{}], resendStillFrames: false, track }
   onmessage({ data: start } as unknown as MessageEvent)
   await settle()
   onmessage({ data: { type: 'stop' } } as unknown as MessageEvent)
 
-  // Assert
   expect(processed).toEqual([track])
   expect(stopped).toBe(true)
   expect(closes).toBe(1)

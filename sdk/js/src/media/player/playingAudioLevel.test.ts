@@ -25,7 +25,6 @@ test('the level at a position comes from the last object captured at or before i
   history.record(100, LEVEL_A)
   history.record(200, LEVEL_C)
 
-  // Act / Assert
   expect(history.levelAt(undefined)).toBeUndefined()
   expect(history.levelAt(99)).toBeUndefined()
   expect(history.levelAt(100)).toEqual(LEVEL_A)
@@ -36,13 +35,11 @@ test('the level at a position comes from the last object captured at or before i
 })
 
 test('an object without a level reports undefined across its span', () => {
-  // Arrange
   const history = new PlayingAudioLevel()
   history.record(0, LEVEL_A)
   history.record(20_000, undefined)
   history.record(40_000, LEVEL_B)
 
-  // Act / Assert
   expect(history.levelAt(10_000)).toEqual(LEVEL_A)
   expect(history.levelAt(20_000)).toBeUndefined()
   expect(history.levelAt(30_000)).toBeUndefined()
@@ -50,14 +47,11 @@ test('an object without a level reports undefined across its span', () => {
 })
 
 test('recording a capture time again replaces its level', () => {
-  // Arrange
   const history = new PlayingAudioLevel()
   history.record(100, LEVEL_A)
 
-  // Act
   history.record(100, LEVEL_B)
 
-  // Assert
   expect(history.levelAt(100)).toEqual(LEVEL_B)
 })
 
@@ -69,7 +63,6 @@ test('a position past the newest object by more than the hold bound reports no l
   gapped.record(0, LEVEL_A)
   gapped.record(2 * AUDIO_LEVEL_HOLD_MICROS, LEVEL_B)
 
-  // Act / Assert
   expect(stopped.levelAt(CAPTURE_MICROS + AUDIO_LEVEL_HOLD_MICROS)).toEqual(LEVEL_A)
   expect(stopped.levelAt(CAPTURE_MICROS + AUDIO_LEVEL_HOLD_MICROS + 1)).toBeUndefined()
   expect(gapped.levelAt(AUDIO_LEVEL_HOLD_MICROS / 2)).toEqual(LEVEL_A)
@@ -78,7 +71,6 @@ test('a position past the newest object by more than the hold bound reports no l
 })
 
 test('entries older than the retention window behind the newest object are forgotten', () => {
-  // Arrange
   const history = new PlayingAudioLevel(1_000)
   history.record(0, LEVEL_A)
   history.record(1_000, LEVEL_B)
@@ -86,7 +78,6 @@ test('entries older than the retention window behind the newest object are forgo
   // Act: one more second moves the retention horizon past the first object
   history.record(2_000, LEVEL_C)
 
-  // Assert
   expect(history.levelAt(0)).toBeUndefined()
   expect(history.levelAt(1_000)).toEqual(LEVEL_B)
   expect(history.levelAt(2_000)).toEqual(LEVEL_C)
@@ -94,7 +85,6 @@ test('entries older than the retention window behind the newest object are forgo
   // Act: clearing forgets everything
   history.clear()
 
-  // Assert
   expect(history.levelAt(2_000)).toBeUndefined()
 })
 
@@ -155,7 +145,6 @@ test('the lookup agrees with a brute-force scan over a shuffled sorted history',
     }
   }
 
-  // Assert
   expect(violations).toEqual([])
 })
 
@@ -177,7 +166,6 @@ test('a live playout reports the level of the audio object at its playout positi
     environment.advanceTo(firstDueMs + 30)
     const duringSecond = playout.playingAudioLevel()
 
-    // Assert
     expect(noAudio).toBeUndefined()
     expect(duringFirst).toEqual(LEVEL_A)
     expect(duringSecond).toEqual(LEVEL_B)
@@ -186,7 +174,6 @@ test('a live playout reports the level of the audio object at its playout positi
     playout.setPaused(true)
     const paused = playout.playingAudioLevel()
 
-    // Assert
     expect(noAudio).toBeUndefined()
     expect(duringFirst).toEqual(LEVEL_A)
     expect(duringSecond).toEqual(LEVEL_B)
@@ -230,10 +217,8 @@ function reviewFrame(index: number, audioLevel: AudioLevel): ReviewFrame {
 }
 
 test('a fetched LOC audio object keeps its Audio Level on the review frame', () => {
-  // Arrange
   const locHeader: LocHeader = buildLocHeader({ timestampMicros: CAPTURE_MICROS, audioLevel: LEVEL_A })
 
-  // Act
   const frame = toReviewFrame({
     groupId: 1n,
     objectId: 2n,
@@ -247,7 +232,6 @@ test('a fetched LOC audio object keeps its Audio Level on the review frame', () 
     locHeader
   })
 
-  // Assert
   expect(frame).toMatchObject({
     groupId: 1n,
     objectId: 2n,
@@ -317,7 +301,6 @@ test('a review playout reports the Audio Level of the reviewed frames at its pos
     environment.advanceTo(due + 50)
     const duringThird = playout.playingAudioLevel()
 
-    // Assert
     expect(beforeAudio).toBeUndefined()
     expect(duringFirst).toEqual(LEVEL_A)
     expect(duringSecond).toEqual(LEVEL_B)
@@ -330,7 +313,6 @@ test('a review playout reports the Audio Level of the reviewed frames at its pos
     environment.advanceTo(due + 50 + AUDIO_LEVEL_HOLD_MICROS / 1_000 + 1)
     const stale = playout.playingAudioLevel()
 
-    // Assert
     expect(paused).toBeUndefined()
     expect(stale).toBeUndefined()
     playout.stop()

@@ -41,7 +41,6 @@ mod tests {
 
     #[test]
     fn a_duplicate_subscription_has_draft_18s_code() {
-        // Act / Assert
         assert_eq!(
             request_error_code(
                 RequestErrorCode::DuplicateSubscription,
@@ -57,7 +56,6 @@ mod tests {
 
     #[test]
     fn a_refused_publish_or_namespace_is_found_in_the_publishing_error() {
-        // Arrange
         let publish = anyhow::Error::from(PublishTrackError::Request {
             namespace: TrackNamespace::from_fields(["room"]),
             track: TrackName::from("video"),
@@ -68,7 +66,6 @@ mod tests {
             failure: RequestFailure::Timeout,
         });
 
-        // Act / Assert
         assert!(matches!(
             refused_publish(&publish),
             Some((RequestKind::Publish, RequestFailure::Timeout))

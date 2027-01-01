@@ -70,10 +70,8 @@ mod tests {
 
     #[test]
     fn moves_a_sample_that_repeats_the_decode_time_one_tick_later() {
-        // Arrange
         let mut held = HeldVideo::default();
 
-        // Act
         held.push(&sample(0));
         let (first, first_duration) = held.push(&sample(0)).unwrap();
         let (repeated, repeated_duration) = held.push(&sample(50_000)).unwrap();
@@ -85,14 +83,11 @@ mod tests {
 
     #[test]
     fn a_track_of_one_sample_ends_at_a_nominal_frame_duration() {
-        // Arrange
         let mut held = HeldVideo::default();
         held.push(&sample(0));
 
-        // Act
         let (_, duration) = held.finish().unwrap();
 
-        // Assert
         assert_eq!(duration, 3_000);
     }
 
@@ -136,10 +131,8 @@ mod tests {
         proptest! {
             #[test]
             fn each_sample_lasts_until_the_next_one_starts(decode_times in decode_times()) {
-                // Arrange
                 let mut held = HeldVideo::default();
 
-                // Act
                 let mut out: Vec<(VideoSample, u32)> = decode_times
                     .iter()
                     .filter_map(|&dts| held.push(&sample(dts)))

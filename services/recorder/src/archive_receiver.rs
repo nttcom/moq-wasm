@@ -368,7 +368,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_reader_opened_after_the_catalog_ended_gets_the_latest_catalog() {
-        // Arrange
         let publisher = FakePublisher::spawn();
         let (namespace, name) = (
             parse_namespace_path("anon/test"),
@@ -396,10 +395,8 @@ mod tests {
         publisher.origin.end_track(&namespace, &name).await.unwrap();
         while next_payload(&mut first).await.is_some() {}
 
-        // Act
         let mut late = feed.reader().unwrap();
 
-        // Assert
         assert_eq!(
             next_payload(&mut late).await.as_deref(),
             Some(&b"catalog"[..])
@@ -409,7 +406,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_status_object_does_not_replace_the_latest_catalog() {
-        // Arrange
         let object = |object_id, status, payload| Object {
             location: Location {
                 group_id: 7,
@@ -433,10 +429,8 @@ mod tests {
         let mut first = feed.reader().unwrap();
         while next_payload(&mut first).await != Some(Bytes::new()) {}
 
-        // Act
         let mut late = feed.reader().unwrap();
 
-        // Assert
         assert_eq!(
             next_payload(&mut late).await.as_deref(),
             Some(&b"catalog"[..])
@@ -445,7 +439,6 @@ mod tests {
 
     #[tokio::test]
     async fn receives_datagrams_and_empty_status_objects_without_losing_fields() {
-        // Arrange
         let mut headers = ExtensionHeaders::default();
         headers.push_immutable_extension(Bytes::from_static(&[0x02, 0x05, 0x0D, 0x02, b'a', b'b']));
         let first = Object {
@@ -475,7 +468,6 @@ mod tests {
         let url = datagram_publisher(vec![first.clone(), last.clone()]);
         let connection = RelayConnection::connect(&url, false, None).await.unwrap();
 
-        // Act
         let mut track = ArchiveTrack::subscribe(
             &connection.session,
             "anon/test",
@@ -497,7 +489,6 @@ mod tests {
         .await
         .unwrap();
 
-        // Assert
         assert_eq!(received, [first, last]);
         connection.close().await;
     }
@@ -519,7 +510,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_reset_subgroup_stream_is_skipped_and_the_next_group_is_received() {
-        // Arrange
         let (url, proceed) =
             reset_stream_publisher(subgroup_object(0, b"g0"), subgroup_object(1, b"g1"));
         let connection = RelayConnection::connect(&url, false, None).await.unwrap();
@@ -538,7 +528,6 @@ mod tests {
         .await
         .unwrap();
 
-        // Act
         proceed.send(()).unwrap();
         let ended = tokio::time::timeout(Duration::from_secs(5), async {
             loop {
@@ -597,26 +586,22 @@ mod tests {
 
     #[tokio::test]
     async fn a_closed_track_is_unsubscribed() {
-        // Act / Assert
         assert!(unsubscribes_after(ArchiveTrack::close).await);
     }
 
     #[tokio::test]
     async fn a_dropped_track_is_unsubscribed() {
-        // Act / Assert
         assert!(unsubscribes_after(async |track| drop(track)).await);
     }
 
     #[test]
     fn only_a_missing_cache_range_is_not_a_failure() {
-        // Arrange
         let rejected = |code| RequestFailure::Rejected {
             request_id: 1,
             code,
             reason: String::new(),
         };
 
-        // Act / Assert
         assert!(nothing_cached(&rejected(RequestErrorCode::NoObjects)));
         assert!(nothing_cached(&rejected(RequestErrorCode::InvalidRange)));
         assert!(!nothing_cached(&rejected(RequestErrorCode::Unauthorized)));
@@ -681,7 +666,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_fetch_rejected_for_another_reason_fails_the_track() {
-        // Arrange
         let mut publisher = gated_fetch_publisher(
             "anon/test",
             "catalog",
@@ -720,7 +704,6 @@ mod tests {
             .await
             .unwrap();
 
-        // Assert
         let Err(error) = event else {
             panic!("a track event arrived after a fatal FETCH rejection");
         };
@@ -736,7 +719,6 @@ mod tests {
 
     #[tokio::test]
     async fn an_optional_current_group_that_cannot_be_fetched_leaves_the_catalog_running() {
-        // Arrange
         let mut publisher = gated_fetch_publisher(
             "anon/test",
             "catalog",
@@ -756,7 +738,6 @@ mod tests {
             .unwrap()
             .unwrap();
 
-        // Act
         publisher
             .release_fetch
             .send(Some(RequestErrorCode::InternalError))
@@ -775,14 +756,12 @@ mod tests {
             payload = next_payload(&mut reader).await;
         }
 
-        // Assert
         assert_eq!(payload.as_deref(), Some(&b"second"[..]));
         connection.close().await;
     }
 
     #[tokio::test]
     async fn an_encrypted_catalog_fails_the_feed_with_a_clear_error() {
-        // Arrange
         let object = crate::test_support::protected_catalog_object("anon/test");
         let url = datagram_publisher(vec![object]);
         let connection = RelayConnection::connect(&url, false, None).await.unwrap();
@@ -791,12 +770,10 @@ mod tests {
             .unwrap();
         let mut reader = feed.reader().unwrap();
 
-        // Act
         let result = tokio::time::timeout(Duration::from_secs(5), reader.next())
             .await
             .expect("the encrypted catalog did not fail the feed");
 
-        // Assert
         let Err(error) = result else {
             panic!("the encrypted catalog was delivered");
         };

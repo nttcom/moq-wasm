@@ -73,7 +73,6 @@ function keyRingFrom(native: NativeKeyRing): KeyRing {
 }
 
 test('KeyRing validates keys and key ids, and surfaces native key errors', () => {
-  // Arrange
   const key = new Uint8Array(16)
 
   // Act / Assert: constructors and addKey validate key length and type
@@ -114,7 +113,6 @@ test('KeyRing validates keys and key ids, and surfaces native key errors', () =>
 })
 
 test('onKeyRotationNeeded delivers events until unsubscribed and reports throwing callbacks', async () => {
-  // Arrange
   const throwingWatch = new FakeWatch()
   const receivingWatch = new FakeWatch()
   const watches = [throwingWatch, receivingWatch]

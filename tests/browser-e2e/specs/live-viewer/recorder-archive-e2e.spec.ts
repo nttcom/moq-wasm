@@ -62,7 +62,6 @@ test('records a room and plays its VOD replay through the relay to the end', asy
   expect(archived).toEqual(expect.arrayContaining(['catalog', 'video', 'audio']))
   expect(archived).not.toContain('video_timeline')
 
-  // Act
   const replay = await recorderServe.publish(recording)
   try {
     await page.goto('/moq-wasm/')
@@ -110,7 +109,6 @@ test('records a room and plays its VOD replay through the relay to the end', asy
   await openInPlayer(page, recorderServe.url, recording)
   const tile = page.locator('#videos [data-participant="e2e"][data-content="camera"]')
 
-  // Act
   await page.locator('#play').click()
 
   // Assert: frames and sound play
@@ -118,14 +116,12 @@ test('records a room and plays its VOD replay through the relay to the end', asy
   await expect(page.locator('html')).toHaveAttribute('data-audio-played', 'true', { timeout: 15_000 })
   await expect(page.locator('#status')).toHaveAttribute('data-state', 'playing')
 
-  // Act
   const beforeSeek = await shownMicros(tile)
   await seekTo(page, 32)
 
   // Assert: the frames jump to the position
   await expect.poll(() => shownMicros(tile), { timeout: 15_000 }).toBeGreaterThan(beforeSeek + 25_000_000)
 
-  // Act
   await seekTo(page, Number(await page.locator('#seek').getAttribute('max')) - 3)
 
   // Assert: playback stops, paused, at the end
@@ -140,7 +136,6 @@ test('records participants, screen share, chat and transcript and replays them i
   browser,
   page
 }) => {
-  // Arrange
   const roomName = `archive-${Date.now()}`
   const alice = await arrangeMeetingClient(browser, { params: { recorderUrl: recorderServe.url } })
   const bob = await arrangeMeetingClient(browser, { params: { recorderUrl: recorderServe.url } })
@@ -169,7 +164,6 @@ test('records participants, screen share, chat and transcript and replays them i
     // The replay must show pictures after the transcript, so the recording runs on past it.
     await sleep(3_000)
 
-    // Act
     await recorderServe.stop(recording)
     const replay = await recorderServe.publish(recording)
     const prefix = `anon/${roomName}/recordings/${recording.id}`
@@ -192,7 +186,6 @@ test('records participants, screen share, chat and transcript and replays them i
       )
       .finally(() => replay.close())
 
-    // Assert
     const room = JSON.parse(await readFile(join(recorderServe.recordingDir(recording), 'manifest.json'), 'utf8'))
     const aliceMember = room.members.find(
       (member: { namespace: string }) => member.namespace === `anon/${roomName}/alice`
@@ -226,7 +219,6 @@ test('records participants, screen share, chat and transcript and replays them i
     await alice.page.page.getByTestId('record-tab').click()
     await expect(alice.page.page.getByTestId('record-replay-link')).toHaveCount(1)
 
-    // Act
     await openInPlayer(page, recorderServe.url, recording)
 
     // Assert: one tile per participant's camera and screen share, and nothing said yet at the start
@@ -238,7 +230,6 @@ test('records participants, screen share, chat and transcript and replays them i
     await expect(page.locator('#chat li')).toHaveCount(0)
     await expect(page.locator('#transcript li')).toHaveCount(0)
 
-    // Act
     await seekTo(page, Number(await page.locator('#seek').getAttribute('max')) - 1)
 
     // Assert: the chat and the transcript up to the end
@@ -257,7 +248,6 @@ test('records participants, screen share, chat and transcript and replays them i
     await expect(aliceCamera.getByText('archived transcript')).toBeVisible()
     await expect(bobCamera.getByText('archived transcript')).toBeHidden()
 
-    // Act
     await page.locator('#play').click()
 
     // Assert: every participant's pictures play from the position. Polled together and often: about 2 s are left, and
@@ -303,7 +293,6 @@ test('records chat and another event timeline written through the SDK and replay
     await recorderServe.recorded(`anon/${roomName}/alice`, track)
   }
 
-  // Act
   await recorderServe.stop(recording)
   const room = JSON.parse(await readFile(join(recorderServe.recordingDir(recording), 'manifest.json'), 'utf8'))
   const recordingMicros = (Date.now() - Number(room.started_at_ms)) * 1_000
@@ -408,7 +397,6 @@ test('replays a participant who only chats beside one with video, from a chat be
   const carol = `${prefix}/carol/camera/0`
   const alice = `${prefix}/alice/camera/0`
   try {
-    // Act
     const result = await page.evaluate(
       async ({ relay, prefix, carol, alice }) => {
         const moduleUrl = '/moq-wasm/test-pages/recording-replay.ts'

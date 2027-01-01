@@ -28,7 +28,6 @@ test.afterEach(() => {
 })
 
 test('audio without capture timestamps leaves the delay of timed video unchanged', () => {
-  // Arrange
   const videoDelaysMs: number[] = []
   const playout = new LivePlayout((frame) => {
     videoDelaysMs.push(environment.nowMs - frame.timestamp / MICROS_PER_MILLI)
@@ -36,7 +35,6 @@ test('audio without capture timestamps leaves the delay of timed video unchanged
   })
   const startMs = environment.nowMs
 
-  // Act
   for (let elapsedMs = 0; elapsedMs < STREAM_MS; elapsedMs += AUDIO_CHUNK_MS) {
     environment.advanceTo(startMs + elapsedMs)
     playout.playAudio(fakeAudioData(SAMPLE_RATE, (SAMPLE_RATE * AUDIO_CHUNK_MS) / 1_000), undefined)
@@ -46,7 +44,6 @@ test('audio without capture timestamps leaves the delay of timed video unchanged
   }
   environment.advanceTo(startMs + STREAM_MS * 4)
 
-  // Assert
   expect(videoDelaysMs.length).toBeGreaterThan(STREAM_MS / VIDEO_FRAME_MS / 2)
   expect(videoDelaysMs.at(-1)! - videoDelaysMs[0]).toBeCloseTo(0)
 })
@@ -74,7 +71,6 @@ function streamLive(playout: LivePlayout, durationMs: number, videoDelayMs?: num
 }
 
 test('video arriving later than the audio raises the buffer target', () => {
-  // Arrange
   const withVideo = new LivePlayout((frame) => frame.close())
   const audioOnly = new LivePlayout((frame) => frame.close())
 
@@ -88,11 +84,9 @@ test('video arriving later than the audio raises the buffer target', () => {
 })
 
 test('with datagram audio, video arriving later than the audio leaves the buffer target alone', () => {
-  // Arrange
   const playout = new LivePlayout((frame) => frame.close())
   playout.setVideoArrivalsPaceBuffer(false)
 
-  // Act
   streamLive(playout, SETTLE_MS, VIDEO_DELAY_MS)
 
   // Assert: only the audio arrival spread and the output schedule-ahead shape the target
@@ -100,11 +94,9 @@ test('with datagram audio, video arriving later than the audio leaves the buffer
 })
 
 test('with datagram audio, video arrivals are still measured in the arrival delay stat', () => {
-  // Arrange
   const playout = new LivePlayout((frame) => frame.close())
   playout.setVideoArrivalsPaceBuffer(false)
 
-  // Act
   streamLive(playout, SETTLE_MS, VIDEO_DELAY_MS)
 
   // Assert: the median delay is reported even though video does not shape the target
@@ -113,7 +105,6 @@ test('with datagram audio, video arrivals are still measured in the arrival dela
 })
 
 test('with late samples dropped, datagram audio keeps showing video that arrives 150 ms behind it', () => {
-  // Arrange
   const shown: number[] = []
   const playout = new LivePlayout((frame) => {
     shown.push(frame.timestamp)
@@ -132,14 +123,11 @@ test('with late samples dropped, datagram audio keeps showing video that arrives
 })
 
 test('with stream audio, video arriving later than the audio still raises the buffer target', () => {
-  // Arrange
   const playout = new LivePlayout((frame) => frame.close())
   playout.setVideoArrivalsPaceBuffer(true)
 
-  // Act
   streamLive(playout, SETTLE_MS, VIDEO_DELAY_MS)
 
-  // Assert
   expect(playout.targetBufferMs()).toBeCloseTo(VIDEO_DELAY_MS - AUDIO_DELAY_MS + SCHEDULE_AHEAD_MS)
 })
 
@@ -157,7 +145,6 @@ test('with datagram audio, a late video frame is shown at now without moving the
   const dueBeforeMs = playout.dueAt(lateCaptureMicros)
   const shownBefore = shownDelaysMs.length
 
-  // Act
   playout.presentVideo(fakeVideoFrame(lateCaptureMicros), presentAtMs)
   environment.advanceTo(presentAtMs)
 
@@ -174,36 +161,28 @@ test('with datagram audio, video arrivals pace the buffer once no audio plays', 
   streamLive(playout, SETTLE_MS, VIDEO_DELAY_MS)
   environment.advanceTo(environment.nowMs + 2_000)
 
-  // Act
   const nowMs = environment.nowMs
   playout.presentVideo(fakeVideoFrame((nowMs - 300) * MICROS_PER_MILLI), nowMs)
   playout.presentVideo(fakeVideoFrame((nowMs - 50) * MICROS_PER_MILLI), nowMs)
   environment.advanceTo(nowMs)
 
-  // Assert
   expect(playout.targetBufferMs()).toBeCloseTo(250)
 })
 
 test('the arrival delay of each kind is the delay of its own samples', () => {
-  // Arrange
   const playout = new LivePlayout((frame) => frame.close())
 
-  // Act
   streamLive(playout, SETTLE_MS, VIDEO_DELAY_MS)
 
-  // Assert
   expect(playout.arrivalDelayMs('audio')).toBeCloseTo(AUDIO_DELAY_MS)
   expect(playout.arrivalDelayMs('video')).toBeCloseTo(VIDEO_DELAY_MS)
 })
 
 test('without a picture the presented position follows the sound', () => {
-  // Arrange
   const playout = new LivePlayout((frame) => frame.close())
 
-  // Act
   streamLive(playout, SETTLE_MS)
 
-  // Assert
   expect(environment.nowMs - playout.positionMicros()! / MICROS_PER_MILLI).toBeCloseTo(
     AUDIO_DELAY_MS + playout.bufferMs()!
   )
@@ -219,21 +198,18 @@ test('a buffer below its target grows by stretching the audio without a break', 
   const openingBufferMs = playout.bufferMs()!
   streamLive(playout, 9_000, lateVideoDelayMs)
 
-  // Assert
   expect(openingBufferMs).toBeLessThan(playout.targetBufferMs() - 2 * AUDIO_CHUNK_MS)
   expect(playout.bufferMs()!).toBeGreaterThanOrEqual(playout.targetBufferMs() - 2 * AUDIO_CHUNK_MS)
   expect(playout.audioBreaks()).toBe(0)
 })
 
 test('a maximum below the audio output latency plays the sound without concealing or shedding it', () => {
-  // Arrange
   const playout = new LivePlayout((frame) => frame.close())
   playout.setBufferPolicy({ minimumMs: 0, maximumMs: OUTPUT_LATENCY_MS / 2 })
 
   // Act: stream on after the buffer has settled, which is when one above its target is shed
   streamLive(playout, SETTLE_MS + 10_000, LIVE_VIDEO_DELAY_MS)
 
-  // Assert
   expect(playout.audioConcealedMs()).toBe(0)
   expect(playout.shedMs()).toBe(0)
   expect(playout.audioBreaks()).toBe(0)
@@ -242,7 +218,6 @@ test('a maximum below the audio output latency plays the sound without concealin
 const OUTPUT_START_UP_MS = 50
 
 test('audio is held until the output reports its latency and then opens the clock on it', () => {
-  // Arrange
   environment.outputStartUpMs = OUTPUT_START_UP_MS
   const playout = new LivePlayout((frame) => frame.close())
   const firstCaptureMicros = (environment.nowMs - AUDIO_DELAY_MS) * MICROS_PER_MILLI
@@ -259,12 +234,10 @@ test('audio is held until the output reports its latency and then opens the cloc
 })
 
 test('a stall in the opening second is covered without concealing or breaking the sound', () => {
-  // Arrange
   const playout = new LivePlayout((frame) => frame.close())
   const startMs = environment.nowMs
   const stall = { fromMs: 200, untilMs: 340 }
 
-  // Act
   for (let elapsedMs = 0; elapsedMs < 1_000; elapsedMs += AUDIO_CHUNK_MS) {
     const stalled = elapsedMs >= stall.fromMs && elapsedMs < stall.untilMs
     environment.advanceTo(startMs + (stalled ? stall.untilMs : elapsedMs))
@@ -274,19 +247,16 @@ test('a stall in the opening second is covered without concealing or breaking th
     )
   }
 
-  // Assert
   expect(playout.audioConcealedMs()).toBe(0)
   expect(playout.audioBreaks()).toBe(0)
 })
 
 test('the opening audio margin is shed without skipping a chunk once the buffer settles', () => {
-  // Arrange
   const playout = new LivePlayout((frame) => frame.close())
   const shedStepsMs: number[] = []
   let previousShedMs = playout.shedMs()
   const startMs = environment.nowMs
 
-  // Act
   for (let elapsedMs = 0; elapsedMs < SETTLE_MS + 4_000; elapsedMs += AUDIO_CHUNK_MS) {
     environment.advanceTo(startMs + elapsedMs)
     playout.playAudio(
@@ -297,14 +267,12 @@ test('the opening audio margin is shed without skipping a chunk once the buffer 
     previousShedMs = playout.shedMs()
   }
 
-  // Assert
   expect(playout.bufferMs()! - playout.targetBufferMs()).toBeLessThanOrEqual(CATCH_UP_EXCESS_MS + 1e-9)
   expect(Math.max(...shedStepsMs)).toBeLessThan(AUDIO_CHUNK_MS)
   expect(playout.audioBreaks()).toBe(0)
 })
 
 test('audio only keeps its one-chunk opening with catch-up off or video ahead, and a finite maximum caps it', () => {
-  // Arrange
   const off = new LivePlayout((frame) => frame.close())
   off.setCatchUp('off')
   const videoAhead = new LivePlayout((frame) => frame.close())
@@ -313,34 +281,28 @@ test('audio only keeps its one-chunk opening with catch-up off or video ahead, a
   const maximumMs = 120
   capped.setBufferPolicy({ minimumMs: 0, maximumMs })
 
-  // Act
   streamLive(off, 1_000)
   streamLive(videoAhead, 1_000)
   streamLive(capped, 1_000)
 
-  // Assert
   expect(off.bufferMs()!).toBeCloseTo(AUDIO_CHUNK_MS + SCHEDULE_AHEAD_MS)
   expect(videoAhead.bufferMs()!).toBeCloseTo(AUDIO_CHUNK_MS + SCHEDULE_AHEAD_MS)
   expect(capped.bufferMs()!).toBeCloseTo(maximumMs)
 })
 
 test('a picture without sound opens after the warm-up limit', () => {
-  // Arrange
   const playout = new LivePlayout((frame) => frame.close())
   const firstCaptureMicros = (environment.nowMs - LIVE_VIDEO_DELAY_MS) * MICROS_PER_MILLI
 
-  // Act
   streamLiveVideo(playout, WARMUP_LIMIT_MS)
   const dueBeforeLimitMs = playout.dueAt(firstCaptureMicros)
   streamLiveVideo(playout, 2 * VIDEO_FRAME_MS)
 
-  // Assert
   expect(dueBeforeLimitMs).toBeUndefined()
   expect(playout.dueAt(firstCaptureMicros)).toBeDefined()
 })
 
 test('a picture without sound resumed from a pause shows the next frame without warming up again', () => {
-  // Arrange
   const shownAtMs: number[] = []
   const playout = new LivePlayout((frame) => {
     shownAtMs.push(environment.nowMs)
@@ -351,12 +313,10 @@ test('a picture without sound resumed from a pause shows the next frame without 
   streamLiveVideo(playout, 10 * VIDEO_FRAME_MS)
   const shownBefore = shownAtMs.length
 
-  // Act
   playout.setPaused(false)
   const resumedAtMs = environment.nowMs
   streamLiveVideo(playout, WARMUP_LIMIT_MS / 2)
 
-  // Assert
   expect(shownAtMs.length).toBeGreaterThan(shownBefore)
   expect(shownAtMs[shownBefore] - resumedAtMs).toBeLessThan(WARMUP_LIMIT_MS / 2)
 })
@@ -374,24 +334,19 @@ test('a picture without sound sheds the frame gap its opening buffer held once t
   // Arrange: the opening buffer covers the gap between frames, which steady arrivals no longer need
   const { playout, shownDelaysMs } = recordingPlayout()
 
-  // Act
   streamLiveVideo(playout, SETTLE_MS)
 
-  // Assert
   expect(shownDelaysMs[0] - LIVE_VIDEO_DELAY_MS).toBeGreaterThanOrEqual(VIDEO_FRAME_MS)
   expect(shownDelaysMs.at(-1)! - LIVE_VIDEO_DELAY_MS).toBeCloseTo(playout.targetBufferMs())
   expect(playout.shedMs()).toBeCloseTo(shownDelaysMs[0] - shownDelaysMs.at(-1)!)
 })
 
 test('a picture without sound speeding up sheds its excess a little with each frame', () => {
-  // Arrange
   const { playout, shownDelaysMs } = recordingPlayout()
   playout.setCatchUp('speed-up')
 
-  // Act
   streamLiveVideo(playout, SETTLE_MS + 2_000)
 
-  // Assert
   const stepsMs = shownDelaysMs.slice(1).map((delayMs, i) => shownDelaysMs[i] - delayMs)
   expect(Math.max(...stepsMs)).toBeLessThanOrEqual(VIDEO_FRAME_MS * (1 - 1 / 1.1) + 1e-9)
   expect(shownDelaysMs.at(-1)!).toBeLessThan(shownDelaysMs[0])
@@ -409,14 +364,12 @@ test('a cached frame of a still picture is shown at once and the live frames aft
   })
   const cachedDelayMs = 120_000
 
-  // Act
   playout.presentCachedVideo(fakeVideoFrame((environment.nowMs - cachedDelayMs) * MICROS_PER_MILLI))
   environment.advanceTo(environment.nowMs + 1)
   const shownBeforeLive = shownDelaysMs.length
   streamLiveVideo(playout, 2_000)
   environment.advanceTo(environment.nowMs + 1_000)
 
-  // Assert
   expect(shownBeforeLive).toBe(1)
   expect(shownDelaysMs.length).toBeGreaterThan(2_000 / VIDEO_FRAME_MS / 2)
   expect(Math.max(...shownDelaysMs.slice(1))).toBeLessThan(1_000)
@@ -427,7 +380,6 @@ test('cached frames arriving after the live ones leave the buffer target alone',
   const playout = new LivePlayout((frame) => frame.close())
   streamLiveVideo(playout, 1_000)
 
-  // Act
   for (let ageMs = 4_000; ageMs > 0; ageMs -= VIDEO_FRAME_MS) {
     playout.presentCachedVideo(fakeVideoFrame((environment.nowMs - ageMs) * MICROS_PER_MILLI))
   }
@@ -462,10 +414,8 @@ for (const catchUp of ['skip', 'off'] as const) {
     const droppedBefore = playout.videoDroppedFrames()
     expect(excessMs).toBeGreaterThan(DECODE_LATE_MS / 2)
 
-    // Act
     playout.videoBacklogDropped(150)
 
-    // Assert
     expect(playout.bufferMs()).toBeCloseTo(playout.targetBufferMs())
     expect(playout.shedMs() - shedBeforeMs).toBeCloseTo(excessMs)
     expect(playout.videoDroppedFrames() - droppedBefore).toBe(150)
@@ -480,10 +430,8 @@ test('dropping the decode backlog leaves the clock alone while audio plays', () 
   const excessMs = playout.bufferMs()! - playout.targetBufferMs()
   const dueBeforeMs = playout.dueAt(0)
 
-  // Act
   playout.videoBacklogDropped(150)
 
-  // Assert
   expect(excessMs).toBeGreaterThan(0)
   expect(playout.dueAt(0)).toBe(dueBeforeMs)
 })
@@ -498,10 +446,8 @@ test('dropping the decode backlog does nothing when the picture is independent o
   const excessMs = playout.bufferMs()! - playout.targetBufferMs()
   const dueBeforeMs = playout.dueAt(0)
 
-  // Act
   playout.videoBacklogDropped(150)
 
-  // Assert
   expect(excessMs).toBeGreaterThan(0)
   expect(playout.dueAt(0)).toBe(dueBeforeMs)
 })
@@ -517,10 +463,8 @@ test('dropping the decode backlog leaves the fixed delay of dropped late samples
   const excessMs = playout.bufferMs()! - playout.targetBufferMs()
   const dueBeforeMs = playout.dueAt(0)
 
-  // Act
   playout.videoBacklogDropped(150)
 
-  // Assert
   expect(excessMs).toBeGreaterThan(0)
   expect(playout.dueAt(0)).toBe(dueBeforeMs)
 })
@@ -537,11 +481,9 @@ test('dropping the decode backlog shows live frames at once, not after the late 
     playout.presentVideo(fakeVideoFrame((lateCaptureMs + elapsedMs) * MICROS_PER_MILLI), lateCaptureMs + elapsedMs)
   }
 
-  // Act
   playout.videoBacklogDropped(150)
   streamLiveVideo(playout, 500)
 
-  // Assert
   expect(shownDelaysMs.at(-1)).toBeLessThan(500)
 })
 
@@ -554,10 +496,8 @@ test('dropping the decode backlog never moves the clock later', () => {
   const excessMs = playout.bufferMs()! - playout.targetBufferMs()
   const dueBeforeMs = playout.dueAt(0)
 
-  // Act
   playout.videoBacklogDropped(150)
 
-  // Assert
   expect(excessMs).toBeLessThan(0)
   expect(playout.dueAt(0)).toBe(dueBeforeMs)
 })
@@ -579,14 +519,11 @@ function reinstallWithOutputLatency(outputLatencyMs: number): void {
 }
 
 test('with the video ahead, a frame is shown the schedule-ahead before its sound is heard', () => {
-  // Arrange
   const { playout, shownDelaysMs } = recordingPlayout()
   playout.setAudioVideoSync('video-ahead')
 
-  // Act
   streamLive(playout, SETTLE_MS, AUDIO_DELAY_MS)
 
-  // Assert
   expect(playout.bufferMs()).toBeCloseTo(AUDIO_CHUNK_MS + SCHEDULE_AHEAD_MS)
   expect(Math.max(...shownDelaysMs)).toBeCloseTo(AUDIO_DELAY_MS + AUDIO_CHUNK_MS)
   expect(playout.syncOffsetMs()).toBeCloseTo(SCHEDULE_AHEAD_MS)
@@ -603,10 +540,8 @@ test('with the video ahead, the frames held for the audio output open ahead of t
   })
   playout.setAudioVideoSync('video-ahead')
 
-  // Act
   streamLive(playout, 4 * OUTPUT_START_UP_MS, LIVE_VIDEO_DELAY_MS)
 
-  // Assert
   expect(aheadOfSoundMs[0]).toBeCloseTo(SCHEDULE_AHEAD_MS)
 })
 
@@ -618,7 +553,6 @@ test('with the video ahead, a picture whose sound has stopped sheds the buffer i
   streamLive(playout, 2_000, LIVE_VIDEO_DELAY_MS)
   const shownWithSound = shownDelaysMs.length
 
-  // Act
   streamLiveVideo(playout, SETTLE_MS)
 
   // Assert: what was shed is what the shown delay dropped by, so no clock pushed back after shedding the lead
@@ -638,10 +572,8 @@ test('with the video ahead and late samples dropped, a frame past its earlier ti
   const captureMicros = newestCaptureMicros - (untilDueMs - SCHEDULE_AHEAD_MS / 2) * MICROS_PER_MILLI
   const { droppedLateVideo } = playout
 
-  // Act
   playout.presentVideo(fakeVideoFrame(captureMicros), environment.nowMs)
 
-  // Assert
   expect(playout.dueAt(captureMicros)! - environment.nowMs).toBeCloseTo(SCHEDULE_AHEAD_MS / 2)
   expect(playout.droppedLateVideo).toBe(droppedLateVideo + 1)
 })
@@ -662,12 +594,10 @@ test('with late samples dropped, a sample whose time has passed is discarded and
   const shownBefore = shown.length
   const { droppedLateAudio, droppedLateVideo } = playout
 
-  // Act
   playout.playAudio(fakeAudioData(SAMPLE_RATE, (SAMPLE_RATE * AUDIO_CHUNK_MS) / 1_000), nextCaptureMicros)
   playout.presentVideo(fakeVideoFrame(nextCaptureMicros), environment.nowMs)
   environment.advanceTo(environment.nowMs + 1_000)
 
-  // Assert
   expect(playout.droppedLateAudio).toBe(droppedLateAudio + 1)
   expect(playout.droppedLateVideo).toBe(droppedLateVideo + 1)
   expect(shown.length).toBe(shownBefore)
@@ -689,10 +619,8 @@ for (const sound of [true, false]) {
     const fromMs = environment.nowMs
     const dueBeforeMs = playout.dueAt(0)
 
-    // Act
     stream(playout, 10_000, LIVE_VIDEO_DELAY_MS + 1_000)
 
-    // Assert
     const lateShownAtMs = shownAtMs.filter((atMs) => atMs > fromMs + 500)
     const gapsMs = lateShownAtMs.slice(1).map((atMs, index) => atMs - lateShownAtMs[index])
     expect(gapsMs.length).toBeGreaterThan(5)
@@ -703,17 +631,14 @@ for (const sound of [true, false]) {
 }
 
 test('live audio plays through the given context, which pausing and closing leave running and open', () => {
-  // Arrange
   const context = new AudioContext({ sampleRate: SAMPLE_RATE }) as FakeAudioContext
   const playout = new LivePlayout((frame) => frame.close(), undefined, context)
 
-  // Act
   playout.playAudio(fakeAudioData(SAMPLE_RATE, (SAMPLE_RATE * AUDIO_CHUNK_MS) / 1_000), undefined)
   playout.setPaused(true)
   playout.setPaused(false)
   playout.close()
 
-  // Assert
   expect(context.bufferSampleRates).toEqual([SAMPLE_RATE])
   expect(context.lifecycleCalls).toEqual([])
 })
@@ -723,11 +648,9 @@ test('with independent sync, each frame is shown as it arrives however late its 
   const { playout, shownDelaysMs } = recordingPlayout()
   playout.setAudioVideoSync('independent')
 
-  // Act
   streamLive(playout, SETTLE_MS, LIVE_VIDEO_DELAY_MS)
   environment.advanceTo(environment.nowMs + 1)
 
-  // Assert
   expect(shownDelaysMs).toHaveLength(SETTLE_MS / VIDEO_FRAME_MS)
   expect(Math.max(...shownDelaysMs)).toBeCloseTo(LIVE_VIDEO_DELAY_MS)
   expect(playout.audioConcealedMs()).toBe(0)
@@ -745,20 +668,16 @@ test('switching to independent sync while playing drops the buffer the video nee
   playout.setAudioVideoSync('synced')
   streamLive(playout, SETTLE_MS, VIDEO_DELAY_MS)
 
-  // Assert
   expect(independentTargetMs).toBeCloseTo(SCHEDULE_AHEAD_MS)
   expect(playout.targetBufferMs()).toBeCloseTo(VIDEO_DELAY_MS - AUDIO_DELAY_MS + SCHEDULE_AHEAD_MS)
 })
 
 test('with independent sync, video arriving later than the audio leaves the buffer target alone', () => {
-  // Arrange
   const playout = new LivePlayout((frame) => frame.close())
   playout.setAudioVideoSync('independent')
 
-  // Act
   streamLive(playout, SETTLE_MS, VIDEO_DELAY_MS)
 
-  // Assert
   expect(playout.targetBufferMs()).toBeCloseTo(SCHEDULE_AHEAD_MS)
 })
 
@@ -772,11 +691,9 @@ test('with independent sync, a clock moved later by stalled audio leaves the fra
   playout.presentVideo(fakeVideoFrame((environment.nowMs - LIVE_VIDEO_DELAY_MS) * MICROS_PER_MILLI), environment.nowMs)
   const shownBefore = shownDelaysMs.length
 
-  // Act
   playout.playAudio(fakeAudioData(SAMPLE_RATE, (SAMPLE_RATE * AUDIO_CHUNK_MS) / 1_000), nextAudioCaptureMicros)
   environment.advanceTo(environment.nowMs + 1)
 
-  // Assert
   expect(shownDelaysMs).toHaveLength(shownBefore + 1)
   expect(shownDelaysMs.at(-1)).toBeCloseTo(LIVE_VIDEO_DELAY_MS)
 })
@@ -870,7 +787,6 @@ function roomyPlayout(): LivePlayout {
 for (const silenceMs of [40, 420, 5_000, 15_000]) {
   for (const video of [false, true]) {
     test(`sound resumes on the same clock after ${silenceMs} ms of silence ${video ? 'with' : 'without'} a picture`, () => {
-      // Arrange
       const playout = roomyPlayout()
       const segments = [
         { talks: true, forMs: 2_000 },
@@ -880,12 +796,10 @@ for (const silenceMs of [40, 420, 5_000, 15_000]) {
       const startMs = environment.nowMs
       const dueMs = () => playout.dueAt(startMs * MICROS_PER_MILLI)
 
-      // Act
       const arrivals = arrivalsOf(segments, AUDIO_DELAY_MS)
       const dueWhileTalking: (number | undefined)[] = []
       playArrivals(playout, arrivals, 4_000 + silenceMs, video, () => dueWhileTalking.push(dueMs()))
 
-      // Assert
       expect(playout.audioBreaks()).toBe(0)
       expect(playout.audioConcealedMs()).toBe(0)
       expect(playout.shedMs()).toBe(0)
@@ -896,7 +810,6 @@ for (const silenceMs of [40, 420, 5_000, 15_000]) {
 }
 
 test('silence leaves the adaptive buffer target no larger than the same capture sent in full', () => {
-  // Arrange
   const pauses = Array.from({ length: 20 }, (_, index) => [
     { talks: true, forMs: 1_000 + index * AUDIO_CHUNK_MS },
     { talks: false, forMs: 1_000 }
@@ -915,14 +828,12 @@ test('silence leaves the adaptive buffer target no larger than the same capture 
 })
 
 test('the picture stays in time with the sound position through a silence', () => {
-  // Arrange
   const { playout, shownDelaysMs } = recordingPlayout()
   const segments = [
     { talks: true, forMs: SETTLE_MS },
     { talks: false, forMs: 5_000 }
   ]
 
-  // Act
   playArrivals(playout, arrivalsOf(segments, AUDIO_DELAY_MS), SETTLE_MS + 5_000, true)
 
   // Assert: the sound still tells the position, and no frame of the silence was shown off the clock
@@ -934,7 +845,6 @@ test('the picture stays in time with the sound position through a silence', () =
 
 for (const outputLatencyMs of [OUTPUT_LATENCY_MS, 0]) {
   test(`a player that joins in a silence plays the sound that ends it on time, without a warm-up, on an output that reports ${outputLatencyMs} ms of latency`, () => {
-    // Arrange
     reinstallWithOutputLatency(outputLatencyMs)
     const playout = roomyPlayout()
     playout.setCatchUp('off')
@@ -944,7 +854,6 @@ for (const outputLatencyMs of [OUTPUT_LATENCY_MS, 0]) {
     ]
     const startMs = environment.nowMs
 
-    // Act
     playArrivals(playout, arrivalsOf(segments, AUDIO_DELAY_MS), 2_000)
 
     // Assert: every frame of the speech and the one before it started on the clock the silence opened
@@ -957,11 +866,9 @@ for (const outputLatencyMs of [OUTPUT_LATENCY_MS, 0]) {
 
 for (const videoDelayMs of [50, 120, 160, 300]) {
   test(`a player that joins in a silence keeps showing the picture that arrives ${videoDelayMs} ms after its capture`, () => {
-    // Arrange
     const { playout, shownDelaysMs } = recordingPlayout()
     const durationMs = 3_000
 
-    // Act
     playArrivals(
       playout,
       arrivalsOf([{ talks: false, forMs: durationMs }], LIVE_VIDEO_DELAY_MS),
@@ -984,7 +891,6 @@ for (const { cameraOnAtMs, videoDelayMs } of [
   { cameraOnAtMs: 800, videoDelayMs: 160 }
 ]) {
   test(`with late samples dropped, a camera turned on ${cameraOnAtMs} ms into a silence, ${videoDelayMs} ms behind, leaves the sound after it whole`, () => {
-    // Arrange
     const playout = new LivePlayout((frame) => frame.close())
     playout.setLateSamples('drop')
     playout.setBufferPolicy({ minimumMs: 120, maximumMs: 120 })
@@ -1000,10 +906,8 @@ for (const { cameraOnAtMs, videoDelayMs } of [
     )
     const startMs = environment.nowMs
 
-    // Act
     playArrivals(playout, arrivals, silenceMs + talkMs - cameraOnAtMs, true, undefined, videoDelayMs, cameraOnAtMs)
 
-    // Assert
     const heardFromMs = environment.sourceStarts[0].when * 1_000 + OUTPUT_LATENCY_MS
     const dueMs = playout.dueAt((startMs + silenceMs - AUDIO_CHUNK_MS) * MICROS_PER_MILLI)!
     expect(playout.droppedLateAudio).toBe(0)
@@ -1014,7 +918,6 @@ for (const { cameraOnAtMs, videoDelayMs } of [
 
 for (const outputStartUpMs of [0, 60, 200, 1_000]) {
   test(`a silence that begins while the output takes ${outputStartUpMs} ms to start leaves the opening buffer as small as sound does`, () => {
-    // Arrange
     const largestMs = OPENING_AUDIO_SPREAD_MS + SCHEDULE_AHEAD_MS + JITTER_MS + AUDIO_CHUNK_MS
     const segments = [
       { talks: true, forMs: 3 * AUDIO_CHUNK_MS },
@@ -1027,10 +930,8 @@ for (const outputStartUpMs of [0, 60, 200, 1_000]) {
         environment.outputStartUpMs = outputStartUpMs
         const playout = new LivePlayout((frame) => frame.close())
 
-        // Act
         playArrivals(playout, arrivalsOf(segments, AUDIO_DELAY_MS, undefined, jitterPhase).slice(joinsAt), 0)
 
-        // Assert
         expect(playout.bufferMs()).toBeLessThanOrEqual(largestMs)
         expect(playout.audioBreaks()).toBe(0)
       }
@@ -1039,7 +940,6 @@ for (const outputStartUpMs of [0, 60, 200, 1_000]) {
 }
 
 test('with late samples dropped, a picture that opens the clock before the output reports its latency leaves the sound after the silence whole', () => {
-  // Arrange
   environment.outputStartUpMs = 500
   const playout = new LivePlayout((frame) => frame.close())
   playout.setLateSamples('drop')
@@ -1048,22 +948,18 @@ test('with late samples dropped, a picture that opens the clock before the outpu
     { talks: true, forMs: 500 }
   ]
 
-  // Act
   playArrivals(playout, arrivalsOf(segments, AUDIO_DELAY_MS), 2_000, true, undefined, 20)
 
-  // Assert
   expect(playout.droppedLateAudio).toBe(0)
 })
 
 test('a clock opened in a silence neither closes nor moves back before the sound resumes', () => {
-  // Arrange
   const origins: (number | undefined)[] = []
   const playout = new LivePlayout(
     (frame) => frame.close(),
     (origin) => origins.push(origin && origin.atMs - origin.captureMicros / MICROS_PER_MILLI)
   )
 
-  // Act
   playArrivals(playout, arrivalsOf([{ talks: false, forMs: 3_000 }], AUDIO_DELAY_MS), 3_000, true)
 
   // Assert: the sound an added audio track has already placed on it would play over the sound that follows
@@ -1072,7 +968,6 @@ test('a clock opened in a silence neither closes nor moves back before the sound
 })
 
 test('a lost first silent frame leaves the next one to end the repetition, uncounted', () => {
-  // Arrange
   const playout = roomyPlayout()
   const segments = [
     { talks: true, forMs: 2_000 },
@@ -1081,25 +976,21 @@ test('a lost first silent frame leaves the next one to end the repetition, uncou
   ]
   const firstSilent = 2_000 / AUDIO_CHUNK_MS
 
-  // Act
   playArrivals(
     playout,
     arrivalsOf(segments, AUDIO_DELAY_MS, (index) => index === firstSilent),
     4_000
   )
 
-  // Assert
   expect(playout.audioConcealedMs()).toBe(0)
   expect(playout.audioBreaks()).toBe(0)
 })
 
 test('a silent frame that arrives after the sound that ended its silence is ignored', () => {
-  // Arrange
   const playout = new LivePlayout((frame) => frame.close())
   const arrivals = arrivalsOf([{ talks: true, forMs: 2_000 }], AUDIO_DELAY_MS)
   playArrivals(playout, arrivals.slice(0, 50), 1_000)
 
-  // Act
   playout.playAudio(fakeAudioData(SAMPLE_RATE, 960), arrivals[40].captureMicros, true)
   playArrivals(playout, arrivals.slice(50, 52), 40)
   environment.advanceTo(environment.nowMs + 1_000)
@@ -1127,19 +1018,16 @@ test('a buffer above its target is shed in the silence instead of from the words
   const silenceAt = SETTLE_MS / AUDIO_CHUNK_MS
   const words = 1_000 / AUDIO_CHUNK_MS + 1
 
-  // Act
   playArrivals(playout, arrivals.slice(0, silenceAt), 0)
   const grownMs = playout.bufferMs()!
   playArrivals(playout, arrivals.slice(silenceAt, -words), 0)
 
-  // Assert
   expect(grownMs - playout.bufferMs()!).toBeGreaterThan(50)
   expect(playout.bufferMs()! - playout.targetBufferMs()).toBeLessThanOrEqual(CATCH_UP_EXCESS_MS)
   expect(playout.audioBreaks()).toBe(0)
 })
 
 test('a frame held back past its time by a stalled microphone leaves the clock and the words after it alone', () => {
-  // Arrange
   const playout = roomyPlayout()
   const segments = [
     { talks: true, forMs: SETTLE_MS },
@@ -1158,7 +1046,6 @@ test('a frame held back past its time by a stalled microphone leaves the clock a
   const dueMs = playout.dueAt(late[0].captureMicros)!
   const startsBefore = environment.sourceStarts.length
 
-  // Act
   playArrivals(playout, late, 0)
 
   // Assert: only the late frame, whose time had passed, is not heard
@@ -1184,7 +1071,6 @@ test('a buffer that turns out too large as a short silence begins does not play 
     return { ...frame, atMs: atMs < spikeEndsMs && atMs > spikeEndsMs - 300 ? spikeEndsMs : atMs }
   })
 
-  // Act
   playArrivals(playout, arrivals, 0)
 
   // Assert: from the second before the silence on

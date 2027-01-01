@@ -221,13 +221,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_video_the_relay_never_takes_fails_the_publisher_after_the_limit() {
-        // Arrange
         let session = connect_to_fake_relay("unanswered", false).await;
 
-        // Act
         let checked = check_pushed_video(&session).await;
 
-        // Assert
         let error = checked.expect("the check must end").unwrap_err();
         assert!(
             error.to_string().contains("held no subscription"),
@@ -237,13 +234,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_video_the_relay_takes_keeps_the_publisher_running() {
-        // Arrange
         let session = connect_to_fake_relay("taken", true).await;
 
-        // Act
         let checked = check_pushed_video(&session).await;
 
-        // Assert
         assert!(checked.is_none());
     }
 
@@ -252,12 +246,10 @@ mod tests {
         // Arrange: a frame a second, each completed by the read that brings the next one
         let mut stamps = ArrivalStamps::default();
 
-        // Act
         let first_read = stamps.of_read(1_000_000, 0);
         let second_read = stamps.of_read(2_000_000, 1);
         let third_read = stamps.of_read(3_000_000, 1);
 
-        // Assert
         assert_eq!(first_read, Vec::<u64>::new());
         assert_eq!(second_read, vec![1_000_000]);
         assert_eq!(third_read, vec![2_000_000]);
@@ -265,14 +257,12 @@ mod tests {
 
     #[test]
     fn access_units_completed_by_one_read_are_stamped_a_microsecond_apart() {
-        // Arrange
         let mut stamps = ArrivalStamps::default();
         stamps.of_read(1_000_000, 0);
 
         // Act: the first began in the read before, the other two in this one
         let timestamps = stamps.of_read(2_000_000, 3);
 
-        // Assert
         assert_eq!(timestamps, vec![1_000_000, 2_000_000, 2_000_001]);
     }
 
@@ -283,10 +273,8 @@ mod tests {
         stamps.of_read(1_000_000, 0);
         stamps.of_read(1_010_000, 0);
 
-        // Act
         let timestamps = stamps.of_read(2_000_000, 1);
 
-        // Assert
         assert_eq!(timestamps, vec![1_000_000]);
     }
 }

@@ -300,7 +300,6 @@ test('with the media timeline SUBSCRIBE held, the video and audio SUBSCRIBEs are
   const session = new HoldingSession()
   const player = await startedPlayer(session, catalog())
 
-  // Assert
   expect(session.sent).toEqual([CATALOG_TRACK_NAME, 'timeline', 'video', 'audio'])
   for (const track of ['timeline', 'video', 'audio']) {
     session.answer(track)
@@ -319,7 +318,6 @@ test('with the video SUBSCRIBE held, the audio SUBSCRIBE is already sent', async
   session.answer('audio')
   await settle()
 
-  // Assert
   expect(session.sent).toEqual([CATALOG_TRACK_NAME, 'timeline', 'video', 'audio'])
   expect(session.open('audio').map(({ track }) => track)).toEqual(['audio'])
   expect(session.open('video')).toEqual([])
@@ -333,14 +331,12 @@ for (const ending of ['dispose', 'stop'] as const) {
     const session = new HoldingSession()
     const player = await startedPlayer(session, catalog())
 
-    // Act
     const ended = player[ending]()
     session.answer('timeline')
     session.answer('video')
     session.answer('audio')
     await ended
 
-    // Assert
     expect(session.open('video')).toEqual([])
     expect(session.open('audio')).toEqual([])
   })
@@ -368,7 +364,6 @@ for (const [failed, playing] of [
     )
     await settle()
 
-    // Assert
     expect(session.open(playing).map(({ track }) => track)).toEqual([playing])
     expect(session.open(failed)).toEqual([])
     expect(
@@ -407,7 +402,6 @@ test('stop while one catalog SUBSCRIBE has failed waits for the media timeline S
   await stopped
   await settle()
 
-  // Assert
   expect(session.open('timeline')).toEqual([])
 })
 
@@ -424,14 +418,12 @@ test('dispose while the video codec is checked sends no SUBSCRIBE for the catalo
   const player = await startedPlayer(session, catalog('avc1.64001f'))
   let disposed = false
 
-  // Act
   void player.dispose().then(() => {
     disposed = true
   })
   answerCheck({ supported: true })
   await settle()
 
-  // Assert
   expect(session.sent).toEqual([CATALOG_TRACK_NAME])
   expect(disposed).toBe(true)
 })
@@ -529,7 +521,6 @@ test('given tracks refused with TrackDoesNotExist wait for the publisher and sub
   environment.advanceTo(environment.nowMs + 2_000)
   await flushMicrotasks()
 
-  // Assert
   expect(session.open('video').map((subscription) => subscription.track)).toEqual(['video'])
   expect(player.state.catalogStatus).toMatchObject({ key: 'tracksLoaded', source: 'given', videoTracks: 1 })
 })
@@ -564,7 +555,6 @@ test('given tracks keep the playing kind subscribed while retrying only the abse
   environment.advanceTo(environment.nowMs + 2_000)
   await flushMicrotasks()
 
-  // Assert
   expect(session.open('video')).toEqual([video])
   expect(session.open('audio').map((subscription) => subscription.track)).toEqual(['audio'])
   expect(player.state.catalogStatus).toMatchObject({
@@ -624,7 +614,6 @@ test('player stats report the frames per second its video presented over the las
   }
   const fps = player.stats().videoFramesPerSecond
 
-  // Assert
   expect(fps).toBe(30)
   await player.dispose()
 })
@@ -658,13 +647,11 @@ test('player stats count the frames drawn onto a canvas', async () => {
   }
   const fps = player.stats().videoFramesPerSecond
 
-  // Assert
   expect(fps).toBe(30)
   await player.dispose()
 })
 
 test('setDeliveryTimeout subscribes the playing video and audio again with the new timeout', async () => {
-  // Arrange
   installEnvironment()
   const session = new FakeTextTrackSession()
   const player = new LivePlayer({ container: new FakePictureContainer() as unknown as HTMLElement })
@@ -675,10 +662,8 @@ test('setDeliveryTimeout subscribes the playing video and audio again with the n
   await flushMicrotasks()
   const before = [...session.subscriptions]
 
-  // Act
   await player.setDeliveryTimeout(500)
 
-  // Assert
   expect(before.map(({ track, closed }) => [track, closed])).toEqual([
     ['video', true],
     ['audio', true]
@@ -762,12 +747,9 @@ async function withSlowDecoder(run: (playback: SlowDecoderPlayback) => Promise<v
 }
 
 test('a video decoder reporting a growing backlog switches to the rendition below', async () => {
-  // Arrange
   await withSlowDecoder(async ({ session, fallBehind }) => {
-    // Act
     await fallBehind('high', 1n)
 
-    // Assert
     expect(session.open('middle')).toHaveLength(1)
   })
 })
@@ -788,7 +770,6 @@ test('the backlog of the rendition being left does not step down the one switche
     middle.deliver(3n, 'frame', 0n)
     await flushMicrotasks()
 
-    // Assert
     expect(session.open('low')).toHaveLength(0)
   })
 })
@@ -803,12 +784,10 @@ test('independent sync holds no decoded frame back in the video decoder', async 
   player.setBufferPolicy({ minimumMs: 500, maximumMs: Infinity })
   const synced = holdMs()!
 
-  // Act
   player.setAudioVideoSync('independent')
   const independent = holdMs()
   player.setAudioVideoSync('synced')
 
-  // Assert
   expect(synced).toBeGreaterThan(0)
   expect(independent).toBe(0)
   expect(holdMs()).toBe(synced)
@@ -832,7 +811,6 @@ test('a live seek after the replayable window aged out goes live at its edge and
   player.seek(liveEdgeMicros)
   const atEdge = player.state.rewindStatus
 
-  // Assert
   expect(beforeEdge).toMatchObject({ key: 'rewindUnavailable', reason: 'nothingBuffered' })
   expect(atEdge).toMatchObject({ key: 'live' })
   expect(player.state.seek.liveEdgeSeconds).toBeCloseTo(liveEdgeMicros / MICROS_PER_SECOND, 6)
@@ -857,7 +835,6 @@ test('a live seek before the oldest retained group is unavailable and a seek at 
   player.seek((firstMarkMs + 2_000) * MICROS_PER_MILLI)
   const atNewest = player.state.rewindStatus
 
-  // Assert
   expect(beforeOldest).toMatchObject({ key: 'rewindUnavailable', reason: 'nothingBuffered' })
   expect(atNewest).toMatchObject({ key: 'live' })
   await player.dispose()
@@ -944,10 +921,8 @@ test('a paused live skip with only one open group keeps the pause', async () => 
   environment.advanceTo(baseMs + AUDIO_LAG_MS + 2_000)
   player.setPaused(true)
 
-  // Act
   player.skip(-1)
 
-  // Assert
   expect(player.state.paused).toBe(true)
   expect(player.state.rewindStatus).toMatchObject({ key: 'live' })
   await player.dispose()
@@ -974,7 +949,6 @@ test('a paused live seek that goes live keeps the pause while goLive resumes', a
   // Act: an explicit goLive resumes
   player.goLive()
 
-  // Assert
   expect(player.state).toMatchObject({ mode: 'live', paused: false })
   await player.dispose()
 })
@@ -1000,7 +974,6 @@ test('an eviction during a paused review falls back to live without resuming pla
   // Act: an explicit goLive resumes
   player.goLive()
 
-  // Assert
   expect(player.state).toMatchObject({ mode: 'live', paused: false })
   await player.dispose()
 })
@@ -1075,7 +1048,6 @@ test('playingAudioLevel follows the live LOC audio objects at the playout positi
   player.setPaused(true)
   const paused = player.playingAudioLevel()
 
-  // Assert
   expect(beforeAudio).toBeUndefined()
   expect(duringFirst).toEqual(levelA)
   expect(duringSecond).toEqual(levelB)
@@ -1086,7 +1058,6 @@ test('playingAudioLevel follows the live LOC audio objects at the playout positi
 })
 
 test('the end of a group that arrives in a skipped silence does not make the silence an arrival gap', async () => {
-  // Arrange
   const environment = installEnvironment(0.04)
   const session = new AudioOnlySession()
   const player = await audioOnlyPlayer(environment, session, audioCatalog('opus'))
@@ -1105,7 +1076,6 @@ test('the end of a group that arrives in a skipped silence does not make the sil
   session.deliverAudio(101n, baseMs + 420, undefined, silence)
   await flushEnvironment(environment)
 
-  // Assert
   expect(player.stats().maxArrivalGapMs.audio).toBe(20)
   await player.dispose()
 })
@@ -1179,7 +1149,6 @@ test('playingAudioLevel follows the fetched audio object level during review', a
   const modeAfterReview = player.state.mode
   const afterReview = player.playingAudioLevel()
 
-  // Assert
   expect(modeAtSeek).toBe('review')
   expect(modeDuringReview).toBe('review')
   expect(duringReview).toEqual({ level: 20, voiceActivity: true })
@@ -1210,23 +1179,19 @@ async function reviewingPlayerInGroup(): Promise<{
 }
 
 test('a player disposed while reviewing leaves its PlaybackGroup and closes the context the group made', async () => {
-  // Arrange
   const { environment, group, player } = await reviewingPlayerInGroup()
   expect(group.state.range).toBeDefined()
   expect(player.state.mode).toBe('review')
   expect(environment.audioContexts).toHaveLength(1)
   expect(environment.audioContexts.every((context) => context.lifecycleCalls.length === 0)).toBe(true)
 
-  // Act
   await player.dispose()
 
-  // Assert
   expect(group.state.range).toBeUndefined()
   expect(environment.audioContexts.every((context) => context.lifecycleCalls.includes('close'))).toBe(true)
 })
 
 test('a player removed from its PlaybackGroup while reviewing and then disposed closes the group context at the remove', async () => {
-  // Arrange
   const { environment, group, player } = await reviewingPlayerInGroup()
   expect(group.state.range).toBeDefined()
   expect(player.state.mode).toBe('review')
@@ -1234,21 +1199,16 @@ test('a player removed from its PlaybackGroup while reviewing and then disposed 
   expect(environment.audioContexts.every((context) => context.lifecycleCalls.length === 0)).toBe(true)
   const groupContext = environment.audioContexts[0]
 
-  // Act
   group.remove(player)
 
-  // Assert
   expect(groupContext.lifecycleCalls).toEqual(['close'])
 
-  // Act
   await player.dispose()
 
-  // Assert
   expect(environment.audioContexts.every((context) => context.lifecycleCalls.includes('close'))).toBe(true)
 })
 
 test('a player removed from its PlaybackGroup is heard alone, and through a new group context once added again', async () => {
-  // Arrange
   const { environment, group, player } = await reviewingPlayerInGroup()
   const contextsMadeBy = async (act: () => void) => {
     const made = environment.audioContexts.length
@@ -1259,14 +1219,12 @@ test('a player removed from its PlaybackGroup is heard alone, and through a new 
   }
   const [groupContext] = environment.audioContexts
 
-  // Act
   const alone = await contextsMadeBy(() => group.remove(player))
   const again = await contextsMadeBy(() => {
     group.add(player)
     group.seek(ENDED_GROUP_MS * MICROS_PER_MILLI)
   })
 
-  // Assert
   expect(groupContext.lifecycleCalls).toEqual(['close'])
   expect(alone).toHaveLength(1)
   expect(again).toHaveLength(1)
@@ -1321,13 +1279,11 @@ test('a player its delivery observer takes out of the PlaybackGroup during a gro
   group.goLive()
   await player.selectVideoTrack(session.open('video').length > 0 ? 'video2' : 'video')
 
-  // Act
   removes = true
   group.seek(ENDED_GROUP_MS * MICROS_PER_MILLI)
   await flushEnvironment(environment)
   await player.dispose()
 
-  // Assert
   expect(removes).toBe(false)
   expect(environment.audioContexts.every(({ lifecycleCalls }) => lifecycleCalls.includes('close'))).toBe(true)
 })
@@ -1440,10 +1396,8 @@ test('a PlaybackGroup seek at the newest group start goes live with its player',
   const group = new PlaybackGroup()
   group.add(player)
 
-  // Act
   group.seek((firstMarkMs + 1_000) * MICROS_PER_MILLI)
 
-  // Assert
   expect(group.state.mode).toBe('live')
   await player.dispose()
 })
@@ -1544,18 +1498,15 @@ function startedVodPlayerIn(environment: FakeMediaEnvironment, session: VodSessi
 const TIMELINE_DOCUMENT = timelineObject(100, 101)
 
 test('a media timeline is subscribed and fetched in the namespace its catalog entry names', async () => {
-  // Arrange
   const session = new VodSession()
   session.fetchObjects = [textObject(1n, TIMELINE_DOCUMENT)]
   const player = new LivePlayer({ container: new FakePictureContainer() as unknown as HTMLElement })
   await player.start(session.session, ['room'])
   const tracks = [...vodTracks(4_000), { ...timeline('timeline', ['video', 'audio']), namespace: 'source/camera' }]
 
-  // Act
   session.open(CATALOG_TRACK_NAME)[0].deliver(1n, JSON.stringify({ version: 'draft-02', tracks }))
   await settle()
 
-  // Assert
   expect(session.open('timeline')[0].namespace).toEqual(['source', 'camera'])
   expect(session.timelineFetches.map(({ namespace }) => namespace)).toEqual([['source', 'camera']])
   await player.dispose()
@@ -1573,7 +1524,6 @@ test('a catalog update that moves the tracks to another namespace subscribes the
     track.namespace = 'room/camera'
   }
 
-  // Act
   session.open(CATALOG_TRACK_NAME)[0].deliver(2n, JSON.stringify(moved))
   await settle()
 
@@ -1605,7 +1555,6 @@ test('a CMAF player loading in a PlaybackGroup does not hold the group at its an
   group.add(player)
   const startMicros = group.state.positionMicros!
 
-  // Act
   environment.advanceTo(environment.nowMs + 650)
   await flushEnvironment(environment)
 
@@ -1616,7 +1565,6 @@ test('a CMAF player loading in a PlaybackGroup does not hold the group at its an
 })
 
 test('a VOD media timeline status stays not loaded while its FETCH is pending, then loads and becomes seekable', async () => {
-  // Arrange
   const session = new VodSession()
   session.holdFetch = true
   const player = await startedVodPlayer(session)
@@ -1629,7 +1577,6 @@ test('a VOD media timeline status stays not loaded while its FETCH is pending, t
   })
   expect(player.state.seek.seekable).toBe(false)
 
-  // Act
   session.releaseTimeline([textObject(1n, TIMELINE_DOCUMENT)])
   await settle()
 
@@ -1737,7 +1684,6 @@ const MEDIA_TIMELINE_FAILURES: MediaTimelineFailure[] = [
 
 for (const { name, message, withTimeline = true, arrange, afterCatalog } of MEDIA_TIMELINE_FAILURES) {
   test(`a VOD media timeline failure from ${name} is reported and leaves the timeline unseekable`, async () => {
-    // Arrange
     const session = new VodSession()
     session.fetchObjects = [textObject(1n, TIMELINE_DOCUMENT)]
     arrange(session)
@@ -1747,7 +1693,6 @@ for (const { name, message, withTimeline = true, arrange, afterCatalog } of MEDI
       await settle()
     }
 
-    // Assert
     expect(player.state.mediaTimelineStatus).toMatchObject({
       key: 'mediaTimelineError',
       state: 'error',
@@ -1758,7 +1703,6 @@ for (const { name, message, withTimeline = true, arrange, afterCatalog } of MEDI
 }
 
 test('start with a shared BroadcastCatalog resolves when the media timeline SUBSCRIBE is refused', async () => {
-  // Arrange
   const session = new VodSession()
   session.absentTracks.add('timeline')
   const catalog = new BroadcastCatalog(session.session, ['room'])
@@ -1767,11 +1711,9 @@ test('start with a shared BroadcastCatalog resolves when the media timeline SUBS
   await settle()
   const player = new LivePlayer({ container: new FakePictureContainer() as unknown as HTMLElement })
 
-  // Act
   await player.start(session.session, ['room'], catalog)
   await settle()
 
-  // Assert
   expect(player.state.mediaTimelineStatus).toMatchObject({
     key: 'mediaTimelineError',
     message: 'SUBSCRIBE_ERROR 4: track does not exist'
@@ -1780,32 +1722,26 @@ test('start with a shared BroadcastCatalog resolves when the media timeline SUBS
 })
 
 test('a malformed media timeline document arriving after a loaded one leaves the loaded status', async () => {
-  // Arrange
   const session = new VodSession()
   session.fetchObjects = [textObject(1n, TIMELINE_DOCUMENT)]
   const player = await startedVodPlayer(session)
   expect(player.state.mediaTimelineStatus.key).toBe('mediaTimelineLoaded')
 
-  // Act
   session.open('timeline')[0].deliver(2n, '{')
   await settle()
 
-  // Assert
   expect(player.state.mediaTimelineStatus).toMatchObject({ key: 'mediaTimelineLoaded', state: 'ok' })
   expect(player.state.seek.seekable).toBe(true)
 })
 
 test('a later media timeline document that lists no group turns the loaded status into an error', async () => {
-  // Arrange
   const session = new VodSession()
   session.fetchObjects = [textObject(1n, TIMELINE_DOCUMENT)]
   const player = await startedVodPlayer(session)
 
-  // Act
   session.open('timeline')[0].deliver(2n, '[]')
   await settle()
 
-  // Assert
   expect(player.state.seek.seekable).toBe(false)
   expect(player.state.mediaTimelineStatus.key).toBe('mediaTimelineError')
 })
@@ -1827,13 +1763,11 @@ for (const { fetched, objects } of [
     session.open(CATALOG_TRACK_NAME)[0].deliver(1n, vodCatalog())
     await settle()
 
-    // Act
     session.open('timeline')[0].deliver(1n, timelineObject(110, 111), 1n)
     await settle()
     session.releaseTimeline(objects)
     await settle()
 
-    // Assert
     expect(player.state.seek).toMatchObject({
       seekable: true,
       broadcastStartSeconds: FIRST_ENCODED_AT_MS / 1_000
@@ -1855,13 +1789,11 @@ test('a VOD media timeline whose FETCH completes after PUBLISH_DONE still loads'
   session.open(CATALOG_TRACK_NAME)[0].deliver(1n, vodCatalog())
   await settle()
 
-  // Act
   session.open('timeline')[0].end({ code: 'TRACK_ENDED', reason: 'recording ended' })
   await settle()
   session.releaseTimeline([textObject(1n, TIMELINE_DOCUMENT)])
   await settle()
 
-  // Assert
   expect(player.state.mediaTimelineStatus.key).toBe('mediaTimelineLoaded')
   expect(player.state.seek.seekable).toBe(true)
   expect(statuses).not.toContain('mediaTimelineError')
@@ -1873,28 +1805,23 @@ test('a malformed live media timeline document does not keep the older one of th
   session.holdFetch = true
   const player = await startedVodPlayer(session)
 
-  // Act
   session.open('timeline')[0].deliver(2n, '{')
   await settle()
   session.releaseTimeline([textObject(1n, TIMELINE_DOCUMENT)])
   await settle()
 
-  // Assert
   expect(player.state.mediaTimelineStatus.key).toBe('mediaTimelineLoaded')
   expect(player.state.seek.seekable).toBe(true)
 })
 
 test('a catalog that no longer lists the media timeline still pending reports the failure', async () => {
-  // Arrange
   const session = new VodSession()
   session.holdFetch = true
   const player = await startedVodPlayer(session)
 
-  // Act
   session.open(CATALOG_TRACK_NAME)[0].deliver(2n, vodCatalog(false))
   await settle()
 
-  // Assert
   expect(player.state.mediaTimelineStatus.key).toBe('mediaTimelineError')
 })
 
@@ -1919,24 +1846,20 @@ test('stop called from onStateChange as a new catalog lists the media timeline s
   session.open(CATALOG_TRACK_NAME)[0].deliver(1n, vodCatalog(false))
   await settle()
 
-  // Act
   session.open(CATALOG_TRACK_NAME)[0].deliver(2n, vodCatalog())
   await settle()
   await stopped
 
-  // Assert
   expect(stopped).toBeDefined()
   expect(session.subscriptions.map(({ track }) => track)).toEqual([CATALOG_TRACK_NAME])
 })
 
 test('stopping and starting after a media timeline failure loads the timeline', async () => {
-  // Arrange
   const session = new VodSession()
   session.absentTracks.add('timeline')
   const player = await startedVodPlayer(session)
   expect(player.state.mediaTimelineStatus.key).toBe('mediaTimelineError')
 
-  // Act
   session.absentTracks.delete('timeline')
   session.fetchObjects = [textObject(1n, TIMELINE_DOCUMENT)]
   await player.stop()
@@ -1945,18 +1868,15 @@ test('stopping and starting after a media timeline failure loads the timeline', 
   session.open(CATALOG_TRACK_NAME)[0].deliver(1n, vodCatalog())
   await settle()
 
-  // Assert
   expect(player.state.mediaTimelineStatus).toMatchObject({ key: 'mediaTimelineLoaded', state: 'ok' })
   expect(player.state.seek.seekable).toBe(true)
 })
 
 test('a live broadcast whose catalog lists no media timeline stays not loaded', async () => {
-  // Arrange
   const session = new FakeTextTrackSession()
   const player = new LivePlayer({ container: new FakePictureContainer() as unknown as HTMLElement })
   await player.start(session.session, ['room'])
 
-  // Act
   session.open(CATALOG_TRACK_NAME)[0].deliver(
     1n,
     JSON.stringify({
@@ -1969,7 +1889,6 @@ test('a live broadcast whose catalog lists no media timeline stays not loaded', 
   )
   await settle()
 
-  // Assert
   expect(player.state.mediaTimelineStatus).toEqual({
     key: 'mediaTimelineNotLoaded',
     text: 'Media timeline not loaded yet',
@@ -1978,7 +1897,6 @@ test('a live broadcast whose catalog lists no media timeline stays not loaded', 
 })
 
 test('a PlaybackGroup of two VOD players ends after the range of the one whose media timeline loaded', async () => {
-  // Arrange
   const environment = installEnvironment()
   const failedSession = new VodSession()
   failedSession.absentTracks.add('timeline')
@@ -1992,30 +1910,24 @@ test('a PlaybackGroup of two VOD players ends after the range of the one whose m
   await flushEnvironment(environment)
   expect(group.state.mode).toBe('review')
 
-  // Act
   environment.advanceTo(environment.nowMs + 5_000)
   await flushEnvironment(environment)
 
-  // Assert
   expect(group.state).toMatchObject({ ended: true, paused: true })
 })
 
 test('a catalog that cannot be decrypted is reported as catalogError', async () => {
-  // Arrange
   const fake = new FakeTextTrackSession()
   const player = new LivePlayer({ container: new FakePictureContainer() as unknown as HTMLElement })
   await player.start(fake.session, ['room'])
 
-  // Act
   fake.open(CATALOG_TRACK_NAME)[0].outcome('missing-key')
   await settle()
 
-  // Assert
   expect(player.state.catalogStatus).toMatchObject({ key: 'catalogError' })
 })
 
 test('a PlaybackGroup does not end while a live player whose media timeline failed is in it', async () => {
-  // Arrange
   const environment = installEnvironment()
   const vodSession = new VodSession()
   vodSession.fetchObjects = [textObject(1n, TIMELINE_DOCUMENT)]
@@ -2035,16 +1947,13 @@ test('a PlaybackGroup does not end while a live player whose media timeline fail
   group.add(live)
   await flushEnvironment(environment)
 
-  // Act
   environment.advanceTo(environment.nowMs + 5_000)
   await flushEnvironment(environment)
 
-  // Assert
   expect(group.state.ended).toBe(false)
 })
 
 test('a PlaybackGroup waits for a VOD player whose media timeline is pending until it fails', async () => {
-  // Arrange
   const environment = installEnvironment()
   const loadedSession = new VodSession()
   loadedSession.fetchObjects = [textObject(1n, TIMELINE_DOCUMENT)]
@@ -2057,11 +1966,9 @@ test('a PlaybackGroup waits for a VOD player whose media timeline is pending unt
   group.add(pending)
   await flushEnvironment(environment)
 
-  // Act
   environment.advanceTo(environment.nowMs + 5_000)
   await flushEnvironment(environment)
 
-  // Assert
   expect(group.state.ended).toBe(false)
 
   // Act: the pending FETCH ends without the document
@@ -2069,7 +1976,6 @@ test('a PlaybackGroup waits for a VOD player whose media timeline is pending unt
   await flushEnvironment(environment)
   environment.advanceTo(environment.nowMs + 500)
 
-  // Assert
   expect(group.state.ended).toBe(true)
 })
 
@@ -2080,11 +1986,9 @@ async function flushMicrotasks(): Promise<void> {
 }
 
 test('a video priority that is not an integer from 0 to 255 is refused', () => {
-  // Arrange
   const player = new LivePlayer({ container: new FakePictureContainer() as unknown as HTMLElement })
 
   for (const priority of [undefined, -1, 1.5, 256]) {
-    // Act / Assert
     expect(() => player.setVideoPriority(priority as number)).toThrow(RangeError)
   }
 })

@@ -99,10 +99,8 @@ mod tests {
 
     #[test]
     fn the_global_location_dials_the_host_without_a_region_prefix() {
-        // Act
         let platform = AgentPlatform::new("demo-project", "global", test_credentials());
 
-        // Assert
         assert_eq!(
             platform.endpoint,
             "wss://aiplatform.googleapis.com/ws/google.cloud.aiplatform.v1beta1.LlmBidiService/BidiGenerateContent"
@@ -115,10 +113,8 @@ mod tests {
 
     #[test]
     fn a_regional_location_dials_its_regional_host() {
-        // Act
         let platform = AgentPlatform::new("demo-project", "us-central1", test_credentials());
 
-        // Assert
         assert!(
             platform
                 .endpoint

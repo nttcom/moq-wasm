@@ -284,7 +284,6 @@ mod tests {
         let expected_files = [(&clean, shift(0)), (&next, shift(2_000))];
         let damaged_files = [(&damaged, shift(0)), (&next, shift(2_000))];
 
-        // Act
         let expected: Vec<_> = [Kind::Video, Kind::Audio]
             .into_iter()
             .flat_map(|kind| file_events(&expected_files, kind))
@@ -294,21 +293,18 @@ mod tests {
             .flat_map(|kind| file_events(&damaged_files, kind))
             .collect();
 
-        // Assert
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(actual, expected);
     }
 
     #[tokio::test]
     async fn reads_fragmented_and_progressive_files_the_same() {
-        // Arrange
         let dir = scratch_dir();
         let fragmented = dir.join("fragmented.mp4");
         let progressive = dir.join("progressive.mp4");
         write_fixture_fmp4(&fragmented);
         write_fixture_progressive(&progressive).await;
 
-        // Act
         let fragmented_streams = read_streams(&fragmented).unwrap();
         let progressive_streams = read_streams(&progressive).unwrap();
         let fragmented_events: Vec<_> = [Kind::Video, Kind::Audio]
@@ -320,7 +316,6 @@ mod tests {
             .flat_map(|kind| file_events(&[(&progressive, ORIGIN)], kind))
             .collect();
 
-        // Assert
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(fragmented_streams, progressive_streams);
         assert_events_equivalent(&fragmented_events, &progressive_events);
@@ -352,7 +347,6 @@ mod tests {
         ];
         let output = dir.join("composite.mp4");
 
-        // Act
         let origin = composite_room(&members, &output).await.unwrap();
 
         // Assert: the fixture's video ends near 2.1 s, so the later participant's near 4.1 s
@@ -387,7 +381,6 @@ mod tests {
         }];
         let output = dir.join("composite.mp4");
 
-        // Act
         let origin = composite_room(&members, &output).await.unwrap();
 
         // Assert: the screen share's video ends near 5.1 s
@@ -400,7 +393,6 @@ mod tests {
 
     #[tokio::test]
     async fn refuses_a_room_without_media() {
-        // Arrange
         let members = [MemberFiles {
             namespace: "anon/room/a".to_string(),
             files: vec![RecordedFile {
@@ -411,7 +403,6 @@ mod tests {
             screen_share: Vec::new(),
         }];
 
-        // Act / Assert
         assert!(
             composite_room(&members, Path::new("unused.mp4"))
                 .await

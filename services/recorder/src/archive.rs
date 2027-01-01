@@ -525,16 +525,13 @@ mod tests {
 
     #[test]
     fn refuses_a_catalog_it_cannot_read() {
-        // Arrange
         let catalog = |payload: &str| Event::Object(stored_object(0, 0, payload.to_string()));
         let draft_02 = serde_json::to_string(&Catalog::new(Vec::new(), 0)).unwrap();
 
-        // Act
         let draft_02 = catalog_document(&catalog(&draft_02));
         let draft_03 = catalog_document(&catalog(r#"{"version":"draft-03"}"#));
         let malformed = catalog_document(&catalog("not json"));
 
-        // Assert
         assert!(draft_02.unwrap().is_some());
         let refused = format!("{:#}", draft_03.unwrap_err());
         assert!(refused.contains("draft-03"), "{refused}");
@@ -575,7 +572,6 @@ mod tests {
 
     #[tokio::test]
     async fn an_archive_whose_tracks_end_with_the_session_reports_the_lost_session() {
-        // Arrange
         let dir = scratch_dir();
         let path = dir.join("archive.jsonl");
         let namespace = "anon/test";
@@ -606,7 +602,6 @@ mod tests {
             () = publish => {}
         }
 
-        // Act
         connection
             .session
             .close_with_error(moqt::TerminationErrorCode::NoError, "");
@@ -614,7 +609,6 @@ mod tests {
             .await
             .expect("the recording did not end");
 
-        // Assert
         let error = format!("{:#}", result.unwrap_err());
         assert!(error.starts_with("relay session closed"), "{error}");
         tokio::fs::remove_dir_all(dir).await.unwrap();
@@ -622,7 +616,6 @@ mod tests {
 
     #[tokio::test]
     async fn an_event_track_that_ends_with_the_session_reports_the_lost_session() {
-        // Arrange
         let dir = scratch_dir();
         let path = dir.join("transcript.jsonl");
         let publisher = FakePublisher::spawn();
@@ -669,7 +662,6 @@ mod tests {
             () = written(&path, "Zmlyc3Q=", 1) => {}
         }
 
-        // Act
         connection
             .session
             .close_with_error(moqt::TerminationErrorCode::NoError, "");
@@ -677,7 +669,6 @@ mod tests {
             .await
             .expect("the recording did not end");
 
-        // Assert
         let error = format!("{:#}", result.unwrap_err());
         assert!(error.starts_with("relay session closed"), "{error}");
         tokio::fs::remove_dir_all(dir).await.unwrap();
@@ -685,7 +676,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_refused_catalog_fails_a_running_archive_after_it_is_finished() {
-        // Arrange
         let dir = scratch_dir();
         let path = dir.join("archive.jsonl");
         let namespace = "anon/test";
@@ -705,7 +695,6 @@ mod tests {
             participant.refuse_catalog().await;
         };
 
-        // Act
         let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
             tokio::join!(
                 record_broadcast(
@@ -723,7 +712,6 @@ mod tests {
         .await
         .expect("the refused catalog did not end the archive");
 
-        // Assert
         let error = format!("{:#}", result.unwrap_err());
         assert!(error.starts_with("cannot read the catalog: "), "{error}");
         let [manifest] = &keys[..] else {
@@ -801,7 +789,6 @@ mod tests {
         };
         let mut keys = Vec::new();
 
-        // Act
         let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
             tokio::join!(
                 record_broadcast(
@@ -821,7 +808,6 @@ mod tests {
         .await
         .expect("the archive did not resume");
 
-        // Assert
         result.unwrap();
         assert_eq!(keys.len(), 1, "{keys:?}");
         assert_eq!(audio_groups().await, ["0", "1", "2", "3"]);
@@ -831,7 +817,6 @@ mod tests {
 
     #[tokio::test]
     async fn an_encrypted_catalog_fails_the_archive_before_creating_a_file() {
-        // Arrange
         let dir = scratch_dir();
         let path = dir.join("archive.jsonl");
         let namespace = "anon/test";
@@ -849,7 +834,6 @@ mod tests {
         };
         let options = camera_options();
 
-        // Act
         let error = tokio::time::timeout(
             Duration::from_secs(5),
             record_broadcast(
@@ -866,7 +850,6 @@ mod tests {
         .expect("the encrypted catalog did not fail the archive")
         .unwrap_err();
 
-        // Assert
         assert_eq!(
             format!("{error:#}"),
             crate::archive_receiver::E2EE_RECORDING_UNSUPPORTED
@@ -878,7 +861,6 @@ mod tests {
 
     #[tokio::test]
     async fn stores_object_identity_headers_and_payload_without_overwriting() {
-        // Arrange
         let dir = scratch_dir();
         let path = dir.join("archive.jsonl");
         let mut headers = ExtensionHeaders::default();
@@ -899,7 +881,6 @@ mod tests {
             .await
             .unwrap();
 
-        // Act
         archive
             .write_event("video", Event::Object(object))
             .await
@@ -911,7 +892,6 @@ mod tests {
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
 
-        // Assert
         assert_eq!(lines[0]["namespace"], "anon/test");
         assert_eq!(lines[1]["group"], u64::MAX.to_string());
         assert_eq!(
@@ -931,7 +911,6 @@ mod tests {
 
     #[tokio::test]
     async fn skips_an_object_whose_extension_headers_draft14_cannot_carry() {
-        // Arrange
         let dir = scratch_dir();
         let path = dir.join("archive.jsonl");
         let mut unencodable = stored_object(0, 0, "skipped".to_string());
@@ -943,7 +922,6 @@ mod tests {
             .await
             .unwrap();
 
-        // Act
         let skipped = archive
             .write_event("video", Event::Object(unencodable))
             .await;
@@ -968,7 +946,6 @@ mod tests {
 
     #[tokio::test]
     async fn stores_datagram_status_and_subgroup_header() {
-        // Arrange
         use moqt::object::{ForwardingPreference, Location, Object, ObjectStatus, SubgroupStart};
         let dir = scratch_dir();
         let path = dir.join("archive.jsonl");
@@ -994,7 +971,6 @@ mod tests {
             ends_group: false,
         };
 
-        // Act
         archive
             .write_event("video", Event::Header(header))
             .await
@@ -1010,7 +986,6 @@ mod tests {
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
 
-        // Assert
         assert_eq!(entries[1]["header"]["subgroup"], "7");
         assert_eq!(entries[1]["header"]["ends_group"], true);
         assert_eq!(entries[2]["group"], "9");
@@ -1025,7 +1000,6 @@ mod tests {
     #[tokio::test]
     async fn records_the_catalog_the_video_and_the_listed_chat_but_no_media_timeline_over_a_real_session()
      {
-        // Arrange
         let dir = scratch_dir();
         let path = dir.join("archive.jsonl");
         let mut publisher = crate::test_support::FakePublisher::spawn();
@@ -1112,7 +1086,6 @@ mod tests {
         .await
         .unwrap();
 
-        // Act
         let frame = crate::test_support::fixture().video.remove(0);
         origin
             .write(
@@ -1160,7 +1133,6 @@ mod tests {
         let _ = stop_sender.send(());
         recording.await.unwrap().unwrap();
 
-        // Assert
         assert!(entries.iter().any(|entry| entry["track"] == "catalog"));
         let chat = entries
             .iter()
@@ -1210,7 +1182,6 @@ mod tests {
             Event::Object(object)
         };
 
-        // Act
         let stored: Vec<bool> = [
             object(4, 0, 999_000),
             object(4, 1, 1_033_000),
@@ -1220,13 +1191,11 @@ mod tests {
         .map(|event| clock.store(event).is_some())
         .collect();
 
-        // Assert
         assert_eq!(stored, [false, false, true]);
     }
 
     #[test]
     fn a_swapped_track_or_codec_replaces_and_an_added_or_dropped_one_does_not() {
-        // Arrange
         let video = |name: &str, codec| selection::VideoTrack {
             name: name.to_string(),
             codec,
@@ -1237,7 +1206,6 @@ mod tests {
         };
         let with = |video| Selection { video, audio: None };
 
-        // Act / Assert
         assert!(replaces(
             &recorded,
             &with(Some(video("video_720p", VideoCodec::H264)))
@@ -1256,7 +1224,6 @@ mod tests {
 
     #[test]
     fn a_later_archive_takes_its_index_before_the_extension() {
-        // Act / Assert
         assert_eq!(
             part_path(Path::new("out/a.jsonl"), 0),
             Path::new("out/a.jsonl")
@@ -1399,7 +1366,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_catalog_that_swaps_the_recorded_rendition_starts_the_next_archive() {
-        // Arrange
         let mut switch = RenditionSwitch::start().await;
         switch.write_frame("video_480p", "archive.jsonl").await;
 
@@ -1424,7 +1390,6 @@ mod tests {
 
     #[tokio::test]
     async fn an_archive_switch_keeps_one_live_subscription_per_track() {
-        // Arrange
         let mut switch = RenditionSwitch::start().await;
         switch.write_frame("video_480p", "archive.jsonl").await;
 
@@ -1436,7 +1401,6 @@ mod tests {
             .map(|name| (name, switch.publisher.max_concurrent(name)));
         switch.stop().await;
 
-        // Assert
         for (name, count) in counts {
             assert_eq!(count, 1, "live subscriptions to {name}");
         }
@@ -1444,23 +1408,19 @@ mod tests {
 
     #[tokio::test]
     async fn a_rendition_swapped_before_any_of_it_was_stored_keeps_the_archive() {
-        // Arrange
         let mut switch = RenditionSwitch::start().await;
 
-        // Act
         publish_rendition_catalog(&switch.publisher.origin, &[480, 720]).await;
         switch.served("video_720p").await;
         switch.write_frame("video_720p", "archive.jsonl").await;
         let archives = switch.stop().await;
 
-        // Assert
         assert_eq!(archives.len(), 1);
         assert!(archives[0].contains("\"track\":\"video_720p\""));
     }
 
     #[tokio::test]
     async fn records_the_current_and_later_transcript_objects() {
-        // Arrange
         let dir = scratch_dir();
         let path = dir.join("transcript.jsonl");
         let mut publisher = crate::test_support::FakePublisher::spawn();
@@ -1526,7 +1486,6 @@ mod tests {
         .await
         .unwrap();
 
-        // Act
         origin
             .write(
                 &parse_namespace_path(namespace),
@@ -1558,7 +1517,6 @@ mod tests {
         let _ = stop_sender.send(());
         recording.await.unwrap().unwrap();
 
-        // Assert
         let payloads: Vec<Vec<u8>> = entries
             .iter()
             .filter_map(|entry| entry["payload"].as_str())

@@ -186,13 +186,10 @@ pub(crate) mod tests {
 
     #[test]
     fn writes_init_segment_with_both_tracks_before_first_fragment() {
-        // Arrange
         let mut muxer = muxer_with_both_tracks();
 
-        // Act
         let out = muxer.push(&audio_event(0)).unwrap();
 
-        // Assert
         let top = boxes(&out);
         let kinds: Vec<&str> = top.iter().map(|(kind, _)| kind.as_str()).collect();
         assert_eq!(kinds, ["ftyp", "moov", "moof", "mdat"]);
@@ -205,15 +202,12 @@ pub(crate) mod tests {
 
     #[test]
     fn holds_back_video_until_next_sample_defines_duration() {
-        // Arrange
         let mut muxer = muxer_with_both_tracks();
 
-        // Act
         let first = muxer.push(&video_event(0, true)).unwrap();
         let second = muxer.push(&video_event(40, false)).unwrap();
         let flushed = muxer.finish().unwrap();
 
-        // Assert
         let first_kinds: Vec<String> = boxes(&first).into_iter().map(|(k, _)| k).collect();
         assert_eq!(first_kinds, ["ftyp", "moov"]);
         let second_boxes = boxes(&second);
@@ -234,14 +228,11 @@ pub(crate) mod tests {
 
     #[test]
     fn a_track_finished_after_one_video_sample_lasts_a_nominal_frame() {
-        // Arrange
         let mut muxer = muxer_with_both_tracks();
         muxer.push(&video_event(0, true)).unwrap();
 
-        // Act
         let flushed = muxer.finish().unwrap();
 
-        // Assert
         let flushed_boxes = boxes(&flushed);
         let flushed_traf = boxes(boxes(find(&flushed_boxes, "moof"))[1].1);
         let trun = find(&flushed_traf, "trun");
@@ -250,27 +241,21 @@ pub(crate) mod tests {
 
     #[test]
     fn strips_parameter_sets_from_video_sample_data() {
-        // Arrange
         let mut muxer = muxer_with_both_tracks();
         muxer.push(&video_event(0, true)).unwrap();
 
-        // Act
         let out = muxer.push(&video_event(40, false)).unwrap();
 
-        // Assert
         let mdat = find(&boxes(&out), "mdat");
         assert_eq!(mdat, [0, 0, 0, 3, 0x65, 0x88, 0x84]);
     }
 
     #[test]
     fn data_offset_points_at_first_mdat_byte() {
-        // Arrange
         let mut muxer = muxer_with_both_tracks();
 
-        // Act
         let out = muxer.push(&audio_event(0)).unwrap();
 
-        // Assert
         let top = boxes(&out);
         let moof_start = 8 + find(&top, "ftyp").len() + 8 + find(&top, "moov").len();
         let moof = find(&top, "moof");
@@ -282,7 +267,6 @@ pub(crate) mod tests {
 
     #[test]
     fn buffers_samples_until_expected_configs_arrive() {
-        // Arrange
         let mut muxer = Fmp4Muxer::new();
         muxer
             .push(&MediaEvent::Streams(StreamSet {
@@ -294,14 +278,12 @@ pub(crate) mod tests {
             .push(&MediaEvent::VideoConfig(fixture_video_config()))
             .unwrap();
 
-        // Act
         let before_audio_config = muxer.push(&video_event(0, true)).unwrap();
         muxer
             .push(&MediaEvent::AudioConfig(AudioConfig::Aac(mono_48k())))
             .unwrap();
         let after = muxer.push(&audio_event(0)).unwrap();
 
-        // Assert
         assert!(before_audio_config.is_empty());
         let kinds: Vec<String> = boxes(&after).into_iter().map(|(k, _)| k).collect();
         assert_eq!(kinds, ["ftyp", "moov", "moof", "mdat"]);
@@ -309,15 +291,12 @@ pub(crate) mod tests {
 
     #[test]
     fn rejects_configuration_change_after_init() {
-        // Arrange
         let mut muxer = muxer_with_both_tracks();
         muxer.push(&audio_event(0)).unwrap();
         let changed = AudioSpecificConfig::new(2, 48_000, 2);
 
-        // Act
         let result = muxer.push(&MediaEvent::AudioConfig(AudioConfig::Aac(changed)));
 
-        // Assert
         assert!(result.is_err());
     }
 
@@ -342,7 +321,6 @@ pub(crate) mod tests {
 
     #[test]
     fn writes_vp8_and_vp9_with_a_vp_codec_configuration() {
-        // Act
         let vp8 = mux_ivf(loc::VideoCodec::Vp8, FIXTURE_VP8_IVF);
         let vp9 = mux_ivf(loc::VideoCodec::Vp9, FIXTURE_VP9_IVF);
 
@@ -358,10 +336,8 @@ pub(crate) mod tests {
 
     #[test]
     fn writes_av1_samples_without_their_temporal_delimiter() {
-        // Arrange
         let frames = ivf_frames(FIXTURE_AV1_IVF);
 
-        // Act
         let file = mux_ivf(loc::VideoCodec::Av1, FIXTURE_AV1_IVF);
 
         // Assert: marker and version, profile 0 level 0, 8-bit 4:2:0, then the sequence header OBU

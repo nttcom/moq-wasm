@@ -3,8 +3,8 @@
 Shared by all agents.
 
 - Colocate unit tests in `#[cfg(test)] mod tests`.
-- Structure every test with Arrange / Act / Assert, labeled `// Arrange`, `// Act`, and `// Assert` (`// Act / Assert` is fine for a single expression).
-- Put phase explanations on the label line (`// Assert: only session 1 state is removed; other publishers survive`), not on a separate comment line.
+- Structure every test as Arrange / Act / Assert, with a blank line between the phases. Do not label a phase with a bare `// Arrange`, `// Act`, or `// Assert`.
+- Label a phase only to explain it, on one line: `// Assert: only session 1 state is removed; other publishers survive`.
 - Share Arrange setup in test utility files; do not duplicate setup across test files.
 
 ## Property-Based Tests

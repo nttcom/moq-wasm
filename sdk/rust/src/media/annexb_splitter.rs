@@ -71,36 +71,29 @@ mod tests {
 
     #[test]
     fn each_access_unit_comes_out_whole_however_the_stream_is_chunked() {
-        // Arrange
         let stream = [SPS, PPS, IDR, P, P].concat();
         let expected = vec![[SPS, PPS, IDR].concat(), P.to_vec(), P.to_vec()];
 
-        // Act
         let whole = split_in_chunks(&stream, stream.len());
         let bytewise = split_in_chunks(&stream, 1);
 
-        // Assert
         assert_eq!(whole, expected);
         assert_eq!(bytewise, expected);
     }
 
     #[test]
     fn a_unit_is_held_until_the_next_one_starts() {
-        // Arrange
         let mut splitter = AnnexBSplitter::new("avc1.42d00b").unwrap();
 
-        // Act
         let first = splitter.push(&[SPS, PPS, IDR].concat()).unwrap();
         let second = splitter.push(P).unwrap();
 
-        // Assert
         assert!(first.is_empty());
         assert_eq!(second, vec![[SPS, PPS, IDR].concat()]);
     }
 
     #[test]
     fn a_codec_without_annex_b_is_refused() {
-        // Act / Assert
         assert!(AnnexBSplitter::new("vp8").is_err());
         assert!(AnnexBSplitter::new("hvc1.1.6.L93.B0").is_ok());
     }
@@ -110,12 +103,10 @@ mod tests {
         // Arrange: an H.264 SPS read as H.265 is a NAL unit type H.265 reserves
         let mut splitter = AnnexBSplitter::new("hvc1.1.6.L93.B0").unwrap();
 
-        // Act
         let result = splitter
             .push(&[SPS, PPS, IDR, P].concat())
             .and_then(|_| splitter.finish());
 
-        // Assert
         assert!(result.is_err());
     }
 }

@@ -162,18 +162,15 @@ mod tests {
 
     #[test]
     fn converts_avc_tags_to_annexb_samples() {
-        // Arrange
         let mut demuxer = Demuxer::new();
         let bare_idr = crate::h264::annexb::with_start_codes([&IDR_SLICE[..]]);
 
-        // Act
         let config_events = demuxer.push_tag(&sequence_header_tag()).unwrap();
         let key_events = demuxer.push_tag(&nalu_tag(40, true, 0, &bare_idr)).unwrap();
         let delta_events = demuxer
             .push_tag(&nalu_tag(80, false, -40, &delta_frame_annexb()))
             .unwrap();
 
-        // Assert
         assert_eq!(
             config_events,
             [MediaEvent::VideoConfig(fixture_video_config())]
@@ -197,19 +194,15 @@ mod tests {
 
     #[test]
     fn rejects_nalu_before_sequence_header() {
-        // Arrange
         let mut demuxer = Demuxer::new();
 
-        // Act
         let result = demuxer.push_tag(&nalu_tag(0, true, 0, &keyframe_annexb()));
 
-        // Assert
         assert!(result.is_err());
     }
 
     #[test]
     fn converts_aac_tags_to_audio_samples() {
-        // Arrange
         let mut demuxer = Demuxer::new();
         let mut header = vec![0xAF, 0x00];
         header.extend_from_slice(&mono_48k().to_bytes());
@@ -219,13 +212,11 @@ mod tests {
             data: Bytes::copy_from_slice(data),
         };
 
-        // Act
         let config_events = demuxer.push_tag(&audio_tag(0, &header)).unwrap();
         let sample_events = demuxer
             .push_tag(&audio_tag(21, &[0xAF, 0x01, 9, 8]))
             .unwrap();
 
-        // Assert
         assert_eq!(
             config_events,
             [MediaEvent::AudioConfig(AudioConfig::Aac(mono_48k()))]
@@ -242,16 +233,13 @@ mod tests {
 
     #[test]
     fn demuxes_ffmpeg_generated_file_in_chunks() {
-        // Arrange
         let mut demuxer = Demuxer::new();
         let mut events = Vec::new();
 
-        // Act
         for chunk in FIXTURE_FLV.chunks(701) {
             events.extend(demuxer.push(chunk).unwrap());
         }
 
-        // Assert
         assert_eq!(
             events[0],
             MediaEvent::Streams(StreamSet {
@@ -280,18 +268,15 @@ mod tests {
 
     #[test]
     fn passes_the_same_events_when_fed_one_byte_at_a_time() {
-        // Arrange
         let mut whole = Demuxer::new();
         let mut byte_at_a_time = Demuxer::new();
 
-        // Act
         let whole_events = whole.push(FIXTURE_FLV).unwrap();
         let mut chunked_events = Vec::new();
         for byte in FIXTURE_FLV {
             chunked_events.extend(byte_at_a_time.push(std::slice::from_ref(byte)).unwrap());
         }
 
-        // Assert
         assert_eq!(chunked_events, whole_events);
     }
 
@@ -309,13 +294,10 @@ mod tests {
         proptest! {
             #[test]
             fn the_events_do_not_depend_on_how_the_input_is_chunked(cuts in cuts()) {
-                // Arrange
                 let whole = demux(&[]);
 
-                // Act
                 let chunked = demux(&cuts);
 
-                // Assert
                 prop_assert_eq!(chunked, whole);
             }
         }

@@ -60,7 +60,6 @@ test.afterEach(() => {
 })
 
 test('a source that leaves and returns is removed before it is added again, its element off the page', async () => {
-  // Arrange
   const remote = new RemoteBroadcast(new FakeTextTrackSession().session, ['room', 'alice'], {
     pauseHiddenVideo: false,
     onLog: () => {}
@@ -83,7 +82,6 @@ test('a source that leaves and returns is removed before it is added again, its 
     internals.applySources([CAMERA])
     await settle()
 
-    // Assert
     expect(events).toEqual(['add camera', 'remove camera attached=false', 'add camera'])
   } finally {
     await remote.dispose()
@@ -91,7 +89,6 @@ test('a source that leaves and returns is removed before it is added again, its 
 })
 
 test('a source view forwards playingAudioLevel to its player', async () => {
-  // Arrange
   const remote = new RemoteBroadcast(new FakeTextTrackSession().session, ['room', 'alice'], {
     pauseHiddenVideo: false,
     onLog: () => {}
@@ -103,10 +100,8 @@ test('a source view forwards playingAudioLevel to its player', async () => {
   view.player.playingAudioLevel = () => level
 
   try {
-    // Act
     const playing = view.playingAudioLevel()
 
-    // Assert
     expect(playing).toEqual(level)
   } finally {
     await remote.dispose()
@@ -114,7 +109,6 @@ test('a source view forwards playingAudioLevel to its player', async () => {
 })
 
 test('RemoteBroadcast relays catalog decryption errors, tells a late listener, and resets on decrypt', async () => {
-  // Arrange
   const fake = new FakeTextTrackSession()
   const remote = new RemoteBroadcast(fake.session, ['room', 'alice'], {
     pauseHiddenVideo: false,
@@ -126,27 +120,21 @@ test('RemoteBroadcast relays catalog decryption errors, tells a late listener, a
   const [subscription] = fake.open('catalog')
 
   try {
-    // Act
     subscription.outcome('missing-key')
     subscription.outcome('missing-key')
     await settle()
 
-    // Assert
     expect(first).toEqual(['missing-key'])
 
-    // Act
     const late: string[] = []
     remote.listen({ onDecryptionError: (reason) => late.push(reason) })
 
-    // Assert
     expect(late).toEqual(['missing-key'])
 
-    // Act
     subscription.outcome(undefined)
     subscription.outcome('missing-key')
     await settle()
 
-    // Assert
     expect(first).toEqual(['missing-key', 'missing-key'])
     expect(late).toEqual(['missing-key', 'missing-key'])
   } finally {
@@ -155,7 +143,6 @@ test('RemoteBroadcast relays catalog decryption errors, tells a late listener, a
 })
 
 test('RemoteBroadcast reports a refused catalog, keeps its sources and applies the next readable one', async () => {
-  // Arrange
   const fake = new FakeTextTrackSession()
   const remote = new RemoteBroadcast(fake.session, ['room', 'alice'], {
     pauseHiddenVideo: false,
@@ -168,7 +155,6 @@ test('RemoteBroadcast reports a refused catalog, keeps its sources and applies t
   ;(remote as unknown as Internals).applySources([CAMERA])
 
   try {
-    // Act
     subscription.deliver(1n, 'not a catalog')
     await settle()
 
@@ -177,14 +163,11 @@ test('RemoteBroadcast reports a refused catalog, keeps its sources and applies t
     expect(first[0]).toBeInstanceOf(Error)
     expect([...remote.sources.keys()]).toEqual(['camera'])
 
-    // Act
     const late: Error[] = []
     remote.listen({ onCatalogError: (error) => late.push(error) })
 
-    // Assert
     expect(late).toEqual(first)
 
-    // Act
     subscription.deliver(2n, JSON.stringify({ tracks: [] }))
     await settle()
     const afterReadable: Error[] = []
@@ -194,7 +177,6 @@ test('RemoteBroadcast reports a refused catalog, keeps its sources and applies t
     expect([...remote.sources.keys()]).toEqual([])
     expect(afterReadable).toEqual([])
 
-    // Act
     subscription.deliver(3n, 'not a catalog')
     await settle()
     subscription.end({ code: 'TRACK_ENDED', reason: 'track ended' })

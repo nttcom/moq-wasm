@@ -181,7 +181,6 @@ mod tests {
             .unwrap();
         let (failure_sender, _failure_receiver) = std::sync::mpsc::channel();
 
-        // Act
         let outcome = run_fed(
             &pipeline,
             "test",
@@ -192,7 +191,6 @@ mod tests {
             || Ok(()),
         );
 
-        // Assert
         assert!(outcome.is_err());
         assert_eq!(pipeline.current_state(), gst::State::Null);
     }

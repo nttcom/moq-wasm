@@ -48,13 +48,10 @@ mod tests {
 
     #[test]
     fn reads_the_size_of_a_keyframe() {
-        // Arrange
         let frames = ivf_frames(FIXTURE_VP8_IVF);
 
-        // Act
         let frame = parse_frame(&frames[0]).unwrap();
 
-        // Assert
         assert!(frame.is_keyframe);
         assert_eq!(
             frame.config,
@@ -67,27 +64,21 @@ mod tests {
 
     #[test]
     fn reports_an_inter_frame_without_a_configuration() {
-        // Arrange
         let frames = ivf_frames(FIXTURE_VP8_IVF);
 
-        // Act
         let frame = parse_frame(&frames[1]).unwrap();
 
-        // Assert
         assert!(!frame.is_keyframe);
         assert_eq!(frame.config, None);
     }
 
     #[test]
     fn rejects_a_keyframe_without_the_start_code() {
-        // Arrange
         let mut data = ivf_frames(FIXTURE_VP8_IVF)[0].to_vec();
         data[3] = 0;
 
-        // Act
         let error = parse_frame(&data).unwrap_err();
 
-        // Assert
         assert_eq!(error.to_string(), "VP8 keyframe without its start code");
     }
 }

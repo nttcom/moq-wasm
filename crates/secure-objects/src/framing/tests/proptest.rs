@@ -245,7 +245,6 @@ proptest! {
         headers in loc_headers(),
         payload in payload(),
     ) {
-        // Arrange
         let plain = PlainObject::from_loc(headers, payload.clone());
         let keys = keys_for(key_id, &base_key);
         let mut expected_immutable = plain.immutable_properties.clone();
@@ -253,11 +252,9 @@ proptest! {
         let mut expected_encrypted = plain.encrypted_properties.clone();
         expected_encrypted.sort_by_key(|pair| pair.key);
 
-        // Act
         let protected = protect(&track, key_id, &base_key, metadata, &plain).unwrap();
         let unprotected = unprotect(&track, &keys, metadata, &protected).unwrap();
 
-        // Assert
         prop_assert!(parse_key_id(&protected.extension_headers).is_ok());
         prop_assert_eq!(unprotected.key_id, key_id);
         prop_assert_eq!(&unprotected.payload, &payload);
@@ -282,7 +279,6 @@ proptest! {
         payload in payload(),
         injected in protected_key_pair(),
     ) {
-        // Arrange
         let plain = PlainObject::from_loc(headers, payload);
         let keys = keys_for(key_id, &base_key);
         let protected = protect(&track, key_id, &base_key, metadata, &plain).unwrap();
@@ -290,7 +286,6 @@ proptest! {
         let (baseline_headers, baseline_payload) =
             unprotected.clone().into_flat_extension_headers();
 
-        // Act
         let mut injected_object = unprotected;
         injected_object
             .mutable_headers
@@ -298,7 +293,6 @@ proptest! {
             .insert(0, injected);
         let (flat_headers, flat_payload) = injected_object.into_flat_extension_headers();
 
-        // Assert
         prop_assert_eq!(flat_payload, baseline_payload);
         prop_assert_eq!(
             flat_headers.key_value_pairs,
@@ -314,12 +308,10 @@ proptest! {
         group_id in group_id(),
         object_id in (u64::from(u32::MAX) + 1)..=u64::MAX,
     ) {
-        // Arrange
         let metadata = metadata(group_id, object_id, 0);
         let plain = PlainObject::plain(Bytes::from_static(b"data"));
         let keys = NamespaceKeySet::new(key_id, base_key.clone());
 
-        // Act
         let protect_error = protect(&track, key_id, &base_key, metadata, &plain).unwrap_err();
         let protected = ProtectedObject {
             extension_headers: ExtensionHeaders::default(),
@@ -327,7 +319,6 @@ proptest! {
         };
         let unprotect_error = unprotect(&track, &keys, metadata, &protected).unwrap_err();
 
-        // Assert
         let protect_out_of_range = matches!(
             protect_error,
             ProtectError::ObjectIdOutOfRange { object_id: found } if found == object_id
@@ -352,13 +343,11 @@ proptest! {
         selector in any::<u64>(),
         bit in 0u8..8,
     ) {
-        // Arrange
         let plain = PlainObject::from_loc(headers, payload);
         let keys = keys_for(key_id, &base_key);
         let protected = protect(&track, key_id, &base_key, metadata, &plain).unwrap();
         prop_assert!(unprotect(&track, &keys, metadata, &protected).is_ok());
 
-        // Act
         let (tampered_track, tampered_metadata, tampered_protected) = match target {
             TamperTarget::Ciphertext => {
                 let mut bytes = protected.payload.to_vec();
@@ -433,7 +422,6 @@ proptest! {
         };
         let result = unprotect(&tampered_track, &keys, tampered_metadata, &tampered_protected);
 
-        // Assert
         prop_assert!(result.is_err(), "tamper target {target:?} was accepted");
     }
 }

@@ -330,20 +330,16 @@ mod tests {
 
     #[test]
     fn a_default_directive_is_added_only_for_a_target_the_filter_lacks() {
-        // Arrange
         let mut filter = "relay=debug,quinn=warn".to_string();
 
-        // Act
         append_directive_if_missing(&mut filter, "relay=info");
         append_directive_if_missing(&mut filter, "moqt=info");
 
-        // Assert
         assert_eq!(filter, "relay=debug,quinn=warn,moqt=info");
     }
 
     #[test]
     fn the_filter_variable_is_named_after_the_service() {
-        // Act / Assert
         assert_eq!(
             filter_env_name("ingest-gateway", "STDOUT"),
             "INGEST_GATEWAY_STDOUT_FILTER"

@@ -385,12 +385,10 @@ mod tests {
         let other_app = finished_recording(&recordings, "other", "3").await;
         let _first = recordings.publish(&playing, None).await.unwrap().unwrap();
 
-        // Act
         let refused = recordings.publish(&same_app, None).await;
         let _joined = recordings.publish(&playing, None).await.unwrap().unwrap();
         let other = recordings.publish(&other_app, None).await;
 
-        // Assert
         assert!(matches!(refused, Err(PublishRejection::Capacity)));
         assert!(matches!(other, Ok(Some(_))));
     }
@@ -404,33 +402,27 @@ mod tests {
         let registered = finished_recording(&recordings, "app", "3").await;
         let _first = recordings.publish(&playing, None).await.unwrap().unwrap();
 
-        // Act
         let refused = recordings.publish(&other_temporary, None).await;
         let other = recordings.publish(&registered, None).await;
 
-        // Assert
         assert!(matches!(refused, Err(PublishRejection::Capacity)));
         assert!(matches!(other, Ok(Some(_))));
     }
 
     #[tokio::test]
     async fn the_per_app_replay_limit_can_be_raised() {
-        // Arrange
         let recordings = replaying_recordings(Some(2)).await;
         let first = finished_recording(&recordings, "anon", "1").await;
         let second = finished_recording(&recordings, "anon", "2").await;
         let _first = recordings.publish(&first, None).await.unwrap().unwrap();
 
-        // Act
         let published = recordings.publish(&second, None).await;
 
-        // Assert
         assert!(matches!(published, Ok(Some(_))));
     }
 
     #[tokio::test]
     async fn refuses_to_replay_an_mp4_recording() {
-        // Arrange
         let recordings = recordings(1);
         let finished = RoomRecord {
             id: "1700000000000-000001".to_string(),
@@ -446,24 +438,19 @@ mod tests {
         };
         recordings.store.write_state(&finished).await.unwrap();
 
-        // Act
         let key = RecordingKey::in_room(&finished.namespace_prefix, &finished.id).unwrap();
         let published = recordings.publish(&key, None).await;
 
-        // Assert
         assert!(matches!(published, Err(PublishRejection::NotMoq)));
     }
 
     #[test]
     fn a_replay_presents_the_callers_token_renewed_only_for_a_temporary_app() {
-        // Arrange
         let recordings = recordings(1);
 
-        // Act
         let temporary = recordings.service_token("temp-abc/room", Some("jwt"));
         let registered = recordings.service_token("app/room", Some("jwt"));
 
-        // Assert
         assert_eq!(temporary.token.as_deref(), Some("jwt"));
         assert!(
             matches!(&temporary.renewal, Some(TokenRenewal::Issuer(url)) if url == TEMPORARY_APPS_URL)
@@ -474,7 +461,6 @@ mod tests {
 
     #[tokio::test]
     async fn lists_the_apps_recordings_of_both_formats_with_their_files() {
-        // Arrange
         let recordings = recordings(1);
         let record = |id: &str, namespace_prefix: &str, format| RoomRecord {
             id: id.to_string(),
@@ -517,7 +503,6 @@ mod tests {
             }
         }
 
-        // Act
         let listed = recordings.app_recordings("app").await.unwrap();
 
         // Assert: both formats of the app are listed, a MoQ one from its frames alone, and the
@@ -638,10 +623,8 @@ mod tests {
                 .unwrap();
         }
 
-        // Act
         let listed = recordings.app_recordings("app").await.unwrap();
 
-        // Assert
         let ids: Vec<&str> = listed["recordings"]
             .as_array()
             .unwrap()
@@ -654,7 +637,6 @@ mod tests {
 
     #[tokio::test]
     async fn reads_a_stored_transcript_and_its_job_state() {
-        // Arrange
         let recordings = recordings(1);
         let key = RecordingKey::new("app", "1").unwrap();
         let transcript = crate::transcript::Transcript {
@@ -669,7 +651,6 @@ mod tests {
             }],
         };
 
-        // Act
         let missing = recordings.transcript(&key).await.unwrap();
         recordings
             .store
@@ -696,7 +677,6 @@ mod tests {
         };
         let view = recordings.view(&key, record).await.unwrap();
 
-        // Assert
         assert!(missing.is_none());
         assert_eq!(
             found,
@@ -742,10 +722,8 @@ mod tests {
 
         let key = RecordingKey::in_room(&record.namespace_prefix, &record.id).unwrap();
 
-        // Act
         let view = recordings.view(&key, record).await.unwrap().to_string();
 
-        // Assert
         assert_eq!(
             view,
             concat!(

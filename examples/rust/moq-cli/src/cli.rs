@@ -156,7 +156,6 @@ mod tests {
 
     #[test]
     fn the_relay_is_offered_the_versions_given_in_their_order() {
-        // Act / Assert
         assert_eq!(
             offered_versions(&["--versions", "draft-18,draft-14"]),
             [Version::Draft18, Version::Draft14]
@@ -173,7 +172,6 @@ mod tests {
 
     #[test]
     fn a_local_relay_reports_to_the_local_server() {
-        // Act / Assert
         assert_eq!(
             server_url(None, false, "moqt://127.0.0.1:4433").as_deref(),
             Some("http://localhost:8095")
@@ -182,7 +180,6 @@ mod tests {
 
     #[test]
     fn a_cloud_relay_reports_to_the_deployed_server() {
-        // Act / Assert
         assert_eq!(
             server_url(None, false, "https://relay-1.moqt.research.skyway.io:443").as_deref(),
             Some("https://observability.moqt.research.skyway.io")
@@ -191,7 +188,6 @@ mod tests {
 
     #[test]
     fn a_configured_server_overrides_the_default() {
-        // Act / Assert
         assert_eq!(
             server_url(
                 Some("http://obs.example:8095/"),
@@ -205,7 +201,6 @@ mod tests {
 
     #[test]
     fn no_telemetry_sends_nothing() {
-        // Act / Assert
         assert_eq!(server_url(None, true, "moqt://localhost:4433"), None);
     }
 }

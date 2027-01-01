@@ -745,10 +745,8 @@ mod tests {
 
     #[test]
     fn excludes_replayed_recordings_and_bots_but_not_a_participant_named_so() {
-        // Arrange
         let prefix = "app/room";
 
-        // Act / Assert
         assert!(is_under(
             prefix,
             "app/room/recordings/id/alice",
@@ -808,7 +806,6 @@ mod tests {
             PathBuf::from("/tmp/b-1.mp4"),
         ];
 
-        // Act
         report_failed_uploads(&record_state, &members, &failed);
 
         // Assert: only alice's newest entry gets the count; bob keeps his error
@@ -823,26 +820,20 @@ mod tests {
 
     #[test]
     fn joining_the_room_turns_a_starting_recording_into_recording() {
-        // Arrange
         let record_state = record_state(RoomState::Starting);
 
-        // Act
         joined(&record_state);
 
-        // Assert
         assert_eq!(lock(&record_state).state, RoomState::Recording);
     }
 
     #[test]
     fn a_stop_during_the_join_survives_the_join() {
-        // Arrange
         let record_state = record_state(RoomState::Starting);
 
-        // Act
         stopping(&record_state);
         joined(&record_state);
 
-        // Assert
         assert_eq!(lock(&record_state).state, RoomState::Stopping);
     }
 
@@ -880,7 +871,6 @@ mod tests {
             publish::{GroupBoundary, OutgoingObject, Retention},
         };
 
-        // Arrange
         let namespace = "anon/room/alice";
         let mut publisher = crate::test_support::FakePublisher::spawn();
         for name in ["catalog", "video", "screen"] {
@@ -958,7 +948,6 @@ mod tests {
         let _ = stop_sender.send(true);
         recording.await.unwrap();
 
-        // Assert
         connection.close().await;
         for (name, count) in counts {
             assert_eq!(count, 1, "live subscriptions to {name}");
@@ -1076,7 +1065,6 @@ mod tests {
             paused
         };
 
-        // Act
         let (result, paused) = tokio::time::timeout(Duration::from_secs(5), async {
             tokio::join!(record(config, stop, &record_state, &dispatcher), publish)
         })
@@ -1111,7 +1099,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_refused_catalog_does_not_fail_a_moq_room() {
-        // Arrange
         let publisher = crate::test_support::FakePublisher::spawn_room(&[ALICE, BOB]);
         let alice = crate::test_support::AudioParticipant::publish(&publisher, ALICE).await;
         let bob = crate::test_support::AudioParticipant::publish(&publisher, BOB).await;
@@ -1137,7 +1124,6 @@ mod tests {
 
         take_dependency_calls();
 
-        // Act
         let (result, paused) = tokio::time::timeout(Duration::from_secs(5), async {
             tokio::join!(record(config, stop, &record_state, &dispatcher), publish)
         })
@@ -1173,7 +1159,6 @@ mod tests {
     }
 
     async fn assert_encrypted_catalog_fails_member(archive: bool) {
-        // Arrange
         let namespace = "anon/room/alice";
         let publisher = crate::test_support::encrypted_catalog_publisher(namespace).await;
         let connection = RelayConnection::connect(&publisher.url, false, None)
@@ -1199,12 +1184,10 @@ mod tests {
             Arc::clone(&record_state),
         );
 
-        // Act
         let member = tokio::time::timeout(Duration::from_secs(5), recording)
             .await
             .expect("the encrypted catalog did not fail the member");
 
-        // Assert
         assert!(member.files.files.is_empty());
         assert!(member.files.screen_share.is_empty());
         let members = lock(&record_state).members.clone();
@@ -1229,13 +1212,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_participant_is_listed_as_soon_as_its_recording_is_created() {
-        // Arrange
         let sessions = crate::test_support::connected_sessions().await;
         let record_state = Arc::new(record_state(RoomState::Recording));
         let (_stop_sender, stop) = watch::channel(false);
         let before = now_ms();
 
-        // Act
         let recording = record_member(
             Arc::clone(&sessions.client.session),
             "anon/room/alice".to_string(),
@@ -1246,7 +1227,6 @@ mod tests {
             Arc::clone(&record_state),
         );
 
-        // Assert
         let listed = lock(&record_state).members.clone();
         assert!((before..=now_ms()).contains(&listed[0].started_at_ms));
         assert_eq!(
@@ -1302,11 +1282,9 @@ mod tests {
         ));
         publisher.served.recv().await.unwrap();
 
-        // Act
         stop_sender.send(true).unwrap();
         let recorded = recording.await.unwrap();
 
-        // Assert
         let members = lock(&record_state).members.clone();
         let started_at_ms = members[1].started_at_ms;
         assert_eq!(
@@ -1329,11 +1307,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_panicked_participant_is_left_out_of_an_mp4_recording() {
-        // Arrange
         let result = panicked_member().await;
         let (errors, _guard) = crate::test_support::ErrorLogs::capture();
 
-        // Act
         let files = member_finished(result, false, "1");
 
         // Assert: the log says which recording lost the participant
@@ -1349,13 +1325,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_panicked_participant_fails_a_moq_recording() {
-        // Arrange
         let result = panicked_member().await;
 
-        // Act
         let files = member_finished(result, true, "1");
 
-        // Assert
         assert!(files.is_err());
     }
 
@@ -1368,10 +1341,8 @@ mod tests {
             member("a", &[("a-1.mp4", 1_000)], &[("a-share-1.mp4", 2_000)]),
         ];
 
-        // Act
         let members = by_member(recorded_files);
 
-        // Assert
         assert_eq!(
             members,
             [
@@ -1392,25 +1363,20 @@ mod tests {
 
     #[test]
     fn an_empty_room_stops_five_minutes_after_the_start() {
-        // Arrange
         let start = Instant::now();
 
-        // Act
         let auto_stop = AutoStop::new(start, LIMITS);
 
-        // Assert
         assert_eq!(auto_stop.next().0, start + Duration::from_secs(300));
     }
 
     #[test]
     fn the_empty_room_timer_runs_only_while_nobody_is_recorded() {
-        // Arrange
         let start = Instant::now();
         let mut auto_stop = AutoStop::new(start, LIMITS);
         let joined = start + Duration::from_secs(60);
         let left = start + Duration::from_secs(600);
 
-        // Act
         auto_stop.members_changed(1, joined);
         let while_recorded = auto_stop.next().0;
         auto_stop.members_changed(0, left);
@@ -1423,7 +1389,6 @@ mod tests {
 
     #[test]
     fn the_maximum_length_wins_over_a_later_empty_room_deadline() {
-        // Arrange
         let start = Instant::now();
         let mut auto_stop = AutoStop::new(start, LIMITS);
 
@@ -1432,7 +1397,6 @@ mod tests {
         // Act: the last participant leaves 100 s before the maximum length
         auto_stop.members_changed(0, start + Duration::from_secs(7100));
 
-        // Assert
         assert_eq!(
             auto_stop.next(),
             (

@@ -46,37 +46,30 @@ def set_bot_argv(monkeypatch, dispatcher_url: str, options: str) -> None:
 
 
 async def test_a_non_listened_participant_leaving_does_not_retract_the_listened_turn():
-    # Arrange
     listener = Listener()
     listener.joined("alice")
     listener.joined("bob")
     user_transcript = FakeUserTranscript()
 
-    # Act
     await handle_client_disconnected(listener, user_transcript, "bob")
 
-    # Assert
     assert user_transcript.left == 0
     assert listener.current == "alice"
 
 
 async def test_the_listened_participant_leaving_retracts_their_open_turn():
-    # Arrange
     listener = Listener()
     listener.joined("alice")
     listener.joined("bob")
     user_transcript = FakeUserTranscript()
 
-    # Act
     await handle_client_disconnected(listener, user_transcript, "alice")
 
-    # Assert
     assert user_transcript.left == 1
     assert listener.current == "bob"
 
 
 async def test_the_first_participant_joining_queues_a_greeting_recorded_as_one_turn():
-    # Arrange
     listener = Listener()
     queued = []
     greeting_text = BotOptions().greeting
@@ -84,7 +77,6 @@ async def test_the_first_participant_joining_queues_a_greeting_recorded_as_one_t
     async def queue_frame(frame) -> None:
         queued.append(frame)
 
-    # Act
     await greet_first_participant(listener, "alice", queue_frame, greeting_text)
 
     # Assert: the greeting is spoken directly, and TTS speaking it records one assistant turn
@@ -134,7 +126,6 @@ async def recording_dispatcher():
 async def test_main_reports_bad_options_to_the_dispatcher(
     raw_options, error, monkeypatch, recording_dispatcher
 ):
-    # Arrange
     dispatcher_url, heartbeats = recording_dispatcher
     monkeypatch.setenv("BOT_DISPATCHER_BOT_KEY", "key")
     set_bot_argv(monkeypatch, dispatcher_url, raw_options)
@@ -144,7 +135,6 @@ async def test_main_reports_bad_options_to_the_dispatcher(
 
     monkeypatch.setattr(bot, "GeminiServices", fail_if_built)
 
-    # Act
     with pytest.raises((TypeError, ValueError)) as error_info:
         await bot.main()
 
@@ -155,7 +145,6 @@ async def test_main_reports_bad_options_to_the_dispatcher(
 
 
 async def test_main_reports_a_missing_gemini_key_to_the_dispatcher(monkeypatch, recording_dispatcher):
-    # Arrange
     dispatcher_url, heartbeats = recording_dispatcher
     monkeypatch.setenv("BOT_DISPATCHER_BOT_KEY", "key")
     monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
@@ -166,7 +155,6 @@ async def test_main_reports_a_missing_gemini_key_to_the_dispatcher(monkeypatch, 
 
     monkeypatch.setattr(bot, "GeminiServices", fail_if_built)
 
-    # Act
     with pytest.raises(ValueError) as error_info:
         await bot.main()
 

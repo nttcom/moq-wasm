@@ -54,13 +54,10 @@ async def transcribe(model: StubModel, segment: bytes, stopped_at: float, monkey
 
 
 async def test_dates_the_utterance_from_when_its_speech_began(monkeypatch):
-    # Arrange
     model = StubModel(Segment(" こんにちは", 0.0), Segment(" 元気", 0.1))
 
-    # Act
     frames = await transcribe(model, segment_of(2.0), stopped_at=1_000.0, monkeypatch=monkeypatch)
 
-    # Assert
     assert frames == [frames[0]]
     assert isinstance(frames[0], UtteranceTranscriptionFrame)
     assert frames[0].text == "こんにちは 元気"
@@ -70,23 +67,18 @@ async def test_dates_the_utterance_from_when_its_speech_began(monkeypatch):
 
 
 async def test_a_segment_whisper_rates_as_silence_yields_nothing(monkeypatch):
-    # Arrange
     model = StubModel(Segment(" ご視聴ありがとうございました", NO_SPEECH_PROB))
 
-    # Act / Assert
     assert await transcribe(model, segment_of(1.0), stopped_at=1_000.0, monkeypatch=monkeypatch) == []
 
 
 async def test_whisper_is_ready_once_its_model_has_loaded():
-    # Arrange
     model = asyncio.get_running_loop().create_future()
     ready = asyncio.ensure_future(SharedWhisper(model).ready())
     await asyncio.sleep(0)
     waiting = not ready.done()
 
-    # Act
     model.set_result(StubModel())
     await asyncio.wait_for(ready, 1)
 
-    # Assert
     assert waiting

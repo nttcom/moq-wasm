@@ -197,15 +197,12 @@ mod tests {
 
     #[tokio::test]
     async fn the_event_stream_is_held() {
-        // Arrange
         let port = serve().await;
 
-        // Act
         let response = reqwest::get(format!("http://127.0.0.1:{port}/events"))
             .await
             .unwrap();
 
-        // Assert
         assert_eq!(response.status(), 200);
         assert_eq!(response.headers()[CONTENT_TYPE], "text/event-stream");
     }
@@ -227,26 +224,20 @@ mod tests {
 
     #[tokio::test]
     async fn a_session_request_without_a_token_is_unauthorized_for_any_origin() {
-        // Arrange
         let port = serve().await;
 
-        // Act
         let response = post_session(port, None).await;
 
-        // Assert
         assert_eq!(response.status(), 401);
         assert_eq!(response.headers()[ACCESS_CONTROL_ALLOW_ORIGIN], "*");
     }
 
     #[tokio::test]
     async fn a_session_request_with_a_registered_app_token_is_forbidden() {
-        // Arrange
         let port = serve().await;
 
-        // Act
         let response = post_session(port, Some(&token_of("app-1"))).await;
 
-        // Assert
         assert_eq!(response.status(), 403);
     }
 
@@ -255,26 +246,21 @@ mod tests {
         // Arrange: the server translates no app at once
         let port = serve().await;
 
-        // Act
         let response = post_session(port, Some(&token_of("temp-3f9a"))).await;
 
-        // Assert
         assert_eq!(response.status(), 503);
     }
 
     #[tokio::test]
     async fn a_preflight_allows_the_authorization_header() {
-        // Arrange
         let port = serve().await;
 
-        // Act
         let response = reqwest::Client::new()
             .request(Method::OPTIONS, format!("http://127.0.0.1:{port}/sessions"))
             .send()
             .await
             .unwrap();
 
-        // Assert
         assert_eq!(response.status(), 204);
         assert_eq!(
             response.headers()[ACCESS_CONTROL_ALLOW_HEADERS],

@@ -236,16 +236,13 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn an_operator_s_fresh_action_is_applied_and_published_as_control() {
-        // Arrange
         let mut room = TestRoom::spawn("drive", ROOM).await;
         let mut robot = TestRobot::run(&mut room, NEVER_STALE).await;
         let mut alice = TestDriver::join(&room, ALICE).await;
 
-        // Act
         let command = drive_until_applied(&mut robot, &mut alice).await;
         let control = room.robot_track(TrackKind::Control).await;
 
-        // Assert
         let Command::Apply { values, driver, .. } = command else {
             panic!("expected an applied action, got {command:?}");
         };
@@ -269,11 +266,9 @@ mod tests {
         let mut robot = TestRobot::run(&mut room, NEVER_STALE).await;
         let mut alice = TestDriver::announce(&room, ALICE).await;
 
-        // Act
         alice.publish_tracks().await;
         let command = drive_until_applied(&mut robot, &mut alice).await;
 
-        // Assert
         assert!(
             matches!(&command, Command::Apply { driver, .. } if driver == "operators/alice"),
             "got {command:?}"
@@ -282,7 +277,6 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn an_operator_whose_namespace_is_withdrawn_leaves_and_the_robot_holds() {
-        // Arrange
         let mut room = TestRoom::spawn("left", ROOM).await;
         let mut robot = TestRobot::run(&mut room, NEVER_STALE).await;
         let mut alice = TestDriver::join(&room, ALICE).await;
@@ -290,7 +284,6 @@ mod tests {
         let control = room.robot_track(TrackKind::Control).await;
         next_record::<Control>(&control).await;
 
-        // Act
         alice.leave().await;
 
         // Assert: the actions applied before the namespace went are passed over
@@ -315,7 +308,6 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_driver_without_fresh_actions_stops_driving_after_the_hold_timeout() {
-        // Arrange
         let config = ArbiterConfig {
             max_action_age_ms: 300,
             hold_timeout_ms: 300,
@@ -339,7 +331,6 @@ mod tests {
         })
         .await;
 
-        // Assert
         assert_eq!(command, Command::Hold(HoldReason::Stale));
         assert!(
             last_applied.elapsed() >= Duration::from_millis(250),
@@ -357,12 +348,10 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn published_states_arrive_with_seq_increasing_by_group() {
-        // Arrange
         let mut room = TestRoom::spawn("state", ROOM).await;
         let robot = TestRobot::run(&mut room, NEVER_STALE).await;
         let states = room.robot_track(TrackKind::State).await;
 
-        // Act
         for gripper in [0.1, 0.2, 0.3] {
             let fields = json!({"gripper": gripper}).as_object().unwrap().clone();
             robot.robot.publish_state(fields).await.unwrap();
@@ -390,12 +379,10 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn an_episode_is_one_group_from_its_start_to_its_end() {
-        // Arrange
         let mut room = TestRoom::spawn("episode", ROOM).await;
         let robot = TestRobot::run(&mut room, NEVER_STALE).await;
         let episodes = room.robot_track(TrackKind::Episode).await;
 
-        // Act
         let id = robot
             .robot
             .start_episode("put the cup on the tray".to_string(), false)
@@ -404,7 +391,6 @@ mod tests {
         let second_start = robot.robot.start_episode("again".to_string(), false).await;
         robot.robot.end_episode(true).await.unwrap();
 
-        // Assert
         assert!(second_start.is_err(), "an episode was open");
         let start = within(episodes.next()).await.unwrap().unwrap();
         let end = within(episodes.next()).await.unwrap().unwrap();
@@ -427,13 +413,11 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_keyed_driver_drives_a_keyed_robot() {
-        // Arrange
         let mut room = TestRoom::spawn("keyed-drive", ROOM).await;
         let keys = test_keys();
         let mut robot = TestRobot::run_with_keys(&mut room, NEVER_STALE, keys.clone()).await;
         let bob = KeyedTestDriver::join(&room, BOB, keys).await;
 
-        // Act
         let command = within(async {
             loop {
                 bob.send_fresh_action(vec![0.5, -0.25]).await;
@@ -447,7 +431,6 @@ mod tests {
         })
         .await;
 
-        // Assert
         assert!(
             matches!(&command, Command::Apply { driver, .. } if driver == "operators/bob"),
             "got {command:?}"
@@ -456,7 +439,6 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_keyed_robot_ignores_a_plaintext_driver() {
-        // Arrange
         let mut room = TestRoom::spawn("keyed-plaintext", ROOM).await;
         let keys = test_keys();
         let mut robot = TestRobot::run_with_keys(&mut room, NEVER_STALE, keys.clone()).await;
@@ -487,14 +469,11 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_closed_session_holds_and_ends_the_commands() {
-        // Arrange
         let mut room = TestRoom::spawn("session", ROOM).await;
         let mut robot = TestRobot::run(&mut room, NEVER_STALE).await;
 
-        // Act
         robot.session.close().await;
 
-        // Assert
         assert_eq!(
             robot.next_command().await,
             Command::Hold(HoldReason::Session)
@@ -526,7 +505,6 @@ mod tests {
         // Act: the operator takes over and sends nothing more
         alice.send_fresh_action(vec![1.0]).await;
 
-        // Assert
         loop {
             let command = robot.next_command().await;
             if matches!(&command, Command::Apply { driver, .. } if driver == "operators/alice") {
@@ -538,13 +516,11 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn publishing_state_never_waits_for_the_relay() {
-        // Arrange
         let mut room = TestRoom::spawn("state-queue", ROOM).await;
         let robot = TestRobot::run(&mut room, NEVER_STALE).await;
         let _state = room.robot_track(TrackKind::State).await;
         exhaust_stream_credit(&robot.robot).await;
 
-        // Act / Assert
         within(async {
             for _ in 0..1_000 {
                 robot.robot.publish_state(Map::new()).await.unwrap();
@@ -586,7 +562,6 @@ mod tests {
         let early = polled_once(&mut end).await;
         robot.session.close().await;
 
-        // Assert
         assert!(early.is_none(), "returned before the write: {early:?}");
         let error = format!("{:#}", within(end).await.unwrap_err());
         assert!(error.contains("record not sent"), "{error}");
@@ -594,7 +569,6 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn episode_calls_report_the_record_dropped_when_too_many_wait_for_the_relay() {
-        // Arrange
         let mut room = TestRoom::spawn("episode-queue", ROOM).await;
         let robot = TestRobot::run(&mut room, NEVER_STALE).await;
         let _episodes = room.robot_track(TrackKind::Episode).await;

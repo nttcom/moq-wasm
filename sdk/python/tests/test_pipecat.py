@@ -243,10 +243,8 @@ def room_options(audio_in: bool = False, video_in: bool = False, **overrides) ->
 
 
 def test_opus_encoded_speech_decodes_back_to_pcm():
-    # Arrange
     encoder = OpusEncoder()
 
-    # Act
     packets = encoder.encode(tone(0.1), SAMPLE_RATE)
     decoder = OpusDecoder(SAMPLE_RATE)
     pcm = b"".join(decoder.decode(packet) for packet in packets)
@@ -262,7 +260,6 @@ def test_audio_level_of_samples_matches_the_browser_sdks_vectors():
     quiet = np.full(480, 0.001, np.float32)
     silence = np.zeros(480, np.float32)
 
-    # Act / Assert
     assert codecs._audio_level_of_samples(full_scale) == AudioLevel(0, True)
     assert codecs._audio_level_of_samples(quiet) == AudioLevel(60, False)
     assert codecs._audio_level_of_samples(silence) == AudioLevel(127, False)
@@ -277,14 +274,12 @@ def test_audio_level_of_samples_rounds_half_up():
 
 
 def test_audio_level_of_samples_clamps_and_handles_empty_or_non_finite_samples():
-    # Arrange
     empty = np.array([], np.float32)
     louder_than_full_scale = np.full(480, 2.0, np.float32)
     quieter_than_quietest = np.full(480, 10 ** (-130 / 20), np.float32)
     infinite = np.array([np.inf], np.float64)
     not_a_number = np.array([np.nan], np.float64)
 
-    # Act / Assert
     assert codecs._audio_level_of_samples(empty) == AudioLevel(127, False)
     assert codecs._audio_level_of_samples(louder_than_full_scale) == AudioLevel(0, True)
     assert codecs._audio_level_of_samples(quieter_than_quietest) == AudioLevel(127, False)
@@ -297,17 +292,14 @@ def test_audio_level_of_samples_has_voice_activity_up_to_level_50(level, voice_a
     # Arrange: constant samples whose RMS is `level` dBov
     samples = np.full(480, 10 ** (-level / 20), np.float32)
 
-    # Act / Assert
     assert codecs._audio_level_of_samples(samples) == AudioLevel(level, voice_activity)
 
 
 def test_opus_encode_with_level_pairs_each_packet_with_the_level_of_its_pcm():
-    # Arrange
     encoder = OpusEncoder()
     silence = bytes(960 * 2)
     square_wave = np.tile(np.array([32767, -32768], np.int16), 480).tobytes()
 
-    # Act
     silent = encoder.encode_with_level(silence, 48_000)
     loud = encoder.encode_with_level(square_wave, 48_000)
     tail = encoder.finish_with_level()
@@ -326,7 +318,6 @@ def test_the_encoders_flush_packet_measures_the_last_samples_of_the_last_frame()
         [np.tile(np.array([32767, -32768], np.int16), 324), np.zeros(312, np.int16)]
     ).tobytes()
 
-    # Act
     encoded = encoder.encode_with_level(mixed, 48_000)
     tail = encoder.finish_with_level()
 
@@ -364,7 +355,6 @@ def test_each_opus_packets_audio_level_matches_its_decoded_audio(channels, noise
         decoder = OpusDecoder(48_000, channels)
         pcm = burst_silence_pcm(channels, sample_rate, seed)
 
-        # Act
         packets = encoder.encode_with_level(pcm, sample_rate, channels)
         packets += encoder.finish_with_level()
 
@@ -379,12 +369,10 @@ def test_each_opus_packets_audio_level_matches_its_decoded_audio(channels, noise
 
 @pytest.mark.parametrize("codec", ["H264", "VP8"])
 def test_the_video_encoder_opens_with_a_keyframe_and_makes_one_on_request(codec):
-    # Arrange
     encoder = VideoEncoder(codec, *SIZE, 30)
     first = encoder.encode(picture(0), SIZE, "RGB")
     second = encoder.encode(picture(10), SIZE, "RGB")
 
-    # Act
     encoder.request_keyframe()
     requested = encoder.encode(picture(20), SIZE, "RGB")
 
@@ -400,10 +388,8 @@ def test_the_video_encoder_opens_with_a_keyframe_and_makes_one_on_request(codec)
     [("RGB", b"\x00\x00\xff"), ("RGBA", b"\x00\x00\xff\xff"), ("BGR", b"\xff\x00\x00"), ("BGRA", b"\xff\x00\x00\xff")],
 )
 def test_the_video_encoder_reads_a_picture_in_each_color_format_it_takes(color_format, blue):
-    # Arrange
     encoder = VideoEncoder("H264", *SIZE, 30)
 
-    # Act
     packets = encoder.encode(blue * (SIZE[0] * SIZE[1]), SIZE, color_format)
 
     # Assert: the picture decodes blue
@@ -425,19 +411,15 @@ def test_the_video_encoder_reads_a_picture_in_each_color_format_it_takes(color_f
     ],
 )
 def test_the_video_encoder_refuses_a_color_format_it_does_not_take_or_a_picture_of_another_length(image, color_format):
-    # Arrange
     encoder = VideoEncoder("H264", *SIZE, 30)
 
-    # Act / Assert
     with pytest.raises(ValueError):
         encoder.encode(image, SIZE, color_format)
 
 
 def test_the_video_encoder_refuses_a_size_that_is_no_integers():
-    # Arrange
     encoder = VideoEncoder("H264", *SIZE, 30)
 
-    # Act / Assert
     with pytest.raises(ValueError, match="width and a height"):
         encoder.encode(picture(0), (float(SIZE[0]), SIZE[1]), "RGB")
 
@@ -453,10 +435,8 @@ def test_the_video_encoder_refuses_a_size_that_is_no_integers():
     ],
 )
 def test_the_h264_encoders_codec_string_names_the_profile_and_level_of_its_sps(width, height, framerate, bitrate, codec_string):
-    # Arrange
     encoder = VideoEncoder("H264", width, height, framerate, bitrate)
 
-    # Act
     keyframe = b"".join(encoder.encode(picture(0), SIZE, "RGB"))
 
     # Assert: profile_idc, the constraint flags and level_idc follow the SPS's NAL unit header
@@ -481,7 +461,6 @@ async def test_decoded_pictures_carry_the_location_of_their_object_and_are_thinn
         for object_id, payload in list(enumerate(second))[1:]:
             yield video_object(1, object_id, payload)
 
-    # Act
     every = [decoded async for decoded in decode_pictures(objects(), "avc1.42e01f")]
     thinned = [decoded async for decoded in decode_pictures(objects(), "avc1.42e01f", interval=60)]
 
@@ -544,7 +523,6 @@ async def test_every_picture_of_groups_with_b_frames_is_decoded_with_the_locatio
                 yield video_object(group_id, object_id, payload)
             yield video_object(group_id, len(group), b"", status=END_OF_GROUP)
 
-    # Act
     decoded = [d async for d in decode_pictures(objects(), "avc1.64001f")]
 
     # Assert: in presentation order, each picture at the object that carried it (lossy, to the 10)
@@ -566,12 +544,10 @@ def test_the_decoders_remember_no_more_than_one_entry_per_supported_codec_family
             with contextlib.suppress(ValueError):
                 VideoDecoder(codec)
 
-    # Assert
     assert sum(function.cache_info().currsize for function in cached) <= len(codecs.VIDEO_DECODERS)
 
 
 def test_a_video_codec_other_than_h264_and_vp8_is_refused():
-    # Act / Assert
     with pytest.raises(ValueError, match="H265"):
         VideoEncoder("H265", *SIZE, 30)
 
@@ -599,10 +575,8 @@ async def test_an_av1_track_decodes_in_software():
         for object_id, payload in enumerate(payloads):
             yield video_object(0, object_id, payload)
 
-    # Act
     decoded = [d async for d in decode_pictures(objects(), "av01.0.04M.08")]
 
-    # Assert
     assert len(decoded) == 3
     assert {(d.picture.width, d.picture.height) for d in decoded} == {SIZE}
 
@@ -656,7 +630,6 @@ def test_dropping_an_av1_decoder_mid_group_does_not_deadlock():
     command = [sys.executable, "-c", AV1_TEARDOWNS, "libsvtav1" if "libsvtav1" in AV1_ENCODERS else AV1_ENCODERS[0]]
     environment = {**os.environ, "PYTHONPATH": os.pathsep.join([str(Path(codecs.__file__).parents[1]), os.environ.get("PYTHONPATH", "")])}
 
-    # Act
     finished = subprocess.run(command, env=environment, capture_output=True, text=True)
 
     # Assert: no step deadlocked
@@ -664,7 +637,6 @@ def test_dropping_an_av1_decoder_mid_group_does_not_deadlock():
 
 
 async def test_a_participants_audio_reaches_the_sink_with_its_participant_id(session, native):
-    # Arrange
     native.tracks["catalog"] = [[AUDIO_CATALOG, STAY_OPEN]]
     native.tracks["audio"] = [OpusEncoder().encode(tone(0.04), SAMPLE_RATE)]
     sink = RecordingSink()
@@ -672,11 +644,9 @@ async def test_a_participants_audio_reaches_the_sink_with_its_participant_id(ses
     await room.start_audio()
     await room.start("input")
 
-    # Act
     native.publish([*ROOM, "alice"])
     await within(sink.received.wait())
 
-    # Assert
     assert sink.audio[0][1:] == (SAMPLE_RATE, "alice")
     assert sink.events[:3] == [
         ("on_connected",),
@@ -718,11 +688,9 @@ async def test_a_participants_audio_is_decoded_in_order_with_a_fresh_decoder_aft
     sink = RecordingSink()
     receiver = ParticipantReceiver(RemoteBroadcast(session, [*ROOM, "alice"]), receive_options(audio_in=True), sink)
 
-    # Act
     running = asyncio.create_task(receiver.run())
     await asyncio.sleep(0.1)
 
-    # Assert
     assert [packets for packets in decoders if packets] == decoded
     running.cancel()
     await asyncio.gather(running, return_exceptions=True)
@@ -790,7 +758,6 @@ async def test_the_silence_a_microphone_skips_is_passed_on_as_it_is_captured(mon
     silence = [(0.06, 0.04, OPUS_SILENCE), (0.46, 0.44, OPUS_SILENCE)]
     resumed = [(0.66, 0.64, SPEECH), (0.66, 0.66, SPEECH)]
 
-    # Act
     passed = await heard(monkeypatch, virtual_clock, [*speech, *silence, *resumed])
 
     # Assert: no silence before it was captured, none missing after, and the audio takes as long as it did
@@ -805,10 +772,8 @@ async def test_the_silence_a_microphone_skips_is_passed_on_as_it_is_captured(mon
 
 async def test_speech_that_arrives_late_or_early_after_a_silence_is_passed_on_whole(monkeypatch, virtual_clock):
     for delay in (-0.1, 0.0, 0.1):
-        # Arrange
         resumed = [(0.3 + delay + index * 0.02, 0.3 + index * 0.02, SPEECH) for index in range(3)]
 
-        # Act
         passed = await heard(monkeypatch, virtual_clock, [(0.0, 0.0, OPUS_SILENCE), *resumed])
 
         # Assert: late speech finds at most as much more silence before it as it is late
@@ -818,10 +783,8 @@ async def test_speech_that_arrives_late_or_early_after_a_silence_is_passed_on_wh
 
 
 async def test_silence_ends_a_second_after_a_microphone_last_told_of_it(monkeypatch, virtual_clock):
-    # Act
     passed = await heard(monkeypatch, virtual_clock, [(0.0, 0.0, OPUS_SILENCE), (0.4, 0.4, OPUS_SILENCE)])
 
-    # Assert
     assert sum(seconds_of(part) for _, part in passed) == pytest.approx(1.4, abs=0.03)
     assert passed[-1][0] <= 1.41
 
@@ -835,10 +798,8 @@ async def test_silence_of_a_publisher_whose_capture_time_starts_over_is_passed_o
 
 
 async def test_audio_after_a_longer_break_is_not_preceded_by_all_of_it(monkeypatch, virtual_clock):
-    # Act
     passed = await heard(monkeypatch, virtual_clock, [(0.0, 0.0, OPUS_SILENCE), (2.5, 60.0, SPEECH)])
 
-    # Assert
     assert sum(seconds_of(part) for _, part in passed if not any(part)) <= 1.001
     assert passed[-1][1] == SPEECH[:2] * 320
 
@@ -851,11 +812,9 @@ async def test_a_track_the_catalog_puts_in_another_namespace_is_subscribed_there
     sink = RecordingSink()
     receiver = ParticipantReceiver(RemoteBroadcast(session, [*ROOM, "alice"]), receive_options(audio_in=True), sink)
 
-    # Act
     running = asyncio.create_task(receiver.run())
     await within(sink.received.wait())
 
-    # Assert
     assert native.subscribed[0] == (["anon", "room", "alice-mic"], "audio")
     running.cancel()
     await asyncio.gather(running, return_exceptions=True)
@@ -879,7 +838,6 @@ async def test_a_track_a_new_catalog_replaces_is_subscribed_to_once_the_old_one_
     while len(native.subscriptions) < 2:
         await asyncio.sleep(0.01)
 
-    # Act
     renaming.set()
     await asyncio.sleep(0.05)
     subscribed_while_unsubscribing = [name for _, name in native.subscribed]
@@ -887,7 +845,6 @@ async def test_a_track_a_new_catalog_replaces_is_subscribed_to_once_the_old_one_
     while len(native.subscribed) < 2:
         await within(asyncio.sleep(0.01))
 
-    # Assert
     assert subscribed_while_unsubscribing == ["audio"]
     assert [name for _, name in native.subscribed] == ["audio", "mic"]
     running.cancel()
@@ -927,7 +884,6 @@ async def test_a_track_replaced_while_its_media_is_being_pushed_is_unsubscribed_
     running = asyncio.create_task(receiver.run())
     await within(pushing.wait())
 
-    # Act
     renaming.set()
     await asyncio.sleep(0.05)
     subscribed_while_unsubscribing = [name for _, name in native.subscribed]
@@ -935,7 +891,6 @@ async def test_a_track_replaced_while_its_media_is_being_pushed_is_unsubscribed_
     while len(native.subscribed) < 2:
         await within(asyncio.sleep(0.01))
 
-    # Assert
     assert subscribed_while_unsubscribing == [kind]
     assert [name for _, name in native.subscribed] == [kind, "renamed"]
     running.cancel()
@@ -964,7 +919,6 @@ async def test_a_participant_ends_only_once_the_tracks_a_new_catalog_replaced_ar
     unsubscribing.set()
     await within(asyncio.gather(running, return_exceptions=True))
 
-    # Assert
     assert not ended_while_unsubscribing
     assert all(subscription.closed for subscription in native.subscriptions)
 
@@ -988,7 +942,6 @@ async def test_a_participant_ends_only_once_a_released_track_is_unsubscribed(ses
     unsubscribing.set()
     await within(asyncio.gather(running, releasing, return_exceptions=True))
 
-    # Assert
     assert not ended_while_unsubscribing
     assert all(subscription.closed for subscription in native.subscriptions)
 
@@ -1008,14 +961,12 @@ async def test_a_release_retried_after_a_cancelled_one_returns_once_the_track_is
     cancelled.cancel()
     await asyncio.gather(cancelled, return_exceptions=True)
 
-    # Act
     retried = asyncio.create_task(receiver.release("camera"))
     await asyncio.sleep(0.05)
     released_while_unsubscribing = retried.done()
     unsubscribing.set()
     await within(retried)
 
-    # Assert
     assert not released_while_unsubscribing
     assert native.subscriptions[1].closed
     running.cancel()
@@ -1060,7 +1011,6 @@ async def test_a_release_whose_answer_is_being_delivered_keeps_no_picture_of_the
     releasing = asyncio.create_task(receiver.release("camera"))
     await within(sink.answering.wait())
 
-    # Assert
     assert kept_media.alive() == (0, 0)
     sink.finish.set()
     await within(releasing)
@@ -1084,7 +1034,6 @@ async def test_released_video_sources_leave_no_sampler_behind_once_their_request
     # Act: the deadlines of the requests the releases answered expire
     await within(asyncio.gather(*deadlines))
 
-    # Assert
     assert len(sink.unanswered) == 3
     assert receiver._samplers == {}
     running.cancel()
@@ -1137,14 +1086,12 @@ async def test_an_image_request_made_while_its_source_is_released_is_answered_by
     await until(lambda: native.subscriptions[1].unsubscribing)
     request = UserImageRequestFrame(user_id="alice")
 
-    # Act
     requesting = asyncio.create_task(receiver.request_image(request))
     await asyncio.sleep(0.05)
     unsubscribing.set()
     await within(asyncio.gather(releasing, requesting))
     await until(lambda: sink.pictures or sink.unanswered)
 
-    # Assert
     assert sink.unanswered == []
     assert [picture.request for picture in sink.pictures] == [request]
     running.cancel()
@@ -1177,7 +1124,6 @@ async def test_a_request_a_cancelled_release_answers_is_not_answered_by_the_subs
     unsubscribing.set()
     await until(lambda: sink.pictures and sink.unanswered)
 
-    # Assert
     assert sink.unanswered == [(released, "camera of alice released")]
     assert [picture.request for picture in sink.pictures] == [later]
     running.cancel()
@@ -1203,13 +1149,11 @@ async def test_an_image_request_made_after_a_queued_release_was_called_is_answer
     await asyncio.sleep(0.05)
     request = UserImageRequestFrame(user_id="alice")
 
-    # Act
     await within(receiver.request_image(request))
     unsubscribing.set()
     await within(asyncio.gather(first, second))
     await until(lambda: sink.pictures or sink.unanswered)
 
-    # Assert
     assert sink.unanswered == []
     assert [picture.request for picture in sink.pictures] == [request]
     running.cancel()
@@ -1251,7 +1195,6 @@ async def test_an_image_request_made_after_a_queued_release_was_called_is_answer
     camera_unsubscribing.set()
     await until(lambda: sink.pictures or sink.unanswered)
 
-    # Assert
     assert sink.unanswered == []
     assert [picture.request for picture in sink.pictures] == [request]
     running.cancel()
@@ -1285,12 +1228,10 @@ async def test_an_image_request_made_after_an_earlier_release_dropped_its_sample
     request = UserImageRequestFrame(user_id="alice")
     await within(receiver.request_image(request))
 
-    # Act
     screen_unsubscribing.set()
     await within(asyncio.gather(releasing_screen, second_camera_release))
     await until(lambda: sink.pictures or sink.unanswered)
 
-    # Assert
     assert sink.unanswered == []
     assert [picture.request for picture in sink.pictures] == [request]
     running.cancel()
@@ -1318,7 +1259,6 @@ async def test_a_source_captured_while_the_participant_leaves_is_not_subscribed_
     unsubscribing.set()
     await within(asyncio.gather(running, return_exceptions=True))
 
-    # Assert
     assert [name for _, name in native.subscribed] == ["audio"]
     assert all(subscription.closed for subscription in native.subscriptions)
 
@@ -1347,7 +1287,6 @@ async def test_a_video_in_track_selector_that_fails_on_a_later_catalog_is_report
     running = asyncio.create_task(receiver.run())
     await until(lambda: len(native.subscriptions) == 3)
 
-    # Act
     later.set()
     await until(lambda: any(event[0] == "on_error" for event in sink.events))
 
@@ -1386,7 +1325,6 @@ async def test_an_on_error_handler_capturing_a_fallback_source_after_the_selecto
     options = receive_options(video_sources={"camera": ON_REQUEST_ONLY}, video_in_track=select)
     receiver = ParticipantReceiver(RemoteBroadcast(session, [*ROOM, "alice"]), options, sink)
 
-    # Act
     running = asyncio.create_task(receiver.run())
     await within(sink.captured.wait())
     await asyncio.sleep(0.05)
@@ -1403,11 +1341,9 @@ async def test_a_refused_subscribe_reports_no_subscribed_track(session, native):
     sink = RecordingSink()
     receiver = ParticipantReceiver(RemoteBroadcast(session, [*ROOM, "alice"]), receive_options(audio_in=True), sink)
 
-    # Act
     running = asyncio.create_task(receiver.run())
     await asyncio.sleep(0.05)
 
-    # Assert
     assert [event for event in sink.events if event[0] == "on_track_subscribed"] == []
     running.cancel()
     await asyncio.gather(running, return_exceptions=True)
@@ -1421,7 +1357,6 @@ async def test_a_track_that_failed_to_decode_is_received_again_with_a_fresh_deco
     sink = RecordingSink()
     receiver = ParticipantReceiver(RemoteBroadcast(session, [*ROOM, "alice"]), receive_options(audio_in=True), sink)
 
-    # Act
     running = asyncio.create_task(receiver.run())
     await within(sink.received.wait())
 
@@ -1451,11 +1386,9 @@ async def test_a_video_track_received_again_after_a_decoder_error_decodes_with_t
     options = receive_options(video_sources={"camera": float("inf")})
     receiver = ParticipantReceiver(RemoteBroadcast(session, [*ROOM, "alice"]), options, sink)
 
-    # Act
     running = asyncio.create_task(receiver.run())
     await until(lambda: any(picture.location.group_id == 2 for picture in sink.pictures))
 
-    # Assert
     assert [event[0] for event in sink.events].count("on_error") == 1
     assert [(picture.location.group_id, picture.location.object_id) for picture in sink.pictures][:2] == [(0, 0), (2, 0)]
     running.cancel()
@@ -1471,7 +1404,6 @@ async def test_a_track_that_keeps_failing_is_received_again_less_and_less_often(
     options = receive_options(video_sources={"camera": ON_REQUEST_ONLY}, video_in_track=lambda catalog: catalog.tracks[0])
     receiver = ParticipantReceiver(RemoteBroadcast(session, [*ROOM, "alice"]), options, sink)
 
-    # Act
     running = asyncio.create_task(receiver.run())
     await asyncio.sleep(0.25)
 
@@ -1482,7 +1414,6 @@ async def test_a_track_that_keeps_failing_is_received_again_less_and_less_often(
 
 
 async def test_a_participants_video_reaches_the_sink_as_pictures(session, native):
-    # Arrange
     encoder = VideoEncoder("H264", *SIZE, 30)
     frames = [packet for value in (0, 10, 20) for packet in encoder.encode(picture(value), SIZE, "RGB")]
     native.tracks["catalog"] = [[catalog_payload({"name": "video", "role": "video", "packaging": "loc", "codec": "avc1.42e01f", "bitrate": 1000000, "framerate": 30, "isLive": True}), STAY_OPEN]]
@@ -1491,11 +1422,9 @@ async def test_a_participants_video_reaches_the_sink_as_pictures(session, native
     room = Room(session, room_options(video_in=True), sink)
     await room.start("input")
 
-    # Act
     native.publish([*ROOM, "alice"])
     await within(sink.received.wait())
 
-    # Assert
     received = sink.pictures[0]
     assert (received.size, received.participant_id, received.video_source) == (SIZE, "alice", "camera")
     assert (received.location.group_id, received.location.object_id) == (0, 0)
@@ -1514,11 +1443,9 @@ async def test_a_participants_length_prefixed_video_decodes_with_the_video_confi
     options = receive_options(video_sources={"camera": float("inf")})
     receiver = ParticipantReceiver(RemoteBroadcast(session, [*ROOM, "alice"]), options, sink)
 
-    # Act
     running = asyncio.create_task(receiver.run())
     await until(lambda: len(sink.pictures) >= 2)
 
-    # Assert
     assert [(picture.location.group_id, picture.location.object_id) for picture in sink.pictures[:2]] == [(3, 0), (3, 1)]
     running.cancel()
     await asyncio.gather(running, return_exceptions=True)
@@ -1548,7 +1475,6 @@ async def test_a_catalog_changing_only_a_tracks_inline_video_config_receives_the
     running = asyncio.create_task(receiver.run())
     await until(lambda: len(sink.pictures) >= 1)
 
-    # Act
     changing.set()
 
     # Assert: the track was received again and decoded with the new Video Config
@@ -1578,7 +1504,6 @@ async def test_each_subscription_to_a_video_track_is_decoded_afresh(session, nat
     options = receive_options(video_sources={"camera": float("inf")})
     receiver = ParticipantReceiver(RemoteBroadcast(session, [*ROOM, "alice"]), options, sink)
 
-    # Act
     running = asyncio.create_task(receiver.run())
     await until(lambda: len(by_subscription.get(2, [])) >= 4)
 
@@ -1608,7 +1533,6 @@ async def test_following_pictures_decodes_each_subscription_afresh(session, nati
                 if len(by_subscription.get(2, [])) >= 4:
                     return
 
-    # Act
     await within(follow())
 
     # Assert: the pictures the decoders held back came as the first subscription ended, and the
@@ -1618,13 +1542,11 @@ async def test_following_pictures_decodes_each_subscription_afresh(session, nati
 
 
 async def test_the_bots_audio_and_video_go_into_its_media_source_and_a_keyframe_request_is_answered(session, native):
-    # Arrange
     sink = RecordingSink()
     room = Room(session, room_options(audio_out=True, video_out=True), sink)
     await room.start("input")
     source = native.media_broadcasts[0].sources[0]
 
-    # Act
     await room.write_audio(tone(0.04), SAMPLE_RATE)
     await room.write_picture(picture(0), SIZE, "RGB")
     await room.write_picture(picture(10), SIZE, "RGB")
@@ -1632,7 +1554,6 @@ async def test_the_bots_audio_and_video_go_into_its_media_source_and_a_keyframe_
     await asyncio.sleep(0.01)
     await room.write_picture(picture(20), SIZE, "RGB")
 
-    # Assert
     kinds = [call[0] for call in source.calls]
     keyframes = [call[1].startswith(b"\x00\x00\x00\x01\x67") for call in source.calls if call[0] == "push_video"]
     assert kinds[:2] == ["configure_video", "configure_audio"]
@@ -1644,13 +1565,11 @@ async def test_the_bots_audio_and_video_go_into_its_media_source_and_a_keyframe_
 async def test_the_bots_media_write_that_finds_its_media_source_failed_raises_and_later_ones_are_dropped(
     session, native,
 ):
-    # Arrange
     room = Room(session, room_options(audio_out=True, video_out=True), RecordingSink())
     await room.start("input")
     source = native.media_broadcasts[0].sources[0]
     source.failure = RuntimeError("media publishing stopped")
 
-    # Act / Assert
     with pytest.raises(RuntimeError, match="media publishing stopped"):
         await room.write_picture(picture(0), SIZE, "RGB")
     assert await room.write_audio(tone(0.04), SAMPLE_RATE) is False
@@ -1661,7 +1580,6 @@ async def test_the_bots_media_write_that_finds_its_media_source_failed_raises_an
 
 
 async def test_the_transport_encodes_and_lists_its_media_at_the_bitrates_and_framerate_of_its_params(session, native):
-    # Arrange
     params = MoqWasmParams(
         room=ROOM,
         audio_out_enabled=True,
@@ -1678,7 +1596,6 @@ async def test_the_transport_encodes_and_lists_its_media_at_the_bitrates_and_fra
     await room.start("output")
     room.interrupt_audio()
 
-    # Assert
     options = native.media_broadcasts[0].sources[0].options
     assert (options["video_bitrate"], options["video_framerate"]) == (500_000, 15)
     opened = room._opened
@@ -1717,7 +1634,6 @@ async def test_a_picture_whose_write_was_cancelled_is_encoded_alone_and_the_next
     cancelled = asyncio.create_task(room.write_picture(picture(10), SIZE, "RGB"))
     await within(asyncio.to_thread(entered.wait))
 
-    # Act
     cancelled.cancel()
     following = asyncio.create_task(room.write_picture(picture(20), SIZE, "RGB"))
     await asyncio.sleep(0.05)
@@ -1733,14 +1649,12 @@ async def test_a_picture_whose_write_was_cancelled_is_encoded_alone_and_the_next
 
 
 async def test_a_picture_whose_write_was_cancelled_as_its_encode_finished_is_sent_before_the_next(session, native):
-    # Arrange
     room = Room(session, room_options(video_out=True), RecordingSink())
     await room.start("input")
     source = native.media_broadcasts[0].sources[0]
     await room.write_picture(picture(0), SIZE, "RGB")
     writing = CancellableTask(room.write_picture(picture(10), SIZE, "RGB"))
 
-    # Act
     await within(writing.cancel_as_it_resumes())
     await asyncio.gather(writing.task, return_exceptions=True)
     await room.write_picture(picture(20), SIZE, "RGB")
@@ -1752,7 +1666,6 @@ async def test_a_picture_whose_write_was_cancelled_as_its_encode_finished_is_sen
 
 
 async def test_the_room_ends_once_both_processors_stopped_it_however_often_each_did(session, native):
-    # Arrange
     sink = RecordingSink()
     room = Room(session, room_options(audio_in=True, audio_out=True), sink)
     await room.start("input")
@@ -1764,22 +1677,18 @@ async def test_the_room_ends_once_both_processors_stopped_it_however_often_each_
     first_stop = list(native.calls)
     await room.stop("output")
 
-    # Assert
     assert ("media_close", [*ROOM, "bot"]) not in first_stop
     assert ("media_close", [*ROOM, "bot"]) in native.calls
     assert sink.events[-1] == ("on_disconnected",)
 
 
 async def test_the_bot_publishes_under_the_broadcast_it_names(session, native):
-    # Arrange
     voice = [*ROOM, "bots", "voice-agent"]
     room = Room(session, room_options(audio_out=True, broadcast=voice), RecordingSink())
 
-    # Act
     await room.start("input")
     await room.stop("input")
 
-    # Assert
     assert ("media_announce", voice) in native.calls
 
 
@@ -1790,14 +1699,12 @@ async def test_the_second_processor_starting_the_room_waits_until_it_is_publishe
     first = asyncio.create_task(room.start("input"))
     await asyncio.sleep(0.01)
 
-    # Act
     second = asyncio.create_task(room.start("output"))
     await asyncio.sleep(0.01)
     waited = not second.done()
     native.announce_gate.set()
     await within(asyncio.gather(first, second))
 
-    # Assert
     assert waited
     await room.stop("input")
     await room.stop("output")
@@ -1839,7 +1746,6 @@ async def test_a_room_whose_only_starter_was_cancelled_as_it_opened_closes(sessi
     await within(cancelled)
     await within(asyncio.gather(starting.task, return_exceptions=True))
 
-    # Assert
     assert ("unannounce", [*ROOM, "bot"]) in native.calls
     assert ("unsubscribe_namespace", ROOM) in native.calls
     assert sink.events[-1] == ("on_disconnected",)
@@ -1853,7 +1759,6 @@ async def test_a_room_started_again_while_its_stop_tears_it_down_opens_once_the_
     stopping = asyncio.create_task(room.stop("output"))
     await asyncio.sleep(0.01)
 
-    # Act
     restarting = asyncio.create_task(room.start("output"))
     await asyncio.sleep(0.01)
     started_during_teardown = restarting.done()
@@ -1954,21 +1859,17 @@ async def test_stopping_a_restart_that_waits_for_the_teardown_leaves_the_teardow
 
 
 async def test_a_room_with_an_unsupported_video_codec_fails_its_start_with_the_configuration_error(session):
-    # Arrange
     room = Room(session, room_options(video_out=True, video_out_codec="H266"), RecordingSink())
 
-    # Act / Assert
     with pytest.raises(ValueError):
         await within(room.start("output"))
 
 
 async def test_a_refused_room_watch_fails_both_processors_starts(session, native):
-    # Arrange
     native.refuse_watch = True
     sink = RecordingSink()
     room = Room(session, room_options(audio_in=True), sink)
 
-    # Act
     results = await within(asyncio.gather(room.start("input"), room.start("output"), return_exceptions=True))
 
     # Assert: the room is withdrawn and reported
@@ -2021,11 +1922,9 @@ async def test_a_room_that_cannot_open_leaves_both_processors_unusable_and_ends_
     )
     runner = WorkerRunner(handle_sigint=False)
 
-    # Act
     await runner.add_workers(worker)
     await within(runner.run())
 
-    # Assert
     assert not any(processor.is_usable for processor in processors)
 
 
@@ -2039,7 +1938,6 @@ async def test_an_output_whose_room_never_opened_passes_on_the_frames_it_has_no_
     audio = OutputAudioRawFrame(audio=tone(0.04), sample_rate=SAMPLE_RATE, num_channels=1)
     frames = [UserStartedSpeakingFrame(), audio, TTSStoppedFrame(), StopFrame()]
 
-    # Act
     for frame in frames:
         await within(output.process_frame(frame, FrameDirection.DOWNSTREAM))
 
@@ -2061,7 +1959,6 @@ async def test_cleaning_up_the_transports_processors_withdraws_the_room_that_no_
     await within(transport.output().cleanup())
     await within(transport.input().cleanup())
 
-    # Assert
     assert native.calls.count(("media_close", [*ROOM, "bot"])) == 1
     assert ("unsubscribe_namespace", ROOM) in native.calls
 
@@ -2084,7 +1981,6 @@ async def test_cleaning_up_an_input_whose_stop_was_cancelled_returns_once_the_ro
     native.watch_close_gate.set()
     await within(asyncio.gather(stopping, cleaning, return_exceptions=True))
 
-    # Assert
     assert not cleaned_while_withdrawing
     assert native.calls.count(("unannounce", [*ROOM, "bot"])) == 1
 
@@ -2104,23 +2000,19 @@ class FailingFilter(BaseAudioFilter):
 
 
 async def test_cleaning_up_an_output_whose_audio_filter_fails_to_stop_withdraws_the_room(session, native):
-    # Arrange
     params = MoqWasmParams(room=ROOM, audio_out_enabled=True, audio_out_filter=FailingFilter())
     started = MoqWasmTransport(session, params).output()
     await within(start_alone(started))
 
-    # Act
     with pytest.raises(OSError):
         await within(started.cleanup())
 
-    # Assert
     assert ("media_close", [*ROOM, "bot"]) in native.calls
 
 
 async def test_cleaning_up_a_participant_input_whose_audio_filter_fails_to_stop_unsubscribes_its_tracks(
     session, native,
 ):
-    # Arrange
     native.tracks["catalog"] = [[AUDIO_CATALOG, STAY_OPEN]]
     native.tracks["audio"] = [[STAY_OPEN]]
     participant_input = MoqWasmParticipantInput(
@@ -2131,7 +2023,6 @@ async def test_cleaning_up_a_participant_input_whose_audio_filter_fails_to_stop_
     while len(native.subscriptions) < 2:
         await asyncio.sleep(0.01)
 
-    # Act
     with pytest.raises(OSError):
         await within(participant_input.cleanup())
 
@@ -2140,7 +2031,6 @@ async def test_cleaning_up_a_participant_input_whose_audio_filter_fails_to_stop_
 
 
 async def test_cleaning_up_a_participant_input_that_no_end_frame_stopped_unsubscribes_its_tracks(session, native):
-    # Arrange
     native.tracks["catalog"] = [[AUDIO_CATALOG, STAY_OPEN]]
     native.tracks["audio"] = [[STAY_OPEN]]
     participant_input = MoqWasmParticipantInput(
@@ -2151,7 +2041,6 @@ async def test_cleaning_up_a_participant_input_that_no_end_frame_stopped_unsubsc
     while len(native.subscriptions) < 2:
         await asyncio.sleep(0.01)
 
-    # Act
     await within(participant_input.cleanup())
 
     # Assert: the catalog and the audio track
@@ -2176,7 +2065,6 @@ async def test_a_cleaned_up_participant_input_keeps_no_decoder_or_picture(kept_m
     await within(start_alone(participant_input))
     await until(lambda: kept_media.decoders and kept_media.pictures)
 
-    # Act
     await within(participant_input.cleanup())
 
     # Assert: the application still holds the input
@@ -2204,7 +2092,6 @@ async def test_a_cleaned_up_participant_input_keeps_no_catalog_subscription(monk
     while len(native.subscriptions) < 2:
         await asyncio.sleep(0.01)
 
-    # Act
     await within(participant_input.cleanup())
     gc.collect()
 
@@ -2242,7 +2129,6 @@ async def test_a_cleaned_up_participant_input_keeps_neither_the_broadcast_nor_it
     await within(start_alone(participant_input))
     await until(lambda: len(native.subscriptions) == 2)
 
-    # Act
     await within(participant_input.cleanup())
     gc.collect()
     await within(participant_input.request_image(UserImageRequestFrame(user_id="alice", result_callback=answered)))
@@ -2286,7 +2172,6 @@ async def test_a_participant_input_whose_stop_was_cancelled_answers_its_image_re
     unsubscribing.set()
     await within(asyncio.gather(stopping, cleaning, return_exceptions=True))
 
-    # Assert
     assert not cleaned_while_unsubscribing
     assert answers == [{"error": "alice left"}]
     assert [subscription.closed for subscription in native.subscriptions] == [True, True]
@@ -2327,7 +2212,6 @@ async def test_a_participant_input_whose_session_closed_answers_its_image_reques
     await bot_session.close()
     await within(asyncio.gather(running, return_exceptions=True))
 
-    # Assert
     assert answers == [{"error": "alice left"}]
     await alice.__aexit__(None, None, None)
     await alice_session.close()
@@ -2365,14 +2249,12 @@ async def test_an_end_frame_lets_the_timeout_answer_being_delivered_finish_befor
     await within(participant_input.request_image(UserImageRequestFrame(user_id="alice", result_callback=held)))
     await within(held.delivering.wait())
 
-    # Act
     stopping = asyncio.create_task(participant_input.stop(EndFrame()))
     await asyncio.sleep(0.05)
     stopped_while_delivering = stopping.done()
     held.finish.set()
     await within(stopping)
 
-    # Assert
     assert not stopped_while_delivering
     assert outcomes == [{"error": "alice has no camera track"}]
     await within(participant_input.cleanup())
@@ -2404,14 +2286,12 @@ async def test_a_release_retried_after_one_cancelled_while_answering_returns_onc
     releasing.cancel()
     await asyncio.gather(releasing, return_exceptions=True)
 
-    # Act
     retried = asyncio.create_task(participant_input._receiver.release("camera"))
     await asyncio.sleep(0.05)
     returned_while_answering = retried.done()
     held.finish.set()
     await within(retried)
 
-    # Assert
     assert not returned_while_answering
     assert outcomes == [{"error": "camera of alice released"}] * 2
     await within(participant_input.cleanup())
@@ -2442,7 +2322,6 @@ async def test_an_image_requests_error_callback_releasing_its_own_source_returns
     # Act: a release from outside answers the request
     await within(participant_input._receiver.release("camera"))
 
-    # Assert
     assert released.is_set()
     assert outcomes == [{"error": "camera of alice released"}]
     await within(participant_input.cleanup())
@@ -2476,29 +2355,24 @@ async def test_two_timed_out_image_requests_whose_error_callbacks_release_their_
     await within(start_alone(participant_input))
     await until(lambda: len(native.subscriptions) == 2)
 
-    # Act
     for _ in range(2):
         await within(participant_input.request_image(UserImageRequestFrame(user_id="alice", result_callback=release_on_error)))
     await within(until(lambda: len(released) == 2))
 
-    # Assert
     assert released == [{"error": "no picture of camera of alice came in time"}] * 2
     await within(participant_input.stop(EndFrame()))
     await within(participant_input.cleanup())
 
 
 async def test_the_transport_registers_the_events_of_moq_transport(session):
-    # Act
     transport = MoqWasmTransport(session, MoqWasmParams(room=ROOM, audio_in_enabled=True))
 
-    # Assert
     for event in ("on_connected", "on_disconnected", "on_client_connected", "on_client_disconnected", "on_track_subscribed", "on_error"):
         transport.event_handler(event)(lambda *args: None)
     assert transport.input() is transport.input()
 
 
 async def test_the_transport_gives_the_id_of_a_client_its_on_client_connected_passed(session, native):
-    # Arrange
     transport = MoqWasmTransport(session, MoqWasmParams(room=ROOM, audio_out_enabled=True))
     connected = asyncio.Event()
     client_ids = []
@@ -2510,17 +2384,14 @@ async def test_the_transport_gives_the_id_of_a_client_its_on_client_connected_pa
 
     await within(start_alone(transport.output()))
 
-    # Act
     native.publish([*ROOM, "alice"])
     await within(connected.wait())
 
-    # Assert
     assert client_ids == ["alice"]
     await transport.output().cleanup()
 
 
 async def test_a_participant_input_pushes_only_its_participants_audio_and_publishes_nothing(session, native):
-    # Arrange
     native.tracks["catalog"] = [[AUDIO_CATALOG, STAY_OPEN]]
     native.tracks["audio"] = [OpusEncoder().encode(tone(0.04), SAMPLE_RATE)]
     participant_input = MoqWasmParticipantInput(
@@ -2530,10 +2401,8 @@ async def test_a_participant_input_pushes_only_its_participants_audio_and_publis
     subscribed = []
     participant_input.event_handler("on_track_subscribed")(lambda _, track: subscribed.append(track))
 
-    # Act
     down, _ = await within(run_test(participant_input, frames_to_send=[SleepFrame(0.5)]))
 
-    # Assert
     audio = [frame for frame in down if isinstance(frame, UserAudioRawFrame)]
     assert audio and {frame.user_id for frame in audio} == {"alice"}
     assert subscribed == [MoqWasmTrack("alice", "audio", "audio")]
@@ -2565,7 +2434,6 @@ async def test_a_stereo_input_pushes_stereo_audio_of_a_participant(
         params = MoqWasmInputParams(audio_in_enabled=True, audio_in_sample_rate=48_000, audio_in_channels=2)
         audio_input = MoqWasmParticipantInput(RemoteBroadcast(session, [*ROOM, "alice"]), params)
 
-    # Act
     down, _ = await within(run_test(audio_input, frames_to_send=[SleepFrame(0.5)]))
 
     # Assert: two interleaved channels, each with its own tone
@@ -2592,7 +2460,6 @@ async def test_an_input_keeps_the_params_it_was_built_with(input_kind, session, 
         audio_input = MoqWasmParticipantInput(RemoteBroadcast(session, [*ROOM, "alice"]), params)
     params.audio_in_channels = 2
 
-    # Act
     down, _ = await within(run_test(audio_input, frames_to_send=[SleepFrame(0.5)]))
 
     # Assert: the audio is decoded and labelled mono, as when the input was built
@@ -2639,7 +2506,6 @@ async def test_a_pipeline_built_again_from_the_transport_after_a_cancel_frame_op
     await within(run_test(Pipeline(list(first)), frames_to_send=[SleepFrame(0.1), CancelFrame()], send_end_frame=False))
     message = OutputTransportMessageFrame(message=MoqWasmTrackObject("status", b"again"))
 
-    # Act
     second = (transport.input(), transport.output())
     await within(run_test(Pipeline(list(second)), frames_to_send=[SleepFrame(0.1), message, SleepFrame(0.1)]))
 
@@ -2702,11 +2568,9 @@ async def test_a_pipeline_built_again_from_the_transport_after_its_room_was_refu
     native.refuse_watch = False
     message = OutputTransportMessageFrame(message=MoqWasmTrackObject("status", b"accepted"))
 
-    # Act
     processors = (transport.input(), transport.output())
     _, up = await within(run_test(Pipeline(list(processors)), frames_to_send=[SleepFrame(0.1), message, SleepFrame(0.1)]))
 
-    # Assert
     assert not [frame for frame in up if isinstance(frame, ErrorFrame)]
     assert all(processor.is_usable for processor in processors)
     assert native.writers["status"].objects == [(b"accepted", True)]
@@ -2714,7 +2578,6 @@ async def test_a_pipeline_built_again_from_the_transport_after_its_room_was_refu
 
 @pytest.mark.parametrize("asked_for", [False, True])
 async def test_a_participant_input_not_streaming_on_start_pushes_audio_only_once_asked(asked_for, session, native):
-    # Arrange
     native.tracks["catalog"] = [[AUDIO_CATALOG, STAY_OPEN]]
     speaking = asyncio.Event()
     native.tracks["audio"] = [[speaking, *OpusEncoder().encode(tone(0.4), SAMPLE_RATE), STAY_OPEN]]
@@ -2728,7 +2591,6 @@ async def test_a_participant_input_not_streaming_on_start_pushes_audio_only_once
     # Act: alice speaks after the pipeline asked for audio, if it did
     down, _ = await within(run_test(participant_input, frames_to_send=[*frames, SleepFrame(0.3)]))
 
-    # Assert
     assert any(isinstance(frame, UserAudioRawFrame) for frame in down) == asked_for
 
 
@@ -2750,7 +2612,6 @@ async def test_the_rooms_audio_is_subscribed_to_only_once_streaming_starts_for_p
     native.publish([*ROOM, "bob"])
     await asyncio.sleep(0.1)
 
-    # Assert
     assert subscribed_before == []
     assert {participant for _, _, participant in sink.audio} == {"alice", "bob"}
     await room.stop("input")
@@ -2767,10 +2628,8 @@ async def test_a_transport_not_streaming_on_start_subscribes_to_audio_only_once_
     transport.input().enable_audio_in_stream_on_start(False)
     frames = [SleepFrame(0.1), InputTransportStartAudioStreamingFrame()] if asked_for else []
 
-    # Act
     down, _ = await within(run_test(transport.input(), frames_to_send=[*frames, SleepFrame(0.2)]))
 
-    # Assert
     assert any(isinstance(frame, UserAudioRawFrame) for frame in down) == asked_for
     assert bool(native.subscribed) == asked_for
 
@@ -2785,10 +2644,8 @@ async def test_a_participant_input_reads_whether_to_stream_audio_on_start_when_i
     )
     participant_input.enable_audio_in_stream_on_start(False)
 
-    # Act
     down, _ = await within(run_test(participant_input, frames_to_send=[SleepFrame(0.2)]))
 
-    # Assert
     assert not any(isinstance(frame, UserAudioRawFrame) for frame in down)
     assert native.subscribed == []
 
@@ -2809,10 +2666,8 @@ async def test_a_participant_inputs_failed_track_goes_upstream_as_a_non_fatal_er
         ),
     )
 
-    # Act
     _, up = await within(run_test(participant_input, frames_to_send=[SleepFrame(0.5)]))
 
-    # Assert
     errors = [frame for frame in up if isinstance(frame, ErrorFrame)]
     assert len(errors) == 1 and "receiving video of alice failed" in errors[0].error
     assert participant_input.is_usable
@@ -2828,14 +2683,12 @@ def video_frames(count: int) -> list[bytes]:
 
 
 async def test_an_image_request_is_answered_by_the_next_picture_of_a_source_received_for_requests_only(session, native):
-    # Arrange
     native.tracks["catalog"] = [[VIDEO_CATALOG, STAY_OPEN]]
     native.tracks["video"] = [video_frames(3)]
     sink = RecordingSink()
     receiver = ParticipantReceiver(RemoteBroadcast(session, [*ROOM, "alice"]), receive_options(video_sources={"camera": ON_REQUEST_ONLY}), sink)
     request = UserImageRequestFrame(user_id="alice", text="what is there?")
 
-    # Act
     await receiver.request_image(request)
     running = asyncio.create_task(receiver.run())
     await within(sink.received.wait())
@@ -2860,7 +2713,6 @@ async def test_an_image_request_is_answered_by_the_newest_picture_and_not_by_the
     receiver = ParticipantReceiver(RemoteBroadcast(session, [*ROOM, "alice"]), receive_options(video_sources={"camera": ON_REQUEST_ONLY}), sink)
     request = UserImageRequestFrame(user_id="alice", text="what is there?")
 
-    # Act
     await receiver.request_image(request)
     running = asyncio.create_task(receiver.run())
     await within(sink.received.wait())
@@ -2895,7 +2747,6 @@ async def test_an_image_request_is_not_answered_by_a_delayed_group_older_than_th
     await until(lambda: len(sink.pictures) == 1)
     request = UserImageRequestFrame(user_id="alice", text="what is there?")
 
-    # Act
     await receiver.request_image(request)
     delayed.set()
     await until(lambda: any(picture.request is request for picture in sink.pictures))
@@ -2923,11 +2774,9 @@ async def test_an_image_request_made_before_a_new_subscription_is_answered_by_it
     await until(lambda: len(sink.pictures) == 1)
     request = UserImageRequestFrame(user_id="alice", text="what is there?")
 
-    # Act
     await receiver.request_image(request)
     leaving.set()
 
-    # Assert
     await until(lambda: any(picture.request is request for picture in sink.pictures))
     answering = next(picture for picture in sink.pictures if picture.request is request)
     assert answering.location.group_id == 0
@@ -2958,7 +2807,6 @@ async def test_a_request_whose_picture_is_being_delivered_when_the_participant_l
     running.cancel()
     await asyncio.gather(running, return_exceptions=True)
 
-    # Assert
     assert sink.unanswered == [(request, "alice left")]
 
 
@@ -2979,12 +2827,10 @@ async def test_a_request_whose_picture_a_paused_input_dropped_gets_an_error_afte
     async def result_callback(result) -> None:
         results.append(result)
 
-    # Act
     await participant_input.request_image(UserImageRequestFrame(user_id="alice", result_callback=result_callback))
     sending.set()
     await asyncio.sleep(0.3)
 
-    # Assert
     assert results == [{"error": "no picture of camera of alice came in time"}]
     await within(participant_input.cleanup())
 
@@ -3034,14 +2880,12 @@ async def test_a_request_whose_delivery_outlived_its_wait_and_whose_track_was_re
     renaming.set()
     await until(lambda: sink.unanswered)
 
-    # Assert
     assert sink.unanswered == [(request, "no picture of camera of alice came in time")]
     running.cancel()
     await asyncio.gather(running, return_exceptions=True)
 
 
 async def test_an_image_request_for_a_source_not_received_starts_receiving_that_track(session, native):
-    # Arrange
     native.tracks["catalog"] = [[VIDEO_CATALOG, STAY_OPEN]]
     native.tracks["video"] = [[*video_frames(2), STAY_OPEN]]
     sink = RecordingSink()
@@ -3049,11 +2893,9 @@ async def test_an_image_request_for_a_source_not_received_starts_receiving_that_
     running = asyncio.create_task(receiver.run())
     await asyncio.sleep(0.1)
 
-    # Act
     await receiver.request_image(UserImageRequestFrame(user_id="alice", video_source="video"))
     await within(sink.received.wait())
 
-    # Assert
     assert sink.pictures[0].video_source == "video"
     assert ("on_track_subscribed", MoqWasmTrack("alice", "video", "video")) in sink.events
     running.cancel()
@@ -3063,7 +2905,6 @@ async def test_an_image_request_for_a_source_not_received_starts_receiving_that_
 async def test_a_request_for_someone_not_in_the_room_and_one_waiting_when_the_participant_leaves_get_an_error(
     session, native,
 ):
-    # Arrange
     native.tracks["catalog"] = [[catalog_payload(), STAY_OPEN]]
     sink = RecordingSink()
     room = Room(session, room_options(video_in=True), sink)
@@ -3079,7 +2920,6 @@ async def test_a_request_for_someone_not_in_the_room_and_one_waiting_when_the_pa
     running.cancel()
     await asyncio.gather(running, return_exceptions=True)
 
-    # Assert
     assert [error for _, error in sink.unanswered] == ["no participant carol", "bob left"]
     assert sink.unanswered[1][0] is waiting
     await room.stop("input")
@@ -3097,7 +2937,6 @@ async def test_a_request_for_a_source_the_catalog_has_no_track_for_gets_an_error
     await asyncio.sleep(0.01)
     request = UserImageRequestFrame(user_id="alice", video_source="screen")
 
-    # Act
     await receiver.request_image(request)
     await asyncio.sleep(0.02)
     waited = list(sink.unanswered)
@@ -3127,11 +2966,9 @@ async def test_a_named_video_track_the_transport_cannot_decode_is_not_subscribed
     await asyncio.sleep(0.01)
     request = UserImageRequestFrame(user_id="alice", video_source="screen")
 
-    # Act
     await receiver.request_image(request)
     await asyncio.sleep(0.1)
 
-    # Assert
     assert ("subscribe", "screen") not in native.calls
     assert sink.unanswered == [(request, "alice has no screen track")]
     running.cancel()
@@ -3155,7 +2992,6 @@ async def test_a_request_no_picture_answers_gets_an_error_after_a_while(monkeypa
     running = asyncio.create_task(receiver.run())
     request = UserImageRequestFrame(user_id="alice")
 
-    # Act
     await receiver.request_image(request)
     await asyncio.sleep(0.05)
     waited = list(sink.unanswered)
@@ -3178,20 +3014,17 @@ async def test_requests_waiting_on_a_failed_track_or_made_after_the_participant_
     waiting = UserImageRequestFrame(user_id="alice")
     await receiver.request_image(waiting)
 
-    # Act
     running = asyncio.create_task(receiver.run())
     await asyncio.sleep(0.1)
     running.cancel()
     await asyncio.gather(running, return_exceptions=True)
     await receiver.request_image(UserImageRequestFrame(user_id="alice"))
 
-    # Assert
     assert [error for _, error in sink.unanswered] == ["receiving video of alice failed", "alice left"]
     assert sink.unanswered[0][0] is waiting
 
 
 async def test_a_captured_source_passes_pictures_until_it_is_released(session, native):
-    # Arrange
     native.tracks["catalog"] = [[VIDEO_CATALOG, STAY_OPEN]]
     native.tracks["video"] = [[*video_frames(2), STAY_OPEN]]
     sink = RecordingSink()
@@ -3199,7 +3032,6 @@ async def test_a_captured_source_passes_pictures_until_it_is_released(session, n
     running = asyncio.create_task(receiver.run())
     await asyncio.sleep(0.05)
 
-    # Act
     await receiver.capture("video", 1000.0)
     await within(sink.received.wait())
     waiting = UserImageRequestFrame(user_id="alice", video_source="video")
@@ -3232,7 +3064,6 @@ async def test_capturing_a_participants_video_receives_it_at_the_framerate_pipec
     monkeypatch.setattr(Room, "capture", capture)
     deprecation._warned_sites.clear()
 
-    # Act
     with warnings.catch_warnings(record=True) as warned:
         warnings.simplefilter("always")
         await transport.capture_participant_video("alice", framerate, on_request_only=on_request_only)
@@ -3253,7 +3084,6 @@ def test_a_camera_captured_at_its_own_framerate_passes_on_as_many_jittery_pictur
     monkeypatch.setattr(video_in_sampler, "time", SimpleNamespace(time=lambda: clock.now, monotonic=lambda: clock.now))
     pipecat_sampler = video_in_sampler._VideoInSampler(30)
 
-    # Act
     passed = 0
     pipecat_passed = 0
     for index, arrival in enumerate(arrivals):
@@ -3269,17 +3099,14 @@ def test_a_camera_captured_at_its_own_framerate_passes_on_as_many_jittery_pictur
 async def test_an_input_without_video_passes_image_requests_on_and_an_output_passes_on_messages_it_does_not_write(
     session,
 ):
-    # Arrange
     transport = MoqWasmTransport(session, MoqWasmParams(room=ROOM, data_out_tracks={"status": 60}))
     request = UserImageRequestFrame(user_id="camera")
     message = OutputTransportMessageFrame(message=MoqWasmTrackObject("command", b"stop"))
     urgent = OutputTransportMessageUrgentFrame(message=MoqWasmTrackObject("command", b"stop"))
 
-    # Act
     _, up = await within(run_test(transport.input(), frames_to_send=[request], frames_to_send_direction=FrameDirection.UPSTREAM))
     down, _ = await within(run_test(transport.output(), frames_to_send=[message, urgent, SleepFrame(0.1)]))
 
-    # Assert
     assert request in up
     assert down.count(message) == 1 and down.count(urgent) == 1
 
@@ -3290,7 +3117,6 @@ async def test_an_urgent_message_going_upstream_reaches_the_output_upstream_that
     second = MoqWasmTransport(session, MoqWasmParams(room=ROOM, participant_id="b", data_out_tracks={"status": 60}))
     urgent = OutputTransportMessageUrgentFrame(message=MoqWasmTrackObject("transcript", b"hello"))
 
-    # Act
     down, _ = await within(
         run_test(
             Pipeline([first.output(), second.output()]),
@@ -3305,13 +3131,11 @@ async def test_an_urgent_message_going_upstream_reaches_the_output_upstream_that
 
 
 async def test_a_data_track_reaches_the_sink_as_messages_with_their_location(session, native):
-    # Arrange
     native.tracks["catalog"] = [[VIDEO_CATALOG, STAY_OPEN]]
     native.tracks["prompt"] = [[b"first", b"second", STAY_OPEN]]
     sink = RecordingSink()
     receiver = ParticipantReceiver(RemoteBroadcast(session, [*ROOM, "alice"]), receive_options(data_tracks=["prompt"]), sink)
 
-    # Act
     running = asyncio.create_task(receiver.run())
     await within(sink.received.wait())
     await asyncio.sleep(0.05)
@@ -3327,11 +3151,9 @@ async def test_a_data_track_reaches_the_sink_as_messages_with_their_location(ses
 
 
 async def test_transport_messages_write_the_bots_tracks_and_event_timelines(session, native):
-    # Arrange
     room = Room(session, room_options(data_out_tracks={"status": 60}, event_timelines_out={"events": 60}), RecordingSink())
     await room.start("output")
 
-    # Act
     written = [
         await room.write_message(MoqWasmTrackObject("status", b"ready")),
         await room.write_message(MoqWasmEventRecord("events", {"L": [1, 2], "data": {"answer": "yes"}})),
@@ -3347,7 +3169,6 @@ async def test_transport_messages_write_the_bots_tracks_and_event_timelines(sess
 
 
 async def test_a_transport_with_video_but_no_listed_source_follows_the_room_for_requests(session, native):
-    # Arrange
     native.tracks["catalog"] = [[VIDEO_CATALOG, STAY_OPEN]]
     native.tracks["video"] = [[*video_frames(2), STAY_OPEN]]
     sink = RecordingSink()
@@ -3356,25 +3177,20 @@ async def test_a_transport_with_video_but_no_listed_source_follows_the_room_for_
     native.publish([*ROOM, "alice"])
     await asyncio.sleep(0.1)
 
-    # Act
     await room.request_image(UserImageRequestFrame(user_id="alice"))
     await within(sink.received.wait())
 
-    # Assert
     assert sink.pictures[0].request.user_id == "alice"
     await room.stop("input")
 
 
 async def test_the_room_reports_when_no_participant_came_for_the_empty_timeout(session):
-    # Arrange
     sink = RecordingSink()
     room = Room(session, room_options(audio_in=True, empty_timeout=0.05), sink)
 
-    # Act
     await room.start("input")
     await asyncio.sleep(0.3)
 
-    # Assert
     assert ("on_room_empty",) in sink.events
     await room.stop("input")
 
@@ -3387,13 +3203,11 @@ async def test_a_room_receiving_nothing_reports_its_participants_and_when_it_is_
     room = Room(session, room_options(audio_out=True, empty_timeout=0.1), sink)
     await room.start("output")
 
-    # Act
     native.publish([*ROOM, "alice"])
     await asyncio.sleep(0.05)
     native.publish([*ROOM, "alice"], active=False)
     await asyncio.sleep(0.3)
 
-    # Assert
     assert [event for event in sink.events if event[0] != "on_connected"] == [
         ("on_client_connected", "alice"),
         ("on_client_disconnected", "alice"),
@@ -3404,22 +3218,18 @@ async def test_a_room_receiving_nothing_reports_its_participants_and_when_it_is_
 
 
 async def test_the_room_does_not_report_empty_when_the_connection_is_lost(session, native):
-    # Arrange
     sink = RecordingSink()
     room = Room(session, room_options(audio_in=True, empty_timeout=0.2), sink)
     await room.start("input")
 
-    # Act
     native.drop()
     await asyncio.sleep(0.4)
 
-    # Assert
     assert ("on_room_empty",) not in sink.events
     await room.stop("input")
 
 
 async def test_a_participant_inputs_pictures_carry_their_location_and_video_source(session, native):
-    # Arrange
     native.tracks["catalog"] = [[VIDEO_CATALOG, STAY_OPEN]]
     native.tracks["video"] = [[*video_frames(2), STAY_OPEN]]
     participant_input = MoqWasmParticipantInput(
@@ -3427,10 +3237,8 @@ async def test_a_participant_inputs_pictures_carry_their_location_and_video_sour
         MoqWasmInputParams(video_in_enabled=True, video_in_sources={"camera": VideoInSourceParams(framerate=30)}),
     )
 
-    # Act
     down, _ = await within(run_test(participant_input, frames_to_send=[SleepFrame(0.5)]))
 
-    # Assert
     pictures = [frame for frame in down if isinstance(frame, UserImageRawFrame)]
     assert pictures and pictures[0].transport_source == "camera"
     assert pictures[0].metadata["location"].object_id == 0
@@ -3453,12 +3261,10 @@ async def test_the_bots_speech_reaches_another_room_through_a_relay(relay_url):
 
     talking = asyncio.create_task(talk())
 
-    # Act
     await listener.start_audio()
     await listener.start("input")
     await within(listener_sink.received.wait())
 
-    # Assert
     assert listener_sink.audio[0][1:] == (SAMPLE_RATE, "speaker")
     talking.cancel()
     await within(asyncio.gather(talking, return_exceptions=True))
@@ -3479,7 +3285,6 @@ async def test_every_audio_object_the_output_publishes_carries_its_audio_level(s
         audio=silence + tone(0.06, 48_000), sample_rate=48_000, num_channels=1
     )
 
-    # Act
     await within(run_test(transport.output(), frames_to_send=[speech, TTSStoppedFrame()]))
 
     # Assert: every object carries a level; silence is 127 without voice activity, and the tone
@@ -3515,7 +3320,6 @@ async def test_the_outputs_published_audio_carries_loc_audio_levels_through_a_re
         return [obj async for obj in objects]
 
     try:
-        # Act
         await worker.queue_frames([speech, TTSStoppedFrame(), EndFrame()])
         received = await within(collect())
     finally:
@@ -3614,7 +3418,6 @@ async def test_a_participant_switching_its_tracks_again_and_again_keeps_only_the
 
 
 async def test_each_packet_of_speech_is_written_at_most_100_ms_ahead_of_the_clock(session, native):
-    # Arrange
     room = Room(session, room_options(audio_out=True), RecordingSink())
     await room.start("output")
     source = native.media_broadcasts[0].sources[0]
@@ -3637,12 +3440,10 @@ async def test_each_packet_of_speech_is_written_at_most_100_ms_ahead_of_the_cloc
 
 
 async def test_an_interruption_stops_the_speech_being_written_but_not_uninterruptible_speech(session, native):
-    # Arrange
     room = Room(session, room_options(audio_out=True), RecordingSink())
     await room.start("output")
     source = native.media_broadcasts[0].sources[0]
 
-    # Act
     speaking = asyncio.create_task(room.write_audio(tone(1.0), SAMPLE_RATE))
     await asyncio.sleep(0.15)
     room.interrupt_audio()
@@ -3660,7 +3461,6 @@ async def test_an_interruption_stops_the_speech_being_written_but_not_uninterrup
 
 
 async def test_speech_an_interruption_cut_short_is_reported_as_not_written(session, native):
-    # Arrange
     room = Room(session, room_options(audio_out=True), RecordingSink())
     await room.start("output")
     source = native.media_broadcasts[0].sources[0]
@@ -3671,7 +3471,6 @@ async def test_speech_an_interruption_cut_short_is_reported_as_not_written(sessi
     room.interrupt_audio()
     written = await within(speaking)
 
-    # Assert
     assert written is False
     assert 0 < len(source.audio_timestamps) * OPUS_FRAME_MICROS < 1_000_000
     await room.stop("output")
@@ -3687,17 +3486,14 @@ async def test_media_the_media_source_dropped_once_the_session_ended_is_reported
     native.failure = RuntimeError("media publishing stopped")
     await session.close()
 
-    # Act
     speech = await room.write_audio(tone(0.04), SAMPLE_RATE)
     shown = await room.write_picture(picture(0), SIZE, "RGB")
 
-    # Assert
     assert (speech, shown) == (False, False)
     await room.stop("output")
 
 
 async def test_speech_too_short_for_a_packet_written_once_the_session_closed_is_reported_as_not_written():
-    # Arrange
     relay = FakeRelay()
     session = await open_session(relay)
     room = Room(session, room_options(audio_out=True), RecordingSink())
@@ -3707,7 +3503,6 @@ async def test_speech_too_short_for_a_packet_written_once_the_session_closed_is_
     # Act: 10 ms, short of an Opus packet of 20 ms
     written = await room.write_audio(tone(0.01), SAMPLE_RATE)
 
-    # Assert
     assert written is False
     await room.stop("output")
 
@@ -3746,7 +3541,6 @@ async def test_speech_whose_channel_count_or_rate_changes_is_published_at_its_pi
     )
     transport = MoqWasmTransport(session, params)
 
-    # Act
     _, up = await within(run_test(transport.output(), frames_to_send=[*frames(), TTSStoppedFrame(), SleepFrame(0.3)]))
 
     # Assert: all of it was written, and nearly all its energy is at 1 kHz
@@ -3783,7 +3577,6 @@ async def test_a_stereo_output_publishes_stereo_opus_also_after_the_speech_ended
     speech = OutputAudioRawFrame(audio=stereo_tone(0.2, 48_000), sample_rate=48_000, num_channels=2)
     utterance = [speech, TTSStoppedFrame()]
 
-    # Act
     await within(run_test(transport.output(), frames_to_send=[*utterance, *utterance, SleepFrame(0.3)]))
 
     # Assert: the catalog says stereo, every packet is stereo (the TOC byte's s flag, RFC 6716
@@ -3808,7 +3601,6 @@ async def test_resampled_speech_keeps_its_frame_class_and_interruptible_flag(ses
     speech = TTSAudioRawFrame(audio=sine(0.1, 24_000).tobytes(), sample_rate=24_000, num_channels=1, context_id="reply")
     speech.interruptible = False
 
-    # Act
     down, _ = await within(run_test(transport.output(), frames_to_send=[speech, TTSStoppedFrame(), SleepFrame(0.3)]))
 
     # Assert: pipecat passed on the chunks it wrote as TTS speech, uninterruptible,
@@ -3828,10 +3620,8 @@ async def test_audio_that_is_no_pcm_of_one_or_two_channels_is_reported_and_the_a
     three_channels = OutputAudioRawFrame(audio=bytes(6 * 160), sample_rate=SAMPLE_RATE, num_channels=3)
     speech = OutputAudioRawFrame(audio=tone(0.1), sample_rate=SAMPLE_RATE, num_channels=1)
 
-    # Act
     _, up = await within(run_test(transport.output(), frames_to_send=[three_channels, speech, SleepFrame(0.3)]))
 
-    # Assert
     errors = [frame for frame in up if isinstance(frame, ErrorFrame)]
     source = native.media_broadcasts[0].sources[0]
     assert len(errors) == 1 and "cannot write audio" in errors[0].error and not errors[0].fatal
@@ -3898,7 +3688,6 @@ async def test_a_room_that_fails_to_be_withdrawn_is_reported_and_the_terminal_fr
     await within(start_alone(started))
     frame = terminal()
 
-    # Act
     await within(started.process_frame(frame, FrameDirection.DOWNSTREAM))
 
     # Assert: the frame went on, so the pipeline ends, and the failure went upstream
@@ -3931,10 +3720,8 @@ async def test_an_input_only_worker_reports_the_room_it_fails_to_withdraw_at_an_
     runner = WorkerRunner(handle_sigint=False)
     await runner.add_workers(worker)
 
-    # Act
     await within(runner.run())
 
-    # Assert
     assert [error.error for error in errors] == ["cannot leave the room: withdrawal refused"]
 
 
@@ -3945,10 +3732,8 @@ async def test_a_message_that_cannot_be_written_is_reported_and_the_messages_aft
     unserializable = OutputTransportMessageFrame(message=MoqWasmEventRecord("events", {"data": object()}))
     status = OutputTransportMessageFrame(message=MoqWasmTrackObject("status", b"ready"))
 
-    # Act
     _, up = await within(run_test(transport.output(), frames_to_send=[unserializable, status, SleepFrame(0.1)]))
 
-    # Assert
     errors = [frame for frame in up if isinstance(frame, ErrorFrame)]
     assert len(errors) == 1 and "cannot write the message" in errors[0].error
     assert native.writers["status"].objects == [(b"ready", True)]
@@ -3963,10 +3748,8 @@ async def test_a_picture_that_cannot_be_encoded_is_reported_and_the_pictures_aft
     grayscale = OutputImageRawFrame(image=bytes(SIZE[0] * SIZE[1]), size=SIZE, format="L")
     rgb = OutputImageRawFrame(image=picture(0), size=SIZE, format="RGB")
 
-    # Act
     _, up = await within(run_test(transport.output(), frames_to_send=[grayscale, rgb, SleepFrame(0.2)]))
 
-    # Assert
     errors = [frame for frame in up if isinstance(frame, ErrorFrame)]
     source = relay.sessions[0].media_broadcasts[0].sources[0]
     assert len(errors) == 1 and "cannot write a picture" in errors[0].error
@@ -3998,10 +3781,8 @@ async def test_a_picture_pipecat_cannot_resize_is_dropped_before_its_video_sende
     transport = MoqWasmTransport(session, params)
     rgb = OutputImageRawFrame(image=picture(0), size=SIZE, format="RGB")
 
-    # Act
     _, up = await within(run_test(transport.output(), frames_to_send=[malformed, SleepFrame(0.1), rgb, SleepFrame(0.2)]))
 
-    # Assert
     errors = [frame for frame in up if isinstance(frame, ErrorFrame)]
     source = native.media_broadcasts[0].sources[0]
     assert len(errors) == 1 and "cannot write a picture" in errors[0].error and not errors[0].fatal
@@ -4017,10 +3798,8 @@ async def test_a_picture_without_a_color_format_is_resized_and_written_as_rgb(co
     half = (SIZE[0] // 2, SIZE[1] // 2)
     unlabelled = OutputImageRawFrame(image=bytes(half[0] * half[1] * 3), size=half, format=color_format)
 
-    # Act
     _, up = await within(run_test(transport.output(), frames_to_send=[unlabelled, SleepFrame(0.2)]))
 
-    # Assert
     source = native.media_broadcasts[0].sources[0]
     assert not [frame for frame in up if isinstance(frame, ErrorFrame)]
     assert "push_video" in [call[0] for call in source.calls]
@@ -4038,7 +3817,6 @@ async def test_media_whose_publishing_failed_is_reported_once_and_dropped_after_
     speech = [OutputAudioRawFrame(audio=tone(0.1), sample_rate=SAMPLE_RATE, num_channels=1) for _ in range(2)]
     rgb = OutputImageRawFrame(image=picture(0), size=SIZE, format="RGB")
 
-    # Act
     _, up = await within(run_test(output, frames_to_send=[SleepFrame(0.2), *speech, SleepFrame(0.3), rgb, SleepFrame(0.1)]))
 
     # Assert: only the first failed push was reported, and the output, which still writes its data
@@ -4067,7 +3845,6 @@ async def test_an_output_whose_media_publishing_failed_with_nothing_else_to_writ
     await asyncio.sleep(0.1)
     native.media_broadcasts[0].sources[0].failure = RuntimeError("media publishing stopped")
 
-    # Act
     await worker.queue_frames([OutputAudioRawFrame(audio=tone(0.1), sample_rate=SAMPLE_RATE, num_channels=1)])
 
     # Assert: the failure left the output unusable, and the worker cancelled the pipeline
@@ -4089,7 +3866,6 @@ async def test_speech_dropped_after_its_media_source_failed_is_not_passed_on_as_
     fail_media_publishing_soon(relay)
     speech = [OutputAudioRawFrame(audio=tone(0.1), sample_rate=SAMPLE_RATE, num_channels=1) for _ in range(2)]
 
-    # Act
     down, up = await within(run_test(transport.output(), frames_to_send=[SleepFrame(0.2), *speech, SleepFrame(0.3)]))
 
     # Assert: the first chunk's failure was reported once, and no chunk went on as sent
@@ -4129,12 +3905,10 @@ async def test_an_interruption_between_uninterruptible_chunks_keeps_what_the_enc
     reference = OpusEncoder()
     expected = [*reference.encode(tone(0.015), SAMPLE_RATE), *reference.encode(tone(0.015), SAMPLE_RATE)]
 
-    # Act
     await room.write_audio(tone(0.015), SAMPLE_RATE, interruptible=False)
     room.interrupt_audio()
     await room.write_audio(tone(0.015), SAMPLE_RATE, interruptible=False)
 
-    # Assert
     assert len(expected) == 1
     assert len(source.audio_timestamps) == len(expected)
     await room.stop("output")
@@ -4149,7 +3923,6 @@ async def test_an_interruption_after_interruptible_speech_keeps_the_uninterrupti
     await room.write_audio(tone(0.03), SAMPLE_RATE, interruptible=False)
     await room.write_audio(tone(0.005), SAMPLE_RATE)
 
-    # Act
     room.interrupt_audio()
 
     # Assert: all of the uninterruptible speech was written
@@ -4170,11 +3943,9 @@ async def test_a_decode_read_that_timed_out_leaves_the_decoding_to_the_next_read
     with pytest.raises(TimeoutError):
         await asyncio.wait_for(anext(pictures), 0.05)
 
-    # Act
     gate.set()
     rest = [await within(anext(pictures)) for _ in range(2)]
 
-    # Assert
     assert [(d.location.group_id, d.location.object_id) for d in (first, *rest)] == [(0, 0), (0, 1), (0, 2)]
     await pictures.aclose()
     await session.close()
@@ -4193,10 +3964,8 @@ async def test_decode_pictures_reads_the_objects_in_the_readers_own_task_and_con
                 yield video_object(0, object_id, payload)
         variable.reset(token)
 
-    # Act
     decoded = [d async for d in decode_pictures(objects(), "avc1.42e01f")]
 
-    # Assert
     assert [(d.location.group_id, d.location.object_id) for d in decoded] == [(0, 0), (0, 1), (0, 2)]
 
 
@@ -4219,7 +3988,6 @@ async def test_closing_a_decoding_leaves_its_objects_to_the_caller():
     reading = asyncio.ensure_future(anext(pictures))
     await asyncio.sleep(0.01)
 
-    # Act
     await within(pictures.aclose())
     gate.set()
 
@@ -4252,12 +4020,10 @@ async def test_a_decoding_closed_while_an_object_without_a_picture_is_decoded_re
     reading = asyncio.ensure_future(anext(pictures))
     await within(asyncio.to_thread(entered.wait, TIMEOUT_SECONDS))
 
-    # Act
     closing = asyncio.ensure_future(pictures.aclose())
     gate.set()
     await within(closing)
 
-    # Assert
     with pytest.raises(StopAsyncIteration):
         await within(reading)
     assert reads == 1
@@ -4305,7 +4071,6 @@ async def test_a_closed_decoding_returns_once_the_decode_in_flight_finished_keep
     reading = asyncio.ensure_future(anext(pictures))
     await within(asyncio.to_thread(entered.wait, TIMEOUT_SECONDS))
 
-    # Act
     closing = asyncio.ensure_future(pictures.aclose())
     await asyncio.sleep(0.01)
     closed_before_the_decode = closing.done()
@@ -4343,7 +4108,6 @@ async def test_a_closed_decoding_whose_read_waits_on_the_objects_keeps_no_decode
     reading = asyncio.ensure_future(anext(pictures))
     await within(waiting.wait())
 
-    # Act
     await within(pictures.aclose())
     gc.collect()
 
@@ -4374,11 +4138,9 @@ async def test_a_closed_decoding_keeps_no_decoder_while_a_worker_still_holds_wha
     pictures = decode_pictures(objects(), "avc1.42e01f")
     await within(anext(pictures))
 
-    # Act
     await within(pictures.aclose())
     gc.collect()
 
-    # Assert
     assert ran
     assert [decoder for decoder in video_decoders if decoder() is not None] == []
 
@@ -4399,10 +4161,8 @@ async def test_length_prefixed_h264_decodes_with_the_video_config_of_the_first_k
                 headers = [(VIDEO_CONFIG_ID, config)] if (group_id, object_id) == (0, 0) else []
                 yield video_object(group_id, object_id, payload, extension_headers=headers)
 
-    # Act
     decoded = [d async for d in decode_pictures(objects(), "avc1.42e01f")]
 
-    # Assert
     assert [(d.location.group_id, d.location.object_id) for d in decoded] == [(g, o) for g in (0, 1) for o in range(3)]
 
 
@@ -4421,7 +4181,6 @@ async def test_length_prefixed_h264_joined_after_its_only_video_config_decodes_t
                 if (group_id, object_id) != (0, 0):
                     yield video_object(group_id, object_id, payload)
 
-    # Act
     decoded = [d async for d in decode_pictures(objects(), "avc1.42e01f")]
 
     # Assert: without the Video Config, its keyframe group is skipped rather than raising
@@ -4444,7 +4203,6 @@ async def test_length_prefixed_h264_joined_past_its_video_config_is_skipped_with
         yield video_object(2, 0, group_2[0], extension_headers=[(VIDEO_CONFIG_ID, config)])
         yield video_object(2, 1, group_2[1])
 
-    # Act
     with caplog.at_level("WARNING", logger="moq_wasm"):
         decoded = [d async for d in decode_pictures(objects(), "avc1.42e01f")]
 
@@ -4467,11 +4225,9 @@ async def test_length_prefixed_h264_with_its_parameter_sets_in_band_decodes_with
         for object_id, payload in enumerate(payloads):
             yield video_object(0, object_id, payload)
 
-    # Act
     with caplog.at_level("WARNING", logger="moq_wasm"):
         decoded = [d async for d in decode_pictures(objects(), "avc3.42e01f")]
 
-    # Assert
     assert [(d.location.group_id, d.location.object_id) for d in decoded] == [(0, object_id) for object_id in range(5)]
     assert not [record for record in caplog.records if "Video Config" in record.getMessage()]
 
@@ -4489,10 +4245,8 @@ async def test_annex_b_h264_with_3_byte_start_codes_decodes_without_a_video_conf
         for object_id, payload in enumerate(payloads):
             yield video_object(0, object_id, payload)
 
-    # Act
     decoded = [d async for d in decode_pictures(objects(), "avc1.42e01f")]
 
-    # Assert
     assert [(d.location.group_id, d.location.object_id) for d in decoded] == [(0, 0), (0, 1), (0, 2)]
 
 
@@ -4509,10 +4263,8 @@ async def test_an_annex_b_object_whose_3_byte_start_code_reads_as_a_fitting_leng
         yield video_object(0, 0, b"".join(b"\x00\x00\x01" + unit for unit in keyframe))
         yield video_object(0, 1, padded)
 
-    # Act
     decoded = [d async for d in decode_pictures(objects(), "avc1.42e01f")]
 
-    # Assert
     assert [(d.location.group_id, d.location.object_id) for d in decoded] == [(0, 0), (0, 1)]
 
 
@@ -4529,10 +4281,8 @@ async def test_length_prefixed_h264_without_a_video_config_decodes_with_the_one_
                 if (group_id, object_id) != (0, 0):
                     yield video_object(group_id, object_id, payload)
 
-    # Act
     decoded = [d async for d in decode_pictures(objects(), "avc1.42e01f", config=config)]
 
-    # Assert
     assert [(d.location.group_id, d.location.object_id) for d in decoded] == [(1, 0), (1, 1), (1, 2)]
 
 
@@ -4543,11 +4293,9 @@ async def test_following_pictures_decodes_length_prefixed_h264_with_the_video_co
     native.tracks["camera"] = [[video_object(4, object_id, payload) for object_id, payload in enumerate(group)] + [STAY_OPEN]]
     remote = RemoteBroadcast(session, [*ROOM, "alice"])
 
-    # Act
     async with contextlib.aclosing(follow_pictures(remote, "camera", "avc1.42e01f", config=config)) as pictures:
         decoded = [await within(anext(pictures)) for _ in range(2)]
 
-    # Assert
     assert [(d.location.group_id, d.location.object_id) for d in decoded] == [(4, 0), (4, 1)]
 
 
@@ -4564,11 +4312,9 @@ async def test_following_pictures_decodes_a_later_subscription_with_the_video_co
     native.tracks["camera"] = [first, [*second, STAY_OPEN]]
     remote = RemoteBroadcast(session, [*ROOM, "alice"])
 
-    # Act
     async with contextlib.aclosing(follow_pictures(remote, "camera", "avc1.42e01f")) as pictures:
         decoded = [await within(anext(pictures)) for _ in range(3)]
 
-    # Assert
     assert [(d.location.group_id, d.location.object_id) for d in decoded] == [(0, 0), (1, 0), (1, 1)]
 
 
@@ -4583,11 +4329,9 @@ async def test_following_pictures_starts_at_the_group_whose_first_object_carries
     native.tracks["camera"] = [[video_object(7, 1, units[1][2]), video_object(7, 2, units[2][2]), STAY_OPEN]]
     remote = RemoteBroadcast(session, [*ROOM, "alice"])
 
-    # Act
     async with contextlib.aclosing(follow_pictures(remote, "camera", "avc1.42e01f")) as pictures:
         decoded = [await within(anext(pictures)) for _ in range(2)]
 
-    # Assert
     assert [(d.location.group_id, d.location.object_id) for d in decoded] == [(7, 0), (7, 1)]
 
 
@@ -4598,11 +4342,9 @@ async def test_followed_pictures_a_group_holds_back_come_at_its_end_of_group(ses
     native.tracks["camera"] = [[*objects, video_object(0, len(group), b"", status=END_OF_GROUP), STAY_OPEN]]
     remote = RemoteBroadcast(session, [*ROOM, "alice"])
 
-    # Act
     async with contextlib.aclosing(follow_pictures(remote, "camera", "avc1.64001f")) as pictures:
         decoded = [await within(anext(pictures)) for _ in range(6)]
 
-    # Assert
     values = [round(d.picture.to_ndarray(format="rgb24").mean() / 10) * 10 for d in decoded]
     assert values == [index * 10 for index in range(6)]
 
@@ -4619,11 +4361,9 @@ async def test_closed_followed_pictures_keep_no_decoder_but_the_video_config_the
     for _ in range(2):
         await within(anext(pictures))
 
-    # Act
     await within(pictures.aclose())
     gc.collect()
 
-    # Assert
     assert [decoder for decoder in video_decoders if decoder() is not None] == []
     assert pictures.config == config
 
@@ -4649,7 +4389,6 @@ async def test_closed_followed_pictures_return_once_the_decode_in_flight_finishe
     reading = asyncio.ensure_future(anext(pictures))
     await within(asyncio.to_thread(entered.wait, TIMEOUT_SECONDS))
 
-    # Act
     closing = asyncio.ensure_future(pictures.aclose())
     await asyncio.sleep(0.01)
     closed_before_the_decode = closing.done()
@@ -4692,10 +4431,8 @@ async def test_each_group_decodes_with_the_video_config_of_its_own_or_of_the_gro
         for object_id, payload in enumerate(group_2):
             yield video_object(2, object_id, payload)
 
-    # Act
     decoded = [d async for d in decode_pictures(objects(), "avc1.42e01f")]
 
-    # Assert
     sizes = {(d.location.group_id, d.location.object_id): (d.picture.width, d.picture.height) for d in decoded}
     assert sizes == {(0, 0): SIZE, (0, 1): SIZE, (1, 0): HALF_SIZE, (1, 1): HALF_SIZE, (2, 0): HALF_SIZE, (2, 1): HALF_SIZE}
 
@@ -4717,10 +4454,8 @@ async def test_a_group_without_a_video_config_opened_before_the_group_before_it_
         yield video_object(1, 0, group_1[0], extension_headers=[(VIDEO_CONFIG_ID, half_config)])
         yield video_object(1, 1, group_1[1])
 
-    # Act
     decoded = [d async for d in decode_pictures(objects(), "avc1.42e01f")]
 
-    # Assert
     sizes = {(d.location.group_id, d.location.object_id): (d.picture.width, d.picture.height) for d in decoded}
     assert sizes == {(0, 0): SIZE, (0, 1): SIZE, (1, 0): HALF_SIZE, (1, 1): HALF_SIZE, (2, 0): HALF_SIZE, (2, 1): HALF_SIZE}
 
@@ -4745,7 +4480,6 @@ async def test_a_late_group_carrying_the_first_video_config_of_its_own_passes_it
         for object_id, payload in enumerate(group_3):
             yield video_object(3, object_id, payload)
 
-    # Act
     decoded = [d async for d in decode_pictures(objects(), "avc1.42e01f")]
 
     # Assert: group 2 had decoded with group 0's config, and passes group 1's on
@@ -4778,7 +4512,6 @@ async def test_a_late_groups_video_config_reaches_the_groups_after_a_lost_one():
             for object_id, payload in enumerate(group):
                 yield video_object(group_id, object_id, payload)
 
-    # Act
     decoded = [d async for d in decode_pictures(objects(), "avc1.42e01f")]
 
     # Assert: group 3 had decoded with group 0's config, and passes group 1's on
@@ -4813,7 +4546,6 @@ async def test_a_late_groups_video_config_does_not_reach_the_groups_after_a_newe
         for object_id, payload in enumerate(group_5):
             yield video_object(5, object_id, payload)
 
-    # Act
     decoded = [d async for d in decode_pictures(objects(), "avc1.42e01f")]
 
     # Assert: groups 4 and 5 keep group 3's config
@@ -4840,10 +4572,8 @@ async def test_the_groups_after_a_lost_group_decode_with_the_video_config_of_an_
             if end_of_group:
                 yield video_object(group_id, len(payloads), b"", status=END_OF_GROUP)
 
-    # Act
     decoded = [d async for d in decode_pictures(objects(), "avc1.42e01f")]
 
-    # Assert
     locations = sorted((d.location.group_id, d.location.object_id) for d in decoded)
     assert locations == [(g, o) for g in (0, *range(2, 9)) for o in range(2)]
 
@@ -4864,7 +4594,6 @@ async def test_a_group_whose_predecessor_was_lost_starts_at_a_keyframe_carrying_
         yield video_object(2, 1, second[0], extension_headers=[(VIDEO_CONFIG_ID, half_config)])
         yield video_object(2, 2, second[1])
 
-    # Act
     decoded = [d async for d in decode_pictures(objects(), "avc1.42e01f")]
 
     # Assert: the object before the keyframe is dropped
@@ -4891,10 +4620,8 @@ async def test_a_group_whose_predecessor_was_lost_decodes_once_it_holds_too_much
 
     pictures = decode_pictures(objects(), "avc1.42e01f")
 
-    # Act
     decoded = [await within(anext(pictures)) for _ in range(2)]
 
-    # Assert
     assert [(d.location.group_id, d.location.object_id) for d in decoded] == [(0, 0), (2, 0)]
     await pictures.aclose()
 
@@ -4915,7 +4642,6 @@ async def test_a_group_opened_before_its_predecessor_changed_its_video_config_de
         yield video_object(0, 1, second[0], extension_headers=[(VIDEO_CONFIG_ID, half_config)])
         yield video_object(1, 1, group_1[1])
 
-    # Act
     decoded = [d async for d in decode_pictures(objects(), "avc1.42e01f")]
 
     # Assert: the picture group 1 gave before the change is given again, at the new size
@@ -4944,10 +4670,8 @@ async def test_the_groups_after_one_that_can_no_longer_take_its_predecessors_new
             for object_id, payload in enumerate(group):
                 yield video_object(group_id, object_id, payload)
 
-    # Act
     decoded = [d async for d in decode_pictures(objects(), "avc1.42e01f")]
 
-    # Assert
     sizes = {(d.location.group_id, d.location.object_id): (d.picture.width, d.picture.height) for d in decoded if d.location.group_id >= 2}
     assert sizes == {(2, 0): HALF_SIZE, (2, 1): HALF_SIZE, (3, 0): HALF_SIZE, (3, 1): HALF_SIZE}
 
@@ -4965,10 +4689,8 @@ async def test_a_keyframe_carrying_another_video_config_within_a_group_reconfigu
         yield video_object(0, 2, second[0], extension_headers=[(VIDEO_CONFIG_ID, half_config)])
         yield video_object(0, 3, second[1])
 
-    # Act
     decoded = [d async for d in decode_pictures(objects(), "avc1.42e01f")]
 
-    # Assert
     assert [(d.location.object_id, (d.picture.width, d.picture.height)) for d in decoded] == [
         (0, SIZE),
         (1, SIZE),
@@ -4996,7 +4718,6 @@ def test_a_decoder_keeps_no_location_of_an_object_that_makes_no_picture(kind):
     locations = [TrackedLocation() for _ in payloads]
     kept = [weakref.ref(location) for location in locations]
 
-    # Act
     pictures = [decoded for payload, location in zip(payloads, locations) for decoded in decoder.decode(payload, location)]
     pictures.extend(decoder.flush())
     del locations
@@ -5035,7 +4756,6 @@ async def test_a_group_joined_at_its_keyframe_that_does_not_decode_fails_the_tra
             yield video_object(0, object_id, payload)
         yield video_object(0, count, b"", status=END_OF_GROUP)
 
-    # Act / Assert
     with pytest.raises(FFmpegError):
         _ = [d async for d in decode_pictures(objects(), "avc1.42e01f")]
 
@@ -5049,10 +4769,8 @@ async def test_a_group_joined_midway_that_does_not_decode_is_skipped():
             yield video_object(0, object_id, payload)
         yield video_object(0, len(payloads), b"", status=END_OF_GROUP)
 
-    # Act
     decoded = [d async for d in decode_pictures(objects(), "avc1.42e01f")]
 
-    # Assert
     assert decoded == []
 
 
@@ -5065,11 +4783,9 @@ async def test_a_request_waiting_on_a_track_that_does_not_decode_gets_its_failur
     request = UserImageRequestFrame(user_id="alice")
     await receiver.request_image(request)
 
-    # Act
     running = asyncio.create_task(receiver.run())
     await asyncio.sleep(0.2)
 
-    # Assert
     assert sink.unanswered == [(request, "receiving video of alice failed")]
     assert [event[0] for event in sink.events].count("on_error") == 1
     running.cancel()
@@ -5112,11 +4828,9 @@ async def test_a_raising_result_callback_leaves_the_other_requests_answered_and_
     for callback in (raising, answered):
         await participant_input.request_image(UserImageRequestFrame(user_id="alice", result_callback=callback))
 
-    # Act
     await within(start_alone(participant_input))
     await until(lambda: len(native.subscriptions) == 3)
 
-    # Assert
     assert answers == [{"error": "receiving video of alice failed"}]
     assert errors == ["receiving video of alice failed"]
     await within(participant_input.stop(EndFrame()))
@@ -5140,11 +4854,9 @@ async def test_cancelling_the_answers_to_image_requests_stops_them_at_the_callba
     answering = asyncio.create_task(participant_input.answer_image_requests(requests, "alice left"))
     await within(called.wait())
 
-    # Act
     answering.cancel()
     await asyncio.gather(answering, return_exceptions=True)
 
-    # Assert
     assert answering.cancelled()
     assert answers == []
 
@@ -5158,10 +4870,8 @@ async def test_pictures_of_groups_whose_objects_interleave_are_all_decoded():
             for group_id, group in enumerate(groups):
                 yield video_object(group_id, object_id, group[object_id][0])
 
-    # Act
     decoded = [d async for d in decode_pictures(objects(), "avc1.64001f")]
 
-    # Assert
     values = [round(d.picture.to_ndarray(format="rgb24").mean() / 10) * 10 for d in decoded]
     assert sorted(values) == [index * 10 for index in range(12)]
 
@@ -5178,24 +4888,20 @@ async def test_the_pictures_a_group_holds_back_come_at_its_end_of_group():
 
     pictures = decode_pictures(objects(), "avc1.64001f")
 
-    # Act
     decoded = [await within(anext(pictures)) for _ in range(6)]
 
-    # Assert
     values = [round(d.picture.to_ndarray(format="rgb24").mean() / 10) * 10 for d in decoded]
     assert values == [index * 10 for index in range(6)]
     await pictures.aclose()
 
 
 def test_finishing_the_encoder_turns_a_clip_shorter_than_a_packet_into_audio():
-    # Arrange
     encoder = OpusEncoder()
     decoder = OpusDecoder(48_000)
 
     # Act: 20 ms at 16 kHz, held back by the resampler
     packets = [*encoder.encode(tone(0.02), SAMPLE_RATE), *encoder.finish()]
 
-    # Assert
     assert len(b"".join(decoder.decode(packet) for packet in packets)) >= 960 * 2
 
 
@@ -5204,7 +4910,6 @@ def test_finishing_the_encoder_turns_a_clip_the_resampler_holds_entirely_into_au
     encoder = OpusEncoder()
     decoder = OpusDecoder(48_000)
 
-    # Act
     packets = [*encoder.encode(tone(0.001), SAMPLE_RATE), *encoder.finish()]
 
     # Assert: the tone (peak 8000) is heard, not silence in its place
@@ -5213,13 +4918,11 @@ def test_finishing_the_encoder_turns_a_clip_the_resampler_holds_entirely_into_au
 
 
 def test_stereo_speech_is_downmixed_into_mono_packets_of_its_duration():
-    # Arrange
     mono = np.frombuffer(tone(0.2, 48_000), np.int16)
     stereo = np.repeat(mono, 2).tobytes()
     encoder = OpusEncoder()
     decoder = OpusDecoder(48_000)
 
-    # Act
     packets = encoder.encode(stereo, 48_000, 2)
 
     # Assert: 200 ms of stereo is ten 20 ms packets, not twenty
@@ -5255,7 +4958,6 @@ def test_the_encoder_takes_mono_pcm_at_another_rate_after_stereo_speech():
 
 @pytest.mark.parametrize("sample_rate", [0, -16_000, 16_000.0])
 def test_pcm_at_a_sample_rate_the_encoder_cannot_take_is_refused_and_the_encoder_goes_on(sample_rate):
-    # Arrange
     encoder = OpusEncoder()
     with pytest.raises(ValueError, match="sample rate"):
         encoder.encode(tone(0.02), sample_rate)
@@ -5268,13 +4970,11 @@ def test_pcm_at_a_sample_rate_the_encoder_cannot_take_is_refused_and_the_encoder
 
 
 def test_the_transport_refuses_output_destinations():
-    # Act / Assert
     with pytest.raises(ValueError, match="destinations"):
         MoqWasmTransport(SimpleNamespace(), MoqWasmParams(room=ROOM, audio_out_destinations=["es"]))
 
 
 def test_the_transport_refuses_output_audio_of_more_than_two_channels():
-    # Act / Assert
     with pytest.raises(ValueError, match="mono or stereo"):
         MoqWasmTransport(SimpleNamespace(), MoqWasmParams(room=ROOM, audio_out_channels=3))
 
@@ -5286,7 +4986,6 @@ def test_the_transport_refuses_a_soundfile_mixer_with_stereo_output_audio(by_des
     mixer = SoundfileMixer(sound_files={"office": "office.wav"}, default_sound="office")
     params = MoqWasmParams(room=ROOM, audio_out_channels=2, audio_out_mixer={None: mixer} if by_destination else mixer)
 
-    # Act / Assert
     with pytest.raises(ValueError, match="SoundfileMixer"):
         MoqWasmTransport(SimpleNamespace(), params)
 
@@ -5295,7 +4994,6 @@ def test_the_transport_refuses_an_input_audio_filter():
     # Arrange: the transport's input carries every participant's audio through the one filter
     params = MoqWasmParams(room=ROOM, audio_in_enabled=True, audio_in_filter=RecordingFilter())
 
-    # Act / Assert
     with pytest.raises(ValueError, match="MoqWasmParticipantInput"):
         MoqWasmTransport(SimpleNamespace(), params)
 
@@ -5328,7 +5026,6 @@ async def test_the_transport_keeps_the_audio_mixers_by_destination_it_was_built_
     params.audio_out_mixer[None] = replaced
     speech = OutputAudioRawFrame(audio=tone(0.1), sample_rate=SAMPLE_RATE, num_channels=1)
 
-    # Act
     await within(run_test(transport.output(), frames_to_send=[speech, SleepFrame(0.3)]))
 
     # Assert: the output mixed with the mixer it was built with
@@ -5341,7 +5038,6 @@ async def test_the_transport_keeps_the_room_it_was_built_with(session, native):
     transport = MoqWasmTransport(session, params)
     params.room[-1] = "elsewhere"
 
-    # Act
     await within(run_test(transport.input(), frames_to_send=[SleepFrame(0.2)]))
 
     # Assert: the transport published and followed the room it was built with
@@ -5351,7 +5047,6 @@ async def test_the_transport_keeps_the_room_it_was_built_with(session, native):
 
 @pytest.mark.parametrize("input_kind", ["transport", "participant"])
 def test_an_input_refuses_input_audio_of_more_than_two_channels(input_kind):
-    # Act / Assert
     with pytest.raises(ValueError, match="mono or stereo"):
         if input_kind == "transport":
             MoqWasmTransport(SimpleNamespace(), MoqWasmParams(room=ROOM, audio_in_channels=3))
@@ -5362,7 +5057,6 @@ def test_an_input_refuses_input_audio_of_more_than_two_channels(input_kind):
 
 @pytest.mark.parametrize("chunks", [0, -1])
 def test_the_transport_refuses_audio_chunks_of_no_10_ms(chunks):
-    # Act / Assert
     with pytest.raises(ValueError, match="audio_out_10ms_chunks"):
         MoqWasmTransport(SimpleNamespace(), MoqWasmParams(room=ROOM, audio_out_10ms_chunks=chunks))
 
@@ -5372,7 +5066,6 @@ async def test_an_output_whose_audio_chunks_hold_no_sample_starts_no_sender_and_
     params = MoqWasmParams(room=ROOM, audio_out_enabled=True, audio_out_sample_rate=50)
     output = MoqWasmTransport(session, params).output()
 
-    # Act
     _, up = await within(run_test(output, frames_to_send=[SleepFrame(0.1)]))
 
     # Assert: no audio sender started, and the output reported it can write nothing
@@ -5407,7 +5100,6 @@ async def test_a_participant_input_a_stop_frame_paused_pushes_no_message_until_t
     asyncio.get_running_loop().call_later(0.1, resumed.set)
     second_run, _ = await within(run_test(participant_input, frames_to_send=[SleepFrame(0.3)]))
 
-    # Assert
     assert message_payloads(first_run) == [b"first"]
     assert message_payloads(while_paused.frames) == []
     assert message_payloads(second_run) == [b"resumed"]
@@ -5433,17 +5125,14 @@ async def test_audio_at_no_sample_rate_is_reported_and_the_speech_after_it_is_wr
 
 
 async def test_an_empty_audio_frame_at_another_rate_is_written_as_nothing_between_the_speech(session, native):
-    # Arrange
     params = speaking_params(video_out_enabled=False)
     transport = MoqWasmTransport(session, params)
     speech = OutputAudioRawFrame(audio=tone(0.05), sample_rate=SAMPLE_RATE, num_channels=1)
     empty = OutputAudioRawFrame(audio=b"", sample_rate=24_000, num_channels=1)
     more_speech = OutputAudioRawFrame(audio=tone(0.05), sample_rate=SAMPLE_RATE, num_channels=1)
 
-    # Act
     _, up = await within(run_test(transport.output(), frames_to_send=[speech, empty, more_speech]))
 
-    # Assert
     source = native.media_broadcasts[0].sources[0]
     assert [frame for frame in up if isinstance(frame, ErrorFrame)] == []
     assert len(source.audio_timestamps) * OPUS_FRAME_MICROS >= 100_000
@@ -5466,7 +5155,6 @@ async def test_an_output_whose_resampler_fails_at_the_end_of_the_speech_reports_
     monkeypatch.setattr(codecs._PcmResampler, "flush", fail_flush)
     end = EndFrame()
 
-    # Act
     await within(output.process_frame(end, FrameDirection.DOWNSTREAM))
 
     # Assert: the EndFrame went on, so the pipeline ends, the failure went upstream as a non-fatal
@@ -5525,7 +5213,6 @@ async def test_a_participant_input_resumed_by_a_pipeline_at_another_rate_pushes_
         )
     )
 
-    # Act
     asyncio.get_running_loop().call_later(0.1, resumed.set)
     second_run, _ = await within(
         run_test(
@@ -5590,7 +5277,6 @@ async def test_a_participant_input_counts_the_samples_its_audio_filter_returned(
     params = MoqWasmInputParams(audio_in_enabled=True, audio_in_sample_rate=SAMPLE_RATE, audio_in_filter=BufferingFilter())
     participant_input = MoqWasmParticipantInput(RemoteBroadcast(session, [*ROOM, "alice"]), params)
 
-    # Act
     down, _ = await within(run_test(participant_input, frames_to_send=[SleepFrame(0.5)]))
 
     # Assert: each frame counts the samples it carries, two chunks' worth
@@ -5629,7 +5315,6 @@ async def test_a_processor_stopped_resumed_and_ended_stops_its_audio_filter_afte
         )
     )
 
-    # Act
     asyncio.get_running_loop().call_later(0.1, resumed.set)
     await within(
         run_test(
@@ -5653,7 +5338,6 @@ async def test_a_live_output_writes_a_picture_synchronized_with_the_audio_once_t
     synced = OutputImageRawFrame(image=picture(0), size=SIZE, format="RGB")
     synced.sync_with_audio = True
 
-    # Act
     down, _ = await within(run_test(transport.output(), frames_to_send=[speech, synced, SleepFrame(0.5)]))
 
     # Assert: the picture was written after the speech and passed on
@@ -5670,10 +5354,8 @@ async def test_a_live_output_writes_each_picture_of_a_sprite(session, native):
     transport = MoqWasmTransport(session, params)
     sprite = SpriteFrame(images=[OutputImageRawFrame(image=picture(value), size=SIZE, format="RGB") for value in (0, 255)])
 
-    # Act
     _, up = await within(run_test(transport.output(), frames_to_send=[sprite, SleepFrame(0.3)]))
 
-    # Assert
     source = native.media_broadcasts[0].sources[0]
     assert not [frame for frame in up if isinstance(frame, ErrorFrame)]
     assert [call[0] for call in source.calls].count("push_video") == 2
@@ -5687,10 +5369,8 @@ async def test_a_live_output_writes_the_assistant_images_of_a_sprite_and_passes_
     middle = OutputImageRawFrame(image=picture(20), size=SIZE, format="RGB")
     sprite = SpriteFrame(images=[assistant_image(10), middle, assistant_image(30)])
 
-    # Act
     down, _ = await within(run_test(transport.output(), frames_to_send=[sprite, SleepFrame(0.3)]))
 
-    # Assert
     assert values == [10, 20, 30]
     assert not [frame for frame in down if isinstance(frame, AssistantImageRawFrame)]
 
@@ -5703,10 +5383,8 @@ async def test_an_interruption_keeps_the_pictures_of_an_uninterruptible_sprite_a
     sprite = SpriteFrame(images=[OutputImageRawFrame(image=picture(value), size=SIZE, format="RGB") for value in (0, 128, 255)])
     sprite.interruptible = False
 
-    # Act
     await within(run_test(transport.output(), frames_to_send=[sprite, SleepFrame(0.03), InterruptionFrame(), SleepFrame(0.4)]))
 
-    # Assert
     source = native.media_broadcasts[0].sources[0]
     assert len(source.video_timestamps) == 3
 
@@ -5731,10 +5409,8 @@ async def test_an_uninterruptible_picture_queued_as_an_interruption_replaces_the
 
     sender._cancel_video_task = cancel_as_a_picture_comes
 
-    # Act
     await within(sender.handle_interruptions(InterruptionFrame()))
 
-    # Assert
     source = native.media_broadcasts[0].sources[0]
     await until(lambda: len(source.video_timestamps) == 1)
     await within(output.cleanup())
@@ -5757,7 +5433,6 @@ async def test_an_uninterruptible_picture_the_live_video_task_took_as_an_interru
     await sender.handle_image_frame(first)
     await until(lambda: values == [1])
 
-    # Act
     interrupting = asyncio.create_task(sender.handle_interruptions(InterruptionFrame()))
     await asyncio.sleep(0.05)
     await sender.handle_image_frame(second)
@@ -5809,7 +5484,6 @@ async def test_a_drain_that_timed_out_leaves_no_unretrieved_exception(monkeypatc
     reported: list[dict] = []
     loop.set_exception_handler(lambda loop, context: reported.append(context))
 
-    # Act
     try:
         await within(sender.write_given_pictures())
         await asyncio.sleep(0.05)
@@ -5817,7 +5491,6 @@ async def test_a_drain_that_timed_out_leaves_no_unretrieved_exception(monkeypatc
     finally:
         loop.set_exception_handler(None)
 
-    # Assert
     assert [context["message"] for context in reported] == []
     await within(output.cleanup())
 
@@ -5831,7 +5504,6 @@ async def test_a_live_output_given_pictures_faster_than_its_framerate_drops_the_
     values = record_encoded_values(monkeypatch)
     pictures = [OutputImageRawFrame(image=picture(value), size=SIZE, format="RGB") for value in range(40)]
 
-    # Act
     _, up = await within(run_test(transport.output(), frames_to_send=pictures))
 
     # Assert: the newest pictures were written, the oldest dropped, and that was reported once
@@ -5851,7 +5523,6 @@ def live_pictures(kind: str) -> tuple[Frame, int]:
 
 @pytest.mark.parametrize("kind", ["picture", "synchronized", "sprite"])
 async def test_a_live_output_ending_gracefully_writes_the_pictures_queued_before_its_end_frame(kind, session, native):
-    # Arrange
     params = speaking_params()
     transport = MoqWasmTransport(session, params)
     frame, count = live_pictures(kind)
@@ -5859,7 +5530,6 @@ async def test_a_live_output_ending_gracefully_writes_the_pictures_queued_before
     # Act: run_test ends the pipeline with an EndFrame right after the pictures
     await within(run_test(transport.output(), frames_to_send=[frame]))
 
-    # Assert
     source = native.media_broadcasts[0].sources[0]
     assert [call[0] for call in source.calls].count("push_video") == count
 
@@ -5873,7 +5543,6 @@ async def test_an_interruption_keeps_the_uninterruptible_pictures_a_live_output_
     for index, frame in enumerate(pictures):
         frame.interruptible = index == 2
 
-    # Act
     await within(run_test(transport.output(), frames_to_send=[*pictures, SleepFrame(0.05), InterruptionFrame()]))
 
     # Assert: the uninterruptible pictures were written, the interruptible one was dropped
@@ -5891,7 +5560,6 @@ async def test_an_output_ending_gracefully_writes_the_still_it_was_given_last(ki
     # Act: run_test ends the pipeline with an EndFrame right after the still
     await within(run_test(transport.output(), frames_to_send=[frame]))
 
-    # Assert
     source = native.media_broadcasts[0].sources[0]
     assert "push_video" in [call[0] for call in source.calls]
 
@@ -5941,10 +5609,8 @@ async def test_an_output_ending_gracefully_reports_a_last_still_it_could_not_wri
     slow_encodes(monkeypatch, 1.5)
     still = OutputImageRawFrame(image=picture(0), size=SIZE, format="RGB")
 
-    # Act
     _, up = await within(run_test(transport.output(), frames_to_send=[still]))
 
-    # Assert
     errors = [frame for frame in up if isinstance(frame, ErrorFrame)]
     assert len(errors) == 1 and "the last still was not written" in errors[0].error
 
@@ -5965,7 +5631,6 @@ async def test_an_output_a_stop_frame_stopped_writes_the_pictures_it_was_given_b
     await within(run_test(output, frames_to_send=[*pictures, StopFrame()], send_end_frame=False))
     await within(run_test(transport.output(), frames_to_send=[SleepFrame(0.1)]))
 
-    # Assert
     source = native.media_broadcasts[0].sources[0]
     assert len(source.video_timestamps) == count
 
@@ -5982,7 +5647,6 @@ async def test_a_pipeline_flush_returns_once_the_output_wrote_the_media_given_be
     speech = OutputAudioRawFrame(audio=tone(0.015), sample_rate=SAMPLE_RATE, num_channels=1)
     await worker.queue_frames([speech, synchronized(255), *pictures])
 
-    # Act
     flushed = await within(worker.flush_pipeline())
     source = native.media_broadcasts[0].sources[0]
     written = (len(source.audio_timestamps), len(source.video_timestamps))
@@ -6023,7 +5687,6 @@ async def test_a_pipeline_flush_shows_the_still_given_before_it_and_not_one_give
     speech = OutputAudioRawFrame(audio=tone(0.3), sample_rate=SAMPLE_RATE, num_channels=1)
     await worker.queue_frames([speech, OutputImageRawFrame(image=picture(10), size=SIZE, format="RGB")])
 
-    # Act
     flushing = asyncio.create_task(worker.flush_pipeline())
     await asyncio.sleep(0.09)
     await worker.queue_frame(OutputImageRawFrame(image=picture(20), size=SIZE, format="RGB"))
@@ -6081,7 +5744,6 @@ async def test_a_pipeline_flush_leaves_a_still_given_after_its_final_probe_to_th
     running = asyncio.create_task(runner.run())
     await worker.queue_frame(OutputImageRawFrame(image=picture(10), size=SIZE, format="RGB"))
 
-    # Act
     started = time.monotonic()
     flushed = await within(worker.flush_pipeline())
     flush_seconds = time.monotonic() - started
@@ -6140,7 +5802,6 @@ async def test_an_output_whose_speech_paused_writes_the_partial_chunk_the_pause_
     frame = SpeechOutputAudioRawFrame(audio=speech.tobytes(), sample_rate=SAMPLE_RATE, num_channels=1)
 
     try:
-        # Act
         await within(run_test(output, frames_to_send=[frame, SleepFrame(0.5), StopFrame()], send_end_frame=False))
 
         # Assert: the louder 10 ms were written
@@ -6193,7 +5854,6 @@ async def test_a_synchronized_picture_is_timestamped_where_the_speech_before_it_
     before = OutputAudioRawFrame(audio=tone(0.25), sample_rate=SAMPLE_RATE, num_channels=1)
     after = OutputAudioRawFrame(audio=tone(0.25), sample_rate=SAMPLE_RATE, num_channels=1)
 
-    # Act
     await within(run_test(transport.output(), frames_to_send=[before, synchronized(0), after]))
 
     # Assert: the picture is presented 10 ms into the 13th packet, where the speech before it ends
@@ -6217,7 +5877,6 @@ async def test_a_synchronized_picture_after_speech_that_pauses_is_written_at_onc
     speech = OutputAudioRawFrame(audio=tone(0.01), sample_rate=SAMPLE_RATE, num_channels=1)
     started = time.monotonic()
 
-    # Act
     await within(run_test(transport.output(), frames_to_send=[speech, synchronized(0), SleepFrame(0.6)]))
 
     # Assert: the picture was written well before the pause ended
@@ -6236,7 +5895,6 @@ async def test_a_synchronized_picture_carries_its_own_timestamp_past_the_live_pi
     queued = [OutputImageRawFrame(image=picture(value), size=SIZE, format="RGB") for value in (1, 2, 3)]
     speech = OutputAudioRawFrame(audio=tone(0.2), sample_rate=SAMPLE_RATE, num_channels=1)
 
-    # Act
     await within(run_test(transport.output(), frames_to_send=[*queued, speech, synchronized(9), SleepFrame(0.6)]))
 
     # Assert: the synchronized picture is presented where the speech ends, and the pictures written
@@ -6273,7 +5931,6 @@ async def test_synchronized_pictures_kept_through_an_interruption_keep_their_ord
         synchronized(3, interruptible=False),
     ]
 
-    # Act
     await within(run_test(transport.output(), frames_to_send=frames))
 
     # Assert: the interruptible picture was dropped; the others came in order, the first where the
@@ -6291,7 +5948,6 @@ async def test_a_synchronized_picture_released_before_an_interruption_is_passed_
     speech = OutputAudioRawFrame(audio=tone(0.01), sample_rate=SAMPLE_RATE, num_channels=1)
     synced = synchronized(0)
 
-    # Act
     down, _ = await within(run_test(output, frames_to_send=[speech, synced, SleepFrame(0.2), InterruptionFrame()]))
 
     # Assert: the picture passed on is the one written
@@ -6310,7 +5966,6 @@ async def test_a_synchronized_picture_that_cannot_be_written_is_not_passed_on(mo
     monkeypatch.setattr(VideoEncoder, "encode", failing)
     speech = OutputAudioRawFrame(audio=tone(0.1), sample_rate=SAMPLE_RATE, num_channels=1)
 
-    # Act
     down, up = await within(run_test(output, frames_to_send=[speech, synchronized(0), SleepFrame(0.2)]))
 
     # Assert: the failure was reported and the picture not passed on
@@ -6331,7 +5986,6 @@ async def test_pictures_synchronized_with_continuous_speech_do_not_lengthen_it(f
         synced.sync_with_audio = True
         frames.append(synced)
 
-    # Act
     await within(run_test(transport.output(), frames_to_send=frames))
 
     # Assert: the Opus packets last as long as the speech, give or take a packet, and every picture
@@ -6352,7 +6006,6 @@ async def test_transport_messages_with_a_presentation_timestamp_are_written_as_p
     for message in messages:
         message.pts = 1
 
-    # Act
     down, _ = await within(run_test(transport.output(), frames_to_send=messages))
 
     # Assert: each was written once and passed on
@@ -6378,7 +6031,6 @@ async def test_a_timestamped_transport_message_is_written_before_a_stop_frame_th
     await within(run_test(output, frames_to_send=[track_object_presented_at(0.6), StopFrame()], send_end_frame=False))
     await within(run_test(transport.output(), frames_to_send=[SleepFrame(0.1)]))
 
-    # Assert
     assert native.writers["status"].objects == [(b"ready", True)]
 
 
@@ -6392,13 +6044,11 @@ async def test_a_pipeline_flush_returns_once_the_output_wrote_a_timestamped_mess
     running = asyncio.create_task(runner.run())
     await worker.queue_frame(track_object_presented_at(0.6))
 
-    # Act
     flushed = await within(worker.flush_pipeline())
     written = list(native.writers["status"].objects)
     await worker.queue_frame(EndFrame())
     await within(running)
 
-    # Assert
     assert flushed
     assert written == [(b"ready", True)]
 
@@ -6411,10 +6061,8 @@ async def test_a_timestamped_transport_message_for_another_destination_is_passed
     message.transport_destination = "other"
     message.pts = 60_000_000_000
 
-    # Act
     down, _ = await within(run_test(transport.output(), frames_to_send=[message]))
 
-    # Assert
     assert native.writers["status"].objects == []
     assert [frame.id for frame in down] == [message.id]
 
@@ -6432,7 +6080,6 @@ async def test_timed_and_untimed_transport_messages_behind_speech_are_written_on
     draft = OutputTransportMessageFrame(message=MoqWasmEventRecord("events", {"data": "draft"}))
     final = presented_at(OutputTransportMessageFrame(message=MoqWasmEventRecord("events", {"data": "final"})), 1e-9)
 
-    # Act
     down, _ = await within(run_test(transport.output(), frames_to_send=[speech, draft, final]))
 
     # Assert: each record was written once, in frame order, and passed on once
@@ -6462,7 +6109,6 @@ async def test_a_timestamped_object_continues_the_group_an_untimed_one_behind_sp
     continuation = OutputTransportMessageFrame(message=MoqWasmTrackObject("transcript", b"final", new_group=False))
 
     try:
-        # Act
         await worker.queue_frames([speech, opener, presented_at(continuation, 1e-9)])
         received = [await within(objects.__anext__()) for _ in range(2)]
 
@@ -6489,7 +6135,6 @@ async def test_frames_for_another_destination_go_on_as_they_came_and_write_nothi
     for frame in (urgent, foreign):
         frame.transport_destination = "other"
 
-    # Act
     down, _ = await within(run_test(transport.output(), frames_to_send=[urgent, foreign, SleepFrame(0.2)]))
 
     # Assert: both went on untouched, and the output wrote neither
@@ -6518,7 +6163,6 @@ async def test_a_tts_stopped_frame_for_another_destination_leaves_the_outputs_sp
         await session.close()
         return len(relay.sessions[0].media_broadcasts[0].sources[0].audio_timestamps), down
 
-    # Act
     alone, _ = await packets()
     count, down = await packets(foreign)
 
@@ -6540,7 +6184,6 @@ async def test_a_cancel_frame_for_another_destination_leaves_the_output_running(
     foreign = CancelFrame()
     foreign.transport_destination = "other"
 
-    # Act
     await output.queue_frame(foreign)
     await output.queue_frame(OutputImageRawFrame(image=picture(0), size=SIZE, format="RGB"))
 
@@ -6577,7 +6220,6 @@ async def test_an_interruption_waiting_for_an_uninterruptible_picture_writes_no_
     protected = OutputImageRawFrame(image=picture(0), size=SIZE, format="RGB")
     protected.interruptible = False
 
-    # Act
     await within(
         run_test(transport.output(), frames_to_send=[speech, protected, SleepFrame(0.15), InterruptionFrame(), SleepFrame(0.4)])
     )
@@ -6602,10 +6244,8 @@ async def test_a_live_output_writes_each_assistant_image_and_passes_it_on_once_i
     transport = MoqWasmTransport(session, params)
     images = [assistant_image(value) for value in range(40)]
 
-    # Act
     down, _ = await within(run_test(transport.output(), frames_to_send=images))
 
-    # Assert
     source = native.media_broadcasts[0].sources[0]
     assert len(source.video_timestamps) == 40
     assert [frame.id for frame in down if isinstance(frame, AssistantImageRawFrame)] == [image.id for image in images]
@@ -6622,7 +6262,6 @@ async def test_an_assistant_image_that_cannot_be_written_is_not_passed_on(monkey
 
     monkeypatch.setattr(VideoEncoder, "encode", failing)
 
-    # Act
     down, up = await within(run_test(transport.output(), frames_to_send=[assistant_image(0), SleepFrame(0.2)]))
 
     # Assert: the failure was reported and the image not passed on
@@ -6636,10 +6275,8 @@ async def test_a_still_assistant_image_is_passed_on_once_however_often_it_is_wri
     transport = MoqWasmTransport(session, params)
     still = assistant_image(0)
 
-    # Act
     down, _ = await within(run_test(transport.output(), frames_to_send=[still, SleepFrame(0.2)]))
 
-    # Assert
     source = native.media_broadcasts[0].sources[0]
     assert len(source.video_timestamps) > 1
     assert [frame.id for frame in down if isinstance(frame, AssistantImageRawFrame)] == [still.id]
@@ -6662,26 +6299,21 @@ async def test_an_assistant_image_given_before_a_context_reset_is_not_in_the_con
     pipeline = Pipeline([MoqWasmTransport(session, params).output(), LLMAssistantAggregator(context)])
     reset = [{"role": "system", "content": "start over"}]
 
-    # Act
     await within(
         run_test(pipeline, frames_to_send=[*frames, LLMMessagesUpdateFrame(messages=reset, run_llm=False), SleepFrame(0.2)])
     )
 
-    # Assert
     assert context.get_messages() == reset
 
 
 @pytest.mark.parametrize("kind", ["still", "live", "synchronized"])
 async def test_an_assistant_image_is_passed_on_ahead_of_the_frames_given_after_it(kind, session):
-    # Arrange
     params, frames, image = assistant_image_frames(kind)
 
-    # Act
     down, _ = await within(
         run_test(MoqWasmTransport(session, params).output(), frames_to_send=[*frames, LLMFullResponseEndFrame()])
     )
 
-    # Assert
     passed = [frame for frame in down if isinstance(frame, (AssistantImageRawFrame, LLMFullResponseEndFrame))]
     assert [frame.id for frame in passed][:1] == [image.id]
     assert [type(frame) for frame in passed] == [AssistantImageRawFrame, LLMFullResponseEndFrame]
@@ -6730,7 +6362,6 @@ async def test_an_assistant_image_is_shown_if_and_only_if_it_reaches_the_context
     image = assistant_image(0)
     image.interruptible = interruptible
 
-    # Act
     await within(
         run_test(pipeline, frames_to_send=[speech, image, SleepFrame(0.1), InterruptionFrame(), SleepFrame(1.2)])
     )
@@ -6791,7 +6422,6 @@ async def test_an_assistant_image_drawn_before_the_next_one_queued_is_shown_unti
     long = OutputAudioRawFrame(audio=tone(1.0), sample_rate=SAMPLE_RATE, num_channels=1)
     frames = [slide, short, assistant_image(10), long, assistant_image(20)]
 
-    # Act
     await within(run_test(output, frames_to_send=[*frames, SleepFrame(0.4), InterruptionFrame(), SleepFrame(0.3)]))
 
     # Assert: A was the still from its draw on, and B, dropped, was never drawn
@@ -6815,7 +6445,6 @@ async def test_a_still_its_video_task_takes_while_a_picture_replacing_it_is_enco
     image = assistant_image(10)
     image.sync_with_audio = synchronized
 
-    # Act
     await within(run_test(output, frames_to_send=[slide, speech, image, SleepFrame(0.5)]))
 
     # Assert: the image was the still from its write on
@@ -6844,7 +6473,6 @@ async def test_synchronized_pictures_slow_to_encode_do_not_hold_up_the_speech(
         frames.append(OutputAudioRawFrame(audio=tone(0.03), sample_rate=SAMPLE_RATE, num_channels=1))
         frames.append(synchronized(value))
 
-    # Act
     await within(run_test(transport.output(), frames_to_send=frames))
 
     # Assert: the speech went out in about its own 600 ms, not after the two seconds of encodes,
@@ -6868,7 +6496,6 @@ async def test_synchronized_pictures_past_two_seconds_of_them_waiting_are_droppe
         frames.append(OutputAudioRawFrame(audio=tone(0.03), sample_rate=SAMPLE_RATE, num_channels=1))
         frames.append(synchronized(value))
 
-    # Act
     _, up = await within(run_test(transport.output(), frames_to_send=frames))
 
     # Assert: the pictures past the 20 waiting were dropped, which was reported once
@@ -6940,12 +6567,10 @@ async def test_a_message_sent_with_send_message_is_written_once_and_one_reaching
     await worker.queue_frames([speech, queued])
     await until(lambda: len(native.writers.get("events", FakeWriter()).objects) == 2)
 
-    # Act
     await within(output.send_message(OutputTransportMessageFrame(message=MoqWasmEventRecord("events", {"data": "sent"}))))
     await worker.queue_frame(EndFrame())
     await within(running)
 
-    # Assert
     records = [json.loads(payload) for payload, _ in native.writers["events"].objects]
     assert records == [[], [{"data": "queued"}], [{"data": "sent"}]]
 
@@ -6960,7 +6585,6 @@ async def test_a_message_sent_with_send_message_for_another_destination_is_not_w
     foreign = message_class(message=MoqWasmTrackObject("status", b"elsewhere"))
     foreign.transport_destination = "other-room"
 
-    # Act
     await within(output.send_message(foreign))
     await within(output.send_message(message_class(message=MoqWasmTrackObject("status", b"here"))))
     await worker.queue_frame(EndFrame())
@@ -6978,10 +6602,8 @@ async def test_a_picture_in_a_contiguous_buffer_is_written(buffer, live, session
     half = (SIZE[0] // 2, SIZE[1] // 2)
     frame = OutputImageRawFrame(image=buffer(bytes(half[0] * half[1] * 3)), size=half, format="RGB")
 
-    # Act
     _, up = await within(run_test(MoqWasmTransport(session, params).output(), frames_to_send=[frame, SleepFrame(0.2)]))
 
-    # Assert
     source = native.media_broadcasts[0].sources[0]
     assert not [error for error in up if isinstance(error, ErrorFrame)]
     assert "push_video" in [call[0] for call in source.calls]
@@ -7002,7 +6624,6 @@ async def test_an_assistant_image_that_cannot_be_resized_is_reported_and_the_spe
     image = AssistantImageRawFrame(image=bytes(half[0] * half[1] * 3), size=half, format="RGB")
     speech = [OutputAudioRawFrame(audio=tone(0.1), sample_rate=SAMPLE_RATE, num_channels=1) for _ in range(2)]
 
-    # Act
     down, up = await within(run_test(output, frames_to_send=[speech[0], image, speech[1], SleepFrame(0.3)]))
 
     # Assert: the failure was reported, the image not passed on, and the speech after it written
@@ -7013,7 +6634,6 @@ async def test_an_assistant_image_that_cannot_be_resized_is_reported_and_the_spe
 
 
 async def test_a_finished_utterance_ends_the_audio_group_and_the_next_speech_opens_a_new_one(session, native):
-    # Arrange
     params = speaking_params(room=ROOM, video_out_enabled=False)
     transport = MoqWasmTransport(session, params)
     speech = OutputAudioRawFrame(audio=tone(0.04), sample_rate=SAMPLE_RATE, num_channels=1)
@@ -7036,17 +6656,14 @@ async def test_a_finished_utterance_ends_the_audio_group_and_the_next_speech_ope
 
 
 async def test_an_interruption_ends_the_audio_group_before_the_next_speech(session, native):
-    # Arrange
     room = Room(session, room_options(audio_out=True), RecordingSink())
     await room.start("output")
     source = native.media_broadcasts[0].sources[0]
 
-    # Act
     await room.write_audio(tone(0.04), SAMPLE_RATE)
     room.interrupt_audio()
     await room.write_audio(tone(0.04), SAMPLE_RATE)
 
-    # Assert
     calls = [call[0] for call in source.calls]
     end = calls.index("end_audio_group")
     assert "push_audio" in calls[:end]
@@ -7111,11 +6728,9 @@ async def test_a_refused_catalog_is_warned_about_once_per_distinct_error(caplog,
         MoqWasmInputParams(audio_in_enabled=True, audio_in_sample_rate=SAMPLE_RATE),
     )
 
-    # Act
     await within(start_alone(participant_input))
     await until(lambda: len(native.subscriptions) == len(refused) + 1)
 
-    # Assert
     warnings = [record.getMessage() for record in caplog.records if record.levelname == "WARNING"]
     assert [warning for warning in warnings if "cannot read the catalog" in warning] == warnings
     assert len(warnings) == 2

@@ -324,10 +324,8 @@ mod tests {
 
     #[test]
     fn every_table_drops_whole_day_partitions_after_the_retention() {
-        // Act
         let statements = statements("obs");
 
-        // Assert
         assert_eq!(statements[0], "CREATE DATABASE IF NOT EXISTS obs");
         for statement in statements
             .iter()
@@ -347,10 +345,8 @@ mod tests {
 
     #[test]
     fn a_table_from_an_older_build_gains_the_new_columns() {
-        // Act
         let statements = statements("obs");
 
-        // Assert
         assert!(
             statements.contains(
                 &"ALTER TABLE obs.session_stats ADD COLUMN IF NOT EXISTS app_id LowCardinality(String)"
@@ -361,35 +357,29 @@ mod tests {
 
     #[test]
     fn session_rows_are_ordered_by_relay_session_and_time() {
-        // Act
         let statement = statements("obs")
             .into_iter()
             .find(|statement| statement.contains(&format!("obs.{SESSION_STATS} ")))
             .unwrap();
 
-        // Assert
         assert!(statement.contains("ORDER BY (relay_id, session_id, timestamp_ms)"));
     }
 
     #[test]
     fn a_snapshots_table_without_the_fine_granularity_needs_a_rebuild() {
-        // Arrange
         let old = "MergeTree PARTITION BY toYYYYMMDD(ts) ORDER BY (relay_id, timestamp_ms) \
                    SETTINGS ttl_only_drop_parts = 1, index_granularity = 8192";
         let new = "MergeTree PARTITION BY toYYYYMMDD(ts) ORDER BY (relay_id, timestamp_ms) \
                    SETTINGS ttl_only_drop_parts = 1, index_granularity = 64";
 
-        // Act / Assert
         assert!(!has_settings(old, table(SNAPSHOTS)));
         assert!(has_settings(new, table(SNAPSHOTS)));
     }
 
     #[test]
     fn a_new_snapshots_table_is_created_with_the_fine_granularity() {
-        // Act
         let statements = statements("obs");
 
-        // Assert
         let create = statements
             .iter()
             .find(|statement| statement.contains(&format!("obs.{SNAPSHOTS} ")))
@@ -399,10 +389,8 @@ mod tests {
 
     #[test]
     fn a_rebuild_copies_named_columns_then_swaps_and_drops_the_old_table() {
-        // Act
         let statements = rebuild_statements("obs", table(SNAPSHOTS));
 
-        // Assert
         assert!(statements[0].starts_with("CREATE TABLE IF NOT EXISTS obs.snapshots_rebuild ("));
         assert_eq!(
             &statements[1..],
@@ -417,10 +405,8 @@ mod tests {
 
     #[test]
     fn every_view_is_dropped_before_the_tables_are_touched() {
-        // Act
         let statements = statements("obs");
 
-        // Assert
         assert_eq!(
             &statements[1..=TABLES.len()],
             TABLES
@@ -432,10 +418,8 @@ mod tests {
 
     #[test]
     fn a_view_reads_the_snapshot_attribute_of_the_relays_snapshot_records() {
-        // Act
         let view = create_view("obs", table(SNAPSHOTS));
 
-        // Assert
         assert_eq!(
             view,
             "CREATE MATERIALIZED VIEW obs.snapshots_from_otel TO obs.snapshots AS \
@@ -448,10 +432,8 @@ mod tests {
 
     #[test]
     fn a_view_extracts_each_column_from_the_array_element_of_its_table() {
-        // Act
         let sessions = create_view("obs", table(SESSION_STATS));
 
-        // Assert
         assert!(sessions.contains("JSONExtract(item, 'peer', 'LowCardinality(String)') AS peer"));
         assert!(
             sessions.ends_with(" ARRAY JOIN JSONExtractArrayRaw(snapshot, 'sessions') AS item")

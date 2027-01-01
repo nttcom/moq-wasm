@@ -97,13 +97,10 @@ mod tests {
 
     #[test]
     fn stores_a_capture_timestamp_as_media_time_since_the_start() {
-        // Arrange
         let clock = RecordingClock::started_at(1_700_000_000_000);
 
-        // Act
         let stored = clock.media_object(object(1_700_000_002_500_000)).unwrap();
 
-        // Assert
         let object = mediapack::loc::LocObject {
             extensions: mediapack::loc::from_extension_headers(&stored.extension_headers),
             payload: stored.payload,
@@ -114,25 +111,20 @@ mod tests {
 
     #[test]
     fn leaves_out_an_object_captured_before_the_start() {
-        // Arrange
         let clock = RecordingClock::started_at(1_700_000_000_000);
 
-        // Act / Assert
         assert_eq!(clock.media_object(object(1_699_999_999_999_000)), None);
     }
 
     #[test]
     fn turns_wallclock_records_into_media_time_records() {
-        // Arrange
         let clock = RecordingClock::started_at(1_000);
         let payload = Bytes::from(
             r#"[{"T":900,"data":"before"},{"T":1500,"data":"hello"},{"L":[1,0],"data":"kept"}]"#,
         );
 
-        // Act
         let stored: Value = serde_json::from_slice(&clock.event_timeline(&payload)).unwrap();
 
-        // Assert
         assert_eq!(
             stored,
             json!([{"M": 500, "data": "hello"}, {"L": [1, 0], "data": "kept"}])
@@ -141,11 +133,9 @@ mod tests {
 
     #[test]
     fn keeps_a_payload_that_is_no_event_timeline() {
-        // Arrange
         let clock = RecordingClock::started_at(1_000);
         let payload = Bytes::from_static(b"not json");
 
-        // Act / Assert
         assert_eq!(clock.event_timeline(&payload), payload);
     }
 }

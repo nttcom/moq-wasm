@@ -33,30 +33,24 @@ class ControlledFetchSession extends FakeSession {
 }
 
 test('a failed UNSUBSCRIBE resolves, so the other text tracks are still unsubscribed', async () => {
-  // Arrange
   const session = new FakeSession(undefined, [])
   const textTracks = new TextTracks(session.context())
   await textTracks.subscribe('catalog', () => {})
   await textTracks.subscribe('video_timeline', () => {})
   session.failedClose = new Error('connection lost')
 
-  // Act
   await textTracks.unsubscribeAll()
 
-  // Assert
   expect(session.updates).toEqual(['close catalog', 'close video_timeline'])
 })
 
 test('a text track is subscribed ahead of audio and video, and the catalog ahead of it', async () => {
-  // Arrange
   const session = new FakeSession(undefined, [])
   const textTracks = new TextTracks(session.context())
 
-  // Act
   await textTracks.subscribe('captions', () => {})
   await textTracks.subscribe('catalog', () => {}, { currentGroup: true, priority: 0 })
 
-  // Assert
   expect(session.calls).toEqual([
     { method: 'subscribe', track: 'captions', options: { priority: 16 } },
     { method: 'subscribeCurrentGroup', track: 'catalog', options: { priority: 0 } }
@@ -64,16 +58,13 @@ test('a text track is subscribed ahead of audio and video, and the catalog ahead
 })
 
 test('a text track whose objects replace each other takes the delivery options it is given', async () => {
-  // Arrange
   const session = new FakeSession(undefined, [])
   const textTracks = new TextTracks(session.context())
 
-  // Act
   await textTracks.subscribe('video_timeline', () => {}, {
     delivery: { deliveryTimeoutMs: 2_000, groupOrder: 'descending' }
   })
 
-  // Assert
   expect(session.calls).toEqual([
     {
       method: 'subscribe',
@@ -84,14 +75,12 @@ test('a text track whose objects replace each other takes the delivery options i
 })
 
 test('a current-group text track with a missing callback fetches the largest group and delivers its objects', async () => {
-  // Arrange
   const session = new ControlledFetchSession({ groupId: 7n, objectId: 2n }, [])
   session.fetchObjects = [textObject(7n, 'hello')]
   const textTracks = new TextTracks(session.context())
   const received: [bigint, string][] = []
   const missing: unknown[] = []
 
-  // Act
   await textTracks.subscribe(
     'timeline',
     (text, groupId) => {
@@ -104,7 +93,6 @@ test('a current-group text track with a missing callback fetches the largest gro
   )
   await settle()
 
-  // Assert
   expect(session.calls).toEqual([{ method: 'subscribe', track: 'timeline', options: { priority: 16 } }])
   expect(session.fetchRanges).toEqual([
     {
@@ -129,11 +117,9 @@ test('a current-group FETCH that fails after unsubscribing calls no missing call
   })
   await settle()
 
-  // Act
   await unsubscribe()
   session.failFetch?.(new Error('fetch refused'))
   await settle()
 
-  // Assert
   expect(missing).toEqual([])
 })

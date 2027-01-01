@@ -30,14 +30,11 @@ RECONNECT_SECONDS = 60
 
 
 async def test_the_relay_logs_the_sdk_and_its_released_version(relay_url, relay_auth):
-    # Arrange
     manifest = tomllib.loads((REPO_ROOT / "sdk" / "python" / "pyproject.toml").read_text())
     implementation = f"moq-wasm-python/{manifest['project']['version']}"
 
-    # Act
     await connect(relay_url)
 
-    # Assert
     wait_until(
         lambda: any(logged(log, implementation) for log in relay_auth.logs.glob("relay-*.log")),
         f"a relay log with {implementation}",
@@ -45,32 +42,27 @@ async def test_the_relay_logs_the_sdk_and_its_released_version(relay_url, relay_
 
 
 async def test_a_published_namespace_and_its_withdrawal_reach_the_prefix_subscriber(relay_url):
-    # Arrange
     prefix = room()
     watcher = await connect(relay_url)
     events = await within(watcher.watch_namespaces(prefix))
     publisher = await connect(relay_url)
 
-    # Act
     await publisher.announce([*prefix, "alice"])
     published = await within(events.__anext__())
     await publisher.close()
     withdrawn = await within(events.__anext__())
 
-    # Assert
     assert (published.namespace, published.active) == ([*prefix, "alice"], True)
     assert (withdrawn.namespace, withdrawn.active) == ([*prefix, "alice"], False)
     await watcher.close()
 
 
 async def test_a_closed_watch_lets_the_session_watch_its_prefix_again(relay_url):
-    # Arrange
     prefix = room()
     watcher = await connect(relay_url)
     first = await within(watcher.watch_namespaces(prefix))
     publisher = await connect(relay_url)
 
-    # Act
     await within(first.close())
     second = await within(watcher.watch_namespaces(prefix))
     await publisher.announce([*prefix, "alice"])
@@ -143,7 +135,6 @@ loop.close()
             connection.close()
             stderr = process.stderr.read()
 
-    # Assert
     assert (process.returncode, stderr) == (0, "")
 
 
@@ -164,7 +155,6 @@ deadline = time.monotonic() + 2
 while time.monotonic() < deadline:
     pass
 
-# Act
 child = os.fork()
 if child:
     _, status = os.waitpid(child, 0)
@@ -182,7 +172,6 @@ if child:
         os.killpg(process.pid, signal.SIGKILL)
         raise
 
-    # Assert
     assert (process.returncode, stdout) == (0, "0\n")
 
 
@@ -204,22 +193,18 @@ atexit.register(late)
 from moq_wasm import _native
 """
 
-    # Act
     finished = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=60)
 
-    # Assert
     assert (finished.returncode, finished.stdout) == (0, "the Python interpreter is exiting\n"), finished.stderr
 
 
 async def test_an_announce_cancelled_as_the_relay_accepted_it_withdraws_the_namespace(relay_url):
-    # Arrange
     prefix = room()
     watcher = await connect(relay_url)
     events = await within(watcher.watch_namespaces(prefix))
     publisher = await connect(relay_url)
     announcing = CancellableTask(publisher.announce([*prefix, "alice"]))
 
-    # Act
     await within(announcing.cancel_as_it_resumes())
     latest = await within(anext(events))
     if latest.active:
@@ -233,31 +218,26 @@ async def test_an_announce_cancelled_as_the_relay_accepted_it_withdraws_the_name
 
 
 async def test_a_watch_cancelled_as_the_relay_accepted_it_lets_the_session_watch_its_prefix_again(relay_url):
-    # Arrange
     prefix = room()
     watcher = await connect(relay_url)
     watching = CancellableTask(watcher.watch_namespaces(prefix))
     await within(watching.cancel_as_it_resumes())
     publisher = await connect(relay_url)
 
-    # Act
     again = await within(watcher.watch_namespaces(prefix))
     await publisher.announce([*prefix, "alice"])
 
-    # Assert
     assert (await within(anext(again))).namespace == [*prefix, "alice"]
     await publisher.close()
     await watcher.close()
 
 
 async def test_a_subscribe_cancelled_as_the_relay_accepted_it_unsubscribes(relay_url):
-    # Arrange
     namespace = [*room(), "alice"]
     publisher, track = await publisher_with_track(relay_url, namespace)
     subscriber = await connect(relay_url)
     subscribing = CancellableTask(subscriber.subscribe(namespace, TRACK))
 
-    # Act
     await within(subscribing.cancel_as_it_resumes())
 
     # Assert: the relay stops taking the publisher's objects once nobody subscribes
@@ -280,23 +260,19 @@ async def test_current_group_brings_the_object_the_relay_already_holds(relay_url
     assert (await within(first_track.__anext__())).payload == b"v1"
     late = await connect(relay_url)
 
-    # Act
     late_track = await within(late.subscribe_current_group(namespace, TRACK))
     await track.write(b"v2", new_group=True)
 
-    # Assert
     assert [(await within(late_track.__anext__())).payload for _ in range(2)] == [b"v1", b"v2"]
     for session in (late, first, publisher):
         await session.close()
 
 
 async def test_a_subscribe_to_a_track_the_publisher_does_not_have_fails(relay_url):
-    # Arrange
     namespace = [*room(), "alice"]
     publisher, _ = await publisher_with_track(relay_url, namespace)
     subscriber = await connect(relay_url)
 
-    # Act / Assert
     with pytest.raises(RuntimeError, match="TrackDoesNotExist"):
         await within(subscriber.subscribe(namespace, "unknown"))
     for session in (subscriber, publisher):
@@ -304,7 +280,6 @@ async def test_a_subscribe_to_a_track_the_publisher_does_not_have_fails(relay_ur
 
 
 async def test_a_subscribe_with_a_rendezvous_timeout_and_no_publisher_fails_with_timeout(relay_url):
-    # Arrange
     subscriber = await connect(relay_url)
 
     # Act / Assert: the relay held the SUBSCRIBE instead of answering TrackDoesNotExist at once
@@ -333,7 +308,6 @@ async def test_a_run_of_workers_in_a_task_group_returns_its_timeout_once_their_b
     running = asyncio.ensure_future(session.run(workers()))
     await within(published.wait())
 
-    # Act
     with pytest.raises(TimeoutError):
         await asyncio.wait_for(running, 0)
     reopened = create_broadcast(session, namespace)
@@ -380,7 +354,6 @@ async def test_the_readme_service_loop_connects_again_after_failing_token_reques
                 pass
             await asyncio.sleep(0)
 
-    # Act
     await within(main())
 
     # Assert: each failure, bare or inside an ExceptionGroup, reached the next attempt
@@ -388,11 +361,9 @@ async def test_the_readme_service_loop_connects_again_after_failing_token_reques
 
 
 async def test_close_resolves_closed_and_fails_later_calls(relay_url):
-    # Arrange
     namespace = [*room(), "alice"]
     session = await _native.connect(relay_url, verify_certificate=False)
 
-    # Act
     await within(session.close())
 
     # Assert: draft-14 fails writing the control stream; draft-18 fails opening the request's stream
@@ -407,7 +378,6 @@ async def test_close_resolves_closed_and_fails_later_calls(relay_url):
 
 
 async def test_a_session_offering_draft18_works_with_a_draft18_relay(draft18_relay_url):
-    # Arrange
     namespace = [*room(), "alice"]
     session = await moq_wasm.connect(draft18_relay_url, verify_certificate=False, versions=["draft-18"])
 
@@ -417,7 +387,6 @@ async def test_a_session_offering_draft18_works_with_a_draft18_relay(draft18_rel
 
 
 async def test_an_unknown_version_name_is_a_value_error():
-    # Act / Assert
     with pytest.raises(ValueError, match="draft-99"):
         await moq_wasm.connect("moqt://127.0.0.1:4433", versions=["draft-99"])
 
@@ -427,13 +396,11 @@ def temporary_app_id() -> str:
 
 
 async def test_a_refreshed_token_keeps_the_session_working_under_its_app(relay_url, temporary_app_token):
-    # Arrange
     app_id = temporary_app_id()
     session = await _native.connect(
         relay_url, verify_certificate=False, token=temporary_app_token(app_id), refreshes_token=True
     )
 
-    # Act
     await within(session.refresh_token(temporary_app_token(app_id)))
 
     # Assert: a request after the refresh is still authorized under the app's root
@@ -447,13 +414,11 @@ EXPIRED_AUTH_TOKEN = 0x18
 async def test_a_token_that_expires_without_refresh_token_ends_the_session_at_its_expiry(
     relay_url, temporary_app_token
 ):
-    # Arrange
     app_id = temporary_app_id()
     session = await moq_wasm.connect(relay_url, verify_certificate=False, token=temporary_app_token(app_id, ttl="2s"))
     loop = asyncio.get_running_loop()
     started = loop.time()
 
-    # Act
     with pytest.raises(moq_wasm.ConnectionLost) as lost:
         await within(session.run(asyncio.Event().wait()))
 
@@ -528,46 +493,38 @@ async def slow_relay(relay_url: str, delay: float):
 async def test_a_wss_relay_that_answers_after_12_s_connects_within_the_connect_deadline(relay_url):
     # Arrange: a relay that takes over 10 s, well within moqt's 30 s dial deadline
     async with slow_relay(relay_url, delay=12.0) as url:
-        # Act
         session = await asyncio.wait_for(
             moq_wasm.connect(url, verify_certificate=False), CONNECT_DEADLINE_SECONDS + TIMEOUT_SECONDS
         )
 
-        # Assert
         await within(session.announce([*room(), "alice"]))
         await session.close()
 
 
 async def test_a_token_of_another_app_is_refused_as_a_refresh(relay_url, temporary_app_token):
-    # Arrange
     app_id = temporary_app_id()
     session = await _native.connect(
         relay_url, verify_certificate=False, token=temporary_app_token(app_id), refreshes_token=True
     )
 
-    # Act / Assert
     with pytest.raises(RuntimeError):
         await within(session.refresh_token(temporary_app_token(temporary_app_id())))
     await session.close()
 
 
 async def test_a_session_connected_without_refreshes_token_cannot_refresh_its_token(relay_url, temporary_app_token):
-    # Arrange
     app_id = temporary_app_id()
     session = await _native.connect(relay_url, verify_certificate=False, token=temporary_app_token(app_id))
 
-    # Act / Assert
     with pytest.raises(RuntimeError, match="without refreshes_token"):
         session.refresh_token(temporary_app_token(app_id))
     await session.close()
 
 
 async def test_a_session_without_a_token_cannot_refresh_one(relay_url, temporary_app_token):
-    # Arrange
     app_id = temporary_app_id()
     session = await _native.connect(relay_url, verify_certificate=False)
 
-    # Act / Assert
     with pytest.raises(RuntimeError, match="without a token"):
         session.refresh_token(temporary_app_token(app_id))
     await session.close()
@@ -582,7 +539,6 @@ async def test_the_subscription_ends_when_the_publisher_closes_inside_an_open_gr
     await track.write(b"v1", new_group=True)
     assert (await within(objects.__anext__())).payload == b"v1"
 
-    # Act
     await publisher.close()
 
     # Assert: the reset of the open group does not raise; PUBLISH_DONE ends the track
@@ -592,16 +548,13 @@ async def test_the_subscription_ends_when_the_publisher_closes_inside_an_open_gr
 
 
 async def test_publish_done_reports_its_code_by_name_on_a_draft18_session(draft18_relay_url):
-    # Arrange
     namespace = [*room(), "alice"]
     publisher, track = await publisher_with_track(draft18_relay_url, namespace)
     subscriber = await connect(draft18_relay_url)
     objects = await within(subscriber.subscribe(namespace, TRACK))
 
-    # Act
     await within(track.close())
 
-    # Assert
     done = await within(objects.done())
     assert done.code == "TRACK_ENDED"
     await publisher.close()
@@ -621,7 +574,6 @@ async def test_end_track_ends_a_track_whose_namespace_holds_a_percent(relay_url)
     subscriber = await _native.connect(relay_url, verify_certificate=False)
     objects = await within(subscriber.subscribe(namespace, TRACK))
 
-    # Act
     await within(publisher.end_track(namespace, TRACK))
 
     # Assert: end_track found the registered track
@@ -645,28 +597,23 @@ async def test_a_subscriber_after_an_unsubscribe_inside_an_open_group_gets_its_l
     second = await connect(relay_url)
     second_objects = await within(second.subscribe(namespace, TRACK))
 
-    # Act
     await track.write(b"v2")
 
-    # Assert
     assert (await within(second_objects.__anext__())).payload == b"v2"
     for session in (second, first, publisher):
         await session.close()
 
 
 async def test_current_group_brings_the_rest_of_the_group_being_appended(relay_url):
-    # Arrange
     namespace = [*room(), "alice"]
     publisher, track = await publisher_with_track(relay_url, namespace)
     await track.write(b"v1", new_group=True)
     await track.write(b"v2")
     late = await connect(relay_url)
 
-    # Act
     late_objects = await within(late.subscribe_current_group(namespace, TRACK))
     await track.write(b"v3")
 
-    # Assert
     assert [(await within(late_objects.__anext__())).payload for _ in range(3)] == [b"v1", b"v2", b"v3"]
     for session in (late, publisher):
         await session.close()
@@ -688,14 +635,12 @@ async def test_a_subscription_continues_on_the_relay_a_draining_relay_names(rela
     await asyncio.wait_for(asyncio.to_thread(relay_a.process.wait), DRAIN_SECONDS)
     await track.write(b"v3", new_group=True)
 
-    # Assert
     assert [(await within(objects.__anext__())).payload for _ in range(2)] == [b"v2", b"v3"]
     for session in (subscriber, publisher):
         await session.close()
 
 
 async def test_a_session_serves_its_track_again_on_a_restarted_relay(relay_auth):
-    # Arrange
     namespace = [*room(), "alice"]
     with started_relay(relay_auth, "relay-restart") as relay:
         publisher, track = await publisher_with_track(relay.url, namespace)
@@ -710,7 +655,6 @@ async def test_a_session_serves_its_track_again_on_a_restarted_relay(relay_auth)
         objects = await within(subscriber.subscribe(namespace, TRACK))
         await track.write(b"after restart", new_group=True)
 
-        # Assert
         assert announced.namespace == namespace
         assert (await within(anext(objects))).payload == b"after restart"
         for session in (subscriber, publisher):

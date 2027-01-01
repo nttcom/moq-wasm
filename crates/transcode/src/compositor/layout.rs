@@ -259,10 +259,8 @@ mod tests {
         // Arrange: three participants, input 1 speaks
         let sources = [camera(0), camera(1), camera(2)];
 
-        // Act
         let stage = Stage::choose(&sources, &[true, true, true], Some(1), Some(0)).unwrap();
 
-        // Assert
         assert_eq!(stage, staged(1, &[0, 2]));
         assert_eq!(
             stage.rects(),
@@ -279,28 +277,22 @@ mod tests {
         // Arrange: input 1 speaks with the camera off, input 2 was in focus
         let sources = [camera(0), camera(1), camera(2)];
 
-        // Act
         let stage = Stage::choose(&sources, &[true, false, true], Some(1), Some(2)).unwrap();
 
-        // Assert
         assert_eq!(stage, staged(2, &[0]));
     }
 
     #[test]
     fn without_a_speaker_the_first_visible_tile_takes_the_focus() {
-        // Arrange
         let sources = [camera(0), camera(1), camera(2)];
 
-        // Act
         let stage = Stage::choose(&sources, &[false, true, true], None, Some(0)).unwrap();
 
-        // Assert
         assert_eq!(stage, staged(1, &[2]));
     }
 
     #[test]
     fn nothing_visible_shows_no_stage() {
-        // Act / Assert
         assert_eq!(
             Stage::choose(&[camera(0), camera(1)], &[false, false], Some(0), None),
             None
@@ -312,10 +304,8 @@ mod tests {
         // Arrange: input 0 shares the screen while input 2 speaks
         let sources = [camera(0), share(0), camera(1), camera(2)];
 
-        // Act
         let stage = Stage::choose(&sources, &[true; 4], Some(2), Some(3)).unwrap();
 
-        // Assert
         assert_eq!(stage, staged(1, &[3, 0, 2]));
     }
 
@@ -324,31 +314,24 @@ mod tests {
         // Arrange: input 1 shares while input 0's share is in focus
         let sources = [camera(0), share(0), camera(1), share(1)];
 
-        // Act
         let stage = Stage::choose(&sources, &[true; 4], None, Some(1)).unwrap();
 
-        // Assert
         assert_eq!(stage, staged(1, &[0, 2, 3]));
     }
 
     #[test]
     fn the_speaker_takes_the_focus_back_when_the_share_ends() {
-        // Arrange
         let sources = [camera(0), share(0), camera(1)];
 
-        // Act
         let stage = Stage::choose(&sources, &[true, false, true], Some(1), Some(1)).unwrap();
 
-        // Assert
         assert_eq!(stage, staged(2, &[0]));
     }
 
     #[test]
     fn a_single_tile_fills_the_output() {
-        // Arrange
         let stage = staged(0, &[]);
 
-        // Act / Assert
         assert_eq!(stage.rects(), [(0, rect(0, 0, 1280, 720))]);
     }
 
@@ -357,23 +340,19 @@ mod tests {
         // Arrange: eight tiles in the strip, 90 px each in 720 px
         let stage = staged(0, &[1, 2, 3, 4, 5, 6, 7, 8]);
 
-        // Act
         let rects = stage.rects();
 
-        // Assert
         assert_eq!(rects[1], (1, rect(1024, 0, 256, 90)));
         assert_eq!(rects[8], (8, rect(1024, 630, 256, 90)));
     }
 
     #[test]
     fn a_gap_between_frames_hides_the_tile() {
-        // Arrange
         let frames = FrameSpans::default();
         frames.record(ms(0), ms(100));
         frames.record(ms(1_500), ms(1_600));
         let (start, end) = span(500, 566);
 
-        // Act
         let shown = frames.covers(start, end);
 
         // Assert: the ended frame is forgotten, the future one is kept
@@ -383,12 +362,10 @@ mod tests {
 
     #[test]
     fn a_frame_overlapping_the_output_shows_the_tile() {
-        // Arrange
         let frames = FrameSpans::default();
         frames.record(ms(0), ms(100));
         frames.record(ms(100), ms(200));
 
-        // Act / Assert
         let (start, end) = span(133, 200);
         assert!(frames.covers(start, end));
     }
@@ -398,12 +375,10 @@ mod tests {
         // Arrange: decode order I0 P3 B1 B2
         let frames = FrameSpans::default();
 
-        // Act
         for start in [0, 300, 100, 200] {
             frames.record(ms(start), ms(start + 100));
         }
 
-        // Assert
         assert_eq!(
             *frames.0.lock().unwrap(),
             [span(0, 100), span(100, 200), span(200, 300), span(300, 400)]

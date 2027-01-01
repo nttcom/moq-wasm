@@ -116,13 +116,10 @@ mod tests {
 
     #[test]
     fn samples_arriving_as_steadily_as_the_first_keep_their_presentation_times() {
-        // Arrange
         let mut clamp = ArrivalClamp::default();
 
-        // Act
         let pts = clamp_all(&mut clamp, &[(0, 0), (66_000, 66_000), (132_000, 140_000)]);
 
-        // Assert
         assert_eq!(pts, [0, 66_000, 132_000]);
     }
 
@@ -131,7 +128,6 @@ mod tests {
         // Arrange: the first sample arrived 200 ms late
         let mut clamp = ArrivalClamp::default();
 
-        // Act
         let pts = clamp_all(
             &mut clamp,
             &[
@@ -148,16 +144,13 @@ mod tests {
 
     #[test]
     fn shift_settles_where_the_samples_no_longer_arrive_before_their_capture_time() {
-        // Arrange
         let mut clamp = ArrivalClamp::default();
         let samples: Vec<(u64, i64)> = std::iter::once((0, 200_000))
             .chain((1..=60).map(|frame| (frame * 66_000, frame as i64 * 66_000)))
             .collect();
 
-        // Act
         let pts = clamp_all(&mut clamp, &samples);
 
-        // Assert
         assert_eq!(*pts.last().unwrap(), 60 * 66_000 - 200_000);
         assert!(pts.windows(2).all(|pair| pair[0] < pair[1]));
     }
@@ -188,43 +181,34 @@ mod tests {
 
     #[test]
     fn video_keeps_moving_forward_between_5_ms_audio_packets() {
-        // Arrange
         let mut clamp = ArrivalClamp::default();
 
-        // Act
         let (video_pts, audio_pts) = clamp_late_session(&mut clamp, 5_000);
 
-        // Assert
         assert!(strictly_increasing(&video_pts), "{video_pts:?}");
         assert!(strictly_increasing(&audio_pts), "{audio_pts:?}");
     }
 
     #[test]
     fn audio_in_10_ms_packets_keeps_moving_forward_between_video_frames() {
-        // Arrange
         let mut clamp = ArrivalClamp::default();
 
-        // Act
         let (video_pts, audio_pts) = clamp_late_session(&mut clamp, 10_000);
 
-        // Assert
         assert!(strictly_increasing(&video_pts), "{video_pts:?}");
         assert!(strictly_increasing(&audio_pts), "{audio_pts:?}");
     }
 
     #[test]
     fn video_and_audio_settle_on_the_same_shift() {
-        // Arrange
         let mut clamp = ArrivalClamp::default();
         clamp_late_session(&mut clamp, 20_000);
 
-        // Act
         let mut video_frame = video(2_000_000);
         clamp.apply(&mut video_frame, START_US + 2_000_000);
         let mut audio_packet = audio(2_000_000);
         clamp.apply(&mut audio_packet, START_US + 2_000_000);
 
-        // Assert
         assert_eq!(pts_of(&video_frame), 1_800_000);
         assert_eq!(pts_of(&audio_packet), 1_800_000);
     }
@@ -336,13 +320,11 @@ mod tests {
             fn each_track_keeps_increasing_and_settles_no_later_than_arrival(
                 samples in session(),
             ) {
-                // Arrange
                 let mut clamp = ArrivalClamp::default();
                 let origin_us = samples[0].arrival_us - samples[0].pts_us as i64;
                 let mut last_pts_us = [None::<u64>; 2];
 
                 for sample in &samples {
-                    // Act
                     let mut event = event(sample);
                     clamp.apply(&mut event, sample.arrival_us);
                     let pts_us = pts_of(&event);

@@ -285,11 +285,9 @@ mod tests {
 
     #[test]
     fn ids_are_random_version_4_uuids() {
-        // Act
         let first = random_uuid().unwrap();
         let second = random_uuid().unwrap();
 
-        // Assert
         assert_ne!(first, second);
         let groups: Vec<&str> = first.split('-').collect();
         assert_eq!(
@@ -302,22 +300,18 @@ mod tests {
 
     #[test]
     fn secrets_are_32_random_bytes_in_base64() {
-        // Act
         let first = random_secret().unwrap();
         let second = random_secret().unwrap();
 
-        // Assert
         assert_eq!(STANDARD.decode(&first).unwrap().len(), 32);
         assert_ne!(first, second);
     }
 
     #[test]
     fn stream_key_ids_are_sk_and_32_random_hex_digits() {
-        // Act
         let first = random_stream_key_id().unwrap();
         let second = random_stream_key_id().unwrap();
 
-        // Assert
         assert_ne!(first, second);
         let hex = first.strip_prefix("sk_").unwrap();
         assert_eq!(hex.len(), 32);
@@ -330,11 +324,9 @@ mod tests {
 
     #[test]
     fn stream_key_secrets_are_24_random_bytes_in_32_characters_of_base64url() {
-        // Act
         let first = random_stream_key_secret().unwrap();
         let second = random_stream_key_secret().unwrap();
 
-        // Assert
         assert_eq!(first.len(), 32);
         assert_eq!(URL_SAFE_NO_PAD.decode(&first).unwrap().len(), 24);
         assert_ne!(first, second);

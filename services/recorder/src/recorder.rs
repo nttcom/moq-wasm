@@ -511,19 +511,15 @@ mod tests {
 
     #[test]
     fn default_output_path_names_the_namespace_and_the_unix_time() {
-        // Arrange
         let now = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
 
-        // Act
         let path = default_output_path("anon/live/test", now);
 
-        // Assert
         assert_eq!(path, PathBuf::from("anon_live_test-1700000000.mp4"));
     }
 
     #[tokio::test]
     async fn an_encrypted_catalog_fails_the_recording_before_creating_a_file() {
-        // Arrange
         let dir = crate::test_support::scratch_dir();
         let path = dir.join("out.mp4");
         let namespace = "anon/test";
@@ -537,7 +533,6 @@ mod tests {
         let options = camera_options();
         let (_stop_sender, stop) = watch::channel(false);
 
-        // Act
         let error = tokio::time::timeout(
             Duration::from_secs(5),
             record_broadcast(
@@ -554,7 +549,6 @@ mod tests {
         .expect("the encrypted catalog did not fail the recording")
         .unwrap_err();
 
-        // Assert
         assert_eq!(
             format!("{error:#}"),
             crate::archive_receiver::E2EE_RECORDING_UNSUPPORTED
@@ -593,7 +587,6 @@ mod tests {
             participant.refuse_catalog().await;
         };
 
-        // Act
         let mut files = Vec::new();
         let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
             tokio::join!(
@@ -612,7 +605,6 @@ mod tests {
         .await
         .expect("the refused catalog did not end the recording");
 
-        // Assert
         let error = format!("{:#}", result.unwrap_err());
         assert!(
             error.starts_with("cannot read the catalog: ") && error.contains("draft-03"),
@@ -689,10 +681,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_session_lost_while_recording_fails_the_recording_after_its_file_is_closed() {
-        // Act
         let (result, files, samples) = lose_the_session_of_a_recording(false).await;
 
-        // Assert
         let error = format!("{:#}", result.unwrap_err());
         assert!(error.starts_with("relay session closed"), "{error}");
         assert_eq!(files, 1);
@@ -701,10 +691,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_recording_asked_to_stop_is_finished_even_if_its_session_is_lost() {
-        // Act
         let (result, files, _) = lose_the_session_of_a_recording(true).await;
 
-        // Assert
         assert!(result.is_ok(), "{result:?}");
         assert_eq!(files, 1);
     }
@@ -761,33 +749,27 @@ mod tests {
 
     #[tokio::test]
     async fn a_session_lost_before_a_track_is_listed_fails_the_recording() {
-        // Act
         let result = lose_the_session_before_a_track_is_listed(false).await;
 
-        // Assert
         let error = format!("{:#}", result.unwrap_err());
         assert!(error.starts_with("relay session closed"), "{error}");
     }
 
     #[tokio::test]
     async fn a_recording_asked_to_stop_before_a_track_is_listed_ignores_the_lost_session() {
-        // Act
         let result = lose_the_session_before_a_track_is_listed(true).await;
 
-        // Assert
         assert!(result.is_ok(), "{result:?}");
     }
 
     #[tokio::test]
     async fn an_encrypted_catalog_fails_listing_tracks_immediately() {
-        // Arrange
         let namespace = "anon/test";
         let publisher = crate::test_support::encrypted_catalog_publisher(namespace).await;
         let connection = crate::relay::RelayConnection::connect(&publisher.url, false, None)
             .await
             .unwrap();
 
-        // Act
         let error = tokio::time::timeout(
             Duration::from_secs(5),
             list_tracks(&connection.session, namespace),
@@ -796,7 +778,6 @@ mod tests {
         .expect("the encrypted catalog did not fail listing tracks")
         .unwrap_err();
 
-        // Assert
         assert_eq!(
             format!("{error:#}"),
             crate::archive_receiver::E2EE_RECORDING_UNSUPPORTED

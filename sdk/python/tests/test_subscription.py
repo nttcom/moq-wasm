@@ -28,17 +28,14 @@ async def subscribed_track(relay_url: str, namespace: list[str]):
 
 
 def test_the_read_of_an_iterator_collected_after_its_loop_closed_is_left_without_an_error():
-    # Arrange
     loop = asyncio.new_event_loop()
     read = loop.create_future()
     loop.close()
 
-    # Act / Assert
     _cancel(read)
 
 
 async def test_a_subscription_without_forward_receives_once_forward_is_set(relay_url):
-    # Arrange
     namespace = [*room(), "alice"]
     publisher, track = await publisher_with_track(relay_url, namespace)
     subscriber = await connect(relay_url)
@@ -51,68 +48,56 @@ async def test_a_subscription_without_forward_receives_once_forward_is_set(relay
     await within(objects.set_forward(True))
     await track.write(b"v2", new_group=True)
 
-    # Assert
     assert not arrived
     assert (await within(pending)).payload == b"v2"
     await close_all(subscriber, publisher)
 
 
 async def test_next_group_start_skips_the_rest_of_the_open_group(relay_url):
-    # Arrange
     namespace = [*room(), "alice"]
     publisher, track = await publisher_with_track(relay_url, namespace)
     await track.write(b"v1", new_group=True)
     subscriber = await connect(relay_url)
     objects = await within(subscriber.subscribe(namespace, TRACK, filter="next_group_start"))
 
-    # Act
     await track.write(b"v1b")
     await track.write(b"v2", new_group=True)
 
-    # Assert
     assert (await within(objects.__anext__())).payload == b"v2"
     await close_all(subscriber, publisher)
 
 
 async def test_an_unknown_filter_is_a_value_error(relay_url):
-    # Arrange
     subscriber = await connect(relay_url)
 
-    # Act / Assert
     with pytest.raises(ValueError, match="unknown subscribe filter"):
         await subscriber.subscribe([*room(), "alice"], TRACK, filter="latest")
     await subscriber.close()
 
 
 async def test_subscribe_group_start_reads_the_current_group_from_its_first_object(relay_url):
-    # Arrange
     namespace = [*room(), "alice"]
     sessions, holder_objects, track, _ = await subscribed_track(relay_url, namespace)
     late = await connect(relay_url)
 
-    # Act
     objects = await within(late.subscribe_group_start(namespace, TRACK, 1000))
     await track.write(b"o2")
 
-    # Assert
     assert [(await within(objects.__anext__())).payload for _ in range(3)] == [b"o0", b"o1", b"o2"]
     await close_all(late, *reversed(sessions))
 
 
 async def test_track_status_largest_and_fetch_report_the_cached_group(relay_url):
-    # Arrange
     namespace = [*room(), "alice"]
     sessions, holder_objects, _, group_id = await subscribed_track(relay_url, namespace)
     late = await connect(relay_url)
     whole_group = moq_wasm.Location(group_id, 0)
 
-    # Act
     largest = await within(late.track_status(namespace, TRACK))
     subscription = await within(late.subscribe(namespace, TRACK))
     fetch = await within(late.fetch(namespace, TRACK, whole_group, whole_group))
     payloads = [obj.payload async for obj in fetch]
 
-    # Assert
     assert largest == moq_wasm.Location(group_id, 1)
     assert subscription.largest == moq_wasm.Location(group_id, 1)
     assert payloads == [b"o0", b"o1"]
@@ -120,20 +105,17 @@ async def test_track_status_largest_and_fetch_report_the_cached_group(relay_url)
 
 
 async def test_groups_yield_each_subgroup_stream_ending_with_end_of_group(relay_url):
-    # Arrange
     namespace = [*room(), "alice"]
     publisher, track = await publisher_with_track(relay_url, namespace)
     subscriber = await connect(relay_url)
     groups = (await within(subscriber.subscribe(namespace, TRACK))).groups()
 
-    # Act
     await track.write(b"v1", new_group=True)
     group = await within(groups.__anext__())
     first = await within(group.__anext__())
     await track.write(b"v2", new_group=True)
     rest = [obj async for obj in group]
 
-    # Assert
     assert (first.group_id, first.subgroup_id, first.object_id, first.status) == (group.group_id, 0, 0, None)
     assert group.subgroup_id == 0
     assert [obj.status for obj in rest] == [END_OF_GROUP]
@@ -141,41 +123,34 @@ async def test_groups_yield_each_subgroup_stream_ending_with_end_of_group(relay_
 
 
 async def test_objects_with_end_of_group_yield_the_end_of_group_a_new_group_writes(relay_url):
-    # Arrange
     namespace = [*room(), "alice"]
     publisher, track = await publisher_with_track(relay_url, namespace)
     subscriber = await connect(relay_url)
     objects = (await within(subscriber.subscribe(namespace, TRACK))).with_end_of_group()
 
-    # Act
     await track.write(b"v1", new_group=True)
     first = await within(objects.__anext__())
     await track.write(b"v2", new_group=True)
     received = [await within(objects.__anext__()) for _ in range(2)]
 
-    # Assert
     end_of_group = (first.group_id, 0, 1, END_OF_GROUP, b"")
     assert end_of_group in [(o.group_id, o.subgroup_id, o.object_id, o.status, o.payload) for o in received]
     await close_all(subscriber, publisher)
 
 
 async def test_request_new_group_does_not_send_for_a_track_without_dynamic_groups(relay_url):
-    # Arrange
     namespace = [*room(), "alice"]
     publisher, _ = await publisher_with_track(relay_url, namespace)
     subscriber = await connect(relay_url)
     subscription = await within(subscriber.subscribe(namespace, TRACK))
 
-    # Act
     sent = await within(subscription.request_new_group(None))
 
-    # Assert
     assert sent is False
     await close_all(subscriber, publisher)
 
 
 async def test_end_before_group_ends_the_subscription_with_publish_done(relay_url):
-    # Arrange
     namespace = [*room(), "alice"]
     publisher, track = await publisher_with_track(relay_url, namespace)
     subscriber = await connect(relay_url)
@@ -183,27 +158,22 @@ async def test_end_before_group_ends_the_subscription_with_publish_done(relay_ur
     await track.write(b"v1", new_group=True)
     group_id = (await within(subscription.__anext__())).group_id
 
-    # Act
     await within(subscription.end_before_group(group_id + 1))
     await track.write(b"v2", new_group=True)
     done = await within(subscription.done())
 
-    # Assert
     assert isinstance(done, moq_wasm.PublishDone)
     await close_all(subscriber, publisher)
 
 
 async def test_done_is_none_once_the_subscription_is_closed(relay_url):
-    # Arrange
     namespace = [*room(), "alice"]
     publisher, _ = await publisher_with_track(relay_url, namespace)
     subscriber = await connect(relay_url)
     subscription = await within(subscriber.subscribe(namespace, TRACK))
 
-    # Act
     await within(subscription.close())
 
-    # Assert
     assert await within(subscription.done()) is None
     await close_all(subscriber, publisher)
 
@@ -215,7 +185,6 @@ async def test_a_subscription_collected_without_close_unsubscribes(relay_url):
     subscriber = await _native.connect(relay_url, verify_certificate=False)
     subscription = await within(subscriber.subscribe(namespace, TRACK))
 
-    # Act
     del subscription
     gc.collect()
 
@@ -253,7 +222,6 @@ async def test_reading_with_end_of_group_after_a_read_without_timed_out_raises_a
     with pytest.raises(TimeoutError):
         await asyncio.wait_for(anext(subscription), NOTHING_ARRIVES_SECONDS)
 
-    # Act / Assert
     with pytest.raises(RuntimeError, match="read without End of Group"):
         await asyncio.wait_for(anext(subscription.with_end_of_group()), NOTHING_ARRIVES_SECONDS)
     await close_all(subscriber, publisher)
@@ -270,7 +238,6 @@ async def test_reading_with_end_of_group_after_a_refused_read_by_object_raises_r
     with pytest.raises(RuntimeError, match="read by group"):
         await asyncio.wait_for(anext(subscription), NOTHING_ARRIVES_SECONDS)
 
-    # Act / Assert
     with pytest.raises(RuntimeError, match="read by group"):
         await asyncio.wait_for(anext(subscription.with_end_of_group()), NOTHING_ARRIVES_SECONDS)
     await close_all(subscriber, publisher)
@@ -278,14 +245,12 @@ async def test_reading_with_end_of_group_after_a_refused_read_by_object_raises_r
 
 @pytest.mark.parametrize("subscribe", ["subscribe_current_group", "subscribe_group_start"])
 async def test_a_joining_subscription_refuses_groups_and_stays_readable_by_object(relay_url, subscribe):
-    # Arrange
     namespace = [*room(), "alice"]
     sessions, holder_objects, _, _ = await subscribed_track(relay_url, namespace)
     late = await connect(relay_url)
     arguments = (1000,) if subscribe == "subscribe_group_start" else ()
     subscription = await within(getattr(late, subscribe)(namespace, TRACK, *arguments))
 
-    # Act
     with pytest.raises(RuntimeError, match="read by object"):
         await within(anext(subscription.groups()))
     first = await within(anext(subscription))
@@ -302,19 +267,16 @@ async def test_subscriptions_from_the_group_start_begin_at_the_current_groups_fi
     late = await connect(relay_url)
     remote = RemoteBroadcast(late, namespace)
 
-    # Act
     async with contextlib.aclosing(remote.subscriptions(TRACK, from_group_start=True)) as subscriptions:
         objects = await within(anext(subscriptions))
         async with contextlib.aclosing(objects):
             first = await within(anext(objects))
 
-    # Assert
     assert (first.group_id, first.object_id, first.payload) == (group_id, 0, b"o0")
     await close_all(late, *reversed(sessions))
 
 
 async def test_an_object_a_cancelled_read_took_goes_to_the_next_read(relay_url):
-    # Arrange
     namespace = [*room(), "alice"]
     publisher, track = await publisher_with_track(relay_url, namespace)
     subscriber = await connect(relay_url)
@@ -322,12 +284,10 @@ async def test_an_object_a_cancelled_read_took_goes_to_the_next_read(relay_url):
     reading = CancellableTask(read(objects))
     cancelled = reading.cancel_as_it_resumes()
 
-    # Act
     await within(track.write(b"one", new_group=True))
     await within(cancelled)
     await within(track.write(b"two"))
 
-    # Assert
     with pytest.raises(asyncio.CancelledError):
         await reading.task
     assert (await within(anext(objects))).payload == b"one"
@@ -335,7 +295,6 @@ async def test_an_object_a_cancelled_read_took_goes_to_the_next_read(relay_url):
 
 
 async def test_an_object_a_cancelled_read_of_a_group_took_goes_to_the_next_read(relay_url):
-    # Arrange
     namespace = [*room(), "alice"]
     publisher, track = await publisher_with_track(relay_url, namespace)
     subscriber = await connect(relay_url)
@@ -345,11 +304,9 @@ async def test_an_object_a_cancelled_read_of_a_group_took_goes_to_the_next_read(
     reading = CancellableTask(read(group))
     cancelled = reading.cancel_as_it_resumes()
 
-    # Act
     await within(cancelled)
     await within(track.write(b"two"))
 
-    # Assert
     with pytest.raises(asyncio.CancelledError):
         await reading.task
     assert (await within(anext(group))).payload == b"one"
@@ -357,7 +314,6 @@ async def test_an_object_a_cancelled_read_of_a_group_took_goes_to_the_next_read(
 
 
 async def test_a_group_a_cancelled_read_took_goes_to_the_next_groups_call(relay_url):
-    # Arrange
     namespace = [*room(), "alice"]
     publisher, track = await publisher_with_track(relay_url, namespace)
     subscriber = await connect(relay_url)
@@ -365,11 +321,9 @@ async def test_a_group_a_cancelled_read_took_goes_to_the_next_groups_call(relay_
     reading = CancellableTask(read(subscription.groups()))
     cancelled = reading.cancel_as_it_resumes()
 
-    # Act
     await within(track.write(b"one", new_group=True))
     await within(cancelled)
 
-    # Assert
     with pytest.raises(asyncio.CancelledError):
         await reading.task
     group = await within(anext(subscription.groups()))
@@ -378,7 +332,6 @@ async def test_a_group_a_cancelled_read_took_goes_to_the_next_groups_call(relay_
 
 
 async def test_an_object_a_cancelled_read_of_a_fetch_took_goes_to_the_next_read(relay_url):
-    # Arrange
     namespace = [*room(), "alice"]
     sessions, holder_objects, _, group_id = await subscribed_track(relay_url, namespace)
     late = await connect(relay_url)
@@ -387,10 +340,8 @@ async def test_an_object_a_cancelled_read_of_a_fetch_took_goes_to_the_next_read(
     reading = CancellableTask(read(fetch))
     cancelled = reading.cancel_as_it_resumes()
 
-    # Act
     await within(cancelled)
 
-    # Assert
     with pytest.raises(asyncio.CancelledError):
         await reading.task
     assert [obj.payload async for obj in fetch] == [b"o0", b"o1"]
@@ -431,7 +382,6 @@ async def test_a_task_that_read_an_object_is_not_kept_by_the_open_session_once_i
     await asyncio.sleep(0)
     gc.collect()
 
-    # Assert
     assert task() is None
     await close_all(subscriber, publisher)
 
@@ -446,10 +396,8 @@ async def test_closing_the_session_ends_a_waiting_read_with_session_closed(relay
     waiting = asyncio.ensure_future(anext(objects))
     await asyncio.sleep(0.1)
 
-    # Act
     await within(subscriber.close())
 
-    # Assert
     with pytest.raises(moq_wasm.SessionClosed):
         await within(waiting)
     await publisher.close()
@@ -466,10 +414,8 @@ async def test_an_object_a_timed_out_read_left_is_not_read_once_the_session_clos
     await track.write(b"o0", new_group=True)
     await asyncio.sleep(NOTHING_ARRIVES_SECONDS)
 
-    # Act
     await within(subscriber.close())
 
-    # Assert
     with pytest.raises(moq_wasm.SessionClosed):
         await within(anext(objects))
     await publisher.close()
@@ -486,7 +432,6 @@ async def test_the_session_closing_lets_go_of_an_object_a_timed_out_read_left(re
     await track.write(b"o0", new_group=True)
     await asyncio.sleep(NOTHING_ARRIVES_SECONDS)
 
-    # Act
     await within(subscriber.close())
     await asyncio.sleep(0)
 
@@ -522,7 +467,6 @@ async def test_closed_followers_with_cancelled_reads_are_not_kept_by_their_live_
         await track.write(b"o0", new_group=True)
     await asyncio.sleep(NOTHING_ARRIVES_SECONDS)
 
-    # Act
     while followers:
         await within(followers.pop().aclose())
     gc.collect()

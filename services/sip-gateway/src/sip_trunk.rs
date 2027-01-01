@@ -464,14 +464,11 @@ mod tests {
 
     #[test]
     fn only_the_trunks_ranges_are_signalling_addresses() {
-        // Arrange
         let ranges = parse_ranges("192.0.2.0/24").unwrap();
 
-        // Act
         let trunk = is_signalling_address(&ranges, "192.0.2.7".parse().unwrap());
         let outsider = is_signalling_address(&ranges, "127.0.0.1".parse().unwrap());
 
-        // Assert
         assert!(trunk);
         assert!(!outsider);
     }
@@ -503,7 +500,6 @@ mod tests {
             .unwrap();
         within(invites.recv()).await.unwrap();
 
-        // Assert
         outsider.set_nonblocking(true).unwrap();
         let answer = outsider.recv(&mut [0; 16]);
         assert_eq!(answer.unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
@@ -511,33 +507,27 @@ mod tests {
 
     #[tokio::test]
     async fn an_invite_from_outside_the_signalling_addresses_is_forbidden() {
-        // Arrange
         let mut gateway = gateway::<1>("192.0.2.0/24").await;
 
-        // Act
         gateway.peers[0]
             .write_all(&request("INVITE", "outsider", "outsider"))
             .await
             .unwrap();
         let answer = answer(&mut gateway.peers[0]).await;
 
-        // Assert
         assert!(answer.starts_with("SIP/2.0 403"), "{answer}");
         assert!(gateway.invites.try_recv().is_err());
     }
 
     #[tokio::test]
     async fn an_invite_from_a_signalling_address_is_delivered() {
-        // Arrange
         let mut gateway = gateway::<1>("127.0.0.0/8").await;
 
-        // Act
         gateway.peers[0]
             .write_all(&request("INVITE", "trunk-call", "caller"))
             .await
             .unwrap();
 
-        // Assert
         let invite = within(gateway.invites.recv()).await.unwrap();
         assert_eq!(invite.to, "+81300000000");
     }
@@ -558,13 +548,11 @@ mod tests {
         }
         within(silent.flush()).await.unwrap();
 
-        // Act
         other
             .write_all(&request("OPTIONS", "other", "other"))
             .await
             .unwrap();
 
-        // Assert
         let answer = answer(other).await;
         assert!(answer.starts_with("SIP/2.0 481"), "{answer}");
     }

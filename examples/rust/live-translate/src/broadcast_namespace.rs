@@ -37,20 +37,17 @@ mod tests {
 
     #[test]
     fn direct_child_of_the_root_is_a_broadcast() {
-        // Act / Assert
         assert!(public().is_broadcast("anon/live-translate/brave-otter"));
         assert!(BroadcastNamespaces::new("app-1".to_string()).is_broadcast("app-1/brave-otter"));
     }
 
     #[test]
     fn own_translated_namespace_is_not_a_broadcast() {
-        // Act / Assert
         assert!(!public().is_broadcast("anon/live-translate/brave-otter/translated"));
     }
 
     #[test]
     fn root_itself_and_lookalike_roots_are_not_broadcasts() {
-        // Act / Assert
         assert!(!public().is_broadcast("anon/live-translate"));
         assert!(!public().is_broadcast("anon/live-translate/"));
         assert!(!public().is_broadcast("anon/live-translate-old/brave-otter"));

@@ -38,7 +38,6 @@ mod tests {
         tokio::fs::create_dir_all(&visual).await.unwrap();
         tokio::fs::create_dir_all(&composite).await.unwrap();
 
-        // Act
         remove_work_dir(&visual).await;
 
         // Assert: the job directory is gone and its parent remains for the other job

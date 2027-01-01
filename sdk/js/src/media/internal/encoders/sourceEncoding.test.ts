@@ -56,7 +56,6 @@ async function publishing(kind: 'video' | 'audio', track: FakeTrack): Promise<Lo
 }
 
 test('without MediaStreamTrackProcessor the video worker reads a clone of the track and is told to stop', async () => {
-  // Arrange
   Reflect.deleteProperty(globalThis, 'MediaStreamTrackProcessor')
   const camera = new FakeTrack('video')
   const clone = new FakeTrack('video')
@@ -68,7 +67,6 @@ test('without MediaStreamTrackProcessor the video worker reads a clone of the tr
   }
   const sent = worker.messages.find(({ type }) => type === 'start')
 
-  // Act
   await broadcast.removeSource('source')
 
   // Assert: the worker stops the clone it was given, which terminating it would leave running
@@ -78,11 +76,9 @@ test('without MediaStreamTrackProcessor the video worker reads a clone of the tr
 })
 
 test('one message starts the video worker, with the main video before its renditions', async () => {
-  // Arrange
   const broadcast = await createBroadcast(environment.session, ['room'])
   const camera = new FakeTrack('video')
 
-  // Act
   await broadcast.addSource('source', {
     video: camera as unknown as MediaStreamTrack,
     main: { bitrate: 800_000 },
@@ -106,13 +102,11 @@ test('one message starts the video worker, with the main video before its rendit
 })
 
 test('without MediaStreamTrackProcessor the audio worker reads the PCM of an audio context closed with the source', async () => {
-  // Arrange
   Reflect.deleteProperty(globalThis, 'MediaStreamTrackProcessor')
   const broadcast = await publishing('audio', new FakeTrack('audio'))
   const [worker] = environment.workers
   const sent = worker.messages as unknown as { audioPort?: unknown; skipSilence?: boolean }[]
 
-  // Act
   await broadcast.removeSource('source')
   await settle()
 
@@ -125,7 +119,6 @@ test('without MediaStreamTrackProcessor the audio worker reads the PCM of an aud
 })
 
 test('a microphone replaced while unwanted starts no encoder', async () => {
-  // Arrange
   const microphone = new FakeTrack('audio')
   const next = new FakeTrack('audio')
   const broadcast = await publishing('audio', microphone)
@@ -133,17 +126,14 @@ test('a microphone replaced while unwanted starts no encoder', async () => {
   environment.broadcast.onDemandChange('source_audio', false)
   const workers = environment.workers.length
 
-  // Act
   await source.setAudio(next as unknown as MediaStreamTrack)
   await settle()
 
-  // Assert
   expect(environment.workers).toHaveLength(workers)
   expect(environment.encoders(next)).toHaveLength(0)
 })
 
 test('a microphone replaced while unwanted is encoded once wanted again', async () => {
-  // Arrange
   const microphone = new FakeTrack('audio')
   const next = new FakeTrack('audio')
   const broadcast = await publishing('audio', microphone)
@@ -152,11 +142,9 @@ test('a microphone replaced while unwanted is encoded once wanted again', async 
   await source.setAudio(next as unknown as MediaStreamTrack)
   await settle()
 
-  // Act
   environment.broadcast.onDemandChange('source_audio', true)
   await settle()
 
-  // Assert
   expect(environment.encoders(next)).toHaveLength(1)
   expect(environment.encoders(microphone)).toHaveLength(0)
 })
@@ -187,12 +175,10 @@ for (const { change, apply } of CHANGES) {
     const unwanted = () => encoder.messages.filter(({ type }) => type === 'wanted')
     const unwantedBeforeKeyFrames = unwanted()
 
-    // Act
     for (const rendition of [0, 1, 2]) {
       encoder.outputKeyFrame(rendition, 'vp8')
     }
 
-    // Assert
     expect(unwantedBeforeKeyFrames).toEqual([])
     expect(environment.broadcast.sources[0].videoCalls).toEqual([
       ['configure', 'vp8'],
@@ -210,7 +196,6 @@ for (const { change, apply } of CHANGES) {
 }
 
 test('a rendition whose viewer leaves before its first key frame stops after it', async () => {
-  // Arrange
   const camera = new FakeTrack('video')
   const broadcast = await publishing('video', camera)
   environment.broadcast.onDemandChange('source', true)
@@ -219,35 +204,29 @@ test('a rendition whose viewer leaves before its first key frame stops after it'
   const [encoder] = environment.encoders(camera)
   const wanted = () => encoder.messages.filter(({ type }) => type === 'wanted')
 
-  // Act
   environment.broadcast.onDemandChange('source', false)
   const beforeKeyFrame = wanted()
   encoder.outputKeyFrame(0, 'vp8')
 
-  // Assert
   expect(beforeKeyFrame).toEqual([])
   expect(wanted()).toEqual([{ type: 'wanted', rendition: 0, wanted: false }])
 })
 
 test('a video replaced with no demand reported sends no wanted message to its new encoder', async () => {
-  // Arrange
   const camera = new FakeTrack('video')
   const next = new FakeTrack('video')
   const broadcast = await publishing('video', camera)
   const source = broadcast.source('source')!
 
-  // Act
   await source.setVideo(next as unknown as MediaStreamTrack)
   await settle()
   const [encoder] = environment.encoders(next)
   encoder.outputKeyFrame(0, 'vp8')
 
-  // Assert
   expect(encoder.messages.filter(({ type }) => type === 'wanted')).toEqual([])
 })
 
 test('a rendition whose CMAF sibling is wanted stays wanted when the video is replaced', async () => {
-  // Arrange
   const camera = new FakeTrack('video')
   const next = new FakeTrack('video')
   const broadcast = await createBroadcast(environment.session, ['room'])
@@ -260,21 +239,18 @@ test('a rendition whose CMAF sibling is wanted stays wanted when the video is re
   environment.broadcast.onDemandChange('source_360p', false)
   environment.broadcast.onDemandChange('source_360p_cmaf', true)
 
-  // Act
   await source.setVideo(next as unknown as MediaStreamTrack)
   await settle()
   const [encoder] = environment.encoders(next)
   encoder.outputKeyFrame(0, 'vp8')
   encoder.outputKeyFrame(1, 'vp8')
 
-  // Assert
   expect(encoder.messages.filter(({ type }) => type === 'wanted')).toEqual([
     { type: 'wanted', rendition: 0, wanted: false }
   ])
 })
 
 test('a video removed while unwanted sends no wanted message to its next encoder', async () => {
-  // Arrange
   const camera = new FakeTrack('video')
   const next = new FakeTrack('video')
   const broadcast = await publishing('video', camera)
@@ -282,18 +258,15 @@ test('a video removed while unwanted sends no wanted message to its next encoder
   environment.broadcast.onDemandChange('source', false)
   await source.setVideo(false)
 
-  // Act
   await source.setVideo(next as unknown as MediaStreamTrack)
   await settle()
   const [encoder] = environment.encoders(next)
   encoder.outputKeyFrame(0, 'vp8')
 
-  // Assert
   expect(encoder.messages.filter(({ type }) => type === 'wanted')).toEqual([])
 })
 
 test('a video muted and unmuted while unwanted sends no wanted message to its next encoder', async () => {
-  // Arrange
   const camera = new FakeTrack('video')
   const next = new FakeTrack('video')
   const broadcast = await publishing('video', camera)
@@ -302,12 +275,10 @@ test('a video muted and unmuted while unwanted sends no wanted message to its ne
   await source.setMuted('video', true)
   await source.setMuted('video', false)
 
-  // Act
   await source.setVideo(next as unknown as MediaStreamTrack)
   await settle()
   const [encoder] = environment.encoders(next)
   encoder.outputKeyFrame(0, 'vp8')
 
-  // Assert
   expect(encoder.messages.filter(({ type }) => type === 'wanted')).toEqual([])
 })

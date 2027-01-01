@@ -134,7 +134,6 @@ mod tests {
 
     #[test]
     fn the_codec_string_takes_the_lowest_level_that_fits_the_picture() {
-        // Arrange
         let config = Vp9Config {
             profile: 0,
             bit_depth: 8,
@@ -145,19 +144,15 @@ mod tests {
             height: 720,
         };
 
-        // Act / Assert
         assert_eq!(config.codec_string(), "vp09.00.31.08");
     }
 
     #[test]
     fn reads_the_configuration_of_a_keyframe() {
-        // Arrange
         let frames = ivf_frames(FIXTURE_VP9_IVF);
 
-        // Act
         let frame = parse_frame(&frames[0]).unwrap();
 
-        // Assert
         assert!(frame.is_keyframe);
         assert_eq!(
             frame.config,
@@ -178,10 +173,8 @@ mod tests {
         // Arrange: the header of a 64x48 10-bit 4:2:0 keyframe from libvpx-vp9
         let header = [0x92, 0x49, 0x83, 0x42, 0x00, 0x01, 0xf8, 0x01, 0x7b, 0x03];
 
-        // Act
         let config = parse_frame(&header).unwrap().config.unwrap();
 
-        // Assert
         assert_eq!(
             (
                 config.profile,
@@ -195,13 +188,10 @@ mod tests {
 
     #[test]
     fn reports_an_inter_frame_without_a_configuration() {
-        // Arrange
         let frames = ivf_frames(FIXTURE_VP9_IVF);
 
-        // Act
         let frame = parse_frame(&frames[1]).unwrap();
 
-        // Assert
         assert!(!frame.is_keyframe);
         assert_eq!(frame.config, None);
     }

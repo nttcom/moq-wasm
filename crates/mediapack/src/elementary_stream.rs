@@ -148,14 +148,11 @@ mod tests {
 
     #[test]
     fn splits_a_stream_into_access_units() {
-        // Arrange
         let mut demuxer = ElementaryStreamDemuxer::new();
 
-        // Act
         let mut access_units = demuxer.push(&stream()).unwrap();
         access_units.extend(demuxer.finish().unwrap());
 
-        // Assert
         assert_eq!(
             access_units,
             [
@@ -168,43 +165,34 @@ mod tests {
 
     #[test]
     fn chunk_boundaries_do_not_change_the_access_units() {
-        // Arrange
         let whole = demux_in_chunks(&stream(), usize::MAX);
 
-        // Act
         let byte_by_byte = demux_in_chunks(&stream(), 1);
 
-        // Assert
         assert_eq!(byte_by_byte, whole);
     }
 
     #[test]
     fn an_access_unit_comes_out_with_the_chunk_that_starts_the_next_one() {
-        // Arrange
         let mut demuxer = ElementaryStreamDemuxer::new();
         let first = demuxer.push(&keyframe_annexb()).unwrap();
 
-        // Act
         let second = demuxer.push(&delta_frame_annexb()).unwrap();
 
-        // Assert
         assert!(first.is_empty());
         assert_eq!(second, [keyframe_annexb()]);
     }
 
     #[test]
     fn waits_for_a_whole_header_before_splitting() {
-        // Arrange
         let mut demuxer = ElementaryStreamDemuxer::new();
         let next_header = with_start_codes([&FIXTURE_PPS[..1]]);
 
-        // Act
         let first = demuxer
             .push(&[keyframe_annexb().as_ref(), &next_header].concat())
             .unwrap();
         let second = demuxer.push(&FIXTURE_PPS[1..]).unwrap();
 
-        // Assert
         assert!(first.is_empty());
         assert_eq!(second, [keyframe_annexb()]);
     }
@@ -221,10 +209,8 @@ mod tests {
             &NON_IDR_SLICE,
         ]);
 
-        // Act
         let access_units = demux_in_chunks(&stream, usize::MAX);
 
-        // Assert
         assert_eq!(
             access_units,
             [
@@ -241,26 +227,20 @@ mod tests {
 
     #[test]
     fn gives_a_bare_keyframe_the_parameter_sets_seen_before() {
-        // Arrange
         let stream = with_start_codes([&FIXTURE_SPS[..], &FIXTURE_PPS, &IDR_SLICE, &IDR_SLICE]);
 
-        // Act
         let access_units = demux_in_chunks(&stream, usize::MAX);
 
-        // Assert
         assert_eq!(access_units, [keyframe_annexb(), keyframe_annexb()]);
     }
 
     #[test]
     fn splits_an_h265_stream_into_access_units() {
-        // Arrange
         let mut demuxer = super::ElementaryStreamDemuxer::<HevcDecoderConfigurationRecord>::new();
 
-        // Act
         let mut access_units = demuxer.push(FIXTURE_HEVC).unwrap();
         access_units.extend(demuxer.finish().unwrap());
 
-        // Assert
         assert_eq!(
             access_units,
             [hevc_keyframe_annexb(), hevc_delta_frame_annexb()]
@@ -269,52 +249,40 @@ mod tests {
 
     #[test]
     fn rejects_an_h265_stream_read_as_h264() {
-        // Arrange
         let mut demuxer = ElementaryStreamDemuxer::new();
 
-        // Act
         let result = demuxer.push(FIXTURE_HEVC);
 
-        // Assert
         assert!(result.is_err());
     }
 
     #[test]
     fn rejects_an_h264_stream_read_as_h265() {
-        // Arrange
         let mut demuxer = super::ElementaryStreamDemuxer::<HevcDecoderConfigurationRecord>::new();
 
-        // Act
         let result = demuxer.push(&stream());
 
-        // Assert
         assert!(result.is_err());
     }
 
     #[test]
     fn rejects_data_without_a_start_code() {
-        // Arrange
         let mut demuxer = ElementaryStreamDemuxer::new();
         demuxer.push(&keyframe_annexb()).unwrap();
         let garbage = vec![0xFF; MAX_PENDING_BYTES + 1];
 
-        // Act
         let result = demuxer.push(&garbage);
 
-        // Assert
         assert!(result.is_err());
     }
 
     #[test]
     fn holds_16_mib_without_a_start_code_and_fails_past_them() {
-        // Arrange
         let mut demuxer = ElementaryStreamDemuxer::new();
 
-        // Act
         let within = demuxer.push(&vec![0xFF; 16 * 1024 * 1024]);
         let past = demuxer.push(&[0xFF]);
 
-        // Assert
         assert!(within.unwrap().is_empty());
         assert!(past.is_err());
     }
@@ -340,10 +308,8 @@ mod tests {
         proptest! {
             #[test]
             fn the_access_units_do_not_depend_on_how_the_input_is_chunked(cuts in cuts()) {
-                // Arrange
                 let whole = demux(&[]);
 
-                // Act
                 let chunked = demux(&cuts);
                 let mut demuxer = ElementaryStreamDemuxer::<HevcDecoderConfigurationRecord>::new();
                 let (mut pushed, mut completed) = (0, Vec::new());
@@ -357,7 +323,6 @@ mod tests {
                 })
                 .unwrap();
 
-                // Assert
                 prop_assert_eq!(chunked, whole);
             }
         }

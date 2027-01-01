@@ -479,10 +479,8 @@ mod tests {
 
     #[test]
     fn the_main_source_is_the_one_with_the_default_track_names() {
-        // Arrange
         let catalog = meeting();
 
-        // Act
         let main = select_tracks(&catalog, choice(SourceChoice::Main, 720))
             .unwrap()
             .unwrap();
@@ -499,7 +497,6 @@ mod tests {
 
     #[test]
     fn the_media_timelines_of_a_source_are_those_that_depend_on_its_tracks() {
-        // Arrange
         let mut catalog = meeting();
         let timeline = |name: &str, depends: &[&str]| {
             let mut timeline = Track::new(name, KnownPackaging::MediaTimeline, true);
@@ -515,21 +512,17 @@ mod tests {
             timeline("audio_timeline", &["audio", "audio_128kbps"]),
         ]);
 
-        // Act
         let names: Vec<&str> = media_timelines(&catalog, &["video_720p", "audio_128kbps"])
             .map(|track| track.name.as_str())
             .collect();
 
-        // Assert
         assert_eq!(names, ["video_timeline", "audio_timeline"]);
     }
 
     #[test]
     fn picks_the_tallest_readable_video_under_the_height_or_else_the_shortest() {
-        // Arrange
         let catalog = meeting();
 
-        // Act
         let under = select_video(&catalog, choice(SourceChoice::Main, 480)).unwrap();
         let over = select_video(&catalog, choice(SourceChoice::Main, 240)).unwrap();
 
@@ -549,13 +542,11 @@ mod tests {
             chat(),
         ]);
 
-        // Act
         let main = select_tracks(&catalog, choice(SourceChoice::Main, 720)).unwrap();
         let other = select_tracks(&catalog, choice(SourceChoice::Other, 720))
             .unwrap()
             .unwrap();
 
-        // Assert
         assert_eq!(main, None);
         assert_eq!(other.video.unwrap().name, "share_720p");
         assert_eq!(other.audio, None);
@@ -571,13 +562,11 @@ mod tests {
             chat(),
         ]);
 
-        // Act
         let main = select_tracks(&catalog, choice(SourceChoice::Main, 720))
             .unwrap()
             .unwrap();
         let other = select_video(&catalog, choice(SourceChoice::Other, 720)).unwrap();
 
-        // Assert
         assert_eq!(main.video.unwrap().name, "camera_360p");
         assert_eq!(main.audio.unwrap().name, "camera_audio");
         assert_eq!(other.unwrap().name, "screen");
@@ -594,11 +583,9 @@ mod tests {
             in_source(sized_video("video_480p", "avc1.42001F", 480, 200_000), 2),
         ]);
 
-        // Act
         let main = select_video(&catalog, choice(SourceChoice::Main, 720)).unwrap();
         let other = select_video(&catalog, choice(SourceChoice::Other, 720)).unwrap();
 
-        // Assert
         assert_eq!(main.unwrap().name, "video_480p");
         assert_eq!(other.unwrap().name, "share_720p");
     }
@@ -617,31 +604,26 @@ mod tests {
             ),
         ]);
 
-        // Act
         let main = select_video(&catalog, choice(SourceChoice::Main, 720)).unwrap();
         let other = select_video(&catalog, choice(SourceChoice::Other, 720)).unwrap();
 
-        // Assert
         assert_eq!(main.unwrap().name, "video/profile_1");
         assert_eq!(other.unwrap().name, "video/profile_2");
     }
 
     #[test]
     fn tracks_without_a_render_group_form_one_source() {
-        // Arrange
         let catalog = catalog(vec![
             sized_video("video_480p", "avc1.42001F", 480, 200_000),
             sized_video("video_720p", "avc1.42001F", 720, 500_000),
             opus_track("audio", 64_000),
         ]);
 
-        // Act
         let main = select_tracks(&catalog, choice(SourceChoice::Main, 720))
             .unwrap()
             .unwrap();
         let other = select_tracks(&catalog, choice(SourceChoice::Other, 720)).unwrap();
 
-        // Assert
         assert_eq!(main.video.unwrap().name, "video_720p");
         assert_eq!(main.audio.unwrap().name, "audio");
         assert_eq!(other, None);
@@ -669,7 +651,6 @@ mod tests {
         ]);
         let other = choice(SourceChoice::Other, 720);
 
-        // Act / Assert
         assert!(keeps(&alone, other, "extra_480p"));
         assert!(!keeps(&joined, other, "extra_480p"));
         assert!(keeps(
@@ -684,28 +665,22 @@ mod tests {
 
     #[test]
     fn a_named_track_wins_over_the_source() {
-        // Arrange
         let catalog = meeting();
 
-        // Act
         let selection = select_tracks(&catalog, named("share_1080p", "audio"))
             .unwrap()
             .unwrap();
 
-        // Assert
         assert_eq!(selection.video.unwrap().name, "share_1080p");
         assert_eq!(selection.audio.unwrap().name, "audio");
     }
 
     #[test]
     fn fails_when_no_video_track_of_the_source_can_be_recorded() {
-        // Arrange
         let catalog = catalog(vec![sized_video("video", "vvc1.1.L51.CQA", 1080, 0)]);
 
-        // Act
         let error = select_tracks(&catalog, choice(SourceChoice::Main, 720)).unwrap_err();
 
-        // Assert
         assert_eq!(
             error.to_string(),
             "no video track in the catalog can be read: video (vvc1.1.L51.CQA)"
@@ -714,17 +689,14 @@ mod tests {
 
     #[test]
     fn resolves_the_aac_configuration_from_the_init_data_entry() {
-        // Arrange
         let mut audio = audio_track("mp4a.40.2");
         let init_data =
             audio.set_inline_init_data(general_purpose::STANDARD.encode(aac_config().to_bytes()));
         let mut catalog = catalog(vec![video_track(), audio]);
         catalog.init_data_list = Some(vec![init_data]);
 
-        // Act
         let selection = select_tracks(&catalog, named("video", "audio")).unwrap();
 
-        // Assert
         assert_eq!(
             selection,
             Some(Selection {
@@ -782,12 +754,10 @@ mod tests {
             });
             let catalog = Catalog::parse(&serde_json::to_vec(&json).unwrap()).unwrap();
 
-            // Act
             let selection = select_tracks(&catalog, choice(SourceChoice::Main, 720))
                 .unwrap()
                 .unwrap();
 
-            // Assert
             assert_eq!(selection.video.unwrap().name, "video");
             assert_eq!(selection.audio.unwrap().name, "audio");
         }
@@ -798,7 +768,6 @@ mod tests {
         // Arrange: the AAC track has no init data yet
         let catalog = catalog(vec![audio_track("mp4a.40.2")]);
 
-        // Act / Assert
         assert_eq!(
             select_tracks(&catalog, named("video", "audio")).unwrap(),
             None
@@ -814,33 +783,27 @@ mod tests {
         // Arrange: a meeting participant with the camera off
         let catalog = catalog(vec![in_source(audio_track("opus"), 1)]);
 
-        // Act
         let selection = select_tracks(&catalog, choice(SourceChoice::Main, 720))
             .unwrap()
             .unwrap();
 
-        // Assert
         assert_eq!(selection.video, None);
         assert_eq!(selection.audio.unwrap().name, "audio");
     }
 
     #[test]
     fn reads_video_only_when_the_aac_track_has_no_init_data_yet() {
-        // Arrange
         let catalog = catalog(vec![video_track(), audio_track("mp4a.40.2")]);
 
-        // Act
         let selection = select_tracks(&catalog, named("video", "audio"))
             .unwrap()
             .unwrap();
 
-        // Assert
         assert_eq!(selection.audio, None);
     }
 
     #[test]
     fn a_track_kind_turned_off_is_not_selected() {
-        // Arrange
         let catalog = catalog(vec![video_track(), audio_track("opus")]);
         let audio_only = TrackChoice {
             video: VideoChoice::Off,
@@ -851,11 +814,9 @@ mod tests {
             ..TrackChoice::default()
         };
 
-        // Act
         let audio_only = select_tracks(&catalog, audio_only).unwrap().unwrap();
         let video_only = select_tracks(&catalog, video_only).unwrap().unwrap();
 
-        // Assert
         assert_eq!(audio_only.video, None);
         assert_eq!(audio_only.audio.unwrap().name, "audio");
         assert_eq!(video_only.video.unwrap().name, "video");
@@ -864,7 +825,6 @@ mod tests {
 
     #[test]
     fn reads_opus_alaw_and_mp3_from_the_sample_rate_and_channel_config() {
-        // Arrange
         let mut alaw = audio_track("pcma");
         alaw.name = "audio/profile_1".to_string();
         alaw.sample_rate = Some(8_000);
@@ -873,12 +833,10 @@ mod tests {
         mp3.name = "audio_mp3".to_string();
         let catalog = catalog(vec![video_track(), audio_track("opus"), alaw, mp3]);
 
-        // Act
         let opus = select_audio(&catalog, named("video", "audio")).unwrap();
         let pcma = select_audio(&catalog, named("video", "audio/profile_1")).unwrap();
         let mp3 = select_audio(&catalog, named("video", "audio_mp3")).unwrap();
 
-        // Assert
         assert_eq!(
             opus.unwrap().config,
             AudioConfig::Opus {
@@ -904,7 +862,6 @@ mod tests {
 
     #[test]
     fn takes_the_video_codec_from_the_catalog() {
-        // Arrange
         let mut av1 = video_track();
         av1.codec = Some("av01.0.08M.08".to_string());
         let mut hevc = video_track();
@@ -915,12 +872,10 @@ mod tests {
         vvc.codec = Some("vvc1.1.L51.CQA".to_string());
         let catalog = catalog(vec![av1, hevc, vvc]);
 
-        // Act
         let av1 = select_video(&catalog, named("video", "audio")).unwrap();
         let hevc = select_video(&catalog, named("hevc", "audio")).unwrap();
         let error = select_video(&catalog, named("vvc", "audio")).unwrap_err();
 
-        // Assert
         assert_eq!(av1.unwrap().codec, VideoCodec::Av1);
         assert_eq!(hevc.unwrap().codec, VideoCodec::H265);
         assert_eq!(
@@ -931,12 +886,10 @@ mod tests {
 
     #[test]
     fn only_loc_tracks_qualify() {
-        // Arrange
         let mut cmaf = video_track();
         cmaf.packaging = Packaging::Known(KnownPackaging::Cmaf);
         let catalog = catalog(vec![cmaf]);
 
-        // Act / Assert
         assert_eq!(
             select_tracks(&catalog, named("video", "audio")).unwrap(),
             None
@@ -962,7 +915,6 @@ mod tests {
 
     #[test]
     fn select_track_takes_the_first_match_or_the_preferred_bitrate() {
-        // Arrange
         let catalog = query_catalog();
         let video = |prefer| TrackQuery {
             role: Some("video"),
@@ -970,12 +922,10 @@ mod tests {
             ..TrackQuery::default()
         };
 
-        // Act
         let first = select_query(&catalog, &video(None));
         let lowest = select_query(&catalog, &video(Some(BitratePreference::Lowest)));
         let highest = select_query(&catalog, &video(Some(BitratePreference::Highest)));
 
-        // Assert
         assert_eq!(first.map(|track| track.name.as_str()), Some("video"));
         assert_eq!(lowest.map(|track| track.name.as_str()), Some("video_low"));
         assert_eq!(highest.map(|track| track.name.as_str()), Some("video"));
@@ -983,10 +933,8 @@ mod tests {
 
     #[test]
     fn a_codec_matches_its_first_element_and_every_field_must_match() {
-        // Arrange
         let catalog = query_catalog();
 
-        // Act
         let by_codec = select_query(
             &catalog,
             &TrackQuery {
@@ -1004,7 +952,6 @@ mod tests {
             },
         );
 
-        // Assert
         assert_eq!(by_codec.map(|track| track.name.as_str()), Some("audio"));
         assert!(avc.is_none());
     }
@@ -1041,7 +988,6 @@ mod tests {
                 codec in prop::option::of(0..QUERY_CODECS.len()),
                 prefer in prop::option::of(0..PREFERENCES.len()),
             )| {
-                // Arrange
                 let fields: Vec<TrackFields<'_>> = tracks
                     .iter()
                     .map(|(role, packaging, codec, bitrate)| TrackFields {
@@ -1086,10 +1032,8 @@ mod tests {
                     }
                 };
 
-                // Act
                 let selected = select_track(fields.iter().copied(), &query);
 
-                // Assert
                 prop_assert_eq!(selected, expected);
             });
         }

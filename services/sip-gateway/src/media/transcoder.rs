@@ -223,7 +223,6 @@ mod tests {
         let second = pcm.len() / 2..;
         let before = energy(&pcm[second.clone()]);
 
-        // Act
         denoise_s16le(&mut NoiseSuppressor::new(), &mut pcm);
 
         // Assert: the second second is at least 10 dB quieter
@@ -232,12 +231,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_second_of_g711_becomes_opus_and_back() {
-        // Arrange
         let (g711_sender, mut g711_receiver) = mpsc::unbounded_channel();
         let to_g711 = Transcoder::opus_to_g711(G711::Pcmu, 1, g711_sender).unwrap();
         let tone_samples = SAMPLES_PER_PACKET * PACKETS;
 
-        // Act
         let opus = opus_of_a_tone(false).await;
         for packet in &opus {
             to_g711.push(&packet.data).unwrap();
@@ -279,7 +276,6 @@ mod tests {
 
     #[tokio::test]
     async fn noise_suppression_runs_on_the_audio_before_the_encoder() {
-        // Act
         let plain: Vec<Vec<u8>> = opus_of_a_tone(false)
             .await
             .into_iter()

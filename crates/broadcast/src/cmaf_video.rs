@@ -81,7 +81,6 @@ mod tests {
 
     #[test]
     fn a_fragment_starts_the_group_its_sample_was_pushed_with_though_its_decode_time_repeats() {
-        // Arrange
         let mut cmaf = CmafVideo::new(
             VideoConfig::Vp8(Vp8Config {
                 width: 64,
@@ -96,7 +95,6 @@ mod tests {
         )
         .unwrap();
 
-        // Act
         let delta = cmaf
             .push(
                 &video_sample(0, true),
@@ -112,7 +110,6 @@ mod tests {
             )
             .unwrap();
 
-        // Assert
         assert_eq!(delta.unwrap().group, GroupBoundary::Within);
         assert_eq!(keyframe.unwrap().group, GroupBoundary::At(7));
     }
@@ -141,7 +138,6 @@ mod tests {
                 origin_us in capture_origin_us(),
                 gaps in prop::collection::vec(gap_us(), 2..20),
             ) {
-                // Arrange
                 let origin = Timestamp::from_micros(origin_us);
                 let mut cmaf = CmafVideo::new(vp8_config(), "video");
                 let dts_us: Vec<u64> = gaps
@@ -152,7 +148,6 @@ mod tests {
                     })
                     .collect();
 
-                // Act
                 let mut fragments: Vec<Bytes> = dts_us
                     .iter()
                     .filter_map(|&dts| {

@@ -182,7 +182,6 @@ mod tests {
 
     #[tokio::test]
     async fn authenticate_checks_the_lifetime_but_not_the_scope() {
-        // Arrange
         let now = crate::unix_now();
         let token = |exp: u64| {
             json!({ "appId": "APP", "isRelay": false, "claims": { "appId": "APP", "iat": now, "exp": exp } })
@@ -199,11 +198,9 @@ mod tests {
             }
         };
 
-        // Act
         let unscoped = authenticate(&unscoped).await;
         let long_lived = authenticate(&long_lived).await;
 
-        // Assert
         assert_eq!(unscoped.unwrap().app_id, "APP");
         assert!(matches!(
             long_lived,
@@ -219,17 +216,14 @@ mod tests {
         let client = VtsClient::new(url);
         take_dependency_calls();
 
-        // Act
         let answered = tokio::time::timeout(Duration::from_millis(100), client.verify("jwt")).await;
 
-        // Assert
         assert!(answered.is_err());
         assert_eq!(take_dependency_calls(), [(Dependency::Vts, Outcome::Error)]);
     }
 
     #[test]
     fn each_authorization_failure_keeps_its_status_and_error() {
-        // Act / Assert
         assert_eq!(
             [
                 AuthorizeError::MissingToken,
@@ -251,24 +245,20 @@ mod tests {
 
     #[tokio::test]
     async fn authorize_without_a_token_fails_before_calling_the_vts() {
-        // Arrange
         let server = StubServer::run(StatusCode::OK, "{}").await;
         let client = VtsClient::new(format!("{}/verify", server.url()));
 
-        // Act
         let error = client
             .authorize(None, Access::Bots, "APP/room", ClaimPolicy::SHORT_LIVED)
             .await
             .unwrap_err();
 
-        // Assert
         assert!(matches!(error, AuthorizeError::MissingToken));
         assert!(server.requests().is_empty());
     }
 
     #[tokio::test]
     async fn authorize_returns_the_verified_token_or_the_vts_failure() {
-        // Arrange
         let now = crate::unix_now();
         let body = json!({
             "appId": "APP",
@@ -293,12 +283,10 @@ mod tests {
             }
         };
 
-        // Act
         let verified = authorize(&ok).await;
         let unauthorized = authorize(&rejecting).await;
         let unavailable = authorize(&failing).await;
 
-        // Assert
         assert_eq!(verified.unwrap().app_id, "APP");
         assert!(
             matches!(unauthorized, Err(AuthorizeError::Verify(VtsVerifyError::Unauthorized(ref reason))) if reason == "bad")
@@ -311,7 +299,6 @@ mod tests {
 
     #[tokio::test]
     async fn authorize_reports_a_vts_failure_with_its_message_and_cause() {
-        // Arrange
         let rejecting = StubServer::run(StatusCode::UNAUTHORIZED, r#"{"error":"bad"}"#).await;
         let failing = StubServer::run(StatusCode::INTERNAL_SERVER_ERROR, "{}").await;
         let authorize = |server: &StubServer| {
@@ -331,11 +318,9 @@ mod tests {
             }
         };
 
-        // Act
         let unauthorized = authorize(&rejecting).await;
         let unavailable = authorize(&failing).await;
 
-        // Assert
         assert_eq!(unauthorized, ("token rejected: bad".to_string(), None));
         let cause = "unexpected VTS status 500 Internal Server Error".to_string();
         assert_eq!(
@@ -346,15 +331,12 @@ mod tests {
 
     #[tokio::test]
     async fn verifies_a_signed_token_from_a_200_response() {
-        // Arrange
         let body = r#"{"appId":"app-1","isRelay":false,"claims":{"appId":"app-1","subscribe":"","iat":100,"exp":200}}"#;
         let server = StubServer::run(StatusCode::OK, body).await;
         let client = VtsClient::new(format!("{}/verify", server.url()));
 
-        // Act
         let signed = client.verify("jwt-token").await.unwrap();
 
-        // Assert
         assert_eq!(signed.app_id, "app-1");
         assert!(!signed.is_relay);
         assert_eq!(signed.claims.subscribe.as_deref(), Some(""));
@@ -362,18 +344,15 @@ mod tests {
 
     #[tokio::test]
     async fn maps_401_responses_to_unauthorized_with_reason_or_fallback() {
-        // Arrange
         let with_reason =
             StubServer::run(StatusCode::UNAUTHORIZED, r#"{"error":"invalid signature"}"#).await;
         let without_json = StubServer::run(StatusCode::UNAUTHORIZED, "denied").await;
         let client_reason = VtsClient::new(format!("{}/verify", with_reason.url()));
         let client_fallback = VtsClient::new(format!("{}/verify", without_json.url()));
 
-        // Act
         let err_reason = client_reason.verify("bad").await.unwrap_err();
         let err_fallback = client_fallback.verify("bad").await.unwrap_err();
 
-        // Assert
         assert!(
             matches!(err_reason, VtsVerifyError::Unauthorized(ref reason) if reason == "invalid signature")
         );
@@ -384,19 +363,16 @@ mod tests {
 
     #[tokio::test]
     async fn each_verification_is_counted_by_its_result() {
-        // Arrange
         let body =
             r#"{"appId":"app-1","isRelay":false,"claims":{"appId":"app-1","iat":100,"exp":200}}"#;
         let ok = StubServer::run(StatusCode::OK, body).await;
         let rejecting = StubServer::run(StatusCode::UNAUTHORIZED, r#"{"error":"bad"}"#).await;
         take_dependency_calls();
 
-        // Act
         for url in [ok.url(), rejecting.url(), REFUSED_URL] {
             let _ = VtsClient::new(format!("{url}/verify")).verify("jwt").await;
         }
 
-        // Assert
         assert_eq!(
             take_dependency_calls(),
             [Outcome::Ok, Outcome::Refused, Outcome::Error]
@@ -406,16 +382,13 @@ mod tests {
 
     #[tokio::test]
     async fn maps_non_401_errors_and_unreachable_vts_to_unavailable() {
-        // Arrange
         let server_error = StubServer::run(StatusCode::INTERNAL_SERVER_ERROR, "{}").await;
         let client_500 = VtsClient::new(format!("{}/verify", server_error.url()));
         let client_unreachable = VtsClient::new(format!("{REFUSED_URL}/verify"));
 
-        // Act
         let err_500 = client_500.verify("jwt").await.unwrap_err();
         let err_unreachable = client_unreachable.verify("jwt").await.unwrap_err();
 
-        // Assert
         assert!(matches!(err_500, VtsVerifyError::Unavailable(_)));
         assert!(matches!(err_unreachable, VtsVerifyError::Unavailable(_)));
     }

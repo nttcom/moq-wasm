@@ -12,7 +12,6 @@ function boardOf(ops: readonly BoardOp[]): Board {
 }
 
 test('peers that apply the same operations in any order, any number of times, hold the same board', () => {
-  // Arrange
   const ops: BoardOp[] = [
     { kind: 'stroke', stroke: stroke(1, 'alice', [0.1, 0.1]) },
     { kind: 'points', id: strokeId({ clock: 1, author: 'alice' }), from: 2, points: [0.3, 0.3] },
@@ -26,7 +25,6 @@ test('peers that apply the same operations in any order, any number of times, ho
   const reversed = [...ops].reverse()
   const repeated = [...ops, ...reversed]
 
-  // Act
   const snapshots = [ops, reversed, repeated].map((order) => boardOf(order).snapshot())
 
   // Assert: bob's clock-4 stroke wins the tie with alice's clear
@@ -51,7 +49,6 @@ test('a late joiner rebuilds the board by merging every peer snapshot it receive
     { kind: 'stroke', stroke: stroke(3, 'bob') }
   ])
 
-  // Act
   const joiner = boardOf([bob.snapshot(), alice.snapshot()])
 
   // Assert: the longer copy wins and the erase hides bob's stroke whichever snapshot came first
@@ -60,10 +57,8 @@ test('a late joiner rebuilds the board by merging every peer snapshot it receive
 })
 
 test('a local stamp comes after every operation the board has seen', () => {
-  // Arrange
   const board = boardOf([{ kind: 'clear', at: { clock: 7, author: 'bob' } }])
 
-  // Act
   const stamp = board.nextStamp('alice')
   const drawn = board.apply({ kind: 'stroke', stroke: stroke(stamp.clock, stamp.author) })
 
@@ -73,7 +68,6 @@ test('a local stamp comes after every operation the board has seen', () => {
 })
 
 test('an operation survives encoding and a malformed payload is rejected', () => {
-  // Arrange
   const op: BoardOp = {
     kind: 'snapshot',
     strokes: [stroke(1, 'alice')],
@@ -88,7 +82,6 @@ test('an operation survives encoding and a malformed payload is rejected', () =>
     JSON.stringify({ kind: 'unknown' })
   ]
 
-  // Act / Assert
   expect(decodeOp(encodeOp(op))).toEqual(op)
   for (const payload of malformed) {
     expect(decodeOp(new TextEncoder().encode(payload))).toBeUndefined()

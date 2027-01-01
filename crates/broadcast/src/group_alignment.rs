@@ -105,21 +105,17 @@ mod tests {
 
     #[test]
     fn numbers_source_keyframes_consecutively_and_once() {
-        // Arrange
         let alignment = GroupAlignment::new(700);
 
-        // Act
         let first = alignment.keyframe(0);
         let second = alignment.keyframe(2_000_000);
         let repeated = alignment.keyframe(0);
 
-        // Assert
         assert_eq!((first, second, repeated), (700, 701, 700));
     }
 
     #[test]
     fn the_newest_group_is_the_one_numbered_last() {
-        // Arrange
         let alignment = GroupAlignment::new(700);
         let before = alignment.newest();
 
@@ -127,29 +123,24 @@ mod tests {
         alignment.keyframe(2_000_000);
         alignment.keyframe(1_000_000);
 
-        // Assert
         assert_eq!((before, alignment.newest()), (None, Some(701)));
     }
 
     #[test]
     fn renditions_only_find_ids_the_source_assigned() {
-        // Arrange
         let alignment = GroupAlignment::new(700);
         alignment.keyframe(2_000_000);
 
-        // Act / Assert
         assert_eq!(alignment.aligned(2_000_000), Some(700));
         assert_eq!(alignment.aligned(2_000_001), None);
     }
 
     #[test]
     fn group_covering_is_the_latest_keyframe_at_or_before_the_time() {
-        // Arrange
         let alignment = GroupAlignment::new(700);
         alignment.keyframe(2_000_000);
         alignment.keyframe(4_000_000);
 
-        // Act / Assert
         assert_eq!(alignment.group_covering(1_999_999), None);
         assert_eq!(alignment.group_covering(2_000_000), Some(700));
         assert_eq!(alignment.group_covering(3_999_999), Some(700));
@@ -158,41 +149,33 @@ mod tests {
 
     #[test]
     fn forgets_the_oldest_keyframes_past_the_window() {
-        // Arrange
         let alignment = GroupAlignment::new(0);
 
-        // Act
         for index in 0..=REMEMBERED_KEYFRAMES as u64 {
             alignment.keyframe(index * 2_000_000);
         }
 
-        // Assert
         assert_eq!(alignment.aligned(0), None);
         assert_eq!(alignment.aligned(2_000_000), Some(1));
     }
 
     #[test]
     fn remembers_a_keyframe_numbered_after_the_presentation_time_runs_back() {
-        // Arrange
         let alignment = GroupAlignment::new(0);
         for index in 0..REMEMBERED_KEYFRAMES as u64 {
             alignment.keyframe(10_000_000 + index * 2_000_000);
         }
 
-        // Act
         let group_id = alignment.keyframe(1_000_000);
 
-        // Assert
         assert_eq!(alignment.aligned(1_000_000), Some(group_id));
         assert_eq!(alignment.group_covering(1_500_000), Some(group_id));
     }
 
     #[test]
     fn a_track_starts_each_group_once_and_in_order() {
-        // Arrange
         let mut groups = StartedGroups::default();
 
-        // Act
         let boundaries = [Some(7), None, Some(7), Some(8), Some(6)].map(|id| groups.boundary(id));
 
         // Assert: a repeated or earlier id continues the open group
@@ -262,7 +245,6 @@ mod tests {
         proptest! {
             #[test]
             fn remembers_the_keyframes_numbered_last(steps in steps()) {
-                // Arrange
                 let alignment = GroupAlignment::new(0);
                 let mut model = Model::default();
                 let mut presentation_us = 1_000u64;
@@ -272,10 +254,8 @@ mod tests {
                     presentation_us = presentation_us.saturating_add_signed(step);
                     numbered.push(presentation_us);
 
-                    // Act
                     let group_id = alignment.keyframe(presentation_us);
 
-                    // Assert
                     prop_assert_eq!(group_id, model.keyframe(presentation_us));
                     prop_assert_eq!(alignment.aligned(presentation_us), Some(group_id));
                 }

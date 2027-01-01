@@ -83,7 +83,6 @@ function sendObject(worker: WorkerModule, groupId: bigint, objectId: bigint, cap
 }
 
 test('an idle video decoder leaves no timer pending and decodes an entry pushed later', async () => {
-  // Arrange
   const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })
   const worker = await startVideoDecoder('idle')
   try {
@@ -92,7 +91,6 @@ test('an idle video decoder leaves no timer pending and decodes an entry pushed 
     worker.send({ type: 'config', holdMs: HOLD_MS, releaseMarginMs: 0 })
     worker.send({ type: 'catalog', codec: 'avc1.42001f' })
 
-    // Act
     sendObject(worker, 1n, 0n, CAPTURE_MICROS)
     environment.advanceTo(environment.nowMs + HOLD_MS)
     await settled()
@@ -123,10 +121,8 @@ test('held objects released together all reach a decoder whose queue is already 
     await receive(0, 1)
     await receive(1, 19)
 
-    // Act
     await receive(20, 20)
 
-    // Assert
     expect(FakeVideoDecoder.instance.decodeQueueSize).toBe(40)
   } finally {
     worker.restore()
@@ -178,7 +174,6 @@ async function withStuckDecoder(
 test('a backlog above 5 s asks for one key frame and keeps decoding until it comes', async () => {
   // Act: 10 s of video queued
   await withStuckDecoder('request', 11, async ({ decoder, posted }) => {
-    // Assert
     expect(posted('keyFrameNeeded')).toEqual([{ type: 'keyFrameNeeded', groupId: 1n }])
     expect(decoder.decodeQueueSize).toBe(11)
     expect(decoder.resets).toBe(0)
@@ -186,13 +181,10 @@ test('a backlog above 5 s asks for one key frame and keeps decoding until it com
 })
 
 test('the next key frame drops the backlog and is itself shown with its ids', async () => {
-  // Arrange
   await withStuckDecoder('cut', 8, async ({ decoder, receiveGroup, posted }) => {
-    // Act
     await receiveGroup(2n, 1)
     decoder.outputQueue()
 
-    // Assert
     expect(decoder.resets).toBe(1)
     expect(posted('backlogDropped')).toEqual([{ type: 'backlogDropped', frames: 8 }])
     expect(posted('frame')).toMatchObject([{ groupId: 2n, objectId: 0n }])
@@ -200,52 +192,40 @@ test('the next key frame drops the backlog and is itself shown with its ids', as
 })
 
 test('a new backlog after a cut asks again', async () => {
-  // Arrange
   await withStuckDecoder('again', 8, async ({ receiveGroup, posted }) => {
-    // Act
     await receiveGroup(2n, 8)
 
-    // Assert
     expect(posted('keyFrameNeeded')).toMatchObject([{ groupId: 1n }, { groupId: 2n }])
   })
 })
 
 test('a key frame drops nothing once the decoder caught up after the request', async () => {
-  // Arrange
   await withStuckDecoder('recovered', 8, async ({ decoder, receiveGroup, posted }) => {
     decoder.outputQueue()
 
-    // Act
     await receiveGroup(2n, 1)
 
-    // Assert
     expect(posted('keyFrameNeeded')).toHaveLength(1)
     expect(decoder.resets).toBe(0)
   })
 })
 
 test('a key frame leaves a backlog below 5 s alone', async () => {
-  // Arrange
   await withStuckDecoder('small', 4, async ({ decoder, receiveGroup, posted }) => {
-    // Act
     await receiveGroup(2n, 1)
 
-    // Assert
     expect(posted('keyFrameNeeded')).toHaveLength(0)
     expect(decoder.resets).toBe(0)
   })
 })
 
 test('the decode lag is posted while the queue grows and one 0 once it clears', async () => {
-  // Arrange
   await withStuckDecoder('lag', 3, async ({ decoder, receiveGroup, posted }) => {
-    // Act
     for (const groupId of [2n, 3n]) {
       decoder.outputQueue()
       await receiveGroup(groupId, 1)
     }
 
-    // Assert
     expect(posted('decodeLag')).toEqual([
       { type: 'decodeLag', lagMs: 1_000, queued: 2 },
       { type: 'decodeLag', lagMs: 2_000, queued: 3 },
@@ -255,47 +235,38 @@ test('the decode lag is posted while the queue grows and one 0 once it clears', 
 })
 
 test('a decoder that keeps up posts no decode lag', async () => {
-  // Arrange
   await withStuckDecoder('healthy', 1, async ({ decoder, receiveGroup, posted }) => {
-    // Act
     for (const groupId of [2n, 3n]) {
       decoder.outputQueue()
       await receiveGroup(groupId, 1)
     }
 
-    // Assert
     expect(posted('decodeLag')).toEqual([])
   })
 })
 
 test('the first key frame after another rendition is selected drops a backlog of 2 s', async () => {
-  // Arrange
   await withStuckDecoder('selected', 3, async ({ decoder, receiveGroup, selectTrack }) => {
     selectTrack()
 
-    // Act
     await receiveGroup(2n, 1)
 
-    // Assert
     expect(decoder.resets).toBe(1)
   })
 })
 
 test('a catalog update in the middle of a group leaves a backlog above 5 s asking for a key frame', async () => {
-  // Arrange
   await withStuckDecoder('updated', 3, async ({ receiveGroup, selectTrack, posted }) => {
     selectTrack()
 
     // Act: 6 more deltas of the same group
     await receiveGroup(1n, 6, 3)
 
-    // Assert
     expect(posted('keyFrameNeeded')).toEqual([{ type: 'keyFrameNeeded', groupId: 1n }])
   })
 })
 
 test('a held object whose decode fails is logged', async () => {
-  // Arrange
   const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })
   const worker = await startVideoDecoder('held-failure')
   const decode = FakeVideoDecoder.prototype.decode
@@ -306,12 +277,10 @@ test('a held object whose decode fails is logged', async () => {
     worker.send({ type: 'config', holdMs: HOLD_MS, releaseMarginMs: 0 })
     worker.send({ type: 'catalog', codec: 'avc1.42001f' })
 
-    // Act
     sendObject(worker, 1n, 0n, CAPTURE_MICROS)
     environment.advanceTo(environment.nowMs + HOLD_MS)
     await settled()
 
-    // Assert
     expect(worker.messages).toContainEqual(expect.objectContaining({ level: 'error', message: 'decode failed' }))
   } finally {
     FakeVideoDecoder.prototype.decode = decode
@@ -334,7 +303,6 @@ function delayConfigSupport(): () => void {
 }
 
 test('delta frames released while the decoder starts are decoded after the key frame', async () => {
-  // Arrange
   const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })
   const worker = await startVideoDecoder('starting')
   const supportConfig = delayConfigSupport()
@@ -348,14 +316,12 @@ test('delta frames released while the decoder starts are decoded after the key f
     environment.advanceTo(environment.nowMs + HOLD_MS + 1)
     await settled()
 
-    // Act
     supportConfig()
     await settled()
     sendObject(worker, 1n, 4n, captures[4])
     environment.advanceTo(environment.nowMs + HOLD_MS + 1)
     await settled()
 
-    // Assert
     expect(FakeVideoDecoder.instance.decodedTimestamps).toEqual(captures)
   } finally {
     supportConfig()
@@ -382,7 +348,6 @@ test('a held key frame decoded after the hold is dropped leaves the next track p
     supportConfig()
     await settled()
 
-    // Assert
     expect(FakeVideoDecoder.instance.decodedTimestamps).toEqual([CAPTURE_MICROS, CAPTURE_MICROS + 1])
   } finally {
     supportConfig()

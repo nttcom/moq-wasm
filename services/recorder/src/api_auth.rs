@@ -95,7 +95,6 @@ mod tests {
 
     #[tokio::test]
     async fn every_room_requires_a_successful_vts_response() {
-        // Arrange
         let server = http_server::testing::StubServer::run(StatusCode::UNAUTHORIZED, "{}").await;
         let vts = VtsClient::new(format!("{}/verify", server.url()));
         let unreachable_vts =
@@ -103,7 +102,6 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert(AUTHORIZATION, "Bearer invalid".parse().unwrap());
 
-        // Act / Assert
         for (headers, vts, expected) in [
             (&HeaderMap::new(), &vts, StatusCode::UNAUTHORIZED),
             (&headers, &vts, StatusCode::UNAUTHORIZED),
@@ -116,24 +114,19 @@ mod tests {
 
     #[tokio::test]
     async fn a_relay_token_covering_the_namespace_may_not_view_it() {
-        // Arrange
         let now = unix_now();
         let relay = token(true, "room", now - 10, now + 60);
 
-        // Act
         let allowed = may_view(relay, "APP/room").await.unwrap();
 
-        // Assert
         assert!(!allowed);
     }
 
     #[tokio::test]
     async fn scopes_are_checked_on_component_boundaries_and_expired_tokens_fail() {
-        // Arrange
         let now = unix_now();
         let live = || token(false, "room", now - 10, now + 60);
 
-        // Act / Assert
         assert!(may_view(live(), "APP/room").await.unwrap());
         assert!(may_view(live(), "APP/room/recordings/id").await.unwrap());
         assert!(!may_view(live(), "APP/room2").await.unwrap());
@@ -150,7 +143,6 @@ mod tests {
 
     #[test]
     fn search_scope_is_everything_anyone_the_claim_prefix_or_nothing() {
-        // Act / Assert
         assert_eq!(Viewer::Anyone.search_scope(), SearchScope::Everything);
         assert_eq!(
             viewer(false, Some("room")).search_scope(),

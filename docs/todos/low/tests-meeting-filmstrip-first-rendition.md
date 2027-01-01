@@ -1,6 +1,6 @@
 # [S] Find why a filmstrip tile once started on the high rendition
 
-Next: run `a member who starts the camera into a filmstrip tile plays on the low rendition from the first frame` (`tests/browser-e2e/specs/meeting/meeting-e2e.spec.ts:625`) repeatedly with a trace, until it fails.
+Next: run `a member who starts the camera into a filmstrip tile plays on the low rendition from the first frame` (`tests/browser-e2e/specs/meeting/meeting-e2e.spec.ts:592`) repeatedly with a trace, until it fails.
 
 ## Goal
 

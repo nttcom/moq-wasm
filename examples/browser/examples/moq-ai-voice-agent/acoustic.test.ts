@@ -258,7 +258,6 @@ test('the bot meter follows the playing audio level from the bot view and releas
     nowMs += 16
     fakes.advanceFrame(nowMs)
 
-    // Assert
     expect(botFill.style.width).not.toBe('0.0%')
     expect(botMeter.dataset.active).toBe('true')
     expect(botSpeaking.dataset.state).toBe('ok')
@@ -271,7 +270,6 @@ test('the bot meter follows the playing audio level from the bot view and releas
       fakes.advanceFrame(nowMs)
     }
 
-    // Assert
     expect(botMeter.dataset.active).toBe('false')
     expect(botSpeaking.dataset.state).toBe('idle')
     expect(botSpeaking.textContent).toBe('待機中')
@@ -353,7 +351,6 @@ test('levels arriving during paused replay stay in the waveform through pause, s
     nowMs += 16
     fakes.advanceFrame(nowMs)
 
-    // Assert
     expect(canvas.context.bars().length).toBeGreaterThan(0)
   } finally {
     monitor.stop()
@@ -373,7 +370,6 @@ test('coincident microphone and bot peaks at one SDK edge draw on the same colum
   const { fakes, monitor, window, micCanvas, canvas } = await startMonitor({ liveEdgeSeconds: 99.95 })
   monitor.observeAudioLevel({ level: 20, voiceActivity: true }, 99.95, window)
   try {
-    // Act
     fakes.advanceFrame(performance.now() + 16)
 
     // Assert: both rows use the same column and keep their own levels and colors
@@ -397,7 +393,6 @@ test('a silent microphone measurement draws a two-pixel mark while a missing bot
   // Arrange: the microphone measures digital silence and the bot reports no level
   const { fakes, monitor, micCanvas, canvas } = await startMonitor({ liveEdgeSeconds: 99.95, amplitude: 0 })
   try {
-    // Act
     fakes.advanceFrame(performance.now() + 16)
 
     // Assert: silence is data with a zero percent bin, while no observation leaves no bar
@@ -487,7 +482,6 @@ test('replacing the bot view, detaching and stopping clear both waveform histori
     nowMs += 16
     fakes.advanceFrame(nowMs)
 
-    // Assert
     expect(micCanvas.context.bars()).toHaveLength(0)
     expect(canvas.context.bars()).toHaveLength(0)
 
@@ -501,7 +495,6 @@ test('replacing the bot view, detaching and stopping clear both waveform histori
     nowMs += 16
     fakes.advanceFrame(nowMs)
 
-    // Assert
     expect(micCanvas.context.bars()).toHaveLength(0)
     expect(canvas.context.bars()).toHaveLength(0)
 
@@ -513,7 +506,6 @@ test('replacing the bot view, detaching and stopping clear both waveform histori
     expect(canvas.context.bars()).toHaveLength(1)
     monitor.stop()
 
-    // Assert
     expect(micCanvas.context.bars()).toHaveLength(0)
     expect(canvas.context.bars()).toHaveLength(0)
   } finally {

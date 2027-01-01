@@ -212,13 +212,10 @@ mod tests {
 
     #[test]
     fn parses_packet_with_adaptation_field() {
-        // Arrange
         let packet = ts_packet(0x100, true, 5, &[1, 2, 3]);
 
-        // Act
         let parsed = parse_packet(&packet).unwrap();
 
-        // Assert
         assert_eq!(parsed.pid, 0x100);
         assert!(parsed.payload_unit_start);
         assert_eq!(parsed.continuity_counter, 5);
@@ -228,30 +225,24 @@ mod tests {
 
     #[test]
     fn reads_the_discontinuity_indicator_from_the_adaptation_field() {
-        // Arrange
         let mut packet = ts_packet(0x100, false, 7, &[1]);
         packet[5] |= 0x80;
 
-        // Act
         let parsed = parse_packet(&packet).unwrap();
 
-        // Assert
         assert!(parsed.discontinuity);
         assert_eq!(parsed.payload, [1]);
     }
 
     #[test]
     fn reader_resynchronizes_on_sync_byte_followed_by_another_packet() {
-        // Arrange
         let mut stream = vec![0x47, 0x11, 0x22];
         stream.extend(ts_packet(0x100, false, 0, &[9]));
         stream.extend(ts_packet(0x100, false, 1, &[8]));
         let mut reader = PacketReader::new();
 
-        // Act
         let packets = reader.push(&stream);
 
-        // Assert
         assert_eq!(packets.len(), 2);
         assert_eq!(parse_packet(&packets[0]).unwrap().payload, [9]);
         assert_eq!(parse_packet(&packets[1]).unwrap().payload, [8]);
@@ -259,15 +250,12 @@ mod tests {
 
     #[test]
     fn parses_pat_and_pmt_sections() {
-        // Arrange
         let pat = pat_section(0x1000);
         let pmt = pmt_section(&[(0x100, STREAM_TYPE_H264), (0x101, STREAM_TYPE_AAC_ADTS)]);
 
-        // Act
         let pmt_pid = parse_pat_pmt_pid(parse_section_body(&pat[1..]).unwrap().unwrap());
         let streams = parse_pmt(parse_section_body(&pmt[1..]).unwrap().unwrap()).unwrap();
 
-        // Assert
         assert_eq!(pmt_pid, Some(0x1000));
         assert_eq!(
             streams,
@@ -286,25 +274,19 @@ mod tests {
 
     #[test]
     fn reports_incomplete_section() {
-        // Arrange
         let pmt = pmt_section(&[(0x100, STREAM_TYPE_H264)]);
 
-        // Act
         let section = parse_section_body(&pmt[1..pmt.len() - 1]).unwrap();
 
-        // Assert
         assert!(section.is_none());
     }
 
     #[test]
     fn parses_pes_header_with_pts_and_dts() {
-        // Arrange
         let pes = pes_packet(0xE0, 0x1_2345_6789, Some(0x1_2345_6700), &[0xAA]);
 
-        // Act
         let header = parse_pes_header(&pes).unwrap().unwrap();
 
-        // Assert
         assert_eq!(header.pts, Some(0x1_2345_6789));
         assert_eq!(header.dts, Some(0x1_2345_6700));
         assert_eq!(&pes[header.header_length..], [0xAA]);
@@ -312,13 +294,10 @@ mod tests {
 
     #[test]
     fn parses_pes_header_with_pts_only() {
-        // Arrange
         let pes = pes_packet(0xC0, 90_000, None, &[]);
 
-        // Act
         let header = parse_pes_header(&pes).unwrap().unwrap();
 
-        // Assert
         assert_eq!(header.pts, Some(90_000));
         assert_eq!(header.dts, None);
         assert_eq!(header.header_length, pes.len());

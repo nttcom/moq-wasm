@@ -111,29 +111,23 @@ mod tests {
 
     #[test]
     fn releases_packets_in_sequence_order() {
-        // Arrange
         let mut buffer = ReorderBuffer::new(90_000);
 
-        // Act
         let mut released = buffer.push(header(10, 0), Bytes::new());
         released.extend(buffer.push(header(12, 0), Bytes::new()));
         released.extend(buffer.push(header(11, 0), Bytes::new()));
 
-        // Assert
         assert_eq!(sequences(&released), [10, 11, 12]);
     }
 
     #[test]
     fn drops_late_and_duplicate_packets() {
-        // Arrange
         let mut buffer = ReorderBuffer::new(90_000);
         buffer.push(header(10, 0), Bytes::new());
 
-        // Act
         let duplicate = buffer.push(header(10, 0), Bytes::new());
         let late = buffer.push(header(9, 0), Bytes::new());
 
-        // Assert
         assert!(duplicate.is_empty());
         assert!(late.is_empty());
     }
@@ -144,12 +138,10 @@ mod tests {
         let mut buffer = ReorderBuffer::new(90_000);
         buffer.push(header(1, 0), Bytes::new());
 
-        // Act
         let held = buffer.push(header(3, 3_000), Bytes::new());
         let still_held = buffer.push(header(4, 6_000), Bytes::new());
         let released = buffer.push(header(5, 21_000), Bytes::new());
 
-        // Assert
         assert!(held.is_empty());
         assert!(still_held.is_empty());
         assert_eq!(sequences(&released), [-1, 3, 4, 5]);
@@ -162,41 +154,33 @@ mod tests {
         buffer.push(header(9, 0), Bytes::new());
         buffer.push(header(11, 9_000), Bytes::new());
 
-        // Act
         let held = buffer.push(header(12, 3_000), Bytes::new());
         let released = buffer.push(header(10, 6_000), Bytes::new());
 
-        // Assert
         assert!(held.is_empty());
         assert_eq!(sequences(&released), [10, 11, 12]);
     }
 
     #[test]
     fn finish_releases_everything_and_reports_the_gaps() {
-        // Arrange
         let mut buffer = ReorderBuffer::new(48_000);
         buffer.push(header(100, 0), Bytes::new());
         buffer.push(header(104, 0), Bytes::new());
 
-        // Act
         let released = buffer.finish();
 
-        // Assert
         assert_eq!(sequences(&released), [-1, 104]);
     }
 
     #[test]
     fn extends_sequence_numbers_across_the_wrap() {
-        // Arrange
         let mut buffer = ReorderBuffer::new(90_000);
 
-        // Act
         let mut released = buffer.push(header(65_534, 0), Bytes::new());
         released.extend(buffer.push(header(65_535, 0), Bytes::new()));
         released.extend(buffer.push(header(1, 0), Bytes::new()));
         released.extend(buffer.push(header(0, 0), Bytes::new()));
 
-        // Assert
         assert_eq!(sequences(&released), [65_534, 65_535, 0, 1]);
     }
 
@@ -238,17 +222,14 @@ mod tests {
         proptest! {
             #[test]
             fn packets_reordered_within_the_span_come_out_in_sequence(arrivals in reordered()) {
-                // Arrange
                 let mut buffer = ReorderBuffer::new(90_000);
 
-                // Act
                 let mut released: Vec<Ordered> = Vec::new();
                 for (sequence, timestamp) in &arrivals {
                     released.extend(buffer.push(header(*sequence, *timestamp), Bytes::new()));
                 }
                 released.extend(buffer.finish());
 
-                // Assert
                 let expected: Vec<i64> = (0..arrivals.len() as u16)
                     .map(|index| arrivals[0].0.wrapping_add(index) as i64)
                     .collect();

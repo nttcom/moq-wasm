@@ -93,16 +93,13 @@ mod tests {
 
     #[tokio::test]
     async fn load_returns_the_apps_and_the_generation_of_the_object() {
-        // Arrange
         let registry = FakeRegistry::run();
         registry
             .put(&json!([{ "appId": "a", "secret": "s", "isRelay": false }]))
             .await;
 
-        // Act
         let snapshot = registry.store().load_snapshot().await.unwrap();
 
-        // Assert
         assert_eq!(
             snapshot.document,
             Apps::new(vec![App {
@@ -119,7 +116,6 @@ mod tests {
 
     #[tokio::test]
     async fn store_reports_conflict_when_the_object_changed_since_load() {
-        // Arrange
         let registry = FakeRegistry::run();
         registry.put(&json!([])).await;
         let store = registry.store();
@@ -129,12 +125,10 @@ mod tests {
             .await;
         let apps = Apps::new(vec![app("a", Some("sub-1"))]).unwrap();
 
-        // Act
         let stale = store.store(&apps, snapshot.generation).await.unwrap();
         let current = store.load_snapshot().await.unwrap();
         let written = store.store(&apps, current.generation).await.unwrap();
 
-        // Assert
         assert_eq!(stale, Uploaded::Conflict);
         assert_eq!(
             registry.body().await,

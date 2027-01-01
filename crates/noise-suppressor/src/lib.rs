@@ -103,7 +103,6 @@ mod tests {
         let input = fan_noise(2 * NoiseSuppressor::SAMPLE_RATE as usize);
         let mut output = input.clone();
 
-        // Act
         suppressor.process(&mut output);
 
         // Assert: the second second is at least 10 dB quieter
@@ -113,14 +112,11 @@ mod tests {
 
     #[test]
     fn the_first_frame_comes_out_silent() {
-        // Arrange
         let mut suppressor = NoiseSuppressor::new();
         let mut samples = fan_noise(2 * FRAME_SIZE);
 
-        // Act
         suppressor.process(&mut samples);
 
-        // Assert
         assert!(
             samples[..NoiseSuppressor::LATENCY_SAMPLES]
                 .iter()
@@ -153,7 +149,6 @@ mod tests {
     proptest! {
         #[test]
         fn the_output_does_not_depend_on_how_the_input_is_chunked(lengths in chunk_lengths()) {
-            // Arrange
             let total = lengths.iter().sum();
             let input = fan_noise(total);
             let mut whole = input.clone();
@@ -161,14 +156,12 @@ mod tests {
             let mut chunked = input;
             let mut suppressor = NoiseSuppressor::new();
 
-            // Act
             let mut start = 0;
             for length in lengths {
                 suppressor.process(&mut chunked[start..start + length]);
                 start += length;
             }
 
-            // Assert
             prop_assert_eq!(chunked, whole);
         }
     }

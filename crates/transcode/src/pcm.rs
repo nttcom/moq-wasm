@@ -149,7 +149,6 @@ mod tests {
         let on_time = decode_pcm(source(audio_events()).unwrap(), RATE).unwrap();
         let events = source(shifted(audio_events(), shift)).unwrap();
 
-        // Act
         let pcm = decode_pcm(events, RATE).unwrap();
 
         // Assert: the start moves by the shift and no leading silence is stored
@@ -174,7 +173,6 @@ mod tests {
             .filter(|event| matches!(event, MediaEvent::Audio(_)));
         let events = source(audio_events().into_iter().chain(second).collect()).unwrap();
 
-        // Act
         let pcm = decode_pcm(events, RATE).unwrap();
 
         // Assert: zeros in the gap and the total length ends with the second run
@@ -205,7 +203,6 @@ mod tests {
         let on_time = decode_pcm(source(audio_events()).unwrap(), RATE).unwrap();
         let events = source(shifted(audio_events(), shift)).unwrap();
 
-        // Act
         let pcm = decode_pcm(events, RATE).unwrap();
 
         // Assert: the shift only moves start, not the stored samples
@@ -229,18 +226,15 @@ mod tests {
             decode_pcm(source(events).unwrap(), RATE).unwrap()
         };
 
-        // Act
         let later = decode(&[0, seven_hours, u64::MAX / 2]);
         let earlier = decode(&[seven_hours, 0, u64::MAX / 2]);
 
-        // Assert
         assert_eq!(later, decode(&[0]));
         assert_eq!(earlier, decode(&[seven_hours]));
     }
 
     #[test]
     fn rejects_a_source_that_fails_after_its_samples() {
-        // Arrange
         let failure = std::iter::once(Err(anyhow!("broken file")));
         let events: EventSource = Box::new(audio_events().into_iter().map(Ok).chain(failure));
         let (sender, receiver) = std::sync::mpsc::channel();
@@ -263,20 +257,16 @@ mod tests {
             .filter(|event| matches!(event, MediaEvent::AudioConfig(_)))
             .collect();
 
-        // Act
         let pcm = decode_pcm(Box::new(events.into_iter().map(Ok)), RATE).unwrap();
 
-        // Assert
         assert_eq!(pcm.start, 0);
         assert!(pcm.samples.is_empty());
     }
 
     #[test]
     fn rejects_a_source_that_fails() {
-        // Arrange
         let events: EventSource = Box::new(std::iter::once(Err(anyhow!("broken file"))));
 
-        // Act / Assert
         assert!(decode_pcm(events, RATE).is_err());
     }
 }

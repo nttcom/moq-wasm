@@ -62,11 +62,9 @@ def selected_by(*paths):
 @unittest.skipIf(bash_is_old(), "the runners have bash 5")
 class E2ESelection(unittest.TestCase):
     def test_a_crate_every_suite_builds_selects_every_suite(self):
-        # Act / Assert
         self.assertEqual(selected_by("crates/moqt/src/lib.rs"), JOBS | BOT_EXAMPLES | COMPOSE_SUITES)
 
     def test_a_crate_selects_only_the_suites_that_build_it(self):
-        # Arrange
         expected = {
             "crates/noise-suppressor/src/lib.rs": {
                 "auth",
@@ -120,18 +118,14 @@ class E2ESelection(unittest.TestCase):
 
         for path, suites in expected.items():
             with self.subTest(path):
-                # Act / Assert
                 self.assertEqual(selected_by(path), suites)
 
     def test_a_test_client_selects_its_suite(self):
-        # Act / Assert
         self.assertEqual(selected_by("tests/fetch-e2e/run.sh"), {"fetch"})
 
     def test_unit_tests_and_markdown_select_nothing(self):
-        # Act
         selected = selected_by("sdk/js/src/index.test.ts", "sdk/python/tests/conftest.py", "crates/moqt/README.md")
 
-        # Assert
         self.assertEqual(selected, set())
 
 

@@ -351,7 +351,6 @@ mod tests {
 
     #[test]
     fn a_message_of_the_length_limit_is_accepted_and_a_longer_one_refused() {
-        // Act / Assert
         for type_id in [AMF0_COMMAND, AUDIO, VIDEO] {
             assert!(verdict(&serialized(type_id, vec![0; LIMIT]), false).is_ok());
             assert!(verdict(&serialized(type_id, vec![0; LIMIT + 1]), false).is_err());
@@ -360,7 +359,6 @@ mod tests {
 
     #[test]
     fn only_audio_and_video_of_a_publish_may_exceed_the_length_limit() {
-        // Act / Assert
         assert!(verdict(&serialized(AUDIO, vec![0; LIMIT + 1]), true).is_ok());
         assert!(verdict(&serialized(VIDEO, vec![0; LIMIT + 1]), true).is_ok());
         assert!(verdict(&serialized(AMF0_COMMAND, vec![0; LIMIT + 1]), true).is_err());
@@ -394,7 +392,6 @@ mod tests {
 
     #[test]
     fn a_header_of_a_chunk_stream_without_a_previous_one_is_refused() {
-        // Act / Assert
         for format in 1..=3 {
             assert!(verdict(&chunk(format, 3, AUDIO, 1, &[0]), false).is_err());
         }
@@ -412,7 +409,6 @@ mod tests {
         let again = [most.clone(), empty(0)].concat();
         let one_more = [most.clone(), empty(MAX_CHUNK_STREAMS)].concat();
 
-        // Act / Assert
         assert!(verdict(&again, false).is_ok());
         assert!(verdict(&one_more, false).is_err());
     }
@@ -420,11 +416,9 @@ mod tests {
     #[test]
     fn a_message_with_too_many_container_markers_is_refused_unless_it_is_media() {
         for marker in [0x03, 0x08, 0x0a] {
-            // Arrange
             let most = vec![marker; MAX_CONTAINER_MARKERS];
             let too_many = vec![marker; MAX_CONTAINER_MARKERS + 1];
 
-            // Act / Assert
             assert!(verdict(&serialized(AMF0_COMMAND, most), false).is_ok());
             assert!(verdict(&serialized(AMF0_COMMAND, too_many.clone()), false).is_err());
             assert!(verdict(&serialized(VIDEO, too_many), true).is_ok());
@@ -433,7 +427,6 @@ mod tests {
 
     #[test]
     fn a_set_chunk_size_changes_the_size_of_the_chunks_after_it() {
-        // Arrange
         let mut serializer = ChunkSerializer::new();
         let mut bytes = serializer
             .set_max_chunk_size(1000, RtmpTimestamp::new(0))
@@ -444,16 +437,13 @@ mod tests {
         bytes.extend(serializer.serialize(&message, false, false).unwrap().bytes);
         let mut guard = ChunkGuard::new();
 
-        // Act
         guard.check(&bytes, false).unwrap();
 
-        // Assert
         assert_eq!(guard.messages, 3);
     }
 
     #[test]
     fn a_set_chunk_size_of_zero_or_with_the_top_bit_set_is_refused() {
-        // Act / Assert
         for size in [0, 0x8000_0000_u32, u32::MAX] {
             let bytes = chunk(0, 2, SET_CHUNK_SIZE, 4, &size.to_be_bytes());
             assert!(verdict(&bytes, false).is_err(), "{size}");
@@ -571,7 +561,6 @@ mod tests {
             chunk_size in 4..40_u32,
             cuts in prop::collection::vec(any::<prop::sample::Index>(), 0..8),
         ) {
-            // Arrange
             let mut serializer = ChunkSerializer::new();
             let mut bytes = serializer
                 .set_max_chunk_size(chunk_size, RtmpTimestamp::new(0))
@@ -586,18 +575,15 @@ mod tests {
             cuts.sort_unstable();
             let mut guard = ChunkGuard::new();
 
-            // Act
             let result = cuts
                 .windows(2)
                 .try_for_each(|cut| guard.check(&bytes[cut[0]..cut[1]], false));
 
-            // Assert
             prop_assert_eq!(result.is_ok(), count <= MAX_CREATE_STREAMS, "{:?}", result);
         }
 
         #[test]
         fn messages_within_the_limits_are_accepted(messages in prop::collection::vec(sent(), 0..12)) {
-            // Arrange
             let mut serializer = ChunkSerializer::new();
             let mut bytes = Vec::new();
             for sent in &messages {
@@ -615,7 +601,6 @@ mod tests {
             }
             let mut guard = ChunkGuard::new();
 
-            // Act
             let result = guard.check(&bytes, false);
 
             // Assert: an empty message has no chunk at all
@@ -633,27 +618,22 @@ mod tests {
             cuts in prop::collection::vec(any::<prop::sample::Index>(), 0..8),
             publishing: bool,
         ) {
-            // Arrange
             let mut cuts: Vec<usize> = cuts.iter().map(|cut| cut.index(bytes.len() + 1)).collect();
             cuts.extend([0, bytes.len()]);
             cuts.sort_unstable();
             let mut guard = ChunkGuard::new();
 
-            // Act
             let split = cuts
                 .windows(2)
                 .try_for_each(|cut| guard.check(&bytes[cut[0]..cut[1]], publishing));
 
-            // Assert
             prop_assert_eq!(split.is_ok(), verdict(&bytes, publishing).is_ok());
         }
 
         #[test]
         fn accepted_bytes_are_read_the_same_way_by_the_deserializer(bytes in arbitrary_bytes()) {
-            // Arrange
             let mut guard = ChunkGuard::new();
 
-            // Act
             let accepted = guard.check(&bytes, false).is_ok();
 
             // Assert: the same messages end at the same places, so the deserializer

@@ -261,13 +261,10 @@ mod tests {
 
     #[tokio::test]
     async fn post_tokens_returns_201_with_a_signed_token_to_any_origin() {
-        // Arrange
         let server = start_server(10, None).await;
 
-        // Act
         let response = post(&server, "/tokens", "192.0.2.1", "").await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::CREATED);
         assert_eq!(response.headers()[ACCESS_CONTROL_ALLOW_ORIGIN], "*");
         let body = response.json::<Value>().await.unwrap();
@@ -277,24 +274,19 @@ mod tests {
 
     #[tokio::test]
     async fn post_tokens_returns_429_once_a_client_reaches_the_limit() {
-        // Arrange
         let server = start_server(1, None).await;
         post(&server, "/tokens", "192.0.2.1", "").await;
 
-        // Act
         let response = post(&server, "/tokens", "192.0.2.1", "").await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
     }
 
     #[tokio::test]
     async fn post_tokens_counts_the_address_the_trusted_proxy_appended() {
-        // Arrange
         let server = start_server(1, None).await;
         post(&server, "/tokens", "198.51.100.7, 192.0.2.1", "").await;
 
-        // Act
         let response = post(&server, "/tokens", "203.0.113.9, 192.0.2.1", "").await;
 
         // Assert: a client-written first entry does not make it another client
@@ -303,7 +295,6 @@ mod tests {
 
     #[tokio::test]
     async fn post_tokens_refresh_returns_200_with_a_token_for_the_same_app() {
-        // Arrange
         let server = start_server(10, None).await;
         let issued = post(&server, "/tokens", "192.0.2.1", "")
             .await
@@ -312,10 +303,8 @@ mod tests {
             .unwrap();
         let body = json!({ "token": issued["token"] }).to_string();
 
-        // Act
         let response = post(&server, "/tokens/refresh", "192.0.2.1", body).await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::OK);
         let refreshed = response.json::<Value>().await.unwrap();
         assert_eq!(refreshed["appId"], issued["appId"]);
@@ -323,17 +312,14 @@ mod tests {
 
     #[tokio::test]
     async fn post_tokens_refresh_returns_401_for_a_launch_token() {
-        // Arrange
         let server = start_server(10, None).await;
         let token = TemporaryApps::new(SECRET.into())
             .sign_launch("temp-x", unix_now())
             .unwrap();
         let body = json!({ "token": token }).to_string();
 
-        // Act
         let response = post(&server, "/tokens/refresh", "192.0.2.1", body).await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
         assert_eq!(
             response.json::<Value>().await.unwrap(),
@@ -343,16 +329,13 @@ mod tests {
 
     #[tokio::test]
     async fn post_tokens_refresh_returns_401_for_a_token_signed_elsewhere() {
-        // Arrange
         let server = start_server(10, None).await;
         let token = auth_token::sign_token(&json!({ "appId": "temp-x", "exp": u64::MAX }), "other")
             .unwrap();
         let body = json!({ "token": token }).to_string();
 
-        // Act
         let response = post(&server, "/tokens/refresh", "192.0.2.1", body).await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
         assert_eq!(
             response.json::<Value>().await.unwrap(),
@@ -362,22 +345,17 @@ mod tests {
 
     #[tokio::test]
     async fn post_tokens_refresh_returns_400_without_a_token() {
-        // Arrange
         let server = start_server(10, None).await;
 
-        // Act
         let response = post(&server, "/tokens/refresh", "192.0.2.1", "{}").await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]
     async fn options_answers_the_preflight() {
-        // Arrange
         let server = start_server(10, None).await;
 
-        // Act
         let response = reqwest::Client::new()
             .request(
                 reqwest::Method::OPTIONS,
@@ -387,7 +365,6 @@ mod tests {
             .await
             .unwrap();
 
-        // Assert
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
         assert_eq!(
             response.headers()[ACCESS_CONTROL_ALLOW_HEADERS],
@@ -414,12 +391,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_page_starts_a_bot_through_a_launch_token_for_its_app() {
-        // Arrange
         let bots = fake_bots().await;
         let server = start_server(10, recorder_proxy(bots.url(), 10)).await;
         let (token, app_id) = page_token();
 
-        // Act
         let response = reqwest::Client::new()
             .post(format!("{}/bots/recorder", server.base_url))
             .bearer_auth(&token)
@@ -428,7 +403,6 @@ mod tests {
             .await
             .unwrap();
 
-        // Assert
         assert_eq!(response.status(), StatusCode::CREATED);
         assert_eq!(
             response.json::<Value>().await.unwrap(),
@@ -450,7 +424,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_page_reads_the_choices_of_an_allowed_type() {
-        // Arrange
         let bots = StubServer::run(
             StatusCode::OK,
             r#"{"choices":[{"id":"x","label":"X","options":{}}]}"#,
@@ -465,7 +438,6 @@ mod tests {
                 .send()
         };
 
-        // Act
         let first = get("/bot-types/recorder").await.unwrap();
         let first_status = first.status();
         let body: Value = first.json().await.unwrap();
@@ -506,7 +478,6 @@ mod tests {
 
     #[tokio::test]
     async fn only_a_valid_page_token_reaches_the_app_server_routes_of_an_allowed_type() {
-        // Arrange
         let bots = fake_bots().await;
         let server = start_server(10, recorder_proxy(bots.url(), 10)).await;
         let (token, _) = page_token();
@@ -515,7 +486,6 @@ mod tests {
             request.send().await.unwrap().status()
         };
 
-        // Act
         let without_token = status(client.get(format!("{}/bots/recorder", server.base_url))).await;
         let forged = status(
             client
@@ -548,7 +518,6 @@ mod tests {
         )
         .await;
 
-        // Assert
         assert_eq!(without_token, StatusCode::UNAUTHORIZED);
         assert_eq!(forged, StatusCode::UNAUTHORIZED);
         assert_eq!(other_type, StatusCode::NOT_FOUND);
@@ -564,7 +533,6 @@ mod tests {
 
     #[tokio::test]
     async fn only_an_app_wide_page_token_reaches_the_app_server_routes() {
-        // Arrange
         let bots = fake_bots().await;
         let server = start_server(10, recorder_proxy(bots.url(), 10)).await;
         let now = unix_now();
@@ -596,7 +564,6 @@ mod tests {
             .unwrap();
         let client = reqwest::Client::new();
 
-        // Act
         let mut responses = Vec::new();
         for token in [room_scoped, bots_claimed, launch] {
             responses.push(
@@ -623,7 +590,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_client_starts_bots_within_its_launch_limit() {
-        // Arrange
         let bots = fake_bots().await;
         let server = start_server(10, recorder_proxy(bots.url(), 1)).await;
         let (token, app_id) = page_token();
@@ -635,11 +601,9 @@ mod tests {
                 .send()
         };
 
-        // Act
         let first = start().await.unwrap().status();
         let second = start().await.unwrap().status();
 
-        // Assert
         assert_eq!(
             (first, second),
             (StatusCode::CREATED, StatusCode::TOO_MANY_REQUESTS)
@@ -648,7 +612,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_page_cannot_keep_a_bot_in_an_empty_room() {
-        // Arrange
         let bots = fake_bots().await;
         let server = start_server(10, recorder_proxy(bots.url(), 10)).await;
         let (token, app_id) = page_token();
@@ -663,7 +626,6 @@ mod tests {
                 .send()
         };
 
-        // Act
         let staying = start(true).await.unwrap();
         let staying_status = staying.status();
         let staying_body: Value = staying.json().await.unwrap();
@@ -679,7 +641,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_page_cannot_launch_a_bot_with_an_array_body() {
-        // Arrange
         let bots = fake_bots().await;
         let server = start_server(10, recorder_proxy(bots.url(), 10)).await;
         let (token, app_id) = page_token();
@@ -693,7 +654,6 @@ mod tests {
             .await
             .unwrap();
 
-        // Assert
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         assert_eq!(
             response.json::<Value>().await.unwrap(),
@@ -717,12 +677,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_path_cannot_leave_the_route_it_was_matched_as() {
-        // Arrange
         let bots = fake_bots().await;
         let server = start_server(10, recorder_proxy(bots.url(), 10)).await;
         let (token, _) = page_token();
 
-        // Act
         let mut answers = Vec::new();
         for path in [
             r"/bots/recorder/..\..\bot-types\hidden",

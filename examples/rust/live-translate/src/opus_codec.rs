@@ -166,11 +166,9 @@ mod tests {
 
     #[tokio::test]
     async fn each_twenty_millisecond_frame_becomes_one_packet() {
-        // Arrange
         let (packet_sender, mut packet_receiver) = mpsc::unbounded_channel();
         let encoder = OpusEncoder::new(packet_sender).expect("encoder");
 
-        // Act
         for frame in tone().as_chunks::<SAMPLES_PER_FRAME>().0 {
             encoder.push(frame).expect("pushed");
         }
@@ -183,7 +181,6 @@ mod tests {
 
     #[tokio::test]
     async fn encoded_packets_decode_to_sixteen_kilohertz_mono() {
-        // Arrange
         let (packet_sender, mut packet_receiver) = mpsc::unbounded_channel();
         let encoder = OpusEncoder::new(packet_sender).expect("encoder");
         for frame in tone().as_chunks::<SAMPLES_PER_FRAME>().0 {
@@ -194,7 +191,6 @@ mod tests {
         let (pcm_sender, mut pcm_receiver) = mpsc::unbounded_channel();
         let decoder = OpusDecoder::new(1, pcm_sender).expect("decoder");
 
-        // Act
         for packet in &packets {
             decoder.push(packet).expect("pushed");
         }

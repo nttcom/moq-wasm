@@ -615,10 +615,8 @@ mod tests {
         .concat();
         let mut budget = UNKNOWN_FILE_SAMPLE_LIMIT;
 
-        // Act
         let table = read_sample_table(&stbl, u64::MAX, &mut budget).unwrap();
 
-        // Assert
         assert_eq!(table.sizes.len(), count as usize);
     }
 
@@ -642,30 +640,25 @@ mod tests {
         };
         let mut budget = UNKNOWN_FILE_SAMPLE_LIMIT;
 
-        // Act
         read_sample_table(stbl(0), u64::MAX, &mut budget).unwrap();
         let error = read_sample_table(stbl(1), u64::MAX, &mut budget)
             .err()
             .expect("over-limit sample table is rejected")
             .to_string();
 
-        // Assert
         assert!(error.contains("sample limit"), "{error}");
     }
 
     #[test]
     fn rejects_a_uniform_sample_table_beyond_the_limit_for_an_unknown_file() {
-        // Arrange
         let mut moov = moov(FIXTURE_PROGRESSIVE_MP4).to_vec();
         set_uniform_samples(&mut moov, 0, (UNKNOWN_FILE_SAMPLE_LIMIT + 1) as u32);
 
-        // Act
         let error = Mp4Index::parse(&moov, u64::MAX)
             .err()
             .expect("over-limit sample table is rejected")
             .to_string();
 
-        // Assert
         assert!(error.contains("sample limit"), "{error}");
     }
 
@@ -680,10 +673,8 @@ mod tests {
         moov[entry..entry + 8].copy_from_slice(&0_u64.to_be_bytes());
         moov[entry + 8..entry + 16].copy_from_slice(&i64::MIN.to_be_bytes());
 
-        // Act
         let result = Mp4Index::parse(&moov, u64::MAX);
 
-        // Assert
         let error = result
             .err()
             .expect("an i64::MIN media time is rejected")
@@ -706,7 +697,6 @@ mod tests {
             plain_box(b"edts", &full_box(b"elst", 1, 0, &payload))
         };
 
-        // Act / Assert
         assert!(read_edit_shift(&elst(&[(u64::MAX, -1)]), 1, 90_000).is_err());
         assert!(read_edit_shift(&elst(&[(1, -1), (100, i64::MIN)]), 1, 90_000).is_err());
     }
@@ -740,22 +730,18 @@ mod tests {
 
     #[test]
     fn rejects_a_fragmented_movie_that_lists_no_samples() {
-        // Arrange / Act
         let error = parse_file(FIXTURE_MP4)
             .err()
             .expect("a moov without samples is rejected")
             .to_string();
 
-        // Assert
         assert!(error.contains("lists no samples"), "{error}");
     }
 
     #[test]
     fn indexes_the_tracks_of_a_progressive_file_in_decode_order() {
-        // Arrange / Act
         let index = parse_file(FIXTURE_PROGRESSIVE_MP4).unwrap();
 
-        // Assert
         let video = of_kind(&index, SampleKind::Video);
         let audio = of_kind(&index, SampleKind::Audio);
         assert_eq!((video.len(), audio.len()), (10, 31));
@@ -780,12 +766,10 @@ mod tests {
 
     #[test]
     fn applies_composition_offsets_and_edit_lists_to_b_frame_video() {
-        // Arrange
         let index = parse_file(FIXTURE_PROGRESSIVE_MP4).unwrap();
         let video = of_kind(&index, SampleKind::Video);
         let audio = of_kind(&index, SampleKind::Audio);
 
-        // Assert
         assert!(video[1].pts > video[2].pts);
         assert!(video.windows(2).all(|pair| pair[0].dts < pair[1].dts));
         // Assert: the edit lists line the tracks up, so the picture follows the
@@ -796,11 +780,9 @@ mod tests {
 
     #[test]
     fn reorder_delay_is_the_largest_lead_of_presentation_over_decode_time() {
-        // Arrange
         let b_frames = parse_file(FIXTURE_PROGRESSIVE_MP4).unwrap();
         let no_b_frames = parse_file(FIXTURE_MP3_MP4).unwrap();
 
-        // Act
         let delays = (b_frames.reorder_delay(), no_b_frames.reorder_delay());
 
         // Assert: a P-frame shown four 15 fps frames after it is decoded
@@ -816,12 +798,10 @@ mod tests {
 
     #[test]
     fn converts_video_samples_to_annex_b_with_parameter_sets_on_keyframes() {
-        // Arrange
         let index = parse_file(FIXTURE_PROGRESSIVE_MP4).unwrap();
         let video = of_kind(&index, SampleKind::Video);
         let config = index.video.as_ref().unwrap();
 
-        // Act
         let keyframe = index
             .annexb_video_sample(bytes_of(FIXTURE_PROGRESSIVE_MP4, video[0]), true)
             .unwrap();
@@ -829,7 +809,6 @@ mod tests {
             .annexb_video_sample(bytes_of(FIXTURE_PROGRESSIVE_MP4, video[1]), false)
             .unwrap();
 
-        // Assert
         assert!(keyframe.starts_with(&config.parameter_sets_annexb()));
         assert!(delta.starts_with(&[0, 0, 0, 1]));
         assert!(!delta.starts_with(&config.parameter_sets_annexb()));
@@ -838,10 +817,8 @@ mod tests {
 
     #[test]
     fn indexes_mp3_audio_as_raw_frames() {
-        // Arrange / Act
         let index = parse_file(FIXTURE_MP3_MP4).unwrap();
 
-        // Assert
         assert_eq!(
             index.audio,
             Some(AudioConfig::Mp3 {
@@ -865,19 +842,15 @@ mod tests {
 
     #[test]
     fn run_lengths_listing_more_samples_than_the_track_stop_at_its_sample_count() {
-        // Arrange
         let runs = [(3, 10), (3, 20)];
 
-        // Act
         let values = expand_run_lengths(&runs, 4);
 
-        // Assert
         assert_eq!(values, [10, 10, 10, 20]);
     }
 
     #[test]
     fn rejects_a_sample_that_passes_the_file_end() {
-        // Arrange
         let index = parse_file(FIXTURE_PROGRESSIVE_MP4).unwrap();
         let last_end = index
             .samples()
@@ -886,7 +859,6 @@ mod tests {
             .max()
             .unwrap();
 
-        // Act / Assert
         assert!(
             Mp4Index::parse(moov(FIXTURE_PROGRESSIVE_MP4), last_end - 1).is_err(),
             "the last sample ends at {last_end}"
@@ -905,7 +877,6 @@ mod tests {
         moov[stts + 12..stts + 16].copy_from_slice(&1u32.to_be_bytes());
         moov[stts + 16..stts + 20].copy_from_slice(&u32::MAX.to_be_bytes());
 
-        // Act / Assert
         let result = Mp4Index::parse(&moov, FIXTURE_PROGRESSIVE_MP4.len() as u64);
         assert!(result.is_err());
     }
@@ -918,27 +889,22 @@ mod tests {
         let stsz = atom_offsets(&moov, b"stsz")[0];
         moov[stsz + 12..stsz + 16].copy_from_slice(&1500u32.to_be_bytes());
 
-        // Act
         let result = Mp4Index::parse(&moov, FIXTURE_PROGRESSIVE_MP4.len() as u64);
 
-        // Assert
         assert!(result.is_err());
     }
 
     #[test]
     fn rejects_a_moov_header_with_an_invalid_size() {
         for size in [2u32, 3, 4, 5, 6, 7] {
-            // Arrange
             let mut moov = moov(FIXTURE_PROGRESSIVE_MP4).to_vec();
             moov[..4].copy_from_slice(&size.to_be_bytes());
 
-            // Act
             let error = Mp4Index::parse(&moov, FIXTURE_PROGRESSIVE_MP4.len() as u64)
                 .err()
                 .expect("invalid moov size is rejected")
                 .to_string();
 
-            // Assert
             assert!(error.contains("moov"), "size {size}: {error}");
             assert!(error.contains(&size.to_string()), "size {size}: {error}");
         }
@@ -946,7 +912,6 @@ mod tests {
 
     #[test]
     fn indexes_a_moov_atom_with_a_64_bit_or_running_size() {
-        // Arrange
         let original = moov(FIXTURE_PROGRESSIVE_MP4);
         let size = u32::from_be_bytes(original[..4].try_into().unwrap()) as u64;
         let mut running = original.to_vec();
@@ -955,7 +920,6 @@ mod tests {
         extended.extend_from_slice(&(size + 8).to_be_bytes());
         extended.extend_from_slice(&original[8..]);
 
-        // Act
         let expected = of_kind(
             &parse_file(FIXTURE_PROGRESSIVE_MP4).unwrap(),
             SampleKind::Video,
@@ -966,7 +930,6 @@ mod tests {
         let extended_index =
             Mp4Index::parse(&extended, FIXTURE_PROGRESSIVE_MP4.len() as u64).unwrap();
 
-        // Assert
         assert_eq!(of_kind(&running_index, SampleKind::Video).len(), expected);
         assert_eq!(of_kind(&extended_index, SampleKind::Video).len(), expected);
     }
@@ -986,23 +949,18 @@ mod tests {
         large.extend_from_slice(&original[mdat + 8..]);
 
         for file in [running_to_the_end, large] {
-            // Act
             let index = parse_file(&file).unwrap();
 
-            // Assert
             assert_eq!(of_kind(&index, SampleKind::Audio).len(), 28);
         }
     }
 
     #[test]
     fn fragment_demuxer_describes_mp3_audio() {
-        // Arrange
         let mut demuxer = Demuxer::new();
 
-        // Act
         let events = demuxer.push(moov(FIXTURE_MP3_MP4)).unwrap();
 
-        // Assert
         assert!(events.contains(&MediaEvent::AudioConfig(AudioConfig::Mp3 {
             sample_rate: 48_000,
             channels: 1
@@ -1211,16 +1169,13 @@ mod tests {
         proptest! {
             #[test]
             fn the_index_starts_at_zero_and_keeps_each_samples_times(track in track()) {
-                // Arrange
                 let table = track.table();
 
-                // Act
                 let raw = table
                     .expand(SampleKind::Video, track.timescale, track.edit_shift, u64::MAX)
                     .unwrap();
                 let (indexed, _) = rebase(raw).unwrap();
 
-                // Assert
                 let times = track.times();
                 let base = times.iter().flat_map(|&(dts, pts)| [dts, pts]).min().unwrap();
                 prop_assert_eq!(indexed.len(), times.len());
@@ -1243,7 +1198,6 @@ mod tests {
                     0..=FIXTURE_FILE_SIZE * 2,
                 ],
             ) {
-                // Arrange
                 let valid = moov(FIXTURE_PROGRESSIVE_MP4);
                 let mutated = mutate(valid, &mutations);
 
@@ -1258,11 +1212,9 @@ mod tests {
                 writes in vec((any::<Index>(), boundary_u32()), 1..4),
                 file_size in prop_oneof![Just(0u64), Just(FIXTURE_FILE_SIZE)],
             ) {
-                // Arrange
                 let moov = moov(FIXTURE_PROGRESSIVE_MP4);
                 let moov = overwrite_words(moov, &sample_table_words(moov), &writes);
 
-                // Act / Assert
                 let _ = Mp4Index::parse(&moov, file_size);
             }
 
@@ -1278,14 +1230,11 @@ mod tests {
                     0..=FIXTURE_FILE_SIZE * 2,
                 ],
             ) {
-                // Arrange
                 let moov = moov(FIXTURE_PROGRESSIVE_MP4);
                 let moov = overwrite_words(moov, &sample_table_words(moov), &writes);
 
-                // Act
                 let parsed = Mp4Index::parse(&moov, file_size);
 
-                // Assert
                 if let Ok(index) = parsed {
                     for sample in index.samples() {
                         prop_assert!(

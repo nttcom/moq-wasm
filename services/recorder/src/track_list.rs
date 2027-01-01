@@ -53,7 +53,6 @@ mod tests {
 
     #[test]
     fn lists_the_loc_tracks_with_their_role_codec_and_quality() {
-        // Arrange
         let mut camera = Track::new("camera_main_720p", KnownPackaging::Loc, true);
         camera.role = Some(KnownTrackRole::Video.into());
         camera.codec = Some("avc1.4D4028".to_string());
@@ -70,10 +69,8 @@ mod tests {
         chat.role = Some(TrackRole::Other("chat".to_string()));
         let catalog = Catalog::new(vec![camera, cmaf, audio, chat], 0);
 
-        // Act
         let table = track_table(&catalog);
 
-        // Assert
         assert_eq!(
             table,
             "NAME              ROLE   CODEC        SIZE      BITRATE  SAMPLE RATE\n\

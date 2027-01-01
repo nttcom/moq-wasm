@@ -43,7 +43,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_robot_offers_its_tracks_and_watches_its_room() {
-        // Arrange
         let mut relay = TestRelay::spawn("robot");
         let session = relay.connect().await;
         let broadcast = create_broadcast(&session, &["anon", "lab", "robot"])
@@ -52,7 +51,6 @@ mod tests {
             .unwrap();
         relay.next_request().await;
 
-        // Act
         let _robot = run_robot(&session, &broadcast, ArbiterConfig::default())
             .await
             .unwrap();
@@ -64,7 +62,6 @@ mod tests {
             requests.push(relay.next_request().await);
         }
 
-        // Assert
         for track in ["state", "control", "episode"] {
             let publish = format!("PUBLISH anon/lab/robot/{track}");
             assert!(requests.contains(&publish), "{publish} not in {requests:?}");
@@ -74,7 +71,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_driver_publishes_its_action_track_and_sends_on_it() {
-        // Arrange
         let mut relay = TestRelay::spawn("driver");
         let session = relay.connect().await;
         let broadcast = create_broadcast(&session, &["anon", "lab", "bots", "policy"])
@@ -83,11 +79,9 @@ mod tests {
             .unwrap();
         relay.next_request().await;
 
-        // Act
         let driver = offer_actions(&broadcast).await.unwrap();
         let sent = driver.send(1_000, 50, vec![vec![0.5, 0.0]]).await;
 
-        // Assert
         let mut requests = Vec::new();
         while !requests
             .iter()
@@ -104,7 +98,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_broadcast_other_than_the_rooms_robot_is_refused() {
-        // Arrange
         let relay = TestRelay::spawn("robot-refused");
         let session = relay.connect().await;
         let camera = create_broadcast(&session, &["anon", "lab", "camera"])
@@ -112,10 +105,8 @@ mod tests {
             .await
             .unwrap();
 
-        // Act
         let result = run_robot(&session, &camera, ArbiterConfig::default()).await;
 
-        // Assert
         assert!(result.is_err());
     }
 }

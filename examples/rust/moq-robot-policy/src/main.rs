@@ -143,14 +143,12 @@ mod tests {
 
     #[test]
     fn the_velocity_points_at_the_target_and_is_capped() {
-        // Act / Assert
         assert_eq!(velocity_toward((0.5, 0.5), 0.375, 1.0), [0.25, -0.5]);
         assert_eq!(velocity_toward((0.5, 0.5), 0.5, 0.5), [0.0, 0.0]);
     }
 
     #[test]
     fn a_target_is_read_as_x_comma_y() {
-        // Act / Assert
         assert_eq!(parse_point("0.5, -0.25"), Ok((0.5, -0.25)));
         assert!(parse_point("0.5").is_err());
     }

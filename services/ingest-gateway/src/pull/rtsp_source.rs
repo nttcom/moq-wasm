@@ -265,13 +265,10 @@ mod tests {
 
     #[test]
     fn a_keyframe_brings_the_video_config_before_the_sample() {
-        // Arrange
         let mut tracker = ParameterSetTracker::new();
 
-        // Act
         let events = video_events(&mut tracker, &keyframe(), TIMING).unwrap();
 
-        // Assert
         assert!(matches!(&events[0], MediaEvent::VideoConfig(_)));
         assert!(matches!(
             &events[1],
@@ -281,17 +278,14 @@ mod tests {
 
     #[test]
     fn alaw_caps_become_pcma() {
-        // Arrange
         gst::init().unwrap();
         let caps = gst::Caps::builder("audio/x-alaw")
             .field("rate", 8_000i32)
             .field("channels", 1i32)
             .build();
 
-        // Act
         let events = audio_events_with(caps);
 
-        // Assert
         assert_eq!(
             events[0],
             MediaEvent::AudioConfig(AudioConfig::Pcma {
@@ -311,7 +305,6 @@ mod tests {
 
     #[test]
     fn aac_caps_take_the_config_from_codec_data() {
-        // Arrange
         gst::init().unwrap();
         let config = AudioSpecificConfig::new(2, 48_000, 2);
         let caps = gst::Caps::builder("audio/mpeg")
@@ -319,16 +312,13 @@ mod tests {
             .field("codec_data", gst::Buffer::from_slice(config.to_bytes()))
             .build();
 
-        // Act
         let events = audio_events_with(caps);
 
-        // Assert
         assert_eq!(events[0], MediaEvent::AudioConfig(AudioConfig::Aac(config)));
     }
 
     #[test]
     fn an_unchanged_audio_config_is_not_repeated() {
-        // Arrange
         gst::init().unwrap();
         let caps = gst::Caps::builder("audio/x-opus")
             .field("channels", 2i32)
@@ -337,10 +327,8 @@ mod tests {
         let mut current = None;
         audio_events(&mut current, &sample, &[1], TIMING).unwrap();
 
-        // Act
         let events = audio_events(&mut current, &sample, &[2], TIMING).unwrap();
 
-        // Assert
         assert_eq!(
             current,
             Some(AudioConfig::Opus {
@@ -353,15 +341,12 @@ mod tests {
 
     #[test]
     fn every_bridged_encoding_builds_a_branch_with_an_appsink() {
-        // Arrange
         gst::init().unwrap();
 
         for encoding in ["H264", "PCMA", "MPEG4-GENERIC", "OPUS"] {
-            // Act
             let branch =
                 gst::parse::bin_from_description(branch_description(encoding), true).unwrap();
 
-            // Assert
             assert!(
                 branch
                     .by_name(SINK_NAME)

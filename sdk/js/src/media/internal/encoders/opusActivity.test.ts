@@ -68,10 +68,8 @@ function sentFrames(samples: Float32Array, sampleRate: number): number[] {
 
 for (const channelCount of [1, 2]) {
   test(`a frame of ${channelCount} channels is scored as libopus scores it`, () => {
-    // Arrange
     const activity = new OpusActivity(48_000)
 
-    // Act
     const probabilities = frames(signal(48_000), 48_000).map((frame) =>
       activity.probability(Array.from({ length: channelCount }, () => frame))
     )
@@ -85,16 +83,13 @@ for (const channelCount of [1, 2]) {
 }
 
 test('the frames libopus sends are sent, and the frame before each return of the sound', () => {
-  // Arrange
   const expected = [...LIBOPUS_48K_DTX].flatMap((dtx, i, all) => (dtx === '0' || all[i + 1] === '0' ? [i] : []))
 
-  // Act / Assert
   expect(sentFrames(signal(48_000), 48_000)).toEqual(expected)
 })
 
 for (const sampleRate of [16_000, 24_000, 44_100, 48_000]) {
   test(`at ${sampleRate} Hz the talker is sent whole and the room and the fan are not`, () => {
-    // Act
     const sent = new Set(sentFrames(signal(sampleRate), sampleRate))
 
     // Assert: the talker's first and last second, and nothing of the settled room and fan, whose last
@@ -112,7 +107,6 @@ test('the room of somebody who has not spoken yet is not sent', () => {
     .subarray(48_000, 96_000)
     .map((sample) => sample / 2)
 
-  // Act
   const sent = sentFrames(room, 48_000)
 
   // Assert: what the analysis takes to settle, and 200 ms
@@ -124,11 +118,9 @@ test("a quiet talker's hiss is sent before a louder sound was heard", () => {
   const room = signal(48_000).subarray(48_000, 96_000)
   const hiss = room.map((sample) => sample * 10 ** (10 / 20))
 
-  // Act / Assert
   expect(sentFrames(hiss, 48_000)).toEqual(Array.from({ length: 50 }, (_, i) => i))
 })
 
 test('digital silence is inactive', () => {
-  // Act / Assert
   expect(new OpusActivity(48_000).isActive([new Float32Array(960)])).toBe(false)
 })

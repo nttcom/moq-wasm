@@ -252,7 +252,6 @@ mod tests {
 
     #[test]
     fn row_shows_the_increase_since_the_previous_tick_next_to_each_counter() {
-        // Arrange
         let row = StatsRow {
             label: "srt 10.0.0.1:5000 live/test".to_string(),
             stats: stats(5, 3),
@@ -260,10 +259,8 @@ mod tests {
             streams: Vec::new(),
         };
 
-        // Act
         let line = render_row(&row);
 
-        // Assert
         assert!(line.contains("12.3ms"), "{line}");
         assert!(line.contains(" 2048K"), "{line}");
         assert!(line.contains("5(+3)"), "{line}");
@@ -272,7 +269,6 @@ mod tests {
 
     #[test]
     fn stream_lines_scale_each_bar_to_the_largest_stream_of_its_track() {
-        // Arrange
         let opened_at = Duration::from_secs(1);
         let streams = vec![
             StreamRecord {
@@ -293,10 +289,8 @@ mod tests {
             },
         ];
 
-        // Act
         let lines = render_streams(&streams);
 
-        // Assert
         assert_eq!(lines[0], "    streams: 1 open, 1 finished within 5s");
         assert!(lines[1].starts_with("    audio        g7"), "{}", lines[1]);
         assert!(lines[1].contains("done"), "{}", lines[1]);
@@ -307,7 +301,6 @@ mod tests {
 
     #[test]
     fn table_has_one_line_per_connection_after_the_two_header_lines() {
-        // Arrange
         let rows = vec![
             StatsRow {
                 label: "a".to_string(),
@@ -323,7 +316,6 @@ mod tests {
             },
         ];
 
-        // Act
         let table = render_table(&rows);
 
         // Assert: two header lines, then one connection line and one stream summary line each
@@ -332,18 +324,15 @@ mod tests {
 
     #[tokio::test]
     async fn dropping_the_registration_removes_the_connection() {
-        // Arrange
         let relay = TestRelay::spawn("stats-registration").target();
         let session = relay.connect(SessionToken::Default).await.unwrap();
         let broadcast = Broadcast::new(&session.session, vec!["live".to_string()]);
         let registry = ConnectionRegistry::default();
         let registration = registry.register("a".to_string(), &broadcast);
 
-        // Act
         let while_registered = registry.snapshot().len();
         drop(registration);
 
-        // Assert
         assert_eq!(while_registered, 1);
         assert!(registry.snapshot().is_empty());
     }

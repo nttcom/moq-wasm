@@ -17,13 +17,10 @@ COLOR = {"type": "choice", "question": "何色ですか？", "choices": ["赤", 
 
 
 def test_prompt_is_read_with_its_questions_in_order_and_its_location():
-    # Arrange
     payload = json.dumps({"questions": [COLOR, {"type": "boxes", "target": "人"}]}).encode()
 
-    # Act
     prompt = parse_prompt(payload, (5, 0))
 
-    # Assert
     assert prompt == Prompt((ChoiceQuestion("何色ですか？", ("赤", "青")), BoxesQuestion("人")), (5, 0))
 
 
@@ -45,11 +42,9 @@ def test_prompt_is_read_with_its_questions_in_order_and_its_location():
     ],
 )
 def test_prompt_with_a_malformed_question_is_rejected(questions):
-    # Act / Assert
     assert parse_prompt(json.dumps({"questions": questions}).encode(), (5, 0)) is None
 
 
 @pytest.mark.parametrize("payload", [b"not json", b"\xff", b"[]", json.dumps({"question": "q"}).encode()])
 def test_malformed_prompt_is_rejected(payload):
-    # Act / Assert
     assert parse_prompt(payload, (5, 0)) is None

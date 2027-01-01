@@ -119,10 +119,8 @@ mod tests {
 
     #[test]
     fn record_carries_level_target_message_and_typed_fields() {
-        // Arrange
         let error = "decoder closed";
 
-        // Act
         let records = capture(|| {
             tracing::warn!(
                 target: "wasm::media_broadcast",
@@ -136,7 +134,6 @@ mod tests {
             );
         });
 
-        // Assert
         assert_eq!(
             records,
             vec![json!({
@@ -158,10 +155,8 @@ mod tests {
 
     #[test]
     fn record_without_fields_has_an_empty_fields_object() {
-        // Act
         let records = capture(|| tracing::error!(target: "moqt", "session closed"));
 
-        // Assert
         assert_eq!(
             records,
             vec![json!({
@@ -176,10 +171,8 @@ mod tests {
 
     #[test]
     fn a_record_inside_a_span_carries_that_span_s_ids() {
-        // Arrange
         let mut traceparent = None;
 
-        // Act
         let records = capture(|| {
             tracing::info_span!("moqt.publisher.publish_namespace").in_scope(|| {
                 tracing::info!("PUBLISH_NAMESPACE_OK received");
@@ -187,7 +180,6 @@ mod tests {
             });
         });
 
-        // Assert
         let [record] = records.as_slice() else {
             panic!("{records:?}");
         };

@@ -418,10 +418,8 @@ mod tests {
 
     #[tokio::test]
     async fn per_track_layout_writes_each_track_to_its_own_file_on_one_timeline() {
-        // Arrange
         let dir = scratch_dir();
 
-        // Act
         let paths = record(Layout::PerTrack, &dir, None).await;
 
         // Assert: the audio keeps its 30 ms offset to the video in the other file
@@ -482,10 +480,8 @@ mod tests {
             opus_object(1, 1, start + 20_000),
         ];
 
-        // Act
         let recorded = record_combined(&[], &audio).await;
 
-        // Assert
         let pts: Vec<_> = audio_samples(&recorded)
             .iter()
             .map(|sample| sample.pts)
@@ -498,10 +494,8 @@ mod tests {
         // Arrange: the audio of the video's first group overtakes its keyframe
         let start = first_video_capture(&fixture().video[0]);
 
-        // Act
         let recorded = record_combined(&[opus_object(1, 0, start + 30_000)], &[]).await;
 
-        // Assert
         assert_eq!(video_samples(&recorded)[0].pts, Timestamp::ZERO);
         assert_eq!(audio_samples(&recorded)[0].pts, Timestamp::from_millis(30));
     }
@@ -529,7 +523,6 @@ mod tests {
         .await
         .unwrap();
 
-        // Act
         for audio in &audio {
             recording.push_audio(audio).await.unwrap();
         }
@@ -561,10 +554,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_camera_slower_than_the_wait_joins_the_combined_recording_in_the_next_file() {
-        // Arrange
         let dir = scratch_dir();
 
-        // Act
         let files = record_a_camera_slower_than_the_wait(Layout::Combined, &dir).await;
 
         // Assert: the video follows on the audio's timeline
@@ -578,13 +569,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_camera_slower_than_the_wait_is_recorded_in_its_own_file() {
-        // Arrange
         let dir = scratch_dir();
 
-        // Act
         let files = record_a_camera_slower_than_the_wait(Layout::PerTrack, &dir).await;
 
-        // Assert
         let video = demux(&std::fs::read(dir.join("rec-video_profile_1.mp4")).unwrap());
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(files.len(), 2);
@@ -627,7 +615,6 @@ mod tests {
         let paths: Vec<_> = recording.paths().map(Path::to_path_buf).collect();
         recording.finish().await.unwrap();
 
-        // Assert
         let recorded = demux(&std::fs::read(dir.join("rec.mp4")).unwrap());
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(paths, [dir.join("rec.mp4")]);
@@ -668,10 +655,8 @@ mod tests {
 
     #[tokio::test]
     async fn audio_listed_again_after_it_ended_resumes_in_the_combined_file() {
-        // Arrange
         let dir = scratch_dir();
 
-        // Act
         let paths = record_mute_and_unmute(Layout::Combined, &dir).await;
 
         // Assert: one file with every video sample, and the audio on both sides of the gap
@@ -694,10 +679,8 @@ mod tests {
 
     #[tokio::test]
     async fn audio_listed_again_after_it_ended_goes_on_in_its_own_file() {
-        // Arrange
         let dir = scratch_dir();
 
-        // Act
         let paths = record_mute_and_unmute(Layout::PerTrack, &dir).await;
 
         // Assert: no second audio file
@@ -752,10 +735,8 @@ mod tests {
 
     #[tokio::test]
     async fn video_listed_again_after_it_ended_resumes_in_the_combined_file() {
-        // Arrange
         let dir = scratch_dir();
 
-        // Act
         let paths = record_camera_off_and_on(Layout::Combined, &dir).await;
 
         // Assert: one file with every video sample and the audio recorded while the camera was off
@@ -778,10 +759,8 @@ mod tests {
 
     #[tokio::test]
     async fn video_listed_again_after_it_ended_goes_on_in_its_own_file() {
-        // Arrange
         let dir = scratch_dir();
 
-        // Act
         let paths = record_camera_off_and_on(Layout::PerTrack, &dir).await;
 
         // Assert: no second video file
@@ -830,7 +809,6 @@ mod tests {
             recording.push_video(object).await.unwrap();
         }
 
-        // Act
         let files = recording.finish().await.unwrap();
 
         // Assert: both files on the first audio object's origin
@@ -873,7 +851,6 @@ mod tests {
         let before_ms = now_ms();
         let capture_us = (before_ms - 7 * 60 * 60 * 1000) * 1000;
 
-        // Act
         for (object_id, capture_us) in [(0, capture_us), (1, capture_us + 20_000)] {
             recording
                 .push_audio(&opus_object(1, object_id, capture_us))
@@ -995,13 +972,10 @@ mod tests {
 
     #[tokio::test]
     async fn combined_layout_writes_both_tracks_into_one_file() {
-        // Arrange
         let dir = scratch_dir();
 
-        // Act
         let paths = record(Layout::Combined, &dir, None).await;
 
-        // Assert
         assert_eq!(paths, [dir.join("rec.mp4")]);
         let recorded = demux(&std::fs::read(&paths[0]).unwrap());
         std::fs::remove_dir_all(&dir).unwrap();
@@ -1026,7 +1000,6 @@ mod tests {
         recording.push_video(&fixture.video[0]).await.unwrap();
         recording.push_video(&fixture.video[1]).await.unwrap();
 
-        // Act
         let files = recording.finish().await.unwrap();
 
         // Assert: only the video file is returned and the empty audio file is gone
@@ -1058,10 +1031,8 @@ mod tests {
         .unwrap();
         recording.push_video(&fixture.video[1]).await.unwrap();
 
-        // Act
         let files = recording.finish().await.unwrap();
 
-        // Assert
         let file_exists = dir.join("rec.mp4").exists();
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(files.is_empty());
@@ -1087,7 +1058,6 @@ mod tests {
             .await
             .unwrap();
 
-        // Act
         let files = recording.finish().await.unwrap();
 
         // Assert: the held audio is written on its own origin
@@ -1100,7 +1070,6 @@ mod tests {
 
     #[tokio::test]
     async fn uploads_each_track_under_its_own_key_and_deletes_the_local_files() {
-        // Arrange
         let dir = scratch_dir();
         let store = Arc::new(InMemory::new());
         let task = UploadTask::run(store.clone());
@@ -1110,7 +1079,6 @@ mod tests {
             started_at_ms: 1_700_000_000_000,
         };
 
-        // Act
         let paths = record(Layout::PerTrack, &dir, Some(uploader)).await;
         task.finish(None).await;
 

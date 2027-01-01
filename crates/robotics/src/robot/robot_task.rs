@@ -361,10 +361,8 @@ mod tests {
 
     #[test]
     fn relative_to_strips_the_room_and_skips_other_namespaces() {
-        // Arrange
         let room = elements("anon/lab");
 
-        // Act
         let namespace = |path| TrackNamespace::from(elements(path));
         let operator = relative_to(&room, &namespace("anon/lab/operators/alice"));
         let room_itself = relative_to(&room, &namespace("anon/lab"));
@@ -374,7 +372,6 @@ mod tests {
             &TrackNamespace::from_fields([&b"anon"[..], b"lab", b"operators", b"\xff"]),
         );
 
-        // Assert
         assert_eq!(operator.as_deref(), Some("operators/alice"));
         assert_eq!(room_itself, None);
         assert_eq!(other_room, None);
@@ -383,7 +380,6 @@ mod tests {
 
     #[test]
     fn a_stale_control_is_logged_exactly_when_its_batch_has_no_hold() {
-        // Act / Assert
         assert!(control_is_logged(ControlReason::Stale, false));
         assert!(!control_is_logged(ControlReason::Stale, true));
         for reason in [
@@ -398,16 +394,13 @@ mod tests {
 
     #[test]
     fn tick_period_is_a_tenth_of_the_hold_timeout_within_its_bounds() {
-        // Arrange
         let config = |hold_timeout_ms| ArbiterConfig {
             max_action_age_ms: 300,
             hold_timeout_ms,
         };
 
-        // Act
         let periods = [0, 200, 500, 10_000].map(|hold| tick_period(config(hold)));
 
-        // Assert
         assert_eq!(
             periods,
             [1, 20, 50, 50].map(Duration::from_millis),

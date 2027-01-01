@@ -126,13 +126,11 @@ function videoFetches(session: FakeSession): string[] {
 }
 
 test('a review of a broadcast that is not live fetches every window to the last group, then reaches the end', async () => {
-  // Arrange
   const session = new FakeSession(undefined, [], vodObjects())
   const tracks = vodTracks(20_000)
   const { host, played, ended, calls } = recordingHost(tracks)
   const review = reviewOf(FIRST_GROUP, session, vodTimeline(tracks), host, groupStore())
 
-  // Act
   review.start()
   const throughMicros = await ended
 
@@ -143,7 +141,6 @@ test('a review of a broadcast that is not live fetches every window to the last 
 })
 
 test('a review that has ended does not tell the host its windows have ended', async () => {
-  // Arrange
   const session = new FakeSession(undefined, [], vodObjects())
   const tracks = vodTracks(20_000)
   const { host, calls } = recordingHost(tracks)
@@ -155,12 +152,10 @@ test('a review that has ended does not tell the host its windows have ended', as
   await expect.poll(() => videoFetches(session)).toHaveLength(1)
   await new Promise((resolve) => setTimeout(resolve, 100))
 
-  // Assert
   expect(calls.windowsEnded).toBe(0)
 })
 
 test('a review the page ends as its window starts plays nothing', async () => {
-  // Arrange
   const session = new FakeSession(undefined, [], vodObjects())
   const tracks = vodTracks(20_000)
   const { host, played } = recordingHost(tracks)
@@ -172,26 +167,21 @@ test('a review the page ends as its window starts plays nothing', async () => {
     }
   })
 
-  // Act
   review.start()
   await started
   await settle()
 
-  // Assert
   expect(played).toEqual([])
 })
 
 test('a paused review fetches its group and the two it was moving toward, not the window after it', async () => {
-  // Arrange
   const session = new FakeSession(undefined, [], vodObjects())
   const tracks = vodTracks(20_000)
   const { host, played } = recordingHost(tracks, true)
   const review = reviewOf(105, session, vodTimeline(tracks), host, groupStore())
 
-  // Act
   review.start()
 
-  // Assert
   await expect.poll(() => videoFetches(session)).toEqual(['video 105-105', 'video 104-104', 'video 103-103'])
   expect(played).toEqual([105n])
 })
@@ -208,7 +198,6 @@ test('a review of a group an earlier review fetched beside it plays without fetc
   await expect.poll(() => videoFetches(session)).toHaveLength(3)
   first.end()
 
-  // Act
   reviewOf(104, session, timeline, host, groups).start()
 
   // Assert: group 104 plays from the store, and only group 102 is new beside it
@@ -232,10 +221,8 @@ test('a rewind asks for a track in the namespace its catalog entry names, and fo
   const { host } = recordingHost(tracks, true)
   const review = reviewOf(105, session, vodTimeline(tracks), host, groupStore(), subscriptions)
 
-  // Act
   review.start()
 
-  // Assert
   await expect
     .poll(() => [...new Set(session.requests)].sort())
     .toEqual([
@@ -259,11 +246,9 @@ test('a review of a track with the name of an earlier one in another namespace f
   first.end()
   const moved = tracks.map((track) => ({ ...track, namespace: 'source/camera' }))
 
-  // Act
   const second = reviewOf(105, session, timeline, recordingHost(moved, true).host, groups)
   second.start()
 
-  // Assert
   await expect.poll(() => session.requests).toContain('FETCH source/camera/video')
   second.end()
 })
@@ -284,10 +269,8 @@ test('a review of sound from another broadcast fetches the audio groups of the v
   const { host, windows } = recordingHost(tracks, true)
   const review = reviewOf(105, session, timeline, host, groupStore())
 
-  // Act
   review.start()
 
-  // Assert
   await expect.poll(() => windows[0]?.audio.map(({ groupId }) => groupId)).toEqual([505n])
   review.end()
 })
@@ -305,10 +288,8 @@ test('a rewind to before the join fetches the audio of another broadcast that sh
   const { host, windows } = recordingHost(tracks, true)
   const review = reviewOf(103, session, timeline, host, groupStore())
 
-  // Act
   review.start()
 
-  // Assert
   await expect.poll(() => windows[0]?.audio.map(({ groupId }) => groupId)).toEqual([103n])
   review.end()
 })
@@ -332,10 +313,8 @@ test('an audio group TRACK_STATUS saw late leaves another broadcast that shares 
   const { host, windows } = recordingHost(tracks, true)
   const review = reviewOf(104, session, timeline, host, groupStore(), undefined, startMs(104) * 1_000)
 
-  // Act
   review.start()
 
-  // Assert
   await expect.poll(() => windows[0]?.audio.map(({ groupId }) => groupId)).toEqual([104n])
   review.end()
 })
@@ -347,11 +326,9 @@ test('a review through groups whose camera was off plays their sound and reaches
   const { host, played, windows, ended } = recordingHost(tracks)
   const review = reviewOf(FIRST_GROUP, session, vodTimeline(tracks), host, groupStore())
 
-  // Act
   review.start()
   await ended
 
-  // Assert
   expect(played).toEqual([100n, 101n, 106n])
   expect(windows[1].frames).toHaveLength(0)
   expect(windows[1].audio.map(({ groupId }) => groupId)).toEqual([101n, 102n, 103n, 104n, 105n])
@@ -365,11 +342,9 @@ test('a review of a broadcast that is not live plays on past a group it lacks an
   const { host, played, ended } = recordingHost(tracks)
   const review = reviewOf(105, session, timeline, host, groupStore())
 
-  // Act
   review.start()
   await ended
 
-  // Assert
   expect(played).toEqual([105n, 106n])
   expect(timeline.groups.resolveSeekTarget(0)?.groupId).toBe(BigInt(FIRST_GROUP))
 })
@@ -382,10 +357,8 @@ test('a live review of a group it finds nothing of forgets that group alone and 
   const { host, seeks } = recordingHost(vodTracks(undefined))
   const review = reviewOf(105, session, timeline, host, groupStore())
 
-  // Act
   review.start()
 
-  // Assert
   await expect.poll(() => seeks).toEqual([groupStartMicros(FIRST_GROUP, 106)])
   expect(timeline.groups.resolveSeekTarget(groupStartMicros(FIRST_GROUP, 105))?.groupId).toBe(104n)
   expect(timeline.groups.resolveSeekTarget(0)).toBeUndefined()
@@ -402,10 +375,8 @@ for (const code of ['INTERNAL_ERROR', 'UNKNOWN_OBJECT_STATUS'] as const) {
     const { host, seeks, failures } = recordingHost(vodTracks(undefined))
     const review = reviewOf(105, session, timeline, host, groupStore())
 
-    // Act
     review.start()
 
-    // Assert
     await expect.poll(() => seeks).toEqual([groupStartMicros(FIRST_GROUP, 106)])
     expect(failures).toEqual([])
   })
@@ -424,10 +395,8 @@ for (const [failure, error] of [
     const { host, seeks, failures } = recordingHost(vodTracks(undefined))
     const review = reviewOf(105, session, timeline, host, groupStore())
 
-    // Act
     review.start()
 
-    // Assert
     await expect.poll(() => failures).toEqual([error.message])
     expect(seeks).toEqual([])
   })
@@ -454,17 +423,14 @@ for (const code of [RequestErrorCode.TrackDoesNotExist, RequestErrorCode.NotSupp
     const { host, seeks, failures } = recordingHost(tracks)
     const review = reviewOf(105, session, timeline, host, groupStore(), subscriptions)
 
-    // Act
     review.start()
 
-    // Assert
     await expect.poll(() => seeks).toEqual([groupStartMicros(FIRST_GROUP, 106)])
     expect(failures).toEqual([])
   })
 }
 
 test('a live review of a track nobody ever published fails with TRACK_DOES_NOT_EXIST', async () => {
-  // Arrange
   const session = new FakeSession(undefined, [], vodObjects([], [105]))
   const error = new RequestError('FETCH_ERROR', {
     errorCode: RequestErrorCode.TrackDoesNotExist,
@@ -476,26 +442,21 @@ test('a live review of a track nobody ever published fails with TRACK_DOES_NOT_E
   const { host, seeks, failures } = recordingHost(vodTracks(undefined))
   const review = reviewOf(105, session, timeline, host, groupStore())
 
-  // Act
   review.start()
 
-  // Assert
   await expect.poll(() => failures).toEqual([error.message])
   expect(seeks).toEqual([])
 })
 
 test('a review of a broadcast without video plays its sound window by window to the end', async () => {
-  // Arrange
   const session = new FakeSession(undefined, [], { audio: vodObjects().audio })
   const tracks = vodTracks(20_000).filter(({ name }) => name === 'audio')
   const { host, played, windows, ended } = recordingHost(tracks)
   const review = reviewOf(FIRST_GROUP, session, audioOnlyTimeline(tracks), host, groupStore())
 
-  // Act
   review.start()
   const throughMicros = await ended
 
-  // Assert
   expect(played).toEqual([100n, 101n, 106n])
   expect(windows.map(({ frames }) => frames.length)).toEqual([0, 0, 0])
   expect(windows[1].audio.map(({ groupId }) => groupId)).toEqual([101n, 102n, 103n, 104n, 105n])
@@ -511,10 +472,8 @@ test('a live review without video of a group it finds no sound of forgets that g
   const { host, seeks } = recordingHost(tracks)
   const review = reviewOf(105, session, timeline, host, groupStore())
 
-  // Act
   review.start()
 
-  // Assert
   await expect.poll(() => seeks).toEqual([groupStartMicros(FIRST_GROUP, 106)])
   expect(timeline.groups.resolveSeekTarget(groupStartMicros(FIRST_GROUP, 105))?.groupId).toBe(104n)
 })
@@ -529,7 +488,6 @@ test('a live review of a newest group the publisher ended plays it and catches u
   const { host, played, caughtUp } = recordingHost(tracks)
   const review = reviewOf(LAST_GROUP, session, timeline, host, groupStore())
 
-  // Act
   review.start()
 
   // Assert: the ended newest group plays, then the host catches up with its end instead of waiting
@@ -545,7 +503,6 @@ test('a live review of an open newest group keeps waiting for it to close', asyn
   const { host, played, caughtUp } = recordingHost(tracks)
   const review = reviewOf(LAST_GROUP - 1, session, timeline, host, groupStore())
 
-  // Act
   review.start()
   await expect.poll(() => played).toEqual([108n])
   await new Promise((resolve) => setTimeout(resolve, 250))
@@ -563,27 +520,22 @@ test("a frame step at a group's end lands on the nearest frame of the group besi
   const review = reviewOf(105, session, vodTimeline(tracks), host, groupStore())
   const shownMicros = groupStartMicros(FIRST_GROUP, 105)
 
-  // Act
   const forward = await review.steppedFrame(shownMicros, 1)
   const back = await review.steppedFrame(shownMicros, -1)
 
-  // Assert
   expect(forward).toBe(groupStartMicros(FIRST_GROUP, 106))
   expect(back).toBe(groupStartMicros(FIRST_GROUP, 104))
 })
 
 test('a frame step past the first or the last group finds no frame', async () => {
-  // Arrange
   const session = new FakeSession(undefined, [], vodObjects())
   const tracks = vodTracks(20_000)
   const { host } = recordingHost(tracks, true)
   const review = reviewOf(105, session, vodTimeline(tracks), host, groupStore())
 
-  // Act
   const beforeFirst = await review.steppedFrame(groupStartMicros(FIRST_GROUP, FIRST_GROUP), -1)
   const afterLast = await review.steppedFrame(groupStartMicros(FIRST_GROUP, LAST_GROUP), 1)
 
-  // Assert
   expect(beforeFirst).toBeUndefined()
   expect(afterLast).toBeUndefined()
 })
@@ -592,17 +544,14 @@ test('a frame step past the first or the last group finds no frame', async () =>
 const TIMES = [1_000_000, 1_041_000, 1_090_000, 1_125_000]
 
 test('a step forward lands on the frame after the one shown', () => {
-  // Act / Assert
   expect(steppedFrameMicros(TIMES, 1_041_000, 1)).toBe(1_090_000)
 })
 
 test('a step back lands on the frame before the one shown', () => {
-  // Act / Assert
   expect(steppedFrameMicros(TIMES, 1_090_000, -1)).toBe(1_041_000)
 })
 
 test('a step past either end of the group finds no frame', () => {
-  // Act / Assert
   expect(steppedFrameMicros(TIMES, 1_125_000, 1)).toBeUndefined()
   expect(steppedFrameMicros(TIMES, 1_000_000, -1)).toBeUndefined()
 })

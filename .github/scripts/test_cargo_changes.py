@@ -67,31 +67,24 @@ class CargoChanges(unittest.TestCase):
         return result.stdout.split()
 
     def test_a_file_changes_its_package_for_every_root_that_depends_on_it(self):
-        # Act / Assert
         self.assertEqual(self.changes("app", paths=["crates/library/src/lib.rs"]), ["library"])
         self.assertEqual(self.changes("other", paths=["crates/library/src/lib.rs"]), [])
 
     def test_a_dev_dependency_does_not_count(self):
-        # Act / Assert
         self.assertEqual(self.changes("app", paths=["crates/other/src/lib.rs"]), [])
 
     def test_files_no_package_is_built_from_change_nothing(self):
-        # Arrange
         paths = ["app/README.md", "app/tests/case.rs", "app/web/page.test.ts", "application/main.rs", "docs/app"]
 
-        # Act / Assert
         self.assertEqual(self.changes("app", paths=paths), [])
 
     def test_a_lock_entry_counts_only_when_it_differs_from_the_base(self):
-        # Arrange
         self.write("Cargo.lock", LOCK.format(serde="1.0.1"))
 
-        # Act / Assert
         self.assertEqual(self.changes("app", paths=["Cargo.lock"]), ["serde"])
         self.assertEqual(self.changes("other", paths=["Cargo.lock"]), [])
 
     def test_without_a_base_every_lock_entry_counts(self):
-        # Act / Assert
         self.assertEqual(self.changes("app", paths=["Cargo.lock"], base=""), ["app", "library", "serde"])
 
 

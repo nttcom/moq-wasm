@@ -31,17 +31,14 @@ function arrangeTrackGeneratorSink() {
 }
 
 test('the first frame waits until the video element starts loading the stream', () => {
-  // Arrange
   const { element, sink, written, uninstall } = arrangeTrackGeneratorSink()
   const first = fakeFrame()
 
   try {
-    // Act
     sink.present(first)
     const writtenBeforeLoading = [...written]
     element.dispatchEvent(new Event('loadstart'))
 
-    // Assert
     expect(element.srcObject).not.toBeNull()
     expect(writtenBeforeLoading).toEqual([])
     expect(written).toEqual([first])
@@ -51,18 +48,15 @@ test('the first frame waits until the video element starts loading the stream', 
 })
 
 test('only the newest frame presented before loading starts is written', () => {
-  // Arrange
   const { element, sink, written, uninstall } = arrangeTrackGeneratorSink()
   const older = fakeFrame()
   const newer = fakeFrame()
 
   try {
-    // Act
     sink.present(older)
     sink.present(newer)
     element.dispatchEvent(new Event('loadstart'))
 
-    // Assert
     expect(older.closed).toBe(true)
     expect(written).toEqual([newer])
   } finally {
@@ -71,7 +65,6 @@ test('only the newest frame presented before loading starts is written', () => {
 })
 
 test('a picture attached again waits for the next loadstart', () => {
-  // Arrange
   const { element, sink, written, uninstall } = arrangeTrackGeneratorSink()
   sink.present(fakeFrame())
   element.dispatchEvent(new Event('loadstart'))
@@ -79,12 +72,10 @@ test('a picture attached again waits for the next loadstart', () => {
   const reattached = fakeFrame()
 
   try {
-    // Act
     sink.present(reattached)
     const writtenBeforeLoading = written.length
     element.dispatchEvent(new Event('loadstart'))
 
-    // Assert
     expect(writtenBeforeLoading).toBe(1)
     expect(written.at(-1)).toBe(reattached)
   } finally {

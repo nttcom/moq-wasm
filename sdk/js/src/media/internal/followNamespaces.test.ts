@@ -126,11 +126,9 @@ function throwsForBob(error: Error): (namespace: string[]) => undefined {
 }
 
 test('a bot announced in the room is reported present before it is filtered and played', async () => {
-  // Arrange
   const fake = new FakeTextTrackSession()
   const { heard } = await following(fake)
 
-  // Act
   fake.watches[0].announce(TRANSCRIBER)
   fake.watches[0].announce(ALICE)
   await settle()
@@ -146,34 +144,28 @@ test('a bot announced in the room is reported present before it is filtered and 
 })
 
 test('a bot withdrawn from the room is reported absent before it is removed', async () => {
-  // Arrange
   const fake = new FakeTextTrackSession()
   const { heard } = await following(fake)
   fake.watches[0].announce(TRANSCRIBER)
   await settle()
   heard.length = 0
 
-  // Act
   fake.watches[0].withdraw(TRANSCRIBER)
   await settle()
 
-  // Assert
   expect(heard).toEqual(['bot transcriber false', 'remove app/room/bots/transcriber'])
 })
 
 test('a bot announced again is reported present again without being reported absent', async () => {
-  // Arrange
   const fake = new FakeTextTrackSession()
   const { heard } = await following(fake)
   fake.watches[0].announce(TRANSCRIBER)
   await settle()
   heard.length = 0
 
-  // Act
   fake.watches[0].announce(TRANSCRIBER)
   await settle()
 
-  // Assert
   expect(heard).toEqual([
     'bot transcriber true',
     'remove app/room/bots/transcriber',
@@ -183,17 +175,14 @@ test('a bot announced again is reported present again without being reported abs
 })
 
 test('a bot the filter excludes is reported but not played', async () => {
-  // Arrange
   const fake = new FakeTextTrackSession()
   const { heard } = await following(fake, { filter: (namespace) => namespace.length === 3 })
 
-  // Act
   fake.watches[0].announce(TRANSCRIBER)
   fake.watches[0].announce(ALICE)
   fake.watches[0].withdraw(TRANSCRIBER)
   await settle()
 
-  // Assert
   expect(heard).toEqual([
     'bot transcriber true',
     'filter app/room/bots/transcriber',
@@ -204,21 +193,17 @@ test('a bot the filter excludes is reported but not played', async () => {
 })
 
 test('a bot this session published is reported but neither filtered nor played', async () => {
-  // Arrange
   const fake = new FakeTextTrackSession()
   noteOwnBroadcast(fake.session, TRANSCRIBER)
   const { heard } = await following(fake)
 
-  // Act
   fake.watches[0].announce(TRANSCRIBER)
   await settle()
 
-  // Assert
   expect(heard).toEqual(['bot transcriber true'])
 })
 
 test('an onBotChange that throws is reported and the bot is still filtered and played', async () => {
-  // Arrange
   const fake = new FakeTextTrackSession()
   const error = new Error('onBotChange bug')
   const { heard } = await following(fake, {
@@ -227,13 +212,11 @@ test('an onBotChange that throws is reported and the bot is still filtered and p
     }
   })
 
-  // Act
   fake.watches[0].announce(TRANSCRIBER)
   fake.watches[0].announce(ALICE)
   fake.watches[0].withdraw(ALICE)
   await settle()
 
-  // Assert
   expect(reported).toEqual([error])
   expect(heard).toEqual([
     'bot transcriber true',
@@ -246,17 +229,14 @@ test('an onBotChange that throws is reported and the bot is still filtered and p
 })
 
 test('a namespace announced again is removed and added anew', async () => {
-  // Arrange
   const fake = new FakeTextTrackSession()
   const { heard } = await following(fake)
   fake.watches[0].announce(ALICE)
   await settle()
 
-  // Act
   fake.watches[0].announce(ALICE)
   await settle()
 
-  // Assert
   expect(heard).toEqual([
     'filter app/room/alice',
     'add app/room/alice',
@@ -267,36 +247,30 @@ test('a namespace announced again is removed and added anew', async () => {
 })
 
 test('a filter that throws is reported, its namespace is not played and later events are still delivered', async () => {
-  // Arrange
   const fake = new FakeTextTrackSession()
   const error = new Error('filter bug')
   const filter = throwsForBob(error)
   const { heard } = await following(fake, { filter: (namespace) => filter(namespace) ?? true })
 
-  // Act
   fake.watches[0].announce(BOB)
   fake.watches[0].announce(ALICE)
   fake.watches[0].withdraw(ALICE)
   await settle()
 
-  // Assert
   expect(reported).toEqual([error])
   expect(heard).toEqual(['filter app/room/bob', 'filter app/room/alice', 'add app/room/alice', 'remove app/room/alice'])
 })
 
 test('an onAdd that throws is reported and later events are still delivered', async () => {
-  // Arrange
   const fake = new FakeTextTrackSession()
   const error = new Error('onAdd bug')
   const { heard } = await following(fake, { onAdd: throwsForBob(error) })
 
-  // Act
   fake.watches[0].announce(BOB)
   fake.watches[0].announce(ALICE)
   fake.watches[0].withdraw(ALICE)
   await settle()
 
-  // Assert
   expect(reported).toEqual([error])
   expect(heard).toEqual([
     'filter app/room/bob',
@@ -308,23 +282,19 @@ test('an onAdd that throws is reported and later events are still delivered', as
 })
 
 test('a broadcast whose onAdd threw is still disposed of and removed when its namespace is withdrawn', async () => {
-  // Arrange
   const fake = new FakeTextTrackSession()
   const { heard, broadcasts } = await following(fake, { onAdd: throwsForBob(new Error('onAdd bug')) })
   fake.watches[0].announce(BOB)
   await settle()
 
-  // Act
   fake.watches[0].withdraw(BOB)
   await settle()
 
-  // Assert
   expect(broadcasts.map((broadcast) => broadcast.disposed)).toEqual([true])
   expect(heard).toEqual(['filter app/room/bob', 'add app/room/bob', 'remove app/room/bob'])
 })
 
 test('an onRemove that throws is reported, the removal stands and later events are still delivered', async () => {
-  // Arrange
   const fake = new FakeTextTrackSession()
   const error = new Error('onRemove bug')
   const { heard } = await following(fake, { onRemove: throwsForBob(error) })
@@ -332,7 +302,6 @@ test('an onRemove that throws is reported, the removal stands and later events a
   await settle()
   heard.length = 0
 
-  // Act
   fake.watches[0].withdraw(BOB)
   fake.watches[0].announce(BOB)
   fake.watches[0].announce(ALICE)
@@ -352,7 +321,6 @@ test('an onRemove that throws is reported, the removal stands and later events a
 })
 
 test('a played namespace is removed when it is withdrawn although the filter now excludes it', async () => {
-  // Arrange
   const fake = new FakeTextTrackSession()
   let accepting = true
   let filtered = 0
@@ -366,7 +334,6 @@ test('a played namespace is removed when it is withdrawn although the filter now
   await settle()
   accepting = false
 
-  // Act
   fake.watches[0].withdraw(ALICE)
   await settle()
 
@@ -377,7 +344,6 @@ test('a played namespace is removed when it is withdrawn although the filter now
 })
 
 test('a dispose that rejects is logged, still removes the broadcast and the watch goes on', async () => {
-  // Arrange
   const fake = new FakeTextTrackSession()
   const logged: LogRecord[] = []
   setSdkLogSink((record) => logged.push(record), 'error')
@@ -392,7 +358,6 @@ test('a dispose that rejects is logged, still removes the broadcast and the watc
   await settle()
   heard.length = 0
 
-  // Act
   fake.watches[0].withdraw(BOB)
   fake.watches[0].announce(ALICE)
   await settle()
@@ -406,18 +371,15 @@ test('a dispose that rejects is logged, still removes the broadcast and the watc
 })
 
 test('a broadcast that fails to start is logged and a later announcement is still played', async () => {
-  // Arrange
   const fake = new FakeTextTrackSession()
   const logged: LogRecord[] = []
   setSdkLogSink((record) => logged.push(record), 'error')
   const { heard } = await following(fake, { play: throwsForBob(new Error('play failed')) })
 
-  // Act
   fake.watches[0].announce(BOB)
   fake.watches[0].announce(ALICE)
   await settle()
 
-  // Assert
   expect(logged.map(({ message, fields }) => [message, fields.track_namespace, fields.error])).toEqual([
     ['playing a broadcast failed', 'app/room/bob', 'play failed']
   ])
@@ -426,7 +388,6 @@ test('a broadcast that fails to start is logged and a later announcement is stil
 })
 
 test('a close during the disposal of a namespace announced again plays nothing more', async () => {
-  // Arrange
   const fake = new FakeTextTrackSession()
   let disposed = () => {}
   let pending = false
@@ -446,7 +407,6 @@ test('a close during the disposal of a namespace announced again plays nothing m
   fake.watches[0].announce(ALICE)
   await settle()
 
-  // Act
   const closing = watching.close()
   disposed()
   await closing
@@ -459,7 +419,6 @@ test('a close during the disposal of a namespace announced again plays nothing m
 })
 
 test('a close from inside the filter plays nothing for that namespace or after it', async () => {
-  // Arrange
   const fake = new FakeTextTrackSession()
   const watching: Following = await following(fake, {
     filter: () => {
@@ -468,43 +427,35 @@ test('a close from inside the filter plays nothing for that namespace or after i
     }
   })
 
-  // Act
   fake.watches[0].announce(ALICE)
   fake.watches[0].announce(BOB)
   await settle()
 
-  // Assert
   expect(watching.heard).toEqual(['filter app/room/alice'])
   expect(watching.broadcasts).toEqual([])
   expect(watching.played.size).toBe(0)
 })
 
 test('a bot announcement read after close is neither reported nor played', async () => {
-  // Arrange
   const fake = new FakeTextTrackSession()
   const { watch, arrive } = arrivingAfterClose({ kind: 'announced', namespace: TRANSCRIBER })
   const watching = await following(fake, {}, watch)
   await watching.close()
 
-  // Act
   arrive()
   await watching.followed
 
-  // Assert
   expect(watching.heard).toEqual([])
   expect(watching.broadcasts).toEqual([])
 })
 
 test('a watch that fails is logged and the following ends without rejecting', async () => {
-  // Arrange
   const fake = new FakeTextTrackSession()
   const logged: LogRecord[] = []
   setSdkLogSink((record) => logged.push(record), 'error')
 
-  // Act
   const watching = await following(fake, {}, failing(new Error('session closed')))
 
-  // Assert
   await expect(watching.followed).resolves.toBeUndefined()
   expect(logged.map(({ message, fields }) => [message, fields.error])).toEqual([
     ['watching broadcasts failed', 'session closed']
@@ -513,15 +464,12 @@ test('a watch that fails is logged and the following ends without rejecting', as
 })
 
 test('a watch whose session closes ends without a failure log', async () => {
-  // Arrange
   const fake = new FakeTextTrackSession()
   const logged: LogRecord[] = []
   setSdkLogSink((record) => logged.push(record), 'error')
 
-  // Act
   const watching = await following(fake, {}, failing(new SessionClosedError({ code: 1, reason: 'lost' })))
 
-  // Assert
   await expect(watching.followed).resolves.toBeUndefined()
   expect(logged).toEqual([])
 })

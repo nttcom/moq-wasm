@@ -106,17 +106,14 @@ mod tests {
 
     #[test]
     fn the_token_names_the_app_and_the_call_signed_with_the_app_s_secret() {
-        // Arrange
         let call = IncomingCall {
             call_id: "abc".to_string(),
             from: "+819012345678".to_string(),
             to: "+81300000000".to_string(),
         };
 
-        // Act
         let token = webhook_token("app", "app-secret", &call, 100).unwrap();
 
-        // Assert
         verify_signature(&token, "app-secret").unwrap();
         let payload = decode_unverified_payload(&token).unwrap();
         assert_eq!(
@@ -134,7 +131,6 @@ mod tests {
 
     #[test]
     fn a_decision_answers_with_the_room_or_refuses() {
-        // Act / Assert
         assert_eq!(
             serde_json::from_value::<Decision>(
                 json!({ "namespace_prefix": "app/room", "peer": "app/room/alice/call" })

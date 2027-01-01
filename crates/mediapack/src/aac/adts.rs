@@ -130,14 +130,11 @@ mod tests {
 
     #[test]
     fn written_frames_parse_back() {
-        // Arrange
         let config = mono_48k();
 
-        // Act
         let frame = frame(&config, &[1, 2, 3]).unwrap();
         let header = parse_header(&frame).unwrap().unwrap();
 
-        // Assert
         assert_eq!(header.config, config);
         assert_eq!(header.frame_length, frame.len());
         assert_eq!(&frame[header.header_length..], [1, 2, 3]);
@@ -145,10 +142,8 @@ mod tests {
 
     #[test]
     fn rejects_a_sample_rate_adts_cannot_signal() {
-        // Arrange
         let config = AudioSpecificConfig::new(2, 50_000, 2);
 
-        // Act / Assert
         assert!(write_header(&config, 1).is_err());
     }
 
@@ -157,13 +152,11 @@ mod tests {
         // Arrange: frame_length 7, the header alone
         let header = [0xFF, 0xF1, 0x4C, 0x40, 0x00, 0xFF, 0xFC];
 
-        // Act / Assert
         assert!(parse_header(&header).is_err());
     }
 
     #[test]
     fn writes_the_adts_header_of_aac_lc_48k_mono() {
-        // Act
         let header = write_header(&mono_48k(), 3).unwrap();
 
         // Assert: frame_length 10 spans the low bits of bytes 3 to 5
@@ -172,16 +165,13 @@ mod tests {
 
     #[test]
     fn reader_splits_frames_across_pushes() {
-        // Arrange
         let mut stream = adts_frame(&[1, 2, 3]);
         stream.extend(adts_frame(&[4, 5]));
         let mut reader = AdtsReader::new();
 
-        // Act
         let first = reader.push(&stream[..12]).unwrap();
         let second = reader.push(&stream[12..]).unwrap();
 
-        // Assert
         assert_eq!(first.len(), 1);
         assert_eq!(first[0].data.as_ref(), [1, 2, 3]);
         assert_eq!(second.len(), 1);
@@ -190,15 +180,12 @@ mod tests {
 
     #[test]
     fn reader_resynchronizes_after_garbage() {
-        // Arrange
         let mut stream = vec![0x12, 0x34, 0x56];
         stream.extend(adts_frame(&[9]));
         let mut reader = AdtsReader::new();
 
-        // Act
         let frames = reader.push(&stream).unwrap();
 
-        // Assert
         assert_eq!(frames.len(), 1);
         assert_eq!(frames[0].data.as_ref(), [9]);
     }
@@ -215,14 +202,11 @@ mod tests {
                 payloads in vec(vec(any::<u8>(), 1..300), 1..8),
                 cuts in cuts(),
             ) {
-                // Arrange
                 let stream: Vec<u8> = payloads.iter().flat_map(|payload| adts_frame(payload)).collect();
                 let mut reader = AdtsReader::new();
 
-                // Act
                 let frames = push_in_chunks(&stream, &cuts, |chunk| reader.push(chunk)).unwrap();
 
-                // Assert
                 let read: Vec<&[u8]> = frames.iter().map(|frame| &frame.data[..]).collect();
                 let written: Vec<&[u8]> = payloads.iter().map(Vec::as_slice).collect();
                 prop_assert_eq!(read, written);

@@ -337,7 +337,6 @@ mod tests {
 
     #[test]
     fn default_config_is_the_designs_starting_point() {
-        // Act / Assert
         assert_eq!(
             ArbiterConfig::default(),
             ArbiterConfig {
@@ -349,7 +348,6 @@ mod tests {
 
     #[test]
     fn senders_that_are_not_candidates_are_ignored() {
-        // Arrange
         let mut arbiter = arbiter();
         let senders = [
             "viewers/carol",
@@ -360,7 +358,6 @@ mod tests {
             "bots/other",
         ];
 
-        // Act
         let outputs: Vec<Output> = senders
             .iter()
             .flat_map(|sender| {
@@ -370,19 +367,15 @@ mod tests {
             })
             .collect();
 
-        // Assert
         assert_eq!((outputs, arbiter.driver()), (Vec::new(), None));
     }
 
     #[test]
     fn an_operators_fresh_action_takes_the_robot() {
-        // Arrange
         let mut arbiter = arbiter();
 
-        // Act
         let outputs = arbiter.action(1000, ALICE, &chunk(1, 1000, 0, 1));
 
-        // Assert
         assert_eq!(
             outputs,
             [
@@ -395,10 +388,8 @@ mod tests {
 
     #[test]
     fn another_operators_action_is_dropped_while_one_drives() {
-        // Arrange
         let mut arbiter = driven_by(ALICE);
 
-        // Act / Assert
         assert_eq!(
             (
                 arbiter.action(1010, BOB, &chunk(1, 1010, 0, 1)),
@@ -410,7 +401,6 @@ mod tests {
 
     #[test]
     fn an_action_with_no_entry_left_takes_nothing() {
-        // Arrange
         let mut arbiter = arbiter();
 
         // Act / Assert: its only entry, at 1020, has passed
@@ -425,13 +415,10 @@ mod tests {
 
     #[test]
     fn the_drivers_left_stops_it_driving() {
-        // Arrange
         let mut arbiter = driven_by(ALICE);
 
-        // Act
         let outputs = arbiter.left(1010, ALICE);
 
-        // Assert
         assert_eq!(
             outputs,
             [
@@ -443,23 +430,18 @@ mod tests {
 
     #[test]
     fn the_policy_drives_from_the_start_of_an_episode_enabling_it() {
-        // Arrange
         let mut arbiter = arbiter();
 
-        // Act
         let outputs = arbiter.start_episode(1000, true);
 
-        // Assert
         assert_eq!(outputs, [control(Some(POLICY), ControlReason::Episode)]);
         assert_eq!(arbiter.driver(), Some(POLICY));
     }
 
     #[test]
     fn an_episode_without_the_policy_reports_that_nobody_drives() {
-        // Arrange
         let mut arbiter = arbiter();
 
-        // Act / Assert
         assert_eq!(
             (arbiter.start_episode(1000, false), arbiter.driver()),
             (vec![control(None, ControlReason::Episode)], None)
@@ -468,10 +450,8 @@ mod tests {
 
     #[test]
     fn an_episode_start_keeps_the_operator_driving_and_reports_it() {
-        // Arrange
         let mut arbiter = driven_by(ALICE);
 
-        // Act / Assert
         assert_eq!(
             (arbiter.start_episode(1010, true), arbiter.driver()),
             (
@@ -483,14 +463,11 @@ mod tests {
 
     #[test]
     fn an_operators_action_intervenes_and_its_staleness_returns_to_the_policy() {
-        // Arrange
         let mut arbiter = driven_by(POLICY);
 
-        // Act
         let intervention = arbiter.action(1010, ALICE, &chunk(1, 1010, 0, 1));
         let stale = arbiter.tick(1510);
 
-        // Assert
         assert_eq!(
             intervention,
             [
@@ -509,11 +486,9 @@ mod tests {
 
     #[test]
     fn the_drivers_left_during_an_episode_returns_to_the_policy() {
-        // Arrange
         let mut arbiter = driven_by(POLICY);
         arbiter.action(1010, ALICE, &chunk(1, 1010, 0, 1));
 
-        // Act / Assert
         assert_eq!(
             arbiter.left(1020, ALICE),
             [control(Some(POLICY), ControlReason::Left)]
@@ -522,13 +497,10 @@ mod tests {
 
     #[test]
     fn the_end_of_the_episode_stops_the_policy_and_holds() {
-        // Arrange
         let mut arbiter = driven_by(POLICY);
 
-        // Act
         let outputs = arbiter.end_episode(1010);
 
-        // Assert
         assert_eq!(
             outputs,
             [
@@ -540,32 +512,26 @@ mod tests {
 
     #[test]
     fn a_policy_episode_after_a_held_end_goes_stale_without_a_hold() {
-        // Arrange
         let mut arbiter = driven_by(POLICY);
         arbiter.end_episode(1010);
 
-        // Act
         let started = arbiter.start_episode(1020, true);
         let stale = arbiter.tick(1520);
 
-        // Assert
         assert_eq!(started, [control(Some(POLICY), ControlReason::Episode)]);
         assert_eq!(stale, [control(Some(POLICY), ControlReason::Stale)]);
     }
 
     #[test]
     fn the_policys_left_stops_it_until_the_next_episode() {
-        // Arrange
         let mut arbiter = driven_by(POLICY);
 
-        // Act
         let left = arbiter.left(1010, POLICY);
         arbiter.action(1020, ALICE, &chunk(1, 1020, 0, 1));
         arbiter.tick(1520);
         let driver_after_stale = arbiter.driver().map(str::to_string);
         let next_episode = arbiter.start_episode(1530, true);
 
-        // Assert
         assert_eq!(
             left,
             [
@@ -582,10 +548,8 @@ mod tests {
 
     #[test]
     fn a_fresh_action_applies_each_entry_at_its_time() {
-        // Arrange
         let mut arbiter = driven_by(ALICE);
 
-        // Act
         let outputs = arbiter.action(1100, ALICE, &chunk(1, 1060, 20, 3));
 
         // Assert: entry 0 at 1080 has passed
@@ -597,47 +561,37 @@ mod tests {
 
     #[test]
     fn an_action_exactly_max_action_age_old_applies_and_one_older_is_dropped() {
-        // Arrange
         let mut arbiter = driven_by(ALICE);
 
-        // Act
         let older = arbiter.action(1300, ALICE, &chunk(1, 999, 1, 2));
         let exact = arbiter.action(1300, ALICE, &chunk(2, 1000, 300, 1));
 
-        // Assert
         assert_eq!(older, []);
         assert_eq!(exact, [apply(ALICE, 1300, 0, 300)]);
     }
 
     #[test]
     fn an_action_with_a_basis_in_the_future_is_dropped() {
-        // Arrange
         let mut arbiter = driven_by(ALICE);
 
-        // Act / Assert
         assert_eq!(arbiter.action(1100, ALICE, &chunk(1, 1101, 20, 2)), []);
     }
 
     #[test]
     fn an_action_with_a_seq_not_above_the_last_applied_is_dropped() {
-        // Arrange
         let mut arbiter = driven_by(ALICE);
         arbiter.action(1100, ALICE, &chunk(5, 1100, 0, 1));
 
-        // Act
         let repeated = arbiter.action(1110, ALICE, &chunk(5, 1110, 0, 1));
         let stepped_back = arbiter.action(1110, ALICE, &chunk(4, 1110, 0, 1));
 
-        // Assert
         assert_eq!((repeated, stepped_back), (Vec::new(), Vec::new()));
     }
 
     #[test]
     fn an_entry_whose_time_overflows_is_skipped() {
-        // Arrange
         let mut arbiter = driven_by(ALICE);
 
-        // Act
         let outputs = arbiter.action(1100, ALICE, &chunk(1, 1100, u64::MAX - 1100, 2));
 
         // Assert: entry 1 would be at 1100 + 2 × (u64::MAX - 1100)
@@ -646,10 +600,8 @@ mod tests {
 
     #[test]
     fn an_action_with_no_entry_left_changes_nothing() {
-        // Arrange
         let mut arbiter = driven_by(ALICE);
 
-        // Act
         let passed = arbiter.action(1100, ALICE, &chunk(7, 1000, 20, 2));
         let same_seq = arbiter.action(1100, ALICE, &chunk(7, 1100, 0, 1));
         let dead_man = arbiter.tick(1500);
@@ -663,11 +615,9 @@ mod tests {
 
     #[test]
     fn an_action_from_a_candidate_that_does_not_drive_is_dropped() {
-        // Arrange
         let mut arbiter = driven_by(ALICE);
         arbiter.start_episode(1000, true);
 
-        // Act / Assert
         assert_eq!(
             (
                 arbiter.action(1100, BOB, &chunk(1, 1100, 0, 1)),
@@ -679,15 +629,12 @@ mod tests {
 
     #[test]
     fn a_stale_operator_stops_driving_and_the_robot_holds() {
-        // Arrange
         let mut arbiter = driven_by(ALICE);
 
-        // Act
         let before = arbiter.tick(1499);
         let at = arbiter.tick(1500);
         let after = arbiter.tick(2500);
 
-        // Assert
         assert_eq!(before, []);
         assert_eq!(
             at,
@@ -701,14 +648,11 @@ mod tests {
 
     #[test]
     fn the_dead_man_holds_the_policy_once_and_keeps_it_driving() {
-        // Arrange
         let mut arbiter = driven_by(POLICY);
 
-        // Act
         let at = arbiter.tick(1500);
         let after = arbiter.tick(2500);
 
-        // Assert
         assert_eq!(
             at,
             [
@@ -721,16 +665,13 @@ mod tests {
 
     #[test]
     fn the_policys_next_applied_action_resumes_and_rearms_the_dead_man() {
-        // Arrange
         let mut arbiter = driven_by(POLICY);
         arbiter.tick(1500);
 
-        // Act
         let resumed = arbiter.action(1600, POLICY, &chunk(1, 1600, 0, 1));
         let before = arbiter.tick(2099);
         let at = arbiter.tick(2100);
 
-        // Assert
         assert_eq!(resumed, [apply(POLICY, 1600, 0, 0)]);
         assert_eq!(before, []);
         assert_eq!(
@@ -744,11 +685,9 @@ mod tests {
 
     #[test]
     fn another_operator_may_drive_once_the_driver_went_stale() {
-        // Arrange
         let mut arbiter = driven_by(ALICE);
         arbiter.tick(1500);
 
-        // Act / Assert
         assert_eq!(
             arbiter.action(1600, BOB, &chunk(1, 1600, 0, 1)),
             [
@@ -760,26 +699,21 @@ mod tests {
 
     #[test]
     fn the_dead_man_is_silent_while_nobody_drives() {
-        // Arrange
         let mut arbiter = arbiter();
 
-        // Act / Assert
         assert_eq!(arbiter.tick(u64::MAX), []);
     }
 
     #[test]
     fn session_loss_holds_once_and_forgets_drivers_and_seqs() {
-        // Arrange
         let mut arbiter = driven_by(ALICE);
         arbiter.start_episode(1000, true);
         arbiter.action(1100, ALICE, &chunk(9, 1100, 0, 1));
 
-        // Act
         let lost = arbiter.session_lost();
         let lost_again = arbiter.session_lost();
         let restarted = arbiter.action(1200, ALICE, &chunk(1, 1200, 0, 1));
 
-        // Assert
         assert_eq!(lost, [Output::Hold(HoldReason::Session)]);
         assert_eq!(lost_again, []);
         assert_eq!(
@@ -793,22 +727,18 @@ mod tests {
 
     #[test]
     fn session_loss_while_holding_stale_still_reports_it() {
-        // Arrange
         let mut arbiter = driven_by(ALICE);
         arbiter.tick(1500);
 
-        // Act / Assert
         assert_eq!(arbiter.session_lost(), [Output::Hold(HoldReason::Session)]);
     }
 
     #[test]
     fn left_forgets_the_senders_seq() {
-        // Arrange
         let mut arbiter = driven_by(ALICE);
         arbiter.action(1100, ALICE, &chunk(9, 1100, 0, 1));
         arbiter.left(1110, ALICE);
 
-        // Act / Assert
         assert_eq!(
             arbiter.action(1130, ALICE, &chunk(1, 1130, 0, 1)),
             [
@@ -1097,10 +1027,8 @@ mod tests {
 
             #[test]
             fn an_apply_comes_only_from_a_fresh_action_of_the_driver((start_ms, steps) in steps()) {
-                // Arrange
                 let mut last_seqs: HashMap<&str, u64> = HashMap::new();
 
-                // Act
                 let trace = run(start_ms, &steps);
 
                 // Assert: every fresh action of the driver applies its
@@ -1150,13 +1078,10 @@ mod tests {
             fn the_driver_follows_the_model_and_the_policy_never_overrides_an_operator(
                 (start_ms, steps) in steps(),
             ) {
-                // Arrange
                 let mut model = DriverModel::default();
 
-                // Act
                 let trace = run(start_ms, &steps);
 
-                // Assert
                 for traced in &trace {
                     if applies(&traced.outputs).iter().any(|applied| applied.driver == POLICY) {
                         prop_assert_eq!(&model.operator, &None, "{:?}", traced);
@@ -1170,10 +1095,8 @@ mod tests {
             fn control_is_emitted_exactly_when_the_driver_changes_or_goes_stale_and_at_each_episode_start(
                 (start_ms, steps) in steps(),
             ) {
-                // Act
                 let trace = run(start_ms, &steps);
 
-                // Assert
                 for traced in &trace {
                     let controls: Vec<&Control> = traced
                         .outputs
@@ -1209,13 +1132,10 @@ mod tests {
 
             #[test]
             fn a_hold_lasts_until_the_next_apply_and_is_emitted_once((start_ms, steps) in steps()) {
-                // Arrange
                 let mut hold: Option<HoldReason> = None;
 
-                // Act
                 let trace = run(start_ms, &steps);
 
-                // Assert
                 for traced in &trace {
                     for output in &traced.outputs {
                         match output {
@@ -1247,14 +1167,11 @@ mod tests {
             fn the_dead_man_fires_once_hold_timeout_after_the_last_apply_or_driver_change(
                 (start_ms, steps) in steps(),
             ) {
-                // Arrange
                 let mut armed_ms = 0;
                 let mut fired = false;
 
-                // Act
                 let trace = run(start_ms, &steps);
 
-                // Assert
                 for traced in &trace {
                     let stale = traced.outputs.iter().any(|output| {
                         matches!(output, Output::Control(Control { reason: ControlReason::Stale, .. }))

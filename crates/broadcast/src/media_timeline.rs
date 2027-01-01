@@ -48,10 +48,8 @@ mod tests {
 
     #[test]
     fn records_one_entry_per_group_at_object_zero() {
-        // Arrange
         let mut timeline = MediaTimeline::default();
 
-        // Act
         timeline.record(700, 0, 1_759_924_158_381);
         timeline.record(701, 2_002_900, 1_759_924_160_383);
 
@@ -64,7 +62,6 @@ mod tests {
 
     #[test]
     fn drops_records_the_relay_no_longer_caches() {
-        // Arrange
         let mut timeline = MediaTimeline::default();
         timeline.record(1, 0, 10);
         timeline.record(2, 2_000_000, 12);
@@ -72,7 +69,6 @@ mod tests {
         // Act: the newest record sits 61 s past the first one
         timeline.record(3, 61_000_000, 73);
 
-        // Assert
         assert_eq!(
             timeline.document().unwrap(),
             br#"[[2000,[2,0],12],[61000,[3,0],73]]"#
@@ -81,11 +77,9 @@ mod tests {
 
     #[test]
     fn keeps_the_document_small_however_many_groups_the_retention_covers() {
-        // Arrange
         let mut apart = MediaTimeline::default();
         let mut cycling = MediaTimeline::default();
 
-        // Act
         for group_id in 0..100_000 {
             apart.record(group_id, group_id * MICROS_PER_MILLI, group_id);
             cycling.record(group_id, group_id % 100 * MICROS_PER_MILLI, group_id);
@@ -106,14 +100,11 @@ mod tests {
 
     #[test]
     fn keeps_the_records_across_a_gap_in_the_group_ids() {
-        // Arrange
         let mut timeline = MediaTimeline::default();
         timeline.record(1, 0, 10);
 
-        // Act
         timeline.record(5, 2_000_000, 12);
 
-        // Assert
         assert_eq!(
             timeline.document().unwrap(),
             br#"[[0,[1,0],10],[2000,[5,0],12]]"#

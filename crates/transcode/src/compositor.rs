@@ -520,10 +520,8 @@ mod tests {
             },
         ];
 
-        // Act
         let index = composite(inputs, "two").await;
 
-        // Assert
         assert_output_size(&index);
         assert!(matches!(index.audio, Some(AudioConfig::Aac(_))));
         assert_duration(&index, expected_end);
@@ -546,10 +544,8 @@ mod tests {
             ..Default::default()
         }];
 
-        // Act
         let index = composite(inputs, "gap").await;
 
-        // Assert
         assert!(index.audio.is_none());
         assert_duration(&index, expected_end);
     }
@@ -575,7 +571,6 @@ mod tests {
             ..Default::default()
         }];
 
-        // Act
         let output = output_path("failing-source");
         let mut compositor = Compositor::start(inputs, &output).unwrap();
         let result = tokio::time::timeout(Duration::from_secs(10), compositor.finished())
@@ -605,16 +600,13 @@ mod tests {
             },
         ];
 
-        // Act
         let index = composite(inputs, "share").await;
 
-        // Assert
         assert_duration(&index, expected_end);
     }
 
     #[tokio::test]
     async fn mixes_an_audio_only_participant() {
-        // Arrange
         decode_in_software();
         let inputs = vec![
             CompositeInput {
@@ -627,10 +619,8 @@ mod tests {
             },
         ];
 
-        // Act
         let index = composite(inputs, "audio-only").await;
 
-        // Assert
         assert_output_size(&index);
         assert!(matches!(index.audio, Some(AudioConfig::Aac(_))));
     }
@@ -656,7 +646,6 @@ mod tests {
             },
         ];
 
-        // Act
         let index = composite(inputs, "nobody-has-video").await;
 
         // Assert: an audio-only file
@@ -679,10 +668,8 @@ mod tests {
             })
             .collect();
 
-        // Act
         let index = composite(inputs, "codecs").await;
 
-        // Assert
         assert_output_size(&index);
     }
 
@@ -706,10 +693,8 @@ mod tests {
             ..Default::default()
         }];
 
-        // Act
         let index = composite(inputs, "resize").await;
 
-        // Assert
         assert_duration(&index, expected_end);
     }
 
@@ -742,10 +727,8 @@ mod tests {
             },
         ];
 
-        // Act
         let index = composite(inputs, "no-samples").await;
 
-        // Assert
         assert!(index.video.is_some());
         assert!(matches!(index.audio, Some(AudioConfig::Aac(_))));
     }
@@ -761,19 +744,15 @@ mod tests {
             loudness: None,
         }];
 
-        // Act
         let started = Compositor::start(inputs, &output_path("beyond-limit"));
 
-        // Assert
         assert!(started.is_err());
     }
 
     #[test]
     fn rejects_inputs_without_media() {
-        // Arrange
         let inputs = vec![CompositeInput::default()];
 
-        // Act / Assert
         assert!(Compositor::start(inputs, &output_path("empty")).is_err());
     }
 }

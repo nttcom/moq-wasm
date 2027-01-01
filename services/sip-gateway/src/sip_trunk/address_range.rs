@@ -83,12 +83,10 @@ mod tests {
 
     #[test]
     fn a_range_holds_the_addresses_sharing_its_prefix() {
-        // Arrange
         let block: AddressRange = "54.172.60.0/30".parse().unwrap();
         let single: AddressRange = "192.0.2.7".parse().unwrap();
         let v6: AddressRange = "2001:db8::/32".parse().unwrap();
 
-        // Act / Assert
         assert!(block.contains("54.172.60.3".parse().unwrap()));
         assert!(!block.contains("54.172.60.4".parse().unwrap()));
         assert!(single.contains("192.0.2.7".parse().unwrap()));
@@ -101,7 +99,6 @@ mod tests {
 
     #[test]
     fn a_list_rejects_what_is_not_an_address_or_block() {
-        // Act / Assert
         assert_eq!(parse_ranges(" 192.0.2.0/24, ,::1").unwrap().len(), 2);
         assert!(parse_ranges("192.0.2.0/33").is_err());
         assert!(parse_ranges("192.0.2.0/").is_err());
@@ -110,7 +107,6 @@ mod tests {
 
     #[test]
     fn a_list_names_at_least_one_address() {
-        // Act / Assert
         for empty in ["", "  ", " , "] {
             assert!(parse_ranges(empty).is_err(), "{empty:?}");
         }

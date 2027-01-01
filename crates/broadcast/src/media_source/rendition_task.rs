@@ -243,10 +243,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_stalled_relay_drops_frames_after_the_bound_until_a_keyframe_fits() {
-        // Arrange
         let mut stalled = StalledRendition::start("rendition-queue-bound").await;
 
-        // Act
         let queued = stalled.fill();
         let delta_while_full = stalled.push_frame(false);
         let keyframe_while_full = stalled.push_frame(true);
@@ -255,7 +253,6 @@ mod tests {
         let keyframe_after_drain = stalled.push_frame(true);
         let delta_after_keyframe = stalled.push_frame(false);
 
-        // Assert
         assert_eq!(queued, FRAME_SLOTS);
         assert_eq!(delta_while_full, PushOutcome::Dropped);
         assert_eq!(keyframe_while_full, PushOutcome::Dropped);
@@ -266,18 +263,15 @@ mod tests {
 
     #[tokio::test]
     async fn dropping_asks_the_source_for_a_keyframe_and_again_for_each_dropped_keyframe() {
-        // Arrange
         let mut stalled = StalledRendition::start("rendition-queue-keyframe-request").await;
         stalled.fill();
         let on_first_drop = stalled.keyframe_requested().await;
 
-        // Act
         stalled.push_frame(false);
         let on_dropped_delta = stalled.keyframe_requested().await;
         stalled.push_frame(true);
         let on_dropped_keyframe = stalled.keyframe_requested().await;
 
-        // Assert
         assert!(on_first_drop);
         assert!(!on_dropped_delta);
         assert!(on_dropped_keyframe);
@@ -300,7 +294,6 @@ mod tests {
             .unwrap();
         stalled.resume_and_drain().await;
 
-        // Act
         let keyframe = stalled.push_frame(true);
         let catalog = stalled
             .relay
@@ -312,7 +305,6 @@ mod tests {
             })
             .await;
 
-        // Assert
         assert_eq!(refused, PushOutcome::Queued);
         assert_eq!(keyframe, PushOutcome::Queued);
         let tracks = catalog.tracks;
@@ -325,7 +317,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_removed_cmaf_rendition_carries_its_last_frame() {
-        // Arrange
         let mut relay = FakeRelay::spawn("rendition-task-cmaf-removed");
         let broadcast = relay.broadcast(&["live"]).await;
         let writer = BroadcastWriter::run(broadcast, SourceTracks::default());
@@ -353,7 +344,6 @@ mod tests {
             .unwrap();
         }
 
-        // Act
         let (done_sender, done_receiver) = oneshot::channel();
         task.command_sender()
             .send(RenditionCommand::Remove(done_sender))
@@ -361,7 +351,6 @@ mod tests {
             .unwrap();
         done_receiver.await.unwrap().unwrap();
 
-        // Assert
         let fragments = relay.subscribed_objects(&subscription, 2).await;
         let timing = writer.shared_timing();
         let group = timing.alignment.aligned(40_000).unwrap();

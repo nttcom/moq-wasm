@@ -92,7 +92,6 @@ mod tests {
             source(shifted(audio_events(), Timestamp::from_millis(1_000))).unwrap(),
         );
 
-        // Act
         let on_time = Loudness::measure(on_time).unwrap();
         let later = Loudness::measure(later).unwrap();
 
@@ -113,10 +112,8 @@ mod tests {
             .filter(|event| matches!(event, MediaEvent::AudioConfig(_)))
             .collect();
 
-        // Act
         let loudness = Loudness::measure(Box::new(events.into_iter().map(Ok))).unwrap();
 
-        // Assert
         assert!(loudness.rms.is_empty());
     }
 
@@ -126,25 +123,20 @@ mod tests {
         let shift = Timestamp::from_millis(56 * 365 * 24 * 60 * 60 * 1000);
         let events = source(shifted(audio_events(), shift)).unwrap();
 
-        // Act
         let loudness = Loudness::measure(events).unwrap();
 
-        // Assert
         assert!(loudness.rms.is_empty());
     }
 
     #[test]
     fn rejects_a_source_that_fails() {
-        // Arrange
         let events: EventSource = Box::new(std::iter::once(Err(anyhow!("broken file"))));
 
-        // Act / Assert
         assert!(Loudness::measure(events).is_err());
     }
 
     #[test]
     fn averages_the_samples_of_a_window() {
-        // Arrange
         let mut levels = Levels::default();
 
         // Act: 0.5 amplitude for the first window, nothing in the second, half a window at 1.0 in the third
@@ -155,7 +147,6 @@ mod tests {
         );
         let loudness = levels.finish();
 
-        // Assert
         assert_eq!(loudness.rms, [0.5, 0.0, 1.0]);
     }
 }

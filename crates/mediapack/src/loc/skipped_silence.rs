@@ -109,17 +109,14 @@ mod tests {
         let lost = [speech(0), speech(100_000)];
         let muted = [silence(0), speech(1_500_000)];
 
-        // Act / Assert
         assert_eq!(restored(&lost), lost);
         assert_eq!(restored(&muted), muted);
     }
 
     #[test]
     fn a_silence_of_one_second_is_restored() {
-        // Arrange
         let sent = [silence(0), speech(1_000_000)];
 
-        // Act
         let restored = restored(&sent);
 
         // Assert: the 49 packets skipped between the two sent ones
@@ -128,10 +125,8 @@ mod tests {
 
     #[test]
     fn a_packet_captured_before_the_silence_restores_nothing() {
-        // Arrange
         let sent = [silence(100_000), speech(60_000)];
 
-        // Act / Assert
         assert_eq!(restored(&sent), sent);
     }
 
@@ -164,10 +159,8 @@ mod tests {
                 })
                 .collect();
 
-            // Act
             let restored = restored(&sent);
 
-            // Assert
             prop_assert_eq!(restored.len(), frames.len());
             for (index, (sample, frame)) in restored.iter().zip(&frames).enumerate() {
                 prop_assert_eq!(opus::is_silence(&sample.data), *frame != Some(true));

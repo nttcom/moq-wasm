@@ -21,13 +21,10 @@ async def locate_with(server, descriptions: tuple[str, ...] = ("red mug", "blue 
 
 
 async def test_every_target_is_asked_for_all_its_boxes_in_one_request(fake_vision_server):
-    # Arrange
     fake_vision_server.answers = {"t0": {"boxes": [{"box": MUG}]}, "t1": {"boxes": [{"box": CAP}, {"box": MUG}]}}
 
-    # Act
     answer = await locate_with(fake_vision_server)
 
-    # Assert
     [(authorization, request)] = fake_vision_server.requests
     assert authorization == "Bearer identity-token"
     assert request == {
@@ -41,15 +38,12 @@ async def test_every_target_is_asked_for_all_its_boxes_in_one_request(fake_visio
 
 
 async def test_no_box_for_any_target_is_not_visible(fake_vision_server):
-    # Act / Assert
     assert await locate_with(fake_vision_server) is Answer.NOT_VISIBLE
 
 
 def test_union_encloses_every_box():
-    # Arrange
     sighting = Sighting((TargetBox(0, Box(**MUG)), TargetBox(1, Box(**CAP))))
 
-    # Act / Assert
     assert sighting.union() == Box(0.1, 0.2, 0.8, 0.9)
 
 
@@ -57,5 +51,4 @@ def test_union_encloses_every_box():
     ("box", "center"), [(Box(0.6, 0.2, 0.8, 0.4), (0.7, 0.3)), (Box(0.0, 0.0, 1.0, 0.5), (0.5, 0.25))]
 )
 def test_center_is_halfway_between_the_edges(box, center):
-    # Act / Assert
     assert (box.center.x, box.center.y) == pytest.approx(center)

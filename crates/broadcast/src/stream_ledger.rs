@@ -139,17 +139,14 @@ mod tests {
 
     #[test]
     fn opening_the_next_group_finishes_the_previous_one_of_the_same_track() {
-        // Arrange
         let ledger = StreamLedger::default();
         ledger.open("video", 1);
         ledger.add_object("video", 100);
         ledger.open("audio", 1);
 
-        // Act
         ledger.open("video", 2);
         ledger.add_object("video", 5);
 
-        // Assert
         let records = ledger.snapshot();
         let video: Vec<_> = records.iter().filter(|r| r.track_name == "video").collect();
         assert_eq!(video.len(), 2);
@@ -166,15 +163,12 @@ mod tests {
 
     #[test]
     fn finish_closes_the_open_group_and_later_objects_are_not_counted() {
-        // Arrange
         let ledger = StreamLedger::default();
         ledger.open("video", 1);
 
-        // Act
         ledger.finish("video");
         ledger.add_object("video", 100);
 
-        // Assert
         let records = ledger.snapshot();
         assert_eq!(records.len(), 1);
         assert!(!records[0].is_open());
@@ -183,15 +177,12 @@ mod tests {
 
     #[test]
     fn finish_leaves_the_groups_of_other_tracks_open() {
-        // Arrange
         let ledger = StreamLedger::default();
         ledger.open("video", 1);
         ledger.open("audio", 1);
 
-        // Act
         ledger.finish("video");
 
-        // Assert
         let open: Vec<_> = ledger
             .snapshot()
             .into_iter()
@@ -211,7 +202,6 @@ mod tests {
         ledger.open_at("video", 1, start);
         ledger.open_at("video", 2, start);
 
-        // Act
         ledger.open_at(
             "audio",
             1,
@@ -220,7 +210,6 @@ mod tests {
         let kept = ledger.records.lock().unwrap().len();
         ledger.open_at("audio", 2, start + FINISHED_RETENTION);
 
-        // Assert
         let groups: Vec<_> = ledger
             .records
             .lock()
@@ -241,12 +230,10 @@ mod tests {
 
     #[test]
     fn opening_a_group_forgets_streams_finished_past_the_retention() {
-        // Arrange
         let ledger = StreamLedger::default();
         ledger.open("video", 1);
         ledger.finish("video");
 
-        // Act
         ledger.open_at("video", 2, executor::now() + FINISHED_RETENTION);
 
         // Assert: pruned without a snapshot

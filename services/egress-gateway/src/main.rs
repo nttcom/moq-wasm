@@ -162,7 +162,6 @@ mod tests {
 
     #[test]
     fn drops_empty_namespace_elements() {
-        // Act / Assert
         assert_eq!(
             normalize_namespace("/anon/live//test/").unwrap(),
             "anon/live/test"
@@ -172,7 +171,6 @@ mod tests {
 
     #[test]
     fn takes_the_stream_identities_and_rtcp_port_from_the_command_line() {
-        // Arrange
         let args = Args::parse_from([
             "egress-gateway",
             "--moqt-url",
@@ -186,10 +184,8 @@ mod tests {
             "--rtcp-mux",
         ]);
 
-        // Act
         let output = args.rtp_output();
 
-        // Assert
         assert_eq!(
             output.muxer,
             MuxerOptions {
@@ -204,7 +200,6 @@ mod tests {
 
     #[test]
     fn rejects_static_payload_types() {
-        // Act
         let parsed = Args::try_parse_from([
             "egress-gateway",
             "--moqt-url",
@@ -215,7 +210,6 @@ mod tests {
             "8",
         ]);
 
-        // Assert
         assert!(parsed.is_err());
     }
 }

@@ -563,13 +563,11 @@ mod tests {
 
     #[tokio::test]
     async fn keeps_everything_of_a_recording_under_its_app() {
-        // Arrange
         let dir = scratch_dir();
         let store = RecordingStore::open(&Url::from_directory_path(&dir).unwrap()).unwrap();
         let record = record();
         let recording = key("anon", &record.id);
 
-        // Act
         store.write_state(&record).await.unwrap();
         store
             .write_composite(&recording, &JobState::Done)
@@ -601,7 +599,6 @@ mod tests {
             .await
             .unwrap();
 
-        // Assert
         let files = files_under(&dir);
         let read = store.read_state(&recording).await.unwrap();
         let listed = store.room_recordings("anon/research").await.unwrap();
@@ -638,10 +635,8 @@ mod tests {
             .await
             .unwrap();
 
-        // Act
         let read = store.read_state(&recording).await;
 
-        // Assert
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(read.unwrap(), None);
     }
@@ -654,7 +649,6 @@ mod tests {
         let store = RecordingStore::open(&Url::from_directory_path(&root).unwrap()).unwrap();
         let apps = [".", "..", "%2E%2E", "a%2Fb", "a\\b"];
 
-        // Act
         for app in apps {
             let record = RoomRecord {
                 namespace_prefix: format!("{app}/room"),
@@ -695,7 +689,6 @@ mod tests {
 
     #[tokio::test]
     async fn lists_an_apps_recordings_newest_first_with_their_mp4_files() {
-        // Arrange
         let store = RecordingStore::open(&Url::parse("memory:///").unwrap()).unwrap();
         let put = |key: Path, bytes: &'static [u8]| {
             let store = store.object_store();
@@ -731,7 +724,6 @@ mod tests {
             .await
             .unwrap();
 
-        // Act
         let keys = store.app_recordings("app").await.unwrap();
         let files = store
             .recording_files(&older, RecordingFormat::Mp4)
@@ -784,7 +776,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_manifest_naming_a_file_outside_its_recording_is_refused() {
-        // Arrange
         let store = RecordingStore::open(&Url::parse("memory:///").unwrap()).unwrap();
         let own = key("anon", "1");
         let manifest_of = |file: &str| {
@@ -804,10 +795,8 @@ mod tests {
             let objects = store.object_store();
             objects.put(&path, manifest.into()).await.unwrap();
 
-            // Act
             let read = store.read_manifest(&own).await;
 
-            // Assert
             assert_eq!(read.is_ok(), accepted, "{file}");
         }
     }
@@ -843,14 +832,12 @@ mod tests {
         let url = Url::parse("gs://bucket").unwrap();
         let store = RecordingStore::scoped(&url, builder, credentials).unwrap();
 
-        // Act
         store
             .object_store()
             .put(&Path::from("a.mp4"), PutPayload::from_static(b"1"))
             .await
             .unwrap();
 
-        // Assert
         assert_eq!(
             *requests.lock().unwrap(),
             [(
@@ -862,19 +849,16 @@ mod tests {
 
     #[test]
     fn a_scoped_store_keeps_the_prefix_of_its_url() {
-        // Arrange
         let credentials = Arc::new(StaticCredentialProvider::new(GcpCredential {
             bearer: String::new(),
         }));
         let gs = Url::parse("gs://bucket/some/prefix").unwrap();
         let file = Url::parse("file:///tmp/store").unwrap();
 
-        // Act
         let builder = GoogleCloudStorageBuilder::new;
         let store = RecordingStore::scoped(&gs, builder(), credentials.clone()).unwrap();
         let directory = RecordingStore::scoped(&file, builder(), credentials);
 
-        // Assert
         assert_eq!(
             store.recording_dir(&key("anon", "1")).as_ref(),
             "some/prefix/anon/recordings/1"
@@ -913,7 +897,6 @@ mod tests {
             }
         };
 
-        // Act / Assert
         assert!(url("missing.mp4").await.unwrap().is_none());
         assert!(url("manifest.json").await.unwrap().is_none());
         assert!(url("../2/b.mp4").await.unwrap().is_none());
@@ -922,7 +905,6 @@ mod tests {
 
     #[test]
     fn frame_names_are_one_bounded_path_element() {
-        // Act / Assert
         assert!(valid_frame_name("1000-a.jpg"));
         assert!(valid_frame_name(&"a".repeat(MAX_FRAME_NAME_BYTES)));
         assert!(!valid_frame_name(""));

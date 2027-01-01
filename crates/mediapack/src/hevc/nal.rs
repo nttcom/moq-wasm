@@ -120,10 +120,8 @@ mod tests {
 
     #[test]
     fn reads_the_profile_and_size_of_an_sps() {
-        // Arrange
         let sps = hevc_fixture_nal(SPS);
 
-        // Act
         let parsed = SequenceParameterSet::parse(&sps).unwrap();
 
         // Assert: Main profile, level 1 (30), 64x48 4:2:0 at 8 bits
@@ -144,10 +142,8 @@ mod tests {
 
     #[test]
     fn rejects_a_nal_unit_that_is_not_an_sps() {
-        // Arrange
         let pps = hevc_fixture_nal(PPS);
 
-        // Act / Assert
         assert!(SequenceParameterSet::parse(&pps).is_err());
     }
 }

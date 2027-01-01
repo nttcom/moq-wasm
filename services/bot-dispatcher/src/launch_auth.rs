@@ -83,12 +83,10 @@ mod tests {
 
     #[tokio::test]
     async fn without_authorization_the_app_is_the_rooms_first_element() {
-        // Act
         let app_id = LaunchAuth::Insecure
             .authorize(&HeaderMap::new(), "anon/room")
             .await;
 
-        // Assert
         assert_eq!(app_id, Ok("anon".to_string()));
     }
 }

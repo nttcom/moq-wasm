@@ -40,18 +40,15 @@ mod tests {
 
     #[tokio::test]
     async fn sends_the_description_first_and_releases_the_lease_when_dropped() {
-        // Arrange
         let (lease_sender, mut lease_receiver) = mpsc::channel(1);
         let mut stream = replay_stream(
             &json!({ "namespace_prefix": "anon/room/recordings/id" }),
             ReplayLease::new(lease_sender),
         );
 
-        // Act
         let first = stream.frame().await.unwrap().unwrap().into_data().unwrap();
         drop(stream);
 
-        // Assert
         assert_eq!(
             first,
             Bytes::from_static(b"{\"namespace_prefix\":\"anon/room/recordings/id\"}\n")
@@ -61,12 +58,10 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn ends_the_answer_and_releases_the_lease_of_a_client_that_never_closes_it() {
-        // Arrange
         let (lease_sender, mut lease_receiver) = mpsc::channel(1);
         let mut stream = replay_stream(&json!({}), ReplayLease::new(lease_sender));
         let opened_at = Instant::now();
 
-        // Act
         while stream.frame().await.is_some() {}
 
         // Assert: a client has time to renew, and the lease is free before the body is dropped

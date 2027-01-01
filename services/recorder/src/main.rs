@@ -644,7 +644,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_job_that_fails_before_its_work_logs_the_reason_once() {
-        // Arrange
         let dir = scratch_dir();
         let store = unwritable_store(&dir);
         let command_line = command_line(&[
@@ -658,10 +657,8 @@ mod tests {
         ]);
         let (errors, _guard) = ErrorLogs::capture();
 
-        // Act
         let result = run(command_line).await;
 
-        // Assert
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(result.is_err());
         assert_eq!(
@@ -676,10 +673,8 @@ mod tests {
         let command_line = command_line(&["composite", "--app", "anon"]);
         let (errors, _guard) = ErrorLogs::capture();
 
-        // Act
         let result = run(command_line).await;
 
-        // Assert
         let parse_error = result.unwrap_err().downcast::<clap::Error>().unwrap();
         assert!(parse_error.use_stderr());
         assert_eq!(errors.take(), [("recorder failed".to_string(), None)]);
@@ -688,14 +683,11 @@ mod tests {
     #[tokio::test]
     async fn asking_for_help_or_the_version_is_not_a_failure() {
         for flag in ["--help", "--version"] {
-            // Arrange
             let command_line = command_line(&["composite", flag]);
             let (errors, _guard) = ErrorLogs::capture();
 
-            // Act
             let result = run(command_line).await;
 
-            // Assert
             let answer = result.unwrap_err().downcast::<clap::Error>().unwrap();
             assert!(!answer.use_stderr(), "{flag}");
             assert_eq!(errors.take(), [], "{flag}");
@@ -710,10 +702,8 @@ mod tests {
                 command_line(&[mode, "--app", "app-1", "--all", "--store", "memory:///"]);
             let (logs, _guard) = CapturedLogs::start();
 
-            // Act
             let result = run(command_line).await;
 
-            // Assert
             assert!(result.is_err(), "{mode}");
             let logs = logs.text();
             assert!(logs.contains("recorder failed"), "{logs}");
@@ -740,10 +730,8 @@ mod tests {
         ]);
         let (errors, _guard) = ErrorLogs::capture();
 
-        // Act
         let result = run(command_line).await;
 
-        // Assert
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(result.is_err());
         assert_eq!(
@@ -754,7 +742,6 @@ mod tests {
 
     #[test]
     fn search_args_require_both_urls_or_neither() {
-        // Arrange
         let url = url::Url::parse("http://127.0.0.1:6333").unwrap();
         let neither = SearchArgs {
             search_qdrant_url: None,
@@ -772,7 +759,6 @@ mod tests {
             search_qdrant_api_key: Some("key".to_string()),
         };
 
-        // Act / Assert
         assert!(neither.to_index().unwrap().is_none());
         assert!(only_one.to_index().is_err());
         assert!(both.to_index().unwrap().is_some());

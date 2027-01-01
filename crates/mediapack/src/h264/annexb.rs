@@ -59,15 +59,12 @@ mod tests {
 
     #[test]
     fn splits_nal_units_with_three_and_four_byte_start_codes() {
-        // Arrange
         let stream = [
             0, 0, 0, 1, 0x67, 0xAA, 0, 0, 1, 0x68, 0xBB, 0, 0, 0, 1, 0x65, 0xCC, 0xDD,
         ];
 
-        // Act
         let nals: Vec<&[u8]> = nal_units(&stream).collect();
 
-        // Assert
         assert_eq!(
             nals,
             [&[0x67, 0xAA][..], &[0x68, 0xBB], &[0x65, 0xCC, 0xDD]]
@@ -76,25 +73,19 @@ mod tests {
 
     #[test]
     fn ignores_leading_garbage_and_empty_units() {
-        // Arrange
         let stream = [0xFF, 0, 0, 1, 0, 0, 1, 0x65, 0x01];
 
-        // Act
         let nals: Vec<&[u8]> = nal_units(&stream).collect();
 
-        // Assert
         assert_eq!(nals, [&[0x65, 0x01][..]]);
     }
 
     #[test]
     fn converts_annexb_to_length_prefixed_avcc() {
-        // Arrange
         let stream = [0, 0, 0, 1, 0x65, 0xCC, 0, 0, 1, 0x41, 0xDD, 0xEE];
 
-        // Act
         let avcc = annexb_to_avcc(&stream, 4);
 
-        // Assert
         assert_eq!(
             avcc.as_ref(),
             [0, 0, 0, 2, 0x65, 0xCC, 0, 0, 0, 3, 0x41, 0xDD, 0xEE]
@@ -103,27 +94,21 @@ mod tests {
 
     #[test]
     fn drops_parameter_sets_when_converting_samples() {
-        // Arrange
         let stream = [
             0, 0, 0, 1, 0x67, 0xAA, 0, 0, 0, 1, 0x68, 0xBB, 0, 0, 1, 0x65, 0xCC,
         ];
 
-        // Act
         let avcc = AvcDecoderConfigurationRecord::sample_without_parameter_sets(&stream, 2);
 
-        // Assert
         assert_eq!(avcc.as_ref(), [0, 2, 0x65, 0xCC]);
     }
 
     #[test]
     fn joins_nal_units_with_start_codes() {
-        // Arrange
         let nals = [&[0x67, 0x01][..], &[0x68, 0x02]];
 
-        // Act
         let stream = with_start_codes(nals);
 
-        // Assert
         assert_eq!(
             stream.as_ref(),
             [0, 0, 0, 1, 0x67, 0x01, 0, 0, 0, 1, 0x68, 0x02]

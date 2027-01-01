@@ -144,20 +144,17 @@ export async function arrangeMediaE2ESession(
 }
 
 export async function startPublisherBroadcast(publisher: PublisherPageModel): Promise<void> {
-  // Act
   await publisher.connectButton.click()
   // Assert: WebTransport by default, WebSocket through the TCP proxy.
   await expect(publisher.connectionStatus).toContainText('接続しました:')
   await expect.poll(() => publisher.sessionTransports).toEqual([mediaE2EConfig.expectedTransport])
 
-  // Act
   await publisher.getUserMediaButton.click()
-  // Assert
+
   await expect(publisher.captureStatus).toContainText('メディア準備完了')
 
-  // Act
   await publisher.sendButton.click()
-  // Assert
+
   await expect(publisher.sendStatus).toContainText(`Publish を開始しました: ${mediaE2EConfig.namespace}`)
 }
 
@@ -167,24 +164,20 @@ export async function subscribeForPlayback(
   subscriber: SubscriberPageModel,
   expectedCatalogText = 'video=2'
 ): Promise<void> {
-  // Act
   await subscriber.connectButton.click()
-  // Assert
+
   await expect(subscriber.connectionStatus).toContainText('接続しました:')
   await expect.poll(() => subscriber.sessionTransports).toEqual([mediaE2EConfig.expectedTransport])
 
-  // Act
   await subscriber.catalogSubscribeButton.click()
-  // Assert
+
   await expect(subscriber.catalogStatus).toContainText(`catalog を取得しました: ${expectedCatalogText}`)
 
-  // Act
   await subscriber.videoTrackSelect.selectOption('camera_low')
   await subscriber.trackSubscribeButton.click()
 }
 
 export async function expectSubscriberPlayback(subscriber: SubscriberPageModel): Promise<void> {
-  // Assert
   await expect(subscriber.receiveStatus).toHaveText(/受信した映像 Object: [1-9]/)
   await expectPlayerStatus(subscriber.playbackStatus, 'playing')
   await expect.poll(async () => subscriber.video.evaluate((video) => video.readyState)).toBeGreaterThanOrEqual(2)
@@ -208,7 +201,6 @@ function heardAudioCaptureMicros(subscriber: SubscriberPageModel): Promise<numbe
 
 /** Waits until the subscriber's player plays some sound and then a second more of it. */
 export async function expectHeardAudioAdvance(subscriber: SubscriberPageModel): Promise<void> {
-  // Assert
   await expect.poll(() => heardAudioCaptureMicros(subscriber)).toBeGreaterThan(0)
   const heardMicros = (await heardAudioCaptureMicros(subscriber)) ?? 0
   await expect.poll(() => heardAudioCaptureMicros(subscriber)).toBeGreaterThan(heardMicros + 1_000_000)

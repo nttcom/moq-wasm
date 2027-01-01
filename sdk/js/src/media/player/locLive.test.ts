@@ -54,27 +54,21 @@ function timelines(worker: FakeWorker): TimelineMessage[] {
 }
 
 test('the origin goes only to the audio worker while video hold is zero', () => {
-  // Arrange
   const { live, videoWorker, audioWorker } = createLocLive()
 
-  // Act
   anchorWithVideo(live, CAPTURE_MICROS)
 
-  // Assert
   expect(timelines(videoWorker)).toEqual([])
   expect(timelines(audioWorker).at(-1)).toMatchObject({ type: 'timeline', captureMicros: CAPTURE_MICROS })
 })
 
 test('a hold turned on mid-playback sends the next origin to the video worker', () => {
-  // Arrange
   const { live, videoWorker, audioWorker } = createLocLive()
   anchorWithVideo(live, CAPTURE_MICROS)
 
-  // Act
   live.setBufferPolicy(HOLD_POLICY)
   anchorWithVideo(live, LATER_CAPTURE_MICROS)
 
-  // Assert
   expect(timelines(audioWorker).at(-1)).toMatchObject({ type: 'timeline', captureMicros: LATER_CAPTURE_MICROS })
   expect(timelines(videoWorker).at(-1)).toMatchObject({ type: 'timeline', captureMicros: LATER_CAPTURE_MICROS })
   expect(timelines(videoWorker).some((message) => message.captureMicros === CAPTURE_MICROS)).toBe(false)
@@ -95,7 +89,6 @@ function postDecodedFrames(live: LocLive, videoWorker: FakeWorker, count: number
 }
 
 test('a recent frame still finds its ids after older frames are dropped', () => {
-  // Arrange
   const shown: { ids: DecodedFrameIds | undefined; captureMicros: number }[] = []
   const live = new LocLive(
     {} as HTMLVideoElement,
@@ -111,13 +104,11 @@ test('a recent frame still finds its ids after older frames are dropped', () => 
   postDecodedFrames(live, workers[0], 1025)
   live.playout.setPaused(false)
 
-  // Act
   for (const timestamp of [1, 1025]) {
     live.playout.presentVideo(fakeVideoFrame(timestamp), environment.nowMs)
     environment.advanceTo(environment.nowMs)
   }
 
-  // Assert
   expect(shown).toEqual([
     { ids: undefined, captureMicros: 1 },
     { ids: { groupId: 1n, objectId: 1025n }, captureMicros: 1025 }

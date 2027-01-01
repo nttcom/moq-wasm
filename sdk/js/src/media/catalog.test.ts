@@ -34,13 +34,11 @@ function catalogWithInitDataList(initDataList: unknown[]): unknown {
 }
 
 test('a track takes the data of the inline entry its initRef names', () => {
-  // Arrange
   const catalog = catalogWithInitDataList([
     { id: 'video_cmaf', type: 'inline', data: 'AAAA' },
     { id: 'audio', type: 'inline', data: AUDIO_SPECIFIC_CONFIG }
   ])
 
-  // Act
   const [video] = extractCatalogTracks(catalog, 'video')
   const [audio] = extractCatalogTracks(catalog, 'audio')
 
@@ -55,42 +53,33 @@ for (const [reference, initDataList] of [
   ['names an entry of a type the draft does not define', [{ id: 'audio', type: 'url', data: 'https://example.com/a' }]]
 ] as const) {
   test(`an initRef that ${reference} leaves the track without init data and warns`, () => {
-    // Arrange
     const catalog = catalogWithInitDataList([...initDataList])
 
-    // Act
     const [audio] = extractCatalogTracks(catalog, 'audio')
 
-    // Assert
     expect(audio.initData).toBeUndefined()
     expect(warnings).toHaveLength(1)
   })
 }
 
 test('the written catalog names its version as the draft release, a string', () => {
-  // Act
   const catalog = JSON.parse(buildMsfCatalogJson([{ name: 'video', packaging: 'loc', isLive: true }]))
 
-  // Assert
   expect(catalog.version).toBe('draft-02')
 })
 
 test('the written catalog puts initDataList after tracks and leaves an empty one out', () => {
-  // Arrange
   const audio = { name: 'audio', packaging: 'loc', isLive: true, initRef: 'audio' }
   const video = { name: 'video', packaging: 'loc', isLive: true }
 
-  // Act
   const withInitData = buildMsfCatalogJson([audio], [{ id: 'audio', type: 'inline', data: AUDIO_SPECIFIC_CONFIG }])
   const withoutInitData = buildMsfCatalogJson([video])
 
-  // Assert
   expect(Object.keys(JSON.parse(withInitData))).toEqual(['version', 'generatedAt', 'tracks', 'initDataList'])
   expect(Object.keys(JSON.parse(withoutInitData))).toEqual(['version', 'generatedAt', 'tracks'])
 })
 
 test('a video track keeps its alternate group and bitrate', () => {
-  // Arrange
   const catalog = {
     version: 'draft-02',
     tracks: [
@@ -99,10 +88,8 @@ test('a video track keeps its alternate group and bitrate', () => {
     ]
   }
 
-  // Act
   const [source, rendition] = extractCatalogTracks(catalog, 'video')
 
-  // Assert
   expect(source.altGroup).toBe(1)
   expect(source.bitrate).toBeUndefined()
   expect(rendition.altGroup).toBe(1)
@@ -110,7 +97,6 @@ test('a video track keeps its alternate group and bitrate', () => {
 })
 
 test('a track keeps whether it is live and the duration of one that is not', () => {
-  // Arrange
   const catalog = {
     version: 1,
     isComplete: true,
@@ -120,16 +106,13 @@ test('a track keeps whether it is live and the duration of one that is not', () 
     ]
   }
 
-  // Act
   const [video, audio] = extractCatalogTracks(catalog)
 
-  // Assert
   expect([video.isLive, video.trackDuration]).toEqual([false, 37_250])
   expect([audio.isLive, audio.trackDuration]).toEqual([true, undefined])
 })
 
 test("a video keeps the still frame repeat of this SDK's publisher, absent elsewhere", () => {
-  // Arrange
   const catalog = {
     version: 1,
     tracks: [
@@ -144,15 +127,12 @@ test("a video keeps the still frame repeat of this SDK's publisher, absent elsew
     ]
   }
 
-  // Act
   const [screen, camera] = extractCatalogTracks(catalog)
 
-  // Assert
   expect([screen.stillFrameRepeat, camera.stillFrameRepeat]).toEqual([1_000, undefined])
 })
 
 test("an audio track keeps whether this SDK's publisher sends it in datagrams", () => {
-  // Arrange
   const catalog = {
     version: 1,
     tracks: [
@@ -161,15 +141,12 @@ test("an audio track keeps whether this SDK's publisher sends it in datagrams", 
     ]
   }
 
-  // Act
   const [datagram, subgroup] = extractCatalogTracks(catalog)
 
-  // Assert
   expect([datagram.datagram, subgroup.datagram]).toEqual([true, undefined])
 })
 
 test("an audio track keeps whether this SDK's publisher put DRED in its packets", () => {
-  // Arrange
   const catalog = {
     version: 1,
     tracks: [
@@ -178,15 +155,12 @@ test("an audio track keeps whether this SDK's publisher put DRED in its packets"
     ]
   }
 
-  // Act
   const [dred, plain] = extractCatalogTracks(catalog)
 
-  // Assert
   expect([dred.dred, plain.dred]).toEqual([true, undefined])
 })
 
 test('an event timeline keeps the type of its records', () => {
-  // Arrange
   const catalog = {
     version: 1,
     tracks: [
@@ -201,10 +175,8 @@ test('an event timeline keeps the type of its records', () => {
     ]
   }
 
-  // Act
   const [video, chat] = extractCatalogTracks(catalog)
 
-  // Assert
   expect([video.eventType, chat.eventType]).toEqual([undefined, 'io.skyway.research.moqt.chat.v1'])
 })
 
@@ -226,14 +198,11 @@ function cameraAndScreenTracks({ withoutCamera = false } = {}): MediaCatalogTrac
 }
 
 test('a source keeps its video, the renditions of its alternate group, its audio and their CMAF siblings', () => {
-  // Arrange
   const tracks = cameraAndScreenTracks()
 
-  // Act
   const camera = sourceTracks(tracks, { video: 'video', audio: 'audio' })
   const screen = sourceTracks(tracks, { video: 'screenshare', audio: 'screenshare_audio' })
 
-  // Assert
   expect(camera.map(({ name }) => name).sort()).toEqual(['audio', 'video', 'video_cmaf', 'video_low', 'video_low_cmaf'])
   expect(screen.map(({ name }) => name).sort()).toEqual(['screenshare', 'screenshare_audio'])
 })
@@ -242,10 +211,8 @@ test('a source whose video is absent keeps its audio', () => {
   // Arrange: the camera is muted while its microphone is not
   const tracks = cameraAndScreenTracks({ withoutCamera: true })
 
-  // Act
   const camera = sourceTracks(tracks, { video: 'video', audio: 'audio' })
 
-  // Assert
   expect(camera.map(({ name }) => name)).toEqual(['audio'])
 })
 
@@ -266,15 +233,12 @@ test('the alternates of a source audio belong to it, apart from video alternates
     track('commentary', 'audio')
   ]
 
-  // Act
   const source = sourceTracks(tracks, { video: 'video', audio: 'audio' })
 
-  // Assert
   expect(source.map(({ name }) => name)).toEqual(['video', 'video_low', 'audio', 'en'])
 })
 
 test('a player finds the media timeline of its own source', () => {
-  // Arrange
   const catalog = {
     tracks: [
       { name: 'screenshare', packaging: 'loc', role: 'video', isLive: true },
@@ -285,12 +249,10 @@ test('a player finds the media timeline of its own source', () => {
     ]
   }
 
-  // Act
   const camera = mediaTimelineOf(catalog, ['video', 'audio'])
   const cameraWithoutVideo = mediaTimelineOf(catalog, ['audio'])
   const screen = mediaTimelineOf(catalog, ['screenshare'])
 
-  // Assert
   expect([camera?.name, cameraWithoutVideo?.name, screen?.name]).toEqual([
     'video_timeline',
     'video_timeline',
@@ -299,7 +261,6 @@ test('a player finds the media timeline of its own source', () => {
 })
 
 test('a dependency on a render group names every other track of it', () => {
-  // Arrange
   const catalog = {
     tracks: [
       { name: 'video', packaging: 'loc', role: 'video', isLive: true, renderGroup: 1 },
@@ -309,9 +270,7 @@ test('a dependency on a render group names every other track of it', () => {
     ]
   }
 
-  // Act
   const [timeline] = extractCatalogTracks(catalog, 'mediatimeline')
 
-  // Assert
   expect(timeline.depends).toEqual(['video', 'audio', 'screenshare'])
 })

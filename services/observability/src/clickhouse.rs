@@ -89,16 +89,13 @@ mod tests {
 
     #[tokio::test]
     async fn a_select_is_read_only_time_limited_and_cancelled_with_its_caller() {
-        // Arrange
         let store = StubServer::run(StatusCode::OK, "").await;
 
-        // Act
         clickhouse(store.url())
             .select::<serde_json::Value>("SELECT 1", &[])
             .await
             .unwrap();
 
-        // Assert
         let uri = &store.requests()[0].uri;
         for setting in [
             "readonly=2",

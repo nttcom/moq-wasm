@@ -20,23 +20,18 @@ SHORT_TURN_SECONDS = 0.02
     ],
 )
 def test_box_leaving_the_margin_turns_that_axis_until_it_is_centered(box, move):
-    # Act / Assert
     assert TAPO.toward(box) == move
 
 
 def test_box_too_large_to_fit_stays_still_once_centered():
-    # Act / Assert
     assert TAPO.toward(Box(0.0, 0.02, 0.96, 1.0)) == PtzMove(0.0, 0.0)
 
 
 async def test_move_is_one_group_turning_each_axis_at_the_move_velocity_until_its_own_stop():
-    # Arrange
     commands, publication = await published_commands()
 
-    # Act
     await commands.move(PtzMove(SHORT_TURN_SECONDS, -SHORT_TURN_SECONDS))
 
-    # Assert
     assert await publication.next_group() == [
         {"type": "continuous", "pan": 0.5, "tilt": 0.0, "zoom": 0.0, "speed": 1.0},
         {"type": "stop"},
@@ -46,13 +41,10 @@ async def test_move_is_one_group_turning_each_axis_at_the_move_velocity_until_it
 
 
 async def test_cancelled_turn_still_stops_the_camera():
-    # Arrange
     commands, publication = await published_commands()
     moving = asyncio.create_task(commands.move(PtzMove(10.0, 0.0)))
     await publication.next_write()
 
-    # Act
     moving.cancel()
 
-    # Assert
     assert await publication.next_write() == (False, {"type": "stop"})

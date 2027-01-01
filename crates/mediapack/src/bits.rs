@@ -88,10 +88,8 @@ mod tests {
         // Arrange: "1" "010" "011" "00100" -> 0, 1, 2, 3
         let mut reader = BitReader::new(&[0b1010_0110, 0b0100_0000]);
 
-        // Act
         let values: Vec<u64> = (0..4).map(|_| reader.read_ue().unwrap()).collect();
 
-        // Assert
         assert_eq!(values, [0, 1, 2, 3]);
     }
 
@@ -100,27 +98,22 @@ mod tests {
         // Arrange: "010" -> +1, "011" -> -1
         let mut reader = BitReader::new(&[0b0100_1100]);
 
-        // Act
         let first = reader.read_se().unwrap();
         let second = reader.read_se().unwrap();
 
-        // Assert
         assert_eq!((first, second), (1, -1));
     }
 
     #[test]
     fn writer_round_trips_through_reader() {
-        // Arrange
         let mut writer = BitWriter::new();
         writer.write_bits(0b10110, 5);
         writer.write_bits(0x3, 4);
         writer.write_bits(0x1ABCD, 17);
 
-        // Act
         let bytes = writer.finish();
         let mut reader = BitReader::new(&bytes);
 
-        // Assert
         assert_eq!(bytes.len(), 4);
         assert_eq!(reader.read_bits(5).unwrap(), 0b10110);
         assert_eq!(reader.read_bits(4).unwrap(), 0x3);

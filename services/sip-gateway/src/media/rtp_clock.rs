@@ -102,15 +102,12 @@ mod tests {
 
     #[test]
     fn the_first_packet_starts_at_zero_and_follows_the_timestamps() {
-        // Arrange
         let mut clock = RtpClock::new();
 
-        // Act
         let first = clock.observe(12_345, Some(1), at(0));
         let second = clock.observe(12_345 + PACKET, Some(1), at(20));
         let third = clock.observe(12_345 + 2 * PACKET, Some(1), at(40));
 
-        // Assert
         assert_eq!(first, Duration::ZERO);
         assert_eq!(second, PACKET_TIME);
         assert_eq!(third, 2 * PACKET_TIME);
@@ -118,30 +115,24 @@ mod tests {
 
     #[test]
     fn the_first_packet_starts_at_zero_however_late_it_arrives() {
-        // Arrange
         let mut clock = RtpClock::new();
 
-        // Act
         let first = clock.observe(12_345, Some(1), at(3_000));
         let second = clock.observe(12_345 + PACKET, Some(1), at(3_020));
 
-        // Assert
         assert_eq!(first, Duration::ZERO);
         assert_eq!(second, PACKET_TIME);
     }
 
     #[test]
     fn a_ten_second_gap_advances_the_media_time_by_ten_seconds() {
-        // Arrange
         let mut clock = RtpClock::new();
         let start = 1_000;
         clock.observe(start, Some(1), at(0));
 
-        // Act
         let after_gap = clock.observe(start + 10 * 8000, Some(1), at(10_000));
         let next = clock.observe(start + 10 * 8000 + PACKET, Some(1), at(10_020));
 
-        // Assert
         assert_eq!(after_gap, Duration::from_secs(10));
         assert_eq!(next, Duration::from_secs(10) + PACKET_TIME);
     }
@@ -153,12 +144,10 @@ mod tests {
         let start = u32::MAX - 2 * PACKET + 1;
         clock.observe(start, Some(1), at(0));
 
-        // Act
         let before = clock.observe(start + PACKET, Some(1), at(20));
         let wrapped = clock.observe(0, Some(1), at(40));
         let after = clock.observe(PACKET, Some(1), at(60));
 
-        // Assert
         assert_eq!(before, PACKET_TIME);
         assert_eq!(wrapped, 2 * PACKET_TIME);
         assert_eq!(after, 3 * PACKET_TIME);
@@ -166,39 +155,32 @@ mod tests {
 
     #[test]
     fn an_out_of_order_packet_does_not_move_the_output_back() {
-        // Arrange
         let mut clock = RtpClock::new();
         clock.observe(1_000, Some(1), at(0));
         clock.observe(1_000 + 2 * PACKET, Some(1), at(40));
 
-        // Act
         let late = clock.observe(1_000 + PACKET, Some(1), at(60));
         let next = clock.observe(1_000 + 3 * PACKET, Some(1), at(80));
 
-        // Assert
         assert_eq!(late, 2 * PACKET_TIME);
         assert_eq!(next, 3 * PACKET_TIME);
     }
 
     #[test]
     fn a_duplicate_keeps_the_previous_output() {
-        // Arrange
         let mut clock = RtpClock::new();
         clock.observe(500, Some(1), at(0));
         let first = clock.observe(500 + PACKET, Some(1), at(20));
 
-        // Act
         let duplicate = clock.observe(500 + PACKET, Some(1), at(40));
         let next = clock.observe(500 + 2 * PACKET, Some(1), at(60));
 
-        // Assert
         assert_eq!(duplicate, first);
         assert_eq!(next, 2 * PACKET_TIME);
     }
 
     #[test]
     fn a_forward_restart_advances_by_the_wall_time_then_follows_the_new_timestamps() {
-        // Arrange
         let mut clock = RtpClock::new();
         clock.observe(1_000, Some(1), at(0));
         let before = clock.observe(1_000 + PACKET, Some(1), at(20));
@@ -207,7 +189,6 @@ mod tests {
         let restarted = clock.observe(5_000_000, Some(1), at(40));
         let next = clock.observe(5_000_000 + PACKET, Some(1), at(60));
 
-        // Assert
         assert_eq!(before, PACKET_TIME);
         assert_eq!(restarted, before + PACKET_TIME);
         assert_eq!(next, restarted + PACKET_TIME);
@@ -215,7 +196,6 @@ mod tests {
 
     #[test]
     fn a_backward_restart_advances_by_the_wall_time_then_follows_the_new_timestamps() {
-        // Arrange
         let mut clock = RtpClock::new();
         clock.observe(1_000_000, Some(1), at(0));
         let before = clock.observe(1_000_000 + PACKET, Some(1), at(20));
@@ -224,7 +204,6 @@ mod tests {
         let restarted = clock.observe(1_000, Some(1), at(40));
         let next = clock.observe(1_000 + PACKET, Some(1), at(60));
 
-        // Assert
         assert_eq!(before, PACKET_TIME);
         assert_eq!(restarted, before + PACKET_TIME);
         assert_eq!(next, restarted + PACKET_TIME);
@@ -232,48 +211,39 @@ mod tests {
 
     #[test]
     fn repeated_backward_restarts_of_almost_half_a_cycle_each_advance_by_the_wall_time() {
-        // Arrange
         let mut clock = RtpClock::new();
         let mut timestamp = u32::MAX;
         clock.observe(timestamp, Some(1), at(0));
 
         for restart in 1..=8 {
-            // Act
             timestamp = timestamp.wrapping_sub((1 << 31) - 1);
             let restarted = clock.observe(timestamp, Some(1), at(20 * restart));
 
-            // Assert
             assert_eq!(restarted, PACKET_TIME * restart as u32);
         }
     }
 
     #[test]
     fn a_new_ssrc_restarts_even_with_the_same_timestamp() {
-        // Arrange
         let mut clock = RtpClock::new();
         clock.observe(1_000, Some(1), at(0));
         let before = clock.observe(1_000 + PACKET, Some(1), at(20));
 
-        // Act
         let restarted = clock.observe(1_000 + PACKET, Some(2), at(40));
         let next = clock.observe(1_000 + 2 * PACKET, Some(2), at(60));
 
-        // Assert
         assert_eq!(restarted, before + PACKET_TIME);
         assert_eq!(next, restarted + PACKET_TIME);
     }
 
     #[test]
     fn a_backward_restart_is_followed_even_when_the_next_packet_is_late() {
-        // Arrange
         let mut clock = RtpClock::new();
         clock.observe(1_000_000, Some(1), at(0));
         let restarted = clock.observe(1_000, Some(1), at(20));
 
-        // Act
         let next = clock.observe(1_000 + PACKET, Some(1), at(100));
 
-        // Assert
         assert_eq!(next, restarted + PACKET_TIME);
     }
 
@@ -299,7 +269,6 @@ mod tests {
         let newest = clock.observe(1_000 + 2 * PACKET, Some(1), at(40));
         clock.observe(1_000 + PACKET, Some(1), at(5_000));
 
-        // Act
         let jumped = clock.observe(1_000 + 2 * PACKET + 3 * 8_000, Some(1), at(5_020));
 
         // Assert: the same stream after a gap
@@ -308,7 +277,6 @@ mod tests {
 
     #[test]
     fn a_jump_after_a_restart_is_measured_from_the_restart() {
-        // Arrange
         let mut clock = RtpClock::new();
         clock.observe(1_000_000, Some(1), at(0));
         let restarted = clock.observe(1_000, Some(1), at(5_000));
@@ -322,12 +290,10 @@ mod tests {
 
     #[test]
     fn a_packet_without_an_ssrc_keeps_the_stream_s_ssrc() {
-        // Arrange
         let mut clock = RtpClock::new();
         clock.observe(1_000, Some(1), at(0));
         let unmarked = clock.observe(1_000 + PACKET, None, at(20));
 
-        // Act
         let restarted = clock.observe(1_000 + 2 * PACKET, Some(2), at(100));
 
         // Assert: a restart advances by the 80 ms of wall time, not by one packet
@@ -341,12 +307,10 @@ mod tests {
         let mut clock = RtpClock::new();
         clock.observe(1_000, Some(1), at(0));
 
-        // Act
         let delayed = clock.observe(1_000 + PACKET, Some(1), at(5_000));
         let burst = clock.observe(1_000 + 2 * PACKET, Some(1), at(5_020));
         let next = clock.observe(1_000 + 3 * PACKET, Some(1), at(5_040));
 
-        // Assert
         assert_eq!(delayed, PACKET_TIME);
         assert_eq!(burst, 2 * PACKET_TIME);
         assert_eq!(next, 3 * PACKET_TIME);
@@ -360,11 +324,9 @@ mod tests {
         let highest = 1_000 + 10 * 8_000;
         clock.observe(highest, Some(1), at(10_000));
 
-        // Act
         let late = clock.observe(highest - 320, Some(1), at(10_020));
         let next = clock.observe(highest + PACKET, Some(1), at(10_040));
 
-        // Assert
         assert_eq!(late, Duration::from_secs(10));
         assert_eq!(next, Duration::from_secs(10) + PACKET_TIME);
     }
@@ -417,10 +379,8 @@ mod tests {
                 }
                 arrival += jitter;
 
-                // Act
                 let output = clock.observe(base.wrapping_add(offset as u32), Some(7), arrival);
 
-                // Assert
                 let candidate = if offset > 0 {
                     samples_to_duration(offset as u64)
                 } else {

@@ -506,10 +506,8 @@ mod tests {
 
     #[test]
     fn parses_an_ffmpeg_session_description() {
-        // Act
         let description = SessionDescription::parse(FFMPEG_SDP).unwrap();
 
-        // Assert
         assert_eq!(description.destination, Some(IpAddr::from([127, 0, 0, 1])));
         assert_eq!(
             description.media,
@@ -547,14 +545,11 @@ mod tests {
 
     #[test]
     fn round_trips_through_display() {
-        // Arrange
         let description = SessionDescription::parse(FFMPEG_SDP).unwrap();
 
-        // Act
         let text = description.to_string();
         let reparsed = SessionDescription::parse(&text).unwrap();
 
-        // Assert
         assert_eq!(reparsed, description);
         assert!(text.contains("a=fmtp:96 packetization-mode=1;sprop-parameter-sets=Z0LQC9oKN+TARAAAAwAEAAADAHg8SJqA,aM48gA==;profile-level-id=42d00b\n"));
         assert!(text.contains("a=rtpmap:97 MPEG4-GENERIC/48000/1\n"));
@@ -563,7 +558,6 @@ mod tests {
 
     #[test]
     fn keeps_media_level_connection_and_marks_unsupported_formats() {
-        // Arrange
         let text = "v=0\n\
             m=video 5004 RTP/AVP 96\n\
             c=IN IP4 239.0.0.1/127\n\
@@ -574,10 +568,8 @@ mod tests {
             m=application 5010 RTP/AVP 98\n\
             a=rtpmap:98 metadata/90000\n";
 
-        // Act
         let description = SessionDescription::parse(text).unwrap();
 
-        // Assert
         assert_eq!(description.media.len(), 3);
         assert_eq!(
             description.destination_of(&description.media[0]),
@@ -612,11 +604,9 @@ mod tests {
             m=audio 5012 RTP/AVP 113\n\
             a=rtpmap:113 PCMA/16000/2\n";
 
-        // Act
         let description = SessionDescription::parse(text).unwrap();
         let reparsed = SessionDescription::parse(&description.to_string()).unwrap();
 
-        // Assert
         let codecs: Vec<(&Codec, u32)> = description
             .media
             .iter()
@@ -648,11 +638,9 @@ mod tests {
             m=audio 5010 RTP/AVP 9\n\
             a=rtpmap:9 G722/8000\n";
 
-        // Act
         let description = SessionDescription::parse(text).unwrap();
         let reparsed = SessionDescription::parse(&description.to_string()).unwrap();
 
-        // Assert
         assert!(description.media[0].rtcp_mux);
         assert_eq!(description.media[0].rtcp_port, None);
         assert!(!description.media[1].rtcp_mux);
@@ -664,18 +652,15 @@ mod tests {
 
     #[test]
     fn rejects_a_malformed_rtcp_port() {
-        // Arrange
         let no_port = "m=audio 5006 RTP/AVP 9\na=rtcp:\n";
         let bad_port = "m=audio 5006 RTP/AVP 9\na=rtcp:abc\n";
 
-        // Act / Assert
         assert!(SessionDescription::parse(no_port).is_err());
         assert!(SessionDescription::parse(bad_port).is_err());
     }
 
     #[test]
     fn writes_the_source_and_rtcp_attributes() {
-        // Arrange
         let media = MediaDescription {
             kind: MediaKind::Audio,
             port: 5_006,
@@ -691,10 +676,8 @@ mod tests {
             rtcp_port: None,
         };
 
-        // Act
         let text = media.to_string();
 
-        // Assert
         assert!(
             text.ends_with(
                 "a=rtpmap:8 PCMA/8000\na=rtcp-mux\na=ssrc:3735928559 cname:egress@example\n"
@@ -705,7 +688,6 @@ mod tests {
 
     #[test]
     fn rejects_malformed_descriptions() {
-        // Arrange
         let no_port = "m=video RTP/AVP 96\n";
         let interleaved =
             "m=video 5004 RTP/AVP 96\na=rtpmap:96 H264/90000\na=fmtp:96 packetization-mode=2\n";
@@ -717,7 +699,6 @@ mod tests {
         let non_ascii_config = "m=audio 5006 RTP/AVP 97\na=rtpmap:97 MPEG4-GENERIC/48000/1\na=fmtp:97 mode=AAC-hbr; config=a\u{e9}b\n";
         let odd_config = "m=audio 5006 RTP/AVP 97\na=rtpmap:97 MPEG4-GENERIC/48000/1\na=fmtp:97 mode=AAC-hbr; config=118\n";
 
-        // Act / Assert
         for text in [
             no_port,
             interleaved,
@@ -743,7 +724,6 @@ mod tests {
         proptest! {
             #[test]
             fn any_text_parses_or_fails_without_panicking(text in any::<String>()) {
-                // Act / Assert
                 let _ = SessionDescription::parse(&text);
             }
 
@@ -755,7 +735,6 @@ mod tests {
                 index_length in value("3"),
                 config in value("1188"),
             ) {
-                // Arrange
                 let text = FFMPEG_SDP
                     .replace("Z0LQC9oKN+TARAAAAwAEAAADAHg8SJqA,aM48gA==", &sprop)
                     .replace("42D00B", &level)
@@ -763,7 +742,6 @@ mod tests {
                     .replace("indexlength=3", &format!("indexlength={index_length}"))
                     .replace("config=1188", &format!("config={config}"));
 
-                // Act / Assert
                 let _ = SessionDescription::parse(&text);
             }
         }

@@ -5,7 +5,6 @@ import { expectVideoDecoded, liveViewerE2EConfig } from '../../live-viewer-e2e-a
 test('<moq-player> plays the ingested stream, shows controls on its attribute, plays on when moved and stops when removed', async ({
   browser
 }) => {
-  // Arrange
   const context = await browser.newContext({ ignoreHTTPSErrors: true })
   const page = await context.newPage()
   const params = new URLSearchParams({
@@ -17,10 +16,8 @@ test('<moq-player> plays the ingested stream, shows controls on its attribute, p
   const seekbar = player.getByTestId('live-player-seekbar')
 
   try {
-    // Act
     await page.getByTestId('embed-play-button').click()
 
-    // Assert
     await expectVideoDecoded(player.getByTestId('live-player-video'))
     await expect(seekbar).toHaveCount(1)
 
@@ -29,7 +26,6 @@ test('<moq-player> plays the ingested stream, shows controls on its attribute, p
     await expect(fullscreenButton).toHaveAttribute('title', '全画面')
     await expect(fullscreenButton).toHaveAttribute('aria-label', '全画面')
 
-    // Act
     await player.evaluate((element) => element.removeAttribute('controls'))
 
     // Assert: the controls leave, the picture stays
@@ -66,7 +62,6 @@ test('<moq-player> plays the ingested stream, shows controls on its attribute, p
     expect(stoppedWhileRemoved).toBe(true)
     await expectVideoDecoded(player.getByTestId('live-player-video'))
 
-    // Act
     await page.getByTestId('embed-stop-button').click()
 
     // Assert: without `src` the player is disposed and its pictures removed

@@ -130,22 +130,18 @@ test('a playback group keeps two recorded participants at one position across a 
     const snapshot = () => page.evaluate(() => window.playbackGroupE2E.snapshot())
 
     try {
-      // Act
       await page.evaluate(({ url, namespaces }) => window.playbackGroupE2E.start(url, namespaces), {
         url: liveViewerE2EConfig.moqtUrl,
         namespaces: [`${prefix}/e2e/camera/0`, `${prefix}/${PEER_NAMESPACE.split('/').at(-1)}/camera/0`]
       })
 
-      // Assert
       await expect.poll(async () => bothPlaying(await snapshot(), 0), { timeout: 30_000 }).toBe(true)
 
-      // Act
       const { players } = await snapshot()
       const seekMicros = Math.max(...players.map(({ startMicros }) => startMicros)) + 5 * SECOND
       expect(seekMicros).toBeLessThan(Math.min(...players.map(({ endMicros }) => endMicros)) - 15 * SECOND)
       await page.evaluate((captureMicros) => window.playbackGroupE2E.seek(captureMicros), seekMicros)
 
-      // Assert
       await expectInStep(snapshot, seekMicros)
 
       // Act: the peer leaves the group and plays alone 5 s behind it

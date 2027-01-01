@@ -41,7 +41,6 @@ function recordLive(audio: AudioGroups, groupId: bigint): number {
 }
 
 test('audio groups share the video group IDs while each starts within 0.5 s of the video group with its ID', () => {
-  // Arrange
   const audio = new AudioGroups()
   audio.record(5n, buildLocHeader({ timestampMicros: seconds(10.5) }))
   audio.record(6n, buildLocHeader({ timestampMicros: seconds(11.7) }))
@@ -51,15 +50,12 @@ test('audio groups share the video group IDs while each starts within 0.5 s of t
     [6n, seconds(12)]
   ])
 
-  // Act
   const shared = audio.sharesVideoIds((groupId) => videoStarts.get(groupId))
 
-  // Assert
   expect(shared).toBe(true)
 })
 
 test('an audio group that starts more than 0.5 s from the video group with its ID shows the IDs are not shared', () => {
-  // Arrange
   const audio = new AudioGroups()
   audio.record(5n, buildLocHeader({ timestampMicros: seconds(10) }))
   audio.record(6n, buildLocHeader({ timestampMicros: seconds(12.6) }))
@@ -68,96 +64,73 @@ test('an audio group that starts more than 0.5 s from the video group with its I
     [6n, seconds(12)]
   ])
 
-  // Act
   const shared = audio.sharesVideoIds((groupId) => videoStarts.get(groupId))
 
-  // Assert
   expect(shared).toBe(false)
 })
 
 test('with no group ID known in both tracks, sharing is what the caller assumes', () => {
-  // Arrange
   const audio = new AudioGroups()
   audio.record(500n, buildLocHeader({ timestampMicros: seconds(10) }))
 
-  // Act
   const byDefault = audio.sharesVideoIds(() => undefined)
   const assumedApart = audio.sharesVideoIds(() => undefined, false)
 
-  // Assert
   expect([byDefault, assumedApart]).toEqual([true, false])
 })
 
 test('the audio up to a time is closed once the newest audio group started at or after it', () => {
-  // Arrange
   const audio = everyTwoSeconds()
 
-  // Act
   const closed = [seconds(15.9), seconds(16), seconds(16.1)].map((until) => audio.closedUntil(until))
 
-  // Assert
   expect(closed).toEqual([true, true, false])
 })
 
 test('no audio is closed while the newest audio group has no known start', () => {
-  // Arrange
   const empty = new AudioGroups()
   const knownById = new AudioGroups()
   knownById.recordLiveGroup(3n)
 
-  // Act / Assert
   expect([empty.closedUntil(0), knownById.closedUntil(0)]).toEqual([false, false])
 })
 
 test('a window is covered from the last audio group started by its start to the last one started before its end', () => {
-  // Arrange
   const audio = everyTwoSeconds()
 
-  // Act
   const across = audio.covering(seconds(12.5), seconds(15))
   const onStarts = audio.covering(seconds(12), seconds(14))
 
-  // Assert
   expect(across).toEqual({ start: 6n, end: 7n })
   expect(onStarts).toEqual({ start: 6n, end: 6n })
 })
 
 test('a window that starts before the oldest audio group is covered from the oldest', () => {
-  // Arrange
   const audio = everyTwoSeconds()
 
-  // Act
   const range = audio.covering(seconds(5), seconds(11))
 
-  // Assert
   expect(range).toEqual({ start: 5n, end: 5n })
 })
 
 test('the newest audio group, still open, covers no window', () => {
-  // Arrange
   const audio = everyTwoSeconds()
 
-  // Act
   const range = audio.covering(seconds(16.5), seconds(20))
 
-  // Assert
   expect(range).toEqual({ start: 7n, end: 7n })
 })
 
 test('a window that ends before any audio group starts is covered by none', () => {
-  // Arrange
   const audio = everyTwoSeconds()
 
-  // Act
   const early = audio.covering(seconds(5), seconds(9))
   const unknown = new AudioGroups().covering(seconds(5), seconds(9))
 
-  // Assert
   expect([early, unknown]).toEqual([undefined, undefined])
 })
 
 test('audio groups recorded out of ID order cover a window by their IDs', () => {
-  // Arrange
   const audio = new AudioGroups()
   for (const [groupId, startSeconds] of [
     [6n, 12],
@@ -168,10 +141,8 @@ test('audio groups recorded out of ID order cover a window by their IDs', () => 
     audio.record(groupId, buildLocHeader({ timestampMicros: seconds(startSeconds) }))
   }
 
-  // Act
   const range = audio.covering(seconds(14.5), seconds(15))
 
-  // Assert
   expect(range).toEqual({ start: 7n, end: 7n })
 })
 
@@ -188,7 +159,6 @@ test('audio groups that started more than twice the relay cache lifetime before 
     audio.record(groupId, buildLocHeader({ timestampMicros: seconds(startSeconds) }))
   }
 
-  // Act
   const forgotten = audio.covering(seconds(100), seconds(109))
   const kept = audio.covering(seconds(100), seconds(111))
 
@@ -222,31 +192,25 @@ test('a far-future audio timestamp is not a group start and does not forget reta
 })
 
 test('an audio group the publisher ended with End of Group is closed and covers a window while it is the newest', () => {
-  // Arrange
   const audio = everyTwoSeconds()
   expect([audio.closedUntil(seconds(17)), audio.covering(seconds(16.5), seconds(20))]).toEqual([
     false,
     { start: 7n, end: 7n }
   ])
 
-  // Act
   audio.endGroup(8n)
 
-  // Assert
   expect(audio.closedUntil(seconds(17))).toBe(true)
   expect(audio.covering(seconds(16.5), seconds(20))).toEqual({ start: 8n, end: 8n })
 })
 
 test('a group TRACK_STATUS reports as the largest starts where the live audio has reached', () => {
-  // Arrange
   const audio = new AudioGroups()
   const firstCaptureMicros = recordLive(audio, 5n)
   environment.advanceTo(environment.nowMs + 2_000)
 
-  // Act
   audio.recordLiveGroup(6n)
 
-  // Assert
   const startOfSix = firstCaptureMicros + seconds(2)
   expect(audio.newestGroupId).toBe(6n)
   expect([audio.closedUntil(startOfSix), audio.closedUntil(startOfSix + 1)]).toEqual([true, false])
@@ -254,18 +218,15 @@ test('a group TRACK_STATUS reports as the largest starts where the live audio ha
 })
 
 test('a group TRACK_STATUS reports that is not newer than the newest audio group changes nothing', () => {
-  // Arrange
   const audio = new AudioGroups()
   const firstCaptureMicros = recordLive(audio, 5n)
   environment.advanceTo(environment.nowMs + 2_000)
   recordLive(audio, 6n)
   environment.advanceTo(environment.nowMs + 10_000)
 
-  // Act
   audio.recordLiveGroup(6n)
   audio.recordLiveGroup(4n)
 
-  // Assert
   expect(audio.newestGroupId).toBe(6n)
   expect(audio.closedUntil(firstCaptureMicros + seconds(5))).toBe(false)
   expect(audio.covering(firstCaptureMicros, firstCaptureMicros + seconds(1))).toEqual({ start: 5n, end: 5n })

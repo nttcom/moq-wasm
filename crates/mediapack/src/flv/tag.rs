@@ -124,18 +124,15 @@ mod tests {
 
     #[test]
     fn tag_round_trips_with_extended_timestamp() {
-        // Arrange
         let tag = Tag {
             tag_type: TagType::Video,
             timestamp: Timestamp::from_millis(0x0123_4567),
             data: Bytes::from_static(&[1, 2, 3]),
         };
 
-        // Act
         let encoded = encode_tag(&tag);
         let (parsed, consumed) = parse_tag(&encoded).unwrap().unwrap();
 
-        // Assert
         assert_eq!(parsed, tag);
         assert_eq!(consumed, encoded.len());
         assert_eq!(&encoded[encoded.len() - 4..], 14_u32.to_be_bytes());
@@ -143,27 +140,22 @@ mod tests {
 
     #[test]
     fn file_header_round_trips_stream_flags() {
-        // Arrange
         let streams = StreamSet {
             has_video: true,
             has_audio: false,
         };
 
-        // Act
         let header = file_header(streams);
         let (parsed, body_start) = parse_file_header(&header).unwrap().unwrap();
 
-        // Assert
         assert_eq!(parsed, streams);
         assert_eq!(body_start, header.len());
     }
 
     #[test]
     fn rejects_foreign_signature() {
-        // Arrange
         let header = [b'M', b'P', b'4', 1, 0, 0, 0, 0, 9, 0, 0, 0, 0];
 
-        // Act / Assert
         assert!(parse_file_header(&header).is_err());
     }
 }

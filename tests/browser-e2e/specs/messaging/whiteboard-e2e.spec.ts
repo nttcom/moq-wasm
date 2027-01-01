@@ -31,7 +31,6 @@ async function expectParticipants(page: Page, count: number): Promise<void> {
 }
 
 test('a late joiner sees the board, including the strokes of a participant who left', async ({ browser }) => {
-  // Arrange
   const room = `e2e-${Date.now().toString(36)}`
   const [alice, bob, carol] = await Promise.all([1, 2, 3].map(async () => (await browser.newContext()).newPage()))
   await joinRoom(alice, room)
@@ -39,7 +38,6 @@ test('a late joiner sees the board, including the strokes of a participant who l
   await drawLine(alice, 0.5)
   await expectStrokes(alice, 2)
 
-  // Act
   await joinRoom(bob, room)
   await expectStrokes(bob, 2)
   await drawLine(bob, 0.7)

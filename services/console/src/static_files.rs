@@ -80,13 +80,11 @@ mod tests {
 
     #[test]
     fn the_root_is_the_index() {
-        // Act / Assert
         assert_eq!(relative_path("/"), Some(PathBuf::from("index.html")));
     }
 
     #[test]
     fn nested_asset_paths_are_kept() {
-        // Act / Assert
         assert_eq!(
             relative_path("/assets/index-Bq3k_9.js"),
             Some(PathBuf::from("assets/index-Bq3k_9.js"))
@@ -95,7 +93,6 @@ mod tests {
 
     #[test]
     fn paths_that_could_leave_the_root_are_refused() {
-        // Act / Assert
         for path in [
             "/../secret",
             "/assets/../../etc/passwd",
@@ -110,12 +107,10 @@ mod tests {
 
     #[test]
     fn only_known_file_types_are_served() {
-        // Act
         let script = content_type(Path::new("assets/index.js"));
         let registry = content_type(Path::new("registry.json"));
         let without_extension = content_type(Path::new("Makefile"));
 
-        // Assert
         assert_eq!(script, Some("text/javascript; charset=utf-8"));
         assert_eq!(registry, None);
         assert_eq!(without_extension, None);

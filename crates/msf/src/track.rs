@@ -274,55 +274,45 @@ mod tests {
 
     #[test]
     fn depends_on_every_track_of_a_render_group_names_the_render_group() {
-        // Arrange
         let tracks = [
             in_render_group("video", Some(1)),
             in_render_group("audio", Some(1)),
         ];
 
-        // Act
         let depends = Dependency::on_tracks(&tracks, vec!["video".into(), "audio".into()]);
 
-        // Assert
         assert_eq!(depends, [Dependency::RenderGroup(1)]);
     }
 
     #[test]
     fn depends_on_the_only_track_of_a_render_group_names_the_render_group() {
-        // Arrange
         let tracks = [
             in_render_group("screen", None),
             in_render_group("video", Some(1)),
         ];
 
-        // Act
         let depends = Dependency::on_tracks(&tracks, vec!["video".into()]);
 
-        // Assert
         assert_eq!(depends, [Dependency::RenderGroup(1)]);
     }
 
     #[test]
     fn depends_on_part_of_a_render_group_or_on_tracks_without_one_names_the_tracks() {
-        // Arrange
         let tracks = [
             in_render_group("video", Some(1)),
             in_render_group("audio", Some(1)),
             in_render_group("screen", None),
         ];
 
-        // Act
         let part = Dependency::on_tracks(&tracks, vec!["video".into()]);
         let ungrouped = Dependency::on_tracks(&tracks, vec!["screen".into()]);
 
-        // Assert
         assert_eq!(part, [Dependency::from("video")]);
         assert_eq!(ungrouped, [Dependency::from("screen")]);
     }
 
     #[test]
     fn dependencies_resolve_track_names_and_render_groups() {
-        // Arrange
         let mut timeline = Track::new("timeline", KnownPackaging::MediaTimeline, true);
         timeline.depends = Some(vec![Dependency::RenderGroup(1), "screen".into()]);
         let tracks = [
@@ -333,24 +323,20 @@ mod tests {
             timeline.clone(),
         ];
 
-        // Act
         let names: Vec<&str> = timeline
             .dependencies(&tracks)
             .map(|track| track.name.as_str())
             .collect();
 
-        // Assert
         assert_eq!(names, ["video", "audio", "screen"]);
     }
 
     #[test]
     fn has_role_matches_only_the_track_role() {
-        // Arrange
         let mut video = Track::new("video", KnownPackaging::Loc, true);
         video.role = Some(KnownTrackRole::Video.into());
         let unknown = Track::new("data", KnownPackaging::Loc, true);
 
-        // Act / Assert
         assert!(video.has_role(KnownTrackRole::Video));
         assert!(!video.has_role(KnownTrackRole::Audio));
         assert!(!unknown.has_role(KnownTrackRole::Video));
@@ -358,10 +344,8 @@ mod tests {
 
     #[test]
     fn new_carries_only_the_required_fields() {
-        // Act
         let track = Track::new("video", KnownPackaging::Loc, true);
 
-        // Assert
         assert_eq!(
             serde_json::to_string(&track).unwrap(),
             r#"{"name":"video","packaging":"loc","isLive":true}"#
@@ -370,7 +354,6 @@ mod tests {
 
     #[test]
     fn cmaf_sibling_shares_the_properties_and_adds_the_cmsf_fields() {
-        // Arrange
         let mut loc = Track::new("video", KnownPackaging::Loc, true);
         loc.namespace = Some("live/test".to_string());
         loc.role = Some(KnownTrackRole::Video.into());
@@ -378,10 +361,8 @@ mod tests {
         loc.width = Some(1280);
         loc.init_ref = Some("video".to_string());
 
-        // Act
         let cmaf = loc.cmaf_sibling("video_cmaf", "video/mp4", Some(2));
 
-        // Assert
         assert_eq!(cmaf.name, "video_cmaf");
         assert_eq!(cmaf.packaging, Packaging::Known(KnownPackaging::Cmaf));
         assert_eq!(cmaf.mime_type.as_deref(), Some("video/mp4"));
@@ -397,13 +378,10 @@ mod tests {
 
     #[test]
     fn set_inline_init_data_points_init_ref_at_the_entry_it_returns() {
-        // Arrange
         let mut track = Track::new("audio_cmaf", KnownPackaging::Cmaf, true);
 
-        // Act
         let init_data = track.set_inline_init_data("AAAA".to_string());
 
-        // Assert
         assert_eq!(track.init_ref.as_deref(), Some("audio_cmaf"));
         assert_eq!(
             init_data,
@@ -417,15 +395,12 @@ mod tests {
 
     #[test]
     fn sap_starting_types_use_the_cmsf_field_names() {
-        // Arrange
         let mut track = Track::new("video", KnownPackaging::Cmaf, true);
         track.max_grp_sap_starting_type = Some(1);
         track.max_obj_sap_starting_type = Some(2);
 
-        // Act
         let json = serde_json::to_string(&track).unwrap();
 
-        // Assert
         assert!(json.contains("\"maxGrpSapStartingType\":1"));
         assert!(json.contains("\"maxObjSapStartingType\":2"));
         assert_eq!(serde_json::from_str::<Track>(&json).unwrap(), track);
@@ -433,16 +408,13 @@ mod tests {
 
     #[test]
     fn still_frame_repeat_takes_a_name_outside_the_draft_and_is_absent_by_default() {
-        // Arrange
         let plain = Track::new("video", KnownPackaging::Loc, true);
         let mut still = plain.clone();
         still.still_frame_repeat = Some(1_000);
 
-        // Act
         let plain_json = serde_json::to_string(&plain).unwrap();
         let still_json = serde_json::to_string(&still).unwrap();
 
-        // Assert
         assert!(!plain_json.contains("stillFrameRepeat"));
         assert!(still_json.contains("\"io.skyway.research.moqt.stillFrameRepeat\":1000"));
         assert_eq!(serde_json::from_str::<Track>(&still_json).unwrap(), still);
@@ -450,16 +422,13 @@ mod tests {
 
     #[test]
     fn datagram_takes_a_name_outside_the_draft_and_is_absent_by_default() {
-        // Arrange
         let plain = Track::new("audio", KnownPackaging::Loc, true);
         let mut datagram = plain.clone();
         datagram.datagram = true;
 
-        // Act
         let plain_json = serde_json::to_string(&plain).unwrap();
         let datagram_json = serde_json::to_string(&datagram).unwrap();
 
-        // Assert
         assert!(!plain_json.contains("datagram"));
         assert!(datagram_json.contains("\"io.skyway.research.moqt.datagram\":true"));
         assert_eq!(
@@ -471,16 +440,13 @@ mod tests {
 
     #[test]
     fn dred_takes_a_name_outside_the_draft_and_is_absent_by_default() {
-        // Arrange
         let plain = Track::new("audio", KnownPackaging::Loc, true);
         let mut dred = plain.clone();
         dred.dred = true;
 
-        // Act
         let plain_json = serde_json::to_string(&plain).unwrap();
         let dred_json = serde_json::to_string(&dred).unwrap();
 
-        // Assert
         assert!(!plain_json.contains("dred"));
         assert!(dred_json.contains("\"io.skyway.research.moqt.dred\":true"));
         assert_eq!(serde_json::from_str::<Track>(&dred_json).unwrap(), dred);
@@ -489,22 +455,18 @@ mod tests {
 
     #[test]
     fn a_cmaf_sibling_of_a_datagram_track_travels_on_subgroups() {
-        // Arrange
         let mut audio = Track::new("audio", KnownPackaging::Loc, true);
         audio.datagram = true;
         audio.dred = true;
 
-        // Act
         let sibling = audio.cmaf_sibling("audio_cmaf", "audio/mp4", None);
 
-        // Assert
         assert!(!sibling.datagram);
         assert!(!sibling.dred);
     }
 
     #[test]
     fn channel_config_round_trips_through_channel_count() {
-        // Act / Assert
         for channels in [1, 2, 6] {
             assert_eq!(channel_count(&channel_config(channels)), Some(channels));
         }
@@ -512,7 +474,6 @@ mod tests {
 
     #[test]
     fn channel_count_reads_the_draft_notation_and_rejects_no_channel() {
-        // Act / Assert
         assert_eq!(channel_count("2"), Some(2));
         assert_eq!(channel_count("0"), None);
         assert_eq!(channel_count("5.1"), None);

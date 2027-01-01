@@ -161,7 +161,6 @@ mod tests {
             });
         }
 
-        // Act
         let sync = StateSyncTask::run(
             recording(&url),
             Arc::clone(&record_state),
@@ -172,7 +171,6 @@ mod tests {
         let written = body_receiver.recv().await.unwrap();
         sync.finish().await;
 
-        // Assert
         assert_eq!(
             written,
             json!({ "state": "recording", "error": null, "members": [{
@@ -197,10 +195,8 @@ mod tests {
         sync.handle.abort();
         let (errors, _guard) = ErrorLogs::capture();
 
-        // Act
         sync.finish().await;
 
-        // Assert
         assert_eq!(
             errors.take(),
             [("state sync task failed".to_string(), Some("id".to_string()))]

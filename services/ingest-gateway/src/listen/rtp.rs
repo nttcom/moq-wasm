@@ -531,7 +531,6 @@ mod tests {
         let demuxer = rtp::Demuxer::new(&description).unwrap();
         let mut published = Vec::new();
 
-        // Act
         let result = pump(
             demuxer,
             first,
@@ -547,7 +546,6 @@ mod tests {
         )
         .await;
 
-        // Assert
         assert!(result.unwrap().is_none());
         assert_eq!(published.first(), Some(&(Timestamp::ZERO, base)));
     }
@@ -589,7 +587,6 @@ mod tests {
         drop(sender);
         let (mut video_pts, mut audio_pts) = (None, None);
 
-        // Act
         let result = pump(
             rtp::Demuxer::new(&description).unwrap(),
             first,
@@ -607,7 +604,6 @@ mod tests {
         )
         .await;
 
-        // Assert
         assert!(result.unwrap().is_none());
         assert_eq!(
             audio_pts
@@ -620,7 +616,6 @@ mod tests {
 
     #[tokio::test]
     async fn rtcp_alone_does_not_start_a_stream() {
-        // Arrange
         let (_, description) = muxed_fixture();
         let (sender, mut packet_receiver) = mpsc::channel(4);
         let base = Timestamp::from_micros(BASE_TIME_US);
@@ -635,16 +630,13 @@ mod tests {
         drop(sender);
         let mut demuxer = rtp::Demuxer::new(&description).unwrap();
 
-        // Act
         let first = next_rtp(&mut demuxer, &mut packet_receiver).await;
 
-        // Assert
         assert!(first.is_none());
     }
 
     #[tokio::test]
     async fn rtcp_datagrams_do_not_keep_a_stream_alive() {
-        // Arrange
         let (packets, description) = muxed_fixture();
         let base = Timestamp::from_micros(BASE_TIME_US);
         let video = first_packet(&packets, rtp::MediaKind::Video);
@@ -673,7 +665,6 @@ mod tests {
         });
         let demuxer = rtp::Demuxer::new(&description).unwrap();
 
-        // Act
         let result = tokio::time::timeout(
             Duration::from_millis(500),
             pump(
@@ -687,7 +678,6 @@ mod tests {
         )
         .await;
 
-        // Assert
         rtcp_sender.abort();
         assert!(
             result
@@ -699,7 +689,6 @@ mod tests {
 
     #[tokio::test]
     async fn rtcp_report_with_another_ssrc_does_not_restart_the_sender() {
-        // Arrange
         let (packets, description) = muxed_fixture();
         let base = Timestamp::from_micros(BASE_TIME_US);
         let video = first_packet(&packets, rtp::MediaKind::Video);
@@ -720,7 +709,6 @@ mod tests {
         drop(sender);
         let demuxer = rtp::Demuxer::new(&description).unwrap();
 
-        // Act
         let result = pump(
             demuxer,
             first,
@@ -731,7 +719,6 @@ mod tests {
         )
         .await;
 
-        // Assert
         assert!(result.unwrap().is_none());
     }
 
@@ -747,7 +734,6 @@ mod tests {
                 Refuse::PublishNamespace(RequestErrorCode::Unauthorized),
             ),
         ] {
-            // Arrange
             let (logs, _capture) = CapturedLogs::start();
             let hold = Duration::from_secs(1);
             let mut relay = RefusingRelay::spawn(name, refuse);
@@ -770,14 +756,12 @@ mod tests {
             )
             .await;
 
-            // Act
             sender.send(datagrams.next().unwrap()).await.unwrap();
             let during_the_hold = timeout(hold / 2, relay.client_setups.recv()).await;
             tokio::time::sleep(hold).await;
             sender.send(datagrams.next().unwrap()).await.unwrap();
             let after_the_hold = timeout(TEST_TIMEOUT, relay.client_setups.recv()).await;
 
-            // Assert
             assert!(
                 during_the_hold.is_err(),
                 "{name}: a datagram during the hold reached the relay"
@@ -805,7 +789,6 @@ mod tests {
                 Refuse::PublishNamespace(RequestErrorCode::Timeout),
             ),
         ] {
-            // Arrange
             let (logs, _capture) = CapturedLogs::start();
             let first_delay = Duration::from_millis(400);
             let mut relay = RefusingRelay::spawn(name, refuse);
@@ -829,7 +812,6 @@ mod tests {
             )
             .await;
 
-            // Act
             sender.send(datagrams.next().unwrap()).await.unwrap();
             let during_the_first_delay = timeout(first_delay / 2, relay.client_setups.recv()).await;
             tokio::time::sleep(first_delay).await;
@@ -849,7 +831,6 @@ mod tests {
             sender.send(datagrams.next().unwrap()).await.unwrap();
             let after_the_second_delay = timeout(TEST_TIMEOUT, relay.client_setups.recv()).await;
 
-            // Assert
             assert!(
                 during_the_first_delay.is_err(),
                 "{name}: a datagram during the first delay reached the relay"
@@ -902,11 +883,9 @@ mod tests {
         data[8..12].copy_from_slice(&ssrc.to_be_bytes());
         restarted.datagram = Bytes::from(data);
 
-        // Act
         sender.send(served).await.unwrap();
         turned_away_once(&sender, restarted, &mut relay, &logs, failed).await;
 
-        // Assert
         let output = logs.text();
         let retry_delays: Vec<&str> = output
             .split("retry_delay_ms=")
@@ -918,7 +897,6 @@ mod tests {
 
     #[test]
     fn chooses_the_rtcp_port_from_sdp() {
-        // Arrange
         let text = "v=0\n\
             m=audio 5006 RTP/AVP 97\n\
             a=rtpmap:97 MPEG4-GENERIC/48000/1\n\
@@ -928,10 +906,8 @@ mod tests {
             a=rtpmap:9 G722/8000\n";
         let description = SessionDescription::parse(text).unwrap();
 
-        // Act
         let ports: Vec<u16> = description.media.iter().map(rtcp_port).collect();
 
-        // Assert
         assert_eq!(ports, [6000, 5009]);
     }
 
@@ -950,7 +926,6 @@ mod tests {
         let (sender, _receiver) = mpsc::channel(4);
         let mut tasks = JoinSet::new();
 
-        // Act
         spawn_listeners(&description, &sender, &mut tasks)
             .await
             .unwrap();
@@ -974,7 +949,6 @@ mod tests {
         let (sender, _receiver) = mpsc::channel(4);
         let mut tasks = JoinSet::new();
 
-        // Act
         spawn_listeners(&description, &sender, &mut tasks)
             .await
             .unwrap();
@@ -985,18 +959,15 @@ mod tests {
 
     #[test]
     fn rejects_an_empty_namespace() {
-        // Act / Assert
         assert!(parse_namespace("/").is_err());
     }
 
     #[tokio::test]
     async fn binds_an_ephemeral_port_with_a_large_receive_buffer() {
-        // Act
         let socket = bind(0, Some(IpAddr::V4(Ipv4Addr::LOCALHOST)))
             .await
             .unwrap();
 
-        // Assert
         assert_ne!(socket.local_addr().unwrap().port(), 0);
     }
 }

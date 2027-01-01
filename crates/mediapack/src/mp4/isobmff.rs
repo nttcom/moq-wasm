@@ -579,7 +579,6 @@ mod tests {
 
     #[test]
     fn opus_track_declares_48k_samples_and_describes_the_encoder_in_dops() {
-        // Arrange / Act
         let config = AudioConfig::Opus {
             sample_rate: 24_000,
             channels: 2,
@@ -599,7 +598,6 @@ mod tests {
 
     #[test]
     fn alaw_track_uses_the_quicktime_entry_with_8_bit_samples() {
-        // Arrange / Act
         let config = AudioConfig::Pcma {
             sample_rate: 8_000,
             channels: 1,
@@ -607,7 +605,6 @@ mod tests {
         let trak = audio_trak(2, &config);
         let trak = child(&trak, &["trak"]);
 
-        // Assert
         assert_eq!(mdhd_timescale(trak), 8_000);
         let (kind, entry) = sample_entry(trak);
         assert_eq!(kind, "alaw");
@@ -619,11 +616,9 @@ mod tests {
 
     #[test]
     fn mp3_track_is_an_mp4a_entry_with_the_mpeg_audio_object_type() {
-        // Arrange
         let cases = [(44_100, 0x6B), (22_050, 0x69)];
 
         for (sample_rate, object_type_indication) in cases {
-            // Act
             let config = AudioConfig::Mp3 {
                 sample_rate,
                 channels: 2,
@@ -649,7 +644,6 @@ mod tests {
         // Arrange: (second header byte, expected samples) for MPEG-1, 2 and 2.5 Layer III
         let cases = [(0xFB, 1_152), (0xF3, 576), (0xE3, 576)];
 
-        // Act / Assert
         for (second, expected) in cases {
             assert_eq!(
                 mp3_frame_duration(&[0xFF, second, 0x90, 0x64]).unwrap(),
@@ -664,7 +658,6 @@ mod tests {
 
     #[test]
     fn alaw_fragment_lasts_one_tick_per_sample_of_each_channel() {
-        // Arrange
         let config = AudioConfig::Pcma {
             sample_rate: 8_000,
             channels: 2,
@@ -675,10 +668,8 @@ mod tests {
             audio_level: None,
         };
 
-        // Act
         let fragment = audio_fragment(1, 2, &sample, &config).unwrap();
 
-        // Assert
         let trun = child(&fragment, &["moof", "traf", "trun"]);
         assert_eq!(&trun[12..16], 160_u32.to_be_bytes());
         let tfdt = child(&fragment, &["moof", "traf", "tfdt"]);
@@ -687,13 +678,10 @@ mod tests {
 
     #[test]
     fn encodes_multi_byte_descriptor_sizes() {
-        // Arrange
         let payload = vec![0xAB; 300];
 
-        // Act
         let encoded = descriptor(0x05, &payload);
 
-        // Assert
         assert_eq!(&encoded[..3], [0x05, 0x82, 0x2C]);
         assert_eq!(encoded.len(), 303);
     }

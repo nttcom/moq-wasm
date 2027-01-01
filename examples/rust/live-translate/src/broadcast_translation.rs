@@ -594,7 +594,6 @@ mod tests {
         catalog_sender.send(video_only).expect("sent");
         catalog_sender.send(with_audio).expect("sent");
 
-        // Act
         let (source, translated) =
             first_translatable_catalog(&mut catalog_receiver, "anon/live-translate/brave-otter")
                 .await
@@ -609,7 +608,6 @@ mod tests {
 
     #[test]
     fn channel_count_reads_every_notation_of_the_draft() {
-        // Act / Assert
         assert_eq!(channel_count(Some("mono")), 1);
         assert_eq!(channel_count(Some("stereo")), 2);
         assert_eq!(channel_count(Some("2ch")), 2);
@@ -619,10 +617,8 @@ mod tests {
 
     #[test]
     fn every_language_and_the_source_transcript_get_a_track() {
-        // Act
         let names: Vec<String> = TrackKey::all().map(TrackKey::name).collect();
 
-        // Assert
         assert_eq!(names.len(), 2 * TARGET_LANGUAGES.len() + 1);
         assert!(names.contains(&"audio_en".to_string()));
         assert!(names.contains(&"text_zh-Hans".to_string()));

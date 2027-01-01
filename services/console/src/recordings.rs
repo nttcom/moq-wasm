@@ -302,12 +302,10 @@ mod tests {
             RecorderClient::with_timeouts(&url, Duration::from_millis(100), Duration::from_secs(2))
                 .unwrap();
 
-        // Act
         let search = client.search("token", "app-1", "hello").await;
         let warm_up = client.warm_up_search("token", "app-1").await;
         let recordings = client.recordings("token", "app-1").await;
 
-        // Assert
         assert!(matches!(search, Ok(SearchAnswer::Results(_))));
         assert!(warm_up.is_ok());
         assert!(recordings.is_err());

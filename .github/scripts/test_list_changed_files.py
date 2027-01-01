@@ -16,7 +16,6 @@ def script():
 
 class ListChangedFiles(unittest.TestCase):
     def test_a_renamed_file_lists_its_old_and_new_paths(self):
-        # Arrange
         with tempfile.TemporaryDirectory() as directory:
             def git(*arguments):
                 command = ["git", "-c", "user.name=a", "-c", "user.email=a@example.com", *arguments]
@@ -31,10 +30,8 @@ class ListChangedFiles(unittest.TestCase):
             git("commit", "-qm", "move")
             environment = {**os.environ, "EVENT_NAME": "push", "BEFORE": base, "GITHUB_OUTPUT": os.devnull}
 
-            # Act
             subprocess.run(["bash", "-c", script()], cwd=directory, env=environment, check=True)
 
-            # Assert
             listed = Path(directory, "changed-files.txt").read_text().splitlines()
             self.assertEqual(listed, ["new.rs", "old.rs"])
 

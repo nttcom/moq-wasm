@@ -74,12 +74,10 @@ mod tests {
 
     #[tokio::test]
     async fn update_refuses_a_registry_with_a_bad_row_that_a_reader_loads() {
-        // Arrange
         let registry = FakeRegistry::run();
         registry.put(&registry_with_a_bad_row()).await;
         let store = registry.store();
 
-        // Act
         let readable = RegistryReader::new(registry.store()).load().await.unwrap();
         let outcome = store
             .update(|apps| {
@@ -88,7 +86,6 @@ mod tests {
             })
             .await;
 
-        // Assert
         assert_eq!(readable.len(), 2);
         assert!(outcome.is_err());
         assert!(store.load().await.is_err());
@@ -97,13 +94,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_left_out_part_is_logged_once_per_stored_version() {
-        // Arrange
         let registry = FakeRegistry::run();
         registry.put(&registry_with_a_bad_row()).await;
         let reader = RegistryReader::new(registry.store());
         let (logs, _guard) = CapturedLogs::start();
 
-        // Act
         reader.load().await.unwrap();
         reader.load().await.unwrap();
         let first = logs.text();
@@ -112,7 +107,6 @@ mod tests {
         registry.put(&rows).await;
         reader.load().await.unwrap();
 
-        // Assert
         let lines: Vec<&str> = first.lines().collect();
         assert_eq!(lines.len(), 2, "{first}");
         assert!(lines[0].contains("ERROR"), "{first}");

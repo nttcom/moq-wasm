@@ -177,16 +177,13 @@ mod tests {
 
     #[test]
     fn walks_sibling_atoms() {
-        // Arrange
         let data = [
             0, 0, 0, 9, b'f', b't', b'y', b'p', 1, 0, 0, 0, 10, b'm', b'd', b'a', b't', 2, 3,
         ];
 
-        // Act
         let found: Vec<(&[u8], &[u8])> =
             atoms(&data).map(|atom| (atom.kind, atom.payload)).collect();
 
-        // Assert
         assert_eq!(
             found,
             [(&b"ftyp"[..], &[1][..]), (&b"mdat"[..], &[2, 3][..])]
@@ -195,20 +192,16 @@ mod tests {
 
     #[test]
     fn stops_before_an_incomplete_atom() {
-        // Arrange
         let data = [0, 0, 0, 12, b'm', b'o', b'o', b'f', 1, 2];
 
-        // Act / Assert
         assert!(atoms(&data).next().is_none());
         assert!(matches!(peek(&data), Ok(Some((12, b"moof")))));
     }
 
     #[test]
     fn tells_an_incomplete_header_from_an_invalid_size() {
-        // Arrange
         let short = [0, 0, 0, 8, b'm', b'o', b'o'];
 
-        // Act / Assert
         assert!(matches!(peek(&short), Ok(None)));
         for size in [0u32, 1, 2, 6, 7] {
             let data = [&size.to_be_bytes()[..], b"mdat"].concat();
@@ -222,24 +215,19 @@ mod tests {
 
     #[test]
     fn stops_before_an_atom_with_an_invalid_size() {
-        // Arrange
         let data = [
             0, 0, 0, 7, b'm', b'd', b'a', b't', 0, 0, 0, 8, b'f', b't', b'y', b'p',
         ];
 
-        // Act / Assert
         assert!(atoms(&data).next().is_none());
     }
 
     #[test]
     fn reads_the_version_and_flags_of_a_full_atom() {
-        // Arrange
         let payload = [1, 0x00, 0x02, 0x01, 9];
 
-        // Act
         let atom = full_atom(&payload, "tfhd").unwrap();
 
-        // Assert
         assert!(atom.is_version_one());
         assert_eq!(atom.flags, 0x0201);
         assert_eq!(atom.body, [9]);
@@ -247,13 +235,10 @@ mod tests {
 
     #[test]
     fn parses_an_ordinary_atom_header_and_rejects_size_below_the_header() {
-        // Arrange
         let ordinary = [0, 0, 0, 24, b'm', b'o', b'o', b'v', 1, 2];
 
-        // Act
         let header = parse_atom_header(&ordinary, 100).unwrap();
 
-        // Assert
         assert_eq!(
             header,
             AtomHeader {
@@ -272,14 +257,11 @@ mod tests {
 
     #[test]
     fn parses_a_64_bit_size_and_requires_the_full_header() {
-        // Arrange
         let mut extended = vec![0, 0, 0, 1, b'm', b'o', b'o', b'v'];
         extended.extend_from_slice(&32u64.to_be_bytes());
 
-        // Act
         let header = parse_atom_header(&extended, 100).unwrap();
 
-        // Assert
         assert_eq!(
             header,
             AtomHeader {
@@ -298,13 +280,10 @@ mod tests {
 
     #[test]
     fn a_zero_size_runs_to_the_end_of_the_file() {
-        // Arrange
         let running = [0, 0, 0, 0, b'm', b'd', b'a', b't', 1, 2];
 
-        // Act
         let header = parse_atom_header(&running, 10).unwrap();
 
-        // Assert
         assert_eq!(
             header,
             AtomHeader {
@@ -317,10 +296,8 @@ mod tests {
 
     #[test]
     fn an_atom_that_passes_the_end_or_a_truncated_header_is_rejected() {
-        // Arrange
         let past_end = [0, 0, 0, 24, b'm', b'd', b'a', b't'];
 
-        // Act / Assert
         let error = parse_atom_header(&past_end, 20).unwrap_err().to_string();
         assert!(error.contains("mdat") && error.contains("24"), "{error}");
         assert!(parse_atom_header(&past_end[..7], 100).is_err());
@@ -436,10 +413,8 @@ mod tests {
         proptest! {
             #[test]
             fn matches_the_box_header_model((bytes, remaining) in header_and_remaining()) {
-                // Act
                 let parsed = parse_atom_header(&bytes, remaining).ok();
 
-                // Assert
                 prop_assert_eq!(
                     parsed,
                     model(&bytes, remaining),

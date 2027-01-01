@@ -177,17 +177,14 @@ mod tests {
 
     #[tokio::test]
     async fn exchanges_the_source_token_with_a_boundary_around_the_directory() {
-        // Arrange
         let google = FakeTokenExchange::answering(3600, 200, scoped(Some(1800))).await;
 
-        // Act
         let token = google
             .tokens("bucket")
             .token("prefix/anon/recordings/1-a")
             .await
             .unwrap();
 
-        // Assert
         assert_eq!(token.value, "scoped-token");
         assert_eq!(token.expires_in, Duration::from_secs(1800));
         let Exchange {
@@ -235,26 +232,20 @@ mod tests {
 
     #[tokio::test]
     async fn a_token_without_a_lifetime_lives_as_long_as_its_source() {
-        // Arrange
         let google = FakeTokenExchange::answering(1000, 200, scoped(None)).await;
 
-        // Act
         let token = google.tokens("bucket").token("a").await.unwrap();
 
-        // Assert
         assert_eq!(token.expires_in, Duration::from_secs(1000));
     }
 
     #[tokio::test]
     async fn a_token_about_to_expire_is_not_handed_out() {
         for (source, answer) in [(3600, scoped(Some(60))), (30, scoped(None))] {
-            // Arrange
             let google = FakeTokenExchange::answering(source, 200, answer).await;
 
-            // Act
             let token = google.tokens("bucket").token("a").await;
 
-            // Assert
             assert!(token.is_err(), "source {source}");
         }
     }
@@ -262,30 +253,24 @@ mod tests {
     #[tokio::test]
     async fn the_source_token_is_read_again_within_five_minutes_of_its_end() {
         for (source_expires_in, expected_reads) in [(3600, 1), (299, 2)] {
-            // Arrange
             let google =
                 FakeTokenExchange::answering(source_expires_in, 200, scoped(Some(3600))).await;
             let tokens = google.tokens("bucket");
 
-            // Act
             tokens.token("a").await.unwrap();
             tokens.token("b").await.unwrap();
 
-            // Assert
             assert_eq!(google.source_reads(), expected_reads, "{source_expires_in}");
         }
     }
 
     #[tokio::test]
     async fn a_refused_exchange_says_why() {
-        // Arrange
         let refusal = json!({ "error": "invalid_request", "error_description": "bad options" });
         let google = FakeTokenExchange::answering(3600, 400, refusal).await;
 
-        // Act
         let token = google.tokens("bucket").token("a").await;
 
-        // Assert
         assert_eq!(
             format!("{:#}", token.err().unwrap()),
             r#"the token exchange answered 400 Bad Request: {"error":"invalid_request","error_description":"bad options"}"#
@@ -295,10 +280,8 @@ mod tests {
     #[test]
     fn a_directory_a_condition_cannot_match_is_refused() {
         for directory in ["a%5Cb/recordings/1", "a+b/recordings/1", "a\nb"] {
-            // Act
             let boundary = access_boundary("bucket", directory);
 
-            // Assert
             assert!(boundary.is_err(), "{directory:?}");
         }
     }
@@ -321,10 +304,8 @@ mod tests {
     proptest! {
         #[test]
         fn a_cel_literal_denotes_its_value(value in r#"[a'\\%"/é ]{0,16}"#) {
-            // Act
             let literal = cel_string(&value).unwrap();
 
-            // Assert
             prop_assert_eq!(read_literal(&literal), Some(value));
         }
     }

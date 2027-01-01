@@ -62,7 +62,6 @@ mod tests {
 
     #[test]
     fn only_the_static_g711_payload_types_are_known() {
-        // Act / Assert
         assert_eq!(G711::from_payload_type(0), Some(G711::Pcmu));
         assert_eq!(G711::from_payload_type(8), Some(G711::Pcma));
         assert_eq!(G711::from_payload_type(101), None);

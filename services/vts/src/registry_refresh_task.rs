@@ -36,16 +36,13 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn run_picks_up_a_changed_registry() {
-        // Arrange
         let file = TemporaryRegistryFile::new();
         file.write("[]");
         let registry = Arc::new(Registry::load(file.reader()).await.unwrap());
         let _task = RegistryRefreshTask::run(registry.clone());
 
-        // Act
         file.write(r#"[{ "appId": "a", "secret": "s", "isRelay": false }]"#);
 
-        // Assert
         tokio::time::timeout(REFRESH_INTERVAL * 3, async {
             while registry.apps().get("a").is_none() {
                 tokio::time::sleep(REFRESH_INTERVAL).await;

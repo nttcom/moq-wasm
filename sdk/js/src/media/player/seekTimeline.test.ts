@@ -44,11 +44,9 @@ test('a later catalog updates the tracks the followed timeline depends on', () =
   const seek = new SeekTimeline()
   const first = seek.followMediaTimeline(timeline('video_timeline', ['audio']), 'room')
 
-  // Act
   const again = seek.followMediaTimeline(timeline('video_timeline', ['video', 'audio']), 'room')
   const other = seek.followMediaTimeline(timeline('screenshare_timeline', ['screenshare']), 'room')
 
-  // Assert
   expect([first, again, other]).toEqual([true, false, false])
   expect(seek.mediaTimelineTrackName).toBe('video_timeline')
   expect(seek.stampedByMediaTimeline('video')).toBe(true)
@@ -56,38 +54,30 @@ test('a later catalog updates the tracks the followed timeline depends on', () =
 })
 
 test('a timeline whose SUBSCRIBE failed is followed again at the next catalog', () => {
-  // Arrange
   const seek = new SeekTimeline()
   seek.followMediaTimeline(timeline('video_timeline', ['video']), 'room')
 
-  // Act
   seek.forgetMediaTimeline()
   const again = seek.followMediaTimeline(timeline('video_timeline', ['video']), 'room')
 
-  // Assert
   expect(again).toBe(true)
 })
 
 test('the groups of a finished broadcast stay listed while its timeline moves to another namespace', () => {
-  // Arrange
   const seek = followingVideoTimeline()
   seek.applyCatalogTracks(vodTracks(40_000))
   seek.replaceMediaTimeline(timelineObject(100, 120), 'video')
 
-  // Act
   const moved = seek.followMediaTimeline(timeline('video_timeline', ['video']), 'room/camera')
 
-  // Assert
   expect(moved).toBe(true)
   expect(seek.axis().seekable).toBe(true)
 })
 
 test('a seek reaches a group only the media timeline lists', () => {
-  // Arrange
   const seek = followingVideoTimeline()
   seek.replaceMediaTimeline(timelineObject(100, 120), 'video')
 
-  // Act
   const target = seek.groups.resolveSeekTarget((FIRST_ENCODED_AT_MS + 5 * GROUP_MS + 500) * 1_000)
 
   // Assert: group 120 is still open
@@ -97,25 +87,20 @@ test('a seek reaches a group only the media timeline lists', () => {
 })
 
 test('the groups of another source are no seek targets', () => {
-  // Arrange
   const seek = followingVideoTimeline()
 
-  // Act
   seek.replaceMediaTimeline(timelineObject(100, 120), 'screenshare')
 
-  // Assert
   expect(seek.groups.latest).toBeUndefined()
   expect(seek.axis().seekable).toBe(false)
 })
 
 test('a group a FETCH found evicted stays forgotten while the timeline still lists it', () => {
-  // Arrange
   const seek = followingVideoTimeline()
   seek.replaceMediaTimeline(timelineObject(100, 120), 'video')
   seek.groups.forget(100n)
   seek.groups.forget(101n)
 
-  // Act
   seek.replaceMediaTimeline(timelineObject(100, 121), 'video')
   const beforeOldest = seek.groups.resolveSeekTarget(0)
   const next = seek.groups.resolveSeekTarget((FIRST_ENCODED_AT_MS + 2 * GROUP_MS) * MICROS_PER_MILLI)
@@ -175,11 +160,9 @@ test('the audio of the source the timeline follows shares the video ids even whe
   ]
   seek.audio.record(101n, audioStart)
 
-  // Act
   const sameSource = seek.audioSharesVideoIds('video', 'audio')
   const otherSource = seek.audioSharesVideoIds('screenshare', 'audio')
 
-  // Assert
   expect([sameSource, otherSource]).toEqual([true, false])
 })
 
@@ -192,10 +175,8 @@ test('a live axis is the replayable window, whatever presentation times the time
     FIRST_ENCODED_AT_MS + index * GROUP_MS
   ])
 
-  // Act
   seek.replaceMediaTimeline(JSON.stringify(records), 'video')
 
-  // Assert
   const liveEdgeSeconds = (FIRST_ENCODED_AT_MS + 10 * GROUP_MS) / 1_000
   expect(seek.axis()).toEqual({
     liveEdgeSeconds,
@@ -211,10 +192,8 @@ test('the axis of a broadcast that is not live runs from the first timeline reco
   const seek = followingVideoTimeline()
   seek.applyCatalogTracks(vodTracks(20_000))
 
-  // Act
   seek.replaceMediaTimeline(timelineObject(100, 109), 'video')
 
-  // Assert
   const startSeconds = FIRST_ENCODED_AT_MS / 1_000
   expect(seek.live).toBe(false)
   expect(seek.axis()).toEqual({
@@ -227,31 +206,25 @@ test('the axis of a broadcast that is not live runs from the first timeline reco
 })
 
 test('the newest group of a broadcast that is not live is closed and a seek target', () => {
-  // Arrange
   const seek = followingVideoTimeline()
   seek.applyCatalogTracks(vodTracks(20_000))
   seek.replaceMediaTimeline(timelineObject(100, 109), 'video')
 
-  // Act
   const target = seek.groups.resolveSeekTarget((FIRST_ENCODED_AT_MS + 30_000) * 1_000)
 
-  // Assert
   expect(target?.groupId).toBe(109n)
   expect(seek.groups.newestClosed?.groupId).toBe(109n)
 })
 
 test('a broadcast with a track that is live, or that does not say, stays live', () => {
-  // Arrange
   const seek = new SeekTimeline()
   const [video, audio] = vodTracks(20_000)
 
-  // Act
   seek.applyCatalogTracks([video, { ...audio, isLive: true }])
   const withLiveAudio = seek.live
   seek.applyCatalogTracks([video, { name: 'audio', label: 'audio' }])
   const withGivenAudio = seek.live
 
-  // Assert
   expect([withLiveAudio, withGivenAudio]).toEqual([true, true])
 })
 
@@ -265,7 +238,6 @@ test('the live edge advances through a silent publisher while the window keeps i
   seek.groups.record(104n, locate(firstCaptureMs + 4_000))
   environment.advanceTo(firstCaptureMs + 4_000 + ARRIVAL_LAG_MS + 16_000)
 
-  // Act
   const axis = seek.axis()
   const behind = seek.groups.secondsBehindLive(102n)
 
@@ -296,7 +268,6 @@ test('a live timeline drops listed groups past the relay cache lifetime and seek
   // Arrange: 70 s of silence between two audio bursts, the last media timeline still listing the first burst
   const { seek, oldStartMs, newStartMs } = audioTimelineAfterGap()
 
-  // Act
   const oldest = seek.groups.oldest
   const axis = seek.axis()
   const oldTarget = seek.groups.resolveSeekTarget((oldStartMs + 2_000) * MICROS_PER_MILLI)
@@ -332,7 +303,6 @@ test('a live skip before the replayable window restarts from its oldest group wh
   const clamped = seek.clampToReplayableStart(beforeWindow)
   const skipped = seek.groups.resolveSeekTarget(clamped)
 
-  // Assert
   expect(oldest?.groupId).toBe(105n)
   expect(sought).toBeUndefined()
   expect(clamped).toBe(oldest?.captureMicros)
@@ -346,7 +316,6 @@ test('clampToReplayableStart leaves a position alone for a broadcast that is not
   seek.replaceMediaTimeline(timelineObject(100, 109), 'video')
   const beforeStart = FIRST_ENCODED_AT_MS * MICROS_PER_MILLI - 1
 
-  // Act
   const clamped = seek.clampToReplayableStart(beforeStart)
 
   // Assert: VOD clamps inside resolveSeekTarget instead
@@ -359,10 +328,8 @@ test('clampToReplayableStart leaves a position alone on an empty timeline', () =
   const seek = audioOnlyTimeline()
   const position = 123_456_789
 
-  // Act
   const clamped = seek.clampToReplayableStart(position)
 
-  // Assert
   expect(clamped).toBe(position)
 })
 
@@ -371,12 +338,10 @@ test('a live skip back in silence lands at the newest closed group while one bef
   const { seek, newStartMs } = audioTimelineAfterGap()
   const liveEdgeMicros = seek.groups.liveEdgeMicros ?? 0
 
-  // Act
   const inSilence = seek.skipBackFromLiveMicros(liveEdgeMicros + 5_000 * MICROS_PER_MILLI)
   const insideNewestClosed = seek.skipBackFromLiveMicros((newStartMs + 500) * MICROS_PER_MILLI)
   const inOpenNewest = seek.skipBackFromLiveMicros((newStartMs + 1_000) * MICROS_PER_MILLI)
 
-  // Assert
   expect(inSilence).toBe(newStartMs * MICROS_PER_MILLI)
   expect(insideNewestClosed).toBe((newStartMs + 500) * MICROS_PER_MILLI)
   expect(inOpenNewest).toBe(newStartMs * MICROS_PER_MILLI)
@@ -424,7 +389,6 @@ test('a live skip back inside an active open audio-only group keeps its target i
   deliver(101n, baseMs + 38_000)
   const targetMicros = (baseMs + 33_000) * MICROS_PER_MILLI
 
-  // Act
   const activeTarget = seek.skipBackFromLiveMicros(targetMicros)
 
   // Assert: the active audio group keeps the target; after silence the closed group's start is used
@@ -591,7 +555,6 @@ test('a live timeline keeps one retention horizon and a monotonic live edge as l
     check(step)
   }
 
-  // Assert
   expect(boundaryProbes).toBeGreaterThan(0)
   expect(violations).toEqual([])
 })
@@ -788,7 +751,6 @@ test('seeded clock steps, jitter and back-to-back outliers recover the live edge
     }
   }
 
-  // Assert
   expect(steps).toBeGreaterThan(0)
   expect(outliers).toBeGreaterThan(0)
   expect(backToBackOutliers).toBeGreaterThan(0)

@@ -116,14 +116,11 @@ mod tests {
 
     #[test]
     fn round_trips_the_fixed_header() {
-        // Arrange
         let payload = [0x65, 0x88, 0x84];
 
-        // Act
         let packet = header().encode(&payload);
         let (parsed, parsed_payload) = Header::parse(&packet).unwrap();
 
-        // Assert
         assert_eq!(
             packet.as_ref(),
             [
@@ -142,10 +139,8 @@ mod tests {
         packet.extend_from_slice(&[0xBE, 0xDE, 0x00, 0x01, 0xAA, 0xAA, 0xAA, 0xAA]);
         packet.extend_from_slice(&[0x41, 0x9A, 0x00, 0x02]);
 
-        // Act
         let (header, payload) = Header::parse(&packet).unwrap();
 
-        // Assert
         assert!(!header.marker);
         assert_eq!(header.payload_type, 96);
         assert_eq!(payload, [0x41, 0x9A]);
@@ -153,10 +148,8 @@ mod tests {
 
     #[test]
     fn extends_values_across_the_wrap_in_both_directions() {
-        // Arrange
         let mut highest = None;
 
-        // Act
         let first = extend_wrapping(&mut highest, u32::MAX as u64, 32);
         let wrapped = extend_wrapping(&mut highest, 5, 32);
         let late = extend_wrapping(&mut highest, u32::MAX as u64 - 1, 32);
@@ -169,13 +162,11 @@ mod tests {
 
     #[test]
     fn rejects_other_versions_and_truncated_packets() {
-        // Arrange
         let version_one = [0x40, 0x60, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1];
         let truncated_csrc = [0x81, 0x60, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1];
         let overlong_extension = [0x90, 0x60, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 9];
         let bad_padding = [0xA0, 0x60, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0x41, 0x05];
 
-        // Act / Assert
         assert!(Header::parse(&version_one).is_err());
         assert!(Header::parse(&truncated_csrc).is_err());
         assert!(Header::parse(&overlong_extension).is_err());

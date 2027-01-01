@@ -194,7 +194,6 @@ mod tests {
             },
         };
 
-        // Act
         let error = run(args).await.unwrap_err();
 
         // Assert: the command fails instead of skipping quietly, and sends no request
@@ -233,7 +232,6 @@ mod tests {
             },
         };
 
-        // Act
         run(args).await.unwrap();
 
         // Assert: skipped instead of failing, with no request to the server
@@ -267,7 +265,6 @@ mod tests {
             },
         };
 
-        // Act
         let error = run(args).await.unwrap_err();
 
         // Assert: both failures are counted and nothing reached the embedding or Qdrant server
@@ -313,7 +310,6 @@ mod tests {
             search: search_args(&server.url),
         };
 
-        // Act
         let error = run_visual(args).await.unwrap_err();
 
         // Assert: only the unreadable state fails; no request reached the server
@@ -356,7 +352,6 @@ mod tests {
             search: search_args(&server.url),
         };
 
-        // Act
         run_visual(args).await.unwrap();
 
         // Assert: skipped instead of failing, with no request to the server

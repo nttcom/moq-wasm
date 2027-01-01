@@ -336,7 +336,6 @@ mod tests {
 
     #[tokio::test]
     async fn an_unhandleable_amf0_command_does_not_log_the_stream_key() {
-        // Arrange
         let (logs, _capture) = CapturedLogs::start();
         let (mut session, _) = GuardedSession::new().unwrap();
         let mut queue = VecDeque::new();
@@ -349,12 +348,10 @@ mod tests {
             additional_values: vec![Amf0Value::Utf8String(stream_key.to_string())],
         };
 
-        // Act
         handle_event(&mut session, &mut queue, event, &mut state)
             .await
             .unwrap();
 
-        // Assert
         let output = logs.text();
         assert!(output.contains("rtmp_command=releaseStream"), "{output}");
         assert!(!output.contains("secret-stream-key"), "{output}");
@@ -370,27 +367,21 @@ mod tests {
 
     #[test]
     fn media_of_a_stream_whose_publish_was_not_accepted_is_dropped() {
-        // Arrange
         let mut state = state(None);
 
-        // Act
         state.handle_media_tag("anon/live", "stream", audio_tag());
 
-        // Assert
         assert!(state.streams.is_empty());
     }
 
     #[tokio::test]
     async fn a_stream_starts_without_a_relay_to_only_demux_it() {
-        // Arrange
         let mut state = state(None);
 
-        // Act
         let started = state
             .start_stream(stream_path("anon/live", "stream"), anonymous_admission())
             .await;
 
-        // Assert
         assert!(started.is_ok());
         assert!(state.streams.contains_key("anon/live/stream"));
     }
@@ -406,19 +397,16 @@ mod tests {
         };
         let mut state = state(Some(relay));
 
-        // Act
         let started = state
             .start_stream(stream_path("anon/live", "stream"), anonymous_admission())
             .await;
 
-        // Assert
         assert!(started.is_err());
         assert!(state.streams.is_empty());
     }
 
     #[test]
     fn the_namespace_is_the_app_and_the_stream_key_without_its_name() {
-        // Act / Assert
         assert_eq!(
             StreamRequest::parse("anon/live/test", "stream"),
             StreamRequest {
@@ -434,20 +422,16 @@ mod tests {
 
     #[test]
     fn a_stream_name_that_is_a_jwt_is_the_token() {
-        // Arrange
         let token = sign_token(&serde_json::json!({ "appId": "temp-a" }), "s").unwrap();
 
-        // Act
         let request = StreamRequest::parse("temp-a/live", &format!("test/{token}"));
 
-        // Assert
         assert_eq!(request.namespace, ["temp-a", "live", "test"]);
         assert_eq!(request.credential, Credential::Token(token));
     }
 
     #[test]
     fn a_stream_name_starting_with_a_key_id_is_a_stream_key() {
-        // Act / Assert
         assert_eq!(
             StreamRequest::parse("live", &format!("{KEY_ID}.secret.with.dots")).credential,
             Credential::StreamKey {
@@ -466,7 +450,6 @@ mod tests {
 
     #[test]
     fn a_stream_name_starting_with_sk_but_no_key_id_is_a_malformed_stream_key() {
-        // Arrange
         let names = [
             format!("{KEY_ID}-{KEY_SECRET}"),
             format!("{KEY_ID}{KEY_SECRET}"),
@@ -474,7 +457,6 @@ mod tests {
             "sk_0123.secret".to_string(),
         ];
 
-        // Act / Assert
         for name in names {
             assert_eq!(
                 StreamRequest::parse("live", &name).credential,

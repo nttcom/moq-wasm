@@ -84,7 +84,6 @@ async function subscribeAndExpectMedia(viewer: import('@playwright/test').Page, 
 }
 
 async function expectTrioExchangesMedia(browser: Browser, roomPrefix: string, bobRelay: 'a' | 'b'): Promise<void> {
-  // Arrange
   const alice = await arrangeMeetingClient(browser)
   const bob = await arrangeMeetingClient(browser)
   const carol = await arrangeMeetingClient(browser)
@@ -92,7 +91,6 @@ async function expectTrioExchangesMedia(browser: Browser, roomPrefix: string, bo
   try {
     const roomName = `${roomPrefix}-${Date.now()}`
 
-    // Act
     await joinRoom(alice.page, roomName, 'alice', 'a')
     await enableMedia(alice.page)
     await joinRoom(bob.page, roomName, 'bob', bobRelay)
@@ -100,7 +98,6 @@ async function expectTrioExchangesMedia(browser: Browser, roomPrefix: string, bo
     await joinRoom(carol.page, roomName, 'carol', 'a')
     await enableMedia(carol.page)
 
-    // Assert
     await Promise.all([
       expectCatalogSubscribed(alice.page.page, 'bob'),
       expectCatalogSubscribed(alice.page.page, 'carol'),
@@ -118,7 +115,6 @@ async function expectTrioExchangesMedia(browser: Browser, roomPrefix: string, bo
     await subscribeMedia(carol.page.page, 'alice')
     await subscribeMedia(carol.page.page, 'bob')
 
-    // Assert
     await expectMediaFlowing(alice.page.page, 'bob')
     await expectMediaFlowing(alice.page.page, 'carol')
     await expectMediaFlowing(bob.page.page, 'alice')
@@ -133,32 +129,27 @@ async function expectTrioExchangesMedia(browser: Browser, roomPrefix: string, bo
 }
 
 test('cross-relay: two clients on different relays see each other and receive video+audio', async ({ browser }) => {
-  // Arrange
   const client1 = await arrangeMeetingClient(browser)
   const client2 = await arrangeMeetingClient(browser)
 
   try {
     const roomName = `e2e-cross-relay-${Date.now()}`
 
-    // Act
     await joinRoom(client1.page, roomName, 'alice', 'a')
     await enableMedia(client1.page)
-    // Assert
+
     await expect(client1.page.roomName).toHaveText(roomName)
 
-    // Act
     await joinRoom(client2.page, roomName, 'bob', 'b')
     await enableMedia(client2.page)
-    // Assert
+
     await expect(client2.page.roomName).toHaveText(roomName)
     await expectCatalogStatus(client1.page.page, 'bob', 'subscribed', 60_000)
     await expectCatalogStatus(client2.page.page, 'alice', 'subscribed', 60_000)
 
-    // Act
     await subscribeMedia(client1.page.page, 'bob')
     await subscribeMedia(client2.page.page, 'alice')
 
-    // Assert
     await expectVideoPlaying(getMemberVideo(client1.page.page, 'bob'))
     await expectAudioPlaying(getMemberStats(client1.page.page, 'bob'))
     await expectVideoPlaying(getMemberVideo(client2.page.page, 'alice'))
@@ -187,7 +178,6 @@ test('a viewer who joins long after the last keyframe sees the camera without wa
     await joinRoom(bob.page, roomName, 'bob', 'b')
     await expectCatalogStatus(bob.page.page, 'alice', 'subscribed', 60_000)
 
-    // Act
     await subscribeMedia(bob.page.page, 'alice')
 
     // Assert: the next periodic keyframe is up to 18 s away
@@ -221,7 +211,6 @@ test('a camera whose first frame comes seconds after it is turned on stays in st
     await joinRoom(alice.page, roomName, 'alice', 'a')
     await joinRoom(bob.page, roomName, 'bob', 'a')
 
-    // Act
     await enableMedia(alice.page)
     await subscribeAndExpectMedia(bob.page.page, 'alice')
 
@@ -272,7 +261,6 @@ test('unmuting a member microphone keeps their picture on the viewer page', asyn
       }, 50)
     })
 
-    // Act
     await bob.page.toggleMicrophoneButton.click()
     await expectTrackStatus(alice.page.page, 'audio', 'bob', 'subscribed', 30_000)
     const framesAtUnmute = await bobVideo.evaluate(
@@ -304,7 +292,6 @@ test('applying new audio processing recaptures a running microphone without drop
   const { alice, bob } = await arrangeRecaptureMeeting(browser, 'e2e-audio-constraints', 'audio')
 
   try {
-    // Act
     await bob.page.page.getByTestId('microphone-options-button').click()
     await bob.page.page.getByRole('menuitem', { name: '設定' }).click()
     await bob.page.page.getByRole('checkbox', { name: 'エコーキャンセル', exact: true }).uncheck()
@@ -335,7 +322,6 @@ test('applying capture settings leaves a camera that was turned off off', async 
     await bob.page.toggleCameraButton.click()
     await expect(bob.page.toggleCameraButton).toHaveAccessibleName('カメラをオン')
 
-    // Act
     await bob.page.page.getByTestId('microphone-options-button').click()
     await bob.page.page.getByRole('menuitem', { name: '設定' }).click()
     await bob.page.page.getByRole('checkbox', { name: 'エコーキャンセル', exact: true }).uncheck()
@@ -357,7 +343,6 @@ test('switching the microphone device recaptures it without dropping its track',
   const { alice, bob } = await arrangeRecaptureMeeting(browser, 'e2e-audio-device-switch', 'audio')
 
   try {
-    // Act
     await bob.page.page.getByTestId('microphone-options-button').click()
     const otherDevice = bob.page.page.getByRole('menuitemradio', { checked: false }).first()
     await expect(otherDevice).toBeVisible()
@@ -387,7 +372,6 @@ test('applying new camera capture settings applies them to the running camera wi
   const { alice, bob } = await arrangeRecaptureMeeting(browser, 'e2e-video-constraints', 'video')
 
   try {
-    // Act
     await bob.page.page.getByTestId('camera-options-button').click()
     await bob.page.page.getByRole('menuitem', { name: '設定' }).click()
     await bob.page.page.getByLabel('解像度プリセット').selectOption('144p')
@@ -409,37 +393,31 @@ test('applying new camera capture settings applies them to the running camera wi
 })
 
 test('leave and rejoin with same memberName succeeds without stale-member failure', async ({ browser }) => {
-  // Arrange
   const client1 = await arrangeMeetingClient(browser)
   const client2 = await arrangeMeetingClient(browser)
 
   try {
     const roomName = `e2e-rejoin-${Date.now()}`
 
-    // Act
     await joinRoom(client1.page, roomName, 'alice', 'a')
     await enableMedia(client1.page)
     await joinRoom(client2.page, roomName, 'bob', 'a')
     await enableMedia(client2.page)
 
-    // Assert
     await expectCatalogSubscribed(client1.page.page, 'bob')
     await expectCatalogSubscribed(client2.page.page, 'alice')
 
-    // Act / Assert
     await subscribeMedia(client2.page.page, 'alice')
     await expectVideoPlaying(getMemberVideo(client2.page.page, 'alice'))
 
-    // Act
     await client2.page.leaveButton.click()
-    // Assert
+
     await expect(client2.page.roomName).not.toBeVisible({ timeout: 15_000 })
     await expect(getMemberCard(client1.page.page, 'bob')).not.toBeVisible({ timeout: 15_000 })
 
-    // Act
     await joinRoom(client2.page, roomName, 'bob', 'a')
     await enableMedia(client2.page)
-    // Assert
+
     await expect(client2.page.roomName).toHaveText(roomName)
     await expectCatalogSubscribed(client1.page.page, 'bob')
     await expectCatalogSubscribed(client2.page.page, 'alice')
@@ -456,33 +434,29 @@ test('three clients in the same room all see each other and receive video+audio'
 })
 
 test('repeated leave and rejoin keeps reconnecting with the same memberName', async ({ browser }) => {
-  // Arrange
   const alice = await arrangeMeetingClient(browser)
   const bob = await arrangeMeetingClient(browser)
 
   try {
     const roomName = `e2e-rejoin-loop-${Date.now()}`
 
-    // Act
     await joinRoom(alice.page, roomName, 'alice', 'a')
     await enableMedia(alice.page)
     await joinRoom(bob.page, roomName, 'bob', 'a')
     await enableMedia(bob.page)
-    // Assert
+
     await expectCatalogSubscribed(alice.page.page, 'bob')
     await expectCatalogSubscribed(bob.page.page, 'alice')
 
     for (let attempt = 1; attempt <= 3; attempt++) {
-      // Act
       await bob.page.leaveButton.click()
-      // Assert
+
       await expect(bob.page.roomName).not.toBeVisible({ timeout: 15_000 })
       await expect(getMemberCard(alice.page.page, 'bob')).not.toBeVisible({ timeout: 15_000 })
 
-      // Act
       await joinRoom(bob.page, roomName, 'bob', 'a')
       await enableMedia(bob.page)
-      // Assert
+
       await expect(bob.page.roomName).toHaveText(roomName)
       await expectCatalogSubscribed(alice.page.page, 'bob')
       await expectCatalogSubscribed(bob.page.page, 'alice')
@@ -515,7 +489,6 @@ test('a viewer switches a member camera between renditions on the same picture',
       element.dataset.beforeSwitch = 'true'
     })
 
-    // Act
     await openMemberDetails(bob.page.page, 'alice')
     await getTrackSelect(bob.page.page, 'video', 'alice').selectOption('camera_low')
 
@@ -525,7 +498,6 @@ test('a viewer switches a member camera between renditions on the same picture',
     await expectTrackStatus(bob.page.page, 'video', 'alice', 'subscribed')
     await expectInterFramesDecoded(video)
 
-    // Act
     await getTrackSelect(bob.page.page, 'video', 'alice').selectOption('@auto')
 
     // Assert: the tile is taller than 90 px and delivery keeps up, so Auto steps back up after its calm spell
@@ -575,17 +547,14 @@ async function arrangeTileSizeRoom(browser: Browser, roomPrefix: string) {
 }
 
 test('Auto follows the size of a member tile when the view changes', async ({ browser }) => {
-  // Arrange
   const { viewer, bobVideo, close } = await arrangeTileSizeRoom(browser, 'e2e-tile-size')
 
   try {
-    // Act
     await viewer.getByTestId('stage-view-button').click()
 
     // Assert: bob's filmstrip tile is shorter than 180 px, so Auto drops him to 320x180
     await expect.poll(async () => videoWidth(bobVideo), { timeout: 20_000 }).toBe(320)
 
-    // Act
     await viewer.getByTestId('stage-view-button').click()
 
     // Assert: the gallery tile raises the ceiling and Auto takes it without the calm spell of a network step up
@@ -606,13 +575,11 @@ test('Auto follows a tile resized long after its last switch, though the publish
     await expect.poll(async () => videoWidth(bobVideo), { timeout: 20_000 }).toBe(320)
     await viewer.waitForTimeout(12_000)
 
-    // Act
     await viewer.getByTestId('stage-view-button').click()
 
     // Assert: Auto takes 640x360 though the switch to 320x180 has not retired the outgoing rendition
     await expect.poll(async () => videoWidth(bobVideo), { timeout: 8_000 }).toBe(640)
 
-    // Act
     await viewer.getByTestId('stage-view-button').click()
 
     // Assert: Auto drops to 320x180 while the switch to 640x360 still waits to retire 320x180
@@ -646,11 +613,9 @@ test('a member who starts the camera into a filmstrip tile plays on the low rend
     await joinRoom(bob.page, roomName, 'bob', 'a')
     const widths = await recordVideoWidths(alice.page.page, 'bob')
 
-    // Act
     await enableMedia(bob.page)
     await bob.page.toggleMicrophoneButton.click()
 
-    // Assert
     await expect.poll(widths, { timeout: 30_000 }).toContain(320)
     expect(await widths()).toEqual([320])
   } finally {
@@ -699,7 +664,6 @@ test('closing the filmstrip unsubscribes the video of the members it hid', async
     await expect(alice.page.page.getByTestId('member-chip-bob')).toHaveClass(/ring-success/, { timeout: 20_000 })
     await alice.page.page.getByTestId('stage-view-button').click()
 
-    // Act
     await alice.page.page.getByTestId('filmstrip-button').click()
 
     // Assert: only the focused speaker's video is still received, and his audio with it
@@ -707,10 +671,8 @@ test('closing the filmstrip unsubscribes the video of the members it hid', async
     await expectTrackStatus(alice.page.page, 'video', 'bob', 'subscribed')
     await expectTrackStatus(alice.page.page, 'audio', 'bob', 'subscribed')
 
-    // Act
     await alice.page.page.getByTestId('filmstrip-button').click()
 
-    // Assert
     await expectTrackStatus(alice.page.page, 'video', 'carol', 'subscribed', 60_000)
   } finally {
     await alice.context.close()
@@ -722,7 +684,6 @@ test('closing the filmstrip unsubscribes the video of the members it hid', async
 test('the camera and screen share buttons follow the streams as each is turned off and on again', async ({
   browser
 }) => {
-  // Arrange
   const alice = await arrangeMeetingClient(browser)
 
   try {
@@ -759,7 +720,6 @@ test('a viewer decodes a shared tab at the aspect ratio it was captured at', asy
     await joinRoom(bob.page, roomName, 'bob', 'a')
     await expectCatalogSubscribed(bob.page.page, 'alice')
 
-    // Act
     await startScreenShare(alice.page)
 
     // Assert: bob subscribes to the share without a click and plays it
@@ -786,11 +746,9 @@ test('a viewer draws a still screen share from the one keyframe it is sent', asy
     await enableMedia(alice.page, { camera: false })
     await startScreenShare(alice.page)
 
-    // Act
     await joinRoom(bob.page, roomName, 'bob', 'a')
     await expectTrackStatus(bob.page.page, 'screenshare', 'alice', 'subscribed', 60_000)
 
-    // Assert
     const shared = getMemberScreenShareVideo(bob.page.page, 'alice')
     await expect
       .poll(async () => shared.evaluate((el) => (el as HTMLVideoElement).readyState), { timeout: 5_000 })
@@ -820,7 +778,6 @@ test('a viewer who joins a still screen share later draws it from the relay cach
       )
       .toBeGreaterThanOrEqual(2)
 
-    // Act
     await joinRoom(carol.page, roomName, 'carol', 'a')
     await expectTrackStatus(carol.page.page, 'screenshare', 'alice', 'subscribed', 60_000)
 
@@ -837,7 +794,6 @@ test('a viewer who joins a still screen share later draws it from the relay cach
 })
 
 test('a viewer shows the pub to sub delay of a member who only has the microphone on', async ({ browser }) => {
-  // Arrange
   const alice = await arrangeMeetingClient(browser)
   const bob = await arrangeMeetingClient(browser)
 
@@ -846,7 +802,6 @@ test('a viewer shows the pub to sub delay of a member who only has the microphon
     await joinRoom(alice.page, roomName, 'alice', 'a')
     await enableMedia(alice.page, { camera: false })
 
-    // Act
     await joinRoom(bob.page, roomName, 'bob', 'a')
 
     // Assert: without video, the delay comes from the audio track
@@ -875,7 +830,6 @@ test('a viewer hears a member who joined with datagram audio', async ({ browser 
     await joinRoom(alice.page, roomName, 'alice', 'a', { audioDatagram: true })
     await enableMedia(alice.page)
 
-    // Act
     await joinRoom(bob.page, roomName, 'bob', 'b')
     await subscribeMedia(bob.page.page, 'alice')
     await openMemberDetails(bob.page.page, 'alice')
@@ -947,7 +901,6 @@ test('a quiet microphone sends next to nothing unless its member turned that off
       await enableMedia(page, { camera: false })
     }
 
-    // Act
     await joinRoom(bob.page, roomName, 'bob', 'b')
 
     // Assert: bob receives both microphones, and only carol's costs bandwidth. The capture time of
@@ -1063,10 +1016,8 @@ test('the stats charts of a member are drawn across the full panel width', async
     await joinRoom(bob.page, roomName, 'bob', 'a')
     await subscribeMedia(bob.page.page, 'alice')
 
-    // Act
     await openMemberDetails(bob.page.page, 'alice')
 
-    // Assert
     await expect.poll(async () => widestPlotRatio(bob.page.page), { timeout: 30_000 }).toBeGreaterThan(0.9)
   } finally {
     await alice.context.close()
@@ -1079,7 +1030,6 @@ test('multiple clients on a single relay all connect and receive video+audio', a
 })
 
 test('chat message sent by one client is displayed on the receiving client', async ({ browser }) => {
-  // Arrange
   const alice = await arrangeMeetingClient(browser)
   const bob = await arrangeMeetingClient(browser)
   // Slow down bob's rendering so the auto-subscribe effect runs late, as in CI.
@@ -1088,23 +1038,19 @@ test('chat message sent by one client is displayed on the receiving client', asy
   try {
     const roomName = `e2e-chat-${Date.now()}`
 
-    // Act
     await joinRoom(alice.page, roomName, 'alice', 'a')
     await enableMedia(alice.page)
     await joinRoom(bob.page, roomName, 'bob', 'a')
     await enableMedia(bob.page)
 
-    // Assert
     await expectCatalogSubscribed(alice.page.page, 'bob')
     await expectCatalogSubscribed(bob.page.page, 'alice')
     // Wait for bob's chat subscription before sending so the message is not missed.
     await expectTrackStatus(bob.page.page, 'chat', 'alice', 'subscribed', 60_000)
 
-    // Act
     const message = `hello-from-alice-${Date.now()}`
     await sendChatMessage(alice.page, message)
 
-    // Assert
     await openChat(bob.page)
     await expect(getChatMessageByText(bob.page.page, message)).toBeVisible({ timeout: 30_000 })
     // Only one chat subscription exists, so the message appears once.
@@ -1117,7 +1063,6 @@ test('chat message sent by one client is displayed on the receiving client', asy
 })
 
 test('two clients with the same room passphrase play encrypted video, audio, and chat', async ({ browser }) => {
-  // Arrange
   const alice = await arrangeMeetingClient(browser)
   const bob = await arrangeMeetingClient(browser)
   const passphrase = `e2e-e2ee-key-${Date.now()}`
@@ -1125,13 +1070,11 @@ test('two clients with the same room passphrase play encrypted video, audio, and
   try {
     const roomName = `e2e-e2ee-${Date.now()}`
 
-    // Act
     await joinRoom(alice.page, roomName, 'alice', 'a', { passphrase })
     await enableMedia(alice.page)
     await joinRoom(bob.page, roomName, 'bob', 'a', { passphrase })
     await enableMedia(bob.page)
 
-    // Assert
     await expect(alice.page.page.getByTestId('e2ee-badge')).toBeVisible()
     await expect(bob.page.page.getByTestId('e2ee-badge')).toBeVisible()
     await expectCatalogStatus(bob.page.page, 'alice', 'subscribed', 60_000)
@@ -1154,7 +1097,6 @@ test('two clients with the same room passphrase play encrypted video, audio, and
 })
 
 test('a member tile shows why its encrypted catalog cannot be decrypted', async ({ browser }) => {
-  // Arrange
   const alice = await arrangeMeetingClient(browser)
   const wrongKey = await arrangeMeetingClient(browser)
   const keyless = await arrangeMeetingClient(browser)
@@ -1165,7 +1107,6 @@ test('a member tile shows why its encrypted catalog cannot be decrypted', async 
     await joinRoom(alice.page, roomName, 'alice', 'a', { passphrase })
     await enableMedia(alice.page)
 
-    // Act
     await joinRoom(wrongKey.page, roomName, 'wrong', 'a', { passphrase: `${passphrase}-wrong` })
     await joinRoom(keyless.page, roomName, 'keyless', 'a')
 
@@ -1192,11 +1133,9 @@ test('a member tile shows why its encrypted catalog cannot be decrypted', async 
 })
 
 test('an invalid token is rejected by the relay with a surfaced reason', async ({ browser }) => {
-  // Arrange
   const client = await arrangeMeetingClient(browser, { jwt: 'not-a-jwt' })
 
   try {
-    // Act
     await client.page.roomNameInput.fill(`e2e-auth-${Date.now()}`)
     await client.page.userNameInput.fill('mallory')
     await client.page.relayPickerToggle.click()

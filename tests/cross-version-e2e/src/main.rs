@@ -202,21 +202,18 @@ async fn relays_live_and_fetched_objects(
     publisher_version: Version,
     subscriber_version: Version,
 ) -> anyhow::Result<()> {
-    // Arrange
     let namespace = unique_namespace("live-and-fetch");
     let served = ServedTrack::start(publisher_version, &namespace).await?;
     let subscriber = connect(subscriber_version).await?;
     let mut reader = subscribe(&subscriber, &namespace).await?;
     tokio::time::sleep(SETTLE).await;
 
-    // Act
     for group_id in 0..3 {
         served.send_stream_group(group_id).await?;
     }
     let live = receive(&mut reader, 3 * OBJECTS_PER_GROUP).await?;
     let fetched = fetch_ids(&subscriber, &namespace, 1).await?;
 
-    // Assert
     ensure!(live == on_streams(0..3), "live objects: {live:?}");
     let expected: Vec<(u64, u64)> = on_streams(0..2)
         .into_iter()
@@ -234,7 +231,6 @@ async fn relays_live_and_fetched_objects(
 async fn relays_a_mixed_track_in_one_preference_to_draft14(
     datagram_first: bool,
 ) -> anyhow::Result<()> {
-    // Arrange
     let namespace = unique_namespace(if datagram_first {
         "mixed-datagram-first"
     } else {
@@ -266,7 +262,6 @@ async fn relays_a_mixed_track_in_one_preference_to_draft14(
     draft14_received.extend(receive(&mut draft14_reader, 2 * OBJECTS_PER_GROUP).await?);
     draft18_received.extend(receive(&mut draft18_reader, 2 * OBJECTS_PER_GROUP).await?);
 
-    // Assert
     let as_published = |group_id: u64, _object_id: u64| {
         let datagram = (group_id == 1) != datagram_first;
         if datagram {
@@ -340,7 +335,6 @@ async fn refuses_a_track_with_a_mandatory_track_property() -> anyhow::Result<()>
         }
     };
 
-    // Act
     let refusals = tokio::select! {
         result = answer => {
             result?;
@@ -354,7 +348,6 @@ async fn refuses_a_track_with_a_mandatory_track_property() -> anyhow::Result<()>
         } => refusals?,
     };
 
-    // Assert
     let refused_with = |refusal: &Option<anyhow::Error>| match refusal
         .as_ref()?
         .downcast_ref::<RequestFailure>()?
@@ -489,7 +482,6 @@ fn group_0_unknown_then_group_1() -> Vec<String> {
 }
 
 async fn a_zero_fill_timeout_serves_the_cache_without_waiting() -> anyhow::Result<()> {
-    // Act
     let fetched = fetch_with_fill_timeout(Duration::ZERO).await?;
 
     // Assert: draft-18 §10.2.5 MUST NOT wait for upstream delivery
@@ -508,7 +500,6 @@ async fn a_zero_fill_timeout_serves_the_cache_without_waiting() -> anyhow::Resul
 }
 
 async fn a_fill_timeout_bounds_the_upstream_wait() -> anyhow::Result<()> {
-    // Act
     let budget = Duration::from_millis(300);
     let fetched = fetch_with_fill_timeout(budget).await?;
 

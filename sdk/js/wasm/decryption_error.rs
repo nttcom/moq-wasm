@@ -23,7 +23,6 @@ mod tests {
 
     #[test]
     fn catalog_decryption_error_names_every_failure_for_the_page() {
-        // Act / Assert
         assert_eq!(
             catalog_decryption_error(&UnprotectError::MissingKeyId),
             "not-encrypted"

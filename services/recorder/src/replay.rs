@@ -476,7 +476,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_panicked_fetch_leaves_the_active_set() {
-        // Arrange
         let mut fetches = JoinSet::new();
         let mut active = HashMap::new();
         let panicked = fetches.spawn(async { panic!("FETCH task panicked") });
@@ -484,7 +483,6 @@ mod tests {
         active.insert(1, panicked);
         active.insert(2, running);
 
-        // Act
         let result = fetches.join_next().await.unwrap();
         fetch_finished(result, &mut active);
 
@@ -494,7 +492,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_fetch_leaves_the_active_set() {
-        // Arrange
         let mut fetches = JoinSet::new();
         let mut active = HashMap::new();
         active.insert(
@@ -502,17 +499,14 @@ mod tests {
             fetches.spawn(async { (1, Err(anyhow::anyhow!("object store unavailable"))) }),
         );
 
-        // Act
         let result = fetches.join_next().await.unwrap();
         fetch_finished(result, &mut active);
 
-        // Assert
         assert!(active.is_empty());
     }
 
     #[tokio::test]
     async fn leases_keep_replay_alive_until_the_last_one_is_dropped_and_fetch_preserves_objects() {
-        // Arrange
         let make = |group_id, object_id, payload, status| Object {
             location: Location {
                 group_id,
@@ -565,7 +559,6 @@ mod tests {
         };
         let mut subscriber = pair.client.session.subscriber();
 
-        // Act
         let handle = tokio::time::timeout(
             Duration::from_secs(5),
             subscriber.fetch(
@@ -596,7 +589,6 @@ mod tests {
         .await
         .unwrap();
 
-        // Assert
         assert_eq!(
             received,
             [objects[1].clone(), objects[0].clone(), objects[2].clone()]
@@ -696,7 +688,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_fetch_within_one_chunk_reads_the_chunk_data_once() {
-        // Arrange
         let objects = vec![stored_object(0, 0, "first"), stored_object(0, 1, "second")];
         let start = Location {
             group_id: 0,
@@ -707,10 +698,8 @@ mod tests {
             object_id: 0,
         };
 
-        // Act
         let (payloads, reads) = fetch_counting_chunk_reads(objects, start, end, 0).await;
 
-        // Assert
         assert_eq!(
             payloads,
             [Bytes::from_static(b"first"), Bytes::from_static(b"second")]
@@ -735,7 +724,6 @@ mod tests {
             object_id: 1,
         };
 
-        // Act
         let (payloads, reads) = fetch_counting_chunk_reads(objects, start, end, 1).await;
 
         // Assert: the first entry's chunk stays loaded from before FETCH_OK through sending
@@ -748,7 +736,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_joining_fetch_returns_the_groups_before_the_last_object_as_a_live_publisher_would() {
-        // Arrange
         let objects = vec![
             stored_object(1, 0, "g1"),
             stored_object(5, 0, "g5"),
@@ -783,7 +770,6 @@ mod tests {
             payloads
         };
 
-        // Act
         let mut joined = Vec::new();
         for joining_start in [0, 2] {
             let handle = subscriber
@@ -861,7 +847,6 @@ mod tests {
             running.push((subscriber, handle));
         }
 
-        // Act
         let waiting = tokio::spawn(fetch(pair.client.session.subscriber()));
         tokio::time::sleep(Duration::from_millis(300)).await;
         let waited = !waiting.is_finished();
@@ -875,7 +860,6 @@ mod tests {
             .unwrap()
             .unwrap();
 
-        // Assert
         assert!(
             waited,
             "the FETCH beyond the limit waits while every slot is taken"
@@ -886,7 +870,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_subscriber_joining_the_replay_reads_the_vod_catalog_and_the_full_timeline() {
-        // Arrange
         let recording = recorded_camera().await;
         let namespace_path = recording.tracks[0].namespace.clone();
         let tracks = Arc::new(ReplayTracks::open(recording).await.unwrap());
@@ -895,7 +878,6 @@ mod tests {
         let (_lease_sender, lease_receiver) = mpsc::channel(1);
         tokio::spawn(async move { serve(&server, tracks, lease_receiver).await });
 
-        // Act
         let session = moqt::client::Session::new(
             Arc::into_inner(pair.client.session).expect("the test holds the only reference"),
         );
@@ -928,7 +910,6 @@ mod tests {
             .unwrap()
             .unwrap();
 
-        // Assert
         assert_eq!(catalog.is_complete, Some(true));
         let names: Vec<&str> = catalog
             .tracks

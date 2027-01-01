@@ -79,13 +79,11 @@ mod tests {
 
     #[test]
     fn only_a_listed_language_is_always_on() {
-        // Arrange
         let policy = TranslationPolicy {
             language_time_limit: Duration::ZERO,
             always_on: find_by_code("en").into_iter().collect(),
         };
 
-        // Act / Assert
         assert!(policy.is_always_on("en"));
         assert!(!policy.is_always_on("es"));
     }

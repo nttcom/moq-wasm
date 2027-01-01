@@ -304,7 +304,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_single_variable_is_the_state() {
-        // Arrange
         let waiting = json!({ "tag": "Waiting", "value": { "#tup": [] } });
         let at = json!({ "tag": "At", "value": int(4) });
         let none = json!({ "tag": "None", "value": { "#tup": [] } });
@@ -319,16 +318,13 @@ mod tests {
 
         let mut replayed = BTreeMap::new();
 
-        // Act
         replay::<SingleDriver>(&trace, &mut replayed).await;
 
-        // Assert
         assert_eq!(replayed, BTreeMap::from([("advance".to_owned(), 1)]));
     }
 
     #[test]
     fn several_variables_are_a_record() {
-        // Arrange
         #[derive(Deserialize)]
         struct Several {
             count: u64,
@@ -340,22 +336,18 @@ mod tests {
             json!({ "instance::count": int(2), "instance::done": true }),
         );
 
-        // Act
         let step: Step<Several> = load(&json).unwrap();
 
-        // Assert
         assert_eq!((step.state.count, step.state.done), (2, true));
     }
 
     #[test]
     #[should_panic(expected = "init picks no g")]
     fn picking_what_the_action_did_not_pick_panics() {
-        // Arrange
         let none = json!({ "tag": "None", "value": { "#tup": [] } });
         let json = state("init", json!({ "g": none }), json!({ "done": true }));
         let step: Step<bool> = load(&json).unwrap();
 
-        // Act / Assert
         step.pick::<u64>("g");
     }
 }

@@ -30,13 +30,10 @@ mod tests {
 
     #[test]
     fn reads_app_id_and_expiry() {
-        // Arrange
         let token = token(&json!({ "appId": "APP", "exp": 1234 }));
 
-        // Act
         let claims = read_claims(&token);
 
-        // Assert
         assert_eq!(
             claims,
             Some(TokenClaims {
@@ -48,13 +45,10 @@ mod tests {
 
     #[test]
     fn token_without_expiry_has_no_expiry() {
-        // Arrange
         let token = token(&json!({ "appId": "APP" }));
 
-        // Act
         let claims = read_claims(&token);
 
-        // Assert
         assert_eq!(
             claims,
             Some(TokenClaims {
@@ -66,7 +60,6 @@ mod tests {
 
     #[test]
     fn token_without_app_id_or_malformed_is_unreadable() {
-        // Arrange
         let without_app_id = token(&json!({ "exp": 1234 }));
         let malformed_payload = format!(
             "{}.{}.signature",
@@ -74,7 +67,6 @@ mod tests {
             URL_SAFE_NO_PAD.encode(b"not json")
         );
 
-        // Act / Assert
         assert_eq!(read_claims(&without_app_id), None);
         assert_eq!(read_claims(&malformed_payload), None);
         assert_eq!(read_claims("not-a-jwt"), None);

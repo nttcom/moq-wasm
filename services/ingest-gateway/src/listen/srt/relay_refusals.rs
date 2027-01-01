@@ -48,17 +48,14 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_refused_stream_id_is_held_until_the_hold_ends() {
-        // Arrange
         let refusals = RelayRefusals::default();
 
-        // Act
         refusals.hold(STREAM_ID);
         let held = refusals.holds(STREAM_ID);
         let other_held = refusals.holds("#!::r=anon/y,m=publish");
         tokio::time::advance(REFUSAL_HOLD).await;
         let held_after = refusals.holds(STREAM_ID);
 
-        // Assert
         assert!(held);
         assert!(!other_held);
         assert!(!held_after);
@@ -66,39 +63,33 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_refusal_during_a_hold_does_not_extend_it() {
-        // Arrange
         let refusals = RelayRefusals::default();
         refusals.hold(STREAM_ID);
         tokio::time::advance(REFUSAL_HOLD - Duration::from_secs(1)).await;
 
-        // Act
         refusals.hold(STREAM_ID);
         tokio::time::advance(Duration::from_secs(1)).await;
         let held_at_the_first_end = refusals.holds(STREAM_ID);
         refusals.hold(STREAM_ID);
         let held_again = refusals.holds(STREAM_ID);
 
-        // Assert
         assert!(!held_at_the_first_end);
         assert!(held_again);
     }
 
     #[tokio::test(start_paused = true)]
     async fn held_stream_ids_are_bounded_and_expired_ones_make_room() {
-        // Arrange
         let refusals = RelayRefusals::default();
         for index in 0..MAX_HELD {
             refusals.hold(&index.to_string());
         }
 
-        // Act
         refusals.hold("past the bound");
         let past_the_bound = refusals.holds("past the bound");
         tokio::time::advance(REFUSAL_HOLD).await;
         refusals.hold("after the hold");
         let after_the_hold = refusals.holds("after the hold");
 
-        // Assert
         assert!(!past_the_bound);
         assert!(after_the_hold);
     }

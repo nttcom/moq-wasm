@@ -21,12 +21,10 @@ test.describe('MoQ PTZ Tracking', () => {
   })
 
   test('pans the camera toward a box past the right margin', async ({ page }) => {
-    // Arrange
     await placeBoxes({ 人: [[0.8, 0.4, 1.0, 0.6]] })
     const position = await joinCamera(page)
     const alreadyReceived = (await receivedCommands()).length
 
-    // Act
     await trackTargets(page, ['人'])
 
     // Assert: ingest-gateway pull receives ContinuousMove then Stop
@@ -38,22 +36,18 @@ test.describe('MoQ PTZ Tracking', () => {
   })
 
   test('turns the other way once the box moves past the left margin', async ({ page }) => {
-    // Arrange
     await placeBoxes({ 人: [[0.8, 0.4, 1.0, 0.6]] })
     await joinCamera(page)
     await trackTargets(page, ['人'])
     const move = page.getByTestId('ptz-tracking-move')
     await expect(move).toHaveText(PAN_RIGHT_TEXT, { timeout: 30_000 })
 
-    // Act
     await placeBoxes({ 人: [[0.0, 0.4, 0.2, 0.6]] })
 
-    // Assert
     await expect(move).toHaveText(PAN_LEFT_TEXT, { timeout: 30_000 })
   })
 
   test('draws every target box and keeps the camera still while they all fit', async ({ page }) => {
-    // Arrange
     await placeBoxes({
       人: [
         [0.15, 0.2, 0.35, 0.8],
@@ -63,10 +57,8 @@ test.describe('MoQ PTZ Tracking', () => {
     })
     const position = await joinCamera(page)
 
-    // Act
     await trackTargets(page, ['人', '椅子'])
 
-    // Assert
     await expect(position).toHaveText('人 2・椅子 1', { timeout: 30_000 })
     await expect(page.getByTestId('ptz-tracking-box')).toHaveCount(3)
     await expect(page.getByTestId('ptz-tracking-box').last()).toHaveText('椅子')
@@ -74,28 +66,22 @@ test.describe('MoQ PTZ Tracking', () => {
   })
 
   test('reports targets the detector does not see', async ({ page }) => {
-    // Arrange
     await placeBoxes({})
     const position = await joinCamera(page)
 
-    // Act
     await trackTargets(page, ['人'])
 
-    // Assert
     await expect(position).toHaveText('見つかりません', { timeout: 30_000 })
     await expect(page.getByTestId('ptz-tracking-box')).toHaveCount(0)
   })
 
   test('shows the System One status while its answers are late', async ({ page }) => {
-    // Arrange
     await placeBoxes({ 人: [[0.4, 0.4, 0.6, 0.6]] })
     await delaySystemOneAnswers(LATE_ANSWER_MS)
     const position = await joinCamera(page)
 
-    // Act
     await trackTargets(page, ['人'])
 
-    // Assert
     const systemOneStatus = page.getByTestId('ptz-tracking-system-one-status')
     await expect(systemOneStatus).toContainText('d1-2B', { timeout: 30_000 })
     await delaySystemOneAnswers(0)

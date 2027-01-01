@@ -351,10 +351,8 @@ mod tests {
         let asr = StubServer::run(StatusCode::OK, answer.to_string()).await;
         args.asr_url = asr.url().to_string();
 
-        // Act
         run(args).await.unwrap();
 
-        // Assert
         let transcript =
             std::fs::read_to_string(store_dir.join("anon/recordings/1/transcript.json")).unwrap();
         let state =
@@ -449,7 +447,6 @@ mod tests {
         let asr = StubServer::run(StatusCode::OK, answer.to_string()).await;
         args.asr_url = asr.url().to_string();
 
-        // Act
         run(args).await.unwrap();
 
         // Assert: the late member's caption keeps its nine-hour offset on the room timeline
@@ -469,17 +466,14 @@ mod tests {
 
     #[tokio::test]
     async fn sends_the_configured_transcription_language_to_the_asr_service() {
-        // Arrange
         let (dir, _store_dir, _store, mut args) = arrange().await;
         args.asr_language = Some("en".to_string());
         let answer = json!({ "text": "hello.", "words": [] });
         let asr = StubServer::run(StatusCode::OK, answer.to_string()).await;
         args.asr_url = asr.url().to_string();
 
-        // Act
         run(args).await.unwrap();
 
-        // Assert
         let requests = asr.requests();
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(requests.len(), 1);
@@ -502,10 +496,8 @@ mod tests {
         let asr = StubServer::run(StatusCode::OK, answer.to_string()).await;
         args.asr_url = asr.url().to_string();
 
-        // Act
         run(args).await.unwrap();
 
-        // Assert
         let requests = asr.requests();
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(requests.len(), 1);
@@ -518,17 +510,14 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_asr_request_writes_no_transcript_and_a_failed_state() {
-        // Arrange
         let (dir, store_dir, _store, mut args) = arrange().await;
         let asr = StubServer::run(StatusCode::INTERNAL_SERVER_ERROR, r#"{"error":"cold"}"#).await;
         args.asr_url = asr.url().to_string();
 
         let (errors, _guard) = ErrorLogs::capture();
 
-        // Act
         let result = run(args).await;
 
-        // Assert
         let transcript_exists = store_dir.join("anon/recordings/1/transcript.json").exists();
         let state: Value = serde_json::from_str(
             &std::fs::read_to_string(store_dir.join("anon/state/1.transcript.json")).unwrap(),
@@ -555,7 +544,6 @@ mod tests {
 
     #[tokio::test]
     async fn leaves_out_a_moq_participant_whose_catalog_is_too_large() {
-        // Arrange
         let (dir, store_dir, _store, mut args) = arrange_moq_room(vec![
             ("anon/room/alice", vec![recorded_audio_archive(0)]),
             ("anon/room/mallory", vec![oversized_catalog_archive()]),
@@ -565,10 +553,8 @@ mod tests {
         let asr = StubServer::run(StatusCode::OK, answer.to_string()).await;
         args.asr_url = asr.url().to_string();
 
-        // Act
         let result = run(args).await;
 
-        // Assert
         let transcript =
             std::fs::read_to_string(store_dir.join("anon/recordings/id/transcript.json"));
         std::fs::remove_dir_all(&dir).unwrap();
@@ -582,14 +568,11 @@ mod tests {
             oversized_catalog_archive(),
             with_unreadable_catalog(recorded_audio_archive(0)),
         ] {
-            // Arrange
             let (dir, store_dir, _store, args) =
                 arrange_moq_room(vec![("anon/room/mallory", vec![archive])]).await;
 
-            // Act
             let result = run(args).await;
 
-            // Assert
             let transcript_exists = store_dir
                 .join("anon/recordings/id/transcript.json")
                 .exists();
@@ -605,7 +588,6 @@ mod tests {
 
     #[tokio::test]
     async fn fails_a_recording_of_another_draft_without_asking_the_speech_service() {
-        // Arrange
         let (dir, store_dir, store, mut args) =
             arrange_moq_room(vec![("anon/room/alice", vec![recorded_audio_archive(0)])]).await;
         let drafts = json!({ "msf": "draft-99", "loc": "draft-04" });
@@ -613,10 +595,8 @@ mod tests {
         let asr = StubServer::run(StatusCode::OK, r#"{"text":"","words":[]}"#).await;
         args.asr_url = asr.url().to_string();
 
-        // Act
         let result = run(args).await;
 
-        // Assert
         let state =
             std::fs::read_to_string(store_dir.join("anon/state/id.transcript.json")).unwrap();
         let transcript_exists = store_dir
@@ -634,7 +614,6 @@ mod tests {
 
     #[tokio::test]
     async fn finishes_when_the_only_readable_participant_said_nothing() {
-        // Arrange
         let (dir, store_dir, _store, mut args) = arrange_moq_room(vec![
             ("anon/room/alice", vec![recorded_audio_archive(0)]),
             (
@@ -646,10 +625,8 @@ mod tests {
         let asr = StubServer::run(StatusCode::OK, r#"{"text":"","words":[]}"#).await;
         args.asr_url = asr.url().to_string();
 
-        // Act
         let result = run(args).await;
 
-        // Assert
         let state =
             std::fs::read_to_string(store_dir.join("anon/state/id.transcript.json")).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
@@ -672,7 +649,6 @@ mod tests {
         let asr = StubServer::run(StatusCode::OK, answer.to_string()).await;
         args.asr_url = asr.url().to_string();
 
-        // Act
         run(args).await.unwrap();
 
         // Assert: the first audio sample at 601.4 s plus the 0.5 s word is on
@@ -767,7 +743,6 @@ mod tests {
             search: no_search(),
         };
 
-        // Act
         run(args).await.unwrap();
 
         // Assert: the whole track was transcribed and the state is done
@@ -797,7 +772,6 @@ mod tests {
         let asr = StubServer::run(StatusCode::OK, r#"{"text":"","words":[]}"#).await;
         args.asr_url = asr.url().to_string();
 
-        // Act
         run(args).await.unwrap();
 
         // Assert: skipped without a request to the speech service
@@ -835,7 +809,6 @@ mod tests {
         let asr = StubServer::run(StatusCode::OK, r#"{"text":"","words":[]}"#).await;
         args.asr_url = asr.url().to_string();
 
-        // Act
         let result = run(args).await;
 
         // Assert: failed with the no-media error, no transcript and no request to the speech service
@@ -882,7 +855,6 @@ mod tests {
             search: no_search(),
         };
 
-        // Act
         run(args).await.unwrap();
 
         // Assert: skipped without a request to the speech service
@@ -914,7 +886,6 @@ mod tests {
             search_qdrant_api_key: Some("testkey".to_string()),
         };
 
-        // Act
         run(args).await.unwrap();
 
         // Assert: the batch transcript is embedded and upserted into Qdrant
@@ -956,7 +927,6 @@ mod tests {
         let asr = StubServer::run(StatusCode::OK, answer.to_string()).await;
         args.asr_url = asr.url().to_string();
 
-        // Act
         let result = run(args).await;
 
         // Assert: transcription finishes done without a search index
@@ -991,7 +961,6 @@ mod tests {
             search_qdrant_api_key: Some("testkey".to_string()),
         };
 
-        // Act
         run(args).await.unwrap();
 
         // Assert: the batch transcript is embedded and upserted with its origin as recorded_at
@@ -1048,7 +1017,6 @@ mod tests {
             search_qdrant_api_key: None,
         };
 
-        // Act
         run(args).await.unwrap();
 
         // Assert: the search index receives no request
@@ -1076,7 +1044,6 @@ mod tests {
             search_qdrant_api_key: None,
         };
 
-        // Act
         let result = run(args).await;
 
         // Assert: the transcript stays done and the job still succeeds

@@ -139,25 +139,21 @@ mod tests {
 
     #[test]
     fn round_trips_events_through_demuxer() {
-        // Arrange
         let events = fixture_events();
         let mut muxer = Muxer::new();
         let mut demuxer = Demuxer::new();
 
-        // Act
         let mut flv = BytesMut::new();
         for event in &events {
             flv.put_slice(&muxer.push(event).unwrap());
         }
         let decoded = demuxer.push(&flv).unwrap();
 
-        // Assert
         assert_eq!(decoded, events);
     }
 
     #[test]
     fn length_prefixes_with_the_configured_nal_length_size() {
-        // Arrange
         let mut config = fixture_record();
         config.nal_length_size = 2;
         let mut muxer = Muxer::new();
@@ -169,7 +165,6 @@ mod tests {
             dts: Timestamp::from_millis(40),
         });
 
-        // Act
         let mut flv = BytesMut::from(
             muxer
                 .push(&MediaEvent::VideoConfig(VideoConfig::Avc(config)))
@@ -179,23 +174,19 @@ mod tests {
         flv.put_slice(&muxer.push(&sample).unwrap());
         let decoded = demuxer.push(&flv).unwrap();
 
-        // Assert
         assert_eq!(decoded.last(), Some(&sample));
     }
 
     #[test]
     fn rejects_video_before_configuration() {
-        // Arrange
         let mut muxer = Muxer::new();
         let sample = fixture_events().pop().unwrap();
 
-        // Act / Assert
         assert!(muxer.push(&sample).is_err());
     }
 
     #[test]
     fn writes_file_header_only_once() {
-        // Arrange
         let mut muxer = Muxer::new();
         let tag = Tag {
             tag_type: TagType::Other(18),
@@ -203,11 +194,9 @@ mod tests {
             data: Bytes::from_static(&[1]),
         };
 
-        // Act
         let first = muxer.push_tag(&tag);
         let second = muxer.push_tag(&tag);
 
-        // Assert
         assert!(first.starts_with(b"FLV"));
         assert_eq!(first.len(), 13 + 11 + 1 + 4);
         assert_eq!(second.len(), 11 + 1 + 4);
@@ -253,14 +242,12 @@ mod tests {
         proptest! {
             #[test]
             fn demuxing_muxed_video_gives_back_its_times_in_milliseconds(video in video()) {
-                // Arrange
                 let mut muxer = Muxer::new();
                 let mut demuxer = Demuxer::new();
                 let mut events = h264_aac_configs();
                 events.extend(video.iter().cloned().map(MediaEvent::Video));
                 let flv: Vec<u8> = events.iter().flat_map(|event| muxer.push(event).unwrap()).collect();
 
-                // Act
                 let demuxed = demuxer.push(&flv).unwrap();
 
                 // Assert: FLV carries milliseconds, so each time rounds down

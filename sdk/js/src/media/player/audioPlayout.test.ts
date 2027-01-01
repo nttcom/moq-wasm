@@ -17,27 +17,21 @@ test.afterEach(() => {
 })
 
 test('a timed chunk due now reports the output latency it starts late by as drift', () => {
-  // Arrange
   const driftsMs: number[] = []
   const playout = new AudioPlayout((driftMs) => driftsMs.push(driftMs))
 
-  // Act
   playout.play(fakeAudioData(SAMPLE_RATE, CHUNK_FRAMES), 1_000_000, (nowMs) => nowMs)
 
-  // Assert
   expect(driftsMs).toHaveLength(1)
   expect(driftsMs[0]).toBeCloseTo(OUTPUT_LATENCY_SECONDS * 1_000)
 })
 
 test('an untimed chunk reports no drift', () => {
-  // Arrange
   const driftsMs: number[] = []
   const playout = new AudioPlayout((driftMs) => driftsMs.push(driftMs))
 
-  // Act
   playout.play(fakeAudioData(SAMPLE_RATE, CHUNK_FRAMES), undefined, (nowMs) => nowMs)
 
-  // Assert
   expect(driftsMs).toEqual([])
 })
 
@@ -48,14 +42,12 @@ test('a compression rate below 1 lengthens the chunks and reports the added time
   playout.setCompressionRate(1 / 1.1)
   const startMs = environment.nowMs
 
-  // Act
   for (let index = 0; index < 10; index += 1) {
     environment.advanceTo(startMs + index * 20)
     const dueMs = startMs + 200 + index * 20
     playout.play(fakeAudioData(SAMPLE_RATE, CHUNK_FRAMES), 1_000_000 + index * 20_000, () => dueMs)
   }
 
-  // Assert
   expect(driftsMs[0]).toBeCloseTo(0)
   expect(Math.max(...driftsMs)).toBeGreaterThan(0)
   expect(driftsMs.every((driftMs) => driftMs >= 0)).toBe(true)
@@ -68,7 +60,6 @@ test('a chunk that arrives after the sound ran out continues from the repetition
   const startMs = environment.nowMs
   playout.play(fakeAudioData(SAMPLE_RATE, CHUNK_FRAMES), 1_000_000, () => startMs + 100)
 
-  // Act
   environment.advanceTo(startMs + 270)
   playout.play(fakeAudioData(SAMPLE_RATE, CHUNK_FRAMES), 1_020_000, (nowMs) => nowMs)
 
@@ -79,22 +70,18 @@ test('a chunk that arrives after the sound ran out continues from the repetition
 })
 
 test('a repetition fades out after 300 ms and a chunk arriving after it is a break', () => {
-  // Arrange
   const playout = new AudioPlayout(() => {})
   const startMs = environment.nowMs
   playout.play(fakeAudioData(SAMPLE_RATE, CHUNK_FRAMES), 1_000_000, () => startMs + 100)
 
-  // Act
   environment.advanceTo(startMs + 1_000)
   playout.play(fakeAudioData(SAMPLE_RATE, CHUNK_FRAMES), 1_020_000, (nowMs) => nowMs)
 
-  // Assert
   expect(playout.concealedMs).toBeCloseTo(300)
   expect(playout.breaks).toBe(1)
 })
 
 test('an input opened on a playout plays in its context and leaves its clock alone', () => {
-  // Arrange
   const createdContexts: number[] = []
   const FakeAudioContext = globalThis.AudioContext
   globalThis.AudioContext = class extends FakeAudioContext {
@@ -124,7 +111,6 @@ test('an input opened on a playout plays in its context and leaves its clock alo
 })
 
 test('a given context is left running and open when the playout pauses and closes', async () => {
-  // Arrange
   const context = new AudioContext({ sampleRate: SAMPLE_RATE }) as FakeAudioContext
   const playout = new AudioPlayout(
     () => undefined,
@@ -132,12 +118,10 @@ test('a given context is left running and open when the playout pauses and close
   )
   playout.play(fakeAudioData(SAMPLE_RATE, CHUNK_FRAMES), 1_000_000, (nowMs) => nowMs)
 
-  // Act
   await playout.suspend()
   await playout.resume()
   playout.close()
 
-  // Assert
   expect(context.bufferSampleRates).toEqual([SAMPLE_RATE])
   expect(context.lifecycleCalls).toEqual([])
 })
@@ -158,7 +142,6 @@ test('a pause stops the sound on a given context and resumes it from where it st
   const startsWhilePaused = environment.sourceStarts.length
   environment.advanceTo(startMs + 3_170)
 
-  // Act
   pausedForMs = 3_000
   playout.setPaused(false)
   environment.advanceTo(startMs + 3_190)
@@ -174,7 +157,6 @@ test('a pause stops the sound on a given context and resumes it from where it st
 })
 
 test('flush while waiting for a context to render leaves no timer pending and a later chunk plays once it renders', () => {
-  // Arrange
   const context = new AudioContext({ sampleRate: SAMPLE_RATE }) as FakeAudioContext
   ;(context as { state: string }).state = 'suspended'
   const playout = new AudioPlayout(
@@ -185,18 +167,14 @@ test('flush while waiting for a context to render leaves no timer pending and a 
   playout.play(fakeAudioData(SAMPLE_RATE, CHUNK_FRAMES), 1_000_000, (nowMs) => nowMs)
   expect(environment.pendingTimers).toBe(timersBefore + 1)
 
-  // Act
   playout.flush()
 
-  // Assert
   expect(environment.pendingTimers).toBe(timersBefore)
 
-  // Act
   playout.play(fakeAudioData(SAMPLE_RATE, 4_800), 1_000_000, (nowMs) => nowMs)
   ;(context as { state: string }).state = 'running'
   environment.advanceTo(environment.nowMs + 10)
 
-  // Assert
   expect(environment.sourceStarts).toHaveLength(1)
 })
 
@@ -210,11 +188,9 @@ test('a repetition on a given context at another rate is made at the rate of the
   const startMs = environment.nowMs
   playout.play(fakeAudioData(SAMPLE_RATE, CHUNK_FRAMES), 1_000_000, () => startMs + 100)
 
-  // Act
   environment.advanceTo(startMs + 270)
   playout.play(fakeAudioData(SAMPLE_RATE, CHUNK_FRAMES), 1_020_000, (nowMs) => nowMs)
 
-  // Assert
   expect(playout.concealedMs).toBeGreaterThan(0)
   expect(new Set(context.bufferSampleRates)).toEqual(new Set([SAMPLE_RATE]))
 })
@@ -237,12 +213,10 @@ function playAcrossSilence(playout: AudioPlayout, silenceArrivesAfterMs: number,
 }
 
 test('silence between two chunks is neither concealed nor a break, and the sound resumes at its time', () => {
-  // Arrange
   const driftsMs: number[] = []
   const playout = new AudioPlayout((driftMs) => driftsMs.push(driftMs))
   const startMs = environment.nowMs
 
-  // Act
   playAcrossSilence(playout, 20, [{ lateMs: -25 }, { lateMs: -25 }])
 
   // Assert: three chunks and nothing made up in between
@@ -257,20 +231,17 @@ test('silence between two chunks is neither concealed nor a break, and the sound
 })
 
 test('the repetition played while the news of a silence was on its way does not count as concealed loss', () => {
-  // Arrange
   const playout = new AudioPlayout(() => {})
 
   // Act: the chunk has run out 20 ms before the silence is announced
   playAcrossSilence(playout, 100, [{ lateMs: -10 }])
 
-  // Assert
   expect(environment.sourceStarts.length).toBeGreaterThan(2)
   expect(playout.breaks).toBe(0)
   expect(playout.concealedMs).toBe(0)
 })
 
 test('a chunk late out of a silence loses its passed part and leaves the sound behind it on time', () => {
-  // Arrange
   const driftsMs: number[] = []
   const playout = new AudioPlayout((driftMs) => driftsMs.push(driftMs))
   const startMs = environment.nowMs
@@ -278,7 +249,6 @@ test('a chunk late out of a silence loses its passed part and leaves the sound b
   // Act: 15 ms of the first chunk have passed when it arrives
   playAcrossSilence(playout, 20, [{ lateMs: 15 }, { lateMs: -5 }])
 
-  // Assert
   const latencyMs = OUTPUT_LATENCY_SECONDS * 1_000
   const heardAtMs = environment.sourceStarts.map(({ when }) => when * 1_000 + latencyMs - startMs)
   expect(heardAtMs[1]).toBeCloseTo(100 + SILENCE_MS + 15)
@@ -288,15 +258,12 @@ test('a chunk late out of a silence loses its passed part and leaves the sound b
 })
 
 test('audio lost after a silence is concealed and counted again', () => {
-  // Arrange
   const playout = new AudioPlayout(() => {})
   playAcrossSilence(playout, 20, [{ lateMs: -10 }])
 
-  // Act
   environment.advanceTo(environment.nowMs + 1_000)
   playout.play(fakeAudioData(SAMPLE_RATE, CHUNK_FRAMES), 3_000_000, (nowMs) => nowMs)
 
-  // Assert
   expect(playout.concealedMs).toBeCloseTo(300)
   expect(playout.breaks).toBe(1)
 })

@@ -120,7 +120,6 @@ def transcription(text: str) -> TranscriptionFrame:
 
 
 def test_a_record_of_an_answer_carries_its_turn():
-    # Act
     record = transcript_record(ASSISTANT, "こんにちは", 1_700_000_000_000, turn=2)
 
     # Assert: the shape examples/browser/examples/moq-ai-voice-agent/transcript.ts reads
@@ -128,10 +127,8 @@ def test_a_record_of_an_answer_carries_its_turn():
 
 
 def test_a_user_fragment_carries_its_turn_and_interim_flag():
-    # Act
     record = transcript_record(USER, "こんに", 1_700_000_000_000, turn=1_700_000_000_000, interim=True)
 
-    # Assert
     assert record == {
         "T": 1_700_000_000_000,
         "data": {"role": "user", "text": "こんに", "turn": 1_700_000_000_000, "interim": True},
@@ -139,10 +136,8 @@ def test_a_user_fragment_carries_its_turn_and_interim_flag():
 
 
 def test_an_empty_final_user_record_retracts_its_turn():
-    # Act
     record = transcript_record(USER, "", 1_700_000_000_000, turn=1_700_000_000_000)
 
-    # Assert
     assert record == {
         "T": 1_700_000_000_000,
         "data": {"role": "user", "text": "", "turn": 1_700_000_000_000},
@@ -163,7 +158,6 @@ def user_transcript(monkeypatch):
 
 
 async def test_user_fragments_share_a_turn_and_the_final_replaces_them(user_transcript):
-    # Arrange
     timeline, aggregator, user = user_transcript
 
     # Act: Gemini reports the utterance as a growing hypothesis, then finalizes the same text
@@ -180,14 +174,11 @@ async def test_user_fragments_share_a_turn_and_the_final_replaces_them(user_tran
 
 
 async def test_a_fragment_adds_the_interim_hypothesis_to_its_finalized_segments(user_transcript):
-    # Arrange
     timeline, aggregator, user = user_transcript
 
-    # Act
     await timeline.run(user.tap, [transcription("こんにちは"), transcription("元気ですか"), interim("はい")])
     await aggregator.stop_turn("こんにちは 元気ですか はい")
 
-    # Assert
     turn = 1_700_000_000_000
     assert [record["data"]["text"] for record in timeline.records] == [
         "こんにちは",
@@ -200,19 +191,15 @@ async def test_a_fragment_adds_the_interim_hypothesis_to_its_finalized_segments(
 
 
 async def test_a_turn_that_stops_with_no_fragments_sends_nothing(user_transcript):
-    # Arrange
     timeline, aggregator, user = user_transcript
 
-    # Act
     await aggregator.stop_turn(None)
 
-    # Assert
     assert timeline.records == []
 
     # Act: the next fragment starts a fresh turn
     await timeline.run(user.tap, [interim("こんにちは")])
 
-    # Assert
     assert timeline.records == [
         {
             "T": 1_700_000_000_001,
@@ -222,7 +209,6 @@ async def test_a_turn_that_stops_with_no_fragments_sends_nothing(user_transcript
 
 
 async def test_an_empty_stop_after_fragments_retracts_the_turn(user_transcript):
-    # Arrange
     timeline, aggregator, user = user_transcript
 
     # Act: the speech-to-text service showed fragments, then the turn stopped with only whitespace
@@ -239,12 +225,10 @@ async def test_an_empty_stop_after_fragments_retracts_the_turn(user_transcript):
     # Act: the next utterance starts a fresh turn
     await timeline.run(user.tap, [interim("おはよう")])
 
-    # Assert
     assert timeline.records[-1]["data"]["turn"] != turn
 
 
 async def test_a_fragment_arriving_while_the_final_is_pushed_gets_its_own_turn(monkeypatch):
-    # Arrange
     times = upcoming_times()
     monkeypatch.setattr(transcript_module, "_now_ms", lambda: next(times))
     timeline = RecordingTimeline()
@@ -271,7 +255,6 @@ async def test_a_fragment_arriving_while_the_final_is_pushed_gets_its_own_turn(m
 
 
 async def test_user_fragments_and_final_keep_their_order_through_the_aggregator(monkeypatch):
-    # Arrange
     times = upcoming_times()
     monkeypatch.setattr(transcript_module, "_now_ms", lambda: next(times))
     timeline = RecordingTimeline()
@@ -302,7 +285,6 @@ async def test_user_fragments_and_final_keep_their_order_through_the_aggregator(
         await asyncio.wait_for(two_records.wait(), timeout=1.0)
         await worker.queue_frame(EndFrame())
 
-    # Act
     await asyncio.gather(runner.run(), drive())
 
     # Assert: the final cannot overtake the fragment still queued at the held aggregator
@@ -313,19 +295,16 @@ async def test_user_fragments_and_final_keep_their_order_through_the_aggregator(
 
 
 async def test_consecutive_turns_get_distinct_ids_even_when_the_clock_stands_still(monkeypatch):
-    # Arrange
     monkeypatch.setattr(transcript_module, "_now_ms", lambda: 1_700_000_000_000)
     timeline = RecordingTimeline()
     aggregator = FakeUserAggregator(timeline)
     user = UserTranscript(aggregator)
 
-    # Act
     await timeline.run(user.tap, [interim("一つ目")])
     await aggregator.stop_turn("一つ目")
     await timeline.run(user.tap, [interim("二つ目")])
     await aggregator.stop_turn("二つ目")
 
-    # Assert
     assert [record["data"]["turn"] for record in timeline.records] == [
         1_700_000_000_000,
         1_700_000_000_000,
@@ -335,13 +314,11 @@ async def test_consecutive_turns_get_distinct_ids_even_when_the_clock_stands_sti
 
 
 async def test_speaker_leaving_mid_turn_retracts_the_open_turn(monkeypatch):
-    # Arrange
     times = upcoming_times()
     monkeypatch.setattr(transcript_module, "_now_ms", lambda: next(times))
     timeline = RecordingTimeline()
     user = UserTranscript(FakeUserAggregator(timeline))
 
-    # Act
     await timeline.run(user.tap, [interim("こんに")])
     await user.speaker_left()
 
@@ -355,19 +332,15 @@ async def test_speaker_leaving_mid_turn_retracts_the_open_turn(monkeypatch):
     # Act: the next speaker starts a new turn
     await timeline.run(user.tap, [interim("おはよう")])
 
-    # Assert
     assert timeline.records[-1]["data"]["turn"] != turn
 
 
 async def test_speaker_leaving_without_an_open_turn_sends_nothing():
-    # Arrange
     timeline = RecordingTimeline()
     user = UserTranscript(FakeUserAggregator(timeline))
 
-    # Act
     await user.speaker_left()
 
-    # Assert
     assert timeline.records == []
 
 
@@ -384,7 +357,6 @@ async def test_each_sentence_shows_as_it_starts_to_play():
         [BotStartedSpeakingFrame(), SleepFrame(), sentence("こんにちは。"), sentence("いい天気ですね。"), LLMFullResponseEndFrame()],
     )
 
-    # Assert
     assert shown_before_playing == []
     assert answers(timeline) == [(1, "こんにちは。"), (1, "こんにちは。 いい天気ですね。")]
 
@@ -396,22 +368,18 @@ async def test_a_sentence_synthesized_after_the_one_before_played_shows_at_once(
     await timeline.run(answer.synthesized, [sentence("こんにちは。")])
     await timeline.run(answer.spoken, [BotStartedSpeakingFrame(), SleepFrame(), sentence("こんにちは。")])
 
-    # Act
     await timeline.run(answer.synthesized, [sentence("長い二つ目の文です。")])
 
-    # Assert
     assert answers(timeline) == [(1, "こんにちは。"), (1, "こんにちは。 長い二つ目の文です。")]
 
 
 async def test_the_next_answer_starts_a_new_turn():
-    # Arrange
     timeline = RecordingTimeline()
     answer = AnswerTranscript()
     await timeline.run(
         answer.synthesized, [sentence("一つ目。"), LLMFullResponseEndFrame(), sentence("二つ目。"), LLMFullResponseEndFrame()]
     )
 
-    # Act
     await timeline.run(
         answer.spoken,
         [
@@ -425,12 +393,10 @@ async def test_the_next_answer_starts_a_new_turn():
         ],
     )
 
-    # Assert
     assert answers(timeline) == [(1, "一つ目。"), (2, "二つ目。")]
 
 
 async def test_an_interruption_drops_the_sentences_not_yet_shown():
-    # Arrange
     timeline = RecordingTimeline()
     answer = AnswerTranscript()
     await timeline.run(answer.synthesized, [sentence("途中まで。"), sentence("言わなかった文。")])
@@ -438,12 +404,10 @@ async def test_an_interruption_drops_the_sentences_not_yet_shown():
     # Act: the interruption is a system frame, which would overtake a sentence still queued
     await timeline.run(answer.spoken, [BotStartedSpeakingFrame(), SleepFrame(), InterruptionFrame(), sentence("途中まで。")])
 
-    # Assert
     assert answers(timeline) == [(1, "途中まで。")]
 
 
 async def test_two_greetings_with_no_interruption_between_them_are_separate_turns():
-    # Arrange
     timeline = RecordingTimeline()
     answer = AnswerTranscript()
     await timeline.run(
@@ -471,5 +435,4 @@ async def test_two_greetings_with_no_interruption_between_them_are_separate_turn
         ],
     )
 
-    # Assert
     assert answers(timeline) == [(1, "こんにちは。"), (2, "こんにちは。")]

@@ -377,7 +377,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_subscriber_without_the_key_receives_nothing_decodable() {
-        // Arrange
         let relay = LocalRelay::spawn("e2ee-no-key").await;
         let publisher = relay.connect().await;
         let subscriber = Arc::new(relay.connect().await);
@@ -404,7 +403,6 @@ mod tests {
         let remote = next_remote(&mut remotes).await;
         let remote = remote.with_keys(NamespaceKeys::receive_only()).unwrap();
 
-        // Act
         let mut catalogs = remote.catalogs().await.unwrap();
         let catalog = tokio::time::timeout(Duration::from_millis(500), catalogs.next()).await;
         let mut timeline = remote
@@ -428,7 +426,6 @@ mod tests {
         audio_task.abort();
         pushing.abort();
 
-        // Assert
         assert!(catalog.is_err(), "{catalog:?}");
         assert!(record.is_err(), "{record:?}");
         assert!(audio_object.is_err(), "{audio_object:?}");
@@ -441,10 +438,8 @@ mod tests {
         let session = relay.connect().await;
         let keys = NamespaceKeys::new(KeyId::new(1), base_key(1));
 
-        // Act
         let result = media::create_broadcast(&session, &NAMESPACE).with_keys(keys);
 
-        // Assert
         assert!(matches!(
             result,
             Err(crate::e2ee::E2eeError::UnsupportedMoqtVersion(

@@ -223,7 +223,6 @@ mod tests {
             },
         ];
 
-        // Act
         let ordered = check_ordered_timestamps(objects).expect("timestamps are in order");
 
         // Assert: groups are sorted and objects keep their order inside each group.

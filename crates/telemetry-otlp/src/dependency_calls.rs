@@ -126,7 +126,6 @@ mod tests {
 
     #[test]
     fn a_call_is_counted_once_whether_it_returns_or_is_given_up() {
-        // Arrange
         let mut context = Context::from_waker(Waker::noop());
         take_dependency_calls();
 
@@ -143,7 +142,6 @@ mod tests {
         let given_up = waiting.as_mut().poll(&mut context);
         drop(waiting);
 
-        // Assert
         assert!(returned.is_ready());
         assert!(given_up.is_pending());
         assert_eq!(
@@ -157,16 +155,13 @@ mod tests {
 
     #[test]
     fn calls_are_summed_by_dependency_and_outcome() {
-        // Arrange
         let metrics = CapturedMetrics::default();
         let calls = counter(&metrics.meter());
 
-        // Act
         add(&calls, Dependency::Vts, Outcome::Refused);
         add(&calls, Dependency::Vts, Outcome::Refused);
         add(&calls, Dependency::ObjectStore, Outcome::Error);
 
-        // Assert
         let attributes = |dependency: &str, outcome: &str| {
             vec![
                 format!("dependency={dependency}"),

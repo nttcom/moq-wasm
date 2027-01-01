@@ -20,11 +20,9 @@ def energy(pcm: bytes) -> float:
 
 
 def test_each_channel_comes_out_denoised_a_frame_behind():
-    # Arrange
     suppressor = NoiseSuppressor(2)
     noise = fan_noise(2, channels=2)
 
-    # Act
     denoised = suppressor.process(noise)
 
     # Assert: the first frame is silent, and both channels of the second second are 10 dB quieter
@@ -37,7 +35,6 @@ def test_each_channel_comes_out_denoised_a_frame_behind():
 
 
 def test_more_than_two_channels_are_refused():
-    # Act / Assert
     with pytest.raises(ValueError):
         NoiseSuppressor(3)
 
@@ -49,12 +46,10 @@ def test_pcm_of_no_whole_frames_is_refused():
 
 
 def test_the_encoder_with_noise_suppression_sends_quieter_noise_for_as_long():
-    # Arrange
     noise = fan_noise(1)
     plain = OpusEncoder()
     suppressing = OpusEncoder(noise_suppression=True)
 
-    # Act
     plain_packets = [*plain.encode(noise, SAMPLE_RATE), *plain.finish()]
     suppressed_packets = [*suppressing.encode(noise, SAMPLE_RATE), *suppressing.finish()]
 
@@ -65,17 +60,14 @@ def test_the_encoder_with_noise_suppression_sends_quieter_noise_for_as_long():
 
 
 def test_the_encoder_counts_the_suppressor_latency_as_held_until_it_finishes():
-    # Arrange
     encoder = OpusEncoder(noise_suppression=True)
     plain = OpusEncoder()
     noise = fan_noise(0.1)
 
-    # Act
     encoder.encode(noise, SAMPLE_RATE)
     plain.encode(noise, SAMPLE_RATE)
     held = encoder.held_micros - plain.held_micros
     encoder.finish()
 
-    # Assert
     assert held == 10_000
     assert encoder.held_micros == 0

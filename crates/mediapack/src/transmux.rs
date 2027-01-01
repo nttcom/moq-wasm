@@ -125,10 +125,8 @@ mod tests {
 
     #[test]
     fn transmuxes_mpegts_to_flv_preserving_samples() {
-        // Arrange
         let mut output = Vec::new();
 
-        // Act
         transmux(
             InputFormat::MpegTs,
             OutputFormat::Flv,
@@ -138,7 +136,6 @@ mod tests {
         .unwrap();
         let events = flv::Demuxer::new().push(&output).unwrap();
 
-        // Assert
         assert!(output.starts_with(b"FLV"));
         assert_eq!(video_samples(&events).len(), 9);
         assert_eq!(audio_samples(&events).len(), 30);
@@ -146,17 +143,14 @@ mod tests {
 
     #[test]
     fn transmuxes_mpegts_to_fragmented_mp4() {
-        // Arrange
         let mut transmuxer = Transmuxer::new(InputFormat::MpegTs, OutputFormat::Fmp4);
         let mut output = BytesMut::new();
 
-        // Act
         for chunk in FIXTURE_TS.chunks(4_000) {
             output.put_slice(&transmuxer.push(chunk).unwrap());
         }
         output.put_slice(&transmuxer.finish().unwrap());
 
-        // Assert
         let kinds: Vec<String> = boxes(&output).into_iter().map(|(kind, _)| kind).collect();
         assert_eq!(&kinds[..2], ["ftyp", "moov"]);
         assert_eq!(kinds.iter().filter(|kind| *kind == "moof").count(), 39);
@@ -165,10 +159,8 @@ mod tests {
 
     #[test]
     fn transmuxes_flv_to_fragmented_mp4() {
-        // Arrange
         let mut output = Vec::new();
 
-        // Act
         transmux(
             InputFormat::Flv,
             OutputFormat::Fmp4,
@@ -177,13 +169,11 @@ mod tests {
         )
         .unwrap();
 
-        // Assert
         let kinds: Vec<String> = boxes(&output).into_iter().map(|(kind, _)| kind).collect();
         assert_eq!(kinds.iter().filter(|kind| *kind == "moof").count(), 39);
     }
     #[test]
     fn transmuxes_all_byte_stream_formats_preserving_payloads() {
-        // Arrange
         let inputs = [
             (InputFormat::MpegTs, FIXTURE_TS),
             (InputFormat::Flv, FIXTURE_FLV),
@@ -196,7 +186,6 @@ mod tests {
             normalized.extend_from_slice(&source.finish().unwrap());
             let expected = flv::Demuxer::new().push(&normalized).unwrap();
             for output in outputs {
-                // Act
                 let mut converter = Transmuxer::new(input, output);
                 let mut bytes = Vec::new();
                 for chunk in fixture.chunks(97) {
@@ -219,7 +208,6 @@ mod tests {
                     }
                 };
 
-                // Assert
                 let expected_video = video_samples(&expected);
                 let actual_video = video_samples(&actual);
                 assert_eq!(actual_video.len(), 9, "{input:?} -> {output:?}");

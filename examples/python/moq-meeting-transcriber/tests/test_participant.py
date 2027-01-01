@@ -41,15 +41,12 @@ async def leave_while_the_recognizer_is_busy(participant: Participant, recognize
 
 
 async def test_a_participant_who_leaves_still_gets_the_utterance_already_heard(monkeypatch):
-    # Arrange
     recognizer = HeldRecognizer("こんにちは")
     participant, transcript = await participant_hearing(monkeypatch, recognizer)
 
-    # Act
     pipelines = await leave_while_the_recognizer_is_busy(participant, recognizer)
     await asyncio.wait_for(asyncio.wait(pipelines), 5)
 
-    # Assert
     assert texts(transcript) == ["こんにちは"]
 
 
@@ -58,18 +55,15 @@ async def test_a_participant_who_leaves_still_gets_each_utterance_heard_while_th
     recognizer = HeldRecognizer("一", "二", "三")
     participant, transcript = await participant_hearing(monkeypatch, recognizer, utterances=3)
 
-    # Act
     pipelines = await leave_while_the_recognizer_is_busy(participant, recognizer)
     await asyncio.wait_for(asyncio.wait(pipelines), 5)
 
-    # Assert
     assert texts(transcript) == ["一", "二", "三"]
 
 
 async def test_a_streaming_recognizer_writes_the_text_so_far_to_the_captions_and_the_final_text_to_the_transcript(
     monkeypatch,
 ):
-    # Arrange
     recognizer = HeldStreamingRecognizer(["こん", "こんにち"], "こんにちは。")
     captions = RecordingPublication()
     participant, transcript = await participant_hearing(monkeypatch, recognizer, captions=captions)
@@ -89,7 +83,6 @@ async def test_a_streaming_recognizer_writes_the_text_so_far_to_the_captions_and
 
 
 async def test_a_stopping_room_drops_the_final_text_of_a_streamed_utterance(monkeypatch):
-    # Arrange
     recognizer = HeldStreamingRecognizer([], "こんにちは。")
     participant, transcript = await participant_hearing(monkeypatch, recognizer)
     stopping = asyncio.Event()
@@ -97,14 +90,12 @@ async def test_a_stopping_room_drops_the_final_text_of_a_streamed_utterance(monk
     running = asyncio.create_task(participant.run(stopping, departed))
     await asyncio.wait_for(recognizer.called.wait(), 5)
 
-    # Act
     stopping.set()
     running.cancel()
     # The stand-in input never reports its unsubscription, so the participant ends only with its pipeline.
     await asyncio.wait([running], timeout=0.5)
     _, pending = await asyncio.wait(departed, timeout=5)
 
-    # Assert
     assert pending == set()
     assert texts(transcript) == []
     assert recognizer.cancelled

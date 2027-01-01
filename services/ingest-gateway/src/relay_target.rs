@@ -108,7 +108,6 @@ mod tests {
 
     #[test]
     fn only_a_temporary_app_token_is_renewed_and_only_with_a_url() {
-        // Arrange
         let target = |temporary_apps_url: Option<&str>| RelayTarget {
             url: String::new(),
             auth_token: None,
@@ -117,7 +116,6 @@ mod tests {
         };
         let renewing = target(Some(TEMPORARY_APPS_URL));
 
-        // Act / Assert
         assert_eq!(
             renewing.renewal_url(&token("temp-a")),
             Some(TEMPORARY_APPS_URL)
@@ -129,14 +127,12 @@ mod tests {
 
     #[tokio::test]
     async fn the_stream_s_token_replaces_the_auth_token_in_client_setup() {
-        // Arrange
         let mut relay = TestRelay::spawn("stream-token");
         let target = RelayTarget {
             auth_token: Some("flag".to_string()),
             ..relay.target()
         };
 
-        // Act
         let _session = target
             .connect(SessionToken::Carried("stream".to_string()))
             .await
@@ -146,27 +142,23 @@ mod tests {
             .unwrap()
             .unwrap();
 
-        // Assert
         assert_eq!(token_values(&tokens), [b"stream".as_slice()]);
     }
 
     #[tokio::test]
     async fn without_a_stream_token_client_setup_carries_the_auth_token() {
-        // Arrange
         let mut relay = TestRelay::spawn("flag-token");
         let target = RelayTarget {
             auth_token: Some("flag".to_string()),
             ..relay.target()
         };
 
-        // Act
         let _session = target.connect(SessionToken::Default).await.unwrap();
         let tokens = tokio::time::timeout(TEST_TIMEOUT, &mut relay.authorization_tokens)
             .await
             .unwrap()
             .unwrap();
 
-        // Assert
         assert_eq!(token_values(&tokens), [b"flag".as_slice()]);
     }
 }

@@ -106,24 +106,20 @@ test('batches during the module load are dropped, so the first frame is captured
 })
 
 test('a failed module load posts configError and closes the port', async () => {
-  // Arrange
   const port = new FakePort()
 
-  // Act
   await worker!.encodeDredAudioPort(
     port as unknown as MessagePort,
     () => Promise.reject(new Error('fetch failed')),
     () => 0
   )
 
-  // Assert
   expect(posted.map((message) => message.type)).toContain('configError')
   expect(port.closes).toBe(1)
   expect(port.onmessage).toBeNull()
 })
 
 test('a capture at another sample rate posts configError and closes the port', async () => {
-  // Arrange
   const port = new FakePort()
   const opus = await loadOpusEncoder()
   await worker!.encodeDredAudioPort(
@@ -132,10 +128,8 @@ test('a capture at another sample rate posts configError and closes the port', a
     () => 0
   )
 
-  // Act
   port.post({ ...pcmBatch(0, 480), sampleRate: 44_100 })
 
-  // Assert
   expect(posted.map((message) => message.type)).toContain('configError')
   expect(port.closes).toBe(1)
   expect(port.onmessage).toBeNull()

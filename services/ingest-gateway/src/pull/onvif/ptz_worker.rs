@@ -299,7 +299,6 @@ mod tests {
 
     #[test]
     fn request_bodies_are_exact() {
-        // Arrange
         let (full, bare) = (full_camera(), bare_camera());
         let cases = [
             (
@@ -347,10 +346,8 @@ mod tests {
         ];
 
         for (range, command, operation, body) in cases {
-            // Act
             let request = send(range, &mut PtzVector::default(), command);
 
-            // Assert
             assert_eq!(request.namespace, "http://www.onvif.org/ver20/ptz/wsdl");
             assert_eq!(request.operation, operation);
             assert_eq!(request.body, body, "{command:?}");
@@ -359,10 +356,8 @@ mod tests {
 
     #[test]
     fn moves_are_clamped_to_both_ends_of_each_range() {
-        // Arrange
         let range = full_camera();
 
-        // Act / Assert
         assert_moves(
             &range,
             &[
@@ -437,7 +432,6 @@ mod tests {
         );
 
         for range in [camera(&[]), unreadable] {
-            // Act / Assert
             assert_moves(
                 &range,
                 &[
@@ -473,7 +467,6 @@ mod tests {
 
     #[test]
     fn relative_and_continuous_moves_fall_back_to_the_absolute_spaces() {
-        // Arrange
         let absolute_only = camera(&[absolute_pan_tilt(), absolute_zoom()]);
         let without_uris = camera(&[
             absolute_pan_tilt(),
@@ -560,7 +553,6 @@ mod tests {
 
     #[test]
     fn a_camera_without_zoom_spaces_zooms_from_zero_to_one() {
-        // Arrange
         let range = camera(&[
             absolute_pan_tilt(),
             relative_pan_tilt("space:rel-pt"),
@@ -568,7 +560,6 @@ mod tests {
             pan_tilt_speed(),
         ]);
 
-        // Act / Assert
         assert_moves(
             &range,
             &[
@@ -603,10 +594,8 @@ mod tests {
 
     #[test]
     fn a_camera_with_only_a_zoom_speed_space_takes_its_speed_range() {
-        // Arrange
         let range = camera(&[absolute_pan_tilt(), absolute_zoom(), zoom_speed()]);
 
-        // Act / Assert
         assert_moves(
             &range,
             &[
@@ -634,7 +623,6 @@ mod tests {
 
     #[test]
     fn center_keeps_the_zoom_that_earlier_moves_reached() {
-        // Arrange
         let range = full_camera();
         let mut position = absolute_position(PtzVector::default(), &range);
         let cases = [
@@ -646,11 +634,9 @@ mod tests {
         ];
 
         for (command, zoom) in cases {
-            // Act
             send(&range, &mut position, command);
             let center = send(&range, &mut position, Command::Center { speed: 1000.0 });
 
-            // Assert
             assert_eq!(center.operation, "AbsoluteMove");
             assert_eq!(
                 elements(&center),

@@ -120,12 +120,10 @@ function advanceSeconds(seconds: number): void {
 }
 
 test('a VOD player joining starts the group at its start, and a later range holds until the position reaches it', () => {
-  // Arrange
   const first = new FakeMember(vod(0, 60))
   const lateJoiner = new FakeMember(vod(1, 60))
   const group = groupOf(first, lateJoiner)
 
-  // Act
   advanceSeconds(1.5)
 
   // Assert: the late joiner plays from where the group has got to, checked every 250 ms
@@ -137,7 +135,6 @@ test('a VOD player joining starts the group at its start, and a later range hold
 })
 
 test('a VOD group whose player holds the clock does not end until it releases the clock and plays out its range', () => {
-  // Arrange
   const member = new FakeMember(vod(0, 1))
   member.holdsClock = true
   const group = groupOf(member)
@@ -149,80 +146,64 @@ test('a VOD group whose player holds the clock does not end until it releases th
   const onRelease = group.state
   advanceSeconds(1.5)
 
-  // Assert
   expect(whileHeld).toMatchObject({ ended: false, paused: false, positionMicros: T0 })
   expect(onRelease).toMatchObject({ ended: false, paused: false })
   expect(group.state).toMatchObject({ ended: true, paused: true })
 })
 
 test('a player is held once the position passes the end of its VOD range', () => {
-  // Arrange
   const stays = new FakeMember(vod(0, 60))
   const earlyLeaver = new FakeMember(vod(0, 1))
   groupOf(stays, earlyLeaver)
 
-  // Act
   advanceSeconds(1.5)
 
-  // Assert
   expect(stays.kinds).toEqual(['align'])
   expect(earlyLeaver.kinds).toEqual(['align', 'hold'])
 })
 
 test('the group ends and pauses once the position passes the end of every player', () => {
-  // Arrange
   const short = new FakeMember(vod(0, 1))
   const shorter = new FakeMember(vod(0, 0.5))
   const group = groupOf(short, shorter)
 
-  // Act
   advanceSeconds(1.5)
 
-  // Assert
   expect(group.state).toMatchObject({ mode: 'review', ended: true, paused: true })
   expect([short.paused, shorter.paused]).toEqual([true, true])
 })
 
 test('playing a group that has ended plays it from the start', () => {
-  // Arrange
   const member = new FakeMember(vod(0, 1))
   const group = groupOf(member)
   advanceSeconds(1.5)
 
-  // Act
   group.play()
 
-  // Assert
   expect(group.state).toMatchObject({ ended: false, paused: false, positionMicros: T0 })
   expect(member.last).toEqual({ kind: 'align', positionMicros: T0 })
   expect(member.paused).toBe(false)
 })
 
 test('a seek aligns the players whose range covers it, holds the others, and starts no earlier than the earliest range', () => {
-  // Arrange
   const early = new FakeMember(live(2, 60))
   const late = new FakeMember(live(5, 60))
   const group = groupOf(early, late)
 
-  // Act
   group.seek(T0)
 
-  // Assert
   expect(group.state.positionMicros).toBe(T0 + 2 * SECOND)
   expect(early.last).toEqual({ kind: 'align', positionMicros: T0 + 2 * SECOND })
   expect(late.last).toEqual({ kind: 'hold', positionMicros: T0 + 2 * SECOND })
 })
 
 test('a skip while live rewinds every player from the newest position one shows', () => {
-  // Arrange
   const behind = new FakeMember(live(0, 60), T0 + 58 * SECOND)
   const ahead = new FakeMember(live(0, 60), T0 + 59 * SECOND)
   const group = groupOf(behind, ahead)
 
-  // Act
   group.skip(-10)
 
-  // Assert
   expect(group.state).toMatchObject({ mode: 'review', positionMicros: T0 + 49 * SECOND })
   expect([behind.last, ahead.last]).toEqual([
     { kind: 'align', positionMicros: T0 + 49 * SECOND },
@@ -236,7 +217,6 @@ test('a skip while live lets each player snap a silent skip back to its newest c
   member.liveSkipTargetMicros = T0 + 30 * SECOND
   const group = groupOf(member)
 
-  // Act
   group.skip(-10)
 
   // Assert: the group seeks to the snapped position in review instead of going live
@@ -251,7 +231,6 @@ test('a skip while live stays at the target when any player does not snap a sile
   const active = new FakeMember(live(0, 60), T0 + 58 * SECOND)
   const group = groupOf(silent, active)
 
-  // Act
   group.skip(-10)
 
   // Assert: the group takes the unadjusted target
@@ -259,16 +238,13 @@ test('a skip while live stays at the target when any player does not snap a sile
 })
 
 test('a seek at or past the live edge of every live player takes them live, each at its own edge', () => {
-  // Arrange
   const first = new FakeMember(live(0, 60))
   const second = new FakeMember(live(0, 59))
   const group = groupOf(first, second)
   group.seek(T0 + 30 * SECOND)
 
-  // Act
   group.seek(T0 + 60 * SECOND)
 
-  // Assert
   expect(group.state).toMatchObject({ mode: 'live', positionMicros: undefined })
   expect([first.kinds, second.kinds]).toEqual([
     ['live', 'align', 'live'],
@@ -286,14 +262,12 @@ test('a seek at the live edge of a paused group keeps the pause while goLive res
   // Act: a seek to the live edge takes the group live
   group.seek(T0 + 60 * SECOND)
 
-  // Assert
   expect(group.state).toMatchObject({ mode: 'live', paused: true })
   expect(member.paused).toBe(true)
 
   // Act: an explicit goLive resumes
   group.goLive()
 
-  // Assert
   expect(group.state).toMatchObject({ mode: 'live', paused: false })
   expect(member.paused).toBe(false)
 })
@@ -305,61 +279,49 @@ test('a skip from review that reaches the live edge of a paused group keeps the 
   group.seek(T0 + 30 * SECOND)
   group.pause()
 
-  // Act
   group.skip(40)
 
-  // Assert
   expect(group.state).toMatchObject({ mode: 'live', paused: true })
   expect(member.paused).toBe(true)
 })
 
 test('goLive does nothing while a player is VOD', () => {
-  // Arrange
   const member = new FakeMember(vod(0, 60))
   const group = groupOf(member)
 
-  // Act
   group.goLive()
 
-  // Assert
   expect(group.state.mode).toBe('review')
   expect(member.kinds).toEqual(['align'])
 })
 
 test('a seek past every live edge does nothing while a player is VOD', () => {
-  // Arrange
   const liveMember = new FakeMember(live(0, 60))
   const vodMember = new FakeMember(vod(0, 30))
   const group = groupOf(liveMember, vodMember)
   const vodBefore = vodMember.kinds.length
   const liveBefore = liveMember.kinds.length
 
-  // Act
   group.seek(Number.POSITIVE_INFINITY)
 
-  // Assert
   expect(vodMember.kinds.slice(vodBefore)).toEqual([])
   expect(liveMember.kinds.slice(liveBefore)).toEqual([])
 })
 
 test('a player added while the group reviews is aligned to its position and takes its pause', () => {
-  // Arrange
   const member = new FakeMember(live(0, 60))
   const group = groupOf(member)
   group.seek(T0 + 30 * SECOND)
   group.pause()
   const added = new FakeMember(live(0, 60))
 
-  // Act
   group.add(fakePlayer(added))
 
-  // Assert
   expect(added.calls).toEqual([{ kind: 'align', positionMicros: T0 + 30 * SECOND }])
   expect(added.paused).toBe(true)
 })
 
 test('a removed player is told the position to play on from alone, and the group stops placing it', () => {
-  // Arrange
   const stays = new FakeMember(live(0, 60))
   const leaves = new FakeMember(live(0, 60))
   const leavingPlayer = fakePlayer(leaves)
@@ -369,11 +331,9 @@ test('a removed player is told the position to play on from alone, and the group
   group.seek(T0 + 30 * SECOND)
   group.pause()
 
-  // Act
   group.remove(leavingPlayer)
   group.seek(T0 + 40 * SECOND)
 
-  // Assert
   expect(leaves.calls.slice(-2)).toEqual([
     { kind: 'align', positionMicros: T0 + 30 * SECOND },
     { kind: 'leave', positionMicros: T0 + 30 * SECOND }
@@ -382,7 +342,6 @@ test('a removed player is told the position to play on from alone, and the group
 })
 
 test('the group closes the context it made when the last player leaves, and makes a new one for a later player', () => {
-  // Arrange
   const first = new FakeMember(live(0, 60))
   const second = new FakeMember(live(0, 60))
   const firstPlayer = fakePlayer(first)
@@ -394,27 +353,22 @@ test('the group closes the context it made when the last player leaves, and make
   expect(environment.audioContexts).toEqual([context])
   expect(context.lifecycleCalls).toEqual([])
 
-  // Act
   group.remove(firstPlayer)
   const whileOneRemains = [...context.lifecycleCalls]
   group.remove(secondPlayer)
 
-  // Assert
   expect(whileOneRemains).toEqual([])
   expect(context.lifecycleCalls).toEqual(['close'])
 
-  // Act
   const added = new FakeMember(live(0, 60))
   group.add(fakePlayer(added))
   const next = added.link!.clock.audioContext(48_000) as FakeAudioContext
 
-  // Assert
   expect(next).not.toBe(context)
   expect(next.lifecycleCalls).toEqual([])
 })
 
 test('a context given by the page is never closed when every player leaves', () => {
-  // Arrange
   const pageContext = new AudioContext({ sampleRate: 48_000 }) as FakeAudioContext
   const member = new FakeMember(live(0, 60))
   member.audioContext = pageContext
@@ -423,15 +377,12 @@ test('a context given by the page is never closed when every player leaves', () 
   group.add(player)
   expect(member.link!.clock.audioContext(48_000)).toBe(pageContext)
 
-  // Act
   group.remove(player)
 
-  // Assert
   expect(pageContext.lifecycleCalls).toEqual([])
 })
 
 test('pausing stops the position and pauses every player', () => {
-  // Arrange
   const first = new FakeMember(live(0, 60))
   const second = new FakeMember(live(0, 60))
   const group = groupOf(first, second)
@@ -439,32 +390,26 @@ test('pausing stops the position and pauses every player', () => {
   advanceSeconds(1)
   const pausedAt = group.state.positionMicros ?? 0
 
-  // Act
   group.pause()
   advanceSeconds(2)
 
-  // Assert
   expect(pausedAt).toBeGreaterThan(T0 + 30 * SECOND)
   expect(group.state.positionMicros).toBe(pausedAt)
   expect([first.paused, second.paused]).toEqual([true, true])
 })
 
 test('a player that loses its place, as when its range is evicted, is placed again', () => {
-  // Arrange
   const member = new FakeMember(live(0, 60))
   groupOf(member)
   member.link?.seek(T0 + 30 * SECOND)
   member.playable = live(40, 60)
 
-  // Act
   member.link?.placeAgain()
 
-  // Assert
   expect(member.last).toEqual({ kind: 'hold', positionMicros: T0 + 30 * SECOND })
 })
 
 test('an onStateChange that throws is reported, and the group still places its players and ends', () => {
-  // Arrange
   const error = new Error('onStateChange bug')
   const member = new FakeMember(vod(0, 1))
   const group = new PlaybackGroup({
@@ -474,7 +419,6 @@ test('an onStateChange that throws is reported, and the group still places its p
   })
   group.add(fakePlayer(member))
 
-  // Act
   group.seek(T0 + 0.5 * SECOND)
   advanceSeconds(1)
 
@@ -485,7 +429,6 @@ test('an onStateChange that throws is reported, and the group still places its p
 })
 
 test('the group plays through the context its players were given, and refuses a player given another', () => {
-  // Arrange
   const pageContext = new AudioContext({ sampleRate: 48_000 })
   const given = new FakeMember(live(0, 10))
   given.audioContext = pageContext
@@ -494,11 +437,9 @@ test('the group plays through the context its players were given, and refuses a 
   const plain = new FakeMember(live(0, 10))
   const group = groupOf(given)
 
-  // Act
   group.add(fakePlayer(plain))
   const addOther = () => group.add(fakePlayer(other))
 
-  // Assert
   expect(addOther).toThrow('the same audioContext')
   expect(other.link).toBeUndefined()
   expect(plain.link?.clock.audioContext(44_100)).toBe(pageContext)
@@ -560,7 +501,6 @@ test("shownEvents gives the events up to the position and each speaker's caption
   group.seek(T0 + 1 * SECOND)
   const atOne = group.shownEvents(events)
 
-  // Assert
   expect(atOne.events.map(({ atMicros, text, data }) => [atMicros - T0, text ?? data])).toEqual([
     [0, 'first'],
     [SECOND / 2, '👍'],
@@ -600,7 +540,6 @@ test('added events widen the range, so a seek reaches an event before every play
   const video = new FakeMember(vod(2, 3))
   const group = groupOf(video)
 
-  // Act
   group.addEvents([chatAt(4)])
   group.addEvents([chatAt(1)])
   group.seek(T0)
@@ -611,63 +550,48 @@ test('added events widen the range, so a seek reaches an event before every play
   expect(group.shownEvents([chatAt(1), chatAt(4)]).events.map(({ atMicros }) => atMicros)).toEqual([T0 + SECOND])
   expect(video.last).toEqual({ kind: 'hold', positionMicros: T0 + 1 * SECOND })
 
-  // Act
   advanceSeconds(2.5)
 
   // Assert: past the video's end, short of the last event
   expect(group.state).toMatchObject({ ended: false, paused: false })
 
-  // Act
   advanceSeconds(0.75)
 
-  // Assert
   expect(group.state).toMatchObject({ ended: true, paused: true })
 })
 
 test('events alone make a group playable, and it refuses to go live', () => {
-  // Arrange
   const group = new PlaybackGroup()
 
-  // Act
   group.addEvents([chatAt(1), chatAt(2)])
   group.goLive()
 
-  // Assert
   expect(group.state).toMatchObject({ mode: 'review', positionMicros: T0 + 1 * SECOND })
 
-  // Act
   advanceSeconds(1.25)
 
-  // Assert
   expect(group.state).toMatchObject({ ended: true, paused: true })
 })
 
 test('events added beside a live player leave the group live, and it still goes live from a rewind', () => {
-  // Arrange
   const camera = new FakeMember(live(0, 60))
   const group = groupOf(camera)
 
-  // Act
   group.addEvents([chatAt(1)])
 
-  // Assert
   expect(group.state.mode).toBe('live')
 
-  // Act
   group.seek(T0 + 1 * SECOND)
   group.seek(T0 + 60 * SECOND)
 
-  // Assert
   expect(group.state.mode).toBe('live')
   expect(camera.last).toEqual({ kind: 'live' })
 })
 
 test('a group that ended before a newly added event is no longer ended', () => {
-  // Arrange
   const group = groupOf(new FakeMember(vod(0, 1)))
   advanceSeconds(1.5)
 
-  // Act
   group.addEvents([chatAt(3)])
   group.play()
   advanceSeconds(1)
@@ -684,10 +608,8 @@ test('a member whose range failed does not block the group from ending', () => {
   failed.failed = true
   const group = groupOf(healthy, failed)
 
-  // Act
   advanceSeconds(1.5)
 
-  // Assert
   expect(group.state).toMatchObject({ ended: true, paused: true })
 })
 
@@ -701,76 +623,60 @@ test('a member whose range is still loading blocks the end until it fails', () =
   // Assert: still loading blocks the end
   expect(group.state).toMatchObject({ ended: false, paused: false })
 
-  // Act
   loading.failed = true
   advanceSeconds(0.5)
 
-  // Assert
   expect(group.state).toMatchObject({ ended: true, paused: true })
 })
 
 test('a longer VOD player added to an ended group is no longer ended and play goes on from the position', () => {
-  // Arrange
   const short = new FakeMember(vod(0, 1))
   const group = groupOf(short)
   advanceSeconds(1.5)
   const endedAt = group.state.positionMicros!
   const longer = new FakeMember(vod(0, 60))
 
-  // Act
   group.add(fakePlayer(longer))
 
   // Assert: the group stays paused where it ended
   expect(group.state).toMatchObject({ ended: false, paused: true, positionMicros: endedAt })
   expect(longer.last).toEqual({ kind: 'align', positionMicros: endedAt })
 
-  // Act
   group.play()
   advanceSeconds(0.5)
 
-  // Assert
   expect(group.state).toMatchObject({ ended: false, paused: false })
   expect(group.state.positionMicros).toBeCloseTo(endedAt + 0.5 * SECOND)
 })
 
 test('a live player added to an ended group is no longer ended', () => {
-  // Arrange
   const group = groupOf(new FakeMember(vod(0, 1)))
   advanceSeconds(1.5)
 
-  // Act
   group.add(fakePlayer(new FakeMember(live(0, 60))))
 
-  // Assert
   expect(group.state.ended).toBe(false)
 })
 
 test('a player still loading its range added to an ended group is no longer ended', () => {
-  // Arrange
   const group = groupOf(new FakeMember(vod(0, 1)))
   advanceSeconds(1.5)
 
-  // Act
   group.add(fakePlayer(new FakeMember(undefined)))
 
-  // Assert
   expect(group.state.ended).toBe(false)
 })
 
 test('a player already past its end added to an ended group leaves it ended', () => {
-  // Arrange
   const group = groupOf(new FakeMember(vod(0, 1)))
   advanceSeconds(1.5)
 
-  // Act
   group.add(fakePlayer(new FakeMember(vod(0, 0.5))))
 
-  // Assert
   expect(group.state).toMatchObject({ ended: true, paused: true })
 })
 
 test('playing an ended group emptied of its players resumes, and a later player ends it past its range', () => {
-  // Arrange
   let stateChanges = 0
   const member = new FakeMember(vod(0, 1))
   const player = fakePlayer(member)
@@ -784,19 +690,15 @@ test('playing an ended group emptied of its players resumes, and a later player 
   group.remove(player)
   const beforePlay = stateChanges
 
-  // Act
   group.play()
 
-  // Assert
   expect(group.state).toMatchObject({ ended: false, paused: false })
   expect(stateChanges).toBe(beforePlay + 1)
 
-  // Act
   const longer = new FakeMember(vod(0, 3))
   group.add(fakePlayer(longer))
   advanceSeconds(2)
 
-  // Assert
   expect(group.state).toMatchObject({ ended: true, paused: true })
   expect(longer.paused).toBe(true)
 })
@@ -808,9 +710,7 @@ test('a group whose members all failed to load a range never ends', () => {
   member.playable = undefined
   member.failed = true
 
-  // Act
   advanceSeconds(1.5)
 
-  // Assert
   expect(group.state).toMatchObject({ ended: false, paused: false })
 })

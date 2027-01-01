@@ -149,15 +149,12 @@ mod tests {
 
     #[tokio::test]
     async fn post_verify_returns_200_with_the_claims_for_a_valid_token() {
-        // Arrange
         let server = start_server().await;
         let claims = app_claims();
         let body = json!({ "token": token(&claims, APP_SECRET) }).to_string();
 
-        // Act
         let response = post_verify(&server, body).await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(
             response.json::<Value>().await.unwrap(),
@@ -167,14 +164,11 @@ mod tests {
 
     #[tokio::test]
     async fn post_verify_returns_200_for_a_temporary_app_token() {
-        // Arrange
         let server = start_server().await;
         let body = json!({ "token": token(&temporary_app_claims(), TEMPORARY_SECRET) }).to_string();
 
-        // Act
         let response = post_verify(&server, body).await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::OK);
         let body = response.json::<Value>().await.unwrap();
         assert_eq!(
@@ -185,14 +179,11 @@ mod tests {
 
     #[tokio::test]
     async fn post_verify_returns_401_with_the_reason_for_a_rejected_token() {
-        // Arrange
         let server = start_server().await;
         let body = json!({ "token": token(&app_claims(), "wrong") }).to_string();
 
-        // Act
         let response = post_verify(&server, body).await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
         assert_eq!(
             response.json::<Value>().await.unwrap(),
@@ -202,16 +193,13 @@ mod tests {
 
     #[tokio::test]
     async fn post_verify_records_the_app_on_the_request_span_for_a_valid_token() {
-        // Arrange
         let (recorded, _guard) = capture_recorded_fields();
         let server = start_server().await;
         let signed = token(&app_claims(), APP_SECRET);
         let body = json!({ "token": signed }).to_string();
 
-        // Act
         post_verify(&server, body).await;
 
-        // Assert
         let fields = recorded.of("vts.request");
         assert_eq!(fields["app_id"], "APP");
         assert_eq!(fields["is_relay"], "false");
@@ -221,15 +209,12 @@ mod tests {
 
     #[tokio::test]
     async fn post_verify_records_the_reason_on_the_request_span_for_a_rejected_token() {
-        // Arrange
         let (recorded, _guard) = capture_recorded_fields();
         let server = start_server().await;
         let body = json!({ "token": token(&app_claims(), "wrong") }).to_string();
 
-        // Act
         post_verify(&server, body).await;
 
-        // Assert
         let fields = recorded.of("vts.request");
         assert_eq!(fields["outcome"], "invalid_signature");
         assert!(!fields.contains_key("app_id"));
@@ -238,17 +223,14 @@ mod tests {
 
     #[tokio::test]
     async fn post_verify_uses_the_registry_in_memory_for_a_valid_token() {
-        // Arrange
         let server = start_server().await;
         let body = json!({ "token": token(&app_claims(), APP_SECRET) }).to_string();
         server.registry_file.write("[]");
 
-        // Act
         let before_refresh = post_verify(&server, body.clone()).await;
         server.registry.refresh().await;
         let after_refresh = post_verify(&server, body).await;
 
-        // Assert
         assert_eq!(before_refresh.status(), StatusCode::OK);
         assert_eq!(after_refresh.status(), StatusCode::UNAUTHORIZED);
         assert_eq!(
@@ -259,7 +241,6 @@ mod tests {
 
     #[tokio::test]
     async fn post_verify_accepts_an_app_added_after_start_on_its_first_request() {
-        // Arrange
         let server = start_server().await;
         server
             .registry_file
@@ -267,87 +248,67 @@ mod tests {
         let claims = json!({ "appId": "NEW" });
         let body = json!({ "token": token(&claims, "new-secret") }).to_string();
 
-        // Act
         let response = post_verify(&server, body).await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::OK);
     }
 
     #[tokio::test]
     async fn post_verify_accepts_a_secret_rotated_after_start_on_its_first_request() {
-        // Arrange
         let server = start_server().await;
         server
             .registry_file
             .write(r#"[{ "appId": "APP", "secret": "rotated", "isRelay": false }]"#);
         let body = json!({ "token": token(&app_claims(), "rotated") }).to_string();
 
-        // Act
         let response = post_verify(&server, body).await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::OK);
     }
 
     #[tokio::test]
     async fn post_verify_returns_400_when_the_body_has_no_token() {
-        // Arrange
         let server = start_server().await;
 
-        // Act
         let response = post_verify(&server, "{}").await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]
     async fn post_verify_returns_400_for_a_non_json_body() {
-        // Arrange
         let server = start_server().await;
 
-        // Act
         let response = post_verify(&server, "token=abc").await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]
     async fn post_verify_returns_400_for_a_body_over_the_size_limit() {
-        // Arrange
         let server = start_server().await;
         let body = json!({ "token": "a".repeat(http_server::MAX_JSON_BODY_BYTES) }).to_string();
 
-        // Act
         let response = post_verify(&server, body).await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]
     async fn get_healthz_returns_200() {
-        // Arrange
         let server = start_server().await;
 
-        // Act
         let response = reqwest::get(url(&server, "/healthz")).await.unwrap();
 
-        // Assert
         assert_eq!(response.status(), StatusCode::OK);
     }
 
     #[tokio::test]
     async fn unknown_routes_return_404() {
-        // Arrange
         let server = start_server().await;
 
-        // Act
         let response = reqwest::get(url(&server, "/verify")).await.unwrap();
 
-        // Assert
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
     }
 }

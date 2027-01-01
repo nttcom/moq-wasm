@@ -390,7 +390,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_stats_request_with_a_token_short_of_its_whole_app_reads_nothing() {
-        // Arrange
         let vts = StubServer::run(StatusCode::OK, vts_answer("app-1", Some("room"))).await;
         let verifier = Arc::new(AppVerifier::new(format!("{}/verify", vts.url())));
         let (url, _api) = api_server(|clickhouse| ApiState {
@@ -401,7 +400,6 @@ mod tests {
         })
         .await;
 
-        // Act / Assert
         for path in [
             "/api/snapshots",
             "/api/series",
@@ -418,7 +416,6 @@ mod tests {
 
     #[tokio::test]
     async fn demo_usage_without_a_token_is_unauthorized() {
-        // Arrange
         let (url, _api) = api_server(|clickhouse| ApiState {
             clickhouse,
             verifier: None,
@@ -427,7 +424,6 @@ mod tests {
         })
         .await;
 
-        // Act / Assert
         assert_eq!(
             get(&format!("{url}/api/demo-usage?from=0&to=1"), None).await,
             StatusCode::UNAUTHORIZED
@@ -436,7 +432,6 @@ mod tests {
 
     #[tokio::test]
     async fn demo_usage_with_a_whole_app_client_token_is_forbidden() {
-        // Arrange
         let vts = StubServer::run(StatusCode::OK, vts_answer("app-1", Some(""))).await;
         let verifier = Arc::new(AppVerifier::new(format!("{}/verify", vts.url())));
         let (url, _api) = api_server(|clickhouse| ApiState {
@@ -447,7 +442,6 @@ mod tests {
         })
         .await;
 
-        // Act / Assert
         assert_eq!(
             get(&format!("{url}/api/demo-usage?from=0&to=1"), Some("jwt")).await,
             StatusCode::FORBIDDEN
@@ -456,7 +450,6 @@ mod tests {
 
     #[tokio::test]
     async fn demo_usage_with_a_relay_token_passes_authorization() {
-        // Arrange
         let vts = StubServer::run(StatusCode::OK, vts_relay_answer("relay")).await;
         let verifier = Arc::new(AppVerifier::new(format!("{}/verify", vts.url())));
         let (url, _api) = api_server(|clickhouse| ApiState {
@@ -467,7 +460,6 @@ mod tests {
         })
         .await;
 
-        // Act
         let status = get(&format!("{url}/api/demo-usage?from=0&to=1"), Some("jwt")).await;
 
         // Assert: authorization passed and the unreachable ClickHouse failed the query
@@ -516,7 +508,6 @@ mod tests {
         })
         .await;
 
-        // Act / Assert
         for _ in 0..2 {
             assert_eq!(
                 get(&format!("{url}/api/demo-usage"), None).await,
@@ -535,7 +526,6 @@ mod tests {
 
     #[tokio::test]
     async fn anonymous_and_temporary_apps_are_refused_without_a_permit() {
-        // Arrange
         let store = StubServer::run(StatusCode::OK, "").await;
         let vts = StubServer::run(StatusCode::OK, vts_answer("temp-1", Some(""))).await;
         let verifier = Arc::new(AppVerifier::new(format!("{}/verify", vts.url())));
@@ -568,7 +558,6 @@ mod tests {
 
     #[tokio::test]
     async fn anonymous_requests_past_the_permits_wait_for_their_turn() {
-        // Arrange
         let store = StubServer::run(StatusCode::OK, "").await;
         let (url, _api) = api_server(|_| ApiState {
             clickhouse: clickhouse(store.url()),
@@ -582,7 +571,6 @@ mod tests {
         .await;
         let url = format!("{url}/api/usage?from=0&to=1");
 
-        // Act
         let mut requests = JoinSet::new();
         for _ in 0..20 {
             let url = url.clone();
@@ -590,30 +578,24 @@ mod tests {
         }
         let statuses = requests.join_all().await;
 
-        // Assert
         assert_eq!(statuses, [StatusCode::OK; 20]);
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_request_does_not_wait_for_its_turn_forever() {
-        // Arrange
         let permits = Semaphore::new(0);
 
-        // Act
         let permit = open_app_permit(&permits).await;
 
-        // Assert
         assert!(permit.is_none());
     }
 
     #[tokio::test]
     async fn registered_and_relay_apps_need_no_permit() {
-        // Arrange
         let store = StubServer::run(StatusCode::OK, "").await;
         let app_vts = StubServer::run(StatusCode::OK, vts_answer("app-1", Some(""))).await;
         let relay_vts = StubServer::run(StatusCode::OK, vts_relay_answer("relay")).await;
 
-        // Act / Assert
         for (vts, path) in [
             (&app_vts, "snapshots"),
             (&relay_vts, "demo-usage?from=0&to=1"),
@@ -638,7 +620,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_clickhouse_failure_is_unavailable_and_says_nothing_about_it() {
-        // Arrange
         let store = StubServer::run(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Code: 60. DB::Exception: Unknown table (version 26.10)",
@@ -652,7 +633,6 @@ mod tests {
         })
         .await;
 
-        // Act
         let failed = reqwest::get(format!("{url}/api/usage?from=0&to=1"))
             .await
             .unwrap();
@@ -671,7 +651,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_page_may_send_its_token_from_any_origin() {
-        // Arrange
         let (url, _api) = api_server(|clickhouse| ApiState {
             clickhouse,
             verifier: None,
@@ -680,7 +659,6 @@ mod tests {
         })
         .await;
 
-        // Act
         let response = reqwest::Client::new()
             .request(reqwest::Method::OPTIONS, format!("{url}/api/snapshots"))
             .header("origin", "https://example.com")
@@ -689,7 +667,6 @@ mod tests {
             .await
             .unwrap();
 
-        // Assert
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
         let headers = response.headers();
         assert_eq!(headers["access-control-allow-origin"], "*");
@@ -705,7 +682,6 @@ mod tests {
 
     #[test]
     fn a_track_series_is_identified_by_its_publisher_and_full_name() {
-        // Arrange
         let params = params(&[
             ("relay_id", "relay-a"),
             ("target", "track"),
@@ -716,10 +692,8 @@ mod tests {
             ("to", "60000"),
         ]);
 
-        // Act
         let query = series_query(&params, "app".to_string()).unwrap();
 
-        // Assert
         assert_eq!(
             query.target,
             SeriesTarget::Track {
@@ -734,7 +708,6 @@ mod tests {
 
     #[test]
     fn a_series_without_a_relay_id_is_rejected_with_the_same_error_for_every_target() {
-        // Arrange
         let params = params(&[
             ("session_id", "1"),
             ("publisher_session_id", "7"),
@@ -746,7 +719,6 @@ mod tests {
             ("to", "60000"),
         ]);
 
-        // Act / Assert
         for target in ["relay", "session", "track", "subscription"] {
             let mut params = params.clone();
             params.insert("target".to_string(), target.to_string());
@@ -770,14 +742,12 @@ mod tests {
 
     #[test]
     fn a_series_longer_than_the_retention_is_rejected() {
-        // Act / Assert
         assert!(relay_series("0", "604800000", "90").is_ok());
         assert!(relay_series("0", "604800001", "90").is_err());
     }
 
     #[test]
     fn more_points_than_the_maximum_are_rejected() {
-        // Act / Assert
         assert!(relay_series("0", "60000", "300").is_ok());
         assert!(relay_series("0", "60000", "301").is_err());
         assert!(relay_series("0", "60000", "0").is_err());
@@ -785,13 +755,11 @@ mod tests {
 
     #[test]
     fn a_range_ending_before_it_starts_is_rejected() {
-        // Act / Assert
         assert!(relay_series("60000", "0", "90").is_err());
     }
 
     #[test]
     fn a_session_series_without_its_id_is_rejected() {
-        // Arrange
         let params = params(&[
             ("relay_id", "relay-a"),
             ("target", "session"),
@@ -799,13 +767,11 @@ mod tests {
             ("to", "1"),
         ]);
 
-        // Act / Assert
         assert!(series_query(&params, "app".to_string()).is_err());
     }
 
     #[test]
     fn a_past_lookup_needs_a_previous_time_within_the_relay_silence() {
-        // Act / Assert
         assert_eq!(past_snapshot_times(&params(&[])).unwrap(), None);
         assert_eq!(
             past_snapshot_times(&params(&[("at", "60000"), ("previous", "58000")])).unwrap(),

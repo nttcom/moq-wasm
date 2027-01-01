@@ -231,7 +231,6 @@ mod tests {
 
     #[test]
     fn an_email_is_trimmed_and_lowercased() {
-        // Act / Assert
         assert_eq!(
             Email::parse("  Someone@Example.COM ").unwrap().as_str(),
             "someone@example.com"
@@ -240,7 +239,6 @@ mod tests {
 
     #[test]
     fn an_email_is_one_at_sign_between_non_empty_parts_without_spaces() {
-        // Arrange
         let malformed = [
             "",
             "someone",
@@ -252,7 +250,6 @@ mod tests {
         ];
         let too_long = format!("{}@example.com", "a".repeat(243));
 
-        // Act / Assert
         assert!(Email::parse("a+tag@localhost").is_some());
         assert!(Email::parse(&format!("{}@example.com", "a".repeat(242))).is_some());
         assert!(Email::parse(&too_long).is_none());
@@ -263,7 +260,6 @@ mod tests {
 
     #[test]
     fn serialisation_round_trips_a_project_and_omits_an_absent_legacy_sub() {
-        // Arrange
         let text = json!([
             { "projectId": "p-1", "name": "team", "createdAt": 1,
               "members": [{ "email": "a@example.com", "role": "owner", "addedAt": 1 },
@@ -272,12 +268,10 @@ mod tests {
             project_json("p-2", json!([owner_json("b@example.com")])),
         ]);
 
-        // Act
         let projects = Projects::parse(&text.to_string()).unwrap();
         let written: serde_json::Value =
             serde_json::from_slice(&projects.to_json().unwrap()).unwrap();
 
-        // Assert
         assert_eq!(written, text);
         assert_eq!(
             projects
@@ -289,13 +283,10 @@ mod tests {
 
     #[test]
     fn a_stored_email_is_read_normalized() {
-        // Arrange
         let text = json!([project_json("p-1", json!([owner_json(" A@Example.com")]))]);
 
-        // Act
         let projects = Projects::parse(&text.to_string()).unwrap();
 
-        // Assert
         assert_eq!(
             projects
                 .for_member("p-1", &Email::parse("a@example.com").unwrap())
@@ -306,22 +297,18 @@ mod tests {
 
     #[test]
     fn rejects_a_project_without_an_owner() {
-        // Arrange
         let text = json!([project_json(
             "p-1",
             json!([{ "email": "a@example.com", "role": "member", "addedAt": 1 }])
         )]);
 
-        // Act
         let error = Projects::parse(&text.to_string()).unwrap_err();
 
-        // Assert
         assert!(error.to_string().contains("owner"), "{error}");
     }
 
     #[test]
     fn rejects_an_email_listed_twice_in_one_project() {
-        // Arrange
         let text = json!([project_json(
             "p-1",
             json!([
@@ -330,58 +317,47 @@ mod tests {
             ])
         )]);
 
-        // Act
         let error = Projects::parse(&text.to_string()).unwrap_err();
 
-        // Assert
         assert!(error.to_string().contains("twice"), "{error}");
     }
 
     #[test]
     fn rejects_a_duplicated_project_id() {
-        // Arrange
         let text = json!([
             project_json("p-1", json!([owner_json("a@example.com")])),
             project_json("p-1", json!([owner_json("b@example.com")])),
         ]);
 
-        // Act
         let error = Projects::parse(&text.to_string()).unwrap_err();
 
-        // Assert
         assert!(error.to_string().contains("duplicated"), "{error}");
     }
 
     #[test]
     fn rejects_two_projects_from_the_same_legacy_sub() {
-        // Arrange
         let mut first = project_json("p-1", json!([owner_json("a@example.com")]));
         first["legacySub"] = json!("accounts.google.com:1");
         let mut second = project_json("p-2", json!([owner_json("a@example.com")]));
         second["legacySub"] = json!("accounts.google.com:1");
 
-        // Act
         let error = Projects::parse(&json!([first, second]).to_string()).unwrap_err();
 
-        // Assert
         assert!(error.to_string().contains("legacySub"), "{error}");
     }
 
     #[test]
     fn rejects_a_role_other_than_owner_or_member() {
-        // Arrange
         let text = json!([project_json(
             "p-1",
             json!([{ "email": "a@example.com", "role": "admin", "addedAt": 1 }])
         )]);
 
-        // Act / Assert
         assert!(Projects::parse(&text.to_string()).is_err());
     }
 
     #[test]
     fn lists_only_the_projects_an_email_belongs_to() {
-        // Arrange
         let text = json!([
             project_json("p-1", json!([owner_json("a@example.com")])),
             project_json(
@@ -394,13 +370,11 @@ mod tests {
         let projects = Projects::parse(&text.to_string()).unwrap();
         let email = Email::parse("a@example.com").unwrap();
 
-        // Act
         let listed: Vec<(&str, Role)> = projects
             .of_member(&email)
             .map(|(project, role)| (project.project_id.as_str(), role))
             .collect();
 
-        // Assert
         assert_eq!(listed, [("p-1", Role::Owner), ("p-2", Role::Member)]);
     }
 }

@@ -18,13 +18,11 @@ async def test_a_task_that_waited_for_the_first_of_its_futures_is_not_kept_by_th
     await asyncio.sleep(0)
     gc.collect()
 
-    # Assert
     assert task() is None
     pending.cancel()
 
 
 async def test_a_cancelled_wait_leaves_its_task_unkept_by_the_futures_still_pending():
-    # Arrange
     pending = asyncio.get_running_loop().create_future()
     waiting = asyncio.create_task(wait([pending]))
     await asyncio.sleep(0)
@@ -37,6 +35,5 @@ async def test_a_cancelled_wait_leaves_its_task_unkept_by_the_futures_still_pend
     await asyncio.sleep(0)
     gc.collect()
 
-    # Assert
     assert task() is None
     pending.cancel()

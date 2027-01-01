@@ -201,16 +201,13 @@ mod tests {
 
     #[tokio::test]
     async fn a_stream_key_publishes_to_its_namespace_with_a_token_of_its_app() {
-        // Arrange
         let (_file, keys) = keyed_registry("app-secret");
 
-        // Act
         let admission = presented(KEY_SECRET)
             .admit(vec!["live".to_string()], &keys)
             .await
             .unwrap();
 
-        // Assert
         assert_eq!(admission.namespace, ["app-1", "cameras", "front"]);
         assert_eq!(admission.passphrase, None);
         let token = signed_token(&admission);
@@ -227,24 +224,20 @@ mod tests {
 
     #[tokio::test]
     async fn an_srt_caller_must_encrypt_with_the_key_secret() {
-        // Arrange
         let (_file, keys) = keyed_registry("app-secret");
         let credential = Credential::StreamKey {
             key_id: KEY_ID.to_string(),
             secret: KeySecret::Passphrase,
         };
 
-        // Act
         let admission = credential.admit(Vec::new(), &keys).await.unwrap();
 
-        // Assert
         assert_eq!(admission.passphrase.as_deref(), Some(KEY_SECRET));
         assert_eq!(admission.namespace, ["app-1", "cameras", "front"]);
     }
 
     #[tokio::test]
     async fn a_wrong_secret_or_unknown_key_is_refused() {
-        // Arrange
         let (_file, keys) = keyed_registry("app-secret");
         let unknown = Credential::StreamKey {
             key_id: "sk_ffffffffffffffffffffffffffffffff".to_string(),
@@ -256,7 +249,6 @@ mod tests {
             "",
         ];
 
-        // Act / Assert
         for secret in wrong_secrets {
             let refusal = presented(secret).admit(Vec::new(), &keys).await.err();
             assert!(
@@ -278,14 +270,12 @@ mod tests {
 
     #[tokio::test]
     async fn without_a_registry_every_stream_key_is_refused() {
-        // Act
         let refusal = presented(KEY_SECRET)
             .admit(Vec::new(), &StreamKeys::default())
             .await
             .err()
             .unwrap();
 
-        // Assert
         assert!(matches!(refusal, Refusal::NoRegistry), "{refusal:?}");
     }
 
@@ -296,14 +286,12 @@ mod tests {
         let keys = StreamKeys::new(file.reader());
         let cause = file.reader().load().await.unwrap_err();
 
-        // Act
         let refusal = presented(KEY_SECRET)
             .admit(Vec::new(), &keys)
             .await
             .err()
             .unwrap();
 
-        // Assert
         assert!(matches!(refusal, Refusal::Unavailable(_)), "{refusal:?}");
         assert!(
             refusal.to_string().contains(&format!("{cause:#}")),
@@ -313,7 +301,6 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_deleted_key_is_refused_once_the_cached_registry_expires() {
-        // Arrange
         let (file, keys) = keyed_registry("app-secret");
         presented(KEY_SECRET)
             .admit(Vec::new(), &keys)
@@ -323,12 +310,10 @@ mod tests {
             { "appId": "app-1", "secret": "app-secret", "isRelay": false },
         ]));
 
-        // Act
         let cached = presented(KEY_SECRET).admit(Vec::new(), &keys).await;
         tokio::time::advance(REGISTRY_CACHE_TTL).await;
         let reread = presented(KEY_SECRET).admit(Vec::new(), &keys).await;
 
-        // Assert
         assert!(cached.is_ok());
         assert!(matches!(reread, Err(Refusal::UnknownKey)));
     }
@@ -340,12 +325,10 @@ mod tests {
         let first = presented("wrong-secret").admit(Vec::new(), &keys).await;
         file.write("unreadable");
 
-        // Act
         let cached = presented("wrong-secret").admit(Vec::new(), &keys).await;
         tokio::time::advance(REGISTRY_CACHE_TTL).await;
         let reread = presented("wrong-secret").admit(Vec::new(), &keys).await;
 
-        // Assert
         assert!(matches!(first, Err(Refusal::WrongSecret)));
         assert!(matches!(cached, Err(Refusal::WrongSecret)));
         assert!(matches!(reread, Err(Refusal::Unavailable(_))));
@@ -353,11 +336,9 @@ mod tests {
 
     #[tokio::test]
     async fn streams_without_a_stream_key_keep_their_namespace_and_token() {
-        // Arrange
         let keys = StreamKeys::default();
         let namespace = vec!["anon".to_string(), "live".to_string()];
 
-        // Act
         let none = Credential::None
             .admit(namespace.clone(), &keys)
             .await
@@ -367,7 +348,6 @@ mod tests {
             .await
             .unwrap();
 
-        // Assert
         assert_eq!(none.namespace, namespace);
         assert!(matches!(none.token, SessionToken::Default));
         assert_eq!(carried.namespace, namespace);
@@ -376,38 +356,30 @@ mod tests {
 
     #[tokio::test]
     async fn the_next_token_is_signed_with_the_current_app_secret() {
-        // Arrange
         let (file, keys) = keyed_registry("app-secret");
         file.put(&registry_json("rotated-secret"));
 
-        // Act
         let token = resign(keys, KEY_ID.to_string()).await.unwrap();
 
-        // Assert
         verify_signature(&token, "rotated-secret").unwrap();
     }
 
     #[tokio::test]
     async fn the_next_token_of_a_deleted_key_is_refused() {
-        // Arrange
         let (file, keys) = keyed_registry("app-secret");
         file.put(&serde_json::json!([
             { "appId": "app-1", "secret": "app-secret", "isRelay": false },
         ]));
 
-        // Act
         let error = resign(keys, KEY_ID.to_string()).await.unwrap_err();
 
-        // Assert
         assert!(error.to_string().contains("deleted"), "{error:#}");
     }
 
     #[test]
     fn a_presented_secret_is_never_debug_printed() {
-        // Act
         let printed = format!("{:?}", presented(KEY_SECRET));
 
-        // Assert
         assert!(!printed.contains(KEY_SECRET), "{printed}");
     }
 }

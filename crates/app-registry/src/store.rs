@@ -208,11 +208,9 @@ mod tests {
 
     #[tokio::test]
     async fn update_stores_the_changed_apps_and_returns_what_the_change_returned() {
-        // Arrange
         let registry = FakeRegistry::run();
         registry.put(&json!([])).await;
 
-        // Act
         let outcome = registry
             .store()
             .update(|apps| {
@@ -222,7 +220,6 @@ mod tests {
             .await
             .unwrap();
 
-        // Assert
         assert_eq!(outcome, "created");
         assert_eq!(
             registry.body().await,
@@ -232,12 +229,10 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn update_runs_the_change_again_on_top_of_a_write_made_in_between() {
-        // Arrange
         let registry = FakeRegistry::run();
         registry.put(&json!([])).await;
         let mut attempts = 0;
 
-        // Act
         registry
             .store()
             .update(|apps| {
@@ -255,7 +250,6 @@ mod tests {
             .await
             .unwrap();
 
-        // Assert
         assert_eq!(attempts, 2);
         assert_eq!(
             registry.body().await,
@@ -268,30 +262,25 @@ mod tests {
 
     #[tokio::test]
     async fn update_does_not_store_when_the_change_leaves_the_apps_alone() {
-        // Arrange
         let registry = FakeRegistry::run();
         registry
             .put(&json!([{ "appId": "a", "secret": "s", "isRelay": false }]))
             .await;
         let generation = registry.generation().await;
 
-        // Act
         let outcome = registry.store().update(|_| Ok("unchanged")).await.unwrap();
 
-        // Assert
         assert_eq!(outcome, "unchanged");
         assert_eq!(registry.generation().await, generation);
     }
 
     #[tokio::test]
     async fn update_leaves_the_registry_alone_when_the_change_breaks_it() {
-        // Arrange
         let registry = FakeRegistry::run();
         registry
             .put(&json!([{ "appId": "a", "secret": "s", "isRelay": false, "sub": "sub-1" }]))
             .await;
 
-        // Act
         let error = registry
             .store()
             .update(|apps| {
@@ -301,7 +290,6 @@ mod tests {
             .await
             .unwrap_err();
 
-        // Assert
         assert!(error.to_string().contains("duplicated"), "{error}");
         assert_eq!(
             registry.body().await,
@@ -313,7 +301,6 @@ mod tests {
 
     #[tokio::test]
     async fn update_keeps_fields_a_newer_version_wrote_at_every_level() {
-        // Arrange
         let registry = FakeRegistry::run();
         let key = json!({ "keyId": KEY_ID, "secret": "0123456789", "namespace": "live",
                           "createdAt": 1, "xKey": 1 });
@@ -322,7 +309,6 @@ mod tests {
                           "streamKeys": [key], "xApp": { "nested": 3 } });
         registry.put(&json!([row])).await;
 
-        // Act
         registry
             .store()
             .update(|apps| {
@@ -332,7 +318,6 @@ mod tests {
             .await
             .unwrap();
 
-        // Assert
         let mut expected = row;
         expected["name"] = json!("renamed");
         assert_eq!(registry.body().await, json!([expected]));
@@ -340,35 +325,27 @@ mod tests {
 
     #[tokio::test]
     async fn a_missing_document_that_allows_it_loads_as_empty_without_being_created() {
-        // Arrange
         let storage = FakeRegistry::run();
 
-        // Act
         let names = storage.document_store::<Names>().load().await.unwrap();
 
-        // Assert
         assert_eq!(names, Names(Vec::new()));
         assert!(!storage.exists().await);
     }
 
     #[tokio::test]
     async fn a_missing_registry_fails_to_load() {
-        // Arrange
         let storage = FakeRegistry::run();
 
-        // Act
         let error = storage.store().load().await.unwrap_err();
 
-        // Assert
         assert!(error.to_string().contains("does not exist"), "{error}");
     }
 
     #[tokio::test]
     async fn the_first_update_creates_a_missing_document() {
-        // Arrange
         let storage = FakeRegistry::run();
 
-        // Act
         storage
             .document_store::<Names>()
             .update(|names| {
@@ -378,17 +355,14 @@ mod tests {
             .await
             .unwrap();
 
-        // Assert
         assert_eq!(storage.body().await, json!(["a"]));
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn creating_a_document_another_writer_created_first_runs_the_change_on_top_of_it() {
-        // Arrange
         let storage = FakeRegistry::run();
         let mut attempts = 0;
 
-        // Act
         storage
             .document_store::<Names>()
             .update(|names| {
@@ -404,7 +378,6 @@ mod tests {
             .await
             .unwrap();
 
-        // Assert
         assert_eq!(attempts, 2);
         assert_eq!(storage.body().await, json!(["other", "a"]));
     }
@@ -423,10 +396,8 @@ mod tests {
         let store = RegistryStore::from_object_store(Arc::new(store), "registry.json").unwrap();
         let started = Instant::now();
 
-        // Act
         let result = store.load().await;
 
-        // Assert
         assert!(result.is_err());
         assert!(started.elapsed() < Duration::from_secs(4));
     }

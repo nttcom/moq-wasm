@@ -36,12 +36,10 @@ test('a packet carries DRED that recovers the frames lost before it', async () =
     decoder.decode(packet)
   }
 
-  // Act
   const reach = decoder.parse(packets[49])
   const lost = [decoder.recover(2 * FRAME, FRAME), decoder.recover(FRAME, FRAME)]
   const next = decoder.decode(packets[49])
 
-  // Assert
   expect(reach).toBeGreaterThanOrEqual(2 * FRAME)
   for (const frame of [...lost, next]) {
     expect(frame).toHaveLength(FRAME)
@@ -51,14 +49,11 @@ test('a packet carries DRED that recovers the frames lost before it', async () =
 })
 
 test('packets carry no DRED when the encoder plans for no loss', async () => {
-  // Arrange
   const packets = await encoded({ ...OPTIONS, packetLossPercent: 0 }, 50)
   const decoder = new DredDecoder(await opusModule('decoder'), 1)
 
-  // Act
   const reach = decoder.parse(packets[49])
 
-  // Assert
   expect(reach).toBe(0)
   decoder.close()
 })
@@ -73,11 +68,9 @@ test('a packet carries LBRR, and decodeFec returns the frame before it', async (
     decoder.decode(packet)
   }
 
-  // Act
   const hasLbrr = decoder.hasLbrr(packets[withLbrr])
   const frame = decoder.decodeFec(packets[withLbrr], FRAME)
 
-  // Assert
   expect(hasLbrr).toBe(true)
   expect(frame).toHaveLength(FRAME)
   expect(frame.some((sample) => Math.abs(sample) > 0.01)).toBe(true)
@@ -85,11 +78,9 @@ test('a packet carries LBRR, and decodeFec returns the frame before it', async (
 })
 
 test('a packet decodes to its frame size, and concealment fills a frame of any size', async () => {
-  // Arrange
   const [packet] = await encoded(OPTIONS, 1)
   const decoder = new DredDecoder(await opusModule('decoder'), 2)
 
-  // Act
   const samples = decoder.packetSamples(packet)
   const decoded = decoder.decode(packet)
   const concealed = decoder.conceal(FRAME / 2)
@@ -102,16 +93,13 @@ test('a packet decodes to its frame size, and concealment fills a frame of any s
 })
 
 test('a malformed packet throws instead of decoding', async () => {
-  // Arrange
   const decoder = new DredDecoder(await opusModule('decoder'), 1)
 
-  // Act / Assert
   expect(() => decoder.decode(Uint8Array.of(0xff))).toThrow(/opus_decode_float failed/)
   decoder.close()
 })
 
 test('frame sizes outside the PCM buffer are rejected before libopus touches it', async () => {
-  // Arrange
   const [packet] = await encoded(OPTIONS, 1)
   const decoder = new DredDecoder(await opusModule('decoder'), 1)
   const calls = [
@@ -123,7 +111,6 @@ test('frame sizes outside the PCM buffer are rejected before libopus touches it'
     () => decoder.recover(0, 5_761)
   ]
 
-  // Act / Assert
   for (const call of calls) {
     expect(call).toThrow(RangeError)
   }
@@ -148,7 +135,6 @@ test('closing a DredEncoder twice frees it once and later calls throw', () => {
   }
   const encoder = new DredEncoder(opus as unknown as never, 1, OPTIONS)
 
-  // Act
   encoder.close()
   encoder.close()
 
@@ -184,7 +170,6 @@ test('closing a DredDecoder twice frees it once and later calls throw', () => {
   const decoder = new DredDecoder(opus as unknown as never, 1)
   const packet = Uint8Array.of(0)
 
-  // Act
   decoder.close()
   decoder.close()
 

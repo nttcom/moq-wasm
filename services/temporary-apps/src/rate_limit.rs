@@ -54,36 +54,29 @@ mod tests {
 
     #[test]
     fn requests_beyond_the_limit_in_a_window_are_refused() {
-        // Arrange
         let limit = RateLimit::new(2, Duration::from_secs(60));
         let now = Instant::now();
 
-        // Act
         let allowed: Vec<bool> = (0..3).map(|_| limit.allow(CLIENT, now)).collect();
 
-        // Assert
         assert_eq!(allowed, [true, true, false]);
     }
 
     #[test]
     fn each_client_has_its_own_count() {
-        // Arrange
         let limit = RateLimit::new(1, Duration::from_secs(60));
         let now = Instant::now();
         limit.allow(CLIENT, now);
 
-        // Act / Assert
         assert!(limit.allow(OTHER_CLIENT, now));
     }
 
     #[test]
     fn a_new_window_starts_counting_again() {
-        // Arrange
         let limit = RateLimit::new(1, Duration::from_secs(60));
         let now = Instant::now();
         limit.allow(CLIENT, now);
 
-        // Act / Assert
         assert!(limit.allow(CLIENT, now + Duration::from_secs(60)));
     }
 }

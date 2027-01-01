@@ -47,10 +47,8 @@ mod tests {
 
     #[test]
     fn an_app_scope_keeps_its_conditions_and_app_param() {
-        // Arrange
         let scope = AppScope::App("app-1".to_string());
 
-        // Act / Assert
         assert_eq!(scope.client_sessions_condition(), APP_CLIENT_SESSION);
         assert_eq!(scope.namespaces_condition(), APP_NAMESPACE);
         assert_eq!(scope.params(), vec![("app", "app-1".to_string())]);
@@ -58,10 +56,8 @@ mod tests {
 
     #[test]
     fn the_demo_scope_matches_the_anonymous_and_temporary_apps() {
-        // Arrange
         let scope = AppScope::Demos;
 
-        // Act / Assert
         assert_eq!(
             scope.client_sessions_condition(),
             "peer = 'client' AND (app_id = {anonymous:String} OR startsWith(app_id, {temporary_prefix:String}))"

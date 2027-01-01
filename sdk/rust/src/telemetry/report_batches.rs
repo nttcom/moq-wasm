@@ -100,16 +100,13 @@ mod tests {
 
     #[test]
     fn a_full_batch_keeps_the_newest_logs_of_its_token() {
-        // Arrange
         let batches = ReportBatches::default();
 
-        // Act
         for index in 0..=MAX_RECORDS {
             batches.push_log(Some("a".into()), log(index as u64));
         }
         batches.push_log(None, log(0));
 
-        // Assert
         let (taken, dropped) = batches.take();
         let [a, untokenized] = taken.as_slice() else {
             panic!("{} batches", taken.len());
@@ -127,16 +124,13 @@ mod tests {
 
     #[test]
     fn a_new_token_past_the_limit_evicts_the_oldest_batch() {
-        // Arrange
         let batches = ReportBatches::default();
         for index in 0..MAX_QUEUED_TOKENS {
             batches.push_log(Some(index.to_string()), log(0));
         }
 
-        // Act
         batches.push_log(Some("new".into()), log(0));
 
-        // Assert
         let (taken, dropped) = batches.take();
         assert_eq!(taken.len(), MAX_QUEUED_TOKENS);
         assert_eq!(taken[0].token.as_deref(), Some("1"));

@@ -104,10 +104,8 @@ mod tests {
         let a = loudness("--------------------");
         let b = loudness("-----LLLLLLLLLLLLLLL");
 
-        // Act
         let speakers = Speakers::detect(&[Some(&a), Some(&b)]);
 
-        // Assert
         assert_eq!(speakers.0, [(ms(0), 1)]);
         assert_eq!(speakers.at(ms(0)), Some(1));
     }
@@ -118,10 +116,8 @@ mod tests {
         let a = loudness("LLLLLLLLLLLLLLL-----------------------");
         let b = loudness("--------------------LLLLLLLLLLLLLLLLLL");
 
-        // Act
         let speakers = Speakers::detect(&[Some(&a), Some(&b)]);
 
-        // Assert
         assert_eq!(speakers.0, [(ms(0), 0), (ms(2_000), 1)]);
         assert_eq!(speakers.at(ms(1_999)), Some(0));
         assert_eq!(speakers.at(ms(2_000)), Some(1));
@@ -133,10 +129,8 @@ mod tests {
         let a = loudness("LLLLLLLLLLLL-----LLLLLLLLLLLL");
         let b = loudness("------------LLLLL------------");
 
-        // Act
         let speakers = Speakers::detect(&[Some(&a), Some(&b)]);
 
-        // Assert
         assert_eq!(speakers.0, [(ms(0), 0)]);
     }
 
@@ -146,35 +140,27 @@ mod tests {
         let a = loudness("LLLLLLLLLLLL---------------------------");
         let b = loudness("------------LLLL-----LLLL-----LLLL-----");
 
-        // Act
         let speakers = Speakers::detect(&[Some(&a), Some(&b)]);
 
-        // Assert
         assert_eq!(speakers.0, [(ms(0), 0), (ms(1_200), 1)]);
     }
 
     #[test]
     fn the_louder_of_two_simultaneous_speakers_wins() {
-        // Arrange
         let a = loudness("qqqqqqqqqqqq");
         let b = loudness("LLLLLLLLLLLL");
 
-        // Act
         let speakers = Speakers::detect(&[Some(&a), None, Some(&b)]);
 
-        // Assert
         assert_eq!(speakers.0, [(ms(0), 2)]);
     }
 
     #[test]
     fn nobody_speaks_in_silence() {
-        // Arrange
         let a = loudness("------------");
 
-        // Act
         let speakers = Speakers::detect(&[Some(&a), None]);
 
-        // Assert
         assert_eq!(speakers.at(ms(500)), None);
     }
 }

@@ -879,10 +879,8 @@ mod tests {
 
     #[tokio::test]
     async fn issue_token_signs_the_requested_scope_with_the_app_secret() {
-        // Arrange
         let console = start_console(development(ONE)).await;
 
-        // Act
         let response = console
             .post(
                 "/api/apps/app-1/tokens",
@@ -890,7 +888,6 @@ mod tests {
             )
             .await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::OK);
         let body = response.json::<Value>().await.unwrap();
         let token = body["token"].as_str().unwrap();
@@ -908,10 +905,8 @@ mod tests {
 
     #[tokio::test]
     async fn issue_token_rejects_a_request_with_an_unknown_field() {
-        // Arrange
         let console = start_console(development(ONE)).await;
 
-        // Act
         let response = console
             .post(
                 "/api/apps/app-1/tokens",
@@ -919,16 +914,13 @@ mod tests {
             )
             .await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]
     async fn issue_token_answers_404_for_an_app_of_another_caller() {
-        // Arrange
         let console = start_console(development(ONE)).await;
 
-        // Act
         let response = console
             .post(
                 "/api/apps/app-2/tokens",
@@ -936,14 +928,12 @@ mod tests {
             )
             .await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]
     async fn rotate_secret_returns_the_new_secret_records_when_and_invalidates_tokens_issued_before()
      {
-        // Arrange
         let console = start_console(development(ONE)).await;
         let issued = console
             .post(
@@ -955,10 +945,8 @@ mod tests {
             .await
             .unwrap();
 
-        // Act
         let response = console.post("/api/apps/app-1/secret", None).await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::OK);
         let rotated = response.json::<Value>().await.unwrap();
         let registry = console.registry_file.body();
@@ -978,13 +966,10 @@ mod tests {
 
     #[tokio::test]
     async fn delete_app_removes_only_the_named_app() {
-        // Arrange
         let console = start_console(development(ONE)).await;
 
-        // Act
         let response = console.delete("/api/apps/app-1").await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
         let registry = console.registry_file.body();
         assert!(row(&registry, "app-1").is_none());
@@ -994,13 +979,10 @@ mod tests {
 
     #[tokio::test]
     async fn delete_app_answers_404_for_an_app_of_another_caller() {
-        // Arrange
         let console = start_console(development(ONE)).await;
 
-        // Act
         let response = console.delete("/api/apps/app-2").await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
         assert!(row(&console.registry_file.body(), "app-2").is_some());
     }
@@ -1028,7 +1010,6 @@ mod tests {
 
     #[tokio::test]
     async fn rename_app_stores_the_trimmed_name_and_keeps_the_rest_of_the_app() {
-        // Arrange
         let console = start_console(development(ONE)).await;
         put_stream_keys(&console, "app-1", json!([stream_key_row(&key_id(1))]));
         let mut registry = console.registry_file.body();
@@ -1041,12 +1022,10 @@ mod tests {
         console.registry_file.put(&registry);
         let before = row(&console.registry_file.body(), "app-1").unwrap().clone();
 
-        // Act
         let response = console
             .patch("/api/apps/app-1", Some(json!({ "name": "  studio  " })))
             .await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::OK);
         let body = response.json::<Value>().await.unwrap();
         assert_eq!(
@@ -1066,7 +1045,6 @@ mod tests {
 
     #[tokio::test]
     async fn fields_a_newer_version_wrote_are_kept_but_never_answered() {
-        // Arrange
         const UNKNOWN: &str = "from-a-newer-version";
         let console = start_console(development(ONE)).await;
         let mut key = stream_key_row(&key_id(1));
@@ -1097,7 +1075,6 @@ mod tests {
             (reqwest::Method::POST, "/api/apps/app-1/secret", None),
         ];
 
-        // Act
         let mut bodies = Vec::new();
         for (method, path, body) in requests {
             let response = console.send(method, path, body).await;
@@ -1105,7 +1082,6 @@ mod tests {
             bodies.push(response.text().await.unwrap());
         }
 
-        // Assert
         for body in bodies {
             assert!(!body.contains(UNKNOWN), "{body}");
         }
@@ -1119,17 +1095,14 @@ mod tests {
 
     #[tokio::test]
     async fn rename_app_answers_404_for_an_app_outside_the_callers_projects() {
-        // Arrange
         let console = start_console(development(ONE)).await;
         let before = console.registry_file.body();
         let rename = Some(json!({ "name": "renamed" }));
 
-        // Act
         let other = console.patch("/api/apps/app-2", rename.clone()).await;
         let relay = console.patch("/api/apps/relay", rename.clone()).await;
         let unknown = console.patch("/api/apps/app-9", rename).await;
 
-        // Assert
         for response in [other, relay, unknown] {
             assert_eq!(response.status(), StatusCode::NOT_FOUND);
             assert_eq!(response.json::<Value>().await.unwrap()["error"], "no_app");
@@ -1139,16 +1112,13 @@ mod tests {
 
     #[tokio::test]
     async fn rename_app_rejects_a_blank_name() {
-        // Arrange
         let console = start_console(development(ONE)).await;
         let before = console.registry_file.body();
 
-        // Act
         let response = console
             .patch("/api/apps/app-1", Some(json!({ "name": "   " })))
             .await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         assert_eq!(
             response.json::<Value>().await.unwrap()["error"],
@@ -1159,11 +1129,9 @@ mod tests {
 
     #[tokio::test]
     async fn an_app_rename_without_the_console_header_is_forbidden() {
-        // Arrange
         let console = start_console(development(ONE)).await;
         let before = console.registry_file.body();
 
-        // Act
         let response = reqwest::Client::new()
             .patch(format!("{}/api/apps/app-1", console.base_url))
             .json(&json!({ "name": "renamed" }))
@@ -1171,17 +1139,14 @@ mod tests {
             .await
             .unwrap();
 
-        // Assert
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
         assert_eq!(console.registry_file.body(), before);
     }
 
     #[tokio::test]
     async fn create_stream_key_stores_a_key_for_the_namespace_and_returns_its_secret_once() {
-        // Arrange
         let console = start_console(development(ONE)).await;
 
-        // Act
         let response = console
             .post(
                 "/api/apps/app-1/stream-keys",
@@ -1189,7 +1154,6 @@ mod tests {
             )
             .await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::CREATED);
         let created = response.json::<Value>().await.unwrap();
         let key = &created["streamKey"];
@@ -1208,7 +1172,6 @@ mod tests {
 
     #[tokio::test]
     async fn create_stream_key_refuses_a_key_beyond_the_limit_per_app() {
-        // Arrange
         let console = start_console(development(ONE)).await;
         let keys: Vec<Value> = (0..apps::MAX_STREAM_KEYS_PER_APP)
             .map(|index| stream_key_row(&key_id(index)))
@@ -1216,7 +1179,6 @@ mod tests {
         put_stream_keys(&console, "app-1", Value::Array(keys));
         let before = console.registry_file.body();
 
-        // Act
         let response = console
             .post(
                 "/api/apps/app-1/stream-keys",
@@ -1224,7 +1186,6 @@ mod tests {
             )
             .await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         assert_eq!(
             response.json::<Value>().await.unwrap()["error"],
@@ -1235,10 +1196,8 @@ mod tests {
 
     #[tokio::test]
     async fn create_stream_key_rejects_a_request_with_an_unknown_field() {
-        // Arrange
         let console = start_console(development(ONE)).await;
 
-        // Act
         let response = console
             .post(
                 "/api/apps/app-1/stream-keys",
@@ -1246,21 +1205,17 @@ mod tests {
             )
             .await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         assert!(row(&console.registry_file.body(), "app-1").unwrap()["streamKeys"].is_null());
     }
 
     #[tokio::test]
     async fn list_stream_keys_returns_the_apps_keys_without_their_secrets() {
-        // Arrange
         let console = start_console(development(ONE)).await;
         put_stream_keys(&console, "app-1", json!([stream_key_row(&key_id(1))]));
 
-        // Act
         let response = console.get("/api/apps/app-1/stream-keys").await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(
             response.json::<Value>().await.unwrap(),
@@ -1271,7 +1226,6 @@ mod tests {
 
     #[tokio::test]
     async fn delete_stream_key_revokes_only_the_named_key() {
-        // Arrange
         let console = start_console(development(ONE)).await;
         put_stream_keys(
             &console,
@@ -1279,12 +1233,10 @@ mod tests {
             json!([stream_key_row(&key_id(1)), stream_key_row(&key_id(2))]),
         );
 
-        // Act
         let response = console
             .delete(&format!("/api/apps/app-1/stream-keys/{}", key_id(1)))
             .await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
         let registry = console.registry_file.body();
         assert_eq!(
@@ -1295,16 +1247,13 @@ mod tests {
 
     #[tokio::test]
     async fn delete_stream_key_answers_404_for_a_key_the_app_does_not_have() {
-        // Arrange
         let console = start_console(development(ONE)).await;
         put_stream_keys(&console, "app-2", json!([stream_key_row(&key_id(2))]));
 
-        // Act
         let response = console
             .delete(&format!("/api/apps/app-1/stream-keys/{}", key_id(2)))
             .await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
         assert_eq!(
             response.json::<Value>().await.unwrap()["error"],
@@ -1315,12 +1264,10 @@ mod tests {
 
     #[tokio::test]
     async fn another_employees_app_has_no_stream_keys_to_list_create_or_delete() {
-        // Arrange
         let console = start_console(development(ONE)).await;
         put_stream_keys(&console, "app-2", json!([stream_key_row(&key_id(2))]));
         let before = console.registry_file.body();
 
-        // Act
         let listed = console.get("/api/apps/app-2/stream-keys").await;
         let created = console
             .post(
@@ -1332,7 +1279,6 @@ mod tests {
             .delete(&format!("/api/apps/app-2/stream-keys/{}", key_id(2)))
             .await;
 
-        // Assert
         for response in [listed, created, deleted] {
             assert_eq!(response.status(), StatusCode::NOT_FOUND);
             assert_eq!(response.json::<Value>().await.unwrap()["error"], "no_app");
@@ -1342,27 +1288,22 @@ mod tests {
 
     #[tokio::test]
     async fn a_write_without_the_console_header_is_forbidden() {
-        // Arrange
         let console = start_console(development(ONE)).await;
 
-        // Act
         let response = reqwest::Client::new()
             .delete(format!("{}/api/apps/app-1", console.base_url))
             .send()
             .await
             .unwrap();
 
-        // Assert
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
         assert!(row(&console.registry_file.body(), "app-1").is_some());
     }
 
     #[tokio::test]
     async fn a_write_from_another_origin_is_forbidden() {
-        // Arrange
         let console = start_console(development(ONE)).await;
 
-        // Act
         let response = reqwest::Client::new()
             .delete(format!("{}/api/apps/app-1", console.base_url))
             .header(CSRF_HEADER, "1")
@@ -1371,16 +1312,13 @@ mod tests {
             .await
             .unwrap();
 
-        // Assert
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
     }
 
     #[tokio::test]
     async fn a_write_from_the_consoles_own_origin_is_accepted() {
-        // Arrange
         let console = start_console(development(ONE)).await;
 
-        // Act
         let response = reqwest::Client::new()
             .delete(format!("{}/api/apps/app-1", console.base_url))
             .header(CSRF_HEADER, "1")
@@ -1389,7 +1327,6 @@ mod tests {
             .await
             .unwrap();
 
-        // Assert
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
     }
 
@@ -1420,15 +1357,12 @@ mod tests {
 
     #[tokio::test]
     async fn the_root_serves_the_index_without_caching() {
-        // Arrange
         let static_dir = StaticDir::with_index_and_asset();
         let console =
             start_console_with_static_dir(development(ONE), Some(static_dir.0.clone())).await;
 
-        // Act
         let response = console.get("/").await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(
             response.headers()["content-type"],
@@ -1465,10 +1399,8 @@ mod tests {
 
     #[test]
     fn content_security_allows_the_configured_relay_origin_and_wasm() {
-        // Arrange / Act
         let policy = content_security(Some("https://relay.example.com:8443/moq?x=1"), None);
 
-        // Assert
         assert!(policy.contains("script-src 'self' 'wasm-unsafe-eval'"));
         assert!(policy.contains(
             "connect-src 'self' https://relay.example.com:8443 wss://relay.example.com:8443;"
@@ -1478,10 +1410,8 @@ mod tests {
 
     #[test]
     fn content_security_uses_the_default_port_of_the_relay_origin() {
-        // Arrange / Act
         let policy = content_security(Some("https://relay.example.com/moq"), None);
 
-        // Assert
         assert!(
             policy
                 .contains("connect-src 'self' https://relay.example.com wss://relay.example.com;")
@@ -1490,33 +1420,27 @@ mod tests {
 
     #[test]
     fn content_security_without_a_relay_allows_only_same_origin_connections() {
-        // Arrange / Act
         let policy = content_security(None, None);
 
-        // Assert
         assert!(policy.contains("connect-src 'self';"));
         assert!(!policy.contains("https://relay.example.com"));
     }
 
     #[test]
     fn content_security_ignores_an_unparseable_relay_url() {
-        // Arrange / Act
         let policy = content_security(Some("not a url"), None);
 
-        // Assert
         assert!(policy.contains("connect-src 'self';"));
         assert!(!policy.contains("not a url"));
     }
 
     #[test]
     fn content_security_appends_extra_connect_sources() {
-        // Arrange / Act
         let policy = content_security(
             Some("https://relay.example.com"),
             Some("https://*.example.com:443 https://other.example.com"),
         );
 
-        // Assert
         assert!(policy.contains(
             "connect-src 'self' https://relay.example.com wss://relay.example.com https://*.example.com:443 https://other.example.com;"
         ));
@@ -1524,16 +1448,13 @@ mod tests {
 
     #[test]
     fn content_security_allows_extra_connect_sources_without_a_relay() {
-        // Arrange / Act
         let policy = content_security(None, Some("https://*.example.com:443"));
 
-        // Assert
         assert!(policy.contains("connect-src 'self' https://*.example.com:443;"));
     }
 
     #[test]
     fn connect_src_rejects_injection_characters_and_a_bare_wildcard() {
-        // Arrange / Act / Assert
         for value in [
             "https://a.example; script-src 'self'",
             "https://a.example,https://b.example",
@@ -1549,7 +1470,6 @@ mod tests {
 
     #[test]
     fn connect_src_rejects_sources_that_allow_any_host() {
-        // Arrange / Act / Assert
         for value in [
             "*",
             "*:443",
@@ -1576,15 +1496,12 @@ mod tests {
 
     #[tokio::test]
     async fn assets_are_cached_for_a_year() {
-        // Arrange
         let static_dir = StaticDir::with_index_and_asset();
         let console =
             start_console_with_static_dir(development(ONE), Some(static_dir.0.clone())).await;
 
-        // Act
         let response = console.get("/assets/app-1.js").await;
 
-        // Assert
         assert_eq!(
             response.headers()["content-type"],
             "text/javascript; charset=utf-8"
@@ -1597,15 +1514,12 @@ mod tests {
 
     #[tokio::test]
     async fn an_unknown_api_path_is_not_answered_with_a_static_file() {
-        // Arrange
         let static_dir = StaticDir::with_index_and_asset();
         let console =
             start_console_with_static_dir(development(ONE), Some(static_dir.0.clone())).await;
 
-        // Act
         let response = console.get("/api/unknown").await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
         assert_eq!(
             response.json::<Value>().await.unwrap()["error"],
@@ -1615,25 +1529,19 @@ mod tests {
 
     #[tokio::test]
     async fn api_answers_are_never_stored() {
-        // Arrange
         let console = start_console(development(ONE)).await;
 
-        // Act
         let response = console.get("/api/me").await;
 
-        // Assert
         assert_eq!(response.headers()["cache-control"], "no-store");
     }
 
     #[tokio::test]
     async fn me_returns_the_email_of_a_development_identity() {
-        // Arrange
         let console = start_console(development(ONE)).await;
 
-        // Act
         let response = get_me(&console, None).await;
 
-        // Assert
         assert_eq!(
             response.json::<Value>().await.unwrap(),
             json!({ "email": ONE, "relayUrl": RELAY_URL, "ingestHost": INGEST_HOST })
@@ -1642,7 +1550,6 @@ mod tests {
 
     #[tokio::test]
     async fn me_returns_the_email_of_a_valid_iap_assertion() {
-        // Arrange
         let key = TestIapKey::new("key-1");
         let keys =
             StubServer::run(StatusCode::OK, json!({ "keys": [key.jwk()] }).to_string()).await;
@@ -1667,10 +1574,8 @@ mod tests {
             "exp": now + 600,
         });
 
-        // Act
         let response = get_me(&console, Some(&key.sign(&claims))).await;
 
-        // Assert
         assert_eq!(
             response.json::<Value>().await.unwrap()["email"],
             "someone@example.com"
@@ -1679,7 +1584,6 @@ mod tests {
 
     #[tokio::test]
     async fn me_rejects_a_request_without_an_iap_assertion() {
-        // Arrange
         let identity = Identity::new(
             IdentitySettings {
                 iap_audience: Some(AUDIENCE.into()),
@@ -1692,26 +1596,21 @@ mod tests {
         .unwrap();
         let console = start_console(identity).await;
 
-        // Act
         let response = get_me(&console, None).await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]
     async fn an_apps_usage_is_read_with_a_token_for_the_whole_app() {
-        // Arrange
         let observability = StubServer::run(StatusCode::OK, r#"{"relays":[]}"#).await;
         let console =
             start_console_with(development(ONE), None, Some(observability.url()), None).await;
 
-        // Act
         let response = console
             .get("/api/apps/app-1/usage?from=1&to=2&points=30&app_id=app-2")
             .await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(response.text().await.unwrap(), r#"{"relays":[]}"#);
         let requests = observability.requests();
@@ -1729,33 +1628,27 @@ mod tests {
 
     #[tokio::test]
     async fn another_employees_app_has_no_usage_to_read() {
-        // Arrange
         let observability = StubServer::run(StatusCode::OK, "{}").await;
         let console =
             start_console_with(development(ONE), None, Some(observability.url()), None).await;
 
-        // Act
         let response = console.get("/api/apps/app-2/usage?from=1&to=2").await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
         assert!(observability.requests().is_empty());
     }
 
     #[tokio::test]
     async fn a_usage_range_the_observability_server_refuses_is_invalid() {
-        // Arrange
         let observability =
             StubServer::run(StatusCode::BAD_REQUEST, r#"{"error":"too long"}"#).await;
         let console =
             start_console_with(development(ONE), None, Some(observability.url()), None).await;
 
-        // Act
         let response = console
             .get("/api/apps/app-1/usage?from=1&to=999999999999")
             .await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         assert_eq!(
             response.json::<Value>().await.unwrap()["error"],
@@ -1765,13 +1658,10 @@ mod tests {
 
     #[tokio::test]
     async fn usage_without_an_observability_server_is_unavailable() {
-        // Arrange
         let console = start_console(development(ONE)).await;
 
-        // Act
         let response = console.get("/api/apps/app-1/usage?from=1&to=2").await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 
@@ -1787,18 +1677,15 @@ mod tests {
 
     #[tokio::test]
     async fn a_member_of_the_developer_project_reads_the_demo_usage_with_a_relay_token() {
-        // Arrange
         let observability = StubServer::run(StatusCode::OK, r#"{"relays":[]}"#).await;
         let console =
             start_console_with(development(ONE), None, Some(observability.url()), None).await;
         name_p1_demo_project(&console).await;
 
-        // Act
         let response = console
             .get("/api/apps/demo/usage?from=1&to=2&points=30&app_id=app-2")
             .await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(response.text().await.unwrap(), r#"{"relays":[]}"#);
         let requests = observability.requests();
@@ -1816,18 +1703,15 @@ mod tests {
 
     #[tokio::test]
     async fn a_caller_in_no_developer_project_has_no_demo_usage_to_read() {
-        // Arrange
         let observability = StubServer::run(StatusCode::OK, "{}").await;
         let other_project =
             start_console_with(development(ONE), None, Some(observability.url()), None).await;
         let no_project =
             start_console_with(development(THREE), None, Some(observability.url()), None).await;
 
-        // Act
         let from_other_project = other_project.get("/api/apps/demo/usage?from=1&to=2").await;
         let from_no_project = no_project.get("/api/apps/demo/usage?from=1&to=2").await;
 
-        // Assert
         for response in [from_other_project, from_no_project] {
             assert_eq!(response.status(), StatusCode::NOT_FOUND);
             assert_eq!(response.json::<Value>().await.unwrap()["error"], "no_app");
@@ -1837,7 +1721,6 @@ mod tests {
 
     #[tokio::test]
     async fn demo_usage_without_a_relay_app_is_unavailable() {
-        // Arrange
         let observability = StubServer::run(StatusCode::OK, "{}").await;
         let console =
             start_console_with(development(ONE), None, Some(observability.url()), None).await;
@@ -1849,10 +1732,8 @@ mod tests {
             .retain(|row| row["appId"] != "relay");
         console.registry_file.put(&registry);
 
-        // Act
         let response = console.get("/api/apps/demo/usage?from=1&to=2").await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(
             response.json::<Value>().await.unwrap()["error"],
@@ -1863,19 +1744,16 @@ mod tests {
 
     #[tokio::test]
     async fn a_demo_usage_range_the_observability_server_refuses_is_invalid() {
-        // Arrange
         let observability =
             StubServer::run(StatusCode::BAD_REQUEST, r#"{"error":"too long"}"#).await;
         let console =
             start_console_with(development(ONE), None, Some(observability.url()), None).await;
         name_p1_demo_project(&console).await;
 
-        // Act
         let response = console
             .get("/api/apps/demo/usage?from=1&to=999999999999")
             .await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         assert_eq!(
             response.json::<Value>().await.unwrap()["error"],
@@ -1885,30 +1763,24 @@ mod tests {
 
     #[tokio::test]
     async fn the_console_has_no_demo_usage_route_of_its_own() {
-        // Arrange
         let observability = StubServer::run(StatusCode::OK, "{}").await;
         let console =
             start_console_with(development(ONE), None, Some(observability.url()), None).await;
 
-        // Act
         let response = console.get("/api/demo-usage?from=1&to=2").await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
         assert!(observability.requests().is_empty());
     }
 
     #[tokio::test]
     async fn the_relay_app_has_no_per_app_usage_to_read() {
-        // Arrange
         let observability = StubServer::run(StatusCode::OK, "{}").await;
         let console =
             start_console_with(development(ONE), None, Some(observability.url()), None).await;
 
-        // Act
         let response = console.get("/api/apps/relay/usage?from=1&to=2").await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
         assert_eq!(response.json::<Value>().await.unwrap()["error"], "no_app");
         assert!(observability.requests().is_empty());
@@ -1926,14 +1798,11 @@ mod tests {
 
     #[tokio::test]
     async fn an_apps_recordings_are_read_with_a_token_for_the_whole_app() {
-        // Arrange
         let recorder = StubServer::run(StatusCode::OK, r#"{"recordings":[]}"#).await;
         let console = start_console_with_recorder(recorder.url()).await;
 
-        // Act
         let response = console.get("/api/apps/app-1/recordings").await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(response.text().await.unwrap(), r#"{"recordings":[]}"#);
         let requests = recorder.requests();
@@ -1947,13 +1816,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_recording_file_redirects_to_the_url_the_recorder_signed() {
-        // Arrange
         let signed =
             "https://storage.googleapis.com/bucket/app-1/recordings/1/a.mp4?X-Goog-Signature=00";
         let recorder = StubServer::run(StatusCode::OK, json!({ "url": signed }).to_string()).await;
         let console = start_console_with_recorder(recorder.url()).await;
 
-        // Act
         let response = console
             .send(
                 reqwest::Method::GET,
@@ -1962,7 +1829,6 @@ mod tests {
             )
             .await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::FOUND);
         assert_eq!(response.headers()[LOCATION], signed);
         let requests = recorder.requests();
@@ -1983,16 +1849,13 @@ mod tests {
             ("frames/1000-a.jpg", "no_frame"),
             ("frames/1000-a.jpg", "no_recording"),
         ] {
-            // Arrange
             let body = json!({ "error": code }).to_string();
             let recorder = StubServer::run(StatusCode::NOT_FOUND, body).await;
             let console = start_console_with_recorder(recorder.url()).await;
 
-            // Act
             let path = format!("/api/apps/app-1/recordings/1700000000000-000001/{route}");
             let response = console.get(&path).await;
 
-            // Assert
             assert_eq!(response.status(), StatusCode::NOT_FOUND, "{route}");
             assert_eq!(
                 response.json::<Value>().await.unwrap()["error"],
@@ -2004,32 +1867,26 @@ mod tests {
 
     #[tokio::test]
     async fn another_employees_app_has_no_recordings_to_read() {
-        // Arrange
         let recorder = StubServer::run(StatusCode::OK, "{}").await;
         let console = start_console_with_recorder(recorder.url()).await;
 
-        // Act
         let response = console.get("/api/apps/app-2/recordings").await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
         assert!(recorder.requests().is_empty());
     }
 
     #[tokio::test]
     async fn a_recording_transcript_is_read_with_a_token_for_the_whole_app() {
-        // Arrange
         let transcript =
             r#"{"version":1,"asr":"cohere-transcribe-2","origin_unix_us":1,"segments":[]}"#;
         let recorder = StubServer::run(StatusCode::OK, transcript).await;
         let console = start_console_with_recorder(recorder.url()).await;
 
-        // Act
         let response = console
             .get("/api/apps/app-1/recordings/1700000000000-000001/transcript")
             .await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(response.text().await.unwrap(), transcript);
         let requests = recorder.requests();
@@ -2046,16 +1903,13 @@ mod tests {
 
     #[tokio::test]
     async fn another_employees_app_has_no_transcript_to_read() {
-        // Arrange
         let recorder = StubServer::run(StatusCode::OK, "{}").await;
         let console = start_console_with_recorder(recorder.url()).await;
 
-        // Act
         let response = console
             .get("/api/apps/app-2/recordings/1700000000000-000001/transcript")
             .await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
         assert_eq!(response.json::<Value>().await.unwrap()["error"], "no_app");
         assert!(recorder.requests().is_empty());
@@ -2063,17 +1917,14 @@ mod tests {
 
     #[tokio::test]
     async fn a_recording_frame_is_read_with_a_token_for_the_whole_app() {
-        // Arrange
         let jpeg = vec![0xff, 0xd8, 0xff, 0xd9];
         let recorder = StubServer::run(StatusCode::OK, jpeg.clone()).await;
         let console = start_console_with_recorder(recorder.url()).await;
 
-        // Act
         let path =
             "/api/apps/app-1/recordings/1700000000000-000001/frames/1000-app-1_room_a_camera.jpg";
         let response = console.get(path).await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(response.headers()[CONTENT_TYPE], "image/jpeg");
         assert_eq!(response.headers()[CACHE_CONTROL], "private, max-age=3600");
@@ -2092,7 +1943,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_traversal_frame_name_is_rejected_without_calling_the_recorder() {
-        // Arrange
         let recorder = StubServer::run(StatusCode::OK, "{}").await;
         let console = start_console_with_recorder(recorder.url()).await;
         let paths = [
@@ -2102,7 +1952,6 @@ mod tests {
             "/api/apps/app-1/recordings/1700000000000-000001/frames/bad!name.jpg",
         ];
 
-        // Act
         let mut answers = Vec::new();
         for path in paths {
             let response = console.get(path).await;
@@ -2111,7 +1960,6 @@ mod tests {
             answers.push((status, error));
         }
 
-        // Assert
         for (status, error) in answers {
             assert_eq!(status, StatusCode::BAD_REQUEST);
             assert_eq!(error, "invalid_frame_name");
@@ -2121,16 +1969,13 @@ mod tests {
 
     #[tokio::test]
     async fn a_recorder_error_during_frame_read_is_unavailable() {
-        // Arrange
         let recorder = StubServer::run(StatusCode::INTERNAL_SERVER_ERROR, "{}").await;
         let console = start_console_with_recorder(recorder.url()).await;
 
-        // Act
         let response = console
             .get("/api/apps/app-1/recordings/1700000000000-000001/frames/1000-a.jpg")
             .await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(
             response.json::<Value>().await.unwrap()["error"],
@@ -2140,16 +1985,13 @@ mod tests {
 
     #[tokio::test]
     async fn another_employees_app_has_no_frame_to_read() {
-        // Arrange
         let recorder = StubServer::run(StatusCode::OK, "{}").await;
         let console = start_console_with_recorder(recorder.url()).await;
 
-        // Act
         let response = console
             .get("/api/apps/app-2/recordings/1700000000000-000001/frames/1000-a.jpg")
             .await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
         assert_eq!(response.json::<Value>().await.unwrap()["error"], "no_app");
         assert!(recorder.requests().is_empty());
@@ -2157,15 +1999,12 @@ mod tests {
 
     #[tokio::test]
     async fn an_apps_recordings_can_be_searched_with_a_token_for_the_whole_app() {
-        // Arrange
         let results = r#"{"results":[{"recording_id":"rec-1","room":"app-1/room","recorded_at_ms":1700000000000,"score":0.9,"passages":[{"speaker":"alice","start_ms":1000,"text":"hello","score":0.9}]}]}"#;
         let recorder = StubServer::run(StatusCode::OK, results).await;
         let console = start_console_with_recorder(recorder.url()).await;
 
-        // Act
         let response = console.get("/api/apps/app-1/search?q=hello%20world").await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(response.text().await.unwrap(), results);
         let requests = recorder.requests();
@@ -2179,15 +2018,12 @@ mod tests {
 
     #[tokio::test]
     async fn an_invalid_recording_search_query_is_rejected() {
-        // Arrange
         let recorder =
             StubServer::run(StatusCode::BAD_REQUEST, r#"{"error":"invalid_query"}"#).await;
         let console = start_console_with_recorder(recorder.url()).await;
 
-        // Act
         let response = console.get("/api/apps/app-1/search?q=").await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         assert_eq!(
             response.json::<Value>().await.unwrap()["error"],
@@ -2197,7 +2033,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_recording_search_without_configured_search_is_unavailable() {
-        // Arrange
         let recorder = StubServer::run(
             StatusCode::SERVICE_UNAVAILABLE,
             r#"{"error":"search_unavailable"}"#,
@@ -2205,10 +2040,8 @@ mod tests {
         .await;
         let console = start_console_with_recorder(recorder.url()).await;
 
-        // Act
         let response = console.get("/api/apps/app-1/search?q=hello").await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(
             response.json::<Value>().await.unwrap()["error"],
@@ -2228,14 +2061,11 @@ mod tests {
             (StatusCode::SERVICE_UNAVAILABLE, "upstream unavailable"),
             (StatusCode::BAD_REQUEST, r#"{"error":"invalid_limit"}"#),
         ] {
-            // Arrange
             let recorder = StubServer::run(status, body).await;
             let console = start_console_with_recorder(recorder.url()).await;
 
-            // Act
             let response = console.get("/api/apps/app-1/search?q=hello").await;
 
-            // Assert
             assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "{body}");
             assert_eq!(
                 response.json::<Value>().await.unwrap()["error"],
@@ -2247,7 +2077,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_missing_route_of_the_recorder_does_not_claim_the_recording_is_missing() {
-        // Arrange
         let recorder = StubServer::run(StatusCode::NOT_FOUND, r#"{"error":"not_found"}"#).await;
         let console = start_console_with_recorder(recorder.url()).await;
 
@@ -2257,11 +2086,9 @@ mod tests {
             (reqwest::Method::GET, "frames/1000-a.jpg"),
             (reqwest::Method::POST, "publish"),
         ] {
-            // Act
             let path = format!("/api/apps/app-1/recordings/1700000000000-000001/{route}");
             let response = console.send(method, &path, None).await;
 
-            // Assert
             assert_eq!(
                 response.status(),
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -2277,14 +2104,11 @@ mod tests {
 
     #[tokio::test]
     async fn another_employees_app_has_no_recordings_to_search() {
-        // Arrange
         let recorder = StubServer::run(StatusCode::OK, "{}").await;
         let console = start_console_with_recorder(recorder.url()).await;
 
-        // Act
         let response = console.get("/api/apps/app-2/search?q=hello").await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
         assert_eq!(response.json::<Value>().await.unwrap()["error"], "no_app");
         assert!(recorder.requests().is_empty());
@@ -2292,14 +2116,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_recording_search_warm_up_is_sent_with_a_token_for_the_whole_app() {
-        // Arrange
         let recorder = StubServer::run(StatusCode::NO_CONTENT, "").await;
         let console = start_console_with_recorder(recorder.url()).await;
 
-        // Act
         let response = console.post("/api/apps/app-1/search/warm-up", None).await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
         let requests = recorder.requests();
         assert_eq!(requests.len(), 1);
@@ -2313,14 +2134,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_recording_search_warm_up_is_unavailable() {
-        // Arrange
         let recorder = StubServer::run(StatusCode::SERVICE_UNAVAILABLE, "{}").await;
         let console = start_console_with_recorder(recorder.url()).await;
 
-        // Act
         let response = console.post("/api/apps/app-1/search/warm-up", None).await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(
             response.json::<Value>().await.unwrap()["error"],
@@ -2330,14 +2148,11 @@ mod tests {
 
     #[tokio::test]
     async fn another_employees_app_has_no_recording_search_warm_up() {
-        // Arrange
         let recorder = StubServer::run(StatusCode::NO_CONTENT, "").await;
         let console = start_console_with_recorder(recorder.url()).await;
 
-        // Act
         let response = console.post("/api/apps/app-2/search/warm-up", None).await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
         assert_eq!(response.json::<Value>().await.unwrap()["error"], "no_app");
         assert!(recorder.requests().is_empty());
@@ -2345,11 +2160,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_recording_search_warm_up_without_the_console_header_is_forbidden() {
-        // Arrange
         let recorder = StubServer::run(StatusCode::NO_CONTENT, "").await;
         let console = start_console_with_recorder(recorder.url()).await;
 
-        // Act
         let response = reqwest::Client::new()
             .post(format!(
                 "{}/api/apps/app-1/search/warm-up",
@@ -2359,20 +2172,16 @@ mod tests {
             .await
             .unwrap();
 
-        // Assert
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
         assert!(recorder.requests().is_empty());
     }
 
     #[tokio::test]
     async fn recordings_without_a_recorder_are_unavailable() {
-        // Arrange
         let console = start_console(development(ONE)).await;
 
-        // Act
         let response = console.get("/api/apps/app-1/recordings").await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 
@@ -2490,7 +2299,6 @@ mod tests {
         .await;
         let console = start_console_with_recorder(&url).await;
 
-        // Act
         let mut response = console
             .post(
                 "/api/apps/app-1/recordings/1700000000000-000001/publish",
@@ -2513,7 +2321,6 @@ mod tests {
             rest.extend_from_slice(&chunk);
         }
 
-        // Assert
         assert_eq!(status, StatusCode::OK);
         assert_eq!(content_type, "application/x-ndjson");
         assert_eq!(cache_control, "no-store");
@@ -2540,14 +2347,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_recording_replay_is_requested_with_a_token_that_publishes_only_that_replay() {
-        // Arrange
         let (url, requests, _server) = replay_recorder(|| {
             whole_answer(StatusCode::OK, "{\"namespace_prefix\":\"app-1/room\"}\n")
         })
         .await;
         let console = start_console_with_recorder(&url).await;
 
-        // Act
         let response = console
             .post(
                 "/api/apps/app-1/recordings/1700000000000-000001/publish",
@@ -2578,7 +2383,6 @@ mod tests {
 
     #[test]
     fn a_replay_claim_covers_only_a_room_of_the_app() {
-        // Act / Assert
         for (room, claim) in [
             ("app-1/a/b", Some("a/b/recordings/1")),
             ("app-1", Some("recordings/1")),
@@ -2591,11 +2395,9 @@ mod tests {
 
     #[tokio::test]
     async fn an_unknown_recording_is_not_replayed() {
-        // Arrange
         let recorder = StubServer::run(StatusCode::NOT_FOUND, r#"{"error":"no_recording"}"#).await;
         let console = start_console_with_recorder(recorder.url()).await;
 
-        // Act
         let response = console
             .post(
                 "/api/apps/app-1/recordings/1700000000000-000001/publish",
@@ -2603,7 +2405,6 @@ mod tests {
             )
             .await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
         assert_eq!(
             response.json::<Value>().await.unwrap()["error"],
@@ -2614,7 +2415,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_recording_replay_maps_the_recorders_refusals_to_console_errors() {
-        // Arrange
         for (status, body, expected_status, expected_error) in [
             (
                 StatusCode::NOT_FOUND,
@@ -2663,7 +2463,6 @@ mod tests {
                 replay_recorder(move || whole_answer(status, body)).await;
             let console = start_console_with_recorder(&url).await;
 
-            // Act
             let response = console
                 .post(
                     "/api/apps/app-1/recordings/1700000000000-000001/publish",
@@ -2671,7 +2470,6 @@ mod tests {
                 )
                 .await;
 
-            // Assert
             assert_eq!(response.status(), expected_status, "{status} {body}");
             assert_eq!(
                 response.json::<Value>().await.unwrap()["error"],
@@ -2683,10 +2481,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_recording_replay_with_an_unreachable_recorder_is_unavailable() {
-        // Arrange
         let console = start_console_with_recorder("http://127.0.0.1:1").await;
 
-        // Act
         let response = console
             .post(
                 "/api/apps/app-1/recordings/1700000000000-000001/publish",
@@ -2694,7 +2490,6 @@ mod tests {
             )
             .await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(
             response.json::<Value>().await.unwrap()["error"],
@@ -2704,11 +2499,9 @@ mod tests {
 
     #[tokio::test]
     async fn another_employees_app_has_no_recording_replay_to_start() {
-        // Arrange
         let recorder = StubServer::run(StatusCode::OK, "{}\n").await;
         let console = start_console_with_recorder(recorder.url()).await;
 
-        // Act
         let response = console
             .post(
                 "/api/apps/app-2/recordings/1700000000000-000001/publish",
@@ -2716,7 +2509,6 @@ mod tests {
             )
             .await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
         assert_eq!(response.json::<Value>().await.unwrap()["error"], "no_app");
         assert!(recorder.requests().is_empty());
@@ -2724,7 +2516,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_recording_replay_accepts_a_same_origin_request_without_the_console_header() {
-        // Arrange
         let (recorder_url, requests, _server) =
             replay_recorder(|| whole_answer(StatusCode::OK, "{}\n")).await;
         let console = start_console_with_recorder(&recorder_url).await;
@@ -2753,7 +2544,6 @@ mod tests {
                 .header(ORIGIN, &console.base_url),
         ];
 
-        // Act
         let mut statuses = Vec::new();
         for request in refused {
             statuses.push(request.send().await.unwrap().status());
@@ -2765,7 +2555,6 @@ mod tests {
         }
         assert!(requests.lock().unwrap().is_empty());
 
-        // Act
         let accepted = client
             .post(&url)
             .header(SEC_FETCH_SITE, "same-origin")
@@ -2774,7 +2563,6 @@ mod tests {
             .await
             .unwrap();
 
-        // Assert
         assert_eq!(accepted.status(), StatusCode::OK);
         assert_eq!(requests.lock().unwrap().len(), 2);
     }
@@ -2811,10 +2599,8 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         response.chunk().await.unwrap().unwrap();
 
-        // Act
         drop(response);
 
-        // Assert
         tokio::time::timeout(Duration::from_secs(2), closed.notified())
             .await
             .expect("the recorder response was not dropped with the console response");

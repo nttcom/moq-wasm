@@ -74,13 +74,11 @@ mod tests {
 
     #[test]
     fn classifies_rtcp_and_rtp_on_a_muxed_socket() {
-        // Arrange
         let rtcp_sr = [0x80, 200, 0, 6];
         let rtcp_rr = [0x80, 201, 0, 1];
         let rtp_video = [0x80, 96, 0, 1];
         let rtp_marked_audio = [0x80, 0xE0, 0, 1];
 
-        // Act / Assert
         assert!(is_rtcp(&rtcp_sr));
         assert!(is_rtcp(&rtcp_rr));
         assert!(!is_rtcp(&rtp_video));

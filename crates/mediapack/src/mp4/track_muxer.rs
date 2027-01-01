@@ -153,13 +153,10 @@ mod tests {
 
     #[test]
     fn init_segment_describes_exactly_one_track() {
-        // Arrange
         let muxer = Fmp4TrackMuxer::video(VideoConfig::Avc(fixture_record()));
 
-        // Act
         let init = muxer.init_segment().unwrap();
 
-        // Assert
         assert_eq!(kinds(&init), ["ftyp", "moov"]);
         let moov = boxes(boxes(&init)[1].1);
         assert_eq!(moov.iter().filter(|(kind, _)| kind == "trak").count(), 1);
@@ -169,17 +166,14 @@ mod tests {
 
     #[test]
     fn video_fragments_lag_one_sample_and_flag_the_keyframe() {
-        // Arrange
         let mut muxer = Fmp4TrackMuxer::video(VideoConfig::Avc(fixture_record()));
 
         let init = muxer.init_segment().unwrap();
 
-        // Act
         let first = muxer.push(&video_event(0, true)).unwrap();
         let second = muxer.push(&video_event(40, false)).unwrap().unwrap();
         let flushed = muxer.finish().unwrap().unwrap();
 
-        // Assert
         assert!(first.is_none());
         let samples = video_samples(&init, &[&second, &flushed]);
         assert_eq!(samples.len(), 2);
@@ -193,27 +187,21 @@ mod tests {
 
     #[test]
     fn a_video_fragment_finished_after_one_sample_lasts_a_nominal_frame() {
-        // Arrange
         let mut muxer = Fmp4TrackMuxer::video(VideoConfig::Avc(fixture_record()));
         assert!(muxer.push(&video_event(0, true)).unwrap().is_none());
 
-        // Act
         let flushed = muxer.finish().unwrap().unwrap();
 
-        // Assert
         let trun = traf_box(&flushed, "trun");
         assert_eq!(&trun[12..16], 3_000_u32.to_be_bytes());
     }
 
     #[test]
     fn audio_fragments_are_emitted_per_sample() {
-        // Arrange
         let mut muxer = Fmp4TrackMuxer::audio(AudioConfig::Aac(mono_48k()));
 
-        // Act
         let fragment = muxer.push(&audio_event(0)).unwrap().unwrap();
 
-        // Assert
         let sample_flags = &traf_box(&fragment, "trun")[20..24];
         assert_eq!(sample_flags, isobmff::SYNC_SAMPLE_FLAGS.to_be_bytes());
         assert_eq!(kinds(&fragment), ["moof", "mdat"]);
@@ -224,7 +212,6 @@ mod tests {
 
     #[test]
     fn numbers_the_fragments_of_each_track_from_one_in_order() {
-        // Arrange
         let mut audio = Fmp4TrackMuxer::audio(AudioConfig::Aac(mono_48k()));
         let mut video = Fmp4TrackMuxer::video(VideoConfig::Avc(fixture_record()));
         let sequence_numbers = |fragments: &[Bytes]| -> Vec<u32> {
@@ -238,7 +225,6 @@ mod tests {
                 .collect()
         };
 
-        // Act
         let mut audio_fragments = Vec::new();
         for pts_ms in [0, 21, 42] {
             audio_fragments.extend(audio.push(&audio_event(pts_ms)).unwrap());
@@ -249,18 +235,15 @@ mod tests {
         }
         video_fragments.extend(video.finish().unwrap());
 
-        // Assert
         assert_eq!(sequence_numbers(&audio_fragments), [1, 2, 3]);
         assert_eq!(sequence_numbers(&video_fragments), [1, 2, 3]);
     }
 
     #[test]
     fn rejects_samples_of_the_other_track_kind() {
-        // Arrange
         let mut video_muxer = Fmp4TrackMuxer::video(VideoConfig::Avc(fixture_record()));
         let mut audio_muxer = Fmp4TrackMuxer::audio(AudioConfig::Aac(mono_48k()));
 
-        // Act / Assert
         assert!(video_muxer.push(&audio_event(0)).is_err());
         assert!(audio_muxer.push(&video_event(0, true)).is_err());
     }

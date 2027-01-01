@@ -106,13 +106,10 @@ mod tests {
 
     #[test]
     fn parses_aac_lc_stereo_config() {
-        // Arrange
         let bytes = [0x11, 0x90];
 
-        // Act
         let config = AudioSpecificConfig::parse(&bytes).unwrap();
 
-        // Assert
         assert_eq!(config, AudioSpecificConfig::new(2, 48_000, 2));
         assert_eq!(config.codec_string(), "mp4a.40.2");
         assert_eq!(config.frame_duration().micros(), 21_333);
@@ -120,26 +117,20 @@ mod tests {
 
     #[test]
     fn serializes_config_back_to_two_bytes() {
-        // Arrange
         let config = AudioSpecificConfig::new(2, 44_100, 1);
 
-        // Act
         let bytes = config.to_bytes();
 
-        // Assert
         assert_eq!(bytes.as_ref(), [0x12, 0x08]);
         assert_eq!(AudioSpecificConfig::parse(&bytes).unwrap(), config);
     }
 
     #[test]
     fn keeps_extended_config_bytes_from_parsed_input() {
-        // Arrange
         let with_sbr_signaling = [0x11, 0x90, 0x56, 0xE5, 0x00];
 
-        // Act
         let config = AudioSpecificConfig::parse(&with_sbr_signaling).unwrap();
 
-        // Assert
         assert_eq!(config.sample_rate, 48_000);
         assert_eq!(config.channel_configuration, 2);
         assert_eq!(config.to_bytes().as_ref(), with_sbr_signaling);
@@ -147,13 +138,10 @@ mod tests {
 
     #[test]
     fn round_trips_explicit_sample_rate_and_escaped_object_type() {
-        // Arrange
         let config = AudioSpecificConfig::new(42, 50_000, 7);
 
-        // Act
         let parsed = AudioSpecificConfig::parse(&config.to_bytes()).unwrap();
 
-        // Assert
         assert_eq!(parsed, config);
         assert_eq!(parsed.channel_count(), 8);
     }

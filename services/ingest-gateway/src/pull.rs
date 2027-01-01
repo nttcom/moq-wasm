@@ -275,7 +275,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_subscribe_for_a_declared_profile_track_wakes_the_waiting_broadcast() {
-        // Arrange
         let relay = TestRelay::spawn("declared-profile");
         let session = relay.target().connect(SessionToken::Default).await.unwrap();
         let broadcast = Broadcast::new(&session.session, vec!["cam".to_string()]);
@@ -285,7 +284,6 @@ mod tests {
             .unwrap();
         let relay_session = relay.session.await.unwrap();
 
-        // Act
         let subscribe = tokio::spawn(async move {
             relay_session
                 .subscriber()
@@ -299,7 +297,6 @@ mod tests {
         });
         let waited = tokio::time::timeout(TEST_TIMEOUT, broadcast.wait_for_subscriber()).await;
 
-        // Assert
         assert!(waited.is_ok_and(|waited| waited.is_ok()));
         assert!(subscribe.await.unwrap());
     }

@@ -555,7 +555,6 @@ mod tests {
         quiet(&mut pcm, 500, 500);
         quiet(&mut pcm, 520, 100);
 
-        // Act
         let ranges = pieces(&pcm, rate);
 
         // Assert: the limit is 540 s; the cut is at the center of the 520 s window
@@ -571,7 +570,6 @@ mod tests {
         let mut pcm = vec![0i16; max + 10];
         pcm[max..].fill(1_000);
 
-        // Act
         let ranges = pieces(&pcm, rate);
 
         // Assert: the silent piece is dropped, every nonzero sample stays covered
@@ -582,26 +580,20 @@ mod tests {
 
     #[test]
     fn keeps_a_short_non_silent_recording_whole() {
-        // Arrange
         let pcm = vec![1i16; 16_000];
 
-        // Act
         let ranges = pieces(&pcm, 16_000);
 
-        // Assert
         assert_eq!(ranges.len(), 1);
         assert_eq!(ranges[0], 0..16_000);
     }
 
     #[test]
     fn splits_three_nine_minute_pieces_at_16_khz() {
-        // Arrange
         let pcm = vec![1i16; 3 * PIECE_SECONDS * SAMPLE_RATE as usize];
 
-        // Act
         let ranges = pieces(&pcm, SAMPLE_RATE);
 
-        // Assert
         assert_eq!(ranges.first().map(|range| range.start), Some(0));
         assert_eq!(ranges.last().map(|range| range.end), Some(pcm.len()));
         assert!(ranges.windows(2).all(|pair| pair[0].end == pair[1].start));
@@ -673,7 +665,6 @@ mod tests {
         // Arrange: words drop "は" and "！", and the text starts with an extra mark
         let words = [word("今日", 1.5, 2.0), word("晴れ", 2.5, 3.0)];
 
-        // Act
         let times = align("。今日は晴れ！", &words);
 
         // Assert: leading "。" takes the first word's start; "は" and "！" take the previous char's time
@@ -700,7 +691,6 @@ mod tests {
             word("うえお", 2.0, 2.5),
         ];
 
-        // Act
         let times = align("あいうえおかきくけこ", &words);
 
         // Assert: "う" takes the third word's time
@@ -721,7 +711,6 @@ mod tests {
             word("うえお", 2.0, 2.5),
         ];
 
-        // Act
         let times = align("あいうえおかきくけこさしすせそ", &words);
 
         // Assert: "そ" is skipped and "う" keeps the third word's time
@@ -786,7 +775,6 @@ mod tests {
         ];
         let text = "アユーレイ? アユーレイ? アユーレイ? アユーレイ?";
 
-        // Act
         let segments = piece_segments("anon/room/a", text, &words, 1_000, 9_000);
 
         // Assert: segments come from the words, with their start times
@@ -818,7 +806,6 @@ mod tests {
             word("あ。", 5.0, 6.0),
         ];
 
-        // Act
         let segments = piece_segments("anon/room/a", "あ。あ。あ。", &words, 1_000, 9_000);
 
         // Assert: one segment spans the whole run
@@ -842,7 +829,6 @@ mod tests {
             word("はい。", 300.0, 301.0),
         ];
 
-        // Act
         let segments = piece_segments("anon/room/a", "はい。はい。はい。", &words, 0, 9_000);
 
         // Assert: each reply keeps its own time range
@@ -881,7 +867,6 @@ mod tests {
             word("ます", 95.6, 96.0),
         ];
 
-        // Act
         let segments = piece_segments("anon/room/a", "はい。議題に移ります。", &words, 0, 9_000);
 
         // Assert: the second caption starts at its own first word, not the previous sentence's last
@@ -901,7 +886,6 @@ mod tests {
         ];
         let text = "はじめの文はここにあります。ふたつめの文もあります。これは十四文字の欠落です。次。終。";
 
-        // Act
         let segments = piece_segments("anon/room/a", text, &words, 0, 9_000);
 
         // Assert: the last caption starts at its own word time
@@ -923,7 +907,6 @@ mod tests {
         ];
         let text = "はじめの文はここにあります。ふたつめの文もあります。さん。よん。ご。テストを。ええ。もっと。テスト。";
 
-        // Act
         let segments = piece_segments("anon/room/a", text, &words, 0, 9_000);
 
         // Assert: the sentences between the two phrases keep their own times
@@ -941,7 +924,6 @@ mod tests {
         // Arrange: two punctuation-free Japanese words with a 1.5 s gap
         let words = [word("こんにちは", 0.0, 1.0), word("さようなら", 2.5, 3.5)];
 
-        // Act
         let cues = word_cues(&words, 1_000);
 
         // Assert: the pause splits the fallback into two cues without spaces
@@ -967,7 +949,6 @@ mod tests {
         // Arrange: two words without leading spaces
         let words = [word("Hello", 0.0, 0.5), word("world", 0.6, 1.0)];
 
-        // Act
         let cues = word_cues(&words, 0);
 
         // Assert: the words read as one spaced cue
@@ -990,7 +971,6 @@ mod tests {
             word("Next", 1.1, 1.5),
         ];
 
-        // Act
         let cues = word_cues(&words, 0);
 
         // Assert: the words read as two spaced cues split after the sentence period
@@ -1118,7 +1098,6 @@ mod tests {
         // Arrange: a server that answers text only, for a 9 s piece starting at 1 s
         let text = "あいう。えおかきく。";
 
-        // Act
         let segments = piece_segments("anon/room/a", text, &[], 1_000, 9_000);
 
         // Assert: each cue gets the share of the piece that its characters take of the text
@@ -1137,11 +1116,9 @@ mod tests {
             .map(|index| time(index * 100, index * 100 + 50))
             .collect();
 
-        // Act
         let matched = vec![true; times.len()];
         let split = cues(text, &times, &matched, 1_000);
 
-        // Assert
         assert_eq!(
             split,
             [
@@ -1174,7 +1151,6 @@ mod tests {
             .map(|index| time(index * 100, index * 100 + 50))
             .collect();
 
-        // Act
         let matched = vec![true; times.len()];
         let split = cues(text, &times, &matched, 0);
 
@@ -1387,7 +1363,6 @@ mod tests {
         let client = AsrClient::new(&stub.url, "cohere-transcribe-2", "ja", false);
         let pcm = [1i16, 2, 3];
 
-        // Act
         let mut task = tokio::spawn(async move { client.transcribe(&pcm).await });
         let first = wait_for_arrival(&mut task, &mut stub.arrivals).await;
         wait_for_retry(&mut task, &mut warns).await;
@@ -1424,7 +1399,6 @@ mod tests {
         .await;
         let client = AsrClient::new(&stub.url, "cohere-transcribe-2", "ja", false);
 
-        // Act
         let mut task = tokio::spawn(async move { client.transcribe(&[1i16]).await });
         let first = wait_for_arrival(&mut task, &mut stub.arrivals).await;
         wait_for_retry(&mut task, &mut warns).await;
@@ -1463,7 +1437,6 @@ mod tests {
         let client = AsrClient::new(&url, "cohere-transcribe-2", "ja", false);
         let pcm = [1i16, 2, 3];
 
-        // Act
         let mut task = tokio::spawn(async move { client.transcribe(&pcm).await });
         wait_for_retry(&mut task, &mut warns).await;
         tokio::time::advance(Duration::from_secs(2)).await;
@@ -1506,7 +1479,6 @@ mod tests {
         let client = AsrClient::new(&url, "cohere-transcribe-2", "ja", false);
         let pcm = [1i16, 2, 3];
 
-        // Act
         let mut task = tokio::spawn(async move { client.transcribe(&pcm).await });
         wait_for_retry(&mut task, &mut warns).await;
         tokio::time::advance(Duration::from_secs(2)).await;
@@ -1539,7 +1511,6 @@ mod tests {
         });
         let client = AsrClient::new(&url, "cohere-transcribe-2", "ja", false);
 
-        // Act
         let mut task = tokio::spawn(async move { client.transcribe(&[1i16]).await });
         let first = arrivals.recv().await.unwrap();
         tokio::time::advance(Duration::from_secs(6 * 60)).await;
@@ -1557,7 +1528,6 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn does_not_retry_a_400_response() {
-        // Arrange
         let (_gate_sender, _warns, _guard) = retry_harness();
         let mut stub = scripted_asr(vec![ScriptedResponse {
             status: StatusCode::BAD_REQUEST,
@@ -1567,7 +1537,6 @@ mod tests {
         .await;
         let client = AsrClient::new(&stub.url, "cohere-transcribe-2", "ja", false);
 
-        // Act
         let Err(error) = client.transcribe(&[1i16]).await else {
             panic!("a 400 response should fail");
         };
@@ -1585,10 +1554,8 @@ mod tests {
 
     #[test]
     fn writes_a_16_bit_mono_wav() {
-        // Arrange
         let pcm = [0x0102i16, -1i16];
 
-        // Act
         let bytes = wav(&pcm, 16_000);
 
         // Assert: the 44-byte header, then little-endian samples

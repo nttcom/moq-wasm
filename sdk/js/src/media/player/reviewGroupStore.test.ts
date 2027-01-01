@@ -14,27 +14,21 @@ function countingStore() {
 }
 
 test('a group is fetched once and later requests for it share the result', async () => {
-  // Arrange
   const { store, fetch, fetches } = countingStore()
 
-  // Act
   const results = await Promise.all([store.fetched('video', 7n, fetch(10)), store.fetched('video', 7n, fetch(10))])
   const later = await store.fetched('video', 7n, fetch(10))
 
-  // Assert
   expect([...results, later]).toEqual([10, 10, 10])
   expect(fetches()).toBe(1)
 })
 
 test('a result without bytes is not kept, so the group is fetched again', async () => {
-  // Arrange
   const { store, fetch, fetches } = countingStore()
   await store.fetched('video', 7n, fetch(0))
 
-  // Act
   const result = await store.fetched('video', 7n, fetch(10))
 
-  // Assert
   expect(result).toBe(10)
   expect(fetches()).toBe(2)
 })
@@ -48,11 +42,9 @@ test('another track empties the store and ends the fetches under way', async () 
     return 10
   })
 
-  // Act
   await store.fetched('video-low', 7n, fetch(10))
   await store.fetched('video', 7n, fetch(10))
 
-  // Assert
   expect(wanted()).toBe(false)
   expect(fetches()).toBe(2)
 })
@@ -63,7 +55,6 @@ test('the oldest groups leave once the held payloads pass the limit', async () =
   await store.fetched('video', 1n, fetch(40 * MEBIBYTE))
   await store.fetched('video', 2n, fetch(40 * MEBIBYTE))
 
-  // Act
   await store.fetched('video', 2n, fetch(40 * MEBIBYTE))
   await store.fetched('video', 1n, fetch(40 * MEBIBYTE))
 

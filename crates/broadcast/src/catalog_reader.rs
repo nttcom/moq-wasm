@@ -205,7 +205,6 @@ mod tests {
 
     #[tokio::test]
     async fn the_joined_group_is_read_from_the_fetch_then_from_the_subscription() {
-        // Arrange
         let mut publisher = FakePublisher::spawn("catalog-reader-joined");
         let origin = publisher.origin.clone();
         origin
@@ -226,12 +225,10 @@ mod tests {
             .unwrap();
         assert_eq!(publisher.next_served().await, msf::CATALOG_TRACK_NAME);
 
-        // Act
         let fetched = next_catalog(&mut reader).await;
         write(GroupBoundary::Within, catalog(2)).await.unwrap();
         let subscribed = next_catalog(&mut reader).await;
 
-        // Assert
         assert_eq!(fetched, Catalog::new(Vec::new(), 1));
         assert_eq!(subscribed, Catalog::new(Vec::new(), 2));
         session.close().await;
@@ -239,7 +236,6 @@ mod tests {
 
     #[tokio::test]
     async fn next_selection_skips_catalogs_that_list_no_selectable_track() {
-        // Arrange
         let mut publisher = FakePublisher::spawn("catalog-reader-skips");
         let origin = publisher.origin.clone();
         origin
@@ -256,13 +252,11 @@ mod tests {
         write(GroupBoundary::Next, catalog(1)).await.unwrap();
         let (session, mut reader) = open_reader(&mut publisher).await;
 
-        // Act
         write(GroupBoundary::Within, catalog_with_video())
             .await
             .unwrap();
         let selection = next_selection(&mut reader).await;
 
-        // Assert
         assert_eq!(
             selection,
             Some(Selection {
@@ -278,7 +272,6 @@ mod tests {
 
     #[tokio::test]
     async fn dropping_a_reader_ends_its_catalog_subscription() {
-        // Arrange
         let mut publisher = FakePublisher::spawn("catalog-reader-drop");
         let origin = publisher.origin.clone();
         origin
@@ -342,7 +335,6 @@ mod tests {
 
     #[tokio::test]
     async fn next_selection_is_none_once_the_catalog_track_ends() {
-        // Arrange
         let mut publisher = FakePublisher::spawn("catalog-reader-ends");
         let origin = publisher.origin.clone();
         origin
@@ -364,7 +356,6 @@ mod tests {
         origin.end_track(&TRACK_NAMESPACE, &CATALOG).await.unwrap();
         let selection = next_selection(&mut reader).await;
 
-        // Assert
         assert_eq!(selection, None);
         session.close().await;
     }

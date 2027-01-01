@@ -59,7 +59,6 @@ test('captions bring the transcriber, reach a late joiner and stay until someone
   await alice.page.toggleMicrophoneButton.click()
   await expect(alice.page.toggleMicrophoneButton).toHaveAccessibleName('マイクをオフ', { timeout: 15_000 })
 
-  // Act
   const bob = await joinWithCaptionsOn(browser, token, room, 'bob')
 
   // Assert: everyone sees that the room is transcribed, and bob reads alice
@@ -80,7 +79,6 @@ test('captions bring the transcriber, reach a late joiner and stay until someone
   const aliceRecords = await openTranscript(alice.page)
   await expect.poll(() => aliceRecords.count(), { timeout: TRANSCRIPT_TIMEOUT_MS }).toBeGreaterThanOrEqual(2)
 
-  // Act
   await alice.page.page.getByTestId('activities-button').click()
   await alice.page.page.getByTestId('captions-hide').click()
 
@@ -107,10 +105,8 @@ test('captions bring the transcriber, reach a late joiner and stay until someone
   await bob.context.close()
   await alice.page.page.waitForTimeout(5_000)
 
-  // Assert
   await expect(alice.page.page.getByTestId('transcriber-badge')).toBeVisible()
 
-  // Act
   const dialogMessages: string[] = []
   carol.page.page.once('dialog', (dialog) => {
     dialogMessages.push(dialog.message())
@@ -125,7 +121,6 @@ test('captions bring the transcriber, reach a late joiner and stay until someone
   await expect(alice.page.page.getByTestId('transcriber-badge')).toBeVisible()
   await expectCaptionsShown(carol.page, true)
 
-  // Act
   carol.page.page.once('dialog', (dialog) => void dialog.accept())
   await carol.page.page.getByTestId('activities-button').click()
   await carol.page.page.getByTestId('captions-stop').click()
@@ -153,7 +148,6 @@ test('a GPU recognizer that is starting is announced, then its text reaches the 
   await joinRoom(alice.page, room, 'alice', 'a')
   const badge = alice.page.page.getByTestId('transcriber-badge')
 
-  // Act
   await alice.page.page.getByTestId('activities-button').click()
   await alice.page.page.getByTestId('captions-e2e-haas-ja').click()
 
@@ -166,13 +160,11 @@ test('a GPU recognizer that is starting is announced, then its text reaches the 
   await expect(badge).toHaveText('CC', { timeout: 30_000 })
   await expect(aliceRecords).toHaveCount(1)
 
-  // Act
   const bob = await arrangeAppClient(browser, token)
   await joinRoom(bob.page, room, 'bob', 'a')
   await bob.page.toggleMicrophoneButton.click()
   await expect(bob.page.toggleMicrophoneButton).toHaveAccessibleName('マイクをオフ', { timeout: 15_000 })
 
-  // Assert
   await expect(getMemberCard(alice.page.page, 'bob').getByTestId('tile-caption')).toContainText(FAKE_ASR_TEXT, {
     timeout: TRANSCRIPT_TIMEOUT_MS
   })
@@ -192,13 +184,11 @@ test('a GPU recognizer that is starting is announced, then its text reaches the 
 })
 
 test('a passphrase room offers no transcription choices', async ({ browser }) => {
-  // Arrange
   const room = `e2ee captions room ${Date.now() % 100_000}`
   const token = await newTemporaryApp()
   const alice = await arrangeAppClient(browser, token)
   await joinRoom(alice.page, room, 'alice', 'a', { passphrase: 'e2ee-captions-passphrase' })
 
-  // Act
   await alice.page.page.getByTestId('activities-button').click()
 
   // Assert: the menu says transcription is unavailable instead of offering a recognizer
@@ -206,7 +196,6 @@ test('a passphrase room offers no transcription choices', async ({ browser }) =>
   await expect(alice.page.page.getByTestId('captions-e2e-haas-ja')).toHaveCount(0)
   await alice.page.page.keyboard.press('Escape')
 
-  // Act
   await openChat(alice.page)
   await alice.page.page.getByTestId('transcript-tab').click()
 
@@ -265,7 +254,6 @@ test('a passphrase participant can stop an active recording', async ({ browser }
   await alice.page.page.route('**/recordings?*', (route) => route.fulfill({ json: { recordings: [] } }))
   await joinRoom(alice.page, room, 'alice', 'a', { passphrase: 'e2ee-recording-passphrase' })
 
-  // Act
   await alice.page.page.getByTestId('activities-button').click()
 
   // Assert: the activities menu stops it instead of saying recording is unavailable
@@ -273,7 +261,6 @@ test('a passphrase participant can stop an active recording', async ({ browser }
   await expect(alice.page.page.getByTestId('record-e2ee-unavailable')).toHaveCount(0)
   await alice.page.page.keyboard.press('Escape')
 
-  // Act
   await openChat(alice.page)
   await alice.page.page.getByTestId('record-tab').click()
 
