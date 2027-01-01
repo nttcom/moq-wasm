@@ -13,6 +13,7 @@ import type {
 import { settle } from '../../testing/settle'
 import { CATALOG_TRACK_NAME } from '../catalog'
 import { buildLocHeader } from '../internal/testing/locHeader'
+import { FakeMediaSource, installFakeMediaSource } from '../testing/fakeMediaSource'
 import { fmp4Fragment, fmp4InitSegment } from '../testing/fmp4Fixtures'
 import { BroadcastCatalog } from './broadcastCatalog'
 import { UNOBSERVED_DELIVERIES } from './deliveryObserver'
@@ -20,7 +21,11 @@ import { LivePlayer } from './livePlayer'
 import { PlaybackGroup } from './playbackGroup'
 import { FakeMediaEnvironment, fakeAudioData } from './testing/fakeMediaEnvironment'
 import { FakeSession, receivedObject } from './testing/fakeSession'
-import { FakePictureContainer, installFakePictureDocument } from './testing/fakePictureDocument'
+import {
+  FakePictureContainer,
+  type FakePictureElement,
+  installFakePictureDocument
+} from './testing/fakePictureDocument'
 import { FakeTextTrackSession, textObject } from './testing/fakeTextTrackSession'
 import { collectFakeWorkers } from './testing/fakeWorker'
 import { FIRST_ENCODED_AT_MS, timeline, timelineAt, timelineObject, vodTracks } from './testing/mediaTimelineFixtures'
@@ -1613,34 +1618,251 @@ test('a catalog update that moves the tracks to another namespace subscribes the
   await player.dispose()
 })
 
-test('a CMAF player loading in a PlaybackGroup does not hold the group at its anchor', async () => {
-  // Arrange: a CMAF recording whose media FETCH stays unanswered
-  class UnansweredMediaSession extends VodSession {
-    override fetch(...args: Parameters<VodSession['fetch']>): Promise<MoqFetch> {
-      return args[1] === 'timeline' ? super.fetch(...args) : new Promise(() => {})
-    }
+/// A CMAF recording whose first group's media FETCH is answered and no later one.
+class CmafRecordingSession extends VodSession {
+  constructor(private readonly emptyTrack?: string) {
+    super()
   }
-  const environment = installEnvironment()
-  const session = new UnansweredMediaSession()
-  session.fetchObjects = [textObject(1n, TIMELINE_DOCUMENT)]
-  const player = new LivePlayer({ container: new FakePictureContainer() as unknown as HTMLElement })
+
+  override fetch(...args: Parameters<VodSession['fetch']>): Promise<MoqFetch> {
+    const [, track, start] = args
+    if (track === 'timeline') {
+      return super.fetch(...args)
+    }
+    if (start.groupId > 100n) {
+      return new Promise(() => {})
+    }
+    const objects = track === this.emptyTrack ? [] : [receivedObject(start.groupId, 0n)]
+    return Promise.resolve({
+      async *[Symbol.asyncIterator]() {
+        yield* objects
+      }
+    } as unknown as MoqFetch)
+  }
+}
+
+async function cmafRecordingPlayer(
+  environment: FakeMediaEnvironment,
+  session = new CmafRecordingSession(),
+  lastGroup = 101
+): Promise<{ player: LivePlayer; elements: FakePictureElement[] }> {
+  const durationMs = (lastGroup - 99) * 2_000
+  session.fetchObjects = [textObject(1n, timelineObject(100, lastGroup))]
+  const container = new FakePictureContainer()
+  const player = new LivePlayer({ container: container as unknown as HTMLElement })
   await player.start(session.session, ['room'])
   await player.setPackaging('cmaf')
-  const cmafVideo = { ...vodTracks(4_000)[0], name: 'video_cmaf', packaging: 'cmaf' }
-  const tracks = [...vodTracks(4_000), cmafVideo, timeline('timeline', ['video', 'audio', 'video_cmaf'])]
-  session.open(CATALOG_TRACK_NAME)[0].deliver(1n, JSON.stringify({ version: 'draft-02', tracks }))
+  const cmafVideo = {
+    ...vodTracks(durationMs)[0],
+    name: 'video_cmaf',
+    packaging: 'cmaf',
+    codec: 'avc1.42001f',
+    initRef: 'video'
+  }
+  const cmafAudio = {
+    ...vodTracks(durationMs)[1],
+    name: 'audio_cmaf',
+    packaging: 'cmaf',
+    codec: 'mp4a.40.2',
+    initRef: 'audio'
+  }
+  const depends = ['video', 'audio', 'video_cmaf', 'audio_cmaf']
+  const catalogText = JSON.stringify({
+    version: 'draft-02',
+    tracks: [...vodTracks(durationMs), cmafVideo, cmafAudio, timeline('timeline', depends)],
+    initDataList: [
+      { id: 'video', type: 'inline', data: 'AAAA' },
+      { id: 'audio', type: 'inline', data: 'AAAA' }
+    ]
+  })
+  session.open(CATALOG_TRACK_NAME)[0].deliver(1n, catalogText)
   await flushEnvironment(environment)
+  return { player, elements: container.prepended }
+}
+
+/// The element the review appends to.
+function reviewElement(elements: FakePictureElement[]): FakePictureElement {
+  const element = elements.find((candidate) => candidate.getAttribute())
+  expect(element).toBeDefined()
+  return element!
+}
+
+test('a PlaybackGroup holds its position until its CMAF players show a frame, each waiting paused', async () => {
+  // Arrange
+  installFakeMediaSource()
+  const environment = installEnvironment()
+  const first = await cmafRecordingPlayer(environment)
+  const second = await cmafRecordingPlayer(environment)
   const group = new PlaybackGroup()
-  group.add(player)
+  group.add(first.player)
+  group.add(second.player)
+  await flushEnvironment(environment)
   const startMicros = group.state.positionMicros!
 
-  // Act
+  // Act: only the first player's element shows its frame
   environment.advanceTo(environment.nowMs + 650)
+  void reviewElement(first.elements).play()
+  reviewElement(first.elements).presentFrame()
   await flushEnvironment(environment)
+  const held = { position: group.state.positionMicros, paused: reviewElement(first.elements).paused }
+  reviewElement(second.elements).presentFrame()
+  environment.advanceTo(environment.nowMs + 650)
 
-  // Assert: the clock ran 650 ms minus the 150 ms lead without waiting for a frame
-  expect(player.state).toMatchObject({ mode: 'review', packaging: 'cmaf' })
+  // Assert: then both play, and the clock has run 650 ms less the 150 ms lead
+  expect(held).toEqual({ position: startMicros, paused: true })
+  expect([first, second].map(({ elements }) => reviewElement(elements).paused)).toEqual([false, false])
   expect(group.state.positionMicros).toBe(startMicros + 500 * MICROS_PER_MILLI)
+  void first.player.dispose()
+  void second.player.dispose()
+})
+
+/// Two CMAF players of one recording in a group, and where the group holds its position.
+async function cmafPlayerPair(environment: FakeMediaEnvironment, emptyTrack?: 'video_cmaf' | 'audio_cmaf') {
+  const first = await cmafRecordingPlayer(environment)
+  const second = await cmafRecordingPlayer(environment, new CmafRecordingSession(emptyTrack))
+  const group = new PlaybackGroup()
+  group.add(first.player)
+  group.add(second.player)
+  await flushEnvironment(environment)
+  const dispose = () => Promise.all([first.player.dispose(), second.player.dispose()])
+  return { first, second, group, startMicros: group.state.positionMicros!, dispose }
+}
+
+for (const emptyTrack of ['video_cmaf', 'audio_cmaf'] as const) {
+  test(`a PlaybackGroup does not wait for a CMAF player whose first window has no ${emptyTrack}`, async () => {
+    // Arrange
+    installFakeMediaSource()
+    const environment = installEnvironment()
+    const { first, group, startMicros, dispose } = await cmafPlayerPair(environment, emptyTrack)
+
+    // Act: the other player's element shows its frame
+    reviewElement(first.elements).presentFrame()
+    environment.advanceTo(environment.nowMs + 650)
+
+    // Assert: 650 ms less the 150 ms lead
+    expect(group.state.positionMicros).toBe(startMicros + 500 * MICROS_PER_MILLI)
+    void dispose()
+  })
+}
+
+test('a PlaybackGroup does not wait for a CMAF player whose element fails', async () => {
+  // Arrange
+  installFakeMediaSource()
+  const environment = installEnvironment()
+  const { first, second, group, startMicros, dispose } = await cmafPlayerPair(environment)
+
+  // Act
+  reviewElement(first.elements).presentFrame()
+  reviewElement(second.elements).dispatchEvent(new Event('error'))
+  environment.advanceTo(environment.nowMs + 650)
+
+  // Assert
+  expect(group.state.positionMicros).toBe(startMicros + 500 * MICROS_PER_MILLI)
+  void dispose()
+})
+
+test('a PlaybackGroup waits 2 s for a CMAF element that shows no frame', async () => {
+  // Arrange: the second player's element never shows one, as with audio that does not reach the position
+  installFakeMediaSource()
+  const environment = installEnvironment()
+  const { first, group, startMicros, dispose } = await cmafPlayerPair(environment)
+  reviewElement(first.elements).presentFrame()
+
+  // Act
+  environment.advanceTo(environment.nowMs + 1_999)
+  const held = group.state.positionMicros
+  environment.advanceTo(environment.nowMs + 651)
+
+  // Assert
+  expect(held).toBe(startMicros)
+  expect(group.state.positionMicros).toBe(startMicros + 500 * MICROS_PER_MILLI)
+  void dispose()
+})
+
+test('a PlaybackGroup does not wait for the frame callback of a CMAF element playing in a hidden tab', async () => {
+  // Arrange
+  installFakeMediaSource()
+  const environment = installEnvironment()
+  const { first, second, group, startMicros, dispose } = await cmafPlayerPair(environment)
+  reviewElement(first.elements).presentFrame()
+  Object.assign(document, { hidden: true })
+
+  // Act
+  reviewElement(second.elements).dispatchEvent(new Event('playing'))
+  environment.advanceTo(environment.nowMs + 650)
+
+  // Assert
+  expect(group.state.positionMicros).toBe(startMicros + 500 * MICROS_PER_MILLI)
+  void dispose()
+})
+
+test('a seek while the MediaSource of the review before is opening does not leave the group held', async () => {
+  // Arrange: the media after group 100 is answered on demand, and once reviewing, so are the MediaSources
+  class SeekedCmafSession extends CmafRecordingSession {
+    readonly heldFetches: (() => void)[] = []
+    override fetch(...args: Parameters<VodSession['fetch']>): Promise<MoqFetch> {
+      const [namespace, track, start, end] = args
+      if (track === 'timeline' || start.groupId <= 100n) {
+        return super.fetch(...args)
+      }
+      const answered = { ...start, groupId: 100n }
+      return new Promise((resolve) =>
+        this.heldFetches.push(() => resolve(super.fetch(namespace, track, answered, end)))
+      )
+    }
+  }
+  installFakeMediaSource()
+  const environment = installEnvironment()
+  const session = new SeekedCmafSession()
+  // 62 s, so the review's windows do not reach the end, which releases the clock too
+  const { player } = await cmafRecordingPlayer(environment, session, 130)
+  const group = new PlaybackGroup()
+  group.add(player)
+  await flushEnvironment(environment)
+  const heldOpens: (() => void)[] = []
+  const open = FakeMediaSource.prototype.open
+  FakeMediaSource.prototype.open = function (this: FakeMediaSource) {
+    heldOpens.push(() => open.call(this))
+  }
+  cleanups.push(() => (FakeMediaSource.prototype.open = open))
+  const finishOpens = async () => {
+    heldOpens.splice(0).forEach((finish) => finish())
+    await flushEnvironment(environment)
+  }
+  const targetMicros = (FIRST_ENCODED_AT_MS + 10_500) * MICROS_PER_MILLI
+
+  // Act: seek again while the review's MediaSource opens, and let it open before the new review's media arrives
+  group.seek((FIRST_ENCODED_AT_MS + 500) * MICROS_PER_MILLI)
+  await flushEnvironment(environment)
+  group.seek(targetMicros)
+  await flushEnvironment(environment)
+  await finishOpens()
+  session.heldFetches.splice(0).forEach((answer) => answer())
+  await flushEnvironment(environment)
+  await finishOpens()
+  environment.advanceTo(environment.nowMs + 2_000)
+  environment.advanceTo(environment.nowMs + 650)
+
+  // Assert
+  expect(group.state.positionMicros).toBe(targetMicros + 500 * MICROS_PER_MILLI)
+  void player.dispose()
+})
+
+test('a CMAF player seeked while paused stays paused once it shows its frame', async () => {
+  // Arrange
+  installFakeMediaSource()
+  const environment = installEnvironment()
+  const { player, elements } = await cmafRecordingPlayer(environment)
+  player.setPaused(true)
+
+  // Act
+  player.seek((FIRST_ENCODED_AT_MS + 500) * MICROS_PER_MILLI)
+  await flushEnvironment(environment)
+  void reviewElement(elements).play()
+  reviewElement(elements).presentFrame()
+
+  // Assert
+  expect(reviewElement(elements).paused).toBe(true)
   void player.dispose()
 })
 

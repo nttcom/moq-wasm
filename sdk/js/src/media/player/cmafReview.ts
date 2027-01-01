@@ -4,6 +4,16 @@ import type { ReviewFrame } from './rewind'
 const REVIEW_BUFFER_AHEAD_SECONDS = 8
 const REVIEW_DRAINED_SECONDS = 0.5
 const APPEND_POLL_MS = 200
+/// An element whose audio does not reach the position shows no frame, and reports no failure.
+const FIRST_FRAME_DEADLINE_MS = 2_000
+
+export type CmafReviewCallbacks = {
+  onPosition(secondsFromStart: number): void
+  /// The element shows its first frame, failed and never will, or has taken too long.
+  onFirstFrame(): void
+  /// False while the review is paused or its clock is held for a player still loading.
+  mayPlay(): boolean
+}
 
 export class CmafReview {
   sink: MseSink | undefined
@@ -13,16 +23,57 @@ export class CmafReview {
   async open(
     element: HTMLVideoElement,
     sources: MseSources,
-    onPosition: (secondsFromStart: number) => void
+    { onPosition, onFirstFrame, mayPlay }: CmafReviewCallbacks
   ): Promise<MseSink | undefined> {
     const previous = this.sink
     this.positionListener.abort()
     const listener = (this.positionListener = new AbortController())
+    // Before the wait: a seek during it asks for another open.
+    this.needsOpen = false
     const sink = await MseSink.open(element, sources)
     this.sink = sink
-    this.needsOpen = false
     element.addEventListener('timeupdate', () => onPosition(sink.secondsFromStart()), { signal: listener.signal })
+    this.stopAtFirstFrame(element, listener.signal, onFirstFrame, mayPlay)
     return previous
+  }
+
+  /// MSE starts the element by itself once enough is buffered, so it is paused
+  /// again while it may not play. Not before its first frame: a player holds the
+  /// clock until then.
+  private stopAtFirstFrame(
+    element: HTMLVideoElement,
+    signal: AbortSignal,
+    onFirstFrame: () => void,
+    mayPlay: () => boolean
+  ): void {
+    let shown = false
+    const pauseUnlessWanted = () => {
+      if (shown && !signal.aborted && !mayPlay()) {
+        element.pause()
+      }
+    }
+    const show = () => {
+      if (!shown && !signal.aborted) {
+        shown = true
+        onFirstFrame()
+        pauseUnlessWanted()
+      }
+    }
+    const deadline = setTimeout(show, FIRST_FRAME_DEADLINE_MS)
+    signal.addEventListener('abort', () => clearTimeout(deadline))
+    element.requestVideoFrameCallback(show)
+    element.addEventListener('error', show, { signal })
+    element.addEventListener(
+      'playing',
+      () => {
+        // A hidden tab presents no frame, so no frame callback runs there.
+        if (document.hidden) {
+          show()
+        }
+        pauseUnlessWanted()
+      },
+      { signal }
+    )
   }
 
   async append(frames: ReviewFrame[], audio: ReviewFrame[], isCurrent: () => boolean): Promise<boolean> {
