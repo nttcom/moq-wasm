@@ -1,21 +1,20 @@
+mod app_routes;
 mod project_routes;
+mod recording_routes;
 #[cfg(test)]
 mod test_support;
 
 use std::{collections::HashSet, path::PathBuf, sync::Arc};
 
-use app_registry::{App, Apps, DocumentStore, RegistryStore, StreamKey};
+use app_registry::{App, Apps, DocumentStore, RegistryStore};
 use auth_token::unix_now;
 use http_body_util::{Either, Full};
-use http_server::{
-    HttpServer, JsonResponse, empty_response, error_response, json_response, query_params,
-    raw_json_response,
-};
+use http_server::{HttpServer, JsonResponse, error_response, json_response};
 use hyper::{
     HeaderMap, Method, Request, Response, StatusCode,
     body::{Bytes, Incoming},
     header::{
-        CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, HOST, HeaderValue, LOCATION, ORIGIN,
+        CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, HOST, HeaderValue, ORIGIN,
         X_CONTENT_TYPE_OPTIONS,
     },
 };
@@ -25,13 +24,13 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
 use crate::{
-    apps::{self, Creation, TokenScope},
+    apps::{self, TokenScope},
     identity::{Caller, Identity},
-    input::{CreateStreamKeyRequest, InvalidInput, IssueTokenRequest, NameRequest},
+    input::InvalidInput,
     projects::Projects,
-    recordings::{INVALID_FRAME_NAME, PublishAnswer, RecorderClient, SearchAnswer},
+    recordings::RecorderClient,
     static_files::StaticFiles,
-    usage::{ObservabilityClient, UsageAnswer},
+    usage::ObservabilityClient,
 };
 
 pub(crate) const CSRF_HEADER: &str = "x-console-request";
@@ -239,7 +238,7 @@ async fn handle(request: Request<Incoming>, state: Arc<ConsoleState>) -> ApiResp
         {
             json_body(error_response(StatusCode::FORBIDDEN, "forbidden"))
         } else if let Some((app_id, id)) = replay {
-            recording_publish(call, app_id, id)
+            recording_routes::recording_publish(call, app_id, id)
                 .await
                 .unwrap_or_else(|refusal| json_body(refusal.response()))
         } else {
@@ -259,26 +258,32 @@ async fn handle(request: Request<Incoming>, state: Arc<ConsoleState>) -> ApiResp
 async fn route(method: Method, path: &str, call: Call<'_>, body: Incoming) -> JsonResponse {
     let handled = if let Some((app_id, action)) = resource_route(path, "/api/apps/") {
         match (method, action.as_slice()) {
-            (Method::POST, ["tokens"]) => issue_token(call, body, app_id).await,
-            (Method::POST, ["secret"]) => rotate_secret(call, app_id).await,
-            (Method::PATCH, []) => rename_app(call, body, app_id).await,
-            (Method::GET, ["usage"]) => app_usage(call, app_id).await,
-            (Method::GET, ["recordings"]) => app_recordings(call, app_id).await,
-            (Method::GET, ["recordings", id, "file"]) => recording_file(call, app_id, id).await,
+            (Method::POST, ["tokens"]) => app_routes::issue_token(call, body, app_id).await,
+            (Method::POST, ["secret"]) => app_routes::rotate_secret(call, app_id).await,
+            (Method::PATCH, []) => app_routes::rename_app(call, body, app_id).await,
+            (Method::GET, ["usage"]) => app_routes::app_usage(call, app_id).await,
+            (Method::GET, ["recordings"]) => recording_routes::app_recordings(call, app_id).await,
+            (Method::GET, ["recordings", id, "file"]) => {
+                recording_routes::recording_file(call, app_id, id).await
+            }
             (Method::GET, ["recordings", id, "transcript"]) => {
-                recording_transcript(call, app_id, id).await
+                recording_routes::recording_transcript(call, app_id, id).await
             }
             (Method::GET, ["recordings", id, "frames", name]) => {
-                recording_frame(call, app_id, id, name).await
+                recording_routes::recording_frame(call, app_id, id, name).await
             }
-            (Method::GET, ["search"]) => app_search(call, app_id).await,
-            (Method::POST, ["search", "warm-up"]) => app_search_warm_up(call, app_id).await,
-            (Method::GET, ["stream-keys"]) => list_stream_keys(call, app_id).await,
-            (Method::POST, ["stream-keys"]) => create_stream_key(call, body, app_id).await,
+            (Method::GET, ["search"]) => recording_routes::app_search(call, app_id).await,
+            (Method::POST, ["search", "warm-up"]) => {
+                recording_routes::app_search_warm_up(call, app_id).await
+            }
+            (Method::GET, ["stream-keys"]) => app_routes::list_stream_keys(call, app_id).await,
+            (Method::POST, ["stream-keys"]) => {
+                app_routes::create_stream_key(call, body, app_id).await
+            }
             (Method::DELETE, ["stream-keys", key_id]) => {
-                delete_stream_key(call, app_id, key_id).await
+                app_routes::delete_stream_key(call, app_id, key_id).await
             }
-            (Method::DELETE, []) => delete_app(call, app_id).await,
+            (Method::DELETE, []) => app_routes::delete_app(call, app_id).await,
             _ => Err(NOT_FOUND),
         }
     } else if let Some((project_id, action)) = resource_route(path, "/api/projects/") {
@@ -343,369 +348,6 @@ async fn me(call: Call<'_>) -> ApiResult {
     ))
 }
 
-async fn issue_token(call: Call<'_>, body: Incoming, app_id: &str) -> ApiResult {
-    let caller = call.authenticate().await?;
-    let request: IssueTokenRequest = read_json(body).await?;
-    let scope = request.scope().map_err(invalid_input)?;
-    let project_ids = caller_projects(&caller, call.state).await?;
-    respond(
-        apps::issue_token(&call.state.store, &project_ids, app_id, scope, unix_now()).await,
-        |issued| {
-            tracing::info!(app_id, expires_at = issued.expires_at, "token issued");
-            json_response(
-                StatusCode::OK,
-                &json!({ "token": issued.token, "expiresAt": issued.expires_at }),
-            )
-        },
-    )
-}
-
-async fn rename_app(call: Call<'_>, body: Incoming, app_id: &str) -> ApiResult {
-    let caller = call.authenticate().await?;
-    let request: NameRequest = read_json(body).await?;
-    let name = request.name().map_err(invalid_input)?;
-    let project_ids = caller_projects(&caller, call.state).await?;
-    respond(
-        apps::rename_app(&call.state.store, &project_ids, app_id, name).await,
-        |app| {
-            tracing::info!(app_id, "app renamed");
-            json_response(StatusCode::OK, &json!({ "app": app_json(&app) }))
-        },
-    )
-}
-
-async fn rotate_secret(call: Call<'_>, app_id: &str) -> ApiResult {
-    let caller = call.authenticate().await?;
-    let project_ids = caller_projects(&caller, call.state).await?;
-    respond(
-        apps::rotate_secret(&call.state.store, &project_ids, app_id, unix_now()).await,
-        |app| {
-            tracing::info!(app_id = %app.app_id, "secret rotated");
-            json_response(StatusCode::OK, &app_with_secret_json(&app))
-        },
-    )
-}
-
-async fn delete_app(call: Call<'_>, app_id: &str) -> ApiResult {
-    let caller = call.authenticate().await?;
-    let project_ids = caller_projects(&caller, call.state).await?;
-    respond(
-        apps::delete_app(&call.state.store, &project_ids, app_id).await,
-        |()| {
-            tracing::info!(app_id, "app deleted");
-            empty_response(StatusCode::NO_CONTENT)
-        },
-    )
-}
-
-async fn list_stream_keys(call: Call<'_>, app_id: &str) -> ApiResult {
-    let caller = call.authenticate().await?;
-    let project_ids = caller_projects(&caller, call.state).await?;
-    let apps = call.state.load_apps().await?;
-    let app = apps
-        .get(app_id)
-        .filter(|app| apps::reachable(app, &project_ids))
-        .ok_or(NO_APP)?;
-    let stream_keys: Vec<Value> = app.stream_keys.iter().map(stream_key_json).collect();
-    Ok(json_response(
-        StatusCode::OK,
-        &json!({ "streamKeys": stream_keys }),
-    ))
-}
-
-async fn create_stream_key(call: Call<'_>, body: Incoming, app_id: &str) -> ApiResult {
-    let caller = call.authenticate().await?;
-    let request: CreateStreamKeyRequest = read_json(body).await?;
-    let stream_key = request.stream_key().map_err(invalid_input)?;
-    let project_ids = caller_projects(&caller, call.state).await?;
-    let created = apps::create_stream_key(
-        &call.state.store,
-        &project_ids,
-        app_id,
-        stream_key,
-        unix_now(),
-    )
-    .await
-    .map_err(registry_unavailable)?
-    .ok_or(NO_APP)?;
-    match created {
-        Creation::Created(key) => {
-            tracing::info!(app_id, stream_key_id = %key.key_id, "stream key created");
-            Ok(json_response(
-                StatusCode::CREATED,
-                &json!({ "streamKey": stream_key_json(&key), "secret": key.secret }),
-            ))
-        }
-        Creation::LimitReached => Err(Refusal(StatusCode::BAD_REQUEST, "too_many_stream_keys")),
-    }
-}
-
-async fn delete_stream_key(call: Call<'_>, app_id: &str, key_id: &str) -> ApiResult {
-    let caller = call.authenticate().await?;
-    let project_ids = caller_projects(&caller, call.state).await?;
-    let removed = apps::delete_stream_key(&call.state.store, &project_ids, app_id, key_id)
-        .await
-        .map_err(registry_unavailable)?
-        .ok_or(NO_APP)?;
-    if !removed {
-        return Err(Refusal(StatusCode::NOT_FOUND, "no_stream_key"));
-    }
-    tracing::info!(app_id, stream_key_id = key_id, "stream key deleted");
-    Ok(empty_response(StatusCode::NO_CONTENT))
-}
-
-async fn app_usage(call: Call<'_>, app_id: &str) -> ApiResult {
-    let caller = call.authenticate().await?;
-    if app_id == apps::DEMO_APP_ID {
-        return demo_usage(&caller, call.query, call.state).await;
-    }
-    let observability = call
-        .state
-        .observability
-        .as_ref()
-        .ok_or(OBSERVABILITY_UNAVAILABLE)?;
-    let token = app_read_token(&caller, app_id, call.state).await?;
-    usage_answer(observability.usage(&token, call.query).await, app_id)
-}
-
-async fn demo_usage(caller: &Caller, query: Option<&str>, state: &ConsoleState) -> ApiResult {
-    let in_demo_project = {
-        let projects = state.load_projects().await?;
-        projects
-            .of_member(&caller.email)
-            .any(|(project, _)| project.name == apps::DEMO_PROJECT_NAME)
-    };
-    if !in_demo_project {
-        return Err(NO_APP);
-    }
-    let observability = state
-        .observability
-        .as_ref()
-        .ok_or(OBSERVABILITY_UNAVAILABLE)?;
-    let token = demo_read_token(state).await?;
-    usage_answer(
-        observability.demo_usage(&token, query).await,
-        apps::DEMO_APP_ID,
-    )
-}
-
-async fn demo_read_token(state: &ConsoleState) -> Result<String, Refusal> {
-    match apps::demo_read_token(&state.store, unix_now(), READ_TOKEN_TTL_SECONDS).await {
-        Ok(Some(token)) => Ok(token),
-        Ok(None) => {
-            tracing::warn!("relay app missing from the registry");
-            Err(OBSERVABILITY_UNAVAILABLE)
-        }
-        Err(error) => Err(registry_unavailable(error)),
-    }
-}
-
-fn usage_answer(answer: anyhow::Result<UsageAnswer>, app_id: &str) -> ApiResult {
-    match answer {
-        Ok(UsageAnswer::Usage(body)) => Ok(raw_json_response(StatusCode::OK, body)),
-        Ok(UsageAnswer::InvalidRange) => Err(Refusal(StatusCode::BAD_REQUEST, "invalid_range")),
-        Err(error) => {
-            tracing::warn!(app_id, error = format!("{error:#}"), "usage not read");
-            Err(OBSERVABILITY_UNAVAILABLE)
-        }
-    }
-}
-
-async fn app_recordings(call: Call<'_>, app_id: &str) -> ApiResult {
-    let caller = call.authenticate().await?;
-    let recorder = call.state.recorder.as_ref().ok_or(RECORDER_UNAVAILABLE)?;
-    let token = app_read_token(&caller, app_id, call.state).await?;
-    match recorder.recordings(&token, app_id).await {
-        Ok(body) => Ok(raw_json_response(StatusCode::OK, body)),
-        Err(error) => {
-            tracing::warn!(app_id, error = format!("{error:#}"), "recordings not read");
-            Err(RECORDER_UNAVAILABLE)
-        }
-    }
-}
-
-async fn recording_file(call: Call<'_>, app_id: &str, id: &str) -> ApiResult {
-    let caller = call.authenticate().await?;
-    let recorder = call.state.recorder.as_ref().ok_or(RECORDER_UNAVAILABLE)?;
-    let name = query_params(call.query)
-        .remove("name")
-        .ok_or(Refusal(StatusCode::BAD_REQUEST, "no_name"))?;
-    let token = app_read_token(&caller, app_id, call.state).await?;
-    match recorder.file_url(&token, app_id, id, &name).await {
-        Ok(Ok(url)) => {
-            let mut response = empty_response(StatusCode::FOUND);
-            let location = HeaderValue::from_str(url.as_str()).map_err(|_| RECORDER_UNAVAILABLE)?;
-            response.headers_mut().insert(LOCATION, location);
-            Ok(response)
-        }
-        Ok(Err(missing)) => Err(Refusal(StatusCode::NOT_FOUND, missing)),
-        Err(error) => {
-            tracing::warn!(
-                app_id,
-                recording_id = id,
-                error = format!("{error:#}"),
-                "file URL not read"
-            );
-            Err(RECORDER_UNAVAILABLE)
-        }
-    }
-}
-
-async fn recording_transcript(call: Call<'_>, app_id: &str, id: &str) -> ApiResult {
-    let caller = call.authenticate().await?;
-    let recorder = call.state.recorder.as_ref().ok_or(RECORDER_UNAVAILABLE)?;
-    let token = app_read_token(&caller, app_id, call.state).await?;
-    match recorder.transcript(&token, app_id, id).await {
-        Ok(Ok(body)) => Ok(raw_json_response(StatusCode::OK, body)),
-        Ok(Err(missing)) => Err(Refusal(StatusCode::NOT_FOUND, missing)),
-        Err(error) => {
-            tracing::warn!(
-                app_id,
-                recording_id = id,
-                error = format!("{error:#}"),
-                "transcript not read"
-            );
-            Err(RECORDER_UNAVAILABLE)
-        }
-    }
-}
-
-async fn recording_frame(call: Call<'_>, app_id: &str, id: &str, name: &str) -> ApiResult {
-    let caller = call.authenticate().await?;
-    let recorder = call.state.recorder.as_ref().ok_or(RECORDER_UNAVAILABLE)?;
-    let token = app_read_token(&caller, app_id, call.state).await?;
-    match recorder.frame(&token, app_id, id, name).await {
-        Ok(Ok(body)) => {
-            let mut response = Response::new(Full::from(body));
-            let headers = response.headers_mut();
-            headers.insert(CONTENT_TYPE, HeaderValue::from_static("image/jpeg"));
-            headers.insert(
-                CACHE_CONTROL,
-                HeaderValue::from_static("private, max-age=3600"),
-            );
-            Ok(response)
-        }
-        Ok(Err(INVALID_FRAME_NAME)) => Err(Refusal(StatusCode::BAD_REQUEST, INVALID_FRAME_NAME)),
-        Ok(Err(missing)) => Err(Refusal(StatusCode::NOT_FOUND, missing)),
-        Err(error) => {
-            tracing::warn!(
-                app_id,
-                recording_id = id,
-                error = format!("{error:#}"),
-                "frame not read"
-            );
-            Err(RECORDER_UNAVAILABLE)
-        }
-    }
-}
-
-async fn recording_publish(call: Call<'_>, app_id: &str, id: &str) -> Result<ApiResponse, Refusal> {
-    let caller = call.authenticate().await?;
-    let recorder = call.state.recorder.as_ref().ok_or(RECORDER_UNAVAILABLE)?;
-    let unavailable = |error: anyhow::Error| {
-        tracing::warn!(
-            app_id,
-            recording_id = id,
-            error = format!("{error:#}"),
-            "replay not started"
-        );
-        RECORDER_UNAVAILABLE
-    };
-    let read_token = app_read_token(&caller, app_id, call.state).await?;
-    let publish = recorder
-        .room(&read_token, app_id, id)
-        .await
-        .map_err(unavailable)?
-        .and_then(|room| replay_claim(app_id, &room, id))
-        .ok_or(NO_RECORDING)?;
-    // The recorder publishes the replay to the relay with this token and cannot
-    // renew it, and the relay closes the session at expiry: hence the longest TTL.
-    let token = app_token(
-        &caller,
-        app_id,
-        call.state,
-        TokenScope {
-            publish: Some(publish),
-            subscribe: Some(String::new()),
-            ttl_seconds: apps::MAX_TOKEN_TTL_SECONDS,
-        },
-    )
-    .await?;
-    match recorder.publish(&token, app_id, id).await {
-        Ok(PublishAnswer::Stream(response)) => Ok(replay_stream_response(response)),
-        Ok(PublishAnswer::NotFound) => Err(NO_RECORDING),
-        Ok(PublishAnswer::NotReplayable) => {
-            Err(Refusal(StatusCode::CONFLICT, "recording_not_replayable"))
-        }
-        Ok(PublishAnswer::Busy) => Err(Refusal(StatusCode::SERVICE_UNAVAILABLE, "replay_busy")),
-        Err(error) => Err(unavailable(error)),
-    }
-}
-
-/// The claim that covers only the namespaces the recorder replays recording `id`
-/// of `room` under; `None` when `room` is not the app's.
-fn replay_claim(app_id: &str, room: &str, id: &str) -> Option<String> {
-    let path = room.strip_prefix(app_id)?;
-    if path.is_empty() {
-        return Some(format!("recordings/{id}"));
-    }
-    Some(format!("{}/recordings/{id}", path.strip_prefix('/')?))
-}
-
-fn replay_stream_response(response: reqwest::Response) -> ApiResponse {
-    let response = Response::<reqwest::Body>::from(response);
-    let content_type = response.headers().get(CONTENT_TYPE).cloned();
-    let (_, body) = response.into_parts();
-    let mut response = Response::new(Either::Right(body));
-    if let Some(content_type) = content_type {
-        response.headers_mut().insert(CONTENT_TYPE, content_type);
-    }
-    response
-}
-
-async fn app_search(call: Call<'_>, app_id: &str) -> ApiResult {
-    let caller = call.authenticate().await?;
-    let recorder = call.state.recorder.as_ref().ok_or(RECORDER_UNAVAILABLE)?;
-    let mut params = query_params(call.query);
-    let q = params.remove("q").unwrap_or_default();
-    let token = app_read_token(&caller, app_id, call.state).await?;
-    match recorder.search(&token, app_id, &q).await {
-        Ok(SearchAnswer::Results(body)) => Ok(raw_json_response(StatusCode::OK, body)),
-        Ok(SearchAnswer::InvalidQuery) => Err(Refusal(StatusCode::BAD_REQUEST, "invalid_query")),
-        Ok(SearchAnswer::Unavailable) => Err(Refusal(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "search_unavailable",
-        )),
-        Err(error) => {
-            tracing::warn!(app_id, error = format!("{error:#}"), "search not read");
-            Err(SEARCH_FAILED)
-        }
-    }
-}
-
-async fn app_search_warm_up(call: Call<'_>, app_id: &str) -> ApiResult {
-    let caller = call.authenticate().await?;
-    let recorder = call.state.recorder.as_ref().ok_or(RECORDER_UNAVAILABLE)?;
-    let token = app_read_token(&caller, app_id, call.state).await?;
-    match recorder.warm_up_search(&token, app_id).await {
-        Ok(()) => Ok(empty_response(StatusCode::NO_CONTENT)),
-        Err(error) => {
-            tracing::warn!(
-                app_id,
-                error = format!("{error:#}"),
-                "search warm-up failed"
-            );
-            Err(SEARCH_FAILED)
-        }
-    }
-}
-
-const OBSERVABILITY_UNAVAILABLE: Refusal =
-    Refusal(StatusCode::SERVICE_UNAVAILABLE, "observability_unavailable");
-const RECORDER_UNAVAILABLE: Refusal =
-    Refusal(StatusCode::SERVICE_UNAVAILABLE, "recorder_unavailable");
-const NO_RECORDING: Refusal = Refusal(StatusCode::NOT_FOUND, "no_recording");
-const SEARCH_FAILED: Refusal = Refusal(StatusCode::SERVICE_UNAVAILABLE, "search_failed");
 const NO_APP: Refusal = Refusal(StatusCode::NOT_FOUND, "no_app");
 const NOT_FOUND: Refusal = Refusal(StatusCode::NOT_FOUND, "not_found");
 
@@ -820,15 +462,6 @@ fn app_json(app: &App) -> Value {
     })
 }
 
-fn stream_key_json(key: &StreamKey) -> Value {
-    json!({
-        "keyId": key.key_id,
-        "name": key.name,
-        "namespace": key.namespace,
-        "createdAt": key.created_at,
-    })
-}
-
 fn invalid_input(invalid: InvalidInput) -> Refusal {
     Refusal(StatusCode::BAD_REQUEST, invalid.0)
 }
@@ -851,6 +484,7 @@ mod tests {
         bearer_token,
         testing::{RecordedRequest, StubServer},
     };
+    use hyper::header::LOCATION;
     use reqwest::Url;
 
     use super::{test_support::*, *};
@@ -2555,19 +2189,6 @@ mod tests {
             claims["exp"].as_u64().unwrap() - claims["iat"].as_u64().unwrap(),
             apps::MAX_TOKEN_TTL_SECONDS
         );
-    }
-
-    #[test]
-    fn a_replay_claim_covers_only_a_room_of_the_app() {
-        // Act / Assert
-        for (room, claim) in [
-            ("app-1/a/b", Some("a/b/recordings/1")),
-            ("app-1", Some("recordings/1")),
-            ("app-10/a", None),
-            ("app-2/a", None),
-        ] {
-            assert_eq!(replay_claim("app-1", room, "1").as_deref(), claim, "{room}");
-        }
     }
 
     #[tokio::test]
