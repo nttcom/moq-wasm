@@ -33,16 +33,16 @@ flowchart TB
     SS["SessionServer (/sessions, /events, /healthz)"] --> TA["TemporaryApps (one moq_wasm::Session per app)"]
     TA --> RT["translate_root (watch_broadcasts)"]
     RT -->|"per broadcast"| BT["broadcast_translation::serve (LocalBroadcast {id}/translated)"]
-    BT --> SC["SourceCatalog (RemoteBroadcast::catalogs)"]
+    BT --> SC["follow_source_catalog (RemoteBroadcast::catalogs)"]
     BT --> CP["CatalogTrack (re-sends every 10 s, on change and per new subscriber)"]
     BT -->|"TrackWriter::demand_change"| LT["LanguageTranslation (per wanted language)"]
     BT --> SA["SourceAudio (RemoteBroadcast::follow, highest-bitrate Opus → 16 kHz PCM)"]
     SA --> LT
-    LT --> Gem["RunningTranslation (Gemini WS or --echo)"]
+    LT --> Gem["TranslationEngine task (Gemini WS or --echo)"]
     Gem --> Seq["TranslatedAudioSequencer → OpusEncoder → TrackWriter"]
 ```
 
-- **Catalog & source audio**: `SourceCatalog` follows `{id}/catalog` dynamically as browser encoders come online (retrying a refused SUBSCRIBE 5 times, and subscribing again 2 s after a failed read, such as a catalog it cannot read). `SourceAudio` follows the highest-bitrate Opus track (`DELIVERY TIMEOUT` 5 s; the SDK resubscribes 1 s after close/error), decodes to 16 kHz PCM, and broadcasts `(latest_input_ts, PCM)` to active languages.
+- **Catalog & source audio**: `follow_source_catalog` follows `{id}/catalog` dynamically as browser encoders come online (retrying a refused SUBSCRIBE 5 times, and subscribing again 2 s after a failed read, such as a catalog it cannot read). `SourceAudio` follows the highest-bitrate Opus track (`DELIVERY TIMEOUT` 5 s; the SDK resubscribes 1 s after close/error), decodes to 16 kHz PCM, and broadcasts `(latest_input_ts, PCM)` to active languages.
 - **On-demand tracks**: Every `audio_<lang>`, `text_<lang>` and `text_ja` is registered with `PublishTrackOptions::on_demand` before `PUBLISH_NAMESPACE`. A language starts when `demand_change` reports its audio or transcript wanted and idles once neither is. The relay forwards `SUBSCRIBE` only for the first downstream viewer and `UNSUBSCRIBE` when the last leaves, so demand follows the viewers; `PUBLISH` is not used, as it would send the tracks unasked.
 - **Ending a track**: A refused start (capacity, start failure), the time limit, an engine giving up, or the last language stopping with `text_ja` still wanted ends the wanted tracks with `TrackWriter::end` (`PUBLISH_DONE`) and registers them again, so a viewer may subscribe anew. The demand reports of an ended track's writer are told apart by a generation number.
 - **Output framing**: `OpusEncoder → TrackWriter` emits 20 ms objects with LOC capture timestamps, starting a group every 2 s of media time.
@@ -61,7 +61,7 @@ LOC capture timestamps record "when this was said" on the broadcaster's clock (t
 - **No local token verification**: Temporary app tokens are passed straight to the relay (which rejects invalid ones) and never logged. No relay secrets are stored.
 
 **Resource & timing caps**
-- **Idle grace & `text_ja` isolation**: A language keeps Gemini open for 5 s after neither of its tracks is wanted. `text_ja` demand does not count toward any language, so transcript-only viewers never keep a language alive; another running language takes over when its writer stops, and it ends with the last one. The catalog that leaves it out and its `PUBLISH_DONE` can reach a viewer in either order, and a quick restart can leave that catalog unsent; a viewer therefore takes either as the end and subscribes again when a catalog after it lists `text_ja`, at the latest with the next 10 s refresh.
+- **Idle grace & `text_ja` isolation**: A language keeps Gemini open for 5 s after neither of its tracks is wanted. `text_ja` demand does not count toward any language, so transcript-only viewers never keep a language alive; another running language takes over when its writer stops, and it ends with the last one, since a Gemini session only to transcribe is not worth its cost. The catalog that leaves it out and its `PUBLISH_DONE` can reach a viewer in either order, and a quick restart can leave that catalog unsent; a viewer therefore takes either as the end and subscribes again when a catalog after it lists `text_ja`, at the latest with the next 10 s refresh.
 - **Global concurrency cap**: At most `--max-sessions` (5) languages run across all broadcasts and roots; a track wanted beyond that is ended at once rather than queuing against project quota.
 - **Monotonic timestamps**: Translated timestamps and group IDs never decrease.
 

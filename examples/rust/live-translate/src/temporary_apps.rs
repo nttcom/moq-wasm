@@ -8,7 +8,8 @@ use anyhow::{Context, Result};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use moq_wasm::{CertificateVerification, ConnectOptions, Session, connect};
 use serde::Deserialize;
-use tokio::{sync::Mutex, task::JoinHandle};
+use tokio::sync::Mutex;
+use tokio_util::task::AbortOnDropHandle;
 
 use crate::{
     broadcast_namespace::BroadcastNamespaces,
@@ -133,7 +134,7 @@ pub(crate) fn unix_now() -> u64 {
 }
 
 struct AppTranslation {
-    join_handle: JoinHandle<()>,
+    _join_handle: AbortOnDropHandle<()>,
 }
 
 impl AppTranslation {
@@ -159,13 +160,9 @@ impl AppTranslation {
             // task, so the entry found here is this task's own.
             apps.lock().await.remove(&app_id);
         }));
-        Self { join_handle }
-    }
-}
-
-impl Drop for AppTranslation {
-    fn drop(&mut self) {
-        self.join_handle.abort();
+        Self {
+            _join_handle: AbortOnDropHandle::new(join_handle),
+        }
     }
 }
 

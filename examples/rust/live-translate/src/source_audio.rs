@@ -5,10 +5,8 @@ use moq_wasm::{
     Session,
     media::{FollowOptions, FollowedTrack, RemoteBroadcast, loc_timestamp_micros},
 };
-use tokio::{
-    sync::{broadcast, mpsc},
-    task::JoinHandle,
-};
+use tokio::sync::{broadcast, mpsc};
+use tokio_util::task::AbortOnDropHandle;
 
 use crate::opus_codec::OpusDecoder;
 
@@ -26,7 +24,7 @@ pub(crate) struct SourcePcm {
 
 pub(crate) struct SourceAudio {
     source_pcm_sender: broadcast::Sender<SourcePcm>,
-    join_handle: JoinHandle<()>,
+    _join_handle: AbortOnDropHandle<()>,
 }
 
 impl SourceAudio {
@@ -58,18 +56,12 @@ impl SourceAudio {
         }));
         Ok(Self {
             source_pcm_sender,
-            join_handle,
+            _join_handle: AbortOnDropHandle::new(join_handle),
         })
     }
 
     pub(crate) fn subscribe(&self) -> broadcast::Receiver<SourcePcm> {
         self.source_pcm_sender.subscribe()
-    }
-}
-
-impl Drop for SourceAudio {
-    fn drop(&mut self) {
-        self.join_handle.abort();
     }
 }
 

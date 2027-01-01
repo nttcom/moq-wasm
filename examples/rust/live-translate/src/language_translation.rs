@@ -6,19 +6,15 @@ use moq_wasm::{
     Session,
     media::{BroadcastTrackWriter, loc_timestamp_headers},
 };
-use tokio::{
-    sync::{OwnedSemaphorePermit, broadcast, mpsc},
-    task::JoinHandle,
-};
+use tokio::sync::{OwnedSemaphorePermit, broadcast, mpsc};
+use tokio_util::task::AbortOnDropHandle;
 
 use crate::{
     opus_codec::{GEMINI_OUTPUT_SAMPLE_RATE, OpusEncoder},
     source_audio::SourcePcm,
     target_language::TargetLanguage,
     translated_audio::{TranslatedAudioSequencer, TranslatedFrame},
-    translation_engine::{
-        GEMINI_DELAY, RunningTranslation, Transcript, TranslationEngine, TranslationOutput,
-    },
+    translation_engine::{GEMINI_DELAY, Transcript, TranslationEngine, TranslationOutput},
 };
 
 const GROUP_DURATION_MICROS: u64 = 2_000_000;
@@ -26,10 +22,9 @@ const ENGINE_CHANNEL_CAPACITY: usize = 64;
 
 pub(crate) struct LanguageTranslation {
     source_text_sender: mpsc::UnboundedSender<Option<Arc<BroadcastTrackWriter>>>,
-    join_handle: JoinHandle<()>,
+    _join_handle: AbortOnDropHandle<()>,
 }
 
-/// The language's own tracks, which it writes for as long as it runs.
 pub(crate) struct LanguageWriters {
     pub(crate) audio: Arc<BroadcastTrackWriter>,
     pub(crate) text: Arc<BroadcastTrackWriter>,
@@ -75,7 +70,7 @@ impl LanguageTranslation {
         )));
         Ok(Self {
             source_text_sender,
-            join_handle,
+            _join_handle: AbortOnDropHandle::new(join_handle),
         })
     }
 
@@ -83,12 +78,6 @@ impl LanguageTranslation {
     /// writing it (`None`).
     pub(crate) fn set_source_text(&self, writer: Option<Arc<BroadcastTrackWriter>>) {
         let _ = self.source_text_sender.send(writer);
-    }
-}
-
-impl Drop for LanguageTranslation {
-    fn drop(&mut self) {
-        self.join_handle.abort();
     }
 }
 
@@ -113,7 +102,7 @@ struct Translation {
 impl Translation {
     async fn translate(
         mut self,
-        _running: RunningTranslation,
+        _running: AbortOnDropHandle<()>,
         _capacity_permit: OwnedSemaphorePermit,
         mut channels: Channels,
         ended_sender: mpsc::UnboundedSender<&'static str>,
@@ -148,7 +137,6 @@ impl Translation {
                         self.encode(frames);
                     }
                     Some(TranslationOutput::TranslatedTranscript(transcript)) => {
-                        // Spoken at the point the translated audio has reached.
                         let timestamp = self.sequencer.translated_timestamp_micros();
                         self.publish_text(Track::Translated, timestamp, transcript).await;
                     }

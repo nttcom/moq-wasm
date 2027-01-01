@@ -2,7 +2,7 @@ use std::{sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use futures_util::{SinkExt, StreamExt};
-use tokio::{net::TcpStream, sync::mpsc, task::JoinHandle, time::Instant};
+use tokio::{net::TcpStream, sync::mpsc, time::Instant};
 use tokio_tungstenite::{
     Connector, MaybeTlsStream, WebSocketStream, connect_async_tls_with_config,
     tungstenite::{
@@ -32,34 +32,7 @@ enum ConnectionEnd {
     Refused(String),
 }
 
-pub(crate) struct GeminiTranslation {
-    join_handle: JoinHandle<()>,
-}
-
-impl GeminiTranslation {
-    pub(crate) fn run(
-        platform: Arc<AgentPlatform>,
-        target_language_code: &'static str,
-        pcm_receiver: mpsc::Receiver<Vec<i16>>,
-        translated_sender: mpsc::Sender<TranslationOutput>,
-    ) -> Self {
-        let join_handle = tokio::spawn(translate(
-            platform,
-            target_language_code,
-            pcm_receiver,
-            translated_sender,
-        ));
-        Self { join_handle }
-    }
-}
-
-impl Drop for GeminiTranslation {
-    fn drop(&mut self) {
-        self.join_handle.abort();
-    }
-}
-
-async fn translate(
+pub(crate) async fn translate(
     platform: Arc<AgentPlatform>,
     target_language_code: &'static str,
     mut pcm_receiver: mpsc::Receiver<Vec<i16>>,
@@ -90,10 +63,9 @@ async fn translate(
                 return;
             }
             Err(error) => {
-                // A connection that lasted a while worked; only quick failures
-                // in a row, such as an expired credential, back off. Once the
-                // delay reaches its maximum the language is given up: returning
-                // drops `translated_sender`, which ends it.
+                // Only quick failures in a row, such as an expired credential,
+                // back off. At the maximum delay the language is given up:
+                // returning drops `translated_sender`, which ends it.
                 if connected_at.elapsed() >= MAX_RECONNECT_DELAY {
                     reconnect_delay = RECONNECT_DELAY;
                 }
