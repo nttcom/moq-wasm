@@ -383,7 +383,7 @@ With OTLP on, the relay exports one `relay.stats.snapshot` and its process gauge
 - With two subgroups of a group open, a position between their last objects goes upstream although it may still arrive live.
 
 ## Quint models
-The models are in [`models/`](models/). The [guide](../moqt/models/README.md) explains how to run them. Model-based tests replay the traces of all but `relay_handover.qnt` on the relay's code.
+The models are in [`models/`](models/). The [guide](../moqt/models/README.md) explains how to run them. Model-based tests replay the traces of all but `relay_handover.qnt` and the last three on the relay's code.
 
 | Model | Checks |
 | --- | --- |
@@ -395,3 +395,6 @@ The models are in [`models/`](models/). The [guide](../moqt/models/README.md) ex
 | `upstream_drain.qnt` | A `PUBLISH_DONE` that arrives before its streams |
 | `cache_eviction.qnt` | One subgroup under eviction, refill and reopening |
 | `egress_scheduler.qnt` | Which subgroups a subscription schedules, and when it ends |
+| `egress_send_task.qnt` | One subgroup's send task under subscription updates, pauses and eviction |
+| `egress_subgroup_runs.qnt` | A subgroup fed by several upstream streams, and when a viewer's stream ends with a FIN |
+| `egress_stream_credit.qnt` | Streams that compete for stream credit, and which one is reset to free some |

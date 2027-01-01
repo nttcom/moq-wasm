@@ -6,3 +6,4 @@ Next: list the stream in `PreemptibleStreams` before `open_stream` writes the he
 
 A stream at 200 whose header write is blocked is reset by an open at 64 that lacks stream credit.
 Today it is listed only once the header is written, so nothing is reset (reproduced 2026-12-28).
+A pause does not end the blocked write either (reproduced 2026-12-31). `StreamSender::send_object` takes the header sender before it writes, so a cancelled write leaves nothing to reset.

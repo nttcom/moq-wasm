@@ -105,7 +105,7 @@ for file in "${files[@]}"; do
     out=$($QUINT verify --backend tlc --server-endpoint "localhost:$port" --apalache-version "$APALACHE_VERSION" \
       --main "$main" --invariant safety "$file" 2>&1)
     got=$(grep -oE '^\[(ok|violation)\]' <<<"$out" | head -1 | tr -d '[]')
-    states=$(grep -oE '[0-9,]+ distinct states' <<<"$out" | head -1)
+    states=$(grep -oE '[0-9,]+ distinct states' <<<"$out" | tail -1)
     if [[ $got == "$want" ]]; then mark=PASS; else mark=FAIL; failed=1; fi
     printf '%s %-55s expected %-9s got %-9s %s\n' "$mark" "$main" "$want" "${got:-error}" "$states"
     [[ -n $got ]] || tail -n 20 <<<"$out" | sed 's/^/    /'
