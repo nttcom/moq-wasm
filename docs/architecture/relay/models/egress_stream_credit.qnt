@@ -11,7 +11,8 @@
 // - StreamOpenQueue::open gets a stream (abstracted: the queued open of the
 //   highest rank gets the next credit, equal ranks in either order; see
 //   ../../moqt/models/stream_open_queue.qnt): `grant`.
-// - `preempting`, woken by live.changed(): `openFollow`; reads its own
+// - `preempting`, which waits for StreamDataSenderFactory::out_of_credit
+//   (FIX_SHORTAGE), woken by live.changed(): `openFollow`; reads its own
 //   priority: `openRead`; PreemptibleStreams::preempt_below under its lock:
 //   `pick`. A read is only polled while the open is pending.
 // - within() passes the open's deadline, or the task is aborted: `abandonOpen`.
@@ -490,7 +491,7 @@ module egress_stream_credit_current {
   import egress_stream_credit(
     STREAM_COUNT = 3, CREDITS = 2, NEVER_LISTED = Set(), MAX_UPDATES = 2, HEADER_CAN_BLOCK = true,
     FIX_ATOMIC_PICK = false, FIX_ROUND_TRIP = false, FIX_RERANK = false, FIX_LIST_BEFORE_HEADER = false,
-    FIX_SHORTAGE = false, FIX_PICK_AGAIN = false, FIX_CLOSED_PICK = false, RANK_ORDER = true, CURRENT_PRIORITY = true,
+    FIX_SHORTAGE = true, FIX_PICK_AGAIN = false, FIX_CLOSED_PICK = false, RANK_ORDER = true, CURRENT_PRIORITY = true,
     ONE_PICK = true, REGISTER_WAKES = true, FOLLOW_WAKES = true, DROP_UNLISTS = true,
     LIST_CLOSED = true, JUDGE_BY_EVERY_CREDIT = false
   ).*

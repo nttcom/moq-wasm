@@ -138,6 +138,10 @@ impl StreamSenderFactory for Factory {
             Ok(Box::new(Sender(self.0.clone())) as Box<dyn DataSender>)
         })
     }
+
+    fn out_of_credit(&self) -> BoxFuture<'_, ()> {
+        Box::pin(std::future::pending())
+    }
 }
 
 struct Sender(Arc<Transport>);
