@@ -77,8 +77,8 @@ struct UpstreamTrackAccess {
     reservation: TrackReservation,
 }
 
-/// When the relay took a SUBSCRIBE: what arrives afterwards is not before the
-/// subscription, whatever it waits for.
+/// When the relay took a request: what arrives afterwards is not before it,
+/// whatever it waits for.
 pub(super) struct TakenAt {
     /// Held so that the cache is not removed, and numbered anew, meanwhile.
     cache: Option<Arc<TrackCache>>,

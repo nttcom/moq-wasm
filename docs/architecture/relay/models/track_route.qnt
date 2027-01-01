@@ -100,7 +100,7 @@ module track_route {
     s' = { ...s, members: s.members.exclude(Set(c)), phase: setPhase(c, Reverting) },
   }
 
-  // `notify_namespace_subscribers`, then PUBLISH_OK. A draining relay then
+  // The forwarded PUBLISHes are started, then PUBLISH_OK. A draining relay then
   // releases the PUBLISH, as `drainRelease` does.
   action publishOk(c: str): bool = all {
     s.phase.get(c) == Joined,

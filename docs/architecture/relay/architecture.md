@@ -66,7 +66,7 @@ Rules:
 - Each client goes to the `active` relay with the fewest client sessions, counting those already assigned. Ties go to the lowest relay ID. Relays that drain together read the same counts, so each must spread its own sessions.
 - Each Redis call of the drain gives up after 1 s. An unreachable Redis would otherwise hold it for about 9 s of reconnect backoff. The next heartbeat retries a failed `draining` mark.
 - The `GOAWAY`s go out concurrently, inside the drain timeout, so that one stuck session holds back no other.
-- While draining, the relay also releases subscriptions that a publisher started with `PUBLISH`, once nobody watches the track (draft-22 §6.6.1). A held `SUBSCRIBE` or an unanswered forwarded `PUBLISH` counts as watching.
+- While draining, the relay also releases subscriptions that a publisher started with `PUBLISH`, once nobody watches the track (draft-22 §6.6.1). A held `SUBSCRIBE`, an unanswered forwarded `PUBLISH` or a relay still being dialled for one counts as watching.
 
 ## Event pipeline
 
@@ -151,7 +151,7 @@ A `SUBSCRIBE` that has to wait does so outside the session worker, so answers go
 ### `PUBLISH`
 1. The ingest starts and the producer joins the track. It replaces an earlier producer of the same publisher.
 2. For a client's `PUBLISH`, the track route goes to Redis. It comes after step 1 so that a concurrent withdrawal sees the new producer and keeps the route. A failure here removes the producer and answers `PUBLISH_ERROR`.
-3. The `PUBLISH` is forwarded to local `SUBSCRIBE_TRACKS` subscribers and to subscribed relays.
+3. The `PUBLISH` is forwarded to local `SUBSCRIBE_TRACKS` subscribers and to subscribed relays. A task for each relay dials it, so that neither `PUBLISH_OK` nor the offer to another relay waits for it. What it forwards them starts after the Largest Object as of the `PUBLISH`'s arrival. Until each has answered, a draining relay keeps the track, and the publication does not end, so that one shorter than a dial still reaches them: its `PUBLISH_DONE` and the cleanup of its session wait, and with them its local viewers' `PUBLISH_DONE` and the publisher's later requests. That wait stops 3 s after the dial, as a `PUBLISH` may be waiting for a stream, which moqt does not time out.
 4. `PUBLISH_OK` goes out with the Forward State the relay wants.
 
 - On draft-18 a session never gets its own track back (§6.1). On draft-14 it does (§6.1).

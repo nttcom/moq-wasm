@@ -86,6 +86,22 @@ impl Drop for ForwardedPublish {
     }
 }
 
+/// A PUBLISH a remote subscriber relay is still being offered: a draining relay
+/// keeps the track, and the publication does not end, meanwhile.
+pub(crate) struct PendingRemoteOffer {
+    directory: Arc<InMemoryLocalPubSubDirectory>,
+    entry: TrackEntry,
+    publisher: UpstreamRequestKey,
+}
+
+impl Drop for PendingRemoteOffer {
+    fn drop(&mut self) {
+        if let Some(mut track) = self.directory.track_mut(&self.entry) {
+            track.end_remote_offer(self.publisher);
+        }
+    }
+}
+
 /// A subscriber that stops holding it calls `release`
 /// (`sequences::release_reservation`), which lets go of the producers the
 /// track no longer wants too. Dropping it is only the fallback for a
@@ -291,8 +307,9 @@ impl InMemoryLocalPubSubDirectory {
         }
     }
 
-    /// A held SUBSCRIBE (draft-18 §10.2.6) and an unanswered forwarded PUBLISH
-    /// want the track, though neither consumes it yet.
+    /// A held SUBSCRIBE (draft-18 §10.2.6), an unanswered forwarded PUBLISH and
+    /// a relay still being dialled for one want the track, though none consumes
+    /// it yet.
     pub(crate) fn release_unwatched_published_subscriptions(
         &self,
         publisher_session_id: SessionId,
@@ -918,6 +935,47 @@ impl InMemoryLocalPubSubDirectory {
             })
     }
 
+    pub(crate) fn begin_remote_offer(
+        self: &Arc<Self>,
+        track_key: &TrackKey,
+        publisher: UpstreamRequestKey,
+    ) -> Option<PendingRemoteOffer> {
+        let mut track = self.upstream_tracks.get_mut(track_key)?;
+        track.begin_remote_offer(publisher);
+        Some(PendingRemoteOffer {
+            entry: Self::entry_of(track_key, &track),
+            directory: self.clone(),
+            publisher,
+        })
+    }
+
+    /// Returns once no remote relay is still being offered the PUBLISH
+    /// `publisher` names: a publication that ended first would reach none.
+    pub(crate) async fn publication_offered(&self, publisher: UpstreamRequestKey) {
+        self.remote_offers_ended(|offer| offer == publisher).await;
+    }
+
+    /// `publication_offered` for every PUBLISH of the session.
+    pub(crate) async fn publications_offered(&self, session_id: SessionId) {
+        self.remote_offers_ended(|offer| offer.session_id == session_id)
+            .await;
+    }
+
+    async fn remote_offers_ended(&self, awaited: impl Fn(UpstreamRequestKey) -> bool) {
+        let none_awaited =
+            |offers: &Vec<UpstreamRequestKey>| !offers.iter().any(|offer| awaited(*offer));
+        let tracks: Vec<_> = self
+            .upstream_tracks
+            .iter()
+            .map(|track| track.remote_offers())
+            .filter(|offers| !none_awaited(&offers.borrow()))
+            .collect();
+        for mut offers in tracks {
+            // An error means the track is gone, and its offers with it.
+            let _ = offers.wait_for(none_awaited).await;
+        }
+    }
+
     pub(crate) fn has_forwarded_publish_in_flight(&self, session_id: SessionId) -> bool {
         self.upstream_tracks
             .iter()
@@ -1103,15 +1161,7 @@ impl InMemoryLocalPubSubDirectory {
         let track_key = self
             .upstream_tracks
             .iter()
-            .find(|entry| {
-                entry
-                    .value()
-                    .producers
-                    .get(&key.session_id)
-                    .is_some_and(|producer| {
-                        producer.state.subscription.request_id() == key.request_id
-                    })
-            })
+            .find(|entry| entry.value().has_producer(key))
             .map(|entry| entry.key().clone())?;
         self.end_publisher_subscription(&track_key, key.session_id, end)
             .then_some(track_key)
@@ -1267,6 +1317,8 @@ impl InMemoryLocalPubSubDirectory {
         let track = entry.get_mut();
         let downstream_remains = track.downstream_remains();
         let client_remains = track.client_remains();
+        // An offer under way may bring a viewer.
+        let offered = track.has_pending_consumers();
         let draining = self.draining_since_ms.get().is_some();
         let had_producers = !track.producers.is_empty();
         let mut released_upstream_subscriptions = Vec::new();
@@ -1277,7 +1329,7 @@ impl InMemoryLocalPubSubDirectory {
                     SubscriptionInitiator::Subscriber => {
                         !downstream_remains || state.peer == SessionPeer::Relay
                     }
-                    SubscriptionInitiator::Publisher => draining && !downstream_remains,
+                    SubscriptionInitiator::Publisher => draining && !downstream_remains && !offered,
                 };
                 if released {
                     released_upstream_subscriptions.push(ReleasedUpstreamSubscription {
@@ -1359,6 +1411,7 @@ mod tests {
     use crate::modules::test_support::ns;
     use crate::modules::test_support::relay_harness::fixtures::subscription::upstream_subscription;
     use crate::modules::test_support::relay_harness::fixtures::subscription::upstream_subscription_with;
+    use std::time::Duration;
     use tokio::sync::{
         mpsc,
         oneshot::{self, error::TryRecvError},
@@ -2145,6 +2198,25 @@ mod tests {
                 .map(|track| track.producers.into_keys().collect::<Vec<_>>()),
             Some(vec![SECOND_PUBLISHER_SESSION])
         );
+    }
+
+    #[tokio::test]
+    async fn a_publication_does_not_wait_for_another_publishers_remote_offer() {
+        // Arrange: the same track, offered for two PUBLISHes
+        let (table, track_key) = table_with_upstream(SubscriptionInitiator::Publisher);
+        let table = Arc::new(table);
+        let own = UpstreamRequestKey::new(PUBLISHER_SESSION, UPSTREAM_REQUEST_ID);
+        let other = UpstreamRequestKey::new(SessionId::new(3), UPSTREAM_REQUEST_ID);
+        let own_offer = table.begin_remote_offer(&track_key, own);
+        let _other_offer = table.begin_remote_offer(&track_key, other);
+
+        // Act
+        drop(own_offer);
+
+        // Assert
+        tokio::time::timeout(Duration::from_secs(1), table.publication_offered(own))
+            .await
+            .expect("only the publication's own offers should be awaited");
     }
 
     #[tokio::test]

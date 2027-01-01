@@ -8,7 +8,7 @@ use crate::modules::{
 };
 
 pub(crate) struct DownstreamPublishTask {
-    _join_handle: JoinHandle<()>,
+    join_handle: JoinHandle<()>,
 }
 
 impl DownstreamPublishTask {
@@ -49,8 +49,12 @@ impl DownstreamPublishTask {
             }
             .in_current_span(),
         );
-        Self {
-            _join_handle: join_handle,
-        }
+        Self { join_handle }
+    }
+
+    /// Returns once the subscriber answered the PUBLISH, or it was not sent.
+    pub(crate) async fn ended(self) {
+        // An error means the task panicked, which the panic hook reported.
+        let _ = self.join_handle.await;
     }
 }

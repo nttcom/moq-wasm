@@ -813,7 +813,7 @@ mod tests {
         },
         test_support::{
             directory_fixtures::{
-                NAMESPACE_SUBSCRIBER_SESSION, PUBLISHER_SESSION, active_upstream,
+                NAMESPACE_SUBSCRIBER_SESSION, PUBLISHER, PUBLISHER_SESSION, active_upstream,
                 downstream_publish_context, producer, producer_caching, producer_with,
                 register_downstream, register_viewer, standalone_fetch_params, table_with_upstream,
                 track_key, upstream_carrying,
@@ -2353,7 +2353,11 @@ mod tests {
                 &ctx.relay_context(),
                 NAMESPACE_SUBSCRIBER_SESSION,
                 forwarding,
-                PublishOffer::RemoteRelay { forward: true },
+                PublishOffer::RemoteRelay {
+                    publisher: PUBLISHER,
+                    forward: true,
+                    largest: Some(location(4, 1)),
+                },
             )
             .await
             .unwrap();

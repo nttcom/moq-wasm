@@ -271,6 +271,8 @@ pub(crate) struct Track {
     waiting_relay: Option<SessionId>,
     reservations: Reservations,
     pending_consumers: HashSet<SessionId>,
+    /// The PUBLISH of each remote offer under way, one per relay.
+    remote_offers: watch::Sender<Vec<UpstreamRequestKey>>,
     /// The subscribers of the SUBSCRIBEs held until a paused publisher sends
     /// the track again: they want it as a consumer in Forward State 1 does.
     resume_demand: Vec<SessionPeer>,
@@ -289,6 +291,7 @@ impl Track {
             waiting_relay: None,
             reservations: Reservations::default(),
             pending_consumers: HashSet::new(),
+            remote_offers: watch::Sender::new(Vec::new()),
             resume_demand: Vec::new(),
             new_group_requests: NewGroupRequestGate::default(),
             generation,
@@ -309,6 +312,16 @@ impl Track {
         let replaced = self.producers.insert(publisher_session_id, producer);
         self.search.producer_joined(peer);
         (forward, replaced)
+    }
+
+    /// Whether the publisher's PUBLISH or SUBSCRIBE_OK `publisher` names still
+    /// feeds the track.
+    pub(crate) fn has_producer(&self, publisher: UpstreamRequestKey) -> bool {
+        self.producers
+            .get(&publisher.session_id)
+            .is_some_and(|producer| {
+                producer.state.subscription.request_id() == publisher.request_id
+            })
     }
 
     pub(crate) fn has_client_producer(&self) -> bool {
@@ -731,8 +744,26 @@ impl Track {
         self.pending_consumers.remove(&session_id);
     }
 
+    pub(crate) fn begin_remote_offer(&mut self, publisher: UpstreamRequestKey) {
+        self.remote_offers
+            .send_modify(|offers| offers.push(publisher));
+    }
+
+    pub(crate) fn end_remote_offer(&mut self, publisher: UpstreamRequestKey) {
+        self.remote_offers.send_modify(|offers| {
+            if let Some(ended) = offers.iter().position(|offer| *offer == publisher) {
+                offers.swap_remove(ended);
+            }
+        });
+    }
+
+    /// The remote offers under way, to wait on.
+    pub(crate) fn remote_offers(&self) -> watch::Receiver<Vec<UpstreamRequestKey>> {
+        self.remote_offers.subscribe()
+    }
+
     pub(crate) fn has_pending_consumers(&self) -> bool {
-        !self.pending_consumers.is_empty()
+        !self.pending_consumers.is_empty() || !self.remote_offers.borrow().is_empty()
     }
 
     pub(crate) fn has_pending_consumer(&self, session_id: SessionId) -> bool {
@@ -749,6 +780,14 @@ pub(crate) struct TrackState {
 }
 
 impl TrackState {
+    /// Whether the publisher's PUBLISH or SUBSCRIBE_OK `publisher` names still
+    /// feeds the track.
+    pub(crate) fn has_producer(&self, publisher: UpstreamRequestKey) -> bool {
+        self.producers
+            .get(&publisher.session_id)
+            .is_some_and(|producer| producer.subscription.request_id() == publisher.request_id)
+    }
+
     pub(crate) fn expires(&self) -> Option<Duration> {
         self.producers
             .values()

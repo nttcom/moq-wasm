@@ -16,6 +16,9 @@ impl UpstreamPublishDone {
         key: UpstreamRequestKey,
         end: UpstreamEnd,
     ) {
+        // The remote relays still being offered the publication get it first,
+        // so the session's later requests wait with this one.
+        ctx.directory.publication_offered(key).await;
         let Err(end) = ctx.directory.drain_upstream_subscription(key, end) else {
             tracing::debug!("PUBLISH_DONE received; the ingest ends the subscription");
             return;

@@ -27,6 +27,8 @@ pub(super) async fn abandon_session(session_id: SessionId, ctx: RelayContext) ->
 }
 
 pub(crate) async fn cleanup_session(session_id: SessionId, ctx: &RelayContext) {
+    // As for PUBLISH_DONE: leaving ends the session's publications.
+    ctx.directory.publications_offered(session_id).await;
     let was_client = {
         let mut repository = ctx.forwarder.repository.lock().await;
         let was_client = repository.is_client_session(session_id);

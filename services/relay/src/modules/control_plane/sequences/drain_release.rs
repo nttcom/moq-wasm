@@ -1,4 +1,9 @@
-use crate::modules::{control_plane::relay_context::RelayContext, domain::session_id::SessionId};
+use crate::modules::{
+    control_plane::relay_context::RelayContext,
+    directory::InMemoryLocalPubSubDirectory,
+    domain::{session_id::SessionId, track_key::TrackKey},
+    session::{session_event::SessionEvent, session_repository::SessionRepository},
+};
 
 /// Unsubscribes the tracks a publisher announced with PUBLISH that nobody on
 /// this draining relay subscribes to, so a publisher that also publishes on
@@ -6,6 +11,29 @@ use crate::modules::{control_plane::relay_context::RelayContext, domain::session
 pub(crate) struct ReleaseUnwatchedPublishes;
 
 impl ReleaseUnwatchedPublishes {
+    /// For whatever stops holding a track: a release passed the track over
+    /// meanwhile, so a draining relay has each of its publishers run one again,
+    /// on the publisher's own worker so that UNSUBSCRIBE follows the
+    /// PUBLISH_OK of a PUBLISH it still handles.
+    pub(crate) fn ask_publishers(
+        directory: &InMemoryLocalPubSubDirectory,
+        repository: &SessionRepository,
+        track_key: &TrackKey,
+    ) {
+        if directory.draining_since_ms().is_none() {
+            return;
+        }
+        let Some(track) = directory.track_state(track_key) else {
+            return;
+        };
+        for publisher_session_id in track.producers.keys() {
+            repository.send_event(
+                *publisher_session_id,
+                SessionEvent::ReleaseUnwatchedPublishes,
+            );
+        }
+    }
+
     pub(crate) async fn handle(&self, ctx: &RelayContext, publisher_session_id: SessionId) {
         for (track_key, released) in ctx
             .directory

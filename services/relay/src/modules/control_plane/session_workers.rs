@@ -128,6 +128,8 @@ mod tests {
     };
     use moqt::{TerminationErrorCode, TrackNamespace, namespace::NamespaceInterest};
 
+    mod remote_offers;
+
     const WAIT_TIMEOUT: Duration = Duration::from_secs(3);
 
     impl RunningSessionWorkers {

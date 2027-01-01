@@ -1,7 +1,7 @@
 pub(crate) mod downstream_publish_task;
 
 use anyhow::{anyhow, bail};
-use moqt::object::ContentExists;
+use moqt::object::{ContentExists, Location};
 use tokio::sync::oneshot;
 
 use crate::modules::directory::{
@@ -13,12 +13,17 @@ use crate::modules::test_support::track_steps::TrackStep;
 use crate::modules::{
     control_plane::{
         relay_context::RelayContext,
-        sequences::{new_group_request::NewGroupRequest, start_egress, subscribe::largest_known},
+        sequences::{
+            drain_release::ReleaseUnwatchedPublishes, new_group_request::NewGroupRequest,
+            start_egress, subscribe::largest_known,
+        },
     },
     data_plane::egress::egress_task::EgressRequest,
     domain::{
-        delivery_control::DeliveryControl, publish_done_reason::PublishDoneReason,
-        request_key::DownstreamRequestKey, session_id::SessionId,
+        delivery_control::DeliveryControl,
+        publish_done_reason::PublishDoneReason,
+        request_key::{DownstreamRequestKey, UpstreamRequestKey},
+        session_id::SessionId,
     },
     session::session_event::SessionEvent,
 };
@@ -33,7 +38,14 @@ pub(crate) enum PublishOffer {
     NamespaceSubscription,
     /// A remote subscriber relay found behind a namespace route; the Forward
     /// State is the publishing session's PUBLISH FORWARD (draft-18 §10.10).
-    RemoteRelay { forward: bool },
+    /// `largest` is the Largest Object as that PUBLISH arrived: while
+    /// `publisher`'s PUBLISH still feeds the track, the relay is sent what
+    /// follows it.
+    RemoteRelay {
+        publisher: UpstreamRequestKey,
+        forward: bool,
+        largest: Option<Location>,
+    },
 }
 
 impl DownstreamPublish {
@@ -74,18 +86,7 @@ impl DownstreamPublish {
         drop(forwarding);
         let repository = ctx.forwarder.repository.lock().await;
         repository.send_event(subscriber_session_id, SessionEvent::ForwardedPublishEnded);
-        if ctx.directory.draining_since_ms().is_some()
-            && let Some(track) = ctx.directory.track_state(&track_key)
-        {
-            // Each publisher's own worker, so that UNSUBSCRIBE follows the
-            // PUBLISH_OK of a PUBLISH it still handles.
-            for publisher_session_id in track.producers.keys() {
-                repository.send_event(
-                    *publisher_session_id,
-                    SessionEvent::ReleaseUnwatchedPublishes,
-                );
-            }
-        }
+        ReleaseUnwatchedPublishes::ask_publishers(&ctx.directory, &repository, &track_key);
         sent
     }
 
@@ -98,7 +99,13 @@ impl DownstreamPublish {
         offer: PublishOffer,
     ) -> anyhow::Result<()> {
         let track_key = &entry.track_key;
-        let largest_location = largest_known(&ctx.cache_store, track_key);
+        let largest_location = match offer {
+            PublishOffer::NamespaceSubscription => largest_known(&ctx.cache_store, track_key),
+            PublishOffer::RemoteRelay {
+                publisher, largest, ..
+            } if upstream_track.has_producer(publisher) => largest,
+            PublishOffer::RemoteRelay { .. } => largest_known(&ctx.cache_store, track_key),
+        };
         let content_exists = largest_location.map_or(ContentExists::False, |location| {
             ContentExists::True { location }
         });
@@ -121,7 +128,7 @@ impl DownstreamPublish {
                             .offers_track(subscriber_session_id, &subscription, track_key)
                             .then_some(subscription.forward)
                     }
-                    PublishOffer::RemoteRelay { forward } => Some(forward),
+                    PublishOffer::RemoteRelay { forward, .. } => Some(forward),
                 },
             )
             .await;
@@ -242,9 +249,9 @@ mod tests {
         session::session_repository::SessionRepository,
         test_support::{
             directory_fixtures::{
-                DownstreamPublishContext, NAMESPACE_SUBSCRIBER_SESSION, PUBLISHER_SESSION,
-                downstream_publish_context, producer_with, table_with_upstream, track_key,
-                upstream_carrying,
+                DownstreamPublishContext, NAMESPACE_SUBSCRIBER_SESSION, PUBLISHER,
+                PUBLISHER_SESSION, downstream_publish_context, producer_with, table_with_upstream,
+                track_key, upstream_carrying,
             },
             mock_session::{
                 PUBLISH_REQUEST_ID, SentPublish, mock_session_answering_publish,
@@ -278,7 +285,11 @@ mod tests {
                 &ctx.relay_context(),
                 NAMESPACE_SUBSCRIBER_SESSION,
                 forwarding,
-                PublishOffer::RemoteRelay { forward: true },
+                PublishOffer::RemoteRelay {
+                    publisher: PUBLISHER,
+                    forward: true,
+                    largest: largest_known(&ctx.cache_store, &track_key()),
+                },
             )
             .await
     }
@@ -471,7 +482,11 @@ mod tests {
                 &ctx,
                 NAMESPACE_SUBSCRIBER_SESSION,
                 forwarding,
-                PublishOffer::RemoteRelay { forward: true },
+                PublishOffer::RemoteRelay {
+                    publisher: PUBLISHER,
+                    forward: true,
+                    largest: None,
+                },
             )
             .await;
 

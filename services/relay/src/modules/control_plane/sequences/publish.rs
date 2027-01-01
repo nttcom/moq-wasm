@@ -1,4 +1,6 @@
-use moqt::{RequestErrorCode, namespace::NamespaceInterest};
+mod remote_offer_task;
+
+use moqt::{RequestErrorCode, namespace::NamespaceInterest, object::Location};
 
 use crate::modules::{
     control_plane::{
@@ -7,6 +9,8 @@ use crate::modules::{
             IngestRequest,
             downstream_publish::{PublishOffer, downstream_publish_task::DownstreamPublishTask},
             drain_release::ReleaseUnwatchedPublishes,
+            publish::remote_offer_task::{RemoteOffer, RemoteOfferTask},
+            subscribe::TakenAt,
         },
     },
     directory::track::{Producer, ProducerState, SubscriptionInitiator},
@@ -45,6 +49,10 @@ impl Publish {
             upstream_subscription.track_name().clone(),
         );
 
+        // A remote relay is offered the track from here, however long its dial
+        // takes: what the publisher sends meanwhile follows.
+        let taken_at = TakenAt::now(&ctx.cache_store, &track_key);
+
         let forward = match self
             .register_upstream_subscription(
                 ctx,
@@ -75,21 +83,21 @@ impl Publish {
             }
         };
 
+        let publisher = UpstreamRequestKey::new(session_id, upstream_subscription.request_id());
         if is_client_session
             && !self
-                .register_route(
-                    ctx,
-                    UpstreamRequestKey::new(session_id, upstream_subscription.request_id()),
-                    &track_key,
-                    handler.as_ref(),
-                )
+                .register_route(ctx, publisher, &track_key, handler.as_ref())
                 .await
         {
             return;
         }
 
-        self.notify_namespace_subscribers(ctx, &track_key, is_client_session, handler._forward())
-            .await;
+        let largest = taken_at.largest(&ctx.cache_store, &track_key);
+        self.notify_local_namespace_subscribers(ctx, &track_key);
+        if is_client_session {
+            self.notify_remote_subscribers(ctx, publisher, &track_key, handler._forward(), largest)
+                .await;
+        }
 
         if let Err(error) = handler.ok(forward).await {
             tracing::debug!(
@@ -189,27 +197,6 @@ impl Publish {
 
     #[tracing::instrument(
         level = "debug",
-        name = "relay.sequence.publish.notify_namespace_subscribers",
-        skip_all,
-        fields(track_namespace = %track_key.track_namespace, track_name = %track_key.track_name)
-    )]
-    async fn notify_namespace_subscribers(
-        &self,
-        ctx: &RelayContext,
-        track_key: &TrackKey,
-        is_client_session: bool,
-        published_forward: bool,
-    ) {
-        self.notify_local_namespace_subscribers(ctx, track_key);
-
-        if is_client_session {
-            self.notify_remote_subscribers(ctx, track_key, published_forward)
-                .await;
-        }
-    }
-
-    #[tracing::instrument(
-        level = "debug",
         name = "relay.sequence.publish.notify_local_namespace_subscribers",
         skip_all,
         fields(track_namespace = %track_key.track_namespace, track_name = %track_key.track_name)
@@ -293,39 +280,31 @@ impl Publish {
     async fn notify_remote_subscribers(
         &self,
         ctx: &RelayContext,
+        publisher: UpstreamRequestKey,
         track_key: &TrackKey,
-        published_forward: bool,
+        forward: bool,
+        largest: Option<Location>,
     ) {
-        let routes = match ctx
+        let relays = match ctx
             .route_registry
             .find_namespace_subscribers(&track_key.track_namespace)
             .await
         {
-            Ok(routes) => routes,
+            Ok(relays) => relays,
             Err(err) => {
                 tracing::warn!(error = ?err, "failed to find remote publish subscribers");
                 return;
             }
         };
-
-        for relay in routes {
-            let Some(session_id) =
-                super::connect_relay(&ctx.inter_relay_connection_manager, &relay).await
-            else {
-                continue;
-            };
-
-            tracing::debug!(
-                relay_id = %relay.relay_id,
-                session_id = session_id.as_u64(),
-                "forwarding PUBLISH to remote relay"
-            );
-            let _publish_task = DownstreamPublishTask::run(
+        for relay in relays {
+            let _offer_task = RemoteOfferTask::run(
                 ctx.clone(),
-                session_id,
-                track_key.clone(),
-                PublishOffer::RemoteRelay {
-                    forward: published_forward,
+                RemoteOffer {
+                    publisher,
+                    track_key: track_key.clone(),
+                    relay,
+                    forward,
+                    largest,
                 },
             );
         }

@@ -341,7 +341,8 @@ module relay_handover {
     st' = { ...asked, announces: asked.announces.union(interested(st, r).map(d => (r, d))) },
   }
 
-  // PUBLISH: `register_published_subscription`, then `notify_remote_subscribers`.
+  // PUBLISH: `register_published_subscription`, then `notify_remote_subscribers`,
+  // whose `RemoteOfferTask` dials each relay: `Offered` covers the dial too.
   action publish(p: str): bool = all {
     val pub = st.pubs.get(p)
     val r = HOME.get(p)

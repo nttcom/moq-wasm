@@ -23,9 +23,13 @@ use crate::modules::{
         },
     },
     domain::{
-        delivery_control::DeliveryControl, publisher_id::PublisherId,
-        publisher_match::PublisherMatch, request_key::DownstreamRequestKey,
-        runner_signals::DownstreamRunnerSignals, session_id::SessionId, session_peer::SessionPeer,
+        delivery_control::DeliveryControl,
+        publisher_id::PublisherId,
+        publisher_match::PublisherMatch,
+        request_key::{DownstreamRequestKey, UpstreamRequestKey},
+        runner_signals::DownstreamRunnerSignals,
+        session_id::SessionId,
+        session_peer::SessionPeer,
         track_key::TrackKey,
     },
     namespace_registry::{NamespaceRegistry, namespace_state::NamespaceSubscription},
@@ -51,6 +55,8 @@ pub(crate) const PREFIX_CLIENT: Attempt = Attempt {
 pub(crate) const PUBLISHER_SESSION: SessionId = SessionId::new(1);
 pub(crate) const NAMESPACE_SUBSCRIBER_SESSION: SessionId = SessionId::new(2);
 pub(crate) const UPSTREAM_REQUEST_ID: u64 = 42;
+pub(crate) const PUBLISHER: UpstreamRequestKey =
+    UpstreamRequestKey::new(PUBLISHER_SESSION, UPSTREAM_REQUEST_ID);
 pub(crate) const VIEWER: DownstreamRequestKey = DownstreamRequestKey::new(SessionId::new(2), 100);
 
 pub(crate) fn namespaces_and_tracks(peer: SessionPeer) -> NamespaceSubscription {

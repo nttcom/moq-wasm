@@ -36,8 +36,8 @@ pub(crate) struct InterRelayClientConfig {
 }
 
 #[derive(Default)]
-struct RelayDial {
-    lock: tokio::sync::Mutex<()>,
+pub(crate) struct RelayDial {
+    pub(crate) lock: tokio::sync::Mutex<()>,
     failures: AtomicU64,
 }
 
@@ -73,12 +73,13 @@ impl InterRelayConnectionManager {
         self.sessions.insert(relay_id.to_string(), session_id);
     }
 
+    /// A test that holds its lock holds every dial of the relay.
+    pub(crate) fn dial_of(&self, relay_id: &str) -> Arc<RelayDial> {
+        self.dials.entry(relay_id.to_string()).or_default().clone()
+    }
+
     pub(crate) async fn get_or_connect(&self, relay: &RelayInfo) -> anyhow::Result<SessionId> {
-        let dial = self
-            .dials
-            .entry(relay.relay_id.clone())
-            .or_default()
-            .clone();
+        let dial = self.dial_of(&relay.relay_id);
         let failures_before = dial.failures.load(Ordering::Relaxed);
         let _dialing = dial.lock.lock().await;
         let dialed = self.sessions.get(&relay.relay_id).map(|entry| *entry);
