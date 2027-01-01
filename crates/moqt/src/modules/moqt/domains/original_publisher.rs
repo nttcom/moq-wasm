@@ -294,7 +294,8 @@ enum OutletState {
 }
 
 struct Serving {
-    /// draft-18 §5.1; draft-14 keeps the SUBSCRIBE_OK's Largest Location.
+    /// draft-18 §5.1: the Largest Location the SUBSCRIBE_OK, PUBLISH or
+    /// REQUEST_UPDATE_OK carried; draft-14 keeps the SUBSCRIBE_OK's.
     joining_location: Option<Location>,
     start: Option<Location>,
     /// Nothing before this is sent, whatever Start Location an update asks for.
@@ -359,6 +360,10 @@ impl OriginTrack {
             Subscription::PublisherInitiated(accepted) => accepted.new_group_request,
             Subscription::SubscriberInitiated(_) => None,
         };
+        let joining_location = match &subscription {
+            Subscription::PublisherInitiated(published) => published.content_exists.largest(),
+            Subscription::SubscriberInitiated(_) => largest,
+        };
         let writer = TrackWriter::new(
             StreamDataSenderFactory::new(send_target(&connection, &subscription)),
             0,
@@ -373,7 +378,7 @@ impl OriginTrack {
         self.outlets.push(Outlet {
             request: (session.id, subscription.logical_id()),
             state: OutletState::Serving(Serving {
-                joining_location: largest,
+                joining_location,
                 start: filter_type.start_location(largest),
                 earliest: Location {
                     group_id: 0,
@@ -1246,8 +1251,18 @@ impl OriginalPublisher {
     }
 
     pub(crate) async fn serve_fetch(&self, handler: FetchHandler) -> Result<()> {
-        let mut state = self.state.lock().await;
-        let (key, start_location, end_location) = match fetch_target(&state, &handler) {
+        let mut state = match handler.joining() {
+            // Only draft-18 joins a subscription PUBLISH started, whose
+            // PUBLISH_OK may still be on its way.
+            Some((joining_request_id, _))
+                if handler.connection().control.version() == Version::Draft18 =>
+            {
+                let request = joined_request(&handler, joining_request_id);
+                self.lock_state_knowing(request).await
+            }
+            _ => self.state.lock().await,
+        };
+        let (key, start_location, end_location) = match fetch_target(&mut state, &handler) {
             Ok(target) => target,
             Err(error) => {
                 drop(state);
@@ -1380,8 +1395,15 @@ fn write_outcome(
     }
 }
 
+fn joined_request(handler: &FetchHandler, joining_request_id: u64) -> RequestKey {
+    (
+        handler.session_context.id,
+        LogicalRequestId::new(joining_request_id),
+    )
+}
+
 fn fetch_target(
-    state: &OriginState,
+    state: &mut OriginState,
     handler: &FetchHandler,
 ) -> Result<(TrackKey, Location, Location), JoiningFetchError> {
     let Some((joining_request_id, joining_start)) = handler.joining() else {
@@ -1400,26 +1422,40 @@ fn fetch_target(
             *end_location,
         ));
     };
-    let request = (
-        handler.session_context.id,
-        LogicalRequestId::new(joining_request_id),
-    );
-    let (track, serving) = state
+    let request = joined_request(handler, joining_request_id);
+    let key = state
         .subscriptions
         .get(&request)
-        .and_then(|key| {
-            let outlets = &state.tracks.get(key)?.outlets;
-            let outlet = outlets.iter().find(|outlet| outlet.request == request)?;
-            Some((key, outlet.serving()?))
+        .ok_or(JoiningFetchError::UnknownSubscription)?
+        .clone();
+    let track = state
+        .tracks
+        .get_mut(&key)
+        .ok_or(JoiningFetchError::UnknownSubscription)?;
+    track.follow_targets();
+    let connection = handler.connection();
+    // A PUBLISH takes an outlet on each connection, each with the Largest
+    // Location its own PUBLISH carried. draft-14 joins only a SUBSCRIBE
+    // (§9.16.2).
+    let serving = track
+        .outlets
+        .iter()
+        .filter(|outlet| outlet.request == request)
+        .filter_map(Outlet::serving)
+        .find(|serving| match &serving.subscription {
+            Subscription::SubscriberInitiated(_) => true,
+            Subscription::PublisherInitiated(_) => {
+                connection.control.version() == Version::Draft18
+                    && std::ptr::eq(serving.connection.as_ptr(), Arc::as_ptr(connection))
+            }
         })
-        .filter(|(_, serving)| matches!(serving.subscription, Subscription::SubscriberInitiated(_)))
         .ok_or(JoiningFetchError::UnknownSubscription)?;
     handler.check_joining(JoinedSubscription {
         filter_type: serving.subscription.filter_type(),
         forward: serving.forward,
     })?;
     let (start, end) = resolve_joining_fetch(joining_start, serving.joining_location)?;
-    Ok((track.clone(), start, end))
+    Ok((key, start, end))
 }
 
 fn queue_sends(
@@ -4899,6 +4935,123 @@ mod tests {
         assert_eq!(ids(&current_group_objects), vec![(8, 0), (8, 1)]);
         assert_eq!(previous_groups.end_location, location(8, 2));
         assert_eq!(ids(&previous_groups_objects), vec![(7, 0), (8, 0), (8, 1)]);
+    }
+
+    #[tokio::test]
+    async fn a_joining_fetch_of_a_gone_publish_does_not_wait_for_another_publish() {
+        for unsubscribed in [false, true] {
+            // Arrange: a Joining FETCH of a PUBLISH crosses its end
+            let peers =
+                origin_with_track("origin-joining-fetch-gone", RETENTION, Version::Draft18).await;
+            let other = TrackName::from("other");
+            peers
+                .origin
+                .ensure_track(&NAMESPACE, &other, 0, RETENTION)
+                .await
+                .unwrap();
+            write_one(&peers, GroupBoundary::Next).await;
+            let accepted = publish(&peers).await;
+            let subscriber = peers.server.subscriber();
+            let mut fetching = std::pin::pin!(subscriber.fetch_joining_by_request_id(&accepted, 0));
+            let event = within(async {
+                tokio::select! {
+                    event = next_event(&peers.client) => event,
+                    _ = &mut fetching => panic!("{unsubscribed}: answered"),
+                }
+            })
+            .await;
+            let SessionEvent::Fetch(handler) = event else {
+                panic!("{unsubscribed}: expected FETCH, got {event:?}");
+            };
+            if unsubscribed {
+                let unsubscribe = unsubscribe_unreleased(&peers, &accepted).await;
+                within(peers.origin.release(&unsubscribe)).await;
+            } else {
+                peers.origin.end_track(&NAMESPACE, &TRACK).await.unwrap();
+                next_event(&peers.server).await;
+            }
+            let mut publishing =
+                std::pin::pin!(peers.origin.publish(&peers.client, &NAMESPACE, &other));
+            let _unanswered = within(async {
+                tokio::select! {
+                    event = next_event(&peers.server) => event,
+                    _ = &mut publishing => panic!("{unsubscribed}: answered"),
+                }
+            })
+            .await;
+
+            // Act
+            within(peers.origin.serve_fetch(handler)).await.unwrap();
+            let refused = within(fetching).await;
+
+            // Assert
+            assert!(
+                matches!(
+                    refused,
+                    Err(RequestFailure::Rejected {
+                        code: RequestErrorCode::InvalidJoiningRequestId,
+                        ..
+                    })
+                ),
+                "{unsubscribed}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_draft18_joining_fetch_of_a_publish_ends_at_the_largest_object_it_carried() {
+        // Arrange: an object is written while the PUBLISH is unanswered
+        let peers =
+            origin_with_track("origin-joining-fetch-publish", RETENTION, Version::Draft18).await;
+        let origin = &peers.origin;
+        for group in [
+            GroupBoundary::Next,
+            GroupBoundary::Within,
+            GroupBoundary::Next,
+        ] {
+            origin
+                .write(&NAMESPACE, &TRACK, plain(group, b"a"))
+                .await
+                .unwrap();
+        }
+        let publish = origin.publish(&peers.client, &NAMESPACE, &TRACK);
+        tokio::pin!(publish);
+        let accepted = within(async {
+            tokio::select! {
+                biased;
+                accepted = accept_publish(&peers.server) => accepted,
+                _ = &mut publish => panic!("answered before the PUBLISH_OK"),
+            }
+        })
+        .await;
+        origin
+            .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Within, b"a"))
+            .await
+            .unwrap();
+
+        // Act: the FETCH is served before `publish` has taken its PUBLISH_OK
+        let mut subscriber = peers.server.subscriber();
+        let (handle, published) = within(async {
+            tokio::join!(
+                subscriber.fetch_joining_by_request_id(&accepted, 1),
+                async {
+                    let SessionEvent::Fetch(handler) = next_event(&peers.client).await else {
+                        panic!("expected FETCH from the relay");
+                    };
+                    let (served, published) =
+                        tokio::join!(origin.serve_fetch(handler), &mut publish);
+                    served.unwrap();
+                    published
+                }
+            )
+        })
+        .await;
+        published.unwrap();
+        let (handle, objects) = read_fetch(&mut subscriber, handle.unwrap()).await.unwrap();
+
+        // Assert
+        assert_eq!(handle.end_location, location(8, 1));
+        assert_eq!(ids(&objects), vec![(7, 0), (7, 1), (8, 0)]);
     }
 
     #[tokio::test]
