@@ -5,8 +5,7 @@ use crate::modules::{
         relay_context::RelayContext,
         sequences::{
             publish_namespace_done::PublishNamespaceDone, publisher_left_unless_replaced,
-            release_upstream, unsubscribe_namespace::UnsubscribeNamespace,
-            withdraw_released_track_route,
+            release_upstream_subscriptions, unsubscribe_namespace::UnsubscribeNamespace,
         },
     },
     directory::track::RemovedSessionSubscriptions,
@@ -52,26 +51,14 @@ async fn cleanup_removed_session(
     ctx: &RelayContext,
 ) {
     let table = ctx.directory.as_ref();
-    let forwarder = &ctx.forwarder;
 
     for removed_downstream in removed.downstream_subscriptions {
-        withdraw_released_track_route(
-            table,
-            ctx.namespace_routes.as_ref(),
+        release_upstream_subscriptions(
+            ctx,
             &removed_downstream.track_key,
             &removed_downstream.released_upstream_subscriptions,
         )
         .await;
-        for released in removed_downstream.released_upstream_subscriptions {
-            if released.publisher_session_id != removed_session_id {
-                release_upstream(
-                    forwarder,
-                    released.publisher_session_id,
-                    &released.subscription,
-                )
-                .await;
-            }
-        }
     }
 
     for track_key in removed.upstream_track_keys {

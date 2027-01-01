@@ -184,7 +184,7 @@ pub(crate) fn publisher_left_unless_replaced(ctx: &RelayContext, track_key: &Tra
     }
 }
 
-pub(crate) async fn withdraw_released_track_route(
+async fn withdraw_released_track_route(
     table: &InMemoryLocalPubSubDirectory,
     namespace_routes: &NamespaceRoutes,
     track_key: &TrackKey,

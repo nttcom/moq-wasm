@@ -537,9 +537,7 @@ impl NamespaceState {
     ) -> Vec<Announcement> {
         self.subscribers(track_namespace, NamespaceInterest::Namespaces)
             .into_iter()
-            .filter(|(_, subscription)| {
-                publisher_peer == SessionPeer::Client || subscription.peer == SessionPeer::Client
-            })
+            .filter(|(_, subscription)| publisher_peer.serves(subscription.peer))
             .map(|(session_id, subscription)| Announcement {
                 session_id,
                 track_namespace: track_namespace.clone(),
