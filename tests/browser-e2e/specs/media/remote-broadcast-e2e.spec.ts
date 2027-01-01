@@ -60,7 +60,6 @@ test('a remote broadcast shows each source the catalog lists, in a view the page
       namespace: mediaE2EConfig.namespace.split('/')
     })
 
-    // Assert
     await expect
       .poll(() => views(page), { timeout: 20_000 })
       .toEqual([expect.objectContaining({ name: 'camera', video: 'playing', audio: 'playing', hasVideoSize: true })])
@@ -81,7 +80,6 @@ test('a remote broadcast shows each source the catalog lists, in a view the page
     expect(afterMove).toEqual(expect.objectContaining({ parent: 'second', video: 'playing' }))
     expect(afterMove?.videoObjects).toBeGreaterThan(moved?.videoObjects ?? 0)
 
-    // Act
     await page.evaluate(() => window.remoteBroadcastE2E.move('camera', 'off-screen'))
     await page.waitForTimeout(DELIVERY_WAIT_MS)
     const hidden = await camera(page)
@@ -130,7 +128,6 @@ test('watchBroadcasts plays the broadcasts under a prefix but its own and the fi
   const bot = [...prefix, 'bot']
 
   try {
-    // Act
     await page.evaluate(({ url, prefix, own, bot }) => window.remoteBroadcastE2E.startWatching(url, prefix, own, bot), {
       url: mediaE2EConfig.moqtUrl,
       prefix,
@@ -139,12 +136,10 @@ test('watchBroadcasts plays the broadcasts under a prefix but its own and the fi
     })
     await startPublishing(session.publisher, publisher)
 
-    // Assert
     await expect
       .poll(() => page.evaluate(() => window.remoteBroadcastE2E.watched()), { timeout: 20_000 })
       .toEqual([`add ${publisher.join('/')}`])
 
-    // Act
     await session.publisher.closeButton.click()
 
     // Assert: the closed publisher's namespace is withdrawn and its broadcast removed
@@ -176,7 +171,6 @@ test('a page that closes withdraws its broadcast at once', async ({ browser }) =
       .poll(() => page.evaluate(() => window.remoteBroadcastE2E.watched()), { timeout: 20_000 })
       .toEqual([`add ${publisher.join('/')}`])
 
-    // Act
     await session.publisher.connectButton.page().close()
 
     // Assert: the browser closed the publisher's WebTransport with its page, so the relay withdrew its namespace
@@ -211,10 +205,8 @@ test('a broadcast closed on a session that stays open is withdrawn at once', asy
       .poll(() => page.evaluate(() => window.remoteBroadcastE2E.watched()), { timeout: 20_000 })
       .toEqual([`add ${published.join('/')}`])
 
-    // Act
     await page.evaluate(() => window.remoteBroadcastE2E.closePublished())
 
-    // Assert
     await expect
       .poll(() => page.evaluate(() => window.remoteBroadcastE2E.watched()), { timeout: WITHDRAW_TIMEOUT_MS })
       .toEqual([`add ${published.join('/')}`, `remove ${published.join('/')}`])
@@ -325,11 +317,9 @@ async function arrangeStill(browser: Browser, capture: 'canvas' | 'generator') {
 test('a still canvas plays without stalling, and objects held up on the path stall it after three repeats', async ({
   browser
 }) => {
-  // Arrange
   const still = await arrangeStill(browser, 'canvas')
 
   try {
-    // Act
     await expect.poll(async () => (await still.playback()).videoObjects, { timeout: 20_000 }).toBeGreaterThan(0)
     const playing = await still.playback()
     await new Promise((resolve) => setTimeout(resolve, STILL_WAIT_MS))
@@ -342,11 +332,9 @@ test('a still canvas plays without stalling, and objects held up on the path sta
     expect(encodedKbps).toBeLessThan(STILL_MAX_KBPS)
     expect(encodedFramesPerSecond).toBeLessThanOrEqual(2)
 
-    // Act
     const pausedAt = Date.now()
     still.proxy.pause()
 
-    // Assert
     await expect.poll(async () => (await still.playback()).stalled, { timeout: 8_000 }).toBe(true)
     expect(Date.now() - pausedAt).toBeGreaterThanOrEqual(STILL_STALL_MIN_MS)
 
@@ -361,16 +349,13 @@ test('a still canvas plays without stalling, and objects held up on the path sta
 test('a picture that stops coming from a source other than a screen or a canvas is not repeated and stalls', async ({
   browser
 }) => {
-  // Arrange
   const still = await arrangeStill(browser, 'generator')
 
   try {
-    // Act
     await expect.poll(async () => (await still.playback()).stalled, { timeout: 20_000 }).toBe(true)
     const stalled = await still.playback()
     await new Promise((resolve) => setTimeout(resolve, STILL_WAIT_MS / 2))
 
-    // Assert
     expect(stalled.videoObjects).toBeGreaterThan(0)
     expect(await still.playback()).toEqual(stalled)
     expect((await still.published()).encodedFramesPerSecond).toBe(0)
@@ -389,10 +374,8 @@ test('a phone call that hangs up ends its control track after the hangup', async
     local: [...room, 'alice', 'call', 'call-1']
   })
 
-  // Act
   await page.evaluate(() => window.remoteBroadcastE2E.hangUp())
 
-  // Assert
   await expect
     .poll(() => page.evaluate(() => window.remoteBroadcastE2E.control()), { timeout: 10_000 })
     .toEqual(['{"event":"hangup"}', 'done TRACK_ENDED'])

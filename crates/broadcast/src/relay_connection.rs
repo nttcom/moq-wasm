@@ -924,12 +924,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_track_published_on_demand_asks_for_forward_state_0_and_its_catalog_for_1() {
-        // Arrange
         let mut relay = FakeRelay::spawn("on-demand");
         let broadcast = live_cam(&relay).await;
         let (demand_sender, mut demand_receiver) = mpsc::unbounded_channel();
 
-        // Act
         broadcast
             .publish_on_demand(VIDEO_TRACK_NAME, demand_sender)
             .await
@@ -962,7 +960,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_subscribe_for_the_cmaf_sibling_of_an_encoded_video_reports_its_demand() {
-        // Arrange
         let mut relay = FakeRelay::spawn("cmaf-demand");
         let broadcast = live_cam(&relay).await;
         let (demand_sender, mut demand_receiver) = mpsc::unbounded_channel();
@@ -977,10 +974,8 @@ mod tests {
         relay.received_catalogs().await;
         let relay_session = relay.session().await;
 
-        // Act
         let subscribed = relay_subscribe(&relay_session, "live/cam", "video_cmaf").await;
 
-        // Assert
         assert!(subscribed);
         let wanted = tokio::time::timeout(TEST_TIMEOUT, async {
             loop {
@@ -997,7 +992,6 @@ mod tests {
 
     #[tokio::test]
     async fn go_away_moves_the_broadcast_to_the_named_relay_and_closes_the_old_session() {
-        // Arrange
         let mut relay_a = FakeRelay::spawn("goaway-a");
         let mut relay_b = FakeRelay::spawn("goaway-b");
         let broadcast = live_cam(&relay_a).await;
@@ -1012,7 +1006,6 @@ mod tests {
                 .contains(&"PUBLISH_NAMESPACE live/cam".to_string())
         );
 
-        // Act
         session_a.go_away(relay_b.url.clone()).await.unwrap();
         let mut requests_b = relay_b.wait_for_request("PUBLISH_NAMESPACE live/cam").await;
         for expected in [
@@ -1024,7 +1017,6 @@ mod tests {
             }
         }
 
-        // Assert
         assert!(
             requests_b.contains(&"PUBLISH_NAMESPACE live/cam".to_string()),
             "{requests_b:?}"
@@ -1057,11 +1049,9 @@ mod tests {
         let _broadcast = connected_broadcast(&relay_a).await;
         let session_a = relay_a.session().await;
 
-        // Act
         session_a.go_away(relay_b.url.clone()).await.unwrap();
         let catalog = tokio::time::timeout(TEST_TIMEOUT, relay_b.catalog_objects.recv()).await;
 
-        // Assert
         let catalog = catalog
             .expect("relay B must get the catalog")
             .expect("relay B keeps reading the catalog");
@@ -1077,7 +1067,6 @@ mod tests {
 
     #[tokio::test]
     async fn tracks_relay_a_unsubscribed_from_before_its_go_away_are_published_on_relay_b() {
-        // Arrange
         let mut relay_a = FakeRelay::spawn("goaway-unsubscribed-a");
         let mut relay_b = FakeRelay::spawn("goaway-unsubscribed-b");
         let broadcast = connected_broadcast(&relay_a).await;
@@ -1086,7 +1075,6 @@ mod tests {
         relay_a.unsubscribe_published(&session_a).await;
         tokio::time::sleep(Duration::from_millis(100)).await;
 
-        // Act
         session_a.go_away(relay_b.url.clone()).await.unwrap();
         let catalog = tokio::time::timeout(TEST_TIMEOUT, relay_b.catalog_objects.recv()).await;
         broadcast
@@ -1094,7 +1082,6 @@ mod tests {
             .await
             .unwrap();
 
-        // Assert
         assert!(
             matches!(catalog, Ok(Some(_))),
             "relay B must get the catalog, got {catalog:?}"
@@ -1116,7 +1103,6 @@ mod tests {
         relay.wait_for_request("PUBLISH_NAMESPACE live/cam").await;
         let second = tokio::spawn(async move { broadcast.announce().await });
 
-        // Act
         tokio::time::sleep(Duration::from_millis(200)).await;
         let _ = accept_namespace.send(());
         for announce in [first, second] {
@@ -1150,7 +1136,6 @@ mod tests {
         });
         relay.wait_for_request("PUBLISH_NAMESPACE live/cam").await;
 
-        // Act
         tokio::time::sleep(Duration::from_millis(200)).await;
         let before_ok = relay.received_requests();
         let _ = accept_namespace.send(());
@@ -1158,7 +1143,6 @@ mod tests {
             .wait_for_request(&format!("PUBLISH live/cam/{CATALOG_TRACK_NAME}"))
             .await;
 
-        // Assert
         assert_eq!(before_ok, Vec::<String>::new());
         tokio::time::timeout(TEST_TIMEOUT, catalog_update)
             .await
@@ -1169,18 +1153,15 @@ mod tests {
 
     #[tokio::test]
     async fn a_group_sent_whole_reaches_the_relay_with_its_stream_finished() {
-        // Arrange
         let mut relay = FakeRelay::spawn("send-group");
         let broadcast = connected_broadcast(&relay).await;
         wait_until_moved(&mut relay).await;
 
-        // Act
         let sent = broadcast
             .send_group(VIDEO_TRACK_NAME, Bytes::from_static(b"state"))
             .await
             .unwrap();
 
-        // Assert
         assert!(sent);
         let object = tokio::time::timeout(TEST_TIMEOUT, relay.video_objects.recv())
             .await
@@ -1198,13 +1179,11 @@ mod tests {
 
     #[tokio::test]
     async fn go_away_with_an_unreachable_relay_keeps_the_current_session() {
-        // Arrange
         let mut relay_a = FakeRelay::spawn("goaway-unreachable");
         let broadcast = relay_a.broadcast(&["live"]).await;
         broadcast.announce().await.unwrap();
         let session_a = relay_a.session().await;
 
-        // Act
         session_a
             .go_away("ftp://relay.invalid".to_string())
             .await
@@ -1232,12 +1211,10 @@ mod tests {
 
     #[test]
     fn a_tick_refreshes_only_a_catalog_sent_before_but_not_since_the_previous_tick() {
-        // Arrange
         let mut changed = sent_catalog(Some(true));
         let mut idle = sent_catalog(Some(false));
         let mut never_sent = sent_catalog(None);
 
-        // Act / Assert
         assert!(!changed.take_refresh_due());
         assert!(idle.take_refresh_due());
         assert!(!never_sent.take_refresh_due());
@@ -1245,27 +1222,22 @@ mod tests {
 
     #[test]
     fn a_catalog_sent_since_one_tick_is_refreshed_at_the_next() {
-        // Arrange
         let mut state = sent_catalog(Some(true));
         state.take_refresh_due();
 
-        // Act
         let due = state.take_refresh_due();
 
-        // Assert
         assert!(due);
     }
 
     #[test]
     fn the_catalog_is_subscribable_from_the_announce_on() {
-        // Arrange
         let unannounced = NamespaceState::default();
         let announced = NamespaceState {
             catalog: Some(CatalogMetadata::default()),
             ..NamespaceState::default()
         };
 
-        // Act / Assert
         assert!(!unannounced.subscribable(CATALOG_TRACK_NAME));
         assert!(announced.subscribable(CATALOG_TRACK_NAME));
         assert!(!announced.subscribable("video"));
@@ -1273,29 +1245,24 @@ mod tests {
 
     #[test]
     fn a_declared_track_is_subscribable_before_the_catalog_lists_it() {
-        // Arrange
         let mut state = NamespaceState::default();
         state.declared_tracks.insert("video/profile_1".to_string());
 
-        // Act / Assert
         assert!(state.subscribable("video/profile_1"));
         assert!(!state.subscribable("video/profile_2"));
     }
 
     #[tokio::test]
     async fn a_wait_for_a_subscriber_ends_on_subscribe_or_disconnect() {
-        // Arrange
         let mut state = NamespaceState::default();
         let mut subscribed = state.subscribed_sender().subscribe();
         let mut other = NamespaceState::default();
         let mut abandoned = other.subscribed_sender().subscribe();
 
-        // Act
         state.subscribed_sender().send_replace(true);
         state.disconnect();
         other.disconnect();
 
-        // Assert
         assert!(subscribed.wait_for(|subscribed| *subscribed).await.is_ok());
         assert!(
             tokio::time::timeout(TEST_TIMEOUT, abandoned.wait_for(|subscribed| *subscribed))
@@ -1370,7 +1337,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_subscribe_in_a_namespace_the_broadcast_does_not_publish_is_passed_on() {
-        // Arrange
         let mut relay = FakeRelay::spawn("other-namespace");
         let (_broadcast, mut passed_on) = broadcast_with_next_handler(&relay).await;
         relay.received_catalogs().await;
@@ -1381,23 +1347,19 @@ mod tests {
         let subscribed = relay_subscribe(&relay_session, "live/cam", "video_cmaf").await;
         relay_subscribe(&relay_session, "other/ns", "track").await;
 
-        // Assert
         assert!(subscribed, "the broadcast answers its own SUBSCRIBE");
         assert_eq!(passed_on.try_recv().ok().as_deref(), Some("other/ns/track"));
     }
 
     #[tokio::test]
     async fn a_subscribe_for_a_track_the_broadcast_never_listed_is_passed_on() {
-        // Arrange
         let mut relay = FakeRelay::spawn("unlisted-track");
         let (_broadcast, mut passed_on) = broadcast_with_next_handler(&relay).await;
         relay.received_catalogs().await;
         let relay_session = relay.session().await;
 
-        // Act
         relay_subscribe(&relay_session, "live/cam", "prompt").await;
 
-        // Assert
         assert_eq!(
             passed_on.try_recv().ok().as_deref(),
             Some("live/cam/prompt")
@@ -1406,7 +1368,6 @@ mod tests {
 
     #[tokio::test]
     async fn the_broadcast_takes_its_subscribes_before_the_origin_answers_the_session_s_tracks() {
-        // Arrange
         let mut relay = FakeRelay::spawn("client-session");
         let broadcast = connected_broadcast(&relay).await;
         broadcast
@@ -1439,33 +1400,27 @@ mod tests {
 
     #[tokio::test]
     async fn a_subscribe_for_a_removed_track_is_rejected_without_being_passed_on() {
-        // Arrange
         let mut relay = FakeRelay::spawn("removed-track");
         let (broadcast, mut passed_on) = broadcast_with_next_handler(&relay).await;
         relay.received_catalogs().await;
         broadcast.remove_track(VIDEO_TRACK_NAME).await.unwrap();
         let relay_session = relay.session().await;
 
-        // Act
         let subscribed = relay_subscribe(&relay_session, "live/cam", VIDEO_TRACK_NAME).await;
 
-        // Assert
         assert!(!subscribed);
         assert!(passed_on.try_recv().is_err());
     }
 
     #[tokio::test]
     async fn a_listed_name_in_another_namespace_is_passed_on() {
-        // Arrange
         let mut relay = FakeRelay::spawn("listed-name-elsewhere");
         let (_broadcast, mut passed_on) = broadcast_with_next_handler(&relay).await;
         relay.received_catalogs().await;
         let relay_session = relay.session().await;
 
-        // Act
         relay_subscribe(&relay_session, "other/ns", "video_cmaf").await;
 
-        // Assert
         assert_eq!(
             passed_on.try_recv().ok().as_deref(),
             Some("other/ns/video_cmaf")
@@ -1474,7 +1429,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_removed_track_is_rejected_as_not_in_the_catalog_any_more() {
-        // Arrange
         let mut relay = FakeRelay::spawn("removed-track-code");
         let broadcast = connected_broadcast(&relay).await;
         relay.received_catalogs().await;
@@ -1484,10 +1438,8 @@ mod tests {
             .await;
         let relay_session = relay.session().await;
 
-        // Act
         let answer = answered_subscribe(&relay_session, "live/cam", VIDEO_TRACK_NAME).await;
 
-        // Assert
         let Some(Err(RequestFailure::Rejected { code, reason, .. })) = answer else {
             panic!("the SUBSCRIBE must be rejected: {answer:?}");
         };
@@ -1519,10 +1471,8 @@ mod tests {
         relay.received_catalogs().await;
         let relay_session = relay.session().await;
 
-        // Act
         let answer = answered_subscribe(&relay_session, "live/cam", "prompt").await;
 
-        // Assert
         let Some(Err(RequestFailure::Rejected { code, reason, .. })) = answer else {
             panic!("the SUBSCRIBE must be rejected: {answer:?}");
         };
@@ -1532,7 +1482,6 @@ mod tests {
 
     #[tokio::test]
     async fn after_close_the_broadcast_s_subscribes_are_passed_on_and_the_session_stays_open() {
-        // Arrange
         let mut relay = FakeRelay::spawn("close-passes-on");
         let (broadcast, mut passed_on) = broadcast_with_next_handler(&relay).await;
         relay.received_catalogs().await;
@@ -1545,7 +1494,6 @@ mod tests {
         let still_open =
             tokio::time::timeout(Duration::from_millis(300), relay_session.closed()).await;
 
-        // Assert
         assert_eq!(
             passed_on.try_recv().ok().as_deref(),
             Some("live/cam/video_cmaf")
@@ -1555,7 +1503,6 @@ mod tests {
 
     #[tokio::test]
     async fn dropping_the_last_clone_passes_the_broadcast_s_subscribes_on() {
-        // Arrange
         let mut relay = FakeRelay::spawn("drop-passes-on");
         let (broadcast, mut passed_on) = broadcast_with_next_handler(&relay).await;
         relay.received_catalogs().await;
@@ -1567,7 +1514,6 @@ mod tests {
         drop(broadcast);
         relay_subscribe(&relay_session, "live/cam", "video_cmaf").await;
 
-        // Assert
         assert_eq!(
             passed_on.try_recv().ok().as_deref(),
             Some("live/cam/video_cmaf")
@@ -1581,7 +1527,6 @@ mod tests {
 
     #[tokio::test]
     async fn sending_on_a_track_the_session_registered_with_another_retention_is_refused() {
-        // Arrange
         let relay = FakeRelay::spawn("other-retention");
         let session = relay.connect().await;
         let broadcast = Broadcast::new(&session, vec!["live".to_string(), "cam".to_string()]);
@@ -1594,10 +1539,8 @@ mod tests {
             .await
             .unwrap();
 
-        // Act
         let sent = broadcast.send_object("events", events_object()).await;
 
-        // Assert
         let error = sent.expect_err("the track keeps the session's retention");
         assert!(
             matches!(
@@ -1613,7 +1556,6 @@ mod tests {
 
     #[tokio::test]
     async fn an_event_timeline_keeps_the_retention_it_was_offered_with() {
-        // Arrange
         let relay = FakeRelay::spawn("offered-retention");
         let session = relay.connect().await;
         let broadcast = Broadcast::new(&session, vec!["live".to_string(), "cam".to_string()]);
@@ -1637,7 +1579,6 @@ mod tests {
         let resent = broadcast.offer_chat().await;
         let sent = broadcast.send_object("events", events_object()).await;
 
-        // Assert
         assert!(published.is_ok(), "{:?}", published.err());
         assert!(resent.is_ok(), "{resent:?}");
         assert!(sent.is_ok(), "{sent:?}");
@@ -1645,7 +1586,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_catalog_registered_with_publish_track_keeps_its_retention() {
-        // Arrange
         let mut relay = FakeRelay::spawn("own-catalog-retention");
         let broadcast = live_cam(&relay).await;
         broadcast.announce().await.unwrap();
@@ -1655,11 +1595,9 @@ mod tests {
             .unwrap();
         let relay_session = relay.session().await;
 
-        // Act
         let written = catalog.write_group(Bytes::from_static(b"{}")).await;
         let subscribed = relay_subscribe(&relay_session, "live/cam", CATALOG_TRACK_NAME).await;
 
-        // Assert
         assert!(written.is_ok(), "{:?}", written.err());
         assert!(
             subscribed,
@@ -1669,12 +1607,10 @@ mod tests {
 
     #[tokio::test]
     async fn publishing_a_catalog_the_broadcast_sent_with_another_retention_is_refused() {
-        // Arrange
         let mut relay = FakeRelay::spawn("own-catalog-after-sent");
         let broadcast = connected_broadcast(&relay).await;
         relay.received_catalogs().await;
 
-        // Act
         let published = broadcast
             .publish_track(CATALOG_TRACK_NAME, client::PublishTrackOptions::default())
             .await;
@@ -1697,7 +1633,6 @@ mod tests {
 
     #[tokio::test]
     async fn sending_on_a_track_the_session_sent_datagrams_on_is_refused() {
-        // Arrange
         let relay = FakeRelay::spawn("other-delivery");
         let session = relay.connect().await;
         let broadcast = Broadcast::new(&session, vec!["live".to_string(), "cam".to_string()]);
@@ -1718,7 +1653,6 @@ mod tests {
             .await
             .unwrap();
 
-        // Act
         let sent = broadcast.send_object("events", events_object()).await;
 
         // Assert: the broadcast sends on subgroup streams only
@@ -1734,12 +1668,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_publish_to_the_broadcast_s_session_is_refused_as_uninterested() {
-        // Arrange
         let mut relay = FakeRelay::spawn("publish-refused");
         let _broadcast = connected_broadcast(&relay).await;
         let relay_session = relay.session().await;
 
-        // Act
         let published = tokio::time::timeout(
             TEST_TIMEOUT,
             relay_session.publisher().publish(
@@ -1751,7 +1683,6 @@ mod tests {
         .await
         .expect("the PUBLISH must be answered");
 
-        // Assert
         assert!(
             matches!(
                 published,
@@ -1774,14 +1705,12 @@ mod tests {
         let relay_session = relay.session().await;
         relay.unsubscribe_published(&relay_session).await;
 
-        // Act
         let subscription = relay.subscribe("live/cam", VIDEO_TRACK_NAME).await;
         broadcast
             .send_object(VIDEO_TRACK_NAME, keyframe_object(1))
             .await
             .unwrap();
 
-        // Assert
         let object = relay.first_object(&subscription).await;
         assert_eq!(object.payload, Bytes::from_static(b"keyframe"));
     }
@@ -1800,7 +1729,6 @@ mod tests {
         relay.wait_for_request("PUBLISH live/cam/video_480p").await;
         relay.received_catalogs().await;
 
-        // Act
         broadcast.remove_track(VIDEO_TRACK_NAME).await.unwrap();
         let ended = tokio::time::timeout(TEST_TIMEOUT, async {
             let mut ended = BTreeSet::new();
@@ -1821,7 +1749,6 @@ mod tests {
             .await
             .unwrap();
 
-        // Assert
         assert_eq!(
             ended,
             BTreeSet::from(
@@ -1873,16 +1800,13 @@ mod tests {
 
     #[tokio::test]
     async fn an_unsubscribe_from_a_listed_track_with_nothing_sent_is_not_passed_on() {
-        // Arrange
         let mut relay = FakeRelay::spawn("unsubscribe-listed-unsent");
         let (_broadcast, mut passed_on) = broadcast_with_next_handler(&relay).await;
         relay.received_catalogs().await;
         let subscription = relay.subscribe("live/cam", "video_cmaf").await;
 
-        // Act
         unsubscribe_and_wait(&mut relay, &subscription, "live/cam", "video_cmaf").await;
 
-        // Assert
         assert!(passed_on.try_recv().is_err());
     }
 
@@ -1908,10 +1832,8 @@ mod tests {
             passed_on: passed_on_sender,
         }));
 
-        // Act
         unsubscribe_and_wait(&mut relay, &subscription, "live/cam", "prompt").await;
 
-        // Assert
         assert_eq!(passed_on.try_recv().ok().as_deref(), Some("UNSUBSCRIBE"));
     }
 
@@ -1953,29 +1875,23 @@ mod tests {
 
     #[tokio::test]
     async fn an_unsubscribe_leaves_the_same_named_track_of_another_broadcast_open() {
-        // Arrange
         let mut relay = FakeRelay::spawn("unsubscribe-other-broadcast");
         let ([first, _second], subscriptions) =
             two_subscribed_broadcasts(&mut relay, [("first", "video"), ("second", "video")]).await;
 
-        // Act
         unsubscribe_and_wait(&mut relay, &subscriptions[1], "second", "video_cmaf").await;
 
-        // Assert
         assert_stream_open(&first, "video_cmaf", true);
     }
 
     #[tokio::test]
     async fn an_unsubscribe_finishes_the_stream_record_of_the_broadcast_it_names() {
-        // Arrange
         let mut relay = FakeRelay::spawn("unsubscribe-second-broadcast");
         let ([_first, second], subscriptions) =
             two_subscribed_broadcasts(&mut relay, [("first", "video"), ("second", "video")]).await;
 
-        // Act
         unsubscribe_and_wait(&mut relay, &subscriptions[1], "second", "video_cmaf").await;
 
-        // Assert
         assert_stream_open(&second, "video_cmaf", false);
     }
 
@@ -1986,10 +1902,8 @@ mod tests {
         let ([first, second], subscriptions) =
             two_subscribed_broadcasts(&mut relay, [("live", "front"), ("live", "back")]).await;
 
-        // Act
         unsubscribe_and_wait(&mut relay, &subscriptions[1], "live", "back_cmaf").await;
 
-        // Assert
         assert_stream_open(&second, "back_cmaf", false);
         assert_stream_open(&first, "front_cmaf", true);
     }
@@ -2012,22 +1926,18 @@ mod tests {
             .unwrap();
         assert_stream_open(&broadcast, "data", true);
 
-        // Act
         unsubscribe_and_wait(&mut relay, &subscription, "live", "data").await;
 
-        // Assert
         assert_stream_open(&broadcast, "data", false);
     }
 
     #[tokio::test]
     async fn close_ends_the_tracks_then_the_catalog_then_the_namespace() {
-        // Arrange
         let mut relay = FakeRelay::spawn("close-order");
         let broadcast = connected_broadcast(&relay).await;
         relay.received_catalogs().await;
         relay.received_requests();
 
-        // Act
         broadcast.close().await.unwrap();
         let requests = relay
             .wait_for_request("PUBLISH_NAMESPACE_DONE live/cam")
@@ -2048,7 +1958,6 @@ mod tests {
 
     #[tokio::test]
     async fn close_ends_tracks_registered_with_publish_track_before_the_namespace() {
-        // Arrange
         let mut relay = FakeRelay::spawn("close-published-track");
         let broadcast = live_cam(&relay).await;
         broadcast.announce().await.unwrap();
@@ -2064,7 +1973,6 @@ mod tests {
             .unwrap();
         relay.wait_for_request("PUBLISH live/cam/events").await;
 
-        // Act
         broadcast.close().await.unwrap();
         let requests = relay
             .wait_for_request("PUBLISH_NAMESPACE_DONE live/cam")
@@ -2083,7 +1991,6 @@ mod tests {
 
     #[tokio::test]
     async fn after_close_nothing_is_added_and_a_second_close_sends_nothing() {
-        // Arrange
         let mut relay = FakeRelay::spawn("close-twice");
         let broadcast = connected_broadcast(&relay).await;
         relay.received_catalogs().await;
@@ -2092,7 +1999,6 @@ mod tests {
             .wait_for_request("PUBLISH_NAMESPACE_DONE live/cam")
             .await;
 
-        // Act
         let updated = broadcast
             .update_video_catalog("video_2", video_track_info())
             .await;
@@ -2104,7 +2010,6 @@ mod tests {
             .expect("a second close returns the first close's result");
         tokio::time::sleep(Duration::from_millis(300)).await;
 
-        // Assert
         assert!(updated.is_err());
         assert!(sent.is_err());
         assert!(closed_again.is_ok());
@@ -2139,7 +2044,6 @@ mod tests {
             .expect("the later close returns once the first finished")
             .expect_err("the later close sees the first failure");
 
-        // Assert
         let first_message = format!("{first_error:#}");
         assert!(
             first_message.contains("MoQ publisher disconnected"),
@@ -2150,7 +2054,6 @@ mod tests {
 
     #[tokio::test]
     async fn close_leaves_a_namespace_the_session_withdrew_alone() {
-        // Arrange
         let mut relay = FakeRelay::spawn("close-withdrawn");
         let broadcast = connected_broadcast(&relay).await;
         relay.received_catalogs().await;
@@ -2163,14 +2066,12 @@ mod tests {
             .wait_for_request("PUBLISH_NAMESPACE_DONE live/cam")
             .await;
 
-        // Act
         let closed = broadcast.close().await;
         relay
             .wait_for_request(&format!("PUBLISH_DONE live/cam/{CATALOG_TRACK_NAME}"))
             .await;
         tokio::time::sleep(Duration::from_millis(300)).await;
 
-        // Assert
         assert!(closed.is_ok());
         assert!(
             !relay
@@ -2182,7 +2083,6 @@ mod tests {
 
     #[tokio::test]
     async fn ending_the_catalog_stops_resending_it() {
-        // Arrange
         let mut relay = FakeRelay::spawn("end-catalog");
         let broadcast = connected_broadcast(&relay).await;
         relay.received_catalogs().await;
@@ -2230,7 +2130,6 @@ mod tests {
             .video_tracks
             .insert(VIDEO_TRACK_NAME.to_string(), video_track_info());
 
-        // Act
         let after_refusal = CatalogRefreshTask::resend(&connected.catalog).await;
         let after_retry = CatalogRefreshTask::resend(&connected.catalog).await;
         let catalog = relay.newest_catalog().await;
@@ -2254,15 +2153,12 @@ mod tests {
 
     #[tokio::test]
     async fn the_refresh_ends_once_the_broadcast_closed() {
-        // Arrange
         let relay = FakeRelay::spawn("refresh-after-close");
         let broadcast = connected_broadcast(&relay).await;
         broadcast.close().await.unwrap();
 
-        // Act
         let refreshing = CatalogRefreshTask::resend(&broadcast.relay().catalog).await;
 
-        // Assert
         assert!(!refreshing);
     }
 
@@ -2285,7 +2181,6 @@ mod tests {
 
     #[tokio::test]
     async fn removing_the_default_audio_ends_it_without_a_placeholder_while_video_stays() {
-        // Arrange
         let mut relay = FakeRelay::spawn("remove-default-audio");
         let broadcast = connected_broadcast(&relay).await;
         broadcast
@@ -2308,12 +2203,10 @@ mod tests {
             .unwrap();
         relay.received_catalogs().await;
 
-        // Act
         broadcast.remove_track("audio").await.unwrap();
         relay.wait_for_request("PUBLISH_DONE live/cam/audio").await;
         let catalogs = relay.received_catalogs().await;
 
-        // Assert
         let newest: Catalog =
             serde_json::from_slice(&catalogs.last().expect("a catalog must arrive").payload)
                 .unwrap();
@@ -2350,14 +2243,12 @@ mod tests {
             .wait_for_request(&format!("PUBLISH live/cam/{CATALOG_TRACK_NAME}"))
             .await;
 
-        // Act
         let second = update("video_360p", video_track_info());
         tokio::time::sleep(Duration::from_millis(100)).await;
         let _ = release_catalog.send(());
         first.await.unwrap().unwrap();
         second.await.unwrap().unwrap();
 
-        // Assert
         let catalogs = relay.received_catalogs().await;
         let newest = catalogs
             .iter()
@@ -2389,7 +2280,6 @@ mod tests {
         session_a.go_away(relay_b.url.clone()).await.unwrap();
         tokio::time::sleep(Duration::from_millis(100)).await;
 
-        // Act
         let sent = tokio::time::timeout(
             Duration::from_secs(1),
             broadcast.send_object(VIDEO_TRACK_NAME, delta_object()),
@@ -2408,7 +2298,6 @@ mod tests {
 
     #[tokio::test]
     async fn objects_go_to_both_relays_until_the_old_one_unsubscribes() {
-        // Arrange
         let mut relay_a = FakeRelay::spawn("goaway-both-a");
         let mut relay_b = FakeRelay::spawn("goaway-both-b");
         let broadcast = connected_broadcast(&relay_a).await;
@@ -2442,7 +2331,6 @@ mod tests {
             .await
             .unwrap();
 
-        // Assert
         relay_a.wait_for_video_group(3).await;
         relay_b.wait_for_video_group(3).await;
         assert!(old_still_open, "relay A must stay open while it subscribes");
@@ -2483,7 +2371,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_fetch_reaches_media_groups_older_than_the_newest() {
-        // Arrange
         let mut relay = FakeRelay::spawn("fetch-media");
         let broadcast = connected_broadcast(&relay).await;
         for object in [keyframe_object(1), delta_object(), keyframe_object(2)] {
@@ -2494,7 +2381,6 @@ mod tests {
         }
         let relay_session = relay.session().await;
 
-        // Act
         let group_ids = relay_fetch_group_ids(
             &relay_session,
             VIDEO_TRACK_NAME,
@@ -2509,23 +2395,19 @@ mod tests {
         )
         .await;
 
-        // Assert
         assert_eq!(group_ids, [1, 1, 2]);
     }
 
     #[tokio::test]
     async fn streams_lists_the_groups_sent_to_the_relay() {
-        // Arrange
         let relay = FakeRelay::spawn("streams");
         let broadcast = connected_broadcast(&relay).await;
 
-        // Act
         broadcast
             .send_object(VIDEO_TRACK_NAME, keyframe_object(1))
             .await
             .unwrap();
 
-        // Assert
         assert!(
             broadcast
                 .streams()
@@ -2536,7 +2418,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_declared_track_takes_a_subscribe_before_any_catalog() {
-        // Arrange
         let mut relay = FakeRelay::spawn("declared-track");
         let broadcast = live_cam(&relay).await;
         broadcast
@@ -2545,16 +2426,13 @@ mod tests {
             .unwrap();
         let relay_session = relay.session().await;
 
-        // Act
         let subscribed = relay_subscribe(&relay_session, "live/cam", "video/profile_1").await;
 
-        // Assert
         assert!(subscribed);
     }
 
     #[tokio::test]
     async fn a_wait_for_a_subscriber_stays_pending_until_a_subscribe_arrives() {
-        // Arrange
         let mut relay = FakeRelay::spawn("wait-for-subscriber");
         let broadcast = connected_broadcast(&relay).await;
         let relay_session = relay.session().await;
@@ -2567,13 +2445,11 @@ mod tests {
         let after_subscribe =
             tokio::time::timeout(TEST_TIMEOUT, broadcast.wait_for_subscriber()).await;
 
-        // Assert
         assert!(before_subscribe.is_err());
         assert!(after_subscribe.is_ok_and(|waited| waited.is_ok()));
     }
     #[tokio::test]
     async fn a_subscribe_the_broadcast_accepts_reaches_the_catalog_writer_s_next_subscriber() {
-        // Arrange
         let mut relay = FakeRelay::spawn("catalog-next-subscriber");
         let broadcast = connected_broadcast(&relay).await;
         let writer = broadcast
@@ -2590,18 +2466,15 @@ mod tests {
         let relay_session = relay.session().await;
         relay.unsubscribe_published(&relay_session).await;
 
-        // Act
         let subscribed = relay_subscribe(&relay_session, "live/cam", CATALOG_TRACK_NAME).await;
         let woken = tokio::time::timeout(TEST_TIMEOUT, writer.next_subscriber()).await;
 
-        // Assert
         assert!(subscribed);
         assert!(woken.is_ok_and(|woken| woken));
     }
 
     #[tokio::test]
     async fn a_new_group_request_for_an_encoded_video_reaches_its_source() {
-        // Arrange
         let mut relay = FakeRelay::spawn_draft18("new-group-request");
         let broadcast = live_cam(&relay).await;
         let requested = Arc::new(Notify::new());
@@ -2626,14 +2499,12 @@ mod tests {
         .expect("the video must be published");
         let relay_session = relay.session().await;
 
-        // Act
         let sent = relay_session
             .subscriber()
             .request_new_group(&video, None)
             .await
             .unwrap();
 
-        // Assert
         assert!(sent, "the video must be published with dynamic groups");
         assert!(
             tokio::time::timeout(TEST_TIMEOUT, requested.notified())
@@ -2644,11 +2515,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_namespace_field_with_a_percent_sign_publishes_its_catalog() {
-        // Arrange
         let mut relay = FakeRelay::spawn("percent-namespace");
         let broadcast = relay.broadcast(&["live", "100%"]).await;
 
-        // Act
         let updated = broadcast
             .update_video_catalog(VIDEO_TRACK_NAME, video_track_info())
             .await;
@@ -2669,7 +2538,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_namespace_field_with_a_percent_sign_takes_a_subscribe_for_a_declared_track() {
-        // Arrange
         let mut relay = FakeRelay::spawn("percent-namespace-subscribe");
         let broadcast = relay.broadcast(&["live", "100%"]).await;
         broadcast
@@ -2678,23 +2546,18 @@ mod tests {
             .unwrap();
         let relay_session = relay.session().await;
 
-        // Act
         let subscribed = relay_subscribe(&relay_session, "live/100%25", VIDEO_TRACK_NAME).await;
 
-        // Assert
         assert!(subscribed);
     }
 
     #[tokio::test]
     async fn a_namespace_field_with_a_slash_is_announced_as_one_field() {
-        // Arrange
         let mut relay = FakeRelay::spawn("slash-namespace");
         let broadcast = relay.broadcast(&["live", "a/b"]).await;
 
-        // Act
         let announced = broadcast.announce().await;
 
-        // Assert
         assert!(announced.is_ok());
         relay.wait_for_request("PUBLISH_NAMESPACE live/a%2Fb").await;
     }
@@ -2711,7 +2574,6 @@ mod tests {
         });
         relay.wait_for_request("PUBLISH_NAMESPACE live/cam").await;
 
-        // Act
         relay.session().await.close().await;
         let error = tokio::time::timeout(TEST_TIMEOUT, announcing)
             .await
@@ -2719,7 +2581,6 @@ mod tests {
             .unwrap()
             .unwrap_err();
 
-        // Assert
         let source = std::error::Error::source(&error)
             .and_then(|source| source.downcast_ref::<RequestFailure>());
         assert!(

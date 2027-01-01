@@ -138,12 +138,10 @@ mod tests {
 
     #[test]
     fn a_stream_key_needs_a_namespace_under_the_app() {
-        // Act
         let empty = stream_key_request("", None).stream_key().err();
         let malformed = stream_key_request("live/", None).stream_key().err();
         let nested = stream_key_request("live/obs", None).stream_key();
 
-        // Assert
         assert_eq!(empty, Some(InvalidInput("invalid_path")));
         assert_eq!(malformed, Some(InvalidInput("invalid_path")));
         assert_eq!(nested.unwrap().namespace, "live/obs");
@@ -151,14 +149,12 @@ mod tests {
 
     #[test]
     fn a_stream_key_name_is_optional_and_follows_the_app_name_rules() {
-        // Act
         let unnamed = stream_key_request("live", None).stream_key().unwrap();
         let named = stream_key_request("live", Some("  studio  "))
             .stream_key()
             .unwrap();
         let blank = stream_key_request("live", Some("  ")).stream_key().err();
 
-        // Assert
         assert_eq!(unnamed.name, None);
         assert_eq!(named.name.as_deref(), Some("studio"));
         assert_eq!(blank, Some(InvalidInput("invalid_name")));
@@ -166,19 +162,16 @@ mod tests {
 
     #[test]
     fn a_name_is_trimmed() {
-        // Act / Assert
         assert_eq!(app_request("  camera  ").name(), Ok("camera".to_owned()));
     }
 
     #[test]
     fn a_name_must_be_one_to_64_characters_without_control_characters() {
-        // Act
         let blank = app_request("   ").name();
         let too_long = app_request(&"あ".repeat(65)).name();
         let with_newline = app_request("line\nbreak").name();
         let longest = app_request(&"あ".repeat(64)).name();
 
-        // Assert
         assert_eq!(blank, Err(InvalidInput("invalid_name")));
         assert_eq!(too_long, Err(InvalidInput("invalid_name")));
         assert_eq!(with_newline, Err(InvalidInput("invalid_name")));
@@ -187,17 +180,14 @@ mod tests {
 
     #[test]
     fn an_empty_path_grants_the_whole_app() {
-        // Act
         let scope = token_request(Some(""), None, 3600).scope().unwrap();
 
-        // Assert
         assert_eq!(scope.publish.as_deref(), Some(""));
         assert_eq!(scope.subscribe, None);
     }
 
     #[test]
     fn a_path_with_an_empty_element_is_rejected() {
-        // Act / Assert
         for path in ["/site1", "site1/", "site1//cam1"] {
             assert_eq!(
                 token_request(Some(path), None, 3600).scope().err(),
@@ -209,7 +199,6 @@ mod tests {
 
     #[test]
     fn a_token_needs_publish_or_subscribe() {
-        // Act / Assert
         assert_eq!(
             token_request(None, None, 3600).scope().err(),
             Some(InvalidInput("no_scope"))
@@ -218,14 +207,12 @@ mod tests {
 
     #[test]
     fn the_lifetime_is_one_second_to_24_hours() {
-        // Act
         let zero = token_request(Some(""), None, 0).scope().err();
         let too_long = token_request(Some(""), None, MAX_TOKEN_TTL_SECONDS + 1)
             .scope()
             .err();
         let longest = token_request(Some(""), None, MAX_TOKEN_TTL_SECONDS).scope();
 
-        // Assert
         assert_eq!(zero, Some(InvalidInput("invalid_ttl")));
         assert_eq!(too_long, Some(InvalidInput("invalid_ttl")));
         assert!(longest.is_ok());

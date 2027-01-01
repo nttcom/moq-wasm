@@ -257,7 +257,6 @@ mod tests {
 
     #[test]
     fn setup_selects_the_translate_model_and_target_language() {
-        // Act
         let json: serde_json::Value = serde_json::from_str(&setup_message(
             "projects/p/locations/global/publishers/google/models/m",
             "en",
@@ -265,7 +264,6 @@ mod tests {
         ))
         .expect("valid json");
 
-        // Assert
         assert_eq!(
             json["setup"]["model"],
             "projects/p/locations/global/publishers/google/models/m"
@@ -287,7 +285,6 @@ mod tests {
 
     #[test]
     fn setup_carries_the_resumption_handle_when_reconnecting() {
-        // Act
         let json: serde_json::Value = serde_json::from_str(&setup_message(
             "projects/p/locations/global/publishers/google/models/m",
             "ko",
@@ -295,17 +292,14 @@ mod tests {
         ))
         .expect("valid json");
 
-        // Assert
         assert_eq!(json["setup"]["sessionResumption"]["handle"], "handle-1");
     }
 
     #[test]
     fn audio_is_sent_as_little_endian_pcm_in_base64() {
-        // Act
         let json: serde_json::Value =
             serde_json::from_str(&audio_message(&[1, -2])).expect("valid json");
 
-        // Assert
         let audio = &json["realtimeInput"]["audio"];
         assert_eq!(audio["mimeType"], INPUT_MIME_TYPE);
         assert_eq!(audio["data"], STANDARD.encode([0x01, 0x00, 0xfe, 0xff]));
@@ -313,28 +307,22 @@ mod tests {
 
     #[test]
     fn translated_audio_is_decoded_from_the_model_turn() {
-        // Arrange
         let data = STANDARD.encode([0x01, 0x00, 0xfe, 0xff]);
         let text = format!(
             r#"{{"serverContent":{{"modelTurn":{{"parts":[{{"inlineData":{{"mimeType":"audio/pcm;rate=24000","data":"{data}"}}}}]}}}}}}"#
         );
 
-        // Act
         let events = parse_server_message(&text).expect("parsed");
 
-        // Assert
         assert_eq!(events, vec![ServerEvent::TranslatedAudio(vec![1, -2])]);
     }
 
     #[test]
     fn transcripts_of_both_sides_become_events() {
-        // Arrange
         let text = r#"{"serverContent":{"inputTranscription":{"text":"こんにちは"},"outputTranscription":{"text":"Hello"}}}"#;
 
-        // Act
         let events = parse_server_message(text).expect("parsed");
 
-        // Assert
         assert_eq!(
             events,
             vec![
@@ -352,10 +340,8 @@ mod tests {
 
     #[test]
     fn the_source_transcript_loses_spaces_next_to_japanese_only() {
-        // Arrange
         let text = r#"{"serverContent":{"inputTranscription":{"text":"今日 は Google Cloud の 話 です 。"},"outputTranscription":{"text":"오늘은 구글 이야기"}}}"#;
 
-        // Act
         let events = parse_server_message(text).expect("parsed");
 
         // Assert: the translation keeps its spaces, which Korean needs
@@ -376,16 +362,13 @@ mod tests {
 
     #[test]
     fn a_transcript_without_text_becomes_no_event_unless_it_ends_an_utterance() {
-        // Arrange
         let silence =
             r#"{"serverContent":{"inputTranscription":{},"outputTranscription":{"text":""}}}"#;
         let end = r#"{"serverContent":{"inputTranscription":{"finished":true}}}"#;
 
-        // Act
         let silence = parse_server_message(silence).expect("parsed");
         let end = parse_server_message(end).expect("parsed");
 
-        // Assert
         assert_eq!(silence, vec![]);
         assert_eq!(
             end,
@@ -398,7 +381,6 @@ mod tests {
 
     #[test]
     fn control_messages_become_events() {
-        // Act
         let setup = parse_server_message(r#"{"setupComplete":{}}"#).expect("parsed");
         let handle = parse_server_message(
             r#"{"sessionResumptionUpdate":{"newHandle":"h2","resumable":true}}"#,
@@ -410,7 +392,6 @@ mod tests {
         .expect("parsed");
         let go_away = parse_server_message(r#"{"goAway":{"timeLeft":"5s"}}"#).expect("parsed");
 
-        // Assert
         assert_eq!(setup, vec![ServerEvent::SetupComplete]);
         assert_eq!(
             handle,

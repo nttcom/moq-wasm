@@ -234,10 +234,8 @@ mod tests {
 
     #[test]
     fn round_trips_a_single_access_unit() {
-        // Arrange
         let mut depacketizer = Depacketizer::new(AuHeaderConfig::AAC_HBR);
 
-        // Act
         let payloads = packetize(&FIRST, AuHeaderConfig::AAC_HBR, 1200).unwrap();
         let units = depacketizer.push(&payloads[0], true).unwrap();
 
@@ -258,15 +256,12 @@ mod tests {
 
     #[test]
     fn splits_a_packet_holding_several_access_units() {
-        // Arrange
         let mut depacketizer = Depacketizer::new(AuHeaderConfig::AAC_HBR);
 
-        // Act
         let units = depacketizer
             .push(&hbr_packet(&[&FIRST, &SECOND]), true)
             .unwrap();
 
-        // Assert
         assert_eq!(
             units,
             [
@@ -284,11 +279,9 @@ mod tests {
 
     #[test]
     fn fragments_and_reassembles_a_large_access_unit() {
-        // Arrange
         let au: Vec<u8> = (0..100).map(|byte| byte as u8).collect();
         let mut depacketizer = Depacketizer::new(AuHeaderConfig::AAC_HBR);
 
-        // Act
         let payloads = packetize(&au, AuHeaderConfig::AAC_HBR, 44).unwrap();
         let last = payloads.len() - 1;
         let mut units = Vec::new();
@@ -314,25 +307,21 @@ mod tests {
 
     #[test]
     fn drops_a_fragment_cut_by_loss() {
-        // Arrange
         let au: Vec<u8> = (0..100).map(|byte| byte as u8).collect();
         let payloads = packetize(&au, AuHeaderConfig::AAC_HBR, 44).unwrap();
         let mut depacketizer = Depacketizer::new(AuHeaderConfig::AAC_HBR);
 
-        // Act
         depacketizer.push(&payloads[0], false).unwrap();
         depacketizer.reset();
         let short = depacketizer.push(&payloads[2], true);
         let next = depacketizer.push(&hbr_packet(&[&FIRST]), true).unwrap();
 
-        // Assert
         assert!(short.is_err());
         assert_eq!(next[0].data, Bytes::from_static(&FIRST));
     }
 
     #[test]
     fn a_fragment_announcing_more_bytes_than_memory_holds_is_buffered_as_it_arrives() {
-        // Arrange
         let config = AuHeaderConfig {
             size_length: 64,
             index_length: 0,
@@ -342,10 +331,8 @@ mod tests {
         payload.extend_from_slice(&[0xFF; 8]);
         payload.push(0xAA);
 
-        // Act
         let units = Depacketizer::new(config).push(&payload, false).unwrap();
 
-        // Assert
         assert!(units.is_empty());
     }
 
@@ -354,16 +341,13 @@ mod tests {
         // Arrange: two AAC-hbr headers of 13-bit size 1, the second with delta 1
         let payload = [0x00, 0x20, 0x00, 0x08, 0x00, 0x09, 0xAA, 0xBB];
 
-        // Act
         let result = Depacketizer::new(AuHeaderConfig::AAC_HBR).push(&payload, true);
 
-        // Assert
         assert!(result.is_err());
     }
 
     #[test]
     fn au_headers_of_no_bits_are_rejected() {
-        // Arrange
         let config = AuHeaderConfig {
             size_length: 0,
             index_length: 0,
@@ -371,22 +355,18 @@ mod tests {
         };
         let payload = [0x00, 0x08, 0xAB];
 
-        // Act
         let result = Depacketizer::new(config).push(&payload, true);
 
-        // Assert
         assert!(result.is_err());
     }
 
     #[test]
     fn rejects_malformed_payloads() {
-        // Arrange
         let mut depacketizer = Depacketizer::new(AuHeaderConfig::AAC_HBR);
         let interleaved = [0x00, 0x10, 0x00, 0x21, 0x21];
         let truncated_data = [0x00, 0x10, 0x00, 0x40, 0x21];
         let overlong_section = [0x00, 0x30, 0x00, 0x20];
 
-        // Act / Assert
         assert!(depacketizer.push(&[0x00], true).is_err());
         assert!(depacketizer.push(&interleaved, true).is_err());
         assert!(depacketizer.push(&truncated_data, true).is_err());
@@ -432,10 +412,8 @@ mod tests {
                 config in config(),
                 payloads in vec((payload(), any::<bool>()), 1..4),
             ) {
-                // Arrange
                 let mut depacketizer = Depacketizer::new(config);
 
-                // Act / Assert
                 for (payload, marker) in &payloads {
                     let _ = depacketizer.push(payload, *marker);
                 }

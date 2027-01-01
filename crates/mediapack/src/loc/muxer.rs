@@ -89,13 +89,10 @@ mod tests {
 
     #[test]
     fn carries_the_video_payload_unchanged_with_a_capture_timestamp() {
-        // Arrange
         let sample = keyframe_sample(Timestamp::from_millis(40));
 
-        // Act
         let object = muxer().push(&MediaEvent::Video(sample)).unwrap();
 
-        // Assert
         assert_eq!(object.payload, keyframe_annexb());
         assert_eq!(
             object.capture_timestamp(),
@@ -106,7 +103,6 @@ mod tests {
 
     #[test]
     fn writes_every_start_code_with_four_bytes() {
-        // Arrange
         let sample = VideoSample {
             data: Bytes::from_static(&[
                 0, 0, 0, 1, 0x67, 0x42, 0, 0, 1, 0x68, 0xCE, 0, 0, 1, 0x65, 0x88,
@@ -116,10 +112,8 @@ mod tests {
             dts: Timestamp::ZERO,
         };
 
-        // Act
         let object = muxer().push(&MediaEvent::Video(sample)).unwrap();
 
-        // Assert
         assert_eq!(
             object.payload.as_ref(),
             [
@@ -130,17 +124,14 @@ mod tests {
 
     #[test]
     fn carries_the_audio_payload_unchanged() {
-        // Arrange
         let sample = AudioSample {
             data: Bytes::from_static(&[1, 2, 3]),
             pts: Timestamp::from_millis(21),
             audio_level: None,
         };
 
-        // Act
         let object = muxer().push(&MediaEvent::Audio(sample)).unwrap();
 
-        // Assert
         assert_eq!(object.payload.as_ref(), [1, 2, 3]);
         assert_eq!(
             object.capture_timestamp(),
@@ -160,13 +151,11 @@ mod tests {
             dts: Timestamp::ZERO,
         };
 
-        // Act
         let object = muxer()
             .with_video_codec(VideoCodec::H265)
             .push(&MediaEvent::Video(sample))
             .unwrap();
 
-        // Assert
         assert_eq!(object.payload, hevc_keyframe_annexb());
     }
 
@@ -180,19 +169,16 @@ mod tests {
             dts: Timestamp::ZERO,
         };
 
-        // Act
         let object = muxer()
             .with_video_codec(VideoCodec::Vp8)
             .push(&MediaEvent::Video(sample.clone()))
             .unwrap();
 
-        // Assert
         assert_eq!(object.payload, sample.data);
     }
 
     #[test]
     fn writes_the_audio_level_as_its_property() {
-        // Arrange
         let audio_level = AudioLevel {
             level: 45,
             voice_activity: true,
@@ -203,19 +189,15 @@ mod tests {
             audio_level: Some(audio_level),
         };
 
-        // Act
         let object = muxer().push(&MediaEvent::Audio(sample)).unwrap();
 
-        // Assert
         assert_eq!(object.audio_level(), Some(audio_level));
     }
 
     #[test]
     fn produces_no_object_for_configuration_events() {
-        // Arrange
         let muxer = muxer();
 
-        // Act / Assert
         assert!(
             muxer
                 .push(&MediaEvent::VideoConfig(fixture_video_config()))

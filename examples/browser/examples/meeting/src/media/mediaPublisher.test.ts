@@ -31,7 +31,6 @@ test.afterEach(() => {
 })
 
 test('a microphone selected while the ended one is being recaptured stays live and encoded', async () => {
-  // Arrange
   const publisher = new MediaPublisher(['room'], {})
   const audioStreams: (MediaStream | null)[] = []
   const lost: number[] = []
@@ -57,12 +56,10 @@ test('a microphone selected while the ended one is being recaptured stays live a
   initial.end()
   await recaptureCaptureStarted.promise
 
-  // Act
   await publisher.startAudio('manual')
   finishRecaptureCapture.resolve()
   await settle()
 
-  // Assert
   const [manual, stale] = environment.capturedTracks.slice(1) as FakeTrack[]
   expect([manual.stopped, stale.stopped]).toEqual([false, true])
   expect(environment.encoders(manual)).toHaveLength(1)
@@ -72,10 +69,8 @@ test('a microphone selected while the ended one is being recaptured stays live a
 })
 
 test('a member who joined with datagram audio publishes the camera source with it', async () => {
-  // Arrange
   const publisher = new MediaPublisher(['room'], { audioDelivery: 'datagram' })
 
-  // Act
   await publisher.start(environment.session)
 
   // Assert: `addSource` takes whether the audio travels in datagrams after `cmaf`, then whether it carries DRED
@@ -83,26 +78,20 @@ test('a member who joined with datagram audio publishes the camera source with i
 })
 
 test('a member who joined with DRED audio publishes the camera source with it', async () => {
-  // Arrange
   const publisher = new MediaPublisher(['room'], { audioDelivery: 'datagram', dred: true })
 
-  // Act
   await publisher.start(environment.session)
 
-  // Assert
   expect(environment.broadcast.addedSources.map((args) => [args[7], args[8]])).toEqual([[true, true]])
 })
 
 for (const skipSilence of [true, false]) {
   test(`a member who joined with skipSilence ${skipSilence} publishes the microphone with it`, async () => {
-    // Arrange
     const publisher = new MediaPublisher(['room'], { skipSilence })
     await publisher.start(environment.session)
 
-    // Act
     await publisher.startAudio()
 
-    // Assert
     const [encoder] = environment.encoders(environment.capturedTracks[0] as FakeTrack)
     expect(encoder.messages).toContainEqual(expect.objectContaining({ skipSilence }))
   })

@@ -54,12 +54,10 @@ mod tests {
 
     #[test]
     fn emits_the_video_config_once_from_in_band_parameter_sets() {
-        // Arrange
         let mut input = VideoInput::default();
         let keyframe = annexb(&[&SPS, &PPS, &[0x65, 0x88, 0x84]]);
         let delta = annexb(&[&[0x41, 0x9a, 0x02]]);
 
-        // Act
         let first = input
             .push(&keyframe, Timestamp::ZERO, Timestamp::ZERO)
             .unwrap();
@@ -71,7 +69,6 @@ mod tests {
             )
             .unwrap();
 
-        // Assert
         assert!(matches!(first[0], MediaEvent::VideoConfig(_)));
         assert!(matches!(
             &first[1],
@@ -90,10 +87,8 @@ mod tests {
         // Arrange: AAC-LC, 48 kHz, stereo
         let codec_data = [0x11, 0x90];
 
-        // Act
         let event = audio_config(&codec_data).unwrap();
 
-        // Assert
         let MediaEvent::AudioConfig(AudioConfig::Aac(config)) = event else {
             panic!("expected an audio config");
         };

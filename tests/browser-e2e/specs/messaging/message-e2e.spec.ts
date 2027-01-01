@@ -64,38 +64,35 @@ test.describe('MoqSession requests through the relay', () => {
     const { context, client } = await arrangeMessageE2ESession(browser)
 
     try {
-      // Assert
       await expect(client.urlInput).toHaveValue(messageE2EConfig.moqtUrl)
 
-      // Act
       await client.connectButton.click()
-      // Assert
+
       await expect(client.sendStatus).toHaveText('接続しました')
       await arrangeTrackFields(client)
 
       await send(client, client.announceButton, 'PUBLISH_NAMESPACE')
       await send(client, client.watchButton, 'SUBSCRIBE_NAMESPACE')
-      // Act
+
       await client.publishTrackButton.click()
-      // Assert
+
       await expect(client.sendStatus).toHaveText(`publishTrack しました: ${messageE2EConfig.namespace}/${TRACK_NAME}`)
 
       // The relay forwards SUBSCRIBE back to this session as publisher, and TrackWriter answers.
       await send(client, client.subscribeButton, 'SUBSCRIBE')
       await send(client, client.writeGroupButton, 'OBJECT')
-      // Assert
+
       await expect(client.received).toContainText(new RegExp(`\\[subscribe\\] \\d+/0: ${PAYLOAD}`))
 
       await send(client, client.trackStatusButton, 'TRACK_STATUS')
-      // Assert
+
       await expect(client.received).toContainText(/\[track status\] largest \d+\/\d+/)
 
       // Arrange: writeGroup aligns the FETCH range with that group.
       await send(client, client.fetchButton, 'FETCH')
-      // Assert
+
       await expect(client.received).toContainText(new RegExp(`\\[fetch\\] \\d+/0: ${PAYLOAD}`))
 
-      // Act
       await client.subscribeForwardCheckbox.uncheck()
       await send(client, client.setForwardButton, 'SUBSCRIBE_UPDATE')
       await send(client, client.unsubscribeButton, 'UNSUBSCRIBE')
@@ -104,7 +101,6 @@ test.describe('MoqSession requests through the relay', () => {
       // Send SUBSCRIBE_NAMESPACE once more; receiving a reply confirms the session is still alive.
       await send(client, client.watchButton, 'SUBSCRIBE_NAMESPACE')
 
-      // Assert
       await expect(client.logPanel).not.toContainText('connection closed')
     } finally {
       await context.close()

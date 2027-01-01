@@ -51,26 +51,20 @@ mod tests {
 
     #[tokio::test]
     async fn reads_the_trimmed_token() {
-        // Arrange
         let path = token_file("token-trimmed", "  jwt-value\n");
 
-        // Act
         let token = read_token_file(&path).await;
 
-        // Assert
         assert_eq!(token.unwrap(), "jwt-value");
         std::fs::remove_file(path).unwrap();
     }
 
     #[tokio::test]
     async fn rejects_an_empty_file() {
-        // Arrange
         let path = token_file("token-empty", " \n");
 
-        // Act
         let token = read_token_file(&path).await;
 
-        // Assert
         assert!(token.is_err());
         std::fs::remove_file(path).unwrap();
     }

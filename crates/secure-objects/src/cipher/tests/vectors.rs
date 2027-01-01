@@ -7,20 +7,17 @@ use crate::keys::{CipherSuite, KeyId, TrackBaseKey};
 
 #[test]
 fn appendix_b2_key_derivation_vector() {
-    // Arrange
     let track = vector_track();
     let suite = CipherSuite::Aes128GcmSha256_128;
     let key_id = KeyId::new(7);
     let base_key = vector_base_key();
     let TrackBaseKey::Aes128GcmSha256_128(base_key_bytes) = &base_key;
 
-    // Act
     let secret = derive_secret(base_key_bytes);
     let key_label = label(KEY_LABEL_PREFIX, &track, suite, key_id);
     let salt_label = label(SALT_LABEL_PREFIX, &track, suite, key_id);
     let (key, salt) = expand_key_and_salt(&secret, &key_label, &salt_label, suite);
 
-    // Assert
     assert_eq!(
         secret.as_slice(),
         decode_hex("e5e76a372058231c56eedca06436c94e6f6bab38d759687367c92048faf93f18")
@@ -46,7 +43,6 @@ fn appendix_b2_key_derivation_vector() {
 
 #[test]
 fn appendix_b3_ctr_nonce_and_aad_vectors() {
-    // Arrange
     let salt: [u8; 12] = decode_hex("dc11a8d516c299f44b24be8d").try_into().unwrap();
     let key_id_bytes = decode_hex("00020107");
     let vectors = [
@@ -76,7 +72,6 @@ fn appendix_b3_ctr_nonce_and_aad_vectors() {
         ),
     ];
 
-    // Act / Assert
     for (group_id, object_id, priority, expected_ctr, expected_nonce, expected_aad) in vectors {
         assert_eq!(
             ctr(group_id, object_id).as_slice(),
@@ -95,7 +90,6 @@ fn appendix_b3_ctr_nonce_and_aad_vectors() {
 
 #[test]
 fn appendix_b4_raw_aead_vector() {
-    // Arrange
     let track = vector_track();
     let key_id = KeyId::new(7);
     let base_key = vector_base_key();
@@ -105,7 +99,6 @@ fn appendix_b4_raw_aead_vector() {
     let plaintext =
         decode_hex("0e68656c6c6f2066726f6d206d6f71000a1001000d666f722d657965732d6f6e6c79");
 
-    // Act
     let aad = build_aad(
         metadata.location.group_id,
         u32::try_from(metadata.location.object_id).unwrap(),
@@ -118,7 +111,6 @@ fn appendix_b4_raw_aead_vector() {
         .unwrap();
     let ciphertext = seal_raw(&key, &nonce, &aad, &plaintext).unwrap();
 
-    // Assert
     assert_eq!(
         material.salt.as_slice(),
         decode_hex("dc11a8d516c299f44b24be8d")

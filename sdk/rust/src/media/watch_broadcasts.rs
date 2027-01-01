@@ -293,7 +293,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_handler_runs_for_each_namespace_but_the_sessions_own() {
-        // Arrange
         let mut relay = TestRelay::spawn("watch-own");
         let session = Arc::new(relay.connect().await);
         let (namespace_sender, mut namespace_receiver) = mpsc::unbounded_channel();
@@ -310,7 +309,6 @@ mod tests {
         });
         assert_eq!(relay.next_request().await, "SUBSCRIBE_NAMESPACE anon");
 
-        // Act
         let _own = session.announce(&["anon", "own"]).await.unwrap();
         relay.next_request().await;
         relay.publish_namespace("anon/remote").await;
@@ -325,7 +323,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_namespace_with_a_field_outside_utf8_runs_no_handler() {
-        // Arrange
         let mut relay = TestRelay::spawn("watch-non-utf8");
         let session = Arc::new(relay.connect().await);
         let (namespace_sender, mut namespace_receiver) = mpsc::unbounded_channel();
@@ -342,7 +339,6 @@ mod tests {
         });
         relay.next_request().await;
 
-        // Act
         relay
             .publish_track_namespace(TrackNamespace::from_fields([&b"anon"[..], b"\xff"]))
             .await;
@@ -355,7 +351,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_withdrawal_aborts_the_handler_and_the_empty_timeout_ends_the_watch() {
-        // Arrange
         let mut relay = TestRelay::spawn("watch-withdraw");
         let session = Arc::new(relay.connect().await);
         let (dropped_sender, mut dropped_receiver) = mpsc::unbounded_channel();
@@ -378,19 +373,16 @@ mod tests {
         relay.next_request().await;
         relay.publish_namespace("anon/remote").await;
 
-        // Act
         relay.publish_namespace_done("anon/remote").await;
         let aborted = tokio::time::timeout(TEST_TIMEOUT, dropped_receiver.recv()).await;
         let ended = tokio::time::timeout(TEST_TIMEOUT, watch).await;
 
-        // Assert
         assert_eq!(aborted.unwrap(), Some(true));
         assert!(ended.unwrap().unwrap().is_ok());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_republished_namespace_starts_its_handler_after_the_old_one_ended() {
-        // Arrange
         let mut relay = TestRelay::spawn("watch-republish-order");
         let session = Arc::new(relay.connect().await);
         let (event_sender, mut event_receiver) = mpsc::unbounded_channel();
@@ -428,7 +420,6 @@ mod tests {
 
     #[tokio::test]
     async fn dropping_the_watch_aborts_the_running_handlers() {
-        // Arrange
         let mut relay = TestRelay::spawn("watch-drop");
         let session = Arc::new(relay.connect().await);
         let (started_sender, mut started_receiver) = mpsc::unbounded_channel();
@@ -454,11 +445,9 @@ mod tests {
             .expect("handler did not start")
             .expect("the start channel closed");
 
-        // Act
         watch.abort();
         let aborted = tokio::time::timeout(TEST_TIMEOUT, dropped_receiver.recv()).await;
 
-        // Assert
         assert_eq!(aborted.unwrap(), Some(true));
     }
 
@@ -493,7 +482,6 @@ mod tests {
         fn a_handler_starts_once_its_namespace_is_published_and_no_earlier_one_is_left(
             steps in steps(),
         ) {
-            // Arrange
             let mut handlers = Handlers(HashMap::new());
             let mut models = [NamespaceModel::default(), NamespaceModel::default()];
 
@@ -501,7 +489,6 @@ mod tests {
                 let namespace = vec![index.to_string()];
                 let model = &mut models[index];
 
-                // Act
                 let start = match step {
                     Step::Publish | Step::Withdraw => {
                         model.published = matches!(step, Step::Publish);
@@ -522,7 +509,6 @@ mod tests {
                     Step::Return | Step::DropAborted => continue,
                 };
 
-                // Assert
                 let expected = model.published && !model.returned && !model.aborted;
                 prop_assert_eq!(start.is_some(), expected);
                 if start.is_some() {

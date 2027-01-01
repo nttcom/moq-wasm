@@ -221,16 +221,13 @@ mod tests {
 
     #[test]
     fn an_audio_level_is_one_byte_with_voice_activity_in_the_top_bit() {
-        // Arrange
         let level = AudioLevel {
             level: 33,
             voice_activity: true,
         };
 
-        // Act
         let byte = level.to_byte();
 
-        // Assert
         assert_eq!(byte, 0x80 | 33);
         assert_eq!(AudioLevel::from_byte(byte), level);
         assert_eq!(
@@ -245,13 +242,10 @@ mod tests {
 
     #[test]
     fn converts_between_ticks_and_micros() {
-        // Arrange
         let pts_90khz = 127_920_u64;
 
-        // Act
         let timestamp = Timestamp::from_ticks(pts_90khz, 90_000);
 
-        // Assert
         assert_eq!(timestamp.micros(), 1_421_333);
         assert_eq!(timestamp.millis(), 1_421);
         assert_eq!(timestamp.ticks(90_000), 127_920);
@@ -260,11 +254,9 @@ mod tests {
 
     #[test]
     fn gives_back_the_tick_a_timestamp_was_made_from() {
-        // Arrange
         let aac_frame = Timestamp::from_ticks(1_024, 48_000);
         let video_frame = Timestamp::from_ticks(3_000, 90_000);
 
-        // Act / Assert
         assert_eq!(aac_frame.micros(), 21_333);
         assert_eq!(aac_frame.ticks(48_000), 1_024);
         assert_eq!(video_frame.ticks(90_000), 3_000);
@@ -272,7 +264,6 @@ mod tests {
 
     #[test]
     fn names_each_audio_codec_by_its_webcodecs_string() {
-        // Arrange
         let aac = AudioConfig::Aac(AudioSpecificConfig::new(2, 48_000, 2));
         let pcma = AudioConfig::Pcma {
             sample_rate: 8_000,
@@ -283,7 +274,6 @@ mod tests {
             channels: 2,
         };
 
-        // Act / Assert
         assert_eq!(aac.codec_string(), "mp4a.40.2");
         assert_eq!(pcma.codec_string(), "pcma");
         assert_eq!(opus.codec_string(), "opus");
@@ -293,31 +283,25 @@ mod tests {
 
     #[test]
     fn only_h264_has_an_avc_record() {
-        // Arrange
         let vp8 = VideoConfig::Vp8(Vp8Config {
             width: 64,
             height: 48,
         });
 
-        // Act
         let error = vp8.avc().unwrap_err();
 
-        // Assert
         assert_eq!(error.to_string(), "VP8 video is not supported here");
     }
 
     #[test]
     fn only_aac_has_an_audio_specific_config() {
-        // Arrange
         let pcma = AudioConfig::Pcma {
             sample_rate: 8_000,
             channels: 1,
         };
 
-        // Act
         let error = pcma.aac().unwrap_err();
 
-        // Assert
         assert_eq!(error.to_string(), "pcma audio is not supported here");
     }
 }

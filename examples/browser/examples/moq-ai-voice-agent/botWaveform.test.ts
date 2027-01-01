@@ -15,7 +15,6 @@ const windowAt = (startSeconds: number, endSeconds: number, seekable = true) => 
 })
 
 test('missing columns stay blank while a measured quiet bin keeps a two-pixel tick', () => {
-  // Arrange
   const levels = new AudioLevelHistory()
   const window = windowAt(90, 100)
   const loud = meterPercent(locLevelToDbfs(20))
@@ -26,7 +25,6 @@ test('missing columns stay blank while a measured quiet bin keeps a two-pixel ti
   levels.observePercent(silent, 99.95, window)
   const columns = waveformColumns(levels.entries(), window, 10)
 
-  // Assert
   expect(columns[4]).toBeCloseTo(loud, 6)
   expect(columns[9]).toBe(0)
   expect(columns[0]).toBeUndefined()
@@ -36,7 +34,6 @@ test('missing columns stay blank while a measured quiet bin keeps a two-pixel ti
 })
 
 test('an absolute 100 ms bin keeps its loudest level and ignores an uninitialized edge', () => {
-  // Arrange
   const levels = new AudioLevelHistory()
   const window = windowAt(90, 100)
   const loud = meterPercent(locLevelToDbfs(10))
@@ -58,7 +55,6 @@ test('an absolute 100 ms bin keeps its loudest level and ignores an uninitialize
 })
 
 test('bins are retained only while they overlap the SDK window and capped at the latest 600', () => {
-  // Arrange
   const levels = new AudioLevelHistory()
   const window = windowAt(95, 100)
   const percent = meterPercent(locLevelToDbfs(20))
@@ -86,12 +82,10 @@ test('bins are retained only while they overlap the SDK window and capped at the
   levels.observePercent(percent, 100, undefined)
   levels.observePercent(percent, 200, undefined)
 
-  // Assert
   expect(levels.entries().map(({ index }) => index)).toEqual([2_000])
 })
 
 test('rendered columns group bins and take the loudest one', () => {
-  // Arrange
   const window = windowAt(90, 100)
   const columns = waveformColumnCount(48)
   const loud = meterPercent(locLevelToDbfs(10))
@@ -107,7 +101,6 @@ test('rendered columns group bins and take the loudest one', () => {
     columns
   )
 
-  // Assert
   const column = Math.floor(((94 - 90) / 10) * columns)
   expect(grouped[column]).toBe(loud)
   expect(grouped.filter((value) => value !== undefined)).toHaveLength(1)
@@ -115,7 +108,6 @@ test('rendered columns group bins and take the loudest one', () => {
 })
 
 test('a measured zero percent bin keeps a two-pixel mark while an unobserved column stays blank', () => {
-  // Arrange
   const levels = new AudioLevelHistory()
   const window = windowAt(90, 100)
 
@@ -123,7 +115,6 @@ test('a measured zero percent bin keeps a two-pixel mark while an unobserved col
   expect(levels.observePercent(0, 99.95, window)).toBe(true)
   const columns = waveformColumns(levels.entries(), window, 10)
 
-  // Assert
   expect(levels.entries()).toEqual([{ index: 999, percent: 0 }])
   expect(columns[9]).toBe(0)
   expect(waveformBarHeight(columns[9]!)).toBe(2)
@@ -132,7 +123,6 @@ test('a measured zero percent bin keeps a two-pixel mark while an unobserved col
 })
 
 test('microphone history keeps bins overlapping the window including the bin at B and caps at 600', () => {
-  // Arrange
   const levels = new AudioLevelHistory()
   const window = windowAt(95, 100)
 
@@ -158,7 +148,6 @@ test('microphone history keeps bins overlapping the window including the bin at 
 })
 
 test('projected columns drop bins beyond the projected window so frozen drags cannot pile bars at the edge', () => {
-  // Arrange
   const window = windowAt(90, 100)
   const columns = 96
   const inside = meterPercent(locLevelToDbfs(20))
@@ -174,7 +163,6 @@ test('projected columns drop bins beyond the projected window so frozen drags ca
     columns
   )
 
-  // Assert
   expect(projected.filter((value) => value !== undefined)).toHaveLength(1)
   expect(projected[Math.floor(((94 - 90) / 10) * columns)]).toBe(inside)
   expect(projected[columns - 1]).toBeUndefined()

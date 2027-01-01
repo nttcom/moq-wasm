@@ -23,13 +23,10 @@ async function switchingToCamera(incomingLargestGroup?: bigint) {
 }
 
 test('the incoming rendition takes over at the group after the newest outgoing one', async () => {
-  // Arrange
   const { subscriptions, switcher, played, handovers } = await switchingToCamera()
 
-  // Act
   subscriptions.deliver('camera', 5n, 0n)
 
-  // Assert
   expect(played).toEqual(['camera 5/0'])
   expect(handovers).toEqual([{ groupId: 5n, aligned: true }])
   expect(subscriptions.calls).toEqual([
@@ -48,7 +45,6 @@ test('the outgoing rendition is left to its PUBLISH_DONE after the incoming one 
   subscriptions.deliver('camera', 5n, 0n)
   subscriptions.deliver('camera', 6n, 0n)
 
-  // Act
   const tailPlays = switcher.acceptOutgoing('camera_low', 4n)
   await subscriptions.endedByPublisher('camera_low')
 
@@ -60,39 +56,30 @@ test('the outgoing rendition is left to its PUBLISH_DONE after the incoming one 
 })
 
 test('an outgoing object past the start group retires the outgoing rendition its publisher did not end', async () => {
-  // Arrange
   const { subscriptions, switcher } = await switchingToCamera()
   subscriptions.deliver('camera', 5n, 0n)
 
-  // Act
   const plays = switcher.acceptOutgoing('camera_low', 6n)
 
-  // Assert
   expect(plays).toBe(false)
   expect(subscriptions.calls).toContain('retire camera_low')
 })
 
 test('an End Group that cannot be sent retires the outgoing rendition', async () => {
-  // Arrange
   const { subscriptions } = await switchingToCamera()
   subscriptions.endBeforeGroupError = new Error('session closed')
 
-  // Act
   subscriptions.deliver('camera', 5n, 0n)
   await Promise.resolve()
 
-  // Assert
   expect(subscriptions.calls).toContain('retire camera_low')
 })
 
 test('group ids that do not continue the outgoing rendition retire it at the handover', async () => {
-  // Arrange
   const { subscriptions, played, handovers } = await switchingToCamera()
 
-  // Act
   subscriptions.deliver('camera', 100n, 0n)
 
-  // Assert
   expect(played).toEqual(['camera 100/0'])
   expect(handovers).toEqual([{ groupId: 100n, aligned: false }])
   expect(subscriptions.calls).toContain('retire camera_low')
@@ -104,25 +91,20 @@ test('a seek after the handover keeps the incoming rendition from playing the gr
   const { subscriptions, switcher, played } = await switchingToCamera()
   subscriptions.deliver('camera', 4n, 0n)
 
-  // Act
   switcher.abandon()
   subscriptions.deliver('camera', 4n, 1n)
   subscriptions.deliver('camera', 5n, 0n)
 
-  // Assert
   expect(played).toEqual(['camera 5/0'])
   expect(subscriptions.calls).toContain('retire camera_low')
 })
 
 test('a switch abandoned before the handover closes the incoming rendition and returns the name selected before it', async () => {
-  // Arrange
   const { subscriptions, switcher, played } = await switchingToCamera()
 
-  // Act
   const previousName = switcher.abandon()
   subscriptions.deliver('camera', 5n, 0n)
 
-  // Assert
   expect(previousName).toBe('camera_low')
   expect(played).toEqual([])
   expect(subscriptions.calls).toContain('close camera')
@@ -130,11 +112,9 @@ test('a switch abandoned before the handover closes the incoming rendition and r
 })
 
 test('the incoming group asked for and reset before the splice is asked for once more', async () => {
-  // Arrange
   const { subscriptions, switcher } = await switchingToCamera(4n)
   const incoming = subscriptions.openedFor('camera')!
 
-  // Act
   switcher.groupReset(incoming, 5n)
   switcher.groupReset(incoming, 6n)
 
@@ -143,25 +123,19 @@ test('the incoming group asked for and reset before the splice is asked for once
 })
 
 test('a reset of an incoming group from before the request asks for nothing', async () => {
-  // Arrange
   const { subscriptions, switcher } = await switchingToCamera(4n)
 
-  // Act
   switcher.groupReset(subscriptions.openedFor('camera')!, 4n)
 
-  // Assert
   expect(subscriptions.calls).toEqual(['open camera', 'requestNewGroup camera 4'])
 })
 
 test('a reset once the splice started is left to the played rendition', async () => {
-  // Arrange
   const { subscriptions, switcher } = await switchingToCamera()
   subscriptions.deliver('camera', 5n, 0n)
 
-  // Act
   switcher.groupReset(subscriptions.openedFor('camera')!, 5n)
 
-  // Assert
   expect(subscriptions.calls.filter((call) => call.startsWith('requestNewGroup'))).toEqual([
     'requestNewGroup camera undefined'
   ])

@@ -28,7 +28,6 @@ test('live viewer plays a recorder replay as VOD, through FETCH alone, to its en
   const { viewer } = session
 
   try {
-    // Act
     await viewer.watchButton.click()
 
     // Assert: playback starts, with its sound, and there is no live edge to return to

@@ -236,10 +236,8 @@ mod tests {
 
     #[test]
     fn the_last_owner_can_be_neither_demoted_nor_removed() {
-        // Arrange
         let mut projects = team();
 
-        // Act
         let demoted = change_role(
             &mut projects,
             &email("owner"),
@@ -249,7 +247,6 @@ mod tests {
         );
         let removed = remove_member(&mut projects, &email("owner"), "p", &email("owner"));
 
-        // Assert
         assert_eq!(demoted, Err(Denied::LastOwner));
         assert_eq!(removed, Err(Denied::LastOwner));
         assert_eq!(projects, team());
@@ -257,7 +254,6 @@ mod tests {
 
     #[test]
     fn an_owner_may_step_down_once_another_owner_exists() {
-        // Arrange
         let mut projects = team();
         change_role(
             &mut projects,
@@ -268,10 +264,8 @@ mod tests {
         )
         .unwrap();
 
-        // Act
         let removed = remove_member(&mut projects, &email("owner"), "p", &email("owner"));
 
-        // Assert
         assert_eq!(removed, Ok(()));
         assert_eq!(projects[0].role_of(&email("member")), Some(Role::Owner));
         assert_eq!(projects[0].role_of(&email("owner")), None);
@@ -279,11 +273,9 @@ mod tests {
 
     #[test]
     fn a_member_may_not_manage_the_project_and_a_stranger_does_not_see_it() {
-        // Arrange
         let mut projects = team();
         let stranger = email("stranger");
 
-        // Act
         let by_member = [
             rename(&mut projects, &email("member"), "p", "x").err(),
             add_member(
@@ -303,7 +295,6 @@ mod tests {
             remove_member(&mut projects, &stranger, "p", &email("member")).err(),
         ];
 
-        // Assert
         assert_eq!(by_member, [Some(Denied::NotOwner); 4]);
         assert_eq!(by_stranger, [Some(Denied::NoProject); 2]);
         assert_eq!(projects, team());
@@ -311,10 +302,8 @@ mod tests {
 
     #[test]
     fn adding_a_member_twice_is_refused() {
-        // Arrange
         let mut projects = team();
 
-        // Act
         let added = add_member(
             &mut projects,
             &email("owner"),
@@ -324,20 +313,17 @@ mod tests {
             2,
         );
 
-        // Assert
         assert_eq!(added, Err(Denied::AlreadyMember));
     }
 
     #[test]
     fn a_project_holds_at_most_50_members() {
-        // Arrange
         let mut projects = team();
         for index in 2..MAX_MEMBERS_PER_PROJECT {
             let added = email(&format!("m{index}"));
             add_member(&mut projects, &email("owner"), "p", &added, Role::Member, 2).unwrap();
         }
 
-        // Act
         let added = add_member(
             &mut projects,
             &email("owner"),
@@ -347,13 +333,11 @@ mod tests {
             2,
         );
 
-        // Assert
         assert_eq!(added, Err(Denied::TooManyMembers));
     }
 
     #[test]
     fn an_email_belongs_to_at_most_10_projects() {
-        // Arrange
         let mut projects = team();
         for index in 1..MAX_PROJECTS_PER_EMAIL {
             create(
@@ -366,7 +350,6 @@ mod tests {
             .unwrap();
         }
 
-        // Act
         let created = create(&mut projects, &email("member"), "p-new", "team", 2);
         let added = add_member(
             &mut projects,
@@ -388,7 +371,6 @@ mod tests {
             )
         };
 
-        // Assert
         assert_eq!(created, Err(Denied::TooManyProjects));
         assert_eq!(added, Err(Denied::AlreadyMember));
         assert_eq!(joined_elsewhere, Err(Denied::TooManyProjects));
@@ -396,14 +378,11 @@ mod tests {
 
     #[test]
     fn a_project_with_apps_is_not_deleted() {
-        // Arrange
         let mut projects = team();
 
-        // Act
         let with_apps = delete(&mut projects, &email("owner"), "p", true);
         let empty = delete(&mut projects, &email("owner"), "p", false);
 
-        // Assert
         assert_eq!(with_apps, Err(Denied::HasApps));
         assert_eq!(empty, Ok(()));
         assert!(projects.is_empty());
@@ -417,15 +396,12 @@ mod tests {
 
     #[test]
     fn a_rerun_move_reuses_the_project_created_for_the_same_legacy_sub() {
-        // Arrange
         let mut projects = team();
         let first = find_or_create_legacy(&mut projects, &email("owner"), SUB, &personal("first"));
 
-        // Act
         let second =
             find_or_create_legacy(&mut projects, &email("owner"), SUB, &personal("second"));
 
-        // Assert
         assert_eq!(first, "first");
         assert_eq!(second, "first");
         assert_eq!(projects.len(), 2);
@@ -443,7 +419,6 @@ mod tests {
             extra: Default::default(),
         }];
 
-        // Act
         let destination =
             find_or_create_legacy(&mut projects, &email("owner"), SUB, &personal("second"));
 

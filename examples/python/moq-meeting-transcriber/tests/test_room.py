@@ -23,7 +23,6 @@ BOB = [*ROOM, "bob"]
 
 
 def test_one_element_under_the_room_is_a_participant():
-    # Act / Assert
     assert participant_name([*ROOM, "alice"], ROOM) == "alice"
 
 
@@ -37,7 +36,6 @@ def test_one_element_under_the_room_is_a_participant():
     ],
 )
 def test_other_namespaces_are_not_participants(namespace):
-    # Act / Assert
     assert participant_name(namespace, ROOM) is None
 
 
@@ -54,26 +52,21 @@ async def follow_participants(room: Room, session) -> tuple[asyncio.Task, Record
 
 
 async def test_a_failure_to_follow_the_participants_ends_the_room():
-    # Arrange
     room = Room(refuse_connection, ROOM, NamedRecognizer("whisper"), 0.1)
 
-    # Act
     following, _, _ = await follow_participants(room, SessionRefusingNamespaces())
 
-    # Assert
     with pytest.raises(RuntimeError, match="SUBSCRIBE_NAMESPACE refused"):
         await following
 
 
 async def test_a_recognizer_that_is_starting_gets_a_notice_and_no_audio_until_it_answers(monkeypatch):
-    # Arrange
     monkeypatch.setattr(room_module, "STARTING_NOTICE_AFTER_SECONDS", 0.01)
     started = asyncio.Event()
     recognizer = NamedRecognizer("qwen3-asr")
     recognizer.ready = started.wait
     following, transcript, status = await follow_participants(Room(refuse_connection, ROOM, recognizer, 0.1), SessionRefusingNamespaces())
 
-    # Act
     await asyncio.sleep(0.1)
     before_ready = list(transcript.writes)
     still_waiting = not following.done()
@@ -88,16 +81,13 @@ async def test_a_recognizer_that_is_starting_gets_a_notice_and_no_audio_until_it
 
 
 async def test_a_recognizer_that_answers_at_once_gets_no_notice():
-    # Arrange
     following, transcript, _ = await follow_participants(
         Room(refuse_connection, ROOM, NamedRecognizer("whisper"), 0.1), SessionRefusingNamespaces()
     )
 
-    # Act
     with pytest.raises(RuntimeError):
         await following
 
-    # Assert
     assert transcript.writes == []
 
 
@@ -120,17 +110,14 @@ async def speak_while_the_recognizer_is_busy(
 
 @pytest.mark.parametrize("leave", [False, True])
 async def test_a_room_that_stops_drops_what_was_said_without_waiting_for_the_recognizer(monkeypatch, leave):
-    # Arrange
     recognizer = HeldRecognizer("こんにちは")
     following, transcript, _ = await speak_while_the_recognizer_is_busy(monkeypatch, recognizer, 60, leave=leave)
 
-    # Act
     following.cancel()
     done, _ = await asyncio.wait([following], timeout=5)
     recognizer.release.set()
     await asyncio.wait([following])
 
-    # Assert
     assert done == {following}
     assert following.cancelled()
     assert texts(transcript) == []
@@ -144,17 +131,14 @@ async def test_a_room_that_stops_starts_no_recognition_of_the_utterances_still_q
         monkeypatch, recognizer, 60, leave=leave, utterances=3
     )
 
-    # Act
     following.cancel()
     await asyncio.wait([following], timeout=5)
 
-    # Assert
     assert following.cancelled()
     assert recognizer.calls == 1
 
 
 async def test_a_room_that_empties_still_transcribes_what_a_participant_who_left_said(monkeypatch):
-    # Arrange
     recognizer = HeldRecognizer("こんにちは")
     following, transcript, _ = await speak_while_the_recognizer_is_busy(monkeypatch, recognizer, 0.1, leave=True)
 
@@ -162,7 +146,6 @@ async def test_a_room_that_empties_still_transcribes_what_a_participant_who_left
     await asyncio.sleep(0.3)
     recognizer.release.set()
 
-    # Assert
     await asyncio.wait_for(following, 5)
     assert texts(transcript) == ["こんにちは"]
 
@@ -203,6 +186,5 @@ async def test_a_participant_who_rejoins_is_heard_while_what_they_said_before_is
     following.cancel()
     await asyncio.wait([following])
 
-    # Assert
     assert heard_while_busy
     assert sorted(texts(transcript)) == ["一", "二"]

@@ -105,16 +105,13 @@ mod tests {
 
     #[test]
     fn state_puts_the_robot_fields_beside_seq() {
-        // Arrange
         let mut fields = Map::new();
         fields.insert("gripper".to_string(), json!(0.8));
         fields.insert("joints".to_string(), json!([0.12, -0.4]));
         let state = State { seq: 4512, fields };
 
-        // Act
         let encoded = encode_str(1763600000123, state.clone());
 
-        // Assert
         assert_eq!(
             encoded,
             r#"[{"T":1763600000123,"data":{"seq":4512,"gripper":0.8,"joints":[0.12,-0.4]}}]"#
@@ -130,7 +127,6 @@ mod tests {
 
     #[test]
     fn action_serializes_as_the_design_shows() {
-        // Arrange
         let action = Action {
             seq: 77,
             basis: 1763600000123,
@@ -138,7 +134,6 @@ mod tests {
             actions: vec![vec![0.13, -0.41, 0.8]],
         };
 
-        // Act / Assert
         assert_eq!(
             encode_str(1763600000180, action),
             r#"[{"T":1763600000180,"data":{"seq":77,"basis":1763600000123,"dt_ms":20,"actions":[[0.13,-0.41,0.8]]}}]"#
@@ -147,13 +142,11 @@ mod tests {
 
     #[test]
     fn control_serializes_driver_and_lowercase_reason() {
-        // Arrange
         let control = Control {
             driver: Some("operators/alice".to_string()),
             reason: ControlReason::Action,
         };
 
-        // Act / Assert
         assert_eq!(
             encode_str(5, control),
             r#"[{"T":5,"data":{"driver":"operators/alice","reason":"action"}}]"#
@@ -162,13 +155,11 @@ mod tests {
 
     #[test]
     fn control_without_driver_serializes_null() {
-        // Arrange
         let control = Control {
             driver: None,
             reason: ControlReason::Stale,
         };
 
-        // Act / Assert
         assert_eq!(
             encode_str(5, control),
             r#"[{"T":5,"data":{"driver":null,"reason":"stale"}}]"#
@@ -177,7 +168,6 @@ mod tests {
 
     #[test]
     fn control_reasons_are_lowercase_strings() {
-        // Arrange
         let reasons = [
             ControlReason::Action,
             ControlReason::Left,
@@ -185,13 +175,11 @@ mod tests {
             ControlReason::Episode,
         ];
 
-        // Act
         let names: Vec<String> = reasons
             .iter()
             .map(|reason| serde_json::to_string(reason).unwrap())
             .collect();
 
-        // Assert
         assert_eq!(
             names,
             [r#""action""#, r#""left""#, r#""stale""#, r#""episode""#]
@@ -200,7 +188,6 @@ mod tests {
 
     #[test]
     fn episode_is_tagged_by_event() {
-        // Arrange
         let start = Episode::Start {
             id: 12,
             task: "put the cup on the tray".to_string(),
@@ -210,7 +197,6 @@ mod tests {
             success: true,
         };
 
-        // Act / Assert
         assert_eq!(
             (encode_str(1, start), encode_str(2, end)),
             (
@@ -223,13 +209,10 @@ mod tests {
 
     #[test]
     fn decode_reads_every_record_of_an_object() {
-        // Arrange
         let payload = br#"[{"T":1,"data":{"event":"start","id":1,"task":"pick"}},{"T":2,"data":{"event":"end","id":1,"success":false}}]"#;
 
-        // Act
         let records = decode_object::<Episode>(payload).unwrap();
 
-        // Assert
         assert_eq!(
             records,
             [
@@ -253,10 +236,8 @@ mod tests {
 
     #[test]
     fn decode_rejects_a_record_without_wallclock_index() {
-        // Arrange
         let payload = br#"[{"L":[0,0],"data":{"event":"end","id":1,"success":true}}]"#;
 
-        // Act / Assert
         assert!(decode_object::<Episode>(payload).is_err());
     }
 
@@ -351,13 +332,10 @@ mod tests {
         where
             D: Serialize + DeserializeOwned + PartialEq + std::fmt::Debug + Clone,
         {
-            // Arrange
             let record = Record { t, data };
 
-            // Act
             let decoded = decode_object::<D>(&encode_object(&record).unwrap()).unwrap();
 
-            // Assert
             prop_assert_eq!(decoded, vec![record]);
             Ok(())
         }
@@ -395,14 +373,11 @@ mod tests {
                     any::<usize>(),
                 ],
             ) {
-                // Arrange
                 let action = Action { seq: 0, basis, dt_ms, actions: Vec::new() };
                 let model = u128::from(basis) + (index as u128 + 1) * u128::from(dt_ms);
 
-                // Act
                 let time = action.entry_time(index);
 
-                // Assert
                 prop_assert_eq!(time, u64::try_from(model).ok());
             }
         }

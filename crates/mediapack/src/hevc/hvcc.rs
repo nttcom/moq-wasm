@@ -251,40 +251,31 @@ mod tests {
 
     #[test]
     fn writes_the_record_ffmpeg_writes_for_the_same_parameter_sets() {
-        // Arrange
         let record = hevc_fixture_record();
 
-        // Act
         let bytes = record.to_bytes();
 
-        // Assert
         assert_eq!(bytes.as_ref(), FIXTURE_HVCC);
     }
 
     #[test]
     fn a_parsed_record_keeps_what_it_was_written_from() {
-        // Arrange
         let record = hevc_fixture_record();
 
-        // Act
         let parsed = HevcDecoderConfigurationRecord::parse(&record.to_bytes()).unwrap();
 
-        // Assert
         assert_eq!(parsed, record);
     }
 
     #[test]
     fn rejects_a_truncated_record() {
-        // Arrange
         let bytes = hevc_fixture_record().to_bytes();
 
-        // Act / Assert
         assert!(HevcDecoderConfigurationRecord::parse(&bytes[..bytes.len() - 1]).is_err());
     }
 
     #[test]
     fn names_the_profile_tier_and_level_in_the_codec_string() {
-        // Arrange
         let main = hevc_fixture_record();
         let mut main10_high_tier = main.clone();
         main10_high_tier.general_profile_tier_level =
@@ -303,7 +294,6 @@ mod tests {
         let mut continuing_segment = first_segment.to_vec();
         continuing_segment[2] &= 0x7F;
 
-        // Act / Assert
         assert!(HevcDecoderConfigurationRecord::starts_access_unit(
             &parameter_set
         ));
@@ -322,16 +312,13 @@ mod tests {
 
     #[test]
     fn a_keyframe_reports_the_record_and_a_bare_one_gets_its_parameter_sets() {
-        // Arrange
         let mut tracker = ParameterSetTracker::<HevcDecoderConfigurationRecord>::new();
         let bare_keyframe = with_start_codes([&hevc_fixture_nal(20)[..]]);
 
-        // Act
         let first = tracker.track(&hevc_keyframe_annexb()).unwrap().unwrap();
         let delta = tracker.track(&hevc_delta_frame_annexb()).unwrap().unwrap();
         let completed = tracker.track(&bare_keyframe).unwrap().unwrap();
 
-        // Assert
         assert_eq!(first.config_changed, Some(hevc_fixture_record()));
         assert!(first.is_keyframe);
         assert_eq!(first.data, hevc_keyframe_annexb());
@@ -343,17 +330,14 @@ mod tests {
 
     #[test]
     fn holds_parameter_sets_without_a_slice_for_the_next_keyframe() {
-        // Arrange
         let mut tracker = ParameterSetTracker::<HevcDecoderConfigurationRecord>::new();
         let parameter_sets = [VPS, SPS, PPS].map(hevc_fixture_nal);
         let parameter_sets = with_start_codes(parameter_sets.iter().map(|nal| nal.as_ref()));
         let bare_keyframe = with_start_codes([&hevc_fixture_nal(20)[..]]);
 
-        // Act
         let held = tracker.track(&parameter_sets).unwrap();
         let keyframe = tracker.track(&bare_keyframe).unwrap().unwrap();
 
-        // Assert
         assert!(held.is_none());
         assert_eq!(keyframe.config_changed, Some(hevc_fixture_record()));
         assert!(keyframe.is_keyframe);
@@ -366,19 +350,16 @@ mod tests {
         let mut tracker = ParameterSetTracker::<HevcDecoderConfigurationRecord>::new();
         let delimiter = with_start_codes([&[0x46, 0x01, 0x50][..]]);
 
-        // Act / Assert
         assert!(tracker.track(&delimiter).unwrap().is_none());
     }
 
     #[test]
     fn rejects_more_parameter_sets_than_h265_has_ids() {
-        // Arrange
         let mut record = hevc_fixture_record();
         record.vps = (0..17)
             .map(|index| Bytes::from(vec![0x40, index]))
             .collect();
 
-        // Act / Assert
         assert!(HevcDecoderConfigurationRecord::parse(&record.to_bytes()).is_err());
     }
 }

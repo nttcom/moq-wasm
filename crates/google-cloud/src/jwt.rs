@@ -406,22 +406,18 @@ mod tests {
 
     #[tokio::test]
     async fn iap_returns_the_sub_and_email_of_a_valid_assertion() {
-        // Arrange
         let key = TestIapKey::new("key-1");
         let keys = jwks_server(vec![key.jwk()]).await;
         let assertion = key.sign(&iap_claims("accounts.google.com:1"));
 
-        // Act
         let caller = iap_verifier(&keys).verify(&assertion, NOW).await.unwrap();
 
-        // Assert
         assert_eq!(caller.sub, "accounts.google.com:1");
         assert_eq!(caller.email.as_deref(), Some("someone@example.com"));
     }
 
     #[tokio::test]
     async fn iap_rejects_wrong_audience_issuer_alg_or_signer() {
-        // Arrange
         let key = TestIapKey::new("key-1");
         let impostor = TestIapKey::new("key-1");
         let keys = jwks_server(vec![key.jwk()]).await;
@@ -435,7 +431,6 @@ mod tests {
             &iap_claims("accounts.google.com:1"),
         );
 
-        // Act / Assert
         assert!(verifier.verify(&key.sign(&wrong_aud), NOW).await.is_err());
         assert!(verifier.verify(&key.sign(&wrong_iss), NOW).await.is_err());
         assert!(verifier.verify(&wrong_alg, NOW).await.is_err());
@@ -449,7 +444,6 @@ mod tests {
 
     #[tokio::test]
     async fn iap_accepts_clock_skew_up_to_30_seconds_and_rejects_future_iat() {
-        // Arrange
         let key = TestIapKey::new("key-1");
         let keys = jwks_server(vec![key.jwk()]).await;
         let verifier = iap_verifier(&keys);
@@ -460,7 +454,6 @@ mod tests {
         future["iat"] = json!(NOW + 31);
         future["exp"] = json!(NOW + 600);
 
-        // Act / Assert
         assert!(verifier.verify(&expiring, NOW + 30).await.is_ok());
         assert!(verifier.verify(&expiring, NOW + 31).await.is_err());
         assert!(verifier.verify(&key.sign(&future), NOW).await.is_err());
@@ -468,7 +461,6 @@ mod tests {
 
     #[tokio::test]
     async fn iap_skips_non_p256_keys_and_caches_the_key_set() {
-        // Arrange
         let key = TestIapKey::new("key-1");
         let keys = jwks_server(vec![
             key.jwk(),
@@ -478,31 +470,26 @@ mod tests {
         let verifier = iap_verifier(&keys);
         let assertion = key.sign(&iap_claims("accounts.google.com:1"));
 
-        // Act
         for _ in 0..3 {
             verifier.verify(&assertion, NOW).await.unwrap();
         }
 
-        // Assert
         assert_eq!(keys.requests().len(), 1);
     }
 
     #[tokio::test]
     async fn iap_gives_up_within_the_request_timeout_when_the_key_server_never_answers() {
-        // Arrange
         let server = SilentServer::run().await;
         let verifier =
             IapVerifier::new(IAP_AUDIENCE.into(), server.url().join("keys").unwrap()).unwrap();
         let assertion = TestIapKey::new("key-1").sign(&iap_claims("accounts.google.com:1"));
 
-        // Act
         let result = tokio::time::timeout(
             KEYS_REQUEST_TIMEOUT + Duration::from_secs(1),
             verifier.verify(&assertion, NOW),
         )
         .await;
 
-        // Assert
         assert!(
             result
                 .expect("verify must not wait past the keys timeout")
@@ -512,19 +499,16 @@ mod tests {
 
     #[tokio::test]
     async fn id_token_of_any_listed_service_account_passes_and_skips_non_rsa_keys() {
-        // Arrange
         let key = TestRsaKey::new("k1");
         let ec = TestIapKey::new("ec-1");
         let keys = jwks_server(vec![ec.jwk(), key.jwk()]).await;
         let token = key.sign(&id_token_claims());
 
-        // Act / Assert
         id_verifier(&keys).verify(&token, NOW).await.unwrap();
     }
 
     #[tokio::test]
     async fn id_token_differing_in_any_checked_claim_is_refused() {
-        // Arrange
         let key = TestRsaKey::new("k1");
         let keys = jwks_server(vec![key.jwk()]).await;
         let verifier = id_verifier(&keys);
@@ -541,14 +525,12 @@ mod tests {
             payload[claim] = value;
             let token = key.sign(&payload);
 
-            // Act / Assert
             assert!(verifier.verify(&token, NOW).await.is_err(), "{claim}");
         }
     }
 
     #[tokio::test]
     async fn id_token_signed_by_another_key_or_tampered_with_is_refused() {
-        // Arrange
         let key = TestRsaKey::new("k1");
         let other = TestRsaKey::new("k1");
         let keys = jwks_server(vec![key.jwk()]).await;
@@ -564,7 +546,6 @@ mod tests {
             URL_SAFE_NO_PAD.encode(payload.to_string())
         );
 
-        // Act / Assert
         assert!(verifier.verify(&forged, NOW).await.is_err());
         assert!(verifier.verify(&tampered, NOW).await.is_err());
         assert!(
@@ -577,24 +558,20 @@ mod tests {
 
     #[tokio::test]
     async fn id_token_throttles_refetches_for_unknown_kids() {
-        // Arrange
         let key = TestRsaKey::new("k1");
         let keys = jwks_server(vec![key.jwk()]).await;
         let verifier = id_verifier(&keys);
 
-        // Act
         for kid in ["missing-1", "missing-2", "missing-3"] {
             let token = key.sign_with_kid(kid, &id_token_claims());
             assert!(verifier.verify(&token, NOW).await.is_err());
         }
 
-        // Assert
         assert_eq!(keys.requests().len(), 1);
     }
 
     #[tokio::test]
     async fn id_token_gives_up_within_the_request_timeout_when_the_key_server_never_answers() {
-        // Arrange
         let server = SilentServer::run().await;
         let verifier = IdTokenVerifier::new(
             server.url().join("certs").unwrap(),
@@ -605,14 +582,12 @@ mod tests {
         let key = TestRsaKey::new("k1");
         let token = key.sign(&id_token_claims());
 
-        // Act
         let result = tokio::time::timeout(
             KEYS_REQUEST_TIMEOUT + Duration::from_secs(1),
             verifier.verify(&token, NOW),
         )
         .await;
 
-        // Assert
         assert!(
             result
                 .expect("verify must not wait past the keys timeout")

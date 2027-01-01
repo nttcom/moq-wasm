@@ -438,67 +438,54 @@ mod tests {
 
     #[tokio::test]
     async fn a_call_that_released_its_slot_is_still_hung_up_at_shutdown() {
-        // Arrange
         let slots = CallSlots::new(1);
         let slot = slots.reserve("app").unwrap();
         let hang_up = slot.hang_up.clone();
         drop(slot);
 
-        // Act
         slots.shut_down().await;
 
-        // Assert
         assert!(hang_up.is_cancelled());
     }
 
     #[tokio::test]
     async fn shutdown_waits_for_a_reserved_call_that_has_not_started() {
-        // Arrange
         let slots = CallSlots::new(1);
         let slot = slots.reserve("app").unwrap();
 
-        // Act
         let with_the_slot = timeout(Duration::ZERO, slots.shut_down()).await;
         drop(slot);
         let without_it = timeout(Duration::ZERO, slots.shut_down()).await;
 
-        // Assert
         assert!(with_the_slot.is_err());
         assert!(without_it.is_ok());
     }
 
     #[tokio::test]
     async fn no_slot_is_reserved_after_shutdown() {
-        // Arrange
         let slots = CallSlots::new(1);
 
-        // Act
         slots.shut_down().await;
         let slot = slots.reserve("app");
 
-        // Assert
         assert!(slot.is_none());
     }
 
     #[test]
     fn an_app_gets_its_slot_back_when_a_call_ends() {
-        // Arrange
         let slots = CallSlots::new(1);
         let slot = slots.reserve("app").unwrap();
 
-        // Act
         let blocked = slots.reserve("app");
         drop(slot);
         let next = slots.reserve("app");
 
-        // Assert
         assert!(blocked.is_none());
         assert!(next.is_some());
     }
 
     #[test]
     fn the_peer_is_a_broadcast_of_the_room_other_than_a_call() {
-        // Act / Assert
         assert_eq!(
             peer_of_room("app/room", "app/room/alice/call").unwrap(),
             vec!["app", "room", "alice", "call"]
@@ -523,7 +510,6 @@ mod tests {
 
     #[test]
     fn the_relay_token_publishes_the_call_and_subscribes_to_the_peer_only() {
-        // Act
         let token = relay_token(
             "app",
             "app-secret",
@@ -534,7 +520,6 @@ mod tests {
         )
         .unwrap();
 
-        // Assert
         verify_signature(&token, "app-secret").unwrap();
         let payload = decode_unverified_payload(&token).unwrap();
         assert_eq!(payload["publish"], "room/phone/abc");

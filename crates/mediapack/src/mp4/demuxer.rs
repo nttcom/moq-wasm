@@ -483,7 +483,6 @@ mod tests {
             .recv_timeout(std::time::Duration::from_secs(10))
             .expect("the demuxer failed or did not return");
 
-        // Assert
         let expected = &results[0].2;
         assert_eq!(video_samples(expected).len(), 9);
         assert_eq!(audio_samples(expected).len(), 30);
@@ -499,36 +498,29 @@ mod tests {
         let mut demuxer = Demuxer::new();
         demuxer.push(&head).unwrap();
 
-        // Act
         let result =
             demuxer.push(&[plain_box(b"free", &[0; 8]), plain_box(b"mdat", &payload)].concat());
 
-        // Assert
         let error = result.expect_err("the push fails at once").to_string();
         assert!(error.contains("precedes mdat"), "{error}");
     }
 
     #[test]
     fn demuxes_fragments_of_a_movie_without_mvex() {
-        // Arrange
         let mut file = FIXTURE_MP4.to_vec();
         let mvex = atom_offsets(&file, b"mvex")[0];
         file[mvex + 4..mvex + 8].copy_from_slice(b"free");
 
-        // Act
         let events = demux(&file, file.len());
 
-        // Assert
         assert_eq!(video_samples(&events).len(), 9);
         assert_eq!(audio_samples(&events).len(), 30);
     }
 
     #[test]
     fn demuxes_an_ffmpeg_written_fragmented_file() {
-        // Arrange / Act
         let events = demux(FIXTURE_MP4, 997);
 
-        // Assert
         assert_eq!(
             events[0],
             MediaEvent::Streams(StreamSet {
@@ -558,15 +550,12 @@ mod tests {
 
     #[test]
     fn reports_the_configuration_the_file_declares() {
-        // Arrange
         let mut transport = crate::mpegts::Demuxer::new();
         let mut source = transport.push(FIXTURE_TS).unwrap();
         source.extend(transport.finish().unwrap());
 
-        // Act
         let events = demux(FIXTURE_MP4, FIXTURE_MP4.len());
 
-        // Assert
         let expected = source
             .iter()
             .find(|event| matches!(event, MediaEvent::VideoConfig(_)));
@@ -578,7 +567,6 @@ mod tests {
 
     #[test]
     fn round_trips_the_samples_the_muxer_wrote() {
-        // Arrange
         let expected = demux(FIXTURE_MP4, FIXTURE_MP4.len());
         let mut muxer = Fmp4Muxer::new();
         let mut stream = BytesMut::new();
@@ -587,10 +575,8 @@ mod tests {
         }
         stream.extend_from_slice(&muxer.finish().unwrap());
 
-        // Act
         let actual = demux(&stream, stream.len());
 
-        // Assert
         let (expected_video, actual_video) = (video_samples(&expected), video_samples(&actual));
         assert_eq!(actual_video.len(), expected_video.len());
         for (index, (left, right)) in actual_video.iter().zip(&expected_video).enumerate() {
@@ -623,7 +609,6 @@ mod tests {
             (loc::VideoCodec::H265, hevc_events()),
         ];
         for (codec, source) in cases {
-            // Arrange
             let mut muxer = Fmp4Muxer::new();
             let mut stream = BytesMut::new();
             for event in &source {
@@ -631,7 +616,6 @@ mod tests {
             }
             stream.extend_from_slice(&muxer.finish().unwrap());
 
-            // Act
             let events = demux(&stream, stream.len());
 
             // Assert: the muxer drops AV1 temporal delimiters and its 90 kHz timescale loses at most one tick (≤ 12 µs)
@@ -708,10 +692,8 @@ mod tests {
                 stream.extend_from_slice(&muxer.push(&MediaEvent::Audio(sample)).unwrap());
             }
 
-            // Act
             let events = demux(&stream, stream.len());
 
-            // Assert
             assert_eq!(events[1], MediaEvent::AudioConfig(config.clone()));
             let samples = audio_samples(&events);
             assert_eq!(samples.len(), 3, "{config:?}");
@@ -727,26 +709,20 @@ mod tests {
 
     #[test]
     fn rejects_incomplete_input_on_finish() {
-        // Arrange
         let mut demuxer = Demuxer::new();
 
-        // Act
         demuxer.push(&FIXTURE_MP4[..FIXTURE_MP4.len() - 1]).unwrap();
 
-        // Assert
         assert!(demuxer.finish().is_err());
     }
 
     #[test]
     fn refuses_a_top_level_atom_with_a_size_below_its_header() {
         for size in [0u32, 1, 7] {
-            // Arrange
             let mut demuxer = Demuxer::new();
 
-            // Act
             let result = demuxer.push(&[&size.to_be_bytes()[..], b"mdat"].concat());
 
-            // Assert
             let error = result
                 .expect_err("invalid atom size is rejected on push")
                 .to_string();
@@ -779,28 +755,23 @@ mod tests {
         moov[stts + 20..stts + 24].copy_from_slice(&1u32.to_be_bytes());
         let mut demuxer = Demuxer::new();
 
-        // Act
         let error = demuxer.push(&moov).unwrap_err().to_string();
 
-        // Assert
         assert!(error.contains("sample limit"), "{error}");
     }
 
     #[test]
     fn returns_parsed_events_before_an_invalid_atom_and_fails_on_the_next_call() {
-        // Arrange
         let mut data = FIXTURE_MP4.to_vec();
         data.extend_from_slice(&[0; 8]);
         let mut after_push = Demuxer::new();
         let mut after_finish = Demuxer::new();
 
-        // Act
         let events = after_push.push(&data).unwrap();
         let push_error = after_push.push(&[]).unwrap_err().to_string();
         let finish_events = after_finish.push(&data).unwrap();
         let finish_error = after_finish.finish().unwrap_err().to_string();
 
-        // Assert
         assert_eq!(video_samples(&events).len(), 9);
         assert_eq!(finish_events, events);
         assert_eq!(push_error, r"atom \x00\x00\x00\x00 has invalid size 0");
@@ -870,13 +841,10 @@ mod tests {
         proptest! {
             #[test]
             fn the_events_do_not_depend_on_how_the_input_is_chunked(cuts in cuts()) {
-                // Arrange
                 let whole = demux(&[]);
 
-                // Act
                 let chunked = demux(&cuts);
 
-                // Assert
                 prop_assert_eq!(chunked, whole);
             }
 
@@ -885,14 +853,11 @@ mod tests {
                 writes in vec((any::<Index>(), atom_size()), 1..4),
                 cuts in cuts(),
             ) {
-                // Arrange
                 let file = overwrite_words(FIXTURE_MP4, &atom_size_words(), &writes);
 
-                // Act
                 let whole = outcome(&file, &[]);
                 let chunked = outcome(&file, &cuts);
 
-                // Assert
                 prop_assert_eq!(chunked, whole);
             }
 
@@ -900,11 +865,9 @@ mod tests {
             fn a_malformed_fragment_is_an_error_not_a_panic(
                 writes in vec((any::<Index>(), boundary_u32()), 1..4),
             ) {
-                // Arrange
                 let file = overwrite_words(FIXTURE_MP4, &fragment_words(), &writes);
                 let mut demuxer = Demuxer::new();
 
-                // Act / Assert
                 let _ = demuxer.push(&file).and_then(|_| demuxer.finish());
             }
         }

@@ -91,7 +91,6 @@ async function startedCatalog(fake: FakeRecordingSession, text = decode(EVENT_CA
 }
 
 test('recorded events are read through a BroadcastCatalog and each timeline largest object', async () => {
-  // Arrange
   const fake = new FakeRecordingSession()
   fake.largestByTrack.set('chat', { groupId: 4n, objectId: 2n })
   fake.largestByTrack.set('transcript', { groupId: 1n, objectId: 0n })
@@ -111,7 +110,6 @@ test('recorded events are read through a BroadcastCatalog and each timeline larg
   })
   const catalog = await startedCatalog(fake)
 
-  // Act
   const events = await readRecordedEvents(catalog, 'alice')
 
   // Assert: every event timeline with an eventType is read, sorted by media time, empty objects skipped
@@ -182,7 +180,6 @@ test('recorded events are read through a BroadcastCatalog and each timeline larg
 })
 
 test('a track whose largest object ID is the maximum is fetched through the whole group', async () => {
-  // Arrange
   const fake = new FakeRecordingSession()
   fake.largestByTrack.set('chat', { groupId: 7n, objectId: 0xffff_ffff_ffff_ffffn })
   const catalog = await startedCatalog(
@@ -192,17 +189,14 @@ test('a track whose largest object ID is the maximum is fetched through the whol
     )
   )
 
-  // Act
   const events = await readRecordedEvents(catalog, 'alice')
 
-  // Assert
   expect(events).toEqual([])
   expect(fake.fetches[0].end).toEqual({ groupId: 7n, objectId: 0n })
   await catalog.close()
 })
 
 test('readRecordedEvents starts a fresh BroadcastCatalog that a later listener reuses, subscribing each track once', async () => {
-  // Arrange
   const fake = new FakeRecordingSession()
   fake.fetchResults.set('chat', { objects: [object(1n, 0n, json([{ M: 100, data: { text: 'hello' } }]))] })
   fake.fetchResults.set('transcript', {
@@ -240,49 +234,40 @@ test('readRecordedEvents starts a fresh BroadcastCatalog that a later listener r
 })
 
 test('a catalog that is not a valid catalog rejects', async () => {
-  // Arrange
   const fake = new FakeRecordingSession()
   const catalog = await startedCatalog(fake, '{')
 
-  // Act / Assert
   await expect(readRecordedEvents(catalog, 'alice')).rejects.toThrow()
   await catalog.close()
 })
 
 test('a BroadcastCatalog whose start rejects propagates that error', async () => {
-  // Arrange
   const fake = new FakeRecordingSession()
   const failure = new Error('relay refused the catalog')
   fake.catalogError = failure
   const catalog = new BroadcastCatalog(fake.session, NS)
 
-  // Act / Assert
   await expect(readRecordedEvents(catalog, 'alice')).rejects.toBe(failure)
 })
 
 test('a BroadcastCatalog that ends before its first catalog rejects', async () => {
-  // Arrange
   const fake = new FakeRecordingSession()
   const catalog = new BroadcastCatalog(fake.session, NS)
   await catalog.start()
 
-  // Act
   const reading = readRecordedEvents(catalog, 'alice')
   await settle()
   fake.open('catalog')[0].end({ code: 'TRACK_ENDED', reason: 'left' })
 
-  // Assert
   await expect(reading).rejects.toThrow('room/alice has no catalog')
   await catalog.close()
 })
 
 test('a track subscription failure closes and propagates before fetching anything', async () => {
-  // Arrange
   const fake = new FakeRecordingSession()
   fake.closeFailures.set('chat', new Error('unsubscribe failed'))
   const catalog = await startedCatalog(fake)
 
-  // Act / Assert
   await expect(readRecordedEvents(catalog, 'alice')).rejects.toThrow('unsubscribe failed')
   expect(fake.fetches).toEqual([])
   expect(fake.subscriptions.find(({ track }) => track === 'chat')?.closed).toBe(true)
@@ -290,30 +275,25 @@ test('a track subscription failure closes and propagates before fetching anythin
 })
 
 test('a rejected fetch propagates its error after the track subscription is closed', async () => {
-  // Arrange
   const fake = new FakeRecordingSession()
   fake.fetchResults.set('chat', { failure: new Error('fetch rejected') })
   const catalog = await startedCatalog(fake)
 
-  // Act / Assert
   await expect(readRecordedEvents(catalog, 'alice')).rejects.toThrow('fetch rejected')
   expect(fake.subscriptions.find(({ track }) => track === 'chat')?.closed).toBe(true)
   await catalog.close()
 })
 
 test('a fetch stream that fails mid-way propagates its error', async () => {
-  // Arrange
   const fake = new FakeRecordingSession()
   fake.fetchResults.set('chat', { objects: [object(1n, 0n, new Uint8Array())], failure: new Error('stream reset') })
   const catalog = await startedCatalog(fake)
 
-  // Act / Assert
   await expect(readRecordedEvents(catalog, 'alice')).rejects.toThrow('stream reset')
   await catalog.close()
 })
 
 test('legacy chat is recognized, repeated records merge and a later transcript correction replaces the earlier one', async () => {
-  // Arrange
   const fake = new FakeRecordingSession()
   fake.largestByTrack.set('chat', { groupId: 2n, objectId: 1n })
   fake.largestByTrack.set('transcript', { groupId: 1n, objectId: 0n })
@@ -355,10 +335,8 @@ test('legacy chat is recognized, repeated records merge and a later transcript c
   })
   const catalog = await startedCatalog(fake, decode(document))
 
-  // Act
   const events = await readRecordedEvents(catalog, 'alice')
 
-  // Assert
   expect(events).toEqual([
     {
       atMicros: 100_000,
@@ -392,7 +370,6 @@ test('legacy chat is recognized, repeated records merge and a later transcript c
 })
 
 test('malformed objects and records, records without a safe integer M and records of known types without text are skipped', async () => {
-  // Arrange
   const fake = new FakeRecordingSession()
   fake.largestByTrack.set('chat', { groupId: 1n, objectId: 3n })
   fake.largestByTrack.set('reaction', { groupId: 1n, objectId: 1n })
@@ -422,10 +399,8 @@ test('malformed objects and records, records without a safe integer M and record
   })
   const catalog = await startedCatalog(fake, decode(document))
 
-  // Act
   const events = await readRecordedEvents(catalog, 'alice')
 
-  // Assert
   expect(events).toEqual([
     {
       atMicros: 100_000,

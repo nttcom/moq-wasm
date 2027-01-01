@@ -15,24 +15,18 @@ function observeArrivals(buffer: JitterBuffer): void {
 }
 
 test('by default the spread reaches the slowest arrival', () => {
-  // Arrange
   const buffer = new JitterBuffer({ minimumMs: 0, maximumMs: Number.POSITIVE_INFINITY })
 
-  // Act
   observeArrivals(buffer)
 
-  // Assert
   expect(buffer.spreadMs()).toBe(500)
 })
 
 test('a quantile below 1 leaves the slowest arrivals out of the spread', () => {
-  // Arrange
   const buffer = new JitterBuffer({ minimumMs: 0, maximumMs: Number.POSITIVE_INFINITY, arrivalQuantile: 0.95 })
 
-  // Act
   observeArrivals(buffer)
 
-  // Assert
   expect(buffer.spreadMs()).toBe(50)
 })
 
@@ -40,34 +34,26 @@ const OUTPUT_LATENCY_MS = 200
 const OUTPUT_FLOOR_MS = 220
 
 test('a maximum above the output floor caps the target', () => {
-  // Arrange
   const buffer = new JitterBuffer({ minimumMs: 0, maximumMs: 300 })
   observeArrivals(buffer)
 
-  // Act
   const targetMs = buffer.targetMs(OUTPUT_LATENCY_MS, OUTPUT_FLOOR_MS)
 
-  // Assert
   expect(targetMs).toBe(300)
 })
 
 test('a maximum below the output floor gives way to it', () => {
-  // Arrange
   const buffer = new JitterBuffer({ minimumMs: 0, maximumMs: 40 })
   observeArrivals(buffer)
 
-  // Act
   const targetMs = buffer.targetMs(OUTPUT_LATENCY_MS, OUTPUT_FLOOR_MS)
 
-  // Assert
   expect(targetMs).toBe(OUTPUT_FLOOR_MS)
 })
 
 test('the seldom audio of a silence keeps its delay in the spread of a steady picture', () => {
-  // Arrange
   const buffer = new JitterBuffer({ minimumMs: 0, maximumMs: Number.POSITIVE_INFINITY, arrivalQuantile: 0.95 })
 
-  // Act
   for (let elapsedMs = 0; elapsedMs < 10_000; elapsedMs += 40) {
     buffer.observe('video', elapsedMs * 1_000, elapsedMs + 50)
     if (elapsedMs % 400 === 0) {
@@ -75,7 +61,6 @@ test('the seldom audio of a silence keeps its delay in the spread of a steady pi
     }
   }
 
-  // Assert
   expect(buffer.spreadMs()).toBe(40)
 })
 
@@ -135,16 +120,13 @@ function seededArrivals(): ReferenceArrival[] {
 
 for (const quantile of [1, 0.95, 0.5]) {
   test(`delay statistics match the reference implementation at quantile ${quantile}`, () => {
-    // Arrange
     const arrivals = seededArrivals()
     const buffer = new JitterBuffer({ minimumMs: 0, maximumMs: Number.POSITIVE_INFINITY, arrivalQuantile: quantile })
 
-    // Act
     for (const arrival of arrivals) {
       buffer.observe(arrival.kind, arrival.captureMicros, arrival.atMs, arrival.paces)
     }
 
-    // Assert
     expect(buffer.fastestDelayMs()).toBe(referenceFastest(arrivals))
     expect(buffer.fastestDelayMs('audio')).toBe(referenceFastest(arrivals, 'audio'))
     expect(buffer.fastestDelayMs('video')).toBe(referenceFastest(arrivals, 'video'))

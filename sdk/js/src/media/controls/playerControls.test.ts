@@ -188,10 +188,8 @@ for (const { container, document: page, fullscreen, volume } of [
   { container: undefined, document: '', fullscreen: 'Fullscreen', volume: 'Volume' }
 ]) {
   test(`titles and labels follow lang ${JSON.stringify(container)} in a ${JSON.stringify(page)} document`, () => {
-    // Arrange
     documentLang = page
 
-    // Act
     const controls = new PlayerControls(
       new FakeContainer(container) as unknown as HTMLElement,
       new FakeLivePlayer(false) as unknown as LivePlayer,
@@ -207,7 +205,6 @@ for (const { container, document: page, fullscreen, volume } of [
 }
 
 test('the fullscreen button keeps the page language when fullscreen toggles', () => {
-  // Arrange
   documentLang = 'ja'
   const container = new FakeContainer()
   const controls = new PlayerControls(
@@ -220,7 +217,6 @@ test('the fullscreen button keeps the page language when fullscreen toggles', ()
   Object.assign(document, { fullscreenElement: container })
   container.dispatch('fullscreenchange')
 
-  // Assert
   const button = container.part('fullscreen')
   expect(button.title).toBe('全画面を終了')
   expect(button.attributes.get('aria-label')).toBe('全画面を終了')

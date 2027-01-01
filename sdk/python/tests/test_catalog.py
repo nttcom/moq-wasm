@@ -5,10 +5,8 @@ import pytest
 
 
 def test_parse_catalog_reads_a_draft_02_catalog():
-    # Arrange
     document = {"version": "draft-02", "tracks": [{"name": "video", "packaging": "loc", "isLive": True}]}
 
-    # Act / Assert
     assert moq_wasm.parse_catalog(json.dumps(document).encode()) == document
 
 
@@ -21,6 +19,5 @@ def test_parse_catalog_reads_a_draft_02_catalog():
     ],
 )
 def test_parse_catalog_refuses_another_version_a_delta_update_and_what_is_not_a_catalog(payload):
-    # Act / Assert
     with pytest.raises(ValueError):
         moq_wasm.parse_catalog(payload)

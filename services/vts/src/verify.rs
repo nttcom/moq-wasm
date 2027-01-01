@@ -69,16 +69,13 @@ mod tests {
 
     #[test]
     fn valid_token_yields_the_app_id_the_relay_flag_and_the_raw_claims() {
-        // Arrange
         let apps = test_apps();
         let mut claims = app_claims();
         claims["publish"] = json!("site1/cam1");
         let signed = token(&claims, APP_SECRET);
 
-        // Act
         let verified = verify_token(&signed, &apps, None).unwrap();
 
-        // Assert
         assert_eq!(
             verified,
             VerifiedToken {
@@ -91,39 +88,32 @@ mod tests {
 
     #[test]
     fn relay_app_is_flagged_as_relay() {
-        // Arrange
         let apps = test_apps();
         let signed = token(
             &json!({ "appId": RELAY_ID, "publish": "", "subscribe": "", "iat": NOW, "exp": NOW + 60 }),
             RELAY_SECRET,
         );
 
-        // Act
         let verified = verify_token(&signed, &apps, None).unwrap();
 
-        // Assert
         assert!(verified.is_relay);
     }
 
     #[test]
     fn time_claims_are_passed_through_not_judged() {
-        // Arrange
         let apps = test_apps();
         let mut claims = app_claims();
         claims["iat"] = json!(NOW - 7200);
         claims["exp"] = json!(NOW - 7200 + 60);
         let expired = token(&claims, APP_SECRET);
 
-        // Act
         let verified = verify_token(&expired, &apps, None).unwrap();
 
-        // Assert
         assert_eq!(verified.claims["exp"], json!(NOW - 7200 + 60));
     }
 
     #[test]
     fn token_that_is_not_a_jwt_is_malformed() {
-        // Act / Assert
         assert_eq!(
             verify_token("not-a-jwt", &test_apps(), None),
             Err(RejectReason::MalformedToken)
@@ -132,13 +122,11 @@ mod tests {
 
     #[test]
     fn token_without_app_id_is_malformed() {
-        // Arrange
         let signed = token(
             &json!({ "publish": "", "iat": NOW, "exp": NOW + 60 }),
             APP_SECRET,
         );
 
-        // Act / Assert
         assert_eq!(
             verify_token(&signed, &test_apps(), None),
             Err(RejectReason::MalformedToken)
@@ -147,12 +135,10 @@ mod tests {
 
     #[test]
     fn unknown_app_id_is_rejected_before_the_signature_is_checked() {
-        // Arrange
         let mut claims = app_claims();
         claims["appId"] = json!("NOBODY");
         let signed = token(&claims, "any-secret");
 
-        // Act / Assert
         assert_eq!(
             verify_token(&signed, &test_apps(), None),
             Err(RejectReason::UnknownApp)
@@ -161,10 +147,8 @@ mod tests {
 
     #[test]
     fn token_signed_with_another_secret_is_rejected() {
-        // Arrange
         let signed = token(&app_claims(), "wrong-secret");
 
-        // Act / Assert
         assert_eq!(
             verify_token(&signed, &test_apps(), None),
             Err(RejectReason::InvalidSignature)
@@ -173,12 +157,10 @@ mod tests {
 
     #[test]
     fn unsigned_token_is_rejected() {
-        // Arrange
         let signed = token(&app_claims(), APP_SECRET);
         let signing_input = signed.rsplit_once('.').unwrap().0;
         let unsigned = format!("{signing_input}.");
 
-        // Act / Assert
         assert_eq!(
             verify_token(&unsigned, &test_apps(), None),
             Err(RejectReason::InvalidSignature)
@@ -187,14 +169,11 @@ mod tests {
 
     #[test]
     fn temporary_app_is_verified_with_the_temporary_secret_as_a_client() {
-        // Arrange
         let claims = temporary_app_claims();
         let signed = token(&claims, TEMPORARY_SECRET);
 
-        // Act
         let verified = verify_token(&signed, &test_apps(), Some(TEMPORARY_SECRET)).unwrap();
 
-        // Assert
         assert_eq!(
             verified,
             VerifiedToken {
@@ -207,10 +186,8 @@ mod tests {
 
     #[test]
     fn temporary_app_signed_with_another_secret_is_rejected() {
-        // Arrange
         let signed = token(&temporary_app_claims(), "wrong-secret");
 
-        // Act / Assert
         assert_eq!(
             verify_token(&signed, &test_apps(), Some(TEMPORARY_SECRET)),
             Err(RejectReason::InvalidSignature)
@@ -219,10 +196,8 @@ mod tests {
 
     #[test]
     fn temporary_app_is_unknown_without_the_temporary_secret() {
-        // Arrange
         let signed = token(&temporary_app_claims(), TEMPORARY_SECRET);
 
-        // Act / Assert
         assert_eq!(
             verify_token(&signed, &test_apps(), None),
             Err(RejectReason::UnknownApp)
@@ -231,7 +206,6 @@ mod tests {
 
     #[test]
     fn temporary_app_is_unknown_without_the_temporary_secret_even_when_registered() {
-        // Arrange
         let apps = Apps::parse(
             &json!([
                 { "appId": TEMPORARY_APP_ID, "secret": "registered-temporary-secret", "isRelay": false },
@@ -241,7 +215,6 @@ mod tests {
         .unwrap();
         let signed = token(&temporary_app_claims(), "registered-temporary-secret");
 
-        // Act / Assert
         assert_eq!(
             verify_token(&signed, &apps, None),
             Err(RejectReason::UnknownApp)
@@ -250,10 +223,8 @@ mod tests {
 
     #[test]
     fn registered_app_is_not_verified_with_the_temporary_secret() {
-        // Arrange
         let signed = token(&app_claims(), TEMPORARY_SECRET);
 
-        // Act / Assert
         assert_eq!(
             verify_token(&signed, &test_apps(), Some(TEMPORARY_SECRET)),
             Err(RejectReason::InvalidSignature)

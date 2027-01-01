@@ -206,24 +206,20 @@ mod tests {
 
     #[test]
     fn a_replay_limit_per_app_outside_1_to_max_replays_is_refused() {
-        // Arrange
         let args = [None, Some(0), Some(1), Some(2), Some(3)].map(|per_app| {
             let mut args = serve_args(2, None);
             args.max_replays_per_app = per_app;
             args
         });
 
-        // Act
         let store = RecordingStore::open(&args[0].store).unwrap();
         let accepted = args.map(|args| recordings(&args, store.clone()).is_ok());
 
-        // Assert
         assert_eq!(accepted, [true, false, true, true, false]);
     }
 
     #[test]
     fn transcribe_launch_skips_missing_configuration() {
-        // Arrange
         let mut without_url = serve_args(1, None);
         without_url.launcher = LauncherKind::Kubernetes;
         without_url.transcribe_job = Some("/etc/recorder/transcribe-job.json".to_string());
@@ -234,12 +230,10 @@ mod tests {
         local.asr_url = Some("http://asr.invalid".to_string());
         local.asr_identity_token = true;
 
-        // Act
         let missing_asr_url = transcribe_launch(&without_url).unwrap();
         let missing_job = transcribe_launch(&without_job).unwrap();
         let local = transcribe_launch(&local).unwrap();
 
-        // Assert
         assert!(matches!(
             missing_asr_url,
             TranscribeLaunch::Skipped(reason) if reason == "--asr-url is not configured"
@@ -259,7 +253,6 @@ mod tests {
 
     #[test]
     fn visual_index_launch_skips_without_search_or_a_job_template() {
-        // Arrange
         let search = crate::SearchArgs {
             search_qdrant_url: Some(Url::parse("http://qdrant.invalid").unwrap()),
             search_embedding_url: Some(Url::parse("http://embedding.invalid").unwrap()),
@@ -274,12 +267,10 @@ mod tests {
         let mut local = serve_args(1, None);
         local.search = search;
 
-        // Act
         let skipped_search = visual_index_launch(&without_search).unwrap();
         let skipped_template = visual_index_launch(&without_template).unwrap();
         let ready = visual_index_launch(&local).unwrap();
 
-        // Assert
         assert!(skipped_search.is_none());
         assert!(skipped_template.is_none());
         assert!(ready.is_some());
@@ -312,13 +303,11 @@ mod tests {
         visual_index.visual_index_job = Some(broken.display().to_string());
         let store = RecordingStore::open(&transcribe.store).unwrap();
 
-        // Act
         let [transcribe, visual_index] = [transcribe, visual_index].map(|args| {
             let error = follow_ups(&args, store.clone()).err();
             format!("{:#}", error.expect("follow_ups failed"))
         });
 
-        // Assert
         let cause = format!("{} is not a JSON Job manifest", broken.display());
         assert!(
             transcribe.starts_with(&format!("cannot prepare the transcribe job: {cause}")),

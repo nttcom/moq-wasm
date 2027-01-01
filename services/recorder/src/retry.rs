@@ -221,7 +221,6 @@ mod tests {
 
     #[test]
     fn retry_delays_double_up_to_the_cap() {
-        // Act
         let delays: Vec<Duration> = (1..=7)
             .map(|attempt| {
                 RetryPolicy::STANDARD
@@ -230,7 +229,6 @@ mod tests {
             })
             .collect();
 
-        // Assert
         assert_eq!(delays, [2, 4, 8, 16, 32, 60, 60].map(Duration::from_secs));
         assert_eq!(
             RetryPolicy::STANDARD.delay(1, Some(7), Duration::from_secs(300)),
@@ -253,12 +251,10 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn budget_starts_at_the_first_failure() {
-        // Arrange
         let mut budget = RetryBudget::new(RetryPolicy::STANDARD);
         let mut disabled = RetryBudget::new(RetryPolicy::NONE);
         tokio::time::advance(Duration::from_secs(6 * 60)).await;
 
-        // Act
         let first = budget.next(None);
         let none = disabled.next(None);
 

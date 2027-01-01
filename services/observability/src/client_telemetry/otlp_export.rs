@@ -435,7 +435,6 @@ mod tests {
 
     #[test]
     fn a_log_message_holding_json_is_not_one_the_collector_parses() {
-        // Arrange
         let messages = [
             r#"{"app_id":"spoofed"}"#,
             r#"text {  "app_id":"spoofed"} tail"#,
@@ -448,10 +447,8 @@ mod tests {
             .collect();
         let report = report(json!({ "clientId": "c1", "page": "p", "logs": logs }));
 
-        // Act
         let request = logs_request(&report, "anon").unwrap();
 
-        // Assert
         let records = request["resourceLogs"][0]["scopeLogs"][0]["logRecords"]
             .as_array()
             .unwrap();
@@ -467,7 +464,6 @@ mod tests {
 
     #[test]
     fn a_client_field_cannot_route_a_log_to_the_browser_session_table() {
-        // Arrange
         let report = report(json!({
             "clientId": "c1",
             "page": "p",
@@ -480,10 +476,8 @@ mod tests {
             }],
         }));
 
-        // Act
         let request = logs_request(&report, "anon").unwrap();
 
-        // Assert
         let attributes = &request["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0]["attributes"];
         assert!(
             !attributes.to_string().contains("rr-web.event"),
@@ -493,7 +487,6 @@ mod tests {
 
     #[test]
     fn a_log_carries_the_server_s_app_id_and_not_the_client_s() {
-        // Arrange
         let report = report(json!({
             "clientId": "c1",
             "page": "live-viewer",
@@ -506,10 +499,8 @@ mod tests {
             }],
         }));
 
-        // Act
         let request = logs_request(&report, "anon").unwrap();
 
-        // Assert
         let resource_logs = &request["resourceLogs"][0];
         assert_eq!(
             resource_logs["resource"]["attributes"][0]["value"]["stringValue"],
@@ -533,7 +524,6 @@ mod tests {
 
     #[test]
     fn a_log_written_in_a_span_carries_the_span_s_ids() {
-        // Arrange
         let in_span = report(json!({
             "clientId": "c1",
             "page": "meeting",
@@ -552,11 +542,9 @@ mod tests {
             "logs": [{ "timeMs": 2, "level": "info", "target": "moqt", "message": "m" }],
         }));
 
-        // Act
         let in_span = logs_request(&in_span, "anon").unwrap();
         let outside = logs_request(&outside, "anon").unwrap();
 
-        // Assert
         let record = &in_span["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0];
         assert_eq!(record["traceId"], "0123456789abcdef0123456789abcdef");
         assert_eq!(record["spanId"], "0123456789abcdef");
@@ -590,13 +578,10 @@ mod tests {
 
     #[test]
     fn a_span_carries_the_server_s_app_id_and_not_the_client_s() {
-        // Arrange
         let report = span_report(json!({ "app_id": "spoofed", "request_id": 4 }), None);
 
-        // Act
         let request = traces_request(&report, "anon").unwrap();
 
-        // Assert
         assert_eq!(
             request["resourceSpans"][0]["resource"]["attributes"][0]["value"]["stringValue"],
             "moq-cli"
@@ -620,13 +605,10 @@ mod tests {
 
     #[test]
     fn a_span_without_a_parent_or_an_outcome_omits_them() {
-        // Arrange
         let report = span_report(json!({}), None);
 
-        // Act
         let request = traces_request(&report, "anon").unwrap();
 
-        // Assert
         let span = first_span(&request).as_object().unwrap();
         assert!(!span.contains_key("parentSpanId"));
         assert!(!span.contains_key("status"));
@@ -634,15 +616,12 @@ mod tests {
 
     #[test]
     fn a_span_s_outcome_becomes_its_status() {
-        // Arrange
         let ok = span_report(json!({ "outcome": "ok" }), Some("fedcba9876543210"));
         let rejected = span_report(json!({ "outcome": "rejected" }), None);
 
-        // Act
         let ok = traces_request(&ok, "anon").unwrap();
         let rejected = traces_request(&rejected, "anon").unwrap();
 
-        // Assert
         assert_eq!(first_span(&ok)["parentSpanId"], "fedcba9876543210");
         assert_eq!(first_span(&ok)["status"], json!({ "code": 1 }));
         assert_eq!(
@@ -653,7 +632,6 @@ mod tests {
 
     #[test]
     fn player_stats_become_points_of_the_client_and_its_app() {
-        // Arrange
         let report = report(json!({
             "clientId": "c1",
             "page": "live-viewer",
@@ -671,10 +649,8 @@ mod tests {
             }],
         }));
 
-        // Act
         let request = metrics_request(&report, "app-1").unwrap();
 
-        // Assert
         let buffer = &metric(&request, "client.player.buffer")["gauge"]["dataPoints"][0];
         assert_eq!(buffer["asDouble"], 120.5);
         assert_eq!(buffer["timeUnixNano"], "1000000000");
@@ -723,7 +699,6 @@ mod tests {
 
     #[test]
     fn stats_of_one_track_among_several_carry_its_namespace_and_source() {
-        // Arrange
         let report = report(json!({
             "clientId": "c1",
             "page": "meeting",
@@ -735,10 +710,8 @@ mod tests {
             }],
         }));
 
-        // Act
         let request = metrics_request(&report, "anon").unwrap();
 
-        // Assert
         let buffer = &metric(&request, "client.player.buffer")["gauge"]["dataPoints"][0];
         assert_eq!(
             buffer["attributes"],
@@ -753,7 +726,6 @@ mod tests {
 
     #[test]
     fn publisher_audio_stats_become_points_of_the_source() {
-        // Arrange
         let report = report(json!({
             "clientId": "c1",
             "page": "meeting",
@@ -775,10 +747,8 @@ mod tests {
             }],
         }));
 
-        // Act
         let request = metrics_request(&report, "anon").unwrap();
 
-        // Assert
         let point = |name| metric(&request, name)["gauge"]["dataPoints"][0].clone();
         assert_eq!(
             point("client.publisher.audio_input_frames")["asDouble"],
@@ -815,7 +785,6 @@ mod tests {
 
     #[test]
     fn publisher_video_stats_become_points_of_the_source_and_its_renditions() {
-        // Arrange
         let report = report(json!({
             "clientId": "c1",
             "page": "meeting",
@@ -840,7 +809,6 @@ mod tests {
             }],
         }));
 
-        // Act
         let request = metrics_request(&report, "anon").unwrap();
 
         // Assert: only the renditions' points name the rendition
@@ -890,10 +858,8 @@ mod tests {
 
     #[test]
     fn a_report_without_logs_stats_or_spans_exports_nothing() {
-        // Arrange
         let report = report(json!({ "clientId": "c1", "page": "p" }));
 
-        // Act / Assert
         assert!(logs_request(&report, "anon").is_none());
         assert!(metrics_request(&report, "anon").is_none());
         assert!(traces_request(&report, "anon").is_none());

@@ -151,13 +151,10 @@ mod tests {
 
     #[test]
     fn namespaces_count_only_traffic_with_the_apps_clients() {
-        // Arrange
         let scope = AppScope::App("app".to_string());
 
-        // Act
         let sql = namespaces_sql("obs", &scope);
 
-        // Assert
         assert_eq!(
             sql.matches("IN (SELECT relay_id, session_id").count(),
             2,
@@ -172,13 +169,10 @@ mod tests {
 
     #[test]
     fn sessions_are_the_apps_client_sessions_busiest_first() {
-        // Arrange
         let scope = AppScope::App("app".to_string());
 
-        // Act
         let sql = sessions_sql("obs", &scope);
 
-        // Assert
         assert!(
             sql.contains("peer = 'client' AND app_id = {app:String}"),
             "{sql}"
@@ -191,14 +185,11 @@ mod tests {
 
     #[test]
     fn demo_usage_reads_the_anonymous_and_temporary_apps() {
-        // Arrange
         let scope = AppScope::Demos;
 
-        // Act
         let sessions = sessions_sql("obs", &scope);
         let namespaces = namespaces_sql("obs", &scope);
 
-        // Assert
         assert!(
             sessions.contains(
                 "peer = 'client' AND (app_id = {anonymous:String} OR startsWith(app_id, {temporary_prefix:String}))"
@@ -221,7 +212,6 @@ mod tests {
 
     #[test]
     fn a_session_id_reaches_the_browser_unrounded() {
-        // Arrange
         let session = SessionUsage {
             relay_id: "relay-a".to_string(),
             session_id: 1_791_278_627_397_623_670,
@@ -232,7 +222,6 @@ mod tests {
             last_seen_ms: 5,
         };
 
-        // Act / Assert
         assert_eq!(
             serde_json::to_value(&session).unwrap()["session_id"],
             json!("1791278627397623670")

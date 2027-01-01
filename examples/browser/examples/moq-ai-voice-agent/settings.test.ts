@@ -19,41 +19,31 @@ const TABLE: BotOptionTable = {
 }
 
 test('buildBotOptions sends only the chosen keys the table allows', () => {
-  // Arrange
   const selections: VoiceAgentSelections = { situation: 'online-friend', language: 'en', stt: 'chirp_3' }
 
-  // Act
   const options = buildBotOptions(TABLE, selections)
 
-  // Assert
   expect(options).toEqual({ situation: 'online-friend', language: 'en', stt: 'chirp_3' })
 })
 
 test('buildBotOptions drops a selection the table does not allow', () => {
-  // Arrange
   const table: BotOptionTable = { stt: ['chirp_3'] }
   const selections: VoiceAgentSelections = { stt: 'gemini-transcribe-live-1', llm: 'gemini-4-hydrogen' }
 
-  // Act
   const options = buildBotOptions(table, selections)
 
-  // Assert
   expect(options).toEqual({})
 })
 
 test('visibleOptionKeys hides keys the table lacks or leaves empty', () => {
-  // Arrange
   const table: BotOptionTable = { situation: ['assistant'], language: [], stt: ['chirp_3'], llm: [] }
 
-  // Act
   const keys = visibleOptionKeys(table)
 
-  // Assert
   expect(keys).toEqual(['situation', 'stt'])
 })
 
 test('resolveSelections keeps valid stored choices and drops unknown or stale ones', () => {
-  // Arrange
   const stored = {
     situation: 'online-friend',
     language: 'en',
@@ -62,10 +52,8 @@ test('resolveSelections keeps valid stored choices and drops unknown or stale on
     unknown: 'ignored'
   }
 
-  // Act
   const selections = resolveSelections(TABLE, stored, 'ja')
 
-  // Assert
   expect(selections).toEqual({
     situation: 'online-friend',
     language: 'en',
@@ -77,13 +65,11 @@ test('resolveSelections keeps valid stored choices and drops unknown or stale on
 })
 
 test('resolveSelections defaults the language to the page UI language', () => {
-  // Arrange / Act / Assert
   expect(resolveSelections(TABLE, {}, 'en').language).toBe('en')
   expect(resolveSelections(TABLE, {}, 'ja').language).toBe('ja')
 })
 
 test('resolveSelections falls back to the first allowed value when the default is not in the table', () => {
-  // Arrange
   const table: BotOptionTable = {
     situation: ['clinic-reception'],
     language: ['en'],
@@ -92,10 +78,8 @@ test('resolveSelections falls back to the first allowed value when the default i
     tts: ['chirp3-hd']
   }
 
-  // Act
   const selections = resolveSelections(table, { stt: 'gemini-transcribe-live-1' }, 'ja')
 
-  // Assert
   expect(selections).toEqual({
     situation: 'clinic-reception',
     language: 'en',
@@ -106,21 +90,17 @@ test('resolveSelections falls back to the first allowed value when the default i
 })
 
 test('resolveSelections leaves keys the table lacks unselected and buildBotOptions omits them', () => {
-  // Arrange
   const table: BotOptionTable = { situation: ['assistant'], language: ['ja', 'en'] }
   const stored = { stt: 'chirp_3' }
 
-  // Act
   const selections = resolveSelections(table, stored, 'ja')
   const options = buildBotOptions(table, { ...selections, stt: 'chirp_3' })
 
-  // Assert
   expect(selections).toEqual({ situation: 'assistant', language: 'ja' })
   expect(options).toEqual({ situation: 'assistant', language: 'ja' })
 })
 
 test('storedSelections reads each remembered key and rememberSelection stores one', () => {
-  // Arrange
   const data = new Map<string, string>([
     ['moqt.voiceAgent.situation', 'online-friend'],
     ['moqt.other', 'ignored']
@@ -132,10 +112,8 @@ test('storedSelections reads each remembered key and rememberSelection stores on
     }
   }
 
-  // Act
   rememberSelection(storage, 'stt', 'chirp_3')
   const stored = storedSelections(storage)
 
-  // Assert
   expect(stored).toEqual({ situation: 'online-friend', stt: 'chirp_3' })
 })

@@ -217,10 +217,8 @@ fn replay(trace: &Trace) {
 #[test]
 #[ignore = "replays the traces docs/architecture/moqt/models/mbt.sh generates"]
 fn the_code_follows_every_trace_of_the_model() {
-    // Arrange
     let traces = traces();
 
-    // Act / Assert
     for trace in &traces {
         replay(trace);
     }

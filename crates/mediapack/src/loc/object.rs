@@ -128,7 +128,6 @@ mod tests {
 
     #[test]
     fn reads_the_known_extensions() {
-        // Arrange
         let object = LocObject {
             extensions: vec![
                 LocExtension::varint(TIMESTAMP_ID, 1_700_000_000_000_000),
@@ -138,7 +137,6 @@ mod tests {
             payload: Bytes::from_static(&[9]),
         };
 
-        // Act / Assert
         assert_eq!(
             object.capture_timestamp(),
             Some(Timestamp::from_micros(1_700_000_000_000_000))
@@ -156,7 +154,6 @@ mod tests {
 
     #[test]
     fn reads_a_timestamp_in_media_time_as_micros_but_no_capture_timestamp() {
-        // Arrange
         let object = LocObject {
             extensions: vec![
                 LocExtension::varint(TIMESCALE_ID, 48_000),
@@ -165,29 +162,24 @@ mod tests {
             payload: Bytes::new(),
         };
 
-        // Act / Assert
         assert_eq!(object.timestamp(), Some(Timestamp::from_micros(2_000_000)));
         assert_eq!(object.capture_timestamp(), None);
     }
 
     #[test]
     fn ignores_an_extension_whose_value_type_does_not_match_its_id() {
-        // Arrange
         let object = LocObject {
             extensions: vec![LocExtension::bytes(TIMESTAMP_ID, Bytes::from_static(&[0]))],
             payload: Bytes::new(),
         };
 
-        // Act / Assert
         assert_eq!(object.capture_timestamp(), None);
     }
 
     #[test]
     fn reports_missing_extensions_as_absent() {
-        // Arrange
         let object = LocObject::default();
 
-        // Act / Assert
         assert_eq!(object.capture_timestamp(), None);
         assert_eq!(object.video_config(), None);
     }
@@ -195,16 +187,13 @@ mod tests {
     #[cfg(feature = "serde")]
     #[test]
     fn serializes_extensions_as_id_and_tagged_value() {
-        // Arrange
         let extensions = vec![
             LocExtension::varint(TIMESTAMP_ID, 7),
             LocExtension::bytes(VIDEO_CONFIG_ID, Bytes::from_static(&[1, 2])),
         ];
 
-        // Act
         let json = serde_json::to_string(&extensions).unwrap();
 
-        // Assert
         assert_eq!(
             json,
             r#"[{"id":16,"value":{"varint":7}},{"id":13,"value":{"bytes":[1,2]}}]"#

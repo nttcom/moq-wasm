@@ -147,26 +147,20 @@ mod tests {
 
     #[test]
     fn passes_single_nal_unit_payloads_through() {
-        // Arrange
         let mut depacketizer = Depacketizer::new();
 
-        // Act
         let nals = depacketizer.push(&IDR_SLICE).unwrap();
 
-        // Assert
         assert_eq!(nals, [Bytes::from_static(&IDR_SLICE)]);
     }
 
     #[test]
     fn splits_stap_a_into_its_nal_units() {
-        // Arrange
         let mut depacketizer = Depacketizer::new();
         let payload = stap_a(&[&FIXTURE_SPS, &FIXTURE_PPS]);
 
-        // Act
         let nals = depacketizer.push(&payload).unwrap();
 
-        // Assert
         assert_eq!(
             nals,
             [
@@ -183,13 +177,11 @@ mod tests {
 
     #[test]
     fn fragments_and_reassembles_large_nal_units() {
-        // Arrange
         let nal: Vec<u8> = std::iter::once(0x65)
             .chain((0..100).map(|byte| byte as u8))
             .collect();
         let mut depacketizer = Depacketizer::new();
 
-        // Act
         let payloads = packetize(&nal, 42);
         let mut nals = Vec::new();
         for payload in &payloads {
@@ -206,27 +198,22 @@ mod tests {
 
     #[test]
     fn keeps_small_nal_units_whole() {
-        // Act
         let payloads = packetize(&IDR_SLICE, 1200);
 
-        // Assert
         assert_eq!(payloads, [Bytes::from_static(&IDR_SLICE)]);
     }
 
     #[test]
     fn drops_a_fragment_cut_by_loss() {
-        // Arrange
         let nal: Vec<u8> = std::iter::once(0x65).chain(0..60).collect();
         let payloads = packetize(&nal, 22);
         let mut depacketizer = Depacketizer::new();
 
-        // Act
         let first = depacketizer.push(&payloads[0]).unwrap();
         depacketizer.reset();
         let last = depacketizer.push(&payloads[2]).unwrap();
         let next = depacketizer.push(&IDR_SLICE).unwrap();
 
-        // Assert
         assert!(first.is_empty());
         assert!(last.is_empty());
         assert_eq!(next, [Bytes::from_static(&IDR_SLICE)]);
@@ -234,21 +221,18 @@ mod tests {
 
     #[test]
     fn restarts_on_a_new_start_fragment() {
-        // Arrange
         let first_nal: Vec<u8> = std::iter::once(0x65).chain(0..60).collect();
         let second_nal: Vec<u8> = std::iter::once(0x41).chain(100..160).collect();
         let first = packetize(&first_nal, 22);
         let second = packetize(&second_nal, 22);
         let mut depacketizer = Depacketizer::new();
 
-        // Act
         depacketizer.push(&first[0]).unwrap();
         let mut nals = Vec::new();
         for payload in &second {
             nals.extend(depacketizer.push(payload).unwrap());
         }
 
-        // Assert
         assert_eq!(nals, [Bytes::from(second_nal)]);
     }
 
@@ -262,38 +246,31 @@ mod tests {
         let mut depacketizer = Depacketizer::new();
         depacketizer.push(&start).unwrap();
 
-        // Act
         let nals = depacketizer.push(&end).unwrap();
 
-        // Assert
         let lengths: Vec<usize> = nals.iter().map(Bytes::len).collect();
         assert_eq!(lengths, [nal_length]);
     }
 
     #[test]
     fn drops_a_fragment_exceeding_the_nal_unit_bound() {
-        // Arrange
         let mut start = vec![0x7C, 0x85];
         start.resize(FU_HEADER_LENGTH + MAX_NAL_UNIT_LENGTH - 1, 0);
         let middle = [0x7C, 0x05, 0, 0];
         let mut depacketizer = Depacketizer::new();
         depacketizer.push(&start).unwrap();
 
-        // Act
         let overflow = depacketizer.push(&middle);
         let skipped = depacketizer.push(&middle).unwrap();
 
-        // Assert
         assert!(overflow.is_err());
         assert!(skipped.is_empty());
     }
 
     #[test]
     fn rejects_interleaved_and_empty_payloads() {
-        // Arrange
         let mut depacketizer = Depacketizer::new();
 
-        // Act / Assert
         assert!(depacketizer.push(&[]).is_err());
         assert!(depacketizer.push(&[0x79, 0, 0]).is_err());
         assert!(depacketizer.push(&[0x7D, 0x85]).is_err());

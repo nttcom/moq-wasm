@@ -38,12 +38,10 @@ test('added text is delivered when its capture time is due, late text at once wi
   )
   await session.drained
 
-  // Act
   environment.advanceTo(startMs + 100)
   await added.close()
   environment.advanceTo(startMs + 1_000)
 
-  // Assert
   expect(session.calls).toEqual([{ method: 'subscribeCurrentGroup', track: 'text_en', options: { priority: 16 } }])
   expect(delivered).toEqual([
     [TEXT, 30, 0],
@@ -53,7 +51,6 @@ test('added text is delivered when its capture time is due, late text at once wi
 })
 
 test('an onText that throws is reported and the later texts are still delivered', async () => {
-  // Arrange
   const startMs = environment.nowMs
   const at = (offsetMs: number) => (startMs + offsetMs) * MICROS_PER_MILLI
   const session = new FakeSession(undefined, [receivedObject(1n, 0n, at(10)), receivedObject(1n, 1n, at(20))])
@@ -74,16 +71,13 @@ test('an onText that throws is reported and the later texts are still delivered'
   )
   await session.drained
 
-  // Act
   environment.advanceTo(startMs + 100)
 
-  // Assert
   expect(reported).toEqual([error, error])
   expect(delivered).toEqual([10, 20])
 })
 
 test('the end of the track is told at once, and the texts received before it still wait for their time', async () => {
-  // Arrange
   const startMs = environment.nowMs
   const session = new FakeSession(undefined, [receivedObject(1n, 0n, (startMs + 50) * MICROS_PER_MILLI)])
   const playout = { dueAt: (captureMicros: number) => captureMicros / MICROS_PER_MILLI }
@@ -97,11 +91,9 @@ test('the end of the track is told at once, and the texts received before it sti
   )
   await session.drained
 
-  // Act
   session.publishDone('text_ja', { code: 'TRACK_ENDED', reason: 'no viewers' })
   await Promise.resolve()
   environment.advanceTo(startMs + 100)
 
-  // Assert
   expect(events).toEqual(['ended: no viewers', 'text'])
 })

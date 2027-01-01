@@ -168,7 +168,6 @@ mod tests {
 
     #[test]
     fn a_catalog_whose_tracks_meet_the_draft_is_valid() {
-        // Arrange
         let mut video = loc_video("video");
         video.namespace = Some("example.com/live/channel1".to_string());
         video.render_group = Some(1);
@@ -182,22 +181,18 @@ mod tests {
         );
         chat.event_type = Some("com.example.chat".to_string());
 
-        // Act / Assert
         assert_eq!(validate(&catalog(vec![video, timeline, chat])), Ok(()));
     }
 
     #[test]
     fn a_track_with_an_empty_name_is_invalid() {
-        // Act / Assert
         assert!(validate(&catalog(vec![Track::new("", KnownPackaging::Cmaf, true)])).is_err());
     }
 
     #[test]
     fn a_namespace_with_an_empty_field_or_over_32_fields_is_invalid() {
-        // Arrange
         let namespaces = ["", "/live", "live/", "live//a", &["a"; 33].join("/")];
 
-        // Act / Assert
         for namespace in namespaces {
             let mut track = Track::new("media", KnownPackaging::Cmaf, true);
             track.namespace = Some(namespace.to_string());
@@ -207,23 +202,19 @@ mod tests {
 
     #[test]
     fn a_namespace_of_32_fields_is_valid() {
-        // Arrange
         let mut track = Track::new("media", KnownPackaging::Cmaf, true);
         track.namespace = Some(["a"; 32].join("/"));
 
-        // Act / Assert
         assert_eq!(validate(&catalog(vec![track])), Ok(()));
     }
 
     #[test]
     fn a_dependency_naming_one_other_track_resolves() {
-        // Arrange
         let timeline = with_depends(
             Track::new("timeline", KnownPackaging::MediaTimeline, true),
             vec!["video".into()],
         );
 
-        // Act / Assert
         assert_eq!(
             validate(&catalog(vec![loc_video("video"), timeline])),
             Ok(())
@@ -232,7 +223,6 @@ mod tests {
 
     #[test]
     fn a_dependency_that_does_not_resolve_to_one_other_track_or_a_render_group_is_invalid() {
-        // Arrange
         let timeline = |depends| {
             with_depends(
                 Track::new("timeline", KnownPackaging::MediaTimeline, true),
@@ -253,7 +243,6 @@ mod tests {
             ]),
         ];
 
-        // Act / Assert
         for catalog in catalogs {
             assert!(validate(&catalog).is_err(), "{catalog:?}");
         }
@@ -261,7 +250,6 @@ mod tests {
 
     #[test]
     fn a_track_without_a_field_its_packaging_and_role_require_is_invalid() {
-        // Arrange
         let mut video = loc_video("video");
         video.bitrate = None;
         let mut audio = Track::new("audio", KnownPackaging::Loc, true);
@@ -279,7 +267,6 @@ mod tests {
         sign_language.codec = Some("avc1.42e01e".to_string());
         let event_timeline = Track::new("chat", KnownPackaging::EventTimeline, true);
 
-        // Act
         let errors = [
             video,
             audio,
@@ -289,7 +276,6 @@ mod tests {
         ]
         .map(|track| validate(&catalog(vec![track])));
 
-        // Assert
         assert_eq!(
             errors,
             [
@@ -304,11 +290,9 @@ mod tests {
 
     #[test]
     fn a_loc_track_of_another_role_requires_nothing_more() {
-        // Arrange
         let mut subtitle = Track::new("subtitle", KnownPackaging::Loc, true);
         subtitle.role = Some(KnownTrackRole::Subtitle.into());
 
-        // Act / Assert
         assert_eq!(validate(&catalog(vec![subtitle])), Ok(()));
     }
 
@@ -361,7 +345,6 @@ mod tests {
             listed_tracks in vec((name(), option::of(0u64..3)), 1..6),
             dependency in dependency(),
         ) {
-            // Arrange
             let tracks: Vec<Track> = listed_tracks
                 .into_iter()
                 .map(|(name, render_group)| {
@@ -372,7 +355,6 @@ mod tests {
                 .collect();
             let listed = Listed::new(&tracks);
 
-            // Act / Assert
             for track in &tracks {
                 prop_assert_eq!(
                     check_dependency(&listed, track, &dependency),

@@ -278,7 +278,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_client_subscriber_reads_only_audio_when_video_is_off() {
-        // Arrange
         let mut publisher = FakePublisher::spawn("reader-audio-only");
         ensure_tracks(&publisher.origin, &[msf::CATALOG_TRACK_NAME, "audio"]).await;
         publisher
@@ -296,7 +295,6 @@ mod tests {
             ..TrackChoice::default()
         };
 
-        // Act
         let mut reader =
             BroadcastReader::run_with_subscriber(session.subscriber(), NAMESPACE, choice, None)
                 .await
@@ -322,7 +320,6 @@ mod tests {
         })
         .await;
 
-        // Assert
         assert_eq!(publisher.next_served().await, msf::CATALOG_TRACK_NAME);
         assert_eq!(publisher.next_served().await, "audio");
         assert_eq!(audio.data, Bytes::from_static(&OPUS_20_MS_FRAME));
@@ -418,7 +415,6 @@ mod tests {
 
     #[tokio::test]
     async fn asks_for_a_new_group_of_video_only_and_bounds_the_delivery_time() {
-        // Arrange
         let mut publisher = FakePublisher::spawn_draft18("reader-subscribe-options");
         let video_requests = Arc::new(Notify::new());
         let audio_requests = Arc::new(Notify::new());
@@ -445,7 +441,6 @@ mod tests {
             .unwrap();
         let session = connect(&publisher.url).await;
 
-        // Act
         let _reader = BroadcastReader::run(&session, NAMESPACE, TrackChoice::default(), None)
             .await
             .unwrap();

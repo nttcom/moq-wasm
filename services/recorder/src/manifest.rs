@@ -160,10 +160,8 @@ mod tests {
             },
         ];
 
-        // Act
         let manifest = to_value(manifest(&members, &[PathBuf::from("b-1.mp4")])).unwrap();
 
-        // Assert
         assert_eq!(
             manifest.to_string(),
             concat!(
@@ -200,16 +198,13 @@ mod tests {
 
     #[test]
     fn reads_a_manifest_without_screen_shares() {
-        // Arrange
         let manifest = json!({ "members": [{
             "namespace": "anon/room/a",
             "files": [{ "key": "1/anon/room/a/10-1.mp4", "capture_origin_us": 1_000 }],
         }] });
 
-        // Act
         let members = from_value::<Manifest>(manifest).unwrap().members;
 
-        // Assert
         assert_eq!(members[0].files.len(), 1);
         assert!(members[0].screen_share.is_empty());
     }
@@ -242,7 +237,6 @@ mod tests {
             ]
         };
 
-        // Act
         let tolerant = download_all(&store, listed(), &dir).await;
         let strict = download_all_strict(&store, listed(), &dir).await;
 
@@ -292,7 +286,6 @@ mod tests {
             ]
         };
 
-        // Act
         let tolerant = download_all(&store, listed(), &dir).await;
         let strict = download_all_strict(&store, listed(), &dir).await;
 

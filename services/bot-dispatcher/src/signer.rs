@@ -69,17 +69,14 @@ mod tests {
 
     #[tokio::test]
     async fn a_bot_subscribes_to_its_room_and_publishes_only_its_presence() {
-        // Arrange
         let file = TemporaryRegistryFile::new();
         let signer = signer(&file);
 
-        // Act
         let token = signer
             .sign("app", "app/room/a", "recorder", 100)
             .await
             .unwrap();
 
-        // Assert
         verify_signature(&token, "app-secret").unwrap();
         let payload = decode_unverified_payload(&token).unwrap();
         assert_eq!(payload["subscribe"], "room/a");
@@ -89,17 +86,14 @@ mod tests {
 
     #[tokio::test]
     async fn a_temporary_app_is_signed_with_the_temporary_secret() {
-        // Arrange
         let file = TemporaryRegistryFile::new();
         let signer = signer(&file);
 
-        // Act
         let token = signer
             .sign("temp-1", "temp-1/room", "chat", 100)
             .await
             .unwrap();
 
-        // Assert
         verify_signature(&token, "temporary-secret").unwrap();
     }
 
@@ -110,26 +104,22 @@ mod tests {
         file.write("not json");
         let signer = BotTokenSigner::new(file.reader(), Some("temporary-secret".into()));
 
-        // Act
         let token = signer
             .sign("temp-1", "temp-1/room", "chat", 100)
             .await
             .unwrap();
 
-        // Assert
         verify_signature(&token, "temporary-secret").unwrap();
     }
 
     #[tokio::test]
     async fn a_temporary_app_without_the_temporary_secret_is_refused_even_when_registered() {
-        // Arrange
         let file = TemporaryRegistryFile::new();
         file.put(&json!([
             { "appId": "temp-1", "secret": "registered-temporary-secret", "isRelay": false },
         ]));
         let signer = BotTokenSigner::new(file.reader(), None);
 
-        // Act / Assert
         assert!(
             signer
                 .sign("temp-1", "temp-1/room", "chat", 100)
@@ -140,11 +130,9 @@ mod tests {
 
     #[tokio::test]
     async fn an_unknown_app_a_relay_or_a_room_of_another_app_is_refused() {
-        // Arrange
         let file = TemporaryRegistryFile::new();
         let signer = signer(&file);
 
-        // Act / Assert
         assert!(
             signer
                 .sign("other", "other/room", "chat", 100)

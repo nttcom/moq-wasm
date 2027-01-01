@@ -41,7 +41,6 @@ mod tests {
 
     #[test]
     fn packet_duration_follows_the_toc_byte() {
-        // Arrange
         let cases: [(&[u8], u32); 5] = [
             (&[0x00, 1, 2], 480),         // SILK 10 ms, one frame
             (&[0x68, 1, 2], 960),         // Hybrid 20 ms, one frame
@@ -50,7 +49,6 @@ mod tests {
             (&[0x0B, 0x03, 1, 2], 2_880), // SILK 20 ms, code 3 with three frames
         ];
 
-        // Act / Assert
         for (packet, expected) in cases {
             assert_eq!(packet_duration(packet).unwrap(), expected, "{packet:?}");
         }

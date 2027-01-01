@@ -102,17 +102,14 @@ mod tests {
 
     #[tokio::test]
     async fn a_verified_token_is_answered_from_memory_until_it_expires() {
-        // Arrange
         let exp = unix_now() + 30;
         let vts = StubServer::run(StatusCode::OK, answer(exp - 60, exp)).await;
         let verifier = AppVerifier::new(format!("{}/verify", vts.url()));
         let expired = SystemTime::UNIX_EPOCH + Duration::from_secs(exp + 61);
 
-        // Act
         let first = verifier.verify("jwt").await.unwrap();
         let second = verifier.verify("jwt").await.unwrap();
 
-        // Assert
         assert_eq!(
             (first.app_id.as_str(), second.app_id.as_str()),
             ("app-1", "app-1")
@@ -123,32 +120,26 @@ mod tests {
 
     #[tokio::test]
     async fn a_verified_token_is_answered_from_memory_for_a_minute_at_most() {
-        // Arrange
         let now = unix_now();
         let vts = StubServer::run(StatusCode::OK, answer(now, now + 3600)).await;
         let verifier = AppVerifier::new(format!("{}/verify", vts.url()));
         verifier.verify("jwt").await.unwrap();
         let verified_at = SystemTime::now();
 
-        // Act
         let within = verifier.cached("jwt", verified_at + Duration::from_secs(59));
         let after = verifier.cached("jwt", verified_at + Duration::from_secs(61));
 
-        // Assert
         assert!(within.is_some());
         assert!(after.is_none());
     }
 
     #[tokio::test]
     async fn a_token_the_vts_signed_but_already_expired_has_invalid_claims() {
-        // Arrange
         let vts = StubServer::run(StatusCode::OK, answer(940, 1_000)).await;
         let verifier = AppVerifier::new(format!("{}/verify", vts.url()));
 
-        // Act
         let result = verifier.verify("jwt").await;
 
-        // Assert
         assert!(matches!(result, Err(AuthorizeError::InvalidClaims(_))));
     }
 }

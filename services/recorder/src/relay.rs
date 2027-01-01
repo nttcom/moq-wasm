@@ -216,7 +216,6 @@ mod tests {
             .await
             .unwrap();
 
-        // Act
         let mut track = subscribe(&connection.session, NAMESPACE, AUDIO)
             .await
             .unwrap();
@@ -228,7 +227,6 @@ mod tests {
             .unwrap()
             .unwrap();
 
-        // Assert
         assert_eq!((object.group_id, object.object_id), (0, 1));
         assert_eq!(object.payload, &b"o1"[..]);
         connection.close().await;

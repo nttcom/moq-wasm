@@ -83,19 +83,15 @@ mod tests {
 
     #[test]
     fn consecutive_failures_back_off_from_one_minute_to_one_hour() {
-        // Arrange
         let expected = [1, 2, 4, 8, 16, 32, 60, 60].map(minutes);
 
-        // Act
         let delays = std::array::from_fn::<_, 8, _>(|index| retry_delay(index as u32 + 1));
 
-        // Assert
         assert_eq!(delays, expected);
     }
 
     #[test]
     fn the_first_retry_waits_one_minute() {
-        // Act / Assert
         assert_eq!(retry_delay(1), minutes(1));
     }
 
@@ -120,13 +116,11 @@ mod tests {
         })
         .await;
 
-        // Assert
         assert!(retried.is_ok());
     }
 
     #[tokio::test]
     async fn a_failed_run_is_retried() {
-        // Arrange
         tokio::time::pause();
         let server = fake_search_server(768).await;
         server.fail_next_deletes(1);

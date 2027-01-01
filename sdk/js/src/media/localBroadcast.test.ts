@@ -69,25 +69,21 @@ function holdRemoval(): () => void {
 }
 
 test('setVideoEncoding during a video removal starts no encoder for the removed track', async () => {
-  // Arrange
   const camera = new FakeTrack('video')
   const source = await cameraSource(camera)
   const finishRemoval = holdRemoval()
   const removing = source.setVideo(false)
   await settle()
 
-  // Act
   source.setVideoEncoding({ main: { bitrate: 500_000 } })
   finishRemoval()
   await removing
   await settle()
 
-  // Assert
   expect(environment.encoders(camera)).toHaveLength(0)
 })
 
 test('a video set during a video removal is published and previewed after it', async () => {
-  // Arrange
   const camera = new FakeTrack('video')
   const next = new FakeTrack('video')
   const source = await cameraSource(camera)
@@ -95,7 +91,6 @@ test('a video set during a video removal is published and previewed after it', a
   const removing = source.setVideo(false)
   await settle()
 
-  // Act
   const replacing = source.setVideo(next as unknown as MediaStreamTrack)
   finishRemoval()
   await Promise.all([removing, replacing])
@@ -108,28 +103,23 @@ test('a video set during a video removal is published and previewed after it', a
 })
 
 test('the video is encoded while a subscriber takes its CMAF sibling and not its LOC track', async () => {
-  // Arrange
   const camera = new FakeTrack('video')
   await cameraSource(camera)
   const [encoder] = environment.encoders(camera)
   environment.broadcast.onDemandChange('camera', false)
   environment.broadcast.onDemandChange('camera_cmaf', false)
 
-  // Act
   environment.broadcast.onDemandChange('camera_cmaf', true)
   environment.broadcast.onDemandChange('camera', false)
 
-  // Assert
   expect(encoder.messages.filter(({ type }) => type === 'wanted').at(-1)).toMatchObject({ rendition: 0, wanted: true })
 })
 
 test("a shared screen's still picture is repeated and listed so, and a camera's is not", async () => {
-  // Arrange
   const broadcast = await createBroadcast(environment.session, ['room'])
   const camera = new FakeTrack('video')
   const screen = new FakeTrack('video', { displaySurface: 'monitor' })
 
-  // Act
   await broadcast.addSource('camera', { video: camera as unknown as MediaStreamTrack })
   await broadcast.addSource('screen', { video: screen as unknown as MediaStreamTrack })
 
@@ -141,11 +131,9 @@ test("a shared screen's still picture is repeated and listed so, and a camera's 
 })
 
 test('a source sends its audio in datagrams only when it asks for them', async () => {
-  // Arrange
   const broadcast = await createBroadcast(environment.session, ['room'])
   const audio = () => new FakeTrack('audio') as unknown as MediaStreamTrack
 
-  // Act
   await broadcast.addSource('default', { audio: audio() })
   await broadcast.addSource('stream', { audio: audio(), audioDelivery: 'stream' })
   await broadcast.addSource('datagram', { audio: audio(), audioDelivery: 'datagram' })
@@ -155,25 +143,20 @@ test('a source sends its audio in datagrams only when it asks for them', async (
 })
 
 test('a source skips the silence of its audio only when it asks to', async () => {
-  // Arrange
   const broadcast = await createBroadcast(environment.session, ['room'])
   const tracks = [new FakeTrack('audio'), new FakeTrack('audio')]
 
-  // Act
   await broadcast.addSource('music', { audio: tracks[0] as unknown as MediaStreamTrack })
   await broadcast.addSource('microphone', { audio: tracks[1] as unknown as MediaStreamTrack, skipSilence: true })
 
-  // Assert
   const skipping = tracks.map((track) => environment.encoders(track)[0].messages[0].skipSilence)
   expect(skipping).toEqual([false, true])
 })
 
 test('a source marks its audio as DRED only when it asks for it', async () => {
-  // Arrange
   const broadcast = await createBroadcast(environment.session, ['room'])
   const camera = () => new FakeTrack('video') as unknown as MediaStreamTrack
 
-  // Act
   await broadcast.addSource('default', { video: camera() })
   await broadcast.addSource('datagram', { video: camera(), audioDelivery: 'datagram' })
   await broadcast.addSource('dred', { video: camera(), audioDelivery: 'datagram', dred: true })
@@ -183,23 +166,18 @@ test('a source marks its audio as DRED only when it asks for it', async () => {
 })
 
 test('addSource rejects DRED on stream audio before capturing anything', async () => {
-  // Arrange
   const broadcast = await createBroadcast(environment.session, ['room'])
 
-  // Act
   const added = broadcast.addSource('microphone', { audio: true, dred: true })
 
-  // Assert
   await expect(added).rejects.toThrow("dred takes audioDelivery: 'datagram'")
   expect(environment.capturedTracks).toEqual([])
   expect(environment.broadcast.addedSources).toEqual([])
 })
 
 test('addSource rejects DRED together with skipSilence before capturing anything', async () => {
-  // Arrange
   const broadcast = await createBroadcast(environment.session, ['room'])
 
-  // Act
   const added = broadcast.addSource('microphone', {
     audio: true,
     audioDelivery: 'datagram',
@@ -207,25 +185,21 @@ test('addSource rejects DRED together with skipSilence before capturing anything
     skipSilence: true
   })
 
-  // Assert
   await expect(added).rejects.toThrow('dred does not take skipSilence')
   expect(environment.capturedTracks).toEqual([])
   expect(environment.broadcast.addedSources).toEqual([])
 })
 
 test('addSource rejects and releases the camera when the broadcast closes while its tracks are declared', async () => {
-  // Arrange
   const broadcast = await createBroadcast(environment.session, ['room'])
   const declaring = Promise.withResolvers<void>()
   environment.broadcast.declaring = declaring.promise
   const adding = broadcast.addSource('camera', { video: true })
   await environment.broadcast.declareCalled
 
-  // Act
   await broadcast.close()
   declaring.resolve()
 
-  // Assert
   await expect(adding).rejects.toThrow('the broadcast is closed')
   expect(environment.capturedTracks.map(({ stopped }) => stopped)).toEqual([true])
   expect(environment.workers).toEqual([])
@@ -233,12 +207,10 @@ test('addSource rejects and releases the camera when the broadcast closes while 
 })
 
 test('close closes the native broadcast once, after the sources are removed', async () => {
-  // Arrange
   const broadcast = await createBroadcast(environment.session, ['room'])
   await broadcast.addSource('camera', { video: new FakeTrack('video') as unknown as MediaStreamTrack })
   const finishRemoval = holdRemoval()
 
-  // Act
   const closing = broadcast.close()
   await settle()
   const closesDuringRemoval = environment.broadcast.closes
@@ -246,12 +218,10 @@ test('close closes the native broadcast once, after the sources are removed', as
   await closing
   await broadcast.close()
 
-  // Assert
   expect([closesDuringRemoval, environment.broadcast.closes]).toEqual([0, 1])
 })
 
 test('close closes the native broadcast after every source closes, and rejects when one does not close', async () => {
-  // Arrange
   const broadcast = await createBroadcast(environment.session, ['room'])
   await broadcast.addSource('camera', { video: new FakeTrack('video') as unknown as MediaStreamTrack })
   await broadcast.addSource('screen', { video: new FakeTrack('video') as unknown as MediaStreamTrack })
@@ -261,7 +231,6 @@ test('close closes the native broadcast after every source closes, and rejects w
   environment.broadcast.sources[0].removal = cameraRemoval.promise
   environment.broadcast.sources[1].removal = screenRemoval.promise
 
-  // Act
   const closing = broadcast.close()
   await settle()
   cameraRemoval.reject(failure)
@@ -279,7 +248,6 @@ test('close closes the native broadcast after every source closes, and rejects w
 })
 
 test("close stops the source's captured camera even when its encoding fails to close", async () => {
-  // Arrange
   const broadcast = await createBroadcast(environment.session, ['room'])
   const source = await broadcast.addSource('camera', { video: true })
   const [camera] = environment.capturedTracks
@@ -289,7 +257,6 @@ test("close stops the source's captured camera even when its encoding fails to c
   const closing = broadcast.close()
   await settle()
 
-  // Act
   removal.reject(failure)
   const closingFailure = await closing.then(
     () => undefined,
@@ -302,7 +269,6 @@ test("close stops the source's captured camera even when its encoding fails to c
 })
 
 test('createBroadcast offers each event timeline it is given, in order', async () => {
-  // Act
   await createBroadcast(environment.session, ['room'], {
     eventTimelines: [
       { name: 'action', eventType: 'io.example.action.v1', priority: 0, retentionMs: 0 },
@@ -310,7 +276,6 @@ test('createBroadcast offers each event timeline it is given, in order', async (
     ]
   })
 
-  // Assert
   expect(environment.broadcast.eventTimelines).toEqual([
     ['action', 'io.example.action.v1', 0, 0],
     ['notes', 'io.example.notes.v1', undefined, undefined]
@@ -318,18 +283,15 @@ test('createBroadcast offers each event timeline it is given, in order', async (
 })
 
 test('createBroadcast refuses an event timeline priority past 255 without offering it', async () => {
-  // Act
   const created = createBroadcast(environment.session, ['room'], {
     eventTimelines: [{ name: 'action', eventType: 'io.example.action.v1', priority: 256 }]
   })
 
-  // Assert
   await expect(created).rejects.toBeInstanceOf(RangeError)
   expect(environment.broadcast.eventTimelines).toEqual([])
 })
 
 test('an onTrackEnded that throws is reported, the other listener is told and the source is still removed', async () => {
-  // Arrange
   const broadcast = await createBroadcast(environment.session, ['room'])
   const source = await broadcast.addSource('camera', { video: true })
   const error = new Error('onTrackEnded bug')
@@ -341,18 +303,15 @@ test('an onTrackEnded that throws is reported, the other listener is told and th
   })
   source.listen({ onTrackEnded: (kind) => heard.push(`track ${kind}`), onEnded: () => heard.push('ended') })
 
-  // Act
   environment.capturedTracks[0].end()
   await settle()
 
-  // Assert
   expect(reported).toEqual([error])
   expect(heard).toEqual(['track video', 'ended'])
   expect(broadcast.source('camera')).toBeUndefined()
 })
 
 test('an onError that throws is reported and the later failures still reach it', async () => {
-  // Arrange
   const error = new Error('onError bug')
   const heard: unknown[] = []
   const broadcast = await createBroadcast(environment.session, ['room'], {
@@ -364,63 +323,51 @@ test('an onError that throws is reported and the later failures still reach it',
   await broadcast.addSource('camera', { video: new FakeTrack('video') as unknown as MediaStreamTrack })
   const encoder = environment.workers[0] as unknown as { onmessage(event: { data: object }): void }
 
-  // Act
   encoder.onmessage({ data: { type: 'encoderError', rendition: 0, message: 'first' } })
   encoder.onmessage({ data: { type: 'encoderError', rendition: 0, message: 'second' } })
 
-  // Assert
   expect(reported).toEqual([error, error])
   expect(heard).toEqual(['Error: video encoder 0: encoderError: first', 'Error: video encoder 0: encoderError: second'])
 })
 
 test("addSource encodes the processor's audio and previews the microphone's", async () => {
-  // Arrange
   const microphone = new FakeTrack('audio')
   const processor = new FakeAudioProcessor()
 
-  // Act
   const source = await microphoneSource(microphone, processor)
 
-  // Assert
   expect(environment.encoders(processor.made[0])).toHaveLength(1)
   expect(environment.encoders(microphone)).toHaveLength(0)
   expect(source.stream.getAudioTracks()).toEqual([microphone])
 })
 
 test('setAudioProcessor switches the encoded audio and closes the previous processing', async () => {
-  // Arrange
   const microphone = new FakeTrack('audio')
   const first = new FakeAudioProcessor()
   const second = new FakeAudioProcessor()
   const source = await microphoneSource(microphone, first)
 
-  // Act
   await source.setAudioProcessor(second.process)
   await settle()
 
-  // Assert
   expect(environment.encoders(second.made[0])).toHaveLength(1)
   expect(environment.encoders(first.made[0])).toHaveLength(0)
   expect(first.closed).toEqual(first.made)
 })
 
 test('setAudioProcessor(undefined) encodes the microphone as captured', async () => {
-  // Arrange
   const microphone = new FakeTrack('audio')
   const processor = new FakeAudioProcessor()
   const source = await microphoneSource(microphone, processor)
 
-  // Act
   await source.setAudioProcessor(undefined)
   await settle()
 
-  // Assert
   expect(environment.encoders(microphone)).toHaveLength(1)
   expect(processor.closed).toEqual(processor.made)
 })
 
 test('a setAudioProcessor overtaken by a later one closes its processing and leaves the later one encoded', async () => {
-  // Arrange
   const microphone = new FakeTrack('audio')
   const slow = new FakeAudioProcessor()
   const fast = new FakeAudioProcessor()
@@ -428,36 +375,30 @@ test('a setAudioProcessor overtaken by a later one closes its processing and lea
   const releaseSlow = slow.hold()
   const overtaken = source.setAudioProcessor(slow.process)
 
-  // Act
   await source.setAudioProcessor(fast.process)
   releaseSlow()
   await overtaken
   await settle()
 
-  // Assert
   expect(slow.closed).toEqual(slow.made)
   expect(environment.encoders(fast.made[0])).toHaveLength(1)
   expect(fast.closed).toEqual([])
 })
 
 test('setAudio runs the new microphone through the processor and closes the old processing', async () => {
-  // Arrange
   const processor = new FakeAudioProcessor()
   const next = new FakeTrack('audio')
   const source = await microphoneSource(new FakeTrack('audio'), processor)
 
-  // Act
   await source.setAudio(next as unknown as MediaStreamTrack)
   await settle()
 
-  // Assert
   expect(processor.made).toHaveLength(2)
   expect(environment.encoders(processor.made[1])).toHaveLength(1)
   expect(processor.closed).toEqual([processor.made[0]])
 })
 
 test('a failed microphone selection during removal leaves the source off', async () => {
-  // Arrange
   const broadcast = await createBroadcast(environment.session, ['room'])
   const source = await broadcast.addSource('microphone', { audio: true })
   const [initial] = environment.capturedTracks
@@ -468,18 +409,15 @@ test('a failed microphone selection during removal leaves the source off', async
     throw new Error('unavailable')
   }
 
-  // Act
   await expect(source.setAudio(true)).rejects.toThrow('unavailable')
   finishRemoval()
   await removing
 
-  // Assert
   expect(initial.stopped).toBe(true)
   expect(source.stream.getAudioTracks()).toEqual([])
 })
 
 test('a slower setAudio does not replace a microphone set after it and stops the stale capture', async () => {
-  // Arrange
   const source = await microphoneSource(new FakeTrack('audio'))
   const releaseSlowCapture = Promise.withResolvers<void>()
   let capture = 0
@@ -495,7 +433,6 @@ test('a slower setAudio does not replace a microphone set after it and stops the
   await settle()
   const fast = source.setAudio({ deviceId: { exact: 'manual' } })
 
-  // Act
   await fast
   const [manual] = environment.capturedTracks
   releaseSlowCapture.resolve()
@@ -511,7 +448,6 @@ test('a slower setAudio does not replace a microphone set after it and stops the
 })
 
 test('a setAudio that finishes after setAudio(false) does not turn the audio back on', async () => {
-  // Arrange
   const source = await microphoneSource(new FakeTrack('audio'))
   const releaseCapture = Promise.withResolvers<void>()
   const getUserMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices)
@@ -523,7 +459,6 @@ test('a setAudio that finishes after setAudio(false) does not turn the audio bac
   await settle()
   const resetting = source.setAudio(false)
 
-  // Act
   await resetting
   releaseCapture.resolve()
   await setting
@@ -537,41 +472,33 @@ test('a setAudio that finishes after setAudio(false) does not turn the audio bac
 })
 
 test('removeSource closes the processing', async () => {
-  // Arrange
   const processor = new FakeAudioProcessor()
   const broadcast = await createBroadcast(environment.session, ['room'])
   await broadcast.addSource('microphone', { audio: true, audioProcessor: processor.process })
 
-  // Act
   await broadcast.removeSource('microphone')
 
-  // Assert
   expect(processor.closed).toEqual(processor.made)
   expect(environment.capturedTracks.map(({ stopped }) => stopped)).toEqual([true])
 })
 
 test('addSource rejects with the processor failure and releases the microphone', async () => {
-  // Arrange
   const broadcast = await createBroadcast(environment.session, ['room'])
   const failure = new Error('no AudioWorklet')
 
-  // Act
   const adding = broadcast.addSource('microphone', {
     audio: true,
     audioProcessor: () => Promise.reject(failure)
   })
 
-  // Assert
   await expect(adding).rejects.toBe(failure)
   expect(environment.capturedTracks.map(({ stopped }) => stopped)).toEqual([true])
   expect(broadcast.source('microphone')).toBeUndefined()
 })
 
 test('the chat event timeline opens one group and sends each message as an object with T and the text', async () => {
-  // Arrange
   const broadcast = await createBroadcast(environment.session, ['room'], { offerChat: true })
 
-  // Act
   await withNow(1_700_000_000_000, () => broadcast.eventTimeline('chat').send('hello'))
 
   // Assert: the offered track is registered with the defaults, then an empty opening group and the record
@@ -585,7 +512,6 @@ test('the chat event timeline opens one group and sends each message as an objec
 })
 
 test('an offered event timeline publishes with its priority and retention and pushes records in call order', async () => {
-  // Arrange
   const broadcast = await createBroadcast(environment.session, ['room'], {
     eventTimelines: [
       { name: 'reaction', eventType: 'io.example.reaction.v1', priority: 0, retentionMs: 0 },
@@ -595,7 +521,6 @@ test('an offered event timeline publishes with its priority and retention and pu
   const timeline = broadcast.eventTimeline('reaction')
   let now = 100
 
-  // Act
   await withNow(
     () => (now += 1),
     async () => {
@@ -605,7 +530,6 @@ test('an offered event timeline publishes with its priority and retention and pu
     }
   )
 
-  // Assert
   expect(broadcast.eventTimeline('reaction')).toBe(timeline)
   expect(environment.publishedTracks.map(({ namespace, track, options }) => ({ namespace, track, options }))).toEqual([
     { namespace: ['room'], track: 'reaction', options: { priority: 0, retentionMs: 0 } }
@@ -618,10 +542,8 @@ test('an offered event timeline publishes with its priority and retention and pu
 })
 
 test('eventTimeline throws for a timeline the broadcast does not offer and once the broadcast is closed', async () => {
-  // Arrange
   const broadcast = await createBroadcast(environment.session, ['room'], { offerChat: true })
 
-  // Act / Assert
   expect(() => broadcast.eventTimeline('reaction')).toThrow(
     'the broadcast does not offer the event timeline "reaction"'
   )
@@ -630,28 +552,23 @@ test('eventTimeline throws for a timeline the broadcast does not offer and once 
 })
 
 test('a timeline that could not be published rejects every push', async () => {
-  // Arrange
   const broadcast = await createBroadcast(environment.session, ['room'], {
     eventTimelines: [{ name: 'reaction', eventType: 'io.example.reaction.v1' }]
   })
   const failure = new Error('publish failed')
   environment.publishTrackFailure = failure
 
-  // Act
   const pushed = broadcast.eventTimeline('reaction').push({ emoji: '👍' })
 
-  // Assert
   await expect(pushed).rejects.toBe(failure)
 })
 
 test('a push whose data is not a finite JSON value rejects and a later push still writes', async () => {
-  // Arrange
   const broadcast = await createBroadcast(environment.session, ['room'], {
     eventTimelines: [{ name: 'reaction', eventType: 'io.example.reaction.v1' }]
   })
   const timeline = broadcast.eventTimeline('reaction')
 
-  // Act
   await withNow(1_700_000_000_000, async () => {
     for (const data of [undefined, { count: 1n }, { nan: Number.NaN }, { fn: () => 1 }]) {
       await expect(timeline.push(data)).rejects.toBeInstanceOf(TypeError)
@@ -667,10 +584,8 @@ test('a push whose data is not a finite JSON value rejects and a later push stil
 })
 
 test('publishTrack forwards its options to the native broadcast', async () => {
-  // Arrange
   const broadcast = await createBroadcast(environment.session, ['room'])
 
-  // Act
   const writer = await broadcast.publishTrack('events', {
     retentionMs: 0,
     publish: true,
@@ -678,7 +593,6 @@ test('publishTrack forwards its options to the native broadcast', async () => {
     priority: 7
   })
 
-  // Assert
   expect(environment.publishedTracks).toHaveLength(1)
   expect(environment.publishedTracks[0]).toMatchObject({
     namespace: ['room'],
@@ -691,7 +605,6 @@ test('publishTrack forwards its options to the native broadcast', async () => {
 })
 
 test('a namespace or track the relay rejects rejects with a RequestError with its code', async () => {
-  // Arrange
   const rejection = Object.assign(new Error('unauthorized'), { code: 0x1n })
   const refused = {
     broadcast: () => ({
@@ -703,28 +616,23 @@ test('a namespace or track the relay rejects rejects with a RequestError with it
   const broadcast = await createBroadcast(environment.session, ['room'])
   environment.publishTrackFailure = rejection
 
-  // Act
   const errors = await Promise.all(
     [createBroadcast(refused, ['room']), broadcast.publishTrack('events', { publish: true })].map((refusal) =>
       refusal.catch((error: unknown) => error)
     )
   )
 
-  // Assert
   expect(errors.map((error) => error instanceof RequestError && error.errorCode)).toEqual([0x1n, 0x1n])
 })
 
 test('publishTrack rejects a priority outside 0 to 255 without publishing', async () => {
-  // Arrange
   const broadcast = await createBroadcast(environment.session, ['room'])
 
-  // Act / Assert
   await expect(broadcast.publishTrack('events', { priority: 256 })).rejects.toBeInstanceOf(RangeError)
   expect(environment.publishedTracks).toEqual([])
 })
 
 test('publishTrack rejects names the broadcast writes itself', async () => {
-  // Arrange
   const broadcast = await createBroadcast(environment.session, ['room'], {
     eventTimelines: [{ name: 'reaction', eventType: 'io.example.reaction.v1' }]
   })
@@ -733,7 +641,6 @@ test('publishTrack rejects names the broadcast writes itself', async () => {
     renditions: [{ name: '360p', label: '360p', bitrate: 100_000, scaleResolutionDownBy: 2 }]
   })
 
-  // Act / Assert
   for (const name of [
     '',
     'catalog',
@@ -751,17 +658,14 @@ test('publishTrack rejects names the broadcast writes itself', async () => {
 })
 
 test('publishTrack rejects once the broadcast is closed', async () => {
-  // Arrange
   const broadcast = await createBroadcast(environment.session, ['room'])
   await broadcast.close()
 
-  // Act / Assert
   await expect(broadcast.publishTrack('events')).rejects.toThrow('the broadcast is closed')
   expect(environment.publishedTracks).toEqual([])
 })
 
 test('publishTrack rejects a track of a source being added, including its audio and renditions', async () => {
-  // Arrange
   const broadcast = await createBroadcast(environment.session, ['room'])
   const declaring = Promise.withResolvers<void>()
   environment.broadcast.declaring = declaring.promise
@@ -771,7 +675,6 @@ test('publishTrack rejects a track of a source being added, including its audio 
   })
   await environment.broadcast.declareCalled
 
-  // Act / Assert
   try {
     for (const name of ['camera', 'camera_360p']) {
       await expect(broadcast.publishTrack(name)).rejects.toThrow('the broadcast already publishes a track of that name')
@@ -784,12 +687,10 @@ test('publishTrack rejects a track of a source being added, including its audio 
 })
 
 test('addSource rejects a source or rendition that collides with a published raw track', async () => {
-  // Arrange
   const broadcast = await createBroadcast(environment.session, ['room'])
   await broadcast.publishTrack('camera')
   await broadcast.publishTrack('screen_360p')
 
-  // Act / Assert
   await expect(
     broadcast.addSource('camera', { video: new FakeTrack('video') as unknown as MediaStreamTrack })
   ).rejects.toThrow('the broadcast already publishes a track of that name')
@@ -803,13 +704,10 @@ test('addSource rejects a source or rendition that collides with a published raw
 })
 
 test('publishTrack takes a raw name again, also while the first call is pending', async () => {
-  // Arrange
   const broadcast = await createBroadcast(environment.session, ['room'])
 
-  // Act
   const [first, second] = await Promise.all([broadcast.publishTrack('events'), broadcast.publishTrack('events')])
 
-  // Assert
   expect(second).not.toBe(first)
   expect(environment.publishedTracks.map(({ track }) => track)).toEqual(['events', 'events'])
 })
@@ -820,12 +718,10 @@ test('a failed publishTrack can be retried and keeps its name from sources', asy
   const failure = new Error('publish failed')
   environment.publishTrackFailure = failure
 
-  // Act
   await expect(broadcast.publishTrack('events')).rejects.toBe(failure)
   environment.publishTrackFailure = undefined
   await broadcast.publishTrack('events')
 
-  // Assert
   expect(environment.publishedTracks.map(({ track }) => track)).toEqual(['events'])
   await expect(
     broadcast.addSource('events', { video: new FakeTrack('video') as unknown as MediaStreamTrack })
@@ -840,10 +736,8 @@ test('publishTrack rejects a track of a source until its removal ends', async ()
   environment.broadcast.sources[0].removal = removal.promise
   const removing = broadcast.removeSource('camera')
 
-  // Act
   const during = broadcast.publishTrack('camera')
 
-  // Assert
   await expect(during).rejects.toThrow('the broadcast already publishes a track of that name')
   removal.resolve()
   await removing
@@ -852,21 +746,17 @@ test('publishTrack rejects a track of a source until its removal ends', async ()
 })
 
 test('publishTrack ends its track when the broadcast closes meanwhile', async () => {
-  // Arrange
   const broadcast = await createBroadcast(environment.session, ['room'])
 
-  // Act
   const publishing = broadcast.publishTrack('events')
   const closing = broadcast.close()
 
-  // Assert
   await expect(publishing).rejects.toThrow('the broadcast is closed')
   await closing
   expect(environment.publishedTracks.map(({ writer }) => writer.ends)).toEqual([1])
 })
 
 test('closing the broadcast waits for a queued push and rejects later pushes', async () => {
-  // Arrange
   const broadcast = await createBroadcast(environment.session, ['room'], { offerChat: true })
   const timeline = broadcast.eventTimeline('chat')
   let writesAtNativeClose = -1
@@ -874,13 +764,11 @@ test('closing the broadcast waits for a queued push and rejects later pushes', a
     writesAtNativeClose = environment.publishedTracks[0]?.writer.writes.length ?? -1
   }
 
-  // Act
   await withNow(1_700_000_000_000, async () => {
     const sending = timeline.send('before close')
     await Promise.all([sending, broadcast.close()])
   })
 
-  // Assert
   expect(writesAtNativeClose).toBe(2)
   expect(environment.publishedTracks[0].writer.writes).toEqual([
     { payload: '[]', newGroup: true },

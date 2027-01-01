@@ -835,13 +835,11 @@ mod tests {
             "anon/room/bots/transcriber",
         ];
 
-        // Act
         let prefixes: Vec<String> = members
             .iter()
             .map(|member| member_replay_prefix("anon/room", "id", member).unwrap())
             .collect();
 
-        // Assert
         assert_eq!(
             prefixes,
             [
@@ -855,10 +853,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_stored_archive_replays_under_its_member_content_and_index() {
-        // Act
         let recording = recorded_camera().await;
 
-        // Assert
         assert_eq!(
             recording.namespaces(),
             ["anon/room/recordings/id/alice/camera/0"]
@@ -867,10 +863,8 @@ mod tests {
 
     #[tokio::test]
     async fn the_transcriber_is_read_apart_from_the_replayed_namespaces() {
-        // Act
         let recording = recorded_meeting(vec![json!([])]).await;
 
-        // Assert
         assert_eq!(
             recording.namespaces(),
             [
@@ -889,7 +883,6 @@ mod tests {
 
     #[test]
     fn a_member_outside_the_room_is_rejected() {
-        // Act / Assert
         for member in ["anon/room2/alice", "anon/room", "anon/room/", "anon/other"] {
             assert!(
                 member_replay_prefix("anon/room", "id", member).is_err(),
@@ -900,7 +893,6 @@ mod tests {
 
     #[tokio::test]
     async fn restores_raw_objects_and_rejects_corrupt_chunks_and_escaping_keys() {
-        // Arrange
         let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
         let prefix = Path::from("id");
         let mut writer = ChunkWriter::new(
@@ -939,7 +931,6 @@ mod tests {
             transcriber: Vec::new(),
         };
 
-        // Act / Assert
         assert_eq!(reader.objects(&chunk).await.unwrap(), [original]);
         store
             .put(
@@ -973,19 +964,16 @@ mod tests {
         .await;
         let key = crate::test_support::room_record_key();
 
-        // Act
         let named = StoredRecording::open(&store, &key, "anon/room").await;
         crate::test_support::set_manifest_drafts(&store, &key, None).await;
         let unnamed = StoredRecording::open(&store, &key, "anon/room").await;
 
-        // Assert
         assert!(unnamed.is_ok());
         assert!(named.is_ok());
     }
 
     #[tokio::test]
     async fn refuses_a_recording_of_another_draft_naming_both() {
-        // Arrange
         let (store, _) = crate::test_support::stored_room(vec![(
             "anon/room/alice",
             vec![crate::test_support::recorded_video_archive(0)],
@@ -1005,10 +993,8 @@ mod tests {
         ] {
             crate::test_support::set_manifest_drafts(&store, &key, Some(drafts)).await;
 
-            // Act
             let opened = StoredRecording::open(&store, &key, "anon/room").await;
 
-            // Assert
             let Err(error) = opened else {
                 panic!("opened a recording that {message}");
             };
@@ -1037,7 +1023,6 @@ mod tests {
         ])
         .await;
 
-        // Act
         let mut parsed = Vec::new();
         for namespace in recording.namespaces() {
             let tracks = recording.namespace_tracks(namespace);
@@ -1045,23 +1030,19 @@ mod tests {
             parsed.push(catalogs.map(|catalogs| catalogs.len()));
         }
 
-        // Assert
         assert_eq!(parsed, [Some(0), None, Some(1)]);
     }
 
     #[tokio::test]
     async fn a_catalog_track_with_too_much_json_is_left_out() {
-        // Arrange
         let (_, recording) = crate::test_support::stored_room(vec![(
             "anon/room/alice",
             vec![crate::test_support::oversized_catalog_archive()],
         )])
         .await;
 
-        // Act
         let catalogs = recording.catalogs(&recording.tracks).await;
 
-        // Assert
         assert!(catalogs.unwrap().is_none());
     }
 
@@ -1078,10 +1059,8 @@ mod tests {
         track.chunks[0]["index_size"] = json!((12 * 1024 * 1024).to_string());
         track.chunks = vec![track.chunks[0].clone(); 3];
 
-        // Act
         let catalogs = recording.catalogs(&[Arc::new(track)]).await;
 
-        // Assert
         assert!(catalogs.unwrap().is_none());
     }
 
@@ -1100,12 +1079,10 @@ mod tests {
         assert_eq!(track.chunks.len(), 2);
         let dir = crate::test_support::scratch_dir();
 
-        // Act
         let objects = recording.download_track_chunks(&track, &dir).await.unwrap();
         let streamed: Vec<Object> = objects.collect::<Result<_>>().unwrap();
         let loaded = recording.track_objects(&track).await.unwrap().unwrap();
 
-        // Assert
         assert_eq!(streamed, loaded);
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -1133,7 +1110,6 @@ mod tests {
         assert_eq!(track.chunks.len(), 2);
         let dir = scratch_dir();
 
-        // Act
         let started = tokio::time::Instant::now();
         recording.download_track_chunks(&track, &dir).await.unwrap();
         let elapsed = started.elapsed();
@@ -1160,7 +1136,6 @@ mod tests {
         assert_eq!(track.chunks.len(), 2);
         let dir = crate::test_support::scratch_dir();
 
-        // Act
         let objects = recording.download_track_chunks(&track, &dir).await.unwrap();
         let streamed: Vec<Object> = objects.collect::<Result<_>>().unwrap();
         let loaded = recording.track_objects(&track).await.unwrap().unwrap();
@@ -1267,7 +1242,6 @@ mod tests {
             #[test]
             fn a_fetch_range_holds_exactly_the_objects_it_names((start, end) in fetch()) {
                 for at in grid(start, end) {
-                    // Act / Assert
                     prop_assert_eq!(in_fetch_range(at, start, end), named(at, start, end), "at {:?}", at);
                 }
             }

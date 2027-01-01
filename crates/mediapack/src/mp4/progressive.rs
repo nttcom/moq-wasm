@@ -901,16 +901,13 @@ mod tests {
 
     #[test]
     fn converts_a_fragmented_fixture_to_a_progressive_file() {
-        // Arrange
         let fragmented = FIXTURE_MP4;
         let expected = demux(fragmented);
 
-        // Act
         let progressive = convert(fragmented);
         let actual = demux(&progressive);
         let index = Mp4Index::parse(moov(&progressive), progressive.len() as u64).unwrap();
 
-        // Assert
         assert_eq!(
             same_events(&expected, &actual),
             Ok(()),
@@ -932,32 +929,26 @@ mod tests {
 
     #[test]
     fn rejects_a_fragmented_file_without_samples() {
-        // Arrange
         let moov = moov(FIXTURE_MP4).to_vec();
         let builder = ProgressiveMp4::new(&moov).unwrap();
 
-        // Act
         let error = builder.finish().unwrap_err().to_string();
 
-        // Assert
         assert!(error.contains("no samples"), "{error}");
     }
 
     #[test]
     fn push_fragment_rejects_an_unknown_track() {
-        // Arrange
         let (moov_bytes, mut moof, moof_offset, mdat_size) = audio_fragment();
         let track_id = atom_offsets(&moof, b"tfhd")[0] + 12;
         moof[track_id..track_id + 4].copy_from_slice(&9999_u32.to_be_bytes());
         let mut builder = ProgressiveMp4::new(&moov_bytes).unwrap();
 
-        // Act
         let error = builder
             .push_fragment(&moof, moof_offset, mdat_size)
             .unwrap_err()
             .to_string();
 
-        // Assert
         assert!(
             error.contains("fragment references unknown track 9999"),
             "{error}"
@@ -966,24 +957,20 @@ mod tests {
 
     #[test]
     fn push_fragment_rejects_a_moof_offset_that_overflows() {
-        // Arrange
         let (moov_bytes, moof, _, mdat_size) = audio_fragment();
         let moof_offset = u64::MAX - moof.len() as u64 - 8;
         let mut builder = ProgressiveMp4::new(&moov_bytes).unwrap();
 
-        // Act
         let error = builder
             .push_fragment(&moof, moof_offset, mdat_size)
             .unwrap_err()
             .to_string();
 
-        // Assert
         assert!(error.contains("fragment offset overflow"), "{error}");
     }
 
     #[test]
     fn push_fragment_leaves_the_builder_unchanged_on_error() {
-        // Arrange
         let (moov_bytes, moof, moof_offset, mdat_size) = audio_fragment();
         let mut expected_builder = ProgressiveMp4::new(&moov_bytes).unwrap();
         expected_builder
@@ -992,7 +979,6 @@ mod tests {
         let expected = expected_builder.finish().unwrap();
         let mut builder = ProgressiveMp4::new(&moov_bytes).unwrap();
 
-        // Act
         let error = builder
             .push_fragment(&moof, moof_offset, mdat_size + 1)
             .unwrap_err()
@@ -1002,7 +988,6 @@ mod tests {
             .unwrap();
         let plan = builder.finish().unwrap();
 
-        // Assert
         assert!(
             error.contains("mdat payload has 1 bytes after the last sample"),
             "{error}"
@@ -1034,7 +1019,6 @@ mod tests {
         let fragmented = mux(&events);
         let expected = demux(&fragmented);
 
-        // Act
         let progressive = convert(&fragmented);
         let actual = demux(&progressive);
         let offsets = chunk_offsets(moov(&progressive), 0);
@@ -1080,11 +1064,9 @@ mod tests {
         ];
         let fragmented = mux(&events);
 
-        // Act
         let progressive = convert(&fragmented);
         let actual = demux(&progressive);
 
-        // Assert
         let times: Vec<u64> = actual
             .iter()
             .filter_map(|event| match event {
@@ -1120,7 +1102,6 @@ mod tests {
         }
         let fragmented = mux(&events);
 
-        // Act
         let progressive = convert(&fragmented);
         let moov = moov(&progressive);
         let edits = edit_list(moov, 0);
@@ -1145,12 +1126,10 @@ mod tests {
         // Arrange: audio starting at zero
         let fragmented = audio_file();
 
-        // Act
         let progressive = convert(&fragmented);
         let moov = moov(&progressive);
         let edits = edit_list(moov, 0);
 
-        // Assert
         assert_eq!(edits, [(41_333, 0)]);
         assert_eq!(movie_duration(moov), 41_333);
     }
@@ -1179,10 +1158,8 @@ mod tests {
             - 4;
         fragmented[mdhd + 20..mdhd + 24].copy_from_slice(&8_371_072_u32.to_be_bytes());
 
-        // Act
         let error = convert_fragmented_mp4(&fragmented).unwrap_err().to_string();
 
-        // Assert
         assert!(error.contains("cannot hold"), "{error}");
     }
 
@@ -1210,10 +1187,8 @@ mod tests {
         ];
         let fragmented = mux(&events);
 
-        // Act
         let error = convert_fragmented_mp4(&fragmented).unwrap_err().to_string();
 
-        // Assert
         assert!(error.contains("presentation time"), "{error}");
     }
 
@@ -1247,10 +1222,8 @@ mod tests {
         ];
         let fragmented = mux(&events);
 
-        // Act
         let progressive = convert(&fragmented);
 
-        // Assert
         assert_eq!(
             same_events(&demux(&fragmented), &demux(&progressive)),
             Ok(())
@@ -1259,14 +1232,11 @@ mod tests {
 
     #[test]
     fn writes_a_64_bit_mdat_header_past_four_gigabytes() {
-        // Arrange
         let boundary = u64::from(u32::MAX) - 8;
 
-        // Act
         let small = super::mdat_header(boundary).unwrap();
         let large = super::mdat_header(boundary + 1).unwrap();
 
-        // Assert
         assert_eq!(&small[..4], &u32::MAX.to_be_bytes());
         assert_eq!(&small[4..], b"mdat");
         assert_eq!(&large[..4], &1_u32.to_be_bytes());
@@ -1293,14 +1263,12 @@ mod tests {
         before.extend_from_slice(&moov_bytes);
         let mut demuxer = Demuxer::new();
 
-        // Act
         let error = demuxer
             .push(&before)
             .and_then(|_| demuxer.finish())
             .unwrap_err()
             .to_string();
 
-        // Assert
         assert!(error.contains("mdat before moov"), "{error}");
     }
 
@@ -1422,16 +1390,13 @@ mod tests {
     proptest! {
         #[test]
         fn converting_to_progressive_preserves_the_demuxed_events(events in generated_file()) {
-            // Arrange
             let fragmented = mux(&events);
             let expected = demux(&fragmented);
 
-            // Act
             let progressive = convert(&fragmented);
             let actual = demux(&progressive);
             let index = Mp4Index::parse(moov(&progressive), progressive.len() as u64);
 
-            // Assert
             let result = same_events(&expected, &actual);
             prop_assert!(result.is_ok(), "{}", result.unwrap_err());
             prop_assert!(index.is_ok(), "Mp4Index::parse failed: {:?}", index.err());
@@ -1442,15 +1407,12 @@ mod tests {
             events in generated_file(),
             cuts in cuts(),
         ) {
-            // Arrange
             let fragmented = mux(&events);
             let progressive = convert(&fragmented);
             let whole = demux(&progressive);
 
-            // Act
             let chunked = demux_chunks(&progressive, &cuts);
 
-            // Assert
             prop_assert_eq!(chunked, whole);
         }
 
@@ -1482,10 +1444,8 @@ mod tests {
             progressive[start..start + 4].copy_from_slice(&u32::MAX.to_be_bytes());
             let whole = outcome_chunks(&progressive, &[]);
 
-            // Act
             let chunked = outcome_chunks(&progressive, &cuts);
 
-            // Assert
             prop_assert_eq!(chunked, whole);
         }
     }

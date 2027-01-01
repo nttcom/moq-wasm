@@ -37,31 +37,24 @@ mod tests {
 
     #[tokio::test]
     async fn returns_the_trimmed_content() {
-        // Arrange
         let path = token_file("trimmed", "  jwt-value\n");
 
-        // Act
         let token = read_auth_token(&path).await.unwrap();
 
-        // Assert
         assert_eq!(token, "jwt-value");
     }
 
     #[tokio::test]
     async fn empty_file_is_an_error() {
-        // Arrange
         let path = token_file("empty", "\n");
 
-        // Act / Assert
         assert!(read_auth_token(&path).await.is_err());
     }
 
     #[tokio::test]
     async fn missing_file_is_an_error() {
-        // Arrange
         let path = std::env::temp_dir().join("moq-cli-missing-token-file");
 
-        // Act / Assert
         assert!(read_auth_token(&path).await.is_err());
     }
 }

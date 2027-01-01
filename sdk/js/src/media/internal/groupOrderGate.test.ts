@@ -34,17 +34,14 @@ function recordingGate(): { gate: GroupOrderGate; released: string[] } {
 }
 
 test('without a timeline the head of a later group is released 100 ms after it arrived', () => {
-  // Arrange
   const { gate, released } = recordingGate()
   gate.push(1n, audioObject(0, CAPTURE_MICROS))
   gate.push(2n, audioObject(0, CAPTURE_MICROS + 40_000))
 
-  // Act
   environment.advanceTo(environment.nowMs + 99)
   const releasedBeforeHold = [...released]
   environment.advanceTo(environment.nowMs + 1)
 
-  // Assert
   expect(releasedBeforeHold).toEqual(['1/0'])
   expect(released).toEqual(['1/0', '2/0'])
 })
@@ -56,11 +53,9 @@ test('with a timeline the tail of a group arriving 300 ms late is released befor
   gate.push(1n, audioObject(0, CAPTURE_MICROS))
   gate.push(2n, audioObject(0, CAPTURE_MICROS + 40_000))
 
-  // Act
   environment.advanceTo(environment.nowMs + 300)
   gate.push(1n, audioObject(1, CAPTURE_MICROS + 20_000))
   environment.advanceTo(environment.nowMs + 200)
 
-  // Assert
   expect(released).toEqual(['1/0', '1/1', '2/0'])
 })

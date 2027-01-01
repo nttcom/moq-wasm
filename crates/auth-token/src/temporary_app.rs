@@ -52,25 +52,20 @@ mod tests {
 
     #[test]
     fn a_live_token_of_a_temporary_app_names_the_app() {
-        // Act
         let app_id = temporary_app_id(&token("temp-3f9a", Some(NOW + 1)), NOW);
 
-        // Assert
         assert_eq!(app_id, Ok("temp-3f9a".to_string()));
     }
 
     #[test]
     fn a_token_of_a_registered_app_is_refused() {
-        // Act
         let app_id = temporary_app_id(&token("app-1", Some(NOW + 1)), NOW);
 
-        // Assert
         assert_eq!(app_id, Err(TemporaryAppTokenError::NotTemporaryApp));
     }
 
     #[test]
     fn text_that_is_not_a_token_is_refused() {
-        // Act / Assert
         assert_eq!(
             temporary_app_id("not-a-token", NOW),
             Err(TemporaryAppTokenError::NotTemporaryApp)
@@ -79,7 +74,6 @@ mod tests {
 
     #[test]
     fn an_expired_token_or_one_without_an_expiry_is_refused() {
-        // Act / Assert
         for exp in [Some(NOW), None] {
             assert_eq!(
                 temporary_app_id(&token("temp-3f9a", exp), NOW),

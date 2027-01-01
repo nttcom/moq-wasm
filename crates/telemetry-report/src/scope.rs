@@ -99,27 +99,22 @@ mod tests {
 
     #[test]
     fn a_scoped_future_sees_its_scope_only_while_polled() {
-        // Act
         let inside = poll_once(scoped(3, async { current_scope() }));
 
-        // Assert
         assert_eq!(inside, Poll::Ready(Some(3)));
         assert_eq!(current_scope(), None);
     }
 
     #[test]
     fn a_token_scope_reads_the_token_s_value_until_the_token_is_dropped() {
-        // Arrange
         let token = Arc::new(Mutex::new("first".to_string()));
         let scope = new_token_scope(Some(&token));
         let untokenized = new_token_scope(None);
 
-        // Act
         *token.lock().unwrap() = "second".to_string();
         let refreshed = token_of(Some(scope));
         drop(token);
 
-        // Assert
         assert_eq!(refreshed.as_deref(), Some("second"));
         assert_eq!(token_of(Some(scope)), None);
         assert_eq!(token_of(Some(untokenized)), None);
@@ -128,27 +123,22 @@ mod tests {
 
     #[test]
     fn a_task_spawned_in_a_scope_runs_in_it() {
-        // Arrange
         let seen = Arc::new(Mutex::new(None));
         let task_seen = seen.clone();
         let task: SpawnedTask = Box::pin(async move {
             *task_seen.lock().unwrap() = Some(current_scope());
         });
 
-        // Act
         let carried = in_scope(7, || carry_scope(task));
         let _ = poll_once(carried);
 
-        // Assert
         assert_eq!(*seen.lock().unwrap(), Some(Some(7)));
     }
 
     #[test]
     fn an_inner_scope_wins_and_the_outer_one_comes_back() {
-        // Act
         let (inner, outer) = in_scope(1, || (in_scope(2, current_scope), current_scope()));
 
-        // Assert
         assert_eq!((inner, outer), (Some(2), Some(1)));
     }
 }

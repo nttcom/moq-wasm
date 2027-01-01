@@ -192,20 +192,16 @@ mod tests {
 
     #[tokio::test]
     async fn a_timestamp_gap_keeps_its_time_through_the_transcoder() {
-        // Arrange
         let samples = published(false, 40, feed_with_a_gap).await;
 
-        // Act / Assert
         assert!(samples.len() >= 40, "got {} packets", samples.len());
         assert_gap_and_step(&samples, 9_420_000);
     }
 
     #[tokio::test]
     async fn noise_suppression_keeps_the_timestamp_gap() {
-        // Arrange
         let samples = published(true, 40, feed_with_a_gap).await;
 
-        // Act / Assert
         assert!(samples.len() >= 40, "got {} packets", samples.len());
         assert_gap_and_step(&samples, 9_420_000);
     }
@@ -262,7 +258,6 @@ mod tests {
         })
         .await;
 
-        // Act / Assert
         assert!(samples.len() >= 25, "got {} packets", samples.len());
         assert_gap_and_step(&samples, 400_000);
     }

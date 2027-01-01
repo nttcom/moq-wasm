@@ -603,16 +603,13 @@ mod tests {
 
     #[tokio::test]
     async fn the_video_of_a_video_only_source_lists_no_audio_in_the_catalog() {
-        // Arrange
         let mut relay = FakeRelay::spawn("media-source-video-only-catalog");
         let mut source = video_only(relay.broadcast(&["live"]).await);
         source.configure_video("vp8").unwrap();
 
-        // Act
         source.push_video(vp8_keyframe(), 0).unwrap();
         let catalog = relay.newest_catalog().await;
 
-        // Assert
         let names: Vec<&str> = catalog
             .tracks
             .iter()
@@ -624,16 +621,13 @@ mod tests {
 
     #[tokio::test]
     async fn a_video_only_source_refuses_audio_and_has_none_to_remove() {
-        // Arrange
         let mut source =
             video_only(unwatched_broadcast("a-video-only-source-refuses-audio", &["live"]).await);
 
-        // Act
         let configured = source.configure_audio("opus", 48_000, 1, None);
         let pushed = source.push_audio(Bytes::from_static(b"opus"), 0, None);
         let removed = source.remove_track(TrackKind::Audio).await;
 
-        // Assert
         assert!(matches!(configured, Err(MediaSourceError::InvalidMedia(_))));
         assert!(matches!(pushed, Err(MediaSourceError::InvalidMedia(_))));
         assert!(removed.is_ok(), "{removed:?}");
@@ -641,75 +635,59 @@ mod tests {
 
     #[tokio::test]
     async fn a_frame_before_the_video_configuration_is_refused() {
-        // Arrange
         let mut source = source("a-frame-before-the-video-configuration-i").await;
 
-        // Act
         let result = source.push_video(Bytes::from_static(b"frame"), 0);
 
-        // Assert
         assert!(matches!(result, Err(MediaSourceError::VideoNotConfigured)));
     }
 
     #[tokio::test]
     async fn a_codec_the_broadcast_does_not_publish_is_invalid_media() {
-        // Arrange
         let mut source = source("a-codec-the-broadcast-does-not-publish-i").await;
 
-        // Act
         let video = source.configure_video("h264");
         let audio = source.configure_audio("aac", 48_000, 1, None);
 
-        // Assert
         assert!(matches!(video, Err(MediaSourceError::InvalidMedia(_))));
         assert!(matches!(audio, Err(MediaSourceError::InvalidMedia(_))));
     }
 
     #[tokio::test]
     async fn aac_needs_an_audio_specific_config_that_parses() {
-        // Arrange
         let mut source = source("aac-needs-an-audio-specific-config-that-").await;
 
-        // Act
         let missing = source.configure_audio("mp4a.40.2", 48_000, 1, None);
         let invalid = source.configure_audio("mp4a.40.2", 48_000, 1, Some(&[0xff]));
 
-        // Assert
         assert!(matches!(missing, Err(MediaSourceError::InvalidMedia(_))));
         assert!(matches!(invalid, Err(MediaSourceError::InvalidMedia(_))));
     }
 
     #[tokio::test]
     async fn only_a_source_on_demand_has_demand_changes() {
-        // Arrange
         let on_demand = source("on-demand-changes").await;
         let always_sent = source_on(unwatched_broadcast("always-sent", &["live"]).await, false);
 
-        // Act
         let on_demand_changes = on_demand.demand_changes();
         let always_sent_changes = always_sent.demand_changes();
 
-        // Assert
         assert!(on_demand_changes.is_some());
         assert!(always_sent_changes.is_none());
     }
 
     #[tokio::test]
     async fn a_rendition_frame_before_its_configuration_is_refused() {
-        // Arrange
         let mut source = source("a-rendition-frame-before-its-configurati").await;
         let mut rendition = source.add_rendition("low", "low".to_string(), None, None);
 
-        // Act
         let result = rendition.push_video(Bytes::from_static(b"frame"), 0);
 
-        // Assert
         assert!(matches!(result, Err(MediaSourceError::VideoNotConfigured)));
     }
 
     #[tokio::test]
     async fn a_removal_outlives_the_borrow_of_its_source() {
-        // Arrange
         let source =
             std::sync::Mutex::new(source("a-removal-outlives-the-borrow-of-its-sou").await);
 
@@ -723,60 +701,48 @@ mod tests {
 
     #[tokio::test]
     async fn removing_the_video_ends_the_source_s_video_track() {
-        // Arrange
         let mut relay = FakeRelay::spawn("media-source-remove-video");
         let mut source = source_on(relay.broadcast(&["live"]).await, false);
         source.configure_video("vp8").unwrap();
         source.push_video(vp8_keyframe(), 0).unwrap();
 
-        // Act
         let removed = source.remove_track(TrackKind::Video).await;
 
-        // Assert
         assert!(removed.is_ok(), "{removed:?}");
         relay.wait_for_publish_done("live", &["video"]).await;
     }
 
     #[tokio::test]
     async fn aac_accepts_mp4a_40_with_a_valid_audio_specific_config() {
-        // Arrange
         let mut source = source("aac-accepts-mp4a-40-with-a-valid-audio-s").await;
         let description = AudioSpecificConfig::new(2, 48_000, 1).to_bytes();
 
-        // Act
         let result = source.configure_audio("mp4a.40.2", 48_000, 1, Some(&description));
 
-        // Assert
         assert!(result.is_ok(), "{result:?}");
     }
 
     #[tokio::test]
     async fn an_unsupported_audio_codec_with_an_audio_specific_config_is_invalid_media() {
-        // Arrange
         let mut source = source("an-unsupported-audio-codec-with-an-audio").await;
         let description = AudioSpecificConfig::new(2, 48_000, 1).to_bytes();
 
-        // Act
         let result = source.configure_audio("aac", 48_000, 1, Some(&description));
 
-        // Assert
         assert!(matches!(result, Err(MediaSourceError::InvalidMedia(_))));
     }
 
     #[tokio::test]
     async fn push_audio_sends_the_audio_object_to_the_relay() {
-        // Arrange
         let mut relay = FakeRelay::spawn("media-source-audio");
         let mut source = source_on(relay.broadcast(&["live"]).await, false);
         source.configure_audio("opus", 48_000, 1, None).unwrap();
 
-        // Act
         let outcome = source
             .push_audio(Bytes::from_static(b"opus"), 0, None)
             .unwrap();
         let object = relay.first_track_object("audio").await;
 
-        // Assert
         assert_eq!(outcome, PushOutcome::Queued);
         assert_eq!(object.payload.as_ref(), b"opus");
     }
@@ -812,10 +778,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_datagram_source_sends_its_audio_in_datagrams_with_the_loc_properties() {
-        // Arrange
         let mut relay = FakeRelay::spawn("datagram-audio");
 
-        // Act
         let (objects, catalog_audio) = published_audio(
             &mut relay,
             MediaSourceConfig {
@@ -825,7 +789,6 @@ mod tests {
         )
         .await;
 
-        // Assert
         let payloads: Vec<&[u8]> = objects
             .iter()
             .map(|object| object.payload.as_ref())
@@ -847,13 +810,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_source_sends_its_audio_on_subgroups_by_default() {
-        // Arrange
         let mut relay = FakeRelay::spawn("subgroup-audio");
 
-        // Act
         let (objects, catalog_audio) = published_audio(&mut relay, config(false)).await;
 
-        // Assert
         assert!(
             objects
                 .iter()
@@ -865,10 +825,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_dred_source_lists_its_audio_as_dred() {
-        // Arrange
         let mut relay = FakeRelay::spawn("dred-audio");
 
-        // Act
         let (_, catalog_audio) = published_audio(
             &mut relay,
             MediaSourceConfig {
@@ -879,7 +837,6 @@ mod tests {
         )
         .await;
 
-        // Assert
         assert!(catalog_audio.datagram);
         assert!(catalog_audio.dred);
         assert_eq!(catalog_audio.bitrate, Some(64_000));
@@ -887,7 +844,6 @@ mod tests {
 
     #[tokio::test]
     async fn end_audio_group_finishes_the_open_group_and_the_next_audio_starts_a_new_one() {
-        // Arrange
         let mut relay = FakeRelay::spawn("media-source-end-audio-group");
         let mut source = source_on(relay.broadcast(&["live"]).await, false);
         source.configure_audio("opus", 48_000, 1, None).unwrap();
@@ -926,7 +882,6 @@ mod tests {
 
     #[tokio::test]
     async fn end_audio_group_ends_the_group_without_waiting_for_the_next_audio() {
-        // Arrange
         let mut relay = FakeRelay::spawn("media-source-end-audio-group-at-once");
         let mut source = source_on(relay.broadcast(&["live"]).await, false);
         source.configure_audio("opus", 48_000, 1, None).unwrap();
@@ -935,11 +890,9 @@ mod tests {
             .push_audio(Bytes::from_static(b"o0"), 0, None)
             .unwrap();
 
-        // Act
         assert!(source.end_audio_group().unwrap());
         let events = relay.track_events("audio", 2).await;
 
-        // Assert
         let [
             TrackEvent::Object(object),
             TrackEvent::EndOfGroup { location, .. },
@@ -987,7 +940,6 @@ mod tests {
 
     #[tokio::test]
     async fn the_video_of_a_datagram_source_lists_its_audio_placeholder_as_datagrams() {
-        // Arrange
         let mut relay = FakeRelay::spawn("datagram-audio-placeholder");
         let mut source = MediaSource::new(
             relay.broadcast(&["live"]).await,
@@ -997,12 +949,10 @@ mod tests {
             },
         );
 
-        // Act
         source.configure_video("vp8").unwrap();
         source.push_video(vp8_keyframe(), 0).unwrap();
         let catalog = relay.newest_catalog().await;
 
-        // Assert
         let placeholder = catalog
             .tracks
             .iter()
@@ -1019,7 +969,6 @@ mod tests {
         source.configure_video("vp8").unwrap();
         source.push_video(vp8_keyframe(), 0).unwrap();
 
-        // Act
         let queued = source.end_audio_group();
         let catalog = relay.newest_catalog().await;
 
@@ -1065,7 +1014,6 @@ mod tests {
         source.configure_audio("opus", 48_000, 1, None).unwrap();
         relay.newest_catalog().await;
 
-        // Act
         source.end_audio_group().unwrap();
         source
             .push_audio(Bytes::from_static(b"o0"), 40_000, None)
@@ -1081,16 +1029,13 @@ mod tests {
 
     #[tokio::test]
     async fn a_closed_broadcast_stops_end_audio_group() {
-        // Arrange
         let broadcast = unwatched_broadcast("end-audio-group-closed", &["live"]).await;
         let mut source = source_on(broadcast.clone(), false);
         source.configure_audio("opus", 48_000, 1, None).unwrap();
         broadcast.close().await.unwrap();
 
-        // Act
         let result = source.end_audio_group();
 
-        // Assert
         assert!(matches!(result, Err(MediaSourceError::Stopped(_))));
     }
 
@@ -1100,12 +1045,10 @@ mod tests {
         let mut source = source("push-video-reports-the-frames-the-full-p").await;
         source.configure_video("vp8").unwrap();
 
-        // Act
         let outcomes: Vec<_> = (0..3_000)
             .map(|frame| source.push_video(vp8_keyframe(), frame * 33_333).unwrap())
             .collect();
 
-        // Assert
         let queued = outcomes
             .iter()
             .take_while(|outcome| **outcome == PushOutcome::Queued)
@@ -1120,15 +1063,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_frame_without_a_slice_has_no_picture() {
-        // Arrange
         let mut source = source("a-frame-without-a-slice-has-no-picture").await;
         source.configure_video("avc1.42001f").unwrap();
         let access_unit_delimiter = Bytes::from_static(&[0, 0, 0, 1, 0x09, 0xf0]);
 
-        // Act
         let outcome = source.push_video(access_unit_delimiter, 0);
 
-        // Assert
         assert_eq!(outcome.unwrap(), PushOutcome::NoPicture);
     }
 
@@ -1160,7 +1100,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_new_group_request_notifies_the_source_s_keyframe_requests() {
-        // Arrange
         let mut relay = FakeRelay::spawn_draft18("media-source-new-group-request");
         let mut source = source_on(relay.broadcast(&["live"]).await, false);
         let keyframe_requests = source.keyframe_requests();
@@ -1169,14 +1108,12 @@ mod tests {
         let video = published(&mut relay, VIDEO_TRACK_NAME).await;
         let relay_session = relay.session().await;
 
-        // Act
         let sent = relay_session
             .subscriber()
             .request_new_group(&video, None)
             .await
             .unwrap();
 
-        // Assert
         assert!(sent, "the video must be published with dynamic groups");
         assert!(
             tokio::time::timeout(TEST_TIMEOUT, keyframe_requests.notified())
@@ -1215,7 +1152,6 @@ mod tests {
         wanted(&changes, VIDEO_TRACK_NAME).await;
         let on_video = tokio::time::timeout(Duration::ZERO, keyframe_requests.notified()).await;
 
-        // Assert
         assert!(on_audio.is_err());
         assert!(on_video.is_ok());
     }
@@ -1237,7 +1173,6 @@ mod tests {
                 .unwrap();
         }
 
-        // Act
         let ended = source.writer.broadcast().close().await;
         let before_done = relay
             .wait_for_publish_done("live", &["video", "video_low", "audio"])
@@ -1282,7 +1217,6 @@ mod tests {
                 .unwrap();
             relay.wait_for_request("PUBLISH live/audio").await;
 
-            // Act
             let ended = tokio::time::timeout(TEST_TIMEOUT, source.writer.broadcast().close()).await;
             let _ = answer_publish.send(());
 
@@ -1331,7 +1265,6 @@ mod tests {
                 sources.push((source, renditions));
             }
 
-            // Act
             tokio::time::pause();
             let started = tokio::time::Instant::now();
             let ended = broadcast.close().await;
@@ -1511,7 +1444,6 @@ mod tests {
         let first = tokio::time::timeout(TEST_TIMEOUT, first).await;
         let second = tokio::time::timeout(TEST_TIMEOUT, second).await;
 
-        // Assert
         assert!(ended.is_err(), "{ended:?}");
         assert!(matches!(first, Ok(Ok(Err(_)))), "{first:?}");
         assert!(matches!(second, Ok(Ok(Err(_)))), "{second:?}");
@@ -1560,7 +1492,6 @@ mod tests {
                 tokio::time::resume();
             });
 
-            // Assert
             assert!(ended.is_ok(), "{version:?}: {ended:?}");
             let audio = relay.track_objects("audio", 3).await;
             let payloads: Vec<&[u8]> = audio.iter().map(|object| object.payload.as_ref()).collect();
@@ -1580,10 +1511,8 @@ mod tests {
         relay.first_track_object("video_low").await;
         drop(rendition);
 
-        // Act
         let ended = source.writer.broadcast().close().await;
 
-        // Assert
         assert!(ended.is_ok(), "{ended:?}");
         relay.wait_for_publish_done("live", &["video_low"]).await;
     }
@@ -1618,7 +1547,6 @@ mod tests {
             }
         }
 
-        // Act
         let closed = broadcast.close().await;
         let requests = relay.wait_for_request("PUBLISH_NAMESPACE_DONE live").await;
         let audio = relay.track_objects("audio", 3).await;
@@ -1657,7 +1585,6 @@ mod tests {
             let closed = broadcast.close().await;
             tokio::time::sleep(Duration::from_millis(10)).await;
 
-            // Assert
             assert!(closed.is_ok(), "{closed:?}");
             assert!(
                 !broadcast.session().announces(broadcast.namespace()),
@@ -1668,13 +1595,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_closed_broadcast_stops_its_sources_and_refuses_an_announce() {
-        // Arrange
         let broadcast = unwatched_broadcast("closed-stops-sources", &["live"]).await;
         let mut source = source_on(broadcast.clone(), false);
         let mut rendition = source.add_rendition("low", "low".to_string(), None, None);
         rendition.configure_video("vp8").unwrap();
 
-        // Act
         let _closing = broadcast.close();
         let configured = source.configure_video("vp8");
         let video = source.push_video(vp8_keyframe(), 0);
@@ -1682,7 +1607,6 @@ mod tests {
         let rendition_video = rendition.push_video(vp8_keyframe(), 0);
         let announced = broadcast.announce().await;
 
-        // Assert
         for result in [configured, audio] {
             assert!(matches!(result, Err(MediaSourceError::Stopped(_))));
         }
@@ -1694,64 +1618,52 @@ mod tests {
 
     #[tokio::test]
     async fn closed_resolves_once_the_broadcast_is_closed() {
-        // Arrange
         let broadcast = unwatched_broadcast("closed-resolves", &["live"]).await;
         let closed = broadcast.closed();
         let before = broadcast.closed();
 
-        // Act
         let open = tokio::time::timeout(Duration::from_millis(50), before).await;
         broadcast.close().await.unwrap();
         let after = tokio::time::timeout(TEST_TIMEOUT, closed).await;
 
-        // Assert
         assert!(open.is_err());
         assert!(after.is_ok());
     }
 
     #[tokio::test]
     async fn a_rendition_codec_the_broadcast_does_not_publish_is_invalid_media() {
-        // Arrange
         let mut source = source("a-rendition-codec-the-broadcast-does-not").await;
         let mut rendition = source.add_rendition("low", "low".to_string(), None, None);
 
-        // Act
         let result = rendition.configure_video("h264");
 
-        // Assert
         assert!(matches!(result, Err(MediaSourceError::InvalidMedia(_))));
     }
 
     #[tokio::test]
     async fn a_rendition_sends_its_configured_video_to_the_relay() {
-        // Arrange
         let mut relay = FakeRelay::spawn("media-source-rendition");
         let mut source = source_on(relay.broadcast(&["live"]).await, false);
         let mut rendition = source.add_rendition("low", "low".to_string(), None, None);
         let frame = vp8_keyframe();
 
-        // Act
         rendition.configure_video("vp8").unwrap();
         let outcome = rendition.push_video(frame.clone(), 0).unwrap();
         let object = relay.first_track_object("video_low").await;
 
-        // Assert
         assert_eq!(outcome, PushOutcome::Queued);
         assert_eq!(object.payload, frame);
     }
 
     #[tokio::test]
     async fn a_rendition_frame_without_a_slice_has_no_picture() {
-        // Arrange
         let mut source = source("a-rendition-frame-without-a-slice-has-no").await;
         let mut rendition = source.add_rendition("low", "low".to_string(), None, None);
         rendition.configure_video("avc1.42001f").unwrap();
         let access_unit_delimiter = Bytes::from_static(&[0, 0, 0, 1, 0x09, 0xf0]);
 
-        // Act
         let outcome = rendition.push_video(access_unit_delimiter, 0);
 
-        // Assert
         assert_eq!(outcome.unwrap(), PushOutcome::NoPicture);
     }
 }

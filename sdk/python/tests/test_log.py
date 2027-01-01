@@ -107,7 +107,6 @@ def wait_for_logged(handler: Handler, message: str) -> logging.LogRecord:
 
 
 async def test_a_native_event_reaches_logging_under_its_target_with_its_fields(relay_url):
-    # Arrange
     handler = Handler()
     moqt_logger = logging.getLogger("moq_wasm.native.moqt")
     moqt_logger.addHandler(handler)
@@ -115,13 +114,11 @@ async def test_a_native_event_reaches_logging_under_its_target_with_its_fields(r
     subscriber = await connect(relay_url)
     namespace = [*room(), "nobody"]
 
-    # Act
     with pytest.raises(moq_wasm.RequestError):
         await within(subscriber.subscribe(namespace, TRACK))
     record = LOGS.wait_for(lambda record: record["message"] == "SUBSCRIBE_ERROR received")
     logged = wait_for_logged(handler, "SUBSCRIBE_ERROR received")
 
-    # Assert
     assert logged.levelno == logging.INFO
     assert logged.name.startswith("moq_wasm.native.moqt.")
     assert logged.moq_fields["track_name"] == TRACK
@@ -132,52 +129,43 @@ async def test_a_native_event_reaches_logging_under_its_target_with_its_fields(r
 
 
 async def test_a_request_span_reaches_on_span(relay_url):
-    # Arrange
     subscriber = await connect(relay_url)
 
-    # Act
     with pytest.raises(moq_wasm.RequestError):
         await within(subscriber.subscribe([*room(), "nobody"], TRACK))
     span = SPANS.wait_for(lambda record: record["name"] == "moqt.subscriber.subscribe")
 
-    # Assert
     assert len(span["traceId"]) == 32
     assert span["fields"]["outcome"] == "rejected"
     await subscriber.close()
 
 
 def test_report_log_refuses_an_unknown_level():
-    # Act / Assert
     with pytest.raises(ValueError, match="verbose"):
         moq_wasm.report_log("verbose", "app", "message")
 
 
 def test_report_log_reaches_on_log_at_the_init_level():
-    # Act
     moq_wasm.report_log("debug", "app", "below the level")
     moq_wasm.report_log("warn", "app", "room joined", room="r1", attempt=2, error=ValueError("x"))
 
-    # Assert
     record = LOGS.wait_for(lambda record: record["target"] == "app")
     assert (record["level"], record["message"]) == ("warn", "room joined")
     assert record["fields"] == {"room": "r1", "attempt": 2, "error": "x"}
 
 
 async def test_the_records_of_a_session_with_a_token_go_to_telemetry_under_it(relay_url, temporary_app_token):
-    # Arrange
     app_id = f"temp-{uuid.uuid4().hex}"
     token = temporary_app_token(app_id)
     session = await moq_wasm.connect(relay_url, verify_certificate=False, token=token)
     track_name = f"missing-{uuid.uuid4().hex[:8]}"
 
-    # Act
     with pytest.raises(moq_wasm.RequestError):
         await within(session.subscribe([app_id, "nobody"], track_name))
     report = OBSERVABILITY.wait_for(
         lambda report: any(log["fields"].get("track_name") == text_form(track_name) for log in report["logs"])
     )
 
-    # Assert
     assert (report["token"], report["service"], report["page"]) == (token, "python", "pytest")
     assert LOGS.wait_for(lambda record: record["fields"].get("track_name") == text_form(track_name))["token"] == token
     await session.close()
@@ -203,7 +191,6 @@ waiter.start()
 time.sleep(0.7)
 assert waited == [], "wait_log_records returned without a record or a stop"
 
-# Act
 _native.stop_log_sink()
 
 # Assert: the waiting call returns [], then later calls return [] without waiting
@@ -211,10 +198,9 @@ waiter.join(10)
 assert waited == [[]], f"wait_log_records did not wake on stop: {waited}"
 assert _native.wait_log_records() == []
 """
-    # Act
+
     finished = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=60)
 
-    # Assert
     assert finished.returncode == 0, finished.stderr
 
 
@@ -223,7 +209,6 @@ def test_a_failing_logging_handler_does_not_stop_the_records_that_follow():
     collected = Collected()
     sink = _log._Sink("info", [collected], [])
 
-    # Act
     with failing_handler("moq_wasm.native.failing"):
         sink.deliver([log_record("failing", "first"), log_record("failing", "second")])
 
@@ -240,7 +225,6 @@ def test_a_failing_callback_whose_diagnosis_fails_too_does_not_stop_the_records_
     collected = Collected()
     sink = _log._Sink("info", [failing_callback, collected], [])
 
-    # Act
     with failing_handler("moq_wasm"):
         sink.deliver([log_record("callback", "first"), log_record("callback", "second")])
 

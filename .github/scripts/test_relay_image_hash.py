@@ -18,14 +18,11 @@ def relay_image_hash_globs():
 
 class RelayImageHashInputs(unittest.TestCase):
     def test_relay_image_hash_matches_path_dependencies(self):
-        # Arrange
         built = dependency_closure(REPO, ["relay"])
         expected = {directory for name, directory in package_directories(REPO).items() if name in built}
 
-        # Act
         actual = relay_image_hash_globs()
 
-        # Assert
         self.assertEqual(actual, expected, "e2e.yml RELAY_IMAGE_TAG hashFiles directories")
 
 

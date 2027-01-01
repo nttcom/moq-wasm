@@ -23,17 +23,14 @@ def log(message: str, **fields) -> dict:
 
 
 def test_a_flush_posts_one_report_per_token_with_its_logs_and_spans():
-    # Arrange
     sent = Sent()
     telemetry = ClientTelemetry(TelemetryOptions(url="http://observability/", page="bot"), sent)
     telemetry.log(log("SUBSCRIBE sent"), "token-a")
     telemetry.span({"name": "moqt.subscriber.subscribe", "fields": {}}, "token-a")
     telemetry.log(log("catalog parsed"), None)
 
-    # Act
     telemetry.flush()
 
-    # Assert
     assert [url for url, _ in sent.reports] == ["http://observability/api/client-telemetry"] * 2
     by_token = {report["token"]: report for _, report in sent.reports}
     assert by_token["token-a"]["logs"][0]["message"] == "SUBSCRIBE sent"
@@ -45,41 +42,33 @@ def test_a_flush_posts_one_report_per_token_with_its_logs_and_spans():
 
 
 def test_redact_rewrites_the_fields_of_each_record():
-    # Arrange
     sent = Sent()
     redact = lambda fields: {key: "***" if key == "track_namespace" else value for key, value in fields.items()}
     telemetry = ClientTelemetry(TelemetryOptions(url="http://observability", page="bot", redact=redact), sent)
 
-    # Act
     telemetry.log(log("SUBSCRIBE sent", track_namespace="users/alice", request_id=2), None)
     telemetry.flush()
 
-    # Assert
     assert sent.reports[0][1]["logs"][0]["fields"] == {"track_namespace": "***", "request_id": 2}
 
 
 def test_a_token_the_server_rejected_is_left_out_of_later_reports():
-    # Arrange
     sent = Sent(status=401)
     telemetry = ClientTelemetry(TelemetryOptions(url="http://observability", page="bot"), sent)
     telemetry.log(log("first"), "expired")
     telemetry.flush()
 
-    # Act
     telemetry.log(log("second"), "expired")
     telemetry.flush()
 
-    # Assert
     assert [report["token"] for _, report in sent.reports] == ["expired", None]
 
 
 def test_a_rejected_token_is_not_kept_once_its_report_was_sent():
-    # Arrange
     sent = Sent(status=401)
     telemetry = ClientTelemetry(TelemetryOptions(url="http://observability", page="bot"), sent)
     telemetry.log(log("first"), "expired-secret")
 
-    # Act
     telemetry.flush()
 
     # Assert: only its digest is remembered
@@ -95,7 +84,6 @@ def test_only_the_latest_rejected_tokens_are_remembered():
         telemetry.flush()
     sent.reports.clear()
 
-    # Act
     telemetry.log(log("again"), "token-0")
     telemetry.log(log("again"), f"token-{MAX_REJECTED_TOKENS}")
     telemetry.flush()
@@ -105,16 +93,13 @@ def test_only_the_latest_rejected_tokens_are_remembered():
 
 
 def test_a_report_keeps_the_newest_records_the_server_takes():
-    # Arrange
     sent = Sent()
     telemetry = ClientTelemetry(TelemetryOptions(url="http://observability", page="bot"), sent)
 
-    # Act
     for index in range(MAX_RECORDS + 5):
         telemetry.log(log(f"log {index}"), None)
     telemetry.flush()
 
-    # Assert
     logs = sent.reports[0][1]["logs"]
     assert (len(logs), logs[0]["message"]) == (MAX_RECORDS, "log 5")
 
@@ -127,7 +112,6 @@ def test_the_records_of_the_tokens_queued_first_are_dropped_past_the_queued_toke
         telemetry.log(log("first"), f"token-{index}")
         telemetry.log(log("second"), f"token-{index}")
 
-    # Act
     with caplog.at_level("WARNING", logger="moq_wasm"):
         telemetry.flush()
 
@@ -139,14 +123,11 @@ def test_the_records_of_the_tokens_queued_first_are_dropped_past_the_queued_toke
 
 
 def test_a_flush_without_records_sends_nothing():
-    # Arrange
     sent = Sent()
     telemetry = ClientTelemetry(TelemetryOptions(url=lambda: "http://observability", page="bot"), sent)
 
-    # Act
     telemetry.flush()
 
-    # Assert
     assert sent.reports == []
 
 
@@ -177,12 +158,10 @@ def test_a_failing_url_drops_one_flush_and_the_next_one_is_sent():
     telemetry = ClientTelemetry(TelemetryOptions(url=url_failing_once(), page="bot"), sent)
     telemetry.log(log("lost"), None)
 
-    # Act
     telemetry.flush()
     telemetry.log(log("kept"), None)
     telemetry.flush()
 
-    # Assert
     assert [report["logs"][0]["message"] for _, report in sent.reports] == ["kept"]
 
 
@@ -193,7 +172,6 @@ def test_reporting_goes_on_after_logging_a_failed_report_fails(capsys):
     telemetry.log(log("lost"), None)
     ticks = Ticks(lambda: None, lambda: telemetry.log(log("kept"), None))
 
-    # Act
     with failing_handler("moq_wasm"):
         telemetry.run(ticks)
 
@@ -209,10 +187,8 @@ def test_a_field_json_cannot_hold_is_sent_as_its_string():
     telemetry = ClientTelemetry(options, sent)
     telemetry.log(log("SUBSCRIBE sent"), None)
 
-    # Act
     telemetry.flush()
 
-    # Assert
     assert sent.reports[0][1]["logs"][0]["fields"] == {"at": str(object)}
 
 
@@ -230,10 +206,8 @@ def test_a_non_finite_field_is_sent_as_its_string_in_a_valid_report():
     telemetry = ClientTelemetry(TelemetryOptions(url="http://observability", page="bot", redact=redact), sent)
     telemetry.log(log("rtt measured", rtt=float("nan"), attempt=2), None)
 
-    # Act
     telemetry.flush()
 
-    # Assert
     fields = strict_json(sent.bodies[0])["logs"][0]["fields"]
     assert fields == {"rtt": "nan", "attempt": 2, "jitter": "inf", "samples": "[1.0, nan]"}
 
@@ -247,9 +221,7 @@ def test_a_field_is_sent_as_it_was_when_its_record_was_queued_and_one_with_a_key
     telemetry.log(log("rtt measured"), None)
     samples.append(float("nan"))
 
-    # Act
     telemetry.flush()
 
-    # Assert
     fields = strict_json(sent.bodies[0])["logs"][0]["fields"]
     assert fields == {"samples": [1.0], "by_pair": "{(1, 2): 'a'}"}

@@ -145,17 +145,14 @@ mod tests {
 
     #[test]
     fn a_span_continued_from_injected_headers_joins_the_caller_s_trace() {
-        // Arrange
         let _default = install_otel_subscriber();
         let caller = tracing::info_span!("caller");
         let callee = tracing::info_span!("callee");
         let mut headers = HeaderMap::new();
 
-        // Act
         inject_trace_context(&caller, &mut headers);
         continue_trace_from(&callee, &headers);
 
-        // Assert
         assert!(headers.contains_key("traceparent"));
         assert_eq!(trace_id(&callee), trace_id(&caller));
     }
@@ -163,7 +160,6 @@ mod tests {
     #[test]
     fn a_span_continued_from_headers_whose_traceparent_a_proxy_rewrote_keeps_the_caller_as_parent()
     {
-        // Arrange
         let exporter = InMemorySpanExporter::default();
         let _default = install_exporting_otel_subscriber(exporter.clone());
         let caller = tracing::info_span!("caller");
@@ -175,17 +171,14 @@ mod tests {
         inject_trace_context(&proxy, &mut rewritten);
         headers.insert("traceparent", rewritten["traceparent"].clone());
 
-        // Act
         continue_trace_from(&callee, &headers);
         drop(callee);
 
-        // Assert
         assert_eq!(exported_parent_of(&exporter, "callee"), span_id(&caller));
     }
 
     #[test]
     fn a_span_continued_from_a_traceparent_alone_has_the_caller_as_parent() {
-        // Arrange
         let exporter = InMemorySpanExporter::default();
         let _default = install_exporting_otel_subscriber(exporter.clone());
         let caller = tracing::info_span!("caller");
@@ -195,32 +188,26 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert("traceparent", injected["traceparent"].clone());
 
-        // Act
         continue_trace_from(&callee, &headers);
         drop(callee);
 
-        // Assert
         assert_eq!(exported_parent_of(&exporter, "callee"), span_id(&caller));
     }
 
     #[test]
     fn a_request_without_a_traceparent_leaves_the_span_a_root() {
-        // Arrange
         let _default = install_otel_subscriber();
         let other = tracing::info_span!("other");
         let callee = tracing::info_span!("callee");
 
-        // Act
         continue_trace_from(&callee, &HeaderMap::new());
 
-        // Assert
         assert!(callee.context().span().span_context().is_valid());
         assert_ne!(trace_id(&callee), trace_id(&other));
     }
 
     #[test]
     fn a_request_span_exports_the_status_of_its_response() {
-        // Arrange
         let exporter = InMemorySpanExporter::default();
         let _default = install_exporting_otel_subscriber(exporter.clone());
         let span = tracing::info_span!(
@@ -229,11 +216,9 @@ mod tests {
         );
         let not_found = Response::builder().status(404).body(()).unwrap();
 
-        // Act
         let handled = pin!(record_response_status(span, ready(not_found)))
             .poll(&mut Context::from_waker(Waker::noop()));
 
-        // Assert
         assert!(handled.is_ready());
         let [request] = &exporter.get_finished_spans().unwrap()[..] else {
             panic!("expected one span");
@@ -247,39 +232,31 @@ mod tests {
 
     #[test]
     fn a_span_continued_from_the_current_traceparent_joins_the_caller_s_trace() {
-        // Arrange
         let _default = install_otel_subscriber();
         let caller = tracing::info_span!("caller");
         let callee = tracing::info_span!("callee");
 
-        // Act
         let traceparent = caller.in_scope(current_traceparent).unwrap();
         continue_trace_from_traceparent(&callee, &traceparent);
 
-        // Assert
         assert_eq!(trace_id(&callee), trace_id(&caller));
     }
 
     #[test]
     fn outside_any_span_there_is_no_traceparent() {
-        // Arrange
         let _default = install_otel_subscriber();
 
-        // Act / Assert
         assert_eq!(current_traceparent(), None);
     }
 
     #[test]
     fn an_invalid_traceparent_leaves_the_span_a_root() {
-        // Arrange
         let _default = install_otel_subscriber();
         let other = tracing::info_span!("other");
         let callee = tracing::info_span!("callee");
 
-        // Act
         continue_trace_from_traceparent(&callee, "not-a-traceparent");
 
-        // Assert
         assert!(callee.context().span().span_context().is_valid());
         assert_ne!(trace_id(&callee), trace_id(&other));
     }

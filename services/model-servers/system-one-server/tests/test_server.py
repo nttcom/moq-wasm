@@ -46,14 +46,11 @@ async def client_for():
 
 
 async def test_answers_are_the_models_reply(client_for):
-    # Arrange
     model = FakeModel()
     client = await client_for(model)
 
-    # Act
     response = await client.post(SYSTEM_ONE_PATH, json={"state": "Ship it now", "questions": {"urgent": NOUL}})
 
-    # Assert
     assert response.status == 200
     assert await response.json() == {
         "answers": {"urgent": {"type": "noul", "noul": 0.9}},
@@ -63,16 +60,13 @@ async def test_answers_are_the_models_reply(client_for):
 
 
 async def test_images_reach_the_model_as_pictures(client_for):
-    # Arrange
     model = FakeModel()
     client = await client_for(model)
 
-    # Act
     response = await client.post(
         SYSTEM_ONE_PATH, json={"images": [jpeg_data_url((32, 16))], "questions": {"urgent": NOUL}}
     )
 
-    # Assert
     assert response.status == 200
     [(state, _, media)] = model.calls
     assert state is None
@@ -88,32 +82,24 @@ async def test_images_reach_the_model_as_pictures(client_for):
     ],
 )
 async def test_malformed_request_is_a_bad_request(client_for, body):
-    # Arrange
     model = FakeModel()
     client = await client_for(model)
 
-    # Act
     response = await client.post(SYSTEM_ONE_PATH, json=body)
 
-    # Assert
     assert response.status == 400
     assert model.calls == []
 
 
 async def test_question_the_model_rejects_is_unprocessable(client_for):
-    # Arrange
     client = await client_for(FakeModel(rejects=True))
 
-    # Act
     response = await client.post(SYSTEM_ONE_PATH, json={"questions": {"urgent": {"type": "poll"}}})
 
-    # Assert
     assert response.status == 422
 
 
 async def test_health_answers_once_serving(client_for):
-    # Arrange
     client = await client_for(FakeModel())
 
-    # Act / Assert
     assert (await client.get("/health")).status == 200

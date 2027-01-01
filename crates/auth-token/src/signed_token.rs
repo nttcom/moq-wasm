@@ -190,7 +190,6 @@ mod tests {
 
     #[test]
     fn a_namespace_is_within_a_prefix_on_element_boundaries() {
-        // Act / Assert
         assert!(is_within("app", "app"));
         assert!(is_within("app", "app/room/alice"));
         assert!(!is_within("app", "application/room"));
@@ -200,13 +199,10 @@ mod tests {
     #[test]
     fn a_lifetime_past_what_system_time_holds_is_rejected_without_panicking() {
         for (iat, exp) in [(NOW_SECS, u64::MAX), (u64::MAX, NOW_SECS + 60)] {
-            // Arrange
             let token = signed(true, iat, exp, None);
 
-            // Act
             let result = check(&token);
 
-            // Assert
             assert_eq!(
                 result,
                 Err(ClaimError::LifetimeOutOfRange),
@@ -217,13 +213,11 @@ mod tests {
 
     #[test]
     fn a_vts_answer_deserializes() {
-        // Act
         let token: SignedToken = serde_json::from_str(
             r#"{"appId":"APP","isRelay":true,"claims":{"appId":"APP","publish":"","iat":1,"exp":2}}"#,
         )
         .unwrap();
 
-        // Assert
         assert_eq!(token.app_id, "APP");
         assert!(token.is_relay);
         assert_eq!(token.claims.publish.as_deref(), Some(""));
@@ -231,7 +225,6 @@ mod tests {
 
     #[test]
     fn a_valid_client_token_passes() {
-        // Act / Assert
         assert_eq!(
             check(&signed(
                 false,
@@ -245,17 +238,14 @@ mod tests {
 
     #[test]
     fn missing_exp_is_rejected() {
-        // Arrange
         let mut token = signed(false, NOW_SECS, NOW_SECS + 60, None);
         token.claims.exp = None;
 
-        // Act / Assert
         assert_eq!(check(&token), Err(ClaimError::MissingLifetime));
     }
 
     #[test]
     fn expiry_is_judged_with_the_leeway() {
-        // Act / Assert
         assert_eq!(
             check(&signed(false, NOW_SECS - 200, NOW_SECS - 61, None)),
             Err(ClaimError::Expired)
@@ -268,7 +258,6 @@ mod tests {
 
     #[test]
     fn issue_time_is_judged_with_the_leeway() {
-        // Act / Assert
         assert_eq!(
             check(&signed(false, NOW_SECS + 61, NOW_SECS + 3600, None)),
             Err(ClaimError::NotYetValid)
@@ -281,7 +270,6 @@ mod tests {
 
     #[test]
     fn only_a_relay_token_may_outlive_the_maximum_ttl() {
-        // Act / Assert
         assert_eq!(
             check(&signed(false, NOW_SECS, NOW_SECS + 24 * 3600 + 1, None)),
             Err(ClaimError::TtlTooLong)
@@ -303,7 +291,6 @@ mod tests {
 
     #[test]
     fn a_path_with_an_empty_element_is_rejected() {
-        // Act / Assert
         assert_eq!(
             check(&signed(false, NOW_SECS, NOW_SECS + 60, Some("site1//cam1"))),
             Err(ClaimError::EmptyElement)
@@ -312,10 +299,8 @@ mod tests {
 
     #[test]
     fn claims_cover_namespaces_on_element_boundaries() {
-        // Arrange
         let token = signed(false, NOW_SECS, NOW_SECS + 60, None);
 
-        // Act / Assert
         assert!(token.covers(Access::Subscribe, "APP/site1"));
         assert!(token.covers(Access::Subscribe, "APP/site1/recordings/id"));
         assert!(!token.covers(Access::Subscribe, "APP/site10"));
@@ -326,11 +311,9 @@ mod tests {
 
     #[test]
     fn only_a_non_relay_token_whose_claim_covers_the_namespace_permits_it() {
-        // Arrange
         let client = signed(false, NOW_SECS, NOW_SECS + 60, None);
         let relay = signed(true, NOW_SECS, NOW_SECS + 60, None);
 
-        // Act / Assert
         assert!(client.permits(Access::Subscribe, "APP/site1"));
         assert!(!client.permits(Access::Subscribe, "APP/site2"));
         assert!(!client.permits(Access::Publish, "APP/site1"));
@@ -340,11 +323,9 @@ mod tests {
 
     #[test]
     fn only_the_bots_claim_covers_bot_launches() {
-        // Arrange
         let mut token = signed(false, NOW_SECS, NOW_SECS + 60, Some(""));
         token.claims.bots = Some("site1".to_string());
 
-        // Act / Assert
         assert!(token.covers(Access::Bots, "APP/site1"));
         assert!(!token.covers(Access::Bots, "APP/site2"));
         assert!(
@@ -354,11 +335,9 @@ mod tests {
 
     #[test]
     fn only_the_calls_claim_covers_phone_calls() {
-        // Arrange
         let mut token = signed(false, NOW_SECS, NOW_SECS + 60, Some(""));
         token.claims.calls = Some("site1".to_string());
 
-        // Act / Assert
         assert!(token.covers(Access::Calls, "APP/site1/phone/c1"));
         assert!(!token.covers(Access::Calls, "APP/site2/phone/c1"));
         assert!(!token.covers(Access::Bots, "APP/site1"));
@@ -369,30 +348,24 @@ mod tests {
 
     #[test]
     fn a_calls_path_with_an_empty_element_is_rejected() {
-        // Arrange
         let mut token = signed(false, NOW_SECS, NOW_SECS + 60, None);
         token.claims.calls = Some("/site1".to_string());
 
-        // Act / Assert
         assert_eq!(check(&token), Err(ClaimError::EmptyElement));
     }
 
     #[test]
     fn a_bots_path_with_an_empty_element_is_rejected() {
-        // Arrange
         let mut token = signed(false, NOW_SECS, NOW_SECS + 60, None);
         token.claims.bots = Some("site1/".to_string());
 
-        // Act / Assert
         assert_eq!(check(&token), Err(ClaimError::EmptyElement));
     }
 
     #[test]
     fn an_empty_claim_covers_the_whole_app() {
-        // Arrange
         let token = signed(false, NOW_SECS, NOW_SECS + 60, Some(""));
 
-        // Act / Assert
         assert!(token.covers(Access::Publish, "APP"));
         assert!(token.covers(Access::Publish, "APP/any/room"));
         assert!(!token.covers(Access::Publish, "APPX"));
@@ -400,13 +373,11 @@ mod tests {
 
     #[test]
     fn permitted_prefix_is_the_app_for_an_empty_claim_and_none_without_a_claim_or_for_a_relay() {
-        // Arrange
         let empty_claim = signed(false, NOW_SECS, NOW_SECS + 60, Some(""));
         let scoped = signed(false, NOW_SECS, NOW_SECS + 60, Some("site1/cam1"));
         let no_claim = signed(false, NOW_SECS, NOW_SECS + 60, None);
         let relay = signed(true, NOW_SECS, NOW_SECS + 60, Some("site1"));
 
-        // Act / Assert
         assert_eq!(
             empty_claim.permitted_prefix(Access::Publish),
             Some("APP".to_string())
@@ -467,7 +438,6 @@ mod tests {
             claim in claim(),
             is_relay in any::<bool>(),
         ) {
-            // Arrange
             let token = SignedToken {
                 app_id: app_id.clone(),
                 is_relay,
@@ -483,11 +453,9 @@ mod tests {
                 },
             };
 
-            // Act
             let permits = token.permits(Access::Subscribe, &namespace);
             let covers = token.covers(Access::Subscribe, &namespace);
 
-            // Assert
             let expected = claim.as_deref().is_some_and(|claim| {
                 let mut prefix = vec![app_id.as_str()];
                 if !claim.is_empty() {

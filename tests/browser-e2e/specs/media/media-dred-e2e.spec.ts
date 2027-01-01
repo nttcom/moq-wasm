@@ -28,7 +28,6 @@ test('a subscriber rebuilds from DRED the audio a publisher lost on its way to t
     await publisher.audioDredCheckbox.check()
     await startPublisherBroadcast(publisher)
 
-    // Act
     await subscribeForPlayback(subscriber, 'video=2, audio=1')
 
     // Assert: the catalog marks the audio as DRED, the sound moves on, and part of it is rebuilt from DRED

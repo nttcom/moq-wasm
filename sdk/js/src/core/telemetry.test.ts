@@ -70,12 +70,10 @@ function log(message: string): LogRecord {
 }
 
 test('a flush sends the queued logs and spans once', () => {
-  // Arrange
   const { telemetry: subject, sent } = telemetry()
   subject.log(log('SUBSCRIBE_OK received'), undefined)
   subject.span(span('moqt.subscriber.subscribe'), undefined)
 
-  // Act
   subject.flush()
   subject.flush()
 
@@ -89,7 +87,6 @@ test('a flush sends the queued logs and spans once', () => {
 })
 
 test('a flush sends the samples stats returns with the records of no session', () => {
-  // Arrange
   const sample = {
     trackNamespace: 'anon/meeting/room/alice',
     mediaSource: 'camera',
@@ -98,10 +95,8 @@ test('a flush sends the samples stats returns with the records of no session', (
   const { telemetry: subject, sent } = telemetry(202, { stats: () => [sample] })
   subject.span(span('moqt.session.connect'), 'jwt-a')
 
-  // Act
   subject.flush()
 
-  // Assert
   expect(sent.map(({ body }) => [body.token, body.stats])).toEqual([
     ['jwt-a', []],
     [undefined, [{ timeMs: expect.any(Number), ...sample }]]
@@ -109,7 +104,6 @@ test('a flush sends the samples stats returns with the records of no session', (
 })
 
 test("a flush sends each player's stats under its session's token", () => {
-  // Arrange
   const alice = sessionWithToken('jwt-a')
   const { telemetry: subject, sent } = telemetry()
   const unregister = [
@@ -118,7 +112,6 @@ test("a flush sends each player's stats under its session's token", () => {
     playerSample(undefined, 'camera')
   ].map((sample) => registerPlayerStats(() => sample))
 
-  // Act
   subject.flush()
   unregister.forEach((done) => done())
 
@@ -134,25 +127,20 @@ test("a flush sends each player's stats under its session's token", () => {
 })
 
 test('playerStats false sends no player stats', () => {
-  // Arrange
   const alice = sessionWithToken('jwt-a')
   const { telemetry: subject, sent } = telemetry(202, { playerStats: false })
   const unregister = registerPlayerStats(() => playerSample(alice, 'camera'))
 
-  // Act
   subject.flush()
   unregister()
 
-  // Assert
   expect(sent).toEqual([])
 })
 
 test("a flush sends each published source's stats under its session's token", () => {
-  // Arrange
   const { telemetry: subject, sent } = telemetry()
   const unregister = registerPublisherStats(() => publisherSample(sessionWithToken('jwt-a')))
 
-  // Act
   subject.flush()
   unregister()
 
@@ -164,7 +152,6 @@ test("a flush sends each published source's stats under its session's token", ()
 })
 
 test('a video-only publisher sample is sent without an audio key', () => {
-  // Arrange
   const { telemetry: subject, sent } = telemetry()
   const video = { encodedKbps: 1200 } as VideoPublishStats
   const sample: PublisherStatsSample = {
@@ -175,11 +162,9 @@ test('a video-only publisher sample is sent without an audio key', () => {
   }
   const unregister = registerPublisherStats(() => sample)
 
-  // Act
   subject.flush()
   unregister()
 
-  // Assert
   const { session: _, ...rest } = sample
   expect(sent).toHaveLength(1)
   expect(sent[0].body.publisherStats).toEqual([{ timeMs: expect.any(Number), ...rest }])
@@ -187,21 +172,17 @@ test('a video-only publisher sample is sent without an audio key', () => {
 })
 
 test('a registered player is sent until it unregisters', () => {
-  // Arrange
   const { telemetry: subject, sent } = telemetry()
   const unregister = registerPlayerStats(() => playerSample(sessionWithToken('jwt-a'), 'camera'))
   subject.flush()
 
-  // Act
   unregister()
   subject.flush()
 
-  // Assert
   expect(sent.map(({ body }) => [body.token, (body.stats as unknown[]).length])).toEqual([['jwt-a', 1]])
 })
 
 test('a url function picks the server at each flush', () => {
-  // Arrange
   let url = 'http://local-observability'
   const { telemetry: subject, sent } = telemetry(202, { url: () => url })
   subject.log(log('first'), undefined)
@@ -209,10 +190,8 @@ test('a url function picks the server at each flush', () => {
   url = 'http://cloud-observability/'
   subject.log(log('second'), undefined)
 
-  // Act
   subject.flush()
 
-  // Assert
   expect(sent.map(({ url }) => url)).toEqual([
     'http://local-observability/api/client-telemetry',
     'http://cloud-observability/api/client-telemetry'
@@ -220,16 +199,13 @@ test('a url function picks the server at each flush', () => {
 })
 
 test('a report keeps only the newest 100 logs, the server limit', () => {
-  // Arrange
   const { telemetry: subject, sent } = telemetry()
   for (let index = 0; index < 101; index++) {
     subject.log(log(`log ${index}`), undefined)
   }
 
-  // Act
   subject.flush(true)
 
-  // Assert
   const logs = sent[0].body.logs as LogRecord[]
   expect(logs).toHaveLength(100)
   expect(logs[0].message).toBe('log 1')
@@ -237,12 +213,10 @@ test('a report keeps only the newest 100 logs, the server limit', () => {
 })
 
 test("a session's token goes on its report and nowhere in its records", () => {
-  // Arrange
   const { telemetry: subject, sent } = telemetry()
   subject.span(span('moqt.session.connect'), 'jwt-a')
   subject.log(log('SUBSCRIBE_OK received'), 'jwt-a')
 
-  // Act
   subject.flush()
 
   // Assert: the token appears once in the body, as the report's `token`
@@ -252,30 +226,24 @@ test("a session's token goes on its report and nowhere in its records", () => {
 })
 
 test('the report of records without a token carries none', () => {
-  // Arrange
   const { telemetry: subject, sent } = telemetry()
   subject.span(span('moqt.session.connect'), undefined)
 
-  // Act
   subject.flush()
 
-  // Assert
   expect(sent).toHaveLength(1)
   expect(sent[0].body).not.toHaveProperty('token')
 })
 
 test('sessions with different tokens are sent in separate reports', () => {
-  // Arrange
   const { telemetry: subject, sent } = telemetry()
   subject.span(span('session a'), 'jwt-a')
   subject.span(span('session b'), 'jwt-b')
   subject.log(log('anonymous'), undefined)
   subject.log(log('session a'), 'jwt-a')
 
-  // Act
   subject.flush()
 
-  // Assert
   const reports = sent.map(({ body }) => ({
     token: body.token,
     spans: (body.spans as SpanRecord[]).map(({ name }) => name),
@@ -289,32 +257,26 @@ test('sessions with different tokens are sent in separate reports', () => {
 })
 
 test('the records of a token the server rejected are sent without it', async () => {
-  // Arrange
   const { telemetry: subject, sent } = telemetry(401)
   subject.span(span('first'), 'expired-jwt')
   subject.flush()
   await settle()
 
-  // Act
   subject.span(span('second'), 'expired-jwt')
   subject.flush()
 
-  // Assert
   expect(sent.map(({ body }) => body.token)).toEqual(['expired-jwt', undefined])
 })
 
 test('redact rewrites the fields of the logs and spans sent', () => {
-  // Arrange
   const { telemetry: subject, sent } = telemetry(202, {
     redact: ({ track_name: _, ...fields }) => ({ ...fields, outcome: 'redacted' })
   })
   subject.log(log('SUBSCRIBE_OK received'), undefined)
   subject.span(span('moqt.subscriber.subscribe'), undefined)
 
-  // Act
   subject.flush()
 
-  // Assert
   expect((sent[0].body.logs as LogRecord[])[0].fields).toEqual({ outcome: 'redacted' })
   expect((sent[0].body.spans as SpanRecord[])[0].fields).toEqual({ outcome: 'redacted' })
 })

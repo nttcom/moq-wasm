@@ -344,12 +344,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_removal_is_taken_after_the_events_queued_before_it() {
-        // Arrange
         let (mut queue, mut consumer) =
             open_queue("a-removal-is-taken-after-the-events-queu", None).await;
         queue.push(audio_config()).unwrap();
 
-        // Act
         let removal = tokio::spawn(queue.remove_track("audio".to_string()));
         let first = tokio::time::timeout(TEST_TIMEOUT, consumer.event_receiver.recv()).await;
         let Ok(Some(Queued::RemoveTrack {
@@ -361,7 +359,6 @@ mod tests {
         };
         done_sender.send(Ok(())).unwrap();
 
-        // Assert
         assert!(matches!(
             first,
             Ok(Some(Queued::Event(MediaEvent::AudioConfig(_), _)))
@@ -372,7 +369,6 @@ mod tests {
 
     #[tokio::test]
     async fn reports_a_backlog_once_it_reaches_the_warn_depth() {
-        // Arrange
         let (mut queue, _consumer) =
             open_queue("reports-a-backlog-once-it-reaches-the-wa", None).await;
         for _ in 0..BACKLOG_WARN_DEPTH {
@@ -380,16 +376,13 @@ mod tests {
         }
         assert!(!queue.backlog_reported);
 
-        // Act
         queue.push(audio()).unwrap();
 
-        // Assert
         assert!(queue.backlog_reported);
     }
 
     #[tokio::test]
     async fn clears_the_backlog_report_only_after_the_queue_drains_below_half_the_warn_depth() {
-        // Arrange
         let (mut queue, mut consumer) =
             open_queue("clears-the-backlog-report-only-after-the", None).await;
         for _ in 0..=BACKLOG_WARN_DEPTH {
@@ -410,31 +403,25 @@ mod tests {
 
     #[tokio::test]
     async fn reports_media_the_queue_takes_as_queued() {
-        // Arrange
         let (mut queue, mut consumer) =
             open_queue("reports-media-the-queue-takes-as-queued", None).await;
 
-        // Act
         let outcomes =
             [video(true), audio(), audio_config()].map(|event| queue.push(event).unwrap());
 
-        // Assert
         assert_eq!(outcomes, [PushOutcome::Queued; 3]);
         assert_eq!(queued(&mut consumer).len(), 3);
     }
 
     #[tokio::test]
     async fn drops_samples_instead_of_waiting_while_the_queue_is_full() {
-        // Arrange
         let (mut queue, mut consumer) =
             stalled_queue("drops-samples-instead-of-waiting-while-t").await;
 
-        // Act
         let delta = queue.push(video(false)).unwrap();
         let keyframe = queue.push(video(true)).unwrap();
         let audio = queue.push(audio()).unwrap();
 
-        // Assert
         assert_eq!(
             [delta, keyframe, audio],
             [
@@ -448,7 +435,6 @@ mod tests {
 
     #[tokio::test]
     async fn drops_frames_once_the_queued_bytes_reach_the_limit() {
-        // Arrange
         const MIB: usize = 1024 * 1024;
         let keyframe = || {
             MediaEvent::Video(VideoSample {
@@ -460,13 +446,11 @@ mod tests {
         };
         let (mut queue, mut consumer) = open_queue("drops-frames-at-the-byte-limit", None).await;
 
-        // Act
         let filling: Vec<_> = (0..64).map(|_| queue.push(keyframe()).unwrap()).collect();
         let over = queue.push(keyframe()).unwrap();
         free_slots(&mut consumer, 4);
         let after_the_consumer_took_some = queue.push(keyframe()).unwrap();
 
-        // Assert
         assert_eq!(filling, [PushOutcome::Queued; 64]);
         assert_eq!(over, PushOutcome::Dropped);
         assert_eq!(after_the_consumer_took_some, PushOutcome::Queued);
@@ -474,18 +458,15 @@ mod tests {
 
     #[tokio::test]
     async fn keeps_dropping_video_until_a_keyframe_after_a_drop() {
-        // Arrange
         let (mut queue, mut consumer) =
             stalled_queue("keeps-dropping-video-until-a-keyframe-af").await;
         queue.push(video(false)).unwrap();
         free_slots(&mut consumer, 4);
 
-        // Act
         let delta = queue.push(video(false)).unwrap();
         let keyframe = queue.push(video(true)).unwrap();
         let next_delta = queue.push(video(false)).unwrap();
 
-        // Assert
         assert_eq!(
             [delta, keyframe, next_delta],
             [
@@ -501,7 +482,6 @@ mod tests {
 
     #[tokio::test]
     async fn asks_the_source_for_a_keyframe_once_when_it_starts_dropping_video() {
-        // Arrange
         let requested = Arc::new(Notify::new());
         let (mut queue, _consumer) = stalled_queue_requesting_keyframes(
             "asks-the-source-for-a-keyframe-once-when",
@@ -509,20 +489,17 @@ mod tests {
         )
         .await;
 
-        // Act
         queue.push(video(false)).unwrap();
         let first = keyframe_requested(&requested).await;
         queue.push(video(false)).unwrap();
         let second = keyframe_requested(&requested).await;
 
-        // Assert
         assert!(first);
         assert!(!second);
     }
 
     #[tokio::test]
     async fn asks_again_when_the_requested_keyframe_is_dropped_too() {
-        // Arrange
         let requested = Arc::new(Notify::new());
         let (mut queue, _consumer) = stalled_queue_requesting_keyframes(
             "asks-again-when-the-requested-keyframe-i",
@@ -532,26 +509,21 @@ mod tests {
         queue.push(audio()).unwrap();
         assert!(keyframe_requested(&requested).await);
 
-        // Act
         queue.push(video(true)).unwrap();
 
-        // Assert
         assert!(keyframe_requested(&requested).await);
     }
 
     #[tokio::test]
     async fn lets_audio_through_as_soon_as_there_is_room_while_video_waits_for_a_keyframe() {
-        // Arrange
         let (mut queue, mut consumer) =
             stalled_queue("lets-audio-through-as-soon-as-there-is-r").await;
         queue.push(audio()).unwrap();
         free_slots(&mut consumer, 4);
 
-        // Act
         queue.push(audio()).unwrap();
         queue.push(video(false)).unwrap();
 
-        // Assert
         let events = queued(&mut consumer);
         assert_eq!(events.len(), SAMPLE_SLOTS - 4 + 1);
         assert_eq!(events[events.len() - 1], audio());
@@ -559,17 +531,14 @@ mod tests {
 
     #[tokio::test]
     async fn queues_the_stream_set_only_while_there_is_room_for_samples() {
-        // Arrange
         let (mut open, mut open_consumer) =
             open_queue("queues-the-stream-set-only-while-there-i", None).await;
         let (mut stalled, mut stalled_consumer) =
             stalled_queue("queues-the-stream-set-stalled").await;
 
-        // Act
         let open_outcome = open.push(streams()).unwrap();
         let stalled_outcome = stalled.push(streams()).unwrap();
 
-        // Assert
         assert_eq!(open_outcome, PushOutcome::Queued);
         assert_eq!(stalled_outcome, PushOutcome::Dropped);
         assert_eq!(queued(&mut open_consumer), [streams()]);
@@ -578,15 +547,12 @@ mod tests {
 
     #[tokio::test]
     async fn reserves_headroom_for_codec_configurations() {
-        // Arrange
         let (mut queue, mut consumer) =
             stalled_queue("reserves-headroom-for-codec-configuratio").await;
 
-        // Act
         queue.push(audio_config()).unwrap();
         queue.push(audio()).unwrap();
 
-        // Assert
         let events = queued(&mut consumer);
         assert_eq!(events.len(), SAMPLE_SLOTS + 1);
         assert_eq!(events[events.len() - 1], audio_config());
@@ -594,30 +560,24 @@ mod tests {
 
     #[tokio::test]
     async fn fails_when_even_the_configuration_headroom_is_exhausted() {
-        // Arrange
         let (mut queue, _consumer) =
             stalled_queue("fails-when-even-the-configuration-headro").await;
         for _ in 0..CONFIG_HEADROOM {
             queue.push(audio_config()).unwrap();
         }
 
-        // Act
         let result = queue.push(audio_config());
 
-        // Assert
         let err = result.unwrap_err();
         assert!(err.to_string().contains("publish queue full"), "{err:#}");
     }
 
     #[tokio::test]
     async fn end_audio_group_is_queued_when_the_queue_has_room() {
-        // Arrange
         let (mut queue, mut consumer) = open_queue("end-audio-group-queued-with-room", None).await;
 
-        // Act
         let queued_end = queue.end_audio_group().unwrap();
 
-        // Assert
         assert!(queued_end);
         assert!(matches!(
             consumer.event_receiver.try_recv(),
@@ -627,19 +587,15 @@ mod tests {
 
     #[tokio::test]
     async fn end_audio_group_is_dropped_without_failing_when_the_queue_is_full() {
-        // Arrange
         let (mut queue, _consumer) = stalled_queue("end-audio-group-dropped-when-full").await;
 
-        // Act
         let queued_end = queue.end_audio_group();
 
-        // Assert
         assert!(!queued_end.unwrap());
     }
 
     #[tokio::test]
     async fn end_audio_group_reports_why_publishing_stopped() {
-        // Arrange
         let (mut queue, consumer) = open_queue("end-audio-group-stopped", None).await;
         let QueueConsumer {
             event_receiver,
@@ -648,10 +604,8 @@ mod tests {
         failure_sender.send(anyhow!("relay gone")).unwrap();
         drop(event_receiver);
 
-        // Act
         let result = queue.end_audio_group();
 
-        // Assert
         let err = result.unwrap_err();
         assert_eq!(format!("{err:#}"), "media publishing stopped: relay gone");
     }
@@ -668,10 +622,8 @@ mod tests {
         failure_sender.send(anyhow!("relay gone")).unwrap();
         drop(event_receiver);
 
-        // Act
         let results = [queue.push(video(false)), queue.push(audio())];
 
-        // Assert
         for result in results {
             let err = result.unwrap_err();
             assert_eq!(format!("{err:#}"), "media publishing stopped: relay gone");

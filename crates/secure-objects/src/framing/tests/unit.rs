@@ -30,7 +30,6 @@ fn odd(key: u64, value: Bytes) -> KeyValuePair {
 
 #[test]
 fn full_track_name_rejects_invalid_names() {
-    // Arrange
     let empty_field = (
         TrackNamespace::from(["example.com", ""]),
         TrackName::from("video"),
@@ -40,14 +39,12 @@ fn full_track_name_rejects_invalid_names() {
         TrackName::from(vec![b't'; 4097]),
     );
 
-    // Act / Assert
     assert!(FullTrackName::new(empty_field.0, empty_field.1).is_err());
     assert!(FullTrackName::new(oversized.0, oversized.1).is_err());
 }
 
 #[test]
 fn from_loc_splits_loc_properties() {
-    // Arrange
     let headers = ExtensionHeaders::new(vec![
         even(0x10, 123),
         even(0x0C, 42),
@@ -56,10 +53,8 @@ fn from_loc_splits_loc_properties() {
         even(0x08, 1000),
     ]);
 
-    // Act
     let plain = PlainObject::from_loc(headers, Bytes::new());
 
-    // Assert
     assert_eq!(plain.mutable_headers.key_value_pairs, vec![even(0x3C, 7)]);
     assert_eq!(plain.immutable_properties.len(), 2);
     assert_eq!(plain.immutable_properties[0].key, 0x10);
@@ -71,7 +66,6 @@ fn from_loc_splits_loc_properties() {
 
 #[test]
 fn key_id_parses_present_key_id_and_rejects_missing_or_malformed() {
-    // Arrange
     let track = track();
     let key_id = KeyId::new(7);
     let base_key = base_key(9);
@@ -91,14 +85,12 @@ fn key_id_parses_present_key_id_and_rejects_missing_or_malformed() {
     let malformed = ExtensionHeaders::new(vec![odd(IMMUTABLE_PROPERTIES, truncated_block)]);
     let even_value = ExtensionHeaders::new(vec![even(IMMUTABLE_PROPERTIES, 0)]);
 
-    // Act
     let present = parse_key_id(&protected.extension_headers);
     let missing = parse_key_id(&without_key_id);
     let malformed_decode = parse_key_id(&malformed);
     let non_odd_block = parse_key_id(&even_value);
     let absent_block = parse_key_id(&ExtensionHeaders::default());
 
-    // Assert
     assert_eq!(present, Ok(KeyId::new(7)));
     assert_eq!(missing, Err(UnprotectError::MissingKeyId));
     assert_eq!(
@@ -114,7 +106,6 @@ fn key_id_parses_present_key_id_and_rejects_missing_or_malformed() {
 
 #[test]
 fn protect_places_loc_properties_per_wire_format() {
-    // Arrange
     let track = track();
     let key_id = KeyId::new(7);
     let base_key = base_key(9);
@@ -128,7 +119,6 @@ fn protect_places_loc_properties_per_wire_format() {
     ]);
     let plain = PlainObject::from_loc(headers, Bytes::from_static(b"payload"));
 
-    // Act
     let protected = protect(&track, key_id, &base_key, metadata, &plain).unwrap();
 
     // Assert: only mutable 0x3C and one 0x0B are top-level
@@ -200,17 +190,14 @@ fn unprotect_skips_trailing_padding_with_two_byte_length() {
     );
     let keys = keys_for(key_id, &base_key);
 
-    // Act
     let unprotected = unprotect(&track, &keys, metadata, &protected).unwrap();
 
-    // Assert
     assert_eq!(unprotected.payload, Bytes::from_static(b"abc"));
     assert_eq!(unprotected.encrypted_properties, vec![even(0x0C, 5)]);
 }
 
 #[test]
 fn unprotect_rejects_malformed_plaintext() {
-    // Arrange
     let track = track();
     let key_id = KeyId::new(7);
     let base_key = base_key(9);
@@ -235,7 +222,6 @@ fn unprotect_rejects_malformed_plaintext() {
         plaintext_with_inner(b"abc", &[0x32, 0x00, 0x05, 0xAA, 0xBB]),
     ];
 
-    // Act / Assert
     for plaintext in malformed_plaintexts {
         let protected =
             seal_plaintext_with_immutable(&track, key_id, &base_key, metadata, plaintext);
@@ -259,7 +245,6 @@ fn unprotect_refuses_an_encrypted_properties_list_over_the_limit() {
         seal_plaintext_with_immutable(&track, key_id, &base_key, metadata, plaintext)
     };
 
-    // Act
     let longest = unprotect(
         &track,
         &keys,
@@ -273,7 +258,6 @@ fn unprotect_refuses_an_encrypted_properties_list_over_the_limit() {
         &sealed(MAX_ENCRYPTED_PROPERTIES_LENGTH + 2),
     );
 
-    // Assert
     assert_eq!(
         longest.unwrap().encrypted_properties.len(),
         MAX_ENCRYPTED_PROPERTIES_LENGTH / 2
@@ -283,7 +267,6 @@ fn unprotect_refuses_an_encrypted_properties_list_over_the_limit() {
 
 #[test]
 fn protect_refuses_an_encrypted_properties_list_over_the_limit() {
-    // Arrange
     let track = track();
     let key_id = KeyId::new(7);
     let base_key = base_key(9);
@@ -295,7 +278,6 @@ fn protect_refuses_an_encrypted_properties_list_over_the_limit() {
     };
     let protect = |plain| protect(&track, key_id, &base_key, metadata(42, 1, 128), &plain);
 
-    // Act / Assert
     assert!(protect(video_configs(65_000)).is_ok());
     assert!(matches!(
         protect(video_configs(usize::from(u16::MAX))),
@@ -305,14 +287,12 @@ fn protect_refuses_an_encrypted_properties_list_over_the_limit() {
 
 #[test]
 fn encrypted_properties_list_is_omitted_when_empty() {
-    // Arrange
     let track = track();
     let key_id = KeyId::new(7);
     let base_key = base_key(9);
     let metadata = metadata(42, 1, 128);
     let plain = PlainObject::plain(Bytes::from_static(b"hi"));
 
-    // Act
     let protected = protect(&track, key_id, &base_key, metadata, &plain).unwrap();
     let keys = keys_for(key_id, &base_key);
     let unprotected = unprotect(&track, &keys, metadata, &protected).unwrap();
@@ -326,7 +306,6 @@ fn encrypted_properties_list_is_omitted_when_empty() {
 
 #[test]
 fn unprotected_object_flattens_headers_without_key_id() {
-    // Arrange
     let track = track();
     let key_id = KeyId::new(7);
     let base_key = base_key(9);
@@ -337,10 +316,8 @@ fn unprotected_object_flattens_headers_without_key_id() {
     let keys = keys_for(key_id, &base_key);
     let unprotected = unprotect(&track, &keys, metadata, &protected).unwrap();
 
-    // Act
     let (flat_headers, payload) = unprotected.into_flat_extension_headers();
 
-    // Assert
     assert_eq!(payload, Bytes::from_static(b"payload"));
     assert_eq!(
         flat_headers.key_value_pairs,
@@ -350,7 +327,6 @@ fn unprotected_object_flattens_headers_without_key_id() {
 
 #[test]
 fn protected_mutable_headers_cannot_override_authenticated_or_decrypted_values() {
-    // Arrange
     let track = track();
     let key_id = KeyId::new(7);
     let base_key = base_key(9);
@@ -368,7 +344,6 @@ fn protected_mutable_headers_cannot_override_authenticated_or_decrypted_values()
         .insert(0, even(0x10, 999));
     let keys = keys_for(key_id, &base_key);
 
-    // Act
     let unprotected = unprotect(&track, &keys, metadata, &protected).unwrap();
     let (flat_headers, payload) = unprotected.clone().into_flat_extension_headers();
 

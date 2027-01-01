@@ -37,7 +37,6 @@ test('a microphone that skips its silence sends little of it and every word is h
     { turns: TURNS, spokenMs: SPOKEN_MS, periodMs: PERIOD_MS }
   ] as const)
 
-  // Act
   await Promise.all(
     listeners.map((page, index) =>
       page.evaluate(([url, namespace]) => window.skipSilenceE2E.listen(url, namespace), [
@@ -57,7 +56,6 @@ test('a microphone that skips its silence sends little of it and every word is h
     .toBe(true)
   const [whole, ...skipping] = await snapshots()
 
-  // Assert
   const silences = whole.heard.slice(0, -1).map(({ endMs }, index) => ({
     startMs: endMs + SILENCE_SETTLED_MS,
     endMs: whole.heard[index + 1].startMs - SILENCE_SETTLED_MS

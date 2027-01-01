@@ -91,18 +91,14 @@ def changes_job_roots(lines):
 
 class SdkCratePaths(unittest.TestCase):
     def test_push_paths_match_sdk_crates(self):
-        # Arrange
         expected = sdk_crates()
         lines = DEPLOY.read_text(encoding="utf-8").splitlines()
 
-        # Act / Assert
         self.assertEqual(push_path_crates(lines), expected, "deploy.yml on.push.paths")
 
     def test_changes_job_follows_the_sdk_roots(self):
-        # Arrange
         lines = DEPLOY.read_text(encoding="utf-8").splitlines()
 
-        # Act / Assert
         self.assertEqual(
             changes_job_roots(lines),
             tuple(root for root, _ in SDK_ROOTS),

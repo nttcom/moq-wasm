@@ -387,18 +387,15 @@ mod tests {
 
     #[test]
     fn keeps_the_first_frame_and_drops_identical_ones() {
-        // Arrange
         let first = luma(10);
         let same = luma(10);
         let threshold = duplicate_threshold(Content::Camera);
 
-        // Act
         let kept = distinct_indices(
             &[first.as_slice(), same.as_slice(), same.as_slice()],
             threshold,
         );
 
-        // Assert
         assert_eq!(kept, [0]);
         assert!(distinct_indices(&[], threshold).is_empty());
         assert_eq!(distinct_indices(&[first.as_slice()], threshold), [0]);
@@ -412,11 +409,9 @@ mod tests {
         let above = luma_with_changed_pixels(185);
         let threshold = duplicate_threshold(Content::Camera);
 
-        // Act
         let dropped = distinct_indices(&[base.as_slice(), below.as_slice()], threshold);
         let kept = distinct_indices(&[base.as_slice(), above.as_slice()], threshold);
 
-        // Assert
         assert_eq!(dropped, [0]);
         assert_eq!(kept, [0, 1]);
     }
@@ -429,11 +424,9 @@ mod tests {
         let above = luma_with_changed_pixels(35);
         let threshold = duplicate_threshold(Content::ScreenShare);
 
-        // Act
         let dropped = distinct_indices(&[base.as_slice(), below.as_slice()], threshold);
         let kept = distinct_indices(&[base.as_slice(), above.as_slice()], threshold);
 
-        // Assert
         assert_eq!(dropped, [0]);
         assert_eq!(kept, [0, 1]);
     }
@@ -448,13 +441,11 @@ mod tests {
         let mut last = vec![0u8; LUMA_BYTES];
         last[100..200].fill(255);
 
-        // Act
         let kept = distinct_indices(
             &[first.as_slice(), middle.as_slice(), last.as_slice()],
             duplicate_threshold(Content::Camera),
         );
 
-        // Assert
         assert_eq!(kept, [0]);
     }
 
@@ -477,11 +468,9 @@ mod tests {
             frames in luma_sequences(),
             content in prop_oneof![Just(Content::Camera), Just(Content::ScreenShare)],
         ) {
-            // Arrange
             let lumas: Vec<&[u8]> = frames.iter().map(Vec::as_slice).collect();
             let threshold = duplicate_threshold(content);
 
-            // Act
             let kept = distinct_indices(&lumas, threshold);
 
             // Assert: the first frame is kept, and the output is an ordered subsequence
@@ -531,7 +520,6 @@ mod tests {
 
     #[test]
     fn short_hash_is_the_sha256_prefix() {
-        // Act / Assert
         assert_eq!(short_hash("hello"), "2cf24dba");
         assert_eq!(short_hash("anon/room/alice/camera"), "f1c4df41");
     }
@@ -552,7 +540,6 @@ mod tests {
             "anon/room/recordings/id/alice/camera/1/video",
         );
 
-        // Act / Assert
         assert_ne!(left, right);
         assert_ne!(archive_0, archive_1);
         assert_eq!(
@@ -635,13 +622,11 @@ mod tests {
         }]);
         store_mp4_recording(&dir, &store, &key, &["a.mp4", "share.mp4"], members).await;
 
-        // Act
         let (sources, _) = mp4_sources(&store, &key, &dir.join("work"))
             .await
             .unwrap()
             .unwrap();
 
-        // Assert
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(
             sorted_contents(&sources),
@@ -675,10 +660,8 @@ mod tests {
             .await
             .unwrap();
 
-        // Act
         let (sources, _) = moq_video_sources(Arc::new(recording)).await.unwrap();
 
-        // Assert
         assert_eq!(
             sorted_contents(&sources),
             [
@@ -706,7 +689,6 @@ mod tests {
         let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
         let search = search_index(&server);
 
-        // Act
         index_visual_recording(
             &store,
             &room_record_key(),
@@ -766,7 +748,6 @@ mod tests {
         let search = search_index(&server);
         let dir = scratch_dir();
 
-        // Act
         let outcome = index_visual_recording(
             &store,
             &room_record_key(),
@@ -840,14 +821,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_recording_of_another_draft_is_not_indexed_and_keeps_earlier_points() {
-        // Act
         let (outcome, sources, deleted) = index_moq_room(
             vec![("anon/room/alice", vec![recorded_video_archive(0)])],
             Some(serde_json::json!({ "msf": "draft-02", "loc": "draft-99" })),
         )
         .await;
 
-        // Assert
         assert!(outcome.unwrap_err().is::<OpenError>());
         assert!(sources.is_empty());
         assert!(!deleted);
@@ -855,7 +834,6 @@ mod tests {
 
     #[tokio::test]
     async fn fails_without_deleting_points_when_no_catalog_parses() {
-        // Act
         let (outcome, sources, deleted) = index_moq_room(
             vec![(
                 "anon/room/alice",
@@ -865,7 +843,6 @@ mod tests {
         )
         .await;
 
-        // Assert
         let error = outcome.unwrap_err().to_string();
         assert!(error.contains("cannot be parsed"), "{error}");
         assert!(sources.is_empty());
@@ -874,7 +851,6 @@ mod tests {
 
     #[tokio::test]
     async fn indexes_the_others_when_one_participants_catalog_does_not_parse() {
-        // Act
         let (outcome, sources, deleted) = index_moq_room(
             vec![
                 ("anon/room/alice", vec![recorded_video_archive(0)]),
@@ -895,7 +871,6 @@ mod tests {
 
     #[tokio::test]
     async fn indexes_no_video_when_the_only_readable_participant_has_none() {
-        // Act
         let (outcome, sources, deleted) = index_moq_room(
             vec![
                 ("anon/room/alice", vec![recorded_audio_archive(0)]),
@@ -908,7 +883,6 @@ mod tests {
         )
         .await;
 
-        // Assert
         assert!(matches!(outcome, Ok(IndexOutcome::Indexed)), "{outcome:?}");
         assert!(sources.is_empty());
         assert!(!deleted);
@@ -949,7 +923,6 @@ mod tests {
         let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
         let search = search_index(&server);
 
-        // Act
         index_visual_recording(&store, &key, &record, &search, &dir.join("work"))
             .await
             .unwrap();
@@ -1074,7 +1047,6 @@ mod tests {
         server.fail_embeddings_after(1);
         let search = search_index(&server);
 
-        // Act
         let error = index_visual_recording(&store, &key, &record, &search, &dir.join("work"))
             .await
             .unwrap_err();

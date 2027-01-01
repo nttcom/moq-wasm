@@ -176,17 +176,14 @@ mod tests {
 
     #[test]
     fn continuous_10_ms_pushes_give_20_ms_frames_20_ms_apart() {
-        // Arrange
         let mut framer = AudioFramer::new(format(48_000, 1), Duration::from_millis(20));
         let mut frames = Vec::new();
 
-        // Act
         for index in 0..10u64 {
             let samples = vec![0.25_f32; 480];
             frames.extend(framer.push(ANCHOR + index * 10_000, &samples));
         }
 
-        // Assert
         let timestamps: Vec<u64> = frames.iter().map(|frame| frame.timestamp_micros).collect();
         assert_eq!(
             timestamps,
@@ -203,18 +200,15 @@ mod tests {
 
     #[test]
     fn jitter_up_to_20_ms_does_not_move_timestamps() {
-        // Arrange
         let mut framer = AudioFramer::new(format(48_000, 1), Duration::from_millis(20));
         let jitter = [0_i64, 20_000, -20_000, 20_000, -20_000, 20_000];
         let mut frames = Vec::new();
 
-        // Act
         for (index, jitter) in jitter.into_iter().enumerate() {
             let capture = (ANCHOR as i64 + index as i64 * 10_000 + jitter) as u64;
             frames.extend(framer.push(capture, &vec![0.0_f32; 480]));
         }
 
-        // Assert
         let timestamps: Vec<u64> = frames.iter().map(|frame| frame.timestamp_micros).collect();
         assert_eq!(timestamps, vec![ANCHOR, ANCHOR + 20_000, ANCHOR + 40_000]);
     }
@@ -230,7 +224,6 @@ mod tests {
         let capture = ANCHOR + 30_000 + 400_000;
         let after_loss = vec![0.4_f32; 960];
 
-        // Act
         let frames = framer.push(capture, &after_loss);
 
         // Assert: the leftover is dropped and the new frame starts at the capture time
@@ -241,18 +234,15 @@ mod tests {
 
     #[test]
     fn a_loss_with_100_ms_pushes_is_found_and_30_ms_jitter_is_not() {
-        // Arrange
         let mut framer = AudioFramer::new(format(48_000, 1), Duration::from_millis(20));
         let push = vec![0.0_f32; 4_800];
         let mut frames = framer.push(ANCHOR, &push);
         let jittered = framer.push(ANCHOR + 100_000 + 30_000, &push);
         let loss_capture = ANCHOR + 200_000 + 400_000;
 
-        // Act
         frames.extend(jittered);
         frames.extend(framer.push(loss_capture, &push));
 
-        // Assert
         let timestamps: Vec<u64> = frames.iter().map(|frame| frame.timestamp_micros).collect();
         let mut expected: Vec<u64> = (0..5).map(|i| ANCHOR + i * 20_000).collect();
         expected.extend((0..5).map(|i| ANCHOR + 100_000 + i * 20_000));
@@ -262,11 +252,9 @@ mod tests {
 
     #[test]
     fn a_backward_capture_time_never_moves_timestamps_back() {
-        // Arrange
         let mut framer = AudioFramer::new(format(48_000, 1), Duration::from_millis(20));
         let mut frames = framer.push(ANCHOR, &vec![0.0_f32; 960]);
 
-        // Act
         frames.extend(framer.push(ANCHOR - 500_000, &vec![0.0_f32; 960]));
 
         // Assert: the anchor slews back by 1% of the frame duration
@@ -310,7 +298,6 @@ mod tests {
 
     #[test]
     fn a_one_second_backward_step_slews_back_within_one_percent_per_push() {
-        // Arrange
         let mut framer = AudioFramer::new(format(48_000, 1), Duration::from_millis(20));
         let push = vec![0.0_f32; 480];
         let mut capture = ANCHOR;
@@ -352,17 +339,14 @@ mod tests {
 
     #[test]
     fn stereo_44_1_khz_frames_interleaved_samples() {
-        // Arrange
         let mut framer = AudioFramer::new(format(44_100, 2), Duration::from_millis(10));
         let input: Vec<f32> = (0..2_000).map(|index| index as f32 / 2_000.0).collect();
         let mut frames = Vec::new();
 
-        // Act
         frames.extend(framer.push(ANCHOR, &input[..1_000]));
         let second_capture = ANCHOR + 500 * 1_000_000 / 44_100;
         frames.extend(framer.push(second_capture, &input[1_000..]));
 
-        // Assert
         assert_eq!(frames.len(), 2);
         assert_eq!(frames[0].samples, input[..882]);
         assert_eq!(frames[1].samples, input[882..1_764]);
@@ -381,13 +365,10 @@ mod tests {
 
     #[test]
     fn silence_is_level_127_without_voice_activity() {
-        // Arrange
         let samples = vec![0.0_f32; 960];
 
-        // Act
         let frame = frame_of(&samples);
 
-        // Assert
         assert_eq!(
             frame.level,
             AudioLevel {
@@ -399,13 +380,10 @@ mod tests {
 
     #[test]
     fn full_scale_is_level_0_with_voice_activity() {
-        // Arrange
         let samples = vec![1.0_f32; 960];
 
-        // Act
         let frame = frame_of(&samples);
 
-        // Assert
         assert_eq!(
             frame.level,
             AudioLevel {
@@ -417,13 +395,10 @@ mod tests {
 
     #[test]
     fn minus_40_dbov_is_level_40_with_voice_activity() {
-        // Arrange
         let samples = vec![0.01_f32; 960];
 
-        // Act
         let frame = frame_of(&samples);
 
-        // Assert
         assert_eq!(
             frame.level,
             AudioLevel {
@@ -436,50 +411,40 @@ mod tests {
     #[test]
     #[should_panic(expected = "sample rate must be positive")]
     fn new_rejects_zero_sample_rate() {
-        // Arrange
         let format = format(0, 1);
 
-        // Act / Assert
         AudioFramer::new(format, Duration::from_millis(20));
     }
 
     #[test]
     #[should_panic(expected = "channel count must be positive")]
     fn new_rejects_zero_channels() {
-        // Arrange
         let format = format(48_000, 0);
 
-        // Act / Assert
         AudioFramer::new(format, Duration::from_millis(20));
     }
 
     #[test]
     #[should_panic(expected = "frame duration must be a whole number of samples")]
     fn new_rejects_zero_frame() {
-        // Arrange
         let format = format(48_000, 1);
 
-        // Act / Assert
         AudioFramer::new(format, Duration::ZERO);
     }
 
     #[test]
     #[should_panic(expected = "frame duration must be a whole number of samples")]
     fn new_rejects_partial_sample_frame() {
-        // Arrange
         let format = format(48_000, 1);
 
-        // Act / Assert
         AudioFramer::new(format, Duration::from_micros(1));
     }
 
     #[test]
     #[should_panic(expected = "samples must hold a whole number of interleaved frames")]
     fn push_rejects_partial_interleaved_samples() {
-        // Arrange
         let mut framer = AudioFramer::new(format(48_000, 2), Duration::from_millis(20));
 
-        // Act / Assert
         framer.push(ANCHOR, &[0.0_f32; 3]);
     }
 
@@ -522,7 +487,6 @@ mod tests {
                 1..=24,
             ),
         ) {
-            // Arrange
             let channels = usize::from(format.channels);
             let frame_samples =
                 (u128::from(format.sample_rate) * frame.as_nanos() / 1_000_000_000) as usize;
@@ -531,7 +495,6 @@ mod tests {
             let mut capture = anchor;
             let mut frames = Vec::new();
 
-            // Act
             for (samples_per_channel, adjustment) in pushes {
                 let samples: Vec<f32> = (0..samples_per_channel * channels)
                     .map(|i| ((i % 7) as f32 - 3.0) / 3.0)
@@ -542,7 +505,6 @@ mod tests {
                 capture = (capture + duration).saturating_add_signed(adjustment);
             }
 
-            // Assert
             let mut previous = None;
             for frame in &frames {
                 prop_assert_eq!(frame.samples.len(), frame_len);
@@ -558,12 +520,10 @@ mod tests {
             (format, frame) in formats(),
             pushes in prop::collection::vec((0usize..=2_000, any::<u64>()), 1..=24),
         ) {
-            // Arrange
             let channels = usize::from(format.channels);
             let mut framer = AudioFramer::new(format, frame);
             let mut frames = Vec::new();
 
-            // Act
             for (samples_per_channel, capture) in pushes {
                 let samples: Vec<f32> = (0..samples_per_channel * channels)
                     .map(|i| ((i % 7) as f32 - 3.0) / 3.0)
@@ -571,7 +531,6 @@ mod tests {
                 frames.extend(framer.push(capture, &samples));
             }
 
-            // Assert
             let mut previous = None;
             for frame in &frames {
                 if let Some(last) = previous {
@@ -620,7 +579,6 @@ mod tests {
         fn splitting_gapless_audio_into_different_pushes_gives_the_same_frames(
             case in splitting_case(),
         ) {
-            // Arrange
             let (format, frame, anchor, chunks_a, chunks_b, audio) = case;
             let channels = usize::from(format.channels);
             let run = |chunks: &[usize]| {
@@ -638,11 +596,9 @@ mod tests {
                 frames
             };
 
-            // Act
             let frames_a = run(&chunks_a);
             let frames_b = run(&chunks_b);
 
-            // Assert
             prop_assert_eq!(frames_a, frames_b);
         }
     }

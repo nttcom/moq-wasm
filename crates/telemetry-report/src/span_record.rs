@@ -238,7 +238,6 @@ mod tests {
 
     #[test]
     fn a_closed_span_carries_its_name_recorded_fields_and_ids() {
-        // Act
         let records = capture(|| {
             let span = tracing::info_span!(
                 "moqt.subscriber.subscribe",
@@ -248,7 +247,6 @@ mod tests {
             span.record("request_id", 4u64);
         });
 
-        // Assert
         let [record] = records.as_slice() else {
             panic!("{records:?}");
         };
@@ -264,13 +262,11 @@ mod tests {
 
     #[test]
     fn a_child_span_shares_its_parent_s_trace() {
-        // Act
         let records = capture(|| {
             let _parent = tracing::info_span!("parent").entered();
             tracing::info_span!("child").in_scope(|| {});
         });
 
-        // Assert
         let [child, parent] = records.as_slice() else {
             panic!("{records:?}");
         };
@@ -283,14 +279,12 @@ mod tests {
 
     #[test]
     fn a_span_continued_from_a_traceparent_joins_its_trace_with_its_children() {
-        // Act
         let records = capture(|| {
             let answer = tracing::info_span!(parent: None, "answer");
             continue_trace_from_traceparent(&answer, TRACEPARENT);
             answer.in_scope(|| tracing::info_span!("child").in_scope(|| {}));
         });
 
-        // Assert
         let [child, answer] = records.as_slice() else {
             panic!("{records:?}");
         };
@@ -302,7 +296,6 @@ mod tests {
 
     #[test]
     fn a_value_that_is_not_a_traceparent_leaves_the_span_a_trace_root() {
-        // Arrange
         let invalid = [
             "",
             "01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
@@ -314,13 +307,11 @@ mod tests {
         ];
 
         for traceparent in invalid {
-            // Act
             let records = capture(|| {
                 let answer = tracing::info_span!(parent: None, "answer");
                 continue_trace_from_traceparent(&answer, traceparent);
             });
 
-            // Assert
             let [answer] = records.as_slice() else {
                 panic!("{records:?}");
             };
@@ -331,15 +322,12 @@ mod tests {
 
     #[test]
     fn inside_an_entered_span_the_traceparent_names_that_span() {
-        // Arrange
         let mut traceparent = None;
 
-        // Act
         let records = capture(|| {
             traceparent = tracing::info_span!("request").in_scope(current_traceparent);
         });
 
-        // Assert
         let [record] = records.as_slice() else {
             panic!("{records:?}");
         };
@@ -353,23 +341,19 @@ mod tests {
 
     #[test]
     fn outside_any_span_there_is_no_traceparent() {
-        // Act
         let mut traceparent = Some(String::new());
         capture(|| {
             tracing::info_span!("closed").in_scope(|| {});
             traceparent = current_traceparent();
         });
 
-        // Assert
         assert_eq!(traceparent, None);
     }
 
     #[test]
     fn a_span_opened_in_a_scope_passes_it_on_to_its_children_and_events() {
-        // Arrange
         let mut event_scope = None;
 
-        // Act
         let records = capture_with_scopes(|| {
             let connect = in_scope(5, || tracing::info_span!("moqt.session.connect"));
             connect.in_scope(|| {
@@ -385,10 +369,8 @@ mod tests {
 
     #[test]
     fn a_span_opened_outside_any_scope_has_none() {
-        // Act
         let records = capture_with_scopes(|| tracing::info_span!("request").in_scope(|| {}));
 
-        // Assert
         let [(_, scope)] = records.as_slice() else {
             panic!("{records:?}");
         };

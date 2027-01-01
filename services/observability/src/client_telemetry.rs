@@ -248,11 +248,9 @@ mod tests {
 
     #[tokio::test]
     async fn an_anonymous_report_is_forwarded_as_anon_logs_metrics_and_traces() {
-        // Arrange
         let collector = collector().await;
         let observability = observability(&collector, None).await;
 
-        // Act
         let status = post(&observability, report(None).to_string()).await;
 
         // Assert: the report is answered only after all three are forwarded
@@ -268,15 +266,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_verified_token_names_the_app_of_the_report() {
-        // Arrange
         let collector = collector().await;
         let vts = StubServer::run(StatusCode::OK, vts_answer("app-1", None)).await;
         let observability = observability(&collector, Some(format!("{}/verify", vts.url()))).await;
 
-        // Act
         let status = post(&observability, report(Some("jwt")).to_string()).await;
 
-        // Assert
         assert_eq!(status, StatusCode::ACCEPTED);
         let (_, body) = &forwarded(&collector)[0];
         assert!(body.contains("\"app-1\""), "{body}");
@@ -284,15 +279,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_rejected_token_forwards_nothing() {
-        // Arrange
         let collector = collector().await;
         let vts = StubServer::run(StatusCode::UNAUTHORIZED, r#"{"error":"bad"}"#).await;
         let observability = observability(&collector, Some(format!("{}/verify", vts.url()))).await;
 
-        // Act
         let response = answer(&observability, report(Some("jwt")).to_string()).await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
         assert_eq!(
             response.text().await.unwrap(),
@@ -303,14 +295,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_token_that_cannot_be_verified_while_the_vts_is_down_forwards_nothing() {
-        // Arrange
         let collector = collector().await;
         let observability = observability(&collector, Some(format!("{REFUSED_URL}/verify"))).await;
 
-        // Act
         let response = answer(&observability, report(Some("jwt")).to_string()).await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(
             response.text().await.unwrap(),
@@ -361,10 +350,8 @@ mod tests {
             }],
         });
 
-        // Act
         let status = post(&observability, body.to_string()).await;
 
-        // Assert
         assert_eq!(status, StatusCode::ACCEPTED);
         let mut forwarded_times = Vec::new();
         for (_, body) in forwarded(&collector) {
@@ -385,31 +372,25 @@ mod tests {
 
     #[tokio::test]
     async fn a_body_over_the_limit_is_too_large() {
-        // Arrange
         let collector = collector().await;
         let observability = observability(&collector, None).await;
 
-        // Act
         let status = post(&observability, "x".repeat(MAX_BODY_BYTES + 1)).await;
 
-        // Assert
         assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
     }
 
     #[tokio::test]
     async fn a_client_past_its_burst_is_rate_limited() {
-        // Arrange
         let collector = collector().await;
         let observability = observability(&collector, None).await;
         let body = json!({ "clientId": "c1", "page": "p" }).to_string();
         let mut statuses = Vec::new();
 
-        // Act
         for _ in 0..11 {
             statuses.push(post(&observability, body.clone()).await);
         }
 
-        // Assert
         assert!(
             statuses[..10]
                 .iter()
@@ -420,13 +401,11 @@ mod tests {
 
     #[tokio::test]
     async fn without_a_trusted_proxy_a_forwarded_address_does_not_escape_the_limit() {
-        // Arrange
         let collector = collector().await;
         let observability = observability_behind(&collector, None, 0).await;
         let body = json!({ "clientId": "c1", "page": "p" }).to_string();
         let mut statuses = Vec::new();
 
-        // Act
         for n in 0..11 {
             let response = reqwest::Client::new()
                 .post(&observability.url)
@@ -438,16 +417,13 @@ mod tests {
             statuses.push(response.status());
         }
 
-        // Assert
         assert_eq!(statuses[10], StatusCode::TOO_MANY_REQUESTS);
     }
 
     #[test]
     fn without_an_otlp_endpoint_there_is_no_receiver() {
-        // Act
         let client_telemetry = ClientTelemetry::new(None, OtlpEndpoints::default(), 2);
 
-        // Assert
         assert!(client_telemetry.is_none());
     }
 }

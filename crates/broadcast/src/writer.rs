@@ -158,7 +158,6 @@ mod tests {
 
     #[tokio::test]
     async fn the_capture_origin_is_taken_when_the_first_sample_is_pushed() {
-        // Arrange
         let broadcast = unwatched_broadcast("capture-origin", &["ns"]).await;
         let mut writer = BroadcastWriter::run(broadcast, SourceTracks::default());
         let pts = Timestamp::from_micros(1_500_000);
@@ -172,7 +171,6 @@ mod tests {
             .seeded_capture_origin()
             .map(|origin| origin.saturating_add(pts));
 
-        // Assert
         let captured = captured
             .expect("the push seeds the capture origin")
             .micros();
@@ -184,7 +182,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_sample_that_waited_is_captured_when_it_arrived() {
-        // Arrange
         let broadcast = unwatched_broadcast("capture-origin-arrived", &["ns"]).await;
         let mut writer = BroadcastWriter::run(broadcast, SourceTracks::default());
         let pts = Timestamp::from_micros(1_500_000);
@@ -199,7 +196,6 @@ mod tests {
             .seeded_capture_origin()
             .map(|origin| origin.saturating_add(pts));
 
-        // Assert
         assert_eq!(captured, Some(arrived_at));
     }
 
@@ -228,11 +224,9 @@ mod tests {
         assert!(ended.is_err());
         let mut writer = BroadcastWriter::run(broadcast, SourceTracks::default());
 
-        // Act
         let queued = writer.push(MediaEvent::VideoConfig(vp8_config()));
         let err = push_until_stopped(&mut writer).await;
 
-        // Assert
         assert!(queued.is_ok());
         assert!(
             format!("{err:#}").contains("MoQ publisher disconnected"),
@@ -242,7 +236,6 @@ mod tests {
 
     #[tokio::test]
     async fn the_cmaf_video_carries_the_last_frame_once_the_writer_is_dropped() {
-        // Arrange
         let mut relay = FakeRelay::spawn("writer-cmaf-last-frame");
         let broadcast = relay.broadcast(&["live"]).await;
         let mut writer = BroadcastWriter::run(broadcast.clone(), SourceTracks::default());
@@ -255,10 +248,8 @@ mod tests {
             .unwrap();
         let timing = writer.shared_timing();
 
-        // Act
         drop(writer);
 
-        // Assert
         let fragments = relay.subscribed_objects(&subscription, 2).await;
         let group = timing.alignment.aligned(40_000).unwrap();
         let origin = timing.seeded_capture_origin().unwrap();
@@ -279,7 +270,6 @@ mod tests {
         let mut writer = BroadcastWriter::run(broadcast, source_tracks);
         let (logs, _guard) = capture_logs(tracing::Level::ERROR);
 
-        // Act
         writer
             .push(MediaEvent::AudioConfig(AudioConfig::Opus {
                 sample_rate: 48_000,
@@ -288,7 +278,6 @@ mod tests {
             .unwrap();
         push_until_stopped(&mut writer).await;
 
-        // Assert
         let text = logs.text();
         assert!(text.contains("media publishing stopped"), "{text}");
         assert!(text.contains("the source has no audio track"), "{text}");

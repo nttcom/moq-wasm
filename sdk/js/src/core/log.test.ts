@@ -15,22 +15,17 @@ function tokenSinkAt(level: LogRecord['level']): (string | undefined)[] {
 }
 
 test('a log below the sink level is not handed to it', () => {
-  // Arrange
   const records = sinkAt('warn')
 
-  // Act
   forwardSdkLog(undefined, 'info', 'moq-wasm::media::live_player', 'adaptive quality changed')
   forwardSdkLog(undefined, 'error', 'moq-wasm::media::live_player', 'catalog failed')
 
-  // Assert
   expect(records.map(({ level, message }) => [level, message])).toEqual([['error', 'catalog failed']])
 })
 
 test('fields that are not a string, number or boolean are flattened', () => {
-  // Arrange
   const records = sinkAt('info')
 
-  // Act
   forwardSdkLog(undefined, 'info', 'moq-wasm::media::video_decoder', 'decoder configure failed', {
     error: new Error('codec unsupported'),
     group_id: 4n,
@@ -38,7 +33,6 @@ test('fields that are not a string, number or boolean are flattened', () => {
     rendition: 1
   })
 
-  // Assert
   expect(records[0]).toMatchObject({
     target: 'moq-wasm::media::video_decoder',
     message: 'decoder configure failed',
@@ -47,7 +41,6 @@ test('fields that are not a string, number or boolean are flattened', () => {
 })
 
 test("a worker's log message reaches the sink and other messages do not", () => {
-  // Arrange
   const records = sinkAt('info')
   const message: WorkerLogMessage = {
     type: 'log',
@@ -57,23 +50,19 @@ test("a worker's log message reaches the sink and other messages do not", () => 
     fields: { error: 'closed' }
   }
 
-  // Act
   const log = receiveWorkerLog(message, undefined)
   const frame = receiveWorkerLog({ type: 'frame' }, undefined)
 
-  // Assert
   expect([log, frame]).toEqual([true, false])
   expect(records).toMatchObject([{ level: 'warn', message: 'decoder error', fields: { error: 'closed' } }])
 })
 
 test('sdkLog writes one console line with its fields and hands the record to the sink', () => {
-  // Arrange
   const records = sinkAt('info')
   const lines: unknown[][] = []
   const originalInfo = console.info
   console.info = (...args: unknown[]) => lines.push(args)
 
-  // Act
   try {
     sdkLog(undefined, 'info', 'moq-wasm::core::session', 'session established', {
       transport: 'webtransport',
@@ -83,13 +72,11 @@ test('sdkLog writes one console line with its fields and hands the record to the
     console.info = originalInfo
   }
 
-  // Assert
   expect(lines).toEqual([['[moq-wasm::core::session] session established transport=webtransport duration_ms=12']])
   expect(records).toMatchObject([{ message: 'session established', fields: { transport: 'webtransport' } }])
 })
 
 test("a session's log goes to the sink with the session's newest token", () => {
-  // Arrange
   const tokens = tokenSinkAt('info')
   const session = {}
   let token = 'jwt-a'
@@ -102,26 +89,21 @@ test("a session's log goes to the sink with the session's newest token", () => {
     fields: {}
   }
 
-  // Act
   forwardSdkLog(session, 'info', 'moq-wasm::media::live_player', 'catalog received')
   token = 'jwt-b'
   receiveWorkerLog(workerMessage, session)
 
-  // Assert
   expect(tokens).toEqual(['jwt-a', 'jwt-b'])
 })
 
 test('a log of no session, or of a session without a token, goes without one', () => {
-  // Arrange
   const tokens = tokenSinkAt('info')
   const session = {}
   bindLogToken(session, () => undefined)
 
-  // Act
   forwardSdkLog(undefined, 'info', 'moq-wasm::media::player_controls', 'playout buffer changed')
   forwardSdkLog(session, 'info', 'moq-wasm::media::live_player', 'catalog received')
   forwardSdkLog({}, 'info', 'moq-wasm::media::live_player', 'catalog received')
 
-  // Assert
   expect(tokens).toEqual([undefined, undefined, undefined])
 })

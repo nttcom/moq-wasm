@@ -50,10 +50,8 @@ async fn a_deeply_nested_command_from_an_unauthenticated_client_ends_the_connect
     // Arrange: the deepest strict array an RTMP message can hold, 5 bytes a level
     let nested = [0x0a, 0, 0, 0, 1].repeat(0xFF_FFFF / 5);
 
-    // Act
     let result = result_of_sending(command_chunks(nested)).await;
 
-    // Assert
     let error = format!("{:#}", result.unwrap_err());
     assert!(error.contains("RTMP message"), "{error}");
 }
@@ -63,10 +61,8 @@ async fn a_deeply_nested_command_within_the_length_limit_ends_the_connection() {
     // Arrange: 64 KiB of nested strict arrays, 13,107 levels
     let nested = [0x0a, 0, 0, 0, 1].repeat(64 * 1024 / 5);
 
-    // Act
     let result = result_of_sending(command_chunks(nested)).await;
 
-    // Assert
     let error = format!("{:#}", result.unwrap_err());
     assert!(error.contains("AMF0 container markers"), "{error}");
 }
@@ -88,7 +84,6 @@ async fn a_client_that_keeps_creating_streams_is_closed() {
     // Act: the client keeps the connection open after them
     let result = result_of_sending(command_chunks(data.to_vec()).repeat(1025)).await;
 
-    // Assert
     let error = format!("{:#}", result.unwrap_err());
     assert!(error.contains("createStream"), "{error}");
 }
@@ -108,7 +103,6 @@ async fn a_message_started_inside_an_incomplete_one_ends_the_connection() {
     // Act: the client keeps the connection open and sends nothing more
     let result = result_of_sending(bytes).await;
 
-    // Assert
     let error = format!("{:#}", result.unwrap_err());
     assert!(error.contains("incomplete"), "{error}");
 }

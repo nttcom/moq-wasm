@@ -137,13 +137,10 @@ mod tests {
 
     #[test]
     fn highest_bitrate_opus_track_is_the_translation_source() {
-        // Arrange
         let source = browser_publisher_catalog();
 
-        // Act
         let selected = source_audio_track(&source);
 
-        // Assert
         assert_eq!(
             selected.map(|track| track.name.as_str()),
             Some("audio_128kbps")
@@ -152,14 +149,11 @@ mod tests {
 
     #[test]
     fn original_tracks_keep_pointing_at_the_broadcast_namespace() {
-        // Arrange
         let source = browser_publisher_catalog();
 
-        // Act
         let catalog =
             build_translated_catalog(&source, SOURCE_NAMESPACE, true).expect("source has audio");
 
-        // Assert
         assert_eq!(
             track(&catalog, "video_720p").namespace.as_deref(),
             Some(SOURCE_NAMESPACE)
@@ -172,14 +166,11 @@ mod tests {
 
     #[test]
     fn every_target_language_is_listed_in_the_translated_namespace() {
-        // Arrange
         let source = browser_publisher_catalog();
 
-        // Act
         let catalog =
             build_translated_catalog(&source, SOURCE_NAMESPACE, true).expect("source has audio");
 
-        // Assert
         let english = track(&catalog, "audio_en");
         assert_eq!(english.namespace, None);
         assert_eq!(english.lang.as_deref(), Some("en"));
@@ -194,10 +185,8 @@ mod tests {
 
     #[test]
     fn each_language_and_the_source_get_a_transcript_track() {
-        // Arrange
         let source = browser_publisher_catalog();
 
-        // Act
         let catalog =
             build_translated_catalog(&source, SOURCE_NAMESPACE, true).expect("source has audio");
 
@@ -219,16 +208,13 @@ mod tests {
 
     #[test]
     fn the_source_transcript_is_listed_only_while_translating() {
-        // Arrange
         let source = browser_publisher_catalog();
 
-        // Act
         let [idle, translating] = [false, true].map(|translating| {
             build_translated_catalog(&source, SOURCE_NAMESPACE, translating)
                 .expect("source has audio")
         });
 
-        // Assert
         let names = |catalog: &Catalog| -> Vec<String> {
             catalog
                 .tracks()
@@ -243,10 +229,8 @@ mod tests {
 
     #[test]
     fn reencoded_audio_and_transcripts_clear_the_source_dred_mark() {
-        // Arrange
         let source = browser_publisher_catalog();
 
-        // Act
         let catalog =
             build_translated_catalog(&source, SOURCE_NAMESPACE, true).expect("source has audio");
 
@@ -259,7 +243,6 @@ mod tests {
 
     #[test]
     fn catalog_without_opus_audio_has_nothing_to_translate() {
-        // Arrange
         let source = Catalog::new(
             browser_publisher_catalog()
                 .tracks()
@@ -269,7 +252,6 @@ mod tests {
                 .collect(),
         );
 
-        // Act / Assert
         assert!(build_translated_catalog(&source, SOURCE_NAMESPACE, true).is_none());
     }
 }

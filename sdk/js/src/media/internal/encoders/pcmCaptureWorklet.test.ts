@@ -42,7 +42,6 @@ function quantum(firstSample: number, channels: number): Float32Array[] {
 }
 
 test('the input goes out in planar 10 ms batches stamped with their first frame', async () => {
-  // Arrange
   const { processor, batches, advance } = await pcmCapture()
 
   // Act: 4 render quanta are 512 frames, one 480-frame batch and 32 frames over
@@ -51,7 +50,6 @@ test('the input goes out in planar 10 ms batches stamped with their first frame'
     advance(QUANTUM_FRAMES)
   }
 
-  // Assert
   expect(
     batches.map(({ timestampMicros, numberOfFrames, numberOfChannels }) => [
       timestampMicros,
@@ -64,7 +62,6 @@ test('the input goes out in planar 10 ms batches stamped with their first frame'
 })
 
 test('the next batch starts at the frame after the last one sent', async () => {
-  // Arrange
   const { processor, batches, advance } = await pcmCapture()
 
   // Act: 8 quanta are 1024 frames, two batches

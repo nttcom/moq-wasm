@@ -441,7 +441,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_connection_with_an_incomplete_header_is_closed_after_620_seconds() {
-        // Arrange
         tokio::time::pause();
         let (mut client, _connection) = start_connection(
             |_request: Request<Incoming>, _peer: SocketAddr| async move { healthz_response() },
@@ -452,7 +451,6 @@ mod tests {
             .unwrap();
         tokio::task::yield_now().await;
 
-        // Act
         let mut answer = Vec::new();
         let read = tokio::time::timeout(
             HEADER_READ_TIMEOUT + Duration::from_secs(1),
@@ -463,7 +461,6 @@ mod tests {
         tokio::task::yield_now().await;
         tokio::time::advance(Duration::from_secs(1)).await;
 
-        // Assert
         assert_eq!(
             read.await
                 .expect("connection still open after 620 s")
@@ -475,7 +472,6 @@ mod tests {
 
     #[tokio::test]
     async fn an_idle_keep_alive_connection_serves_a_request_after_601_seconds() {
-        // Arrange
         tokio::time::pause();
         let (mut client, _connection) = start_connection(
             |_request: Request<Incoming>, _peer: SocketAddr| async move { healthz_response() },
@@ -488,7 +484,6 @@ mod tests {
         assert!(first.starts_with("HTTP/1.1 200 OK\r\n"), "{first}");
         tokio::task::yield_now().await;
 
-        // Act
         tokio::time::advance(Duration::from_secs(601)).await;
         tokio::task::yield_now().await;
         client
@@ -498,14 +493,12 @@ mod tests {
         let mut second = String::new();
         client.read_to_string(&mut second).await.unwrap();
 
-        // Assert
         assert!(second.starts_with("HTTP/1.1 200 OK\r\n"), "{second}");
         assert!(second.ends_with(r#"{"status":"ok"}"#), "{second}");
     }
 
     #[tokio::test]
     async fn a_response_streaming_longer_than_620_seconds_is_not_cut() {
-        // Arrange
         tokio::time::pause();
         let (mut client, _connection) = start_connection(
             |_request: Request<Incoming>, _peer: SocketAddr| async move {
@@ -520,14 +513,12 @@ mod tests {
             .unwrap();
         let mut answer = read_until(&mut client, b"first").await;
 
-        // Act
         tokio::time::advance(HEADER_READ_TIMEOUT + Duration::from_secs(1)).await;
         let mut rest = String::new();
         client.read_to_string(&mut rest).await.unwrap();
         answer.extend_from_slice(rest.as_bytes());
         let answer = String::from_utf8_lossy(&answer);
 
-        // Assert
         assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer}");
         assert!(answer.contains("5\r\nfirst\r\n"), "{answer}");
         assert!(answer.contains("6\r\nsecond\r\n"), "{answer}");
@@ -544,10 +535,8 @@ mod tests {
 
     #[tokio::test]
     async fn an_accept_that_keeps_failing_is_retried_after_a_wait_each_time() {
-        // Arrange
         let no_descriptors = (0..3).map(|_| io::Error::other("too many open files"));
 
-        // Act
         let waited = time_to_accept_after(no_descriptors.collect()).await;
 
         // Assert: the timer rounds each wait up to the next millisecond
@@ -557,19 +546,15 @@ mod tests {
 
     #[tokio::test]
     async fn an_accept_after_a_connection_that_failed_alone_does_not_wait() {
-        // Arrange
         let failures = [ErrorKind::ConnectionAborted, ErrorKind::ConnectionReset];
 
-        // Act
         let waited = time_to_accept_after(failures.map(io::Error::from).into()).await;
 
-        // Assert
         assert_eq!(waited, Duration::ZERO);
     }
 
     #[tokio::test]
     async fn a_request_is_answered_by_the_handler_with_its_peer() {
-        // Arrange
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let _server = HttpServer::run(listener, |request, peer: SocketAddr| async move {
@@ -580,7 +565,6 @@ mod tests {
         });
         let mut stream = TcpStream::connect(address).await.unwrap();
 
-        // Act
         stream
             .write_all(b"GET /healthz HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n")
             .await
@@ -588,7 +572,6 @@ mod tests {
         let mut answer = String::new();
         stream.read_to_string(&mut answer).await.unwrap();
 
-        // Assert
         assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer}");
         assert!(
             answer.contains("content-type: application/json\r\n"),
@@ -627,7 +610,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_drain_waits_for_the_response_of_a_request_in_progress() {
-        // Arrange
         let started = Arc::new(Notify::new());
         let finish = Arc::new(Notify::new());
         let (server, address) = serve({
@@ -645,7 +627,6 @@ mod tests {
         let mut client = send_request(address).await;
         started.notified().await;
 
-        // Act
         let draining = server.drain();
         tokio::pin!(draining);
         let waited = tokio::select! {
@@ -658,7 +639,6 @@ mod tests {
         let mut answer = String::new();
         client.read_to_string(&mut answer).await.unwrap();
 
-        // Assert
         assert!(waited, "the drain ended before the handler did");
         assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer}");
         assert!(answer.ends_with(r#"{"status":"ok"}"#), "{answer}");
@@ -666,17 +646,14 @@ mod tests {
 
     #[tokio::test]
     async fn an_idle_keep_alive_connection_does_not_hold_a_drain() {
-        // Arrange
         let (server, address) = serve(|| async { healthz_response() }).await;
         let mut client = send_request(address).await;
         read_response(&mut client).await;
         tokio::time::pause();
         let started = Instant::now();
 
-        // Act
         server.drain().await;
 
-        // Assert
         assert_eq!(started.elapsed(), Duration::ZERO);
         assert_eq!(client.read(&mut [0]).await.unwrap(), 0);
     }
@@ -699,10 +676,8 @@ mod tests {
         tokio::time::pause();
         let started = Instant::now();
 
-        // Act
         server.drain().await;
 
-        // Assert
         let waited = started.elapsed();
         assert!(waited >= DRAIN_LIMIT, "{waited:?}");
         assert!(waited < DRAIN_LIMIT + Duration::from_secs(1), "{waited:?}");
@@ -714,27 +689,22 @@ mod tests {
 
     #[tokio::test]
     async fn dropping_the_server_leaves_an_open_connection_serving() {
-        // Arrange
         let (server, address) = serve(|| async { healthz_response() }).await;
         let mut client = send_request(address).await;
         read_response(&mut client).await;
 
-        // Act
         drop(server);
         stops_accepting(address).await;
         client.write_all(KEEP_ALIVE_REQUEST).await.unwrap();
         let answer = read_response(&mut client).await;
 
-        // Assert
         assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer}");
     }
 
     #[tokio::test]
     async fn an_error_response_carries_the_error_code() {
-        // Act
         let response = error_response(StatusCode::NOT_FOUND, "not_found");
 
-        // Assert
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
         assert_eq!(response.headers()[CONTENT_TYPE], "application/json");
         assert_eq!(body_of(response).await, r#"{"error":"not_found"}"#);
@@ -742,10 +712,8 @@ mod tests {
 
     #[tokio::test]
     async fn an_empty_response_has_its_status_and_no_body() {
-        // Act
         let response = empty_response(StatusCode::NO_CONTENT);
 
-        // Assert
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
         assert!(response.headers().is_empty());
         assert_eq!(body_of(response).await, "");
@@ -753,14 +721,12 @@ mod tests {
 
     #[test]
     fn any_origin_is_allowed_the_given_methods_and_headers() {
-        // Act
         let response = allow_any_origin(
             empty_response(StatusCode::NO_CONTENT),
             "GET, POST",
             "authorization",
         );
 
-        // Assert
         let headers = response.headers();
         assert_eq!(headers[ACCESS_CONTROL_ALLOW_ORIGIN], "*");
         assert_eq!(headers[ACCESS_CONTROL_ALLOW_METHODS], "GET, POST");
@@ -769,10 +735,8 @@ mod tests {
 
     #[test]
     fn query_params_are_decoded() {
-        // Act
         let params = query_params(Some("name=a%2Fb+c&empty=&name=last"));
 
-        // Assert
         assert_eq!(
             params,
             HashMap::from([
@@ -784,7 +748,6 @@ mod tests {
 
     #[test]
     fn no_query_has_no_params() {
-        // Act / Assert
         assert!(query_params(None).is_empty());
     }
 
@@ -794,43 +757,35 @@ mod tests {
 
     #[test]
     fn a_bearer_token_is_read_from_the_authorization_header() {
-        // Act / Assert
         assert_eq!(bearer_token(&authorization("Bearer jwt")), Some("jwt"));
     }
 
     #[test]
     fn an_absent_empty_or_other_scheme_authorization_has_no_bearer_token() {
-        // Arrange
         let headers = [
             HeaderMap::new(),
             authorization("Bearer "),
             authorization("Basic dXNlcg=="),
         ];
 
-        // Act
         let tokens: Vec<_> = headers.iter().map(bearer_token).collect();
 
-        // Assert
         assert_eq!(tokens, [None, None, None]);
     }
 
     #[tokio::test]
     async fn a_json_body_is_read() {
-        // Act
         let read: Option<BTreeMap<String, u32>> =
             read_json(Full::<Bytes>::from(r#"{"a":1}"#)).await;
 
-        // Assert
         assert_eq!(read, Some(BTreeMap::from([("a".to_string(), 1)])));
     }
 
     #[tokio::test]
     async fn a_body_that_is_not_json_of_the_type_is_not_read() {
-        // Act
         let read: Option<BTreeMap<String, u32>> =
             read_json(Full::<Bytes>::from(r#"{"a":"b"}"#)).await;
 
-        // Assert
         assert_eq!(read, None);
     }
 
@@ -839,10 +794,8 @@ mod tests {
         // Arrange: valid JSON one byte over the limit
         let body = format!("\"{}\"", "a".repeat(MAX_JSON_BODY_BYTES - 1));
 
-        // Act
         let read: Option<String> = read_json(Full::<Bytes>::from(body)).await;
 
-        // Assert
         assert_eq!(read, None);
     }
 
@@ -851,20 +804,16 @@ mod tests {
         // Arrange: JSON object keys must be strings
         let body = BTreeMap::from([((1, 2), "pair key")]);
 
-        // Act
         let response = json_response(StatusCode::OK, &body);
 
-        // Assert
         assert_eq!(body_of(response).await, "null");
     }
 
     #[tokio::test]
     async fn healthz_and_raw_json_responses_set_status_and_content_type() {
-        // Act
         let healthz = healthz_response();
         let raw = raw_json_response(StatusCode::ACCEPTED, Bytes::from_static(br#"{"n":1}"#));
 
-        // Assert
         assert_eq!(healthz.status(), StatusCode::OK);
         assert_eq!(healthz.headers()[CONTENT_TYPE], "application/json");
         assert_eq!(body_of(healthz).await, r#"{"status":"ok"}"#);
@@ -875,7 +824,6 @@ mod tests {
 
     #[test]
     fn client_key_reads_across_multiple_forwarded_header_lines() {
-        // Arrange
         let peer: IpAddr = "10.0.0.2".parse().unwrap();
         let client: IpAddr = "203.0.113.7".parse().unwrap();
         let mut headers = HeaderMap::new();
@@ -885,7 +833,6 @@ mod tests {
             HeaderValue::from_static("203.0.113.7, 10.0.0.2"),
         );
 
-        // Act / Assert
         assert_eq!(client_key(&headers, peer, 0), peer);
         assert_eq!(client_key(&headers, peer, 2), client);
         assert_eq!(client_key(&headers, peer, 4), peer);
@@ -893,7 +840,6 @@ mod tests {
 
     #[test]
     fn a_forwarded_ipv6_client_is_keyed_by_its_slash_64() {
-        // Arrange
         let peer: IpAddr = "10.0.0.2".parse().unwrap();
         let mut headers = HeaderMap::new();
         headers.append(
@@ -901,17 +847,14 @@ mod tests {
             HeaderValue::from_static("2001:db8:1:2::1"),
         );
 
-        // Act / Assert
         assert_eq!(client_key(&headers, peer, 1).to_string(), "2001:db8:1:2::");
     }
 
     #[test]
     fn a_client_key_is_the_ipv4_address_or_the_ipv6_slash_64() {
-        // Arrange
         let key =
             |address: &str| client_key(&HeaderMap::new(), address.parse().unwrap(), 0).to_string();
 
-        // Act / Assert
         assert_eq!(key("192.0.2.1"), "192.0.2.1");
         assert_eq!(key("::ffff:192.0.2.1"), "192.0.2.1");
         assert_eq!(key("2001:db8:1:2::1"), "2001:db8:1:2::");

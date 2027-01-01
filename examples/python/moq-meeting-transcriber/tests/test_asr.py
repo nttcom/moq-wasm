@@ -100,14 +100,11 @@ async def static_token() -> str:
 
 
 async def test_recognize_posts_the_utterance_as_wav_with_the_identity_token(asr_service):
-    # Arrange
     async with aiohttp.ClientSession() as session:
         recognizer = HttpRecognizer("qwen3-asr", asr_service.url, session, IdentityToken(static_token))
 
-        # Act
         text = await recognizer.recognize(bytes(3200))
 
-    # Assert
     assert text == " こんにちは "
     assert asr_service.requests == [
         {"authorization": "Bearer identity-token", "model": "qwen3-asr", "language": "ja", "wav": b"RIFF"}
@@ -115,40 +112,31 @@ async def test_recognize_posts_the_utterance_as_wav_with_the_identity_token(asr_
 
 
 async def test_haas_ja_asks_for_its_style(asr_service):
-    # Arrange
     async with aiohttp.ClientSession() as session:
         recognizer = HaasRecognizer("haas-ja", asr_service.url, session, None, "intended")
 
-        # Act
         await recognizer.recognize(bytes(3200))
 
-    # Assert
     assert asr_service.requests == [
         {"authorization": None, "model": "haas-ja", "language": "ja", "wav": b"RIFF", "mode": "intended"}
     ]
 
 
 async def test_ready_waits_until_the_service_answers_its_health_check(asr_service):
-    # Arrange
     async with aiohttp.ClientSession() as session:
         recognizer = HttpRecognizer("qwen3-asr", asr_service.url, session, None, health_interval_seconds=0.01)
 
-        # Act
         await recognizer.ready()
 
-    # Assert
     assert asr_service.health_checks == 3
 
 
 async def test_granite_speech_asks_the_chat_api_for_japanese_with_the_utterance_as_wav(asr_service):
-    # Arrange
     async with aiohttp.ClientSession() as session:
         recognizer = GraniteSpeechRecognizer(GRANITE_SPEECH, asr_service.url, session, None)
 
-        # Act
         text = await recognizer.recognize(bytes(3200))
 
-    # Assert
     assert text == " こんにちは "
     assert asr_service.requests == [
         {
@@ -161,7 +149,6 @@ async def test_granite_speech_asks_the_chat_api_for_japanese_with_the_utterance_
 
 
 async def test_haas_ja_streams_an_utterance_and_hands_over_its_text_as_it_grows(asr_service):
-    # Arrange
     texts: list[str] = []
 
     async def on_text(text: str) -> None:
@@ -177,7 +164,6 @@ async def test_haas_ja_streams_an_utterance_and_hands_over_its_text_as_it_grows(
         utterance.end()
         final = await asyncio.wait_for(utterance.final(), 5)
 
-    # Assert
     assert final == "こんにちは。"
     assert texts == STREAM_TEXTS
     assert asr_service.requests == [
@@ -186,7 +172,6 @@ async def test_haas_ja_streams_an_utterance_and_hands_over_its_text_as_it_grows(
 
 
 async def test_a_stream_that_closes_before_its_final_text_fails(asr_service):
-    # Arrange
     asr_service.close_before_done = True
 
     async def on_text(text: str) -> None:
@@ -196,13 +181,11 @@ async def test_a_stream_that_closes_before_its_final_text_fails(asr_service):
         utterance = HaasRecognizer("haas-ja", asr_service.url, session, None, "verbatim").open(on_text)
         utterance.end()
 
-        # Act / Assert
         with pytest.raises(ConnectionError):
             await asyncio.wait_for(utterance.final(), 5)
 
 
 async def test_haas_ja_sends_the_utterance_whole_when_the_server_has_no_stream_to_spare(asr_service):
-    # Arrange
     asr_service.streams_full = True
     texts: list[str] = []
 
@@ -212,12 +195,10 @@ async def test_haas_ja_sends_the_utterance_whole_when_the_server_has_no_stream_t
     async with aiohttp.ClientSession() as session:
         utterance = HaasRecognizer("haas-ja", asr_service.url, session, None, "intended").open(on_text)
 
-        # Act
         utterance.send(bytes(3200))
         utterance.end()
         final = await asyncio.wait_for(utterance.final(), 5)
 
-    # Assert
     assert final == " こんにちは "
     assert texts == []
     assert asr_service.requests == [

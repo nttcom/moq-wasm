@@ -221,18 +221,15 @@ mod tests {
 
     #[tokio::test]
     async fn subscribing_to_the_catalog_track_keeps_one_subscription_and_its_first_object() {
-        // Arrange
         let (session, subscriptions) = connect_to_catalog_relay("catalog-track").await;
         let track = FullTrackName {
             namespace: Namespace(vec!["anon".into(), "test".into()]),
             name: CATALOG_TRACK_NAME.into(),
         };
 
-        // Act
         let (media, first) = subscribe_media(&session, &track).await.unwrap();
         let second = media.next().await.unwrap().unwrap();
 
-        // Assert
         let state = subscriptions.lock().unwrap();
         assert_eq!(state.peak.get(CATALOG_TRACK_NAME), Some(&1));
         assert_eq!(first.as_deref(), Some(PAYLOAD_ONE));

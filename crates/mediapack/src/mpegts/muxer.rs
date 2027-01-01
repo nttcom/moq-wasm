@@ -316,18 +316,15 @@ mod tests {
 
     #[test]
     fn round_trips_the_fixture_through_the_demuxer() {
-        // Arrange
         let expected = demux(FIXTURE_TS);
         let mut muxer = Muxer::new();
 
-        // Act
         let mut stream = BytesMut::new();
         for event in &expected {
             stream.put_slice(&muxer.push(event).unwrap());
         }
         let actual = demux(&stream);
 
-        // Assert
         let (expected_video, actual_video) = (video_samples(&expected), video_samples(&actual));
         assert_eq!(actual_video.len(), expected_video.len());
         for (left, right) in actual_video.iter().zip(&expected_video) {
@@ -349,17 +346,14 @@ mod tests {
 
     #[test]
     fn writes_aligned_packets_that_start_with_the_program_tables() {
-        // Arrange
         let events = demux(FIXTURE_TS);
         let mut muxer = Muxer::new();
 
-        // Act
         let mut stream = BytesMut::new();
         for event in &events {
             stream.put_slice(&muxer.push(event).unwrap());
         }
 
-        // Assert
         assert_eq!(stream.len() % PACKET_SIZE, 0);
         assert!(
             stream
@@ -373,7 +367,6 @@ mod tests {
 
     #[test]
     fn rejects_audio_muxed_before_its_configuration() {
-        // Arrange
         let mut muxer = Muxer::new();
         let sample = AudioSample {
             data: Bytes::from_static(&[1]),
@@ -381,18 +374,15 @@ mod tests {
             audio_level: None,
         };
 
-        // Act / Assert
         assert!(muxer.push(&MediaEvent::Audio(sample)).is_err());
     }
     #[test]
     fn packetizes_every_payload_remainder_without_losing_bytes() {
-        // Arrange
         for pcr in [None, Some(Timestamp::ZERO)] {
             for length in 1..=PACKET_SIZE * 2 {
                 let payload = vec![0x42; length];
                 let mut muxer = Muxer::new();
 
-                // Act
                 let packets = muxer.packetize(VIDEO_PID, &payload, pcr);
                 let mut recovered = Vec::new();
                 for packet in packets.as_chunks::<PACKET_SIZE>().0 {
@@ -401,7 +391,6 @@ mod tests {
                     );
                 }
 
-                // Assert
                 assert_eq!(packets.len() % PACKET_SIZE, 0);
                 assert_eq!(recovered, payload, "length {length}, PCR {pcr:?}");
             }
@@ -476,7 +465,6 @@ mod tests {
         proptest! {
             #[test]
             fn demuxing_muxed_samples_gives_them_back((video, audio) in media()) {
-                // Arrange
                 let mut events = h264_aac_configs();
                 let mut media: Vec<MediaEvent> = video.iter().cloned().map(MediaEvent::Video)
                     .chain(audio.iter().cloned().map(MediaEvent::Audio))
@@ -490,10 +478,8 @@ mod tests {
                 let mut muxer = Muxer::new();
                 let stream: Vec<u8> = events.iter().flat_map(|event| muxer.push(event).unwrap()).collect();
 
-                // Act
                 let demuxed = demux(&stream);
 
-                // Assert
                 prop_assert_eq!(video_samples(&demuxed), video.iter().collect::<Vec<_>>());
                 prop_assert_eq!(audio_samples(&demuxed), audio.iter().collect::<Vec<_>>());
             }

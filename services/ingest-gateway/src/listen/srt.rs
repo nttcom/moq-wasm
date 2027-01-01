@@ -412,7 +412,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_caller_that_never_completes_the_handshake_is_given_up() {
-        // Arrange
         let (logs, _capture) = CapturedLogs::start();
         let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let address = socket.local_addr().unwrap();
@@ -440,7 +439,6 @@ mod tests {
         )
         .await;
 
-        // Assert
         assert!(handled.is_ok(), "the caller is still waited for");
         let output = logs.text();
         assert!(output.contains("SRT handshake failed"), "{output}");
@@ -448,7 +446,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_caller_encrypting_with_the_key_secret_publishes_with_a_token_of_its_app() {
-        // Arrange
         let mut relay = TestRelay::spawn("srt-stream-key");
         let (_registry, stream_keys) = keyed_registry("app-secret");
         let address = listen(IngestOptions {
@@ -457,14 +454,12 @@ mod tests {
         })
         .await;
 
-        // Act
         let socket = call(address, &keyed_stream_id(), Some((16, KEY_SECRET))).await;
         let tokens = timeout(TEST_TIMEOUT, &mut relay.authorization_tokens)
             .await
             .unwrap()
             .unwrap();
 
-        // Assert
         assert!(socket.is_ok(), "{:?}", socket.err());
         let [token] = token_values(&tokens)[..] else {
             panic!("CLIENT_SETUP carries one token");
@@ -478,7 +473,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_caller_is_accepted_with_any_key_size() {
-        // Arrange
         let (_registry, stream_keys) = keyed_registry("app-secret");
         let address = listen(IngestOptions {
             stream_keys,
@@ -495,7 +489,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_caller_without_the_key_secret_is_refused() {
-        // Arrange
         let (_registry, stream_keys) = keyed_registry("app-secret");
         let address = listen(IngestOptions {
             stream_keys,
@@ -504,13 +497,11 @@ mod tests {
         .await;
         let unknown_key = "#!::u=sk_ffffffffffffffffffffffffffffffff,m=publish";
 
-        // Act
         let wrong_passphrase =
             call(address, &keyed_stream_id(), Some((16, "wrong-passphrase"))).await;
         let unencrypted = call(address, &keyed_stream_id(), None).await;
         let unknown = call(address, unknown_key, Some((16, KEY_SECRET))).await;
 
-        // Assert
         assert!(wrong_passphrase.is_err());
         assert!(unencrypted.is_err());
         assert!(unknown.is_err());
@@ -518,10 +509,8 @@ mod tests {
 
     #[test]
     fn parses_srt_access_control_resource() {
-        // Act
         let stream = StreamRequest::parse(Some("#!::r=live/camera-1,m=publish"));
 
-        // Assert
         assert_eq!(
             stream,
             StreamRequest {
@@ -533,10 +522,8 @@ mod tests {
 
     #[test]
     fn takes_the_token_from_the_session_key() {
-        // Act
         let stream = StreamRequest::parse(Some("#!::r=temp-a/live,m=publish,s=jwt.payload.sig"));
 
-        // Assert
         assert_eq!(stream.namespace, ["temp-a", "live"]);
         assert_eq!(
             stream.credential,
@@ -546,17 +533,14 @@ mod tests {
 
     #[test]
     fn accepts_plain_stream_id() {
-        // Act
         let stream = StreamRequest::parse(Some("live/camera-2"));
 
-        // Assert
         assert_eq!(stream.namespace, ["live", "camera-2"]);
         assert_eq!(stream.credential, Credential::None);
     }
 
     #[test]
     fn falls_back_when_stream_id_is_missing_or_empty() {
-        // Act / Assert
         for stream_id in [None, Some(""), Some("#!::m=publish"), Some("#!::r=,s=")] {
             assert_eq!(
                 StreamRequest::parse(stream_id),
@@ -571,7 +555,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_caller_the_handshake_refuses_opens_no_relay_session() {
-        // Arrange
         let mut relay = TestRelay::spawn("srt-refused-handshake");
         let (_registry, stream_keys) = keyed_registry("app-secret");
         let address = listen(IngestOptions {
@@ -580,14 +563,12 @@ mod tests {
         })
         .await;
 
-        // Act
         let wrong_passphrase =
             call(address, &keyed_stream_id(), Some((16, "wrong-passphrase"))).await;
         let encrypting_without_key =
             call(address, "#!::r=anon/x,m=publish", Some((16, KEY_SECRET))).await;
         let session = timeout(Duration::from_millis(500), &mut relay.authorization_tokens).await;
 
-        // Assert
         assert!(wrong_passphrase.is_err());
         assert!(encrypting_without_key.is_err());
         assert!(session.is_err(), "the relay saw a CLIENT_SETUP");
@@ -617,18 +598,15 @@ mod tests {
                 Refuse::PublishNamespace(RequestErrorCode::Unauthorized),
             ),
         ] {
-            // Arrange
             let mut relay = RefusingRelay::spawn(name, refuse);
             let address = listen(test_options(Some(relay.target()))).await;
             turned_away_once(address, &mut relay).await;
 
-            // Act
             let retry = call(address, UNKEYED_STREAM_ID, None).await;
             let retry_setup = timeout(Duration::from_millis(500), relay.client_setups.recv()).await;
             let other = call(address, "#!::r=anon/y,m=publish", None).await;
             let other_setup = timeout(TEST_TIMEOUT, relay.client_setups.recv()).await;
 
-            // Assert
             assert!(retry.is_err(), "{name}: the retry was accepted");
             assert!(retry_setup.is_err(), "{name}: the retry reached the relay");
             assert!(other.is_ok(), "{name}: {:?}", other.err());
@@ -655,16 +633,13 @@ mod tests {
                 Refuse::PublishNamespace(RequestErrorCode::Timeout),
             ),
         ] {
-            // Arrange
             let mut relay = RefusingRelay::spawn(name, refuse);
             let address = listen(test_options(Some(relay.target()))).await;
             turned_away_once(address, &mut relay).await;
 
-            // Act
             let retry = call(address, UNKEYED_STREAM_ID, None).await;
             let retry_setup = timeout(TEST_TIMEOUT, relay.client_setups.recv()).await;
 
-            // Assert
             assert!(retry.is_ok(), "{name}: {:?}", retry.err());
             assert!(
                 matches!(retry_setup, Ok(Some(()))),
@@ -675,22 +650,18 @@ mod tests {
 
     #[tokio::test]
     async fn a_caller_is_accepted_again_after_the_relay_refused_its_connection() {
-        // Arrange
         let relay = RefusingRelay::spawn("srt-relay-down", Refuse::Connections);
         let address = listen(test_options(Some(relay.target()))).await;
         let first = call(address, UNKEYED_STREAM_ID, None).await.unwrap();
         dropped_by_the_gateway(first).await;
 
-        // Act
         let retry = call(address, UNKEYED_STREAM_ID, None).await;
 
-        // Assert
         assert!(retry.is_ok(), "{:?}", retry.err());
     }
 
     #[tokio::test]
     async fn packets_received_while_the_relay_session_opens_are_kept() {
-        // Arrange
         let packets = ["first", "second"].map(|data| Ok((Instant::now(), Bytes::from(data))));
         let mut socket = stream::iter(packets).chain(stream::pending());
         let options = test_options(None);
@@ -701,30 +672,24 @@ mod tests {
                 .await
         };
 
-        // Act
         let (_, backlog) = receive_until_ready(&mut socket, publisher).await.unwrap();
 
-        // Assert
         let data: Vec<_> = backlog.iter().map(|(data, _)| data.as_ref()).collect();
         assert_eq!(data, [b"first".as_slice(), b"second"]);
     }
 
     #[tokio::test]
     async fn a_caller_that_leaves_before_the_relay_session_opens_ends_the_stream() {
-        // Arrange
         let mut socket = stream::empty::<io::Result<(Instant, Bytes)>>();
         let publisher = std::future::pending::<Result<IngestPublisher, PublishError>>();
 
-        // Act
         let result = receive_until_ready(&mut socket, publisher).await;
 
-        // Assert
         assert!(result.is_err());
     }
 
     #[test]
     fn a_user_that_is_a_key_id_selects_a_stream_key() {
-        // Act / Assert
         assert_eq!(
             StreamRequest::parse(Some(&format!("#!::u={KEY_ID},m=publish,r=anon/x,s=jwt")))
                 .credential,
@@ -747,7 +712,6 @@ mod tests {
             "#!::u=sk_0123,m=publish,s=jwt".to_string(),
         ];
 
-        // Act / Assert
         for stream_id in stream_ids {
             assert_eq!(
                 StreamRequest::parse(Some(&stream_id)).credential,
@@ -759,7 +723,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_malformed_stream_key_is_refused_without_logging_it() {
-        // Arrange
         let (logs, _capture) = CapturedLogs::start();
         let (_registry, stream_keys) = keyed_registry("app-secret");
         let address = listen(IngestOptions {
@@ -769,10 +732,8 @@ mod tests {
         .await;
         let pasted_rtmp_key = format!("#!::u={KEY_ID}.{KEY_SECRET},m=publish");
 
-        // Act
         let socket = call(address, &pasted_rtmp_key, Some((16, KEY_SECRET))).await;
 
-        // Assert
         assert!(socket.is_err());
         let output = logs.text();
         assert!(output.contains("SRT publisher refused"), "{output}");
@@ -781,7 +742,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_caller_with_a_wrong_passphrase_is_never_logged_as_connected() {
-        // Arrange
         let (logs, _capture) = CapturedLogs::start();
         let (_registry, stream_keys) = keyed_registry("app-secret");
         let address = listen(IngestOptions {
@@ -790,7 +750,6 @@ mod tests {
         })
         .await;
 
-        // Act
         let wrong = call(address, &keyed_stream_id(), Some((16, "wrong-passphrase"))).await;
         let right = call(address, &keyed_stream_id(), Some((16, KEY_SECRET))).await;
         let connected = async {
@@ -800,7 +759,6 @@ mod tests {
         };
         timeout(TEST_TIMEOUT, connected).await.unwrap();
 
-        // Assert
         assert!(wrong.is_err());
         assert!(right.is_ok());
         let output = logs.text();
@@ -813,22 +771,18 @@ mod tests {
 
     #[tokio::test]
     async fn an_encrypting_caller_without_a_stream_key_is_refused_and_later_callers_connect() {
-        // Arrange
         let address = listen(test_options(None)).await;
         let unkeyed_stream_id = "#!::r=anon/x,m=publish";
 
-        // Act
         let encrypting = call(address, unkeyed_stream_id, Some((16, KEY_SECRET))).await;
         let plain = call(address, unkeyed_stream_id, None).await;
 
-        // Assert
         assert!(encrypting.is_err());
         assert!(plain.is_ok(), "{:?}", plain.err());
     }
 
     #[tokio::test]
     async fn the_listener_fails_once_srt_tokio_stops_accepting_callers() {
-        // Arrange
         let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let address = socket.local_addr().unwrap();
         let (mut listener, incoming) = SrtListener::builder()
@@ -838,20 +792,17 @@ mod tests {
             .unwrap();
         listener.close().await;
 
-        // Act
         let result = timeout(
             TEST_TIMEOUT,
             serve(incoming, test_options(None), Arc::new(Semaphore::new(1))),
         )
         .await;
 
-        // Assert
         assert!(result.expect("serve returns").is_err());
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_backlog_full_before_the_relay_session_opens_ends_the_stream() {
-        // Arrange
         let packets = |count: usize| {
             stream::iter((0..count).map(|_| Ok((Instant::now(), Bytes::from_static(b"ts")))))
                 .chain(stream::pending())
@@ -860,7 +811,6 @@ mod tests {
         let mut overflowing = packets(MAX_BACKLOG_PACKETS + 1);
         let publisher = || std::future::pending::<Result<IngestPublisher, PublishError>>();
 
-        // Act
         let waiting = timeout(
             Duration::from_secs(1),
             receive_until_ready(&mut full, publisher()),
@@ -872,38 +822,31 @@ mod tests {
         )
         .await;
 
-        // Assert
         assert!(waiting.is_err(), "a full backlog still waits");
         assert!(overflowed.expect("the overflow ends the wait").is_err());
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_relay_session_that_does_not_open_in_time_ends_the_stream() {
-        // Arrange
         let mut socket = stream::pending::<io::Result<(Instant, Bytes)>>();
         let publisher = std::future::pending::<Result<IngestPublisher, PublishError>>();
         let started = tokio::time::Instant::now();
 
-        // Act
         let result = receive_until_ready(&mut socket, publisher).await;
 
-        // Assert
         assert!(result.is_err());
         assert!(started.elapsed() >= RELAY_CONNECT_TIMEOUT);
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_connected_caller_that_stops_sending_is_given_up() {
-        // Arrange
         let packet = Ok((Instant::now(), Bytes::from_static(b"ts")));
         let mut socket = stream::iter([packet]).chain(stream::pending());
         let started = tokio::time::Instant::now();
 
-        // Act
         let sent = next_data(&mut socket).await;
         let idle = timeout(IDLE_TIMEOUT * 2, next_data(&mut socket)).await;
 
-        // Assert
         assert_eq!(sent.unwrap().as_deref(), Some(b"ts".as_slice()));
         assert!(idle.expect("the caller is still waited for").is_err());
         assert_eq!(started.elapsed(), IDLE_TIMEOUT);
@@ -911,20 +854,17 @@ mod tests {
 
     #[tokio::test]
     async fn a_caller_over_the_limit_is_rejected_until_one_ends() {
-        // Arrange
         let (logs, _capture) = CapturedLogs::start();
         let connections = Arc::new(Semaphore::new(1));
         let address = listen_limited(test_options(None), connections.clone()).await;
         let mut first = call(address, UNKEYED_STREAM_ID, None).await.unwrap();
 
-        // Act
         let second = call(address, UNKEYED_STREAM_ID, None).await;
         first.close().await.unwrap();
         let ended = timeout(TEST_TIMEOUT, connections.acquire()).await;
         drop(ended.expect("the first caller ends").unwrap());
         let third = call(address, UNKEYED_STREAM_ID, None).await;
 
-        // Assert
         assert!(second.is_err(), "the second caller was accepted");
         assert!(third.is_ok(), "{:?}", third.err());
         let output = logs.text();

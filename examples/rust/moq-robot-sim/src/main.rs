@@ -125,28 +125,22 @@ mod tests {
 
     #[test]
     fn the_body_moves_at_the_applied_velocity_and_stays_on_the_plane() {
-        // Arrange
         let mut body = Body::default();
         body.drive(&[0.5, -4.0]);
 
-        // Act
         body.step(Duration::from_millis(500));
 
-        // Assert
         assert_eq!((body.x, body.y), (0.25, -LIMIT));
     }
 
     #[test]
     fn a_hold_stops_the_body() {
-        // Arrange
         let mut body = Body::default();
         body.drive(&[1.0]);
 
-        // Act
         body.stop();
         body.step(TICK);
 
-        // Assert
         assert_eq!(body, Body::default());
     }
 }

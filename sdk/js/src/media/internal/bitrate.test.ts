@@ -10,7 +10,6 @@ test('the rate is over the time since the previous report, not a fixed second', 
     () => timeMs
   )
 
-  // Act
   timeMs = 1_500
   addBytes(10_000)
 
@@ -20,7 +19,6 @@ test('the rate is over the time since the previous report, not a fixed second', 
 })
 
 test('bytes received within a second wait for the next report', () => {
-  // Arrange
   let timeMs = 0
   const reports: number[] = []
   const addBytes = createBitrateLogger(
@@ -28,7 +26,6 @@ test('bytes received within a second wait for the next report', () => {
     () => timeMs
   )
 
-  // Act
   timeMs = 400
   addBytes(5_000)
   timeMs = 1_000

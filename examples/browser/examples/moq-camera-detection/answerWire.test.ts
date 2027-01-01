@@ -2,7 +2,6 @@ import { expect, test } from '@playwright/test'
 import { parseCameraAnswers } from './answerWire'
 
 test('parseCameraAnswers accepts a choice, null, and boxes for each question', () => {
-  // Arrange
   const value = [
     'はい',
     null,
@@ -13,10 +12,8 @@ test('parseCameraAnswers accepts a choice, null, and boxes for each question', (
     []
   ]
 
-  // Act
   const answers = parseCameraAnswers(value)
 
-  // Assert
   expect(answers).toEqual([
     'はい',
     null,
@@ -29,7 +26,6 @@ test('parseCameraAnswers accepts a choice, null, and boxes for each question', (
 })
 
 test('parseCameraAnswers rejects invalid answers and non-arrays', () => {
-  // Arrange
   const malformed = [
     null,
     'はい',
@@ -44,9 +40,7 @@ test('parseCameraAnswers rejects invalid answers and non-arrays', () => {
     ['はい', [0.1, 0.2, 0.8, 0.9]]
   ]
 
-  // Act
   const answers = malformed.map((value) => parseCameraAnswers(value))
 
-  // Assert
   expect(answers).toEqual(malformed.map(() => undefined))
 })

@@ -173,35 +173,28 @@ mod tests {
 
     #[test]
     fn the_first_end_of_a_session_stays() {
-        // Arrange
         let (end_sender, end_receiver) = watch::channel(None);
 
-        // Act
         end(&end_sender, SessionEnd::TokenExpired);
         end(&end_sender, SessionEnd::Closed);
 
-        // Assert
         assert_eq!(*end_receiver.borrow(), Some(SessionEnd::TokenExpired));
     }
 
     #[tokio::test]
     async fn a_refresh_without_a_token_is_refused_before_connecting() {
-        // Arrange
         let options = ConnectOptions {
             refresh_token: Some(RefreshToken::new(|token| async { Ok(token) })),
             ..Default::default()
         };
 
-        // Act
         let result = connect("moqt://127.0.0.1:1", options).await;
 
-        // Assert
         assert!(result.is_err_and(|error| error.to_string().contains("needs a token")));
     }
 
     #[tokio::test]
     async fn a_track_on_demand_reports_its_subscriber_and_is_served_again_after_it_ends() {
-        // Arrange
         let mut relay = TestRelay::spawn("track-on-demand");
         let session = relay.connect().await;
         let options = PublishTrackOptions {
@@ -214,7 +207,6 @@ mod tests {
             .unwrap();
         let unwanted = within(writer.demand_change()).await.unwrap();
 
-        // Act
         let subscription = relay.subscribe("anon/room", "audio_ja").await;
         let subscribed = within(writer.demand_change()).await.unwrap();
         relay.unsubscribe(&subscription).await;
@@ -230,7 +222,6 @@ mod tests {
         let _resubscribed = relay.subscribe("anon/room", "audio_ja").await;
         let resubscribed = within(writer.demand_change()).await.unwrap();
 
-        // Assert
         assert_eq!([unwanted, subscribed, unsubscribed], [false, true, false]);
         assert_eq!(
             done,
@@ -254,7 +245,6 @@ mod tests {
             ..Default::default()
         };
 
-        // Act
         let _session = relay.connect_with(options).await;
 
         // Assert: as a TRACK_STATUS of namespace [app_id]
@@ -266,7 +256,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_token_that_expires_while_refreshing_fails_ends_the_session() {
-        // Arrange
         let relay = TestRelay::spawn("token-expired");
         let options = ConnectOptions {
             token: Some(signed_token("app", Some(unix_now() + 2))),
@@ -277,22 +266,17 @@ mod tests {
         };
         let session = relay.connect_with(options).await;
 
-        // Act
         let ended = within(session.closed()).await;
 
-        // Assert
         assert_eq!(ended, SessionEnd::TokenExpired);
     }
 
     #[tokio::test]
     async fn the_relay_is_told_the_sdk_and_its_released_version() {
-        // Arrange
         let mut relay = TestRelay::spawn("implementation");
 
-        // Act
         let _session = relay.connect().await;
 
-        // Assert
         assert_eq!(
             relay.client_implementation().await.as_deref(),
             Some(concat!("moq-wasm-rust/", env!("CARGO_PKG_VERSION")))
@@ -301,14 +285,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_closed_session_ends_with_closed() {
-        // Arrange
         let relay = TestRelay::spawn("session-close");
         let session = relay.connect().await;
 
-        // Act
         session.close().await;
 
-        // Assert
         assert_eq!(within(session.closed()).await, SessionEnd::Closed);
     }
 }

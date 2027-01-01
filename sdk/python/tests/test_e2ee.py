@@ -91,23 +91,19 @@ async def test_key_ring_rotation_callbacks_receive_events_until_unsubscribed():
         ring.on_key_rotation_needed(None)  # type: ignore[arg-type]
     unsubscribe = ring.on_key_rotation_needed(callback)
 
-    # Act
     watch.events.put_nowait((7, ["anon", "room"], "video"))
     await within(called.wait())
     tasks = list(ring._rotation_tasks)
     unsubscribe()
     await within(asyncio.wait(tasks))
 
-    # Assert
     assert received == [KeyRotationNeeded(7, ["anon", "room"], "video")]
     assert tasks[0].cancelled()
 
 
 def test_key_ring_rotation_callback_requires_a_running_event_loop():
-    # Arrange
     ring = KeyRing.with_send_key(1, KEY1)
 
-    # Act / Assert
     with pytest.raises(RuntimeError, match="no running event loop"):
         ring.on_key_rotation_needed(lambda event: None)
 
@@ -119,7 +115,6 @@ async def test_key_ring_rotation_callback_does_not_keep_the_ring_alive():
     ring.on_key_rotation_needed(lambda event: None)
     tasks = list(ring._rotation_tasks)
 
-    # Act
     del ring
     gc.collect()
 
@@ -335,7 +330,6 @@ async def test_watch_broadcasts_decrypts_with_keys(relay_url):
             media.push_audio(b"opus", 0)
             catalog = await within(catalog_seen)
 
-        # Assert
         assert catalog.select(role="audio").codec == "opus"
         watching.cancel()
         await asyncio.gather(watching, return_exceptions=True)

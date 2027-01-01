@@ -255,14 +255,11 @@ mod tests {
 
     #[tokio::test]
     async fn transcodes_fixture_into_a_smaller_rendition() {
-        // Arrange
         decode_in_software();
         let samples = fixture_video_samples();
 
-        // Act
         let outputs = transcode_54p(&samples).await;
 
-        // Assert
         let MediaEvent::VideoConfig(config) = &outputs[0].event else {
             panic!("first event must be the rendition's VideoConfig");
         };
@@ -309,10 +306,8 @@ mod tests {
             .collect();
         assert!(source_keyframes.len() >= 2);
 
-        // Act
         let outputs = transcode_54p(&repeated).await;
 
-        // Assert
         let output_keyframes: Vec<Timestamp> = outputs
             .iter()
             .filter_map(|output| match &output.event {
@@ -325,7 +320,6 @@ mod tests {
 
     #[test]
     fn rejects_empty_ladder() {
-        // Arrange / Act / Assert
         assert!(Transcoder::new(&[]).is_err());
     }
 }

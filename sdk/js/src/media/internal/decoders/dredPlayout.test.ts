@@ -85,7 +85,6 @@ test('the frame before a packet with LBRR is decoded from LBRR after older DRED 
   const { played, playout } = arranged(decoder)
   playout.push(packet(0), T0)
 
-  // Act
   playout.push(packet(4), T0 + 4 * FRAME_MICROS)
 
   // Assert: frames 1 and 2 come from DRED, frame 3 from LBRR, then packet 4
@@ -113,7 +112,6 @@ test('the frame before a packet is recognised as adjacent within half a frame of
     const { played, playout } = arranged(decoder)
     playout.push(packet(0), T0)
 
-    // Act
     playout.push(packet(4), T0 + 4 * FRAME_MICROS + driftMicros)
 
     // Assert: the last lost frame is decoded from packet 4's LBRR
@@ -138,10 +136,8 @@ test('the frame before a packet without LBRR is rebuilt from DRED', () => {
   const { played, playout } = arranged(decoder)
   playout.push(packet(0), T0)
 
-  // Act
   playout.push(packet(2), T0 + 2 * FRAME_MICROS)
 
-  // Assert
   expect(played.map(({ recovery }) => recovery)).toEqual([undefined, 'dred', undefined])
   expect(decodingCalls(decoder)).toEqual(['decode 0', 'recover 960 960', 'decode 2'])
 })

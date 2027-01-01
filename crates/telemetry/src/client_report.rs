@@ -233,7 +233,6 @@ mod tests {
 
     #[test]
     fn a_log_and_a_span_without_ids_leave_them_out() {
-        // Arrange
         let log = ClientLog {
             time_ms: 1,
             level: "info".into(),
@@ -253,11 +252,9 @@ mod tests {
             fields: Default::default(),
         };
 
-        // Act
         let log = serde_json::to_value(&log).unwrap();
         let span = serde_json::to_value(&span).unwrap();
 
-        // Assert
         assert_eq!(
             log,
             json!({ "timeMs": 1, "level": "info", "target": "moqt", "message": "m", "fields": {} })
@@ -270,13 +267,10 @@ mod tests {
 
     #[test]
     fn a_received_bitrate_of_another_shape_is_left_out_instead_of_failing() {
-        // Arrange
         let values = json!({ "bufferMs": 120, "receivedKbps": 1500 });
 
-        // Act
         let values: PlayerStatValues = serde_json::from_value(values).unwrap();
 
-        // Assert
         assert_eq!(values.buffer_ms, Some(120.0));
         assert_eq!(values.received_kbps.video, None);
         assert_eq!(values.received_kbps.audio, None);

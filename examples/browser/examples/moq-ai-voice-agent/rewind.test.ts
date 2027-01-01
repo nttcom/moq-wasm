@@ -214,12 +214,10 @@ test('a scrub released at the frozen right edge goes live even after the live ed
 })
 
 test('End goes live and clears the review state', async () => {
-  // Arrange
   const { controls, nodes, player, view } = await attachControls()
   try {
     let prevented = false
 
-    // Act
     nodes.scrubber.dispatch('keydown', {
       key: 'End',
       preventDefault: () => {
@@ -227,7 +225,6 @@ test('End goes live and clears the review state', async () => {
       }
     })
 
-    // Assert
     expect(prevented).toBe(true)
     expect(player.calls).toEqual(['goLive'])
     expect(nodes.state.textContent).toBe('ライブ')
@@ -239,7 +236,6 @@ test('End goes live and clears the review state', async () => {
 })
 
 test('Live clears an error state when the live button is pressed', async () => {
-  // Arrange
   const { controls, nodes, player } = await attachControls({
     mode: 'live',
     seek: { replayableStartSeconds: 90, liveEdgeSeconds: 100, seekable: true },
@@ -249,10 +245,8 @@ test('Live clears an error state when the live button is pressed', async () => {
     expect(nodes.state.dataset.state).toBe('error')
     expect(nodes.live.disabled).toBe(false)
 
-    // Act
     nodes.live.dispatch('click')
 
-    // Assert
     expect(player.calls).toEqual(['goLive'])
     expect(nodes.state.dataset.state).toBe('ok')
     expect(nodes.state.textContent).toBe('ライブ')
@@ -263,7 +257,6 @@ test('Live clears an error state when the live button is pressed', async () => {
 })
 
 test('releasing a scrub at its starting value stops scrubbing without a change event', async () => {
-  // Arrange
   const { controls, nodes, player, view } = await attachControls()
   try {
     // Act: input starts a drag, then the pointer is released without a change event
@@ -283,7 +276,6 @@ test('releasing a scrub at its starting value stops scrubbing without a change e
 })
 
 test('keyboard keys step, clamp and go live at the right edge', async () => {
-  // Arrange
   const { controls, nodes, player } = await attachControls({
     seek: {
       replayableStartSeconds: 80,
@@ -315,7 +307,6 @@ test('keyboard keys step, clamp and go live at the right edge', async () => {
     press('Home')
     press('ArrowLeft')
 
-    // Assert
     expect(player.calls).toEqual([
       'seek:94000000',
       'seek:93000000',
@@ -332,7 +323,6 @@ test('keyboard keys step, clamp and go live at the right edge', async () => {
     expect(player.calls.at(-1)).toBe('seek:90000000')
     press('PageUp')
 
-    // Assert
     expect(player.calls.at(-1)).toBe('goLive')
     expect(nodes.state.textContent).toBe('ライブ')
     expect(nodes.scrubber.getAttribute('aria-valuetext')).toBe('ライブ')
@@ -342,7 +332,6 @@ test('keyboard keys step, clamp and go live at the right edge', async () => {
 })
 
 test('the play button names and shows the action that a press will take', async () => {
-  // Arrange
   const { controls, nodes, player, view } = await attachControls()
   try {
     // Assert: a playing review offers Pause
@@ -363,7 +352,6 @@ test('the play button names and shows the action that a press will take', async 
     // Act: resume the review
     nodes.play.dispatch('click')
 
-    // Assert
     expect(player.calls).toEqual(['setPaused:true', 'setPaused:false'])
     expect(nodes.play.dataset.action).toBe('pause')
     expect(nodes.play.getAttribute('aria-label')).toBe('一時停止')
@@ -443,10 +431,8 @@ test('an attached view waits for audio, then shows live bars before seeking beco
 })
 
 test('paused review shows the play glyph and keeps the absolute cursor as live advances', async () => {
-  // Arrange
   const { controls, nodes, player, view } = await attachControls({ paused: true })
   try {
-    // Assert
     expect(nodes.state.dataset.state).toBe('paused')
     expect(nodes.state.textContent).toBe('一時停止中')
     expect(nodes.play.dataset.action).toBe('play')
@@ -471,7 +457,6 @@ test('paused review shows the play glyph and keeps the absolute cursor as live a
 })
 
 test('a scrub freezes the canvas projection to its starting axis', async () => {
-  // Arrange
   const { controls, nodes, player, view } = await attachControls()
   try {
     // Act: start a drag, then let the live edge advance under it

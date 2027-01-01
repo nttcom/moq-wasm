@@ -91,23 +91,19 @@ mod tests {
 
     #[tokio::test]
     async fn a_destination_that_is_not_e164_is_refused_before_the_token_is_read() {
-        // Act
         let rejection = CallAuth::Insecure
             .authorize(&HeaderMap::new(), "anon/room", "0312345678")
             .await;
 
-        // Assert
         assert_eq!(rejection.unwrap_err().error, "invalid_destination");
     }
 
     #[tokio::test]
     async fn without_authorization_the_app_is_the_rooms_first_element() {
-        // Act
         let call = CallAuth::Insecure
             .authorize(&HeaderMap::new(), "anon/room", "+81312345678")
             .await;
 
-        // Assert
         assert_eq!(
             call,
             Ok(AuthorizedCall {
@@ -120,7 +116,6 @@ mod tests {
 
     #[test]
     fn the_app_s_phone_settings_decide_the_destination_and_the_caller() {
-        // Arrange
         let apps = Apps::new(
             serde_json::from_value(json!([
                 {
@@ -139,7 +134,6 @@ mod tests {
         )
         .unwrap();
 
-        // Act / Assert
         assert_eq!(
             app_call(&apps, "app", "+819012345678"),
             Ok(AuthorizedCall {

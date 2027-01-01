@@ -158,7 +158,6 @@ test('the decoder is recreated only when a catalog message changes its config', 
     await decodeUnder(0x10, T0 + 20_000)
     await decodeUnder(0x08, T0 + 40_000)
 
-    // Assert
     expect(configured).toEqual([config(0x10), config(0x08)])
   } finally {
     worker.restore()

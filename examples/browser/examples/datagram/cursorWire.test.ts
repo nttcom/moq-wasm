@@ -2,20 +2,16 @@ import { expect, test } from '@playwright/test'
 import { TrackStats, decodeCursorSample, encodeCursorSample } from './cursorWire'
 
 test('a cursor sample survives encoding and fits in one datagram', () => {
-  // Arrange
   const sample = { seq: 42, x: 0.25, y: 0.75, sentAtMs: 1_731_456_000_123.5 }
 
-  // Act
   const payload = encodeCursorSample(sample)
 
-  // Assert
   expect(payload.byteLength).toBe(20)
   expect(decodeCursorSample(payload)).toEqual(sample)
   expect(decodeCursorSample(payload.subarray(1))).toBeUndefined()
 })
 
 test('the stats count lost and reordered samples and measure latency within the window', () => {
-  // Arrange
   const stats = new TrackStats(1_000)
   const at = (seq: number, sentAtMs: number) => ({ seq, x: 0, y: 0, sentAtMs })
 

@@ -32,31 +32,25 @@ mod tests {
 
     #[test]
     fn reads_back_the_timestamp_it_writes() {
-        // Arrange
         let headers = loc_timestamp_headers(1_700_000_000_000_000);
 
-        // Act
         let micros = loc_timestamp_micros(&headers);
 
-        // Assert
         assert_eq!(micros, Some(1_700_000_000_000_000));
     }
 
     #[test]
     fn reports_no_timestamp_without_the_property() {
-        // Act / Assert
         assert_eq!(loc_timestamp_micros(&ExtensionHeaders::default()), None);
     }
 
     #[test]
     fn reports_no_timestamp_for_media_time() {
-        // Arrange
         let headers = to_extension_headers(&[
             LocExtension::varint(TIMESCALE_ID, 48_000),
             LocExtension::varint(TIMESTAMP_ID, 96_000),
         ]);
 
-        // Act / Assert
         assert_eq!(loc_timestamp_micros(&headers), None);
     }
 }

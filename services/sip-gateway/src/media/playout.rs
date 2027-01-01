@@ -48,29 +48,24 @@ mod tests {
 
     #[test]
     fn audio_plays_once_the_target_is_buffered() {
-        // Arrange
         let mut playout = Playout::new(G711::Pcmu);
         playout.push(&[1; SAMPLES_PER_PACKET]);
 
-        // Act
         let before = playout.next_packet();
         playout.push(&[2; SAMPLES_PER_PACKET]);
         let after = playout.next_packet();
 
-        // Assert
         assert_eq!(before, vec![0xFF; SAMPLES_PER_PACKET]);
         assert_eq!(after, vec![1; SAMPLES_PER_PACKET]);
     }
 
     #[test]
     fn a_burst_keeps_only_the_newest_audio() {
-        // Arrange
         let mut playout = Playout::new(G711::Pcma);
         let burst: Vec<u8> = (0..7)
             .flat_map(|value| [value; SAMPLES_PER_PACKET])
             .collect();
 
-        // Act
         playout.push(&burst);
         let first = playout.next_packet();
 
@@ -95,7 +90,6 @@ mod tests {
             let mut played_until = 0;
 
             for step in steps {
-                // Act
                 match step {
                     Some(length) => {
                         let chunk: Vec<u8> =
@@ -106,7 +100,6 @@ mod tests {
                     None => {
                         let packet = playout.next_packet();
 
-                        // Assert
                         prop_assert_eq!(packet.len(), SAMPLES_PER_PACKET);
                         if packet != vec![0xFF; SAMPLES_PER_PACKET] {
                             let start = (played_until..=pushed.len() - SAMPLES_PER_PACKET)

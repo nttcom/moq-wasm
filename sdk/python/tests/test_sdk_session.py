@@ -17,7 +17,6 @@ NAMESPACE = ["anon", "room", "bot"]
 
 
 async def test_run_raises_connection_lost_once_the_native_session_ends():
-    # Arrange
     relay = FakeRelay()
     session = await open_session(relay)
     work = asyncio.get_running_loop().create_future()
@@ -27,14 +26,12 @@ async def test_run_raises_connection_lost_once_the_native_session_ends():
     # Act: the native session gave up replacing its connection
     relay.sessions[0].drop()
 
-    # Assert
     with pytest.raises(ConnectionLost):
         await within(running)
     assert work.cancelled()
 
 
 async def test_run_waits_for_the_cancelled_work_to_clean_up_before_it_raises():
-    # Arrange
     relay = FakeRelay()
     session = await open_session(relay)
     cleaned_up = asyncio.Event()
@@ -49,10 +46,8 @@ async def test_run_waits_for_the_cancelled_work_to_clean_up_before_it_raises():
     running = asyncio.create_task(session.run(work()))
     await asyncio.sleep(0)
 
-    # Act
     relay.sessions[0].drop()
 
-    # Assert
     with pytest.raises(ConnectionLost):
         await within(running)
     assert cleaned_up.is_set()
@@ -77,27 +72,22 @@ async def test_run_cancelled_while_the_work_cleans_up_after_a_connection_loss_re
     relay.sessions[0].drop()
     await within(cleaning_up.wait())
 
-    # Act
     running.cancel()
     await asyncio.sleep(0.05)
     returned_early = running.done()
     gate.set()
 
-    # Assert
     with pytest.raises(asyncio.CancelledError):
         await within(running)
     assert not returned_early
 
 
 async def test_connection_lost_carries_how_the_last_connection_closed():
-    # Arrange
     relay = FakeRelay()
     session = await open_session(relay)
 
-    # Act
     relay.sessions[0].drop(code=0x10, reason="going away")
 
-    # Assert
     with pytest.raises(ConnectionLost) as lost:
         await within(session.closed())
     assert (lost.value.close_info.code, lost.value.close_info.reason) == (0x10, "going away")
@@ -119,18 +109,15 @@ async def test_a_read_that_ends_before_the_session_learns_it_was_lost_raises_con
     ended_early = read.done()
     native.drop()
 
-    # Assert
     with pytest.raises(ConnectionLost):
         await within(read)
     assert not ended_early
 
 
 async def test_a_track_s_publisher_priority_reaches_the_native_session(session, native):
-    # Act
     await within(session.publish_track(NAMESPACE, "control", priority=0))
     await within(session.publish_track(NAMESPACE, "video"))
 
-    # Assert
     options = native.publish_options
     assert (options["control"]["priority"], options["video"]["priority"]) == (0, 128)
 
@@ -146,7 +133,6 @@ async def test_a_refreshed_token_is_handed_to_the_relay(virtual_clock):
     relay = FakeRelay()
     session = await open_session(relay, first, refresh)
 
-    # Act / Assert
     while relay.sessions[0].refreshed != [later]:
         await within(asyncio.sleep(0.01))
     await session.close()
@@ -163,7 +149,6 @@ async def test_two_sessions_awaited_from_one_connection_each_refresh_their_own_t
     relay = FakeRelay()
     connecting = _Connecting(relay.dial, first, refresh)
 
-    # Act
     sessions = [await connecting, await connecting]
     await until(lambda: [native.refreshed for native in relay.sessions] == [[later], [later]])
     await asyncio.sleep(0.4)
@@ -175,7 +160,6 @@ async def test_two_sessions_awaited_from_one_connection_each_refresh_their_own_t
 
 
 async def test_a_short_lived_token_is_refreshed_halfway_through_its_lifetime(virtual_clock):
-    # Arrange
     first = unsigned_token("temp-app", virtual_clock.unix_time() + 0.4)
     later = unsigned_token("temp-app", virtual_clock.unix_time() + 3600)
     asked_at: list[float] = []
@@ -188,10 +172,8 @@ async def test_a_short_lived_token_is_refreshed_halfway_through_its_lifetime(vir
     relay = FakeRelay()
     session = await open_session(relay, first, refresh)
 
-    # Act
     await until(lambda: relay.sessions[0].refreshed == [later])
 
-    # Assert
     assert asked_at[0] - started_at == pytest.approx(0.2)
     await session.close()
 
@@ -212,10 +194,8 @@ async def test_a_failed_refresh_is_retried_until_the_token_actually_expires(monk
     relay = FakeRelay()
     session = await open_session(relay, first, refresh)
 
-    # Act
     await until(lambda: relay.sessions[0].refreshed == [later])
 
-    # Assert
     assert not session._done.done()
     await session.close()
 
@@ -247,7 +227,6 @@ async def test_a_refreshed_token_the_relay_refuses_is_refreshed_again_from_the_a
 
     native.refresh_token = refuse_once
 
-    # Act
     await until(lambda: keeper.token == accepted)
 
     # Assert: asked again with the token the relay accepted, before it expired
@@ -259,7 +238,6 @@ async def test_a_refreshed_token_the_relay_refuses_is_refreshed_again_from_the_a
 
 @pytest.mark.parametrize("refreshed", ["same token", "other app"])
 async def test_a_refreshed_token_that_is_not_later_or_of_another_app_is_not_handed_over(monkeypatch, refreshed, virtual_clock):
-    # Arrange
     monkeypatch.setattr(_token, "MIN_RETRY_SECONDS", 0.05)
     first = unsigned_token("temp-app", virtual_clock.unix_time() + 0.4)
     other = first if refreshed == "same token" else unsigned_token("other-app", virtual_clock.unix_time() + 3600)
@@ -273,7 +251,6 @@ async def test_a_refreshed_token_that_is_not_later_or_of_another_app_is_not_hand
     relay = FakeRelay()
     session = await open_session(relay, first, refresh)
 
-    # Act
     with pytest.raises(TokenExpired):
         await within(session.closed())
 
@@ -300,10 +277,8 @@ async def test_close_returns_after_the_refresh_callback_it_cancelled_cleaned_up(
     session = await open_session(relay, first, refresh)
     await within(refreshing.wait())
 
-    # Act
     await within(session.close())
 
-    # Assert
     assert cleaned_up.is_set()
 
 
@@ -325,7 +300,6 @@ async def test_close_returns_when_the_refresh_callback_it_cancelled_raises_from_
     session = await open_session(relay, first, refresh)
     await within(refreshing.wait())
 
-    # Act / Assert
     await within(session.close())
 
 
@@ -349,7 +323,6 @@ async def test_close_returns_when_the_refresh_callback_it_cancelled_closes_the_s
     session = await open_session(relay, first, refresh)
     await within(refreshing.wait())
 
-    # Act / Assert
     await within(session.close())
 
 
@@ -373,10 +346,8 @@ async def test_close_returns_when_the_refresh_callback_it_cancelled_returns_a_to
     session = await open_session(relay, first, refresh)
     await within(refreshing.wait())
 
-    # Act
     await within(session.close())
 
-    # Assert
     assert relay.sessions[0].refreshed == []
 
 
@@ -395,7 +366,6 @@ async def test_a_token_the_refresh_returns_after_catching_its_timeout_is_not_han
     relay = FakeRelay()
     session = await open_session(relay, first, refresh)
 
-    # Act / Assert
     with pytest.raises(TokenExpired):
         await within(session.closed())
     assert relay.sessions[0].refreshed == []
@@ -468,7 +438,6 @@ async def test_a_handover_the_relay_does_not_answer_before_the_token_expires_end
 
     relay.sessions[0].refresh_token = unanswered
 
-    # Act / Assert
     with pytest.raises(TokenExpired):
         await within(session.closed())
 
@@ -485,7 +454,6 @@ async def test_a_refresh_that_returns_after_the_event_loop_stalled_past_the_expi
     relay = FakeRelay()
     session = await open_session(relay, first, refresh)
 
-    # Act / Assert
     with pytest.raises(TokenExpired):
         await within(session.closed())
     assert relay.sessions[0].refreshed == []
@@ -514,7 +482,6 @@ async def test_a_handover_the_event_loop_stalled_past_the_expiry_before_it_start
     assert session._keeper is not None
     session._keeper._calls = StallingAtTheHandover()
 
-    # Act / Assert
     with pytest.raises(TokenExpired):
         await within(session.closed())
     assert relay.sessions[0].refreshed == []
@@ -533,11 +500,9 @@ async def test_a_refresh_that_returns_no_str_is_reported_as_a_type_error_naming_
     relay = FakeRelay()
     session = await open_session(relay, first, refresh)
 
-    # Act
     with caplog.at_level("WARNING", logger="moq_wasm"), pytest.raises(TokenExpired):
         await within(session.closed())
 
-    # Assert
     assert "TypeError('refresh_token returned IssuedToken, not a str')" in caplog.text
     assert relay.sessions[0].refreshed == []
 
@@ -553,7 +518,6 @@ async def test_run_cancels_the_work_and_raises_once_the_token_expired(virtual_cl
     session = await open_session(relay, token, refresh)
     work = asyncio.get_running_loop().create_future()
 
-    # Act / Assert
     with pytest.raises(TokenExpired):
         await within(session.run(work))
     assert work.cancelled()
@@ -573,29 +537,24 @@ async def test_run_raises_the_expiry_even_when_the_work_returned_because_of_it(v
         async for _ in await session.watch_namespaces(["anon", "room"]):
             pass
 
-    # Act / Assert
     with pytest.raises(TokenExpired):
         await within(session.run(watch_until_it_ends()))
 
 
 async def test_run_raises_session_closed_after_close():
-    # Arrange
     relay = FakeRelay()
     session = await open_session(relay)
     running = asyncio.create_task(session.run(asyncio.Event().wait()))
     await asyncio.sleep(0)
 
-    # Act
     await session.close()
 
-    # Assert
     with pytest.raises(SessionClosed):
         await within(running)
 
 
 @pytest.mark.parametrize("ended_by", ["close", "connection lost"])
 async def test_run_after_the_session_ended_raises_without_starting_the_work(ended_by):
-    # Arrange
     relay = FakeRelay()
     session = await open_session(relay)
     started = False
@@ -612,7 +571,6 @@ async def test_run_after_the_session_ended_raises_without_starting_the_work(ende
         with pytest.raises(ConnectionLost):
             await within(session.closed())
 
-    # Act / Assert
     with pytest.raises(SessionClosed if ended_by == "close" else ConnectionLost):
         await within(session.run(work()))
     assert not started
@@ -635,41 +593,33 @@ async def test_run_after_the_session_ended_cancels_a_scheduled_task_and_waits_fo
     await asyncio.sleep(0)
     await session.close()
 
-    # Act
     with pytest.raises(SessionClosed):
         await within(session.run(work))
 
-    # Assert
     assert work.done()
     assert cleaned_up.is_set()
 
 
 async def test_leaving_async_with_closes_the_connection_and_later_requests_fail():
-    # Arrange
     relay = FakeRelay()
 
-    # Act
     async with _Connecting(relay.dial, None) as session:
         pass
 
-    # Assert
     await within(relay.sessions[0].closed())
     with pytest.raises(SessionClosed):
         await session.announce(NAMESPACE)
 
 
 async def test_entering_a_connection_while_it_is_entered_raises_without_connecting():
-    # Arrange
     relay = FakeRelay()
     connecting = _Connecting(relay.dial, None)
 
     async with connecting:
-        # Act / Assert
         with pytest.raises(RuntimeError, match="already entered"):
             async with connecting:
                 pass
 
-        # Assert
         assert len(relay.sessions) == 1
 
 
@@ -691,30 +641,25 @@ async def test_every_close_waits_until_the_native_session_closed_even_after_one_
     first.cancel()
     await asyncio.gather(first, return_exceptions=True)
 
-    # Act
     second = asyncio.create_task(session.close())
     await asyncio.sleep(0.01)
     waited = not second.done()
     gate.set()
     await within(second)
 
-    # Assert
     assert waited
     assert native._closed.done()
 
 
 async def test_a_second_read_of_a_watch_while_one_waits_is_refused_and_the_first_gets_the_event(session, native):
-    # Arrange
     watch = await session.watch_namespaces(NAMESPACE[:-1])
     first = asyncio.ensure_future(anext(watch))
     await asyncio.sleep(0)
 
-    # Act
     with pytest.raises(RuntimeError, match="already"):
         await within(anext(watch))
     native.publish(NAMESPACE)
 
-    # Assert
     assert (await within(first)).namespace == NAMESPACE
 
 
@@ -740,26 +685,22 @@ async def test_a_watch_acquired_as_the_session_ended_ends_at_once():
     gate.set()
     watch = await within(acquiring)
 
-    # Assert
     assert await within(anext(watch, None)) is None
 
 
 async def test_a_second_read_of_a_subscription_while_one_waits_is_refused_and_the_first_gets_the_object(
     session, native,
 ):
-    # Arrange
     gate = asyncio.Event()
     native.tracks["chat"] = [[gate, b"hello"]]
     subscription = await session.subscribe(NAMESPACE, "chat")
     first = asyncio.ensure_future(anext(subscription))
     await asyncio.sleep(0)
 
-    # Act
     with pytest.raises(RuntimeError, match="already"):
         await within(anext(subscription))
     gate.set()
 
-    # Assert
     assert (await within(first)).payload == b"hello"
 
 
@@ -772,11 +713,9 @@ async def test_a_subscription_dropped_after_a_timed_out_read_cancels_the_read_it
     left = subscription._objects._pending
     assert left is not None
 
-    # Act
     del subscription
     gc.collect()
 
-    # Assert
     await until(left.done)
     assert left.cancelled()
 
@@ -800,7 +739,6 @@ async def test_closing_a_subscription_sends_the_unsubscribe_at_once_and_a_cancel
     gate.set()
     await within(closing_again)
 
-    # Assert
     assert isinstance(closing, asyncio.Future)
     assert sent_at_once
     assert native.subscriptions[0].closed
@@ -822,39 +760,32 @@ async def test_every_close_of_a_watch_waits_for_the_unsubscribe_even_after_one_w
     first.cancel()
     await asyncio.gather(first, return_exceptions=True)
 
-    # Act
     second = asyncio.create_task(watch.close())
     await asyncio.sleep(0.01)
     waited = not second.done()
     gate.set()
     await within(second)
 
-    # Assert
     assert waited
     assert unsubscribed.is_set()
 
 
 async def test_changing_the_list_a_namespace_was_given_in_does_not_change_what_close_withdraws(session, native):
-    # Arrange
     namespace = list(NAMESPACE)
     writer = await session.publish_track(namespace, "status")
     announcement = await session.announce(namespace)
 
-    # Act
     namespace[-1] = "someone-else"
     await writer.close()
     await announcement.close()
 
-    # Assert
     assert native.ended == [(NAMESPACE, "status")]
     assert native.calls[-1] == ("unannounce", NAMESPACE)
 
 
 async def test_announcing_a_namespace_the_session_publishes_raises_until_it_was_withdrawn(session):
-    # Arrange
     announcement = await session.announce(NAMESPACE)
 
-    # Act / Assert
     with pytest.raises(RuntimeError, match="already publishes"):
         await session.announce(NAMESPACE)
     await announcement.close()
@@ -862,11 +793,9 @@ async def test_announcing_a_namespace_the_session_publishes_raises_until_it_was_
 
 
 async def test_the_first_connection_failure_raises():
-    # Arrange
     relay = FakeRelay()
     relay.refuse_next = 1
 
-    # Act / Assert
     with pytest.raises(RuntimeError, match="connection refused"):
         await open_session(relay)
 
@@ -887,7 +816,6 @@ async def test_every_close_of_a_track_writer_waits_for_its_end_even_after_one_wa
     closing = asyncio.create_task(writer.close())
     await within(ending_started.wait())
 
-    # Act
     closing.cancel()
     with pytest.raises(asyncio.CancelledError):
         await closing
@@ -896,14 +824,12 @@ async def test_every_close_of_a_track_writer_waits_for_its_end_even_after_one_wa
     gate.set()
     await within(closing_again)
 
-    # Assert
     assert native.ended == [(NAMESPACE, "status")]
     with pytest.raises(RuntimeError, match="closed"):
         await writer.write(b"late")
 
 
 async def test_a_track_has_one_writer_until_it_was_closed(session, native):
-    # Arrange
     first = await session.publish_track(NAMESPACE, "status")
 
     # Act / Assert: closing the old writer again leaves its replacement's subscriptions alone
@@ -917,16 +843,13 @@ async def test_a_track_has_one_writer_until_it_was_closed(session, native):
 
 
 async def test_a_refused_publish_track_leaves_nothing_waiting_for_the_session_to_end(session):
-    # Arrange
     await session.publish_track(NAMESPACE, "status")
     observers = len(session._enders)
 
-    # Act
     for _ in range(24):
         with pytest.raises(RuntimeError, match="already publishes"):
             await session.publish_track(NAMESPACE, "status")
 
-    # Assert
     assert len(session._enders) == observers
 
 
@@ -937,13 +860,11 @@ async def test_publishing_a_track_once_the_session_was_closed_raises_session_clo
     await session.publish_track(NAMESPACE, "status")
     await session.close()
 
-    # Act / Assert
     with pytest.raises(SessionClosed):
         await session.publish_track(NAMESPACE, "status")
 
 
 async def test_a_write_after_the_session_ended_raises_what_ended_it_without_reaching_the_native_writer():
-    # Arrange
     relay = FakeRelay()
     session = await open_session(relay)
     writer = await session.publish_track(NAMESPACE, "status")
@@ -967,7 +888,6 @@ async def test_each_write_to_an_ended_writer_raises_an_error_of_its_own_caused_b
     lost = ended.value
     frames = len(traceback.extract_tb(lost.__traceback__))
 
-    # Act
     raised = []
     for _ in range(3):
         with pytest.raises(ConnectionLost) as info:
@@ -991,7 +911,6 @@ async def test_a_write_after_close_began_raises_at_once_instead_of_waiting_behin
     closing = asyncio.create_task(writer.close())
     await asyncio.sleep(0)
 
-    # Act / Assert
     with pytest.raises(RuntimeError, match="closed"):
         await asyncio.wait_for(writer.write(b"late"), 0.5)
     native_writer.send_gate.set()
@@ -1012,7 +931,6 @@ async def test_writes_queued_behind_a_stalled_send_raise_once_the_writer_ended(e
     queued = [asyncio.create_task(writer.write(payload)) for payload in (b"queued", b"queued group")]
     await asyncio.sleep(0)
 
-    # Act
     if ended_by == "close":
         closing = asyncio.create_task(writer.close())
     else:
@@ -1029,15 +947,12 @@ async def test_writes_queued_behind_a_stalled_send_raise_once_the_writer_ended(e
 
 
 async def test_the_name_of_a_track_writer_cannot_be_changed_to_redirect_its_close(session, native):
-    # Arrange
     writer = await session.publish_track(NAMESPACE, "status")
 
-    # Act
     with pytest.raises(AttributeError):
         writer.name = "other"  # type: ignore[misc]
     await writer.close()
 
-    # Assert
     assert native.ended == [(NAMESPACE, "status")]
 
 
@@ -1052,10 +967,8 @@ async def test_a_track_publish_cancelled_as_the_relay_accepted_it_ends_before_th
     with pytest.raises(asyncio.CancelledError):
         await publishing.task
 
-    # Act
     await within(session.publish_track(NAMESPACE, "status", publish=True))
 
-    # Assert
     assert native.calls == [("publish_track", "status"), ("end_track", "status"), ("publish_track", "status")]
 
 
@@ -1067,11 +980,9 @@ async def test_a_subscriber_that_came_as_its_waiter_was_cancelled_goes_to_the_ne
     await until(lambda: native_writer.subscriber_waits > 0)
     cancelled = waiting.cancel_as_it_resumes()
 
-    # Act
     native_writer.subscribers.put_nowait(True)
     await within(cancelled)
 
-    # Assert
     with pytest.raises(asyncio.CancelledError):
         await waiting.task
     assert await within(writer.next_subscriber()) is True

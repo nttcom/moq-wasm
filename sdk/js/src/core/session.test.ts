@@ -48,19 +48,16 @@ function wasmSubscription(overrides: Record<string, unknown>) {
 }
 
 test('a subscription yields copies of its objects and frees each wasm object', async () => {
-  // Arrange
   const freed = { freed: 0 }
   const subscription = new MoqSubscription(
     wasmSubscription({ next: sequence([wasmObject(0n, [1, 2], freed), wasmObject(1n, [3], freed)]) })
   )
 
-  // Act
   const objects = []
   for await (const object of subscription) {
     objects.push(object)
   }
 
-  // Assert
   expect(objects.map((object) => [object.objectId, [...object.objectPayload], object.objectPayloadLength])).toEqual([
     [0n, [1, 2], 2],
     [1n, [3], 1]
@@ -69,7 +66,6 @@ test('a subscription yields copies of its objects and frees each wasm object', a
 })
 
 test('the objects of a group keep their status and the group is freed once read', async () => {
-  // Arrange
   const freed = { freed: 0 }
   const groupFreed = { freed: 0 }
   const group = {
@@ -82,7 +78,6 @@ test('the objects of a group keep their status and the group is freed once read'
   }
   const subscription = new MoqSubscription(wasmSubscription({ nextGroup: sequence([group]) }))
 
-  // Act
   const statuses = []
   for await (const received of subscription.groups()) {
     for await (const object of received) {
@@ -90,7 +85,6 @@ test('the objects of a group keep their status and the group is freed once read'
     }
   }
 
-  // Assert
   expect(statuses).toEqual([
     [4n, 0n, undefined],
     [4n, 1n, 3]
@@ -99,7 +93,6 @@ test('the objects of a group keep their status and the group is freed once read'
 })
 
 test("a subscription's logs go with its session's newest token", async () => {
-  // Arrange
   const tokens: (string | undefined)[] = []
   setSdkLogSink((_record, token) => tokens.push(token), 'debug')
   const group = { groupId: 4n, subgroupId: 0n, next: sequence([]), free: () => {} }
@@ -114,7 +107,6 @@ test("a subscription's logs go with its session's newest token", async () => {
   } as unknown as ConstructorParameters<typeof MoqSession>[0])
   const subscription = await session.subscribe(['live'], 'video')
 
-  // Act
   for await (const _group of subscription.groups()) {
   }
 
@@ -123,7 +115,6 @@ test("a subscription's logs go with its session's newest token", async () => {
 })
 
 test('a request the relay rejects throws a RequestError with its code', async () => {
-  // Arrange
   const rejection = Object.assign(new Error('track does not exist'), { code: 0x4n })
   const session = new MoqSession({
     closed: new Promise(() => {}),
@@ -132,16 +123,13 @@ test('a request the relay rejects throws a RequestError with its code', async ()
     }
   } as unknown as ConstructorParameters<typeof MoqSession>[0])
 
-  // Act
   const error = await session.subscribe(['live'], 'video').catch((error: unknown) => error)
 
-  // Assert
   expect(error).toBeInstanceOf(RequestError)
   expect((error as RequestError).errorCode).toBe(0x4n)
 })
 
 test('a missing priority or new group threshold is refused instead of sent as 0', async () => {
-  // Arrange
   const sent: unknown[] = []
   const send = async (...args: unknown[]) => {
     sent.push(args)
@@ -154,14 +142,12 @@ test('a missing priority or new group threshold is refused instead of sent as 0'
   } as unknown as ConstructorParameters<typeof MoqSession>[0])
   const missing = undefined as unknown as number
 
-  // Act / Assert
   await expect(subscription.setPriority(missing)).rejects.toThrow('subscriber priority is undefined')
   await expect(session.subscribeGroupStart(['live'], 'video', missing)).rejects.toThrow('new group after is undefined')
   expect(sent).toEqual([])
 })
 
 test('a PUBLISH the relay rejects throws a RequestError with its code', async () => {
-  // Arrange
   const rejection = Object.assign(new Error('unauthorized'), { code: 0x1n })
   const session = new MoqSession({
     closed: new Promise(() => {}),
@@ -170,16 +156,13 @@ test('a PUBLISH the relay rejects throws a RequestError with its code', async ()
     }
   } as unknown as ConstructorParameters<typeof MoqSession>[0])
 
-  // Act
   const error = await session.publishTrack(['live'], 'video', { publish: true }).catch((error: unknown) => error)
 
-  // Assert
   expect(error).toBeInstanceOf(RequestError)
   expect((error as RequestError).errorCode).toBe(0x1n)
 })
 
 test('a namespace of an MP4 broadcast the relay rejects throws a RequestError with its code', async () => {
-  // Arrange
   const rejection = Object.assign(new Error('unauthorized'), { code: 0x1n })
   const session = new MoqSession({
     closed: new Promise(() => {}),
@@ -191,19 +174,16 @@ test('a namespace of an MP4 broadcast the relay rejects throws a RequestError wi
   } as unknown as ConstructorParameters<typeof MoqSession>[0])
   const index = {} as Parameters<MoqSession['mp4Broadcast']>[1]
 
-  // Act
   const error = await session
     .mp4Broadcast(['live'], index)
     .announce()
     .catch((error: unknown) => error)
 
-  // Assert
   expect(error).toBeInstanceOf(RequestError)
   expect((error as RequestError).errorCode).toBe(0x1n)
 })
 
 test('transportStats copies the byte counts without RTT while unknown and frees the wasm object', () => {
-  // Arrange
   let freed = 0
   const session = new MoqSession({
     closed: new Promise(() => {}),
@@ -216,17 +196,14 @@ test('transportStats copies the byte counts without RTT while unknown and frees 
     })
   } as unknown as ConstructorParameters<typeof MoqSession>[0])
 
-  // Act
   const stats = session.transportStats()
 
-  // Assert
   expect(stats).toEqual({ sentBytes: 1200, receivedBytes: 3400 })
   expect('rttMs' in stats).toBe(false)
   expect(freed).toBe(1)
 })
 
 test('transportStats copies the RTT when known', () => {
-  // Arrange
   let freed = 0
   const session = new MoqSession({
     closed: new Promise(() => {}),
@@ -240,16 +217,13 @@ test('transportStats copies the RTT when known', () => {
     })
   } as unknown as ConstructorParameters<typeof MoqSession>[0])
 
-  // Act
   const stats = session.transportStats()
 
-  // Assert
   expect(stats).toEqual({ sentBytes: 1200, receivedBytes: 3400, rttMs: 12.5 })
   expect(freed).toBe(1)
 })
 
 test('a subscription closed while a read is in flight is freed only once the read returns', async () => {
-  // Arrange
   let freed = 0
   const { promise: nextGroup, resolve: resolveNextGroup } = Promise.withResolvers<undefined>()
   const subscription = new MoqSubscription(
@@ -266,19 +240,16 @@ test('a subscription closed while a read is in flight is freed only once the rea
     }
   })()
 
-  // Act
   await subscription.close()
   const freedWhileReading = freed
   resolveNextGroup(undefined)
   await reading
 
-  // Assert
   expect(freedWhileReading).toBe(0)
   expect(freed).toBe(1)
 })
 
 test('a subscription closed while a forward update is in flight is freed only once the update returns', async () => {
-  // Arrange
   let freed = 0
   const { promise: forwardSet, resolve: resolveForward } = Promise.withResolvers<void>()
   const subscription = new MoqSubscription(
@@ -291,13 +262,11 @@ test('a subscription closed while a forward update is in flight is freed only on
   )
   const forwarding = subscription.setForward(true)
 
-  // Act
   await subscription.close()
   const freedWhileForwarding = freed
   resolveForward()
   await forwarding
 
-  // Assert
   expect(freedWhileForwarding).toBe(0)
   expect(freed).toBe(1)
 })
@@ -312,7 +281,6 @@ function wasmNamespaceWatch(overrides: Record<string, unknown>) {
 }
 
 test('a namespace watch yields each announcement and withdrawal and frees the watch once it ends', async () => {
-  // Arrange
   let freed = 0
   const change = (namespace: string[], active: boolean) => ({ namespace, active, free: () => {} })
   const watch = new MoqNamespaceWatch(
@@ -324,13 +292,11 @@ test('a namespace watch yields each announcement and withdrawal and frees the wa
     })
   )
 
-  // Act
   const events = []
   for await (const event of watch) {
     events.push(event)
   }
 
-  // Assert
   expect(events).toEqual([
     { kind: 'announced', namespace: ['room', 'alice'] },
     { kind: 'withdrawn', namespace: ['room', 'alice'] }
@@ -339,7 +305,6 @@ test('a namespace watch yields each announcement and withdrawal and frees the wa
 })
 
 test('a namespace watch closed while a read is in flight is freed only once both calls return', async () => {
-  // Arrange
   let freed = 0
   const { promise: next, resolve: resolveNext } = Promise.withResolvers<undefined>()
   const watch = new MoqNamespaceWatch(
@@ -356,13 +321,11 @@ test('a namespace watch closed while a read is in flight is freed only once both
     }
   })()
 
-  // Act
   await watch.close()
   const freedWhileReading = freed
   resolveNext(undefined)
   await reading
 
-  // Assert
   expect(freedWhileReading).toBe(0)
   expect(freed).toBe(1)
 })
@@ -475,7 +438,6 @@ for (const kind of SUBSCRIPTION_ITERATORS) {
   })
 
   test(`subscription ${kind} ends normally when the caller closes the subscription`, async () => {
-    // Arrange
     const closed = controllableClose()
     const session = closingSession(closed.promise)
     const { inner, second } = subscriptionIteratorSource(kind, Promise.resolve(undefined))
@@ -484,17 +446,14 @@ for (const kind of SUBSCRIPTION_ITERATORS) {
     const reading = readSubscriptionIterator(kind, subscription, items)
     await settle()
 
-    // Act
     await subscription.close()
     second.resolve(undefined)
     await reading
 
-    // Assert
     expect(items).toHaveLength(1)
   })
 
   test(`subscription ${kind} ends normally when the caller closes the session`, async () => {
-    // Arrange
     const closed = controllableClose()
     const session = closingSession(closed.promise)
     const { inner, second } = subscriptionIteratorSource(kind, Promise.resolve(undefined))
@@ -503,17 +462,14 @@ for (const kind of SUBSCRIPTION_ITERATORS) {
     const reading = readSubscriptionIterator(kind, subscription, items)
     await settle()
 
-    // Act
     session.close()
     second.resolve(undefined)
     await reading
 
-    // Assert
     expect(items).toHaveLength(1)
   })
 
   test(`subscription ${kind} ends normally on PUBLISH_DONE`, async () => {
-    // Arrange
     const closed = controllableClose()
     const session = closingSession(closed.promise)
     const done = Promise.resolve({ code: 'TRACK_ENDED', reason: 'track ended', free: () => {} })
@@ -523,11 +479,9 @@ for (const kind of SUBSCRIPTION_ITERATORS) {
     const reading = readSubscriptionIterator(kind, subscription, items)
     await settle()
 
-    // Act
     second.resolve(undefined)
     await reading
 
-    // Assert
     expect(items).toHaveLength(1)
     expect(await subscription.done).toEqual({ code: 'TRACK_ENDED', reason: 'track ended' })
   })
@@ -558,7 +512,6 @@ test('a namespace watch throws SessionClosedError with the CloseInfo after the e
   closed.resolve(0x100, 'going away')
   const error = await reading
 
-  // Assert
   expect(waitedForClosed).toBe(true)
   expect(events).toEqual([{ kind: 'announced', namespace: ['room', 'alice'] }])
   expect(error).toBeInstanceOf(SessionClosedError)
@@ -566,7 +519,6 @@ test('a namespace watch throws SessionClosedError with the CloseInfo after the e
 })
 
 test('a namespace watch ends normally when the caller closes the watch', async () => {
-  // Arrange
   const { inner, second } = watchSource()
   const localSession = closingSession(controllableClose().promise)
   const watch = new MoqNamespaceWatch(inner, localSession)
@@ -574,17 +526,14 @@ test('a namespace watch ends normally when the caller closes the watch', async (
   const reading = readWatch(watch, events)
   await settle()
 
-  // Act
   await watch.close()
   second.resolve(undefined)
   await reading
 
-  // Assert
   expect(events).toHaveLength(1)
 })
 
 test('a namespace watch ends normally when the caller closes the session', async () => {
-  // Arrange
   const { inner, second } = watchSource()
   const localSession = closingSession(controllableClose().promise)
   const watch = new MoqNamespaceWatch(inner, localSession)
@@ -592,17 +541,14 @@ test('a namespace watch ends normally when the caller closes the session', async
   const reading = readWatch(watch, events)
   await settle()
 
-  // Act
   localSession.close()
   second.resolve(undefined)
   await reading
 
-  // Assert
   expect(events).toHaveLength(1)
 })
 
 test('a subscribe passes its subscriber priority to the wasm session', async () => {
-  // Arrange
   const priorities: unknown[] = []
   const session = new MoqSession({
     closed: new Promise(() => {}),
@@ -612,10 +558,8 @@ test('a subscribe passes its subscriber priority to the wasm session', async () 
     }
   } as unknown as ConstructorParameters<typeof MoqSession>[0])
 
-  // Act
   await session.subscribe(['room', 'alice'], 'audio', { priority: 0 })
 
-  // Assert
   expect(priorities).toEqual([0])
 })
 
@@ -636,7 +580,6 @@ function recordingSubscribeSession(): { session: MoqSession; calls: unknown[][] 
 }
 
 test('a delivery timeout that is not a whole number of milliseconds from 1 up is refused before the wasm call', async () => {
-  // Arrange
   const { session, calls } = recordingSubscribeSession()
   const subscribes = [
     (deliveryTimeoutMs: number) => session.subscribe(['live'], 'video', { deliveryTimeoutMs }),
@@ -644,7 +587,6 @@ test('a delivery timeout that is not a whole number of milliseconds from 1 up is
     (deliveryTimeoutMs: number) => session.subscribeGroupStart(['live'], 'video', 60, { deliveryTimeoutMs })
   ]
 
-  // Act
   const errors: unknown[] = []
   for (const subscribe of subscribes) {
     for (const deliveryTimeoutMs of [1.5, -1, 2 ** 32]) {
@@ -666,7 +608,6 @@ test('a delivery timeout that is not a whole number of milliseconds from 1 up is
 })
 
 test('a subscribe passes its delivery timeout to the wasm session', async () => {
-  // Arrange
   const timeouts: unknown[] = []
   const session = new MoqSession({
     closed: new Promise(() => {}),
@@ -676,15 +617,12 @@ test('a subscribe passes its delivery timeout to the wasm session', async () => 
     }
   } as unknown as ConstructorParameters<typeof MoqSession>[0])
 
-  // Act
   await session.subscribe(['room', 'alice'], 'video', { deliveryTimeoutMs: 2_000 })
 
-  // Assert
   expect(timeouts).toEqual([2_000])
 })
 
 test('a rendezvous timeout that is not a whole number of milliseconds from 0 up is refused before the wasm call', async () => {
-  // Arrange
   const { session, calls } = recordingSubscribeSession()
   const subscribes = [
     (rendezvousTimeoutMs: number) => session.subscribe(['live'], 'video', { rendezvousTimeoutMs }),
@@ -692,7 +630,6 @@ test('a rendezvous timeout that is not a whole number of milliseconds from 0 up 
     (rendezvousTimeoutMs: number) => session.subscribeGroupStart(['live'], 'video', 60, { rendezvousTimeoutMs })
   ]
 
-  // Act
   const errors: unknown[] = []
   for (const subscribe of subscribes) {
     for (const rendezvousTimeoutMs of [1.5, -1, Number.NaN, 2 ** 32]) {
@@ -714,7 +651,6 @@ test('a rendezvous timeout that is not a whole number of milliseconds from 0 up 
 })
 
 test('a subscriber priority that is not a whole number from 0 to 255 is refused before the wasm call', async () => {
-  // Arrange
   const { session, calls } = recordingSubscribeSession()
   const subscribes = [
     (priority: number) => session.subscribe(['live'], 'video', { priority }),
@@ -722,7 +658,6 @@ test('a subscriber priority that is not a whole number from 0 to 255 is refused 
     (priority: number) => session.subscribeGroupStart(['live'], 'video', 60, { priority })
   ]
 
-  // Act
   const errors: unknown[] = []
   for (const subscribe of subscribes) {
     for (const priority of [1.5, -1, Number.NaN, 256]) {
@@ -744,7 +679,6 @@ test('a subscriber priority that is not a whole number from 0 to 255 is refused 
 })
 
 test('a subscribe passes its rendezvous timeout to the wasm session', async () => {
-  // Arrange
   const rendezvousTimeouts: unknown[] = []
   const session = new MoqSession({
     closed: new Promise(() => {}),
@@ -754,15 +688,12 @@ test('a subscribe passes its rendezvous timeout to the wasm session', async () =
     }
   } as unknown as ConstructorParameters<typeof MoqSession>[0])
 
-  // Act
   await session.subscribe(['room', 'alice'], 'video', { rendezvousTimeoutMs: 0 })
 
-  // Assert
   expect(rendezvousTimeouts).toEqual([0])
 })
 
 test('a subscribe passes its highest subscriber priority to the wasm session', async () => {
-  // Arrange
   const priorities: unknown[] = []
   const session = new MoqSession({
     closed: new Promise(() => {}),
@@ -772,15 +703,12 @@ test('a subscribe passes its highest subscriber priority to the wasm session', a
     }
   } as unknown as ConstructorParameters<typeof MoqSession>[0])
 
-  // Act
   await session.subscribe(['room', 'alice'], 'video', { priority: 255 })
 
-  // Assert
   expect(priorities).toEqual([255])
 })
 
 test('a publisher priority that is not a whole number from 0 to 255 is refused before the wasm call', async () => {
-  // Arrange
   const priorities: unknown[] = []
   const session = new MoqSession({
     closed: new Promise(() => {}),
@@ -791,7 +719,6 @@ test('a publisher priority that is not a whole number from 0 to 255 is refused b
   } as unknown as ConstructorParameters<typeof MoqSession>[0])
   const publish = (priority: number) => session.publishTrack(['live'], 'video', { priority })
 
-  // Act
   const errors: unknown[] = []
   for (const priority of [1.5, -1, Number.NaN, 256]) {
     errors.push(
@@ -811,7 +738,6 @@ test('a publisher priority that is not a whole number from 0 to 255 is refused b
 })
 
 test('a publish track passes its publisher priority to the wasm session', async () => {
-  // Arrange
   const priorities: unknown[] = []
   const session = new MoqSession({
     closed: new Promise(() => {}),
@@ -821,16 +747,13 @@ test('a publish track passes its publisher priority to the wasm session', async 
     }
   } as unknown as ConstructorParameters<typeof MoqSession>[0])
 
-  // Act
   await session.publishTrack(['room', 'alice'], 'video', { priority: 0 })
   await session.publishTrack(['room', 'alice'], 'video', { priority: 255 })
 
-  // Assert
   expect(priorities).toEqual([0, 255])
 })
 
 test('a subscription priority that is not a whole number from 0 to 255 is refused before the wasm call', async () => {
-  // Arrange
   const priorities: unknown[] = []
   const subscription = new MoqSubscription(
     wasmSubscription({
@@ -840,7 +763,6 @@ test('a subscription priority that is not a whole number from 0 to 255 is refuse
     })
   )
 
-  // Act
   const errors: unknown[] = []
   for (const priority of [1.5, -1, Number.NaN, 256]) {
     errors.push(
@@ -860,7 +782,6 @@ test('a subscription priority that is not a whole number from 0 to 255 is refuse
 })
 
 test('a subscription passes its subscriber priority to the wasm subscription', async () => {
-  // Arrange
   const priorities: unknown[] = []
   const subscription = new MoqSubscription(
     wasmSubscription({
@@ -870,19 +791,15 @@ test('a subscription passes its subscriber priority to the wasm subscription', a
     })
   )
 
-  // Act
   await subscription.setPriority(0)
   await subscription.setPriority(255)
 
-  // Assert
   expect(priorities).toEqual([0, 255])
 })
 
 test('a new group after that is not a whole number from 0 to 4294967295 is refused before the wasm call', async () => {
-  // Arrange
   const { session, calls } = recordingSubscribeSession()
 
-  // Act
   const errors: unknown[] = []
   for (const newGroupAfter of [1.5, -1, Number.NaN, 2 ** 32]) {
     errors.push(
@@ -902,19 +819,15 @@ test('a new group after that is not a whole number from 0 to 4294967295 is refus
 })
 
 test('a subscribe group start passes its new group after to the wasm session', async () => {
-  // Arrange
   const { session, calls } = recordingSubscribeSession()
 
-  // Act
   await session.subscribeGroupStart(['room', 'alice'], 'video', 0)
   await session.subscribeGroupStart(['room', 'alice'], 'video', 2 ** 32 - 1)
 
-  // Assert
   expect(calls.map((args) => args[2])).toEqual([0, 2 ** 32 - 1])
 })
 
 test('the events of a subscription are its objects and the streams the publisher reset', async () => {
-  // Arrange
   const freed = { freed: 0 }
   const reset = {
     groupId: 4n,
@@ -927,19 +840,16 @@ test('the events of a subscription are its objects and the streams the publisher
     wasmSubscription({ nextEvent: sequence<unknown>([wasmObject(0n, [1], freed), reset]) })
   )
 
-  // Act
   const events = []
   for await (const event of subscription.events()) {
     events.push(event.kind === 'object' ? `object ${event.object.objectId}` : `reset ${event.groupId} ${event.code}`)
   }
 
-  // Assert
   expect(events).toEqual(['object 0', 'reset 4 INTERNAL_ERROR'])
   expect(freed.freed).toBe(2)
 })
 
 test('a group the publisher reset throws a StreamResetError with the code', async () => {
-  // Arrange
   const rejection = Object.assign(new Error('subgroup stream reset with CANCELLED'), { streamResetCode: 'CANCELLED' })
   const group = {
     groupId: 4n,
@@ -951,7 +861,6 @@ test('a group the publisher reset throws a StreamResetError with the code', asyn
   }
   const subscription = new MoqSubscription(wasmSubscription({ nextGroup: sequence([group]) }))
 
-  // Act
   let error: unknown
   for await (const received of subscription.groups()) {
     error = await (async () => {
@@ -960,13 +869,11 @@ test('a group the publisher reset throws a StreamResetError with the code', asyn
     })().catch((error: unknown) => error)
   }
 
-  // Assert
   expect(error).toBeInstanceOf(StreamResetError)
   expect((error as StreamResetError).code).toBe('CANCELLED')
 })
 
 test('a fetch the publisher reset throws a StreamResetError with the code after its objects', async () => {
-  // Arrange
   const freed = { freed: 0 }
   const rejection = Object.assign(new Error('fetch stream reset with INTERNAL_ERROR'), {
     streamResetCode: 'INTERNAL_ERROR'
@@ -984,7 +891,6 @@ test('a fetch the publisher reset throws a StreamResetError with the code after 
   }
   const fetch = new MoqFetch(stream as unknown as ConstructorParameters<typeof MoqFetch>[0])
 
-  // Act
   const received: bigint[] = []
   const error = await (async () => {
     for await (const object of fetch) {
@@ -992,7 +898,6 @@ test('a fetch the publisher reset throws a StreamResetError with the code after 
     }
   })().catch((error: unknown) => error)
 
-  // Assert
   expect(received).toEqual([0n])
   expect(error).toBeInstanceOf(StreamResetError)
   expect((error as StreamResetError).code).toBe('INTERNAL_ERROR')

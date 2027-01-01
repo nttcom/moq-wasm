@@ -86,12 +86,10 @@ mod tests {
 
     #[tokio::test]
     async fn stub_server_answers_and_records_requests() {
-        // Arrange
         let stub = StubServer::run(StatusCode::CREATED, r#"{"ok":true}"#).await;
         let address = stub.url().strip_prefix("http://").unwrap();
         let mut stream = TcpStream::connect(address).await.unwrap();
 
-        // Act
         stream
             .write_all(
                 b"POST /items?a=1 HTTP/1.1\r\nHost: test\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello",
@@ -101,7 +99,6 @@ mod tests {
         let mut answer = String::new();
         stream.read_to_string(&mut answer).await.unwrap();
 
-        // Assert
         assert!(answer.starts_with("HTTP/1.1 201 Created\r\n"), "{answer}");
         assert!(answer.ends_with(r#"{"ok":true}"#), "{answer}");
         let recorded = stub.requests();

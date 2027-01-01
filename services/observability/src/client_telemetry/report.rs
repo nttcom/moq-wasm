@@ -145,7 +145,6 @@ mod tests {
             (now_ms, times) in (MAX_CLOCK_OFFSET_MS * 2..u64::MAX / 2)
                 .prop_flat_map(|now_ms| (Just(now_ms), prop::array::uniform5(time_around(now_ms))))
         ) {
-            // Arrange
             let [log, player, publisher, start, end] = times;
             let body = json!({
                 "clientId": "c1",
@@ -163,10 +162,8 @@ mod tests {
             });
             let mut report = parse_report(body.to_string().as_bytes()).unwrap();
 
-            // Act
             bound_record_times(&mut report, now_ms);
 
-            // Assert
             let span = &report.spans[0];
             let outputs = [
                 report.logs[0].time_ms,
@@ -195,17 +192,14 @@ mod tests {
 
     #[test]
     fn a_report_reads_the_stats_it_knows_and_ignores_the_rest() {
-        // Arrange
         let body = json!({
             "clientId": "c1",
             "page": "live-viewer",
             "stats": [{ "timeMs": 1, "values": { "bufferMs": 120.5, "videoDrops": "0/0", "maxArrivalGapMs": { "video": 40 }, "arrivalDelayMs": { "audio": 8, "video": 2254 } } }],
         });
 
-        // Act
         let report = parse_report(body.to_string().as_bytes()).unwrap();
 
-        // Assert
         let values = &report.stats[0].values;
         assert_eq!(values.buffer_ms, Some(120.5));
         assert_eq!(values.viewer_delay_ms, None);
@@ -217,93 +211,75 @@ mod tests {
 
     #[test]
     fn a_report_names_its_client_service_and_defaults_to_the_browser() {
-        // Arrange
         let cli = json!({ "clientId": "c1", "page": "subscribe", "service": "moq-cli" });
         let browser = json!({ "clientId": "c1", "page": "live-viewer" });
 
-        // Act
         let cli = parse_report(cli.to_string().as_bytes()).unwrap();
         let browser = parse_report(browser.to_string().as_bytes()).unwrap();
 
-        // Assert
         assert_eq!(cli.service, ClientService::MoqCli);
         assert_eq!(browser.service, ClientService::Browser);
     }
 
     #[test]
     fn a_report_of_an_unknown_service_is_rejected() {
-        // Arrange
         let body = json!({ "clientId": "c1", "page": "p", "service": "relay" });
 
-        // Act / Assert
         assert!(parse_report(body.to_string().as_bytes()).is_err());
     }
 
     #[test]
     fn a_report_with_too_many_logs_is_rejected() {
-        // Arrange
         let log = json!({ "timeMs": 1, "level": "warn", "target": "moqt", "message": "m" });
         let body = json!({ "clientId": "c1", "page": "p", "logs": vec![log; MAX_RECORDS + 1] });
 
-        // Act / Assert
         assert!(parse_report(body.to_string().as_bytes()).is_err());
     }
 
     #[test]
     fn a_span_with_a_malformed_trace_id_is_rejected() {
-        // Arrange
         let span = json!({ "traceId": "xyz", "spanId": "0123456789abcdef", "name": "s", "startTimeMs": 1, "endTimeMs": 2 });
         let body = json!({ "clientId": "c1", "page": "p", "spans": [span] });
 
-        // Act / Assert
         assert!(parse_report(body.to_string().as_bytes()).is_err());
     }
 
     #[test]
     fn a_log_with_a_malformed_span_id_is_rejected() {
-        // Arrange
         let log = json!({ "timeMs": 1, "level": "info", "target": "moqt", "message": "m", "traceId": "0123456789abcdef0123456789abcdef", "spanId": "xyz" });
         let body = json!({ "clientId": "c1", "page": "p", "logs": [log] });
 
-        // Act / Assert
         assert!(parse_report(body.to_string().as_bytes()).is_err());
     }
 
     #[test]
     fn a_track_namespace_over_the_label_limit_is_rejected() {
-        // Arrange
         let stats = json!({ "timeMs": 1, "trackNamespace": "n".repeat(129), "values": {} });
         let body = json!({ "clientId": "c1", "page": "p", "stats": [stats] });
 
-        // Act / Assert
         assert!(parse_report(body.to_string().as_bytes()).is_err());
     }
 
     #[test]
     fn a_publisher_s_media_source_over_the_label_limit_is_rejected() {
-        // Arrange
         let stats = json!({ "timeMs": 1, "mediaSource": "s".repeat(129), "audio": {} });
         let body = json!({ "clientId": "c1", "page": "p", "publisherStats": [stats] });
 
-        // Act / Assert
         assert!(parse_report(body.to_string().as_bytes()).is_err());
     }
 
     #[test]
     fn a_publisher_s_rendition_name_over_the_label_limit_is_rejected() {
-        // Arrange
         let mut renditions = serde_json::Map::new();
         renditions.insert("r".repeat(129), json!({}));
         let stats = json!({ "timeMs": 1, "video": { "renditions": renditions } });
         let body = json!({ "clientId": "c1", "page": "p", "publisherStats": [stats] });
 
-        // Act / Assert
         assert!(parse_report(body.to_string().as_bytes()).is_err());
     }
 
     #[test]
     fn a_publisher_s_sample_with_more_than_16_renditions_is_rejected() {
-        // Arrange
         let renditions: serde_json::Map<String, serde_json::Value> = (0
             ..=MAX_RENDITIONS_PER_SAMPLE)
             .map(|index| (format!("r{index}"), json!({})))
@@ -311,33 +287,27 @@ mod tests {
         let stats = json!({ "timeMs": 1, "video": { "renditions": renditions } });
         let body = json!({ "clientId": "c1", "page": "p", "publisherStats": [stats] });
 
-        // Act / Assert
         assert!(parse_report(body.to_string().as_bytes()).is_err());
     }
 
     #[test]
     fn a_publisher_s_sample_with_16_renditions_is_accepted() {
-        // Arrange
         let renditions: serde_json::Map<String, serde_json::Value> = (0..MAX_RENDITIONS_PER_SAMPLE)
             .map(|index| (format!("r{index}"), json!({})))
             .collect();
         let stats = json!({ "timeMs": 1, "video": { "renditions": renditions } });
         let body = json!({ "clientId": "c1", "page": "p", "publisherStats": [stats] });
 
-        // Act
         let report = parse_report(body.to_string().as_bytes()).unwrap();
 
-        // Assert
         let video = report.publisher_stats[0].video.as_ref().unwrap();
         assert_eq!(video.renditions.len(), MAX_RENDITIONS_PER_SAMPLE);
     }
 
     #[test]
     fn a_report_without_a_client_id_is_rejected() {
-        // Arrange
         let body = json!({ "clientId": "", "page": "p" });
 
-        // Act / Assert
         assert!(parse_report(body.to_string().as_bytes()).is_err());
     }
 }

@@ -258,7 +258,6 @@ mod tests {
 
     #[test]
     fn the_answer_s_first_g711_format_is_used() {
-        // Act / Assert
         assert_eq!(
             negotiated_codec(&answer("RTP/SAVP", "101 8 0", true)).unwrap(),
             G711::Pcma
@@ -271,7 +270,6 @@ mod tests {
 
     #[test]
     fn telephone_event_takes_the_payload_type_the_answer_lists() {
-        // Act / Assert
         assert_eq!(
             telephone_event(&answer("RTP/SAVP", "0 101", true)),
             Some(101)
@@ -281,7 +279,6 @@ mod tests {
 
     #[test]
     fn an_answer_without_sdes_srtp_or_g711_is_refused() {
-        // Act / Assert
         assert!(negotiated_codec(&answer("RTP/AVP", "0", false)).is_err());
         assert!(negotiated_codec(&answer("RTP/SAVP", "0", false)).is_err());
         assert!(negotiated_codec(&answer("RTP/SAVP", "101", true)).is_err());
@@ -289,16 +286,13 @@ mod tests {
 
     #[tokio::test]
     async fn a_trunk_s_offer_is_answered_with_sdes_srtp_and_its_first_g711_format() {
-        // Arrange
         let offer = answer("RTP/SAVP", "8 0 101", true).to_sdp_string();
 
-        // Act
         let (leg, answer, negotiated) =
             RtpLeg::answer_offer(&offer, Some("192.0.2.7".parse().unwrap()))
                 .await
                 .unwrap();
 
-        // Assert
         leg.close();
         assert_eq!(negotiated.codec, G711::Pcma);
         let audio = answer
@@ -312,16 +306,13 @@ mod tests {
 
     #[tokio::test]
     async fn an_offer_without_sdes_srtp_is_not_answered() {
-        // Arrange
         let offer = answer("RTP/AVP", "0", false).to_sdp_string();
 
-        // Act / Assert
         assert!(RtpLeg::answer_offer(&offer, None).await.is_err());
     }
 
     #[test]
     fn audio_of_takes_the_timestamp_and_ssrc_and_skips_telephone_event() {
-        // Arrange
         let packet = RtpPacket::new(RtpHeader::new(0, 7, 1_600, 0x1234_5678), vec![0x20; 160]);
         let frame = AudioFrame {
             rtp_timestamp: 1_600,
@@ -337,10 +328,8 @@ mod tests {
         let mut event = frame.clone();
         event.payload_type = Some(101);
 
-        // Act
         let audio = audio_of(G711::Pcmu, &frame);
 
-        // Assert
         assert_eq!(
             audio.map(|(data, timestamp, ssrc)| (data.len(), timestamp, ssrc)),
             Some((160, 1_600, Some(0x1234_5678)))
@@ -350,12 +339,10 @@ mod tests {
 
     #[tokio::test]
     async fn the_offer_is_sdes_srtp_with_g711_and_telephone_event() {
-        // Act
         let (leg, offer) = RtpLeg::offer(Some("192.0.2.7".parse().unwrap()))
             .await
             .unwrap();
 
-        // Assert
         leg.close();
         let audio = offer
             .lines()

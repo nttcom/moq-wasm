@@ -274,16 +274,13 @@ mod tests {
 
     #[test]
     fn measures_presentation_time_from_a_shared_origin() {
-        // Arrange
         let mut demuxer =
             Demuxer::video(VideoCodec::H264).with_capture_origin(Timestamp::from_micros(1_000_000));
 
-        // Act
         let events = demuxer
             .push(&video_object(1_500_000, keyframe_annexb()))
             .unwrap();
 
-        // Assert
         assert_eq!(
             video_samples(&events)[0].pts,
             Timestamp::from_micros(500_000)
@@ -292,15 +289,12 @@ mod tests {
 
     #[test]
     fn announces_the_track_and_reports_the_configuration_from_the_payload() {
-        // Arrange
         let mut demuxer = Demuxer::video(VideoCodec::H264);
 
-        // Act
         let events = demuxer
             .push(&video_object(1_000_000, keyframe_annexb()))
             .unwrap();
 
-        // Assert
         assert_eq!(
             events[0],
             MediaEvent::Streams(StreamSet {
@@ -317,12 +311,10 @@ mod tests {
 
     #[test]
     fn holds_an_object_of_parameter_sets_alone_for_the_next_keyframe() {
-        // Arrange
         let mut demuxer = Demuxer::video(VideoCodec::H264);
         let parameter_sets = with_start_codes([&FIXTURE_SPS[..], &FIXTURE_PPS]);
         let bare_keyframe = with_start_codes([&IDR_SLICE[..]]);
 
-        // Act
         let held = demuxer
             .push(&video_object(1_000_000, parameter_sets))
             .unwrap();
@@ -330,7 +322,6 @@ mod tests {
             .push(&video_object(1_000_000, bare_keyframe))
             .unwrap();
 
-        // Assert
         assert!(video_samples(&held).is_empty());
         assert_eq!(
             events,
@@ -343,18 +334,15 @@ mod tests {
 
     #[test]
     fn measures_timestamps_from_the_first_capture_timestamp() {
-        // Arrange
         let mut demuxer = Demuxer::video(VideoCodec::H264);
         demuxer
             .push(&video_object(1_000_000, keyframe_annexb()))
             .unwrap();
 
-        // Act
         let events = demuxer
             .push(&video_object(1_040_000, delta_frame_annexb()))
             .unwrap();
 
-        // Assert
         assert_eq!(
             events,
             [MediaEvent::Video(VideoSample {
@@ -368,7 +356,6 @@ mod tests {
 
     #[test]
     fn measures_timestamps_in_media_time() {
-        // Arrange
         let object = |timestamp, payload| LocObject {
             extensions: vec![
                 LocExtension::varint(TIMESCALE_ID, 90_000),
@@ -379,7 +366,6 @@ mod tests {
         let mut demuxer = Demuxer::video(VideoCodec::H264);
         demuxer.push(&object(90_000, keyframe_annexb())).unwrap();
 
-        // Act
         let events = demuxer.push(&object(93_600, delta_frame_annexb())).unwrap();
 
         // Assert: 3600 ticks are 40 ms
@@ -396,7 +382,6 @@ mod tests {
 
     #[test]
     fn converts_a_length_prefixed_payload_using_the_video_config_extension() {
-        // Arrange
         let mut config = fixture_record();
         config.nal_length_size = 2;
         let mut demuxer = Demuxer::video(VideoCodec::H264);
@@ -408,10 +393,8 @@ mod tests {
             payload: annexb_to_avcc(&keyframe_annexb(), 2),
         };
 
-        // Act
         let events = demuxer.push(&object).unwrap();
 
-        // Assert
         assert_eq!(
             events.last(),
             Some(&MediaEvent::Video(keyframe_sample(Timestamp::ZERO)))
@@ -420,7 +403,6 @@ mod tests {
 
     #[test]
     fn reads_a_length_of_256_as_a_length_on_a_track_with_video_config() {
-        // Arrange
         let mut demuxer = Demuxer::video(VideoCodec::H264);
         demuxer
             .push(&LocObject {
@@ -440,7 +422,6 @@ mod tests {
             .push(&video_object(40_000, annexb_to_avcc(&delta, 4)))
             .unwrap();
 
-        // Assert
         assert_eq!(
             events.last(),
             Some(&MediaEvent::Video(VideoSample {
@@ -454,17 +435,14 @@ mod tests {
 
     #[test]
     fn reads_a_three_byte_start_code_on_a_track_without_video_config() {
-        // Arrange
         let mut demuxer = Demuxer::video(VideoCodec::H264);
         let mut payload = vec![0, 0, 1];
         payload.extend_from_slice(&keyframe_annexb()[4..]);
 
-        // Act
         let events = demuxer
             .push(&video_object(0, Bytes::from(payload)))
             .unwrap();
 
-        // Assert
         assert_eq!(
             events.last(),
             Some(&MediaEvent::Video(keyframe_sample(Timestamp::ZERO)))
@@ -473,13 +451,11 @@ mod tests {
 
     #[test]
     fn keeps_the_previous_timestamp_when_an_object_carries_none() {
-        // Arrange
         let mut demuxer = Demuxer::video(VideoCodec::H264);
         demuxer
             .push(&video_object(5_000_000, keyframe_annexb()))
             .unwrap();
 
-        // Act
         let events = demuxer
             .push(&LocObject {
                 extensions: Vec::new(),
@@ -487,7 +463,6 @@ mod tests {
             })
             .unwrap();
 
-        // Assert
         let MediaEvent::Video(sample) = &events[0] else {
             panic!("expected a video sample, got {:?}", events[0]);
         };
@@ -496,7 +471,6 @@ mod tests {
 
     #[test]
     fn round_trips_the_samples_a_transport_stream_carries() {
-        // Arrange
         let mut source = crate::mpegts::Demuxer::new();
         let mut events = source.push(crate::test_support::FIXTURE_TS).unwrap();
         events.extend(source.finish().unwrap());
@@ -504,7 +478,6 @@ mod tests {
         let muxer = crate::loc::Muxer::new(Timestamp::from_micros(1_700_000_000_000_000));
         let mut demuxer = Demuxer::video(VideoCodec::H264);
 
-        // Act
         let mut decoded = Vec::new();
         for event in &events {
             let Some(object) = muxer.push(event) else {
@@ -515,7 +488,6 @@ mod tests {
             }
         }
 
-        // Assert
         let actual = crate::test_support::video_samples(&decoded);
         assert_eq!(actual.len(), expected.len());
         assert!(
@@ -541,12 +513,10 @@ mod tests {
             (VideoCodec::Vp9, FIXTURE_VP9_IVF),
             (VideoCodec::Av1, FIXTURE_AV1_IVF),
         ] {
-            // Arrange
             let frames = ivf_frames(fixture);
             let payloads = [frames[0].clone(), frames[1].clone(), frames[0].clone()];
             let mut demuxer = Demuxer::video(codec);
 
-            // Act
             let mut events = Vec::new();
             for (index, payload) in payloads.iter().enumerate() {
                 events.extend(
@@ -556,7 +526,6 @@ mod tests {
                 );
             }
 
-            // Assert
             let configs: Vec<&VideoConfig> = events
                 .iter()
                 .filter_map(|event| match event {
@@ -583,7 +552,6 @@ mod tests {
 
     #[test]
     fn reads_the_codec_from_a_webcodecs_codec_string() {
-        // Act / Assert
         assert_eq!(
             VideoCodec::from_codec_string("avc1.640028"),
             Some(VideoCodec::H264)
@@ -605,10 +573,8 @@ mod tests {
 
     #[test]
     fn reads_an_h265_track_with_parameter_sets_in_band() {
-        // Arrange
         let mut demuxer = Demuxer::video(VideoCodec::H265);
 
-        // Act
         let mut events = demuxer
             .push(&video_object(0, hevc_keyframe_annexb()))
             .unwrap();
@@ -618,7 +584,6 @@ mod tests {
                 .unwrap(),
         );
 
-        // Assert
         assert_eq!(
             events[1],
             MediaEvent::VideoConfig(VideoConfig::Hevc(hevc_fixture_record()))
@@ -632,12 +597,10 @@ mod tests {
 
     #[test]
     fn reads_an_h265_track_with_parameter_sets_in_the_video_config() {
-        // Arrange
         let mut record = hevc_fixture_record();
         record.nal_length_size = 2;
         let mut demuxer = Demuxer::video(VideoCodec::H265);
 
-        // Act
         let events = demuxer
             .push(&LocObject {
                 extensions: vec![
@@ -648,7 +611,6 @@ mod tests {
             })
             .unwrap();
 
-        // Assert
         let samples = video_samples(&events);
         assert_eq!(samples[0].data, hevc_keyframe_annexb());
         assert!(samples[0].is_keyframe);
@@ -656,19 +618,16 @@ mod tests {
 
     #[test]
     fn reports_a_keyframe_that_changes_the_frame_size() {
-        // Arrange
         let keyframe = ivf_frames(FIXTURE_VP8_IVF)[0].clone();
         let mut resized = keyframe.to_vec();
         resized[6] = 32;
         let mut demuxer = Demuxer::video(VideoCodec::Vp8);
         demuxer.push(&video_object(0, keyframe)).unwrap();
 
-        // Act
         let events = demuxer
             .push(&video_object(40_000, Bytes::from(resized)))
             .unwrap();
 
-        // Assert
         assert_eq!(
             events[0],
             MediaEvent::VideoConfig(VideoConfig::Vp8(Vp8Config {
@@ -680,7 +639,6 @@ mod tests {
 
     #[test]
     fn reads_the_audio_level_property_into_the_sample() {
-        // Arrange
         let mut demuxer = Demuxer::audio(AudioConfig::Aac(mono_48k()));
         let object = LocObject {
             extensions: vec![
@@ -690,10 +648,8 @@ mod tests {
             payload: Bytes::from_static(&[7]),
         };
 
-        // Act
         let events = demuxer.push(&object).unwrap();
 
-        // Assert
         let Some(MediaEvent::Audio(sample)) = events.last() else {
             panic!("expected an audio sample: {events:?}");
         };
@@ -708,18 +664,15 @@ mod tests {
 
     #[test]
     fn reports_the_audio_configuration_the_caller_supplied() {
-        // Arrange
         let mut demuxer = Demuxer::audio(AudioConfig::Aac(mono_48k()));
         let object = LocObject {
             extensions: vec![LocExtension::varint(TIMESTAMP_ID, 2_000_000)],
             payload: Bytes::from_static(&[7, 7]),
         };
 
-        // Act
         let events = demuxer.push(&object).unwrap();
         let subsequent = demuxer.push(&object).unwrap();
 
-        // Assert
         assert!(matches!(subsequent.as_slice(), [MediaEvent::Audio(_)]));
         assert_eq!(
             events,

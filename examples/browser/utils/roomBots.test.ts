@@ -44,29 +44,24 @@ async function roomBots() {
 }
 
 test('latestBot returns a bot in every state', async () => {
-  // Arrange
   const { latestBot } = await roomBots()
   const states = ['starting', 'running', 'stopping', 'finished', 'failed']
   const answers = states.map((state) => ({ id: 'b1', state, bot_type: 'recorder' }))
   globalThis.fetch = async () => Response.json(answers.shift())
 
-  // Act
   const bots = []
   for (const _ of states) {
     bots.push(await latestBot('recorder', 'app/room'))
   }
 
-  // Assert
   expect(bots).toEqual(states.map((state) => ({ id: 'b1', state })))
 })
 
 for (const body of [null, [], {}, { id: 'b1' }, { id: '', state: 'running' }, { id: 'b1', state: 'unknown' }]) {
   test(`latestBot rejects the invalid bot answer ${JSON.stringify(body)}`, async () => {
-    // Arrange
     const { latestBot } = await roomBots()
     globalThis.fetch = async () => Response.json(body)
 
-    // Act / Assert
     await expect(latestBot('recorder', 'app/room')).rejects.toThrow(
       'bot-dispatcher answered an invalid bot for recorder'
     )
@@ -74,24 +69,19 @@ for (const body of [null, [], {}, { id: 'b1' }, { id: '', state: 'running' }, { 
 }
 
 test('startBot rejects an invalid bot answer', async () => {
-  // Arrange
   const { startBot } = await roomBots()
   globalThis.fetch = async () => Response.json(null)
 
-  // Act / Assert
   await expect(startBot('recorder', 'app/room', {})).rejects.toThrow(
     'bot-dispatcher answered an invalid bot for recorder'
   )
 })
 
 test('a failed bot answer of JSON null reports its status instead of throwing a TypeError', async () => {
-  // Arrange
   const { startBot } = await roomBots()
   globalThis.fetch = async () => new Response('null', { status: 409 })
 
-  // Act
   const request = startBot('recorder', 'app/room', {})
 
-  // Assert
   await expect(request).rejects.toMatchObject({ message: 'bot-dispatcher answered 409', status: 409 })
 })

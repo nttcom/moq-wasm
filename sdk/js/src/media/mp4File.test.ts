@@ -246,11 +246,9 @@ function mp4File(
 }
 
 test('opens a progressive MP4 with sparse reads and reads its samples on demand', async () => {
-  // Arrange
   const { file, headers } = mp4File()
   const { state, module } = createMoqt({ headers })
 
-  // Act
   const media = await openMp4WithModule(file, module)
 
   // Assert: metadata comes from the moov atom, read with header probes and a single moov slice
@@ -314,7 +312,6 @@ test('opens a progressive MP4 with sparse reads and reads its samples on demand'
     }
   })()
 
-  // Assert
   expect(state.indices[0].freed).toBe(1)
   expect(state.videoTracks[0].freed).toBe(1)
   expect(state.audioTracks[0].freed).toBe(1)
@@ -326,14 +323,11 @@ test('opens a progressive MP4 with sparse reads and reads its samples on demand'
 
 for (const form of ['extended', 'zero'] as const) {
   test(`opens a moov atom with a ${form} size`, async () => {
-    // Arrange
     const { file, headers } = mp4File(DESCRIPTOR, form)
     const { state, module } = createMoqt({ headers })
 
-    // Act
     const media = await openMp4WithModule(file, module)
 
-    // Assert
     expect(media.sampleCount).toBe(3)
     expect(state.headers.map((header) => [header.kind, header.headerLength])).toEqual([
       ['ftyp', 8],
@@ -353,7 +347,6 @@ test('a failed header parse, a missing moov atom, and a failed read reject with 
     concat(atom('ftyp', new Uint8Array(8)), new Uint8Array([0, 0, 0, 24, ...encode('moov')])).buffer as ArrayBuffer
   ])
 
-  // Act / Assert
   await expect(openMp4WithModule(truncated, module)).rejects.toThrow('passes the 8-byte end')
 
   // Arrange: no moov atom at all
@@ -367,7 +360,6 @@ test('a failed header parse, a missing moov atom, and a failed read reject with 
     concat(atom('ftyp', new Uint8Array(8)), atom('mdat', new Uint8Array(8))).buffer as ArrayBuffer
   ])
 
-  // Act / Assert
   await expect(openMp4WithModule(noMoov, noMoovModule)).rejects.toThrow('no moov atom')
   expect(noMoovState.headers.every((header) => header.freed === 1)).toBe(true)
 
@@ -376,7 +368,6 @@ test('a failed header parse, a missing moov atom, and a failed read reject with 
   const { state: failedReadState, module: failedReadModule } = createMoqt({ headers: failingHeaders })
   failing.fail = (start, end) => start > 0 && end - start > 16
 
-  // Act / Assert
   await expect(openMp4WithModule(failing, failedReadModule)).rejects.toThrow('blob read failed')
   expect(failedReadState.headers.every((header) => header.freed === 1)).toBe(true)
 })
@@ -386,10 +377,8 @@ test('failure while indexing or opening the track frees the wasm objects already
   const { file: noVideo, headers: noVideoHeaders } = mp4File({ ...DESCRIPTOR, video: null })
   const { state: noVideoState, module: noVideoModule } = createMoqt({ headers: noVideoHeaders })
 
-  // Act
   await expect(openMp4WithModule(noVideo, noVideoModule)).rejects.toThrow('no H.264 video track')
 
-  // Assert
   expect(noVideoState.indices[0].freed).toBe(1)
   expect(noVideoState.tables.created).toBe(0)
 
@@ -400,10 +389,8 @@ test('failure while indexing or opening the track frees the wasm objects already
     headers: tableHeaders
   })
 
-  // Act
   await expect(openMp4WithModule(tableFile, failedTableModule)).rejects.toThrow('sample table failed')
 
-  // Assert
   expect(failedTableState.indices[0].freed).toBe(1)
   expect(failedTableState.videoTracks[0].freed).toBe(1)
   expect(failedTableState.audioTracks[0].freed).toBe(1)
@@ -411,12 +398,10 @@ test('failure while indexing or opening the track frees the wasm objects already
 })
 
 test('a video-only file has no audio track', async () => {
-  // Arrange
   const { file, headers } = mp4File({ ...DESCRIPTOR, audio: null })
   const { module } = createMoqt({ headers })
   const media = await openMp4WithModule(file, module)
 
-  // Act / Assert
   expect(media.audio).toBeUndefined()
   media.free()
 })

@@ -11,7 +11,6 @@ mod tests {
 
     #[test]
     fn drops_empty_elements() {
-        // Act / Assert
         assert_eq!(
             split_namespace("/anon/live//test/"),
             ["anon", "live", "test"]

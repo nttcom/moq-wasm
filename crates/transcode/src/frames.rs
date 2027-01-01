@@ -424,50 +424,39 @@ mod tests {
         // Arrange: 3,000 frames, each in its own 10 s slot
         let pts: Vec<u64> = (0..3_000).map(|index| index * 10_000_000).collect();
 
-        // Act
         let selected = select_slot_frames(&pts, 10_000_000);
 
-        // Assert
         assert_eq!(selected, (0..2_160).collect::<Vec<_>>());
     }
 
     #[test]
     fn samples_h264_at_two_second_intervals() {
-        // Arrange
         decode_in_software();
         let events = shifted(synthetic_video_events(VideoCodec::H264, FRAMES), SHIFT);
         let first_pts = first_video_pts(&events);
 
-        // Act
         let frames = sample_frames(source(events).unwrap(), INTERVAL, MAX_SIDE).unwrap();
 
-        // Assert
         assert_sampled(VideoCodec::H264, &frames, first_pts);
     }
 
     #[test]
     fn samples_vp8_at_two_second_intervals() {
-        // Arrange
         decode_in_software();
         let events = shifted(synthetic_video_events(VideoCodec::Vp8, FRAMES), SHIFT);
         let first_pts = first_video_pts(&events);
 
-        // Act
         let frames = sample_frames(source(events).unwrap(), INTERVAL, MAX_SIDE).unwrap();
 
-        // Assert
         assert_sampled(VideoCodec::Vp8, &frames, first_pts);
     }
 
     #[test]
     fn an_empty_source_has_no_frames() {
-        // Arrange
         let events: EventSource = Box::new(std::iter::empty());
 
-        // Act
         let frames = sample_frames(events, INTERVAL, MAX_SIDE).unwrap();
 
-        // Assert
         assert!(frames.is_empty());
     }
 
@@ -479,25 +468,20 @@ mod tests {
             .filter(|event| matches!(event, MediaEvent::VideoConfig(_)))
             .collect();
 
-        // Act
         let frames = sample_frames(source(events).unwrap(), INTERVAL, MAX_SIDE).unwrap();
 
-        // Assert
         assert!(frames.is_empty());
     }
 
     #[test]
     fn rejects_a_source_that_fails() {
-        // Arrange
         let events: EventSource = Box::new(std::iter::once(Err(anyhow!("broken file"))));
 
-        // Act / Assert
         assert!(sample_frames(events, INTERVAL, MAX_SIDE).is_err());
     }
 
     #[test]
     fn rejects_a_source_that_fails_after_its_samples() {
-        // Arrange
         decode_in_software();
         let failure = std::iter::once(Err(anyhow!("broken file")));
         let events = synthetic_video_events(VideoCodec::H264, 1);
@@ -534,10 +518,8 @@ mod tests {
             })
             .collect();
 
-        // Act
         let frames = sample_frames(source(events).unwrap(), INTERVAL, MAX_SIDE).unwrap();
 
-        // Assert
         assert_eq!(frames.len(), 1);
     }
 
@@ -570,13 +552,10 @@ mod tests {
         fn selects_the_first_frame_at_or_after_each_slot(
             (interval_us, pts) in pts_and_interval()
         ) {
-            // Arrange
             let interval = u128::from(interval_us);
 
-            // Act
             let selected = select_slot_frames(&pts, interval);
 
-            // Assert
             if pts.is_empty() {
                 prop_assert!(selected.is_empty());
             } else {
@@ -608,11 +587,9 @@ mod tests {
         fn selects_a_frame_for_every_slot_that_has_one(
             (interval_us, pts) in pts_and_interval()
         ) {
-            // Arrange
             let interval = u128::from(interval_us);
             let first = pts.first().copied();
 
-            // Act
             let selected = select_slot_frames(&pts, interval);
 
             // Assert: any unselected frame at or after the first has an earlier

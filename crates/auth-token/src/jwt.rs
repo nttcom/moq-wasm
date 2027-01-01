@@ -89,35 +89,27 @@ mod tests {
 
     #[test]
     fn signed_token_verifies_with_the_same_secret() {
-        // Arrange
         let token = sign_token(&json!({ "appId": "APP" }), "secret").unwrap();
 
-        // Act / Assert
         assert_eq!(verify_signature(&token, "secret"), Ok(()));
     }
 
     #[test]
     fn decoded_unverified_payload_is_the_signed_payload() {
-        // Arrange
         let token = sign_token(&json!({ "appId": "APP", "iat": 1 }), "secret").unwrap();
 
-        // Act
         let payload = decode_unverified_payload(&token).unwrap();
 
-        // Assert
         assert_eq!(Value::Object(payload), json!({ "appId": "APP", "iat": 1 }));
     }
 
     #[test]
     fn decoded_unverified_claims_need_an_app_id() {
-        // Arrange
         let token = sign_token(&json!({ "appId": "APP", "exp": 2 }), "secret").unwrap();
         let without_app_id = sign_token(&json!({ "exp": 2 }), "secret").unwrap();
 
-        // Act
         let claims = decode_unverified_claims(&token);
 
-        // Assert
         assert_eq!(
             claims.map(|claims| (claims.app_id, claims.exp)),
             Some(("APP".to_string(), Some(2)))
@@ -128,10 +120,8 @@ mod tests {
 
     #[test]
     fn token_signed_with_another_secret_is_invalid() {
-        // Arrange
         let token = sign_token(&json!({ "appId": "APP" }), "secret").unwrap();
 
-        // Act / Assert
         assert_eq!(
             verify_signature(&token, "other"),
             Err(SignatureError::InvalidSignature)
@@ -140,12 +130,10 @@ mod tests {
 
     #[test]
     fn algorithm_other_than_hs256_is_invalid() {
-        // Arrange
         let header = URL_SAFE_NO_PAD.encode(r#"{"alg":"none"}"#);
         let payload = URL_SAFE_NO_PAD.encode(r#"{"appId":"APP"}"#);
         let token = format!("{header}.{payload}.");
 
-        // Act / Assert
         assert_eq!(
             verify_signature(&token, "secret"),
             Err(SignatureError::InvalidSignature)
@@ -154,7 +142,6 @@ mod tests {
 
     #[test]
     fn token_without_three_segments_is_malformed() {
-        // Act / Assert
         assert_eq!(decode_unverified_payload("not-a-jwt"), None);
         assert_eq!(
             verify_signature("a.b", "secret"),
@@ -164,21 +151,17 @@ mod tests {
 
     #[test]
     fn payload_that_is_not_a_json_object_is_malformed() {
-        // Arrange
         let token = sign_token(&json!(["APP"]), "secret").unwrap();
 
-        // Act / Assert
         assert_eq!(decode_unverified_payload(&token), None);
     }
 
     #[test]
     fn signature_that_is_not_base64url_is_malformed() {
-        // Arrange
         let token = sign_token(&json!({ "appId": "APP" }), "secret").unwrap();
         let signing_input = token.rsplit_once('.').unwrap().0;
         let tampered = format!("{signing_input}.!!!");
 
-        // Act / Assert
         assert_eq!(
             verify_signature(&tampered, "secret"),
             Err(SignatureError::MalformedToken)

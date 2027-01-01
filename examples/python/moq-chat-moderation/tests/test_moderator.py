@@ -21,12 +21,10 @@ def records(frames) -> list[MoqWasmEventRecord]:
 
 
 async def test_a_chat_is_recorded_with_each_label_probability_at_its_location():
-    # Act
     down, _ = await run_test(
         ChatModerator(StubSystemOne([0.02, 0.93])), frames_to_send=[chat("shut up", LABELS, (7, 0)), SleepFrame()]
     )
 
-    # Assert
     assert records(down) == [
         MoqWasmEventRecord(
             EVENT_TIMELINE_TRACK,
@@ -36,11 +34,9 @@ async def test_a_chat_is_recorded_with_each_label_probability_at_its_location():
 
 
 async def test_a_chat_without_labels_an_invalid_one_and_one_from_another_participant_are_not_judged():
-    # Arrange
     system_one = StubSystemOne([0.5])
     invalid = InputTransportMessageFrame(message=MoqWasmTrackMessage("chat", "chat", b"\xff", Location(9, 0)))
 
-    # Act
     down, _ = await run_test(
         ChatModerator(system_one),
         frames_to_send=[
@@ -51,17 +47,13 @@ async def test_a_chat_without_labels_an_invalid_one_and_one_from_another_partici
         ],
     )
 
-    # Assert
     assert system_one.texts == []
     assert records(down) == []
 
 
 async def test_other_frames_pass_through_unjudged():
-    # Arrange
     system_one = StubSystemOne([0.5])
 
-    # Act
     await run_test(ChatModerator(system_one), frames_to_send=[TextFrame(text="hello")], expected_down_frames=[TextFrame])
 
-    # Assert
     assert system_one.texts == []

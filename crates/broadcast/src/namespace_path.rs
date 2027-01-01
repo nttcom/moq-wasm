@@ -34,13 +34,11 @@ mod tests {
 
     #[test]
     fn the_empty_path_has_no_fields() {
-        // Act / Assert
         assert_eq!(parse_namespace_path(""), TrackNamespace::default());
     }
 
     #[test]
     fn a_stray_percent_stays_literal() {
-        // Act / Assert
         assert_eq!(
             parse_namespace_path("anon/100%/%2"),
             TrackNamespace::from(["anon", "100%", "%2"])
@@ -52,10 +50,8 @@ mod tests {
         fn parsing_a_joined_path_gives_back_its_fields(
             fields in vec("[a-z%/]{1,4}", 1..4)
         ) {
-            // Act
             let parsed = parse_namespace_path(&join_namespace(&fields));
 
-            // Assert
             prop_assert_eq!(parsed, TrackNamespace::from(fields));
         }
     }

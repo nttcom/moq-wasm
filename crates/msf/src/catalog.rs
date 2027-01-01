@@ -212,21 +212,17 @@ mod tests {
         let at_limit = Catalog::parse(&payload);
         payload.push(b' ');
 
-        // Act
         let over_limit = Catalog::parse(&payload);
 
-        // Assert
         assert!(at_limit.is_ok(), "{at_limit:?}");
         assert!(matches!(over_limit, Err(CatalogParseError::Invalid(_))));
     }
 
     #[test]
     fn a_catalog_of_more_than_1000_tracks_is_invalid() {
-        // Arrange
         let at_limit = Catalog::new(cmaf_tracks(1000), 0).to_json();
         let over_limit = Catalog::new(cmaf_tracks(1001), 0).to_json();
 
-        // Act / Assert
         assert!(Catalog::parse(&at_limit).is_ok());
         assert!(matches!(
             Catalog::parse(&over_limit),
@@ -244,10 +240,8 @@ mod tests {
             Catalog::parse(&Catalog::new(tracks, 0).to_json())
         };
 
-        // Act
         let (as_long, longer) = (parse_depending(2), parse_depending(3));
 
-        // Assert
         assert!(as_long.is_ok(), "{as_long:?}");
         assert!(matches!(longer, Err(CatalogParseError::Invalid(_))));
     }
@@ -278,16 +272,13 @@ mod tests {
             },
         ]);
 
-        // Act
         let payload = catalog.to_json();
 
-        // Assert
         assert_eq!(Catalog::parse(&payload).unwrap(), catalog);
     }
 
     #[test]
     fn as_str_is_the_string_serde_writes() {
-        // Arrange
         let types = [
             InitDataType::Known(KnownInitDataType::Inline),
             InitDataType::Known(KnownInitDataType::TrackProperty),
@@ -295,7 +286,6 @@ mod tests {
             InitDataType::Other("url".to_string()),
         ];
 
-        // Act / Assert
         for init_data_type in &types {
             assert_eq!(
                 serde_json::to_value(init_data_type).unwrap(),
@@ -306,28 +296,23 @@ mod tests {
 
     #[test]
     fn parse_reads_a_draft_02_catalog() {
-        // Arrange
         let catalog = Catalog::new(
             vec![Track::new("video", KnownPackaging::Loc, true)],
             1_759_924_160_383,
         );
         let payload = serde_json::to_vec(&catalog).unwrap();
 
-        // Act / Assert
         assert_eq!(Catalog::parse(&payload).unwrap(), catalog);
     }
 
     #[test]
     fn parse_refuses_a_version_it_does_not_understand_or_none() {
-        // Arrange
         let draft_03 = br#"{"version":"draft-03","tracks":[]}"#;
         let unversioned = br#"{"tracks":[]}"#;
 
-        // Act
         let draft_03 = Catalog::parse(draft_03);
         let unversioned = Catalog::parse(unversioned);
 
-        // Assert
         assert!(matches!(
             draft_03,
             Err(CatalogParseError::UnsupportedVersion(Some(version))) if version == "draft-03"
@@ -343,7 +328,6 @@ mod tests {
         // Arrange: draft-ietf-moq-msf-02 §5.1.6, with no version as §5.3 requires
         let delta = br#"{"deltaUpdate":[{"op":"remove","tracks":[{"name":"video"}]}]}"#;
 
-        // Act / Assert
         assert!(matches!(
             Catalog::parse(delta),
             Err(CatalogParseError::DeltaUpdate)
@@ -352,10 +336,8 @@ mod tests {
 
     #[test]
     fn parse_refuses_an_invalid_catalog() {
-        // Arrange
         let json = br#"{"version":"draft-02","tracks":[{"name":"timeline","packaging":"mediatimeline","isLive":true,"depends":["video"]}]}"#;
 
-        // Act / Assert
         assert!(matches!(
             Catalog::parse(json),
             Err(CatalogParseError::Invalid(_))
@@ -368,7 +350,6 @@ mod tests {
         let absent = br#"{"version":"draft-02"}"#;
         let null = br#"{"version":"draft-02","tracks":null}"#;
 
-        // Act / Assert
         assert!(matches!(
             Catalog::parse(absent),
             Err(CatalogParseError::Malformed(_))
@@ -381,7 +362,6 @@ mod tests {
 
     #[test]
     fn parse_refuses_what_is_not_a_catalog() {
-        // Act / Assert
         assert!(matches!(
             Catalog::parse(b"not json"),
             Err(CatalogParseError::Malformed(_))
@@ -394,13 +374,11 @@ mod tests {
 
     #[test]
     fn new_is_an_independent_draft_02_catalog_without_is_complete() {
-        // Act
         let catalog = Catalog::new(
             vec![Track::new("video", KnownPackaging::Loc, true)],
             1_759_924_160_383,
         );
 
-        // Assert
         assert_eq!(
             serde_json::to_string(&catalog).unwrap(),
             r#"{"version":"draft-02","generatedAt":1759924160383,"tracks":[{"name":"video","packaging":"loc","isLive":true}]}"#
@@ -409,16 +387,13 @@ mod tests {
 
     #[test]
     fn init_data_list_follows_the_tracks_array() {
-        // Arrange
         let mut track = Track::new("audio", KnownPackaging::Loc, true);
         let init_data = track.set_inline_init_data("ERA=".to_string());
         let mut catalog = Catalog::new(vec![track], 1_759_924_160_383);
         catalog.init_data_list = Some(vec![init_data]);
 
-        // Act
         let json = serde_json::to_string(&catalog).unwrap();
 
-        // Assert
         assert_eq!(
             json,
             r#"{"version":"draft-02","generatedAt":1759924160383,"tracks":[{"name":"audio","packaging":"loc","isLive":true,"initRef":"audio"}],"initDataList":[{"id":"audio","type":"inline","data":"ERA="}]}"#
@@ -427,7 +402,6 @@ mod tests {
 
     #[test]
     fn loc_tracks_skips_the_tracks_of_other_packagings() {
-        // Arrange
         let catalog = Catalog::new(
             vec![
                 Track::new("video", KnownPackaging::Loc, true),
@@ -437,19 +411,16 @@ mod tests {
             0,
         );
 
-        // Act
         let names: Vec<&str> = catalog
             .loc_tracks()
             .map(|track| track.name.as_str())
             .collect();
 
-        // Assert
         assert_eq!(names, ["video", "audio"]);
     }
 
     #[test]
     fn init_data_is_the_data_of_the_inline_entry_init_ref_names() {
-        // Arrange
         let mut video = Track::new("video", KnownPackaging::Cmaf, true);
         let video_init = video.set_inline_init_data("VklE".to_string());
         let mut audio = Track::new("audio", KnownPackaging::Cmaf, true);
@@ -470,7 +441,6 @@ mod tests {
             },
         ]);
 
-        // Act / Assert
         assert_eq!(catalog.init_data(&audio), Some("QVVE"));
         assert_eq!(catalog.init_data(&video), Some("VklE"));
         assert_eq!(catalog.init_data(&property), None);
@@ -483,10 +453,8 @@ mod tests {
         // Arrange: the list precedes the tracks, its entry has a type the draft does not define, and the initRef names no entry
         let json = r#"{"version":"draft-02","initDataList":[{"id":"init-url","type":"url","data":"https://example.com/init.mp4"}],"tracks":[{"name":"video","packaging":"cmaf","isLive":true,"initRef":"init-hd"}]}"#;
 
-        // Act
         let catalog: Catalog = serde_json::from_str(json).unwrap();
 
-        // Assert
         assert_eq!(
             catalog.init_data_list.unwrap()[0].r#type,
             InitDataType::Other("url".to_string())

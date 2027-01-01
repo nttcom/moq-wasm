@@ -56,7 +56,6 @@ mod tests {
 
     #[test]
     fn a_built_catalog_parses_back_with_its_tracks() {
-        // Arrange
         let mut source_video = Track::new("video", KnownPackaging::Loc, true);
         source_video.namespace = Some("live/source".to_string());
         source_video.role = Some(TrackRole::Known(KnownTrackRole::Video));
@@ -70,10 +69,8 @@ mod tests {
         text.mime_type = Some("text/plain".to_string());
         let catalog = Catalog::new(vec![source_video, text]);
 
-        // Act
         let parsed = Catalog::parse(&catalog.to_bytes()).unwrap();
 
-        // Assert
         assert_eq!(parsed, catalog);
     }
 }

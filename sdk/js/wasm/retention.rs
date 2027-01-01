@@ -22,7 +22,6 @@ mod tests {
 
     #[test]
     fn a_retention_in_milliseconds_is_taken_as_a_duration() {
-        // Act / Assert
         assert_eq!(
             retention(Some(1_500.0)).unwrap(),
             Retention::For(Duration::from_millis(1_500))
@@ -33,10 +32,8 @@ mod tests {
     #[test]
     fn a_retention_that_is_not_a_duration_is_refused() {
         for ms in [-1.0, f64::NAN, f64::INFINITY, f64::MAX] {
-            // Act
             let refused = retention(Some(ms)).unwrap_err();
 
-            // Assert
             assert_eq!(
                 refused.to_string(),
                 format!("retention {ms} ms is not a duration")

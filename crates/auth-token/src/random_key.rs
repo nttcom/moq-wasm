@@ -35,14 +35,11 @@ mod tests {
 
     #[test]
     fn a_digest_matches_only_its_own_key() {
-        // Arrange
         let key = random_hex::<32>().unwrap();
         let other = random_hex::<32>().unwrap();
 
-        // Act
         let stored = key_digest(&key);
 
-        // Assert
         assert_eq!(key.len(), 64);
         assert!(key_matches(&stored, &key));
         assert!(!key_matches(&stored, &other));

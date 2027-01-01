@@ -50,15 +50,12 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn an_empty_bucket_refills_up_to_its_burst() {
-        // Arrange
         let mut bucket = TokenBucket::new(2.0, 10.0);
         assert!(bucket.try_take());
         assert!(bucket.try_take());
 
-        // Act / Assert
         assert!(!bucket.try_take());
 
-        // Act
         time::advance(Duration::from_secs(60)).await;
 
         // Assert: the wait refills the burst and no more
@@ -97,11 +94,9 @@ mod tests {
                 .build()
                 .unwrap();
             runtime.block_on(async {
-                // Arrange
                 let mut bucket = TokenBucket::new(burst as f64, rate as f64);
                 let mut eighths = burst * 8;
 
-                // Act / Assert
                 for step in steps {
                     match step {
                         Step::Wait(wait) => {

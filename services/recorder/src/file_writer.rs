@@ -100,10 +100,8 @@ mod tests {
 
     #[test]
     fn numbers_the_next_file_before_the_extension() {
-        // Arrange
         let first = Path::new("out/live-20261013T000000Z.mp4");
 
-        // Act / Assert
         assert_eq!(
             suffixed_path(first, "2"),
             Path::new("out/live-20261013T000000Z-2.mp4")
@@ -113,19 +111,16 @@ mod tests {
 
     #[tokio::test]
     async fn rotate_closes_the_file_and_continues_in_the_next_one() {
-        // Arrange
         let dir = std::env::temp_dir().join(format!("recorder-{}", std::process::id()));
         tokio::fs::create_dir_all(&dir).await.unwrap();
         let first = dir.join("rec.mp4");
         let mut file = RecordingFile::create(first.clone()).await.unwrap();
 
-        // Act
         file.write(b"first").await.unwrap();
         let rotated = file.rotate(b"-tail").await.unwrap();
         file.write(b"second").await.unwrap();
         let finished = file.finish(b"!").await.unwrap();
 
-        // Assert
         assert_eq!(
             rotated,
             ClosedFile {
@@ -150,15 +145,12 @@ mod tests {
 
     #[tokio::test]
     async fn never_overwrites_an_existing_file() {
-        // Arrange
         let path =
             std::env::temp_dir().join(format!("recorder-existing-{}.mp4", std::process::id()));
         tokio::fs::write(&path, b"keep").await.unwrap();
 
-        // Act
         let result = RecordingFile::create(path.clone()).await;
 
-        // Assert
         assert!(result.is_err());
         assert_eq!(tokio::fs::read(&path).await.unwrap(), b"keep");
         tokio::fs::remove_file(&path).await.unwrap();

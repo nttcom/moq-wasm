@@ -19,27 +19,21 @@ function encodedChunk(timestamp: number): EncodedAudioChunk {
 }
 
 test('positions follow the samples, not a jump in the input timestamps', () => {
-  // Arrange
   const position = new EncoderSamplePosition()
 
-  // Act
   const positions = [input(5_000_000), input(5_010_000), input(7_020_000)].map(
     (audio) => position.take(audio).positionMicros
   )
 
-  // Assert
   expect(positions).toEqual([5_000_000, 5_010_000, 5_020_000])
 })
 
 test('a reset starts the positions from the next input', () => {
-  // Arrange
   const position = new EncoderSamplePosition()
   position.take(input(5_000_000))
 
-  // Act
   position.reset()
 
-  // Assert
   expect(position.take(input(9_000_000))).toEqual({ positionMicros: 9_000_000, gapMicros: 0 })
 })
 
@@ -67,16 +61,13 @@ test('outputs after input gaps keep their true time and a second gap accumulates
 })
 
 test('timestamp jitter up to 20 ms adds no gap', () => {
-  // Arrange
   const position = new EncoderSamplePosition()
   position.take(input(5_000_000))
 
-  // Act
   const gaps = [5_030_000, 5_020_000, 5_050_000, 5_040_000].map(
     (timestamp) => position.take(input(timestamp)).gapMicros
   )
 
-  // Assert
   expect(gaps).toEqual([0, 0, 0, 0])
 })
 
@@ -89,20 +80,16 @@ test('gaps are still counted after the input clock restarts near zero', () => {
     (timestamp) => position.take(input(timestamp)).gapMicros
   )
 
-  // Assert
   expect(gaps).toEqual([0, 0, 0, 0, 400_000, 400_000])
 })
 
 test('a reset zeroes the gap', () => {
-  // Arrange
   const position = new EncoderSamplePosition()
   position.take(input(5_000_000))
   position.take(input(5_410_000))
 
-  // Act
   position.reset()
 
-  // Assert
   expect(position.take(input(9_000_000))).toEqual({ positionMicros: 9_000_000, gapMicros: 0 })
 })
 
@@ -121,6 +108,5 @@ test('an output after a capture gap gets the capture time of its own input', () 
   // Act: the encoder stamps the output of inputs 298-299 from the samples encoded since the first input, ignoring the 2 s jump
   const { captureTimestampMicros } = captureTimestamps.restamp(encodedChunk(298 * FRAME_MICROS))
 
-  // Assert
   expect(captureTimestampMicros).toBe(298 * FRAME_MICROS)
 })

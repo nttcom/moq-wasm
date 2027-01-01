@@ -33,7 +33,6 @@ def workspace_packages():
 
 class DefaultMembers(unittest.TestCase):
     def test_default_members_are_gstreamer_free_non_test_packages(self):
-        # Arrange
         metadata, packages = workspace_packages()
         gstreamer_packages = {
             name for name, (_, deps) in packages.items() if any(dep.startswith("gstreamer") for dep in deps)
@@ -46,7 +45,6 @@ class DefaultMembers(unittest.TestCase):
                     gstreamer_packages.add(name)
                     changed = True
 
-        # Act
         expected = {
             rel
             for name, (rel, _) in packages.items()
@@ -58,7 +56,6 @@ class DefaultMembers(unittest.TestCase):
             for package_id in metadata["workspace_default_members"]
         }
 
-        # Assert
         self.assertEqual(actual, expected, "Cargo.toml default-members")
 
 

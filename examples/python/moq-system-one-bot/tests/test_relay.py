@@ -46,9 +46,7 @@ async def test_each_connection_uses_a_new_token(monkeypatch):
         if len(tokens) == 2:
             raise RuntimeError("session failed")
 
-    # Act
     args = argparse.Namespace(relay_url="https://relay.test", insecure=False)
     await asyncio.wait_for(relay.stay_connected(args, FakeDispatcher(), in_session), 2)
 
-    # Assert
     assert tokens == ["token-1", "token-2", "token-3"]

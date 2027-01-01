@@ -169,14 +169,11 @@ mod tests {
 
     #[test]
     fn parses_a_sender_report_from_a_compound_packet() {
-        // Arrange
         let wallclock = Timestamp::from_micros(1_791_936_000_500_123);
         let packet = report(0x0102_0304, wallclock, 0xAABB_CCDD);
 
-        // Act
         let reports = parse_sender_reports(&packet).unwrap();
 
-        // Assert
         assert_eq!(
             reports,
             [ReceivedSenderReport {
@@ -189,16 +186,13 @@ mod tests {
 
     #[test]
     fn parses_every_sender_report_in_a_compound_packet() {
-        // Arrange
         let first = report(1, Timestamp::from_micros(1_791_936_000_000_000), 10);
         let second = report(2, Timestamp::from_micros(1_791_936_002_000_000), 20);
         let mut compound = first.to_vec();
         compound.extend_from_slice(&second);
 
-        // Act
         let reports = parse_sender_reports(&compound).unwrap();
 
-        // Assert
         assert_eq!(
             reports,
             [
@@ -222,16 +216,13 @@ mod tests {
         let mut packet = report(1, Timestamp::from_micros(1_791_936_000_000_000), 10).to_vec();
         packet[8..16].fill(0);
 
-        // Act
         let reports = parse_sender_reports(&packet).unwrap();
 
-        // Assert
         assert!(reports.is_empty());
     }
 
     #[test]
     fn rejects_truncated_packets() {
-        // Arrange
         let packet = report(1, Timestamp::from_micros(1_791_936_000_000_000), 10);
 
         // Act / Assert: the SR ends at 28 bytes, so a 28-byte prefix is a complete reduced-size packet; any other cut is truncated
@@ -257,7 +248,6 @@ mod tests {
             cname: "abc",
         };
 
-        // Act
         let packet = report.encode();
 
         // Assert: 28 bytes of report, then a 16-byte SDES packet padded after "abc"
@@ -291,10 +281,8 @@ mod tests {
             cname: "ab",
         };
 
-        // Act
         let packet = report.encode();
 
-        // Assert
         assert_eq!(
             &packet[28..],
             [0x81, 202, 0, 3, 0, 0, 0, 1, 1, 2, b'a', b'b', 0, 0, 0, 0]
@@ -315,20 +303,16 @@ mod tests {
                 ],
                 rtp_timestamp in any::<u32>(),
             ) {
-                // Arrange
                 let wallclock = Timestamp::from_micros(wallclock_us);
                 let packet = report(ssrc, wallclock, rtp_timestamp);
 
-                // Act
                 let reports = parse_sender_reports(&packet).unwrap();
 
-                // Assert
                 prop_assert_eq!(reports, [ReceivedSenderReport { ssrc, wallclock, rtp_timestamp }]);
             }
 
             #[test]
             fn arbitrary_bytes_parse_or_fail_without_panicking(bytes in prop::collection::vec(any::<u8>(), 0..512)) {
-                // Act / Assert
                 let _ = parse_sender_reports(&bytes);
             }
 
@@ -339,13 +323,11 @@ mod tests {
                 wallclock_us in 0..=2_000_000_000_000_000u64,
                 cut in any::<usize>(),
             ) {
-                // Arrange
                 let first = report(first, Timestamp::from_micros(wallclock_us), 1);
                 let mut compound = first.to_vec();
                 compound.extend_from_slice(&report(second, Timestamp::from_micros(wallclock_us), 2));
                 let cut = cut % (compound.len() + 1);
 
-                // Act
                 let parsed = parse_sender_reports(&compound[..cut]);
 
                 // Assert: a complete RTCP packet boundary parses its reports; a cut inside a packet fails

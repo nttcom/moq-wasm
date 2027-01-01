@@ -215,7 +215,6 @@ mod tests {
             queue.push("log", "{}".to_string(), None);
         }
 
-        // Act
         queue.stop();
         let batches: Vec<_> = std::iter::from_fn(|| {
             let batch = queue.next_batch();

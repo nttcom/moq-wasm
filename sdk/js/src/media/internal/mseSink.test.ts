@@ -87,10 +87,8 @@ test('closing a sink while it appends leaves the aborted append alone', async ()
     video: { mimeType: 'video/mp4; codecs="avc1.42C01F"', initSegment: new Uint8Array([0]) }
   })
 
-  // Act
   const close = () => sink.close()
 
-  // Assert
   expect(close).not.toThrow()
   expect(sink.bufferedEnd()).toBeUndefined()
 })

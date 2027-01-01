@@ -75,14 +75,12 @@ test('on a shared clock, a review shows the frame at the position at once and pl
 })
 
 test('a review joining a running clock does not hold it', () => {
-  // Arrange
   const clock = new ReviewClock()
   clock.anchor(CAPTURE_MICROS, false)
   environment.advanceTo(environment.nowMs + 1_000)
   const dueMs = clock.dueAt(CAPTURE_MICROS)
   const { playout, shown } = recordingPlayout(clock)
 
-  // Act
   playout.start(clock, CAPTURE_MICROS + 1_000_000)
   playout.presentVideo(fakeVideoFrame(CAPTURE_MICROS + 1_000_000))
   environment.advanceTo(dueMs + 1_000)
@@ -116,13 +114,11 @@ test('a review whose audio arrives late leaves the clock another review is playi
   environment.advanceTo(environment.nowMs + 100)
   second.playout.decodeAudio(audioFrom(joinedAtMicros, 10), AUDIO_CONFIG)
 
-  // Assert
   expect(clock.dueAt(CAPTURE_MICROS)).toBeCloseTo(dueMs)
   expect(environment.sourceStarts.length - startsBefore).toBe(4)
 })
 
 test('a review playing alone moves the clock by as much as its audio is late', () => {
-  // Arrange
   const clock = new ReviewClock()
   clock.anchor(CAPTURE_MICROS, false)
   const dueMs = clock.dueAt(CAPTURE_MICROS)
@@ -130,16 +126,13 @@ test('a review playing alone moves the clock by as much as its audio is late', (
   playout.start(clock, CAPTURE_MICROS)
   playout.releaseClock()
 
-  // Act
   environment.advanceTo(dueMs + 100)
   playout.decodeAudio(audioFrom(CAPTURE_MICROS, 1), AUDIO_CONFIG)
 
-  // Assert
   expect(clock.dueAt(CAPTURE_MICROS)).toBeCloseTo(dueMs + 100)
 })
 
 test('two reviews on a clock paused while loading play the audio they decode and show their frames from the lead after the resume', () => {
-  // Arrange
   const clock = new ReviewClock()
   clock.anchor(CAPTURE_MICROS, false)
   const first = recordingPlayout(clock)
@@ -182,7 +175,6 @@ test('two reviews on a clock anchored paused play the audio they decode when it 
   second.playout.start(clock, CAPTURE_MICROS)
   environment.advanceTo(environment.nowMs + 1_000)
 
-  // Act
   const audio = audioFrom(CAPTURE_MICROS, 10)
   first.playout.decodeAudio(audio, AUDIO_CONFIG)
   second.playout.decodeAudio(audio, AUDIO_CONFIG)
@@ -190,7 +182,6 @@ test('two reviews on a clock anchored paused play the audio they decode when it 
   clock.setPaused(false)
   environment.advanceTo(resumedAtMs + 2_000)
 
-  // Assert
   expect(audioStartsWithin(resumedAtMs + 150, 200)).toBe(20)
 })
 

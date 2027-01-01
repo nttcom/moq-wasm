@@ -167,7 +167,6 @@ mod tests {
             }
         });
 
-        // Act
         let publish = async {
             within(catalogs.recv()).await.unwrap();
             within(subscribes.recv()).await.unwrap();
@@ -183,7 +182,6 @@ mod tests {
             followed = publish => followed,
         };
 
-        // Assert
         assert!(followed.is_some());
         std::fs::remove_dir_all(directory).unwrap();
     }

@@ -181,7 +181,6 @@ mod tests {
             };
             let headers = invite_with(&supported, &session_expires);
 
-            // Act
             let InviteTimer::Accepted(timer) = SessionTimer::for_invite(&headers) else {
                 panic!("a 600 s timer is accepted");
             };
@@ -245,12 +244,10 @@ mod tests {
         for (description, supported, gateway_refreshes) in cases {
             let headers = invite_with(supported, "600");
 
-            // Act
             let InviteTimer::Accepted(timer) = SessionTimer::for_invite(&headers) else {
                 panic!("a 600 s timer is accepted");
             };
 
-            // Assert
             assert_eq!(
                 timer.refresher == Refresher::Gateway,
                 *gateway_refreshes,
@@ -270,7 +267,6 @@ mod tests {
 
     #[test]
     fn the_refresher_is_named_from_the_side_of_each_request() {
-        // Act / Assert
         let timer = SessionTimer::from_answer(&headers("90;refresher=uas")).unwrap();
         assert_eq!(
             (timer.interval_secs, timer.refresher),
@@ -285,7 +281,6 @@ mod tests {
 
     #[test]
     fn a_trunk_s_invite_refreshes_itself_unless_it_asks_the_gateway() {
-        // Act / Assert
         let InviteTimer::Accepted(timer) =
             SessionTimer::for_invite(&invite_with(&[Header::Supported("timer".into())], "600"))
         else {
@@ -317,13 +312,11 @@ mod tests {
 
     #[test]
     fn the_refresher_acts_at_half_the_interval_and_the_other_side_just_before_it_expires() {
-        // Arrange
         let timer = |interval_secs, refresher| SessionTimer {
             interval_secs,
             refresher,
         };
 
-        // Act / Assert
         assert_eq!(
             timer(90, Refresher::Gateway).wait(),
             Duration::from_secs(45)

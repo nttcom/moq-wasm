@@ -2,7 +2,6 @@ import { expect, test } from '@playwright/test'
 import { parseBotOptionTable } from './botOptionTable'
 
 test('parseBotOptionTable returns the published option table', () => {
-  // Arrange
   const body = {
     choices: [],
     options: {
@@ -13,10 +12,8 @@ test('parseBotOptionTable returns the published option table', () => {
     }
   }
 
-  // Act
   const table = parseBotOptionTable(body)
 
-  // Assert
   expect(table).toEqual({
     situation: ['assistant', 'english-teacher'],
     language: ['ja', 'en'],
@@ -26,18 +23,14 @@ test('parseBotOptionTable returns the published option table', () => {
 })
 
 test('parseBotOptionTable treats a missing options key as an empty table', () => {
-  // Arrange
   const body = { choices: [] }
 
-  // Act
   const table = parseBotOptionTable(body)
 
-  // Assert
   expect(table).toEqual({})
 })
 
 test('parseBotOptionTable rejects malformed tables', () => {
-  // Arrange
   const malformed = [
     null,
     'not an object',
@@ -50,9 +43,7 @@ test('parseBotOptionTable rejects malformed tables', () => {
     { options: { situation: ['assistant', { nested: true }] } }
   ]
 
-  // Act
   const tables = malformed.map((body) => parseBotOptionTable(body))
 
-  // Assert
   expect(tables).toEqual(malformed.map(() => undefined))
 })

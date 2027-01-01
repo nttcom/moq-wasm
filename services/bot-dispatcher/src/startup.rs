@@ -44,10 +44,8 @@ mod tests {
 
     #[tokio::test]
     async fn retries_until_the_server_is_reachable() {
-        // Arrange
         let mut attempts = 0;
 
-        // Act
         let result = retry_while_unreachable(async || {
             attempts += 1;
             if attempts < 3 {
@@ -57,35 +55,29 @@ mod tests {
         })
         .await;
 
-        // Assert
         assert_eq!(result.unwrap(), "registry");
         assert_eq!(attempts, 3);
     }
 
     #[tokio::test]
     async fn fails_at_once_when_the_server_answers_with_an_error() {
-        // Arrange
         let mut attempts = 0;
 
-        // Act
         let result: anyhow::Result<()> = retry_while_unreachable(async || {
             attempts += 1;
             bail!("downloading registry.json failed with 404 Not Found")
         })
         .await;
 
-        // Assert
         assert!(result.is_err());
         assert_eq!(attempts, 1);
     }
 
     #[tokio::test]
     async fn gives_up_when_the_server_stays_unreachable() {
-        // Arrange
         let mut error = Some(unreachable_error().await);
         tokio::time::pause();
 
-        // Act
         let result: anyhow::Result<()> = retry_while_unreachable(async || {
             sleep(NETWORK_WAIT).await;
             Err(error.take().expect("no attempt starts after the deadline"))

@@ -107,25 +107,21 @@ mod tests {
 
     #[test]
     fn refuses_a_development_identity_on_cloud_run() {
-        // Act / Assert
         assert!(Identity::new(settings(None, DEVELOPER, true), keys_url()).is_err());
     }
 
     #[test]
     fn refuses_both_identities() {
-        // Act / Assert
         assert!(Identity::new(settings(Some(AUDIENCE), DEVELOPER, false), keys_url()).is_err());
     }
 
     #[test]
     fn refuses_no_identity() {
-        // Act / Assert
         assert!(Identity::new(settings(None, None, false), keys_url()).is_err());
     }
 
     #[test]
     fn refuses_a_development_identity_without_both_a_sub_and_an_email() {
-        // Arrange
         let only_sub = IdentitySettings {
             development_email: None,
             ..settings(None, DEVELOPER, false)
@@ -136,7 +132,6 @@ mod tests {
         };
         let malformed_email = settings(None, Some(("dev", "dev")), false);
 
-        // Act / Assert
         for settings in [only_sub, only_email, malformed_email] {
             assert!(Identity::new(settings, keys_url()).is_err());
         }
@@ -144,27 +139,22 @@ mod tests {
 
     #[tokio::test]
     async fn development_identity_needs_no_header() {
-        // Arrange
         let identity = Identity::new(
             settings(None, Some(("dev", " Dev@Example.com")), false),
             keys_url(),
         )
         .unwrap();
 
-        // Act
         let caller = identity.caller(&HeaderMap::new(), 0).await.unwrap();
 
-        // Assert
         assert_eq!(caller.sub, "dev");
         assert_eq!(caller.email.as_str(), "dev@example.com");
     }
 
     #[tokio::test]
     async fn iap_identity_rejects_a_request_without_the_assertion() {
-        // Arrange
         let identity = Identity::new(settings(Some(AUDIENCE), None, true), keys_url()).unwrap();
 
-        // Act / Assert
         assert!(identity.caller(&HeaderMap::new(), 0).await.is_err());
     }
 }

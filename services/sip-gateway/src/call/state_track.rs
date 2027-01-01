@@ -73,7 +73,6 @@ mod tests {
 
     #[test]
     fn a_state_is_one_json_object_with_the_reason_only_when_ended() {
-        // Act / Assert
         assert_eq!(CallState::Ringing.to_json(), br#"{"state":"ringing"}"#);
         assert_eq!(
             CallState::Ended(EndReason::Status(486)).to_json(),

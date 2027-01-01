@@ -484,7 +484,6 @@ mod tests {
         let video = MediaEvent::VideoConfig(vp8_config());
         publisher.push(&video).await.unwrap();
 
-        // Act
         publisher.push(&opus_config()).await.unwrap();
 
         // Assert: the audio is sent from the group that keyframe starts
@@ -494,7 +493,6 @@ mod tests {
 
     #[tokio::test]
     async fn the_video_of_a_dred_source_lists_its_audio_placeholder_as_dred() {
-        // Arrange
         let mut relay = FakeRelay::spawn("dred-placeholder");
         let mut publisher = TrackPublisher::new(
             relay.broadcast(&["ns"]).await,
@@ -511,23 +509,19 @@ mod tests {
             .unwrap();
         let catalog = relay.newest_catalog().await;
 
-        // Assert
         let audio = catalog.tracks.iter().find(|track| track.name == "audio");
         assert!(audio.expect("a placeholder for the audio").dred);
     }
 
     #[tokio::test]
     async fn without_video_the_audio_records_each_group_it_starts() {
-        // Arrange
         let mut publisher = publisher("without-video-the-audio-records-each-gro").await;
         publisher.push(&opus_config()).await.unwrap();
 
-        // Act
         for pts in [0, 20_000, 1_000_000] {
             publisher.push(&audio_at(pts)).await.unwrap();
         }
 
-        // Assert
         let first = publisher.timing.alignment.aligned(0).unwrap();
         assert_eq!(
             recorded(&publisher),
@@ -547,11 +541,9 @@ mod tests {
         publisher.push(&keyframe_at(0)).await.unwrap();
         publisher.push(&audio_at(20_000)).await.unwrap();
 
-        // Act
         publisher.remove_track(VIDEO_TRACK_NAME).await.unwrap();
         publisher.push(&audio_at(1_500_000)).await.unwrap();
 
-        // Assert
         let keyframe = publisher.timing.alignment.aligned(0).unwrap();
         assert_eq!(
             recorded(&publisher),
@@ -564,15 +556,12 @@ mod tests {
 
     #[tokio::test]
     async fn audio_without_video_starts_a_group_every_second() {
-        // Arrange
         let mut publisher = publisher("audio-without-video-starts-a-group-every").await;
 
-        // Act
         let groups: Vec<_> = [0, 20_000, 1_000_000, 1_020_000]
             .map(|pts| publisher.audio_group(pts))
             .into();
 
-        // Assert
         let first = publisher.timing.alignment.aligned(0).unwrap();
         assert_eq!(
             groups,
@@ -587,16 +576,13 @@ mod tests {
 
     #[tokio::test]
     async fn audio_published_again_after_its_removal_starts_a_group_at_once() {
-        // Arrange
         let mut publisher = publisher("audio-published-again-after-its-removal-").await;
         let first = publisher.audio_group(0);
         let audio = publisher.tracks.audio.clone().unwrap();
 
-        // Act
         publisher.remove_track(&audio).await.unwrap();
         let again = publisher.audio_group(20_000);
 
-        // Assert
         let Some(GroupBoundary::At(first)) = first else {
             panic!("expected the first audio sample to start a group");
         };
@@ -605,17 +591,14 @@ mod tests {
 
     #[tokio::test]
     async fn audio_waits_for_the_keyframe_a_rendition_numbered_before_the_video_configuration() {
-        // Arrange
         let mut publisher = publisher("audio-waits-for-the-keyframe-a-rendition").await;
         let keyframe = publisher.timing.alignment.keyframe(50_000);
 
-        // Act
         let before_keyframe = publisher.audio_group(40_000);
         let at_keyframe = publisher.audio_group(60_000);
         publisher.video_published = true;
         let after_configuration = publisher.audio_group(80_000);
 
-        // Assert
         assert_eq!(before_keyframe, None);
         assert_eq!(at_keyframe, Some(GroupBoundary::At(keyframe)));
         assert_eq!(after_configuration, Some(GroupBoundary::Within));
@@ -623,15 +606,12 @@ mod tests {
 
     #[tokio::test]
     async fn the_audio_leaves_the_record_of_a_group_a_rendition_started_to_the_video() {
-        // Arrange
         let mut publisher = publisher("the-audio-leaves-the-record-of-a-group-a").await;
         publisher.timing.alignment.keyframe(50_000);
         publisher.push(&opus_config()).await.unwrap();
 
-        // Act
         publisher.push(&audio_at(60_000)).await.unwrap();
 
-        // Assert
         assert_eq!(recorded(&publisher), []);
     }
 
@@ -642,12 +622,10 @@ mod tests {
         publisher.video_published = true;
         let keyframe = publisher.timing.alignment.keyframe(0);
 
-        // Act
         let with_video = publisher.audio_group(1_500_000);
         publisher.remove_track(VIDEO_TRACK_NAME).await.unwrap();
         let without_video = publisher.audio_group(1_520_000);
 
-        // Assert
         assert_eq!(with_video, Some(GroupBoundary::At(keyframe)));
         assert_eq!(without_video, Some(GroupBoundary::At(keyframe + 1)));
     }
@@ -665,12 +643,10 @@ mod tests {
         let mut audio = publisher("end-audio-group-before-audio").await;
         audio.push(&opus_config()).await.unwrap();
 
-        // Act
         video_only.end_audio_group().await.unwrap();
         audio.end_audio_group().await.unwrap();
         let first = audio.audio_group(0);
 
-        // Assert
         assert!(!video_only.audio_group_ended);
         assert!(!audio.audio_group_ended);
         assert_eq!(
@@ -693,7 +669,6 @@ mod tests {
             Some(GroupBoundary::At(keyframe))
         );
 
-        // Act
         publisher.end_audio_group().await.unwrap();
         let next = publisher.audio_group(40_000);
 
@@ -730,17 +705,14 @@ mod tests {
 
     #[tokio::test]
     async fn audio_after_an_ended_audio_only_group_starts_a_new_group() {
-        // Arrange
         let mut publisher = publisher("end-audio-group-starts-new").await;
         publisher.push(&opus_config()).await.unwrap();
         publisher.push(&audio_at(0)).await.unwrap();
         let ended = publisher.audio_group_id.unwrap();
         publisher.end_audio_group().await.unwrap();
 
-        // Act
         let next = publisher.audio_group(40_000);
 
-        // Assert
         let Some(GroupBoundary::At(group_id)) = next else {
             panic!("expected the next audio to start a new group, got {next:?}");
         };
@@ -762,7 +734,6 @@ mod tests {
         publisher.push(&video).await.unwrap();
         publisher.push(&opus_config()).await.unwrap();
 
-        // Act
         for (dts_us, is_keyframe) in [(0, true), (40_000, false), (40_000, true), (80_000, false)] {
             publisher
                 .push(&video_at(dts_us, is_keyframe))
@@ -938,7 +909,6 @@ mod tests {
             fn every_track_takes_source_video_group_ids_in_increasing_order(
                 steps in prop::collection::vec(step(), 0..600),
             ) {
-                // Act
                 let published = publish(&steps);
 
                 // Assert: `OriginalPublisher` rejects a group id that does not increase
@@ -996,14 +966,12 @@ mod tests {
             },
         );
 
-        // Act
         publisher
             .push(&MediaEvent::VideoConfig(vp8_config()))
             .await
             .unwrap();
         let catalog = relay.newest_catalog().await;
 
-        // Assert
         let tracks = catalog.tracks;
         let track = |name: &str| tracks.iter().find(|track| track.name == name);
         let video = track("video/profile_1").expect("the video must be listed");
@@ -1020,7 +988,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_source_with_another_audio_name_lists_no_audio_placeholder() {
-        // Arrange
         let mut relay = FakeRelay::spawn("publisher-no-audio-placeholder");
         let mut publisher = relay_publisher(
             &relay,
@@ -1032,21 +999,18 @@ mod tests {
         )
         .await;
 
-        // Act
         publisher
             .push(&MediaEvent::VideoConfig(vp8_config()))
             .await
             .unwrap();
         let catalog = relay.newest_catalog().await;
 
-        // Assert
         assert!(catalog.tracks.iter().any(|track| track.name == "video"));
         assert!(!catalog.tracks.iter().any(|track| track.name == "audio"));
     }
 
     #[tokio::test]
     async fn a_subscriber_of_the_cmaf_video_receives_its_fragments() {
-        // Arrange
         let mut relay = FakeRelay::spawn("publisher-cmaf-video");
         let mut publisher = relay_publisher(&relay, SourceTracks::default()).await;
         publisher
@@ -1059,14 +1023,12 @@ mod tests {
         publisher.push(&keyframe_at(40_000)).await.unwrap();
         publisher.push(&video_at(80_000, false)).await.unwrap();
 
-        // Assert
         let fragment = relay.first_object(&subscription).await;
         assert!(fragment.payload.windows(4).any(|window| window == b"moof"));
     }
 
     #[tokio::test]
     async fn the_cmaf_video_decodes_at_the_capture_timestamp_of_the_loc_video() {
-        // Arrange
         let mut relay = FakeRelay::spawn("publisher-cmaf-video-clock");
         let mut publisher = relay_publisher(&relay, SourceTracks::default()).await;
         publisher
@@ -1075,11 +1037,9 @@ mod tests {
             .unwrap();
         let subscription = relay.subscribe("live", "video_cmaf").await;
 
-        // Act
         publisher.push(&keyframe_at(40_000)).await.unwrap();
         publisher.push(&video_at(80_000, false)).await.unwrap();
 
-        // Assert
         let fragment = relay.first_object(&subscription).await;
         let init = Fmp4TrackMuxer::video(vp8_config()).init_segment().unwrap();
         let decoded = decode_times(&init, &[fragment.payload]);
@@ -1094,7 +1054,6 @@ mod tests {
 
     #[tokio::test]
     async fn the_cmaf_video_carries_the_last_frame_of_the_removed_video() {
-        // Arrange
         let mut relay = FakeRelay::spawn("publisher-cmaf-video-removed");
         let mut publisher = relay_publisher(&relay, SourceTracks::default()).await;
         publisher
@@ -1105,10 +1064,8 @@ mod tests {
         publisher.push(&keyframe_at(40_000)).await.unwrap();
         publisher.push(&video_at(80_000, false)).await.unwrap();
 
-        // Act
         publisher.remove_track(VIDEO_TRACK_NAME).await.unwrap();
 
-        // Assert
         let fragments = relay.subscribed_objects(&subscription, 2).await;
         let group = publisher.timing.alignment.aligned(40_000).unwrap();
         let origin = publisher.timing.seeded_capture_origin().unwrap();
@@ -1120,7 +1077,6 @@ mod tests {
 
     #[tokio::test]
     async fn the_cmaf_video_carries_the_keyframe_it_held_at_a_configuration_change() {
-        // Arrange
         let mut relay = FakeRelay::spawn("publisher-cmaf-video-reconfigured");
         let mut publisher = relay_publisher(&relay, SourceTracks::default()).await;
         publisher
@@ -1131,7 +1087,6 @@ mod tests {
         publisher.push(&keyframe_at(0)).await.unwrap();
         publisher.push(&keyframe_at(40_000)).await.unwrap();
 
-        // Act
         publisher
             .push(&MediaEvent::VideoConfig(VideoConfig::Vp8(Vp8Config {
                 width: 128,
@@ -1154,7 +1109,6 @@ mod tests {
 
     #[tokio::test]
     async fn the_cmaf_audio_decodes_at_the_capture_timestamp_of_the_loc_audio() {
-        // Arrange
         let mut relay = FakeRelay::spawn("publisher-cmaf-audio-clock");
         let mut publisher = relay_publisher(&relay, SourceTracks::default()).await;
         let config = AudioConfig::Aac(AudioSpecificConfig::new(2, 48_000, 1));
@@ -1164,7 +1118,6 @@ mod tests {
             .unwrap();
         let subscription = relay.subscribe("live", "audio_cmaf").await;
 
-        // Act
         publisher.push(&audio_at(20_000)).await.unwrap();
 
         // Assert: 21 µs is one tick of the 48 kHz timescale, rounded up
@@ -1182,7 +1135,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_subscriber_of_the_cmaf_audio_receives_its_fragments() {
-        // Arrange
         let mut relay = FakeRelay::spawn("publisher-cmaf-audio");
         let mut publisher = relay_publisher(&relay, SourceTracks::default()).await;
         publisher
@@ -1193,17 +1145,14 @@ mod tests {
             .unwrap();
         let subscription = relay.subscribe("live", "audio_cmaf").await;
 
-        // Act
         publisher.push(&audio_at(0)).await.unwrap();
 
-        // Assert
         let fragment = relay.first_object(&subscription).await;
         assert!(fragment.payload.windows(4).any(|window| window == b"moof"));
     }
 
     #[tokio::test]
     async fn an_on_demand_aac_audio_reports_the_demand_of_its_cmaf_sibling() {
-        // Arrange
         let relay = FakeRelay::spawn("publisher-cmaf-audio-demand");
         let (demand_sender, mut demand_receiver) = mpsc::unbounded_channel();
         let mut publisher = relay_publisher(
@@ -1215,7 +1164,6 @@ mod tests {
         )
         .await;
 
-        // Act
         publisher
             .push(&MediaEvent::AudioConfig(AudioConfig::Aac(
                 AudioSpecificConfig::new(2, 48_000, 1),
@@ -1231,7 +1179,6 @@ mod tests {
             reported.push(demand.track_name);
         }
 
-        // Assert
         reported.sort();
         assert_eq!(reported, ["audio", "audio_cmaf"]);
     }

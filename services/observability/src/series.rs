@@ -411,7 +411,6 @@ mod tests {
 
     #[test]
     fn every_relay_target_reads_only_that_relays_rows_of_the_app() {
-        // Arrange
         let targets = [
             SeriesTarget::Relay {
                 relay_id: "relay-a".to_string(),
@@ -433,14 +432,12 @@ mod tests {
             },
         ];
 
-        // Act
         let scope = AppScope::App("app".to_string());
         let sqls: Vec<String> = targets
             .iter()
             .map(|target| select_sql("obs", &plan(target, &scope)))
             .collect();
 
-        // Assert
         let wanted = [
             APP_CLIENT_SESSION,
             APP_CLIENT_SESSION,
@@ -455,31 +452,26 @@ mod tests {
 
     #[test]
     fn counters_become_per_second_rates_between_buckets() {
-        // Arrange
         let rows = vec![
             row(json!({ "t": 0, "sent_bytes": 1_000 })),
             row(json!({ "t": 2_000, "sent_bytes": 5_000 })),
         ];
         let metrics = [("sent", Metric::Rate(&["sent_bytes"], 1.0))];
 
-        // Act
         let series = compute(&rows, &metrics);
 
-        // Assert
         assert_eq!(series.t, vec![0, 2_000]);
         assert_eq!(series.series["sent"], vec![None, Some(2_000.0)]);
     }
 
     #[test]
     fn a_partly_filled_bucket_is_divided_by_the_time_it_actually_covers() {
-        // Arrange
         let rows = vec![
             row(json!({ "t": 0, "sampled_ms": 39_000, "sent_bytes": 39_000 })),
             row(json!({ "t": 40_000, "sampled_ms": 44_000, "sent_bytes": 44_000 })),
         ];
         let metrics = [("sent", Metric::Rate(&["sent_bytes"], 1.0))];
 
-        // Act / Assert
         assert_eq!(
             compute(&rows, &metrics).series["sent"],
             vec![None, Some(1_000.0)]
@@ -488,20 +480,17 @@ mod tests {
 
     #[test]
     fn a_counter_that_went_backwards_has_no_rate() {
-        // Arrange
         let rows = vec![
             row(json!({ "t": 0, "sent_bytes": 5_000 })),
             row(json!({ "t": 1_000, "sent_bytes": 10 })),
         ];
         let metrics = [("sent", Metric::Rate(&["sent_bytes"], 1.0))];
 
-        // Act / Assert
         assert_eq!(compute(&rows, &metrics).series["sent"], vec![None, None]);
     }
 
     #[test]
     fn entity_rates_are_summed_and_ratios_weighted_by_their_denominators() {
-        // Arrange
         let rows = vec![
             row(json!({ "t": 0, "entity": 1, "lost": 0, "sent": 0 })),
             row(json!({ "t": 0, "entity": 2, "lost": 0, "sent": 0 })),
@@ -514,10 +503,8 @@ mod tests {
             ("entities", Metric::Entities),
         ];
 
-        // Act
         let series = compute(&rows, &metrics);
 
-        // Assert
         assert_eq!(series.series["sent"], vec![None, Some(1_000.0)]);
         assert_eq!(series.series["loss"], vec![None, Some(1.0)]);
         assert_eq!(series.series["entities"], vec![Some(2.0), Some(2.0)]);
@@ -525,17 +512,14 @@ mod tests {
 
     #[test]
     fn gauges_are_scaled_per_bucket() {
-        // Arrange
         let rows = vec![row(json!({ "t": 0, "rtt_us": 12_000.0 }))];
         let metrics = [("rtt_ms", Metric::Mean("rtt_us", 1e-3))];
 
-        // Act / Assert
         assert_eq!(compute(&rows, &metrics).series["rtt_ms"], vec![Some(12.0)]);
     }
 
     #[test]
     fn buckets_split_the_range_into_the_requested_points_but_never_below_a_second() {
-        // Arrange
         let query = |span: u64| SeriesQuery {
             scope: AppScope::App("app".to_string()),
             target: SeriesTarget::Relay {
@@ -546,20 +530,16 @@ mod tests {
             points: 90,
         };
 
-        // Act / Assert
         assert_eq!(bucket_ms(&query(3_600_000)), 40_000);
         assert_eq!(bucket_ms(&query(30_000)), 1_000);
     }
 
     #[test]
     fn the_app_series_sums_its_client_sessions_across_relays() {
-        // Arrange
         let scope = AppScope::App("app".to_string());
 
-        // Act
         let sql = select_sql("obs", &plan(&SeriesTarget::App, &scope));
 
-        // Assert
         assert!(!sql.contains("relay_id ="), "{sql}");
         assert!(
             sql.contains("cityHash64(relay_id, session_id) AS entity"),
@@ -573,13 +553,10 @@ mod tests {
 
     #[test]
     fn the_demo_series_sums_the_anonymous_and_temporary_client_sessions() {
-        // Arrange
         let scope = AppScope::Demos;
 
-        // Act
         let sql = select_sql("obs", &plan(&SeriesTarget::App, &scope));
 
-        // Assert
         assert!(
             sql.contains(
                 "peer = 'client' AND (app_id = {anonymous:String} OR startsWith(app_id, {temporary_prefix:String}))"

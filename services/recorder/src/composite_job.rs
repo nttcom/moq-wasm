@@ -88,10 +88,8 @@ mod tests {
         };
         let (errors, _guard) = ErrorLogs::capture();
 
-        // Act
         let result = run(args).await;
 
-        // Assert
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(result.is_err());
         assert_eq!(
@@ -140,10 +138,8 @@ mod tests {
                 work_dir: dir.join("work"),
             };
 
-            // Act
             run(args).await.unwrap();
 
-            // Assert
             let composite = store_dir.join("anon/recordings/1/composite.mp4").exists();
             let state =
                 std::fs::read_to_string(store_dir.join("anon/state/1.composite.json")).unwrap();

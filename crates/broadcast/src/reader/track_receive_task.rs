@@ -157,10 +157,8 @@ mod tests {
 
     #[test]
     fn holds_audio_to_the_capture_time_the_video_starts_at() {
-        // Arrange
         let start = StartPoint::new(true);
 
-        // Act
         let before_video = start.admits(&audio(), &object(Some(900)));
         let video = start.admits(
             &TrackKind::Video(loc::VideoCodec::H264),
@@ -170,7 +168,6 @@ mod tests {
         let captured_with_video = start.admits(&audio(), &object(Some(1_000)));
         let unstamped = start.admits(&audio(), &object(None));
 
-        // Assert
         assert_eq!(
             [
                 before_video,
@@ -186,14 +183,11 @@ mod tests {
 
     #[test]
     fn passes_audio_of_a_broadcast_without_video() {
-        // Arrange
         let start = StartPoint::new(false);
 
-        // Act
         let first = start.admits(&audio(), &object(Some(3_000)));
         let earlier = start.admits(&audio(), &object(Some(2_000)));
 
-        // Assert
         assert!(first && earlier);
         assert_eq!(start.capture_origin(), Some(Timestamp::from_micros(3_000)));
     }

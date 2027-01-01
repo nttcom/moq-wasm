@@ -42,7 +42,7 @@ test('every sample the bridge publishes while the viewer watches reaches it', as
     !bridgeLog,
     'set DELIVERY_BRIDGE_LOG to the ingest-gateway log written with RUST_LOG=broadcast::delivery=debug'
   )
-  // Arrange
+
   const context = await browser.newContext({ ignoreHTTPSErrors: true })
   await context.addInitScript(() => {
     const received: Received[] = []
@@ -78,7 +78,6 @@ test('every sample the bridge publishes while the viewer watches reaches it', as
   await page.goto(`${LIVE_VIEWER_PATH}?${params.toString()}`, { waitUntil: 'domcontentloaded' })
 
   try {
-    // Act
     await page.getByTestId('live-viewer-watch-button').click()
     await expectPlayerStatus(page.getByTestId('live-viewer-playback-status'), 'playing', {}, { timeout: 30_000 })
     await page.waitForTimeout(watchSeconds * 1000)
@@ -87,7 +86,6 @@ test('every sample the bridge publishes while the viewer watches reaches it', as
     const report = { video: compare('video', received, published), audio: compare('audio', received, published) }
     console.log(describe(report))
 
-    // Assert
     expect(report.video.received).toBeGreaterThan(0)
     expect(report.audio.received).toBeGreaterThan(0)
     expect(report.video.missing).toEqual([])

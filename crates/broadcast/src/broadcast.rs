@@ -1002,14 +1002,11 @@ mod tests {
 
     #[test]
     fn an_offered_chat_is_listed_without_default_tracks() {
-        // Arrange
         let mut metadata = CatalogMetadata::default();
         metadata.offer_event_timeline(chat_track(&Some("live/test".to_string())));
 
-        // Act
         let catalog = build_catalog("live/test", &metadata).unwrap();
 
-        // Assert
         let names: Vec<&str> = catalog
             .tracks
             .iter()
@@ -1066,10 +1063,8 @@ mod tests {
             ..CatalogMetadata::default()
         };
 
-        // Act
         let catalog = build_catalog("live/test", &metadata).unwrap();
 
-        // Assert
         let alt_group = |name: &str| track_named(&catalog, name).alt_group;
         assert_eq!(alt_group("video"), alt_group("video_low"));
         assert_eq!(alt_group("screen"), alt_group("screen_low"));
@@ -1083,23 +1078,19 @@ mod tests {
 
     #[test]
     fn a_switching_set_of_one_video_takes_no_alt_group() {
-        // Arrange
         let metadata = CatalogMetadata {
             video_tracks: BTreeMap::from([("video".to_string(), video("video"))]),
             ..CatalogMetadata::default()
         };
 
-        // Act
         let catalog = build_catalog("live/test", &metadata).unwrap();
 
-        // Assert
         assert_eq!(track_named(&catalog, "video").alt_group, None);
         assert_eq!(track_named(&catalog, "video_cmaf").alt_group, None);
     }
 
     #[test]
     fn a_video_track_lists_the_frame_rate_its_publisher_caps_it_at_or_a_nominal_one() {
-        // Arrange
         let metadata = CatalogMetadata {
             video_tracks: BTreeMap::from([
                 (
@@ -1121,10 +1112,8 @@ mod tests {
             ..CatalogMetadata::default()
         };
 
-        // Act
         let catalog = build_catalog("live/test", &metadata).unwrap();
 
-        // Assert
         let framerate = |name: &str| track_named(&catalog, name).framerate;
         assert_eq!(framerate("video"), Some(30.0));
         assert_eq!(framerate("video_low"), Some(2.0));
@@ -1147,10 +1136,8 @@ mod tests {
             ..CatalogMetadata::default()
         };
 
-        // Act
         let catalog = build_catalog("live/test", &metadata).unwrap();
 
-        // Assert
         let render_group = |name: &str| track_named(&catalog, name).render_group;
         assert!(render_group("video").is_some());
         for name in ["video_low", "video_cmaf", "audio", "audio_cmaf"] {
@@ -1176,10 +1163,8 @@ mod tests {
             ..CatalogMetadata::default()
         };
 
-        // Act
         let catalog = build_catalog("live/test", &metadata).unwrap();
 
-        // Assert
         let timelines: Vec<(&str, Vec<Dependency>)> = catalog
             .tracks
             .iter()
@@ -1222,10 +1207,8 @@ mod tests {
             ..CatalogMetadata::default()
         };
 
-        // Act
         let catalog = build_catalog("live/test", &metadata).unwrap();
 
-        // Assert
         assert_eq!(
             track_named(&catalog, "main_timeline").depends,
             Some(vec!["main".into()])
@@ -1238,7 +1221,6 @@ mod tests {
 
     #[test]
     fn the_catalog_is_valid_under_the_draft() {
-        // Arrange
         let mut metadata = metadata_with_video_and_audio();
         metadata
             .video_tracks
@@ -1246,16 +1228,13 @@ mod tests {
         metadata.offer_event_timeline(chat_track(&Some("live/test".to_string())));
         let catalog = build_catalog("live/test", &metadata).unwrap();
 
-        // Act
         let parsed = Catalog::parse(&catalog.to_json());
 
-        // Assert
         assert_eq!(parsed.unwrap(), catalog);
     }
 
     #[test]
     fn a_source_with_another_audio_name_lists_no_audio_placeholder() {
-        // Arrange
         for source_audio in [Some("mic".to_string()), None] {
             let metadata = CatalogMetadata {
                 video_tracks: BTreeMap::from([(
@@ -1268,10 +1247,8 @@ mod tests {
                 ..CatalogMetadata::default()
             };
 
-            // Act
             let catalog = build_catalog("live/test", &metadata).unwrap();
 
-            // Assert
             assert!(
                 !catalog.tracks.iter().any(|track| track.name == "audio"),
                 "{:?}",
@@ -1286,16 +1263,13 @@ mod tests {
 
     #[test]
     fn the_audio_placeholder_joins_the_default_video_s_render_group() {
-        // Arrange
         let metadata = CatalogMetadata {
             video_tracks: BTreeMap::from([("video".to_string(), video("video"))]),
             ..CatalogMetadata::default()
         };
 
-        // Act
         let catalog = build_catalog("live/test", &metadata).unwrap();
 
-        // Assert
         assert!(track_named(&catalog, "audio").render_group.is_some());
         assert_eq!(
             track_named(&catalog, "audio").render_group,
@@ -1305,16 +1279,13 @@ mod tests {
 
     #[test]
     fn the_audio_placeholder_lists_the_fields_of_an_aac_stereo_track() {
-        // Arrange
         let metadata = CatalogMetadata {
             video_tracks: BTreeMap::from([("video".to_string(), video("video"))]),
             ..CatalogMetadata::default()
         };
 
-        // Act
         let catalog = build_catalog("live/test", &metadata).unwrap();
 
-        // Assert
         let audio = track_named(&catalog, "audio");
         assert_eq!(audio.codec.as_deref(), Some("mp4a.40.2"));
         assert_eq!(audio.sample_rate, Some(48_000));
@@ -1324,7 +1295,6 @@ mod tests {
 
     #[test]
     fn the_audio_placeholder_of_a_datagram_source_is_marked_as_datagrams() {
-        // Arrange
         let metadata = CatalogMetadata {
             video_tracks: BTreeMap::from([(
                 "video".to_string(),
@@ -1336,16 +1306,13 @@ mod tests {
             ..CatalogMetadata::default()
         };
 
-        // Act
         let catalog = build_catalog("live/test", &metadata).unwrap();
 
-        // Assert
         assert!(track_named(&catalog, "audio").datagram);
     }
 
     #[test]
     fn the_audio_placeholder_of_a_dred_source_is_marked_as_dred() {
-        // Arrange
         let metadata = CatalogMetadata {
             video_tracks: BTreeMap::from([(
                 "video".to_string(),
@@ -1358,26 +1325,21 @@ mod tests {
             ..CatalogMetadata::default()
         };
 
-        // Act
         let catalog = build_catalog("live/test", &metadata).unwrap();
 
-        // Assert
         assert!(track_named(&catalog, "audio").dred);
         assert!(!track_named(&catalog, "video").dred);
     }
 
     #[test]
     fn a_dred_audio_is_marked_as_dred_and_its_cmaf_sibling_is_not() {
-        // Arrange
         let mut metadata = metadata_with_video_and_audio();
         let audio = metadata.audio_tracks.get_mut(AUDIO_TRACK_NAME).unwrap();
         audio.delivery = AudioDelivery::Datagram;
         audio.dred = true;
 
-        // Act
         let catalog = build_catalog("live/test", &metadata).unwrap();
 
-        // Assert
         assert!(track_named(&catalog, "audio").dred);
         assert!(!track_named(&catalog, "audio_cmaf").dred);
         assert!(!track_named(&catalog, "video").dred);
@@ -1385,7 +1347,6 @@ mod tests {
 
     #[test]
     fn a_datagram_audio_is_marked_as_datagrams_and_its_cmaf_sibling_is_not() {
-        // Arrange
         let mut metadata = metadata_with_video_and_audio();
         metadata
             .audio_tracks
@@ -1393,10 +1354,8 @@ mod tests {
             .unwrap()
             .delivery = AudioDelivery::Datagram;
 
-        // Act
         let catalog = build_catalog("live/test", &metadata).unwrap();
 
-        // Assert
         assert!(track_named(&catalog, "audio").datagram);
         assert!(!track_named(&catalog, "audio_cmaf").datagram);
         assert!(!track_named(&catalog, "video").datagram);
@@ -1404,7 +1363,6 @@ mod tests {
 
     #[test]
     fn a_vp9_video_is_listed_with_its_codec_and_a_vp09_cmaf_sibling() {
-        // Arrange
         let config = VideoConfig::Vp9(Vp9Config {
             profile: 0,
             bit_depth: 8,
@@ -1422,10 +1380,8 @@ mod tests {
             ..CatalogMetadata::default()
         };
 
-        // Act
         let catalog = build_catalog("live/test", &metadata).unwrap();
 
-        // Assert
         let video = track_named(&catalog, VIDEO_TRACK_NAME);
         assert_eq!(video.codec.as_deref(), Some("vp09.00.21.08"));
         assert_eq!(video.mime_type.as_deref(), Some("video/vp9"));
@@ -1439,7 +1395,6 @@ mod tests {
 
     #[test]
     fn tracks_without_cmaf_list_no_cmaf_sibling() {
-        // Arrange
         let mut metadata = metadata_with_video_and_audio();
         for video in metadata.video_tracks.values_mut() {
             video.cmaf = false;
@@ -1448,10 +1403,8 @@ mod tests {
             audio.cmaf = false;
         }
 
-        // Act
         let catalog = build_catalog("live/test", &metadata).unwrap();
 
-        // Assert
         let names: Vec<&str> = catalog
             .tracks
             .iter()
@@ -1470,13 +1423,10 @@ mod tests {
 
     #[test]
     fn catalog_pairs_each_media_track_with_a_cmaf_track_carrying_its_init_segment() {
-        // Arrange
         let metadata = metadata_with_video_and_audio();
 
-        // Act
         let catalog = build_catalog("live/test", &metadata).unwrap();
 
-        // Assert
         let video = track_named(&catalog, "video");
         assert_eq!(video.packaging, Packaging::Known(KnownPackaging::Loc));
         assert_eq!(video.init_ref, None);
@@ -1528,7 +1478,6 @@ mod tests {
             .video_tracks
             .insert("video_480p".to_string(), rendition);
 
-        // Act
         let catalog = build_catalog("live/test", &metadata).unwrap();
 
         // Assert: the source's unknown bitrate scales the rendition's by pixel count
@@ -1558,7 +1507,6 @@ mod tests {
             ..CatalogMetadata::default()
         };
 
-        // Act
         let catalog = build_catalog("live/test", &metadata).unwrap();
 
         // Assert: the 720p's 3 Mbps scaled by the 2.25 times its pixels the 1080p has
@@ -1567,7 +1515,6 @@ mod tests {
 
     #[test]
     fn a_reference_video_without_pixels_is_not_scaled_from() {
-        // Arrange
         let metadata = CatalogMetadata {
             video_tracks: BTreeMap::from([
                 ("video".to_string(), video("video")),
@@ -1584,7 +1531,6 @@ mod tests {
             ..CatalogMetadata::default()
         };
 
-        // Act
         let catalog = build_catalog("live/test", &metadata).unwrap();
 
         // Assert: 0.1 bit per pixel of H.264 at the nominal 30 fps
@@ -1593,13 +1539,11 @@ mod tests {
 
     #[test]
     fn a_video_without_a_known_bitrate_in_its_switching_set_lists_an_estimate() {
-        // Arrange
         let mut metadata = metadata_with_video_and_audio();
         let video = metadata.video_tracks.get_mut(VIDEO_TRACK_NAME).unwrap();
         video.width = 1280;
         video.height = 720;
 
-        // Act
         let catalog = build_catalog("live/test", &metadata).unwrap();
 
         // Assert: 0.1 bit per pixel of H.264 at the nominal 30 fps
@@ -1608,7 +1552,6 @@ mod tests {
 
     #[test]
     fn an_audio_track_lists_a_bitrate_estimated_from_its_codec_and_channels() {
-        // Arrange
         let mut metadata = metadata_with_video_and_audio();
         metadata.audio_tracks.insert(
             "screen_audio".to_string(),
@@ -1626,10 +1569,8 @@ mod tests {
             },
         );
 
-        // Act
         let catalog = build_catalog("live/test", &metadata).unwrap();
 
-        // Assert
         assert_eq!(
             track_named(&catalog, "audio").bitrate,
             Some(AAC_BITRATE_PER_CHANNEL)
@@ -1649,10 +1590,8 @@ mod tests {
             .video_tracks
             .insert("video_480p".to_string(), rendition);
 
-        // Act
         let catalog = build_catalog("live/test", &metadata).unwrap();
 
-        // Assert
         let init_data_list = catalog.init_data_list.as_ref().unwrap();
         assert!(
             init_data_list
@@ -1679,7 +1618,6 @@ mod tests {
 
     #[test]
     fn catalog_carries_pcma_audio_as_loc_only() {
-        // Arrange
         let mut metadata = metadata_with_video_and_audio();
         metadata.audio_tracks.insert(
             AUDIO_TRACK_NAME.to_string(),
@@ -1697,10 +1635,8 @@ mod tests {
             },
         );
 
-        // Act
         let catalog = build_catalog("live/test", &metadata).unwrap();
 
-        // Assert
         let audio = track_named(&catalog, "audio");
         assert_eq!(audio.codec.as_deref(), Some("pcma"));
         assert_eq!(audio.mime_type.as_deref(), Some("audio/pcma"));
@@ -1718,7 +1654,6 @@ mod tests {
 
     #[test]
     fn a_source_under_other_names_brings_its_own_timeline_but_not_the_default_audio() {
-        // Arrange
         let mut metadata = metadata_with_video_and_audio();
         let source = "video/profile_1".to_string();
         let video = metadata.video_tracks.remove(VIDEO_TRACK_NAME).unwrap();
@@ -1735,10 +1670,8 @@ mod tests {
             AudioTrackInfo { source, ..audio },
         );
 
-        // Act
         let catalog = build_catalog("onvif/client", &metadata).unwrap();
 
-        // Assert
         let names: Vec<&str> = catalog
             .tracks
             .iter()
@@ -1757,24 +1690,19 @@ mod tests {
     }
     #[tokio::test]
     async fn namespace_is_the_one_the_broadcast_was_made_with() {
-        // Act
         let broadcast = unwatched_broadcast("namespace", &["live", "cam"]).await;
 
-        // Assert
         assert_eq!(broadcast.namespace(), ["live", "cam"]);
     }
 
     #[tokio::test]
     async fn an_offered_chat_is_sent_in_a_catalog() {
-        // Arrange
         let mut relay = FakeRelay::spawn("offer-chat");
         let broadcast = relay.broadcast(&["live"]).await;
 
-        // Act
         broadcast.offer_chat().await.unwrap();
         let catalog = relay.newest_catalog().await;
 
-        // Assert
         assert!(
             catalog
                 .tracks
@@ -1794,25 +1722,21 @@ mod tests {
 
     #[tokio::test]
     async fn an_offered_event_timeline_is_sent_in_a_catalog_with_the_fields_given() {
-        // Arrange
         let mut relay = FakeRelay::spawn("offer-event-timeline");
         let broadcast = relay.broadcast(&["live"]).await;
         let track = event_timeline("events", "com.example.events.v1");
 
-        // Act
         broadcast
             .offer_event_timeline(track.clone(), 200, Retention::NewestOnly)
             .await
             .unwrap();
         let catalog = relay.newest_catalog().await;
 
-        // Assert
         assert_eq!(catalog.tracks, vec![track]);
     }
 
     #[tokio::test]
     async fn an_offered_event_timeline_carries_its_publisher_priority_on_its_subgroups() {
-        // Arrange
         let mut relay = FakeRelay::spawn("event-timeline-priority");
         let broadcast = relay.broadcast(&["live"]).await;
         broadcast
@@ -1824,7 +1748,6 @@ mod tests {
             .await
             .unwrap();
 
-        // Act
         broadcast
             .send_object(
                 "events",
@@ -1837,13 +1760,11 @@ mod tests {
             .unwrap();
         let header = relay.first_subgroup_header("events").await;
 
-        // Assert
         assert_eq!(header.publisher_priority, 200);
     }
 
     #[tokio::test]
     async fn an_event_timeline_offered_again_replaces_its_entry() {
-        // Arrange
         let mut relay = FakeRelay::spawn("event-timeline-replace");
         let broadcast = relay.broadcast(&["live"]).await;
         broadcast
@@ -1856,20 +1777,17 @@ mod tests {
             .unwrap();
         let replacement = event_timeline("events", "com.example.events.v2");
 
-        // Act
         broadcast
             .offer_event_timeline(replacement.clone(), 200, Retention::NewestOnly)
             .await
             .unwrap();
         let catalog = relay.newest_catalog().await;
 
-        // Assert
         assert_eq!(catalog.tracks, vec![replacement]);
     }
 
     #[tokio::test]
     async fn remove_track_takes_an_offered_event_timeline_out_of_the_catalog_and_ends_it() {
-        // Arrange
         let mut relay = FakeRelay::spawn("event-timeline-remove");
         let broadcast = relay.broadcast(&["live"]).await;
         broadcast.offer_chat().await.unwrap();
@@ -1882,11 +1800,9 @@ mod tests {
             .await
             .unwrap();
 
-        // Act
         broadcast.remove_track("events").await.unwrap();
         let catalog = relay.newest_catalog().await;
 
-        // Assert
         let names: Vec<&str> = catalog
             .tracks
             .iter()
@@ -1898,16 +1814,13 @@ mod tests {
 
     #[tokio::test]
     async fn a_track_that_is_not_an_event_timeline_is_not_offered() {
-        // Arrange
         let broadcast = unwatched_broadcast("not-event-timeline", &["live"]).await;
         let track = Track::new("events", KnownPackaging::Loc, true);
 
-        // Act
         let offered = broadcast
             .offer_event_timeline(track, 200, Retention::NewestOnly)
             .await;
 
-        // Assert
         assert!(offered.is_err());
     }
 
@@ -1931,24 +1844,20 @@ mod tests {
 
     #[tokio::test]
     async fn a_later_close_fails_once_the_first_close_is_dropped() {
-        // Arrange
         let broadcast = unwatched_broadcast("close-dropped", &["live"]).await;
         let first = broadcast.close();
         let second = broadcast.close();
 
-        // Act
         drop(first);
         let result = tokio::time::timeout(std::time::Duration::from_secs(5), second)
             .await
             .expect("the later close returns instead of waiting forever");
 
-        // Assert
         assert!(result.is_err());
     }
 
     #[tokio::test]
     async fn adding_a_source_with_the_same_video_replaces_the_earlier_one() {
-        // Arrange
         let broadcast = unwatched_broadcast("source-replaced", &["live"]).await;
         let first = media_source_on(broadcast.clone(), "video");
         let second = media_source_on(broadcast.clone(), "video");
@@ -1978,10 +1887,8 @@ mod tests {
 
     #[tokio::test]
     async fn transport_stats_count_the_traffic_of_the_relay_session() {
-        // Arrange
         let broadcast = unwatched_broadcast("transport-stats", &["live"]).await;
 
-        // Act
         let stats = broadcast.transport_stats();
 
         // Assert: the session's handshake was sent
@@ -1991,18 +1898,15 @@ mod tests {
 
     #[tokio::test]
     async fn an_updated_audio_track_is_sent_in_a_catalog() {
-        // Arrange
         let mut relay = FakeRelay::spawn("audio-catalog");
         let broadcast = relay.broadcast(&["live"]).await;
 
-        // Act
         broadcast
             .update_audio_catalog("audio_en", aac_audio(VIDEO_TRACK_NAME))
             .await
             .unwrap();
         let catalog = relay.newest_catalog().await;
 
-        // Assert
         assert!(
             catalog.tracks.iter().any(|track| track.name == "audio_en"),
             "{catalog:?}"

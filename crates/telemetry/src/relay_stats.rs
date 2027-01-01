@@ -173,13 +173,10 @@ mod tests {
 
     #[test]
     fn json_round_trip_keeps_every_field() {
-        // Arrange
         let snapshot = snapshot();
 
-        // Act
         let decoded = RelaySnapshot::from_json(&snapshot.to_json()).unwrap();
 
-        // Assert
         assert_eq!(decoded, snapshot);
     }
 
@@ -189,51 +186,41 @@ mod tests {
         let json =
             r#"{"rss_bytes":null,"cache_tracks":1,"cache_objects":2,"cache_payload_bytes":3}"#;
 
-        // Act
         let process: ProcessStats = serde_json::from_str(json).unwrap();
 
-        // Assert
         assert_eq!(process.disk_cache_bytes, 0);
     }
 
     #[test]
     fn a_snapshot_from_a_relay_without_the_drain_fields_reads_as_serving() {
-        // Arrange
         let mut json: serde_json::Value = serde_json::from_slice(&snapshot().to_json()).unwrap();
         let process = json["process"].as_object_mut().unwrap();
         process.remove("client_sessions");
         process.remove("draining_since_ms");
 
-        // Act
         let decoded = RelaySnapshot::from_json(&serde_json::to_vec(&json).unwrap()).unwrap();
 
-        // Assert
         assert_eq!(decoded.process.client_sessions, 0);
         assert_eq!(decoded.process.draining_since_ms, None);
     }
 
     #[test]
     fn a_session_from_a_relay_without_the_setup_fields_reads_as_unknown() {
-        // Arrange
         let mut json: serde_json::Value = serde_json::from_slice(&snapshot().to_json()).unwrap();
         let session = json["sessions"][0].as_object_mut().unwrap();
         session.remove("moqt_version");
         session.remove("implementation");
 
-        // Act
         let decoded = RelaySnapshot::from_json(&serde_json::to_vec(&json).unwrap()).unwrap();
 
-        // Assert
         assert_eq!(decoded.sessions[0].moqt_version, None);
         assert_eq!(decoded.sessions[0].implementation, None);
     }
 
     #[test]
     fn peers_are_written_in_snake_case() {
-        // Act
         let json = String::from_utf8(snapshot().to_json()).unwrap();
 
-        // Assert
         assert!(json.contains(r#""peer":"client""#));
     }
 }

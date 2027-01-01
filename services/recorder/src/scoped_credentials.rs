@@ -193,16 +193,13 @@ mod tests {
             (minutes(8), minutes(3), minutes(5)),
             (minutes(2), Duration::from_secs(59), Duration::from_secs(61)),
         ] {
-            // Arrange
             let (api, credentials) = api(lifetime).await;
 
-            // Act
             tokio::time::sleep(fresh_for).await;
             let still_fresh = api.fetches.load(Ordering::SeqCst);
             tokio::time::sleep(due_after - fresh_for).await;
             let due = api.fetches.load(Ordering::SeqCst);
 
-            // Assert
             assert_eq!([still_fresh, due], [1, 2], "{lifetime:?}");
             assert_eq!(bearer(&credentials).await, "token-2", "{lifetime:?}");
         }
@@ -221,22 +218,18 @@ mod tests {
             back.store(false, Ordering::SeqCst);
         });
 
-        // Act
         let token = bearer(&credentials).await;
 
-        // Assert
         assert_ne!(token, "token-1");
     }
 
     #[tokio::test(start_paused = true)]
     async fn waiting_uploads_share_one_limit_and_a_later_token_serves_them_again() {
-        // Arrange
         let (api, credentials) = api(minutes(60)).await;
         api.failing.store(true, Ordering::SeqCst);
         tokio::time::sleep(minutes(60)).await;
         let started = Instant::now();
 
-        // Act
         let first = credentials.get_credential().await;
         let waited = started.elapsed();
         let second = credentials.get_credential().await;
@@ -245,7 +238,6 @@ mod tests {
         tokio::time::sleep(REFRESH_RETRY_INTERVAL).await;
         let back = credentials.get_credential().await;
 
-        // Assert
         assert!(first.is_err());
         assert!(second.is_err());
         assert!(waited > minutes(9));
@@ -255,14 +247,11 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn dropping_the_credentials_stops_the_refresh() {
-        // Arrange
         let (api, credentials) = api(minutes(60)).await;
 
-        // Act
         drop(credentials);
         tokio::time::sleep(minutes(120)).await;
 
-        // Assert
         assert_eq!(api.fetches.load(Ordering::SeqCst), 1);
     }
 }

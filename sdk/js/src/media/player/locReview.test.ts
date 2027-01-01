@@ -63,7 +63,6 @@ function audioChunks(): ReviewFrame[] {
 }
 
 test('a window without video plays its sound and returns as its last sound comes due', async () => {
-  // Arrange
   const clock = new ReviewClock()
   clock.anchor(CAPTURE_MICROS, false)
   const canvas = { getContext: () => null } as unknown as HTMLCanvasElement
@@ -73,7 +72,6 @@ test('a window without video plays its sound and returns as its last sound comes
   let played: boolean | undefined
   const lastMicros = audio[audio.length - 1].captureMicros ?? 0
 
-  // Act
   void review
     .play([], audio, VIDEO_CONFIG, AUDIO_CONFIG, CAPTURE_MICROS, () => true)
     .then((result) => {
@@ -84,7 +82,6 @@ test('a window without video plays its sound and returns as its last sound comes
     await settled()
   }
 
-  // Assert
   expect(played).toBe(true)
   expect(environment.nowMs).toBeLessThan(clock.dueAt(lastMicros))
   expect(videoDecoders).toBe(0)
@@ -92,7 +89,6 @@ test('a window without video plays its sound and returns as its last sound comes
 })
 
 test('a window without video reports the position of its sound as it plays', async () => {
-  // Arrange
   const clock = new ReviewClock()
   clock.anchor(CAPTURE_MICROS, false)
   const canvas = { getContext: () => null } as unknown as HTMLCanvasElement
@@ -106,7 +102,6 @@ test('a window without video reports the position of its sound as it plays', asy
   const audio = audioChunks()
   let played: boolean | undefined
 
-  // Act
   void review
     .play([], audio, VIDEO_CONFIG, AUDIO_CONFIG, CAPTURE_MICROS, () => true)
     .then((result) => {
@@ -125,7 +120,6 @@ test('a window without video reports the position of its sound as it plays', asy
 })
 
 test('a window whose video decoder fails before showing a frame lets the clock go', async () => {
-  // Arrange
   const globals = globalThis as Record<string, unknown>
   globals.EncodedVideoChunk = class {}
   globals.VideoDecoder = class {
@@ -145,11 +139,9 @@ test('a window whose video decoder fails before showing a frame lets the clock g
   review.playout.start(clock, CAPTURE_MICROS)
   const heldBefore = clock.held
 
-  // Act
   void review.play(audioChunks(), [], VIDEO_CONFIG, undefined, CAPTURE_MICROS, () => true)
   await settled()
 
-  // Assert
   expect(heldBefore).toBe(true)
   expect(clock.held).toBe(false)
 })

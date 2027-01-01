@@ -332,11 +332,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_service_launch_returns_at_the_response_head_and_drains_the_stream() {
-        // Arrange
         let service = FakeService::run(StatusCode::OK, "started\n", true).await;
         let client = reqwest::Client::new();
 
-        // Act
         let response = tokio::time::timeout(
             Duration::from_secs(5),
             cloud_run_service_request(
@@ -355,22 +353,18 @@ mod tests {
         service.finish();
         drain.await.unwrap();
 
-        // Assert
         assert_eq!(service.calls().len(), 1);
     }
 
     #[tokio::test]
     async fn a_busy_service_launch_fails_with_its_status() {
-        // Arrange
         let service = FakeService::run(StatusCode::CONFLICT, "bot already running", false).await;
         let client = reqwest::Client::new();
 
-        // Act
         let result =
             cloud_run_service_request(&service.url, &client, "id-token", Vec::new(), Vec::new())
                 .await;
 
-        // Assert
         let error = format!("{:#}", result.unwrap_err());
         assert!(error.contains("409"), "{error}");
         assert!(error.contains("bot already running"), "{error}");
@@ -378,7 +372,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_service_launch_posts_its_args_and_env_in_the_body() {
-        // Arrange
         let service = FakeService::run(StatusCode::OK, "started\nexited 0\n", false).await;
         let client = reqwest::Client::new();
         let args = vec!["bot".to_string(), "--flag".to_string()];
@@ -387,13 +380,11 @@ mod tests {
             "binding-key".to_string(),
         )];
 
-        // Act
         let response = cloud_run_service_request(&service.url, &client, "id-token", args, env)
             .await
             .unwrap();
         drain_cloud_run_service(response).await;
 
-        // Assert
         let calls = service.calls();
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].method, Method::POST);
@@ -416,17 +407,14 @@ mod tests {
 
     #[test]
     fn a_cloud_run_override_carries_its_environment() {
-        // Arrange
         let args = vec!["bot".to_string()];
         let env = vec![(
             "BOT_DISPATCHER_BOT_BINDING_KEY".to_string(),
             "binding-key".to_string(),
         )];
 
-        // Act
         let body = cloud_run_run_body(args, env);
 
-        // Assert
         assert_eq!(
             body,
             json!({
@@ -445,13 +433,10 @@ mod tests {
 
     #[test]
     fn a_cloud_run_override_without_environment_keeps_only_its_args() {
-        // Arrange
         let args = vec!["bot".to_string()];
 
-        // Act
         let body = cloud_run_run_body(args, Vec::new());
 
-        // Assert
         assert_eq!(
             body,
             json!({ "overrides": { "containerOverrides": [{ "args": ["bot"] }] } })

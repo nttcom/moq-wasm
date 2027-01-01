@@ -115,7 +115,6 @@ mod tests {
 
     #[tokio::test]
     async fn unread_changes_of_one_track_leave_only_the_latest() {
-        // Arrange
         let (demand_sender, demand_receiver) = mpsc::unbounded_channel();
         let changes = DemandChanges::run(demand_receiver, |_| {});
         for wanted in [true, false, true, false, true] {
@@ -123,18 +122,15 @@ mod tests {
         }
         drop(demand_sender);
 
-        // Act
         let first = next(&changes).await;
         let second = next(&changes).await;
 
-        // Assert
         assert_eq!(first, Some(demand("video", true)));
         assert_eq!(second, None);
     }
 
     #[tokio::test]
     async fn changes_of_different_tracks_keep_the_order_of_their_first_unread_change() {
-        // Arrange
         let (demand_sender, demand_receiver) = mpsc::unbounded_channel();
         let changes = DemandChanges::run(demand_receiver, |_| {});
         demand_sender.send(demand("video", true)).unwrap();
@@ -142,7 +138,6 @@ mod tests {
         demand_sender.send(demand("video", false)).unwrap();
         drop(demand_sender);
 
-        // Act
         let read = [
             next(&changes).await,
             next(&changes).await,
@@ -162,24 +157,20 @@ mod tests {
 
     #[tokio::test]
     async fn a_change_after_a_read_is_read_again() {
-        // Arrange
         let (demand_sender, demand_receiver) = mpsc::unbounded_channel();
         let changes = DemandChanges::run(demand_receiver, |_| {});
         demand_sender.send(demand("video", true)).unwrap();
         let first = next(&changes).await;
 
-        // Act
         demand_sender.send(demand("video", false)).unwrap();
         let second = next(&changes).await;
 
-        // Assert
         assert_eq!(first, Some(demand("video", true)));
         assert_eq!(second, Some(demand("video", false)));
     }
 
     #[tokio::test]
     async fn the_changes_end_once_every_sender_is_gone_and_every_change_was_read() {
-        // Arrange
         let (demand_sender, demand_receiver) = mpsc::unbounded_channel();
         let changes = DemandChanges::run(demand_receiver, |_| {});
         let reading = tokio::spawn({
@@ -188,7 +179,6 @@ mod tests {
         });
         tokio::task::yield_now().await;
 
-        // Act
         drop(demand_sender);
         let read = tokio::time::timeout(TEST_TIMEOUT, reading).await;
 
@@ -199,14 +189,12 @@ mod tests {
 
     #[tokio::test]
     async fn clones_share_the_unread_changes() {
-        // Arrange
         let (demand_sender, demand_receiver) = mpsc::unbounded_channel();
         let changes = DemandChanges::run(demand_receiver, |_| {});
         let clone = changes.clone();
         demand_sender.send(demand("video", true)).unwrap();
         demand_sender.send(demand("audio", true)).unwrap();
 
-        // Act
         let from_clone = next(&clone).await;
         let from_original = next(&changes).await;
 

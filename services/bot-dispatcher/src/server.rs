@@ -441,7 +441,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_start_whose_caller_leaves_still_settles_in_the_room() {
-        // Arrange
         let test = test_bots();
         let state = Arc::new(ServerState {
             bots: test.bots,
@@ -490,7 +489,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_caller_without_the_bots_credentials_cannot_tell_whether_it_exists() {
-        // Arrange
         let vts = StubServer::run(StatusCode::OK, launch_token_answer()).await;
         let (base, _server, bot_id) = serve_with_a_bot(&vts).await;
         let client = reqwest::Client::new();
@@ -510,11 +508,9 @@ mod tests {
                     }
                 };
 
-                // Act
                 let existing = send(&bot_id).await;
                 let missing = send("missing").await;
 
-                // Assert
                 assert_eq!(existing, missing, "{call} with {bearer:?}");
                 assert_eq!(
                     existing.0,
@@ -527,7 +523,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_caller_who_may_not_manage_a_bot_cannot_tell_whether_it_exists() {
-        // Arrange
         let now = auth_token::unix_now();
         let answer = |bots: &str| {
             json!({ "appId": "app", "isRelay": false,
@@ -575,11 +570,9 @@ mod tests {
                     }
                 };
 
-                // Act
                 let existing = send(&bot_id).await;
                 let missing = send("missing").await;
 
-                // Assert
                 assert_eq!(existing, missing, "{caller}: {method}");
                 assert_eq!(existing.0, expected, "{caller}: {method}");
             }
@@ -588,11 +581,9 @@ mod tests {
 
     #[tokio::test]
     async fn an_app_server_starts_finds_and_stops_a_bot_of_a_type() {
-        // Arrange
         let (base, _server, _vts) = start_server().await;
         let client = reqwest::Client::new();
 
-        // Act
         let started: Value = client
             .post(format!("{base}/bots/recorder"))
             .bearer_auth("launch-token")
@@ -652,7 +643,6 @@ mod tests {
             .unwrap()
             .status();
 
-        // Assert
         assert_eq!(started["state"], "starting");
         assert_eq!(latest["id"], id);
         assert_eq!(shown["id"], id);
@@ -664,7 +654,6 @@ mod tests {
 
     #[tokio::test]
     async fn cancelling_a_starting_bot_frees_the_room_and_ends_it() {
-        // Arrange
         let vts = StubServer::run(StatusCode::OK, launch_token_answer()).await;
         let test = test_bots();
         let store = test.store.clone();
@@ -683,7 +672,6 @@ mod tests {
         let first_id = first["id"].as_str().unwrap().to_string();
         give_bot_key(&store, &first_id, "first-key").await;
 
-        // Act
         let deleted = client
             .delete(format!("{base}/bots/recorder/{first_id}"))
             .bearer_auth("launch-token")
@@ -734,7 +722,6 @@ mod tests {
             .unwrap()
             .status();
 
-        // Assert
         assert_eq!(started_status, StatusCode::CREATED);
         assert_eq!(deleted, StatusCode::ACCEPTED);
         assert_eq!(shown["state"], "finished");
@@ -745,7 +732,6 @@ mod tests {
 
     #[tokio::test]
     async fn an_app_server_lists_the_bots_of_a_room_it_covers() {
-        // Arrange
         let (base, _server, _vts) = start_server().await;
         let client = reqwest::Client::new();
         let started: Value = client
@@ -764,7 +750,6 @@ mod tests {
                 .bearer_auth("launch-token")
         };
 
-        // Act
         let listed: Value = get("/bots?namespace_prefix=app%2Froom")
             .send()
             .await
@@ -792,7 +777,6 @@ mod tests {
             .unwrap()
             .status();
 
-        // Assert
         assert_eq!(listed["bots"].as_array().unwrap().len(), 1);
         assert_eq!(listed["bots"][0]["id"], started["id"]);
         assert_eq!(listed["bots"][0]["type"], "recorder");
@@ -804,7 +788,6 @@ mod tests {
 
     #[tokio::test]
     async fn an_app_server_lists_its_running_bots_under_a_prefix() {
-        // Arrange
         let (base, _server, _vts) = start_server().await;
         let client = reqwest::Client::new();
         let started: Value = client
@@ -824,7 +807,6 @@ mod tests {
                 .send()
         };
 
-        // Act
         let running: Value = get("/bots?namespace_prefix=app&state=running")
             .await
             .unwrap()
@@ -836,7 +818,6 @@ mod tests {
             .unwrap()
             .status();
 
-        // Assert
         assert_eq!(running["bots"].as_array().unwrap().len(), 1);
         assert_eq!(running["bots"][0]["id"], started["id"]);
         assert_eq!(unknown_state, StatusCode::BAD_REQUEST);
@@ -844,10 +825,8 @@ mod tests {
 
     #[test]
     fn a_binding_key_is_read_from_its_header() {
-        // Arrange
         let mut headers = HeaderMap::new();
 
-        // Act / Assert
         assert_eq!(binding_key(&headers), None);
         headers.insert(BOT_BINDING_KEY_HEADER, "key".parse().unwrap());
         assert_eq!(binding_key(&headers), Some("key"));
@@ -857,7 +836,6 @@ mod tests {
 
     #[tokio::test]
     async fn an_app_server_reads_the_choices_of_a_bot_type() {
-        // Arrange
         let (base, _server, _vts) = start_server().await;
         let client = reqwest::Client::new();
         let get = |path: &str| {
@@ -867,7 +845,6 @@ mod tests {
                 .send()
         };
 
-        // Act
         let choices: Value = get("/bot-types/transcriber")
             .await
             .unwrap()
@@ -888,7 +865,6 @@ mod tests {
             .unwrap()
             .status();
 
-        // Assert
         assert_eq!(
             choices,
             json!({ "choices": [
@@ -914,7 +890,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_token_without_a_bots_claim_cannot_read_the_choices_of_a_bot_type() {
-        // Arrange
         let now = auth_token::unix_now();
         let vts = StubServer::run(
             StatusCode::OK,
@@ -925,7 +900,6 @@ mod tests {
         .await;
         let (base, _server) = serve(test_bots().bots, &vts).await;
 
-        // Act
         let response = reqwest::Client::new()
             .get(format!("{base}/bot-types/transcriber"))
             .bearer_auth("launch-token")
@@ -935,14 +909,12 @@ mod tests {
         let status = response.status();
         let body: Value = response.json().await.unwrap();
 
-        // Assert
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert_eq!(body, json!({ "error": "forbidden" }));
     }
 
     #[tokio::test]
     async fn a_launch_with_a_choice_its_type_offers_starts_a_bot() {
-        // Arrange
         let (base, _server, _vts) = start_server().await;
         let client = reqwest::Client::new();
         let launch = |options: Option<Value>| {
@@ -957,7 +929,6 @@ mod tests {
                 .send()
         };
 
-        // Act
         let started = launch(Some(json!({ "asr": "haas-ja" }))).await.unwrap();
         let started_status = started.status();
         let wrong_style = launch(Some(json!({ "asr": "haas-ja", "style": "verbatim" })))
@@ -966,7 +937,6 @@ mod tests {
             .status();
         let omitted = launch(None).await.unwrap().status();
 
-        // Assert
         assert_eq!(started_status, StatusCode::CREATED);
         assert_eq!(wrong_style, StatusCode::BAD_REQUEST);
         assert_eq!(omitted, StatusCode::BAD_REQUEST);
@@ -974,7 +944,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_launch_with_options_its_type_refuses_is_a_bad_request() {
-        // Arrange
         let (base, _server, _vts) = start_server().await;
         let client = reqwest::Client::new();
         let launch = |options: Value| {
@@ -985,13 +954,11 @@ mod tests {
                 .send()
         };
 
-        // Act
         let refused = launch(json!({ "format": "webm" })).await.unwrap();
         let refused_status = refused.status();
         let refused_body: Value = refused.json().await.unwrap();
         let null_options = launch(Value::Null).await.unwrap().status();
 
-        // Assert
         assert_eq!(refused_status, StatusCode::BAD_REQUEST);
         assert_eq!(refused_body, json!({ "error": "invalid_options" }));
         assert_eq!(null_options, StatusCode::CREATED);
@@ -999,10 +966,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_launch_whose_stay_when_empty_is_not_a_boolean_is_an_invalid_request() {
-        // Arrange
         let (base, _server, _vts) = start_server().await;
 
-        // Act
         let response = reqwest::Client::new()
             .post(format!("{base}/bots/recorder"))
             .bearer_auth("launch-token")
@@ -1013,18 +978,15 @@ mod tests {
         let status = response.status();
         let body: Value = response.json().await.unwrap();
 
-        // Assert
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(body, json!({ "error": "invalid_request" }));
     }
 
     #[tokio::test]
     async fn a_heartbeat_cannot_report_a_bot_as_starting() {
-        // Arrange
         let vts = StubServer::run(StatusCode::OK, launch_token_answer()).await;
         let (base, _server, bot_id) = serve_with_a_bot(&vts).await;
 
-        // Act
         let response = reqwest::Client::new()
             .post(format!("{base}/bots/recorder/{bot_id}/heartbeat"))
             .bearer_auth("key")
@@ -1033,7 +995,6 @@ mod tests {
             .await
             .unwrap();
 
-        // Assert
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 }

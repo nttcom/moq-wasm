@@ -183,19 +183,15 @@ pub(crate) mod tests {
 
     #[test]
     fn a_temporary_app_token_names_its_app() {
-        // Arrange
         let token = unsigned_token("temp-3f9a", 2_000);
 
-        // Act
         let app_id = temporary_app_id(&token, 1_000);
 
-        // Assert
         assert!(matches!(app_id, Ok(app_id) if app_id == "temp-3f9a"));
     }
 
     #[test]
     fn a_registered_app_token_or_a_malformed_one_is_not_a_temporary_app_token() {
-        // Act / Assert
         assert!(matches!(
             temporary_app_id(&unsigned_token("app-1", 2_000), 1_000),
             Err(Refusal::NotATemporaryAppToken)
@@ -208,7 +204,6 @@ pub(crate) mod tests {
 
     #[test]
     fn an_expired_temporary_app_token_is_refused() {
-        // Act / Assert
         assert!(matches!(
             temporary_app_id(&unsigned_token("temp-3f9a", 1_000), 1_000),
             Err(Refusal::Expired)

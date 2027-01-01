@@ -163,11 +163,9 @@ mod tests {
 
     #[test]
     fn an_app_limit_refuses_a_full_total_or_a_full_share() {
-        // Arrange
         let limit = AppLimit::new(3, None).unwrap();
         let full = |app: &str, running: &[&str]| limit.is_full(app, running.iter().copied());
 
-        // Act
         let results = [
             full("a", &["a"]),
             full("a", &["a", "a"]),
@@ -185,22 +183,17 @@ mod tests {
 
     #[test]
     fn temporary_apps_share_one_limit_and_other_apps_have_their_own() {
-        // Act
         let apps = ["temp-1", "temp-2", "app", ANONYMOUS_APP_ID].map(limited_app);
 
-        // Assert
         assert_eq!(apps, ["temp-", "temp-", "app", "anon"]);
     }
 
     #[test]
     fn unix_now_reads_the_system_clock_in_seconds() {
-        // Arrange
         let before = system_secs();
 
-        // Act
         let now = unix_now();
 
-        // Assert
         let after = system_secs();
         assert!(
             (before..=after).contains(&now),
@@ -210,7 +203,6 @@ mod tests {
 
     #[test]
     fn issued_claims_expire_the_lifetime_after_now() {
-        // Act
         let claims = Claims::issued(
             "APP".into(),
             Some("cam1".into()),
@@ -219,13 +211,11 @@ mod tests {
             Duration::from_secs(60),
         );
 
-        // Assert
         assert_eq!((claims.iat, claims.exp), (Some(100), Some(160)));
     }
 
     #[test]
     fn deserialisation_reads_every_claim_and_ignores_unknown_ones() {
-        // Arrange
         let payload = json!({
             "appId": "APP",
             "publish": "site1/cam1",
@@ -238,10 +228,8 @@ mod tests {
             "custom": "ignored",
         });
 
-        // Act
         let claims: Claims = serde_json::from_value(payload).unwrap();
 
-        // Assert
         assert_eq!(
             claims,
             Claims {
@@ -259,10 +247,8 @@ mod tests {
 
     #[test]
     fn optional_claims_default_to_none() {
-        // Act
         let claims: Claims = serde_json::from_value(json!({ "appId": "APP" })).unwrap();
 
-        // Assert
         assert_eq!(
             claims,
             Claims {
@@ -280,13 +266,11 @@ mod tests {
 
     #[test]
     fn deserialisation_rejects_a_payload_without_app_id() {
-        // Act / Assert
         assert!(serde_json::from_value::<Claims>(json!({ "publish": "" })).is_err());
     }
 
     #[test]
     fn serialisation_omits_absent_optional_claims() {
-        // Arrange
         let claims = Claims {
             app_id: "APP".into(),
             publish: Some(String::new()),
@@ -298,7 +282,6 @@ mod tests {
             relay_id: None,
         };
 
-        // Act / Assert
         assert_eq!(
             serde_json::to_value(&claims).unwrap(),
             json!({ "appId": "APP", "publish": "", "iat": 1, "exp": 2 })

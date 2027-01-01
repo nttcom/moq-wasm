@@ -27,13 +27,10 @@ mod tests {
 
     #[test]
     fn builds_renditions_below_a_1080p_source() {
-        // Arrange
         let (width, height) = (1920, 1080);
 
-        // Act
         let ladder = ladder_for(width, height);
 
-        // Assert
         let summary: Vec<(&str, u32, u32, u32)> = ladder
             .iter()
             .map(|r| (r.name.as_str(), r.width, r.height, r.bitrate_kbps))
@@ -50,19 +47,15 @@ mod tests {
 
     #[test]
     fn never_upscales() {
-        // Arrange / Act
         let ladder = ladder_for(640, 360);
 
-        // Assert
         assert!(ladder.is_empty());
     }
 
     #[test]
     fn keeps_portrait_aspect_ratio_with_even_width() {
-        // Arrange / Act
         let ladder = ladder_for(1080, 1920);
 
-        // Assert
         assert_eq!((ladder[0].width, ladder[0].height), (608, 1080));
     }
 }

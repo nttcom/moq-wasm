@@ -42,7 +42,6 @@ test.afterEach(() => {
 })
 
 test('sendDtmf rejects without sending the digits left once the call ends', async () => {
-  // Arrange
   const fake = new CallSession(environment)
   const audio = new FakeTrack('audio') as unknown as MediaStreamTrack
   const call = await PhoneCall.join(fake.session, { call: CALL, local: LOCAL, audio })
@@ -53,10 +52,8 @@ test('sendDtmf rejects without sending the digits left once the call ends', asyn
     await settle()
   }
 
-  // Act
   const sent = call.sendDtmf('12')
 
-  // Assert
   await expect(sent).rejects.toThrow('the call has ended')
   expect(fake.commands).toEqual([{ event: 'dtmf', digit: '1' }])
 })

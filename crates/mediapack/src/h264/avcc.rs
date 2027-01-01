@@ -226,13 +226,10 @@ mod tests {
 
     #[test]
     fn parses_and_serializes_configuration_record() {
-        // Arrange
         let bytes = record_bytes();
 
-        // Act
         let record = AvcDecoderConfigurationRecord::parse(&bytes).unwrap();
 
-        // Assert
         assert_eq!(record.codec_string(), "avc1.42C01E");
         assert_eq!(record.nal_length_size, 4);
         assert_eq!(record.sps, [Bytes::from_static(&[0x67, 0x42, 0xC0])]);
@@ -242,51 +239,40 @@ mod tests {
 
     #[test]
     fn rejects_truncated_record() {
-        // Arrange
         let mut bytes = record_bytes();
         bytes.truncate(10);
 
-        // Act
         let result = AvcDecoderConfigurationRecord::parse(&bytes);
 
-        // Assert
         assert!(result.is_err());
     }
 
     #[test]
     fn converts_avcc_to_annexb() {
-        // Arrange
         let avcc = [0, 0, 0, 2, 0x65, 0xCC, 0, 0, 0, 1, 0x41];
 
-        // Act
         let annexb = avcc_to_annexb(&avcc, 4).unwrap();
 
-        // Assert
         assert_eq!(annexb.as_ref(), [0, 0, 0, 1, 0x65, 0xCC, 0, 0, 0, 1, 0x41]);
     }
 
     #[test]
     fn rejects_avcc_with_overlong_nal_unit() {
-        // Arrange
         let avcc = [0, 0, 0, 9, 0x65];
 
-        // Act / Assert
         assert!(avcc_to_annexb(&avcc, 4).is_err());
     }
 
     #[test]
     fn prepends_parameter_sets_only_when_the_frame_lacks_them() {
-        // Arrange
         let record = AvcDecoderConfigurationRecord::parse(&record_bytes()).unwrap();
         let bare = Bytes::from_static(&[0, 0, 0, 1, 0x65, 0x88]);
 
-        // Act
         let completed = record.with_parameter_sets(bare.clone());
         let after_delimiter = record
             .with_parameter_sets(Bytes::from([&[0, 0, 0, 1, 0x09, 0xF0][..], &bare].concat()));
         let untouched = record.with_parameter_sets(record.parameter_sets_annexb());
 
-        // Assert
         assert_eq!(
             completed,
             Bytes::from([record.parameter_sets_annexb().as_ref(), &bare].concat())
@@ -307,13 +293,10 @@ mod tests {
 
     #[test]
     fn emits_parameter_sets_as_annexb() {
-        // Arrange
         let record = AvcDecoderConfigurationRecord::parse(&record_bytes()).unwrap();
 
-        // Act
         let annexb = record.parameter_sets_annexb();
 
-        // Assert
         assert_eq!(
             annexb.as_ref(),
             [0, 0, 0, 1, 0x67, 0x42, 0xC0, 0, 0, 0, 1, 0x68, 0xCE]
@@ -332,13 +315,10 @@ mod tests {
                 nal_length_size in 1..=4_usize,
                 nals in vec(vec(any::<u8>(), 1..16), 0..6),
             ) {
-                // Arrange
                 let avcc = length_prefixed(nals.iter().map(Vec::as_slice), nal_length_size);
 
-                // Act
                 let annexb = avcc_to_annexb(&avcc, nal_length_size).unwrap();
 
-                // Assert
                 prop_assert_eq!(annexb, with_start_codes(nals.iter().map(Vec::as_slice)));
             }
 
@@ -348,15 +328,12 @@ mod tests {
                 length in boundary_u32(),
                 rest in vec(any::<u8>(), 0..64),
             ) {
-                // Arrange
                 let field = &length.to_be_bytes()[4 - nal_length_size..];
                 let declared = field.iter().fold(0_u64, |value, byte| value << 8 | u64::from(*byte));
                 let avcc = [field, &rest].concat();
 
-                // Act
                 let result = avcc_to_annexb(&avcc, nal_length_size);
 
-                // Assert
                 if declared > rest.len() as u64 {
                     prop_assert!(result.is_err());
                 }
@@ -366,15 +343,12 @@ mod tests {
 
     #[test]
     fn rejects_a_record_with_oversized_parameter_sets() {
-        // Arrange
         let mut record = record_with_sets(Vec::new());
         record.pps = vec![Bytes::from(vec![0x68; u16::MAX as usize]); 128];
         let bytes = record.to_bytes();
 
-        // Act
         let result = AvcDecoderConfigurationRecord::parse(&bytes);
 
-        // Assert
         assert!(result.is_err());
     }
 

@@ -59,10 +59,8 @@ mod tests {
 
     #[test]
     fn maps_each_extension_to_a_key_value_pair_by_parity() {
-        // Act
         let headers = to_extension_headers(&extensions());
 
-        // Assert
         assert_eq!(
             headers.key_value_pairs,
             vec![
@@ -84,10 +82,8 @@ mod tests {
 
     #[test]
     fn round_trips_through_extension_headers_preserving_order_and_unknown_ids() {
-        // Act
         let decoded = from_extension_headers(&to_extension_headers(&extensions()));
 
-        // Assert
         assert_eq!(decoded, extensions());
     }
 }

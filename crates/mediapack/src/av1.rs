@@ -310,26 +310,21 @@ mod tests {
 
     #[test]
     fn the_codec_string_names_the_profile_level_tier_and_bit_depth() {
-        // Arrange
         let frames = ivf_frames(FIXTURE_AV1_IVF);
         let config = parse_temporal_unit(&frames[0], None)
             .unwrap()
             .config
             .unwrap();
 
-        // Act / Assert
         assert_eq!(config.codec_string(), "av01.0.00M.08");
     }
 
     #[test]
     fn reads_the_sequence_header_of_a_keyframe() {
-        // Arrange
         let frames = ivf_frames(FIXTURE_AV1_IVF);
 
-        // Act
         let unit = parse_temporal_unit(&frames[0], None).unwrap();
 
-        // Assert
         assert!(unit.is_keyframe);
         let config = unit.config.unwrap();
         assert_eq!(
@@ -352,31 +347,25 @@ mod tests {
 
     #[test]
     fn reads_an_inter_frame_with_the_current_sequence_header() {
-        // Arrange
         let frames = ivf_frames(FIXTURE_AV1_IVF);
         let current = parse_temporal_unit(&frames[0], None)
             .unwrap()
             .config
             .unwrap();
 
-        // Act
         let unit = parse_temporal_unit(&frames[1], Some(&current)).unwrap();
 
-        // Assert
         assert!(!unit.is_keyframe);
         assert_eq!(unit.config, None);
     }
 
     #[test]
     fn rejects_an_obu_longer_than_its_temporal_unit() {
-        // Arrange
         let frames = ivf_frames(FIXTURE_AV1_IVF);
         let truncated = frames[0].slice(..frames[0].len() - 1);
 
-        // Act
         let error = parse_temporal_unit(&truncated, None).unwrap_err();
 
-        // Assert
         assert_eq!(error.to_string(), "AV1 OBU longer than its temporal unit");
     }
 
@@ -385,16 +374,13 @@ mod tests {
         // Arrange: the keyframe starts with a two-byte temporal delimiter
         let frames = ivf_frames(FIXTURE_AV1_IVF);
 
-        // Act
         let sample = without_temporal_delimiters(&frames[0]).unwrap();
 
-        // Assert
         assert_eq!(sample, frames[0].slice(2..));
     }
 
     #[test]
     fn reads_a_multi_byte_leb128() {
-        // Act / Assert
         assert_eq!(read_leb128(&[0x96, 0x01, 0xff]).unwrap(), (150, 2));
     }
 }

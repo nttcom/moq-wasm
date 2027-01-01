@@ -55,7 +55,6 @@ test('the PCM of a capture port is encoded when no audio stream is sent', async 
   const port = { onmessage: null as ((event: { data: PcmBatch }) => void) | null }
   onmessage({ data: { audioPort: port, skipSilence: false } } as unknown as MessageEvent)
 
-  // Act
   port.onmessage!({
     data: {
       timestampMicros: 10_000,
@@ -67,7 +66,6 @@ test('the PCM of a capture port is encoded when no audio stream is sent', async 
   })
   await settle()
 
-  // Assert
   expect(encoded).toMatchObject([
     { format: 'f32-planar', sampleRate: 44_100, numberOfChannels: 1, numberOfFrames: 2, timestamp: 10_000 }
   ])

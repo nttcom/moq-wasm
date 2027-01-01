@@ -41,10 +41,8 @@ def filled(value, workflow_text):
 
 class CiRunsEverySuite(unittest.TestCase):
     def test_every_suite_script_is_run(self):
-        # Arrange
         scripts = {path.relative_to(REPO).as_posix() for path in REPO.glob("tests/*/run.sh")}
 
-        # Act
         run = {
             path
             for commands, _, text in steps()
@@ -52,17 +50,14 @@ class CiRunsEverySuite(unittest.TestCase):
             for path in filled(script, text)
         }
 
-        # Assert
         self.assertEqual(sorted(scripts - run), [], "no workflow runs these: add a step with the line `./tests/<suite>/run.sh`, or a suite to compose_suites in e2e.yml")
 
     def test_every_example_with_tests_is_tested(self):
-        # Arrange
         listing = subprocess.run(
             ["git", "ls-files", "examples/python/*/test_*.py", "services/model-servers/*/test_*.py"], cwd=REPO, check=True, capture_output=True, text=True
         )
         projects = {"/".join(path.split("/")[:3]) for path in listing.stdout.splitlines()}
 
-        # Act
         tested = {
             path
             for commands, directory, text in steps()
@@ -70,7 +65,6 @@ class CiRunsEverySuite(unittest.TestCase):
             for path in filled(directory, text)
         }
 
-        # Assert
         self.assertEqual(sorted(projects - tested), [], "no workflow step has the line `uv run pytest` and one of these as its working-directory")
 
 

@@ -377,7 +377,6 @@ mod tests {
 
     #[test]
     fn a_record_with_a_binding_key_round_trips() {
-        // Arrange
         let record = BotRecord {
             id: "b1".to_string(),
             bot_type: "recorder".to_string(),
@@ -393,20 +392,16 @@ mod tests {
             output: None,
         };
 
-        // Act
         let stored = serde_json::to_vec(&record).unwrap();
         let read: BotRecord = serde_json::from_slice(&stored).unwrap();
 
-        // Assert
         assert_eq!(read, record);
     }
 
     #[tokio::test]
     async fn a_room_is_taken_once_until_its_holder_is_replaced() {
-        // Arrange
         let store = temporary_store();
 
-        // Act
         let first = store
             .take_room("recorder", "app/room", "a", None)
             .await
@@ -425,7 +420,6 @@ mod tests {
             .await
             .unwrap();
 
-        // Assert
         assert!(first && !second && replaced);
         let holder = store
             .room_holder("recorder", "app/room")
@@ -437,10 +431,8 @@ mod tests {
 
     #[tokio::test]
     async fn rooms_with_slashes_do_not_nest() {
-        // Arrange
         let store = temporary_store();
 
-        // Act
         store
             .take_room("recorder", "app/a", "1", None)
             .await
@@ -450,7 +442,6 @@ mod tests {
             .await
             .unwrap();
 
-        // Assert
         let holder = |room| store.room_holder("recorder", room);
         assert_eq!(holder("app/a").await.unwrap().unwrap().id, "1");
         assert_eq!(holder("app/a/b").await.unwrap().unwrap().id, "2");
@@ -458,7 +449,6 @@ mod tests {
 
     #[tokio::test]
     async fn the_active_index_lists_a_type_per_app_or_across_apps() {
-        // Arrange
         let store = temporary_store();
         let record = |id: &str, bot_type: &str, app_id: &str| BotRecord {
             id: id.to_string(),
@@ -484,7 +474,6 @@ mod tests {
             store.add_active(&added).await.unwrap();
         }
 
-        // Act
         store.remove_active(&removed).await.unwrap();
         store.remove_active(&removed).await.unwrap();
         let mut across_apps = store.active_ids("recorder", None).await.unwrap();

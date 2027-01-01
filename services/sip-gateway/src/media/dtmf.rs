@@ -68,7 +68,6 @@ mod tests {
 
     #[test]
     fn the_digits_take_their_rfc_4733_event_codes() {
-        // Act / Assert
         assert_eq!(event_code('0'), Some(0));
         assert_eq!(event_code('9'), Some(9));
         assert_eq!(event_code('*'), Some(10));
@@ -81,10 +80,8 @@ mod tests {
 
     #[test]
     fn a_tone_ends_with_its_final_packet_three_times() {
-        // Act
         let packets = packets('5');
 
-        // Assert
         assert_eq!(packets.len(), 8);
         assert_eq!(packets[0].payload, [5, VOLUME, 0, 160]);
         assert_eq!(packets[4].payload, [5, VOLUME, 3, 32]);

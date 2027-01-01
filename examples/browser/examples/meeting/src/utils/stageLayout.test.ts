@@ -11,56 +11,44 @@ const BASE: StageInput = {
 }
 
 test('the gallery shows every camera and focuses none', () => {
-  // Act
   const stage = arrangeStage({ ...BASE, view: 'gallery' })
 
-  // Assert
   expect(stage.focus).toBeUndefined()
   expect(stage.others.map((tile) => tile.key)).toEqual(['local:camera', 'alice:camera', 'bob:camera'])
   expect(stage.visibleKeys.size).toBe(3)
 })
 
 test('the speaker view focuses the active speaker and lists the rest in the filmstrip', () => {
-  // Act
   const stage = arrangeStage({ ...BASE, activeSpeakerId: 'bob' })
 
-  // Assert
   expect(stage.focus?.key).toBe('bob:camera')
   expect(stage.others.map((tile) => tile.key)).toEqual(['local:camera', 'alice:camera'])
 })
 
 test('a closed filmstrip leaves only the focus visible', () => {
-  // Act
   const stage = arrangeStage({ ...BASE, filmstripOpen: false, activeSpeakerId: 'bob' })
 
-  // Assert
   expect([...stage.visibleKeys]).toEqual(['bob:camera'])
 })
 
 test('a screen share takes the focus from the gallery', () => {
-  // Act
   const stage = arrangeStage({ ...BASE, view: 'gallery', remoteSharingIds: new Set(['alice']), activeSpeakerId: 'bob' })
 
-  // Assert
   expect(stage.view).toBe('speaker')
   expect(stage.focus?.key).toBe('alice:screenshare')
   expect(stage.others.map((tile) => tile.key)).toEqual(['local:camera', 'alice:camera', 'bob:camera'])
 })
 
 test('a remote share is focused before the local one', () => {
-  // Act
   const stage = arrangeStage({ ...BASE, remoteSharingIds: new Set(['bob']), localSharing: true })
 
-  // Assert
   expect(stage.focus?.key).toBe('bob:screenshare')
   expect(stage.others[0].key).toBe('local:screenshare')
 })
 
 test('alone in the room the speaker view focuses the local camera', () => {
-  // Act
   const stage = arrangeStage({ ...BASE, remoteMemberIds: [] })
 
-  // Assert
   expect(stage.focus?.key).toBe('local:camera')
   expect(stage.others).toEqual([])
 })

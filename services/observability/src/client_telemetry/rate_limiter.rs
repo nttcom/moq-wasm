@@ -58,20 +58,16 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn an_address_past_its_burst_waits_for_the_refill() {
-        // Arrange
         let limiter = RateLimiter::new();
         for _ in 0..BURST as usize {
             assert!(limiter.allow(CLIENT));
         }
 
-        // Act / Assert
         assert!(!limiter.allow(CLIENT));
         assert!(limiter.allow(OTHER));
 
-        // Act
         time::advance(Duration::from_secs(1)).await;
 
-        // Assert
         assert!(limiter.allow(CLIENT));
         assert!(!limiter.allow(CLIENT));
     }

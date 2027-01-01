@@ -551,10 +551,8 @@ mod tests {
 
     #[test]
     fn video_and_audio_pads_can_be_requested_together() {
-        // Arrange
         let sink = TestSink::new();
 
-        // Act
         let video = sink.element.request_pad_simple(VIDEO_PAD);
         let audio = sink.element.request_pad_simple(AUDIO_PAD);
 
@@ -565,7 +563,6 @@ mod tests {
 
     #[test]
     fn a_second_request_for_a_taken_pad_is_refused() {
-        // Arrange
         let sink = TestSink::new();
         let _video = sink.element.request_pad_simple(VIDEO_PAD).unwrap();
         let template = sink.element.pad_template(VIDEO_PAD).unwrap();
@@ -573,42 +570,34 @@ mod tests {
         // Act: as linking to `moqt.` without a pad name does
         let second = sink.element.request_pad(&template, None, None);
 
-        // Assert
         assert!(second.is_none());
     }
 
     #[test]
     fn a_released_pad_can_be_requested_again() {
-        // Arrange
         let sink = TestSink::new();
         let video = sink.element.request_pad_simple(VIDEO_PAD).unwrap();
         sink.element.release_request_pad(&video);
 
-        // Act
         let again = sink.element.request_pad_simple(VIDEO_PAD);
 
-        // Assert
         assert!(again.is_some());
     }
 
     #[test]
     fn the_video_pad_accepts_only_h264_byte_stream() {
-        // Arrange
         let sink = TestSink::new();
         let video = sink.element.request_pad_simple(VIDEO_PAD).unwrap();
 
-        // Act / Assert
         assert!(video.query_accept_caps(&h264_caps("byte-stream")));
         assert!(!video.query_accept_caps(&h264_caps("avc")));
     }
 
     #[test]
     fn the_audio_pad_accepts_only_raw_aac_and_family_0_opus() {
-        // Arrange
         let sink = TestSink::new();
         let audio = sink.element.request_pad_simple(AUDIO_PAD).unwrap();
 
-        // Act / Assert
         assert!(audio.query_accept_caps(&aac_caps("raw")));
         assert!(!audio.query_accept_caps(&aac_caps("adts")));
         assert!(audio.query_accept_caps(&opus_caps(0)));
@@ -617,14 +606,11 @@ mod tests {
 
     #[test]
     fn audio_caps_config_reads_opus_rate_and_channels() {
-        // Arrange
         init_gst();
         let caps = opus_caps(0);
 
-        // Act
         let event = audio_caps_config(&caps).unwrap();
 
-        // Assert
         assert_eq!(
             event,
             MediaEvent::AudioConfig(AudioConfig::Opus {
@@ -636,26 +622,21 @@ mod tests {
 
     #[test]
     fn opus_caps_without_a_rate_fail() {
-        // Arrange
         init_gst();
         let caps = gst::Caps::builder("audio/x-opus")
             .field("channel-mapping-family", 0i32)
             .field("channels", 2i32)
             .build();
 
-        // Act
         let result = audio_caps_config(&caps);
 
-        // Assert
         assert!(result.is_err());
     }
 
     #[test]
     fn properties_default_to_unset_with_tls_verification_on() {
-        // Arrange
         let sink = TestSink::new();
 
-        // Act / Assert
         assert_eq!(sink.element.property::<Option<String>>("relay-url"), None);
         assert_eq!(sink.element.property::<Option<String>>("namespace"), None);
         assert_eq!(sink.element.property::<Option<String>>("auth-token"), None);
@@ -664,17 +645,14 @@ mod tests {
 
     #[test]
     fn properties_read_back_the_values_set() {
-        // Arrange
         let sink = TestSink::new();
         let element = &sink.element;
 
-        // Act
         element.set_property("relay-url", "https://relay.example.com:443");
         element.set_property("namespace", "anon/live/test");
         element.set_property("auth-token", "header.payload.signature");
         element.set_property("insecure-skip-tls-verify", true);
 
-        // Assert
         assert_eq!(
             element.property::<String>("relay-url"),
             "https://relay.example.com:443"
@@ -689,103 +667,82 @@ mod tests {
 
     #[test]
     fn starting_without_a_relay_url_fails_with_a_settings_error() {
-        // Arrange
         let sink = TestSink::with_properties(&[("namespace", "anon/live/test")]);
 
-        // Act
         let result = sink.start();
 
-        // Assert
         assert!(result.is_err());
         assert!(is_only_error(&sink.errors(), gst::ResourceError::Settings));
     }
 
     #[test]
     fn starting_without_a_namespace_fails_with_a_settings_error() {
-        // Arrange
         let sink = TestSink::with_properties(&[("relay-url", "https://relay.invalid:4433")]);
 
-        // Act
         let result = sink.start();
 
-        // Assert
         assert!(result.is_err());
         assert!(is_only_error(&sink.errors(), gst::ResourceError::Settings));
     }
 
     #[test]
     fn starting_with_only_slashes_in_the_namespace_fails_with_a_settings_error() {
-        // Arrange
         let sink = TestSink::with_properties(&[
             ("relay-url", "https://relay.invalid:4433"),
             ("namespace", "//"),
         ]);
 
-        // Act
         let result = sink.start();
 
-        // Assert
         assert!(result.is_err());
         assert!(is_only_error(&sink.errors(), gst::ResourceError::Settings));
     }
 
     #[test]
     fn starting_with_an_unsupported_relay_url_scheme_fails_to_open_the_connection() {
-        // Arrange
         let sink = TestSink::with_properties(&[
             ("relay-url", "http://127.0.0.1:4433"),
             ("namespace", "anon/live/test"),
         ]);
 
-        // Act
         let result = sink.start();
 
-        // Assert
         assert!(result.is_err());
         assert!(is_only_error(&sink.errors(), gst::ResourceError::OpenWrite));
     }
 
     #[test]
     fn audio_caps_without_codec_data_fail_with_a_format_error() {
-        // Arrange
         let sink = TestSink::new();
         let audio = sink.started_pad(AUDIO_PAD);
 
-        // Act
         let accepted = audio.send_event(gst::event::Caps::new(&aac_caps("raw")));
 
-        // Assert
         assert!(!accepted);
         assert!(is_only_error(&sink.errors(), gst::StreamError::Format));
     }
 
     #[test]
     fn eos_is_posted_when_the_only_requested_pad_ends() {
-        // Arrange
         let sink = TestSink::new();
         let video = sink.started_pad(VIDEO_PAD);
 
-        // Act
         video.send_event(gst::event::Eos::new());
 
-        // Assert
         assert!(sink.eos_posted());
     }
 
     #[test]
     fn eos_is_posted_only_after_every_requested_pad_ends() {
-        // Arrange
         let sink = TestSink::new();
         let video = sink.started_pad(VIDEO_PAD);
         let audio = sink.started_pad(AUDIO_PAD);
 
-        // Act
         video.send_event(gst::event::Eos::new());
         let posted_after_video = sink.eos_posted();
         audio.send_event(gst::event::Eos::new());
         let posted_after_audio = sink.eos_posted();
 
-        // Assert
         assert!(!posted_after_video);
         assert!(posted_after_audio);
     }
@@ -799,13 +756,10 @@ mod tests {
 
     #[test]
     fn the_relay_certificate_is_verified_by_default() {
-        // Arrange
         let settings = settings_with_relay_url();
 
-        // Act
         let (_, config) = settings.relay().unwrap();
 
-        // Assert
         assert_eq!(
             config.certificate_verification,
             CertificateVerification::NativeRoots
@@ -814,16 +768,13 @@ mod tests {
 
     #[test]
     fn certificate_verification_is_skipped_when_requested() {
-        // Arrange
         let settings = Settings {
             insecure_skip_tls_verify: true,
             ..settings_with_relay_url()
         };
 
-        // Act
         let (_, config) = settings.relay().unwrap();
 
-        // Assert
         assert_eq!(
             config.certificate_verification,
             CertificateVerification::Disabled

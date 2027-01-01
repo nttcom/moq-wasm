@@ -32,7 +32,6 @@ test('recorder serve keeps recording a meeting participant who mutes and unmutes
   browser,
   recorderServe: recorder
 }) => {
-  // Arrange
   const contexts: BrowserContext[] = []
 
   try {
@@ -49,11 +48,9 @@ test('recorder serve keeps recording a meeting participant who mutes and unmutes
     )
     await sleep(UNMUTED_SECONDS * 1_000)
 
-    // Act
     await Promise.all(participants.map(({ page }) => muteAndUnmute(page)))
     const files = await Promise.all(participants.map(({ recording }) => recorder.stop(recording)))
 
-    // Assert
     for (const [index, { layout }] of participants.entries()) {
       const probes = files[index].map(probeRecording)
       const videoFiles = probes.filter((probe) => probe.packetSeconds.video.length > 0)
@@ -87,7 +84,6 @@ test('recorder serve composites a screen share in focus beside the cameras of a 
   browser,
   recorderServe: recorder
 }) => {
-  // Arrange
   const contexts: BrowserContext[] = []
 
   try {
@@ -105,7 +101,6 @@ test('recorder serve composites a screen share in focus beside the cameras of a 
     await fillWithMagenta(clients[0].page)
     await sleep(COMPOSITE_RECORDING_SECONDS * 1_000)
 
-    // Act
     await recorder.stop(recording)
     const composite = await recorder.composite(recording)
 

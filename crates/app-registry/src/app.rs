@@ -496,17 +496,14 @@ mod tests {
 
     #[test]
     fn parses_rows_with_only_the_original_three_fields() {
-        // Arrange
         let text = json!([
             { "appId": "a", "secret": "s1", "isRelay": false },
             { "appId": "r", "secret": "s2", "isRelay": true },
         ])
         .to_string();
 
-        // Act
         let apps = Apps::parse(&text).unwrap();
 
-        // Assert
         assert_eq!(
             apps.get("r"),
             Some(&App {
@@ -527,7 +524,6 @@ mod tests {
 
     #[test]
     fn serialisation_round_trips_every_field_and_omits_absent_ones() {
-        // Arrange
         let apps = Apps::new(vec![
             App {
                 app_id: "a".into(),
@@ -570,10 +566,8 @@ mod tests {
         ])
         .unwrap();
 
-        // Act
         let json: serde_json::Value = serde_json::from_slice(&apps.to_json().unwrap()).unwrap();
 
-        // Assert
         assert_eq!(
             json,
             json!([
@@ -596,69 +590,55 @@ mod tests {
 
     #[test]
     fn rejects_a_duplicated_app_id() {
-        // Arrange
         let text = json!([
             { "appId": "a", "secret": "s1", "isRelay": false },
             { "appId": "a", "secret": "s2", "isRelay": false },
         ])
         .to_string();
 
-        // Act
         let error = Apps::parse(&text).unwrap_err();
 
-        // Assert
         assert!(error.to_string().contains("duplicated"), "{error}");
     }
 
     #[test]
     fn one_sub_may_own_several_apps() {
-        // Arrange
         let text = json!([
             { "appId": "a", "secret": "s1", "isRelay": false, "sub": "accounts.google.com:1" },
             { "appId": "b", "secret": "s2", "isRelay": false, "sub": "accounts.google.com:1" },
         ])
         .to_string();
 
-        // Act / Assert
         assert_eq!(Apps::parse(&text).unwrap().len(), 2);
     }
 
     #[test]
     fn rejects_a_missing_secret() {
-        // Arrange
         let text = json!([{ "appId": "a", "isRelay": false }]).to_string();
 
-        // Act
         let error = Apps::parse(&text).unwrap_err();
 
-        // Assert
         assert!(format!("{error:#}").contains("secret"), "{error:#}");
     }
 
     #[test]
     fn rejects_an_empty_secret() {
-        // Arrange
         let text = json!([{ "appId": "a", "secret": "", "isRelay": false }]).to_string();
 
-        // Act
         let error = Apps::parse(&text).unwrap_err();
 
-        // Assert
         assert!(error.to_string().contains("secret"), "{error}");
     }
 
     #[test]
     fn rejects_a_non_boolean_is_relay() {
-        // Arrange
         let text = json!([{ "appId": "a", "secret": "s", "isRelay": "yes" }]).to_string();
 
-        // Act / Assert
         assert!(Apps::parse(&text).is_err());
     }
 
     #[test]
     fn rejects_a_phone_number_that_is_not_e164() {
-        // Arrange
         let with_number = |number: &str| {
             json!([{ "appId": "a", "secret": "s", "isRelay": false,
                      "phone": { "allowedDestinations": [number] } }])
@@ -674,21 +654,17 @@ mod tests {
 
     #[test]
     fn rejects_numbers_without_a_webhook() {
-        // Arrange
         let text = json!([{ "appId": "a", "secret": "s", "isRelay": false,
                             "phone": { "numbers": ["+815012345678"] } }])
         .to_string();
 
-        // Act
         let error = Apps::parse(&text).unwrap_err();
 
-        // Assert
         assert!(error.to_string().contains("callWebhook"), "{error}");
     }
 
     #[test]
     fn rejects_a_number_two_apps_claim() {
-        // Arrange
         let phone =
             json!({ "numbers": ["+815012345678"], "callWebhook": "https://app.example/calls" });
         let text = json!([
@@ -697,16 +673,13 @@ mod tests {
         ])
         .to_string();
 
-        // Act
         let error = Apps::parse(&text).unwrap_err();
 
-        // Assert
         assert!(error.to_string().contains("another app"), "{error}");
     }
 
     #[test]
     fn allows_only_destinations_under_an_allowed_prefix() {
-        // Arrange
         let phone = Phone {
             numbers: Vec::new(),
             call_webhook: None,
@@ -714,7 +687,6 @@ mod tests {
             extra: Map::new(),
         };
 
-        // Act / Assert
         assert!(phone.allows_destination("+815012345678"));
         assert!(phone.allows_destination("+12025550123"));
         assert!(!phone.allows_destination("+819012345678"));
@@ -741,18 +713,15 @@ mod tests {
 
     #[test]
     fn finds_a_stream_key_and_the_app_it_belongs_to() {
-        // Arrange
         let apps = Apps::parse(&with_stream_keys(&[
             ("a", stream_key_json(KEY_1, "0123456789", "live")),
             ("b", stream_key_json(KEY_2, "0123456789", "cam/1")),
         ]))
         .unwrap();
 
-        // Act
         let found = apps.stream_key(KEY_2);
         let missing = apps.stream_key("sk_00000000000000000000000000000000");
 
-        // Assert
         let (app, key) = found.unwrap();
         assert_eq!(app.app_id, "b");
         assert_eq!(key.namespace, "cam/1");
@@ -761,22 +730,18 @@ mod tests {
 
     #[test]
     fn rejects_a_stream_key_id_two_apps_share() {
-        // Arrange
         let text = with_stream_keys(&[
             ("a", stream_key_json(KEY_1, "0123456789", "live")),
             ("b", stream_key_json(KEY_1, "9876543210", "live")),
         ]);
 
-        // Act
         let error = Apps::parse(&text).unwrap_err();
 
-        // Assert
         assert!(error.to_string().contains("duplicated"), "{error}");
     }
 
     #[test]
     fn a_stream_key_id_is_sk_and_32_lowercase_hex_digits() {
-        // Arrange
         let with_key_id = |key_id: &str| {
             with_stream_keys(&[("a", stream_key_json(key_id, "0123456789", "live"))])
         };
@@ -790,7 +755,6 @@ mod tests {
             "sk_",
         ];
 
-        // Act / Assert
         assert!(Apps::parse(&with_key_id(KEY_1)).is_ok());
         for key_id in malformed {
             let error = Apps::parse(&with_key_id(key_id)).unwrap_err();
@@ -800,12 +764,10 @@ mod tests {
 
     #[test]
     fn a_stream_key_secret_is_10_to_79_characters_as_srt_passphrases_are() {
-        // Arrange
         let with_secret = |length: usize| {
             with_stream_keys(&[("a", stream_key_json(KEY_1, &"x".repeat(length), "live"))])
         };
 
-        // Act / Assert
         assert!(Apps::parse(&with_secret(9)).is_err());
         assert!(Apps::parse(&with_secret(10)).is_ok());
         assert!(Apps::parse(&with_secret(79)).is_ok());
@@ -814,12 +776,10 @@ mod tests {
 
     #[test]
     fn a_stream_key_namespace_has_no_empty_element() {
-        // Arrange
         let with_namespace = |namespace: &str| {
             with_stream_keys(&[("a", stream_key_json(KEY_1, "0123456789", namespace))])
         };
 
-        // Act / Assert
         assert!(Apps::parse(&with_namespace("live/obs")).is_ok());
         for namespace in ["", "/", "live/", "/live", "live//obs"] {
             let error = Apps::parse(&with_namespace(namespace)).unwrap_err();
@@ -832,10 +792,8 @@ mod tests {
 
     #[test]
     fn rejects_a_document_that_is_not_an_array() {
-        // Act
         let error = Apps::parse("{}").unwrap_err();
 
-        // Assert
         assert!(error.to_string().contains("array"), "{error}");
     }
 
@@ -853,15 +811,12 @@ mod tests {
 
     #[test]
     fn a_temporary_app_uses_the_temporary_secret_and_is_not_a_relay() {
-        // Arrange
         let apps = apps_for_signing_secret();
 
-        // Act
         let signing = apps
             .signing_secret("temp-1", Some("temporary-secret"))
             .unwrap();
 
-        // Assert
         assert_eq!(
             signing,
             SigningSecret {
@@ -873,10 +828,8 @@ mod tests {
 
     #[test]
     fn a_temporary_app_without_a_temporary_secret_is_rejected_even_when_registered() {
-        // Arrange
         let apps = apps_for_signing_secret();
 
-        // Act / Assert
         assert_eq!(
             apps.signing_secret("temp-1", None),
             Err(SigningSecretError::MissingTemporarySecret("temp-1".into()))
@@ -885,13 +838,10 @@ mod tests {
 
     #[test]
     fn a_registered_app_uses_its_registry_secret() {
-        // Arrange
         let apps = apps_for_signing_secret();
 
-        // Act
         let signing = apps.signing_secret("app", None).unwrap();
 
-        // Assert
         assert_eq!(
             signing,
             SigningSecret {
@@ -903,13 +853,10 @@ mod tests {
 
     #[test]
     fn a_relay_app_is_reported_as_relay() {
-        // Arrange
         let apps = apps_for_signing_secret();
 
-        // Act
         let signing = apps.signing_secret("relay", None).unwrap();
 
-        // Assert
         assert_eq!(
             signing,
             SigningSecret {
@@ -921,10 +868,8 @@ mod tests {
 
     #[test]
     fn an_unknown_app_is_rejected() {
-        // Arrange
         let apps = apps_for_signing_secret();
 
-        // Act / Assert
         assert_eq!(
             apps.signing_secret("other", None),
             Err(SigningSecretError::UnknownApp("other".into()))
@@ -933,7 +878,6 @@ mod tests {
 
     #[test]
     fn a_registered_id_has_no_temporary_signing_secret() {
-        // Act / Assert
         assert_eq!(
             temporary_signing_secret("app", Some("temporary-secret")),
             None
@@ -971,7 +915,6 @@ mod tests {
 
     #[test]
     fn skipping_invalid_leaves_out_an_app_that_breaks_a_row_rule_and_keeps_the_first_duplicate() {
-        // Arrange
         let rows = json!([
             app_row("a"),
             with(app_row("a"), "secret", json!("second")),
@@ -981,10 +924,8 @@ mod tests {
             "not an object",
         ]);
 
-        // Act
         let (kept, skipped) = parse_skipping(rows);
 
-        // Assert
         assert_eq!(kept, json!([app_row("a")]));
         let apps: Vec<(&str, &str)> = skipped
             .iter()
@@ -1004,7 +945,6 @@ mod tests {
 
     #[test]
     fn skipping_invalid_drops_only_an_invalid_phone() {
-        // Arrange
         let rows = json!([
             with(app_row("number"), "phone", phone_json("0312345678")),
             with(app_row("webhook"), "phone", json!({ "numbers": [PHONE] })),
@@ -1012,10 +952,8 @@ mod tests {
             with(app_row("null"), "phone", json!(null)),
         ]);
 
-        // Act
         let (kept, skipped) = parse_skipping(rows);
 
-        // Assert
         assert_eq!(
             kept,
             json!([
@@ -1037,7 +975,6 @@ mod tests {
 
     #[test]
     fn skipping_invalid_leaves_a_phone_number_with_the_first_app_that_has_it() {
-        // Arrange
         let mut second_phone = phone_json(PHONE);
         second_phone["numbers"] = json!([PHONE, "+815087654321"]);
         let rows = json!([
@@ -1045,10 +982,8 @@ mod tests {
             with(app_row("b"), "phone", second_phone),
         ]);
 
-        // Act
         let (kept, skipped) = parse_skipping(rows);
 
-        // Assert
         assert_eq!(kept[0]["phone"], phone_json(PHONE));
         assert_eq!(kept[1]["phone"], phone_json("+815087654321"));
         assert_eq!(skipped, [("b".into(), "phone_number")]);
@@ -1056,7 +991,6 @@ mod tests {
 
     #[test]
     fn skipping_invalid_drops_only_an_invalid_or_duplicated_stream_key() {
-        // Arrange
         let valid = stream_key_json(KEY_1, "0123456789", "live");
         let other = stream_key_json(KEY_2, "0123456789", "live");
         let rows = json!([
@@ -1069,10 +1003,8 @@ mod tests {
             with(app_row("c"), "streamKeys", json!("none")),
         ]);
 
-        // Act
         let (kept, skipped) = parse_skipping(rows);
 
-        // Assert
         assert_eq!(
             kept,
             json!([
@@ -1113,10 +1045,8 @@ mod tests {
             ),
         ]);
 
-        // Act
         let (kept, skipped) = parse_skipping(rows);
 
-        // Assert
         assert_eq!(
             kept,
             json!([
@@ -1145,7 +1075,6 @@ mod tests {
 
     #[test]
     fn what_does_not_deserialize_or_belongs_to_a_left_out_app_takes_its_ids_too() {
-        // Arrange
         const PHONE_2: &str = "+815022222222";
         const PHONE_3: &str = "+815033333333";
         let key = |key_id| stream_key_json(key_id, "0123456789", "live");
@@ -1163,7 +1092,6 @@ mod tests {
         late["phone"]["numbers"] = json!([PHONE, PHONE_2, PHONE_3]);
         late["streamKeys"] = json!([key(KEY_1), key(KEY_2), key(KEY_3)]);
 
-        // Act
         let (kept, _) = parse_skipping(json!([
             unreadable_row,
             unreadable_parts,
@@ -1171,7 +1099,6 @@ mod tests {
             late
         ]));
 
-        // Assert
         assert_eq!(
             kept[1],
             with(
@@ -1187,21 +1114,17 @@ mod tests {
         // Arrange: a projects document in place of the registry
         let projects = json!([{ "projectId": "p", "name": "team", "members": [] }]);
 
-        // Act
         let from_projects = Apps::parse_skipping_invalid(&projects.to_string());
         let from_empty = Apps::parse_skipping_invalid("[]");
 
-        // Assert
         assert!(from_projects.is_err());
         assert!(from_empty.unwrap().0.is_empty());
     }
 
     #[test]
     fn skipping_invalid_rejects_a_field_repeated_in_one_object() {
-        // Arrange
         let text = r#"[{ "appId": "a", "secret": "s", "isRelay": true, "isRelay": false }]"#;
 
-        // Act / Assert
         assert!(Apps::parse_skipping_invalid(text).is_err());
     }
 
@@ -1217,17 +1140,14 @@ mod tests {
             ),
         ]);
 
-        // Act
         let (_, skipped) = Apps::parse_skipping_invalid(&rows.to_string()).unwrap();
 
-        // Assert
         assert_eq!(skipped.len(), 2);
         assert!(!format!("{skipped:?}").contains("918273645"), "{skipped:?}");
     }
 
     #[test]
     fn skipping_invalid_still_rejects_a_document_that_is_not_an_array() {
-        // Act / Assert
         for text in ["{}", "", "[{"] {
             assert!(Apps::parse_skipping_invalid(text).is_err(), "{text:?}");
         }
@@ -1273,7 +1193,6 @@ mod tests {
             phone in unknown_fields(),
             key in unknown_fields(),
         ) {
-            // Arrange
             let mut row = app_row("a");
             row["phone"] = phone_json(PHONE);
             row["streamKeys"] = json!([stream_key_json(KEY_1, "0123456789", "live")]);
@@ -1288,11 +1207,9 @@ mod tests {
             }
             let rows = json!([row]);
 
-            // Act
             let apps = Apps::parse(&rows.to_string()).unwrap();
             let written: Value = serde_json::from_slice(&apps.to_json().unwrap()).unwrap();
 
-            // Assert
             prop_assert_eq!(written, rows);
         }
 
@@ -1300,12 +1217,10 @@ mod tests {
         fn skipping_invalid_keeps_what_the_strict_rules_accept(
             rows in prop::collection::vec(any_row(), 0..5),
         ) {
-            // Arrange
             let first = rows.first().map(|row| Value::Array(vec![row.clone()]).to_string());
             let first = first.and_then(|first| Apps::parse(&first).ok());
             let text = Value::Array(rows).to_string();
 
-            // Act
             let tolerant = Apps::parse_skipping_invalid(&text);
 
             // Assert: the result passes the strict rules, nothing changes when the whole text

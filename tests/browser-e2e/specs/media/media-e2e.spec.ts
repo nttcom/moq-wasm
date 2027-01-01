@@ -14,7 +14,6 @@ async function expectInitialConfiguration(
   publisher: PublisherPageModel,
   subscriber: SubscriberPageModel
 ): Promise<void> {
-  // Assert
   await expect(publisher.urlInput).toHaveValue(mediaE2EConfig.moqtUrl)
   await expect(subscriber.urlInput).toHaveValue(mediaE2EConfig.moqtUrl)
   await expect(publisher.namespaceInput).toHaveValue(mediaE2EConfig.namespace)
@@ -25,12 +24,10 @@ async function expectVideoMuteToLeaveAndRejoinTheCatalog(
   publisher: PublisherPageModel,
   subscriber: SubscriberPageModel
 ): Promise<void> {
-  // Act
   await publisher.muteVideoButton.click()
-  // Assert
+
   await expect(subscriber.catalogStatus).toContainText('video=0')
 
-  // Act
   await publisher.muteVideoButton.click()
   // Assert: wait 2 s to ensure no send error overwrites the unmuted status.
   await expect(subscriber.catalogStatus).toContainText('video=2')
@@ -42,36 +39,29 @@ async function expectScreenShareToJoinAndLeaveTheCatalog(
   publisher: PublisherPageModel,
   subscriber: SubscriberPageModel
 ): Promise<void> {
-  // Act
   await publisher.shareScreenButton.click()
-  // Assert
+
   await expect(subscriber.catalogStatus).toContainText('video=3')
 
-  // Act
   await publisher.shareScreenButton.click()
-  // Assert
+
   await expect(subscriber.catalogStatus).toContainText('video=2')
 }
 
 test('publisher streams video to subscriber over local MoQT server', async ({ browser }) => {
-  // Arrange
   const session = await arrangeMediaE2ESession(browser)
 
   try {
-    // Assert
     await expectInitialConfiguration(session.publisher, session.subscriber)
 
-    // Act / Assert
     await startPublisherBroadcast(session.publisher)
     await subscribeForPlayback(session.subscriber)
 
-    // Assert
     await expectSubscriberPlayback(session.subscriber)
 
     // Assert: only the subscribed rendition encodes; unsubscribed camera stays at 0 kbps.
     await expect(session.publisher.encodeStatus).toHaveText(/camera 0 kbps \/ low [1-9]\d* kbps/)
 
-    // Act / Assert
     await expectVideoMuteToLeaveAndRejoinTheCatalog(session.publisher, session.subscriber)
     await expectScreenShareToJoinAndLeaveTheCatalog(session.publisher, session.subscriber)
   } finally {
@@ -88,7 +78,6 @@ test('a subscriber plays the audio a publisher sends in datagrams', async ({ bro
     await publisher.audioDatagramCheckbox.check()
     await startPublisherBroadcast(publisher)
 
-    // Act
     await subscribeForPlayback(subscriber, 'video=2, audio=1')
 
     // Assert: the catalog marks the audio as datagrams, and the sound the player plays moves on

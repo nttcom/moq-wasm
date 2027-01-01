@@ -279,7 +279,6 @@ mod tests {
         let mut groups_completed = 0;
         let mut audio = fixture.audio.iter().peekable();
 
-        // Act
         for object in &fixture.video {
             let output = pipeline.push_video(object, origin).unwrap();
             assert_eq!(output.previous_file_tail, None);
@@ -294,7 +293,6 @@ mod tests {
         }
         file.extend_from_slice(&pipeline.finish().unwrap());
 
-        // Assert
         let recorded = demux(&file);
         let (expected_video, actual_video) =
             (video_samples(&fixture.events), video_samples(&recorded));
@@ -328,13 +326,11 @@ mod tests {
         )]);
         let mut file = BytesMut::new();
 
-        // Act
         file.extend_from_slice(&pipeline.push_video(&first_video, origin).unwrap().data);
         file.extend_from_slice(&pipeline.push_audio(&late_audio, origin).unwrap().data);
         file.extend_from_slice(&pipeline.push_video(&fixture.video[1], origin).unwrap().data);
         file.extend_from_slice(&pipeline.finish().unwrap());
 
-        // Assert
         let recorded = demux(&file);
         let video = video_samples(&recorded);
         let audio = audio_samples(&recorded);
@@ -371,7 +367,6 @@ mod tests {
             let origin = capture_timestamp(&fixture.video[0]);
             let mut file = BytesMut::new();
 
-            // Act
             for object in &fixture.video {
                 file.extend_from_slice(&pipeline.push_video(object, origin).unwrap().data);
             }
@@ -391,7 +386,6 @@ mod tests {
             }
             file.extend_from_slice(&pipeline.finish().unwrap());
 
-            // Assert
             let recorded = demux(&file);
             assert!(
                 recorded.contains(&MediaEvent::AudioConfig(config.clone())),
@@ -429,7 +423,6 @@ mod tests {
         ];
         let mut file = BytesMut::new();
 
-        // Act
         file.extend_from_slice(&pipeline.push_video(&fixture.video[0], origin).unwrap().data);
         for (object_id, (frame, payload)) in sent.into_iter().enumerate() {
             let audio = track_object(
@@ -447,7 +440,6 @@ mod tests {
         }
         file.extend_from_slice(&pipeline.finish().unwrap());
 
-        // Assert
         let recorded: Vec<_> = audio_samples(&demux(&file))
             .into_iter()
             .map(|sample| (sample.pts, sample.data.len()))
@@ -496,7 +488,6 @@ mod tests {
             },
         );
 
-        // Act
         let rotated = pipeline.push_video(&keyframe, origin).unwrap();
         let next = pipeline
             .push_video(
@@ -544,7 +535,6 @@ mod tests {
             first_file.extend_from_slice(&pipeline.push_video(object, origin).unwrap().data);
         }
 
-        // Act
         pipeline.add_audio(opus_config()).unwrap();
         let before_keyframe = pipeline
             .push_audio(&opus_object(1, 0, start + 20_000), origin)
@@ -730,13 +720,11 @@ mod tests {
             .unwrap();
         let mut file = BytesMut::new();
 
-        // Act
         for object in &fixture.video[1..] {
             file.extend_from_slice(&pipeline.push_video(object, origin).unwrap().data);
         }
         file.extend_from_slice(&pipeline.finish().unwrap());
 
-        // Assert
         let recorded = demux(&file);
         let video = video_samples(&recorded);
         assert_eq!(video.len(), fixture.video.len() - second_keyframe);
@@ -745,7 +733,6 @@ mod tests {
 
     #[test]
     fn an_audio_only_segment_ends_at_the_first_frame_past_its_length() {
-        // Arrange
         let tracks = FileTracks {
             video: None,
             audio: Some(opus_config()),
@@ -754,7 +741,6 @@ mod tests {
         let origin = None;
         let mut files = vec![BytesMut::new()];
 
-        // Act
         for index in 0..10 {
             let object = opus_object(1, index, 1_000_000 + index * 20_000);
             let output = pipeline.push_audio(&object, origin).unwrap();
@@ -789,7 +775,6 @@ mod tests {
             .unwrap();
         let mut files = vec![BytesMut::new()];
 
-        // Act
         for object in &fixture.video {
             let output = pipeline.push_video(object, origin).unwrap();
             if let Some(tail) = output.previous_file_tail {

@@ -54,19 +54,15 @@ mod tests {
 
     #[test]
     fn splits_a_namespace_into_its_elements() {
-        // Arrange
         let namespace = "APP/tokyo/cam01";
 
-        // Act
         let parsed: Namespace = namespace.parse().unwrap();
 
-        // Assert
         assert_eq!(parsed.0, ["APP", "tokyo", "cam01"]);
     }
 
     #[test]
     fn rejects_a_namespace_with_an_empty_element() {
-        // Act / Assert
         assert!("APP//cam01".parse::<Namespace>().is_err());
     }
 

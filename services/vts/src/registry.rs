@@ -119,59 +119,47 @@ mod tests {
 
     #[tokio::test]
     async fn refresh_reads_the_changed_registry() {
-        // Arrange
         let (file, registry) = load_app_with_old_secret().await;
 
-        // Act
         write_app(&file, "new");
 
-        // Assert
         assert_eq!(registry.refresh().await.get("a").unwrap().secret, "new");
         assert_eq!(registry.apps().get("a").unwrap().secret, "new");
     }
 
     #[tokio::test]
     async fn refresh_keeps_the_last_loaded_registry_when_reading_fails() {
-        // Arrange
         let (file, registry) = load_app_with_old_secret().await;
 
-        // Act
         file.write("not a registry");
 
-        // Assert
         assert_eq!(registry.refresh().await.get("a").unwrap().secret, "old");
     }
 
     #[tokio::test]
     async fn refresh_keeps_the_last_loaded_registry_when_no_app_can_be_read() {
-        // Arrange
         let (file, registry) = load_app_with_old_secret().await;
 
         // Act: a projects document takes the registry's place
         file.put(&json!([{ "projectId": "p", "name": "team", "members": [] }]));
 
-        // Assert
         assert_eq!(registry.refresh().await.get("a").unwrap().secret, "old");
     }
 
     #[tokio::test(start_paused = true)]
     async fn refresh_answers_within_the_callers_time_limit_when_a_read_hangs() {
-        // Arrange
         let (_file, registry) = load_app_with_old_secret().await;
         let _hanging_read = registry.last_read_started.lock().await;
         let asked_at = Instant::now();
 
-        // Act
         let apps = registry.refresh().await;
 
-        // Assert
         assert_eq!(apps.get("a").unwrap().secret, "old");
         assert!(asked_at.elapsed() < Duration::from_secs(3));
     }
 
     #[tokio::test]
     async fn refresh_finishes_its_read_after_its_caller_gave_up() {
-        // Arrange
         let (file, registry) = load_app_with_old_secret().await;
         let other_read = registry.last_read_started.lock().await;
         let mut refresh = Box::pin(registry.refresh());
@@ -179,7 +167,6 @@ mod tests {
         tokio::task::yield_now().await;
         write_app(&file, "new");
 
-        // Act
         drop(refresh);
         drop(other_read);
 
@@ -190,7 +177,6 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn refresh_shares_a_read_that_started_after_it_was_asked() {
-        // Act
         let secret = refresh_behind_another_read(|_| Instant::now()).await;
 
         // Assert: the file is not read again
@@ -199,10 +185,8 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn refresh_reads_again_after_a_read_that_started_before_it_was_asked() {
-        // Act
         let secret = refresh_behind_another_read(|earlier| earlier).await;
 
-        // Assert
         assert_eq!(secret, "new");
     }
 }

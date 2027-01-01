@@ -179,7 +179,6 @@ mod tests {
 
     #[tokio::test]
     async fn interrupt_raised_while_not_awaited_is_received_later() {
-        // Arrange
         let mut interrupt = signal(SignalKind::interrupt()).unwrap();
 
         // Act: the runtime handles the SIGINT during the sleep, as it does while `Recording::push_video` awaits
@@ -190,7 +189,6 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(50)).await;
         let received = tokio::time::timeout(Duration::from_secs(2), interrupt.recv()).await;
 
-        // Assert
         assert!(status.success());
         assert!(received.is_ok(), "the SIGINT was lost");
     }

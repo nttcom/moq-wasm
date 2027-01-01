@@ -66,7 +66,6 @@ pub(crate) async fn run_datagram_track_fetch(version: Version) -> anyhow::Result
     }
     let group_id = sent[0].0;
 
-    // Act
     let fetcher = connect(version).await?;
     let fetch = fetcher
         .fetch(

@@ -103,7 +103,6 @@ mod tests {
 
     #[test]
     fn a_transcript_keeps_its_json_shape() {
-        // Arrange
         let transcript = Transcript {
             version: 1,
             asr: "cohere-transcribe-2".to_string(),
@@ -116,7 +115,6 @@ mod tests {
             }],
         };
 
-        // Act
         let written = to_value(&transcript).unwrap().to_string();
         let read: Transcript = from_value(json!({
             "version": 1,
@@ -131,7 +129,6 @@ mod tests {
         }))
         .unwrap();
 
-        // Assert
         assert_eq!(
             written,
             concat!(
@@ -177,7 +174,6 @@ mod tests {
             .await
             .unwrap();
 
-        // Act
         let records = records(&recording).await.unwrap().unwrap();
 
         // Assert: the batch segments become live-shaped records, sorted by M, with the speaker's last path element
@@ -219,7 +215,6 @@ mod tests {
             ],
         };
 
-        // Act
         let records = records_from_transcript(&transcript, "app/room");
 
         // Assert: the records keep the segment order
@@ -239,7 +234,6 @@ mod tests {
         ])])
         .await;
 
-        // Act
         let records = records(&recording).await.unwrap().unwrap();
 
         // Assert: the live records are returned sorted by M
@@ -277,10 +271,8 @@ mod tests {
         ])
         .await;
 
-        // Act
         let records = records(&recording).await;
 
-        // Assert
         assert!(records.unwrap().is_none());
     }
 }

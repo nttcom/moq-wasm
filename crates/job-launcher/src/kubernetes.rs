@@ -269,10 +269,8 @@ RcNGP/3tB+ZWJw/7d6zhDEx/PkjzN9Q4JyUgfut1
 
     #[tokio::test]
     async fn a_job_without_secret_environment_is_created_alone() {
-        // Arrange
         let fake = FakeApi::run(StatusCode::CREATED).await;
 
-        // Act
         fake.api
             .create_job(
                 &template(),
@@ -283,7 +281,6 @@ RcNGP/3tB+ZWJw/7d6zhDEx/PkjzN9Q4JyUgfut1
             .await
             .unwrap();
 
-        // Assert
         let calls = fake.calls();
         assert_eq!(calls.len(), 1, "{calls:?}");
         assert_eq!(calls[0].method, Method::POST);
@@ -301,10 +298,8 @@ RcNGP/3tB+ZWJw/7d6zhDEx/PkjzN9Q4JyUgfut1
 
     #[tokio::test]
     async fn secret_environment_goes_into_a_secret_the_job_owns() {
-        // Arrange
         let fake = FakeApi::run(StatusCode::CREATED).await;
 
-        // Act
         fake.api
             .create_job(
                 &template(),
@@ -343,10 +338,8 @@ RcNGP/3tB+ZWJw/7d6zhDEx/PkjzN9Q4JyUgfut1
 
     #[tokio::test]
     async fn a_job_whose_secret_is_refused_is_deleted() {
-        // Arrange
         let fake = FakeApi::run(StatusCode::FORBIDDEN).await;
 
-        // Act
         let result = fake
             .api
             .create_job(
@@ -357,7 +350,6 @@ RcNGP/3tB+ZWJw/7d6zhDEx/PkjzN9Q4JyUgfut1
             )
             .await;
 
-        // Assert
         let error = format!("{:#}", result.unwrap_err());
         assert!(error.contains("cannot create the Secret"), "{error}");
         assert!(error.contains("403"), "{error}");
@@ -371,13 +363,11 @@ RcNGP/3tB+ZWJw/7d6zhDEx/PkjzN9Q4JyUgfut1
 
     #[tokio::test]
     async fn each_launch_is_counted_by_what_the_api_answered() {
-        // Arrange
         let created = FakeApi::run(StatusCode::CREATED).await;
         let forbidden = FakeApi::run(StatusCode::FORBIDDEN).await;
         let failing = FakeApi::run(StatusCode::INTERNAL_SERVER_ERROR).await;
         take_dependency_calls();
 
-        // Act
         for fake in [&created, &forbidden, &failing] {
             let launcher = JobLauncher::Kubernetes {
                 job: template(),
@@ -387,7 +377,6 @@ RcNGP/3tB+ZWJw/7d6zhDEx/PkjzN9Q4JyUgfut1
             let _ = launcher.launch("0d90e0a9", Vec::new(), env).await;
         }
 
-        // Assert
         assert_eq!(
             take_dependency_calls(),
             [Outcome::Ok, Outcome::Refused, Outcome::Error]
@@ -397,12 +386,10 @@ RcNGP/3tB+ZWJw/7d6zhDEx/PkjzN9Q4JyUgfut1
 
     #[test]
     fn launch_arguments_escape_dollar_signs() {
-        // Arrange
         let mut template = template();
         template["spec"]["template"]["spec"]["containers"][0]["args"] =
             json!(["bot", "$(POD_NAME)"]);
 
-        // Act
         let job = job_manifest(
             &template,
             "0d90e0a9",
@@ -432,14 +419,11 @@ RcNGP/3tB+ZWJw/7d6zhDEx/PkjzN9Q4JyUgfut1
 
     #[test]
     fn a_manifest_without_a_container_is_refused() {
-        // Arrange
         let template =
             json!({ "metadata": {}, "spec": { "template": { "spec": { "containers": [] } } } });
 
-        // Act
         let result = job_manifest(&template, "name", Vec::new(), false);
 
-        // Assert
         assert!(format!("{:#}", result.unwrap_err()).contains("no container"));
     }
 }

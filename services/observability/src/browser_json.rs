@@ -125,7 +125,6 @@ mod tests {
 
     #[test]
     fn a_client_address_keeps_its_network_and_port_but_not_its_host() {
-        // Act / Assert
         assert_eq!(
             masked_client_address("203.0.113.5:50123"),
             "203.0.113.x:50123"
@@ -143,7 +142,6 @@ mod tests {
 
     #[test]
     fn ids_beyond_53_bits_reach_the_browser_unrounded() {
-        // Arrange
         let snapshot = RelaySnapshot {
             subscriptions: vec![SubscriptionStats {
                 namespace: "app/room".to_string(),
@@ -159,10 +157,8 @@ mod tests {
             ..snapshot(1)
         };
 
-        // Act
         let value = snapshots_for_browser(&[snapshot], "app");
 
-        // Assert
         let subscription = &value[0]["subscriptions"][0];
         assert_eq!(
             subscription["publisher_session_id"],
@@ -215,7 +211,6 @@ mod tests {
 
     #[test]
     fn an_app_sees_its_own_sessions_and_namespaces_but_not_the_relays_stats() {
-        // Arrange
         let snapshot = RelaySnapshot {
             sessions: vec![
                 session(1, SessionPeer::Client, "app"),
@@ -230,7 +225,6 @@ mod tests {
             ..snapshot(1)
         };
 
-        // Act
         let value = snapshots_for_browser(&[snapshot], "app");
 
         // Assert: the relay itself is still named, but not its process stats or relay links

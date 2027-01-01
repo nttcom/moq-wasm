@@ -10,19 +10,15 @@ import {
 import { expectPlayerStatus } from '../../player-status-e2e-arrange'
 
 test('live viewer plays the ingested stream, switches renditions and rewinds', async ({ browser }) => {
-  // Arrange
   const session = await arrangeLiveViewerE2ESession(browser)
   const { viewer } = session
 
   try {
-    // Assert
     await expect(viewer.seekbar).toBeDisabled()
     await expect(viewer.seekElapsed).toBeHidden()
 
-    // Act
     await viewer.watchButton.click()
 
-    // Assert
     await expect(viewer.connectionStatus).toContainText('接続しました:')
     await expectPlayerStatus(viewer.catalogStatus, 'tracksLoaded', { 'video-tracks': /^[1-9]/ })
     await expectPlayerStatus(viewer.playbackStatus, 'playing')
@@ -32,7 +28,6 @@ test('live viewer plays the ingested stream, switches renditions and rewinds', a
     // Assert: A/V offset stays within one frame
     await expect.poll(async () => syncOffsetMs(viewer), { timeout: 20_000 }).toBeLessThan(40)
 
-    // Act
     await expect.poll(async () => rewindableSeconds(viewer), { timeout: 60_000 }).toBeGreaterThan(10)
     await expect(viewer.seekbar).toBeEnabled()
     await expect(viewer.seekPosition).toHaveText('LIVE')
@@ -72,46 +67,36 @@ test('live viewer plays the ingested stream, switches renditions and rewinds', a
     expect(await thumbValue(viewer)).toBeCloseTo(thumbBefore, 1)
     expect(await playedWidth(viewer)).toBeGreaterThan(playedBefore)
 
-    // Act
     await viewer.seekbar.press('End')
 
-    // Assert
     await expectPlayerStatus(viewer.rewindStatus, 'live')
     await expect(viewer.seekPosition).toHaveText('LIVE')
     await expect(viewer.liveButton).not.toHaveClass(/reviewing/)
     await expect(viewer.video).toBeVisible()
     await expectPlayerStatus(viewer.playbackStatus, 'playing')
 
-    // Act
     const slider = await viewer.seekbar.boundingBox()
     expect(slider).not.toBeNull()
     await viewer.page.mouse.move(slider!.x + slider!.width - 8, slider!.y + slider!.height / 2)
     await viewer.page.mouse.down()
     await viewer.page.mouse.move(slider!.x + slider!.width / 2, slider!.y + slider!.height / 2, { steps: 5 })
 
-    // Assert
     await expect(viewer.seekPosition).toHaveText(/-\d+\.\ds/)
     await expectPlayerStatus(viewer.rewindStatus, 'live')
 
-    // Act
     await viewer.page.mouse.up()
 
-    // Assert
     await expectPlayerStatus(viewer.rewindStatus, 'rewound')
 
-    // Act
     await viewer.liveButton.click()
     await viewer.seekbar.hover()
     await viewer.playPauseButton.click()
 
-    // Assert
     await expect(viewer.playPauseButton).toHaveAttribute('aria-pressed', 'true')
     await expect.poll(async () => mediaProp(viewer.video, 'paused')).toBe(true)
 
-    // Act
     await viewer.playPauseButton.click()
 
-    // Assert
     await expect.poll(async () => mediaProp(viewer.video, 'paused')).toBe(false)
     await expect.poll(async () => syncOffsetMs(viewer), { timeout: 20_000 }).toBeLessThan(40)
 
@@ -119,17 +104,14 @@ test('live viewer plays the ingested stream, switches renditions and rewinds', a
     await viewer.seekbar.focus()
     await viewer.page.keyboard.press('ArrowDown')
 
-    // Assert
     await expectPlayerStatus(viewer.playbackStatus, 'reviewing')
     await expect(viewer.seekPosition).toHaveText(/-[5-7]\.\ds/)
     const skippedTo = await thumbValue(viewer)
     expect(skippedTo).toBeLessThan(Number(await viewer.seekbar.getAttribute('max')))
     await expect.poll(async () => reviewedSeconds(viewer), { timeout: 15_000 }).toBeGreaterThan(0)
 
-    // Act
     await viewer.page.keyboard.press('ArrowRight')
 
-    // Assert
     await expect.poll(async () => thumbValue(viewer)).toBeGreaterThan(skippedTo)
 
     // Act: overlay buttons become clickable on hover
@@ -137,7 +119,6 @@ test('live viewer plays the ingested stream, switches renditions and rewinds', a
     await viewer.seekbar.hover()
     await viewer.skipBack5Button.click()
 
-    // Assert
     await expect.poll(async () => thumbValue(viewer)).toBeLessThan(beforeBack)
 
     // Act: repeat ArrowUp because the live edge keeps advancing while paused
@@ -145,11 +126,9 @@ test('live viewer plays the ingested stream, switches renditions and rewinds', a
       await viewer.page.keyboard.press('ArrowUp')
     }
 
-    // Assert
     await expect(viewer.seekPosition).toHaveText('LIVE')
     await expect(viewer.reviewCanvas).toBeHidden()
 
-    // Act
     await viewer.qualityButton.click()
     await expect(viewer.qualityMenu).toBeVisible()
     await expect(viewer.videoTrackSelect).toHaveValue('@auto')
@@ -170,10 +149,8 @@ test('live viewer plays the ingested stream, switches renditions and rewinds', a
       })
       .toBeLessThan(1280)
 
-    // Act
     await viewer.stopButton.click()
 
-    // Assert
     await expect(viewer.seekAvailableWindow).toHaveAttribute('data-seconds', '0.0')
     await expect(viewer.seekbar).toBeDisabled()
     await expect(viewer.seekPosition).toHaveText('LIVE')
@@ -184,12 +161,10 @@ test('live viewer plays the ingested stream, switches renditions and rewinds', a
 })
 
 test('live viewer plays and reviews CMAF tracks through MSE', async ({ browser }) => {
-  // Arrange
   const session = await arrangeLiveViewerE2ESession(browser)
   const { viewer } = session
 
   try {
-    // Act
     await viewer.watchButton.click()
     await expectPlayerStatus(viewer.playbackStatus, 'playing')
     await viewer.qualityButton.click()
@@ -202,10 +177,8 @@ test('live viewer plays and reviews CMAF tracks through MSE', async ({ browser }
     await expectVideoDecoded(viewer.visibleVideo)
     await expect.poll(async () => mediaProp(viewer.visibleVideo, 'currentTime'), { timeout: 15_000 }).toBeGreaterThan(1)
 
-    // Act
     await viewer.volumeSlider.fill('0.3')
 
-    // Assert
     await expect.poll(async () => mediaProp(viewer.visibleVideo, 'volume')).toBeCloseTo(0.3, 5)
 
     // Act: a quality change re-opens the MediaSource with the rendition's init segment
@@ -215,7 +188,6 @@ test('live viewer plays and reviews CMAF tracks through MSE', async ({ browser }
     const previousSource = await mediaProp(viewer.visibleVideo, 'src')
     await viewer.videoTrackSelect.selectOption(rendition)
 
-    // Assert
     await expect(viewer.logPanel).toContainText(new RegExp(`subscribed \\S*/${rendition}_cmaf`))
     await expect.poll(async () => mediaProp(viewer.visibleVideo, 'src'), { timeout: 20_000 }).not.toBe(previousSource)
     await expect
@@ -226,7 +198,6 @@ test('live viewer plays and reviews CMAF tracks through MSE', async ({ browser }
     const liveSource = await mediaProp(viewer.visibleVideo, 'src')
     const liveVideo = viewer.page.locator(`.viewer-stage video[src="${liveSource}"]`)
 
-    // Act
     await expect.poll(async () => rewindableSeconds(viewer), { timeout: 60_000 }).toBeGreaterThan(10)
     await viewer.page.keyboard.press('Escape')
     await viewer.seekbar.focus()
@@ -245,27 +216,22 @@ test('live viewer plays and reviews CMAF tracks through MSE', async ({ browser }
     const reviewSource = await mediaProp(viewer.visibleVideo, 'src')
     await viewer.page.keyboard.press('ArrowLeft')
 
-    // Assert
     await expect(viewer.visibleVideo).toHaveCount(1)
     await expect.poll(async () => mediaProp(viewer.visibleVideo, 'src'), { timeout: 20_000 }).not.toBe(reviewSource)
     await expect(viewer.visibleVideo).toHaveCount(1)
     const liveTimeWhileReviewing = await mediaProp(liveVideo, 'currentTime')
 
-    // Act / Assert
     await viewer.seekbar.hover()
     await viewer.playPauseButton.click()
     await expect.poll(async () => mediaProp(viewer.visibleVideo, 'paused')).toBe(true)
     await viewer.playPauseButton.click()
     await expect.poll(async () => mediaProp(viewer.visibleVideo, 'paused')).toBe(false)
 
-    // Act
     await expect(viewer.speedSelect).toBeEnabled()
     await viewer.speedSelect.selectOption('2')
 
-    // Assert
     await expect.poll(async () => mediaProp(viewer.visibleVideo, 'playbackRate')).toBe(2)
 
-    // Act
     await viewer.liveButton.click()
 
     // Assert: the live element received nothing while reviewing and moves past where it stopped once delivery resumes
@@ -285,7 +251,6 @@ test('live viewer plays and reviews CMAF tracks through MSE', async ({ browser }
 test('a second viewer joining a subscription the relay already holds gets the catalog by FETCH', async ({
   browser
 }) => {
-  // Arrange
   const first = await arrangeLiveViewerE2ESession(browser)
   const second = await arrangeLiveViewerE2ESession(browser)
 
@@ -293,7 +258,6 @@ test('a second viewer joining a subscription the relay already holds gets the ca
     await first.viewer.watchButton.click()
     await expectPlayerStatus(first.viewer.playbackStatus, 'playing')
 
-    // Act
     await second.viewer.watchButton.click()
 
     // Assert: the catalog is resent every 30 s, so a catalog loaded within the timeout came through the joining FETCH
@@ -320,7 +284,6 @@ test('live viewer rewinds to groups from before it started watching, placed by t
     await viewer.stopButton.click()
     await expect(viewer.seekbar).toBeDisabled()
 
-    // Act
     await viewer.watchButton.click()
     await expectPlayerStatus(viewer.playbackStatus, 'playing')
     const watchedAt = Date.now()
@@ -339,17 +302,14 @@ test('live viewer rewinds to groups from before it started watching, placed by t
     // Act: round to an integer so the range input does not rewrite the value
     await viewer.seekbar.fill(String(Math.round(Number(await viewer.seekbar.getAttribute('max')) - 40)))
 
-    // Assert
     await expectPlayerStatus(viewer.rewindStatus, 'rewound')
     expect(await rewoundSeconds(viewer.rewindStatus)).toBeGreaterThan((Date.now() - watchedAt) / 1_000 + 20)
     await expect(viewer.logPanel).toContainText(/fetched \d+ objects from group/)
     await expect.poll(async () => reviewedSeconds(viewer), { timeout: 20_000 }).toBeGreaterThan(3)
 
-    // Act
     await viewer.seekbar.focus()
     await viewer.seekbar.press('Home')
 
-    // Assert
     await expect.poll(async () => rewoundSeconds(viewer.rewindStatus), { timeout: 20_000 }).toBeGreaterThan(45)
     await expect.poll(async () => reviewedSeconds(viewer), { timeout: 20_000 }).toBeGreaterThan(3)
   } finally {

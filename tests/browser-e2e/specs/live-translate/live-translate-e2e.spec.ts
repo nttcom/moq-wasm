@@ -53,7 +53,6 @@ async function listenTo(viewer: Page, lang: string): Promise<void> {
 test('a viewer switches from the original audio to English, hears it with the picture and returns at once', async ({
   browser
 }) => {
-  // Arrange
   const context = await browser.newContext()
   const viewer = await watch(context, await startStreamer(context))
   await expect
@@ -61,10 +60,8 @@ test('a viewer switches from the original audio to English, hears it with the pi
     .toBe(true)
 
   try {
-    // Act
     await languageButton(viewer, 'en').click()
 
-    // Assert
     await expect.poll(async () => (await viewerStats(viewer)).language, { timeout: 30_000 }).toBe('en')
     await expect
       .poll(async () => (await viewerStats(viewer)).forwardedAudioObjects['audio_en'] ?? 0, { timeout: 30_000 })
@@ -89,11 +86,9 @@ test('a viewer switches from the original audio to English, hears it with the pi
     expect(Math.abs(stats.syncOffsetMs ?? Number.POSITIVE_INFINITY)).toBeLessThan(50)
     expect(Math.abs(stats.translationOffsetMs ?? Number.POSITIVE_INFINITY)).toBeLessThan(50)
 
-    // Act
     const switchedBackAt = Date.now()
     await languageButton(viewer, 'ja').click()
 
-    // Assert
     await expect.poll(async () => (await viewerStats(viewer)).language, { timeout: 5_000 }).toBe('ja')
     expect(Date.now() - switchedBackAt).toBeLessThan(BACK_TO_ORIGINAL_MAX_MS)
 
@@ -108,7 +103,6 @@ test('a viewer switches from the original audio to English, hears it with the pi
       }
     })
 
-    // Assert
     await expect
       .poll(async () => (await viewerStats(viewer)).forwardedAudioObjects['audio_en'] ?? 0, { timeout: 30_000 })
       .toBeGreaterThan(forwarded + 100)
@@ -124,10 +118,8 @@ test('a language chosen as soon as its button can be pressed stays chosen', asyn
   const viewer = await watch(context, await startStreamer(context))
 
   try {
-    // Act
     await listenTo(viewer, 'en')
 
-    // Assert
     await expect.poll(async () => (await viewerStats(viewer)).frameSize !== undefined, { timeout: 30_000 }).toBe(true)
     expect((await viewerStats(viewer)).language).toBe('en')
   } finally {
@@ -163,16 +155,13 @@ test('a viewer of the original gets Japanese captions whenever someone has it tr
 })
 
 test('a viewer who joins after the translation started hears the original audio', async ({ browser }) => {
-  // Arrange
   const context = await browser.newContext()
   const viewerHref = await startStreamer(context)
   await listenTo(await watch(context, viewerHref), 'en')
 
   try {
-    // Act
     const lateViewer = await watch(context, viewerHref)
 
-    // Assert
     await expect
       .poll(async () => (await viewerStats(lateViewer)).forwardedAudioObjects['camera_audio'] ?? 0, { timeout: 30_000 })
       .toBeGreaterThan(100)
@@ -200,7 +189,6 @@ test('a broadcast of a temporary app is translated once the streamer hands its t
   const viewerHref = await startStreamer(context)
 
   try {
-    // Act
     const viewer = await watch(context, viewerHref)
     await listenTo(viewer, 'en')
 

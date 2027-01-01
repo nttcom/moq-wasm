@@ -91,7 +91,6 @@ mod tests {
 
     #[test]
     fn object_paths_name_the_same_document_after_parsing() {
-        // Act / Assert
         assert!(
             object("registry.json")
                 .same_document(&object("/registry.json"))
@@ -115,20 +114,17 @@ mod tests {
 
     #[test]
     fn file_paths_name_the_same_document_after_resolving_dots_whether_or_not_the_file_exists() {
-        // Arrange
         let directory =
             std::env::temp_dir().join(format!("app-registry-location-{}", std::process::id()));
         std::fs::create_dir_all(directory.join("nested")).unwrap();
         let file = |relative: &str| Location::File(directory.join(relative));
 
-        // Act
         let missing = file("registry.json").same_document(&file("nested/../registry.json"));
         std::fs::write(directory.join("registry.json"), "[]").unwrap();
         let existing = file("./registry.json").same_document(&file("nested/../registry.json"));
         let other = file("registry.json").same_document(&file("projects.json"));
         std::fs::remove_dir_all(&directory).unwrap();
 
-        // Assert
         assert!(missing.unwrap());
         assert!(existing.unwrap());
         assert!(!other.unwrap());

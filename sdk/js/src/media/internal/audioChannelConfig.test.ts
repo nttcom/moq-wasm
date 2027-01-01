@@ -11,7 +11,6 @@ test('a channel config is a name, a count, or a count with ch', () => {
     ['5.1', undefined],
     [undefined, undefined]
   ] as const) {
-    // Act / Assert
     expect(parseAudioChannelCount(channelConfig), `${channelConfig}`).toBe(channels)
   }
 })

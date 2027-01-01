@@ -119,11 +119,9 @@ async def server(server_factory):
 
 
 async def test_a_bot_runs_for_one_request_and_exits_cleanly(server, tmp_path):
-    # Arrange
     marker = tmp_path / "marker.json"
     body = write_body(marker)
 
-    # Act
     async with server.run(body) as response:
         status = response.status
         content_type = response.headers.get("Content-Type", "")
@@ -131,7 +129,6 @@ async def test_a_bot_runs_for_one_request_and_exits_cleanly(server, tmp_path):
         exited = await read_exited(response)
         rest = await asyncio.wait_for(response.read(), 5)
 
-    # Assert
     assert status == 200
     assert content_type.startswith("text/plain")
     assert started == b"started\n"
@@ -141,13 +138,11 @@ async def test_a_bot_runs_for_one_request_and_exits_cleanly(server, tmp_path):
 
 
 async def test_a_second_run_is_refused_while_a_bot_is_alive(server, tmp_path):
-    # Arrange
     body = {
         "args": [],
         "env": {"FAKE_BOT_MODE": "hold", "FAKE_BOT_MARKER": str(tmp_path / "marker.json")},
     }
 
-    # Act
     async with server.run(body) as first:
         assert first.status == 200
         assert await asyncio.wait_for(first.content.readline(), 5) == b"started\n"
@@ -156,7 +151,6 @@ async def test_a_second_run_is_refused_while_a_bot_is_alive(server, tmp_path):
             status = second.status
             text = await asyncio.wait_for(second.text(), 5)
 
-    # Assert
     assert status == 409
     assert text == CONFLICT
 
@@ -174,38 +168,32 @@ async def test_a_second_run_is_refused_while_a_bot_is_alive(server, tmp_path):
     ],
 )
 async def test_a_malformed_body_is_refused_without_echoing_the_env(server, raw_body):
-    # Act
     async with server.session.post(f"{server.url}/run", data=raw_body) as response:
         status = response.status
         text = await response.text()
 
-    # Assert
     assert status == 400
     assert text == BAD_REQUEST
     assert SECRET not in text
 
 
 async def test_the_response_sends_a_keepalive_line_while_the_bot_runs(server, tmp_path):
-    # Arrange
     body = {
         "args": [],
         "env": {"FAKE_BOT_MODE": "hold", "FAKE_BOT_MARKER": str(tmp_path / "marker.json")},
     }
 
-    # Act
     async with server.run(body) as response:
         started = await asyncio.wait_for(response.content.readline(), 5)
         keepalive = await asyncio.wait_for(response.content.readline(), 5)
         ready = await asyncio.wait_for(server.process.stdout.readline(), 5)
 
-    # Assert
     assert started == b"started\n"
     assert keepalive == b"\n"
     assert ready == b"ready\n"
 
 
 async def test_another_bot_can_start_after_the_first_exits(server, tmp_path):
-    # Arrange
     marker = tmp_path / "marker.json"
     body = write_body(marker, args=())
     async with server.run(body) as first:
@@ -213,20 +201,17 @@ async def test_another_bot_can_start_after_the_first_exits(server, tmp_path):
         assert await asyncio.wait_for(first.content.readline(), 5) == b"started\n"
         assert await read_exited(first) == b"exited 0\n"
 
-    # Act
     async with server.run(body) as second:
         status = second.status
         started = await asyncio.wait_for(second.content.readline(), 5)
         exited = await read_exited(second)
 
-    # Assert
     assert status == 200
     assert started == b"started\n"
     assert exited == b"exited 0\n"
 
 
 async def test_sigterm_is_forwarded_to_the_bot_and_the_server_exits(server, tmp_path):
-    # Arrange
     marker = tmp_path / "marker.json"
     body = {
         "args": ["--flag"],
@@ -242,11 +227,9 @@ async def test_sigterm_is_forwarded_to_the_bot_and_the_server_exits(server, tmp_
         assert await asyncio.wait_for(response.content.readline(), 5) == b"started\n"
         assert await asyncio.wait_for(server.process.stdout.readline(), 5) == b"ready\n"
 
-        # Act
         server.process.terminate()
         returncode = await asyncio.wait_for(server.process.wait(), 5)
 
-    # Assert
     assert returncode == 0
     assert json.loads(marker.read_text()) == {
         "args": ["--flag"],
@@ -256,7 +239,6 @@ async def test_sigterm_is_forwarded_to_the_bot_and_the_server_exits(server, tmp_
 
 
 async def test_the_probe_answers_503_before_the_warm_child_is_ready_and_200_after(server_factory, tmp_path):
-    # Arrange
     gate = tmp_path / "gate"
     import_marker = tmp_path / "import-marker"
     server = await server_factory(
@@ -269,7 +251,6 @@ async def test_the_probe_answers_503_before_the_warm_child_is_ready_and_200_afte
     await asyncio.wait_for(wait_probe(server.session, server.url, server.process, 503), 5)
     await asyncio.wait_for(wait_for_file(import_marker), 5)
 
-    # Act
     async with server.session.get(f"{server.url}/") as before:
         before_status = before.status
     gate.write_text("go", encoding="utf-8")
@@ -277,27 +258,23 @@ async def test_the_probe_answers_503_before_the_warm_child_is_ready_and_200_afte
     async with server.session.get(f"{server.url}/") as after:
         after_status = after.status
 
-    # Assert
     assert before_status == 503
     assert after_status == 200
 
 
 async def test_run_uses_the_warm_child_and_passes_args_and_env(server_factory, tmp_path):
-    # Arrange
     import_marker = tmp_path / "import-marker"
     marker = tmp_path / "marker.json"
     server = await server_factory(extra_env={"FAKE_BOT_IMPORT_MARKER": str(import_marker)})
     assert len(import_marker.read_text(encoding="utf-8").splitlines()) == 1
     body = write_body(marker)
 
-    # Act
     async with server.run(body) as response:
         status = response.status
         started = await asyncio.wait_for(response.content.readline(), 5)
         exited = await read_exited(response)
         rest = await asyncio.wait_for(response.read(), 5)
 
-    # Assert
     assert status == 200
     assert started == b"started\n"
     assert exited == b"exited 0\n"
@@ -310,7 +287,6 @@ async def test_run_uses_the_warm_child_and_passes_args_and_env(server_factory, t
 
 
 async def test_run_is_handed_to_a_warm_child_that_is_still_importing(server_factory, tmp_path):
-    # Arrange
     gate = tmp_path / "gate"
     import_marker = tmp_path / "import-marker"
     marker = tmp_path / "marker.json"
@@ -325,14 +301,12 @@ async def test_run_is_handed_to_a_warm_child_that_is_still_importing(server_fact
     await asyncio.wait_for(wait_for_file(import_marker), 5)
     body = write_body(marker)
 
-    # Act
     async with server.run(body) as response:
         status = response.status
         started = await asyncio.wait_for(response.content.readline(), 5)
         gate.write_text("go", encoding="utf-8")
         exited = await read_exited(response)
 
-    # Assert
     assert status == 200
     assert started == b"started\n"
     assert exited == b"exited 0\n"
@@ -344,19 +318,16 @@ async def test_run_is_handed_to_a_warm_child_that_is_still_importing(server_fact
 
 
 async def test_a_warm_child_that_fails_to_import_falls_back_to_a_fresh_process(server_factory, tmp_path):
-    # Arrange
     failure_marker = tmp_path / "import-failure"
     marker = tmp_path / "marker.json"
     server = await server_factory(extra_env={"FAKE_BOT_FAIL_IMPORT_ONCE": str(failure_marker)})
     body = write_body(marker)
 
-    # Act
     async with server.run(body) as response:
         status = response.status
         started = await asyncio.wait_for(response.content.readline(), 5)
         exited = await read_exited(response)
 
-    # Assert
     assert failure_marker.exists()
     assert status == 200
     assert started == b"started\n"

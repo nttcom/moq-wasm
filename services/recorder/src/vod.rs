@@ -410,7 +410,6 @@ mod tests {
             2,
         );
 
-        // Act
         let listed = listed_tracks(
             &[first, last],
             &["video", "audio", "video_timeline", "transcript"],
@@ -436,13 +435,10 @@ mod tests {
 
     #[tokio::test]
     async fn builds_a_complete_vod_catalog_and_a_timeline_of_the_stored_groups() {
-        // Arrange
         let recording = recorded_camera().await;
 
-        // Act
         let built = build_tracks(&recording).await.unwrap();
 
-        // Assert
         let names: Vec<&str> = built.iter().map(|track| track.name.as_str()).collect();
         assert_eq!(names, ["video_timeline", "catalog"]);
         let catalog: Catalog = serde_json::from_slice(&built[1].object.payload).unwrap();
@@ -501,7 +497,6 @@ mod tests {
             json!([{ "group": "5", "object": "2", "timestamp_us": "1000999" }]),
         );
 
-        // Act
         let timeline = recorded_timeline([&video, &audio].into_iter()).unwrap();
 
         // Assert: presentation times are floored to milliseconds
@@ -516,7 +511,6 @@ mod tests {
 
     #[tokio::test]
     async fn leaves_out_a_participant_whose_catalog_is_too_large() {
-        // Arrange
         let (_, recording) = stored_room(vec![
             ("anon/room/alice", vec![recorded_audio_archive(0)]),
             ("anon/room/mallory", vec![oversized_catalog_archive()]),
@@ -528,7 +522,6 @@ mod tests {
         )])
         .await;
 
-        // Act
         let built = build_tracks(&recording).await;
         let nothing = build_tracks(&alone).await.map(|built| built.len());
 
@@ -549,10 +542,8 @@ mod tests {
         )])
         .await;
 
-        // Act
         let built = build_tracks(&recording).await.unwrap();
 
-        // Assert
         assert!(built.is_empty());
     }
 
@@ -574,7 +565,6 @@ mod tests {
         ])
         .await;
 
-        // Act
         let built = build_tracks(&recording).await.unwrap();
 
         // Assert: no media time to depend on and no media to give a duration
@@ -595,7 +585,6 @@ mod tests {
 
     #[tokio::test]
     async fn another_replay_of_the_recording_builds_the_same_bytes() {
-        // Arrange
         let transcript = || {
             vec![
                 json!([]),
@@ -612,11 +601,9 @@ mod tests {
         ];
 
         for (first, second) in recordings {
-            // Act
             let built = build_tracks(&first).await.unwrap();
             let again = build_tracks(&second).await.unwrap();
 
-            // Assert
             let objects = |tracks: &[BuiltTrack]| -> Vec<(String, Object)> {
                 tracks
                     .iter()
@@ -649,10 +636,8 @@ mod tests {
         ])
         .await;
 
-        // Act
         let built = build_tracks(&recording).await.unwrap();
 
-        // Assert
         assert_eq!(
             transcript_in(&built, ALICE_FIRST),
             Some(vec![
@@ -683,10 +668,8 @@ mod tests {
         ])])
         .await;
 
-        // Act
         let built = build_tracks(&recording).await.unwrap();
 
-        // Assert
         assert!(built.iter().all(|track| track.name != "transcript"));
     }
 
@@ -721,7 +704,6 @@ mod tests {
             .await
             .unwrap();
 
-        // Act
         let built = build_tracks(&recording).await.unwrap();
 
         // Assert: the transcript track carries the batch records in the live shape, without the live record
@@ -763,7 +745,6 @@ mod tests {
             .await
             .unwrap();
 
-        // Act
         let built = build_tracks(&recording).await.unwrap();
 
         // Assert: the transcript is served under site/alice with the speaker below the room
@@ -799,7 +780,6 @@ mod tests {
             .await
             .unwrap();
 
-        // Act
         let built = build_tracks(&recording).await.unwrap();
 
         // Assert: the caption belongs to alice's first session
@@ -814,10 +794,8 @@ mod tests {
 
     #[tokio::test]
     async fn lists_a_participants_transcript_as_a_subtitle_timeline_on_their_media_timeline() {
-        // Arrange
         let recording = recorded_meeting(vec![json!([transcript_record(1_000, "alice")])]).await;
 
-        // Act
         let built = build_tracks(&recording).await.unwrap();
 
         // Assert: the transcript and every other track last as long as the session's media

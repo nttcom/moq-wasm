@@ -416,15 +416,12 @@ mod tests {
 
     #[test]
     fn a_pmt_repeated_in_a_later_push_reports_no_streams_again() {
-        // Arrange
         let stream = hand_built_stream().build();
         let mut demuxer = Demuxer::new();
         demuxer.push(&stream).unwrap();
 
-        // Act
         let events = demuxer.push(&stream).unwrap();
 
-        // Assert
         assert_eq!(
             count_events(&events, |event| matches!(event, MediaEvent::Streams(_))),
             0
@@ -445,10 +442,8 @@ mod tests {
             &pes_packet(0xE0, 9_000, None, &delta_frame_annexb()),
         );
 
-        // Act
         let (_, events) = demux_all(&stream.build());
 
-        // Assert
         let video = video_samples(&events);
         assert_eq!(video[0].pts, Timestamp::from_ticks(before_wrap, CLOCK_RATE));
         assert_eq!(
@@ -459,13 +454,10 @@ mod tests {
 
     #[test]
     fn demuxes_hand_built_program() {
-        // Arrange
         let stream = hand_built_stream().build();
 
-        // Act
         let (_, events) = demux_all(&stream);
 
-        // Assert
         assert_eq!(
             events[0],
             MediaEvent::Streams(StreamSet {
@@ -499,7 +491,6 @@ mod tests {
 
     #[test]
     fn an_audio_pes_packet_without_a_pts_starts_after_the_frames_before_it() {
-        // Arrange
         let mut stream = program_tables();
         let mut audio = adts_frame(&[1, 2, 3]);
         audio.extend(adts_frame(&[4, 5, 6]));
@@ -510,7 +501,6 @@ mod tests {
         ];
         stream.push(AUDIO_PID, &without_pts.concat());
 
-        // Act
         let (_, events) = demux_all(&stream.build());
 
         // Assert: two 1024-sample frames at 48 kHz after 1 s
@@ -522,17 +512,14 @@ mod tests {
 
     #[test]
     fn prepends_known_parameter_sets_to_bare_keyframes() {
-        // Arrange
         let mut stream = hand_built_stream();
         stream.push(
             VIDEO_PID,
             &pes_packet(0xE0, 96_000, None, &with_start_codes([&IDR_SLICE[..]])),
         );
 
-        // Act
         let (_, events) = demux_all(&stream.build());
 
-        // Assert
         let video = video_samples(&events);
         assert_eq!(video.len(), 3);
         assert!(video[2].is_keyframe);
@@ -541,7 +528,6 @@ mod tests {
 
     #[test]
     fn ignores_pes_data_before_program_map() {
-        // Arrange
         let orphan = TsStreamBuilder::default()
             .push(
                 VIDEO_PID,
@@ -550,16 +536,13 @@ mod tests {
             .build();
         let mut demuxer = Demuxer::new();
 
-        // Act
         let events = demuxer.push(&orphan).unwrap();
 
-        // Assert
         assert!(events.is_empty());
     }
 
     #[test]
     fn drops_the_stream_of_a_pid_a_newer_program_map_no_longer_lists() {
-        // Arrange
         let mut stream = hand_built_stream();
         stream.push(0x1000, &pmt_section(&[(VIDEO_PID, STREAM_TYPE_H264)]));
         stream.push(
@@ -567,7 +550,6 @@ mod tests {
             &pes_packet(0xC0, 96_000, None, &adts_frame(&[7, 8, 9])),
         );
 
-        // Act
         let (demuxer, events) = demux_all(&stream.build());
 
         // Assert: the audio PES pending at the new PMT is dropped with its stream
@@ -578,7 +560,6 @@ mod tests {
 
     #[test]
     fn reads_a_pid_a_newer_program_map_remaps_as_its_new_stream_type() {
-        // Arrange
         let mut stream = hand_built_stream();
         stream.push(0x1000, &pmt_section(&[(VIDEO_PID, STREAM_TYPE_AAC_ADTS)]));
         stream.push(
@@ -586,10 +567,8 @@ mod tests {
             &pes_packet(0xC0, 96_000, None, &adts_frame(&[7, 8, 9])),
         );
 
-        // Act
         let (_, events) = demux_all(&stream.build());
 
-        // Assert
         let audio = audio_samples(&events);
         assert_eq!(audio.len(), 1);
         assert_eq!(audio[0].data.as_ref(), [7, 8, 9]);
@@ -625,10 +604,8 @@ mod tests {
         assert!(stream.packet_count() >= 8);
         let cut = stream.without_packet(3);
 
-        // Act
         let (demuxer, events) = demux_all(&cut);
 
-        // Assert
         let video = video_samples(&events);
         assert_eq!(video.len(), 2);
         assert!(video[0].is_keyframe);
@@ -639,7 +616,6 @@ mod tests {
 
     #[test]
     fn rejects_pes_data_that_outgrows_the_pending_limit_across_streams() {
-        // Arrange
         let over_half = vec![0u8; MAX_PENDING_BYTES / 2 + 1];
         let stream = TsStreamBuilder::default()
             .push(PAT_PID, &pat_section(0x1000))
@@ -651,52 +627,41 @@ mod tests {
             .push(AUDIO_PID, &over_half)
             .build();
 
-        // Act
         let error = Demuxer::new().push(&stream).unwrap_err().to_string();
 
-        // Assert
         assert!(error.contains("incomplete PES packets"), "{error}");
     }
 
     #[test]
     fn rejects_an_audio_pes_packet_over_64_kib() {
-        // Arrange
         let audio = pes_packet(0xC0, 90_000, None, &vec![0; 100 * 1024]);
         let stream = program_tables().push(AUDIO_PID, &audio).build();
 
-        // Act
         let result = Demuxer::new().push(&stream);
 
-        // Assert
         assert!(result.is_err());
     }
 
     #[test]
     fn takes_a_1_mib_video_pes_packet() {
-        // Arrange
         let filler = [&[0x0C][..], &vec![0xFF; 1024 * 1024]].concat();
         let keyframe = with_start_codes([&FIXTURE_SPS[..], &FIXTURE_PPS, &IDR_SLICE, &filler]);
         let stream = program_tables()
             .push(VIDEO_PID, &pes_packet(0xE0, 90_000, None, &keyframe))
             .build();
 
-        // Act
         let (_, events) = demux_all(&stream);
 
-        // Assert
         assert_eq!(video_samples(&events).len(), 1);
     }
 
     #[test]
     fn ignores_a_duplicated_packet() {
-        // Arrange
         let stream = program_with_two_keyframes();
         let repeated = stream.with_packet_repeated(2);
 
-        // Act
         let (demuxer, events) = demux_all(&repeated);
 
-        // Assert
         assert_eq!(video_samples(&events).len(), 4);
         assert_eq!(demuxer.discontinuities(), 0);
     }
@@ -711,10 +676,8 @@ mod tests {
         .concat();
         let (_, whole) = demux_all(FIXTURE_TS);
 
-        // Act
         let (demuxer, events) = demux_all(&joined);
 
-        // Assert
         assert_eq!(video_samples(&events), video_samples(&whole)[1..]);
         assert_eq!(audio_samples(&events), audio_samples(&whole));
         assert_eq!(demuxer.discontinuities(), 0);
@@ -736,10 +699,8 @@ mod tests {
         joined.drain(4 * PACKET_SIZE..5 * PACKET_SIZE);
         joined.drain(2 * PACKET_SIZE..3 * PACKET_SIZE);
 
-        // Act
         let (demuxer, events) = demux_all(&joined);
 
-        // Assert
         let video = video_samples(&events);
         assert_eq!(video.len(), 1);
         assert_eq!(video[0].data, delta_frame_annexb());
@@ -748,17 +709,14 @@ mod tests {
 
     #[test]
     fn demuxes_ffmpeg_generated_transport_stream_in_chunks() {
-        // Arrange
         let mut demuxer = Demuxer::new();
         let mut events = Vec::new();
 
-        // Act
         for chunk in FIXTURE_TS.chunks(PACKET_SIZE * 3 + 17) {
             events.extend(demuxer.push(chunk).unwrap());
         }
         events.extend(demuxer.finish().unwrap());
 
-        // Assert
         let video = video_samples(&events);
         let audio = audio_samples(&events);
         assert_eq!(video.len(), 9);
@@ -831,13 +789,10 @@ mod tests {
         proptest! {
             #[test]
             fn the_events_do_not_depend_on_how_the_input_is_chunked(cuts in cuts()) {
-                // Arrange
                 let whole = demux(FIXTURE_TS, &[]);
 
-                // Act
                 let chunked = demux(FIXTURE_TS, &cuts);
 
-                // Assert
                 prop_assert_eq!(chunked, whole);
             }
 
@@ -853,10 +808,8 @@ mod tests {
                 let whole = demux(FIXTURE_TS, &[]);
                 let complete = demux(&[tables, &from_first_pes_starts(tail)].concat(), &[]);
 
-                // Act
                 let joined = demux(&[tables, tail].concat(), &cuts);
 
-                // Assert
                 prop_assert_eq!(&joined, &complete);
                 prop_assert!(video_samples(&whole).ends_with(&video_samples(&joined)));
                 prop_assert!(audio_samples(&whole).ends_with(&audio_samples(&joined)));
@@ -866,14 +819,12 @@ mod tests {
             fn a_malformed_pes_packet_is_an_error_not_a_panic(
                 packets in vec((any::<bool>(), pes_packet()), 1..8),
             ) {
-                // Arrange
                 let mut stream = program_tables();
                 for (is_audio, pes) in &packets {
                     stream.push(if *is_audio { AUDIO_PID } else { VIDEO_PID }, pes);
                 }
                 let mut demuxer = Demuxer::new();
 
-                // Act / Assert
                 let _ = demuxer.push(&stream.build()).and_then(|_| demuxer.finish());
             }
         }

@@ -68,17 +68,14 @@ mod tests {
 
     #[test]
     fn upsampling_keeps_the_duration() {
-        // Act
         let output = upsample(&vec![7; 320]);
 
-        // Assert
         assert_eq!(output.len(), 480);
         assert!(output.iter().all(|&sample| sample == 7));
     }
 
     #[tokio::test(start_paused = true)]
     async fn input_comes_back_after_the_delay() {
-        // Arrange
         let (pcm_sender, pcm_receiver) = mpsc::channel(4);
         let (translated_sender, mut translated_receiver) = mpsc::channel(4);
         tokio::spawn(translate(
@@ -88,7 +85,6 @@ mod tests {
         ));
         let started = Instant::now();
 
-        // Act
         pcm_sender
             .send(vec![1; 320])
             .await
@@ -97,14 +93,12 @@ mod tests {
             panic!("echo returns audio");
         };
 
-        // Assert
         assert_eq!(echoed.len(), 480);
         assert!(started.elapsed() >= Duration::from_secs(3));
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_second_of_audio_brings_both_transcripts() {
-        // Arrange
         let (pcm_sender, pcm_receiver) = mpsc::channel(4);
         let (translated_sender, mut translated_receiver) = mpsc::channel(4);
         tokio::spawn(translate(
@@ -113,7 +107,6 @@ mod tests {
             translated_sender,
         ));
 
-        // Act
         pcm_sender
             .send(vec![1; INPUT_SAMPLE_RATE])
             .await
@@ -122,7 +115,6 @@ mod tests {
         let source = translated_receiver.recv().await;
         let translated = translated_receiver.recv().await;
 
-        // Assert
         assert!(
             matches!(source, Some(TranslationOutput::SourceTranscript(piece)) if piece.text == "source")
         );
@@ -133,7 +125,6 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn back_to_back_inputs_are_each_delayed_once() {
-        // Arrange
         let (pcm_sender, pcm_receiver) = mpsc::channel(4);
         let (translated_sender, mut translated_receiver) = mpsc::channel(4);
         tokio::spawn(translate(
@@ -143,7 +134,6 @@ mod tests {
         ));
         let started = Instant::now();
 
-        // Act
         pcm_sender
             .send(vec![1; 320])
             .await
@@ -157,7 +147,6 @@ mod tests {
             panic!("echo returns audio");
         };
 
-        // Assert
         assert_eq!(second[0], 2);
         assert!(started.elapsed() < Duration::from_secs(4));
     }

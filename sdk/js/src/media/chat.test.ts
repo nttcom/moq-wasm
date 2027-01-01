@@ -4,10 +4,8 @@ import { decodeChatPayload, encodeChatPayload, eventKindOf } from './chat'
 const encode = (value: unknown) => new TextEncoder().encode(JSON.stringify(value))
 
 test('a live chat message is encoded as one event timeline record with T and data.text', () => {
-  // Act / Assert
   expect(encodeChatPayload('hello', 1_700_000_000_000)).toBe('[{"T":1700000000000,"data":{"text":"hello"}}]')
 
-  // Arrange
   const originalNow = Date.now
   Date.now = () => 42
 
@@ -20,7 +18,6 @@ test('a live chat message is encoded as one event timeline record with T and dat
 })
 
 test('a live chat object decodes its last record, a legacy object, and falls back to its text and now', () => {
-  // Arrange
   const array = JSON.stringify([
     { T: 1, data: { text: 'first' } },
     { T: 2, data: { text: 'second' } }
@@ -65,7 +62,6 @@ test('a live chat object decodes its last record, a legacy object, and falls bac
 })
 
 test('the legacy and current event types map to chat and transcript, and other types are unknown', () => {
-  // Act / Assert
   expect(eventKindOf('io.skyway.research.moqt.chat.v1')).toBe('chat')
   expect(eventKindOf('com.skyway.chat.v1')).toBe('chat')
   expect(eventKindOf('io.skyway.research.moqt.transcript.v1')).toBe('transcript')

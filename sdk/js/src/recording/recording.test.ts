@@ -118,7 +118,6 @@ async function isOpen(recording: Recording): Promise<boolean> {
 }
 
 test('a recording is published under its app, both escaped, with or without a trailing slash', () => {
-  // Act / Assert
   expect(publishUrl('https://recorder.example/', 'app', 'rec-1')).toBe(PUBLISH_URL)
   expect(publishUrl('https://recorder.example/base', 'a/b', 'r?1')).toBe(
     'https://recorder.example/base/apps/a%2Fb/recordings/r%3F1/publish'
@@ -126,13 +125,10 @@ test('a recording is published under its app, both escaped, with or without a tr
 })
 
 test('the first line of the answer names the replay prefix and when the recording started', async () => {
-  // Arrange
   const recorder = new FakeRecorder()
 
-  // Act
   const recording = await recorder.open('jwt')
 
-  // Assert
   expect(recording.prefix).toEqual(['app', 'room', 'recordings', 'rec-1'])
   expect(recording.startedAtMs).toBe(1_700_000_000_000)
   expect(recorder.answers[0].url).toBe(PUBLISH_URL)
@@ -142,15 +138,12 @@ test('the first line of the answer names the replay prefix and when the recordin
 })
 
 test('a refused publish rejects with the status and the error code the recorder sent', async () => {
-  // Arrange
   const recorder = new FakeRecorder()
   const { opening } = await recorder.start()
 
-  // Act
   recorder.answers[0].refuse(409, 'recording_not_finished')
   const error = await opening.catch((error: unknown) => error)
 
-  // Assert
   expect(error).toBeInstanceOf(RecorderError)
   expect((error as RecorderError).status).toBe(409)
   expect((error as RecorderError).message).toBe('recording_not_finished')
@@ -158,41 +151,33 @@ test('a refused publish rejects with the status and the error code the recorder 
 })
 
 test('a refused publish whose body is JSON null rejects with the status', async () => {
-  // Arrange
   const recorder = new FakeRecorder()
   const { opening } = await recorder.start()
 
-  // Act
   recorder.answers[0].response.resolve(Response.json(null, { status: 502 }))
   const error = await opening.catch((error: unknown) => error)
 
-  // Assert
   expect(error).toBeInstanceOf(RecorderError)
   expect((error as RecorderError).status).toBe(502)
   expect((error as RecorderError).message).toBe('the recorder answered 502')
 })
 
 test('a description without the renewal period rejects and closes the answer', async () => {
-  // Arrange
   const recorder = new FakeRecorder()
   const { opening } = await recorder.start()
 
-  // Act
   recorder.answers[0].describe('{"namespace_prefix":"app/room/recordings/rec-1"}')
   const error = await opening.catch((error: unknown) => error)
 
-  // Assert
   expect(error).toBeInstanceOf(Error)
   expect(recorder.answers[0].isClosed).toBe(true)
 })
 
 test('a renewal opens the next answer and closes the previous one a minute later', async () => {
-  // Arrange
   const tokens = ['first', 'second']
   const recorder = new FakeRecorder()
   await recorder.open(async () => tokens.shift()!)
 
-  // Act
   await recorder.advanceBy(RENEW_AFTER_MS)
   recorder.answers[1].describe()
   await recorder.advanceBy(OVERLAP_MS - 1)
@@ -206,62 +191,50 @@ test('a renewal opens the next answer and closes the previous one a minute later
 })
 
 test('the next renewal is counted from the answer that replaced the previous one', async () => {
-  // Arrange
   const recorder = new FakeRecorder()
   await recorder.open()
   await recorder.advanceBy(RENEW_AFTER_MS)
   recorder.answers[1].describe()
 
-  // Act
   await recorder.advanceBy(RENEW_AFTER_MS)
 
-  // Assert
   expect(recorder.answers).toHaveLength(3)
 })
 
 test('an answer that ends without the page closing it is replaced at once', async () => {
-  // Arrange
   const recorder = new FakeRecorder()
   const recording = await recorder.open()
 
-  // Act
   recorder.answers[0].end()
   await recorder.advanceBy(0)
   recorder.answers[1].describe()
   await recorder.advanceBy(0)
 
-  // Assert
   expect(recorder.answers).toHaveLength(2)
   expect(recorder.answers[1].isClosed).toBe(false)
   expect(await isOpen(recording)).toBe(true)
 })
 
 test('a failed renewal keeps the current answer', async () => {
-  // Arrange
   const recorder = new FakeRecorder()
   const recording = await recorder.open()
   await recorder.advanceBy(RENEW_AFTER_MS)
 
-  // Act
   recorder.answers[1].refuse(503, 'replay_busy')
   await recorder.advanceBy(0)
 
-  // Assert
   expect(recorder.answers[0].isClosed).toBe(false)
   expect(await isOpen(recording)).toBe(true)
 })
 
 test('the recording closes with the error when an ended answer cannot be replaced', async () => {
-  // Arrange
   const recorder = new FakeRecorder()
   const recording = await recorder.open()
   recorder.answers[0].end()
   await recorder.advanceBy(0)
 
-  // Act
   recorder.answers[1].refuse(404, 'no_recording')
 
-  // Assert
   const error = await recording.closed
   expect(error).toBeInstanceOf(RecorderError)
   expect((error as RecorderError).status).toBe(404)
@@ -278,7 +251,6 @@ test('close() closes the current answer, the one it replaced and the one being o
   )
   await recorder.advanceBy(30_000)
 
-  // Act
   recording.close()
   await recorder.advanceBy(0)
 
@@ -290,15 +262,12 @@ test('close() closes the current answer, the one it replaced and the one being o
 })
 
 test('the recording closes with its session', async () => {
-  // Arrange
   const recorder = new FakeRecorder()
   const { promise: closed, resolve: closeSession } = Promise.withResolvers<CloseInfo>()
   const recording = await recorder.open(undefined, { closed })
 
-  // Act
   closeSession({ code: undefined, reason: '' })
 
-  // Assert
   expect(await recording.closed).toBeUndefined()
   expect(recorder.openAnswers).toBe(0)
 })

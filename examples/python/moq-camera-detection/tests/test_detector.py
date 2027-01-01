@@ -53,22 +53,18 @@ class LateFirstAnswerVision:
 
 
 async def test_a_pictures_answer_is_recorded_at_its_location_with_the_prompts():
-    # Arrange
     vision = StubVision(answers=["yes"])
 
-    # Act
     down, _ = await run_test(
         CameraDetector(vision),
         frames_to_send=[prompt_message(), camera_picture((42, 3)), SleepFrame(0.1)],
     )
 
-    # Assert
     assert records(down) == [{"L": [42, 3], "data": {"prompt": (7, 0), "answers": ["yes"]}}]
     assert down[-1].message.track == EVENT_TIMELINE_TRACK
 
 
 async def test_pictures_are_asked_for_only_once_a_prompt_came():
-    # Act
     _, up_without = await run_test(CameraDetector(StubVision(answers=["yes"])), frames_to_send=[SleepFrame(0.3)])
     _, up_with = await run_test(
         CameraDetector(StubVision(answers=["yes"])), frames_to_send=[prompt_message(), SleepFrame(0.3)]
@@ -80,13 +76,11 @@ async def test_pictures_are_asked_for_only_once_a_prompt_came():
 
 
 async def test_an_answer_returned_after_a_newer_one_is_not_recorded():
-    # Act
     down, _ = await run_test(
         CameraDetector(LateFirstAnswerVision(rgb_to_jpeg(camera_picture((0, 0)).image, SIZE))),
         frames_to_send=[prompt_message(), camera_picture((44, 0)), camera_picture((44, 1), 10), SleepFrame(0.1)],
     )
 
-    # Assert
     assert records(down) == [{"L": [44, 1], "data": {"prompt": (7, 0), "answers": ["no"]}}]
 
 
@@ -99,14 +93,12 @@ async def requests_while(detector: CameraDetector, fail_requests) -> list[UserIm
 
 
 async def test_a_request_no_picture_answers_is_asked_again():
-    # Arrange
     detector = CameraDetector(StubVision(answers=["yes"]))
 
     async def time_out():
         await asyncio.sleep(0.15)
         await detector._request_failed({"error": "no picture of camera of camera came in time"})
 
-    # Act
     requests = await requests_while(detector, time_out)
 
     # Assert: the prompt is kept while the camera is paused
@@ -114,7 +106,6 @@ async def test_a_request_no_picture_answers_is_asked_again():
 
 
 async def test_a_camera_that_left_is_asked_for_no_more_pictures():
-    # Arrange
     detector = CameraDetector(StubVision(answers=["yes"]))
 
     async def leave():
@@ -122,8 +113,6 @@ async def test_a_camera_that_left_is_asked_for_no_more_pictures():
         detector.camera_left()
         await detector._request_failed({"error": "camera left"})
 
-    # Act
     requests = await requests_while(detector, leave)
 
-    # Assert
     assert len(requests) == 1

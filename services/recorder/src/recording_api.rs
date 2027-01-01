@@ -344,7 +344,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_finish_is_retried_while_the_api_is_busy_or_failing_but_not_once_refused() {
-        // Arrange
         let (url, calls, _server) = answering(vec![
             StatusCode::SERVICE_UNAVAILABLE,
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -354,10 +353,8 @@ mod tests {
         ])
         .await;
 
-        // Act
         let finished = finish(&url).await;
 
-        // Assert
         let error = format!("{:#}", finished.unwrap_err());
         assert!(
             error.starts_with("recorder service answered 401"),
@@ -368,7 +365,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_storage_token_fetch_is_retried_through_an_api_restart_but_not_once_refused() {
-        // Arrange
         let (url, calls, _server) = answering(vec![
             StatusCode::SERVICE_UNAVAILABLE,
             StatusCode::BAD_GATEWAY,
@@ -378,10 +374,8 @@ mod tests {
         let key = RecordingKey::new("anon", "id").unwrap();
         let recording = OwnRecording::new(RecordingApiClient::new(&url), key, "key".to_string());
 
-        // Act
         let token = recording.storage_token(FAST).await;
 
-        // Assert
         let error = format!("{:#}", token.err().unwrap());
         assert!(
             error.starts_with("recorder service answered 409"),
@@ -392,7 +386,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_refused_connection_is_retried_until_the_budget_of_create_is_spent() {
-        // Arrange
         let budget = Duration::from_millis(200);
         let retry = RetryPolicy {
             initial_delay: Duration::from_millis(20),
@@ -401,10 +394,8 @@ mod tests {
         };
         let started = std::time::Instant::now();
 
-        // Act
         let created = create(REFUSED_URL, retry).await;
 
-        // Assert
         assert!(created.is_err());
         assert!(started.elapsed() >= budget);
     }
@@ -424,10 +415,8 @@ mod tests {
             }
         });
 
-        // Act
         let created = create(&url, FAST).await;
 
-        // Assert
         api.abort();
         assert!(created.is_err());
         assert_eq!(*connections.lock().unwrap(), 1);
@@ -438,10 +427,8 @@ mod tests {
         // Arrange: 4096 bytes fall in the middle of a two-byte character
         let error = format!("a{}", "é".repeat(3000));
 
-        // Act
         let report = FinishReport::failed(&error);
 
-        // Assert
         assert!(matches!(
             report,
             FinishReport::Failed { error: cut } if cut.len() == 4095 && error.starts_with(&cut)

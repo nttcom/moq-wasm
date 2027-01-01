@@ -296,14 +296,11 @@ mod tests {
 
     #[tokio::test]
     async fn list_returns_only_the_callers_projects_with_their_role() {
-        // Arrange
         let console = start_console(development(TWO)).await;
         add_to_project(&console, "p-1", TWO, "member");
 
-        // Act
         let response = console.get("/api/projects").await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(
             response.json::<Value>().await.unwrap(),
@@ -318,7 +315,6 @@ mod tests {
 
     #[tokio::test]
     async fn list_moves_the_callers_apps_from_before_projects_into_a_project_they_own() {
-        // Arrange
         let console = start_console(development(THREE)).await;
         let mut registry = console.registry_file.body();
         registry.as_array_mut().unwrap().push(json!(
@@ -327,7 +323,6 @@ mod tests {
         ));
         console.registry_file.put(&registry);
 
-        // Act
         let listed = console
             .get("/api/projects")
             .await
@@ -335,7 +330,6 @@ mod tests {
             .await
             .unwrap();
 
-        // Assert
         let personal = &listed["projects"][0];
         assert_eq!(listed["projects"].as_array().unwrap().len(), 1);
         assert_eq!(personal["name"], THREE);
@@ -369,7 +363,6 @@ mod tests {
         ));
         console.registry_file.put(&registry);
 
-        // Act
         let listed = console
             .get("/api/projects")
             .await
@@ -383,7 +376,6 @@ mod tests {
             .await
             .unwrap();
 
-        // Assert
         assert_eq!(listed["projects"].as_array().unwrap().len(), 1);
         assert_eq!(listed["projects"][0]["projectId"], "p-3");
         assert_eq!(again, listed);
@@ -411,7 +403,6 @@ mod tests {
         ));
         console.registry_file.put(&registry);
 
-        // Act
         let listed = console
             .get("/api/projects")
             .await
@@ -419,7 +410,6 @@ mod tests {
             .await
             .unwrap();
 
-        // Assert
         let personal = &listed["projects"][0];
         assert_eq!(listed["projects"].as_array().unwrap().len(), 1);
         assert_eq!(personal["role"], "owner");
@@ -439,28 +429,22 @@ mod tests {
 
     #[tokio::test]
     async fn list_answers_503_when_the_registry_cannot_be_read() {
-        // Arrange
         let console = start_console(development(ONE)).await;
         console.registry_file.write("not a registry");
 
-        // Act
         let response = console.get("/api/projects").await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 
     #[tokio::test]
     async fn create_makes_the_caller_the_owner_of_a_new_project() {
-        // Arrange
         let console = start_console(development(THREE)).await;
 
-        // Act
         let response = console
             .post("/api/projects", Some(json!({ "name": " lab " })))
             .await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::CREATED);
         let created = response.json::<Value>().await.unwrap()["project"].clone();
         assert_eq!(created["name"], "lab");
@@ -476,18 +460,15 @@ mod tests {
 
     #[tokio::test]
     async fn a_member_may_neither_rename_nor_delete_the_project_and_a_stranger_does_not_see_it() {
-        // Arrange
         let member = start_console(development(TWO)).await;
         add_to_project(&member, "p-1", TWO, "member");
         let stranger = start_console(development(THREE)).await;
         let rename = Some(json!({ "name": "mine" }));
 
-        // Act
         let renamed = member.patch("/api/projects/p-1", rename.clone()).await;
         let deleted = member.delete("/api/projects/p-1").await;
         let renamed_by_stranger = stranger.patch("/api/projects/p-1", rename).await;
 
-        // Assert
         assert_eq!(
             error_of(renamed).await,
             (StatusCode::FORBIDDEN, json!("not_owner"))
@@ -508,15 +489,12 @@ mod tests {
 
     #[tokio::test]
     async fn an_owner_renames_the_project() {
-        // Arrange
         let console = start_console(development(ONE)).await;
 
-        // Act
         let response = console
             .patch("/api/projects/p-1", Some(json!({ "name": "cams" })))
             .await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(
             response.json::<Value>().await.unwrap()["project"]["name"],
@@ -530,15 +508,12 @@ mod tests {
 
     #[tokio::test]
     async fn delete_refuses_a_project_with_apps_and_removes_an_empty_one() {
-        // Arrange
         let console = start_console(development(ONE)).await;
 
-        // Act
         let with_apps = console.delete("/api/projects/p-1").await;
         console.delete("/api/apps/app-1").await;
         let emptied = console.delete("/api/projects/p-1").await;
 
-        // Assert
         assert_eq!(
             error_of(with_apps).await,
             (StatusCode::CONFLICT, json!("project_has_apps"))
@@ -549,13 +524,10 @@ mod tests {
 
     #[tokio::test]
     async fn list_apps_returns_the_projects_apps_without_their_secrets() {
-        // Arrange
         let console = start_console(development(ONE)).await;
 
-        // Act
         let response = console.get("/api/projects/p-1/apps").await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(
             response.json::<Value>().await.unwrap(),
@@ -566,7 +538,6 @@ mod tests {
 
     #[tokio::test]
     async fn list_apps_shows_the_demo_app_only_in_the_developer_project() {
-        // Arrange
         let developer = start_console(development(ONE)).await;
         let renamed = developer
             .patch(
@@ -577,11 +548,9 @@ mod tests {
         assert_eq!(renamed.status(), StatusCode::OK);
         let other = start_console(development(TWO)).await;
 
-        // Act
         let listed = developer.get("/api/projects/p-1/apps").await;
         let listed_elsewhere = other.get("/api/projects/p-2/apps").await;
 
-        // Assert
         assert_eq!(
             listed.json::<Value>().await.unwrap(),
             json!({ "apps": [
@@ -599,7 +568,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_developer_project_with_only_the_demo_app_can_be_deleted() {
-        // Arrange
         let console = start_console(development(ONE)).await;
         console
             .patch(
@@ -616,27 +584,22 @@ mod tests {
             .unwrap();
         assert_eq!(listed["apps"][0]["appId"], "demo");
 
-        // Act
         let deleted = console.delete("/api/projects/p-1").await;
 
-        // Assert
         assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
         assert!(project(&console.projects_file.body(), "p-1").is_none());
     }
 
     #[tokio::test]
     async fn a_stranger_has_no_apps_to_list_or_create() {
-        // Arrange
         let console = start_console(development(THREE)).await;
         let before = console.registry_file.body();
 
-        // Act
         let listed = console.get("/api/projects/p-1/apps").await;
         let created = console
             .post("/api/projects/p-1/apps", Some(json!({ "name": "x" })))
             .await;
 
-        // Assert
         assert_eq!(
             error_of(listed).await,
             (StatusCode::NOT_FOUND, json!("no_project"))
@@ -650,11 +613,9 @@ mod tests {
 
     #[tokio::test]
     async fn create_app_registers_an_app_in_the_project_and_returns_its_secret_once() {
-        // Arrange
         let console = start_console(development(TWO)).await;
         add_to_project(&console, "p-1", TWO, "member");
 
-        // Act
         let response = console
             .post(
                 "/api/projects/p-1/apps",
@@ -662,7 +623,6 @@ mod tests {
             )
             .await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::CREATED);
         let created = response.json::<Value>().await.unwrap();
         let app_id = created["app"]["appId"].as_str().unwrap().to_owned();
@@ -678,7 +638,6 @@ mod tests {
 
     #[tokio::test]
     async fn create_app_refuses_an_app_beyond_the_limit_per_project() {
-        // Arrange
         let console = start_console(development(ONE)).await;
         let mut apps: Vec<Value> = (0..MAX_APPS_PER_PROJECT)
             .map(|index| json!({ "appId": format!("app-{index}"), "secret": "s", "isRelay": false, "projectId": "p-1" }))
@@ -689,7 +648,6 @@ mod tests {
         console.registry_file.put(&Value::Array(apps));
         let before = console.registry_file.body();
 
-        // Act
         let full = console
             .post(
                 "/api/projects/p-1/apps",
@@ -697,7 +655,6 @@ mod tests {
             )
             .await;
 
-        // Assert
         assert_eq!(
             error_of(full).await,
             (StatusCode::BAD_REQUEST, json!("too_many_apps"))
@@ -707,15 +664,12 @@ mod tests {
 
     #[tokio::test]
     async fn create_app_rejects_an_invalid_name() {
-        // Arrange
         let console = start_console(development(ONE)).await;
 
-        // Act
         let response = console
             .post("/api/projects/p-1/apps", Some(json!({ "name": "" })))
             .await;
 
-        // Assert
         assert_eq!(
             error_of(response).await,
             (StatusCode::BAD_REQUEST, json!("invalid_name"))
@@ -724,10 +678,8 @@ mod tests {
 
     #[tokio::test]
     async fn an_owner_adds_a_member_by_email() {
-        // Arrange
         let console = start_console(development(ONE)).await;
 
-        // Act
         let response = console
             .post(
                 "/api/projects/p-1/members",
@@ -735,7 +687,6 @@ mod tests {
             )
             .await;
 
-        // Assert
         assert_eq!(response.status(), StatusCode::CREATED);
         let member = response.json::<Value>().await.unwrap()["member"].clone();
         assert_eq!(member["email"], TWO);
@@ -746,13 +697,11 @@ mod tests {
 
     #[tokio::test]
     async fn adding_a_member_needs_an_owner_a_valid_email_and_a_new_member() {
-        // Arrange
         let owner = start_console(development(ONE)).await;
         let member = start_console(development(TWO)).await;
         add_to_project(&member, "p-1", TWO, "member");
         let add = |email: &str| Some(json!({ "email": email, "role": "member" }));
 
-        // Act
         let malformed = owner
             .post("/api/projects/p-1/members", add("someone"))
             .await;
@@ -765,7 +714,6 @@ mod tests {
             )
             .await;
 
-        // Assert
         assert_eq!(
             error_of(malformed).await,
             (StatusCode::BAD_REQUEST, json!("invalid_email"))
@@ -786,14 +734,11 @@ mod tests {
 
     #[tokio::test]
     async fn list_members_shows_every_member_and_the_callers_role() {
-        // Arrange
         let console = start_console(development(TWO)).await;
         add_to_project(&console, "p-1", TWO, "member");
 
-        // Act
         let response = console.get("/api/projects/p-1/members").await;
 
-        // Assert
         assert_eq!(
             response.json::<Value>().await.unwrap(),
             json!({ "members": [
@@ -805,12 +750,10 @@ mod tests {
 
     #[tokio::test]
     async fn change_role_promotes_a_member_and_keeps_the_last_owner() {
-        // Arrange
         let console = start_console(development(ONE)).await;
         add_to_project(&console, "p-1", TWO, "member");
         let to = |role: &str| Some(json!({ "role": role }));
 
-        // Act
         let demoted = console
             .patch(
                 "/api/projects/p-1/members?email=one%40example.com",
@@ -830,7 +773,6 @@ mod tests {
             )
             .await;
 
-        // Assert
         assert_eq!(
             error_of(demoted).await,
             (StatusCode::CONFLICT, json!("last_owner"))
@@ -848,11 +790,9 @@ mod tests {
 
     #[tokio::test]
     async fn remove_member_takes_a_member_out_and_keeps_the_last_owner() {
-        // Arrange
         let console = start_console(development(ONE)).await;
         add_to_project(&console, "p-1", TWO, "member");
 
-        // Act
         let removed = console
             .delete("/api/projects/p-1/members?email=two%40example.com")
             .await;
@@ -860,7 +800,6 @@ mod tests {
             .delete("/api/projects/p-1/members?email=one%40example.com")
             .await;
 
-        // Assert
         assert_eq!(removed.status(), StatusCode::NO_CONTENT);
         assert_eq!(
             error_of(last_owner).await,
@@ -878,11 +817,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_member_uses_the_projects_apps_but_cannot_remove_the_owner() {
-        // Arrange
         let console = start_console(development(TWO)).await;
         add_to_project(&console, "p-1", TWO, "member");
 
-        // Act
         let token = console
             .post(
                 "/api/apps/app-1/tokens",
@@ -893,7 +830,6 @@ mod tests {
             .delete("/api/projects/p-1/members?email=one%40example.com")
             .await;
 
-        // Assert
         assert_eq!(token.status(), StatusCode::OK);
         assert_eq!(
             error_of(removed).await,

@@ -16,11 +16,9 @@ function pushAll(batches: Float32Array[][], firstTimestampMicros: number): MonoF
 }
 
 test('two 10 ms stereo batches make one 20 ms mono frame stamped with the first', () => {
-  // Arrange
   const left = Float32Array.from({ length: 480 }, () => 0.5)
   const right = Float32Array.from({ length: 480 }, () => -0.25)
 
-  // Act
   const frames = pushAll(
     [
       [left, right],
@@ -29,20 +27,16 @@ test('two 10 ms stereo batches make one 20 ms mono frame stamped with the first'
     1_000
   )
 
-  // Assert
   expect(frames).toHaveLength(1)
   expect(frames[0].timestampMicros).toBe(1_000)
   expect([...new Set(frames[0].pcm)]).toEqual([0.125])
 })
 
 test('a frame is not emitted before it fills', () => {
-  // Arrange
   const frames = new MonoFrames(FRAME, SAMPLE_RATE)
 
-  // Act
   const made = frames.push([new Float32Array(FRAME - 1)], 0)
 
-  // Assert
   expect(made).toEqual([])
   expect(frames.atFrameStart).toBe(false)
 })
@@ -61,7 +55,6 @@ test('the frames and their timestamps do not depend on how the samples are batch
       start += length
     }
 
-    // Act
     const batched = pushAll(cuts, 5_000_000)
     const whole = pushAll([[samples]], 5_000_000)
 

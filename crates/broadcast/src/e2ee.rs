@@ -911,34 +911,27 @@ mod tests {
 
     #[tokio::test]
     async fn with_keys_rejects_draft14_and_accepts_draft18() {
-        // Arrange
         let draft14 = FakeRelay::spawn("e2ee-draft14");
         let session14 = draft14.connect().await;
         let keys = keys_with_send_key(1, 1);
 
-        // Act
         let refused = Broadcast::with_keys(&session14, namespace(), keys.clone());
 
-        // Assert
         assert!(matches!(
             refused,
             Err(E2eeError::UnsupportedMoqtVersion(Version::Draft14))
         ));
 
-        // Arrange
         let draft18 = FakeRelay::spawn_draft18("e2ee-draft18");
         let session18 = draft18.connect().await;
 
-        // Act
         let accepted = Broadcast::with_keys(&session18, namespace(), keys);
 
-        // Assert
         assert!(accepted.is_ok(), "{:?}", accepted.err());
     }
 
     #[test]
     fn key_rotation_names_replace_invalid_utf8() {
-        // Arrange
         let track = FullTrackName::new(
             TrackNamespace::from_fields([&b"cam\xff"[..]]),
             TrackName::from(&b"video\xfe"[..]),
@@ -949,18 +942,15 @@ mod tests {
             track,
         };
 
-        // Act
         let fields = event.namespace_fields();
         let name = event.track_name();
 
-        // Assert
         assert_eq!(fields, vec!["cam\u{fffd}"]);
         assert_eq!(name, "video\u{fffd}");
     }
 
     #[test]
     fn status_object_passes_through_track_decryption_unchanged() {
-        // Arrange
         let decryption = track_decryption(&keys_with_send_key(1, 1), NAMESPACE, VIDEO_TRACK_NAME);
         let status_object = ReceivedObject {
             group_id: 3,
@@ -972,16 +962,13 @@ mod tests {
             payload: Bytes::new(),
         };
 
-        // Act
         let received = decryption.try_unprotect(status_object.clone()).ok();
 
-        // Assert
         assert_eq!(received, Some(status_object));
     }
 
     #[test]
     fn empty_normal_object_does_not_pass_through_track_decryption() {
-        // Arrange
         let decryption = track_decryption(&keys_with_send_key(1, 1), NAMESPACE, VIDEO_TRACK_NAME);
         let object = ReceivedObject {
             group_id: 3,
@@ -996,10 +983,8 @@ mod tests {
             payload: Bytes::new(),
         };
 
-        // Act
         let result = decryption.try_unprotect(object);
 
-        // Assert
         assert!(matches!(result, Err(UnprotectError::MissingKeyId)));
 
         // Arrange: a valid Key ID header with an empty payload still fails authentication.
@@ -1022,10 +1007,8 @@ mod tests {
             payload: Bytes::new(),
         };
 
-        // Act
         let result = decryption.try_unprotect(object);
 
-        // Assert
         assert!(matches!(
             result,
             Err(UnprotectError::AuthenticationFailed { key_id }) if key_id == KeyId::new(1)
@@ -1034,7 +1017,6 @@ mod tests {
 
     #[tokio::test]
     async fn next_decrypted_skips_objects_that_fail_to_decrypt() {
-        // Arrange
         let keys = keys_with_send_key(1, 1);
         let track = full_track_name(NAMESPACE, VIDEO_TRACK_NAME);
         let decryption = track_decryption(&keys, NAMESPACE, VIDEO_TRACK_NAME);
@@ -1051,14 +1033,12 @@ mod tests {
         let encrypted = received_object(1, 1, protected.extension_headers, protected.payload);
         let mut objects = [Ok(Some(plaintext)), Ok(Some(encrypted)), Ok(None)].into_iter();
 
-        // Act
         let object = TrackDecryption::next_decrypted::<(), _>(Some(&decryption), || {
             std::future::ready(objects.next().unwrap())
         })
         .await
         .unwrap();
 
-        // Assert
         let object = object.expect("the encrypted object decrypts");
         assert_eq!(object.object_id, 1);
         assert_eq!(object.payload, Bytes::from_static(b"data"));
@@ -1066,19 +1046,16 @@ mod tests {
 
     #[tokio::test]
     async fn next_decrypted_passes_objects_through_without_decryption() {
-        // Arrange
         let plaintext =
             received_object(1, 0, ExtensionHeaders::default(), Bytes::from_static(b"x"));
         let mut objects = [Ok(Some(plaintext))].into_iter();
 
-        // Act
         let object = TrackDecryption::next_decrypted::<(), _>(None, || {
             std::future::ready(objects.next().unwrap())
         })
         .await
         .unwrap();
 
-        // Assert
         let object = object.expect("the object passes through");
         assert_eq!(object.object_id, 0);
         assert_eq!(object.payload, Bytes::from_static(b"x"));
@@ -1086,37 +1063,30 @@ mod tests {
 
     #[tokio::test]
     async fn next_decrypted_returns_the_reader_error() {
-        // Arrange
         let keys = keys_with_send_key(1, 1);
         let decryption = track_decryption(&keys, NAMESPACE, VIDEO_TRACK_NAME);
         let mut objects = [Err("reset")].into_iter();
 
-        // Act
         let result = TrackDecryption::next_decrypted(Some(&decryption), || {
             std::future::ready(objects.next().unwrap())
         })
         .await;
 
-        // Assert
         assert!(matches!(result, Err("reset")));
     }
 
     #[test]
     fn try_unprotect_reports_why_an_object_is_dropped() {
-        // Arrange
         let track = full_track_name(NAMESPACE, VIDEO_TRACK_NAME);
         let decryption = track_decryption(&keys_with_send_key(1, 1), NAMESPACE, VIDEO_TRACK_NAME);
         let plaintext =
             received_object(1, 0, ExtensionHeaders::default(), Bytes::from_static(b"x"));
 
-        // Act
         let missing = decryption.try_unprotect(plaintext.clone());
 
-        // Assert
         assert!(matches!(missing, Err(UnprotectError::MissingKeyId)));
         assert_eq!(TrackDecryption::decrypt(Some(&decryption), plaintext), None);
 
-        // Arrange
         let producer = keys_with_send_key(1, 1);
         let protected = producer
             .protect(
@@ -1130,16 +1100,13 @@ mod tests {
             track_decryption(&keys_with_send_key(1, 2), NAMESPACE, VIDEO_TRACK_NAME);
         let object = received_object(1, 0, protected.extension_headers, protected.payload);
 
-        // Act
         let failed = wrong_decryption.try_unprotect(object);
 
-        // Assert
         assert!(matches!(
             failed,
             Err(UnprotectError::AuthenticationFailed { key_id }) if key_id == KeyId::new(1)
         ));
 
-        // Arrange
         let producer = keys_with_send_key(2, 2);
         let protected = producer
             .protect(
@@ -1151,10 +1118,8 @@ mod tests {
             .object;
         let object = received_object(1, 1, protected.extension_headers, protected.payload);
 
-        // Act
         let unknown = decryption.try_unprotect(object);
 
-        // Assert
         assert!(matches!(
             unknown,
             Err(UnprotectError::UnknownKeyId { key_id }) if key_id == KeyId::new(2)
@@ -1163,7 +1128,6 @@ mod tests {
 
     #[tokio::test]
     async fn unprotect_restores_flat_loc_headers_and_hides_protected_properties_on_wire() {
-        // Arrange
         let keys = keys_with_send_key(7, 7);
         let track = full_track_name(NAMESPACE, "video");
         let extensions = vec![
@@ -1204,7 +1168,6 @@ mod tests {
                 value: VariantType::Even(1),
             });
 
-        // Act
         let decrypted = track_decryption(&keys, NAMESPACE, "video")
             .try_unprotect(received_object(
                 CAPTURE_US,
@@ -1240,7 +1203,6 @@ mod tests {
 
     #[tokio::test]
     async fn unknown_key_warns_once_and_counts_later_drops() {
-        // Arrange
         let producer = keys_with_send_key(2, 2);
         let receiver = NamespaceKeys::receive_only();
         receiver.add_key(KeyId::new(1), base_key(1));
@@ -1249,11 +1211,9 @@ mod tests {
         let (logs, _guard) = capture_logs(tracing::Level::WARN);
         let decryption = track_decryption(&receiver, NAMESPACE, "video");
 
-        // Act
         let first = decryption.try_unprotect(object.clone());
         let second = decryption.try_unprotect(object);
 
-        // Assert
         assert!(matches!(
             first,
             Err(UnprotectError::UnknownKeyId { key_id }) if key_id == KeyId::new(2)
@@ -1274,18 +1234,15 @@ mod tests {
 
     #[tokio::test]
     async fn wrong_key_warns_once_per_failure_kind_and_key_id() {
-        // Arrange
         let producer = keys_with_send_key(1, 1);
         let receiver = keys_with_send_key(1, 2);
         let object = object_under(&producer, 0);
         let (logs, _guard) = capture_logs(tracing::Level::WARN);
         let decryption = track_decryption(&receiver, NAMESPACE, "video");
 
-        // Act
         let first = decryption.try_unprotect(object.clone());
         let second = decryption.try_unprotect(object);
 
-        // Assert
         assert!(matches!(
             first,
             Err(UnprotectError::AuthenticationFailed { key_id }) if key_id == KeyId::new(1)
@@ -1306,18 +1263,15 @@ mod tests {
 
     #[tokio::test]
     async fn plaintext_object_with_keys_warns_once() {
-        // Arrange
         let receiver = keys_with_send_key(1, 1);
         let decryption = track_decryption(&receiver, NAMESPACE, "video");
         let plaintext =
             received_object(10, 0, ExtensionHeaders::default(), Bytes::from_static(b"x"));
         let (logs, _guard) = capture_logs(tracing::Level::WARN);
 
-        // Act
         let first = decryption.try_unprotect(plaintext.clone());
         let second = decryption.try_unprotect(plaintext);
 
-        // Assert
         assert!(matches!(first, Err(UnprotectError::MissingKeyId)));
         assert!(matches!(second, Err(UnprotectError::MissingKeyId)));
         let text = logs.text();
@@ -1332,7 +1286,6 @@ mod tests {
 
     #[tokio::test]
     async fn an_authentication_failure_warns_after_64_unknown_keys() {
-        // Arrange
         let receiver = keys_with_send_key(1, 1);
         let track = full_track_name(NAMESPACE, "video");
         let (logs, _guard) = capture_logs(tracing::Level::WARN);
@@ -1368,7 +1321,6 @@ mod tests {
             .unwrap()
             .object;
 
-        // Act
         let result = decryption.try_unprotect(received_object(
             1,
             64,
@@ -1376,7 +1328,6 @@ mod tests {
             protected.payload,
         ));
 
-        // Assert
         assert!(matches!(
             result,
             Err(UnprotectError::AuthenticationFailed { key_id }) if key_id == KeyId::new(1)
@@ -1397,7 +1348,6 @@ mod tests {
 
     #[tokio::test]
     async fn replacing_or_removing_a_key_forgets_decryption_failure_marks() {
-        // Arrange
         let producer = keys_with_send_key(1, 1);
         let receiver = NamespaceKeys::receive_only();
         receiver.add_key(KeyId::new(1), base_key(2));
@@ -1413,7 +1363,6 @@ mod tests {
         receiver.add_key(KeyId::new(1), base_key(4));
         let result = decryption.try_unprotect(object);
 
-        // Assert
         assert!(matches!(
             result,
             Err(UnprotectError::AuthenticationFailed { key_id }) if key_id == KeyId::new(1)
@@ -1436,10 +1385,8 @@ mod tests {
         let decryption = track_decryption(&receiver, NAMESPACE, "video");
         assert!(decryption.try_unprotect(object.clone()).is_ok());
 
-        // Act
         receiver.remove_key(KeyId::new(1)).unwrap();
 
-        // Assert
         assert!(matches!(
             decryption.try_unprotect(object),
             Err(UnprotectError::UnknownKeyId { key_id }) if key_id == KeyId::new(1)
@@ -1460,7 +1407,6 @@ mod tests {
             keys.seed_usage_for_test(&track, KeyId::new(1), almost);
         }
 
-        // Act
         re_added.add_key(KeyId::new(1), base_key(1));
         replaced.add_key(KeyId::new(1), base_key(2));
         let [re_added, replaced] = [re_added, replaced].map(|keys| {
@@ -1469,7 +1415,6 @@ mod tests {
                 .key_rotation_needed
         });
 
-        // Assert
         assert!(re_added);
         assert!(!replaced);
     }
@@ -1487,7 +1432,6 @@ mod tests {
         assert!(decryption.try_unprotect(first).is_err());
         assert!(decryption.try_unprotect(second.clone()).is_err());
 
-        // Act
         receiver.remove_key(KeyId::new(1)).unwrap();
         assert!(decryption.try_unprotect(second).is_err());
 
@@ -1503,13 +1447,11 @@ mod tests {
 
     #[tokio::test]
     async fn unknown_key_warnings_stop_at_64_keys_per_track() {
-        // Arrange
         let receiver = NamespaceKeys::receive_only();
         let track = full_track_name(NAMESPACE, "video");
         let (logs, _guard) = capture_logs(tracing::Level::WARN);
         let decryption = track_decryption(&receiver, NAMESPACE, "video");
 
-        // Act
         for id in 0..70u64 {
             let producer = keys_with_send_key(id + 100, 1);
             let protected = producer
@@ -1524,7 +1466,6 @@ mod tests {
             assert!(decryption.try_unprotect(object).is_err());
         }
 
-        // Assert
         let text = logs.text();
         assert_eq!(
             text.matches("discarded object with unknown key id").count(),
@@ -1542,7 +1483,6 @@ mod tests {
         let keys = keys_with_send_key(1, 1);
         let (_session, broadcast) = encrypted_broadcast(&relay, &keys).await;
 
-        // Act
         broadcast
             .update_audio_catalog("audio", audio_track_info())
             .await
@@ -1557,7 +1497,6 @@ mod tests {
 
     #[tokio::test]
     async fn encrypted_broadcast_serves_catalog_and_audio_to_broadcast_reader() {
-        // Arrange
         let mut relay = FakeRelay::spawn_draft18("e2ee-reader");
         let keys = keys_with_send_key(1, 1);
         let (_session, broadcast) = encrypted_broadcast(&relay, &keys).await;
@@ -1670,14 +1609,12 @@ mod tests {
         .await
         .expect("the audio arrives");
 
-        // Assert
         assert_eq!(sample.data, Bytes::from_static(b"opus"));
         assert_eq!(sample.audio_level.map(|level| level.level), Some(42));
     }
 
     #[tokio::test]
     async fn encrypted_broadcast_catalog_is_read_by_following_catalog_stream() {
-        // Arrange
         let mut relay = FakeRelay::spawn_draft18("e2ee-follow-catalog");
         let keys = keys_with_send_key(1, 1);
         let (_session, broadcast) = encrypted_broadcast(&relay, &keys).await;
@@ -1697,7 +1634,6 @@ mod tests {
         publish_wire_objects(&publisher, "catalog", Retention::NewestOnly, &[wire]).await;
         let session = client_session(&publisher).await;
 
-        // Act
         let mut stream = CatalogStream::open(&session, &namespace(), Some(keys))
             .await
             .unwrap();
@@ -1707,13 +1643,11 @@ mod tests {
             .unwrap()
             .unwrap();
 
-        // Assert
         assert!(catalog.tracks.iter().any(|track| track.name == "audio"));
     }
 
     #[tokio::test]
     async fn a_send_key_change_resends_the_catalog_under_the_new_key() {
-        // Arrange
         let mut relay = FakeRelay::spawn_draft18("e2ee-rotation-catalog");
         let keys = NamespaceKeys::new(KeyId::new(1), base_key(1));
         keys.add_key(KeyId::new(2), base_key(2));
@@ -1754,7 +1688,6 @@ mod tests {
             .await
             .unwrap();
 
-        // Assert
         let catalog = tokio::time::timeout(TEST_TIMEOUT, stream.next())
             .await
             .unwrap()
@@ -1770,7 +1703,6 @@ mod tests {
 
     #[tokio::test]
     async fn send_key_changes_reports_only_a_new_active_key() {
-        // Arrange
         let keys = NamespaceKeys::new(KeyId::new(1), base_key(1));
         let mut changes = keys.send_key_changes();
 
@@ -1794,7 +1726,6 @@ mod tests {
 
     #[tokio::test]
     async fn encrypted_broadcast_media_is_read_by_following_track_follower() {
-        // Arrange
         let mut relay = FakeRelay::spawn_draft18("e2ee-follow-track");
         let keys = keys_with_send_key(1, 1);
         let (_session, broadcast) = encrypted_broadcast(&relay, &keys).await;
@@ -1868,7 +1799,6 @@ mod tests {
         .await
         .expect("the object arrives");
 
-        // Assert
         assert_eq!(object.payload, Bytes::from_static(b"frame"));
         let loc = LocObject {
             extensions: loc::from_extension_headers(&object.extension_headers),
@@ -1883,7 +1813,6 @@ mod tests {
 
     #[tokio::test]
     async fn encrypted_broadcast_event_timeline_is_read_by_following_event_timeline_follower() {
-        // Arrange
         let mut relay = FakeRelay::spawn_draft18("e2ee-follow-events");
         let keys = keys_with_send_key(1, 1);
         let (_session, broadcast) = encrypted_broadcast(&relay, &keys).await;
@@ -1944,18 +1873,15 @@ mod tests {
         .with_keys(keys)
         .unwrap();
 
-        // Act
         let record = tokio::time::timeout(TEST_TIMEOUT, follower.next())
             .await
             .unwrap();
 
-        // Assert
         assert_eq!(record, serde_json::json!({"T": 1, "data": "a"}));
     }
 
     #[tokio::test]
     async fn an_offered_priority_change_decrypts_on_an_open_subscription() {
-        // Arrange
         let mut relay = FakeRelay::spawn_draft18("e2ee-offer-priority-live");
         let keys = keys_with_send_key(1, 1);
         let (_session, broadcast) = encrypted_broadcast(&relay, &keys).await;
@@ -1978,7 +1904,6 @@ mod tests {
             .unwrap();
         let payload = Bytes::from_static(br#"[{"T":2}]"#);
 
-        // Act
         broadcast
             .send_object(
                 "events",
@@ -1991,14 +1916,12 @@ mod tests {
             .try_unprotect(object.into())
             .unwrap();
 
-        // Assert
         assert_eq!(received.publisher_priority, 100);
         assert_eq!(received.payload, payload);
     }
 
     #[tokio::test]
     async fn an_offered_priority_change_decrypts_on_fetched_objects() {
-        // Arrange
         let mut relay = FakeRelay::spawn_draft18("e2ee-offer-priority-fetch");
         let keys = keys_with_send_key(1, 1);
         let (_session, broadcast) = encrypted_broadcast(&relay, &keys).await;
@@ -2033,7 +1956,6 @@ mod tests {
             .unwrap();
         let relay_session = relay.session().await;
 
-        // Act
         let objects = tokio::time::timeout(TEST_TIMEOUT, async {
             let mut subscriber = relay_session.subscriber();
             let handle = subscriber
@@ -2062,7 +1984,6 @@ mod tests {
         .await
         .expect("the FETCH must be answered");
 
-        // Assert
         assert_eq!(objects.len(), 2);
         for object in objects {
             assert_eq!(
@@ -2077,7 +1998,6 @@ mod tests {
 
     #[tokio::test]
     async fn encrypted_send_group_protects_its_payload() {
-        // Arrange
         let mut relay = FakeRelay::spawn_draft18("e2ee-send-group");
         let keys = keys_with_send_key(1, 1);
         let (_session, broadcast) = encrypted_broadcast(&relay, &keys).await;
@@ -2092,14 +2012,12 @@ mod tests {
         relay.received_catalogs().await;
         let payload = Bytes::from_static(br#"[{"T":2}]"#);
 
-        // Act
         broadcast
             .send_group("events", payload.clone())
             .await
             .unwrap();
         let wire = relay.first_track_object("events").await;
 
-        // Assert
         assert_eq!(key_id_in_headers(&wire.extension_headers), Some(1));
         let decrypted = track_decryption(&keys, NAMESPACE, "events")
             .try_unprotect(wire.into())
@@ -2109,7 +2027,6 @@ mod tests {
 
     #[tokio::test]
     async fn sequential_publishers_with_the_same_key_do_not_reuse_locations() {
-        // Arrange
         let keys = keys_with_send_key(1, 1);
         let mut first_relay = FakeRelay::spawn_draft18("e2ee-sequential-a");
         let (_first_session, first_broadcast) = encrypted_broadcast(&first_relay, &keys).await;
@@ -2160,7 +2077,6 @@ mod tests {
             .unwrap()
             .unwrap();
 
-        // Assert
         assert_ne!(first_catalog.group_id, 0);
         assert_ne!(second_catalog.group_id, first_catalog.group_id);
         assert_ne!(first_video.group_id, 0);
@@ -2182,7 +2098,6 @@ mod tests {
 
     #[tokio::test]
     async fn public_send_object_rejects_at_while_aligned_send_encrypts_it() {
-        // Arrange
         let mut relay = FakeRelay::spawn_draft18("e2ee-at");
         let keys = keys_with_send_key(1, 1);
         let (_session, broadcast) = encrypted_broadcast(&relay, &keys).await;
@@ -2201,7 +2116,6 @@ mod tests {
             )
             .await;
 
-        // Assert
         let error = refused.expect_err("At is rejected on an encrypted broadcast");
         assert!(
             matches!(
@@ -2224,7 +2138,6 @@ mod tests {
             .unwrap()
             .unwrap();
 
-        // Assert
         assert_eq!(wire.group_id, group_id);
         let decrypted = track_decryption(&keys, NAMESPACE, VIDEO_TRACK_NAME)
             .try_unprotect(wire.into())
@@ -2236,7 +2149,6 @@ mod tests {
         let plain_session = plain_relay.connect().await;
         let plain = Broadcast::new(&plain_session, namespace());
 
-        // Act / Assert
         assert!(
             plain
                 .send_object(
@@ -2250,7 +2162,6 @@ mod tests {
 
     #[tokio::test]
     async fn broadcast_track_writer_rolls_over_past_u32_max() {
-        // Arrange
         let mut relay = FakeRelay::spawn_draft18("e2ee-rollover");
         let keys = keys_with_send_key(1, 1);
         let (_session, broadcast) = encrypted_broadcast(&relay, &keys).await;
@@ -2278,7 +2189,6 @@ mod tests {
             .unwrap();
         let objects = relay.track_objects("events", 2).await;
 
-        // Assert
         assert!(first_group.is_some());
         assert_eq!(second_group, first_group);
         let group_id = first_group.unwrap();
@@ -2299,7 +2209,6 @@ mod tests {
 
     #[tokio::test]
     async fn write_group_returns_the_group_each_payload_reaches_the_relay_in() {
-        // Arrange
         let mut relay = FakeRelay::spawn_draft18("e2ee-write-group");
         let keys = keys_with_send_key(1, 1);
         let (_session, broadcast) = encrypted_broadcast(&relay, &keys).await;
@@ -2316,7 +2225,6 @@ mod tests {
             .unwrap();
         writer.set_last_object_id(u64::from(u32::MAX));
 
-        // Act
         let first = writer.write_group(Bytes::from_static(b"a")).await.unwrap();
         let second = writer.write_group(Bytes::from_static(b"b")).await.unwrap();
         let within = writer
@@ -2338,19 +2246,16 @@ mod tests {
 
     #[tokio::test]
     async fn track_decryption_uses_the_keys_of_the_broadcast() {
-        // Arrange
         let relay = FakeRelay::spawn_draft18("e2ee-track-decryption");
         let keys = keys_with_send_key(1, 1);
         let (_session, broadcast) = encrypted_broadcast(&relay, &keys).await;
         let object = object_under(&keys, 0);
 
-        // Act
         let decryption = broadcast
             .track_decryption(parse_namespace_path(NAMESPACE), TrackName::from("video"))
             .unwrap()
             .expect("the broadcast has keys");
 
-        // Assert
         assert_eq!(
             decryption.try_unprotect(object).unwrap().payload,
             Bytes::from_static(b"data")
@@ -2359,7 +2264,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_write_after_end_does_not_revive_the_track() {
-        // Arrange
         let mut relay = FakeRelay::spawn_draft18("e2ee-writer-after-end");
         let keys = keys_with_send_key(1, 1);
         let (_session, broadcast) = encrypted_broadcast(&relay, &keys).await;
@@ -2375,7 +2279,6 @@ mod tests {
             .unwrap();
         writer.end().await.unwrap();
 
-        // Act
         writer
             .write(
                 Bytes::from_static(b"[]"),
@@ -2396,7 +2299,6 @@ mod tests {
         .await
         .expect("the SUBSCRIBE must be answered");
 
-        // Assert
         assert!(
             subscribed.is_err(),
             "the ended track must not accept SUBSCRIBE"
@@ -2405,7 +2307,6 @@ mod tests {
 
     #[tokio::test]
     async fn broadcast_track_writer_writes_do_not_grow_the_stream_ledger() {
-        // Arrange
         let mut relay = FakeRelay::spawn_draft18("e2ee-writer-ledger");
         let keys = keys_with_send_key(1, 1);
         let (_session, broadcast) = encrypted_broadcast(&relay, &keys).await;
@@ -2432,7 +2333,6 @@ mod tests {
             .unwrap()
             .unwrap();
 
-        // Act
         for payload in [b"b", b"c", b"d"] {
             writer
                 .write(
@@ -2445,7 +2345,6 @@ mod tests {
         }
         let streams = broadcast.streams();
 
-        // Assert
         assert!(
             streams.iter().all(|record| record.track_name != "events"),
             "{streams:?}"
@@ -2454,7 +2353,6 @@ mod tests {
 
     #[tokio::test]
     async fn dropping_the_session_ends_a_publish_track_writers_waits() {
-        // Arrange
         let relay = FakeRelay::spawn_draft18("e2ee-writer-drop-session");
         let session = relay.connect().await;
         let broadcast = Broadcast::new(&session, namespace());
@@ -2480,14 +2378,12 @@ mod tests {
         .await
         .expect("the writer must not keep the session alive");
 
-        // Assert
         assert!(!subscribed);
         assert!(demand.is_err(), "{demand:?}");
     }
 
     #[tokio::test]
     async fn key_usage_survives_cache_rebuild_and_signals_rotation_once_at_75_percent() {
-        // Arrange
         let keys = keys_with_send_key(1, 1);
         let track = full_track_name(NAMESPACE, "video");
         let suite = CipherSuite::Aes128GcmSha256_128;
@@ -2498,7 +2394,6 @@ mod tests {
         let mut rotations = keys.key_rotation_needed();
         let (logs, _guard) = capture_logs(tracing::Level::WARN);
 
-        // Act
         let before = keys
             .protect(&track, metadata(1, 0), &PlainObject::plain(payload.clone()))
             .unwrap();
@@ -2510,7 +2405,6 @@ mod tests {
             .protect(&track, metadata(1, 2), &PlainObject::plain(payload))
             .unwrap();
 
-        // Assert
         assert!(!before.key_rotation_needed);
         assert!(crossing.key_rotation_needed);
         assert!(!after.key_rotation_needed);
@@ -2535,7 +2429,6 @@ mod tests {
 
     #[tokio::test]
     async fn key_rotation_encrypts_in_flight_objects_under_the_new_key_id() {
-        // Arrange
         let mut relay = FakeRelay::spawn_draft18("e2ee-rotation");
         let keys = NamespaceKeys::new(KeyId::new(1), base_key(1));
         keys.add_key(KeyId::new(2), base_key(2));
@@ -2546,7 +2439,6 @@ mod tests {
             .unwrap();
         relay.received_catalogs().await;
 
-        // Act
         broadcast
             .send_object(
                 VIDEO_TRACK_NAME,
@@ -2579,7 +2471,6 @@ mod tests {
             );
         }
 
-        // Assert
         let receiver = NamespaceKeys::receive_only();
         receiver.add_key(KeyId::new(1), base_key(1));
         receiver.add_key(KeyId::new(2), base_key(2));
@@ -2605,7 +2496,6 @@ mod tests {
 
     #[tokio::test]
     async fn unknown_key_drop_keeps_the_followed_stream_open() {
-        // Arrange
         let publisher = FakePublisher::spawn_draft18("e2ee-follow-unknown-key");
         let ns = parse_namespace_path(NAMESPACE);
         let track_name = TrackName::from(VIDEO_TRACK_NAME);
@@ -2650,7 +2540,6 @@ mod tests {
                 .unwrap();
         let (logs, _guard) = capture_logs(tracing::Level::WARN);
 
-        // Act
         let first = tokio::time::timeout(TEST_TIMEOUT, async {
             let write = async {
                 wait_subscribed(&publisher, VIDEO_TRACK_NAME).await;
@@ -2682,7 +2571,6 @@ mod tests {
             .await
             .expect("the stream is not reset");
 
-        // Assert
         assert_eq!(first.payload, Bytes::from_static(b"known"));
         assert_eq!(second.payload, Bytes::from_static(b"later"));
         assert_eq!(receiver.unknown_key_drop_count(&track, KeyId::new(2)), 1);
@@ -2696,7 +2584,6 @@ mod tests {
 
     #[tokio::test]
     async fn encrypted_cmaf_fragments_are_protected_on_the_wire() {
-        // Arrange
         let mut relay = FakeRelay::spawn_draft18("e2ee-cmaf");
         let keys = keys_with_send_key(1, 1);
         let (_session, broadcast) = encrypted_broadcast(&relay, &keys).await;
@@ -2723,7 +2610,6 @@ mod tests {
             .unwrap();
         let expected_second = expected.finish().unwrap().unwrap();
 
-        // Act
         let mut cmaf = CmafVideo::new(vp8_config(), "video");
         cmaf.send(
             &broadcast,
@@ -2744,7 +2630,6 @@ mod tests {
         cmaf.send_held(&broadcast).await.unwrap();
         let wire = relay.track_objects("video_cmaf", 2).await;
 
-        // Assert
         assert!(
             wire.iter()
                 .all(|object| key_id_in_headers(&object.extension_headers) == Some(1))
@@ -2762,7 +2647,6 @@ mod tests {
 
     #[tokio::test]
     async fn catalog_reader_with_keys_decrypts_the_catalog() {
-        // Arrange
         let keys = keys_with_send_key(1, 1);
         let track = full_track_name(NAMESPACE, msf::CATALOG_TRACK_NAME);
         let payload = Bytes::from(Catalog::new(Vec::new(), 7).to_json());
@@ -2793,7 +2677,6 @@ mod tests {
             .unwrap();
         let session = client_session(&publisher).await;
 
-        // Act
         let mut reader =
             CatalogReader::open_with_subscriber(session.subscriber(), NAMESPACE, Some(keys))
                 .await
@@ -2804,18 +2687,15 @@ mod tests {
             .unwrap()
             .unwrap();
 
-        // Assert
         assert_eq!(catalog, Catalog::new(Vec::new(), 7));
     }
 
     #[tokio::test]
     async fn with_keys_subscribers_reject_draft14() {
-        // Arrange
         let keys = keys_with_send_key(1, 1);
         let relay = FakeRelay::spawn("e2ee-sub-draft14");
         let session = relay.connect().await;
 
-        // Act
         let catalog = CatalogReader::open_with_subscriber(
             session.subscriber(),
             NAMESPACE,
@@ -2830,7 +2710,6 @@ mod tests {
         )
         .await;
 
-        // Assert
         assert_draft14_rejected(catalog);
         assert_draft14_rejected(reader);
 
@@ -2838,7 +2717,6 @@ mod tests {
         let publisher = FakePublisher::spawn("e2ee-follow-draft14");
         let follow_session = client_session(&publisher).await;
 
-        // Act / Assert
         let follower = TrackFollower::new(
             follow_session.clone(),
             namespace(),
@@ -2882,7 +2760,6 @@ mod tests {
 
     #[test]
     fn encryption_inside_write_transform_stays_short_for_typical_objects() {
-        // Arrange
         let keys = keys_with_send_key(1, 1);
         let track = full_track_name(NAMESPACE, "video");
         let rounds = 20;
@@ -2893,7 +2770,7 @@ mod tests {
             let mut elapsed = Vec::with_capacity(rounds);
             for index in 0..rounds {
                 let start = Instant::now();
-                // Act
+
                 keys.protect(&track, metadata(CAPTURE_US, index as u64), &plain)
                     .unwrap();
                 elapsed.push(start.elapsed());
@@ -2930,10 +2807,8 @@ mod tests {
                 start in object_id(),
                 writes in prop::collection::vec(any::<bool>(), 1..64),
             ) {
-                // Arrange
                 let mut last = start;
                 for new_group in writes {
-                    // Act
                     let boundary = next_boundary(last, new_group);
                     match (boundary, last) {
                         (GroupBoundary::Next, _) => {
@@ -2943,7 +2818,6 @@ mod tests {
                             last = Some(0);
                         }
                         (GroupBoundary::Within, Some(id)) => {
-                            // Assert
                             let next = id + 1;
                             prop_assert!(next <= u64::from(u32::MAX));
                             last = Some(next);

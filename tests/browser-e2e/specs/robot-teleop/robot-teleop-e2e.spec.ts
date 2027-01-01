@@ -28,18 +28,15 @@ async function connect(page: Page, roomName: string): Promise<string> {
 }
 
 test('an operator drives the robot with a held key and the robot holds once it is released', async ({ page }) => {
-  // Arrange
   const operator = await connect(page, room)
   const startX = await robotX(page)
 
-  // Act
   await page.keyboard.down('ArrowRight')
 
   // Assert: the robot follows this page's actions
   await expect(page.getByTestId('robot-teleop-driver')).toHaveText(`${operator} (action)`, { timeout: 10_000 })
   await expect.poll(() => robotX(page), { timeout: 10_000 }).toBeGreaterThan(startX + 0.1)
 
-  // Act
   await page.keyboard.up('ArrowRight')
 
   // Assert: without fresh actions the operator stops driving and the robot stays put
@@ -56,17 +53,13 @@ test('an operator intervenes on the policy, which drives again once the operator
   await expect(driver).toHaveText(/^bots\/policy /, { timeout: 10_000 })
   await expect.poll(() => robotX(page), { timeout: 10_000 }).toBeGreaterThan(0.3)
 
-  // Act
   await page.keyboard.down('ArrowLeft')
 
-  // Assert
   await expect(driver).toHaveText(`${operator} (action)`, { timeout: 10_000 })
   await expect.poll(() => robotX(page), { timeout: 10_000 }).toBeLessThan(0.2)
 
-  // Act
   await page.keyboard.up('ArrowLeft')
 
-  // Assert
   await expect(driver).toHaveText('bots/policy (stale)', { timeout: 10_000 })
   await expect.poll(() => robotX(page), { timeout: 10_000 }).toBeGreaterThan(0.3)
 })
@@ -116,7 +109,6 @@ test('a MoQ room recording keeps the robot, the operator and the policy bot with
     await page.keyboard.up('ArrowLeft')
     await expect(driver).toHaveText('bots/policy (stale)', { timeout: 10_000 })
 
-    // Act
     await recorderServe.stop(recording)
 
     // Assert: the robot's archive holds its state, the episode's start, and the episode's driver as its first control;

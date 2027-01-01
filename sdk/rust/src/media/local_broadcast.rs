@@ -169,21 +169,17 @@ mod tests {
 
     #[tokio::test]
     async fn announce_publishes_the_namespace() {
-        // Arrange
         let mut relay = TestRelay::spawn("announce");
         let session = relay.connect().await;
         let builder = create_broadcast(&session, &["anon", "robot"]);
 
-        // Act
         let _broadcast = builder.announce().await.unwrap();
 
-        // Assert
         assert_eq!(relay.next_request().await, "PUBLISH_NAMESPACE anon/robot");
     }
 
     #[tokio::test]
     async fn the_builder_refuses_a_track_published_before_the_namespace() {
-        // Arrange
         let relay = TestRelay::spawn("builder-publish");
         let session = relay.connect().await;
         let builder = create_broadcast(&session, &["anon", "robot"]);
@@ -192,10 +188,8 @@ mod tests {
             ..PublishTrackOptions::default()
         };
 
-        // Act
         let result = builder.publish_track("status", options).await;
 
-        // Assert
         assert!(result.is_err());
     }
 
@@ -214,16 +208,13 @@ mod tests {
             TrackBaseKey::from_bytes(CipherSuite::Aes128GcmSha256_128, &[1; 16]).unwrap(),
         );
 
-        // Act
         let result = builder.with_keys(keys);
 
-        // Assert
         assert!(matches!(result, Err(E2eeError::TracksRegistered)));
     }
 
     #[tokio::test]
     async fn close_withdraws_the_namespace() {
-        // Arrange
         let mut relay = TestRelay::spawn("close");
         let session = relay.connect().await;
         let broadcast = create_broadcast(&session, &["anon", "robot"])
@@ -232,10 +223,8 @@ mod tests {
             .unwrap();
         relay.next_request().await;
 
-        // Act
         broadcast.close().await.unwrap();
 
-        // Assert
         assert_eq!(
             relay.next_request().await,
             "PUBLISH_NAMESPACE_DONE anon/robot"
@@ -244,7 +233,6 @@ mod tests {
 
     #[tokio::test]
     async fn close_ends_the_tracks_before_withdrawing_the_namespace() {
-        // Arrange
         let mut relay = TestRelay::spawn("close-tracks");
         let session = relay.connect().await;
         let broadcast = create_broadcast(&session, &["anon", "robot"])
@@ -255,7 +243,6 @@ mod tests {
         source.configure_audio("opus", 48_000, 1, None).unwrap();
         relay.published("catalog").await;
 
-        // Act
         broadcast.close().await.unwrap();
         let mut requests = Vec::new();
         while requests
@@ -276,7 +263,6 @@ mod tests {
 
     #[tokio::test]
     async fn dropping_the_broadcast_withdraws_the_namespace() {
-        // Arrange
         let mut relay = TestRelay::spawn("drop");
         let session = relay.connect().await;
         let broadcast = create_broadcast(&session, &["anon", "robot"])
@@ -285,10 +271,8 @@ mod tests {
             .unwrap();
         relay.next_request().await;
 
-        // Act
         drop(broadcast);
 
-        // Assert
         assert_eq!(
             relay.next_request().await,
             "PUBLISH_NAMESPACE_DONE anon/robot"
@@ -297,7 +281,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_media_source_stops_with_its_broadcast() {
-        // Arrange
         let mut relay = TestRelay::spawn("media-stop");
         let session = relay.connect().await;
         let broadcast = create_broadcast(&session, &["anon", "robot"])
@@ -307,19 +290,16 @@ mod tests {
         relay.next_request().await;
         let source = broadcast.add_media_source(MediaSourceOptions::new("camera"));
 
-        // Act
         broadcast.close().await.unwrap();
         let configured = source.configure_audio("opus", 48_000, 1, None);
         let waited = tokio::time::timeout(TEST_TIMEOUT, source.keyframe_request()).await;
 
-        // Assert
         assert!(matches!(configured, Err(MediaSourceError::Stopped(_))));
         assert!(matches!(waited, Ok(Err(_))), "{waited:?}");
     }
 
     #[tokio::test]
     async fn an_event_timeline_appends_each_record_as_an_object() {
-        // Arrange
         let mut relay = TestRelay::spawn("event-timeline");
         let session = relay.connect().await;
         let builder = create_broadcast(&session, &["anon", "robot"]);
@@ -330,7 +310,6 @@ mod tests {
         let _broadcast = builder.announce().await.unwrap();
         relay.next_request().await;
 
-        // Act
         let object = relay
             .next_object_after("anon/robot", "events", async {
                 events

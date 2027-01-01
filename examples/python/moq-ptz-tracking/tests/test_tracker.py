@@ -65,13 +65,10 @@ async def tracker_with(vision, released: Released | None = None):
 
 
 async def test_a_box_leaving_the_margin_moves_the_camera_and_is_recorded():
-    # Arrange
     tracker, command_track = await tracker_with(StubVision(OFF_CENTER))
 
-    # Act
     down, _ = await run_test(tracker, frames_to_send=[MUG_PROMPT, picture((42, 3)), SleepFrame()])
 
-    # Assert
     assert [command["type"] for command in await command_track.next_group()] == ["continuous", "stop"]
     assert records(down) == [
         {
@@ -88,36 +85,28 @@ async def test_a_box_leaving_the_margin_moves_the_camera_and_is_recorded():
 
 
 async def test_boxes_of_every_target_inside_the_margin_leave_the_camera_still():
-    # Arrange
     boxes = Sighting((TargetBox(0, Box(0.15, 0.2, 0.3, 0.8)), TargetBox(1, Box(0.7, 0.5, 0.85, 0.85))))
     tracker, command_track = await tracker_with(StubVision(boxes))
 
-    # Act
     down, _ = await run_test(tracker, frames_to_send=[MUG_PROMPT, picture((42, 3)), SleepFrame()])
 
-    # Assert
     assert records(down)[0]["data"]["boxes"] == [[0, [0.15, 0.2, 0.3, 0.8]], [1, [0.7, 0.5, 0.85, 0.85]]]
     with pytest.raises(TimeoutError):
         await command_track.next_write(NOTHING_MORE_WAIT_SECONDS)
 
 
 async def test_a_target_never_seen_returns_the_camera_to_home_before_searching():
-    # Arrange
     tracker, command_track = await tracker_with(StubVision(Answer.NOT_VISIBLE))
 
-    # Act
     down, _ = await run_test(tracker, frames_to_send=[MUG_PROMPT, picture((42, 3)), SleepFrame()])
 
-    # Assert
     assert await command_track.next_group() == [{"type": "center", "speed": 1.0}]
     assert records(down)[0]["data"]["boxes"] == "not visible"
 
 
 async def test_pictures_of_the_targets_track_are_asked_for_while_the_camera_is_still():
-    # Arrange
     tracker, _ = await tracker_with(StubVision(sighting(Box(0.4, 0.4, 0.6, 0.6))))
 
-    # Act
     _, up = await run_test(tracker, frames_to_send=[MUG_PROMPT, SleepFrame(0.3)])
 
     # Assert: one request waits for its picture before the next is made
@@ -125,30 +114,23 @@ async def test_pictures_of_the_targets_track_are_asked_for_while_the_camera_is_s
 
 
 async def test_after_a_move_no_picture_is_asked_for_until_the_camera_has_settled():
-    # Arrange
     tracker, _ = await tracker_with(StubVision(OFF_CENTER))
 
-    # Act
     _, up = await run_test(tracker, frames_to_send=[MUG_PROMPT, picture((42, 0)), SleepFrame(0.5)])
 
-    # Assert
     assert requests(up) == []
 
 
 async def test_a_picture_arriving_while_another_is_located_is_skipped():
-    # Arrange
     vision = StubVision(sighting(Box(0.4, 0.4, 0.6, 0.6)))
     tracker, _ = await tracker_with(vision)
 
-    # Act
     await run_test(tracker, frames_to_send=[MUG_PROMPT, picture((42, 0)), picture((42, 1)), SleepFrame()])
 
-    # Assert
     assert len(vision.images) == 1
 
 
 async def test_an_answer_for_a_target_stopped_meanwhile_neither_moves_the_camera_nor_is_recorded():
-    # Arrange
     @dataclass
     class StoppingVision:
         tracker: PtzTracker | None = None
@@ -161,10 +143,8 @@ async def test_an_answer_for_a_target_stopped_meanwhile_neither_moves_the_camera
     tracker, command_track = await tracker_with(vision)
     vision.tracker = tracker
 
-    # Act
     down, _ = await run_test(tracker, frames_to_send=[MUG_PROMPT, picture((44, 0)), SleepFrame()])
 
-    # Assert
     assert records(down) == []
     with pytest.raises(TimeoutError):
         await command_track.next_write(NOTHING_MORE_WAIT_SECONDS)
@@ -179,14 +159,11 @@ async def test_an_answer_for_a_target_stopped_meanwhile_neither_moves_the_camera
     ],
 )
 async def test_the_camera_profile_is_released_when_the_target_leaves_it(next_prompt, released):
-    # Arrange
     released_tracks = Released()
     tracker, _ = await tracker_with(StubVision(OFF_CENTER), released_tracks)
 
-    # Act
     await run_test(tracker, frames_to_send=[MUG_PROMPT, next_prompt])
 
-    # Assert
     assert released_tracks.tracks == released
 
 
@@ -199,7 +176,6 @@ async def test_commands_go_out_as_urgent_messages_and_a_turn_stops_when_the_pipe
     long_turn = PtzCalibration(pan_per_second=0.01, tilt_per_second=0.01, margin=0.1, dead_zone=0.05)
     tracker._planner = PanPlanner(long_turn)
 
-    # Act
     down, _ = await run_test(
         tracker, frames_to_send=[MUG_PROMPT, picture((42, 0)), SleepFrame(0.2), EndFrame()], send_end_frame=False
     )

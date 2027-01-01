@@ -108,10 +108,8 @@ mod tests {
 
     #[test]
     fn event_types_are_versioned_under_the_relay_domain() {
-        // Act
         let event_types: Vec<String> = KINDS.iter().map(|kind| kind.event_type()).collect();
 
-        // Assert
         assert_eq!(
             event_types,
             [
@@ -125,7 +123,6 @@ mod tests {
 
     #[test]
     fn control_tracks_go_before_state_and_state_before_episode() {
-        // Act
         let priorities: Vec<u8> = KINDS.iter().map(|kind| kind.priority()).collect();
 
         // Assert: the design's Priority and delivery table
@@ -134,10 +131,8 @@ mod tests {
 
     #[test]
     fn catalog_track_describes_a_json_event_timeline() {
-        // Act
         let track = TrackKind::State.catalog_track(Some("rooms/lab/robot".to_string()));
 
-        // Assert
         assert_eq!(
             serde_json::to_value(&track).unwrap(),
             json!({

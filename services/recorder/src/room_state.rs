@@ -197,11 +197,9 @@ mod tests {
 
     #[test]
     fn recording_options_default_to_a_combined_mp4_without_composite() {
-        // Act
         let defaults = RecordingOptions::from_json(&json!({})).unwrap();
         let invalid = RecordingOptions::from_json(&json!({ "format": "webm" }));
 
-        // Assert
         assert_eq!(
             defaults,
             RecordingOptions {
@@ -217,12 +215,10 @@ mod tests {
 
     #[test]
     fn transcription_accepts_only_cohere_transcribe_2() {
-        // Act
         let accepted = RecordingOptions::from_json(&json!({ "transcribe": "cohere-transcribe-2" }));
         let wrong_model = RecordingOptions::from_json(&json!({ "transcribe": "whisper" }));
         let wrong_type = RecordingOptions::from_json(&json!({ "transcribe": true }));
 
-        // Assert
         assert_eq!(
             accepted.unwrap(),
             RecordingOptions {
@@ -239,7 +235,6 @@ mod tests {
 
     #[test]
     fn transcription_language_accepts_two_lowercase_letters() {
-        // Act
         let english = RecordingOptions::from_json(&json!({
             "transcribe": "cohere-transcribe-2",
             "transcribe_language": "en",
@@ -254,7 +249,6 @@ mod tests {
             json!({ "transcribe_language": true }),
         ];
 
-        // Assert
         assert_eq!(english.unwrap().transcribe_language, "en".to_string());
         for body in invalid {
             assert_eq!(
@@ -266,7 +260,6 @@ mod tests {
 
     #[test]
     fn a_record_reads_back_what_it_wrote() {
-        // Arrange
         let record = RoomRecord {
             id: "1700000000000-a1b2c3".to_string(),
             namespace_prefix: "anon/research".to_string(),
@@ -285,10 +278,8 @@ mod tests {
             updated_at_ms: 1_700_000_030_000,
         };
 
-        // Act
         let read: RoomRecord = from_value(to_value(&record).unwrap()).unwrap();
 
-        // Assert
         assert_eq!(read, record);
         let mut legacy = to_value(&record).unwrap();
         legacy.as_object_mut().unwrap().remove("format");
@@ -302,7 +293,6 @@ mod tests {
 
     #[test]
     fn a_record_and_a_job_state_keep_their_json_shape() {
-        // Arrange
         let record = RoomRecord {
             id: "1700000000000-a1b2c3".to_string(),
             namespace_prefix: "anon/research".to_string(),
@@ -321,14 +311,12 @@ mod tests {
             updated_at_ms: 1_700_000_030_000,
         };
 
-        // Act
         let record_json = to_value(&record).unwrap().to_string();
         let waiting = to_value(JobState::Waiting).unwrap().to_string();
         let skipped = to_value(JobState::Skipped("no media".to_string()))
             .unwrap()
             .to_string();
 
-        // Assert
         assert_eq!(
             record_json,
             concat!(
@@ -353,7 +341,6 @@ mod tests {
 
     #[test]
     fn reads_a_record_with_only_its_required_fields() {
-        // Arrange
         let record = json!({
             "id": "1700000000000-a1b2c3",
             "namespace_prefix": "anon/research",
@@ -363,11 +350,9 @@ mod tests {
         });
         let job_state = json!({ "state": "failed" });
 
-        // Act
         let record: RoomRecord = from_value(record).unwrap();
         let job_state: JobState = from_value(job_state).unwrap();
 
-        // Assert
         assert_eq!(
             record,
             RoomRecord {

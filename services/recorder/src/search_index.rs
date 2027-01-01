@@ -934,7 +934,6 @@ mod tests {
 
     #[test]
     fn scopes_are_every_ancestor_of_the_room() {
-        // Act / Assert
         assert_eq!(scopes("app/rooms/r1"), ["app", "app/rooms", "app/rooms/r1"]);
         assert_eq!(scopes("app"), ["app"]);
         assert_eq!(scopes("app//x"), ["app", "app/", "app//x"]);
@@ -943,10 +942,8 @@ mod tests {
 
     #[test]
     fn speech_point_ids_are_unchanged() {
-        // Arrange
         let key = RecordingKey::new("app", "rec-1").unwrap();
 
-        // Act
         let speech = point_id(&key, 0);
 
         // Assert: speech ids hash app, recording id and index only
@@ -1022,34 +1019,28 @@ mod tests {
             viewer in token_shapes(),
             room in rooms(),
         ) {
-            // Arrange
             let may_view = viewer.may_view(&room);
 
-            // Act
             let scoped = match viewer.search_scope() {
                 SearchScope::Everything => true,
                 SearchScope::Prefix(prefix) => scopes(&room).contains(&prefix),
                 SearchScope::Nothing => false,
             };
 
-            // Assert
             prop_assert_eq!(scoped, may_view, "room = {:?}", room);
         }
     }
 
     #[test]
     fn joins_consecutive_lines_of_one_speaker_and_splits_on_a_speaker_change() {
-        // Arrange
         let lines = [
             (0, "alice", "hello"),
             (1_000, "alice", "world"),
             (2_000, "bob", "hi"),
         ];
 
-        // Act
         let result = passages(&lines);
 
-        // Assert
         assert_eq!(
             result,
             [
@@ -1079,10 +1070,8 @@ mod tests {
             (2, "alice", third.as_str()),
         ];
 
-        // Act
         let result = passages(&lines);
 
-        // Assert
         assert_eq!(result.len(), 2);
         assert_eq!(result[0].text.chars().count(), 400);
         assert_eq!(result[1].text, "c");
@@ -1098,10 +1087,8 @@ mod tests {
             (60_001, "alice", "c"),
         ];
 
-        // Act
         let result = passages(&lines);
 
-        // Assert
         assert_eq!(result.len(), 2);
         assert_eq!(result[0].text, "a\nb");
         assert_eq!(result[1].start_ms, 60_001);
@@ -1110,14 +1097,11 @@ mod tests {
 
     #[test]
     fn splits_a_long_line_into_400_character_chunks_with_the_same_start_ms() {
-        // Arrange
         let long = "あ".repeat(401);
         let lines = [(0, "alice", long.as_str()), (1_000, "bob", "next")];
 
-        // Act
         let result = passages(&lines);
 
-        // Assert
         assert_eq!(result.len(), 3);
         assert_eq!(result[0].speaker, "alice");
         assert_eq!(result[0].start_ms, 0);
@@ -1131,7 +1115,6 @@ mod tests {
 
     #[test]
     fn no_lines_make_no_passages() {
-        // Act / Assert
         assert!(passages(&[]).is_empty());
     }
 
@@ -1145,25 +1128,21 @@ mod tests {
         store.write_state(&state).await.unwrap();
         let key = room_record_key();
 
-        // Act
         let outcome = index_recording(&store, &key, &state, &search)
             .await
             .unwrap();
 
-        // Assert
         assert_eq!(outcome, IndexOutcome::Skipped);
         assert!(server.requests.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
     async fn replace_creates_the_collection_and_payload_indexes_when_missing() {
-        // Arrange
         let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
         let index = index(&server);
         let key = RecordingKey::new("app", "rec-1").unwrap();
         let passages = sample_passages();
 
-        // Act
         index
             .replace(&key, "app/rooms/r1", 1_700_000_000_000, &passages)
             .await
@@ -1213,13 +1192,11 @@ mod tests {
 
     #[tokio::test]
     async fn replace_embeds_first_then_upserts_and_deletes_old_points() {
-        // Arrange
         let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
         let index = index(&server);
         let key = RecordingKey::new("app", "rec-1").unwrap();
         let passages = sample_passages();
 
-        // Act
         index
             .replace(&key, "app/rooms/r1", 1_700_000_000_000, &passages)
             .await
@@ -1329,13 +1306,11 @@ mod tests {
 
     #[tokio::test]
     async fn upsert_and_delete_stale_visual_write_visual_payloads_and_keep_their_ids() {
-        // Arrange
         let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
         let index = index(&server);
         let key = RecordingKey::new("app", "rec-1").unwrap();
         let points = sample_visual_points();
 
-        // Act
         let ids = index
             .upsert_visual(&key, "app/rooms/r1", 1_700_000_000_000, &points)
             .await
@@ -1411,11 +1386,9 @@ mod tests {
 
     #[tokio::test]
     async fn visual_point_ids_differ_from_speech_ids_and_each_other() {
-        // Arrange
         let key = RecordingKey::new("app", "rec-1").unwrap();
         let speech: Vec<String> = (0..=2).map(|index| point_id(&key, index)).collect();
 
-        // Act
         let visual = visual_point_id(&key, "app/room/recordings/rec-1/alice/camera/0/video", 0);
         let repeated = visual_point_id(&key, "app/room/recordings/rec-1/alice/camera/0/video", 0);
         let other_source =
@@ -1435,12 +1408,10 @@ mod tests {
 
     #[tokio::test]
     async fn delete_stale_visual_with_no_points_deletes_all_visual_points_of_the_recording() {
-        // Arrange
         let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
         let index = index(&server);
         let key = RecordingKey::new("app", "rec-1").unwrap();
 
-        // Act
         index.delete_stale_visual(&key, &[]).await.unwrap();
 
         // Assert: no embedding or upsert, and the delete filter names kind=visual
@@ -1475,12 +1446,10 @@ mod tests {
 
     #[tokio::test]
     async fn embeds_images_one_request_each_in_order() {
-        // Arrange
         let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
         let index = index(&server);
         let images = [vec![1u8, 2, 3], vec![4u8, 5]];
 
-        // Act
         let mut embedding_lengths = Vec::new();
         for image in &images {
             embedding_lengths.push(index.embed_image(image).await.unwrap().len());
@@ -1519,7 +1488,6 @@ mod tests {
         server.script_embeddings(vec![(429, None), (503, Some(1))]);
         let index = index_with_retry(&server, fast_retry());
 
-        // Act
         let vector = index.embed_image(&[1, 2, 3]).await.unwrap();
 
         // Assert: the retry succeeds after three embedding requests
@@ -1541,7 +1509,6 @@ mod tests {
         server.script_embeddings(vec![(503, None); 100]);
         let index = index_with_retry(&server, fast_retry());
 
-        // Act
         let error = index.embed_image(&[1, 2, 3]).await.unwrap_err();
 
         // Assert: retries stop at the budget and the last status is reported
@@ -1559,7 +1526,6 @@ mod tests {
 
     #[tokio::test]
     async fn second_replace_is_idempotent_and_a_create_conflict_is_tolerated() {
-        // Arrange
         let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
         let search = index(&server);
         let key = RecordingKey::new("app", "rec-1").unwrap();
@@ -1572,7 +1538,6 @@ mod tests {
         let conflict_server = fake_search_server_with(EMBEDDING_DIMENSIONS, true).await;
         let conflict_index = index(&conflict_server);
 
-        // Act
         search
             .replace(&key, "app/rooms/r1", 1_700_000_000_000, &passages)
             .await
@@ -1690,12 +1655,10 @@ mod tests {
 
     #[tokio::test]
     async fn sends_the_qdrant_api_key_only_to_qdrant() {
-        // Arrange
         let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
         let index = index(&server);
         let key = RecordingKey::new("app", "rec-1").unwrap();
 
-        // Act
         index
             .replace(&key, "app/rooms/r1", 0, &sample_passages())
             .await
@@ -1724,7 +1687,6 @@ mod tests {
 
     #[tokio::test]
     async fn embeds_passages_in_batches_of_at_most_32() {
-        // Arrange
         let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
         let index = index(&server);
         let key = RecordingKey::new("app", "rec-2").unwrap();
@@ -1736,10 +1698,8 @@ mod tests {
             })
             .collect();
 
-        // Act
         index.replace(&key, "app/room", 0, &passages).await.unwrap();
 
-        // Assert
         let requests = server.requests.lock().unwrap().clone();
         let batches: Vec<usize> = requests
             .iter()
@@ -1756,7 +1716,6 @@ mod tests {
 
     #[tokio::test]
     async fn upserts_points_in_chunks_of_256() {
-        // Arrange
         let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
         let index = index(&server);
         let key = RecordingKey::new("app", "rec-5").unwrap();
@@ -1768,10 +1727,8 @@ mod tests {
             })
             .collect();
 
-        // Act
         index.replace(&key, "app/room", 0, &passages).await.unwrap();
 
-        // Assert
         let requests = server.requests.lock().unwrap().clone();
         let upserts: Vec<usize> = requests
             .iter()
@@ -1794,15 +1751,12 @@ mod tests {
 
     #[tokio::test]
     async fn replace_with_no_passages_still_deletes_the_recordings_points() {
-        // Arrange
         let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
         let index = index(&server);
         let key = RecordingKey::new("app", "rec-3").unwrap();
 
-        // Act
         index.replace(&key, "app/room", 0, &[]).await.unwrap();
 
-        // Assert
         let requests = server.requests.lock().unwrap().clone();
         let delete = requests
             .iter()
@@ -1834,18 +1788,15 @@ mod tests {
 
     #[tokio::test]
     async fn rejects_an_embedding_of_the_wrong_length() {
-        // Arrange
         let server = fake_search_server(EMBEDDING_DIMENSIONS - 1).await;
         let index = index(&server);
         let key = RecordingKey::new("app", "rec-4").unwrap();
 
-        // Act
         let error = index
             .replace(&key, "app/room", 0, &sample_passages())
             .await
             .unwrap_err();
 
-        // Assert
         assert!(error.to_string().contains("768"), "{error:#}");
     }
 
@@ -1885,12 +1836,10 @@ mod tests {
         };
         store.write_state(&state).await.unwrap();
 
-        // Act
         index_recording(&store, &key, &state, &search)
             .await
             .unwrap();
 
-        // Assert
         let requests = server.requests.lock().unwrap().clone();
         let embedding = requests
             .iter()
@@ -1929,7 +1878,6 @@ mod tests {
         store.write_state(&state).await.unwrap();
         let url = Url::parse(&server.url).unwrap();
 
-        // Act
         let task = tokio::spawn({
             let store = store.clone();
             let key = key.clone();
@@ -1974,7 +1922,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_recording_of_another_draft_is_not_indexed_and_keeps_earlier_points() {
-        // Arrange
         let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
         let search = index(&server);
         let (store, _) = crate::test_support::recorded_meeting_with_store(vec![json!([
@@ -1989,10 +1936,8 @@ mod tests {
             ..room_record(RoomState::Finished)
         };
 
-        // Act
         let result = index_recording(&store, &key, &state, &search).await;
 
-        // Assert
         assert!(result.unwrap_err().is::<crate::archive_reader::OpenError>());
         assert!(server.requests.lock().unwrap().is_empty());
     }
@@ -2010,10 +1955,8 @@ mod tests {
             ..room_record(RoomState::Finished)
         };
 
-        // Act
         let result = index_recording(&store, &room_record_key(), &state, &search).await;
 
-        // Assert
         let error = result.unwrap_err().to_string();
         assert!(error.contains("cannot be parsed"), "{error}");
         assert!(server.requests.lock().unwrap().is_empty());
@@ -2036,7 +1979,6 @@ mod tests {
         };
         store.write_state(&state).await.unwrap();
 
-        // Act
         index_recording(&store, &key, &state, &search)
             .await
             .unwrap();
@@ -2055,7 +1997,6 @@ mod tests {
 
     #[tokio::test]
     async fn search_embeds_the_query_prompt_and_maps_grouped_results_ordered_by_score() {
-        // Arrange
         let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
         server.set_groups(json!([
             {
@@ -2096,7 +2037,6 @@ mod tests {
         ]));
         let search = index(&server);
 
-        // Act
         let hits = search
             .search("app", Some("app/rooms"), "こんにちは", 5)
             .await
@@ -2197,7 +2137,6 @@ mod tests {
         }]));
         let search = index(&server);
 
-        // Act
         let hits = search.search("app", None, "hello", 10).await.unwrap();
 
         // Assert: legacy points read as speech, and absent optional fields are omitted
@@ -2224,14 +2163,11 @@ mod tests {
 
     #[tokio::test]
     async fn search_without_a_scope_filters_only_by_app() {
-        // Arrange
         let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
         let search = index(&server);
 
-        // Act
         let hits = search.search("app", None, "hello", 10).await.unwrap();
 
-        // Assert
         assert!(hits.is_empty());
         let requests = server.requests.lock().unwrap().clone();
         let query = requests
@@ -2246,14 +2182,11 @@ mod tests {
 
     #[tokio::test]
     async fn search_returns_no_results_when_the_collection_is_missing() {
-        // Arrange
         let server = missing_collection_server(EMBEDDING_DIMENSIONS).await;
         let search = index(&server);
 
-        // Act
         let hits = search.search("app", None, "hello", 10).await.unwrap();
 
-        // Assert
         assert!(hits.is_empty());
         let requests = server.requests.lock().unwrap().clone();
         assert!(requests.iter().any(|request| {
@@ -2285,7 +2218,6 @@ mod tests {
         server.answer_groups(200, json!([group("rec-c", 0.7)]));
         let search = index(&server);
 
-        // Act
         let hits = search.search("app", None, "hello", 3).await.unwrap();
 
         // Assert: all 3 are returned by score, and the second query asks only for the rest
@@ -2303,31 +2235,25 @@ mod tests {
 
     #[tokio::test]
     async fn search_stops_when_no_more_recordings_match() {
-        // Arrange
         let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
         server.set_groups(json!([group("rec-a", 0.9)]));
         let search = index(&server);
 
-        // Act
         let hits = search.search("app", None, "hello", 10).await.unwrap();
 
-        // Assert
         assert_eq!(hits.len(), 1);
         assert_eq!(group_queries(&server).len(), 2);
     }
 
     #[tokio::test]
     async fn search_fails_when_a_later_query_fails() {
-        // Arrange
         let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
         server.answer_groups(200, json!([group("rec-a", 0.9)]));
         server.answer_groups(500, json!([]));
         let search = index(&server);
 
-        // Act
         let error = search.search("app", None, "hello", 10).await.unwrap_err();
 
-        // Assert
         assert!(error.to_string().contains("500"), "{error:#}");
     }
 
@@ -2338,7 +2264,6 @@ mod tests {
         server.script_embeddings(vec![(503, None); 100]);
         let search = index_with_retry(&server, fast_retry());
 
-        // Act
         let error = search.search("app", None, "hello", 10).await.unwrap_err();
 
         // Assert: the query embedding is attempted once and not retried
@@ -2355,14 +2280,11 @@ mod tests {
 
     #[tokio::test]
     async fn forget_before_deletes_points_recorded_before_the_cutoff() {
-        // Arrange
         let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
         let search = index(&server);
 
-        // Act
         search.forget_before(1_700_000_000_000).await.unwrap();
 
-        // Assert
         let requests = server.requests.lock().unwrap().clone();
         assert_eq!(requests.len(), 1);
         assert_eq!(requests[0].method, "POST");
@@ -2382,11 +2304,9 @@ mod tests {
 
     #[tokio::test]
     async fn forget_before_treats_a_missing_collection_as_success() {
-        // Arrange
         let server = missing_collection_server(EMBEDDING_DIMENSIONS).await;
         let search = index(&server);
 
-        // Act / Assert
         search.forget_before(1_700_000_000_000).await.unwrap();
     }
 
@@ -2486,7 +2406,6 @@ mod tests {
                     })
                     .collect();
 
-                // Act
                 let result = passages(&input);
 
                 // Assert: every chunk appears once, in order, under its speaker

@@ -382,10 +382,8 @@ mod tests {
 
         let (errors, _guard) = ErrorLogs::capture();
 
-        // Act
         let result = job.record().await;
 
-        // Assert
         let written = api.store.read_state(&key).await.unwrap().unwrap();
         assert!(matches!(written.state, RoomState::Failed(_)));
         assert!((before..=now_ms()).contains(&written.updated_at_ms));
@@ -402,7 +400,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_stop_before_the_join_leaves_no_recording_and_reports_finished() {
-        // Arrange
         let api = BotApi::run(serve_args(1, None)).await;
         let dispatcher = dispatcher(vec![false, true]).await;
         let relay = namespace_accepting_relay().await;
@@ -410,10 +407,8 @@ mod tests {
         let job = prepared(args, &dispatcher).await;
         let key = job.key.clone();
 
-        // Act
         let result = job.record().await;
 
-        // Assert
         let state = api.store.read_state(&key).await.unwrap();
         let access = api.store.read_bot_access(&key).await.unwrap();
         let room = api.store.room_recordings("anon/room").await.unwrap();
@@ -430,7 +425,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_cancelled_bot_creates_nothing_and_ends_ok() {
-        // Arrange
         let api = BotApi::run(serve_args(1, None)).await;
         let dispatcher = fake_bot_dispatcher_with(
             Some("key"),
@@ -448,10 +442,8 @@ mod tests {
             "moqt://127.0.0.1:1",
         );
 
-        // Act
         let result = run_with_dispatcher(args, Arc::clone(&dispatcher.client)).await;
 
-        // Assert
         let room = api.store.room_recordings("anon/room").await.unwrap();
         let calls = dispatcher.calls.lock().unwrap();
         let paths: Vec<String> = calls.iter().map(|(path, ..)| path.clone()).collect();
@@ -472,10 +464,8 @@ mod tests {
         let job = prepared(args, &dispatcher).await;
         let key = job.key.clone();
 
-        // Act
         let result = job.record().await;
 
-        // Assert
         let state = api.store.read_state(&key).await.unwrap().unwrap();
         let room = api.store.room_recordings("anon/room").await.unwrap();
         let requests = relay.requests.lock().unwrap().clone();
@@ -490,7 +480,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_bot_that_cannot_finish_reports_failed_with_the_reason() {
-        // Arrange
         let api = BotApi::run(serve_args(1, None)).await;
         let refusing = StubServer::run(StatusCode::UNAUTHORIZED, r#"{"error":"nope"}"#).await;
         let dispatcher = dispatcher(vec![false]).await;
@@ -502,10 +491,8 @@ mod tests {
         let key = job.key.clone();
         let (errors, _guard) = ErrorLogs::capture();
 
-        // Act
         let result = job.record().await;
 
-        // Assert
         let last = last_heartbeat(&dispatcher);
         assert!(result.is_err_and(|error| error.is::<Logged>()));
         assert_eq!(
@@ -525,17 +512,14 @@ mod tests {
 
     #[tokio::test]
     async fn a_gs_store_opens_with_the_token_of_the_recording() {
-        // Arrange
         let google = FakeTokenExchange::run().await;
         let api = BotApi::with_tokens(serve_args(1, None), Some(google.tokens("bucket"))).await;
         let dispatcher = dispatcher(vec![false]).await;
         let store = Url::parse("gs://bucket/prefix").unwrap();
         let args = bot_args(&api.url, &store, api.dir.join("out"), "moqt://127.0.0.1:1");
 
-        // Act
         let job = prepared(args, &dispatcher).await;
 
-        // Assert
         assert_eq!(
             job.store.recording_dir(&job.key).as_ref(),
             format!("prefix/anon/recordings/{}", job.key.id())
@@ -551,7 +535,6 @@ mod tests {
         let store = Url::parse("gs://bucket/prefix").unwrap();
         let args = bot_args(&api.url, &store, api.dir.join("out"), "moqt://127.0.0.1:1");
 
-        // Act
         let result = run_with_dispatcher(args, Arc::clone(&dispatcher.client)).await;
 
         // Assert: the bot does not fall back to an account of its own
@@ -569,7 +552,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_recording_the_api_refuses_to_create_is_reported_as_failed() {
-        // Arrange
         let api = BotApi::run(serve_args(1, None)).await;
         let dispatcher = dispatcher(vec![false]).await;
         let mut args = bot_args(
@@ -580,10 +562,8 @@ mod tests {
         );
         args.options = Some(r#"{"composite":true,"format":"moq"}"#.to_string());
 
-        // Act
         let result = run_with_dispatcher(args, Arc::clone(&dispatcher.client)).await;
 
-        // Assert
         let last = last_heartbeat(&dispatcher);
         assert!(result.is_err());
         assert_eq!(last["state"], "failed");
@@ -595,16 +575,13 @@ mod tests {
 
     #[tokio::test]
     async fn a_bot_on_another_store_leaves_no_recording() {
-        // Arrange
         let api = BotApi::run(serve_args(1, None)).await;
         let dispatcher = dispatcher(vec![false]).await;
         let other = Url::from_directory_path(api.dir.join("other")).unwrap();
         let args = bot_args(&api.url, &other, api.dir.join("out"), "moqt://127.0.0.1:1");
 
-        // Act
         let result = run_with_dispatcher(args, Arc::clone(&dispatcher.client)).await;
 
-        // Assert
         let room = api.store.room_recordings("anon/room").await.unwrap();
         assert!(result.is_err());
         assert!(room.is_empty());
@@ -644,10 +621,8 @@ mod tests {
         job.recording = recording_at(&url, &job.key);
         let request = FinishRequest::new(FinishReport::Finished, Vec::new());
 
-        // Act
         let finished = tokio::time::timeout(Duration::from_secs(10), job.finish(&request)).await;
 
-        // Assert
         assert!(matches!(finished, Ok(Ok(()))));
     }
 }

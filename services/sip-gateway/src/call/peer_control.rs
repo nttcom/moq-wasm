@@ -60,7 +60,6 @@ mod tests {
 
     #[test]
     fn a_command_is_a_hangup_or_one_dtmf_digit() {
-        // Act / Assert
         assert_eq!(
             parse_command(br#"{"event":"hangup"}"#),
             Some(Command::Hangup)

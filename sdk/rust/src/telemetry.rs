@@ -139,7 +139,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_log_under_a_session_is_posted_with_its_token_and_one_outside_without() {
-        // Arrange
         let mut server = FakeTelemetryServer::spawn(200).await;
         let (_guard, telemetry) = install(&server);
         let relay = TestRelay::spawn("telemetry-session-token");
@@ -150,7 +149,6 @@ mod tests {
             })
             .await;
 
-        // Act
         tokio::spawn(session.scoped(async { tracing::info!("inside the session") }))
             .await
             .unwrap();
@@ -181,13 +179,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_span_under_a_session_is_posted_with_its_token() {
-        // Arrange
         let mut server = FakeTelemetryServer::spawn(200).await;
         let (_guard, telemetry) = install(&server);
         let token = Arc::new(Mutex::new("token".to_string()));
         let scope = SessionScope::new(Some(&token));
 
-        // Act
         scope
             .scoped(async {
                 tracing::info_span!("request")
@@ -213,18 +209,15 @@ mod tests {
 
     #[tokio::test]
     async fn a_log_after_a_token_refresh_carries_the_new_token() {
-        // Arrange
         let mut server = FakeTelemetryServer::spawn(200).await;
         let (_guard, telemetry) = install(&server);
         let token = Arc::new(Mutex::new("first".to_string()));
         let scope = SessionScope::new(Some(&token));
         *token.lock().unwrap() = "second".to_string();
 
-        // Act
         scope.scoped(async { tracing::info!("refreshed") }).await;
         telemetry.flush().await;
 
-        // Assert
         assert_eq!(
             report_with(&server.reports(), "refreshed")["token"],
             "second"
@@ -233,7 +226,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_token_the_server_rejected_is_left_out_of_later_reports() {
-        // Arrange
         let mut server = FakeTelemetryServer::spawn(401).await;
         let (_guard, telemetry) = install(&server);
         let token = Arc::new(Mutex::new("rejected".to_string()));
@@ -241,11 +233,9 @@ mod tests {
         scope.scoped(async { tracing::info!("first") }).await;
         telemetry.flush().await;
 
-        // Act
         scope.scoped(async { tracing::info!("second") }).await;
         telemetry.flush().await;
 
-        // Assert
         let reports = server.reports();
         assert_eq!(report_with(&reports, "first")["token"], "rejected");
         assert_eq!(report_with(&reports, "second")["token"], Value::Null);
@@ -253,7 +243,6 @@ mod tests {
 
     #[tokio::test]
     async fn player_and_publisher_stats_are_posted_under_the_session_token() {
-        // Arrange
         let mut server = FakeTelemetryServer::spawn(200).await;
         let (_guard, telemetry) = install(&server);
         let relay = TestRelay::spawn("telemetry-stats");
@@ -287,10 +276,8 @@ mod tests {
             }
         });
 
-        // Act
         telemetry.flush().await;
 
-        // Assert
         let reports = server.reports();
         let report = reports
             .iter()
@@ -320,7 +307,6 @@ mod tests {
 
     #[tokio::test]
     async fn each_flush_samples_again_until_the_report_is_dropped() {
-        // Arrange
         let mut server = FakeTelemetryServer::spawn(200).await;
         let (_guard, telemetry) = install(&server);
         let relay = TestRelay::spawn("telemetry-stats-sampling");
@@ -335,13 +321,11 @@ mod tests {
             }
         });
 
-        // Act
         telemetry.flush().await;
         telemetry.flush().await;
         drop(report);
         telemetry.flush().await;
 
-        // Assert
         let reports = server.reports();
         let stats: Vec<_> = reports
             .iter()
@@ -355,7 +339,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_panicking_stats_closure_is_removed_and_others_still_report() {
-        // Arrange
         let mut server = FakeTelemetryServer::spawn(200).await;
         let (_guard, telemetry) = install(&server);
         let relay = TestRelay::spawn("telemetry-stats-panic");
@@ -376,7 +359,6 @@ mod tests {
             }
         });
 
-        // Act
         telemetry.flush().await;
         telemetry.flush().await;
 
@@ -402,7 +384,6 @@ mod tests {
 
     #[tokio::test]
     async fn dropping_a_report_whose_closure_owns_another_ends_both() {
-        // Arrange
         let mut server = FakeTelemetryServer::spawn(200).await;
         let (_guard, telemetry) = install(&server);
         let relay = TestRelay::spawn("telemetry-stats-nested");
@@ -414,11 +395,9 @@ mod tests {
             PlayerStatValues::default()
         });
 
-        // Act
         drop(outer);
         telemetry.flush().await;
 
-        // Assert
         let reports = server.reports();
         assert!(
             reports

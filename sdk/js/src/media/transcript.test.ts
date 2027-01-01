@@ -54,14 +54,11 @@ function watchDone(done: Promise<PublishDone | undefined>): {
 const record = (t: number, speaker: string, text: string) => JSON.stringify([{ T: t, data: { speaker, text } }])
 
 test('the transcript of the transcriber is read from the current group', async () => {
-  // Arrange
   const fake = new FakeTextTrackSession()
   const heard: TranscriptRecord[][] = []
 
-  // Act
   await subscribeTranscript(fake.session, ROOM, (records) => heard.push(records))
 
-  // Assert
   expect(fake.subscriptions.map(({ namespace, track }) => [namespace, track])).toEqual([
     [['app', 'room', 'bots', 'transcriber'], 'transcript']
   ])
@@ -69,14 +66,12 @@ test('the transcript of the transcriber is read from the current group', async (
 })
 
 test('records up to the largest object came with history and later ones are live', async () => {
-  // Arrange
   const fake = new FakeTextTrackSession()
   fake.largest = { groupId: 10n, objectId: 1n }
   const heard: TranscriptRecord[][] = []
   await subscribeTranscript(fake.session, ROOM, (records) => heard.push(records))
   const [subscription] = fake.open('transcript')
 
-  // Act
   subscription.deliver(10n, record(1_000, 'alice', 'こんにちは'), 0n)
   subscription.deliver(10n, record(2_000, 'bob', 'どうも'), 1n)
   subscription.deliver(10n, record(3_000, 'carol', 'よろしく'), 2n)
@@ -91,62 +86,49 @@ test('records up to the largest object came with history and later ones are live
 })
 
 test('a SUBSCRIBE the relay rejects rejects with its RequestError', async () => {
-  // Arrange
   const fake = new FakeTextTrackSession()
   fake.absent = true
 
-  // Act
   const subscribed = subscribeTranscript(fake.session, ROOM, () => {})
 
-  // Assert
   await expect(subscribed).rejects.toBeInstanceOf(RequestError)
 })
 
 test('after close no records are handed, even from a read pending at close, and the track is unsubscribed', async () => {
-  // Arrange
   const fake = new FakeTextTrackSession()
   const heard: TranscriptRecord[][] = []
   const transcript = await subscribeTranscript(fake.session, ROOM, (records) => heard.push(records))
   const [subscription] = fake.subscriptions
   await settle()
 
-  // Act
   const closing = transcript.close()
   subscription.deliver(10n, record(1_000, 'alice', 'こんにちは'))
   await closing
   await settle()
 
-  // Assert
   expect(subscription.closed).toBe(true)
   expect(heard).toEqual([])
 })
 
 test('done resolves with the PUBLISH_DONE the transcriber ends the transcript with', async () => {
-  // Arrange
   const fake = new FakeTextTrackSession()
   const transcript = await subscribeTranscript(fake.session, ROOM, () => {})
 
-  // Act
   fake.subscriptions[0].end({ code: 'TRACK_ENDED', reason: 'track ended' })
 
-  // Assert
   expect(await transcript.done).toEqual({ code: 'TRACK_ENDED', reason: 'track ended' })
 })
 
 test('done resolves to undefined when the session ends without PUBLISH_DONE', async () => {
-  // Arrange
   const fake = new FakeTextTrackSession()
   const transcript = await subscribeTranscript(fake.session, ROOM, () => {})
 
-  // Act
   fake.subscriptions[0].end(undefined)
 
-  // Assert
   expect(await transcript.done).toBeUndefined()
 })
 
 test('an onRecords that throws is reported and the later records are still handed', async () => {
-  // Arrange
   const fake = new FakeTextTrackSession()
   const error = new Error('onRecords bug')
   const heard: number[] = []
@@ -156,34 +138,28 @@ test('an onRecords that throws is reported and the later records are still hande
   })
   const [subscription] = fake.open('transcript')
 
-  // Act
   subscription.deliver(10n, record(1_000, 'alice', 'こんにちは'), 0n)
   subscription.deliver(10n, record(2_000, 'bob', 'どうも'), 1n)
   await settle()
 
-  // Assert
   expect(reported).toEqual([error, error])
   expect(heard).toEqual([1, 2])
 })
 
 test('a first SUBSCRIBE the relay rejects as a duplicate subscription is sent again after 1 s', async () => {
-  // Arrange
   const clock = fakeTimers()
   const fake = new FakeTextTrackSession()
   fake.refuseNextSubscribe(RequestErrorCode.DuplicateSubscription)
 
-  // Act
   const subscribing = subscribeTranscript(fake.session, ROOM, () => {}).catch((reason: unknown) => reason)
   await settleReal()
   clock.advanceTo(clock.nowMs + 1_000)
   await subscribing
 
-  // Assert
   expect(fake.subscriptions).toHaveLength(1)
 })
 
 test('a first SUBSCRIBE the relay rejects with an internal error or timeout is sent again after 1 s', async () => {
-  // Arrange
   const clock = fakeTimers()
   const fake = new FakeTextTrackSession()
   const logged: LogRecord[] = []
@@ -191,7 +167,6 @@ test('a first SUBSCRIBE the relay rejects with an internal error or timeout is s
   fake.refuseNextSubscribe(RequestErrorCode.InternalError)
   fake.refuseNextSubscribe(RequestErrorCode.Timeout)
 
-  // Act
   const subscribing = subscribeTranscript(fake.session, ROOM, () => {})
   await settleReal()
 
@@ -210,17 +185,14 @@ test('a first SUBSCRIBE the relay rejects with an internal error or timeout is s
 })
 
 test('a first SUBSCRIBE the relay rejects with another error rejects at once without retrying', async () => {
-  // Arrange
   const clock = fakeTimers()
   const fake = new FakeTextTrackSession()
   fake.refuseNextSubscribe(RequestErrorCode.NotSupported)
 
-  // Act
   const subscribing = subscribeTranscript(fake.session, ROOM, () => {}).catch((reason: unknown) => reason)
   await settleReal()
   clock.advanceTo(clock.nowMs + 1_000)
 
-  // Assert
   const error = await subscribing
   expect(error).toBeInstanceOf(RequestError)
   expect((error as RequestError).errorCode).toBe(RequestErrorCode.NotSupported)
@@ -228,7 +200,6 @@ test('a first SUBSCRIBE the relay rejects with another error rejects at once wit
 })
 
 test('a final PUBLISH_DONE resolves done and subscribes no more', async () => {
-  // Arrange
   const clock = fakeTimers()
 
   for (const code of FINAL_DONE_CODES) {
@@ -236,10 +207,8 @@ test('a final PUBLISH_DONE resolves done and subscribes no more', async () => {
     const transcript = await subscribeTranscript(fake.session, ROOM, () => {})
     const done = { code, reason: code }
 
-    // Act
     fake.subscriptions[0].end(done)
 
-    // Assert
     expect(await transcript.done).toEqual(done)
     clock.advanceTo(clock.nowMs + 1_000)
     await settleReal()
@@ -248,7 +217,6 @@ test('a final PUBLISH_DONE resolves done and subscribes no more', async () => {
 })
 
 test('a resumable PUBLISH_DONE keeps done pending and subscribes again after 1 s', async () => {
-  // Arrange
   const clock = fakeTimers()
 
   for (const code of RESUMABLE_DONE_CODES) {
@@ -256,7 +224,6 @@ test('a resumable PUBLISH_DONE keeps done pending and subscribes again after 1 s
     const transcript = await subscribeTranscript(fake.session, ROOM, () => {})
     const done = watchDone(transcript.done)
 
-    // Act
     fake.subscriptions[0].end({ code, reason: code })
     await settleReal()
 
@@ -274,7 +241,6 @@ test('a resumable PUBLISH_DONE keeps done pending and subscribes again after 1 s
 })
 
 test('a SUBSCRIBE that fails with a timeout while following is sent again after 1 s', async () => {
-  // Arrange
   const clock = fakeTimers()
   const fake = new FakeTextTrackSession()
   const logged: LogRecord[] = []
@@ -284,14 +250,12 @@ test('a SUBSCRIBE that fails with a timeout while following is sent again after 
   await settleReal()
   fake.refuseNextSubscribe(RequestErrorCode.Timeout)
 
-  // Act
   clock.advanceTo(clock.nowMs + 1_000)
   await settleReal()
   expect(fake.subscriptions).toHaveLength(1)
   clock.advanceTo(clock.nowMs + 1_000)
   await settleReal()
 
-  // Assert
   expect(fake.subscriptions).toHaveLength(2)
   expect(logged.map(({ level, message }) => [level, message])).toEqual([
     ['warn', 'subscribing to the transcript failed']
@@ -300,27 +264,23 @@ test('a SUBSCRIBE that fails with a timeout while following is sent again after 
 })
 
 test('done resolves with the last PUBLISH_DONE when the next SUBSCRIBE is rejected', async () => {
-  // Arrange
   const clock = fakeTimers()
   const fake = new FakeTextTrackSession()
   const transcript = await subscribeTranscript(fake.session, ROOM, () => {})
   const done = { code: 'TOO_FAR_BEHIND', reason: 'behind' } as const
   const result = watchDone(transcript.done)
 
-  // Act
   fake.subscriptions[0].end(done)
   await settleReal()
   expect(result.settled()).toBe(false)
   fake.refuseNextSubscribe(RequestErrorCode.TrackDoesNotExist)
   clock.advanceTo(clock.nowMs + 1_000)
 
-  // Assert
   expect(await transcript.done).toEqual(done)
   expect(fake.subscriptions).toHaveLength(1)
 })
 
 test('done resolves to undefined when the next SUBSCRIBE is rejected after the session closed', async () => {
-  // Arrange
   const clock = fakeTimers()
   const fake = new FakeTextTrackSession()
   const transcript = await subscribeTranscript(fake.session, ROOM, () => {})
@@ -332,18 +292,15 @@ test('done resolves to undefined when the next SUBSCRIBE is rejected after the s
   clock.advanceTo(clock.nowMs + 1_000)
   await settleReal()
 
-  // Act
   fake.sessionOpen = false
   fake.releaseSubscribe(RequestErrorCode.TrackDoesNotExist)
 
-  // Assert
   expect(await transcript.done).toBeUndefined()
   expect(result.settled()).toBe(true)
   expect(fake.subscriptions).toHaveLength(1)
 })
 
 test('a read failure is warned, closes the subscription and subscribes again after 1 s', async () => {
-  // Arrange
   const clock = fakeTimers()
   const fake = new FakeTextTrackSession()
   const logged: LogRecord[] = []
@@ -352,7 +309,6 @@ test('a read failure is warned, closes the subscription and subscribes again aft
   const [first] = fake.subscriptions
   const result = watchDone(transcript.done)
 
-  // Act
   first.fail(new Error('read failed'))
   await settleReal()
 
@@ -371,7 +327,6 @@ test('a read failure is warned, closes the subscription and subscribes again aft
 })
 
 test('done resolves to undefined when reading fails and the next SUBSCRIBE cannot follow', async () => {
-  // Arrange
   const clock = fakeTimers()
   const fake = new FakeTextTrackSession()
   const transcript = await subscribeTranscript(fake.session, ROOM, () => {})
@@ -380,37 +335,31 @@ test('done resolves to undefined when reading fails and the next SUBSCRIBE canno
   await settleReal()
   fake.refuseNextSubscribe(RequestErrorCode.TrackDoesNotExist)
 
-  // Act
   clock.advanceTo(clock.nowMs + 1_000)
   await settleReal()
 
-  // Assert
   expect(result.settled()).toBe(true)
   expect(result.value()).toBeUndefined()
   expect(fake.subscriptions).toHaveLength(1)
 })
 
 test('the session ending does not subscribe again', async () => {
-  // Arrange
   const clock = fakeTimers()
   const fake = new FakeTextTrackSession()
   const transcript = await subscribeTranscript(fake.session, ROOM, () => {})
   const result = watchDone(transcript.done)
 
-  // Act
   fake.subscriptions[0].end(undefined)
   await settleReal()
   clock.advanceTo(clock.nowMs + 1_000)
   await settleReal()
 
-  // Assert
   expect(result.settled()).toBe(true)
   expect(result.value()).toBeUndefined()
   expect(fake.subscriptions).toHaveLength(1)
 })
 
 test('a session closed while reading ends done without a warning or a new subscription', async () => {
-  // Arrange
   const clock = fakeTimers()
   const fake = new FakeTextTrackSession()
   const logged: LogRecord[] = []
@@ -418,7 +367,6 @@ test('a session closed while reading ends done without a warning or a new subscr
   const transcript = await subscribeTranscript(fake.session, ROOM, () => {})
   const result = watchDone(transcript.done)
 
-  // Act
   fake.subscriptions[0].fail(new SessionClosedError({ code: undefined, reason: 'closed' }))
   await settleReal()
   fake.subscriptions[0].end(undefined)
@@ -426,7 +374,6 @@ test('a session closed while reading ends done without a warning or a new subscr
   clock.advanceTo(clock.nowMs + 1_000)
   await settleReal()
 
-  // Assert
   expect(result.settled()).toBe(true)
   expect(result.value()).toBeUndefined()
   expect(logged).toEqual([])
@@ -434,20 +381,16 @@ test('a session closed while reading ends done without a warning or a new subscr
 })
 
 test('close of a live subscription resolves done to undefined', async () => {
-  // Arrange
   const fake = new FakeTextTrackSession()
   const transcript = await subscribeTranscript(fake.session, ROOM, () => {})
 
-  // Act
   await transcript.close()
 
-  // Assert
   expect(await transcript.done).toBeUndefined()
   expect(fake.subscriptions).toHaveLength(1)
 })
 
 test('close during the 1 s wait cancels it, resolves done and does not subscribe again', async () => {
-  // Arrange
   const clock = fakeTimers()
   const fake = new FakeTextTrackSession()
   const transcript = await subscribeTranscript(fake.session, ROOM, () => {})
@@ -460,7 +403,6 @@ test('close during the 1 s wait cancels it, resolves done and does not subscribe
   await transcript.close()
   await settleReal()
 
-  // Assert
   expect(result.settled()).toBe(true)
   expect(result.value()).toBeUndefined()
   clock.advanceTo(clock.nowMs + 1_000)
@@ -469,7 +411,6 @@ test('close during the 1 s wait cancels it, resolves done and does not subscribe
 })
 
 test('close while a SUBSCRIBE is in flight waits for it and unsubscribes it if accepted', async () => {
-  // Arrange
   const clock = fakeTimers()
   const fake = new FakeTextTrackSession()
   const transcript = await subscribeTranscript(fake.session, ROOM, () => {})
@@ -481,7 +422,6 @@ test('close while a SUBSCRIBE is in flight waits for it and unsubscribes it if a
   await settleReal()
   expect(fake.heldSubscribeCount).toBe(1)
 
-  // Act
   let closed = false
   const closing = transcript.close().then(() => {
     closed = true
@@ -500,7 +440,6 @@ test('close while a SUBSCRIBE is in flight waits for it and unsubscribes it if a
 })
 
 test('close while a SUBSCRIBE in flight is rejected resolves without retrying', async () => {
-  // Arrange
   const clock = fakeTimers()
   const fake = new FakeTextTrackSession()
   const transcript = await subscribeTranscript(fake.session, ROOM, () => {})
@@ -512,14 +451,12 @@ test('close while a SUBSCRIBE in flight is rejected resolves without retrying', 
   await settleReal()
   expect(fake.heldSubscribeCount).toBe(1)
 
-  // Act
   const closing = transcript.close()
   await settleReal()
   fake.releaseSubscribe(RequestErrorCode.InternalError)
   await closing
   await settleReal()
 
-  // Assert
   expect(fake.subscriptions).toHaveLength(1)
   expect(result.settled()).toBe(true)
   expect(result.value()).toBeUndefined()
@@ -529,7 +466,6 @@ test('close while a SUBSCRIBE in flight is rejected resolves without retrying', 
 })
 
 test('the timeline is kept across subscriptions without duplicates and live is against each subscription largest', async () => {
-  // Arrange
   const clock = fakeTimers()
   const fake = new FakeTextTrackSession()
   fake.largest = { groupId: 10n, objectId: 1n }

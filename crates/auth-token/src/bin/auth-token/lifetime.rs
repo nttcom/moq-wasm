@@ -26,7 +26,6 @@ mod tests {
 
     #[test]
     fn reads_each_unit() {
-        // Act / Assert
         assert_eq!(parse_lifetime("15s").unwrap(), Duration::from_secs(15));
         assert_eq!(parse_lifetime("30m").unwrap(), Duration::from_secs(30 * 60));
         assert_eq!(
@@ -41,7 +40,6 @@ mod tests {
 
     #[test]
     fn refuses_a_lifetime_without_a_unit_or_a_whole_count() {
-        // Act / Assert
         for text in ["12", "h", "1.5h", ""] {
             assert!(parse_lifetime(text).is_err(), "{text}");
         }
