@@ -1,18 +1,20 @@
 // A UDP proxy in front of a local relay that loses packets on their way to
-// it, in bursts of `meanBurst` on average (a Gilbert model), so a QUIC
-// client dialing the proxy loses that share of what it sends.
+// it, in bursts of about `meanBurst` (a Gilbert model) and at most `maxBurst`,
+// so a QUIC client dialing the proxy loses that share of what it sends.
+// A burst counts packets, not time: without `maxBurst`, a client that only
+// retransmits, ever further apart, can lose seconds' worth and give up.
 
 import { createSocket } from "node:dgram";
 import { once } from "node:events";
 
 /// Forwards each client to `127.0.0.1:targetPort` from a socket of its own;
 /// the replies come back untouched.
-export async function startLossyUdpProxy(targetPort, { lossRate, meanBurst }) {
+export async function startLossyUdpProxy(targetPort, { lossRate, meanBurst, maxBurst }) {
   const socket = createSocket("udp4");
   const upstreams = new Map();
   const stats = { passed: 0, dropped: 0 };
   const enterLoss = lossRate / (meanBurst * (1 - lossRate));
-  let losing = false;
+  let lostInARow = 0;
   let closed = false;
 
   socket.on("message", (message, client) => {
@@ -28,11 +30,13 @@ export async function startLossyUdpProxy(targetPort, { lossRate, meanBurst }) {
       });
       upstreams.set(key, upstream);
     }
-    losing = Math.random() < (losing ? 1 - 1 / meanBurst : enterLoss);
-    if (losing) {
+    const lossChance = lostInARow > 0 ? 1 - 1 / meanBurst : enterLoss;
+    if (lostInARow < maxBurst && Math.random() < lossChance) {
+      lostInARow += 1;
       stats.dropped += 1;
       return;
     }
+    lostInARow = 0;
     stats.passed += 1;
     upstream.send(message, targetPort, "127.0.0.1");
   });
