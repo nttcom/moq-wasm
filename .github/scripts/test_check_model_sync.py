@@ -55,10 +55,13 @@ class ModelSync(unittest.TestCase):
         self.write(CODE, "// A comment.\n" + SOURCE.replace("t() {}", "t() { a() }"))
         self.assertEqual(self.found(), (0, 0))
 
-    def test_a_replayed_model_is_not_reported(self):
-        self.commit(f"// models: {CODE}\n// mbt: a::tests::replay\n")
+    def test_a_replayed_model_is_reported_only_for_the_code_it_names(self):
+        self.commit("// mbt: a::tests::replay\n")
         self.write(CODE, "fn b() {}\n")
         self.assertEqual(self.found(), (0, 0))
+        self.commit(f"// models: {CODE}\n// mbt: a::tests::replay\n")
+        self.write(CODE, "fn c() {}\n")
+        self.assertEqual(self.found(), (0, 1))
 
     def test_a_removed_file_is_an_error(self):
         self.commit(f"// models: {CODE}\n")

@@ -14,6 +14,7 @@ pub(crate) mod relay_harness;
 pub(crate) mod running_session_workers;
 pub(crate) mod scheduler_steps;
 pub(crate) mod scripted_session;
+pub(crate) mod send_task_steps;
 pub(crate) mod steps;
 pub(crate) mod stub_route_registry;
 pub(crate) mod track_route_steps;

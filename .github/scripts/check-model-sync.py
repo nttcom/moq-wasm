@@ -4,7 +4,8 @@
 Usage: check-model-sync.py BASE
 
 The header of a model names its code, one `// models: <path>` line per file. A model replayed on the
-code (`// mbt: `, docs/architecture/moqt/models/README.md) needs none: the Models workflow compares it.
+code (`// mbt: `, docs/architecture/moqt/models/README.md) names only code its test does not run: the Models
+workflow compares the rest.
 Nor does a tla-ts model that imports the SDK's code. A model with none of these, or a path that does not exist, fails the check. A warning does not.
 """
 
@@ -41,7 +42,7 @@ def check(base):
             errors.append((model, "name the code this model describes: `// models: <path>`"))
         missing = [file for file in code if not Path(file).is_file()]
         errors += [(model, f"{file} does not exist: name the file that has its code now") for file in missing]
-        if replayed or model in changed:
+        if model in changed:
             continue
         stale = [
             file

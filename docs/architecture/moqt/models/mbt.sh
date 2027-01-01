@@ -26,8 +26,10 @@ for file in "${files[@]}"; do
     echo "== $main → $package $test"
     mkdir "$out/$main"
     [[ $options == *--max-steps* ]] || options+=" --max-steps 20"
+    # An instance that expects a violation stops at its first one.
+    [[ $options == *--no-invariant* ]] || options+=" --invariant safety"
     # shellcheck disable=SC2086 # the marker's options are separate words
-    $QUINT run --main "$main" --invariant safety --mbt --seed "$SEED" \
+    $QUINT run --main "$main" --mbt --seed "$SEED" \
       --n-traces "$TRACES" --max-samples "$TRACES" $options \
       --out-itf "$out/$main/trace_{seq}.itf.json" "$file" >/dev/null
     MODEL_TRACES="$out/$main" cargo test -p "$package" --lib "$test" -- --ignored --exact | tee "$out/$main.log"

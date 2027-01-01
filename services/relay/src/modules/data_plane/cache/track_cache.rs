@@ -620,6 +620,17 @@ impl TrackCache {
         freed_memory_bytes
     }
 
+    /// What `evict` does to each object it removes, for one the test names:
+    /// which objects an eviction removes is the retention policy, outside the
+    /// models.
+    #[cfg(test)]
+    pub(crate) fn evict_object(&self, at: moqt::object::Location) {
+        let mut ledger = self.write();
+        let mut eviction = Eviction::default();
+        eviction.remove(&mut ledger, at);
+        self.finish_eviction(&mut ledger, eviction, None, false);
+    }
+
     pub(crate) fn evict(&self, ttl: Duration) {
         let mut guard = self.write();
         let ledger = &mut *guard;

@@ -22,9 +22,11 @@
 //   nothing in this model can tell the others apart from the step before them.
 //
 // An update runs next to the task, on the session worker's thread, and is two
-// actions: `take` reads the Largest Object (TakenAt::now) and `applyUpdate`
-// changes the control. The cache takes objects in between. `take` also marks the
-// delivery `resuming`, which ends when the update is applied or given up.
+// actions: `take` (TakenAt::now) and `applyUpdate`, which changes the control.
+// The cache takes objects in between. The Largest Object the update is applied
+// with is the one at `take`, moved past what arrived since and was evicted
+// again (TakenAt::largest). `take` also marks the delivery `resuming`, which
+// ends when the update is applied or given up.
 // Without MARK_EVERY_UPDATE it marks only an update that turns Forward on, and
 // may also not mark it. A subscription's updates are handled one at a time
 // (SessionWorker::follow_up_or_hold).
@@ -37,7 +39,7 @@
 // the subgroup.
 //
 // SKIPPABLE objects are refused with `Refusal::Nothing` (a DoesNotExist status
-// to a draft-14 subscriber): the stream stays open and gets nothing.
+// to a draft-18 subscriber): the stream stays open and gets nothing.
 //
 // Left out: payload pieces and partial objects, an object whose payload cannot
 // be loaded (`ObjectSendFailure::Lost`), the bytes budget, datagrams, draft-14
@@ -63,8 +65,15 @@
 // npx -y @informalsystems/quint@0.34.0 run --main egress_send_task_fixed --invariant safety --max-steps 30 egress_send_task.qnt
 // ../../moqt/models/check.sh ../../relay/models/egress_send_task.qnt
 //
-// models: services/relay/src/modules/data_plane/egress/group_sender.rs
-// models: services/relay/src/modules/domain/delivery_control.rs
+// Model-based test (egress/group_sender/model_based_tests.rs): replays
+// `egress_send_task_current` (`traceStep`) on the real send task, polled by
+// hand against a transport the test completes. It applies an update itself, as
+// the two files below do, so CI warns when they change. It does not compare the
+// codes of resets, and random traces do not reach
+// `resetByAnEarlierStreamsDeadline`, which takes a pause after a write, a
+// resume, and a second stream that gives the subscriber nothing.
+//
+// models: services/relay/src/modules/control_plane/sequences/subscribe.rs
 // models: services/relay/src/modules/control_plane/sequences/subscribe_update.rs
 module egress_send_task {
   // Known defects. docs/todos/medium/relay-update-loses-groups-already-scheduled.md:
@@ -126,7 +135,8 @@ module egress_send_task {
   // `paused`: Forward turned off while the stream was open.
   type Stream = { objs: List[int], end: StreamEnd, paused: bool }
 
-  // An update that has read the Largest Object and is not applied yet.
+  // An update that was taken and is not applied yet; `lar` is the Largest
+  // Object it is to be applied with.
   type Update = { taken: bool, f: bool, start: int, pastEnd: bool, lar: int }
 
   type State = {
@@ -299,7 +309,9 @@ module egress_send_task {
   }
   action evict(o: int): bool = all {
     cached(s, o), s.evicted.size() < MAX_EVICTIONS,
-    s' = { ...s, evicted: s.evicted.union(Set(o)) }
+    s' = { ...s, evicted: s.evicted.union(Set(o)),
+      pending: if (s.pending.taken) { ...s.pending, lar: larger(s.pending.lar, o) }
+        else s.pending }
   }
 
   // The subscription. TakenAt::now, after `mark_resuming_delivery` if `mark`.
@@ -486,6 +498,30 @@ module egress_send_task {
     release, giveUp, acknowledged, drainTimeout, reschedule,
   }
 
+  // `step` as the model-based test draws it (`--step`). What carries the
+  // delivery on is drawn most and what ends it least: otherwise few traces
+  // reach a write or a second stream. `nondet` tries its other values when
+  // nothing can happen under the one it drew. An End Group before the group and
+  // a new Start Location are picked one time in four.
+  action traceStep = {
+    nondet kind = 0.to(39).oneOf()
+    if (kind == 0) any { finishUpstream, abortUpstream, laterGroup, giveUp }
+    else if (kind <= 4) any {
+      nondet o = IDS.oneOf()
+      evict(o),
+      nondet f = Set(false, true).oneOf()
+      nondet start = STARTS.oneOf()
+      nondet moves = 0.to(3).oneOf()
+      nondet n = 0.to(3).oneOf()
+      take(f, if (moves == 0) start else s.control.start, n == 0, true),
+      giveUpResume, openFail, writeTimeout,
+    }
+    else any {
+      arrive, read, openDone, openCancel, headerDone, writeDone, release,
+      acknowledged, drainTimeout, applyUpdate,
+    }
+  }
+
   // The task has ended, or only a change from outside can move it again. An
   // update that is not applied yet may still move it.
   val quiescent = match s.task {
@@ -511,6 +547,7 @@ module egress_send_task {
 }
 
 // expect: violation
+// mbt: modules::data_plane::egress::group_sender::model_based_tests::the_code_follows_every_trace_of_the_model --max-steps 40 --step traceStep --no-invariant
 module egress_send_task_current {
   import egress_send_task(
     FIX_PAST_END = false, PAUSE_ENDS_OPEN = true,
