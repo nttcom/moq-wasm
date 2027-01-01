@@ -6,13 +6,7 @@
 
 `crates/secure-objects` uses RustCrypto `aes-gcm` (0.11), `hkdf` (0.12), and `sha2` (0.10) — plus `zeroize` (1.9) for key erasure on drop — to implement `AES_128_GCM_SHA256_128` (`0x0004`) AEAD and HKDF-SHA256 key/salt derivation per `draft-ietf-moq-secure-objects-01` on native and `wasm32-unknown-unknown`.
 
-All four crates are already in `Cargo.lock` transitively:
-- `aes-gcm 0.11.1` via `rustrtc` (`services/sip-gateway`); `aes-gcm 0.10.3` also appears via `srt-protocol` (`services/ingest-gateway`).
-- `hkdf 0.12.4` via `elliptic-curve` → `p256` → `rustrtc` (`services/sip-gateway`).
-- `sha2 0.10.9` via `p256` → `rustrtc` (`services/sip-gateway`); `sha2 0.9.9` (`rml_rtmp`) and `sha2 0.11.1` (`rsipstack`, `rustrtc`) also appear.
-- `zeroize 1.9.2` via `aws-lc-rs`, `rustls`, and `generic-array` (`aead 0.5` / `digest 0.10`).
-
-`hkdf 0.12` and `sha2 0.10` share the `digest 0.10` trait generation; `aes-gcm 0.11` uses `aead 0.6`, but `cipher.rs` passes only byte arrays between them. All four crates are already in `Cargo.lock`.
+Upgrade `hkdf` and `sha2` together: `hkdf 0.12` and `sha2 0.10` share the `digest 0.10` trait generation. `aes-gcm 0.11` uses `aead 0.6`, but `cipher.rs` passes only byte arrays between them.
 
 ## Context
 
@@ -33,12 +27,8 @@ Use pure-Rust `aes-gcm` (0.11), `hkdf` (0.12), and `sha2` (0.10) directly in `cr
 
 This is a scoped exception to [aws-lc-rs.md](aws-lc-rs.md) for `wasm32-unknown-unknown`; TLS and native-only server crypto remain on `aws-lc-rs`. `aes-gcm 0.11` detects AES-NI / ARMv8 CE at run time on native x86_64/aarch64 (`aes 0.9` / `polyval 0.7` need no build-time cfg flags) and uses constant-time software AES + GHASH on `wasm32`; it needs no C toolchain and keeps `secure-objects` synchronous and pure. Its `zeroize` feature erases expanded AES and GHASH key material on drop.
 
-## Usage
-
-- **`secure-objects`** (2026-12-21): `AES_128_GCM_SHA256_128` (`0x0004`) AEAD (`aes-gcm` with `zeroize`), HKDF-SHA256 key/salt derivation (`hkdf`, `sha2`), and zeroization of `TrackBaseKey`, derived salts, and derived AES/GHASH key material on drop (`zeroize`) on native (`sdk/rust`, `sdk/python`, `crates/broadcast`) and `wasm32-unknown-unknown` (`sdk/js/wasm`).
-
 ## Consequences
 
 - **One code path**: Native and `wasm32` run the same crypto code, unit tests, Appendix B vectors, and `proptest` suites.
-- **WASM bundle size**: Pure-Rust `aes-gcm` + `hkdf` + `sha2` adds to the `moq-wasm` bundle and needs no JS interop per frame.
+- **WASM bundle size**: The three crates add to the `moq-wasm` bundle.
 - **Scoped crypto exception**: Native binaries linking both `moqt` (TLS via `aws-lc-rs`) and `broadcast` (`secure-objects` via RustCrypto) link both libraries; native-only crates continue using `aws-lc-rs`.

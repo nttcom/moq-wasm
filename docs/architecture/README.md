@@ -1,6 +1,6 @@
 # Architecture Docs
 
-This directory holds the design docs of the workspace packages, the Quint models of their state machines, and one decision record (ADR) per external dependency.
+This directory holds the design docs of the workspace packages, the Quint models of their state machines, and the decision records (ADRs) of external dependencies.
 
 The docs of a package live in `docs/architecture/<package>/`, where `<package>` is the Cargo `package.name`, not the repository path. For example, the browser SDK in `sdk/js` is the package `wasm`. Designs that span packages have a folder named after the topic. The tables below map each documented package's repository path to its package name and docs. Docs marked (Japanese) are written in Japanese.
 
@@ -93,9 +93,9 @@ Keep models in `docs/architecture/<package>/models/`. `.github/scripts/check-mod
 
 ## Dependency and tooling decisions
 
-[`decisions/`](decisions/) holds one ADR per external dependency or tool, shared by every package that records a use of it. An ADR that covers several packages lists them under `Usage`. The `Dependencies` section of [coding-style.md](../../.agents/rules/coding-style.md#dependencies) says when to add or update an ADR.
+[`decisions/`](decisions/) holds an ADR for each external dependency or tool whose choice has a reason that is not obvious. Every package shares it, and `Usage` lists only the uses that bring a capability, feature flag, or constraint of their own. The `Dependencies` section of [coding-style.md](../../.agents/rules/coding-style.md#dependencies) says when to add or update an ADR.
 
-The `Used by` column lists the packages whose use the ADR records. `cargo tree -i <crate>` lists every package that links a crate.
+The `Used by` column lists the packages that the ADR was written for, not every user. `cargo tree -i <crate>` lists every package that links a crate.
 
 ### Rust crates
 
@@ -103,34 +103,19 @@ The `Used by` column lists the packages whose use the ADR records. `cargo tree -
 | --- | --- | --- |
 | `aes-gcm`, `hkdf`, `sha2`, `zeroize` | [aes-gcm.md](decisions/aes-gcm.md) | `secure-objects` |
 | `aws-lc-rs` | [aws-lc-rs.md](decisions/aws-lc-rs.md) | `moqt`, `auth-token`, `console`, `google-cloud`, `recorder` |
-| `base64` | [base64.md](decisions/base64.md) | `mediapack`, `broadcast`, `auth-token`, `google-cloud`, `moqt` |
-| `clap` | [clap.md](decisions/clap.md) | `auth-token` |
-| `futures` | [futures.md](decisions/futures.md) | `moqt` |
 | `gstreamer`, `gstreamer-app` | [gstreamer.md](decisions/gstreamer.md) | `transcode`, `gst-plugin-moqt`, `live-translate`, `ingest-gateway`, `sip-gateway` |
-| `http` | [http.md](decisions/http.md) | `telemetry-otlp` |
-| `http-body-util` | [http-body-util.md](decisions/http-body-util.md) | `console`, `observability`, `recorder`, `http-server` |
 | `hyper`, `hyper-util` | [hyper.md](decisions/hyper.md) | `vts`, `observability`, `recorder`, `console`, `temporary-apps`, `http-server`, `bot-dispatcher` |
 | `itf` | [itf.md](decisions/itf.md) | `quint-replay` |
 | `nnnoiseless` | [nnnoiseless.md](decisions/nnnoiseless.md) | `noise-suppressor` |
 | `object_store` | [object_store.md](decisions/object_store.md) | `recorder`, `bot-dispatcher`, `app-registry` |
-| `opentelemetry` and its OTLP crates | [opentelemetry.md](decisions/opentelemetry.md) | `telemetry-otlp` |
-| `pretty_assertions` | [pretty_assertions.md](decisions/pretty_assertions.md) | `quint-replay` |
 | `proptest` | [proptest.md](decisions/proptest.md) | `moqt`, `mediapack`, `broadcast`, `relay`, `recorder`, `ingest-gateway`, `transcode`, `google-cloud`, `msf` |
 | `pyo3`, `pyo3-build-config`, `maturin` | [pyo3.md](decisions/pyo3.md) | `python` |
-| `pyo3-async-runtimes` | [pyo3-async-runtimes.md](decisions/pyo3-async-runtimes.md) | `python` |
 | `reqwest` | [reqwest.md](decisions/reqwest.md) | `auth-token`, `observability`, `recorder`, `google-cloud`, `console`, `moq-wasm`, `bot-dispatcher`, `temporary-apps` |
 | `rsipstack` | [rsipstack.md](decisions/rsipstack.md) | `sip-gateway` |
 | `rustrtc` | [rustrtc.md](decisions/rustrtc.md) | `sip-gateway` |
-| `serde` | [serde.md](decisions/serde.md) | `mediapack`, `telemetry` |
-| `serde_json` | [serde_json.md](decisions/serde_json.md) | `msf`, `python`, `telemetry` |
-| `socket2` | [socket2.md](decisions/socket2.md) | `ingest-gateway` |
-| `thiserror` | [thiserror.md](decisions/thiserror.md) | `auth-token` |
-| `tokio-rustls` | [tokio-rustls.md](decisions/tokio-rustls.md) | `moqt` |
+| `tokio-rustls` | [tokio-rustls.md](decisions/tokio-rustls.md) | `moqt`, `ingest-gateway` |
 | `tokio-tungstenite` | [tokio-tungstenite.md](decisions/tokio-tungstenite.md) | `live-translate`, `moqt` |
-| `tracing` | [tracing.md](decisions/tracing.md) | `mediapack` |
 | `tracing-subscriber` | [tracing-subscriber.md](decisions/tracing-subscriber.md) | `moqt`, `wasm`, `python` |
-| `url` | [url.md](decisions/url.md) | `http-server` |
-| `wasm-bindgen`, `wasm-bindgen-futures`, `js-sys` | [wasm-bindgen.md](decisions/wasm-bindgen.md) | `moqt` |
 | `web-sys` | [web-sys.md](decisions/web-sys.md) | `moqt` |
 
 ### Python and npm tools

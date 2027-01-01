@@ -14,8 +14,6 @@
 
 Recorded TLS 1.3 handshakes can be decrypted later, once quantum computers break X25519 key exchange. Hybrid `X25519MLKEM768` closes that gap, and browsers and major servers already negotiate it. `ring` does not implement ML-KEM.
 
-Before 2026-11-10 the workspace compiled two crypto libraries: `ring` (QUIC, WebSocket, and tokens) and `aws-lc-rs` (through `reqwest`, `object_store`, and `opentelemetry-otlp`).
-
 A `rustls` server selects the key share in client preference order, so the client must list `X25519MLKEM768` first. The `aws-lc-rs` provider of `rustls` does so only with `prefer-post-quantum`. That feature is a `rustls` default, and it is off because workspace crates disable the `rustls` defaults.
 
 ## Alternatives
@@ -39,12 +37,9 @@ A package that needs HMAC, signatures, digests, or random bytes calls `aws-lc-rs
 
 ## Usage
 
-- **`moqt`** (2026-11-10): The TLS crypto provider of `quinn`, `web-transport-quinn`, `tokio-rustls` ([tokio-rustls.md](tokio-rustls.md)), and `rcgen`. Native builds only. On `wasm32`, the browser's `WebTransport` does TLS.
-- **`auth-token`** (2026-11-10): `jwt.rs` signs and verifies HS256 JWTs with `aws_lc_rs::hmac` (`HMAC_SHA256`, constant-time `verify`), with `base64` for the header and payload ([base64.md](base64.md)). The `auth-token` CLI and `console` sign, and VTS verifies, so signing and verification live beside `Claims` instead of inside VTS. Only HMAC-SHA256 and base64url are needed, because the relay owns all claim policy. The code is about 12 lines, and `relay` gets no new crate because `rustls` and `quinn` already compile `aws-lc-rs`. The default `hmac` feature gates the dependency. `random_key.rs` also fills the random keys and IDs of the services, among them the 16 bytes of every temporary `appId`: the ID is the namespace root of the app and must be unguessable, or any client could subscribe under an app without holding its token. The unverified claim readers need no `hmac`, so clients read `appId` and `exp` for token refresh on `wasm32` without `aws-lc-rs` ([auth-token/architecture.md](../auth-token/architecture.md)).
-- **`console`** (2026-11-10): `apps.rs` generates the signing secret of an app with `SystemRandom` when the app is registered or rotated.
-- **`bot-dispatcher`** (2026-11-18): `bots.rs` generates bot IDs and per-bot keys (alone or bound to an ID token) with `SystemRandom`, hashes keys with SHA-256, and compares the hashes in constant time. Locally launched bots authenticate with this random key instead of a Google service-account ID token.
-- **`google-cloud`** (2026-11-21): `jwt.rs` verifies ES256 IAP assertions (`ECDSA_P256_SHA256_FIXED`) through `google_cloud::IapVerifier` for `console`, and RS256 Google ID tokens (`RSA_PKCS1_2048_8192_SHA256`) from Cloud Run Job metadata servers through `google_cloud::IdTokenVerifier` for `bot-dispatcher`. Both services fetch Google JWKS sets and share one timeout-bounded, refresh-throttled JWKS cache. The unconditional `reqwest` (`rustls`) dependency of `google-cloud` already builds `aws-lc-rs`, so it adds no crypto stack.
-- **`recorder`**: `archive_chunks.rs` hashes archive payload and index chunks with `aws_lc_rs::digest` (SHA-256) and records each digest beside its chunk in the archive manifest. The archive reader detects a corrupted chunk before it replays it.
+- **`moqt`**: Native builds only. On `wasm32`, the browser's `WebTransport` does TLS.
+- **`auth-token`**: HMAC-SHA256 for HS256 JWTs, behind the default `hmac` feature. The browser and Python SDKs only read `appId` and `exp`, so they turn it off; the browser SDK needs that to build on `wasm32` ([auth-token/architecture.md](../auth-token/architecture.md)). Random temporary `appId`s also come from `aws-lc-rs`: the ID is the namespace root of the app, so a client that guesses it could subscribe without holding the app's token.
+- **`google-cloud`**: ES256 (`ECDSA_P256_SHA256_FIXED`) for IAP assertions and RS256 (`RSA_PKCS1_2048_8192_SHA256`) for Google ID tokens.
 
 ## Consequences
 

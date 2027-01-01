@@ -25,7 +25,7 @@ flowchart LR
 
 - **`<SERVICE>` naming**: Uppercase `TelemetryConfig::service_name` with `-` → `_` (e.g., `relay` → `RELAY_STDOUT_FILTER`).
 - **Filter fallback**: Each filter falls back to `RUST_LOG`. Missing targets from `default_directives`, `telemetry_otlp=info`, and `http_server=warn` (the shared HTTP server of the services) are appended automatically, so `RUST_LOG=quinn=debug` still logs `relay=info`.
-- **Log-span correlation**: `tracing-opentelemetry` activates each span's OTel context on enter, so inner logs automatically carry its trace and span IDs.
+- **Log-span correlation**: `tracing-opentelemetry` activates each span's OTel context on enter, so inner logs automatically carry its trace and span IDs. Logs that an agent parses from stdout would lose them, so logs go over OTLP too.
 
 ### OTLP Activation & Env Vars
 OTLP exporters start **only** when `OTEL_EXPORTER_OTLP_ENDPOINT` is set and `OTEL_SDK_DISABLED` is not (avoiding OTel's default `localhost:4317` export when no collector exists).
@@ -55,6 +55,7 @@ The one metric this crate defines itself is `dependency.calls` (`count_dependenc
 | `current_traceparent` / `continue_trace_from_traceparent` | `String` | Non-HTTP propagation (e.g., relay ↔ `moqt` `TRACE_CONTEXT`). |
 
 - **Why `x-original-traceparent`**: Cloud Run's front end rewrites `traceparent` to a Cloud-Trace-only parent span, breaking parent links in HyperDX. `x-original-traceparent` passes through untouched.
+- **Own `HeaderMap` adapter**: `current_trace_headers` writes through a small `Injector` on `http::HeaderMap`, because `opentelemetry-http` would add an unused HTTP client abstraction.
 - **No-op when disabled**: With OTLP off, the global propagator is a no-op and all trace-context helpers do nothing.
 
 ## Lifecycle
@@ -62,7 +63,3 @@ The one metric this crate defines itself is `dependency.calls` (`count_dependenc
 
 ## Test Subscribers (`testing` feature)
 Tests capturing spans/events call `testing::set_default` instead of `tracing::subscriber::set_default`. With a single dispatcher, `tracing-core` caches callsite interest from whichever thread runs first, so concurrent non-capturing tests can cache `never`. `testing::set_default` keeps a second idle dispatcher alive so interest is combined across dispatchers. (`moqt` and `broadcast` keep a local copy in `test_support`; `moqt`'s avoids compiling OpenTelemetry in `cargo test -p moqt`.)
-
-## Dependencies
-- OpenTelemetry crates: [opentelemetry.md](../decisions/opentelemetry.md)
-- `http` (`HeaderMap`): [http.md](../decisions/http.md)

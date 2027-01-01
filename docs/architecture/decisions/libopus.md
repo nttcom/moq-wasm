@@ -28,7 +28,3 @@ Commit both modules. `build.sh` downloads the release tarball from `downloads.xi
 - **Positive:** Bursts of lost audio are rebuilt from later packets. No CI job or developer needs emscripten unless they change the modules. The npm package ships the modules through Vite's asset handling, as with `noise_suppressor.wasm`.
 - **Negative:** 3.9 MB of binaries in git history each time libopus or the glue changes. The encoder runs at complexity 10 in a worker (about 0.8 ms per 20 ms frame on an M1 Pro), and reading a packet's DRED takes about 0.6 ms.
 - **Neutral:** The license is in `sdk/js/opus/COPYING`, which `scripts/third-party-notices.mjs` copies into `THIRD_PARTY_NOTICES.md`. Updating libopus means changing `OPUS_VERSION` and `OPUS_SHA256` in `build.sh`, running it, and committing the modules.
-
-## Usage
-
-- `wasm` (`moq-wasm`): `opusDred.ts`, loaded by the audio encoder and decoder workers for DRED tracks.

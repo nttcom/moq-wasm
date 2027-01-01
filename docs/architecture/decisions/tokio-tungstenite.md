@@ -26,8 +26,8 @@ Use `tokio-tungstenite`, with only the features that each package needs.
 
 ## Usage
 
-- **`live-translate`** (2026-10-06): Features `connect` and `rustls-tls-native-roots`. Opens one WebSocket session per target language to `wss://aiplatform.googleapis.com/ws/...BidiGenerateContent`. The `rustls` configuration names the `aws-lc-rs` provider and the platform native roots explicitly, matching the QUIC TLS stack of `moqt`. The process then uses one TLS implementation and provider regardless of connection order.
-- **`moqt`** (2026-10-28): Native only, `default-features = false`, feature `handshake`. `modules/transport/websocket` uses it for opening handshakes (`accept_hdr_async_with_config` on the relay and `client_async_with_config` on clients) and for RFC 6455 message framing beneath a QMux session. `connect` and the TLS features stay off. `moqt` opens TCP and wraps TLS through `tokio-rustls` with the existing `client_crypto.rs` and `server_transport_config.rs` configurations ([tokio-rustls.md](tokio-rustls.md)), so the crate adds only `tungstenite`, `httparse`, `sha1`, and `data-encoding`. The split `WebSocketStream` implements the QMux `MessageSink` and `MessageSource`. The WebSocket message size limit is above `max_record_size`, so an oversized record triggers the QMux `FRAME_ENCODING_ERROR` instead of a socket error.
+- **`live-translate`**: Features `connect` and `rustls-tls-native-roots`. Its `rustls` configuration names the `aws-lc-rs` provider explicitly, so the process uses one TLS provider regardless of connection order.
+- **`moqt`**: Native only, feature `handshake`. `connect` and the TLS features stay off, because `moqt` opens TCP and wraps TLS itself through `tokio-rustls` ([tokio-rustls.md](tokio-rustls.md)). The WebSocket message size limit is above `max_record_size`, so an oversized record triggers the QMux `FRAME_ENCODING_ERROR` instead of a socket error.
 
 ## Consequences
 

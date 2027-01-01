@@ -24,7 +24,3 @@ Build in `emscripten/emsdk:7.0.5@sha256:b65cf3fb…` as the calling user, with t
 - **Positive:** One command with only curl and Docker rebuilds the modules, on a developer machine or in CI, byte for byte.
 - **Negative:** The `opus-wasm` CI job pulls an 800 MB image when the modules or their build change.
 - **Neutral:** A newer Emscripten changes the bytes; bumping the image digest means rebuilding and committing the modules in the same change.
-
-## Usage
-
-- `wasm` (`moq-wasm`): `sdk/js/opus/build.sh`.

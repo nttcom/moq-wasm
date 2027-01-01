@@ -25,6 +25,3 @@ See [`observability/architecture.md`](../observability/architecture.md) for fiel
 - **Counters vs. gauges**: Counters are cumulative since session/cache/subscription start; consumers derive rates from deltas and treat a decrease as a restart. Fields named `…_since_last_snapshot_…`, `lag_…`, `ProcessStats::client_sessions`, and `ProcessStats::draining_since_ms` are gauges.
 - **Schema evolution**: Every new snapshot field carries `#[serde(default)]` so snapshots from older relays still decode.
 - **Units**: Durations in microseconds, sizes in bytes, timestamps in Unix milliseconds.
-
-## Dependencies
-- `serde` / `serde_json`: [serde.md](../decisions/serde.md)

@@ -64,12 +64,8 @@ Applies to the JSON APIs of `services/`:
 
 ## Dependencies
 - Minimize external crates; prefer existing dependencies.
-- Adding an external crate or tool that the repository does not use yet requires an ADR at `docs/architecture/decisions/<dependency>.md` (e.g. `docs/architecture/decisions/gstreamer.md`), listed in `docs/architecture/README.md`, covering:
-  1. **What** — dependency and purpose.
-  2. **Context** — motivating problem or requirement.
-  3. **Alternatives** — other crates/approaches and trade-offs.
-  4. **Decision** — final choice and rationale.
-- Reusing a dependency that already has an ADR needs no new ADR. Add the package to the ADR's `Usage` section only when its use brings a new capability, feature flag, or constraint.
+- Adding an external crate or tool needs an ADR only when the choice has a reason that is not obvious: a technical, legal, licence, size, or measured reason against an alternative, a version pin or feature flag that must stay, a limit accepted on purpose, or an external contract. Otherwise give the reason in the PR body. The ADR is `docs/architecture/decisions/<dependency>.md` (e.g. `docs/architecture/decisions/gstreamer.md`), listed in `docs/architecture/README.md`, with the sections **What**, **Context** (the requirement), **Alternatives** (and trade-offs), and **Decision** (and rationale).
+- Add a package to an existing ADR's `Usage` section, in one line, only when its use brings a new capability, feature flag, or constraint.
 - A crate family shares the ADR of its main crate (`gstreamer-app` is in `gstreamer.md`).
 
 ## Unsafe

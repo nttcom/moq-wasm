@@ -22,6 +22,6 @@ Browsers expose QUIC exclusively via the JavaScript `WebTransport` API. Implemen
 
 ## Decision
 
-Use `web-sys` directly, scoped to the listed features. Because `web-sys` 0.3 gates `WebTransport` behind `--cfg web_sys_unstable_apis`, the workspace root `.cargo/config.toml` sets it globally (replacing the old `sdk/js/.cargo` copy).
+Use `web-sys` directly, scoped to the listed features. Because `web-sys` 0.3 gates `WebTransport` behind `--cfg web_sys_unstable_apis`, the workspace root `.cargo/config.toml` sets it globally.
 
 `streamErrorCode` and `sendOrder` still use `js_sys::Reflect`, because `web-sys` types `streamErrorCode` as `u8` and omits `sendOrder`.

@@ -17,7 +17,7 @@ Add `@microsoft/api-extractor` as a `devDependency` of `moq-wasm`. For each type
 ## Alternatives
 
 - **Commit concatenated `types/**/*.d.ts`:** Zero new dependencies, but includes internal modules so internal refactors churn the diff.
-- **`dts-bundle-generator` / `rollup-plugin-dts`:** Bundle declarations for publishing rather than generating reviewable API reports, and neither is in the workspace.
+- **`dts-bundle-generator` / `rollup-plugin-dts`:** Bundle declarations for publishing rather than generating reviewable API reports.
 
 ## Decision
 
@@ -25,8 +25,6 @@ Adopt `@microsoft/api-extractor` with one config and report per entry point.
 
 ## Consequences
 
-- **Positive:** Any public API change appears directly as a diff in `sdk/js/api/*.api.md`; internal refactors stay silent.
-- **Negative:** Four separate configs and reports (one per entry point).
 - **Negative:** Uses its own TypeScript 6.x analyzer, which cannot emit `typeof import('...')` (the SDK uses `typeof` a namespace import instead).
 - **Negative:** Referenced unexported types are reported by name only, so internal changes to them do not appear in diffs.
 - **Neutral:** Reports are excluded from Prettier (`sdk/js/.prettierignore`) because `api:check` compares byte-for-byte.

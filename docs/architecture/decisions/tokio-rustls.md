@@ -21,5 +21,4 @@ Use `tokio-rustls` directly, matching `quinn`'s `rustls` 0.23 version so `Server
 
 ## Usage
 
-- **`moqt`** (2026-10-28): WebSocket TLS, as above.
-- **`ingest-gateway`** (2026-12-17): `listen --rtmps-addr` accepts RTMPS. A `TlsAcceptor` built from the PEM files of `--tls-cert` and `--tls-key` wraps each accepted RTMP `TcpStream`, so stream keys, which may carry tokens, and media are encrypted. It enables the same features as `moqt`, so both share one `rustls` with the `aws-lc-rs` provider ([aws-lc-rs.md](aws-lc-rs.md)).
+- **`ingest-gateway`**: Accepts RTMPS, so that stream keys, which may carry tokens, and media are encrypted. It enables the same features as `moqt`, so both share one `rustls` with the `aws-lc-rs` provider.
