@@ -4708,7 +4708,6 @@ dependencies = [
  "bytes",
  "gstreamer",
  "gstreamer-app",
- "http-body-util",
  "http-server",
  "hyper 1.13.1",
  "mediapack",
