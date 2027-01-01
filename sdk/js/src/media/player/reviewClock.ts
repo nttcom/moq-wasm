@@ -16,6 +16,9 @@ export class ReviewClock {
   private context: AudioContext | undefined
   private pageContext: AudioContext | undefined
   private anchorMicros: number | undefined
+  /// The holders of the anchor let it start with followers left to play it, so
+  /// nobody holds it again.
+  private started = false
   private pausedAtMs: number | undefined
 
   /// `performance.now()`, frozen at the moment of the pause while paused.
@@ -34,6 +37,7 @@ export class ReviewClock {
   anchor(captureMicros: number, paused: boolean): void {
     this.clock.anchor(captureMicros, performance.now() + REVIEW_LEAD_MS)
     this.anchorMicros = captureMicros
+    this.started = false
     this.driftSource = undefined
     this.holders.clear()
     this.pausedAtMs = paused ? performance.now() : undefined
@@ -54,6 +58,7 @@ export class ReviewClock {
   reset(): void {
     this.clock.reset()
     this.anchorMicros = undefined
+    this.started = false
     this.driftSource = undefined
     this.holders.clear()
     this.pausedAtMs = undefined
@@ -97,7 +102,7 @@ export class ReviewClock {
     if (this.paused || this.anchorMicros === undefined) {
       return false
     }
-    if (this.holders.size === 0 && this.pastAnchor()) {
+    if (this.holders.size === 0 && (this.started || this.pastAnchor())) {
       return false
     }
     this.holders.add(follower)
@@ -108,6 +113,8 @@ export class ReviewClock {
     if (!this.holders.delete(follower) || this.holders.size > 0 || this.anchorMicros === undefined) {
       return
     }
+    // The only holder that stops following leaves nobody playing.
+    this.started = this.followers.size > 0
     const shiftedMs = Math.max(0, this.nowMs + REVIEW_LEAD_MS - this.dueAt(this.anchorMicros))
     this.clock.shift(shiftedMs)
     for (const each of this.followers) {
