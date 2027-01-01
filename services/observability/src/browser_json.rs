@@ -3,6 +3,7 @@ use std::{
     net::{IpAddr, SocketAddr},
 };
 
+use auth_token::is_within;
 use serde_json::Value;
 use telemetry::relay_stats::{RelaySnapshot, SessionPeer};
 
@@ -31,12 +32,6 @@ pub fn snapshots_for_browser(snapshots: &[RelaySnapshot], app_id: &str) -> Value
     )
 }
 
-pub(crate) fn in_app(namespace: &str, app_id: &str) -> bool {
-    namespace
-        .strip_prefix(app_id)
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-}
-
 fn masked_client_address(address: &str) -> String {
     let Ok(socket) = address.parse::<SocketAddr>() else {
         return "masked".to_string();
@@ -61,10 +56,10 @@ fn snapshot_for_browser(snapshot: &RelaySnapshot, app_id: &str) -> Value {
     let mut snapshot = snapshot.clone();
     snapshot
         .tracks
-        .retain(|track| in_app(&track.namespace, app_id));
+        .retain(|track| is_within(app_id, &track.namespace));
     snapshot
         .subscriptions
-        .retain(|subscription| in_app(&subscription.namespace, app_id));
+        .retain(|subscription| is_within(app_id, &subscription.namespace));
     let named: HashSet<u64> = snapshot
         .tracks
         .iter()
@@ -125,7 +120,7 @@ mod tests {
         RelaySnapshot, SessionPeer, SessionStats, SubscriptionStats, TrackStats,
     };
 
-    use super::{in_app, masked_client_address, snapshots_for_browser};
+    use super::{masked_client_address, snapshots_for_browser};
     use crate::test_support::snapshot;
 
     #[test]
@@ -250,14 +245,5 @@ mod tests {
         );
         assert_eq!(relay["tracks"].as_array().unwrap().len(), 1);
         assert_eq!(relay["tracks"][0]["namespace"], json!("app/room"));
-    }
-
-    #[test]
-    fn a_namespace_is_in_an_app_on_element_boundaries() {
-        // Act / Assert
-        assert!(in_app("app", "app"));
-        assert!(in_app("app/room/alice", "app"));
-        assert!(!in_app("application/room", "app"));
-        assert!(!in_app("other/app", "app"));
     }
 }

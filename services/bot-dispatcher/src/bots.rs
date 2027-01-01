@@ -1,5 +1,5 @@
 use anyhow::Result;
-use auth_token::{key_digest, key_matches, random_hex};
+use auth_token::{is_within, key_digest, key_matches, random_hex};
 use futures_util::{StreamExt, TryStreamExt, stream};
 use google_cloud::IdTokenVerifier;
 use object_store::UpdateVersion;
@@ -471,12 +471,7 @@ impl Bots {
         let mut bots = Vec::new();
         for bot_type in self.types.names() {
             let mut records = self.active_records(bot_type, Some(app_id), now_ms).await?;
-            records.retain(|record| {
-                record
-                    .namespace_prefix
-                    .strip_prefix(namespace_prefix)
-                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-            });
+            records.retain(|record| is_within(namespace_prefix, &record.namespace_prefix));
             records.sort_by_key(|record| record.created_at_ms);
             for record in &records {
                 bots.push(self.view(record, now_ms).await?);
