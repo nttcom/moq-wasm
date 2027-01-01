@@ -30,7 +30,7 @@ use std::{
 };
 
 use anyhow::{Context as _, bail, ensure};
-use e2e_client::{connect_with, payload_object, receive_fetch, relay_url, unique_id};
+use e2e_client::{accept_and_receive_fetch, connect_with, payload_object, relay_url, unique_id};
 use moqt::{
     CertificateVerification, ClientConfig, RequestErrorCode, RequestFailure, Session, SessionEvent,
     Subscription, TrackName, TrackNamespace, TrackObject, TrackProperties, TrackReader, Version,
@@ -191,10 +191,7 @@ async fn fetch_ids(
             FetchOption::default(),
         )
         .await?;
-    let receiver = subscriber.accept_fetch_receiver(&handle).await?;
-    let objects = tokio::time::timeout(RECEIVE_TIMEOUT, receive_fetch(receiver))
-        .await
-        .context("the FETCH stalled")??;
+    let objects = accept_and_receive_fetch(&mut subscriber, &handle).await?;
     Ok(objects
         .into_iter()
         .map(|object| (object.location.group_id, object.location.object_id))
@@ -442,7 +439,10 @@ async fn fetch_with_fill_timeout(fill_timeout: Duration) -> anyhow::Result<Fille
                 },
             )
             .await?;
-        let mut receiver = subscriber.accept_fetch_receiver(&handle).await?;
+        let mut receiver =
+            tokio::time::timeout(RECEIVE_TIMEOUT, subscriber.accept_fetch_receiver(&handle))
+                .await
+                .context("no FETCH stream arrived")??;
         let mut steps = Vec::new();
         loop {
             match tokio::time::timeout(RECEIVE_TIMEOUT, receiver.receive())

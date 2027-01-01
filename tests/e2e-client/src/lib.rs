@@ -7,9 +7,9 @@ use std::{
 use anyhow::{Context as _, bail};
 use bytes::Bytes;
 use moqt::{
-    CertificateVerification, ClientConfig, Endpoint, QUIC, Session, Subscription, TrackName,
-    TrackNamespace,
-    fetch::{Fetch, FetchDataReceiver},
+    CertificateVerification, ClientConfig, Endpoint, QUIC, Session, Subscriber, Subscription,
+    TrackName, TrackNamespace,
+    fetch::{Fetch, FetchDataReceiver, FetchHandle},
     object::{
         ExtensionHeaders, ForwardingPreference, Location, Object, ObjectStatus,
         StreamDataSenderFactory, Subgroup, SubgroupStart, TrackData,
@@ -205,6 +205,18 @@ pub async fn receive_one_object(
     tokio::time::timeout(Duration::from_secs(15), receive)
         .await
         .context("timed out waiting for subscriber object")?
+}
+
+/// Accepts the response stream of `handle` and receives every object on it; fails after 15 s.
+/// The limit covers the accept: a stream reset before it is accepted never reaches it.
+pub async fn accept_and_receive_fetch(
+    subscriber: &mut Subscriber,
+    handle: &FetchHandle,
+) -> anyhow::Result<Vec<Object>> {
+    let receive = async { receive_fetch(subscriber.accept_fetch_receiver(handle).await?).await };
+    tokio::time::timeout(Duration::from_secs(15), receive)
+        .await
+        .context("timed out waiting for the FETCH stream")?
 }
 
 /// Receives every object of a FETCH until `Fetch::End`, failing on an unknown range.

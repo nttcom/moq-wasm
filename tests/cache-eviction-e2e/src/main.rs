@@ -34,12 +34,13 @@
 
 use std::time::Duration;
 
-use e2e_client::{connect, receive_fetch, relay_url, subscribe};
+use e2e_client::{accept_and_receive_fetch, connect, relay_url, subscribe};
 use moqt::{
     Session, TrackName, TrackNamespace,
     fetch::FetchOption,
     object::{ContentExists, Location},
 };
+use tokio::time::error::Elapsed;
 
 const NAMESPACE_A: &str = "anon/evict/a";
 const NAMESPACE_B: &str = "anon/evict/b";
@@ -107,8 +108,7 @@ async fn fetch_group(namespace: &str, group_id: u64) -> anyhow::Result<Vec<(u64,
             FetchOption::default(),
         )
         .await?;
-    let receiver = subscriber.accept_fetch_receiver(&handle).await?;
-    let objects = receive_fetch(receiver).await?;
+    let objects = accept_and_receive_fetch(&mut subscriber, &handle).await?;
     Ok(objects
         .into_iter()
         .map(|obj| (obj.location.group_id, obj.location.object_id))
@@ -153,6 +153,8 @@ async fn run_scenario() -> anyhow::Result<()> {
     // that cannot serve FETCH, so the fetch fails with its NOT_SUPPORTED.
     // With a FETCH-capable upstream (another relay) this would refill instead.
     match fetch_group(NAMESPACE_A, 0).await {
+        // A stalled FETCH is not the error this expects.
+        Err(e) if e.is::<Elapsed>() => return Err(e),
         Err(e) => {
             tracing::info!("[A] after TTL: fetch errored ({e}) — evicted range not faked, OK");
         }
@@ -191,6 +193,8 @@ async fn run_scenario() -> anyhow::Result<()> {
 
     tokio::time::sleep(Duration::from_secs(4)).await; // objects now past TTL + interval
     match fetch_group(NAMESPACE_B, 0).await {
+        // A stalled FETCH is not the error this expects.
+        Err(e) if e.is::<Elapsed>() => return Err(e),
         Err(e) => {
             tracing::info!("[B] after TTL: fetch errored ({}) — track reclaimed, OK", e);
         }

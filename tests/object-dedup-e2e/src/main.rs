@@ -15,7 +15,9 @@
 
 use std::time::Duration;
 
-use e2e_client::{connect, payload_object, receive_fetch, relay_url, subgroup_zero, unique_id};
+use e2e_client::{
+    accept_and_receive_fetch, connect, payload_object, relay_url, subgroup_zero, unique_id,
+};
 use moqt::{
     RequestErrorCode, RequestFailure, TrackName, TrackNamespace, fetch::FetchOption,
     object::Location, publish::PublishOption,
@@ -140,8 +142,7 @@ async fn run_fetch(
             FetchOption::default(),
         )
         .await?;
-    let receiver = subscriber.accept_fetch_receiver(&handle).await?;
-    let objects = receive_fetch(receiver).await?;
+    let objects = accept_and_receive_fetch(subscriber, &handle).await?;
     Ok(objects
         .into_iter()
         .map(|object| {
