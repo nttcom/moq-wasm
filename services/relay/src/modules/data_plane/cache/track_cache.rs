@@ -1983,13 +1983,14 @@ mod tests {
         // Act
         cache.evict(ttl);
         let _open = cache.open_subgroup(stream_key(0));
-        // Assert
+        // Assert: numbered past the two forgotten runs, which no reopening counts
         assert_eq!(
             subgroup_opened_receiver
                 .try_recv()
                 .map(|run| run.generation),
-            Ok(0)
+            Ok(2)
         );
+        assert_eq!(cache.read().reopen_count_in_group(0), 0);
     }
 
     #[tokio::test(start_paused = true)]
@@ -2123,13 +2124,14 @@ mod tests {
         // Act
         cache.evict(ttl);
         let _open = cache.open_subgroup(stream_key(0));
-        // Assert
+        // Assert: numbered past the two forgotten runs, which no reopening counts
         assert_eq!(
             subgroup_opened_receiver
                 .try_recv()
                 .map(|run| run.generation),
-            Ok(0)
+            Ok(2)
         );
+        assert_eq!(cache.read().reopen_count_in_group(0), 0);
     }
 
     #[tokio::test(start_paused = true)]

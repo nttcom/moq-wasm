@@ -106,6 +106,12 @@ pub(super) struct Ledger {
     /// Inclusive ranges of IDs ever evicted per stream run. A refill bounds
     /// the reader's search, so it need not split a range.
     evicted_ranges: BTreeMap<(SubgroupKey, usize), BTreeMap<u64, u64>>,
+    /// The generation of the first Stream run of every subgroup of a group,
+    /// kept as long as the group's run records. A generation never returns for
+    /// a subgroup: an egress scheduler would take it for a run already sent.
+    first_run_generations: HashMap<u64, usize>,
+    /// Above every Stream run generation of the forgotten groups.
+    next_first_run_generation: usize,
     reopened_run_first_object_ids: BTreeMap<SubgroupKey, Vec<ObjectCursor>>,
     /// Live datagrams by (group ID, arrival sequence); removals follow objects
     /// out of the cache so a slow reader never retains their payloads.
@@ -147,6 +153,7 @@ impl Ledger {
     /// Adds the object, or replaces the one at its location.
     pub(super) fn put_object(&mut self, object: Arc<CachedObject>) {
         let at = object.object.location;
+        self.number_runs_of(at.group_id);
         self.forget_indexes(at);
         if object.payload_len() > 0 {
             self.payload_locations.insert(at);
@@ -199,11 +206,16 @@ impl Ledger {
             .any(|keys| self.aborted_subgroups.range(keys).next().is_some())
     }
 
-    pub(super) fn refuses_new_subgroup(&self, key: SubgroupKey) -> bool {
-        if self.is_open(key)
+    /// Whether a Stream subgroup opened since its group was last forgotten:
+    /// it is then open, finished or aborted.
+    pub(super) fn has_opened(&self, key: SubgroupKey) -> bool {
+        self.is_open(key)
             || self.finished_subgroups.contains(&key)
             || self.aborted_subgroups.contains(&key)
-        {
+    }
+
+    pub(super) fn refuses_new_subgroup(&self, key: SubgroupKey) -> bool {
+        if self.has_opened(key) {
             return false;
         }
         let group_id = key.group_id();
@@ -219,6 +231,20 @@ impl Ledger {
             })
             .sum();
         open + closed >= MAX_SUBGROUPS_PER_GROUP
+    }
+
+    /// Called before the group gets an object or an open subgroup.
+    pub(super) fn number_runs_of(&mut self, group_id: u64) {
+        self.first_run_generations
+            .entry(group_id)
+            .or_insert(self.next_first_run_generation);
+    }
+
+    fn first_run_generation(&self, group_id: u64) -> usize {
+        self.first_run_generations
+            .get(&group_id)
+            .copied()
+            .unwrap_or_default()
     }
 
     pub(super) fn hold_group_runs(&mut self, group_id: u64) -> Arc<()> {
@@ -264,6 +290,7 @@ impl Ledger {
                 self.groups_pending_forget.push(group_id);
                 continue;
             }
+            let mut reopen_count = 0;
             for keys in subgroup_keys_of(group_id) {
                 // Kept once the track carries datagrams, so a refilled group
                 // gets the answers live delivery got.
@@ -285,12 +312,18 @@ impl Ledger {
                 self.evicted_ranges
                     .extract_if(run_keys, |_, _| true)
                     .for_each(drop);
-                self.reopened_run_first_object_ids
+                reopen_count = self
+                    .reopened_run_first_object_ids
                     .extract_if(keys, |_, _| true)
-                    .for_each(drop);
+                    .map(|(_, first_object_ids)| first_object_ids.len())
+                    .fold(reopen_count, usize::max);
             }
             self.datagram_runs
                 .remove(&SubgroupKey::Datagram { group_id });
+            if let Some(first) = self.first_run_generations.remove(&group_id) {
+                self.next_first_run_generation =
+                    self.next_first_run_generation.max(first + reopen_count + 1);
+            }
         }
     }
 
@@ -389,12 +422,13 @@ impl Ledger {
         if !matches!(key, SubgroupKey::Stream { .. }) {
             return;
         }
-        let generation =
+        let reopens_before =
             self.reopened_run_first_object_ids
                 .get(&key)
                 .map_or(0, |first_object_ids| {
                     first_object_ids.partition_point(|first| *first <= ObjectCursor::At(object_id))
                 });
+        let generation = self.first_run_generation(key.group_id()) + reopens_before;
         let ranges = self.evicted_ranges.entry((key, generation)).or_default();
         let mut start = object_id;
         if let Some((&prev, &end)) = ranges.range(..=object_id).next_back() {
@@ -482,7 +516,7 @@ impl Ledger {
             .unwrap_or_default();
         SubgroupRun {
             key,
-            generation: first_object_ids.len(),
+            generation: self.first_run_generation(key.group_id()) + first_object_ids.len(),
             first_object_id: first_object_ids.last().copied().unwrap_or_default(),
         }
     }
@@ -495,14 +529,19 @@ impl Ledger {
             .sum()
     }
 
+    /// Where the Stream run `generation` ends: `None` for the latest one, and
+    /// its very start for a run forgotten before the group came back.
     pub(super) fn superseded_run_end(
         &self,
         key: SubgroupKey,
         generation: usize,
     ) -> Option<ObjectCursor> {
+        let Some(index) = generation.checked_sub(self.first_run_generation(key.group_id())) else {
+            return Some(ObjectCursor::At(0));
+        };
         self.reopened_run_first_object_ids
             .get(&key)?
-            .get(generation)
+            .get(index)
             .copied()
     }
 
@@ -643,7 +682,9 @@ impl Ledger {
             // one before it ends.
             let reopened = self.reopened_run_first_object_ids.get(&key);
             let mut first_object_id = ObjectCursor::At(0);
-            for (generation, &end) in reopened.into_iter().flatten().enumerate() {
+            for (generation, &end) in
+                (self.first_run_generation(group_id)..).zip(reopened.into_iter().flatten())
+            {
                 if first_object_id.max(from) < end {
                     runs.push(SubgroupRun {
                         key,

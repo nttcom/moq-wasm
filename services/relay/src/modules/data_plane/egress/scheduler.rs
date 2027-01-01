@@ -99,6 +99,10 @@ impl ScheduledRuns {
         }
     }
 
+    fn holds(&self, key: SubgroupKey) -> bool {
+        self.generations.contains_key(&key)
+    }
+
     /// Returns `false` when `run` or a newer run of its subgroup was already
     /// recorded; otherwise records it.
     fn record(&mut self, run: &SubgroupRun, cache: &TrackCache) -> bool {
@@ -316,6 +320,14 @@ impl EgressScheduler {
             };
             let object_id = ObjectCursor::At(object_id);
             for run in self.cache.subgroup_runs_in_group(group_id, object_id) {
+                // A recorded subgroup that has not opened since its group was
+                // forgotten: a FETCH brought it back under a new run number.
+                if matches!(run.key, SubgroupKey::Stream { .. })
+                    && scheduled.holds(run.key)
+                    && !self.cache.has_opened(run.key)
+                {
+                    continue;
+                }
                 self.schedule(run, object_id, control, scheduled).await;
             }
         }
@@ -1168,6 +1180,83 @@ mod tests {
         (0..=316)
             .filter(|group_id| !scheduled_groups.contains(group_id))
             .collect()
+    }
+
+    /// A scheduler that sent group 0, which then expired, was forgotten and was
+    /// brought back by a FETCH. It is held before its next wake.
+    async fn with_a_sent_group_refilled_by_a_fetch(
+        cache: Arc<TrackCache>,
+        control: DeliveryControl,
+    ) -> (RunningScheduler, Arc<SchedulerSteps>) {
+        let steps = Arc::new(SchedulerSteps::default());
+        steps.hold();
+        let mut scheduler =
+            start_scheduler_stepped(cache.clone(), control, GroupOrder::Ascending, steps.clone())
+                .await;
+        settle().await;
+        insert_closed_group(&cache, 0, &[0]);
+        steps.release(SchedulerWake::Opened);
+        settle().await;
+        assert_eq!(scheduled_group_ids(&mut scheduler), [0]);
+        tokio::time::advance(std::time::Duration::from_secs(11)).await;
+        cache.evict(std::time::Duration::from_secs(10));
+        let _ = cache.insert(stream_object(0, 0));
+        (scheduler, steps)
+    }
+
+    fn scheduled_group_ids(scheduler: &mut RunningScheduler) -> Vec<u64> {
+        std::iter::from_fn(|| scheduler.task_receiver.try_recv().ok())
+            .map(|task| task.key.group_id())
+            .collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_lagged_scheduler_does_not_send_a_group_refilled_by_a_fetch_again() {
+        // Arrange: group 3 only a FETCH filled, and was never sent
+        let cache = Arc::new(TrackCache::with_subgroup_opened_capacity(1));
+        let from_the_first = FilterType::AbsoluteStart {
+            location: location(0, 0),
+        };
+        let control = DeliveryControl::new(128, true, &from_the_first, None);
+        let (mut scheduler, steps) =
+            with_a_sent_group_refilled_by_a_fetch(cache.clone(), control).await;
+        let _ = cache.insert(stream_object(3, 0));
+
+        // Act: more groups open than the open-event channel holds
+        insert_closed_group(&cache, 6, &[0]);
+        insert_closed_group(&cache, 7, &[0]);
+        steps.release(SchedulerWake::Opened);
+        settle().await;
+        let mut joined_after = start_scheduler(cache, from_the_first, None).await;
+        settle().await;
+
+        // Assert
+        assert_eq!(scheduled_group_ids(&mut scheduler), [3, 6, 7]);
+        assert_eq!(scheduled_group_ids(&mut joined_after), [0, 3, 6, 7]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_end_group_moved_out_does_not_send_a_group_refilled_by_a_fetch_again() {
+        // Arrange: End Group 5, and group 9 opens past it
+        let cache = Arc::new(TrackCache::new());
+        let control = DeliveryControl::from_subscribe_update(true, location(0, 0), 6);
+        let (mut scheduler, steps) =
+            with_a_sent_group_refilled_by_a_fetch(cache.clone(), control).await;
+        insert_closed_group(&cache, 9, &[0]);
+
+        // Act: the End Group moves to 9
+        scheduler.delivery_control_sender.send_modify(|control| {
+            control.apply_update(DeliveryControl::from_subscribe_update(
+                true,
+                location(0, 0),
+                10,
+            ));
+        });
+        steps.release(SchedulerWake::Updated);
+        settle().await;
+
+        // Assert
+        assert_eq!(scheduled_group_ids(&mut scheduler), [9]);
     }
 
     #[tokio::test]

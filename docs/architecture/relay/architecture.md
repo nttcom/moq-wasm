@@ -296,7 +296,7 @@ A position can still arrive if its payload is arriving. It also can if it follow
 **Disk cache**: payloads of tracks that clients publish are also written to disk, in segments of 60 s, for up to 1 h. The TTL then drops only the payload from memory and keeps the index. A write that failed or found the queue full leaves the object in memory only. Everything of a track goes 10 s after its last publisher left, and a restart deletes all segments.
 
 ### Egress
-A consumer has a runner, which owns a scheduler and a group sender. The scheduler decides which subgroups to send, and the group sender runs up to 256 send tasks.
+A consumer has a runner, which owns a scheduler and a group sender. The scheduler decides which subgroups to send, and the group sender runs up to 256 send tasks. A run number never returns for a subgroup, even after its group is forgotten, because the scheduler would take it for one already sent.
 
 **End of a subscription**
 - `PUBLISH_DONE` always follows `SUBSCRIBE_OK`. Its Stream Count is the number of streams opened, or 2^62-1 if an open was cut off midway.
