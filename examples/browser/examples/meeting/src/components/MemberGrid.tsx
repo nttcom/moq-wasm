@@ -4,12 +4,11 @@ import type { RoomRecordingControls } from '../hooks/useRoomRecording'
 import { ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { PanelRightClose, PanelRightOpen, X } from 'lucide-react'
 import { Tip } from '../../../../lib/ui/tip'
-import type { PlayoutSettings } from '../types/playout'
+import type { MeetingMedia } from '../hooks/useMeetingMedia'
 import { PlayoutControls } from './PlayoutControls'
 import { ControlBar } from './ControlBar'
 import { ParticipantTile } from './ParticipantTile'
 import { LOCAL_MEMBER_ID, type StageArrangement, type StageTile, galleryTileWidth } from '../utils/stageLayout'
-import type { CaptureSettingsState } from '../types/captureConstraints'
 import { GetUserMediaForm } from './GetUserMediaForm'
 import { AUTO_TRACK_SELECTION, type CatalogSubscribeRole } from '../types/catalog'
 import type { RemoteStatsSample } from '../types/stats'
@@ -17,51 +16,19 @@ import { MeetingStats, RemoteMemberStatsCharts } from './StatsCharts'
 import type { RemoteMemberView, RemoteSourceView, RemoteVideoSource } from '../media/remotePlayers'
 import type { MediaCatalogTrack } from 'moq-wasm/media'
 import { formatLiveStats, liveStatsData } from '../../../../utils/playerStatus'
-import {
-  VIDEO_HARDWARE_ACCELERATION_OPTIONS,
-  VIDEO_RESOLUTION_OPTIONS,
-  type VideoEncodingSettings
-} from '../types/videoEncoding'
+import { VIDEO_HARDWARE_ACCELERATION_OPTIONS } from '../types/videoEncoding'
 import { FIELD_CLASS } from '../../../../lib/ui/field'
 import { t } from '../../../../utils/i18n'
 
-const DEVICE_MODAL_FIELD_CLASS = 'flex items-center justify-between gap-3 text-sm text-fg'
-
 interface MemberGridProps {
+  media: MeetingMedia
   localMember: LocalMember
   remoteMembers: RemoteMember[]
-  localVideoStream?: MediaStream | null
-  localScreenShareStream?: MediaStream | null
   remoteViews: Map<string, RemoteMemberView>
-  /// The element a remote source's player draws into.
   remoteContainer: (memberId: string, source: RemoteVideoSource) => HTMLElement | undefined
-  playoutSettings: Map<string, PlayoutSettings>
-  onChangePlayoutSettings: (userId: string, settings: PlayoutSettings) => void
-  onToggleCamera: () => void
-  onToggleScreenShare: () => void
-  onToggleMicrophone: () => void
-  cameraEnabled: boolean
-  screenShareEnabled: boolean
-  microphoneEnabled: boolean
-  cameraBusy: boolean
-  microphoneBusy: boolean
-  videoDevices: MediaDeviceInfo[]
-  audioDevices: MediaDeviceInfo[]
-  selectedVideoDeviceId: string | null
-  selectedAudioDeviceId: string | null
-  onSelectVideoDevice: (deviceId: string) => void
-  onSelectAudioDevice: (deviceId: string) => void
-  selectedVideoEncoding: VideoEncodingSettings
-  onSelectVideoEncoding: (settings: Partial<VideoEncodingSettings>) => Promise<void>
-  selectedScreenShareEncoding: VideoEncodingSettings
-  onSelectScreenShareEncoding: (settings: Partial<VideoEncodingSettings>) => Promise<void>
-  captureSettings: CaptureSettingsState
-  onChangeCaptureSettings: (settings: Partial<CaptureSettingsState>) => void
-  onApplyCaptureSettings: () => void
   onSelectTrack: (memberId: string, role: CatalogSubscribeRole, trackName: string) => void
   remoteStatsHistory: Map<string, RemoteStatsSample[]>
   stage: StageArrangement
-  speakingMemberIds: Set<string>
   filmstripOpen: boolean
   onToggleView: () => void
   onToggleFilmstrip: () => void
@@ -75,39 +42,14 @@ interface MemberGridProps {
 }
 
 export function MemberGrid({
+  media,
   localMember,
   remoteMembers,
-  localVideoStream,
-  localScreenShareStream,
   remoteViews,
   remoteContainer,
-  playoutSettings,
-  onChangePlayoutSettings,
-  onToggleCamera,
-  onToggleScreenShare,
-  onToggleMicrophone,
-  cameraEnabled,
-  screenShareEnabled,
-  microphoneEnabled,
-  cameraBusy,
-  microphoneBusy,
-  videoDevices,
-  audioDevices,
-  selectedVideoDeviceId,
-  selectedAudioDeviceId,
-  onSelectVideoDevice,
-  onSelectAudioDevice,
-  selectedVideoEncoding,
-  onSelectVideoEncoding,
-  selectedScreenShareEncoding,
-  onSelectScreenShareEncoding,
-  captureSettings,
-  onChangeCaptureSettings,
-  onApplyCaptureSettings,
   onSelectTrack,
   remoteStatsHistory,
   stage,
-  speakingMemberIds,
   filmstripOpen,
   onToggleView,
   onToggleFilmstrip,
@@ -133,7 +75,7 @@ export function MemberGrid({
         <ParticipantTile
           name={localMember.name}
           testId={share ? 'member-share-local' : 'member-card-local'}
-          stream={share ? localScreenShareStream : localVideoStream}
+          stream={share ? media.localScreenShareStream : media.localVideoStream}
           label={share ? t('画面共有', 'Screen') : t('あなた', 'You')}
           speaking={false}
           caption={share ? undefined : captions?.captions.get(localMember.name)}
@@ -169,7 +111,7 @@ export function MemberGrid({
         menuTestId={`member-menu-${member.name}`}
         picture={picture}
         decryptionError={view?.decryptionError}
-        speaking={speakingMemberIds.has(member.id)}
+        speaking={media.speakingMemberIds.has(member.id)}
         caption={captions?.captions.get(member.name)}
         footer={
           <span data-testid={`member-stats-${member.name}`} {...liveStatsData(stats)}>
@@ -226,20 +168,7 @@ export function MemberGrid({
         )}
       </div>
       <ControlBar
-        cameraEnabled={cameraEnabled}
-        microphoneEnabled={microphoneEnabled}
-        screenShareEnabled={screenShareEnabled}
-        cameraBusy={cameraBusy}
-        microphoneBusy={microphoneBusy}
-        onToggleCamera={onToggleCamera}
-        onToggleMicrophone={onToggleMicrophone}
-        onToggleScreenShare={onToggleScreenShare}
-        videoDevices={videoDevices}
-        audioDevices={audioDevices}
-        selectedVideoDeviceId={selectedVideoDeviceId}
-        selectedAudioDeviceId={selectedAudioDeviceId}
-        onSelectVideoDevice={onSelectVideoDevice}
-        onSelectAudioDevice={onSelectAudioDevice}
+        media={media}
         onOpenDevices={() => setIsDeviceModalOpen(true)}
         onOpenStats={() => setIsStatsModalOpen(true)}
         view={stage.view}
@@ -256,12 +185,11 @@ export function MemberGrid({
         <DeviceModal title={t('デバイス設定', 'Device settings')} onClose={() => setIsDeviceModalOpen(false)}>
           <div className="space-y-4">
             <GetUserMediaForm
-              settings={captureSettings}
-              onChange={onChangeCaptureSettings}
-              onApply={onApplyCaptureSettings}
-              cameraBusy={cameraBusy}
-              microphoneBusy={microphoneBusy}
-              resolutionOptions={VIDEO_RESOLUTION_OPTIONS}
+              settings={media.captureSettings}
+              onChange={media.updateCaptureSettings}
+              onApply={media.applyCaptureSettings}
+              cameraBusy={media.cameraBusy}
+              microphoneBusy={media.microphoneBusy}
             />
             <div className="space-y-3 rounded-lg border border-line bg-subtle p-4">
               <div className="flex items-center gap-1.5 text-sm font-semibold text-fg">
@@ -270,17 +198,15 @@ export function MemberGrid({
               </div>
               <OptionSelect
                 label={t('カメラ', 'Camera')}
-                className={DEVICE_MODAL_FIELD_CLASS}
                 options={VIDEO_HARDWARE_ACCELERATION_OPTIONS}
-                value={selectedVideoEncoding.hardwareAcceleration}
-                onChange={(option) => void onSelectVideoEncoding({ hardwareAcceleration: option.value })}
+                value={media.selectedVideoEncoding.hardwareAcceleration}
+                onChange={(option) => media.selectVideoEncoding({ hardwareAcceleration: option.value })}
               />
               <OptionSelect
                 label={t('画面共有', 'Screen share')}
-                className={DEVICE_MODAL_FIELD_CLASS}
                 options={VIDEO_HARDWARE_ACCELERATION_OPTIONS}
-                value={selectedScreenShareEncoding.hardwareAcceleration}
-                onChange={(option) => void onSelectScreenShareEncoding({ hardwareAcceleration: option.value })}
+                value={media.selectedScreenShareEncoding.hardwareAcceleration}
+                onChange={(option) => media.selectScreenShareEncoding({ hardwareAcceleration: option.value })}
               />
             </div>
           </div>
@@ -309,8 +235,8 @@ export function MemberGrid({
               <div className="space-y-3 rounded-lg border border-line bg-subtle p-4">
                 <div className="text-sm font-semibold text-fg">{t('再生', 'Playout')}</div>
                 <PlayoutControls
-                  value={playoutSettings.get(detailsMember.id)}
-                  onChange={(settings) => onChangePlayoutSettings(detailsMember.id, settings)}
+                  value={media.playoutSettings.get(detailsMember.id)}
+                  onChange={(settings) => media.setPlayoutSettings(detailsMember.id, settings)}
                 />
               </div>
             </div>
@@ -422,17 +348,15 @@ function OptionSelect<T extends { id: string; label: string }>({
   label,
   options,
   value,
-  onChange,
-  className = 'flex flex-col gap-1 text-xs text-fg'
+  onChange
 }: {
   label: string
   options: T[]
   value: string
   onChange: (option: T) => void
-  className?: string
 }) {
   return (
-    <label className={className}>
+    <label className="flex items-center justify-between gap-3 text-sm text-fg">
       <span>{label}</span>
       <select
         className={FIELD_CLASS}
@@ -525,15 +449,9 @@ function RemoteCatalogSubscribePanel({
       {visibleTrackRows.map((row) => (
         <TrackSubscribeRow
           key={row.role}
-          title={SUBSCRIBE_ROW_TITLES[row.role]}
-          role={row.role}
-          tracks={row.tracks}
-          selected={row.selected}
-          auto={row.auto}
+          row={row}
+          memberName={memberName}
           disabled={!catalogLoaded || row.role === 'chat'}
-          statusText={SUBSCRIBE_STATUS_LABELS[subscribeStatus(row)]}
-          statusTestId={`track-status-${row.role}-${memberName}`}
-          selectTestId={`track-select-${row.role}-${memberName}`}
           onChange={(trackName) => onSelectTrack(row.role, trackName)}
         />
       ))}
@@ -541,44 +459,31 @@ function RemoteCatalogSubscribePanel({
   )
 }
 
-/// `auto` is undefined for a role without adaptation; otherwise the select
-/// offers Auto and `auto` tells whether it is selected.
 function TrackSubscribeRow({
-  title,
-  role,
-  tracks,
-  selected,
-  auto,
+  row,
+  memberName,
   disabled,
-  statusText,
-  statusTestId,
-  selectTestId,
   onChange
 }: {
-  title: string
-  role: CatalogSubscribeRole
-  tracks: MediaCatalogTrack[]
-  selected: string
-  auto?: boolean
+  row: TrackRow
+  memberName: string
   disabled: boolean
-  statusText: string
-  statusTestId?: string
-  selectTestId?: string
   onChange: (trackName: string) => void
 }) {
+  const { role, tracks, selected, auto } = row
   return (
     <div className="space-y-1 rounded-md border border-line bg-surface p-2.5">
       <div className="flex items-center justify-between gap-2">
-        <span className="text-xs font-semibold text-fg">{title}</span>
-        <span data-testid={statusTestId} className="text-[11px] text-accent">
-          {statusText}
+        <span className="text-xs font-semibold text-fg">{SUBSCRIBE_ROW_TITLES[role]}</span>
+        <span data-testid={`track-status-${role}-${memberName}`} className="text-[11px] text-accent">
+          {SUBSCRIBE_STATUS_LABELS[subscribeStatus(row)]}
         </span>
       </div>
       <div>
         <select
           value={auto ? AUTO_TRACK_SELECTION : selected}
           disabled={disabled}
-          data-testid={selectTestId}
+          data-testid={`track-select-${role}-${memberName}`}
           onChange={(event) => onChange(event.target.value)}
           className={`w-full min-w-0 ${FIELD_CLASS} disabled:opacity-60`}
         >

@@ -1,6 +1,7 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useState } from 'react'
 
 import { api, describeError, formatUnixTime, type ConsoleProject, type Member, type Role } from './api'
+import { useSubmit, whileMounted } from './hooks'
 import { PageHeading } from './pages'
 import { roleLabels } from './Sidebar'
 import { Alert, Badge, Button, Card, ErrorText } from './ui'
@@ -20,18 +21,11 @@ export function MembersPage({ project, email, onRoleChanged, onRemove }: Props) 
   const owner = project.role === 'owner'
 
   useEffect(() => {
-    let stopped = false
-    api
-      .members(project.projectId)
-      .then((answer) => {
-        if (!stopped) setMembers(answer.members)
-      })
-      .catch((reason: unknown) => {
-        if (!stopped) setError(describeError(reason))
-      })
-    return () => {
-      stopped = true
-    }
+    return whileMounted(
+      api.members(project.projectId),
+      (answer) => setMembers(answer.members),
+      (reason) => setError(describeError(reason))
+    )
   }, [project.projectId])
 
   const replace = (member: Member) =>
@@ -126,22 +120,10 @@ export function MembersPage({ project, email, onRoleChanged, onRemove }: Props) 
 function AddMemberCard({ project, onAdded }: { project: ConsoleProject; onAdded: (member: Member) => void }) {
   const [email, setEmail] = useState('')
   const [role, setRole] = useState<Role>('member')
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
-  const submit = async (event: FormEvent) => {
-    event.preventDefault()
-    setBusy(true)
-    setError(null)
-    try {
-      onAdded((await api.addMember(project.projectId, email.trim(), role)).member)
-      setEmail('')
-    } catch (caught) {
-      setError(describeError(caught))
-    } finally {
-      setBusy(false)
-    }
-  }
+  const { busy, error, submit } = useSubmit(async () => {
+    onAdded((await api.addMember(project.projectId, email.trim(), role)).member)
+    setEmail('')
+  })
 
   return (
     <Card title="メンバーを追加">

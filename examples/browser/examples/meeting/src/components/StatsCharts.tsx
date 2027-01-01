@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { LiveStats } from 'moq-wasm/media'
-import type { RemoteVideoSource } from '../media/remotePlayers'
+import { REMOTE_VIDEO_SOURCES } from '../media/remotePlayers'
 import type { RemoteStatsSample } from '../types/stats'
 import { t } from '../../../../utils/i18n'
 
@@ -11,10 +11,9 @@ type ChartYAxisPadding = {
 type ChartScale = {
   yTicks?: number[]
   yTickStep?: number
-  adaptiveMaxTickCount?: number
   adaptiveTickRangeMode?: 'zeroBased' | 'dataFocused'
   yPadding: ChartYAxisPadding
-  unit: 'kbps' | 'ms' | 'KB' | ''
+  unit: 'kbps' | 'ms'
 }
 type ChartPoint = { timestamp: number; value: number }
 /// A series keeps the same `key` in every chart of a list, so hiding it hides it everywhere.
@@ -157,8 +156,6 @@ type ReceiveMetric = {
   cameraOnly?: true
 }
 
-const BOTH_SOURCES: RemoteVideoSource[] = ['camera', 'screenshare']
-
 const RECEIVE_METRICS: ReceiveMetric[] = [
   {
     key: 'video-bitrate',
@@ -254,7 +251,7 @@ function buildSampleCharts<S extends { timestamp: number }>(
 /// Each video keeps the same color in every chart.
 function buildReceiveCharts(members: RemoteMemberStats[]): StatsChart[] {
   const videos = members.flatMap((member) =>
-    BOTH_SOURCES.filter((source) => member.samples.some((sample) => sample[source])).map((source) => ({
+    REMOTE_VIDEO_SOURCES.filter((source) => member.samples.some((sample) => sample[source])).map((source) => ({
       key: `${member.id}:${source}`,
       label: source === 'camera' ? member.name : `${member.name} · Screen`,
       member,
@@ -353,7 +350,6 @@ function MetricChart({
     ? buildAdaptiveTicks(
         series.flatMap((entry) => entry.points.map((point) => point.value)),
         scale.yTickStep,
-        scale.adaptiveMaxTickCount,
         scale.adaptiveTickRangeMode
       )
     : scale.yTicks
@@ -452,7 +448,7 @@ function MetricChart({
               className="absolute left-1.5 -translate-y-full text-xs leading-none text-faint"
               style={{ top: `${(Math.max(2.5, toChartY(tick) - 0.6) / CHART_VIEWBOX_HEIGHT) * 100}%` }}
             >
-              {formatTickLabel(tick, scale.unit)}
+              {`${Math.round(tick)} ${scale.unit}`}
             </span>
           ))}
         </div>
@@ -467,14 +463,9 @@ function MetricChart({
   )
 }
 
-function formatTickLabel(value: number, unit: ChartScale['unit']): string {
-  return unit ? `${Math.round(value)} ${unit}` : `${Math.round(value)}`
-}
-
 function buildAdaptiveTicks(
   values: number[],
   step: number,
-  maxTickCount?: number,
   rangeMode: 'zeroBased' | 'dataFocused' = 'zeroBased'
 ): number[] {
   if (!values.length) {
@@ -484,27 +475,11 @@ function buildAdaptiveTicks(
   const maxValue = Math.max(...values)
   const minWithMargin = Math.max(0, minValue - step)
   const maxWithHeadroom = maxValue * (1 + ADAPTIVE_TICK_HEADROOM_RATIO)
-  const spanForTicks = rangeMode === 'dataFocused' ? Math.max(step, maxWithHeadroom - minWithMargin) : maxWithHeadroom
-  const resolvedStep = resolveAdaptiveStep(step, spanForTicks, maxTickCount)
-  const startTick =
-    rangeMode === 'dataFocused'
-      ? Math.max(resolvedStep, Math.floor(minWithMargin / resolvedStep) * resolvedStep)
-      : resolvedStep
-  const maxTick = Math.max(startTick, Math.ceil(maxWithHeadroom / resolvedStep) * resolvedStep)
+  const startTick = rangeMode === 'dataFocused' ? Math.max(step, Math.floor(minWithMargin / step) * step) : step
+  const maxTick = Math.max(startTick, Math.ceil(maxWithHeadroom / step) * step)
   const ticks: number[] = []
-  for (let tick = startTick; tick <= maxTick; tick += resolvedStep) {
+  for (let tick = startTick; tick <= maxTick; tick += step) {
     ticks.push(tick)
   }
   return ticks
-}
-
-function resolveAdaptiveStep(baseStep: number, maxWithHeadroom: number, maxTickCount?: number): number {
-  if (!maxTickCount) {
-    return baseStep
-  }
-  const requiredStep = maxWithHeadroom / maxTickCount
-  if (requiredStep <= baseStep) {
-    return baseStep
-  }
-  return Math.ceil(requiredStep / baseStep) * baseStep
 }

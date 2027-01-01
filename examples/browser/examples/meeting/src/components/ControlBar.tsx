@@ -18,24 +18,12 @@ import {
 } from 'lucide-react'
 import type { CaptionsControls } from '../hooks/useCaptions'
 import { RECORDING_CHOICES, type RoomRecordingControls, pendingRecordingLabel } from '../hooks/useRoomRecording'
+import type { MeetingMedia } from '../hooks/useMeetingMedia'
 import type { StageView } from '../utils/stageLayout'
 import { t } from '../../../../utils/i18n'
 
 interface ControlBarProps {
-  cameraEnabled: boolean
-  microphoneEnabled: boolean
-  screenShareEnabled: boolean
-  cameraBusy: boolean
-  microphoneBusy: boolean
-  onToggleCamera: () => void
-  onToggleMicrophone: () => void
-  onToggleScreenShare: () => void
-  videoDevices: MediaDeviceInfo[]
-  audioDevices: MediaDeviceInfo[]
-  selectedVideoDeviceId: string | null
-  selectedAudioDeviceId: string | null
-  onSelectVideoDevice: (deviceId: string) => void
-  onSelectAudioDevice: (deviceId: string) => void
+  media: MeetingMedia
   onOpenDevices: () => void
   onOpenStats: () => void
   view: StageView
@@ -50,6 +38,7 @@ interface ControlBarProps {
 }
 
 export function ControlBar(props: ControlBarProps) {
+  const { media } = props
   return (
     <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-2 border-t border-line bg-surface px-4 py-3 sm:justify-between">
       <div className="flex items-center gap-2">
@@ -61,53 +50,53 @@ export function ControlBar(props: ControlBarProps) {
         <DeviceToggle
           label={t('マイク', 'Microphone')}
           testId="microphone-options-button"
-          devices={props.audioDevices}
-          selectedDeviceId={props.selectedAudioDeviceId}
-          onSelectDevice={props.onSelectAudioDevice}
+          devices={media.audioDevices}
+          selectedDeviceId={media.selectedAudioDeviceId}
+          onSelectDevice={media.selectAudioDevice}
           onOpenSettings={props.onOpenDevices}
         >
           <BarButton
             label={
-              props.microphoneEnabled
+              media.microphoneEnabled
                 ? t('マイクをオフ', 'Turn off microphone')
                 : t('マイクをオン', 'Turn on microphone')
             }
             testId="toggle-microphone-button"
-            off={!props.microphoneEnabled}
-            disabled={props.microphoneBusy}
-            onClick={props.onToggleMicrophone}
+            off={!media.microphoneEnabled}
+            disabled={media.microphoneBusy}
+            onClick={media.toggleMicrophone}
           >
-            {props.microphoneEnabled ? <Mic className="h-5 w-5" /> : <MicOff className="h-5 w-5" />}
+            {media.microphoneEnabled ? <Mic className="h-5 w-5" /> : <MicOff className="h-5 w-5" />}
           </BarButton>
         </DeviceToggle>
         <DeviceToggle
           label={t('カメラ', 'Camera')}
           testId="camera-options-button"
-          devices={props.videoDevices}
-          selectedDeviceId={props.selectedVideoDeviceId}
-          onSelectDevice={props.onSelectVideoDevice}
+          devices={media.videoDevices}
+          selectedDeviceId={media.selectedVideoDeviceId}
+          onSelectDevice={media.selectVideoDevice}
           onOpenSettings={props.onOpenDevices}
         >
           <BarButton
-            label={props.cameraEnabled ? t('カメラをオフ', 'Turn off camera') : t('カメラをオン', 'Turn on camera')}
+            label={media.cameraEnabled ? t('カメラをオフ', 'Turn off camera') : t('カメラをオン', 'Turn on camera')}
             testId="toggle-camera-button"
-            off={!props.cameraEnabled}
-            disabled={props.cameraBusy}
-            onClick={props.onToggleCamera}
+            off={!media.cameraEnabled}
+            disabled={media.cameraBusy}
+            onClick={media.toggleCamera}
           >
-            {props.cameraEnabled ? <Video className="h-5 w-5" /> : <VideoOff className="h-5 w-5" />}
+            {media.cameraEnabled ? <Video className="h-5 w-5" /> : <VideoOff className="h-5 w-5" />}
           </BarButton>
         </DeviceToggle>
         <BarButton
           label={
-            props.screenShareEnabled
+            media.screenShareEnabled
               ? t('画面共有を停止', 'Stop screen share')
               : t('画面共有を開始', 'Start screen share')
           }
           testId="screen-share-button"
-          active={props.screenShareEnabled}
-          disabled={props.cameraBusy}
-          onClick={props.onToggleScreenShare}
+          active={media.screenShareEnabled}
+          disabled={media.cameraBusy}
+          onClick={media.toggleScreenShare}
         >
           <Monitor className="h-5 w-5" />
         </BarButton>

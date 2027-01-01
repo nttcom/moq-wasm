@@ -13,6 +13,7 @@ import {
   type StreamKey,
   type StreamKeyWithSecret
 } from './api'
+import { whileMounted } from './hooks'
 import { MembersPage } from './members'
 import {
   CreateAppModal,
@@ -81,20 +82,14 @@ export function App() {
     if (projectId === null) {
       return
     }
-    let stopped = false
-    api
-      .listApps(projectId)
-      .then(({ apps }) => {
-        if (stopped) return
+    return whileMounted(
+      api.listApps(projectId),
+      ({ apps }) => {
         setProjectApps({ projectId, apps })
         setCurrentId((id) => (apps.some((app) => app.appId === id) ? id : (apps[0]?.appId ?? null)))
-      })
-      .catch((error: unknown) => {
-        if (!stopped) setProjectApps({ projectId, error: describeError(error) })
-      })
-    return () => {
-      stopped = true
-    }
+      },
+      (error) => setProjectApps({ projectId, error: describeError(error) })
+    )
   }, [projectId, appsRequest])
 
   if (loaded.state !== 'ready') {

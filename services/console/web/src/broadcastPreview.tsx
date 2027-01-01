@@ -5,7 +5,7 @@ import 'moq-wasm/element'
 import type { MoqPlayerElement } from 'moq-wasm/element'
 import 'moq-wasm/media/player.css'
 
-import { ApiError, api, describeError, type ConsoleApp, type StreamKey } from './api'
+import { ApiError, api, describeError, errorDetail, type ConsoleApp, type StreamKey } from './api'
 import PreviewControls from './previewControls'
 import { Badge, Card } from './ui'
 
@@ -155,24 +155,19 @@ export default function BroadcastPreview({ app, relayUrl, streamKeys }: Props) {
           }
         }
         if (stopped) return
-        if (watchFailed && session.isOpen) {
-          // The relay rejected the watch while the session stayed open.
-          activeWatch = undefined
-          void watch?.close().catch(() => undefined)
-          connectedSession = undefined
-          setSession(null)
-          setLive([])
-          session.close()
-          setError(`配信中のストリームを確認できませんでした。${errorDetail(watchError)}`)
-          setStatus('error')
-          return
-        }
+        // The relay rejected the watch while the session stayed open.
+        const rejected = watchFailed && session.isOpen
         activeWatch = undefined
         void watch?.close().catch(() => undefined)
         connectedSession = undefined
         setSession(null)
         setLive([])
         session.close()
+        if (rejected) {
+          setError(`配信中のストリームを確認できませんでした。${errorDetail(watchError)}`)
+          setStatus('error')
+          return
+        }
         reconnecting = true
         setStatus('reconnecting')
         setError(null)
@@ -293,9 +288,4 @@ function LivePreviewCard({
 function isLiveBroadcast(appId: string, namespace: string[]): boolean {
   if (namespace.length < 2 || namespace[0] !== appId) return false
   return !namespace.some((part, index) => index + 1 < namespace.length && (part === 'recordings' || part === 'bots'))
-}
-
-function errorDetail(error: unknown): string {
-  const message = error instanceof Error ? error.message : String(error)
-  return message ? `（${message}）` : ''
 }

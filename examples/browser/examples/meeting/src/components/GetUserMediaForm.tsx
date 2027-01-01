@@ -1,5 +1,6 @@
 import { Camera } from 'lucide-react'
 import type { CaptureSettingsState } from '../types/captureConstraints'
+import { VIDEO_RESOLUTION_OPTIONS } from '../types/videoEncoding'
 import { FIELD_CLASS } from '../../../../lib/ui/field'
 import { Tip } from '../../../../lib/ui/tip'
 import { t } from '../../../../utils/i18n'
@@ -10,19 +11,24 @@ interface GetUserMediaFormProps {
   onApply: () => void
   cameraBusy: boolean
   microphoneBusy: boolean
-  resolutionOptions: { id: string; label: string; width: number; height: number }[]
 }
 
-export function GetUserMediaForm({
-  settings,
-  onChange,
-  onApply,
-  cameraBusy,
-  microphoneBusy,
-  resolutionOptions
-}: GetUserMediaFormProps) {
+const AUDIO_PROCESSING = [
+  { key: 'echoCancellation', label: t('エコーキャンセル', 'Echo cancellation') },
+  { key: 'noiseSuppression', label: t('ノイズ抑制', 'Noise suppression') },
+  {
+    key: 'rnnoise',
+    label: t('ノイズ抑制（RNNoise）', 'Noise suppression (RNNoise)'),
+    testId: 'meeting-rnnoise-checkbox'
+  },
+  { key: 'autoGainControl', label: t('自動ゲイン調整', 'Auto gain control') }
+] satisfies { key: keyof CaptureSettingsState; label: string; testId?: string }[]
+
+export function GetUserMediaForm({ settings, onChange, onApply, cameraBusy, microphoneBusy }: GetUserMediaFormProps) {
   const disabled = cameraBusy || microphoneBusy
-  const matchedPreset = resolutionOptions.find((opt) => opt.width === settings.width && opt.height === settings.height)
+  const matchedPreset = VIDEO_RESOLUTION_OPTIONS.find(
+    (opt) => opt.width === settings.width && opt.height === settings.height
+  )
 
   return (
     <div className="space-y-3 rounded-lg border border-line bg-subtle p-4">
@@ -51,14 +57,14 @@ export function GetUserMediaForm({
           <select
             value={matchedPreset ? matchedPreset.id : 'custom'}
             onChange={(e) => {
-              const next = resolutionOptions.find((opt) => opt.id === e.target.value)
+              const next = VIDEO_RESOLUTION_OPTIONS.find((opt) => opt.id === e.target.value)
               if (next) {
                 onChange({ width: next.width, height: next.height })
               }
             }}
             className={`w-40 ${FIELD_CLASS}`}
           >
-            {resolutionOptions.map((opt) => (
+            {VIDEO_RESOLUTION_OPTIONS.map((opt) => (
               <option key={opt.id} value={opt.id}>
                 {opt.label}
               </option>
@@ -103,39 +109,17 @@ export function GetUserMediaForm({
         </label>
       </div>
       <div className="grid grid-cols-1 gap-2 text-sm text-fg">
-        <label className="flex items-center justify-between gap-2">
-          <span>{t('エコーキャンセル', 'Echo cancellation')}</span>
-          <input
-            type="checkbox"
-            checked={settings.echoCancellation}
-            onChange={(e) => onChange({ echoCancellation: e.target.checked })}
-          />
-        </label>
-        <label className="flex items-center justify-between gap-2">
-          <span>{t('ノイズ抑制', 'Noise suppression')}</span>
-          <input
-            type="checkbox"
-            checked={settings.noiseSuppression}
-            onChange={(e) => onChange({ noiseSuppression: e.target.checked })}
-          />
-        </label>
-        <label className="flex items-center justify-between gap-2">
-          <span>{t('ノイズ抑制（RNNoise）', 'Noise suppression (RNNoise)')}</span>
-          <input
-            type="checkbox"
-            checked={settings.rnnoise}
-            onChange={(e) => onChange({ rnnoise: e.target.checked })}
-            data-testid="meeting-rnnoise-checkbox"
-          />
-        </label>
-        <label className="flex items-center justify-between gap-2">
-          <span>{t('自動ゲイン調整', 'Auto gain control')}</span>
-          <input
-            type="checkbox"
-            checked={settings.autoGainControl}
-            onChange={(e) => onChange({ autoGainControl: e.target.checked })}
-          />
-        </label>
+        {AUDIO_PROCESSING.map(({ key, label, testId }) => (
+          <label key={key} className="flex items-center justify-between gap-2">
+            <span>{label}</span>
+            <input
+              type="checkbox"
+              checked={settings[key]}
+              onChange={(e) => onChange({ [key]: e.target.checked })}
+              data-testid={testId}
+            />
+          </label>
+        ))}
       </div>
     </div>
   )

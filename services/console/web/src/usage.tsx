@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 
 import { api, describeError, formatBytes, type ConsoleApp, type Usage } from './api'
+import { whileMounted } from './hooks'
 import { PageHeading } from './pages'
 import { displayName } from './Sidebar'
 import { Badge, Card, ErrorText } from './ui'
@@ -31,21 +32,14 @@ export function UsagePage({ app }: { app: ConsoleApp }) {
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
-    let stopped = false
     const toMs = Date.now()
     const fromMs = toMs - rangeMs
     setError(null)
-    api
-      .usage(app.appId, fromMs, toMs, POINTS)
-      .then((data) => {
-        if (!stopped) setUsage({ data, fromMs, toMs })
-      })
-      .catch((reason: unknown) => {
-        if (!stopped) setError(describeError(reason))
-      })
-    return () => {
-      stopped = true
-    }
+    return whileMounted(
+      api.usage(app.appId, fromMs, toMs, POINTS),
+      (data) => setUsage({ data, fromMs, toMs }),
+      (reason) => setError(describeError(reason))
+    )
   }, [app.appId, rangeMs])
 
   return (

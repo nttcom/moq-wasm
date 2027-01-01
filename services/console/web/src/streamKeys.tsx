@@ -1,6 +1,7 @@
-import { lazy, Suspense, useEffect, useState, type FormEvent } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 
 import { api, describeError, formatUnixTime, type ConsoleApp, type StreamKey, type StreamKeyWithSecret } from './api'
+import { useSubmit, whileMounted } from './hooks'
 import { PageHeading } from './pages'
 import { Alert, Button, Card, Code, ErrorText, LazyBoundary } from './ui'
 
@@ -21,23 +22,16 @@ export function StreamKeysPage({ app, relayUrl, onCreated, onDelete }: Props) {
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
-    let stopped = false
-    api
-      .streamKeys(app.appId)
-      .then((answer) => {
-        if (stopped) return
+    return whileMounted(
+      api.streamKeys(app.appId),
+      (answer) =>
         // A key created while the list loaded may be missing from the answer.
         setKeys((current) => [
           ...answer.streamKeys,
           ...(current ?? []).filter((key) => !answer.streamKeys.some((loaded) => loaded.keyId === key.keyId))
-        ])
-      })
-      .catch((reason: unknown) => {
-        if (!stopped) setError(describeError(reason))
-      })
-    return () => {
-      stopped = true
-    }
+        ]),
+      (reason) => setError(describeError(reason))
+    )
   }, [app.appId])
 
   const created = (result: StreamKeyWithSecret) => {
@@ -130,24 +124,12 @@ function CreateStreamKeyCard({
 }) {
   const [namespace, setNamespace] = useState('')
   const [name, setName] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
-  const submit = async (event: FormEvent) => {
-    event.preventDefault()
-    setBusy(true)
-    setError(null)
-    try {
-      const trimmed = name.trim()
-      onCreated(await api.createStreamKey(app.appId, { namespace, name: trimmed === '' ? undefined : trimmed }))
-      setNamespace('')
-      setName('')
-    } catch (caught) {
-      setError(describeError(caught))
-    } finally {
-      setBusy(false)
-    }
-  }
+  const { busy, error, submit } = useSubmit(async () => {
+    const trimmed = name.trim()
+    onCreated(await api.createStreamKey(app.appId, { namespace, name: trimmed === '' ? undefined : trimmed }))
+    setNamespace('')
+    setName('')
+  })
 
   return (
     <Card title="ストリームキーを作成">

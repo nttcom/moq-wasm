@@ -15,8 +15,6 @@ export type GroupTimelineState = {
   liveEdgeMicros: number | undefined
 }
 
-type TimelineState = { marks: GroupMark[]; liveEdgeMicros: number | undefined }
-
 export class GroupTimeline {
   private marks: GroupMark[] = []
   private listed: GroupMark[] = []
@@ -86,11 +84,9 @@ export class GroupTimeline {
     return this.snapshot().newestClosed
   }
 
-  /// The capture time the live edge has reached: the wall clock adjusted by
-  /// the fastest observed capture-to-arrival lag, so it advances while a
-  /// silent publisher sends no groups and does not move backwards as jitter
-  /// varies; a sustained capture clock step re-baselines it. Falls back to the
-  /// newest group before any lag has been observed.
+  /// Advances with the wall clock through silence: see *Live-edge tracking* in
+  /// docs/architecture/browser-examples/live-player.md. The newest group's start
+  /// before any lag has been observed.
   get liveEdgeMicros(): number | undefined {
     return this.current().liveEdgeMicros
   }
@@ -127,7 +123,7 @@ export class GroupTimeline {
   }
 
   resolveSeekTarget(captureMicros: number): GroupMark | undefined {
-    const marks = this.cached()
+    const marks = this.current().marks
     const latest = marks.at(-1)
     const closed = this.live && latest && !this.ended.has(latest.groupId) ? marks.slice(0, -1) : marks
     if (closed.length === 0) {
@@ -144,11 +140,11 @@ export class GroupTimeline {
   }
 
   startOf(groupId: bigint): number | undefined {
-    return this.cached().find((mark) => mark.groupId === groupId)?.captureMicros
+    return this.current().marks.find((mark) => mark.groupId === groupId)?.captureMicros
   }
 
   startAfter(groupId: bigint): number | undefined {
-    return this.cached().find((mark) => mark.groupId > groupId)?.captureMicros
+    return this.current().marks.find((mark) => mark.groupId > groupId)?.captureMicros
   }
 
   secondsBehindLive(groupId: bigint): number {
@@ -160,18 +156,10 @@ export class GroupTimeline {
     return (liveEdgeMicros - startMicros) / MICROS_PER_SECOND
   }
 
-  private cached(): GroupMark[] {
-    return this.current().marks
-  }
-
-  private current(): TimelineState {
+  private current(): { marks: GroupMark[]; liveEdgeMicros: number | undefined } {
     const liveCaptureMicros = this.live ? this.arrivalLag.liveCaptureMicros() : undefined
     const baseLiveEdgeMicros = this.live ? maxDefined(this.liveEdgeFloorMicros, liveCaptureMicros) : undefined
-    if (baseLiveEdgeMicros !== undefined) {
-      this.evictBefore(baseLiveEdgeMicros - this.retentionMicros)
-    }
-    const newest = this.newestMark()
-    const liveEdgeMicros = maxDefined(baseLiveEdgeMicros, newest?.captureMicros)
+    const liveEdgeMicros = maxDefined(baseLiveEdgeMicros, this.newestMark()?.captureMicros)
     if (this.live && liveEdgeMicros !== undefined) {
       this.liveEdgeFloorMicros = liveEdgeMicros
       this.evictBefore(liveEdgeMicros - this.retentionMicros)
@@ -192,8 +180,6 @@ export class GroupTimeline {
     this.listed = this.listed.filter((mark) => mark.captureMicros <= liveEdgeMicros)
   }
 
-  /// Both observed marks and listed groups age out at the same capture-time
-  /// horizon behind the live edge, matching the relay cache lifetime.
   private evictBefore(horizonMicros: number): void {
     this.marks = this.marks.filter((mark) => mark.captureMicros >= horizonMicros)
     this.listed = this.listed.filter((mark) => mark.captureMicros >= horizonMicros)

@@ -48,37 +48,7 @@ export function MeetingRoom({ session, onLeave }: MeetingRoomProps) {
   const [filmstripOpen, setFilmstripOpen] = useState(true)
   const [remoteStatsHistory, setRemoteStatsHistory] = useState<Map<string, RemoteStatsSample[]>>(new Map())
   const { backoff: chatSubscribeBackoff, retryTick: chatSubscribeRetryTick } = useRetryBackoff('chat-auto-subscribe')
-  const {
-    activeSpeakerId,
-    speakingMemberIds,
-    cameraEnabled,
-    screenShareEnabled,
-    microphoneEnabled,
-    cameraBusy,
-    microphoneBusy,
-    localVideoStream,
-    localScreenShareStream,
-    remoteViewVersion,
-    toggleCamera,
-    toggleScreenShare,
-    toggleMicrophone,
-    playoutSettings,
-    setPlayoutSettings,
-    selectedVideoEncoding,
-    selectVideoEncoding,
-    selectedScreenShareEncoding,
-    selectScreenShareEncoding,
-    videoDevices,
-    audioDevices,
-    selectedVideoDeviceId,
-    selectedAudioDeviceId,
-    selectVideoDevice,
-    selectAudioDevice,
-    captureSettings,
-    updateCaptureSettings,
-    applyCaptureSettings,
-    notice
-  } = useMeetingMedia(session)
+  const media = useMeetingMedia(session)
 
   const remoteMembersRef = useRef<RemoteMember[]>([])
 
@@ -117,16 +87,6 @@ export function MeetingRoom({ session, onLeave }: MeetingRoomProps) {
       console.error('Failed to send chat message:', error)
     }
   }
-
-  useEffect(() => {
-    setRoom({
-      name: session.roomName,
-      localMember: session.localMember,
-      remoteMembers: new Map()
-    })
-    setIsSidebarOpen(false)
-    setRemoteStatsHistory(new Map())
-  }, [session])
 
   useEffect(() => {
     remoteMembersRef.current = Array.from(room.remoteMembers.values())
@@ -170,7 +130,7 @@ export function MeetingRoom({ session, onLeave }: MeetingRoomProps) {
         })
       ),
     // remoteViewVersion changes with the views `players` holds.
-    [players, remoteMemberIds, remoteViewVersion]
+    [players, remoteMemberIds, media.remoteViewVersion]
   )
   const remoteSharingIds = useMemo(
     () =>
@@ -186,10 +146,10 @@ export function MeetingRoom({ session, onLeave }: MeetingRoomProps) {
         filmstripOpen,
         remoteMemberIds,
         remoteSharingIds,
-        localSharing: screenShareEnabled,
-        activeSpeakerId
+        localSharing: media.screenShareEnabled,
+        activeSpeakerId: media.activeSpeakerId
       }),
-    [activeSpeakerId, filmstripOpen, remoteMemberIds, remoteSharingIds, screenShareEnabled, stageView]
+    [media.activeSpeakerId, filmstripOpen, remoteMemberIds, remoteSharingIds, media.screenShareEnabled, stageView]
   )
 
   /// Unsubscribing a hidden tile, such as one behind a closed filmstrip, lets the publisher stop encoding it.
@@ -257,46 +217,21 @@ export function MeetingRoom({ session, onLeave }: MeetingRoomProps) {
         members={Array.from(room.remoteMembers.values()).map((member) => ({
           id: member.id,
           name: member.name,
-          speaking: speakingMemberIds.has(member.id),
+          speaking: media.speakingMemberIds.has(member.id),
           states: memberStates(member, remoteViews.get(member.id))
         }))}
       />
       <div className="relative flex min-h-0 flex-1">
         <main className="min-w-0 flex-1">
           <MemberGrid
+            media={media}
             localMember={room.localMember}
             remoteMembers={Array.from(room.remoteMembers.values())}
-            localVideoStream={localVideoStream}
-            localScreenShareStream={localScreenShareStream}
             remoteViews={remoteViews}
             remoteContainer={(memberId, source) => players.container(memberId, source)}
-            playoutSettings={playoutSettings}
-            onChangePlayoutSettings={setPlayoutSettings}
-            onToggleCamera={toggleCamera}
-            onToggleScreenShare={toggleScreenShare}
-            onToggleMicrophone={toggleMicrophone}
-            cameraEnabled={cameraEnabled}
-            screenShareEnabled={screenShareEnabled}
-            microphoneEnabled={microphoneEnabled}
-            cameraBusy={cameraBusy}
-            microphoneBusy={microphoneBusy}
-            videoDevices={videoDevices}
-            audioDevices={audioDevices}
-            selectedVideoDeviceId={selectedVideoDeviceId}
-            selectedAudioDeviceId={selectedAudioDeviceId}
-            onSelectVideoDevice={selectVideoDevice}
-            onSelectAudioDevice={selectAudioDevice}
-            selectedVideoEncoding={selectedVideoEncoding}
-            onSelectVideoEncoding={selectVideoEncoding}
-            selectedScreenShareEncoding={selectedScreenShareEncoding}
-            onSelectScreenShareEncoding={selectScreenShareEncoding}
-            captureSettings={captureSettings}
-            onChangeCaptureSettings={updateCaptureSettings}
-            onApplyCaptureSettings={applyCaptureSettings}
             onSelectTrack={handleSelectTrack}
             remoteStatsHistory={remoteStatsHistory}
             stage={stage}
-            speakingMemberIds={speakingMemberIds}
             filmstripOpen={filmstripOpen}
             onToggleView={() => setStageView(stage.view === 'gallery' ? 'speaker' : 'gallery')}
             onToggleFilmstrip={() => setFilmstripOpen((open) => !open)}
@@ -323,12 +258,12 @@ export function MeetingRoom({ session, onLeave }: MeetingRoomProps) {
           />
         )}
       </div>
-      {notice && (
+      {media.notice && (
         <div
           role="status"
           className="pointer-events-none fixed bottom-24 left-1/2 z-50 -translate-x-1/2 rounded-lg border border-line-strong bg-raised px-4 py-2 text-sm text-fg shadow-lg"
         >
-          {notice}
+          {media.notice}
         </div>
       )}
     </div>
