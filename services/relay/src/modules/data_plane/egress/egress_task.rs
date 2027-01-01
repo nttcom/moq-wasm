@@ -13,8 +13,8 @@ use crate::modules::{
         egress::runner::{Downstream, EgressRunner, RunnerExit},
     },
     domain::{
-        runner_signals::DownstreamRunnerSignals, session_id::SessionId, session_peer::SessionPeer,
-        track_key::TrackKey,
+        request_key::DownstreamRequestKey, runner_signals::DownstreamRunnerSignals,
+        session_peer::SessionPeer, track_key::TrackKey,
     },
     session::{
         session_event::SessionEvent, session_repository::SessionEgress,
@@ -22,19 +22,22 @@ use crate::modules::{
     },
 };
 
-pub(crate) struct EgressStart {
-    pub(crate) subscriber_session_id: SessionId,
-    pub(crate) subscriber_peer: SessionPeer,
-    pub(crate) request_id: u64,
+pub(crate) struct EgressRequest {
+    pub(crate) key: DownstreamRequestKey,
     pub(crate) track_key: TrackKey,
     pub(crate) downstream_subscription: DownstreamSubscription,
+    pub(crate) ready_sender: oneshot::Sender<()>,
+    pub(crate) runner_signals: DownstreamRunnerSignals,
+    pub(crate) subscribe_ok_receiver: oneshot::Receiver<()>,
+}
+
+pub(crate) struct EgressStart {
+    pub(crate) request: EgressRequest,
+    pub(crate) subscriber_peer: SessionPeer,
     pub(crate) egress: SessionEgress,
     pub(crate) subscriber_mailbox_sender: mpsc::UnboundedSender<SessionEvent>,
     pub(crate) cache: Arc<TrackCache>,
     pub(crate) parent_span: Span,
-    pub(crate) ready_sender: oneshot::Sender<()>,
-    pub(crate) runner_signals: DownstreamRunnerSignals,
-    pub(crate) subscribe_ok_receiver: oneshot::Receiver<()>,
 }
 
 pub(crate) struct EgressTask {
@@ -43,35 +46,36 @@ pub(crate) struct EgressTask {
 
 impl EgressTask {
     pub(crate) fn run(start: EgressStart) -> Self {
-        let track_alias = start.downstream_subscription.track_alias();
+        let request = start.request;
+        let track_alias = request.downstream_subscription.track_alias();
         let egress_track_span = tracing::info_span!(
             parent: None,
             "relay.dataplane.egress.track",
             relay_hostname = relay_hostname(),
-            subscriber_session_id = %start.subscriber_session_id,
-            request_id = start.request_id,
+            subscriber_session_id = %request.key.session_id,
+            request_id = request.key.request_id,
             track_alias = track_alias,
-            track_namespace = %start.track_key.track_namespace,
-            track_name = %start.track_key.track_name,
+            track_namespace = %request.track_key.track_namespace,
+            track_name = %request.track_key.track_name,
         );
         link_span(&egress_track_span, &start.parent_span);
 
         let runner = EgressRunner::new(
-            start.track_key,
+            request.track_key,
             start.cache,
             Downstream {
-                session_id: start.subscriber_session_id,
+                session_id: request.key.session_id,
                 peer: start.subscriber_peer,
                 egress: start.egress,
-                subscription: start.downstream_subscription,
+                subscription: request.downstream_subscription,
             },
-            start.ready_sender,
-            start.runner_signals,
+            request.ready_sender,
+            request.runner_signals,
         );
-        let subscribe_ok_receiver = start.subscribe_ok_receiver;
+        let subscribe_ok_receiver = request.subscribe_ok_receiver;
         let subscriber_mailbox_sender = start.subscriber_mailbox_sender;
         let subscription_ended = SessionEvent::DownstreamSubscriptionEnded {
-            request_id: start.request_id,
+            request_id: request.key.request_id,
         };
         let join_handle = tokio::spawn(
             async move {
@@ -96,7 +100,10 @@ mod tests {
     use super::*;
     use crate::modules::test_support::ns;
     use crate::modules::{
-        domain::{delivery_control::DeliveryControl, publish_done_reason::PublishDoneReason},
+        domain::{
+            delivery_control::DeliveryControl, publish_done_reason::PublishDoneReason,
+            session_id::SessionId,
+        },
         test_support::{
             directory_fixtures::delivery_control,
             relay_harness::{
@@ -145,11 +152,22 @@ mod tests {
         let (ready_sender, ready_receiver) = oneshot::channel();
         let (subscribe_ok_sender, subscribe_ok_receiver) = oneshot::channel();
         let _egress = EgressTask::run(EgressStart {
-            subscriber_session_id: SUBSCRIBER_SESSION_ID,
+            request: EgressRequest {
+                key: DownstreamRequestKey::new(SUBSCRIBER_SESSION_ID, DOWNSTREAM_SUBSCRIBE_ID),
+                track_key: ctx.track_key.clone(),
+                downstream_subscription: make_subscription(
+                    moqt::subscribe::FilterType::LargestObject,
+                ),
+                ready_sender,
+                runner_signals: DownstreamRunnerSignals {
+                    stop_receiver: runner_stop_receiver,
+                    delivery_control_receiver: watch::channel(control).1,
+                    delivery_stats: Arc::default(),
+                    ending_subscription: oneshot::channel().1,
+                },
+                subscribe_ok_receiver,
+            },
             subscriber_peer: SessionPeer::Client,
-            request_id: DOWNSTREAM_SUBSCRIBE_ID,
-            track_key: ctx.track_key.clone(),
-            downstream_subscription: make_subscription(moqt::subscribe::FilterType::LargestObject),
             egress: SessionEgress {
                 publisher: Arc::new(ctx.publisher.clone()),
                 preemptible_streams: Arc::default(),
@@ -158,14 +176,6 @@ mod tests {
             subscriber_mailbox_sender: ctx.subscriber_mailbox_sender.clone(),
             cache: ctx.cache.clone(),
             parent_span: Span::none(),
-            ready_sender,
-            runner_signals: DownstreamRunnerSignals {
-                stop_receiver: runner_stop_receiver,
-                delivery_control_receiver: watch::channel(control).1,
-                delivery_stats: Arc::default(),
-                ending_subscription: oneshot::channel().1,
-            },
-            subscribe_ok_receiver,
         });
         let readiness = tokio::time::timeout(TEST_TIMEOUT, ready_receiver)
             .await

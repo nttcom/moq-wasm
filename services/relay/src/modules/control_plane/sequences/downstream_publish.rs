@@ -13,11 +13,9 @@ use crate::modules::test_support::track_steps::TrackStep;
 use crate::modules::{
     control_plane::{
         relay_context::RelayContext,
-        sequences::{
-            EgressRequest, new_group_request::NewGroupRequest, start_egress,
-            subscribe::largest_known,
-        },
+        sequences::{new_group_request::NewGroupRequest, start_egress, subscribe::largest_known},
     },
+    data_plane::egress::egress_task::EgressRequest,
     domain::{
         delivery_control::DeliveryControl, publish_done_reason::PublishDoneReason,
         request_key::DownstreamRequestKey, session_id::SessionId,

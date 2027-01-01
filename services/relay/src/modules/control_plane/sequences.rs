@@ -28,7 +28,7 @@ use crate::modules::{
     },
     data_plane::{
         cache::{cached_object::CacheStamp, store::TrackCacheStore},
-        egress::egress_task::{EgressStart, EgressTask},
+        egress::egress_task::{EgressRequest, EgressStart, EgressTask},
         ingress::ingest_task::{IngestStart, IngestTask},
     },
     directory::{
@@ -40,18 +40,13 @@ use crate::modules::{
     },
     domain::{
         request_key::{DownstreamRequestKey, UpstreamRequestKey},
-        runner_signals::DownstreamRunnerSignals,
         session_id::SessionId,
         session_peer::SessionPeer,
         track_key::TrackKey,
     },
     namespace_registry::announcement::{Announcement, AnnouncementKind},
-    session::{
-        session_closed::session_left,
-        subscription::{DownstreamSubscription, UpstreamSubscription},
-    },
+    session::{session_closed::session_left, subscription::UpstreamSubscription},
 };
-use tokio::sync::oneshot;
 use tracing::Span;
 
 /// `tracing` ignores a field the current span did not declare.
@@ -313,15 +308,6 @@ pub(crate) async fn start_ingest(
     ))
 }
 
-pub(crate) struct EgressRequest {
-    pub(crate) key: DownstreamRequestKey,
-    pub(crate) track_key: TrackKey,
-    pub(crate) downstream_subscription: DownstreamSubscription,
-    pub(crate) ready_sender: oneshot::Sender<()>,
-    pub(crate) runner_signals: DownstreamRunnerSignals,
-    pub(crate) subscribe_ok_receiver: oneshot::Receiver<()>,
-}
-
 pub(crate) async fn start_egress(ctx: &RelayContext, request: EgressRequest) -> bool {
     let (egress, subscriber_peer, subscriber_mailbox_sender) = {
         let repository = ctx.forwarder.repository.lock().await;
@@ -342,18 +328,12 @@ pub(crate) async fn start_egress(ctx: &RelayContext, request: EgressRequest) -> 
         return false;
     };
     let _egress = EgressTask::run(EgressStart {
-        subscriber_session_id: request.key.session_id,
-        subscriber_peer,
-        request_id: request.key.request_id,
         cache: ctx.cache_store.get_or_create(&request.track_key),
-        track_key: request.track_key,
-        downstream_subscription: request.downstream_subscription,
+        request,
+        subscriber_peer,
         egress,
         subscriber_mailbox_sender,
         parent_span: Span::current(),
-        ready_sender: request.ready_sender,
-        runner_signals: request.runner_signals,
-        subscribe_ok_receiver: request.subscribe_ok_receiver,
     });
     true
 }
