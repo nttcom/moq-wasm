@@ -15,6 +15,7 @@ on:
       - "sdk/js/src/media/player/broadcastCatalog.ts"
       - "sdk/js/src/media/player/trackSubscriptions.ts"
       - "sdk/js/src/media/player/videoSwitcher.ts"
+      - "sdk/js/src/media/localBroadcast.ts"
       - "docs/architecture/*/models/**"
       - ".github/scripts/check-model-sync.py"
       - ".github/workflows/models.yml"
