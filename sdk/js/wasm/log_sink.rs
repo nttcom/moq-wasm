@@ -13,7 +13,7 @@ use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::future_to_promise;
 
-use crate::{js_error, scope_tokens::ScopeTokens, session::publishing_error};
+use crate::{js_error, request_error_code::publishing_error, scope_tokens::ScopeTokens};
 
 thread_local! {
     static LOG_CALLBACK: RefCell<Option<Function>> = const { RefCell::new(None) };
