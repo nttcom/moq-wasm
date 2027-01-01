@@ -284,14 +284,14 @@ module track {
   pure def freshClient(state: State): int =
     state.track.pendingClient - overdueTasks(state).filter(t => not(isRelay(t.pub))).size()
 
-  // `Track::serves_relay_consumers`: a client producer feeds the track or an
-  // attempt is not overdue.
+  // `Track::serves_relay_consumers`: a client producer feeds the track, or an
+  // attempt that is not overdue can bring one.
   pure def servesRelayConsumers(state: State): bool =
-    hasClientProducer(state.track) or fresh(state) > 0
+    hasClientProducer(state.track) or freshClient(state) > 0
 
   // `InMemoryLocalPubSubDirectory::end_relay_consumers`: ends the relay
   // consumers of a track that no client producer feeds and no attempt that is
-  // not overdue can; client consumers stay.
+  // not overdue can bring one; client consumers stay.
   pure def endRelayConsumers(state: State): State =
     val t = state.track
     if (not(t.live) or servesRelayConsumers(state)) state
@@ -1040,8 +1040,8 @@ module track {
       t.phase == Subscribing implies st.creations.get(t.gen) != Failed)
 
   // Split horizon: a relay consumer is served only while the track has a
-  // client producer or an attempt is not overdue, so two relays
-  // feeding each other never keep a track alive between them.
+  // client producer or an attempt that is not overdue can bring one, so two
+  // relays feeding each other never keep a track alive between them.
   val splitHorizon: bool =
     val t = st.track
     t.consumers.exists(x => isRelay(x)) implies servesRelayConsumers(st)

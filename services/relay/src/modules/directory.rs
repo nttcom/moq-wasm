@@ -1303,8 +1303,8 @@ impl InMemoryLocalPubSubDirectory {
     }
 
     /// Split horizon: ends the relay consumers of a track that no client
-    /// producer feeds and no attempt that is not overdue can. Client consumers
-    /// stay.
+    /// producer feeds and no attempt that is not overdue can bring one. Client
+    /// consumers stay.
     fn end_relay_consumers(&self, track: &mut Track, track_key: &TrackKey) {
         if track.serves_relay_consumers() {
             return;

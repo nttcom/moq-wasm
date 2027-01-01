@@ -1,6 +1,7 @@
 //! Publishers that do not answer, or answer late.
 
 use super::*;
+use crate::modules::cascading::route_registry::RelayInfo;
 use crate::modules::domain::request_key::{DownstreamRequestKey, UpstreamRequestKey};
 
 #[tokio::test(start_paused = true)]
@@ -565,6 +566,48 @@ async fn a_relay_consumer_of_an_ended_track_is_told_why_once_the_attempt_is_over
 
     // Act
     tokio::time::sleep(PATIENCE * 2).await;
+
+    // Assert
+    assert_eq!(consumer.try_recv(), Ok(track_ended));
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unanswered_subscribe_to_a_relay_keeps_no_relay_consumer() {
+    // Arrange: another relay is asked while a client publisher feeds the track
+    let relay = Relay::watching(track_key(), SessionPeer::Client).await;
+    let mut consumer = subscribe(
+        &relay.ctx,
+        &relay.track_key,
+        RELAY_CONSUMER_SESSION,
+        SessionPeer::Relay,
+    );
+    let (session, relay_b) = recorded_session_answering_subscribe_after(Arc::default());
+    relay
+        .connect_relay("relay-b", RELAY_B_SESSION, session)
+        .await;
+    let entry = relay.ctx.directory.track_entry(&relay.track_key).unwrap();
+    subscribe_publishers(
+        &relay.ctx,
+        &entry,
+        VIEWER_SESSION,
+        vec![ResolvedPublisher::new(
+            UpstreamPublisher::Relay(RelayInfo {
+                relay_id: "relay-b".to_string(),
+                host: "relay-b".to_string(),
+                port: 4434,
+            }),
+            PublisherMatch::Exact,
+        )],
+        None,
+    );
+    wait_for_subscribe(&relay_b).await;
+    let track_ended = PublishDoneReason {
+        status_code: PublishDoneCode::TrackEnded,
+        error_reason: "track ended".to_string(),
+    };
+
+    // Act
+    relay.end_publisher(track_ended.clone()).await;
 
     // Assert
     assert_eq!(consumer.try_recv(), Ok(track_ended));

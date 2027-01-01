@@ -561,9 +561,9 @@ impl Track {
     }
 
     /// Whether a relay consumer may be served: a client producer feeds the
-    /// track or an attempt that is not overdue (split horizon).
+    /// track, or an attempt that is not overdue can bring one (split horizon).
     pub(crate) fn serves_relay_consumers(&self) -> bool {
-        self.has_client_producer() || self.search.has_fresh_attempts()
+        self.has_client_producer() || self.search.has_fresh_attempt_for(SessionPeer::Relay)
     }
 
     pub(crate) fn downstream_remains(&self) -> bool {

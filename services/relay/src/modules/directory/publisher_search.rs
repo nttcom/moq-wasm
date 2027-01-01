@@ -187,10 +187,6 @@ impl PublisherSearch {
             .map(|pending| &pending.attempt)
     }
 
-    pub(crate) fn has_fresh_attempts(&self) -> bool {
-        self.fresh().next().is_some()
-    }
-
     fn round(&mut self, peer: SessionPeer) -> &mut Option<Round> {
         match peer {
             SessionPeer::Client => &mut self.client_round,
@@ -212,7 +208,7 @@ impl PublisherSearch {
             .any(|pending| self.can_serve(&pending.attempt, peer))
     }
 
-    fn has_fresh_attempt_for(&self, peer: SessionPeer) -> bool {
+    pub(crate) fn has_fresh_attempt_for(&self, peer: SessionPeer) -> bool {
         self.fresh().any(|attempt| self.can_serve(attempt, peer))
     }
 
