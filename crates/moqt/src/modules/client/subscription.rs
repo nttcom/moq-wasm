@@ -256,7 +256,8 @@ impl Subscription {
 
     /// SUBSCRIBE_UPDATE ending the subscription before `group_id` (draft-14
     /// §9.10); the publisher sends PUBLISH_DONE once it has sent the groups
-    /// below it.
+    /// below it. Group 0 has none below it: the subscription is closed as by
+    /// `close`.
     pub async fn end_before_group(&self, group_id: u64) -> anyhow::Result<()> {
         self.session
             .subscriber()

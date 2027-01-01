@@ -218,11 +218,18 @@ impl Subscriber {
     /// delivered and the publisher answers with PUBLISH_DONE once it has sent
     /// them (draft-14 §9.10, §9.12). The current Start Location, priority and
     /// Forward State are repeated.
+    ///
+    /// No group is before group 0, and an End Group of 0 would leave the
+    /// subscription open-ended (§9.10), so 0 unsubscribes instead: no
+    /// PUBLISH_DONE follows.
     pub async fn end_before_group(
         &self,
         subscription: &Subscription,
         group_id: u64,
     ) -> anyhow::Result<()> {
+        if group_id == 0 {
+            return self.unsubscribe(subscription).await;
+        }
         self.repeat(subscription, |current| SubscribeUpdateOption {
             end_group_plus_one: group_id,
             ..current
