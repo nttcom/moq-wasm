@@ -60,7 +60,7 @@ async fn record_until_interrupted(session: &Session, args: &Args) -> Result<()> 
         .as_ref()
         .map(|url| {
             let (store, prefix) = upload_location(url)?;
-            anyhow::Ok((UploadTask::run(store.into()), prefix))
+            anyhow::Ok((UploadTask::run(store.into(), None), prefix))
         })
         .transpose()?;
     let options = BroadcastOptions {
@@ -109,7 +109,7 @@ async fn record_until_interrupted(session: &Session, args: &Args) -> Result<()> 
     };
     if let Some((task, _)) = upload_task {
         tracing::info!("waiting for the uploads to finish");
-        task.finish(None).await;
+        task.finish().await;
     }
     result
 }

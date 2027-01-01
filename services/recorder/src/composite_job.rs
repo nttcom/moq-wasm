@@ -51,14 +51,14 @@ async fn composite(store: &RecordingStore, key: &RecordingKey, work_dir: &LocalP
     let output = work_dir.join(COMPOSITE_FILE_NAME);
     tracing::info!(recording_id = id, "compositing the room");
     composite_room(&members, &output).await?;
-    let task = UploadTask::run(store.object_store());
+    let task = UploadTask::run(store.object_store(), Some(key.id()));
     task.queue().upload(Upload {
         path: output,
         key: store.recording_dir(key).join(COMPOSITE_FILE_NAME),
         format: UploadFormat::ProgressiveMp4,
     });
     anyhow::ensure!(
-        task.finish(Some(key.id())).await.is_empty(),
+        task.finish().await.is_empty(),
         "cannot upload the composite"
     );
     tracing::info!(recording_id = id, "room composited");

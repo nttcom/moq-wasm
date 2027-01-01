@@ -98,7 +98,8 @@ pub(crate) async fn record(
     tokio::fs::create_dir_all(&config.output_dir)
         .await
         .with_context(|| format!("cannot create {}", config.output_dir.display()))?;
-    let upload_task = UploadTask::run(Arc::clone(&config.store));
+    let recording_id = lock(record_state).id.clone();
+    let upload_task = UploadTask::run(Arc::clone(&config.store), Some(&recording_id));
     let options = Arc::new(BroadcastOptions {
         upload: Some(UploadTarget {
             queue: upload_task.queue(),
@@ -125,8 +126,7 @@ pub(crate) async fn record(
     .await;
     connection.close().await;
     tracing::info!(track_namespace_prefix = %config.namespace_prefix, "waiting for the uploads to finish");
-    let recording_id = lock(record_state).id.clone();
-    let failed_uploads = upload_task.finish(Some(&recording_id)).await;
+    let failed_uploads = upload_task.finish().await;
     let failed_paths: Vec<PathBuf> = failed_uploads
         .into_iter()
         .map(|upload| upload.path)
