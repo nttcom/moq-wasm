@@ -53,7 +53,7 @@
               gst_all_1.gst-plugins-ugly
               gst_all_1.gstreamer
               libclang
-              nodejs_24
+              nodejs_22
               pkg-config
               uv
               wasm-pack

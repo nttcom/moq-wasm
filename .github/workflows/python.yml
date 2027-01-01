@@ -98,8 +98,8 @@ jobs:
         # astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 = v10.2.0
         uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7
         with:
-          version: 0.13.4
-          checksum: 2b428396f12572d4429cf210ca234dd599a33b3af0958a4d5ed569d63e3f344f
+          version: 0.14.0
+          checksum: 5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9
           save-cache: ${{ github.ref == 'refs/heads/master' && matrix.dependencies == 'latest' }}
 
       # The tests start a relay and a VTS built from this workspace. Building them here keeps
@@ -191,8 +191,8 @@ jobs:
         # astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 = v10.2.0
         uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7
         with:
-          version: 0.13.4
-          checksum: ccec7508a07d9933d7cb1261880633efcf1f30d6e6eddab21823f1dae6f23225
+          version: 0.14.0
+          checksum: 4599e5fcab7f4eb1c1524c2ead0a95f825971b5d32015cdc22477193b4b7e27f
           save-cache: false
 
       - name: Install the wheel and check the import

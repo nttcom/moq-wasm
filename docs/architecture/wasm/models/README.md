@@ -9,7 +9,7 @@ Models of the state machines listed in [`../state-machines.md`](../state-machine
 | `broadcast_catalog.tla.ts` | `BroadcastCatalog`: at most one SUBSCRIBE that is unanswered or accepted, nothing to replay once it stopped, and a started catalog keeps subscribing. Handwritten: compare it with the code when either changes |
 
 ## Running
-Needs Node 24+. `playback_group.tla.ts` takes about two minutes, the others a few seconds.
+Needs Node 22.22+. `playback_group.tla.ts` takes about two minutes, the others a few seconds.
 
 ```sh
 docs/architecture/wasm/models/check.sh                       # every model
