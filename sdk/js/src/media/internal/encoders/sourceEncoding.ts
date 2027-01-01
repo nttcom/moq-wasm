@@ -386,10 +386,6 @@ function encodeVideo(
     }
   }
   const config = mainEncoderConfig(options)
-  worker.postMessage({
-    type: 'keyframeInterval',
-    keyframeIntervalMicros: (options.encoding?.keyframeIntervalSeconds ?? DEFAULT_KEYFRAME_INTERVAL_SECONDS) * 1_000_000
-  } satisfies VideoEncoderInput)
   const forceKeyframe = () => worker.postMessage({ type: 'forceKeyframe' } satisfies VideoEncoderInput)
   // The catalog takes the codec and size of a rendition from its first key
   // frame, so a rendition nobody watches stops only after that.
@@ -398,19 +394,16 @@ function encodeVideo(
       worker.postMessage({ type: 'wanted', rendition, wanted } satisfies VideoEncoderInput)
     }
   }
-  worker.postMessage({ type: 'encoderConfig', config } satisfies VideoEncoderInput)
-  if (options.stillFrameRepeat !== undefined) {
-    worker.postMessage({ type: 'resendStillFrames' } satisfies VideoEncoderInput)
-  }
-  if (options.renditions?.length) {
-    worker.postMessage({
-      type: 'renditionConfigs',
-      configs: renditionEncoderConfigs(options.renditions, config)
-    } satisfies VideoEncoderInput)
+  const start = {
+    type: 'start' as const,
+    keyframeIntervalMicros:
+      (options.encoding?.keyframeIntervalSeconds ?? DEFAULT_KEYFRAME_INTERVAL_SECONDS) * 1_000_000,
+    configs: [config, ...renditionEncoderConfigs(options.renditions ?? [], config)],
+    resendStillFrames: options.stillFrameRepeat !== undefined
   }
   if (typeof MediaStreamTrackProcessor === 'function') {
     const videoStream = new MediaStreamTrackProcessor({ track }).readable
-    worker.postMessage({ type: 'videoStream', videoStream } satisfies VideoEncoderInput, [videoStream])
+    worker.postMessage({ ...start, videoStream } satisfies VideoEncoderInput, [videoStream])
     return {
       stop: () => worker.terminate(),
       forceKeyframe,
@@ -420,9 +413,7 @@ function encodeVideo(
   // Safari reads a track only in a worker. The worker stops the clone it was
   // given, which `terminate` would leave running.
   const clone = track.clone()
-  worker.postMessage({ type: 'videoTrack', track: clone } satisfies VideoEncoderInput, [
-    clone as unknown as Transferable
-  ])
+  worker.postMessage({ ...start, track: clone } satisfies VideoEncoderInput, [clone as unknown as Transferable])
   return {
     stop: () => {
       worker.onmessage = null

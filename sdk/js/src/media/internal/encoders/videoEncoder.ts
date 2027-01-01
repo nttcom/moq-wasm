@@ -5,19 +5,14 @@ import { fallbackBounds, fitEncodeSize, fitWithinBounds, type Size } from './enc
 import { FrameRateLimit } from './frameRateLimit'
 import { KeyframeSchedule } from './keyframeSchedule'
 import { StillFrameResend } from './stillFrameResend'
-import {
-  DEFAULT_KEYFRAME_INTERVAL_SECONDS,
-  type RenditionEncoderConfig,
-  videoEncoderConfig,
-  type VideoEncoderSettings
-} from './videoEncoderConfig'
+import { type RenditionEncoderConfig, videoEncoderConfig, type VideoEncoderSettings } from './videoEncoderConfig'
 import { workerLog } from '../../../core/log'
-import type { VideoEncoderInput, VideoEncoderOutput } from './encoderMessages'
+import type { VideoEncoderInput, VideoEncoderOutput, VideoEncoderStart } from './encoderMessages'
 
 const TARGET = 'moq-wasm::media::video_encoder'
 
 let capturedTrack: MediaStreamTrack | undefined
-const keyframeSchedule = new KeyframeSchedule(DEFAULT_KEYFRAME_INTERVAL_SECONDS * 1_000_000)
+let keyframeSchedule: KeyframeSchedule
 let forceNextKeyframe = false
 
 class Rendition {
@@ -30,24 +25,18 @@ class Rendition {
   // configure, which is a warm-up output.
   private warmUpDecoderConfig: VideoDecoderConfig | undefined
   readonly captureTimestamps = new CaptureTimestamps()
-  config = videoEncoderConfig()
-  private scaleResolutionDownBy: number | undefined
+  readonly config: VideoEncoderSettings
+  private readonly scaleResolutionDownBy: number | undefined
   private bounds: Size | undefined
-  frameRateLimit: FrameRateLimit | undefined
+  readonly frameRateLimit: FrameRateLimit | undefined
 
   constructor(
     readonly index: number,
-    config: RenditionEncoderConfig
+    { scaleResolutionDownBy, ...config }: RenditionEncoderConfig
   ) {
-    this.setConfig(config)
-  }
-
-  setConfig({ scaleResolutionDownBy, ...config }: RenditionEncoderConfig): void {
     this.config = videoEncoderConfig(config)
     this.scaleResolutionDownBy = scaleResolutionDownBy
-    this.bounds = undefined
     this.frameRateLimit = frameRateLimit(this.config, config)
-    this.configuredFrameSize = null
   }
 
   async initialize(frame: VideoFrame): Promise<boolean> {
@@ -137,9 +126,7 @@ class Rendition {
     const message = `${reason} ${config.codec} ${config.width}x${config.height} at ${config.framerate} fps${cause}`
     self.postMessage({
       type: 'configError',
-      reason,
       message,
-      config,
       rendition: this.index
     } satisfies VideoEncoderOutput)
   }
@@ -198,7 +185,7 @@ class Rendition {
   }
 }
 
-let renditions: Rendition[] = [new Rendition(0, {})]
+let renditions: Rendition[] = []
 
 function frameRateLimit(
   settings: VideoEncoderSettings,
@@ -298,14 +285,6 @@ async function encodeFrame(videoFrame: VideoFrame): Promise<boolean> {
 }
 
 async function startVideoEncode(videoReadableStream: ReadableStream<VideoFrame>) {
-  keyframeSchedule.reset()
-  for (const rendition of renditions) {
-    if (rendition.encoder && rendition.encoder.state !== 'closed') {
-      rendition.encoder.close()
-    }
-    rendition.encoder = undefined
-    rendition.captureTimestamps.reset()
-  }
   const videoReader = videoReadableStream.getReader()
   try {
     await encodeStream(videoReader)
@@ -333,11 +312,28 @@ async function encodeStream(videoReader: ReadableStreamDefaultReader<VideoFrame>
   }
 }
 
+async function start(data: VideoEncoderStart): Promise<void> {
+  keyframeSchedule = new KeyframeSchedule(data.keyframeIntervalMicros)
+  renditions = data.configs.map((config, index) => new Rendition(index, config))
+  if (data.resendStillFrames) {
+    stillFrames = new StillFrameResend((frame, timestamp) => {
+      void encodeInTurn(new VideoFrame(frame, { timestamp }))
+    })
+  }
+  if ('videoStream' in data) {
+    await startVideoEncode(data.videoStream)
+    return
+  }
+  // A page without MediaStreamTrackProcessor (Safari) transfers the track to read it here.
+  capturedTrack = data.track
+  await startVideoEncode(new MediaStreamTrackProcessor({ track: data.track }).readable)
+}
+
 self.onmessage = async (event: MessageEvent<VideoEncoderInput>) => {
   const data = event.data
   switch (data.type) {
-    case 'keyframeInterval':
-      keyframeSchedule.intervalMicros = data.keyframeIntervalMicros
+    case 'start':
+      await start(data)
       break
     case 'forceKeyframe':
       forceNextKeyframe = true
@@ -350,25 +346,6 @@ self.onmessage = async (event: MessageEvent<VideoEncoderInput>) => {
       }
       break
     }
-    case 'resendStillFrames':
-      stillFrames = new StillFrameResend((frame, timestamp) => {
-        void encodeInTurn(new VideoFrame(frame, { timestamp }))
-      })
-      break
-    case 'encoderConfig':
-      renditions[0].setConfig(data.config)
-      break
-    case 'renditionConfigs':
-      renditions = [renditions[0], ...data.configs.map((config, index) => new Rendition(index + 1, config))]
-      break
-    case 'videoStream':
-      await startVideoEncode(data.videoStream)
-      break
-    case 'videoTrack':
-      // A page without MediaStreamTrackProcessor (Safari) transfers the track to read it here.
-      capturedTrack = data.track
-      await startVideoEncode(new MediaStreamTrackProcessor({ track: data.track }).readable)
-      break
     case 'stop':
       capturedTrack?.stop()
       self.close()

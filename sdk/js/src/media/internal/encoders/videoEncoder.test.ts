@@ -37,7 +37,8 @@ test('a transferred track is read in the worker and stopped at stop', async () =
   const track = { stop: () => (stopped = true) }
 
   // Act
-  onmessage({ data: { type: 'videoTrack', track } } as unknown as MessageEvent)
+  const start = { type: 'start', keyframeIntervalMicros: 1_000_000, configs: [{}], resendStillFrames: false, track }
+  onmessage({ data: start } as unknown as MessageEvent)
   await settle()
   onmessage({ data: { type: 'stop' } } as unknown as MessageEvent)
 
