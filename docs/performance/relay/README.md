@@ -18,7 +18,7 @@ Each relay ran alone with the load generator on one machine. The report says not
 | Protocol | MoQT draft-18 over raw QUIC | MoQT draft-18 over raw QUIC |
 | Settings | Authentication off, log level info | Authentication off, log level info |
 
-The start commands and settings are in [`implementations/`](../../../tests/relay-bench/implementations).
+The moq-wasm revision is the measured one. Later commits on `master` may perform differently. The start commands and settings are in [`implementations/`](../../../tests/relay-bench/implementations).
 
 ## Results
 
@@ -42,17 +42,17 @@ Each cell is the median of 5 runs, with the lowest and highest run in parenthese
 |  | audio-fanout | 218.9 (217.2–219.3) | 240.9 (240.8–241.3) | -9.1% |
 |  | meeting | 185.8 (185.3–185.9) | 222.4 (222.1–222.9) | -16.5% |
 |  | idle | 294.2 (291.7–296.0) | 332.8 (332.1–333.1) | -11.6% |
-|  | connect | 78.1 (77.5–80.1) | 66.2 (63.5–66.6) | +17.9% |
+|  | connect | 78.1 (77.5–80.1) | 66.2 (63.5–66.6) | +17.8% |
 | Memory per connection (KiB) | idle | 144.2 (143.0–145.2) | 159.3 (159.0–159.5) | -9.5% |
 | Connections per second | connect | 6,309 (6,271–6,333) | 10,797 (10,751–10,829) | -41.6% |
-| Relay CPU per connection (ms) | connect | 0.318 (0.316–0.322) | 0.356 (0.354–0.356) | -10.7% |
+| Relay CPU per connection (ms) | connect | 0.318 (0.316–0.322) | 0.356 (0.354–0.356) | -10.6% |
 | Most subscribers on 1 core | video-fanout | 1,350 (1,300–1,350) | 950 (950–1,000) | +42.1% |
 |  | audio-fanout | 1,062 (1,031–1,062) | 781 (781–812) | +36.0% |
 | Stripped binary (bytes) |  | 17,872,608 | 38,167,192 | -53.2% |
 
 `video-fanout` is 1 publisher to 200 subscribers, `audio-fanout` is 1 publisher to 1,000 subscribers, `meeting` is 20 participants who all receive each other, and `idle` is 2,000 connections that receive one small object per second. The [relay-bench README](../../../tests/relay-bench/README.md#scenarios) has the exact loads.
 
-In every run counted here, both relays delivered every object once and intact, with no connection, subscription, or stream error, and the kernel dropped no datagram at either relay's socket.
+In every counted run of a scenario, and in every passing probe of a search, both relays delivered every object once and intact, with no connection, subscription, or stream error, and the kernel dropped no datagram at either relay's socket.
 
 ### Where moq-wasm is worse
 
@@ -66,11 +66,11 @@ In every run counted here, both relays delivered every object once and intact, w
 
 - **CPU per delivered object** is all CPU time of the relay in the measured window, divided by the objects that subscribers received. It includes receiving, encryption, and acknowledgements. Compare it within a scenario, not between scenarios. CPU time is recorded in steps of 10 ms, which is about 1% of a `video-fanout` or `idle` run.
 - **`meeting` CPU** is within noise because of one moq-dev run. That run used 24.21 µs per object and had the highest p50 latency of the five. The other four used 29.61 to 30.95 µs.
-- **Latency** is the time between publishing and receiving an object, so it includes the generator's own QUIC stack. In `audio-fanout` the relay's CPU most likely limits it. One object for 1,000 subscribers costs moq-wasm about 40 ms of CPU time, which is 10 ms on 4 logical CPUs, and the p99 is 9.28 ms. For moq-dev the same sum gives 14 ms, and the p99 is 14.53 ms.
-- **`video-fanout` latency** has another limit, because the relay uses only 0.12 of its 4 logical CPUs there. One object in 30 has 40,000 bytes, so the p99 most likely shows how long that object takes to reach all 200 subscribers.
+- **Latency** is the time between publishing and receiving an object, so it includes the generator's own QUIC stack. In `audio-fanout` the relay's CPU may be what limits it, which we have not verified. One object for 1,000 subscribers costs moq-wasm about 40 ms of CPU time, which is 10 ms on 4 logical CPUs, and the p99 is 9.28 ms. For moq-dev the same sum gives 14 ms, and the p99 is 14.53 ms.
+- **`video-fanout` latency** cannot have that limit, because the relay uses only 0.12 of its 4 logical CPUs there. One object in 30 has 40,000 bytes, so the p99 may show how long that object takes to reach all 200 subscribers. We have not verified this either.
 - **RSS** is the relay's resident memory at the end of the window. **Memory per connection** is the RSS of `idle` minus the RSS before the first client, divided by 2,000.
 - **Binary size** is not a like-for-like measure. Each relay has features that the other lacks. moq-dev ships stripped, so the table compares stripped files. The unstripped moq-wasm binary has 21,761,496 bytes.
-- **Most subscribers on 1 core** is the largest number of subscribers that get every object with a p99 latency under 50 ms, when the relay has 1 physical core. The other rows use a fixed load and do not show a maximum.
+- **Most subscribers on 1 core** is the largest number of subscribers in a search that got every object with a p99 latency under 50 ms, when the relay had 1 physical core. The search stops within 5% of the limit, and near it the same number can pass once and fail once. Probes above the limit did miss objects, on both relays. The other rows use a fixed load and do not show a maximum.
 
 ## Method
 
@@ -98,20 +98,20 @@ The [relay-bench README](../../../tests/relay-bench/README.md) describes the sce
 | [2027-01-01-connect.json](results/2027-01-01-connect.json) | The `connect` scenario |
 | [2027-01-01-capacity.json](results/2027-01-01-capacity.json) | The search for the most subscribers |
 
-Each file records the host, compiler, revisions, build commands, binary hashes, and every attempt. `./tests/relay-bench/bench.py report <file>` prints all metrics.
+Each file records the host, compiler, revisions, build commands, binary hashes, and every attempt. `python3 tests/relay-bench/bench.py report <file>` prints all metrics.
 
 ## Reproduce
 
-You need Linux, a Rust toolchain, and a machine with nothing else running. Check out the moq-wasm revision above, then run:
+You need Linux, Python 3.11 or newer, a Rust toolchain, and a machine with nothing else running. Check out the moq-wasm revision above, then run:
 
 ```shell
-./tests/relay-bench/bench.py build moq-wasm moq-dev
-./tests/relay-bench/bench.py run --impl moq-wasm --impl moq-dev --runs 5 \
+python3 tests/relay-bench/bench.py build moq-wasm moq-dev
+python3 tests/relay-bench/bench.py run --impl moq-wasm --impl moq-dev --runs 5 \
   --scenario video-fanout --scenario audio-fanout --scenario meeting --scenario idle --scenario connect \
   --out results.json
-./tests/relay-bench/bench.py run --impl moq-wasm --impl moq-dev --runs 5 \
+python3 tests/relay-bench/bench.py run --impl moq-wasm --impl moq-dev --runs 5 \
   --capacity video-fanout --capacity audio-fanout --out capacity.json
-./tests/relay-bench/bench.py report results.json capacity.json
+python3 tests/relay-bench/bench.py report results.json capacity.json
 ```
 
 To measure an intermediate step, build its revision from [changes.md](changes.md) and pass the binary as [Compare builds](../../../tests/relay-bench/README.md#compare-builds) describes.

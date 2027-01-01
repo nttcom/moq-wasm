@@ -40,11 +40,11 @@ of its CPUs, yields no capacity.
 ## Run
 
 ```shell
-./tests/relay-bench/bench.py build moq-wasm moq-dev
-./tests/relay-bench/bench.py run --impl moq-wasm --impl moq-dev \
+python3 tests/relay-bench/bench.py build moq-wasm moq-dev
+python3 tests/relay-bench/bench.py run --impl moq-wasm --impl moq-dev \
   --scenario video-fanout --scenario audio-fanout --runs 5 --out results.json
-./tests/relay-bench/bench.py report results.json
-./tests/relay-bench/bench.py changes results.json
+python3 tests/relay-bench/bench.py report results.json
+python3 tests/relay-bench/bench.py changes results.json
 ```
 
 The relay gets 2 physical cores for a scenario and 1 for a capacity search (`--relay-cpus` sets
@@ -76,7 +76,7 @@ connections per second. `(~)` marks a change within noise. Capacity results are 
 how a binary was built only from such a file with a matching sha256, so copy it with the binary:
 
 ```shell
-./tests/relay-bench/bench.py build moq-wasm   # at the old revision
+python3 tests/relay-bench/bench.py build moq-wasm   # at the old revision; `binary` in its TOML file is the path
 cp target/dist/relay /path/to/old/relay
 cp target/dist/relay.build.json /path/to/old/relay.build.json
 ```

@@ -61,11 +61,11 @@ With Tokio's `tracing` feature on, Tokio created a span for every task, lock, ch
 
 The sockets kept the default buffer of the operating system, and the kernel dropped datagrams when many arrived at once. The host allows 4 MiB, so the relay got 4 MiB here.
 
-- Datagrams dropped in the measured window: 214,917 to 0 in `audio-fanout`, 7,369 to 0 in `idle`, 2,393 to 0 in `video-fanout`. QUIC had retransmitted the lost data, so no object was missing before this step either.
+- Datagrams dropped in the measured window: 214,917 to 0 in `audio-fanout`, 7,369 to 0 in `idle`, 2,393 to 0 in `video-fanout`. No object was missing before this step either, because QUIC retransmits lost data.
 - p99 of the connection setup: 83.45 to 14.40 ms in `idle`, 79.36 to 15.36 ms in `audio-fanout`.
 - CPU per object: `idle` -6.7%. The other three are within noise.
 - RSS: `audio-fanout` -5.3%.
-- Cost: the median connection setup rose, 6.43 to 7.74 ms in `idle` and 6.85 to 7.84 ms in `audio-fanout`. Datagrams now wait in the buffer instead of being dropped.
+- Cost: the median connection setup rose, 6.43 to 7.74 ms in `idle` and 6.85 to 7.84 ms in `audio-fanout`. Datagrams may now wait in the buffer where they were dropped before. We did not verify this.
 - `connect`: connections per second -1.4%, and the median setup rose from 4.61 to 6.75 ms, most likely because the 528 datagrams that were dropped before now wait in the buffer. CPU per connection +1.5%.
 
 ### 3. Few remote streams announced (`streams`)
@@ -77,7 +77,7 @@ quinn, the QUIC library, allocates state for every stream that a peer may open. 
 - Memory per idle connection: 261.9 to 137.0 KiB (-47.7%).
 - RSS: `idle` -46.4%, `audio-fanout` -37.9%, `video-fanout` -27.4%, `meeting` -1.8%.
 - CPU per object and latency: within noise.
-- Cost: a client that opens more than 128 streams at once waits one round trip.
+- Cost: a client that opens more than 128 streams at once waits one round trip, and two rarer cases stall or are refused. The [moqt architecture doc](../../architecture/moqt/architecture.md) describes them.
 - `connect`: connections per second +17.3%, CPU per connection -9.2%, RSS -51.5%.
 
 ### 4. Payloads shared with quinn (`shared`)
@@ -116,7 +116,7 @@ The relay allocates and frees memory for every object that it forwards. The [dec
 
 ### Step tables
 
-`./tests/relay-bench/bench.py changes` printed these tables from [2027-01-01-steps.json](results/2027-01-01-steps.json). The interrupted `connect` runs of that file are left out. The `connect` rows come from [2027-01-01-connect.json](results/2027-01-01-connect.json). Each cell has the median and its change from the column to its left. `(~)` marks a change within noise. `†` marks a median that includes a noisy run: run 2 of `udp` in `meeting`.
+`python3 tests/relay-bench/bench.py changes` printed these tables from [2027-01-01-steps.json](results/2027-01-01-steps.json). The interrupted `connect` runs of that file are left out. The `connect` rows come from [2027-01-01-connect.json](results/2027-01-01-connect.json). Each cell has the median and its change from the column to its left. `(~)` marks a change within noise. `†` marks a median that includes a noisy run: run 2 of `udp` in `meeting`.
 
 The last column is moq-dev, so its change is from the latest moq-wasm.
 
