@@ -366,7 +366,7 @@ impl Session {
         let watch = TrackWatch::new(self.session.clone(), self.routes.clone(), prefix.clone());
         self.subscribe_namespace(prefix, NamespaceInterest::NamespacesAndTracks)
             .await?;
-        Ok(watch)
+        Ok(watch.subscribed())
     }
 
     /// Follows `track` in `namespace` as peers publish it one after another,

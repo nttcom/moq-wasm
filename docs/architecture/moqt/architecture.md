@@ -181,7 +181,7 @@ The client entry point for every language (`modules/client/`, API in [`sdk.md`](
 - The tables are never locked across an `.await`.
 - The end of the session ends every watch, `done`, `next_subscriber` and `demand_change`. One registered after that is already ended.
 - A `Subscription` is read by object or by group, whichever is called first.
-- Dropping a `Subscription` or a `NamespaceWatch` that has not ended sends its unsubscribe from a spawned task, so nothing is sent outside a runtime.
+- Dropping a `Subscription`, a `NamespaceWatch` or a `TrackWatch` that has not ended sends its unsubscribe from a spawned task, so nothing is sent outside a runtime.
 - A new watch of the same prefix sends its `SUBSCRIBE_NAMESPACE` only after that `UNSUBSCRIBE_NAMESPACE`. The draft-14 message names only the prefix, so in the other order it would end the new watch.
 - GOAWAY and reconnects stay in `moqt::Session`.
 

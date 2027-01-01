@@ -27,7 +27,8 @@ pub enum WatchEvent {
 /// The namespaces and the tracks published under one SUBSCRIBE_NAMESPACE
 /// prefix (draft-14 §9.28), until the session ends or `close`: each
 /// PUBLISH_NAMESPACE and PUBLISH_NAMESPACE_DONE, and each PUBLISH, which
-/// the caller accepts or rejects.
+/// the caller accepts or rejects. Dropping it before `close` sends
+/// UNSUBSCRIBE_NAMESPACE as dropping a `NamespaceWatch` does.
 pub struct TrackWatch {
     session: Arc<Session>,
     routes: Arc<Routes>,
@@ -35,6 +36,9 @@ pub struct TrackWatch {
     handler: HandlerId,
     events: Mutex<mpsc::UnboundedReceiver<Watched>>,
     closed: watch::Sender<bool>,
+    /// The peer accepted the SUBSCRIBE_NAMESPACE. Until then a drop withdraws
+    /// nothing: the prefix may be another watch's.
+    subscribed: bool,
 }
 
 impl TrackWatch {
@@ -53,7 +57,14 @@ impl TrackWatch {
             handler,
             events: Mutex::new(event_receiver),
             closed: watch::channel(false).0,
+            subscribed: false,
         }
+    }
+
+    /// Marks the SUBSCRIBE_NAMESPACE as accepted.
+    pub(super) fn subscribed(mut self) -> Self {
+        self.subscribed = true;
+        self
     }
 
     /// `None` once the session ends or `close` is called.
@@ -90,6 +101,10 @@ impl TrackWatch {
 impl Drop for TrackWatch {
     fn drop(&mut self) {
         self.routes.remove_handler(self.handler);
+        if self.subscribed && !*self.closed.borrow() {
+            self.routes
+                .unsubscribe_dropped(self.session.clone(), std::mem::take(&mut self.prefix));
+        }
     }
 }
 
@@ -198,10 +213,11 @@ mod tests {
 
     use super::*;
     use crate::{
+        RequestErrorCode,
         client::{PublishTrackError, PublishTrackOptions, Session as ClientSession},
         modules::test_support::{
-            connected_client_sessions, next_event, rejection, spawn_connected_native_sessions,
-            within,
+            DRAFTS, connected_client_sessions, connected_sessions, next_event, rejection,
+            spawn_connected_native_sessions, within,
         },
         object::ExtensionHeaders,
     };
@@ -393,6 +409,87 @@ mod tests {
             handler.track_namespace_prefix,
             TrackNamespace::from(["room"])
         );
+    }
+
+    #[tokio::test]
+    async fn dropping_a_track_watch_unsubscribes() {
+        // Arrange
+        let (client, server) = spawn_connected_native_sessions("watch-tracks-drop").await;
+        let session = ClientSession::new(client);
+        let (watch, ()) = within(async {
+            tokio::join!(session.watch_tracks(ROOM), async {
+                let SessionEvent::SubscribeNameSpace(handler) = next_event(&server).await else {
+                    panic!("expected SUBSCRIBE_NAMESPACE");
+                };
+                handler.ok().await.unwrap();
+            })
+        })
+        .await;
+
+        // Act
+        drop(watch.unwrap());
+        let unsubscribed = next_event(&server).await;
+
+        // Assert
+        let SessionEvent::UnsubscribeNamespace(handler) = unsubscribed else {
+            panic!("expected UNSUBSCRIBE_NAMESPACE, got {unsubscribed:?}");
+        };
+        assert_eq!(
+            handler.track_namespace_prefix,
+            TrackNamespace::from(["room"])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_track_watch_keeps_the_watch_that_holds_its_prefix() {
+        for version in DRAFTS {
+            // Arrange
+            let (client, server) = connected_sessions("watch-tracks-refused", version).await;
+            let session = ClientSession::new(client);
+            let (watch, ()) = within(async {
+                tokio::join!(session.watch_namespaces(ROOM), async {
+                    let SessionEvent::SubscribeNameSpace(handler) = next_event(&server).await
+                    else {
+                        panic!("expected SUBSCRIBE_NAMESPACE");
+                    };
+                    handler.ok().await.unwrap();
+                })
+            })
+            .await;
+            let _watch = watch.unwrap();
+
+            // Act: two refused `watch_tracks` of the prefix, the second sent
+            // once any withdrawal the first started is done, then an announce
+            // that arrives after whatever they sent
+            let mut withdrawn = false;
+            within(async {
+                tokio::select! {
+                    () = async {
+                        for _ in 0..2 {
+                            assert!(session.watch_tracks(ROOM).await.is_err());
+                        }
+                        session.announce(ALICE).await.unwrap();
+                    } => {}
+                    () = async {
+                        loop {
+                            match next_event(&server).await {
+                                SessionEvent::SubscribeNameSpace(handler) => handler
+                                    .error(RequestErrorCode::NamespacePrefixOverlap, "overlap".into())
+                                    .await
+                                    .unwrap(),
+                                SessionEvent::PublishNamespace(handler) => handler.ok().await.unwrap(),
+                                SessionEvent::UnsubscribeNamespace(_) => withdrawn = true,
+                                _ => {}
+                            }
+                        }
+                    } => {}
+                }
+            })
+            .await;
+
+            // Assert
+            assert!(!withdrawn, "{version:?}");
+        }
     }
 
     #[tokio::test]
