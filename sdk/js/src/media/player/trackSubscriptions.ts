@@ -87,8 +87,7 @@ export class TrackSubscriptions {
     handler: ObjectHandler,
     groupStart = false
   ): Promise<void> {
-    this.subscriptions.set(kind, await this.open(kind, wireName, track, handler, groupStart))
-    this.update(kind)
+    this.install(kind, await this.open(kind, wireName, track, handler, groupStart))
   }
 
   async open(
@@ -135,7 +134,6 @@ export class TrackSubscriptions {
         }
       }
     )
-    void handle.done.then((done) => done && this.end(kind, subscription, done))
     this.context.log('info', `subscribed ${namespace.join('/')}/${wireName}`)
     return subscription
   }
@@ -150,12 +148,18 @@ export class TrackSubscriptions {
 
   handOver(kind: MediaKind, next: TrackSubscription): TrackSubscription | undefined {
     const previous = this.subscriptions.get(kind)
-    this.subscriptions.set(kind, next)
-    this.update(kind)
+    this.install(kind, next)
     if (previous) {
       this.retiring.add(previous)
     }
     return previous
+  }
+
+  /// Listens for PUBLISH_DONE only from here: one that arrived earlier would find nothing to end.
+  private install(kind: MediaKind, subscription: TrackSubscription): void {
+    this.subscriptions.set(kind, subscription)
+    void subscription.handle.done.then((done) => done && this.end(kind, subscription, done))
+    this.update(kind)
   }
 
   async retire(subscription: TrackSubscription): Promise<void> {

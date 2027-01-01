@@ -171,7 +171,7 @@ catalog が音声 track に独自 field `io.skyway.research.moqt.datagram: true`
 - **初回購読**: `subscribeGroupStart(ns, track, 60)` — Largest Object < 60 なら joining FETCH、≥ 60 なら `NEW_GROUP_REQUEST`（1 s 来なければ FETCH; draft-14 や非 dynamic は常に FETCH）。
 - **切り替え・`goLive`・decode 異常**: rendition 切替・`goLive`・decoder の delta 破棄開始時（`keyFrameNeeded`、後続 group 未着時のみ）に `requestNewGroup` を1回送る。relay は新 group 開始まで重複転送を抑止する。
 - **decode の滞留**: decoder の queue に5秒を超える分が滞留したら `requestNewGroup` を1回送り、key frame が来るまでは古い frame を表示し続ける。届いた時点で滞留が1秒超なら decoder を reset して古い分を捨て、音声が再生されておらず `lateSamples: 'move-clock'` なら playout の clock も目標 buffer まで戻す。 rendition 切替や catalog の更新で track を設定し直した後の最初の key frame も、同じ1秒を閾値にする。到着は間に合うのに decode の滞留が `latencyTolerance` を超えて queue が増え続ける場合は、ABR が1段下の rendition に切り替える。
-- **group のリセット**: 再生中の映像 group の subgroup stream が `CANCELLED` 以外でリセットされると（上流断の `INTERNAL_ERROR`、`DELIVERY_TIMEOUT` など）、後続 group 未着時のみ `requestNewGroup` を送る。`CANCELLED` は Forward 0・`endBeforeGroup`・UNSUBSCRIBE で配信しない group の想定内のリセットなので無視する。rendition 切替中は、要求した incoming 側の group が splice 開始前にリセットされたら1回だけ再要求する。
+- **group のリセット**: 再生中の映像 group の subgroup stream が `CANCELLED` 以外でリセットされると（上流断の `INTERNAL_ERROR`、`DELIVERY_TIMEOUT` など）、後続 group 未着時のみ `requestNewGroup` を送る。`CANCELLED` は Forward 0・`endBeforeGroup`・UNSUBSCRIBE で配信しない group の想定内のリセットなので無視する。rendition 切替中は、要求した incoming 側の group が splice 開始前にリセットされたら1回だけ再要求する。incoming 側を publisher が `PUBLISH_DONE` で先に終えたら切り替えをやめ、選択中の rendition を元に戻す。
 
 ## 相手ごとに再生し、source を名前で扱う
 

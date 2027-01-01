@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import type { PublishDone } from '../../core/session'
+import type { MoqSubscription, PublishDone } from '../../core/session'
 import type { MediaCatalogTrack } from '../catalog'
 import { FakeSession, receivedObject } from './testing/fakeSession'
 import type { MediaKind, ObjectHandler } from './trackContext'
@@ -376,6 +376,30 @@ async function endSubscription(kinds: MediaKind[], ended: MediaKind): Promise<[M
   await settle()
   return reported
 }
+
+/// Its PUBLISH_DONE is read before `subscribe` returns.
+class EndingAtOnceSession extends FakeSession {
+  override async subscribe(...request: Parameters<FakeSession['subscribe']>): Promise<MoqSubscription> {
+    const subscription = await super.subscribe(...request)
+    this.publishDone(request[1], { code: 'TRACK_ENDED', reason: '' })
+    return subscription
+  }
+}
+
+test('a PUBLISH_DONE that arrives before subscribe returns ends the subscription', async () => {
+  // Arrange
+  const session = new EndingAtOnceSession(undefined, [])
+  const ended: string[] = []
+  const subscriptions = new TrackSubscriptions(session.context(), (kind) => ended.push(kind))
+
+  // Act
+  await subscriptions.subscribe('video', 'video', VIDEO, recordingHandler().handler)
+  await settle()
+
+  // Assert
+  expect(ended).toEqual(['video'])
+  expect(subscriptions.get('video')).toBeUndefined()
+})
 
 test('the PUBLISH_DONE of the audio leads while no video is subscribed', async () => {
   // Act
