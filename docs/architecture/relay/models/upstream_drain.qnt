@@ -38,6 +38,7 @@
 //   has exited.
 // - The test sets `count` and `observed` itself; later steps compare their
 //   effects.
+// expect: ok
 // mbt: modules::data_plane::ingress::ingest_task::model_based_tests::the_code_follows_every_trace_of_the_model --step traceStep
 module relay_upstream_drain {
   pure val LIMIT = 2

@@ -10,12 +10,14 @@
 // One synchronous Arbiter call per step. Unlike Robot, callers can replace
 // episodes and reuse the arbiter after loss. Only policy permission matters
 // for episodes. Monotone time in 100 ms units, 4..14, including equal times.
-// Two-entry chunks, dt 1 or 2, age -1..4 and seq 0..2. No overflow.
+// Two-entry chunks, dt 1 or 2, age -1..4 and seq 0..1 (0..2 in the traces the
+// replay takes). No overflow.
 // Observe Apply count (surviving suffix), control reason and resulting driver,
 // and Hold reason. Payloads, output ordering and tick scheduling are abstracted.
 //
 // Model-based test: mbt.sh replays traces on an `Arbiter`
 // (crates/robotics/src/arbiter/model_based_tests.rs).
+// expect: ok
 // mbt: arbiter::model_based_tests::the_code_follows_every_trace_of_the_model --step traceStep --max-steps 30
 module arbiter {
   pure val operators = Set("alice", "bob")
@@ -89,14 +91,23 @@ module arbiter {
     val result = transition(s, e)
     all { e.now >= event.now, prev' = s, event' = e, s' = result.state, out' = result.output }
   }
+  // Only an action reads `n`, `age` and `dt`, so the other kinds leave them out:
+  // choosing them there makes the states too slow to check all of.
   action step = {
     nondet t = event.now.to(14).oneOf()
     nondet w = senders.oneOf()
-    nondet k = Set("action", "tick", "left", "start", "end", "loss").oneOf()
-    nondet n = 0.to(2).oneOf()
-    nondet age = (-1).to(4).oneOf()
-    nondet dt = 1.to(2).oneOf()
-    accept(call(k, w, n, age, dt, t))
+    any {
+      {
+        nondet n = 0.to(1).oneOf()
+        nondet age = (-1).to(4).oneOf()
+        nondet dt = 1.to(2).oneOf()
+        accept(call("action", w, n, age, dt, t))
+      },
+      {
+        nondet k = Set("tick", "left", "start", "end", "loss").oneOf()
+        accept(call(k, w, 0, 0, 1, t))
+      },
+    }
   }
 
   // `step` for the model-based test: time passes slowly and goes past 14, and

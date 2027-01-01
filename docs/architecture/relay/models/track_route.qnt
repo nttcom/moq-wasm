@@ -240,6 +240,7 @@ module track_route {
   }
 }
 
+// expect: ok
 // mbt: modules::cascading::namespace_routes::track_route_model_based_tests::the_code_follows_every_trace_of_the_model --step traceStep --max-steps 40
 module relay_track_route {
   import track_route(CLIENTS = Set("a", "b", "c")).*

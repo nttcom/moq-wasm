@@ -23,6 +23,7 @@
 //   expire: advance the paused clock to the Max Cache Duration deadline the
 //     test gives the object
 //   removeObject: TrackCache::evict's removal of that object alone
+// expect: ok
 // mbt: modules::data_plane::cache::track_cache::model_based_tests::the_code_follows_every_trace_of_the_model --step traceStep --max-steps 30
 module relay_cache_eviction {
   pure val ids = Set(0, 1, 2)
