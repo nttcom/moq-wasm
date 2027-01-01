@@ -39,9 +39,7 @@ impl Dependency {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
     Ok,
-    /// The dependency answered no, such as to an invalid token. A dial of
-    /// another relay is never counted as this: a refused relay token is an
-    /// `Error` there.
+    /// The dependency answered no, such as to an invalid token.
     Refused,
     /// Unreachable, timed out or failed, or given up before an answer.
     Error,

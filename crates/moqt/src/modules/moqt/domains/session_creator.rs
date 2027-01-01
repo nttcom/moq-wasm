@@ -64,7 +64,12 @@ impl SetupRejected {
     }
 }
 
-pub(crate) fn refuses_token(error: &anyhow::Error) -> bool {
+/// Takes the error of awaiting the [`Connecting`] of
+/// [`Endpoint::connect`](crate::Endpoint::connect). True when the server closed
+/// the connection before SERVER_SETUP arrived with UNAUTHORIZED or
+/// EXPIRED_AUTH_TOKEN (draft-14 §13.1.1, draft-18 §15.10.1). False for a
+/// [`ConnectError`](crate::client::ConnectError), which has its own variant.
+pub fn refuses_token(error: &anyhow::Error) -> bool {
     error
         .downcast_ref::<SetupRejected>()
         .is_some_and(SetupRejected::refuses_token)

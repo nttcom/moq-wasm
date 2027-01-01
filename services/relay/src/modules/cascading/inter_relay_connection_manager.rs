@@ -93,14 +93,13 @@ impl InterRelayConnectionManager {
                 relay.relay_id
             );
         }
-        let dialed = counted_dependency_call(Dependency::Relay, self.dial(relay), |dialed| {
-            if dialed.is_ok() {
-                Outcome::Ok
-            } else {
-                Outcome::Error
-            }
-        })
-        .await;
+        let dialed =
+            counted_dependency_call(Dependency::Relay, self.dial(relay), |dialed| match dialed {
+                Ok(_) => Outcome::Ok,
+                Err(error) if moqt::refuses_token(error) => Outcome::Refused,
+                Err(_) => Outcome::Error,
+            })
+            .await;
         dialed.inspect_err(|_| {
             dial.failures.fetch_add(1, Ordering::Relaxed);
         })
@@ -176,8 +175,7 @@ mod tests {
     use crate::config::DEFAULT_RENDEZVOUS_TIMEOUT;
     use crate::modules::{
         auth::test_support::{
-            RunningRelay, TEST_VERSIONS, app_token, relay_server_offering,
-            spawn_relay_with_verifier,
+            TEST_VERSIONS, app_token, relay_server_offering, spawn_relay_with_verifier,
         },
         cascading::route_registry::NoopRelayRouteRegistry,
         test_support::{
@@ -207,11 +205,11 @@ mod tests {
         )
     }
 
-    fn relay_info(relay: &RunningRelay) -> RelayInfo {
+    fn relay_info(port: u16) -> RelayInfo {
         RelayInfo {
             relay_id: "relay-1".to_string(),
             host: "127.0.0.1".to_string(),
-            port: relay.port,
+            port,
         }
     }
 
@@ -228,7 +226,7 @@ mod tests {
 
         // Act
         manager
-            .get_or_connect(&relay_info(&relay))
+            .get_or_connect(&relay_info(relay.port))
             .instrument(request_span.clone())
             .await
             .unwrap();
@@ -247,7 +245,7 @@ mod tests {
         // Arrange
         let relay = spawn_relay_with_verifier(app_token(Some(""), Some(""))).await;
         let manager = manager_trusting(relay.cert_path.clone());
-        let relay_info = relay_info(&relay);
+        let relay_info = relay_info(relay.port);
 
         // Act
         let (first, second) = tokio::join!(
@@ -271,7 +269,7 @@ mod tests {
         take_dependency_calls();
 
         // Act
-        let result = manager.get_or_connect(&relay_info(&relay)).await;
+        let result = manager.get_or_connect(&relay_info(relay.port)).await;
 
         // Assert
         let error = format!("{:#}", result.unwrap_err());
@@ -284,6 +282,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_dial_whose_relay_token_the_other_relay_refuses_is_counted_as_refused() {
+        for version in [moqt::Version::Draft14, moqt::Version::Draft18] {
+            // Arrange: the inter-relay port refuses a token that is not a relay's
+            let other = relay_server_offering(
+                app_token(Some(""), Some("")),
+                Arc::new(NoopRelayRouteRegistry),
+                &[version],
+                DEFAULT_RENDEZVOUS_TIMEOUT,
+            );
+            let inner = other.server.spawn_inner_transport::<moqt::QUIC>(0).unwrap();
+            let manager = manager_offering(other.cert_path.clone(), &[version]);
+            take_dependency_calls();
+
+            // Act
+            let dialed = manager.get_or_connect(&relay_info(inner.local_port)).await;
+
+            // Assert
+            assert!(dialed.is_err(), "{version:?}");
+            assert_eq!(
+                take_dependency_calls(),
+                [(Dependency::Relay, Outcome::Refused)],
+                "{version:?}: {dialed:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn a_dial_given_up_before_the_relay_answers_is_counted_as_an_error() {
         // Arrange: a port that reads nothing and answers nothing
         let silent = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
@@ -291,11 +316,7 @@ mod tests {
         let cert =
             write_self_signed_cert(other_cert_dir.path(), &["localhost", "127.0.0.1"]).unwrap();
         let manager = manager_trusting(PathBuf::from(cert.cert_path));
-        let relay = RelayInfo {
-            relay_id: "relay-1".to_string(),
-            host: "127.0.0.1".to_string(),
-            port: silent.local_addr().unwrap().port(),
-        };
+        let relay = relay_info(silent.local_addr().unwrap().port());
         take_dependency_calls();
 
         // Act
@@ -318,7 +339,7 @@ mod tests {
         let other_cert =
             write_self_signed_cert(other_cert_dir.path(), &["localhost", "127.0.0.1"]).unwrap();
         let manager = manager_trusting(PathBuf::from(other_cert.cert_path));
-        let relay_info = relay_info(&relay);
+        let relay_info = relay_info(relay.port);
 
         // Act
         let (dialing, waiting) = tokio::join!(
@@ -355,11 +376,7 @@ mod tests {
         // Act
         let dialed = tokio::time::timeout(
             Duration::from_secs(5),
-            manager.get_or_connect(&RelayInfo {
-                relay_id: "relay-b".to_string(),
-                host: "127.0.0.1".to_string(),
-                port: inner.local_port,
-            }),
+            manager.get_or_connect(&relay_info(inner.local_port)),
         )
         .await
         .expect("the dial should end");

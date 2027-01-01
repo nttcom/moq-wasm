@@ -6,9 +6,9 @@ use crate::modules::moqt::domains::session_creator::refuses_token;
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum ConnectError {
-    /// The server closed the connection before SERVER_SETUP with
+    /// The server closed the connection before SERVER_SETUP arrived with
     /// UNAUTHORIZED or EXPIRED_AUTH_TOKEN (draft-14 §13.1.1, draft-18
-    /// §15.10.1): it refuses the same token again.
+    /// §15.10.1).
     #[error(transparent)]
     Unauthorized(anyhow::Error),
     /// The server could not be reached or did not answer in time, or it
