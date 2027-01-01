@@ -1,3 +1,4 @@
+import { type LogSession, receiveWorkerLog } from '../../core/log'
 import type { MediaCatalogTrack } from '../catalog'
 import { readLocHeader } from '../internal/loc'
 import type { AudioPlayout } from './audioPlayout'
@@ -19,12 +20,16 @@ export class AudioLane {
   constructor(
     track: MediaCatalogTrack,
     private readonly playout: LivePlayout,
-    private readonly onFirstScheduled: (dueMs: number) => void
+    private readonly onFirstScheduled: (dueMs: number) => void,
+    logSession: LogSession
   ) {
     this.audio = playout.openAudioInput()
     this.audio.setVolume(0)
     this.worker.postMessage(audioCatalogMessage(track))
     this.worker.onmessage = (event: MessageEvent<AudioDecoderOutput>) => {
+      if (receiveWorkerLog(event.data, logSession)) {
+        return
+      }
       if (event.data.type === 'audioData') {
         this.schedule(event.data.audioData, event.data.captureTimestampMicros, event.data.silent)
       }
