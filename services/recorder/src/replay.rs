@@ -908,7 +908,7 @@ mod tests {
             .into_iter()
             .map(str::to_owned)
             .collect();
-        let mut catalogs = CatalogStream::open(&session, &namespace, None, None)
+        let mut catalogs = CatalogStream::open(&session, &namespace, None)
             .await
             .unwrap();
         let catalog = tokio::time::timeout(Duration::from_secs(5), catalogs.next())

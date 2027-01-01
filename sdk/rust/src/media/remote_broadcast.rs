@@ -82,8 +82,7 @@ impl RemoteBroadcast {
     /// Each catalog the publisher writes, starting from the one the relay
     /// holds (a joining FETCH). Fails when the SUBSCRIBE fails.
     pub async fn catalogs(&self) -> Result<Catalogs, E2eeError> {
-        let stream =
-            CatalogStream::open(&self.client, &self.namespace, None, self.keys.clone()).await?;
+        let stream = CatalogStream::open(&self.client, &self.namespace, self.keys.clone()).await?;
         Ok(Catalogs { stream })
     }
 
