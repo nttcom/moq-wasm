@@ -756,16 +756,18 @@ impl GroupSender {
                     };
                     if as_datagram {
                         let send = DatagramSendTask {
-                            track_alias,
                             source: self.source(&task, None),
                             object_id: task.object_id,
-                            sender: self
-                                .downstream
-                                .egress
-                                .publisher
-                                .new_datagram(&self.downstream.subscription),
-                            delivery_stats: self.delivery_stats.clone(),
-                            unencodable: self.unencodable.clone(),
+                            egress: DatagramEgress {
+                                track_alias,
+                                sender: self
+                                    .downstream
+                                    .egress
+                                    .publisher
+                                    .new_datagram(&self.downstream.subscription),
+                                delivery_stats: self.delivery_stats.clone(),
+                                unencodable: self.unencodable.clone(),
+                            },
                         };
                         if arrived_as_datagram {
                             joinset.spawn(Self::send_arriving_datagrams(send));
@@ -1565,56 +1567,11 @@ impl GroupSender {
         }
     }
 
-    async fn send_datagram_object(
-        track_alias: u64,
-        object: Arc<CachedObject>,
-        sender: &mut dyn DatagramSender,
-        delivery_stats: &DeliveryStats,
-        unencodable: &Unencodable,
-    ) -> bool {
-        let object_id = object.object.location.object_id;
-        let group_id = object.object.location.group_id;
-        let mut loaded = match object.load().await {
-            Ok(loaded) => loaded,
-            Err(error) => {
-                tracing::debug!(object_id, ?error, "skipping unloadable object");
-                return true;
-            }
-        };
-        loaded.forwarding = ForwardingPreference::Datagram;
-        tracing::debug!(
-            track_alias,
-            group_id,
-            object_id,
-            "egress sending datagram object"
-        );
-        match sender.send(loaded).await {
-            Ok(DatagramDelivery::TooLarge) => {
-                delivery_stats.record_datagram_dropped();
-                true
-            }
-            Ok(_) => {
-                delivery_stats.record_object_sent(object.payload_len(), object.received_at);
-                true
-            }
-            Err(error) => {
-                let Some(field) = UnencodableObject::in_chain(&error) else {
-                    send_failure_reason(&error, Some(object_id), "send_datagram_failed");
-                    return false;
-                };
-                unencodable.refuse(field, group_id, Some(object_id)) != Refusal::Stream
-            }
-        }
-    }
-
     async fn send_datagram_task(task: DatagramSendTask) {
         let DatagramSendTask {
-            track_alias,
             mut source,
             object_id,
-            mut sender,
-            delivery_stats,
-            unencodable,
+            mut egress,
         } = task;
         let mut cursor = object_id;
         loop {
@@ -1642,15 +1599,7 @@ impl GroupSender {
             };
             let object_id = object.object.location.object_id;
             cursor = ObjectCursor::after(object_id);
-            if !Self::send_datagram_object(
-                track_alias,
-                object,
-                sender.as_mut(),
-                &delivery_stats,
-                &unencodable,
-            )
-            .await
-            {
+            if !egress.send(object).await {
                 return;
             }
         }
@@ -1658,24 +1607,13 @@ impl GroupSender {
 
     async fn send_arriving_datagrams(task: DatagramSendTask) {
         let DatagramSendTask {
-            track_alias,
             source,
             object_id,
-            mut sender,
-            delivery_stats,
-            unencodable,
+            mut egress,
         } = task;
         let mut datagrams = ArrivingDatagrams::new(source, object_id);
         while let Some(object) = datagrams.next().await {
-            if !Self::send_datagram_object(
-                track_alias,
-                object,
-                sender.as_mut(),
-                &delivery_stats,
-                &unencodable,
-            )
-            .await
-            {
+            if !egress.send(object).await {
                 return;
             }
         }
@@ -1683,12 +1621,56 @@ impl GroupSender {
 }
 
 struct DatagramSendTask {
-    track_alias: u64,
     source: SubgroupSource,
     object_id: ObjectCursor,
+    egress: DatagramEgress,
+}
+
+struct DatagramEgress {
+    track_alias: u64,
     sender: Box<dyn DatagramSender>,
     delivery_stats: Arc<DeliveryStats>,
     unencodable: Unencodable,
+}
+
+impl DatagramEgress {
+    /// Returns whether the task may send its next object.
+    async fn send(&mut self, object: Arc<CachedObject>) -> bool {
+        let object_id = object.object.location.object_id;
+        let group_id = object.object.location.group_id;
+        let mut loaded = match object.load().await {
+            Ok(loaded) => loaded,
+            Err(error) => {
+                tracing::debug!(object_id, ?error, "skipping unloadable object");
+                return true;
+            }
+        };
+        loaded.forwarding = ForwardingPreference::Datagram;
+        tracing::debug!(
+            track_alias = self.track_alias,
+            group_id,
+            object_id,
+            "egress sending datagram object"
+        );
+        match self.sender.send(loaded).await {
+            Ok(DatagramDelivery::TooLarge) => {
+                self.delivery_stats.record_datagram_dropped();
+                true
+            }
+            Ok(_) => {
+                self.delivery_stats
+                    .record_object_sent(object.payload_len(), object.received_at);
+                true
+            }
+            Err(error) => {
+                let Some(field) = UnencodableObject::in_chain(&error) else {
+                    send_failure_reason(&error, Some(object_id), "send_datagram_failed");
+                    return false;
+                };
+                self.unencodable.refuse(field, group_id, Some(object_id)) != Refusal::Stream
+            }
+        }
+    }
 }
 
 struct SentSubgroup {

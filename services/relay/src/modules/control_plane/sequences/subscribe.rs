@@ -8,7 +8,10 @@ use crate::modules::directory::track::{DownstreamSubscription, ResumeWait};
 use crate::modules::test_support::track_steps::TrackStep;
 use crate::modules::{
     control_plane::{relay_context::RelayContext, sequences::new_group_request::NewGroupRequest},
-    data_plane::cache::{store::TrackCacheStore, track_cache::TrackCache},
+    data_plane::{
+        cache::{store::TrackCacheStore, track_cache::TrackCache},
+        egress::egress_task::EgressRequest,
+    },
     directory::{
         RendezvousWaiter, ResumeDemand, TrackEntry, TrackLookup, TrackReservation,
         publisher_search::{CreationFailure, CreationState},
@@ -579,7 +582,7 @@ impl Subscribe {
         ctx.directory.steps.before(TrackStep::Accept).await;
         if !super::start_egress(
             ctx,
-            super::EgressRequest {
+            EgressRequest {
                 key,
                 track_key: track_key.clone(),
                 downstream_subscription,
