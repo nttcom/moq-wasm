@@ -105,12 +105,13 @@ impl TransportConnection for WtConnection {
     }
 
     fn close(&self, code: u32, reason: &str) {
-        // web-transport-quinn sends the code in a capsule from a task it spawns.
-        // Outside a runtime it closes the QUIC connection without the capsule,
-        // and the peer can then report the close without a code.
-        let _runtime = Handle::try_current()
-            .is_err_and(|error| error.is_missing_context())
-            .then(|| self.close_state.runtime.enter());
+        // web-transport-quinn sends the code in a capsule from a task it spawns
+        // on the current runtime: without one it closes the QUIC connection with
+        // no capsule, and a runtime that ends right after cancels the task.
+        // Either way the peer can report the close without a code.
+        let _runtime = (!Handle::try_current()
+            .is_err_and(|error| error.is_thread_local_destroyed()))
+        .then(|| self.close_state.runtime.enter());
         self.close_state.requested.store(true, Ordering::Release);
         self.session.close(code, reason.as_bytes());
         tracing::info!(
