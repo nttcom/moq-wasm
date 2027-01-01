@@ -71,9 +71,7 @@
 // `egress_send_task_current` (`traceStep`) on the real send task, polled by
 // hand against a transport the test completes. It applies an update itself, as
 // the two files below do, so CI warns when they change. It does not compare the
-// codes of resets, and random traces do not reach
-// `resetByAnEarlierStreamsDeadline`, which takes a pause after a write, a
-// resume, and a second stream that gives the subscriber nothing.
+// codes of resets.
 //
 // models: services/relay/src/modules/control_plane/sequences/subscribe.rs
 // models: services/relay/src/modules/control_plane/sequences/subscribe_update.rs
@@ -82,10 +80,9 @@ module egress_send_task {
   // a pause ends the header write too. As the code is, cancelling it would leave
   // nothing to reset: StreamSender::send_object takes its header sender first.
   const FIX_HEADER_PAUSE: bool
-  // docs/todos/medium/relay-egress-open-stream-state.md: the Held path clears
-  // `last_deadline`.
-  const FIX_LAST_DEADLINE: bool
   // Guards the code has. `false` turns one off.
+  // `last_deadline` is dropped with its stream.
+  const FIX_LAST_DEADLINE: bool
   // The wait for stream credit is given up when the group would be held.
   const PAUSE_ENDS_OPEN: bool
   // Every update marks the delivery `resuming` from before its read of the
@@ -219,7 +216,7 @@ module egress_send_task {
     if (not(hasSender(t))) t
     else { ...t, wire: t.wire.replaceAt(current(t), { ...t.wire[current(t)], end: how }) }
 
-  // `abandon_stream`; the Held arm does not clear `last_deadline`.
+  // `abandon_stream`.
   pure def abandon(t: State): State = { ...endStream(t, Reset), deadline: -1 }
 
   pure def flag(t: State, broken: bool, name: str): State =
@@ -539,7 +536,7 @@ module egress_send_task {
 module egress_send_task_current {
   import egress_send_task(
     WAIT_PAST_END = true, PAUSE_ENDS_OPEN = true,
-    FIX_HEADER_PAUSE = false, FIX_LAST_DEADLINE = false,
+    FIX_HEADER_PAUSE = false, FIX_LAST_DEADLINE = true,
     MARK_EVERY_UPDATE = true,
     WAIT_WHILE_APPLYING = true,
     RECHECK_AFTER_OPEN = true, CHECK_RESUMES = true,
