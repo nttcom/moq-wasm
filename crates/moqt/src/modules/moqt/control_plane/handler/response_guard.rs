@@ -227,7 +227,7 @@ impl Drop for Request {
         }
         let connection = self.connection.clone();
         let request = self.summary.clone();
-        executor::try_spawn("Unhandled Request Rejecter", async move {
+        executor::try_spawn(async move {
             if let Err(error) = send_request_error(
                 &connection,
                 &request,

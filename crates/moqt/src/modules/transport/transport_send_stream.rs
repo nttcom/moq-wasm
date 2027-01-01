@@ -4,7 +4,7 @@ use std::{
 };
 
 use async_trait::async_trait;
-use bytes::BytesMut;
+use bytes::{Bytes, BytesMut};
 use thiserror::Error;
 
 use crate::modules::executor::{MaybeSend, MaybeSync};
@@ -90,6 +90,11 @@ pub(crate) fn classify_send_failure(
     }
 }
 
+/// A piece a session received is a slice of a 64 KiB read buffer, which stays
+/// allocated as long as the transport holds the piece. Only a piece, or a rest
+/// of one, of a quarter of that or more is shared.
+pub(crate) const SHARED_PIECE_MIN_LEN: usize = 16 * 1024;
+
 /// The STOP_SENDING code `poll_stopped` returns when this side did not end the
 /// stream and the rejection `classify_send_failure` classified is `Stopped`.
 /// A code-less stop, as Chromium reports one, is code 0; a rejection after our
@@ -110,6 +115,23 @@ pub(crate) fn stopped_code(ended: bool, failure: SendFailure) -> Option<u64> {
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 pub(crate) trait TransportSendStream: MaybeSend + MaybeSync + 'static + Debug {
     async fn send(&mut self, buffer: &BytesMut) -> Result<(), TransportSendError>;
+    /// Sends the bytes of `chunks` in order. A transport may hold each chunk,
+    /// rather than a copy of it, until the peer acknowledges it. Leaves the
+    /// contents of `chunks` unspecified.
+    async fn send_chunks(&mut self, chunks: &mut [Bytes]) -> Result<(), TransportSendError> {
+        let joined = match chunks {
+            // Not copied when nothing else holds the chunk.
+            [chunk] => BytesMut::from(std::mem::take(chunk)),
+            _ => {
+                let mut joined = BytesMut::with_capacity(chunks.iter().map(Bytes::len).sum());
+                chunks
+                    .iter()
+                    .for_each(|chunk| joined.extend_from_slice(chunk));
+                joined
+            }
+        };
+        self.send(&joined).await
+    }
     fn close(&mut self) -> Result<(), TransportSendError>;
     async fn reset(&mut self, error_code: u64) -> Result<(), TransportSendError>;
     fn set_priority(&mut self, priority: i32) -> Result<(), TransportSendError>;
@@ -122,6 +144,37 @@ mod tests {
     use anyhow::Context;
 
     use super::*;
+    use crate::modules::{
+        test_support::connection_wrapper::SendStreamWrapper,
+        transport::transport_connection::BoxedSendStream,
+    };
+
+    /// Keeps the trait's `send_chunks`, as the browser and QMux streams do.
+    #[derive(Debug)]
+    struct DefaultSendChunks(BoxedSendStream);
+
+    impl SendStreamWrapper for DefaultSendChunks {
+        fn inner_mut(&mut self) -> &mut BoxedSendStream {
+            &mut self.0
+        }
+    }
+
+    #[tokio::test]
+    async fn a_lone_chunk_nothing_else_holds_is_sent_without_a_copy() {
+        // Arrange
+        let chunk = BytesMut::zeroed(64).freeze();
+        let address = chunk.as_ptr() as usize;
+        let mut inner = MockTransportSendStream::new();
+        inner
+            .expect_send()
+            .once()
+            .withf(move |buffer| buffer.as_ptr() as usize == address)
+            .returning(|_| Ok(()));
+        let mut stream = DefaultSendChunks(Box::new(inner));
+
+        // Act / Assert: the mock accepts only the chunk's own memory
+        stream.send_chunks(&mut [chunk]).await.unwrap();
+    }
 
     #[test]
     fn detects_stop_sending_through_context_layers() {

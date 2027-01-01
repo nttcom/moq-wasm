@@ -134,7 +134,7 @@ impl Drop for LocalBroadcast {
         }
         let closing = self.broadcast.close();
         let track_namespace = self.broadcast.namespace().join("/");
-        executor::spawn("moq-wasm-broadcast-close", async move {
+        executor::spawn(async move {
             if let Err(error) = closing.await {
                 tracing::warn!(error = %format!("{error:#}"), track_namespace, "broadcast close failed");
             }

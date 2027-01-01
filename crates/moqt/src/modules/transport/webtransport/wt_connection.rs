@@ -14,6 +14,7 @@ use super::wt_receive_stream::WtReceiveStream;
 use super::wt_send_stream::{CloseState, WtSendStream};
 use crate::modules::extensions::mutex::lock_ignoring_poison;
 use crate::modules::transport::application_protocol::NegotiatedProtocol;
+use crate::modules::transport::stream_allowance::StreamAllowance;
 use crate::modules::transport::transport_addresses::TransportAddresses;
 use crate::modules::transport::transport_connection::{
     DatagramDelivery, TransportClose, TransportConnection,
@@ -39,6 +40,8 @@ pub struct WtConnection {
     /// stream; the next open resumes it instead.
     opening_bi: std::sync::Mutex<Option<OpeningBi>>,
     close_state: Arc<CloseState>,
+    /// `None` on a client, which announces its limits at the handshake.
+    stream_allowance: Option<StreamAllowance>,
 }
 
 impl std::fmt::Debug for WtConnection {
@@ -50,7 +53,10 @@ impl std::fmt::Debug for WtConnection {
 }
 
 impl WtConnection {
-    pub(crate) fn new(session: web_transport_quinn::Session) -> Self {
+    pub(crate) fn new(
+        session: web_transport_quinn::Session,
+        stream_allowance: Option<StreamAllowance>,
+    ) -> Self {
         let close_state = Arc::new(CloseState {
             session: session.clone(),
             requested: AtomicBool::new(false),
@@ -58,6 +64,7 @@ impl WtConnection {
         });
         Self {
             session,
+            stream_allowance,
             opening_bi: std::sync::Mutex::new(None),
             close_state,
         }
@@ -144,7 +151,11 @@ impl TransportConnection for WtConnection {
     }
 
     async fn accept_bi(&self) -> anyhow::Result<(BoxedSendStream, BoxedReceiveStream)> {
-        Ok(self.boxed_bi(self.session.accept_bi().await?))
+        let accepted = self.session.accept_bi().await?;
+        if let Some(allowance) = &self.stream_allowance {
+            allowance.accepted_bi(&self.session);
+        }
+        Ok(self.boxed_bi(accepted))
     }
 
     async fn open_uni(&self) -> anyhow::Result<BoxedSendStream> {
@@ -154,6 +165,9 @@ impl TransportConnection for WtConnection {
 
     async fn accept_uni(&self) -> anyhow::Result<BoxedReceiveStream> {
         let recv = self.session.accept_uni().await?;
+        if let Some(allowance) = &self.stream_allowance {
+            allowance.accepted_uni(&self.session);
+        }
         Ok(Box::new(WtReceiveStream { recv_stream: recv }))
     }
 

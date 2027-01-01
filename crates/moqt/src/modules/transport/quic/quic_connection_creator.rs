@@ -17,13 +17,16 @@ use crate::modules::transport::{
     quic::quic_connection::QUICConnection,
     reloading_certificate::ReloadingCertificate,
     server_transport_config::quic_server_config,
+    stream_allowance::StreamAllowance,
     transport_connection_creator::{TransportAccepting, TransportConnectionCreator},
+    udp_endpoint::bind_udp_endpoint,
 };
 
 pub struct QUICConnectionCreator {
     endpoint: quinn::Endpoint,
     client_config: Option<quinn::ClientConfig>,
     refusing: AtomicBool,
+    max_concurrent_bidi_streams: u32,
 }
 
 #[async_trait]
@@ -45,6 +48,7 @@ impl TransportConnectionCreator for QUICConnectionCreator {
             endpoint,
             client_config: Some(client_config),
             refusing: AtomicBool::new(false),
+            max_concurrent_bidi_streams,
         })
     }
 
@@ -55,7 +59,7 @@ impl TransportConnectionCreator for QUICConnectionCreator {
             config,
         )?;
         let endpoint = bind_dual_stack(config.port, |address| {
-            let endpoint = quinn::Endpoint::server(server_config.clone(), address)?;
+            let endpoint = bind_udp_endpoint(address, Some(server_config.clone()))?;
             tracing::info!(listen_address = %address, "QUIC server ready");
             Ok(endpoint)
         })?;
@@ -63,6 +67,7 @@ impl TransportConnectionCreator for QUICConnectionCreator {
             endpoint,
             client_config: None,
             refusing: AtomicBool::new(false),
+            max_concurrent_bidi_streams: config.max_concurrent_bidi_streams,
         })
     }
 
@@ -80,7 +85,7 @@ impl TransportConnectionCreator for QUICConnectionCreator {
             .context("Cannot create_new_transport on a server endpoint")?;
         let connection = target.connect_quic(&self.endpoint, config, timing).await?;
 
-        Ok(Box::new(QUICConnection::new(connection)))
+        Ok(Box::new(QUICConnection::new(connection, None)))
     }
 
     async fn accept_new_transport(&self) -> Result<TransportAccepting, AcceptError> {
@@ -98,11 +103,12 @@ impl TransportConnectionCreator for QUICConnectionCreator {
             timing.set_attempt_id(incoming.orig_dst_cid().to_string());
             timing.set_remote_address(incoming.remote_address());
             timing.set_transport("QUIC");
+            let allowance = StreamAllowance::new(self.max_concurrent_bidi_streams);
             return Ok(Box::pin(async move {
                 timing.enter(ConnectPhase::QuicHandshake);
                 let accepted = incoming.await.map_err(anyhow::Error::from);
                 timing.finish(&accepted);
-                Ok(Box::new(QUICConnection::new(accepted?)) as BoxedConnection)
+                Ok(Box::new(QUICConnection::new(accepted?, Some(allowance))) as BoxedConnection)
             }));
         }
     }

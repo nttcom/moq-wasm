@@ -3,6 +3,7 @@ use bytes::{Bytes, BytesMut};
 use crate::modules::moqt::control_plane::error_codes::DataStreamResetCode;
 use crate::modules::moqt::data_plane::stream::unacknowledged_streams::UnacknowledgedStreams;
 use crate::modules::transport::transport_connection::BoxedSendStream;
+use crate::modules::transport::transport_send_stream::SHARED_PIECE_MIN_LEN;
 use std::marker::PhantomData;
 
 use crate::modules::moqt::{
@@ -19,6 +20,9 @@ use crate::modules::moqt::{
 pub struct Uninitialized;
 /// Typestate: header has been sent.
 pub struct HeaderSent;
+
+/// A payload shorter than this is copied into one buffer with its head.
+const SHARED_PAYLOAD_MIN_LEN: usize = 1024;
 
 pub type SubgroupHeaderSender = StreamDataSender<Uninitialized>;
 pub type SubgroupObjectSender = StreamDataSender<HeaderSent>;
@@ -60,12 +64,22 @@ impl WireStream {
 impl<S> StreamDataSender<S> {
     async fn send_encoded(
         &mut self,
+        payload: &Bytes,
         mut encode: impl FnMut(&mut SubgroupEncoder) -> anyhow::Result<BytesMut>,
     ) -> anyhow::Result<()> {
         let mut results = Vec::with_capacity(self.streams.len());
         for stream in &mut self.streams {
             let result = match encode(&mut stream.encoder) {
-                Ok(bytes) => stream.stream_sender.send(&bytes).await.map_err(Into::into),
+                Ok(head) if payload.len() >= SHARED_PAYLOAD_MIN_LEN => {
+                    let mut chunks = [head.freeze(), payload.clone()];
+                    let sent = stream.stream_sender.send_chunks(&mut chunks).await;
+                    sent.map_err(Into::into)
+                }
+                Ok(mut head) => {
+                    head.extend_from_slice(payload);
+                    let sent = stream.stream_sender.send_chunks(&mut [head.freeze()]).await;
+                    sent.map_err(Into::into)
+                }
                 Err(error) => Err(error),
             };
             results.push(result);
@@ -126,14 +140,18 @@ impl<S> StreamDataSender<S> {
     }
 
     /// Call after `close`. Resolves once each stream's FIN is acknowledged,
-    /// the peer stops it, this side resets it, or the connection is lost. Until then the closed
-    /// stream's data stays in the connection's send buffer, which all streams
-    /// share; `reset` releases it. QMux has no acknowledgement: there it
-    /// resolves once the FIN is written to the WebSocket, which delivers it
-    /// ahead of a later close.
+    /// the peer stops it (and it is then reset), this side resets it, or the
+    /// connection is lost. Until then the closed stream's data stays in the
+    /// connection's send buffer, which all streams share; `reset` releases it.
+    /// QMux has no acknowledgement: there it resolves once the FIN is written
+    /// to the WebSocket, which delivers it ahead of a later close.
     pub async fn acknowledged(&self) {
         for stream in &self.streams {
-            stream.stream_sender.stopped().await;
+            if let Some(code) = stream.stream_sender.stopped().await {
+                // quinn resends a stopped stream's data until it is reset.
+                // Fails only when the stream has already ended.
+                let _ = stream.stream_sender.reset(code).await;
+            }
         }
     }
 
@@ -164,7 +182,8 @@ impl StreamDataSender<Uninitialized> {
         start: SubgroupStart,
     ) -> anyhow::Result<StreamDataSender<HeaderSent>> {
         tracing::debug!(?start, "Sending new subgroup header");
-        self.send_encoded(|encoder| encoder.header(start)).await?;
+        self.send_encoded(&Bytes::new(), |encoder| encoder.header(start))
+            .await?;
         Ok(self.into_header_sent())
     }
 
@@ -175,7 +194,7 @@ impl StreamDataSender<Uninitialized> {
         subgroup_id: crate::modules::moqt::data_plane::object::subgroup::SubgroupId,
         publisher_priority: u8,
     ) -> anyhow::Result<StreamDataSender<HeaderSent>> {
-        self.send_encoded(|encoder| {
+        self.send_encoded(&Bytes::new(), |encoder| {
             let SubgroupEncoder::Draft14(encoder) = encoder else {
                 panic!("raw draft-14 fields need a draft-14 session");
             };
@@ -197,10 +216,15 @@ impl StreamDataSender<Uninitialized> {
 impl StreamDataSender<HeaderSent> {
     /// Fails while a payload `begin_object` announced is incomplete, and with
     /// `UnencodableObject` in its chain, having written nothing, when the
-    /// session's draft cannot carry one of the object's fields.
+    /// session's draft cannot carry one of the object's fields. A payload of
+    /// 1 KiB or more may stay allocated, uncopied, until the peer
+    /// acknowledges it.
     pub async fn send_object(&mut self, object: &Object) -> anyhow::Result<()> {
         self.ensure_no_open_payload()?;
-        self.send_encoded(|encoder| encoder.object(object)).await
+        self.send_encoded(&object.payload, |encoder| {
+            encoder.object_head(object, object.payload.len())
+        })
+        .await
     }
 
     /// Sends `object` up to its payload; `send_payload` then delivers its
@@ -219,14 +243,18 @@ impl StreamDataSender<HeaderSent> {
             object.payload.is_empty(),
             "begin_object takes the payload through send_payload"
         );
-        self.send_encoded(|encoder| encoder.object_head(object, payload_len))
-            .await?;
+        self.send_encoded(&Bytes::new(), |encoder| {
+            encoder.object_head(object, payload_len)
+        })
+        .await?;
         self.payload_remaining = payload_len;
         Ok(())
     }
 
     /// Sends the next bytes of the payload `begin_object` announced. Fails
-    /// when `data` is longer than what remains of it.
+    /// when `data` is longer than what remains of it. `data` of 16 KiB or
+    /// more may stay allocated, with the whole buffer it is a slice of, until
+    /// the peer acknowledges it.
     pub async fn send_payload(&mut self, data: &Bytes) -> anyhow::Result<()> {
         anyhow::ensure!(
             data.len() <= self.payload_remaining,
@@ -234,10 +262,15 @@ impl StreamDataSender<HeaderSent> {
             data.len(),
             self.payload_remaining
         );
-        let bytes = BytesMut::from(&data[..]);
+        let piece = if data.len() >= SHARED_PIECE_MIN_LEN {
+            data.clone()
+        } else {
+            Bytes::copy_from_slice(data)
+        };
         let mut results = Vec::with_capacity(self.streams.len());
         for stream in &self.streams {
-            results.push(stream.stream_sender.send(&bytes).await.map_err(Into::into));
+            let sent = stream.stream_sender.send_chunks(&mut [piece.clone()]).await;
+            results.push(sent.map_err(Into::into));
         }
         self.settle(results)?;
         self.payload_remaining -= data.len();
@@ -250,7 +283,7 @@ impl StreamDataSender<HeaderSent> {
         object_id_delta: u64,
         subgroup_object: crate::modules::moqt::data_plane::object::subgroup::SubgroupObject,
     ) -> anyhow::Result<()> {
-        self.send_encoded(|encoder| {
+        self.send_encoded(&Bytes::new(), |encoder| {
             let SubgroupEncoder::Draft14(encoder) = encoder else {
                 panic!("raw draft-14 fields need a draft-14 session");
             };
@@ -264,16 +297,23 @@ impl StreamDataSender<HeaderSent> {
 mod model_based_tests;
 
 #[cfg(test)]
+mod payload_sharing_tests;
+
+#[cfg(test)]
 mod tests {
+    use std::task::Poll;
+
     use crate::object::StreamPriority;
     use bytes::Bytes;
 
+    use super::{StreamDataSender, UnacknowledgedStreams, Version, WireStream, WireTrackAlias};
     use crate::{
         modules::moqt::data_plane::object::subgroup::SubgroupId,
         modules::test_support::{
             PublishedTrack, first_subgroup_stream, object_with_extensions, published_track,
             published_track_between, spawn_connected_draft18_sessions, within,
         },
+        modules::transport::transport_send_stream::{MockTransportSendStream, TransportSendError},
         object::{
             DataStreamResetCode, ForwardingPreference, Location, Object, ObjectStatus, ReadError,
             StreamReceiveError, Subgroup, SubgroupObjectSender, SubgroupPart, SubgroupPartReceiver,
@@ -421,6 +461,31 @@ mod tests {
             );
         })
         .await;
+    }
+
+    #[tokio::test]
+    async fn awaiting_the_acknowledgement_resets_only_a_stream_the_peer_stopped() {
+        for (stop_code, resets) in [(Some(7), 1), (None, 0)] {
+            // Arrange: the mock checks the number of resets when dropped
+            let mut stream = MockTransportSendStream::new();
+            stream
+                .expect_poll_stopped()
+                .returning(move |_| Poll::Ready(stop_code));
+            stream
+                .expect_reset()
+                .withf(|code| *code == 7)
+                .times(resets)
+                .returning(|_| Err(TransportSendError::ClosedStream));
+            let sender = StreamDataSender::on_streams(vec![WireStream::new(
+                Version::Draft18,
+                WireTrackAlias::new(1),
+                Box::new(stream),
+                &UnacknowledgedStreams::default(),
+            )]);
+
+            // Act / Assert
+            sender.acknowledged().await;
+        }
     }
 
     #[tokio::test]

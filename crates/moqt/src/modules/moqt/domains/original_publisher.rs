@@ -5275,7 +5275,7 @@ mod tests {
     fn serve(peers: &Peers) -> executor::AbortOnDrop {
         let origin = peers.origin.clone();
         let session = peers.client.clone();
-        executor::spawn("origin test events", async move {
+        executor::spawn(async move {
             while let Ok(event) = session.receive_event().await {
                 origin.handle(event).await;
             }

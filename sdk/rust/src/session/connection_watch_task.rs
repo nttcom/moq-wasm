@@ -17,7 +17,7 @@ impl ConnectionWatchTask {
         client: Arc<client::Session>,
         end_sender: watch::Sender<Option<SessionEnd>>,
     ) -> Self {
-        let join_handle = executor::spawn("moq-wasm-connection-watch", async move {
+        let join_handle = executor::spawn(async move {
             let close = client.closed().await;
             end(&end_sender, SessionEnd::ConnectionLost(close));
         })

@@ -29,7 +29,7 @@ impl DemandChanges {
     ) -> Self {
         let unread = Arc::new(Unread::default());
         let changes = unread.clone();
-        let task = executor::spawn("media-source-demand", async move {
+        let task = executor::spawn(async move {
             while let Some(demand) = demand_receiver.recv().await {
                 on_change(&demand);
                 {

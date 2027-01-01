@@ -14,7 +14,7 @@ use crate::modules::{
     moqt::domains::endpoint::CertificateVerification,
     transport::{
         MAX_CONCURRENT_UNI_STREAMS, crypto_provider::default_crypto_provider,
-        quic::skip_certd_validation::SkipVerification,
+        quic::skip_certd_validation::SkipVerification, udp_endpoint::bind_udp_endpoint,
     },
 };
 
@@ -79,5 +79,5 @@ pub(crate) fn quic_client_config(
 
 pub(crate) fn client_endpoint() -> anyhow::Result<quinn::Endpoint> {
     let address = SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0));
-    Ok(quinn::Endpoint::client(address)?)
+    Ok(bind_udp_endpoint(address, None)?)
 }

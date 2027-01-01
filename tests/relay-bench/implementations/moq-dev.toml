@@ -1,0 +1,18 @@
+display_name = "moq-dev moq-relay"
+repository = "https://github.com/moq-dev/moq"
+revision = "3d930e3e8405e490837628e699c1cbb1c28047fa"
+licence = "MIT OR Apache-2.0"
+# As its packages ship it (nix/crates.nix): its release profile (fat LTO, one codegen unit, stripped) with the
+# `jemalloc` feature, default features on.
+build = ["cargo", "build", "--release", "--locked", "-p", "moq-relay", "--features", "jemalloc"]
+binary = "target/release/moq-relay"
+# `--auth-public ""` admits anyone to every path.
+start = ["{binary}", "--listen", "127.0.0.1:{port}", "--listen-tls-generate", "localhost", "--auth-public", ""]
+port = 4443
+notes = """
+Default runtime (one QUIC worker per CPU of the affinity mask), \
+anonymous access, log level info (its default), no stats listener, no HTTP listeners. Its production docs raise \
+net.core.rmem_max and net.core.wmem_max to 8388608 (doc/setup/prod.md); the benchmark host's values are recorded \
+in each result and are not changed."""
+
+[env]

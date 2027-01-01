@@ -41,6 +41,7 @@ Use only field names from this table; add new names here before using them:
 | `peer_implementation` | A peer's `MOQT_IMPLEMENTATION` (SDK or service name and version), cut to 64 characters with control characters replaced |
 | `error` | Failure, formatted as `%error` or `?error` |
 | `dropped_records` | Telemetry records evicted before they were reported |
+| `receive_buffer_bytes` | Receive buffer in bytes the OS granted a bound UDP socket (half of what Linux reports) |
 | `memory_cache_bytes` | Bytes the cached and unfinished objects of all tracks count against the memory cap after an eviction pass |
 | `is_relay` | Whether the token's app is a relay |
 | `connect_id` | Random ID of one client transport open, shared by its dial attempts |

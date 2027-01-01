@@ -42,7 +42,7 @@ impl QmuxSendTask {
     ) -> Self {
         let sender = Sender::new(sink, session, commands);
         Self {
-            _handle: executor::spawn("QMux Sender", async move {
+            _handle: executor::spawn(async move {
                 let _ended = ended;
                 sender.run().await;
             }),

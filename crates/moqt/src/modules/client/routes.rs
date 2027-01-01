@@ -139,7 +139,7 @@ impl Routes {
         prefix: TrackNamespace,
     ) {
         let unsubscribing = self.unsubscribing(prefix.clone());
-        executor::try_spawn("unsubscribe a dropped watch", async move {
+        executor::try_spawn(async move {
             let _unsubscribing = unsubscribing;
             if let Err(error) = session
                 .subscriber()

@@ -78,7 +78,7 @@ impl ArchiveTrack {
             .await?;
         let (sender, receiver) = mpsc::channel(64);
         let task_subscription = subscription.clone();
-        let task = executor::spawn("recorder-archive-track", async move {
+        let task = executor::spawn(async move {
             if current_group != CurrentGroup::Skipped
                 && task_subscription.content_exists() != ContentExists::False
             {
@@ -236,7 +236,7 @@ impl CatalogFeed {
         let track_namespace = namespace.to_owned();
         let (readers, mut new_readers) =
             mpsc::unbounded_channel::<mpsc::UnboundedSender<Result<Event, String>>>();
-        let task = executor::spawn("recorder-archive-catalog", async move {
+        let task = executor::spawn(async move {
             let mut track = track;
             let mut latest: Option<Event> = None;
             let mut readers: Vec<mpsc::UnboundedSender<Result<Event, String>>> = Vec::new();

@@ -507,6 +507,8 @@ impl SubgroupEncoder {
         }
     }
 
+    /// The head and payload in one buffer.
+    #[cfg(test)]
     pub(crate) fn object(&mut self, object: &Object) -> anyhow::Result<BytesMut> {
         let mut bytes = self.object_head(object, object.payload.len())?;
         bytes.extend_from_slice(&object.payload);

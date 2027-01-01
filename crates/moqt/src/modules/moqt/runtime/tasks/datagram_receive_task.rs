@@ -20,7 +20,6 @@ pub(crate) struct DatagramReceiveTask;
 impl DatagramReceiveTask {
     pub(crate) fn run(end_object_sinks: Arc<EndObjectSinks>, session_span: Span) -> JoinHandle {
         executor::spawn(
-            "Datagram Receiver",
             async move {
                 let connection = &end_object_sinks.connection;
                 tracing::debug!("Datagram Receiver started");

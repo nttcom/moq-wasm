@@ -23,7 +23,9 @@ use crate::modules::transport::{
     quic::quic_connection::{QUICConnection, negotiated_alpn},
     reloading_certificate::ReloadingCertificate,
     server_transport_config::quic_server_config,
+    stream_allowance::StreamAllowance,
     transport_connection_creator::{TransportAccepting, TransportConnectionCreator},
+    udp_endpoint::bind_udp_endpoint,
     websocket::{
         HTTP11_ALPN, LiveConnections, websocket_client, websocket_listener::WebSocketListener,
     },
@@ -50,6 +52,7 @@ impl NativeEndpoint {
 struct NativeServer {
     quic: quinn::Endpoint,
     web_socket: WebSocketListener,
+    max_concurrent_bidi_streams: u32,
 }
 
 struct NativeClient {
@@ -119,7 +122,7 @@ impl TransportConnectionCreator for NativeConnectionCreator {
         let mut attempts = 1;
         let (quic, web_socket) = loop {
             let quic = bind_dual_stack(port_num, |address| {
-                let endpoint = quinn::Endpoint::server(server_config.clone(), address)?;
+                let endpoint = bind_udp_endpoint(address, Some(server_config.clone()))?;
                 tracing::info!(listen_address = %address, "QUIC and WebTransport server ready");
                 Ok(endpoint)
             })?;
@@ -139,7 +142,11 @@ impl TransportConnectionCreator for NativeConnectionCreator {
         };
 
         Ok(NativeConnectionCreator {
-            endpoint: NativeEndpoint::Server(Box::new(NativeServer { quic, web_socket })),
+            endpoint: NativeEndpoint::Server(Box::new(NativeServer {
+                quic,
+                web_socket,
+                max_concurrent_bidi_streams: config.max_concurrent_bidi_streams,
+            })),
             protocols,
             refusing,
             web_socket_sessions: Arc::default(),
@@ -162,7 +169,7 @@ impl TransportConnectionCreator for NativeConnectionCreator {
                 let connection = target
                     .connect_quic(&client.endpoint, client.quic_config.clone(), timing)
                     .await?;
-                Ok(Box::new(QUICConnection::new(connection)))
+                Ok(Box::new(QUICConnection::new(connection, None)))
             }
             ClientTransport::WebTransport => {
                 let connection = target
@@ -174,7 +181,7 @@ impl TransportConnectionCreator for NativeConnectionCreator {
                     .await?;
                 timing.enter(ConnectPhase::WebTransportConnect);
                 let session = connect_session(connection, target, &self.protocols).await?;
-                Ok(Box::new(WtConnection::new(session)))
+                Ok(Box::new(WtConnection::new(session, None)))
             }
             ClientTransport::WebSocket => {
                 let connection = websocket_client::connect(
@@ -208,7 +215,13 @@ impl TransportConnectionCreator for NativeConnectionCreator {
                     let mut timing = ConnectTiming::accept();
                     timing.set_attempt_id(incoming.orig_dst_cid().to_string());
                     timing.set_remote_address(incoming.remote_address());
-                    return Ok(Box::pin(accept_quic(incoming, self.protocols.clone(), timing)));
+                    let allowance = StreamAllowance::new(server.max_concurrent_bidi_streams);
+                    return Ok(Box::pin(accept_quic(
+                        incoming,
+                        self.protocols.clone(),
+                        allowance,
+                        timing,
+                    )));
                 }
                 accepted = server.web_socket.accept() => {
                     let connection = accepted?;
@@ -237,9 +250,10 @@ impl TransportConnectionCreator for NativeConnectionCreator {
 async fn accept_quic(
     incoming: quinn::Incoming,
     protocols: ApplicationProtocols,
+    allowance: StreamAllowance,
     mut timing: ConnectTiming,
 ) -> anyhow::Result<BoxedConnection> {
-    let accepted = handshake_quic(incoming, protocols, &mut timing).await;
+    let accepted = handshake_quic(incoming, protocols, allowance, &mut timing).await;
     timing.finish(&accepted);
     accepted
 }
@@ -247,6 +261,7 @@ async fn accept_quic(
 async fn handshake_quic(
     incoming: quinn::Incoming,
     protocols: ApplicationProtocols,
+    allowance: StreamAllowance,
     timing: &mut ConnectTiming,
 ) -> anyhow::Result<BoxedConnection> {
     timing.enter(ConnectPhase::QuicHandshake);
@@ -258,7 +273,7 @@ async fn handshake_quic(
         let Ok((connection, handshake)) = connecting.into_0rtt() else {
             unreachable!("quinn lets a server send before every handshake completes");
         };
-        return accept_web_transport(connection, handshake, &protocols, timing).await;
+        return accept_web_transport(connection, handshake, &protocols, allowance, timing).await;
     }
 
     let connection = connecting.await?;
@@ -267,10 +282,11 @@ async fn handshake_quic(
         .and_then(negotiated_alpn)
         .ok_or_else(|| anyhow::anyhow!("No ALPN protocol negotiated"))?;
     if alpn == web_transport_quinn::ALPN {
-        accept_web_transport(connection, std::future::ready(()), &protocols, timing).await
+        let handshake = std::future::ready(());
+        accept_web_transport(connection, handshake, &protocols, allowance, timing).await
     } else if protocols.quic_alpns.contains(&alpn.as_str()) {
         timing.set_transport("QUIC");
-        Ok(Box::new(QUICConnection::new(connection)))
+        Ok(Box::new(QUICConnection::new(connection, Some(allowance))))
     } else {
         anyhow::bail!("Unsupported ALPN: {alpn:?}")
     }
@@ -283,6 +299,7 @@ async fn accept_web_transport(
     connection: quinn::Connection,
     handshake: impl Future,
     protocols: &ApplicationProtocols,
+    allowance: StreamAllowance,
     timing: &mut ConnectTiming,
 ) -> anyhow::Result<BoxedConnection> {
     timing.set_transport("WebTransport");
@@ -302,7 +319,7 @@ async fn accept_web_transport(
     let ((), request) = tokio::try_join!(biased; established, request)?;
     timing.enter(ConnectPhase::WebTransportRespond);
     let session = accept_session(request, protocols).await?;
-    Ok(Box::new(WtConnection::new(session)))
+    Ok(Box::new(WtConnection::new(session, Some(allowance))))
 }
 
 #[cfg(test)]

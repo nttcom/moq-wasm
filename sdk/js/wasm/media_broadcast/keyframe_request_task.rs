@@ -11,7 +11,7 @@ pub(super) struct KeyframeRequestTask {
 
 impl KeyframeRequestTask {
     pub(super) fn run(requested: Arc<Notify>, on_keyframe_request: Function) -> Self {
-        let join_handle = executor::spawn("media-broadcast-keyframe-requests", async move {
+        let join_handle = executor::spawn(async move {
             loop {
                 requested.notified().await;
                 if let Err(error) = on_keyframe_request.call0(&JsValue::NULL) {

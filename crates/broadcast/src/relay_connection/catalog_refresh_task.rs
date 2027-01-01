@@ -18,11 +18,7 @@ impl CatalogRefreshTask {
     pub(super) fn run(catalog: Arc<CatalogTrack>, keys: Option<&NamespaceKeys>) -> Self {
         let key_changes = keys.map(NamespaceKeys::send_key_changes);
         Self {
-            _join_handle: executor::spawn(
-                "broadcast-catalog-refresh",
-                Self::refresh(catalog, key_changes),
-            )
-            .abort_on_drop(),
+            _join_handle: executor::spawn(Self::refresh(catalog, key_changes)).abort_on_drop(),
         }
     }
 

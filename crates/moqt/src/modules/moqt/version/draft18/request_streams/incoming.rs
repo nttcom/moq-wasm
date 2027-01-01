@@ -75,10 +75,7 @@ impl IncomingRequestTask {
         sender: Arc<StreamSender>,
         receiver: MessageReceiver,
     ) {
-        executor::spawn(
-            "draft-18 incoming request",
-            Self::serve(connection, sender, receiver).in_current_span(),
-        );
+        executor::spawn(Self::serve(connection, sender, receiver).in_current_span());
     }
 
     async fn serve(

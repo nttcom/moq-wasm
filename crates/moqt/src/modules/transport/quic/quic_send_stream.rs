@@ -6,10 +6,13 @@ use std::{
 };
 
 use async_trait::async_trait;
-use bytes::BytesMut;
+use bytes::{Bytes, BytesMut};
 use quinn::{self};
 
-use crate::modules::transport::transport_send_stream::{TransportSendError, TransportSendStream};
+use crate::modules::transport::{
+    transport_send_stream::{TransportSendError, TransportSendStream},
+    unwritten_chunks::UnwrittenChunks,
+};
 
 type Stopped = Pin<Box<dyn Future<Output = Option<u64>> + Send + Sync>>;
 
@@ -50,6 +53,19 @@ impl TransportSendStream for QUICSendStream {
             .write_all(buffer)
             .await
             .map_err(quic_write_error_to_transport_send_error)
+    }
+
+    async fn send_chunks(&mut self, chunks: &mut [Bytes]) -> Result<(), TransportSendError> {
+        let mut unwritten = UnwrittenChunks::new(chunks);
+        while let Some(rest) = unwritten.rest() {
+            let written = self
+                .send_stream
+                .write_chunks(rest)
+                .await
+                .map_err(quic_write_error_to_transport_send_error)?;
+            unwritten.advance(written.chunks);
+        }
+        Ok(())
     }
 
     fn close(&mut self) -> Result<(), TransportSendError> {

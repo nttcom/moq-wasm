@@ -189,7 +189,7 @@ impl HandlerTask {
                 sender: ended_sender,
             },
         };
-        let join_handle = executor::spawn("moq-wasm-broadcast-handler", async move {
+        let join_handle = executor::spawn(async move {
             if let Err(error) = handler.await {
                 tracing::warn!(error = %format!("{error:#}"), %track_namespace, "broadcast handler failed");
             }

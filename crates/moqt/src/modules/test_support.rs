@@ -271,7 +271,7 @@ pub(crate) async fn written_uni_stream(name: &str, scheme: &str, path: &str) -> 
 }
 
 /// More than quinn's default limit of 100 concurrent streams of each kind.
-const OPEN_STREAMS: usize = 150;
+const OPEN_STREAMS: usize = 120;
 
 async fn open_bi_streams(connection: &BoxedConnection) -> anyhow::Result<Vec<impl Sized>> {
     let mut streams = Vec::with_capacity(OPEN_STREAMS);
@@ -993,7 +993,12 @@ pub(crate) async fn open_bidi_streams(
 pub(crate) async fn use_up_bidi_streams(
     session: &Session,
 ) -> Vec<(BoxedSendStream, BoxedReceiveStream)> {
-    open_bidi_streams(session, DEFAULT_MAX_CONCURRENT_BIDI_STREAMS as usize).await
+    let connection = session.publisher().session.connection();
+    let mut streams = Vec::new();
+    while let Some(stream) = connection.transport.try_open_bi().await.unwrap() {
+        streams.push(stream);
+    }
+    streams
 }
 
 pub(crate) async fn spawn_connected_native_sessions_following_go_away(

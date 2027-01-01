@@ -211,7 +211,7 @@ impl Drop for FetchDataSender {
         let connection = self.connection.clone();
         let session = self.session.clone();
         let request_id = self.request_id;
-        let spawned = executor::try_spawn("reset an unfinished FETCH response", async move {
+        let spawned = executor::try_spawn(async move {
             if let Err(error) = stream_sender.reset(code).await {
                 tracing::debug!(%error, "could not reset an unfinished FETCH response");
             }

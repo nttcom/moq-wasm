@@ -45,7 +45,7 @@ enum Phase {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(tag = "tag", content = "value")]
-enum ModelStream {
+pub(super) enum ModelStream {
     Writing,
     Fin,
     Acked,
@@ -67,18 +67,18 @@ struct Observed {
 }
 
 #[derive(Debug)]
-struct FakeState {
-    state: ModelStream,
+pub(super) struct FakeState {
+    pub(super) state: ModelStream,
     waker: Option<Waker>,
 }
 
 #[derive(Debug)]
-struct FakeSendStream {
+pub(super) struct FakeSendStream {
     state: Arc<Mutex<FakeState>>,
 }
 
 impl FakeSendStream {
-    fn new() -> (Self, Arc<Mutex<FakeState>>) {
+    pub(super) fn new() -> (Self, Arc<Mutex<FakeState>>) {
         let state = Arc::new(Mutex::new(FakeState {
             state: ModelStream::Writing,
             waker: None,

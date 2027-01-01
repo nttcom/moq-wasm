@@ -1,4 +1,5 @@
 [build]
+# `tokio_unstable` is for tests, which seed their runtimes with `Builder::rng_seed`.
 rustflags = ["--cfg", "tokio_unstable", "--cfg", "web_sys_unstable_apis"]
 # Lets cargo build sdk/python, an abi3 extension module, without a Python interpreter.
 [env]

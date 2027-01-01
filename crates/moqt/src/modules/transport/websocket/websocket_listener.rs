@@ -68,10 +68,13 @@ impl WebSocketListener {
         tracing::info!(listen_address = %listener.local_addr()?, "WebSocket server ready");
 
         let (accepted_sender, accepted_receiver) = mpsc::channel(ACCEPT_BACKLOG);
-        let accept_task = executor::spawn(
-            "WebSocket Acceptor",
-            accept_loop(listener, acceptor, protocols, refusing, accepted_sender),
-        )
+        let accept_task = executor::spawn(accept_loop(
+            listener,
+            acceptor,
+            protocols,
+            refusing,
+            accepted_sender,
+        ))
         .abort_on_drop();
         Ok(Self {
             accepted: tokio::sync::Mutex::new(accepted_receiver),
@@ -109,7 +112,7 @@ async fn accept_loop(
         let refusing = refusing.clone();
         let accepted_sender = accepted_sender.clone();
         let protocols = protocols.clone();
-        executor::spawn("WebSocket Handshake", async move {
+        executor::spawn(async move {
             let mut timing = ConnectTiming::accept();
             timing.set_transport("WebSocket");
             timing.set_remote_address(remote);

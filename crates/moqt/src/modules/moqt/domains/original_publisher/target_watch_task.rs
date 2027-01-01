@@ -13,7 +13,7 @@ pub(super) fn run(
     key: TrackKey,
     mut targets: watch::Receiver<Vec<PublishSubscriptionTarget>>,
 ) {
-    executor::spawn("OriginalPublisher Target Watch", async move {
+    executor::spawn(async move {
         while targets.changed().await.is_ok() {
             let Some(state) = state.upgrade() else {
                 return;

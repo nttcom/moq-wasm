@@ -61,10 +61,14 @@ impl TrackReceiveTask {
         media_sender: mpsc::Sender<MediaEvent>,
         decryption: Option<TrackDecryption>,
     ) -> Self {
-        let handle = executor::spawn(
-            "broadcast-track-receive",
-            receive_track(name, reader, kind, start, media_sender, decryption),
-        )
+        let handle = executor::spawn(receive_track(
+            name,
+            reader,
+            kind,
+            start,
+            media_sender,
+            decryption,
+        ))
         .abort_on_drop();
         Self { _handle: handle }
     }

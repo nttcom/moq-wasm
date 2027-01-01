@@ -10,6 +10,8 @@ make relay
 
 Starts a local VTS, mints a relay token, and runs the relay at `https://127.0.0.1:4433` with a self-signed certificate in `services/relay/keys/`. For a two-relay setup, run `make relay-certs && docker compose build relay-common && docker compose up -d` (ports 4433 and 4434). The default stack starts Redis, VTS, and both relays; `docker compose --profile observability up -d` also starts the observability stack.
 
+For production, build with `cargo build --profile dist -p relay` (fat LTO; binary at `target/dist/relay`), which the published image uses.
+
 ## Run the prebuilt image
 
 ```shell
@@ -24,6 +26,8 @@ The published image is `linux/amd64` only; an arm64 machine needs emulation, whi
 ## Configuration
 
 Empty values are treated as unset.
+
+On a Linux host, set `net.core.rmem_max` to at least `8388608` (`sysctl -w net.core.rmem_max=8388608`; containers share the host's value). The relay asks for an 8 MiB UDP receive buffer, and a smaller limit caps it, so datagrams drop under load.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |

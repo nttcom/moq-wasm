@@ -53,7 +53,7 @@ pub(super) fn end_outgoing(
     else {
         return;
     };
-    executor::try_spawn("end draft-18 request", async move {
+    executor::try_spawn(async move {
         let ended = if finished {
             stream.sender.close().await
         } else {
@@ -82,7 +82,7 @@ impl SentRequest {
         if let Some(track_alias) = track_alias
             && let Some(scope) = Scope::of(&self.connection)
         {
-            executor::try_spawn("abandon draft-18 track alias", async move {
+            executor::try_spawn(async move {
                 abandon_track_alias(&scope, self.request_id, track_alias).await;
             });
         }

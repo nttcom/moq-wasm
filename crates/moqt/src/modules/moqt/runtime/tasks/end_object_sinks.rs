@@ -14,7 +14,7 @@ pub(crate) struct EndObjectSinks {
 impl Drop for EndObjectSinks {
     fn drop(&mut self) {
         let connection = self.connection.clone();
-        executor::try_spawn("end the object sinks", async move {
+        executor::try_spawn(async move {
             connection.end_object_sinks().await;
         });
     }

@@ -128,7 +128,7 @@ impl OutgoingRequestTask {
     }
 
     pub(crate) fn run(self) {
-        executor::spawn("draft-18 outgoing request", self.read().in_current_span());
+        executor::spawn(self.read().in_current_span());
     }
 
     async fn read(self) {

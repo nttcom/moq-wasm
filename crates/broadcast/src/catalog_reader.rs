@@ -132,7 +132,6 @@ impl Drop for CatalogReader {
             return;
         }
         drop(moqt::executor::spawn(
-            "broadcast-catalog-unsubscribe",
             async move { active.unsubscribe().await },
         ));
     }

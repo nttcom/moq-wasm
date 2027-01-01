@@ -5,10 +5,12 @@
 //
 // One connection; one action is one critical section or one await step:
 // - `finish(s)`: `StreamSender::close` (stream_sender.rs) finishes stream `s`
-//   with FIN, then calls `UnacknowledgedStreams::hold(s)`. `hold` prunes every
-//   held stream `is_acknowledged` reports ready: `try_lock` succeeds and
-//   `is_stopped()` is true. A busy stream mutex makes `try_lock` fail, and
-//   the stream is kept. The new stream is pushed last.
+//   with FIN, then calls `UnacknowledgedStreams::hold(s)`. `hold` checks the
+//   two streams checked longest ago, drops each one `is_acknowledged` reports
+//   ready (`try_lock` succeeds and `is_stopped()` is true) and re-queues the
+//   others. A busy stream mutex makes `try_lock` fail, and the stream is kept.
+//   The new stream is pushed last. With two streams at most one is held here,
+//   so the model prunes the whole held list.
 // - `ack(s)` / `stop(s)`: the transport acknowledges the FIN
 //   (`poll_stopped` ready with `None`) or the peer stops the stream
 //   (`poll_stopped` ready with `Some(code)`). Both satisfy `poll_stopped`,
