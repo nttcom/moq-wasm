@@ -25,6 +25,10 @@ use redis::AsyncCommands;
 const DEFAULT_RELAY_A_URL: &str = "moqt://localhost:4433";
 const DEFAULT_RELAY_B_URL: &str = "moqt://localhost:4434";
 const DEFAULT_REDIS_URL: &str = "redis://localhost:6379";
+/// The script a relay looks up the other relays of a route with.
+const FIND_ACTIVE_RELAYS_SCRIPT: &str = include_str!(
+    "../../../services/relay/src/modules/cascading/route_registry/scripts/find_active_relays.lua"
+);
 const DEFAULT_TRACK_NAMESPACE: &str = "anon/App/Channel/UserA";
 const DEFAULT_TRACK_NAME: &str = "video";
 const TEST_PAYLOAD: &[u8] = b"cascading relay e2e payload";
@@ -186,6 +190,8 @@ async fn run(config: Config) -> anyhow::Result<()> {
 }
 
 async fn run_existing_scenarios(config: &Config, run_id: &str) -> anyhow::Result<()> {
+    run_active_relay_lookup_scenario(run_id).await?;
+
     run_pub_sub_scenario(
         "single relay pub/sub",
         &config.relay_a_url,
@@ -688,6 +694,73 @@ async fn run_lost_route_restore_scenario(
     )
     .await
     .context("publisher relay did not restore its PUBLISH_NAMESPACE route")?;
+    Ok(())
+}
+
+/// Runs the lookup script against Redis: it returns each other active relay once
+/// and removes the entries of relays without a host or a port.
+async fn run_active_relay_lookup_scenario(run_id: &str) -> anyhow::Result<()> {
+    tracing::info!("running active relay lookup scenario");
+    // No relay reads this key: its prefix is none of theirs.
+    let route_key = format!("e2e:route:{run_id}");
+    let second_route_key = format!("e2e:second-route:{run_id}");
+    let [own, live, draining, gone, no_port] =
+        ["own", "live", "draining", "gone", "no-port"].map(|name| format!("e2e-{name}-{run_id}"));
+    let mut connection = redis_connection().await?;
+    let mut setup = redis::pipe();
+    for relay_id in [&own, &live, &draining, &gone, &no_port] {
+        setup.hset(&route_key, relay_id, "active").ignore();
+    }
+    setup.hset(&second_route_key, &live, "active").ignore();
+    for (relay_id, status) in [(&own, "active"), (&live, "active"), (&draining, "draining")] {
+        setup
+            .hset_multiple(
+                relay_key(relay_id),
+                &[
+                    ("host", "relay.invalid"),
+                    ("port", "4433"),
+                    ("status", status),
+                ],
+            )
+            .ignore();
+    }
+    setup
+        .hset_multiple(
+            relay_key(&no_port),
+            &[("host", "relay.invalid"), ("status", "active")],
+        )
+        .ignore();
+    let _: () = setup.query_async(&mut connection).await?;
+
+    let found: Vec<String> = redis::cmd("EVAL")
+        .arg(FIND_ACTIVE_RELAYS_SCRIPT)
+        .arg(2)
+        .arg(&route_key)
+        .arg(&second_route_key)
+        .arg(&own)
+        .query_async(&mut connection)
+        .await?;
+    let mut kept: Vec<String> = connection.hkeys(&route_key).await?;
+    delete_redis_keys(&[
+        route_key,
+        second_route_key,
+        relay_key(&own),
+        relay_key(&live),
+        relay_key(&draining),
+        relay_key(&no_port),
+    ])
+    .await?;
+
+    if found != [live.as_str(), "relay.invalid", "4433"] {
+        bail!("the lookup returned {found:?}, not only the live relay");
+    }
+    kept.sort();
+    let mut expected = [own, live, draining];
+    expected.sort();
+    if kept != expected {
+        bail!("the lookup left {kept:?} in the route, not {expected:?}");
+    }
+    tracing::info!("active relay lookup scenario passed");
     Ok(())
 }
 
