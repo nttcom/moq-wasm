@@ -10,12 +10,9 @@ use crate::modules::{
 pub(crate) struct NewGroupRequest;
 
 impl NewGroupRequest {
-    /// Passes a subscriber's NEW_GROUP_REQUEST for a track with an
-    /// established upstream subscription to its publishers, in a
-    /// REQUEST_UPDATE (draft-18 §10.2.13). Nothing is sent for a track
-    /// without dynamic groups, nor for a request the track's
-    /// `NewGroupRequestGate` does not admit. One job waits per publisher and
-    /// track, and it sends the last request admitted when its turn comes.
+    /// Passes a subscriber's NEW_GROUP_REQUEST to the track's publishers with
+    /// dynamic groups if `NewGroupRequestGate` admits it (draft-18 §10.2.13). One
+    /// job waits per publisher and track and sends the last request admitted.
     pub(crate) async fn handle(
         &self,
         ctx: &RelayContext,

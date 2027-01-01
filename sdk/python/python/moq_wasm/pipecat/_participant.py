@@ -142,8 +142,7 @@ class ParticipantReceiver:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, *self._retiring, return_exceptions=True)
-        # A cancelled task's traceback keeps its locals, as its decoder, last picture or last
-        # object: a receiver the application still holds once it left keeps none of them.
+        # A cancelled task's traceback keeps its decoder, last picture or last object.
         self._receiving.clear()
         data.clear()
         tasks.clear()
@@ -204,8 +203,7 @@ class ParticipantReceiver:
             async def withdraw() -> None:
                 if retiring:
                     await asyncio.wait(retiring)
-                    # Their tracebacks keep the track's decoder and last picture, which the
-                    # release, waiting for the answers, would keep; its own wait took them already.
+                    # Their tracebacks keep the track's decoder and last picture, and the release waits for the answers.
                     retiring.clear()
                 requests = [request for request in released if sampler.remove_request(request)]
                 if source not in self._sources and not sampler.requests() and self._samplers.get(source) is sampler:
@@ -354,9 +352,7 @@ class ParticipantReceiver:
             if predecessors:
                 await asyncio.wait(predecessors)
         finally:
-            # A cancelled predecessor's traceback keeps its locals, as its decoder and last picture,
-            # and its own predecessors in turn: kept for this track's whole life, they would
-            # outlive it.
+            # A cancelled predecessor's traceback keeps its decoder, last picture and own predecessors.
             predecessors.clear()
         loop = asyncio.get_running_loop()
         delay = RETRY_DELAY_SECONDS

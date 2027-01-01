@@ -194,7 +194,6 @@ export function MonitoringRoom({ location, relayUrl: defaultRelayUrl, autoConnec
 
   return (
     <main className="mx-auto flex min-h-[calc(100dvh-var(--shell-height))] w-full max-w-[1600px] flex-col gap-4 px-4 py-5 text-fg sm:px-6">
-      {/* header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
           <span
@@ -235,7 +234,6 @@ export function MonitoringRoom({ location, relayUrl: defaultRelayUrl, autoConnec
         </div>
       </div>
 
-      {/* config form (idle/error only) */}
       {(connStatus === 'idle' || connStatus === 'error') && (
         <div className="space-y-3 rounded-xl border border-line bg-surface p-4 shadow-sm">
           <RelayUrlField value={relayUrl} onChange={setRelayUrl} />
@@ -247,9 +245,7 @@ export function MonitoringRoom({ location, relayUrl: defaultRelayUrl, autoConnec
         </div>
       )}
 
-      {/* main grid */}
       <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_220px]">
-        {/* stage */}
         <div>
           <StageCamera
             cameraId={stageId}
@@ -304,7 +300,6 @@ export function MonitoringRoom({ location, relayUrl: defaultRelayUrl, autoConnec
         />
       </div>
 
-      {/* debug bar */}
       <DebugBar
         connState={isConnected ? 'connected' : 'closed'}
         relayUrl={relayUrl}

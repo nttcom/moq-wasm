@@ -29,9 +29,7 @@ pub(crate) fn nal_unit_type(nal: &[u8]) -> Option<u8> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SequenceParameterSet {
-    /// general_profile_space, general_tier_flag, general_profile_idc, the
-    /// profile compatibility flags, the constraint indicator flags and
-    /// general_level_idc, as the bytes the SPS holds them in.
+    /// general_profile_space to general_level_idc, as the SPS holds them.
     pub general_profile_tier_level: [u8; GENERAL_PROFILE_TIER_LEVEL_LENGTH],
     pub temporal_layers: u8,
     pub temporal_id_nested: bool,

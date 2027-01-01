@@ -33,7 +33,6 @@ export type CaptionsControls = {
   error: string | undefined
   /// The room's transcript while the transcriber is in the room, whether or not `on`.
   records: TranscriptRecord[]
-  /// `freshCaptions` of `records` while `on`; empty otherwise.
   captions: Map<string, string>
 }
 

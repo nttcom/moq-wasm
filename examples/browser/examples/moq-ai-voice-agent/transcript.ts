@@ -6,8 +6,7 @@ import { parseEventTimelineObject } from 'moq-wasm/media'
 /// retracts the fragments of its `turn` when the speech turn stopped with no finalized text.
 export type TranscriptTurn = { role: 'user' | 'assistant'; text: string; turn?: number; interim?: boolean }
 
-/// One bubble of the page's transcript, after `applyTranscriptTurn` replaced, retracted or added
-/// the turn a record names.
+/// One bubble of the page's transcript.
 export type TranscriptItem = { role: 'user' | 'assistant'; text: string; turn?: number; interim: boolean }
 
 /// The shown transcript and the turns closed to late interim records: a finalized turn keeps its
@@ -75,9 +74,8 @@ export function isTranscriptRetraction(turn: TranscriptTurn): boolean {
   return turn.role === 'user' && turn.text.length === 0 && turn.turn !== undefined && turn.interim !== true
 }
 
-/// Applies a record to the shown transcript: a record with `turn` replaces the turn of the same
-/// role and id, a retraction removes it, and anything else appends a turn. A late interim record
-/// never reopens a finalized or retracted turn. The input is not modified.
+/// A record with `turn` replaces the turn of the same role and id, a retraction removes it, and
+/// anything else appends a turn. The input is not modified.
 export function applyTranscriptTurn(state: TranscriptState, turn: TranscriptTurn): TranscriptState {
   if (isTranscriptRetraction(turn) && turn.turn !== undefined) {
     const key = turnKey(turn.role, turn.turn)

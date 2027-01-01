@@ -38,7 +38,6 @@ export type TranslationRequest = {
 /// it. A failure is a notice, since the broadcast runs without its translation.
 export async function requestTranslation(relayUrl: string): Promise<TranslationRequest> {
   if (access.kind !== 'temporary') {
-    // Only a translator on this machine watches the public root.
     const local = URL.canParse(relayUrl) && LOCAL_HOSTS.has(new URL(relayUrl).hostname)
     return {
       notice: local

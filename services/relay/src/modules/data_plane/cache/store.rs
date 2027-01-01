@@ -161,7 +161,7 @@ impl TrackCacheStore {
         }
         let mut disk_only: u64 = entries
             .iter()
-            .map(|(_, track)| track.disk_only_bytes())
+            .map(|(_, track)| track.disk_only_memory_bytes())
             .sum();
         let mut in_memory_candidates = MemoryCapCandidates::new(MemoryCapClass::InMemory, entries);
         let mut disk_only_candidates = MemoryCapCandidates::new(MemoryCapClass::DiskOnly, entries);
@@ -176,12 +176,13 @@ impl TrackCacheStore {
                 break;
             };
             let track = &entries[index].1;
-            let disk_only_before = track.disk_only_bytes();
+            let disk_only_before = track.disk_only_memory_bytes();
             if let Some(freed) = track.evict_for_memory_cap(class) {
                 total = total.saturating_sub(freed);
                 evicted = true;
             }
-            disk_only = (disk_only + track.disk_only_bytes()).saturating_sub(disk_only_before);
+            disk_only =
+                (disk_only + track.disk_only_memory_bytes()).saturating_sub(disk_only_before);
             in_memory_candidates.refresh(index, track);
             disk_only_candidates.refresh(index, track);
         }
@@ -919,12 +920,12 @@ mod memory_cap_property {
                         })
                         .min_by_key(|(.., object)| object.received_at)
                 };
-                let disk_only_bytes: u64 = self
+                let disk_only_memory_bytes: u64 = self
                     .held()
                     .filter(|(.., object)| object.disk_only)
                     .map(|(.., object)| object.memory_len)
                     .sum();
-                let over_half = disk_only_bytes > self.cap / 2;
+                let over_half = disk_only_memory_bytes > self.cap / 2;
                 let Some((track_index, at, object)) =
                     oldest(over_half).or_else(|| oldest(!over_half))
                 else {

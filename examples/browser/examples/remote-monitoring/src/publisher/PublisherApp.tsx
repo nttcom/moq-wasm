@@ -97,7 +97,6 @@ export function PublisherApp({ location: defaultLocation, camId: defaultCamId, r
 
   return (
     <main className="mx-auto flex min-h-[calc(100dvh-var(--shell-height))] w-full max-w-[1200px] flex-col gap-4 px-4 py-5 text-fg sm:px-6">
-      {/* header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-accent-line bg-accent-soft text-accent">
@@ -146,7 +145,6 @@ export function PublisherApp({ location: defaultLocation, camId: defaultCamId, r
         </div>
       </div>
 
-      {/* config form (idle/error only) */}
       {isIdle && (
         <div className="space-y-4 rounded-xl border border-line bg-surface p-4 shadow-sm">
           <div className="grid items-start gap-3 md:grid-cols-[1fr_1fr_2fr]">
@@ -171,7 +169,6 @@ export function PublisherApp({ location: defaultLocation, camId: defaultCamId, r
             <RelayUrlField value={relayUrl} onChange={setRelayUrl} />
           </div>
 
-          {/* video source selector */}
           <div className="space-y-2">
             <Label className="text-xs text-muted">{t('映像ソース', 'Video source')}</Label>
             <div className="flex w-fit gap-0.5 rounded-lg border border-line bg-sunken p-0.5">
@@ -212,7 +209,6 @@ export function PublisherApp({ location: defaultLocation, camId: defaultCamId, r
         </div>
       )}
 
-      {/* preview */}
       <div className="relative flex aspect-video items-center justify-center overflow-hidden rounded-xl bg-neutral-950 shadow-md ring-1 ring-line">
         <video ref={videoRef} autoPlay muted playsInline className="absolute inset-0 w-full h-full object-cover" />
         {status === 'idle' && <Webcam className="h-10 w-10 text-neutral-600" aria-hidden="true" />}
@@ -223,7 +219,6 @@ export function PublisherApp({ location: defaultLocation, camId: defaultCamId, r
         )}
       </div>
 
-      {/* status bar */}
       {!isIdle && (
         <div className="space-y-1.5 rounded-xl border border-line bg-surface px-4 py-3 font-mono text-sm shadow-sm">
           <div className="flex gap-3 text-xs text-muted">

@@ -15,8 +15,7 @@ pub type SpawnWrapper = fn(BoxFuture<'static, ()>) -> BoxFuture<'static, ()>;
 static SPAWN_WRAPPER: OnceLock<SpawnWrapper> = OnceLock::new();
 
 /// `spawn` passes every task through `wrapper`, calling it where the task is
-/// spawned, as the wasm32 executor's `set_spawn_wrapper` does. Only the first
-/// call takes effect.
+/// spawned. Only the first call takes effect.
 pub fn set_spawn_wrapper(wrapper: SpawnWrapper) {
     let _ = SPAWN_WRAPPER.set(wrapper);
 }

@@ -5,8 +5,7 @@ export const RMS_RELEASE_SECONDS = 0.2
 /// Below the readout's 0.1 dB resolution, so snapping never shows.
 const RMS_SNAP_DB = 0.01
 
-/// Decibels relative to full scale, clamped to the meter's range. Digital silence reports the
-/// floor; `formatDb` renders it as −∞ only when the caller passes `silent`.
+/// Decibels relative to full scale, clamped to the meter's range.
 export function dbfs(amplitude: number): number {
   if (!(amplitude > 0)) {
     return FLOOR_DB

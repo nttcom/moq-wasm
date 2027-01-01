@@ -11,7 +11,6 @@ const MAX_PATH_CHARS: usize = 255;
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct InvalidInput(pub(crate) &'static str);
 
-/// Names an app or a project.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct NameRequest {

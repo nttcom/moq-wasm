@@ -20,7 +20,7 @@ pub(super) struct EvictionQueues {
     /// Objects whose content only disk holds, with their `memory_len`.
     disk_only: BTreeMap<(Instant, moqt::object::Location), u64>,
     /// The sum over `disk_only`.
-    disk_only_bytes: u64,
+    disk_only_memory_bytes: u64,
     expiries: BTreeSet<(Instant, moqt::object::Location)>,
     segments: Vec<SegmentObjects>,
 }
@@ -49,7 +49,7 @@ impl EvictionQueues {
     pub(super) fn forget_memory(&mut self, entry: (Instant, moqt::object::Location)) {
         self.in_memory.remove(&entry);
         if let Some(memory_len) = self.disk_only.remove(&entry) {
-            self.disk_only_bytes -= memory_len;
+            self.disk_only_memory_bytes -= memory_len;
         }
     }
 
@@ -60,11 +60,11 @@ impl EvictionQueues {
     ) {
         self.forget_memory(entry);
         self.disk_only.insert(entry, memory_len);
-        self.disk_only_bytes += memory_len;
+        self.disk_only_memory_bytes += memory_len;
     }
 
-    pub(super) fn disk_only_bytes(&self) -> u64 {
-        self.disk_only_bytes
+    pub(super) fn disk_only_memory_bytes(&self) -> u64 {
+        self.disk_only_memory_bytes
     }
 
     /// The objects of `class`, oldest first.

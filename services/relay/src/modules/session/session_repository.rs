@@ -36,7 +36,6 @@ struct SessionEntry {
     sending_bytes: Arc<SendingBytes>,
 }
 
-/// What sending to a subscriber session takes.
 #[derive(Clone)]
 pub(crate) struct SessionEgress {
     pub(crate) publisher: Arc<dyn Publisher>,

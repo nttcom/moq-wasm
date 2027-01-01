@@ -43,7 +43,6 @@ impl UnfinishedBytes {
         self.held.load(Ordering::Relaxed)
     }
 
-    /// The bytes of one more arriving object, none so far.
     pub(crate) fn object(&self) -> UnfinishedObject<'_> {
         UnfinishedObject {
             session: self,

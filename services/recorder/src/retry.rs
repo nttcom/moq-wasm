@@ -8,7 +8,6 @@ const RETRY_INITIAL_DELAY: Duration = Duration::from_secs(2);
 const RETRY_MAX_DELAY: Duration = Duration::from_secs(60);
 const RETRY_MAX_ELAPSED: Duration = Duration::from_secs(5 * 60);
 
-/// Backoff settings for requests to a cold-starting or overloaded service.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct RetryPolicy {
     pub(crate) initial_delay: Duration,
@@ -50,7 +49,6 @@ impl RetryPolicy {
     }
 }
 
-/// Tracks attempts and elapsed time for one retried request.
 pub(crate) struct RetryBudget {
     policy: RetryPolicy,
     started: Option<tokio::time::Instant>,
@@ -84,7 +82,6 @@ fn retryable(error: &reqwest::Error) -> bool {
     error.is_request()
 }
 
-/// Fetches a Google ID token for `audience`, retrying failures under `policy`.
 pub(crate) async fn fetch_identity_token(
     http: &reqwest::Client,
     audience: &str,
@@ -110,7 +107,6 @@ pub(crate) async fn fetch_identity_token(
     }
 }
 
-/// The statuses of a service too busy to answer now: 429 and 503.
 pub(crate) fn busy(status: StatusCode) -> bool {
     matches!(
         status,

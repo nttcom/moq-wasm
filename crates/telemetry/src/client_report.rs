@@ -159,7 +159,6 @@ pub struct PublisherStats {
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AudioPublisherStatValues {
-    /// Encoded audio bitrate in kbit/s.
     pub encoded_kbps: Option<f64>,
     #[serde(default)]
     pub input: AudioInputStatValues,
@@ -170,7 +169,6 @@ pub struct AudioPublisherStatValues {
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AudioInputStatValues {
-    /// Input frames per second.
     pub frames_per_second: Option<f64>,
     /// Sample rate of the latest input frame, in Hz.
     pub sample_rate: Option<f64>,
@@ -201,7 +199,6 @@ pub struct VideoPublisherStatValues {
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EncodedVideoStatValues {
-    /// Encoded video bitrate in kbit/s.
     pub encoded_kbps: Option<f64>,
     pub encoded_frames_per_second: Option<f64>,
     pub frame_size: Option<FrameSize>,

@@ -146,9 +146,7 @@ export class ReviewPlayout implements ClockFollower {
     this.audio.setVolume(volume)
   }
 
-  /// The LOC Audio Level (draft-ietf-moq-loc-04 §2.3.3.2) of the reviewed
-  /// audio object playing now; `undefined` when paused, held behind another
-  /// review, or nothing plays.
+  /// The LOC Audio Level (draft-ietf-moq-loc-04 §2.3.3.2) of the audio playing now.
   playingAudioLevel(): AudioLevel | undefined {
     if (this.clock.paused || this.clock.held) {
       return undefined

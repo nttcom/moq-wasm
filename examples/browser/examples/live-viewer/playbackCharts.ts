@@ -86,11 +86,10 @@ const CHARTS: ChartSpec[] = [
   }
 ]
 
-/// Small multiples of the playback measurements over the last minute, one
-/// scale each, sampled every `SAMPLE_INTERVAL_MS`. The buffer chart stacks
-/// what its target is made of, output latency and peak-to-peak audio jitter, under the
-/// target the bounds clamp it to and the buffer actually held. A missing
-/// measurement leaves a gap.
+/// The playback measurements over the last minute, sampled every
+/// `SAMPLE_INTERVAL_MS`. The buffer chart stacks what its target is made of,
+/// output latency and peak-to-peak audio jitter, under the clamped target and
+/// the buffer actually held. A missing measurement leaves a gap.
 export class PlaybackCharts {
   private readonly samples: PlaybackSample[] = []
   private readonly charts: Chart[]
@@ -313,8 +312,6 @@ function directLabels(samples: PlaybackSample[], series: SeriesSpec[], stacks: M
     .join('')
 }
 
-/// The tooltip is sized from its rendered text and flips to the left of the
-/// crosshair when it would run past the plot.
 function placeTooltip(svg: SVGSVGElement, plotRight: number): void {
   const box = svg.querySelector<SVGRectElement>('.playback-chart-tooltip')
   const label = svg.querySelector<SVGTextElement>('.playback-chart-tooltip-text')

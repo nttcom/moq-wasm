@@ -43,7 +43,6 @@ export type RemoteMemberView = {
 }
 
 export type RemotePlayersHandlers = {
-  /// A member's view changed.
   onChange?: () => void
   onAudioLevel?: (memberId: string, audioLevel: AudioLevel) => void
 }
@@ -80,7 +79,6 @@ export class RemotePlayers {
     this.handlers = handlers
   }
 
-  /// Plays the member's broadcast.
   add(memberId: string, broadcast: RemoteBroadcast): void {
     this.remove(memberId)
     const member: MemberPlayers = {

@@ -146,9 +146,8 @@ pub fn is_e164(number: &str) -> bool {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SigningSecret<'a> {
-    /// The secret that signs or verifies the app's tokens.
     pub secret: &'a str,
-    /// Whether the app is a relay. Callers decide whether to accept relay apps.
+    /// Callers decide whether to accept relay apps.
     pub is_relay: bool,
 }
 

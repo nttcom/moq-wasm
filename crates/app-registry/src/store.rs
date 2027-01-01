@@ -155,8 +155,8 @@ impl<D: Document> DocumentStore<D> {
     /// altered them and no other writer stored the document in between. When another writer did,
     /// it reloads and runs `change` again, at most five runs in total, so `change` must have no
     /// side effects beyond the rows it is given. Fails without storing when the document does not
-    /// exist and `Document::when_missing` is `None`, when `change` fails, when the changed rows break the rules `Document::from_rows`
-    /// checks, or when all five runs conflict.
+    /// exist and `Document::when_missing` is `None`, when `change` fails, when
+    /// `Document::from_rows` refuses the changed rows, or when all five runs conflict.
     pub async fn update<T>(
         &self,
         mut change: impl FnMut(&mut D::Rows) -> anyhow::Result<T>,

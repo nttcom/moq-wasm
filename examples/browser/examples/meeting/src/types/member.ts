@@ -4,7 +4,6 @@ export interface SubscriptionState {
   subscribeId?: bigint
 }
 
-// Local member (self)
 export interface LocalMember {
   id: string
   name: string

@@ -211,15 +211,11 @@ export class LivePlayout {
     return this.audio.positionMicrosAt(performance.now())
   }
 
-  /// Records the LOC Audio Level of a live audio object captured at
-  /// `captureMicros`; `undefined` records that the object carries none.
   recordAudioLevel(captureMicros: number, audioLevel: AudioLevel | undefined): void {
     this.audioLevels.record(captureMicros, audioLevel)
   }
 
-  /// The LOC Audio Level (draft-ietf-moq-loc-04 §2.3.3.2) of the live audio
-  /// object playing now; `undefined` when paused, nothing plays, or the object
-  /// carries no level.
+  /// The LOC Audio Level (draft-ietf-moq-loc-04 §2.3.3.2) of the audio playing now.
   playingAudioLevel(): AudioLevel | undefined {
     if (this.paused) {
       return undefined

@@ -236,7 +236,6 @@ impl<C: NalDecoderConfig> ParameterSetTracker<C> {
                 NalKind::AccessUnitDelimiter | NalKind::Other => {}
             }
         }
-        // A kind `annexb` carries replaces what was known of it.
         let merged = self.sets.iter().zip(&inline);
         ensure_parameter_set_limits::<C>(
             merged.map(|(known, inline)| if inline.is_empty() { known } else { inline }.as_slice()),

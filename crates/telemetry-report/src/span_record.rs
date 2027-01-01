@@ -38,8 +38,8 @@ struct EnteredSpan {
 }
 
 thread_local! {
-    /// Each span entered on this thread, innermost last. An `Instrumented` future enters and exits its span on
-    /// the thread that polls it, so the stack stays balanced per thread.
+    /// The spans entered on this thread, innermost last. An `Instrumented` future enters and exits
+    /// its span on the thread that polls it, so the stack stays balanced.
     static ENTERED: RefCell<Vec<EnteredSpan>> = const { RefCell::new(Vec::new()) };
 }
 

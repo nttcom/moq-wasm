@@ -104,7 +104,6 @@ impl Attempt {
     };
 }
 
-/// Whom an attempt asks.
 enum Target {
     Publisher(PublisherId),
     /// A publisher lookup not yet dispatched, run as for this peer.
@@ -129,7 +128,6 @@ struct Pending {
     overdue: bool,
 }
 
-/// Names one attempt of one track entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct AttemptId(u64);
 
@@ -172,7 +170,6 @@ impl PublisherSearch {
         }
     }
 
-    /// Creating a track that has not lost a producer.
     pub(crate) fn is_first_creation(&self) -> bool {
         *self.creation.borrow() == CreationState::Creating && self.last_producer_end.is_none()
     }
@@ -238,7 +235,6 @@ impl PublisherSearch {
         self.insert(Attempt::EXACT_CLIENT, Target::Lookup(requester))
     }
 
-    /// Starts the attempt of a SUBSCRIBE to `publisher`.
     pub(crate) fn start_for(&mut self, publisher: PublisherId, attempt: Attempt) -> AttemptId {
         self.insert(attempt, Target::Publisher(publisher))
     }

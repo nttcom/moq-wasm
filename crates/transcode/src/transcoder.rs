@@ -14,16 +14,8 @@ use crate::{
     pipeline::{app_sink, app_source, bus_error, end_of_stream, launch, video_buffer},
 };
 
-/// Renditions key only where the source does: the encoder's own keyframe
-/// interval is pushed out of reach and a key unit is requested for the frame
-/// that carries a source keyframe's presentation time, so every rendition group
-/// starts on the same presentation time as the source group
-/// (draft-ietf-moq-cmsf-01 §3.2). The request is made from a probe on the
-/// encoder's sink pad as that frame arrives, and asks for the next frame rather
-/// than for a running time: GstVideoEncoder 1.24 matches requested running
-/// times against timestamps it has already shifted by the encoder's `min_pts`,
-/// which x264enc sets to 1000 hours, so a request for the source time is never
-/// honoured there.
+/// Out of reach: a rendition keys only when the encoder's sink probe asks for
+/// it (docs/architecture/transcode/architecture.md, "Keyframe Alignment").
 const MAX_KEYFRAME_INTERVAL_FRAMES: u32 = i32::MAX as u32;
 const INPUT_QUEUE_BYTES: u32 = 4 * 1024 * 1024;
 const KEYFRAME_TIME_WINDOW_US: u64 = 10_000_000;

@@ -27,8 +27,7 @@ struct CachedToken {
     expires_at: Instant,
 }
 
-/// An OAuth access token and how long it is still valid. It has no `Debug`, so
-/// that it cannot be logged by accident.
+/// Has no `Debug`, so that it cannot be logged by accident.
 pub struct AccessToken {
     pub value: String,
     pub expires_in: Duration,

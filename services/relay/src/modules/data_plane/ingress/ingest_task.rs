@@ -96,7 +96,6 @@ impl IngestTask {
         }
     }
 
-    /// Records a Largest Object the publisher of this subscription reported.
     pub(crate) fn note_largest(&self, largest: moqt::object::Location) {
         self.cache.note_largest(largest);
     }

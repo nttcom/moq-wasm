@@ -1,4 +1,4 @@
-/// The example list's category buttons: each shows only its section, and "all" shows every section.
+/// The example list's category buttons.
 const buttons = [...document.querySelectorAll<HTMLButtonElement>('[data-filter]')]
 const sections = [...document.querySelectorAll<HTMLElement>('[data-section]')]
 
@@ -12,7 +12,6 @@ for (const button of buttons) {
       section.hidden = filter !== 'all' && section.dataset.section !== filter
     }
   })
-  // The counts follow the cards, so adding an example updates them.
   const shown = sections.filter((section) => filter === 'all' || section.dataset.section === filter)
   button.querySelector('.count')!.textContent = String(
     shown.reduce((count, section) => count + section.querySelectorAll('.example').length, 0)

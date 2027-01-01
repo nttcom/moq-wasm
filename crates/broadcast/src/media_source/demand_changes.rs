@@ -12,9 +12,8 @@ use moqt::{
 use tokio::sync::{Notify, mpsc};
 
 /// The changes of whether a subscriber takes one of a `MediaSource`'s
-/// tracks that nobody has read yet, at most one per track, so a reader that
-/// falls behind, or never reads, holds one change per track rather than
-/// every transition. Clones read the same changes, each change once.
+/// tracks that nobody has read yet, at most one per track, so a slow reader
+/// builds up no backlog. Clones read the same changes, each change once.
 #[derive(Clone)]
 pub struct DemandChanges {
     unread: Arc<Unread>,

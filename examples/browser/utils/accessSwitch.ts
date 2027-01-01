@@ -103,7 +103,6 @@ function tone(name: 'warning' | 'danger', iconName: string): void {
   description.replaceChildren(icon(iconName))
 }
 
-/// Puts what the mode means, and the caution every mode shares, in the ⓘ beside the switch.
 function describe(note: string): void {
   const text = `${note}\n${CAUTION}`
   description.dataset.tip = text

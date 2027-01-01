@@ -12,12 +12,11 @@ import { positionMicrosFrom } from './playoutClock'
 
 const MILLIS_PER_SECOND = 1_000
 const MICROS_PER_MILLI = 1_000
-/// Within this distance a chunk continues the previous one sample for sample
-/// and the difference is reported as drift for the clock to absorb. Capture
-/// timestamps are millisecond-precise, `currentTime` advances a render
-/// quantum at a time and `outputLatency` can be revised after start-up, so a
-/// chunk placed on its own target would leave a gap or an overlap each time;
-/// only a hole this wide in the source is played as a hole.
+/// A chunk this close to the end of the previous one continues it, and the
+/// difference is reported as drift; only a wider hole is played as a hole.
+/// Capture timestamps and `currentTime` are coarse and `outputLatency` can change
+/// after start-up, so placing each chunk on its own target would leave gaps or
+/// overlaps.
 const CONTIGUOUS_TOLERANCE_MS = 100
 const RENDERING_POLL_MS = 10
 const CONCEALMENT_LEAD_MS = 20

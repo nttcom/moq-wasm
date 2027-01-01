@@ -73,7 +73,7 @@ impl Event {
             "left" => arbiter.left(now_ms, &namespace(&self.who)),
             "start" => arbiter.start_episode(now_ms, self.who == "policy"),
             "end" => arbiter.end_episode(now_ms),
-            "loss" => arbiter.session_lost(now_ms),
+            "loss" => arbiter.session_lost(),
             other => panic!("unknown event {other}"),
         }
     }

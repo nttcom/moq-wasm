@@ -52,11 +52,9 @@ function idleChannel(): Channel {
   return { rms: FLOOR_DB, peakHold: FLOOR_DB, peakHoldUntil: 0, speaking: false, silent: true }
 }
 
-/// Measures the microphone input and shows the bot's playback level on the page in one animation
-/// loop. The bot level follows the audio object at the player's current position, live or in
-/// review, through `SourceView.playingAudioLevel()` (the publisher's LOC Audio Level,
-/// draft-ietf-moq-loc-04 §2.3.3.2); the page does not tap the audio output. The transport well
-/// draws approximate live microphone and bot levels over the replayable window.
+/// Measures the microphone and shows the bot's level at the player's position, live or in review.
+/// The bot level is the publisher's LOC Audio Level (draft-ietf-moq-loc-04 §2.3.3.2), not measured
+/// from the audio output.
 export class AcousticMonitor {
   private context: AudioContext | undefined
   private micSource: MediaStreamAudioSourceNode | undefined

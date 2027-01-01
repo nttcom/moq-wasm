@@ -24,13 +24,11 @@ const DEFAULT_VALUES: Record<VoiceAgentOptionKey, string> = {
   tts: 'gemini-3.8-flash-lite-tts'
 }
 
-/// The values the table allows for `key`; empty when the table lacks the key or lists none.
 export function optionValues(table: BotOptionTable, key: VoiceAgentOptionKey): BotOptionValue[] {
   const values = table[key]
   return Array.isArray(values) && values.length > 0 ? values : []
 }
 
-/// The controls to show: keys the table allows at least one value for.
 export function visibleOptionKeys(table: BotOptionTable): VoiceAgentOptionKey[] {
   return VOICE_AGENT_OPTION_KEYS.filter((key) => optionValues(table, key).length > 0)
 }

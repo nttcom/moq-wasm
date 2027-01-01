@@ -13,6 +13,19 @@ See [`crates/transcode/README.md`](../../../crates/transcode/README.md) for usag
 | `ladder` | Standard rendition ladder for `Transcoder`. |
 | `pipeline` | Shared GStreamer pipeline, `appsrc`/`appsink`, and buffer helpers. |
 
+## Keyframe Alignment
+
+Renditions key only where the source does. The encoder's own keyframe interval
+is pushed out of reach, and a key unit is requested for the frame that carries a
+source keyframe's presentation time, so every rendition group starts on the same
+presentation time as the source group (draft-ietf-moq-cmsf-01 §3.2).
+
+The request is made from a probe on the encoder's sink pad as that frame
+arrives, and asks for the next frame rather than for a running time.
+GstVideoEncoder 1.24 matches requested running times against timestamps it has
+already shifted by the encoder's `min_pts`, which x264enc sets to 1000 hours, so
+a request for the source time is never honoured there.
+
 ## Blocking Decode Pipelines
 
 `decode_pcm`, `Loudness::measure`, and `sample_frames` take an `EventSource`,
