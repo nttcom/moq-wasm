@@ -10,3 +10,12 @@ Until then a `publish_on_demand` track keeps being produced for a subscription p
 ## Plan
 
 Ending it gives up resuming when a draft-18 update moves the End Group out after it was passed; the relay ends it (`egress/scheduler.rs` `EndGroupReached`).
+
+## What was tried
+
+Ending it from the first write past the End Group was dropped:
+
+- A peer UNSUBSCRIBE, update or Joining FETCH naming the ended PUBLISH waited for another track's unanswered PUBLISH, stopping the event loop. (Fixed since: only a message naming that PUBLISH waits.)
+- With the outlet removed, UNSUBSCRIBE no longer cancelled a blocked send, so `write` never returned.
+- Ending a paused subscription reset the stream of a group it was withheld an object of, losing delivered objects.
+- Ending a PUBLISH during a GOAWAY move had the new server told that a live track ended.
