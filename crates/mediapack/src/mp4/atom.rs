@@ -16,12 +16,10 @@ pub struct AtomHeader {
     pub size: u64,
 }
 
-/// Interprets the atom header at the start of `bytes`. `bytes` begins at the
-/// atom and holds at least its header; `remaining` is how many bytes are left
-/// in the file from that atom. A size of 1 reads the 64-bit size after the
-/// 8-byte header; a size of 0 runs to the end of the file. Fails when the
-/// header is truncated, the size is below the header length, or the atom
-/// passes the end of the file.
+/// `bytes` begins at the atom and holds at least its header; `remaining` is
+/// how many bytes are left in the file from that atom. Fails when the header
+/// is truncated, the size is below the header length, or the atom passes the
+/// end of the file.
 pub fn parse_atom_header(bytes: &[u8], remaining: u64) -> Result<AtomHeader> {
     ensure!(
         remaining >= HEADER_LENGTH as u64,
@@ -29,50 +27,37 @@ pub fn parse_atom_header(bytes: &[u8], remaining: u64) -> Result<AtomHeader> {
     );
     ensure!(bytes.len() >= HEADER_LENGTH, "atom header is truncated");
     let size32 = u32::from_be_bytes(bytes[..4].try_into()?) as u64;
-    let kind = bytes[4..HEADER_LENGTH].try_into()?;
-    let name = |kind: &[u8; 4]| kind.escape_ascii().to_string();
-    if size32 == 1 {
-        ensure!(
-            remaining >= LARGE_HEADER_LENGTH as u64,
-            "atom {} header is truncated: {remaining} bytes left",
-            name(&kind)
-        );
-        ensure!(
-            bytes.len() >= LARGE_HEADER_LENGTH,
-            "atom {} header is truncated",
-            name(&kind)
-        );
-        let size = u64::from_be_bytes(bytes[HEADER_LENGTH..LARGE_HEADER_LENGTH].try_into()?);
-        ensure!(
-            size >= LARGE_HEADER_LENGTH as u64,
-            "atom {} has invalid size {size}",
-            name(&kind)
-        );
-        ensure!(
-            size <= remaining,
-            "atom {} size {size} passes the {remaining}-byte end",
-            name(&kind)
-        );
-        return Ok(AtomHeader {
-            kind,
-            header_length: LARGE_HEADER_LENGTH as u8,
-            size,
-        });
-    }
-    let size = if size32 == 0 { remaining } else { size32 };
+    let kind: [u8; 4] = bytes[4..HEADER_LENGTH].try_into()?;
+    let name = kind.escape_ascii();
+    let header_length = if size32 == 1 {
+        LARGE_HEADER_LENGTH
+    } else {
+        HEADER_LENGTH
+    };
     ensure!(
-        size >= HEADER_LENGTH as u64,
-        "atom {} has invalid size {size}",
-        name(&kind)
+        remaining >= header_length as u64,
+        "atom {name} header is truncated: {remaining} bytes left"
+    );
+    ensure!(
+        bytes.len() >= header_length,
+        "atom {name} header is truncated"
+    );
+    let size = match size32 {
+        0 => remaining,
+        1 => u64::from_be_bytes(bytes[HEADER_LENGTH..LARGE_HEADER_LENGTH].try_into()?),
+        size => size,
+    };
+    ensure!(
+        size >= header_length as u64,
+        "atom {name} has invalid size {size}"
     );
     ensure!(
         size <= remaining,
-        "atom {} size {size} passes the {remaining}-byte end",
-        name(&kind)
+        "atom {name} size {size} passes the {remaining}-byte end"
     );
     Ok(AtomHeader {
         kind,
-        header_length: HEADER_LENGTH as u8,
+        header_length: header_length as u8,
         size,
     })
 }

@@ -1,6 +1,6 @@
 use super::super::{
-    TrackMaterial, build_aad, ctr, derive_secret, expand_key_and_salt, key_label, nonce,
-    salt_label, seal_raw,
+    KEY_LABEL_PREFIX, SALT_LABEL_PREFIX, TrackMaterial, build_aad, ctr, derive_secret,
+    expand_key_and_salt, label, nonce, seal_raw,
 };
 use super::{decode_hex, metadata, vector_base_key, vector_track};
 use crate::keys::{CipherSuite, KeyId, TrackBaseKey};
@@ -16,8 +16,8 @@ fn appendix_b2_key_derivation_vector() {
 
     // Act
     let secret = derive_secret(base_key_bytes);
-    let key_label = key_label(&track, suite, key_id);
-    let salt_label = salt_label(&track, suite, key_id);
+    let key_label = label(KEY_LABEL_PREFIX, &track, suite, key_id);
+    let salt_label = label(SALT_LABEL_PREFIX, &track, suite, key_id);
     let (key, salt) = expand_key_and_salt(&secret, &key_label, &salt_label, suite);
 
     // Assert

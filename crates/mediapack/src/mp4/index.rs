@@ -137,6 +137,7 @@ struct RawSample {
 
 /// A sample of a progressive file with its presentation timeline applied.
 pub(super) struct ProgressiveSample {
+    pub(super) track_id: u32,
     pub(super) offset: u64,
     pub(super) size: u32,
     pub(super) dts: Timestamp,
@@ -263,10 +264,10 @@ impl SampleTable {
 
     pub(super) fn expand_progressive(
         &self,
+        track_id: u32,
         timescale: u32,
         timeline: &EditTimeline,
         movie_timescale: u32,
-        file_size: u64,
     ) -> Result<Vec<ProgressiveSample>> {
         ensure!(timescale != 0, "mdhd declares a zero timescale");
         ensure!(movie_timescale != 0, "mvhd declares a zero timescale");
@@ -274,7 +275,7 @@ impl SampleTable {
             i128::from(timeline.delay_movie) * i128::from(timescale),
             i128::from(movie_timescale),
         );
-        self.table_samples(file_size)?
+        self.table_samples(u64::MAX)?
             .into_iter()
             .map(|sample| {
                 let dts_ticks =
@@ -287,6 +288,7 @@ impl SampleTable {
                     dts.saturating_add(delta)
                 };
                 Ok(ProgressiveSample {
+                    track_id,
                     offset: sample.offset,
                     size: sample.size,
                     dts: Timestamp::from_micros(dts.max(0) as u64),

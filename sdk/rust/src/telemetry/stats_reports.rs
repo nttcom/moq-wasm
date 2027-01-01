@@ -1,5 +1,6 @@
 use std::{
     collections::BTreeMap,
+    panic::{AssertUnwindSafe, catch_unwind},
     sync::{Arc, Mutex},
 };
 
@@ -11,21 +12,16 @@ use telemetry_report::{now_ms, token_of};
 use super::{SessionScope, Telemetry, report_batches::ReportBatches};
 use crate::Session;
 
-type PlayerSample = Arc<dyn Fn() -> PlayerStatValues + Send + Sync>;
-type PublisherSample = Arc<dyn Fn() -> AudioPublisherStatValues + Send + Sync>;
-
-#[derive(Clone)]
-enum Sample {
-    Player(PlayerSample),
-    Publisher(PublisherSample),
-}
+/// Runs one stats closure and queues its values, sampled at `time_ms`, under
+/// the registration's scope and names.
+type Report = Arc<dyn Fn(&ReportBatches, &Registration, u64) + Send + Sync>;
 
 #[derive(Clone)]
 struct Registration {
     scope: SessionScope,
     track_namespace: String,
     media_source: String,
-    sample: Sample,
+    report: Report,
 }
 
 #[derive(Default)]
@@ -34,7 +30,6 @@ struct Registrations {
     entries: BTreeMap<u64, Registration>,
 }
 
-/// The stats closures of one `Telemetry`, keyed by registration id.
 #[derive(Default)]
 pub(super) struct StatsRegistry(Mutex<Registrations>);
 
@@ -72,67 +67,15 @@ impl StatsRegistry {
         };
         let time_ms = now_ms();
         for (id, registration) in registrations {
-            let Registration {
-                scope,
-                track_namespace,
-                media_source,
-                sample,
-            } = registration;
-            match sample {
-                Sample::Player(sample) => {
-                    let Some(values) =
-                        self.sample_or_unregister(id, &track_namespace, &media_source, || sample())
-                    else {
-                        continue;
-                    };
-                    batches.push_stats(
-                        token_of(Some(scope.id())),
-                        PlayerStats {
-                            time_ms,
-                            track_namespace: Some(track_namespace),
-                            media_source: Some(media_source),
-                            values,
-                        },
-                    );
-                }
-                Sample::Publisher(sample) => {
-                    let Some(audio) =
-                        self.sample_or_unregister(id, &track_namespace, &media_source, || sample())
-                    else {
-                        continue;
-                    };
-                    batches.push_publisher_stats(
-                        token_of(Some(scope.id())),
-                        PublisherStats {
-                            time_ms,
-                            track_namespace: Some(track_namespace),
-                            media_source: Some(media_source),
-                            audio: Some(audio),
-                            video: None,
-                        },
-                    );
-                }
-            }
-        }
-    }
-
-    fn sample_or_unregister<T>(
-        &self,
-        id: u64,
-        track_namespace: &str,
-        media_source: &str,
-        sample: impl FnOnce() -> T,
-    ) -> Option<T> {
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(sample)) {
-            Ok(values) => Some(values),
-            Err(_) => {
+            let report =
+                AssertUnwindSafe(|| (registration.report)(batches, &registration, time_ms));
+            if catch_unwind(report).is_err() {
                 tracing::warn!(
-                    track_namespace = %track_namespace,
-                    media_source = %media_source,
+                    track_namespace = %registration.track_namespace,
+                    media_source = %registration.media_source,
                     "stats sample closure panicked"
                 );
                 self.unregister(id);
-                None
             }
         }
     }
@@ -168,7 +111,15 @@ impl Telemetry {
             scope: session.telemetry_scope(),
             track_namespace: track_namespace.join("/"),
             media_source: media_source.to_string(),
-            sample: Sample::Player(Arc::new(sample)),
+            report: Arc::new(move |batches, registration, time_ms| {
+                let stats = PlayerStats {
+                    time_ms,
+                    track_namespace: Some(registration.track_namespace.clone()),
+                    media_source: Some(registration.media_source.clone()),
+                    values: sample(),
+                };
+                batches.push_stats(token_of(Some(registration.scope.id())), stats);
+            }),
         })
     }
 
@@ -188,7 +139,16 @@ impl Telemetry {
             scope: session.telemetry_scope(),
             track_namespace: track_namespace.join("/"),
             media_source: media_source.to_string(),
-            sample: Sample::Publisher(Arc::new(sample)),
+            report: Arc::new(move |batches, registration, time_ms| {
+                let stats = PublisherStats {
+                    time_ms,
+                    track_namespace: Some(registration.track_namespace.clone()),
+                    media_source: Some(registration.media_source.clone()),
+                    audio: Some(sample()),
+                    video: None,
+                };
+                batches.push_publisher_stats(token_of(Some(registration.scope.id())), stats);
+            }),
         })
     }
 }

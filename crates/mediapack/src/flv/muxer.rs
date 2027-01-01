@@ -41,7 +41,7 @@ impl Muxer {
     }
 
     pub fn push(&mut self, event: &MediaEvent) -> Result<Bytes> {
-        let tag = match event {
+        let (tag_type, timestamp, data) = match event {
             MediaEvent::Streams(streams) => {
                 if !self.header_written {
                     self.streams = *streams;
@@ -53,11 +53,7 @@ impl Muxer {
                 self.video_config = Some(config.clone());
                 let mut data = BytesMut::from(&AVC_SEQUENCE_HEADER[..]);
                 data.put_slice(&config.to_bytes());
-                Tag {
-                    tag_type: TagType::Video,
-                    timestamp: self.last_video_timestamp,
-                    data: data.freeze(),
-                }
+                (TagType::Video, self.last_video_timestamp, data)
             }
             MediaEvent::Video(sample) => {
                 let nal_length_size = self
@@ -77,32 +73,24 @@ impl Muxer {
                         nal_length_size,
                     ),
                 );
-                Tag {
-                    tag_type: TagType::Video,
-                    timestamp: sample.dts,
-                    data: data.freeze(),
-                }
+                (TagType::Video, sample.dts, data)
             }
             MediaEvent::AudioConfig(config) => {
                 let mut data = BytesMut::from(&AAC_SEQUENCE_HEADER[..]);
                 data.put_slice(&config.aac()?.to_bytes());
-                Tag {
-                    tag_type: TagType::Audio,
-                    timestamp: Timestamp::ZERO,
-                    data: data.freeze(),
-                }
+                (TagType::Audio, Timestamp::ZERO, data)
             }
             MediaEvent::Audio(sample) => {
                 let mut data = BytesMut::from(&AAC_RAW[..]);
                 data.put_slice(&sample.data);
-                Tag {
-                    tag_type: TagType::Audio,
-                    timestamp: sample.pts,
-                    data: data.freeze(),
-                }
+                (TagType::Audio, sample.pts, data)
             }
         };
-        Ok(self.push_tag(&tag))
+        Ok(self.push_tag(&Tag {
+            tag_type,
+            timestamp,
+            data: data.freeze(),
+        }))
     }
 
     pub fn push_tag(&mut self, tag: &Tag) -> Bytes {

@@ -7,7 +7,7 @@ use crate::{
     mp4::{
         atom::{Atom, FullAtom, find, full_atom, parse_atom_header, read_u32, strict_atoms},
         fragment::read_fragment,
-        isobmff::{UNITY_MATRIX, ftyp, full_box, plain_box},
+        isobmff::{ftyp, full_box, mdhd, mvhd, plain_box},
         track::{Media, read_track},
     },
     sample::Timestamp,
@@ -22,8 +22,7 @@ const MOVIE_CHILDREN: [&[u8]; 4] = [b"mvhd", b"trak", b"mvex", b"udta"];
 ///
 /// Feed the source `moov` to [`Self::new`], then each complete `moof` and its
 /// following `mdat` to [`Self::push_fragment`]. [`Self::finish`] returns the
-/// header bytes to write first and the source file ranges to copy after it in
-/// order.
+/// plan.
 pub struct ProgressiveMp4 {
     tracks: Vec<TrackState>,
     ranges: Vec<Range<u64>>,
@@ -147,7 +146,7 @@ impl ProgressiveMp4 {
         let mdat_payload_bytes = mdat_size - 8;
         let mdat_payload_length =
             usize::try_from(mdat_payload_bytes).context("mdat is too large to index")?;
-        let fragment = read_fragment(payload, moof_size, mdat_payload_length, true)?;
+        let runs = read_fragment(payload, moof_size, mdat_payload_length, true)?;
         let mdat_payload_start = moof_offset
             .checked_add(header.size)
             .and_then(|offset| offset.checked_add(8))
@@ -159,45 +158,30 @@ impl ProgressiveMp4 {
         let mut payload_offset = self.payload_offset;
         let mut intervals = Vec::new();
         let mut staged_samples = Vec::new();
-        for run in &fragment.runs {
+        for run in &runs {
             let track_index = self
                 .tracks
                 .iter()
                 .position(|track| track.track_id == run.track_id)
                 .with_context(|| format!("fragment references unknown track {}", run.track_id))?;
-            let mut offset_in_mdat = run
-                .data_offset
-                .checked_sub(fragment.media_data_offset)
-                .context("trun data offset precedes mdat payload")?;
-            let mut decode_time = run.decode_time;
             for sample in &run.samples {
-                let end = offset_in_mdat
-                    .checked_add(sample.size as usize)
-                    .context("sample offset overflow")?;
-                ensure!(
-                    end <= mdat_payload_length,
-                    "mdat is shorter than sample at offset {offset_in_mdat}"
-                );
-                intervals.push((offset_in_mdat, end));
+                let size = sample.range.len() as u32;
+                intervals.push((sample.range.start, sample.range.end));
                 staged_samples.push((
                     track_index,
-                    mdat_payload_start + offset_in_mdat as u64,
+                    mdat_payload_start + sample.range.start as u64,
                     SampleRecord {
-                        decode_time,
+                        decode_time: sample.decode_time,
                         duration: sample.duration,
-                        size: sample.size,
+                        size,
                         composition_offset: sample.composition_offset,
                         is_sync: sample.is_sync,
                         output_offset: payload_offset,
                     },
                 ));
                 payload_offset = payload_offset
-                    .checked_add(u64::from(sample.size))
+                    .checked_add(u64::from(size))
                     .context("mdat payload size overflow")?;
-                offset_in_mdat = end;
-                decode_time = decode_time
-                    .checked_add(sample.duration)
-                    .context("decode time overflow")?;
             }
         }
         ensure!(!staged_samples.is_empty(), "fragment has no samples");
@@ -233,8 +217,7 @@ impl ProgressiveMp4 {
         Ok(())
     }
 
-    /// Builds the progressive header and source copy ranges. Fails when the
-    /// input had no samples.
+    /// Fails when the input had no samples.
     pub fn finish(mut self) -> Result<ProgressivePlan> {
         ensure!(
             self.tracks.iter().any(|track| !track.samples.is_empty()),
@@ -540,7 +523,7 @@ fn build_moov(
     next_track_id: u32,
 ) -> Result<Bytes> {
     let mut moov = BytesMut::new();
-    moov.put_slice(&write_mvhd(movie_duration, next_track_id));
+    moov.put_slice(&mvhd(MOVIE_TIMESCALE, Some(movie_duration), next_track_id));
     for (track, table) in tracks.iter().zip(tables) {
         let track_duration = table
             .delay_movie
@@ -558,31 +541,18 @@ fn build_moov(
         minf.put_slice(&track.dinf);
         minf.put_slice(&write_stbl(track, table, base_offset)?);
         let mut mdia = BytesMut::new();
-        mdia.put_slice(&write_mdhd(track, table.media_duration));
+        mdia.put_slice(&mdhd(
+            track.mdhd.flags,
+            track.mdhd.timescale,
+            Some(table.media_duration),
+            track.mdhd.language,
+        ));
         mdia.put_slice(&track.hdlr);
         mdia.put_slice(&plain_box(b"minf", &minf));
         trak.put_slice(&plain_box(b"mdia", &mdia));
         moov.put_slice(&plain_box(b"trak", &trak));
     }
     Ok(plain_box(b"moov", &moov))
-}
-
-fn write_mvhd(duration: u64, next_track_id: u32) -> Bytes {
-    let mut payload = BytesMut::new();
-    payload.put_u64(0);
-    payload.put_u64(0);
-    payload.put_u32(MOVIE_TIMESCALE);
-    payload.put_u64(duration);
-    payload.put_u32(0x0001_0000);
-    payload.put_u16(0x0100);
-    payload.put_u16(0);
-    payload.put_bytes(0, 8);
-    for value in UNITY_MATRIX {
-        payload.put_u32(value);
-    }
-    payload.put_bytes(0, 24);
-    payload.put_u32(next_track_id);
-    full_box(b"mvhd", 1, 0, &payload)
 }
 
 fn write_tkhd(track: &TrackState, duration: u64) -> Bytes {
@@ -604,18 +574,6 @@ fn write_tkhd(track: &TrackState, duration: u64) -> Bytes {
     payload.put_u32(tkhd.width);
     payload.put_u32(tkhd.height);
     full_box(b"tkhd", 1, tkhd.flags, &payload)
-}
-
-fn write_mdhd(track: &TrackState, duration: u64) -> Bytes {
-    let mdhd = &track.mdhd;
-    let mut payload = BytesMut::new();
-    payload.put_u64(0);
-    payload.put_u64(0);
-    payload.put_u32(mdhd.timescale);
-    payload.put_u64(duration);
-    payload.put_u16(mdhd.language);
-    payload.put_u16(0);
-    full_box(b"mdhd", 1, mdhd.flags, &payload)
 }
 
 fn write_edts(media_time: i64, delay_movie: u64, edit_duration_movie: u64) -> Bytes {

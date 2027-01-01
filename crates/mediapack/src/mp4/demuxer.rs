@@ -6,9 +6,10 @@ use bytes::{Bytes, BytesMut};
 use crate::{
     mp4::{
         atom::{atoms, find, full_atom, read_u32},
-        fragment::{SampleEntry, read_fragment},
+        fragment::{FragmentSample, read_fragment},
         index::{
-            UNKNOWN_FILE_SAMPLE_LIMIT, read_edit_timeline, read_movie_timescale, read_sample_table,
+            ProgressiveSample, UNKNOWN_FILE_SAMPLE_LIMIT, read_edit_timeline, read_movie_timescale,
+            read_sample_table,
         },
         track::{Media, Track, find_path, read_track},
     },
@@ -32,17 +33,8 @@ struct PendingMoof {
 }
 
 struct ProgressiveState {
-    samples: VecDeque<ScheduledSample>,
+    samples: VecDeque<ProgressiveSample>,
     mdat: Option<StreamingMdat>,
-}
-
-struct ScheduledSample {
-    track_id: u32,
-    offset: u64,
-    size: u32,
-    dts: Timestamp,
-    pts: Timestamp,
-    is_sync: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -123,18 +115,18 @@ impl Demuxer {
         };
         if kind == *b"mdat" {
             ensure!(self.movie_seen, "MP4 has mdat before moov");
-            if self.progressive.is_some() {
-                let atom_start = self.position;
-                let end = atom_start.checked_add(size).context("atom size overflow")?;
-                let payload_start = atom_start
+            if let Some(progressive) = &mut self.progressive {
+                let end = self
+                    .position
+                    .checked_add(size)
+                    .context("atom size overflow")?;
+                let payload_start = self
+                    .position
                     .checked_add(header_length as u64)
                     .context("atom offset overflow")?;
                 let _ = self.buffer.split_to(header_length);
                 self.position = payload_start;
-                self.progressive
-                    .as_mut()
-                    .expect("checked progressive mode above")
-                    .mdat = Some(StreamingMdat { payload_start, end });
+                progressive.mdat = Some(StreamingMdat { payload_start, end });
                 return self.stream_progressive_mdat();
             }
         }
@@ -181,21 +173,12 @@ impl Demuxer {
                     .context("trak has no stbl")?;
                 let table = read_sample_table(stbl.payload, u64::MAX, &mut sample_budget)?;
                 let timeline = read_edit_timeline(trak.payload)?;
-                for sample in table.expand_progressive(
+                scheduled.extend(table.expand_progressive(
+                    track_id,
                     track.timescale,
                     &timeline,
                     movie_timescale,
-                    u64::MAX,
-                )? {
-                    scheduled.push(ScheduledSample {
-                        track_id,
-                        offset: sample.offset,
-                        size: sample.size,
-                        dts: sample.dts,
-                        pts: sample.pts,
-                        is_sync: sample.is_sync,
-                    });
-                }
+                )?);
                 self.tracks.insert(track_id, track);
             }
             scheduled.sort_by_key(|sample| sample.offset);
@@ -233,7 +216,7 @@ impl Demuxer {
         let Some(moof) = self.pending_moof.take() else {
             return Ok(Vec::new());
         };
-        let fragment = read_fragment(
+        let runs = read_fragment(
             &moof.atom[moof.header_length..],
             moof.atom.len(),
             payload.len(),
@@ -241,47 +224,32 @@ impl Demuxer {
         )?;
 
         let mut events = Vec::new();
-        for run in fragment.runs {
+        for run in runs {
             let track = self
                 .tracks
                 .get(&run.track_id)
                 .with_context(|| format!("fragment references unknown track {}", run.track_id))?;
-            let mut decode_time = run.decode_time;
-            let mut offset = run
-                .data_offset
-                .checked_sub(fragment.media_data_offset)
-                .context("trun data offset precedes mdat payload")?;
-            for sample in &run.samples {
-                let end = offset
-                    .checked_add(sample.size as usize)
-                    .context("sample offset overflow")?;
-                ensure!(
-                    end <= payload.len(),
-                    "mdat is shorter than sample at offset {offset}"
-                );
-                events.push(sample.build_event(track, payload.slice(offset..end), decode_time)?);
-                offset = end;
-                decode_time = decode_time
-                    .checked_add(sample.duration)
-                    .context("decode time overflow")?;
+            for sample in run.samples {
+                events.push(sample.build_event(track, payload)?);
             }
         }
         Ok(events)
     }
 
     fn stream_progressive_mdat(&mut self) -> Result<Option<Vec<MediaEvent>>> {
+        let Some(progressive) = &mut self.progressive else {
+            return Ok(None);
+        };
         let mut events = Vec::new();
-        let outcome = stream_progressive_samples(
+        let outcome = progressive.stream_samples(
             &mut self.buffer,
             &mut self.position,
             &self.tracks,
-            self.progressive.as_mut(),
             &mut events,
         );
         match outcome {
-            Ok(StreamOutcome::NoMdat) => Ok(None),
-            Ok(StreamOutcome::Finished) => Ok(Some(events)),
-            Ok(StreamOutcome::Waiting) => wait_or_events(events),
+            Ok(()) if progressive.mdat.is_some() && events.is_empty() => Ok(None),
+            Ok(()) => Ok(Some(events)),
             Err(error) if events.is_empty() => Err(error),
             Err(error) => {
                 self.deferred_error = Some(error);
@@ -291,95 +259,71 @@ impl Demuxer {
     }
 }
 
-enum StreamOutcome {
-    NoMdat,
-    Finished,
-    Waiting,
-}
-
-fn stream_progressive_samples(
-    buffer: &mut BytesMut,
-    position: &mut u64,
-    tracks: &BTreeMap<u32, Track>,
-    progressive: Option<&mut ProgressiveState>,
-    events: &mut Vec<MediaEvent>,
-) -> Result<StreamOutcome> {
-    let Some(progressive) = progressive else {
-        return Ok(StreamOutcome::NoMdat);
-    };
-    let Some(mdat) = progressive.mdat else {
-        return Ok(StreamOutcome::NoMdat);
-    };
-    loop {
-        if *position >= mdat.end {
-            progressive.mdat = None;
-            return Ok(StreamOutcome::Finished);
-        }
-        let Some(sample) = progressive.samples.front() else {
-            skip_buffered(buffer, position, mdat.end);
+impl ProgressiveState {
+    /// Emits the buffered samples of the open mdat and skips the bytes between
+    /// them. Leaves `mdat` set when the rest of it is still to come.
+    fn stream_samples(
+        &mut self,
+        buffer: &mut BytesMut,
+        position: &mut u64,
+        tracks: &BTreeMap<u32, Track>,
+        events: &mut Vec<MediaEvent>,
+    ) -> Result<()> {
+        while let Some(mdat) = self.mdat {
             if *position >= mdat.end {
-                progressive.mdat = None;
-                return Ok(StreamOutcome::Finished);
+                self.mdat = None;
+                break;
             }
-            return Ok(StreamOutcome::Waiting);
-        };
-        ensure!(
-            sample.offset >= mdat.payload_start,
-            "sample at offset {} precedes mdat at {}",
-            sample.offset,
-            mdat.payload_start
-        );
-        if sample.offset >= mdat.end {
-            skip_buffered(buffer, position, mdat.end);
-            if *position >= mdat.end {
-                progressive.mdat = None;
-                return Ok(StreamOutcome::Finished);
+            let next = self.samples.front();
+            let Some(sample) = next.filter(|sample| sample.offset < mdat.end) else {
+                skip_buffered(buffer, position, mdat.end);
+                if *position < mdat.end {
+                    break;
+                }
+                continue;
+            };
+            ensure!(
+                sample.offset >= mdat.payload_start,
+                "sample at offset {} precedes mdat at {}",
+                sample.offset,
+                mdat.payload_start
+            );
+            let sample_end = sample
+                .offset
+                .checked_add(u64::from(sample.size))
+                .context("sample offset overflow")?;
+            ensure!(
+                sample_end <= mdat.end,
+                "sample at offset {} with size {} passes the mdat end {}",
+                sample.offset,
+                sample.size,
+                mdat.end
+            );
+            if sample.offset > *position {
+                skip_buffered(buffer, position, sample.offset);
+                if *position < sample.offset {
+                    break;
+                }
             }
-            return Ok(StreamOutcome::Waiting);
-        }
-        let sample_end = sample
-            .offset
-            .checked_add(u64::from(sample.size))
-            .context("sample offset overflow")?;
-        ensure!(
-            sample_end <= mdat.end,
-            "sample at offset {} with size {} passes the mdat end {}",
-            sample.offset,
-            sample.size,
-            mdat.end
-        );
-        if sample.offset > *position {
-            skip_buffered(buffer, position, sample.offset);
-            if *position < sample.offset {
-                return Ok(StreamOutcome::Waiting);
+            ensure!(
+                sample.offset == *position,
+                "sample at offset {} overlaps the previous sample ending at {}",
+                sample.offset,
+                *position
+            );
+            let size = sample.size as usize;
+            if buffer.len() < size {
+                break;
             }
-            continue;
+            let sample = self.samples.pop_front().expect("checked above");
+            let data = buffer.split_to(size).freeze();
+            *position += size as u64;
+            let track = tracks
+                .get(&sample.track_id)
+                .with_context(|| format!("sample references unknown track {}", sample.track_id))?;
+            events.push(track.build_event(data, sample.dts, sample.pts, sample.is_sync)?);
         }
-        ensure!(
-            sample.offset == *position,
-            "sample at offset {} overlaps the previous sample ending at {}",
-            sample.offset,
-            *position
-        );
-        let size = sample.size as usize;
-        if buffer.len() < size {
-            return Ok(StreamOutcome::Waiting);
-        }
-        let sample = progressive.samples.pop_front().expect("checked above");
-        let data = buffer.split_to(size).freeze();
-        *position += size as u64;
-        let track = tracks
-            .get(&sample.track_id)
-            .with_context(|| format!("sample references unknown track {}", sample.track_id))?;
-        events.push(track.build_event(data, sample.dts, sample.pts, sample.is_sync)?);
-    }
-}
-
-fn wait_or_events(events: Vec<MediaEvent>) -> Result<Option<Vec<MediaEvent>>> {
-    if events.is_empty() {
-        Ok(None)
-    } else {
-        Ok(Some(events))
+        Ok(())
     }
 }
 
@@ -396,25 +340,20 @@ fn peek_atom(buffer: &[u8], allow_extended: bool) -> Result<Option<(u64, usize, 
     }
     let size32 = u32::from_be_bytes(buffer[..4].try_into()?) as u64;
     let kind: [u8; 4] = buffer[4..8].try_into()?;
-    if allow_extended && size32 == 1 {
+    let (size, header_length) = if allow_extended && size32 == 1 {
         if buffer.len() < 16 {
             return Ok(None);
         }
-        let size = u64::from_be_bytes(buffer[8..16].try_into()?);
-        ensure!(
-            size >= 16,
-            "atom {} has invalid size {size}",
-            kind.escape_ascii()
-        );
-        Ok(Some((size, 16, kind)))
+        (u64::from_be_bytes(buffer[8..16].try_into()?), 16)
     } else {
-        ensure!(
-            size32 >= 8,
-            "atom {} has invalid size {size32}",
-            kind.escape_ascii()
-        );
-        Ok(Some((size32, 8, kind)))
-    }
+        (size32, 8)
+    };
+    ensure!(
+        size >= header_length as u64,
+        "atom {} has invalid size {size}",
+        kind.escape_ascii()
+    );
+    Ok(Some((size, header_length, kind)))
 }
 
 fn is_fragmented_movie(moov: &[u8]) -> bool {
@@ -431,11 +370,11 @@ fn has_sample_table(moov: &[u8]) -> bool {
     })
 }
 
-impl SampleEntry {
-    fn build_event(&self, track: &Track, data: Bytes, decode_time: u64) -> Result<MediaEvent> {
-        let dts = Timestamp::from_ticks(decode_time, track.timescale);
+impl FragmentSample {
+    fn build_event(self, track: &Track, media_data: &Bytes) -> Result<MediaEvent> {
+        let dts = Timestamp::from_ticks(self.decode_time, track.timescale);
         let pts = shift(dts, self.composition_offset, track.timescale);
-        track.build_event(data, dts, pts, self.is_sync)
+        track.build_event(media_data.slice(self.range), dts, pts, self.is_sync)
     }
 }
 

@@ -103,13 +103,18 @@ impl PlainObject {
 
     /// Partitions flat LOC headers per LOC §3.1.
     pub fn from_loc(headers: ExtensionHeaders, payload: Bytes) -> Self {
-        let partitioned = partition_loc_headers(headers);
-        Self {
-            mutable_headers: partitioned.mutable,
-            immutable_properties: partitioned.immutable,
-            encrypted_properties: partitioned.encrypted,
-            payload,
+        let mut plain = Self::plain(payload);
+        for pair in headers.key_value_pairs {
+            match pair.key {
+                AUDIO_LEVEL_PROPERTY | VIDEO_CONFIG_PROPERTY => {
+                    plain.encrypted_properties.push(pair);
+                }
+                TIMESCALE_PROPERTY | TIMESTAMP_PROPERTY => plain.immutable_properties.push(pair),
+                key if is_protected_property(key) => {}
+                _ => plain.mutable_headers.key_value_pairs.push(pair),
+            }
         }
+        plain
     }
 }
 
@@ -151,26 +156,6 @@ impl UnprotectedObject {
         pairs.extend(self.encrypted_properties);
         (ExtensionHeaders::new(pairs), self.payload)
     }
-}
-
-#[derive(Debug, Clone, Default)]
-pub(crate) struct PartitionedHeaders {
-    pub(crate) mutable: ExtensionHeaders,
-    pub(crate) immutable: Vec<KeyValuePair>,
-    pub(crate) encrypted: Vec<KeyValuePair>,
-}
-
-pub(crate) fn partition_loc_headers(headers: ExtensionHeaders) -> PartitionedHeaders {
-    let mut partitioned = PartitionedHeaders::default();
-    for pair in headers.key_value_pairs {
-        match pair.key {
-            AUDIO_LEVEL_PROPERTY | VIDEO_CONFIG_PROPERTY => partitioned.encrypted.push(pair),
-            TIMESCALE_PROPERTY | TIMESTAMP_PROPERTY => partitioned.immutable.push(pair),
-            key if is_protected_property(key) => {}
-            _ => partitioned.mutable.key_value_pairs.push(pair),
-        }
-    }
-    partitioned
 }
 
 /// Parses the Key ID (`0x02`) from the `0x0B` Immutable Properties block.

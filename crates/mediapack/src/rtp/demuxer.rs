@@ -30,12 +30,8 @@ use crate::{
 /// `push_arrived`, and give a new sender's packets to the demuxer
 /// [`Demuxer::for_next_source`] returns.
 ///
-/// Each stream holds its packets until a sender report for its SSRC maps its
-/// RTP clock to wall-clock time, or one second passes from its first packet's
-/// arrival (`push_arrived` and `push_rtcp` take that time from the caller).
-/// The first released stream fixes the timeline; later streams with reports
-/// are placed by their captured wall-clock difference from it. A stream that
-/// cannot be placed so starts where the first one did.
+/// Each stream holds its packets until a sender report for its SSRC arrives or
+/// one second passes from its first packet's arrival, a time the caller gives.
 pub struct Demuxer {
     description: SessionDescription,
     streams: BTreeMap<u8, Stream>,
@@ -654,15 +650,48 @@ mod tests {
         )
     }
 
-    fn push_kind(
-        demuxer: &mut Demuxer,
-        packets: &[StreamPacket],
-        kind: MediaKind,
-        arrived_at: Timestamp,
-        events: &mut Vec<MediaEvent>,
-    ) {
-        for packet in packets.iter().filter(|packet| packet.kind == kind) {
-            events.extend(demuxer.push_arrived(&packet.data, arrived_at).unwrap());
+    /// The packets of one session, given to a demuxer stream by stream.
+    struct Session {
+        packets: Vec<StreamPacket>,
+        demuxer: Demuxer,
+        events: Vec<MediaEvent>,
+    }
+
+    impl Session {
+        fn new((packets, description): (Vec<StreamPacket>, SessionDescription)) -> Self {
+            Self {
+                packets,
+                demuxer: Demuxer::new(&description).unwrap(),
+                events: Vec::new(),
+            }
+        }
+
+        fn push(&mut self, kind: MediaKind, arrived_at: Timestamp) {
+            for packet in self.packets.iter().filter(|packet| packet.kind == kind) {
+                let events = self.demuxer.push_arrived(&packet.data, arrived_at);
+                self.events.extend(events.unwrap());
+            }
+        }
+
+        fn push_report(&mut self, report: &[u8], arrived_at: Timestamp) {
+            let events = self.demuxer.push_rtcp(report, arrived_at);
+            self.events.extend(events.unwrap());
+        }
+
+        /// The stream's first packet was captured at `captured_at`.
+        fn report(&mut self, kind: MediaKind, captured_at: Timestamp, arrived_at: Timestamp) {
+            self.push_report(&report_at(&self.packets, kind, captured_at), arrived_at);
+        }
+
+        fn wait_past_hold(&mut self, since: Timestamp) {
+            let later = since.saturating_add(Timestamp::from_micros(HOLD_TIMEOUT_US));
+            // A report for an unknown SSRC advances the stream's clock past its hold.
+            self.push_report(&sender_report_for_ssrc(0xDEAD_BEEF, later), later);
+        }
+
+        fn finish(mut self) -> Vec<MediaEvent> {
+            self.events.extend(self.demuxer.finish().unwrap());
+            self.events
         }
     }
 
@@ -682,44 +711,16 @@ mod tests {
     #[test]
     fn aligns_audio_that_starts_two_seconds_after_video() {
         // Arrange
-        let (packets, description) = events_at(1_000, 3_000);
-        let mut demuxer = Demuxer::new(&description).unwrap();
-        let mut events = Vec::new();
+        let mut session = Session::new(events_at(1_000, 3_000));
         let video_arrival = at_micros(0);
         let audio_arrival = at_micros(2_000_000);
 
         // Act
-        push_kind(
-            &mut demuxer,
-            &packets,
-            MediaKind::Video,
-            video_arrival,
-            &mut events,
-        );
-        events.extend(
-            demuxer
-                .push_rtcp(
-                    &report_at(&packets, MediaKind::Video, video_arrival),
-                    video_arrival,
-                )
-                .unwrap(),
-        );
-        push_kind(
-            &mut demuxer,
-            &packets,
-            MediaKind::Audio,
-            audio_arrival,
-            &mut events,
-        );
-        events.extend(
-            demuxer
-                .push_rtcp(
-                    &report_at(&packets, MediaKind::Audio, audio_arrival),
-                    audio_arrival,
-                )
-                .unwrap(),
-        );
-        events.extend(demuxer.finish().unwrap());
+        session.push(MediaKind::Video, video_arrival);
+        session.report(MediaKind::Video, video_arrival, video_arrival);
+        session.push(MediaKind::Audio, audio_arrival);
+        session.report(MediaKind::Audio, audio_arrival, audio_arrival);
+        let events = session.finish();
 
         // Assert
         let video = video_samples(&events);
@@ -733,26 +734,18 @@ mod tests {
     #[test]
     fn uses_a_sender_report_that_arrives_before_the_first_packet() {
         // Arrange
-        let (packets, description) = events_at(1_000, 1_000);
-        let mut demuxer = Demuxer::new(&description).unwrap();
+        let mut session = Session::new(events_at(1_000, 1_000));
         let arrival = at_micros(0);
-        let report = report_at(&packets, MediaKind::Video, arrival);
 
         // Act
-        let before_packet = demuxer.push_rtcp(&report, arrival).unwrap();
-        let mut events = Vec::new();
-        push_kind(
-            &mut demuxer,
-            &packets,
-            MediaKind::Video,
-            arrival,
-            &mut events,
-        );
+        session.report(MediaKind::Video, arrival, arrival);
+        let before_packet = session.events.len();
+        session.push(MediaKind::Video, arrival);
 
         // Assert
-        assert!(before_packet.is_empty());
+        assert_eq!(before_packet, 0);
         assert_eq!(
-            video_samples(&events)[0].pts,
+            video_samples(&session.events)[0].pts,
             Timestamp::from_micros(LEAD_US)
         );
     }
@@ -760,42 +753,17 @@ mod tests {
     #[test]
     fn places_audio_captured_before_video_without_a_negative_pts() {
         // Arrange
-        let (packets, description) = events_at(1_000, 900);
-        let mut demuxer = Demuxer::new(&description).unwrap();
-        let mut events = Vec::new();
+        let mut session = Session::new(events_at(1_000, 900));
         let video_arrival = at_micros(0);
         let audio_arrival = at_micros(2_000_000);
 
         // Act
-        push_kind(
-            &mut demuxer,
-            &packets,
-            MediaKind::Video,
-            video_arrival,
-            &mut events,
-        );
-        events.extend(
-            demuxer
-                .push_rtcp(
-                    &report_at(&packets, MediaKind::Video, video_arrival),
-                    video_arrival,
-                )
-                .unwrap(),
-        );
-        push_kind(
-            &mut demuxer,
-            &packets,
-            MediaKind::Audio,
-            audio_arrival,
-            &mut events,
-        );
+        session.push(MediaKind::Video, video_arrival);
+        session.report(MediaKind::Video, video_arrival, video_arrival);
+        session.push(MediaKind::Audio, audio_arrival);
         let early = at_micros(-100_000);
-        events.extend(
-            demuxer
-                .push_rtcp(&report_at(&packets, MediaKind::Audio, early), audio_arrival)
-                .unwrap(),
-        );
-        events.extend(demuxer.finish().unwrap());
+        session.report(MediaKind::Audio, early, audio_arrival);
+        let events = session.finish();
 
         // Assert
         let video = video_samples(&events);
@@ -833,37 +801,16 @@ mod tests {
     #[test]
     fn starts_a_later_stream_without_a_report_where_the_first_one_started() {
         // Arrange: only video has a report, audio times out without one
-        let (packets, description) = events_at(1_000, 3_000);
-        let mut demuxer = Demuxer::new(&description).unwrap();
-        let mut events = Vec::new();
+        let mut session = Session::new(events_at(1_000, 3_000));
         let video_arrival = at_micros(0);
 
         // Act
-        push_kind(
-            &mut demuxer,
-            &packets,
-            MediaKind::Video,
-            video_arrival,
-            &mut events,
-        );
-        events.extend(
-            demuxer
-                .push_rtcp(
-                    &report_at(&packets, MediaKind::Video, video_arrival),
-                    video_arrival,
-                )
-                .unwrap(),
-        );
+        session.push(MediaKind::Video, video_arrival);
+        session.report(MediaKind::Video, video_arrival, video_arrival);
         let audio_arrival = at_micros(2_000_000);
-        push_kind(
-            &mut demuxer,
-            &packets,
-            MediaKind::Audio,
-            audio_arrival,
-            &mut events,
-        );
-        wait_past_hold(&mut demuxer, audio_arrival, &mut events);
-        events.extend(demuxer.finish().unwrap());
+        session.push(MediaKind::Audio, audio_arrival);
+        session.wait_past_hold(audio_arrival);
+        let events = session.finish();
 
         // Assert
         assert_eq!(
@@ -879,23 +826,18 @@ mod tests {
     #[test]
     fn the_arrival_of_a_held_sample_leaves_out_the_hold() {
         // Arrange
-        let (packets, description) = events_at(1_000, 1_000);
-        let mut demuxer = Demuxer::new(&description).unwrap();
-        let mut events = Vec::new();
+        let mut session = Session::new(events_at(1_000, 1_000));
         let arrival = at_micros(0);
-        push_kind(
-            &mut demuxer,
-            &packets,
-            MediaKind::Video,
-            arrival,
-            &mut events,
-        );
-        let while_held = demuxer.arrival_of(Timestamp::ZERO);
+        session.push(MediaKind::Video, arrival);
+        let while_held = session.demuxer.arrival_of(Timestamp::ZERO);
 
         // Act
-        wait_past_hold(&mut demuxer, arrival, &mut events);
+        session.wait_past_hold(arrival);
 
         // Assert
+        let Session {
+            demuxer, events, ..
+        } = session;
         assert_eq!(while_held, None);
         assert_eq!(
             demuxer.arrival_of(video_samples(&events)[0].pts),
@@ -910,70 +852,38 @@ mod tests {
     #[test]
     fn reports_for_unknown_senders_are_bounded_and_keep_those_of_the_streams() {
         // Arrange
-        let (packets, description) = events_at(1_000, 1_000);
-        let mut demuxer = Demuxer::new(&description).unwrap();
-        let mut events = Vec::new();
+        let mut session = Session::new(events_at(1_000, 1_000));
         let arrival = at_micros(0);
-        push_kind(
-            &mut demuxer,
-            &packets,
-            MediaKind::Video,
-            arrival,
-            &mut events,
-        );
-        demuxer
-            .push_rtcp(&report_at(&packets, MediaKind::Video, arrival), arrival)
-            .unwrap();
-        let video_ssrc = first_header(&packets, MediaKind::Video).ssrc;
+        session.push(MediaKind::Video, arrival);
+        session.report(MediaKind::Video, arrival, arrival);
+        let video_ssrc = first_header(&session.packets, MediaKind::Video).ssrc;
 
         // Act
         for ssrc in 0..1_000 {
-            demuxer
-                .push_rtcp(&sender_report_for_ssrc(ssrc, arrival), arrival)
-                .unwrap();
+            session.push_report(&sender_report_for_ssrc(ssrc, arrival), arrival);
         }
 
         // Assert
-        assert!(demuxer.reports.len() <= MAX_UNCLAIMED_REPORTS + 1);
-        assert!(demuxer.reports.contains_key(&video_ssrc));
+        let reports = &session.demuxer.reports;
+        assert!(reports.len() <= MAX_UNCLAIMED_REPORTS + 1);
+        assert!(reports.contains_key(&video_ssrc));
     }
 
     #[test]
     fn a_packet_that_arrives_after_the_hold_releases_the_held_stream() {
         // Arrange
-        let (packets, description) = events_at(1_000, 1_000);
-        let mut demuxer = Demuxer::new(&description).unwrap();
+        let mut session = Session::new(events_at(1_000, 1_000));
         let arrival = at_micros(0);
         let past_hold = at_micros(HOLD_TIMEOUT_US as i64);
-        let mut while_held = Vec::new();
-        push_kind(
-            &mut demuxer,
-            &packets,
-            MediaKind::Video,
-            arrival,
-            &mut while_held,
-        );
+        session.push(MediaKind::Video, arrival);
+        let while_held = video_samples(&session.events).len();
 
         // Act
-        let mut released = Vec::new();
-        push_kind(
-            &mut demuxer,
-            &packets,
-            MediaKind::Audio,
-            past_hold,
-            &mut released,
-        );
+        session.push(MediaKind::Audio, past_hold);
 
         // Assert
-        assert!(video_samples(&while_held).is_empty());
-        assert_eq!(demuxer.arrival_of(Timestamp::ZERO), Some(arrival));
-    }
-
-    fn wait_past_hold(demuxer: &mut Demuxer, since: Timestamp, events: &mut Vec<MediaEvent>) {
-        let later = since.saturating_add(Timestamp::from_micros(HOLD_TIMEOUT_US));
-        // A report for an unknown SSRC advances the stream's clock past its hold.
-        let report = sender_report_for_ssrc(0xDEAD_BEEF, later);
-        events.extend(demuxer.push_rtcp(&report, later).unwrap());
+        assert_eq!(while_held, 0);
+        assert_eq!(session.demuxer.arrival_of(Timestamp::ZERO), Some(arrival));
     }
 
     fn sender_report_for_ssrc(ssrc: u32, wallclock: Timestamp) -> Bytes {
@@ -991,37 +901,16 @@ mod tests {
     #[test]
     fn starts_a_later_stream_at_zero_when_the_first_stream_has_no_report() {
         // Arrange
-        let (packets, description) = events_at(1_000, 3_000);
-        let mut demuxer = Demuxer::new(&description).unwrap();
-        let mut events = Vec::new();
+        let mut session = Session::new(events_at(1_000, 3_000));
         let video_arrival = at_micros(0);
 
         // Act: video times out before audio or its report arrives
-        push_kind(
-            &mut demuxer,
-            &packets,
-            MediaKind::Video,
-            video_arrival,
-            &mut events,
-        );
-        wait_past_hold(&mut demuxer, video_arrival, &mut events);
+        session.push(MediaKind::Video, video_arrival);
+        session.wait_past_hold(video_arrival);
         let audio_arrival = at_micros(2_000_000);
-        push_kind(
-            &mut demuxer,
-            &packets,
-            MediaKind::Audio,
-            audio_arrival,
-            &mut events,
-        );
-        events.extend(
-            demuxer
-                .push_rtcp(
-                    &report_at(&packets, MediaKind::Audio, audio_arrival),
-                    audio_arrival,
-                )
-                .unwrap(),
-        );
-        events.extend(demuxer.finish().unwrap());
+        session.push(MediaKind::Audio, audio_arrival);
+        session.report(MediaKind::Audio, audio_arrival, audio_arrival);
+        let events = session.finish();
 
         // Assert
         assert_eq!(video_samples(&events)[0].pts, Timestamp::ZERO);
@@ -1031,27 +920,20 @@ mod tests {
     #[test]
     fn treats_an_ntp_timestamp_of_zero_as_no_report() {
         // Arrange: clear the NTP timestamp in a sender report
-        let (packets, description) = events_at(1_000, 1_000);
-        let mut demuxer = Demuxer::new(&description).unwrap();
+        let mut session = Session::new(events_at(1_000, 1_000));
         let arrival = at_micros(0);
-        let mut zero_ntp = report_at(&packets, MediaKind::Video, arrival).to_vec();
+        let mut zero_ntp = report_at(&session.packets, MediaKind::Video, arrival).to_vec();
         zero_ntp[8..16].fill(0);
 
         // Act
-        let before_packet = demuxer.push_rtcp(&zero_ntp, arrival).unwrap();
-        let mut events = Vec::new();
-        push_kind(
-            &mut demuxer,
-            &packets,
-            MediaKind::Video,
-            arrival,
-            &mut events,
-        );
-        let while_held = video_samples(&events).len();
-        events.extend(demuxer.finish().unwrap());
+        session.push_report(&zero_ntp, arrival);
+        let before_packet = session.events.len();
+        session.push(MediaKind::Video, arrival);
+        let while_held = video_samples(&session.events).len();
+        let events = session.finish();
 
         // Assert
-        assert!(before_packet.is_empty());
+        assert_eq!(before_packet, 0);
         assert_eq!(while_held, 0);
         assert_eq!(video_samples(&events)[0].pts, Timestamp::ZERO);
     }
@@ -1059,45 +941,17 @@ mod tests {
     #[test]
     fn ignores_reports_whose_stream_clocks_are_unrelated_to_arrival() {
         // Arrange: audio's report says it was captured 30 s later than arrival
-        let (packets, description) = events_at(1_000, 3_000);
-        let mut demuxer = Demuxer::new(&description).unwrap();
-        let mut events = Vec::new();
+        let mut session = Session::new(events_at(1_000, 3_000));
         let video_arrival = at_micros(0);
         let audio_arrival = at_micros(2_000_000);
 
         // Act
-        push_kind(
-            &mut demuxer,
-            &packets,
-            MediaKind::Video,
-            video_arrival,
-            &mut events,
-        );
-        events.extend(
-            demuxer
-                .push_rtcp(
-                    &report_at(&packets, MediaKind::Video, video_arrival),
-                    video_arrival,
-                )
-                .unwrap(),
-        );
-        push_kind(
-            &mut demuxer,
-            &packets,
-            MediaKind::Audio,
-            audio_arrival,
-            &mut events,
-        );
+        session.push(MediaKind::Video, video_arrival);
+        session.report(MediaKind::Video, video_arrival, video_arrival);
+        session.push(MediaKind::Audio, audio_arrival);
         let unrelated = at_micros(30_000_000);
-        events.extend(
-            demuxer
-                .push_rtcp(
-                    &report_at(&packets, MediaKind::Audio, unrelated),
-                    audio_arrival,
-                )
-                .unwrap(),
-        );
-        events.extend(demuxer.finish().unwrap());
+        session.report(MediaKind::Audio, unrelated, audio_arrival);
+        let events = session.finish();
 
         // Assert
         assert_eq!(
@@ -1113,44 +967,16 @@ mod tests {
     #[test]
     fn aligns_a_stream_that_starts_long_after_the_first_by_its_report() {
         // Arrange: audio arrives 15 s after video, and its report agrees
-        let (packets, description) = events_at(1_000, 1_000);
-        let mut demuxer = Demuxer::new(&description).unwrap();
-        let mut events = Vec::new();
+        let mut session = Session::new(events_at(1_000, 1_000));
         let video_arrival = at_micros(0);
         let audio_arrival = at_micros(15_000_000);
 
         // Act
-        push_kind(
-            &mut demuxer,
-            &packets,
-            MediaKind::Video,
-            video_arrival,
-            &mut events,
-        );
-        events.extend(
-            demuxer
-                .push_rtcp(
-                    &report_at(&packets, MediaKind::Video, video_arrival),
-                    video_arrival,
-                )
-                .unwrap(),
-        );
-        push_kind(
-            &mut demuxer,
-            &packets,
-            MediaKind::Audio,
-            audio_arrival,
-            &mut events,
-        );
-        events.extend(
-            demuxer
-                .push_rtcp(
-                    &report_at(&packets, MediaKind::Audio, audio_arrival),
-                    audio_arrival,
-                )
-                .unwrap(),
-        );
-        events.extend(demuxer.finish().unwrap());
+        session.push(MediaKind::Video, video_arrival);
+        session.report(MediaKind::Video, video_arrival, video_arrival);
+        session.push(MediaKind::Audio, audio_arrival);
+        session.report(MediaKind::Audio, audio_arrival, audio_arrival);
+        let events = session.finish();
 
         // Assert
         let video = video_samples(&events);
@@ -1165,38 +991,16 @@ mod tests {
     fn places_a_stream_captured_the_largest_skew_before_the_first_at_zero() {
         // Arrange: audio arrives with video, but its report says it was captured 10 s earlier,
         // the largest skew from arrival that is trusted
-        let (packets, description) = events_at(1_000, 1_000);
-        let mut demuxer = Demuxer::new(&description).unwrap();
-        let mut events = Vec::new();
+        let mut session = Session::new(events_at(1_000, 1_000));
         let arrival = at_micros(0);
 
         // Act
-        push_kind(
-            &mut demuxer,
-            &packets,
-            MediaKind::Video,
-            arrival,
-            &mut events,
-        );
-        events.extend(
-            demuxer
-                .push_rtcp(&report_at(&packets, MediaKind::Video, arrival), arrival)
-                .unwrap(),
-        );
-        push_kind(
-            &mut demuxer,
-            &packets,
-            MediaKind::Audio,
-            arrival,
-            &mut events,
-        );
+        session.push(MediaKind::Video, arrival);
+        session.report(MediaKind::Video, arrival, arrival);
+        session.push(MediaKind::Audio, arrival);
         let captured = at_micros(-10_000_000);
-        events.extend(
-            demuxer
-                .push_rtcp(&report_at(&packets, MediaKind::Audio, captured), arrival)
-                .unwrap(),
-        );
-        events.extend(demuxer.finish().unwrap());
+        session.report(MediaKind::Audio, captured, arrival);
+        let events = session.finish();
 
         // Assert: the audio takes up the whole 10 s lead of the video
         assert_eq!(
@@ -1275,48 +1079,22 @@ mod tests {
         }
         let video_header = first_header(&packets, MediaKind::Video);
         assert_eq!(video_header.timestamp, 0x50);
-        let mut demuxer = Demuxer::new(&description).unwrap();
-        let mut events = Vec::new();
+        let mut session = Session::new((packets, description));
         let video_arrival = at_micros(100_000);
         let audio_arrival = at_micros(200_000);
 
         // Act: the report maps a timestamp 9 000 ticks (100 ms) before video's first packet
-        push_kind(
-            &mut demuxer,
-            &packets,
+        session.push(MediaKind::Video, video_arrival);
+        let report = sender_report(
+            &session.packets,
             MediaKind::Video,
-            video_arrival,
-            &mut events,
+            at_micros(0),
+            video_header.timestamp.wrapping_sub(9_000),
         );
-        events.extend(
-            demuxer
-                .push_rtcp(
-                    &sender_report(
-                        &packets,
-                        MediaKind::Video,
-                        at_micros(0),
-                        video_header.timestamp.wrapping_sub(9_000),
-                    ),
-                    video_arrival,
-                )
-                .unwrap(),
-        );
-        push_kind(
-            &mut demuxer,
-            &packets,
-            MediaKind::Audio,
-            audio_arrival,
-            &mut events,
-        );
-        events.extend(
-            demuxer
-                .push_rtcp(
-                    &report_at(&packets, MediaKind::Audio, audio_arrival),
-                    audio_arrival,
-                )
-                .unwrap(),
-        );
-        events.extend(demuxer.finish().unwrap());
+        session.push_report(&report, video_arrival);
+        session.push(MediaKind::Audio, audio_arrival);
+        session.report(MediaKind::Audio, audio_arrival, audio_arrival);
+        let events = session.finish();
 
         // Assert: audio arrived 100 ms after video and its report agrees
         let video = video_samples(&events);
@@ -1347,15 +1125,13 @@ mod tests {
         // Act
         let report = report_at(&second_run, MediaKind::Video, at_micros(10_000_000));
         demuxer.push_rtcp(&report, at_micros(9_000_000)).unwrap();
-        let mut next = demuxer.for_next_source();
-        let mut events = Vec::new();
-        push_kind(
-            &mut next,
-            &second_run,
-            MediaKind::Video,
-            at_micros(10_000_000),
-            &mut events,
-        );
+        let mut next = Session {
+            packets: second_run,
+            demuxer: demuxer.for_next_source(),
+            events: Vec::new(),
+        };
+        next.push(MediaKind::Video, at_micros(10_000_000));
+        let events = next.events;
 
         // Assert: the carried report released the new stream at once
         assert_eq!(video_samples(&events).len(), 3);
