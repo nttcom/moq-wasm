@@ -96,7 +96,7 @@ struct Driver {
 impl quint_replay::Driver for Driver {
     type State = Observed;
 
-    async fn new(_init: &Observed) -> Self {
+    async fn new(_index: usize, _steps: &[Step<Observed>]) -> Self {
         let (client, peer) = in_memory_draft18_sessions().await;
         let peer = Arc::new(peer);
         let (peer_events, _peer_pump) = pump(peer.clone());
@@ -241,7 +241,7 @@ impl quint_replay::Driver for Driver {
         self.take_peer_events();
     }
 
-    fn check(&mut self, model: &Observed) {
+    async fn check(&mut self, model: &Observed) {
         assert_eq!(self.observe(), *model);
         let next_may_return = model.watch_closed || !model.handlers_held;
         if let Some(next) = &self.watch_next {

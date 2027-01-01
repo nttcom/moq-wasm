@@ -4,15 +4,15 @@ use std::{
 };
 
 use moqt::publish::PublishDoneCode;
-use quint_replay::{Trace, replay_every_trace};
+use quint_replay::{Step, replay_all};
 use tokio::{
     sync::mpsc,
     task::{self, JoinHandle},
 };
 
 use self::model::{
-    Creation, CreatorPhase, Entry, Initiator, ProducerEnd, State, Step, SubscribePhase, TaskPhase,
-    Upstream,
+    Creation, Creator, CreatorPhase, Entry, Initiator, Model, ProducerEnd, Request, State,
+    SubscribePhase, Task, TaskPhase, Upstream,
 };
 use super::*;
 use crate::modules::{
@@ -148,8 +148,11 @@ fn creation_state(creation: CreationState) -> Creation {
     }
 }
 
-impl Driver {
-    async fn new(initial: &State) -> Self {
+impl quint_replay::Driver for Driver {
+    type State = Model;
+
+    async fn new(_index: usize, steps: &[Step<Model>]) -> Self {
+        let initial = &steps[0].state;
         let (repository, session_added_receiver) = session_repository();
         let route_registry = Arc::new(InMemoryRouteRegistry::default());
         let ctx = RelayContext::for_test_on(
@@ -169,7 +172,7 @@ impl Driver {
             tasks: BTreeMap::new(),
             model_requests: HashMap::new(),
         };
-        for name in &initial.connected {
+        for name in &initial.state.connected {
             let peer = driver.connect(name).await;
             if session_peer(name) == SessionPeer::Relay {
                 driver
@@ -187,12 +190,111 @@ impl Driver {
             };
             driver.publishers.insert(name.clone(), publisher);
         }
-        for name in initial.subscribes.keys() {
+        for name in initial.state.subscribes.keys() {
             driver.connect_subscriber(name).await;
         }
         driver
     }
 
+    async fn step(&mut self, before: &Model, step: &Step<Model>) {
+        let publisher = || step.pick::<String>("p");
+        let subscriber = || step.pick::<String>("x");
+        match step.action.as_str() {
+            "subscribe" => self.subscribe(&subscriber()).await,
+            "resolve" | "dispatch" => {
+                self.release(self.creators[&step.pick::<Creator>("c").generation])
+                    .await
+            }
+            "wait" => self.wait(&subscriber()).await,
+            "cancel" => self.cancel(&subscriber()).await,
+            "resume" => {
+                let name = subscriber();
+                let SubscribeWork::WaitEnded(pending) = self.take_work(&name) else {
+                    unreachable!("the subscriber's phase was compared");
+                };
+                self.resume(&name, pending, WaitEnd::Creation).await;
+            }
+            "register" | "accept" => self.release(self.worker(&subscriber())).await,
+            "refuse" => self.refuse(&subscriber()).await,
+            "unsubscribe" => self.unsubscribe(&subscriber()).await,
+            "taskBegin" | "taskIngest" | "taskCheckGone" => {
+                self.release(self.tasks[&step.pick::<Task>("t").upstream()].task)
+                    .await;
+            }
+            "taskAnswer" => {
+                self.answer(&step.pick::<Task>("t").upstream(), step.pick("accepted"))
+                    .await
+            }
+            // What the task does `PATIENCE` after its SUBSCRIBE began; the
+            // test's clock never gets there by itself.
+            "taskOverdue" => {
+                let task = &self.tasks[&step.pick::<Task>("t").upstream()];
+                self.ctx
+                    .directory
+                    .attempt_overdue(&task.entry, task.attempt);
+                settle().await;
+            }
+            "taskAdmit" => {
+                let task = step.pick::<Task>("t").upstream();
+                let request_id = self.tasks[&task].request_id.unwrap();
+                self.publishers[&task.0]
+                    .peer
+                    .scripted
+                    .answer_subscribe(request_id, SubscribeAnswer::Accept);
+                settle().await;
+            }
+            "announce" => self.announce(&publisher(), step).await,
+            "unannounce" => self.unannounce(&publisher()).await,
+            "join" => {
+                let joining = &self.publishers[&publisher()];
+                self.release(joining.announcement.as_ref().unwrap().id())
+                    .await;
+            }
+            "publish" => self.publish(&publisher()).await,
+            "publishRegister" => {
+                self.register_publish(&publisher(), before.next_id).await;
+            }
+            "publishDone" => {
+                self.publish_done(&step.pick::<Request>("u").upstream())
+                    .await
+            }
+            "endDrained" => self.end_drained(&publisher()).await,
+            "disconnect" => {
+                let leaving = self.publishers.get_mut(&publisher()).unwrap();
+                let (ctx, session_id) = (self.ctx.clone(), leaving.peer.session_id);
+                leaving.cleanup = Some(tokio::spawn(async move {
+                    cleanup_session(session_id, &ctx).await;
+                }));
+                settle().await;
+            }
+            "cleanUp" => {
+                let name = publisher();
+                // A remote relay's routes leave the registry with its session.
+                self.route_registry
+                    .remove_namespace_publisher_relay(&ns(NAMESPACE), &relay_id(&name));
+                self.release(self.publishers[&name].cleanup.as_ref().unwrap().id())
+                    .await;
+            }
+            other => panic!("unknown action {other}"),
+        }
+        self.receive_drained();
+        self.settle_workers().await;
+        self.adopt_creator();
+        self.adopt_tasks(before.next_id);
+    }
+
+    async fn check(&mut self, model: &Model) {
+        let model = &model.state;
+        let relay = self.observe().await;
+        assert_eq!(relay.entry, model.entry, "the track's entry");
+        assert_eq!(relay.subscribes, model.subscribes, "the SUBSCRIBEs");
+        assert_eq!(relay.tasks, model.tasks, "the upstream SUBSCRIBEs");
+        assert_eq!(relay.alive, model.alive, "what the publishers serve");
+        assert_eq!(relay, *model);
+    }
+}
+
+impl Driver {
     async fn connect(&mut self, name: &str) -> Peer {
         let session_id = SessionId::new(self.next_session_id);
         self.next_session_id += 1;
@@ -219,82 +321,6 @@ impl Driver {
             work: SubscribeWork::Answered,
         };
         self.subscribers.insert(name.to_owned(), subscriber);
-    }
-
-    async fn step(&mut self, before: &Step, step: &Step) {
-        match step.action.as_str() {
-            "subscribe" => self.subscribe(&step.subscriber()).await,
-            "resolve" | "dispatch" => self.release(self.creators[&step.creator()]).await,
-            "wait" => self.wait(&step.subscriber()).await,
-            "cancel" => self.cancel(&step.subscriber()).await,
-            "resume" => {
-                let name = step.subscriber();
-                let SubscribeWork::WaitEnded(pending) = self.take_work(&name) else {
-                    unreachable!("the subscriber's phase was compared");
-                };
-                self.resume(&name, pending, WaitEnd::Creation).await;
-            }
-            "register" | "accept" => self.release(self.worker(&step.subscriber())).await,
-            "refuse" => self.refuse(&step.subscriber()).await,
-            "unsubscribe" => self.unsubscribe(&step.subscriber()).await,
-            "taskBegin" | "taskIngest" | "taskCheckGone" => {
-                self.release(self.tasks[&step.task()].task).await;
-            }
-            "taskAnswer" => self.answer(&step.task(), step.accepted()).await,
-            // What the task does `PATIENCE` after its SUBSCRIBE began; the
-            // test's clock never gets there by itself.
-            "taskOverdue" => {
-                let task = &self.tasks[&step.task()];
-                self.ctx
-                    .directory
-                    .attempt_overdue(&task.entry, task.attempt);
-                settle().await;
-            }
-            "taskAdmit" => {
-                let task = step.task();
-                let request_id = self.tasks[&task].request_id.unwrap();
-                self.publishers[&task.0]
-                    .peer
-                    .scripted
-                    .answer_subscribe(request_id, SubscribeAnswer::Accept);
-                settle().await;
-            }
-            "announce" => self.announce(&step.publisher(), step).await,
-            "unannounce" => self.unannounce(&step.publisher()).await,
-            "join" => {
-                let publisher = &self.publishers[&step.publisher()];
-                self.release(publisher.announcement.as_ref().unwrap().id())
-                    .await;
-            }
-            "publish" => self.publish(&step.publisher()).await,
-            "publishRegister" => {
-                self.register_publish(&step.publisher(), before.next_id)
-                    .await;
-            }
-            "publishDone" => self.publish_done(&step.ended()).await,
-            "endDrained" => self.end_drained(&step.publisher()).await,
-            "disconnect" => {
-                let publisher = self.publishers.get_mut(&step.publisher()).unwrap();
-                let (ctx, session_id) = (self.ctx.clone(), publisher.peer.session_id);
-                publisher.cleanup = Some(tokio::spawn(async move {
-                    cleanup_session(session_id, &ctx).await;
-                }));
-                settle().await;
-            }
-            "cleanUp" => {
-                let name = step.publisher();
-                // A remote relay's routes leave the registry with its session.
-                self.route_registry
-                    .remove_namespace_publisher_relay(&ns(NAMESPACE), &relay_id(&name));
-                self.release(self.publishers[&name].cleanup.as_ref().unwrap().id())
-                    .await;
-            }
-            other => panic!("unknown action {other}"),
-        }
-        self.receive_drained();
-        self.settle_workers().await;
-        self.adopt_creator();
-        self.adopt_tasks(before.next_id);
     }
 
     async fn release(&self, task: task::Id) {
@@ -443,11 +469,11 @@ impl Driver {
         settle().await;
     }
 
-    async fn announce(&mut self, name: &str, step: &Step) {
+    async fn announce(&mut self, name: &str, step: &Step<Model>) {
         if session_peer(name) == SessionPeer::Relay {
             self.route_registry
                 .add_namespace_publisher_relay(&ns(NAMESPACE), &relay_id(name));
-            if !step.forwarded() {
+            if !step.pick::<bool>("forwarded") {
                 return;
             }
         }
@@ -837,15 +863,6 @@ impl Driver {
             relay_reservations: track.reservations.relay,
         })
     }
-
-    async fn check(&self, model: &State) {
-        let relay = self.observe().await;
-        assert_eq!(relay.entry, model.entry, "the track's entry");
-        assert_eq!(relay.subscribes, model.subscribes, "the SUBSCRIBEs");
-        assert_eq!(relay.tasks, model.tasks, "the upstream SUBSCRIBEs");
-        assert_eq!(relay.alive, model.alive, "what the publishers serve");
-        assert_eq!(relay, *model);
-    }
 }
 
 impl Subscriber {
@@ -902,30 +919,9 @@ impl UpstreamTask {
     }
 }
 
-async fn replay(trace: &Trace, replayed: &mut BTreeMap<String, usize>) {
-    let steps: Vec<Step> = trace.states.iter().map(Step::new).collect();
-    let mut driver = Driver::new(&steps[0].state).await;
-    driver.check(&steps[0].state).await;
-    for (index, pair) in steps.windows(2).enumerate() {
-        let [before, step] = pair else {
-            unreachable!("windows of two");
-        };
-        eprintln!(
-            "{} step {}: {}{}",
-            trace.path.display(),
-            index + 1,
-            step.action,
-            step.picked()
-        );
-        driver.step(before, step).await;
-        driver.check(&step.state).await;
-        *replayed.entry(step.action.clone()).or_default() += 1;
-    }
-}
-
 #[test]
 #[ignore = "replays the traces docs/architecture/moqt/models/mbt.sh generates"]
 fn the_code_follows_every_trace_of_the_model() {
     // Act / Assert
-    replay_every_trace(replay);
+    replay_all::<Driver>();
 }

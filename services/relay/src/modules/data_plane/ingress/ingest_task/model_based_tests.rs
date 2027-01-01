@@ -1,5 +1,4 @@
 use std::{
-    collections::BTreeMap,
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -9,13 +8,13 @@ use std::{
 
 use futures::future::BoxFuture;
 use moqt::object::{MalformedTrackError, StreamReceiveError, SubgroupPart};
-use quint_replay::{Trace, replay_every_trace};
+use quint_replay::{Step, replay_all};
 use tokio::{
     sync::oneshot::error::TryRecvError,
     task::{self, AbortHandle},
 };
 
-use self::model::{Cleanup, Entry, Phase, State, Step, UNKNOWN, UNSENT};
+use self::model::{Cleanup, Entry, Phase, State, UNKNOWN, UNSENT};
 use super::*;
 use crate::modules::{
     control_plane::{
@@ -134,8 +133,10 @@ async fn settle() {
     tokio::time::sleep(Duration::from_millis(1)).await;
 }
 
-impl Driver {
-    async fn new() -> Self {
+impl quint_replay::Driver for Driver {
+    type State = State;
+
+    async fn new(_index: usize, _steps: &[Step<State>]) -> Self {
         let (repository, recorded) =
             session_repository_with_upstream_session(PUBLISHER_SESSION).await;
         let subscriber = repository
@@ -213,9 +214,9 @@ impl Driver {
         }
     }
 
-    async fn step(&mut self, step: &Step) {
+    async fn step(&mut self, _before: &State, step: &Step<State>) {
         match step.action.as_str() {
-            "publishDone" => self.publish_done(step.stream_count()),
+            "publishDone" => self.publish_done(step.pick("n")),
             "start" => {
                 let receiver = self.receiver.take().unwrap();
                 self.create(Box::new(move || {
@@ -307,6 +308,13 @@ impl Driver {
         self.collect(&step.action);
     }
 
+    async fn check(&mut self, model: &State) {
+        assert_eq!(self.observe(), *model);
+        assert_eq!(self.finishing().is_some(), model.finishing(), "finishing");
+    }
+}
+
+impl Driver {
     fn buffered_end(&mut self) -> Option<(UpstreamEnd, oneshot::Sender<UpstreamEnd>)> {
         let end = self.valve.directory_end_receiver.try_recv().ok()?;
         Some((end, self.valve.task_end_sender.take().unwrap()))
@@ -466,20 +474,7 @@ impl Driver {
                 .iter()
                 .filter(|end_sender| end_sender.is_none())
                 .count() as u64,
-            finishing: self.finishing().is_some(),
         }
-    }
-}
-
-async fn replay(trace: &Trace, replayed: &mut BTreeMap<String, usize>) {
-    let steps: Vec<Step> = trace.states.iter().map(Step::new).collect();
-    let mut driver = Driver::new().await;
-    assert_eq!(driver.observe(), steps[0].state);
-    for (index, step) in steps.iter().enumerate().skip(1) {
-        eprintln!("{} step {index}: {}", trace.path.display(), step.action);
-        driver.step(step).await;
-        assert_eq!(driver.observe(), step.state);
-        *replayed.entry(step.action.clone()).or_default() += 1;
     }
 }
 
@@ -487,5 +482,5 @@ async fn replay(trace: &Trace, replayed: &mut BTreeMap<String, usize>) {
 #[ignore = "replays the traces docs/architecture/moqt/models/mbt.sh generates"]
 fn the_code_follows_every_trace_of_the_model() {
     // Act / Assert
-    replay_every_trace(replay);
+    replay_all::<Driver>();
 }

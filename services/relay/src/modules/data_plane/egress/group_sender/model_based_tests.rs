@@ -714,9 +714,7 @@ async fn replay(
 #[ignore = "replays the traces docs/architecture/moqt/models/mbt.sh generates"]
 fn the_code_follows_every_trace_of_the_model() {
     // Act / Assert
-    let traces = std::cell::Cell::new(0);
     replay_every_trace(async |trace, replayed| {
-        let index = traces.replace(traces.get() + 1);
-        replay(trace, index % 2 == 1, index % 10 == 0, replayed).await;
+        replay(trace, trace.index % 2 == 1, trace.index % 10 == 0, replayed).await;
     });
 }

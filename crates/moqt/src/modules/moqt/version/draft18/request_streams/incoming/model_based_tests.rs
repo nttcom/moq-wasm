@@ -552,7 +552,7 @@ impl Replay {
 impl Driver for Replay {
     type State = Model;
 
-    async fn new(_init: &Model) -> Self {
+    async fn new(_index: usize, _steps: &[Step<Model>]) -> Self {
         let probe = Arc::new(Probe::default());
         let recorded = probe.clone();
         let (client, server) = within(in_memory_sessions_wrapping(
@@ -682,7 +682,7 @@ impl Driver for Replay {
         self.finish_ok_write(action, model).await;
     }
 
-    fn check(&mut self, model: &Model) {
+    async fn check(&mut self, model: &Model) {
         self.drain_events();
         self.check_session(model);
         self.check_registry(model);
