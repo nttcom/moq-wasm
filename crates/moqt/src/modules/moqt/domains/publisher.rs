@@ -3,6 +3,7 @@ use crate::modules::telemetry::current_trace_context;
 #[cfg(test)]
 use crate::modules::test_support::namespace_steps::NamespaceStep;
 use std::sync::Arc;
+use tokio::sync::watch;
 
 use crate::modules::moqt::control_plane::error_codes::{PublishDoneCode, RequestErrorCode};
 
@@ -38,6 +39,7 @@ use crate::{
         },
         version::{Notification, OutgoingRequest},
     },
+    object::ContentExists,
     object::DatagramSender,
 };
 
@@ -197,35 +199,73 @@ impl Publisher {
         let request_id = subscription.logical_id();
         let done = PublishDoneInfo {
             code: status_code,
-            error_reason: error_reason.clone(),
+            error_reason,
         };
-        let targets: Vec<(Arc<Connection>, WireRequestId)> =
-            match self.session.remove_publish_subscription(request_id, done) {
-                Some(publish_subscription) => publish_subscription
-                    .targets
-                    .into_iter()
-                    .filter_map(|target| Some((target.connection.upgrade()?, target.request_id)))
-                    .collect(),
-                None => self.session.connection_of(request_id).into_iter().collect(),
-            };
+        let targets: Vec<(Arc<Connection>, WireRequestId)> = match self
+            .session
+            .remove_publish_subscription(request_id, done.clone())
+        {
+            Some(publish_subscription) => publish_subscription
+                .targets
+                .borrow()
+                .iter()
+                .filter_map(|target| Some((target.connection.upgrade()?, target.request_id())))
+                .collect(),
+            None => self.session.connection_of(request_id).into_iter().collect(),
+        };
         let mut sent = Ok(());
         for (connection, wire_request_id) in targets {
-            let result = connection
-                .control
-                .notify_end(Notification::PublishDone {
-                    request_id: wire_request_id,
-                    code: status_code,
+            let result = self
+                .publish_done_on(
+                    &connection,
+                    request_id,
+                    wire_request_id,
+                    done.clone(),
                     stream_count,
-                    reason: error_reason.clone(),
-                })
+                )
                 .await;
             sent = sent.and(result);
-            connection.stop_serving(request_id);
         }
+        self.session.note_served_changed();
+        sent
+    }
+
+    /// Writes the PUBLISH_DONE of the subscription `request_id` on one of its
+    /// connections, which stops serving it.
+    pub(crate) async fn publish_done_on(
+        &self,
+        connection: &Arc<Connection>,
+        request_id: LogicalRequestId,
+        wire_request_id: WireRequestId,
+        done: PublishDoneInfo,
+        stream_count: u64,
+    ) -> anyhow::Result<()> {
+        let sent = connection
+            .control
+            .notify_end(Notification::PublishDone {
+                request_id: wire_request_id,
+                code: done.code,
+                stream_count,
+                reason: done.error_reason,
+            })
+            .await;
+        connection.stop_serving(request_id);
         self.session.note_served_changed();
         Ok(sent?)
     }
 
+    pub async fn publish(
+        &self,
+        track_namespace: TrackNamespace,
+        track_name: TrackName,
+        option: PublishOption,
+    ) -> Result<Subscription, RequestFailure> {
+        self.publish_reporting(track_namespace, track_name, option, None)
+            .await
+    }
+
+    /// `publish`, where `largest` follows the track's Largest Object for a
+    /// move of the session to report.
     #[tracing::instrument(
         level = "info",
         name = "moqt.publisher.publish",
@@ -237,14 +277,15 @@ impl Publisher {
             outcome = tracing::field::Empty,
         )
     )]
-    pub async fn publish(
+    pub(crate) async fn publish_reporting(
         &self,
         track_namespace: TrackNamespace,
         track_name: TrackName,
         option: PublishOption,
+        largest: Option<watch::Receiver<ContentExists>>,
     ) -> Result<Subscription, RequestFailure> {
         record_outcome(
-            self.publish_answered(track_namespace, track_name, option)
+            self.publish_answered(track_namespace, track_name, option, largest)
                 .await,
         )
     }
@@ -254,6 +295,7 @@ impl Publisher {
         track_namespace: TrackNamespace,
         track_name: TrackName,
         option: PublishOption,
+        largest: Option<watch::Receiver<ContentExists>>,
     ) -> Result<Subscription, RequestFailure> {
         let (_carried, connection, publish_ok, track_alias) = loop {
             let carried = self.session.read_carried().await;
@@ -279,11 +321,13 @@ impl Publisher {
                     track_namespace: track_namespace.clone(),
                     track_name: track_name.clone(),
                     option: option.clone(),
-                    targets: vec![PublishSubscriptionTarget {
+                    largest,
+                    targets: watch::Sender::new(vec![PublishSubscriptionTarget {
                         connection: Arc::downgrade(&connection),
                         track_alias,
-                        request_id: wire_request_id,
-                    }],
+                        publish_ok: publish_ok.clone(),
+                        content_exists: option.content_exists,
+                    }]),
                 },
             );
         }
@@ -459,6 +503,7 @@ pub(crate) async fn send_publish(
 mod tests {
     use crate::{TrackName, TrackNamespace};
     use std::{pin::pin, sync::Arc, time::Duration};
+    use tokio::sync::watch;
 
     use bytes::Bytes;
     use futures::FutureExt;
@@ -469,8 +514,11 @@ mod tests {
         fetch::FetchOption,
         modules::{
             moqt::{
+                control_plane::control_messages::messages::{
+                    parameters::group_order::GroupOrder, publish_ok::PublishOk,
+                },
                 domains::{
-                    connection::{WireRequestId, WireTrackAlias},
+                    connection::WireTrackAlias,
                     session_context::{
                         PublishSubscription, PublishSubscriptionTarget, SessionContext,
                     },
@@ -1200,7 +1248,16 @@ mod tests {
         let target = |request_id| PublishSubscriptionTarget {
             connection: Arc::downgrade(&connection),
             track_alias: WireTrackAlias::new(published.track_alias()),
-            request_id,
+            publish_ok: PublishOk {
+                request_id,
+                forward: true,
+                subscriber_priority: 128,
+                group_order: GroupOrder::Ascending,
+                filter_type: FilterType::LargestObject,
+                delivery_timeout: None,
+                new_group_request: None,
+            },
+            content_exists: ContentExists::False,
         };
         client.context().add_publish_subscription(
             published.logical_id(),
@@ -1208,10 +1265,8 @@ mod tests {
                 track_namespace: published.track_namespace().clone(),
                 track_name: published.track_name().clone(),
                 option: PublishOption::default(),
-                targets: vec![
-                    target(WireRequestId::new(1_000)),
-                    target(WireRequestId::new(published.request_id())),
-                ],
+                largest: None,
+                targets: watch::Sender::new(vec![target(1_000), target(published.request_id())]),
             },
         );
 

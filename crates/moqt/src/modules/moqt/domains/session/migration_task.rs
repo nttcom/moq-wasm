@@ -705,7 +705,7 @@ async fn migrate(
         .before(UpdateStep::MigrateAcquire)
         .await;
     let publishes = session.publish_subscription_requests();
-    for (request_id, track_namespace, track_name, _) in &publishes {
+    for (request_id, track_namespace, track_name) in &publishes {
         connection.control.reserve_sent_track(
             *request_id,
             SubscriptionRequest::Publish,
@@ -779,13 +779,13 @@ async fn migrate(
                 format!("PUBLISH_NAMESPACE {namespace} on the new connection failed")
             })?;
         }
-        for (request_id, track_namespace, track_name, option) in &publishes {
-            if !session.has_publish_subscription(*request_id) {
+        for (request_id, track_namespace, track_name) in &publishes {
+            let Some(option) = session.publish_subscription_option(*request_id) else {
                 session.take_ended_publish(*request_id);
                 connection.control.release_sent_track(*request_id);
                 continue;
-            }
-            let sent = send_publish(&connection, track_namespace, track_name, option).await;
+            };
+            let sent = send_publish(&connection, track_namespace, track_name, &option).await;
             connection.control.release_sent_track(*request_id);
             match sent {
                 Ok((publish_ok, track_alias)) => {
@@ -796,7 +796,8 @@ async fn migrate(
                         PublishSubscriptionTarget {
                             connection: Arc::downgrade(&connection),
                             track_alias,
-                            request_id: wire_request_id,
+                            publish_ok: publish_ok.clone(),
+                            content_exists: option.content_exists,
                         },
                     );
                     if !added {
@@ -1239,6 +1240,9 @@ where
 mod model_based_tests;
 
 #[cfg(test)]
+mod moving_publish_tests;
+
+#[cfg(test)]
 mod tests {
     use crate::TrackName;
     use bytes::Bytes;
@@ -1407,13 +1411,13 @@ mod tests {
     }
 
     #[derive(Clone, Copy)]
-    struct Hop {
+    pub(super) struct Hop {
         from: Version,
         to: Version,
     }
 
     impl Hop {
-        fn within(version: Version) -> Self {
+        pub(super) fn within(version: Version) -> Self {
             Self {
                 from: version,
                 to: version,
@@ -1430,19 +1434,19 @@ mod tests {
         to: Version::Draft18,
     };
 
-    struct Migration {
-        client: Session,
-        server_a: Session,
-        server_b: NextServer,
+    pub(super) struct Migration {
+        pub(super) client: Session,
+        pub(super) server_a: Session,
+        pub(super) server_b: NextServer,
     }
 
-    struct NextServer {
+    pub(super) struct NextServer {
         port: u16,
         accept: tokio::task::JoinHandle<Session>,
     }
 
     impl Migration {
-        async fn connect(name: &str, hop: Hop) -> Self {
+        pub(super) async fn connect(name: &str, hop: Hop) -> Self {
             let (port_a, accept_a) = spawn_server(&format!("{name}-a"), hop.from);
             let server_b = NextServer::spawn(&format!("{name}-b"), hop.to);
             let mut versions = vec![hop.from];
@@ -1478,7 +1482,7 @@ mod tests {
             Self { port, accept }
         }
 
-        async fn named_by(self, current: &Session) -> Session {
+        pub(super) async fn named_by(self, current: &Session) -> Session {
             within(current.go_away(format!("moqt://127.0.0.1:{}", self.port)))
                 .await
                 .unwrap();
@@ -1547,7 +1551,7 @@ mod tests {
         }
     }
 
-    async fn next_payload(reader: &mut TrackReader) -> (u64, Bytes) {
+    pub(super) async fn next_payload(reader: &mut TrackReader) -> (u64, Bytes) {
         let object = within(reader.next_object())
             .await
             .unwrap()
@@ -1555,7 +1559,7 @@ mod tests {
         (object.group_id, object.payload)
     }
 
-    fn payload(group_id: u64, payload: &'static [u8]) -> (u64, Bytes) {
+    pub(super) fn payload(group_id: u64, payload: &'static [u8]) -> (u64, Bytes) {
         (group_id, Bytes::from_static(payload))
     }
 
@@ -8663,7 +8667,7 @@ mod tests {
     }
 
     /// Announces "ns", so a move sends PUBLISH_NAMESPACE before the PUBLISHes.
-    async fn client_announces(client: &Session, server: &Session) {
+    pub(super) async fn client_announces(client: &Session, server: &Session) {
         publish_namespace_accepted(client, server, &TrackNamespace::from(["ns"])).await;
     }
 

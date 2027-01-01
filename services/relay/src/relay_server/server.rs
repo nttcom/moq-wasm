@@ -292,6 +292,20 @@ impl RelayServer {
     }
 
     #[cfg(test)]
+    pub(crate) async fn go_away_clients(&self, new_session_uri: &str) {
+        let clients = self
+            .ctx
+            .forwarder
+            .repository
+            .lock()
+            .await
+            .sessions_with_peer(SessionPeer::Client);
+        for (_, session) in clients {
+            session.go_away(new_session_uri.to_string()).await.unwrap();
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn cache_store(&self) -> &Arc<TrackCacheStore> {
         &self.ctx.cache_store
     }
