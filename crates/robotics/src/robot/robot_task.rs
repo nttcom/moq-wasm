@@ -241,6 +241,7 @@ impl RobotLoop {
         self.record_task.episode(
             id,
             record_object(GroupBoundary::Next, Episode::Start { id, task })?,
+            false,
         )?;
         self.next_episode_id += 1;
         self.episode = Some(id);
@@ -256,7 +257,7 @@ impl RobotLoop {
         };
         let end = record_object(GroupBoundary::Within, Episode::End { id, success })?;
         // The episode ends even if its record is dropped: the policy must stop.
-        let queued = self.record_task.episode(id, end);
+        let queued = self.record_task.episode(id, end, true);
         tracing::info!(track_namespace = %self.track_namespace(), episode_id = id, "episode ended");
         let outputs = self.arbiter.end_episode(now_ms());
         self.episode = None;
