@@ -251,7 +251,7 @@ async def test_a_subscriber_without_the_key_receives_nothing_decodable(relay_url
             # Assert: the wire objects are not decodable without the key
             with pytest.raises(ValueError):
                 moq_wasm.parse_catalog(wire_catalog.payload)
-            assert wire_audio.payload != b"opus secret"
+            assert wire_audio.payload != b"opus secret 2"
             assert all(header_id not in (AUDIO_LEVEL_ID, VIDEO_CONFIG_ID) for header_id, _ in wire_audio.extension_headers)
 
             # Arrange: subscriptions with and without the key are accepted before the track ends
