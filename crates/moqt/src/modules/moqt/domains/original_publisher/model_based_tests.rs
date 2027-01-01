@@ -7,8 +7,8 @@ use std::{
 use futures::FutureExt;
 
 use super::{
-    Lifecycle, OriginalPublisher, OutletState, PublishTrackError, Retention, ServedTrack,
-    SessionKey, TrackDemand, track_key,
+    Lifecycle, OriginalPublisher, OutletState, PublishTrackError, Retention, SessionKey,
+    TrackDemand, track_key,
 };
 use crate::{
     Session, SessionEvent, Subscription, TrackName, TrackNamespace,
@@ -128,7 +128,7 @@ async fn track_view(origin: &OriginalPublisher) -> TrackView {
     let subscriptions = state
         .subscriptions
         .iter()
-        .filter(|(_, subscription)| subscription.track == key)
+        .filter(|(_, track)| **track == key)
         .map(|((session, _), _)| *session)
         .collect();
     let Some(track) = state.tracks.get(&key) else {
@@ -147,11 +147,11 @@ async fn track_view(origin: &OriginalPublisher) -> TrackView {
         .map(|outlet| OutletView {
             session: outlet.request.0,
             kind: match &outlet.state {
-                OutletState::Serving(serving) => match serving.kind {
-                    ServedTrack::Subscribed => OutletKind::Subscribed {
+                OutletState::Serving(serving) => match serving.subscription {
+                    Subscription::SubscriberInitiated(_) => OutletKind::Subscribed {
                         forward: serving.forward,
                     },
-                    ServedTrack::Published => OutletKind::Published {
+                    Subscription::PublisherInitiated(_) => OutletKind::Published {
                         forward: serving.forward,
                     },
                 },

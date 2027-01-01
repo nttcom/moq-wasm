@@ -6,8 +6,7 @@ use upstream_fetch_task::{UpstreamFetchStart, UpstreamFetchTask};
 use std::sync::Arc;
 
 use moqt::fetch::{
-    FetchParams, JoinPoint, JoinedSubscription, JoiningFetchError, JoiningFetchRefusal,
-    JoiningStart, resolve_joining_fetch,
+    FetchParams, JoinedSubscription, JoiningFetchError, JoiningStart, resolve_joining_fetch,
 };
 
 use crate::modules::{
@@ -251,8 +250,6 @@ impl Refusals {
 enum FetchError {
     TrackNotFound,
     Joining(JoiningFetchError),
-    JoinedNotForwarding,
-    JoiningRefused,
     InvalidRange,
     NoObjects,
     MalformedTrack,
@@ -263,8 +260,6 @@ impl FetchError {
         match self {
             Self::TrackNotFound => Some(RequestErrorCode::TrackDoesNotExist),
             Self::Joining(error) => error.request_error_code(),
-            Self::JoinedNotForwarding => Some(RequestErrorCode::InvalidRange),
-            Self::JoiningRefused => Some(RequestErrorCode::InternalError),
             Self::InvalidRange => Some(RequestErrorCode::InvalidRange),
             Self::NoObjects => Some(RequestErrorCode::NoObjects),
             Self::MalformedTrack => Some(RequestErrorCode::MalformedTrack),
@@ -278,10 +273,11 @@ impl FetchError {
             Self::Joining(JoiningFetchError::NotLargestObject) => {
                 "Joining FETCH of a subscription without the Largest Object filter"
             }
+            Self::Joining(JoiningFetchError::NotForwarding) => {
+                "Joining FETCH of a subscription with Forward State 0"
+            }
             Self::Joining(JoiningFetchError::NothingPublished) => "No objects published",
             Self::Joining(_) => "Invalid fetch range",
-            Self::JoinedNotForwarding => "Joining FETCH of a subscription with Forward State 0",
-            Self::JoiningRefused => "Joining FETCH refused",
             Self::InvalidRange => "Invalid fetch range",
             Self::NoObjects => "No objects in fetch range",
             Self::MalformedTrack => "Malformed track",
@@ -300,18 +296,6 @@ fn has_nothing_to_give(code: RequestErrorCode) -> bool {
             | RequestErrorCode::InvalidRange
             | RequestErrorCode::NotSupported
     )
-}
-
-impl From<JoiningFetchRefusal> for FetchError {
-    fn from(refusal: JoiningFetchRefusal) -> Self {
-        match refusal {
-            JoiningFetchRefusal::NotLargestObjectFilter => {
-                Self::Joining(JoiningFetchError::NotLargestObject)
-            }
-            JoiningFetchRefusal::NotForwarding => Self::JoinedNotForwarding,
-            _ => Self::JoiningRefused,
-        }
-    }
 }
 
 impl Fetch {
@@ -771,15 +755,15 @@ impl Fetch {
             .joinable_subscription(key)
             .ok_or_else(|| rejected(JoiningFetchError::UnknownSubscription))?;
         let downstream_sub = joinable.subscription;
-        handler.check_joining(JoinedSubscription {
-            filter_type: downstream_sub.filter_type,
-            forward: joinable.forward,
-        })?;
-        let (start_location, end_location) = resolve_joining_fetch(
-            joining_start,
-            JoinPoint::Largest(downstream_sub.joining_location),
-        )
-        .map_err(rejected)?;
+        handler
+            .check_joining(JoinedSubscription {
+                filter_type: downstream_sub.filter_type,
+                forward: joinable.forward,
+            })
+            .map_err(FetchError::Joining)?;
+        let (start_location, end_location) =
+            resolve_joining_fetch(joining_start, downstream_sub.joining_location)
+                .map_err(rejected)?;
 
         if !joinable.ended && table.track_state(&downstream_sub.track_key).is_none() {
             tracing::warn!("Joined subscription has no active upstream subscription");
@@ -2098,11 +2082,11 @@ mod tests {
     }
 
     /// draft-18 §10.12.2, as the session's moqt handler applies it.
-    fn draft18_joining_rule(subscription: JoinedSubscription) -> Result<(), JoiningFetchRefusal> {
+    fn draft18_joining_rule(subscription: JoinedSubscription) -> Result<(), JoiningFetchError> {
         if subscription.forward {
             Ok(())
         } else {
-            Err(JoiningFetchRefusal::NotForwarding)
+            Err(JoiningFetchError::NotForwarding)
         }
     }
 
@@ -2151,7 +2135,7 @@ mod tests {
             panic!("the Joining FETCH should be refused");
         };
         assert!(
-            matches!(error, FetchError::JoinedNotForwarding),
+            matches!(error, FetchError::Joining(JoiningFetchError::NotForwarding)),
             "{error:?}"
         );
         assert_eq!(error.code(), Some(RequestErrorCode::InvalidRange));
@@ -2197,7 +2181,10 @@ mod tests {
 
         // Assert
         assert!(
-            matches!(result, Err(FetchError::JoinedNotForwarding)),
+            matches!(
+                result,
+                Err(FetchError::Joining(JoiningFetchError::NotForwarding))
+            ),
             "{:?}",
             result.err()
         );

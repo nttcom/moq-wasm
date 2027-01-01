@@ -1,7 +1,7 @@
 use futures::future::BoxFuture;
 use moqt::{
     RequestErrorCode, TrackProperties,
-    fetch::{JoinedSubscription, JoiningFetchRefusal},
+    fetch::{JoinedSubscription, JoiningFetchError},
 };
 
 use crate::logging::mark_current_span_failed;
@@ -14,7 +14,7 @@ pub(crate) trait FetchHandler: 'static + Send + Sync {
     fn fill_timeout(&self) -> Option<std::time::Duration>;
     fn marks_unknown_ranges(&self) -> bool;
     fn understands(&self, track_properties: &TrackProperties) -> bool;
-    fn check_joining(&self, subscription: JoinedSubscription) -> Result<(), JoiningFetchRefusal>;
+    fn check_joining(&self, subscription: JoinedSubscription) -> Result<(), JoiningFetchError>;
     fn ok(
         &self,
         end_of_track: bool,
@@ -56,7 +56,7 @@ impl FetchHandler for moqt::fetch::FetchHandler {
         moqt::fetch::FetchHandler::understands(self, track_properties)
     }
 
-    fn check_joining(&self, subscription: JoinedSubscription) -> Result<(), JoiningFetchRefusal> {
+    fn check_joining(&self, subscription: JoinedSubscription) -> Result<(), JoiningFetchError> {
         moqt::fetch::FetchHandler::check_joining(self, subscription)
     }
 

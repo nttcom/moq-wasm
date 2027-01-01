@@ -10,7 +10,7 @@ use std::{
 use futures::future::BoxFuture;
 use moqt::{
     RequestErrorCode, TerminationErrorCode, TrackProperties,
-    fetch::{FetchParams, JoinedSubscription, JoiningFetchRefusal},
+    fetch::{FetchParams, JoinedSubscription, JoiningFetchError},
     namespace::{NamespaceInterest, PublishNamespaceDoneHandler, UnsubscribeNamespaceHandler},
     object::{ContentExists, GroupOrder},
     publish::PublishDoneCode,
@@ -1321,7 +1321,7 @@ impl FetchHandler for ScriptedFetch {
         true
     }
 
-    fn check_joining(&self, _subscription: JoinedSubscription) -> Result<(), JoiningFetchRefusal> {
+    fn check_joining(&self, _subscription: JoinedSubscription) -> Result<(), JoiningFetchError> {
         Ok(())
     }
 

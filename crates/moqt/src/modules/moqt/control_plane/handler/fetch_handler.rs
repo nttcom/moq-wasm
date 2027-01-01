@@ -2,8 +2,6 @@ use crate::modules::moqt::control_plane::control_messages::messages::parameters:
 use crate::modules::moqt::version::{OutgoingResponse, RequestSummary};
 use std::{sync::Arc, time::Duration};
 
-use thiserror::Error;
-
 use crate::{
     Redirect, TrackProperties,
     modules::{
@@ -20,7 +18,7 @@ use crate::{
             },
             domains::{
                 connection::{Connection, LogicalRequestId, ServedRequest, WireRequestId},
-                fetch_range::JoiningStart,
+                fetch_range::{JoiningFetchError, JoiningStart},
                 session_context::SessionContext,
             },
             version::Version,
@@ -34,18 +32,6 @@ use crate::{
 pub struct JoinedSubscription {
     pub filter_type: FilterType,
     pub forward: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
-#[non_exhaustive]
-pub enum JoiningFetchRefusal {
-    /// draft-14 §9.16.2: the publisher closes the session with
-    /// PROTOCOL_VIOLATION.
-    #[error("the joined subscription does not use the Largest Object filter")]
-    NotLargestObjectFilter,
-    /// draft-18 §10.12.2: the publisher answers REQUEST_ERROR INVALID_RANGE.
-    #[error("the joined subscription has Forward State 0")]
-    NotForwarding,
 }
 
 #[derive(Debug, Clone)]
@@ -117,15 +103,12 @@ impl FetchHandler {
     /// Whether this Joining FETCH may join `subscription` under the session's
     /// draft (draft-14 §9.16.2, draft-18 §10.12.2); each refusal names the
     /// answer its draft requires. Not meaningful for a Standalone FETCH.
-    pub fn check_joining(
-        &self,
-        subscription: JoinedSubscription,
-    ) -> Result<(), JoiningFetchRefusal> {
+    pub fn check_joining(&self, subscription: JoinedSubscription) -> Result<(), JoiningFetchError> {
         match self.guard.connection().control.version() {
             Version::Draft14 if subscription.filter_type != FilterType::LargestObject => {
-                Err(JoiningFetchRefusal::NotLargestObjectFilter)
+                Err(JoiningFetchError::NotLargestObject)
             }
-            Version::Draft18 if !subscription.forward => Err(JoiningFetchRefusal::NotForwarding),
+            Version::Draft18 if !subscription.forward => Err(JoiningFetchError::NotForwarding),
             Version::Draft14 | Version::Draft18 => Ok(()),
         }
     }
@@ -216,7 +199,7 @@ mod tests {
     use crate::{TrackName, TrackNamespace};
     use std::time::Duration;
 
-    use super::{FetchHandler, JoinedSubscription, JoiningFetchRefusal};
+    use super::{FetchHandler, JoinedSubscription, JoiningFetchError};
     use crate::{
         Redirect, RequestErrorCode, RequestFailure, Session, SessionEvent,
         fetch::{FetchOption, JoiningStart},
@@ -503,10 +486,7 @@ mod tests {
         });
 
         // Assert: draft-14 §9.16.2 sets no Forward State condition
-        assert_eq!(
-            next_group_start,
-            Err(JoiningFetchRefusal::NotLargestObjectFilter)
-        );
+        assert_eq!(next_group_start, Err(JoiningFetchError::NotLargestObject));
         assert_eq!(not_forwarding, Ok(()));
     }
 
@@ -528,7 +508,7 @@ mod tests {
         });
 
         // Assert: draft-18 §10.12.2 sets no filter condition
-        assert_eq!(not_forwarding, Err(JoiningFetchRefusal::NotForwarding));
+        assert_eq!(not_forwarding, Err(JoiningFetchError::NotForwarding));
         assert_eq!(next_group_start, Ok(()));
     }
 

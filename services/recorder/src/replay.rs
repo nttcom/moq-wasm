@@ -10,8 +10,7 @@ use bytes::Bytes;
 use moqt::{
     RequestErrorCode, Session, SessionEvent, TrackName, TrackNamespace,
     fetch::{
-        FetchDataSender, FetchHandler, FetchParams, JoinPoint, resolve_fetch_range,
-        resolve_joining_fetch,
+        FetchDataSender, FetchHandler, FetchParams, resolve_fetch_range, resolve_joining_fetch,
     },
     object::{ContentExists, GroupOrder, Location, Object},
     subscribe::FilterType,
@@ -291,16 +290,14 @@ fn fetch_target(
             "no subscription has the joining request id".to_string(),
         ))?;
         let (start, end) =
-            resolve_joining_fetch(joining_start, JoinPoint::Largest(Some(track.last()))).map_err(
-                |error| {
-                    (
-                        error
-                            .request_error_code()
-                            .unwrap_or(RequestErrorCode::InvalidRange),
-                        error.to_string(),
-                    )
-                },
-            )?;
+            resolve_joining_fetch(joining_start, Some(track.last())).map_err(|error| {
+                (
+                    error
+                        .request_error_code()
+                        .unwrap_or(RequestErrorCode::InvalidRange),
+                    error.to_string(),
+                )
+            })?;
         return Ok((track.clone(), start, end));
     }
     let FetchParams::Standalone {
