@@ -736,7 +736,6 @@ impl Driver {
                 let task = self.observe_subscriber(
                     name,
                     subscriber,
-                    &model.sub_tasks[name],
                     &model.queue[name],
                     &model.subs,
                     &mut held,
@@ -911,7 +910,6 @@ impl Driver {
         &self,
         name: &str,
         subscriber: &Subscriber,
-        model: &SubTask,
         queue: &[Entry],
         subs: &BTreeSet<(String, String)>,
         held: &mut HashMap<task::Id, NamespaceStep>,
@@ -920,7 +918,6 @@ impl Driver {
             phase: SubPhase::Idle,
             prefix: String::new(),
             target: String::new(),
-            todo: BTreeSet::new(),
         };
         let (prefix, task) = match &subscriber.request {
             None => return idle,
@@ -952,7 +949,6 @@ impl Driver {
                 phase: SubPhase::Offering,
                 prefix: prefix.clone(),
                 target: String::new(),
-                todo: model.todo.clone(),
             },
             other => panic!("the SUBSCRIBE_NAMESPACE of {name} stopped at {other:?}"),
         }

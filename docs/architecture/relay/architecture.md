@@ -160,7 +160,7 @@ A `SUBSCRIBE` that has to wait does so outside the session worker, so answers go
 - A track started by `PUBLISH` lives without consumers.
 
 ### `SUBSCRIBE_NAMESPACE` and `SUBSCRIBE_TRACKS`
-The prefix is registered here and in Redis first. The OK goes out next, and the matching namespaces or tracks follow it (draft-14 §9.28). A failed Redis registration rolls the subscription back and refuses it. Overlapping prefixes of the same kind are refused with `PREFIX_OVERLAP` (draft-14 §9.28, draft-18 §10.18 and §10.19).
+The prefix is registered here and in Redis first. The OK goes out next, and the matching namespaces or tracks follow it (draft-14 §9.28). One job of the session's queue announces every matching namespace, so a prefix may match more namespaces than a session queue holds. It is queued before the first track is offered, and those offers wait for it; the `PUBLISH` of a track that arrives after the prefix is registered but before the job is queued can still go first. A failed Redis registration rolls the subscription back and refuses it. Overlapping prefixes of the same kind are refused with `PREFIX_OVERLAP` (draft-14 §9.28, draft-18 §10.18 and §10.19).
 
 **Prefix update (draft-18 §10.9.2)**: the new prefix is registered before the old one is released, and only newly matched entries are announced. A refused update ends the subscription.
 

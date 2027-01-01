@@ -85,7 +85,6 @@ pub(super) struct SubTask {
     pub(super) phase: SubPhase,
     pub(super) prefix: String,
     pub(super) target: String,
-    pub(super) todo: BTreeSet<String>,
 }
 
 /// The model's state less its ghost flags (`duplicate`, `untoldDone`,
