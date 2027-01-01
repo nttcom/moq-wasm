@@ -7,7 +7,8 @@ from moq_system_one_bot import system_one_client
 from moq_chat_moderation.chat import Label
 
 # A System One starting from zero instances can answer 500. A chat message is judged only once, so it
-# is asked again for as long as the startup probe lets the service take to start, about 6 minutes.
+# is asked again up to RETRIES times: the waits alone add up to the 6 minutes the startup probe lets the
+# service take to start, and the time the requests take comes on top.
 RETRY_SECONDS = 5.0
 RETRIES = 72
 
