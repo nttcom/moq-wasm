@@ -22,6 +22,14 @@ pub(crate) struct TranslationPolicy {
     pub(crate) always_on: Vec<&'static TargetLanguage>,
 }
 
+impl TranslationPolicy {
+    /// Whether neither viewers leaving nor the time limit stops the language
+    /// `code`, no matter what started it.
+    pub(crate) fn is_always_on(&self, code: &str) -> bool {
+        self.always_on.iter().any(|language| language.code == code)
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct TranslationResources {
     pub(crate) engine: TranslationEngine,
@@ -62,4 +70,23 @@ pub(crate) async fn translate_root(
         ))
     });
     watching.scoped(watch).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::target_language::find_by_code;
+
+    #[test]
+    fn only_a_listed_language_is_always_on() {
+        // Arrange
+        let policy = TranslationPolicy {
+            language_time_limit: Duration::ZERO,
+            always_on: find_by_code("en").into_iter().collect(),
+        };
+
+        // Act / Assert
+        assert!(policy.is_always_on("en"));
+        assert!(!policy.is_always_on("es"));
+    }
 }
