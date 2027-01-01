@@ -200,6 +200,8 @@ jobs:
           toolchain: 1.100.0
       - name: Test the checker
         run: python3 -m unittest discover .github/scripts
+      - name: Test the relay benchmark harness
+        run: python3 -m unittest discover tests/relay-bench
       - name: Check Cargo.lock is up to date
         run: cargo metadata --locked --format-version 1 >/dev/null
       # HEAD is the pull request's merge commit, whose first parent is the base.

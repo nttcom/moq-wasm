@@ -1,0 +1,18 @@
+display_name = "moq-wasm relay (this repository)"
+repository = "https://github.com/nttcom/moq-wasm"
+# The working tree bench.py is in.
+revision = "worktree"
+licence = "MIT"
+build = ["cargo", "build", "--release", "--locked", "-p", "relay"]
+binary = "target/release/relay"
+start = ["{binary}"]
+port = 4443
+notes = """
+Authentication disabled, a self-signed \
+certificate generated in a temporary directory, no Redis, no OTLP, log level info (the relay's default). \
+The relay also listens on port + 1 for other relays. Tokio's worker pool follows the CPU affinity mask."""
+
+[env]
+RELAY_AUTH_DISABLED = "true"
+RELAY_CERT_DIR = "{tmp}/certs"
+RELAY_PORT = "{port}"
