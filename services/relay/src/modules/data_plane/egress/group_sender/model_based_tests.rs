@@ -195,6 +195,7 @@ enum Task {
     Header,
     Writing(u64),
     Held,
+    LeftOut,
     Draining,
     Ended,
 }
@@ -266,6 +267,7 @@ impl Model {
                 "Header" => Task::Header,
                 "Writing" => Task::Writing(uint(value)),
                 "Held" => Task::Held,
+                "LeftOut" => Task::LeftOut,
                 "Draining" => Task::Draining,
                 "Ended" => Task::Ended,
                 other => panic!("unknown Task {other}"),
@@ -356,6 +358,7 @@ impl Model {
             Task::Reading => self.may_read(),
             Task::Opening => self.interrupted(),
             Task::Held => self.releases_held() || self.may_give_up(),
+            Task::LeftOut => !self.control.past_end && !self.control.resuming,
             _ => false,
         }
     }
@@ -558,7 +561,7 @@ impl<'a> Driver<'a> {
                 });
             }
             "giveUpResume" => drop(self.taken.take()),
-            "read" | "openCancel" | "release" | "giveUp" => self.poll(),
+            "read" | "openCancel" | "release" | "takenBack" | "giveUp" => self.poll(),
             "openDone" | "headerDone" | "writeDone" | "acknowledged" => {
                 self.transport.complete(true);
                 self.poll();
@@ -607,9 +610,8 @@ impl<'a> Driver<'a> {
         match (after.reason.as_str(), action) {
             ("Finished", "acknowledged") => &["cache_closed"],
             ("Finished", _) => unrecorded,
-            ("LeftRange", "read") => &["left_range"],
-            // The model tells this from `NotResumed` for `FIX_PAST_END`.
-            ("LeftRange", "release") | ("NotResumed", _) => &["not_resumed"],
+            ("LeftRange", _) => &["left_range"],
+            ("NotResumed", _) => &["not_resumed"],
             ("UpstreamAborted", _) => match before.wire.last() {
                 Some(stream) if stream.end == End::Open => &["upstream_aborted"],
                 _ => unrecorded,
@@ -632,6 +634,7 @@ impl<'a> Driver<'a> {
             (Some(Operation::Acknowledgement), _) => Task::Draining,
             (None, SendTaskStep::Read) => Task::Reading,
             (None, SendTaskStep::Held) => Task::Held,
+            (None, SendTaskStep::LeftOut) => Task::LeftOut,
         }
     }
 
