@@ -1,9 +1,9 @@
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 use auth_token::{Rejection, unix_now_ms};
 use http_server::{
-    HttpServer, JsonResponse, bearer_token, empty_response, error_response, healthz_response,
-    json_response, query_params, read_json,
+    DRAIN_LIMIT, HttpServer, JsonResponse, bearer_token, empty_response, error_response,
+    healthz_response, json_response, query_params, read_json,
 };
 use hyper::{HeaderMap, Method, Request, StatusCode, body::Incoming};
 use serde_json::json;
@@ -17,10 +17,6 @@ use crate::{
 };
 
 const BOT_BINDING_KEY_HEADER: &str = "x-bot-binding-key";
-
-/// How long a shutdown waits for the requests and launches under way. Cloud Run
-/// kills the process 10 s after `SIGTERM` and telemetry still has to flush.
-const DRAIN_LIMIT: Duration = Duration::from_secs(8);
 
 fn binding_key(headers: &HeaderMap) -> Option<&str> {
     headers
@@ -434,6 +430,8 @@ fn internal(error: &anyhow::Error) -> JsonResponse {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use http_server::testing::StubServer;
     use object_store::{
         memory::InMemory,
