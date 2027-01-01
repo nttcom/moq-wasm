@@ -52,7 +52,6 @@ What a maintainer has to do:
 - The newest tag is newer than the base of your branch: rebase first. The old client expects fixes your branch does not have.
 - Do not rename what the script uses on a released client: the packages `cross-version-e2e` and `cascading-relay-e2e`, the flags of `cascading-relay-e2e`, and `MOQT_E2E_RELAY_URL`.
 - Do not rename a relay variable in `docker-compose.yml` at once: the previous relay reads them too. Keep the old name until the next `services-v*` tag.
-- A local run uses the existing `moqt-relay:local`, however old: run `docker compose build relay-common` first ([cause](../docs/todos/low/tests-compose-stale-relay-image.md)).
 
 ## Browser E2E
 

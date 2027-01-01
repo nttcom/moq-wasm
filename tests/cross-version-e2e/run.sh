@@ -4,8 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT_DIR"
 
-# A local relay rather than the compose one: the moqt-relay:local image may
-# predate RELAY_MOQT_VERSIONS. Override the ports when they are taken.
+# A relay built from this worktree and run without Docker. Override the ports when they are taken.
 RELAY_PORT="${CROSS_VERSION_E2E_RELAY_PORT:-4633}"
 VTS_PORT="${CROSS_VERSION_E2E_VTS_PORT:-8081}"
 # Development relay token minted from apps.example.json (see services/vts/README.md).
