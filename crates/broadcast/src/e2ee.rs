@@ -29,7 +29,7 @@ type DecryptionFailureMark = (Option<KeyId>, std::mem::Discriminant<UnprotectErr
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum E2eeError {
-    #[error("end-to-end encryption requires MoQT draft-18; the session negotiated {0:?}")]
+    #[error("end-to-end encryption requires MoQT draft-18; the session negotiated {0}")]
     UnsupportedMoqtVersion(Version),
     #[error("an end-to-end encrypted broadcast does not accept GroupBoundary::At")]
     GroupBoundaryAt,

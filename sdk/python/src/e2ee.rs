@@ -1,29 +1,15 @@
 use std::sync::Arc;
 
 use broadcast::{E2eeError, KeyRotationNeeded, NamespaceKeys, TrackDecryption};
-use moqt::{TrackName, TrackNamespace, Version, client};
+use moqt::{TrackName, TrackNamespace, client};
 use pyo3::{exceptions::PyValueError, prelude::*};
 use secure_objects::{CipherSuite, KeyError, KeyId, TrackBaseKey};
 use tokio::sync::{Mutex, broadcast::error::RecvError};
 
 use crate::runtime::future_into_py;
 
-pub(crate) fn version_name(version: Version) -> &'static str {
-    match version {
-        Version::Draft14 => "draft-14",
-        Version::Draft18 => "draft-18",
-        _ => "unknown",
-    }
-}
-
 pub(crate) fn py_error(error: E2eeError) -> PyErr {
-    match error {
-        E2eeError::UnsupportedMoqtVersion(version) => PyValueError::new_err(format!(
-            "end-to-end encryption requires MoQT draft-18; the session negotiated {}",
-            version_name(version)
-        )),
-        error => PyValueError::new_err(error.to_string()),
-    }
+    PyValueError::new_err(error.to_string())
 }
 
 fn base_key(bytes: &[u8]) -> PyResult<TrackBaseKey> {

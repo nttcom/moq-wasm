@@ -312,8 +312,8 @@ impl Session {
     }
 
     #[getter]
-    fn version(&self) -> &'static str {
-        e2ee::version_name(self.session.version())
+    fn version(&self) -> String {
+        self.session.version().to_string()
     }
 
     fn unannounce<'py>(
