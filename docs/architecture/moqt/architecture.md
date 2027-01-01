@@ -87,7 +87,7 @@ Everything above `version` works on draft-independent intents, with the draft-14
   - On draft-18, a peer's second request of the same kind waits up to 1 s for the role, without blocking other requests, because a new SUBSCRIBE can overtake the reset of the old one's stream. One release admits at most one waiter. draft-14 accepts it at once.
   - This side may send a second request of the same kind. The caller's previous one may still be unsubscribing, and the peer decides.
   - A late response never restores a request that was replaced.
-- **Ending a draft-18 request**: before this side sends the last message, it stops reading, so a later `REQUEST_UPDATE` raises no event. Update answers the application already gave are written before `PUBLISH_DONE`. A `PUBLISH_DONE` received before this side answered the `PUBLISH` keeps its half open for that answer (§5.1).
+- **Ending a draft-18 request**: before this side sends the last message, it stops reading, so a later `REQUEST_UPDATE` raises no event. Update answers the application already gave are written before `PUBLISH_DONE`. A `PUBLISH_DONE` received before this side answered the `PUBLISH` keeps its half open for that answer (§5.1), and a `REQUEST_OK` still owed to a `REQUEST_UPDATE` follows a `PUBLISH_OK` (§10.9).
 - **Joining FETCH on draft-18** waits for the subscription it names only while that Request ID can still arrive: one of the peer's, smaller than the FETCH's own.
 
 ### Draft-14 vs. Draft-18 Mapping

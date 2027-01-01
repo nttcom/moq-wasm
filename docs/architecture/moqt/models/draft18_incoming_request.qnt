@@ -15,7 +15,7 @@
 //   reset or STOP_SENDING cancels once.
 // - `peerPublishDone` before the PUBLISH is answered releases the role, ends
 //   the reading and keeps the entry: `appOkWritten` or `appError` then ends it
-//   (§5.1). An early PUBLISH_DONE drops the update answers still pending.
+//   (§5.1). The update answers still queued are written before the FIN (§10.9).
 // - `answerUpdate` writes a queued REQUEST_UPDATE answer (`UpdateAnswers`,
 //   ordering and timeouts are modeled by `draft18_request_update.qnt`) only
 //   once the request's own answer was written; a refused or cancelled
@@ -205,6 +205,14 @@ module draft18_incoming_request {
 
   pure def sendFin(st: State): State =
     if (st.senderEnd == SNone) { ...st, senderEnd: SFin } else st
+
+  // How a PUBLISH_DONE ends this side: the answers still queued, then FIN.
+  pure def endDonePublish(st: State): State =
+    sendFin({
+      ...st,
+      pendingUpdateAnswers: 0,
+      updateAnswersSent: st.updateAnswersSent + st.pendingUpdateAnswers,
+    })
 
   pure def peerEndedEvent(st: State): State =
     if (KIND == K_SUB)
@@ -621,7 +629,7 @@ module draft18_incoming_request {
       peerTookEntry: true,
     }
     s' = if (s.entryAccepted)
-      { ...removeEntry(sendFin(done)), phase: Ended }
+      { ...removeEntry(endDonePublish(done)), phase: Ended }
     else
       {
         ...removeEntry(done),
@@ -678,7 +686,7 @@ module draft18_incoming_request {
     not(s.entryAccepted),
     val written = { ...s, entryAccepted: true }
     s' = if (s.publishDoneDeferred)
-      { ...removeEntry(sendFin(written)), phase: Ended }
+      { ...removeEntry(endDonePublish(written)), phase: Ended }
     else
       {
         ...written,
@@ -985,6 +993,12 @@ module draft18_incoming_request {
     (s.publishDoneDeferred and s.phase != Ended and not(s.sessionClosed))
       implies s.entryPresent and s.senderEnd == SNone and not(s.reading)
 
+  // The OK of a PUBLISH that its PUBLISH_DONE overtook leaves no
+  // REQUEST_UPDATE unanswered (§10.9).
+  val earlyPublishDoneAnswersUpdates: bool =
+    (s.publishDoneDeferred and s.senderEnd == SFin and s.response == ROk)
+      implies s.pendingUpdateAnswers == 0
+
   // REQUEST_UPDATE answers wait for the request's own OK to be written, so
   // a refused or cancelled request answers none.
   val answersOnlyAfterOkWritten: bool =
@@ -1017,6 +1031,7 @@ module draft18_incoming_request {
     peerEventsComeFromEntry,
     peerEventsBound,
     earlyPublishDoneStaysAnswerable,
+    earlyPublishDoneAnswersUpdates,
     answersOnlyAfterOkWritten,
     goAwayServerRejectsUri,
     secondGoAwayCloses,
@@ -1458,6 +1473,14 @@ module draft18_incoming_request_publish_tests {
     .then(appOkWritten)
     .expect(safety and s.phase == Ended and not(s.entryPresent) and
       s.senderEnd == SFin)
+
+  run earlyPublishDoneAnswersUpdateTest = init
+    .then(peerFirst(0, false))
+    .then(peerUpdate(2))
+    .then(peerPublishDone)
+    .then(appOk)
+    .then(appOkWritten)
+    .expect(safety and s.updateAnswersSent == 1 and s.senderEnd == SFin)
 
   run earlyPublishDoneThenErrorTest = init
     .then(peerFirst(0, false))

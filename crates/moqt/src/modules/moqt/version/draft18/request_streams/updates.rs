@@ -58,6 +58,11 @@ impl<T> UpdateAnswers<T> {
         self.0.push_back(answer);
     }
 
+    /// The answers not yet handed out.
+    pub(super) fn len(&self) -> usize {
+        self.0.len()
+    }
+
     pub(super) async fn next(&mut self) -> T {
         match self.0.next().await {
             Some(answer) => answer,

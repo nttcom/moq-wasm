@@ -225,7 +225,7 @@ impl IncomingRequestTask {
                             .push(Box::pin(after_answer(answer_written.clone(), answer))),
                         FollowUp::Done => return,
                         FollowUp::Finish => {
-                            publish_done_received(&context, request_id).await;
+                            publish_done_received(&context, request_id, update_answers.len()).await;
                             return;
                         }
                     }
@@ -730,14 +730,14 @@ fn request_namespace(message: &Message) -> Option<&TrackNamespace> {
 /// The peer's PUBLISH_DONE ends the subscription. A PUBLISH still unanswered
 /// keeps this side's half open for its one PUBLISH_OK or REQUEST_ERROR
 /// (§5.1).
-async fn publish_done_received(scope: &Scope, request_id: WireRequestId) {
+async fn publish_done_received(scope: &Scope, request_id: WireRequestId, updates_due: usize) {
     {
         let mut requests = scope.channel().requests();
         let requests = &mut *requests;
         if let Some(stream) = requests.incoming.get_mut(&request_id)
             && !*stream.answer_written.borrow()
         {
-            stream.publish_done_received = true;
+            stream.publish_done_received = Some(updates_due);
             requests.subscriptions.ended(request_id);
             return;
         }
@@ -745,8 +745,9 @@ async fn publish_done_received(scope: &Scope, request_id: WireRequestId) {
     if let Some(stream) = scope
         .channel()
         .take_incoming(request_id, RequestEnd::PeerWithdrawal)
+        && let Err(error) = stream.end_done_publish(updates_due).await
     {
-        end_stream(&stream).await;
+        tracing::debug!(%error, "could not end the stream of a request the peer ended");
     }
 }
 
