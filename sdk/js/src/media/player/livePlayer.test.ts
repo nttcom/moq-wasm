@@ -13,7 +13,7 @@ import type {
 import { settle } from '../../testing/settle'
 import { CATALOG_TRACK_NAME } from '../catalog'
 import { buildLocHeader } from '../internal/testing/locHeader'
-import { FakeMediaSource, installFakeMediaSource } from '../testing/fakeMediaSource'
+import { FakeMediaSource, fakeMediaSourceAt, installFakeMediaSource } from '../testing/fakeMediaSource'
 import { fmp4Fragment, fmp4InitSegment } from '../testing/fmp4Fixtures'
 import { BroadcastCatalog } from './broadcastCatalog'
 import { UNOBSERVED_DELIVERIES } from './deliveryObserver'
@@ -1999,6 +1999,91 @@ for (const order of ['the replaced review first', 'the new review first'] as con
     void player.dispose()
   })
 }
+
+/// Lets the element buffer everything appended to it, up to `endSeconds`.
+function finishAppends(element: FakePictureElement, endSeconds: number): void {
+  const { sourceBuffers } = fakeMediaSourceAt(element.getAttribute()!)!
+  while (sourceBuffers.some((buffer) => buffer.updating)) {
+    sourceBuffers.filter((buffer) => buffer.updating).forEach((buffer) => buffer.finishAppend(endSeconds))
+  }
+}
+
+for (const seconds of [4, 0.5]) {
+  test(`a CMAF recording with ${seconds} s buffered ends once its element has played it`, async () => {
+    // Arrange: the recording's only window is fetched and being appended
+    installFakeMediaSource()
+    const environment = installEnvironment()
+    const { player, elements } = await cmafRecordingPlayer(environment, new CmafRecordingSession(), 100)
+    const element = reviewElement(elements)
+    const endedWhileAppending = player.state.ended
+
+    // Act
+    finishAppends(element, seconds)
+    environment.advanceTo(environment.nowMs + 1_000)
+    await flushEnvironment(environment)
+    const playing = { ended: player.state.ended, paused: element.paused }
+    element.ended = true
+    environment.advanceTo(environment.nowMs + 200)
+    await flushEnvironment(environment)
+
+    // Assert
+    expect([endedWhileAppending, playing, player.state.ended]).toEqual([false, { ended: false, paused: false }, true])
+    void player.dispose()
+  })
+}
+
+test('a paused CMAF recording whose last group cannot be played ends without waiting for the review before', async () => {
+  // Arrange: a review of group 100, paused; group 101 is then served without its first object
+  class CutLastGroupSession extends CmafRecordingSession {
+    serveLastGroup = false
+    override fetch(...args: Parameters<VodSession['fetch']>): Promise<MoqFetch> {
+      const [, track, start] = args
+      if (track === 'timeline' || start.groupId <= 100n || !this.serveLastGroup) {
+        return super.fetch(...args)
+      }
+      return Promise.resolve({
+        async *[Symbol.asyncIterator]() {
+          yield receivedObject(start.groupId, 1n)
+        }
+      } as unknown as MoqFetch)
+    }
+  }
+  installFakeMediaSource()
+  const environment = installEnvironment()
+  const session = new CutLastGroupSession()
+  const { player } = await cmafRecordingPlayer(environment, session)
+  player.setPaused(true)
+  session.serveLastGroup = true
+
+  // Act
+  player.seek((FIRST_ENCODED_AT_MS + 2_500) * MICROS_PER_MILLI)
+  await flushEnvironment(environment)
+  environment.advanceTo(environment.nowMs + 2_000)
+  await flushEnvironment(environment)
+
+  // Assert
+  expect(player.state.ended).toBe(true)
+  void player.dispose()
+})
+
+test('resuming a CMAF review whose element ran out does not start it over', async () => {
+  // Arrange: the review shows its picture, then the element plays out before the next window comes
+  installFakeMediaSource()
+  const environment = installEnvironment()
+  const { player, elements } = await cmafRecordingPlayer(environment)
+  const element = reviewElement(elements)
+  element.presentFrame()
+  element.ended = true
+  player.setPaused(true)
+  const playsBefore = element.playCalls
+
+  // Act: `play` on an ended element seeks to its start
+  player.setPaused(false)
+
+  // Assert
+  expect(element.playCalls).toBe(playsBefore)
+  void player.dispose()
+})
 
 test('a CMAF player seeked while paused stays paused once it shows its frame', async () => {
   // Arrange

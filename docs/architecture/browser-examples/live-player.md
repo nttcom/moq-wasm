@@ -150,7 +150,7 @@ stateDiagram-v2
     Live --> Review: seek() / skip() (live SUBs → Forward 0 unless keepLiveWhileReviewing)
     Review --> Live: goLive() / CMAF fast-forward catches live edge (Forward 1 + NEW_GROUP_REQUEST)
     Review --> Review: seek() / skip() / next 5-group FETCH window
-    VOD --> Ended: last frame due (state.ended = true)
+    VOD --> Ended: last frame due, or the CMAF element ended (state.ended = true)
     Ended --> VOD: play() (restarts from group 0) / seek()
 ```
 

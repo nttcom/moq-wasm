@@ -15,6 +15,12 @@ export type CmafReviewCallbacks = {
   mayPlay(): boolean
 }
 
+async function waitWhile(condition: () => boolean): Promise<void> {
+  while (condition()) {
+    await new Promise((resolve) => setTimeout(resolve, APPEND_POLL_MS))
+  }
+}
+
 export class CmafReview {
   sink: MseSink | undefined
   needsOpen = true
@@ -88,20 +94,37 @@ export class CmafReview {
     if (!isCurrent() || !sink) {
       return false
     }
+    // Until the element starts, nothing it holds drains and this window may be
+    // the one that starts it, so the sink is paced on what it held before.
+    const heldSeconds = sink.aheadSeconds
     for (const frame of frames) {
       sink.appendVideo(frame.data)
     }
     for (const chunk of audio) {
       sink.appendAudio(chunk.data)
     }
-    while (isCurrent()) {
-      const ahead = (sink.bufferedEnd() ?? 0) - sink.element.currentTime
-      if (ahead < REVIEW_BUFFER_AHEAD_SECONDS) {
-        break
+    await waitWhile(() => {
+      if (!isCurrent() || sink.appending) {
+        return isCurrent()
       }
-      await new Promise((resolve) => setTimeout(resolve, APPEND_POLL_MS))
-    }
+      const full = (sink.started ? sink.aheadSeconds : heldSeconds) >= REVIEW_BUFFER_AHEAD_SECONDS
+      if (full) {
+        sink.endIfStalled()
+      }
+      return full
+    })
     return isCurrent()
+  }
+
+  /// Resolves once the element has played everything appended, or `isCurrent` says the review ended.
+  async playOut(isCurrent: () => boolean): Promise<void> {
+    const sink = this.sink
+    // Until this review opens its own, the sink is the one of the review before.
+    if (!sink || this.needsOpen) {
+      return
+    }
+    sink.finish()
+    await waitWhile(() => isCurrent() && !sink.playedOut)
   }
 
   drained(): boolean {

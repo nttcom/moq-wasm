@@ -6,6 +6,8 @@ export class FakePictureElement extends EventTarget {
   paused = true
   currentTime = 0
   muted = false
+  ended = false
+  error: MediaError | null = null
   srcObject: unknown = null
   private sourceUrl: string | undefined
   private frameCallbacks: (() => void)[] = []
