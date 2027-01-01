@@ -1107,6 +1107,38 @@ fn a_refused_namespace_is_not_announced_again_to_a_session_that_unsubscribed_mea
 }
 
 #[test]
+fn a_refused_namespace_unpublished_before_the_follow_up_is_not_announced_again() {
+    // Arrange: session 2 cancels, the publisher withdraws, and the withdrawal is
+    // decided before the follow-up, which forgets the refusal
+    let mut state = state_subscribed_by_session_2();
+    state.publish(
+        UpstreamRequestKey::new(SessionId::new(1), 0),
+        SessionPeer::Client,
+        &ns("room/alice"),
+    );
+    state
+        .decide(&namespace_announcement_to_client("room/alice"))
+        .unwrap();
+    let follow_up = cancel(&mut state, SessionId::new(2), &ns("room/alice"))
+        .expect("the subscription still covers the namespace");
+    state.unpublish(SessionId::new(1), None, &ns("room/alice"));
+    let _ = state.decide(&namespace_withdrawal_from_client(
+        SessionId::new(1),
+        "room/alice",
+    ));
+
+    // Act
+    let decision = state.decide(&follow_up);
+
+    // Assert: nothing is published, so the namespace is not announced again
+    assert!(matches!(
+        follow_up.kind,
+        AnnouncementKind::PublishedAfterDecline { .. }
+    ));
+    assert_eq!(decision, Err(Skipped::NotWanted));
+}
+
+#[test]
 fn a_cancel_after_a_refusal_keeps_the_declined_publications() {
     // Arrange: session 3 publishes after session 2's refusal
     let mut state = state_subscribed_by_session_2();
