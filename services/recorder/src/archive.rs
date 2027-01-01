@@ -37,7 +37,7 @@ pub(crate) struct ArchiveSource<'a> {
 }
 
 /// Records into `keys` the manifest of every part finished, also when the
-/// recording fails on a catalog it cannot read.
+/// recording fails.
 pub(crate) async fn record_broadcast(
     source: &ArchiveSource<'_>,
     path: Option<PathBuf>,
@@ -61,7 +61,7 @@ pub(crate) async fn record_broadcast(
         match end {
             PartEnd::Done => return Ok(()),
             PartEnd::Replaced => index += 1,
-            PartEnd::Refused(error) => return Err(error),
+            PartEnd::Failed(error) => return Err(error),
         }
     }
 }
@@ -69,8 +69,7 @@ pub(crate) async fn record_broadcast(
 enum PartEnd {
     Done,
     Replaced,
-    /// The catalog cannot be read.
-    Refused(anyhow::Error),
+    Failed(anyhow::Error),
 }
 
 async fn record_part(
@@ -89,99 +88,98 @@ async fn record_part(
     let mut event_timelines: Vec<ArchiveTrack> = Vec::new();
     let (mut video_clock, mut audio_clock) = (MediaOnClock::new(clock), MediaOnClock::new(clock));
     let mut catalog_open = true;
-    let mut end = PartEnd::Done;
-    loop {
-        tokio::select! {
-            _ = &mut stop => break,
-            item = catalog.next(), if catalog_open => match item? {
-                Some(event) => {
-                    let document = match catalog_document(&event) {
-                        Ok(document) => document,
-                        Err(error) => {
-                            if let Err(error) = options.refused_catalog.handle(error) {
-                                end = PartEnd::Refused(error);
-                                break;
+    // An error ends the part, but what was recorded until then is still finished.
+    let recorded_part = async {
+        Ok::<_, anyhow::Error>(loop {
+            tokio::select! {
+                _ = &mut stop => break PartEnd::Done,
+                item = catalog.next(), if catalog_open => match item? {
+                    Some(event) => {
+                        let document = match catalog_document(&event) {
+                            Ok(document) => document,
+                            Err(error) => {
+                                options.refused_catalog.handle(error)?;
+                                // As for a catalog that lists no media: the next one adds it again.
+                                for track in video.take().into_iter().chain(audio.take()) {
+                                    track.close().await;
+                                }
+                                continue;
                             }
-                            // As for a catalog that lists no media: the next one adds it again.
-                            for track in video.take().into_iter().chain(audio.take()) {
+                        };
+                        let selection = document
+                            .as_ref()
+                            .map(|document| selection::select_tracks(document, choice(options)))
+                            .transpose()?
+                            .map(Option::unwrap_or_default);
+                        if selection.as_ref().is_some_and(|selection| replaces(&recorded, selection)) {
+                            break PartEnd::Replaced;
+                        }
+                        let archive = match &mut archive {
+                            Some(archive) => archive,
+                            None => archive.insert(
+                                Archive::create(path.take(), source.namespace, chunks.take()).await?,
+                            ),
+                        };
+                        archive.write_event("catalog", event).await?;
+                        let (Some(document), Some(selection)) = (document, selection) else { continue };
+                        if options.content == Content::Camera {
+                            let names = selection::event_timelines(&document).map(|track| track.name.as_str());
+                            subscribe_event_timelines(source.session, source.namespace, names, &mut event_timelines).await?;
+                        }
+                        let video_name = selection.video.as_ref().map(|v| v.name.as_str());
+                        let audio_name = selection.audio.as_ref().map(|a| a.name.as_str());
+                        if video.as_ref().map(|t| t.name.as_str()) != video_name {
+                            if let Some(track) = video.take() {
                                 track.close().await;
                             }
-                            continue;
+                            video = match video_name {
+                                Some(name) => Some(ArchiveTrack::subscribe(source.session, source.namespace, name, FilterType::NextGroupStart, CurrentGroup::Skipped).await?),
+                                None => None,
+                            };
                         }
-                    };
-                    let selection = document
-                        .as_ref()
-                        .map(|document| selection::select_tracks(document, choice(options)))
-                        .transpose()?
-                        .map(Option::unwrap_or_default);
-                    if selection.as_ref().is_some_and(|selection| replaces(&recorded, selection)) {
-                        end = PartEnd::Replaced;
-                        break;
-                    }
-                    let archive = match &mut archive {
-                        Some(archive) => archive,
-                        None => archive.insert(
-                            Archive::create(path.take(), source.namespace, chunks.take()).await?,
-                        ),
-                    };
-                    archive.write_event("catalog", event).await?;
-                    let (Some(document), Some(selection)) = (document, selection) else { continue };
-                    if options.content == Content::Camera {
-                        let names = selection::event_timelines(&document).map(|track| track.name.as_str());
-                        subscribe_event_timelines(source.session, source.namespace, names, &mut event_timelines).await?;
-                    }
-                    let video_name = selection.video.as_ref().map(|v| v.name.as_str());
-                    let audio_name = selection.audio.as_ref().map(|a| a.name.as_str());
-                    if video.as_ref().map(|t| t.name.as_str()) != video_name {
-                        if let Some(track) = video.take() {
-                            track.close().await;
+                        if audio.as_ref().map(|t| t.name.as_str()) != audio_name {
+                            if let Some(track) = audio.take() {
+                                track.close().await;
+                            }
+                            audio = match audio_name {
+                                Some(name) => Some(ArchiveTrack::subscribe(source.session, source.namespace, name, FilterType::LargestObject, CurrentGroup::Skipped).await?),
+                                None => None,
+                            };
                         }
-                        video = match video_name {
-                            Some(name) => Some(ArchiveTrack::subscribe(source.session, source.namespace, name, FilterType::NextGroupStart, CurrentGroup::Skipped).await?),
-                            None => None,
-                        };
+                        selected = selection;
                     }
-                    if audio.as_ref().map(|t| t.name.as_str()) != audio_name {
-                        if let Some(track) = audio.take() {
-                            track.close().await;
-                        }
-                        audio = match audio_name {
-                            Some(name) => Some(ArchiveTrack::subscribe(source.session, source.namespace, name, FilterType::LargestObject, CurrentGroup::Skipped).await?),
-                            None => None,
-                        };
-                    }
-                    selected = selection;
-                }
-                None => catalog_open = false,
-            },
-            item = next(&mut video) => match item? {
-                Some(event) => if let (Some(track), Some(event)) = (&video, video_clock.store(event)) {
-                    if matches!(event, Event::Object(_)) && recorded.video.is_none() {
-                        recorded.video = selected.video.clone();
-                    }
-                    open_archive(&mut archive)?.write_event(&track.name, event).await?;
+                    None => catalog_open = false,
                 },
-                None => video = None,
-            },
-            item = next(&mut audio) => match item? {
-                Some(event) => if let (Some(track), Some(event)) = (&audio, audio_clock.store(event)) {
-                    if matches!(event, Event::Object(_)) && recorded.audio.is_none() {
-                        recorded.audio = selected.audio.clone();
-                    }
-                    open_archive(&mut archive)?.write_event(&track.name, event).await?;
+                item = next(&mut video) => match item? {
+                    Some(event) => if let (Some(track), Some(event)) = (&video, video_clock.store(event)) {
+                        if matches!(event, Event::Object(_)) && recorded.video.is_none() {
+                            recorded.video = selected.video.clone();
+                        }
+                        open_archive(&mut archive)?.write_event(&track.name, event).await?;
+                    },
+                    None => video = None,
                 },
-                None => audio = None,
-            },
-            (index, item) = next_of(&mut event_timelines) => match item? {
-                Some(event) => open_archive(&mut archive)?.write_event(&event_timelines[index].name, event_timeline_on_clock(clock, event)).await?,
-                None => event_timelines.remove(index).close().await,
-            },
-        }
-        if !catalog_open && video.is_none() && audio.is_none() && event_timelines.is_empty() {
-            fail_if_session_lost(source.session)?;
-            break;
-        }
-    }
+                item = next(&mut audio) => match item? {
+                    Some(event) => if let (Some(track), Some(event)) = (&audio, audio_clock.store(event)) {
+                        if matches!(event, Event::Object(_)) && recorded.audio.is_none() {
+                            recorded.audio = selected.audio.clone();
+                        }
+                        open_archive(&mut archive)?.write_event(&track.name, event).await?;
+                    },
+                    None => audio = None,
+                },
+                (index, item) = next_of(&mut event_timelines) => match item? {
+                    Some(event) => open_archive(&mut archive)?.write_event(&event_timelines[index].name, event_timeline_on_clock(clock, event)).await?,
+                    None => event_timelines.remove(index).close().await,
+                },
+            }
+            if !catalog_open && video.is_none() && audio.is_none() && event_timelines.is_empty() {
+                fail_if_session_lost(source.session)?;
+                break PartEnd::Done;
+            }
+        })
+    };
+    let end = recorded_part.await.unwrap_or_else(PartEnd::Failed);
     for track in video.into_iter().chain(audio).chain(event_timelines) {
         track.close().await;
     }
@@ -189,10 +187,18 @@ async fn record_part(
     let archive = match archive {
         Some(archive) => archive,
         // Nothing was recorded that an archive would keep.
-        None if matches!(end, PartEnd::Refused(_)) => return Ok((None, end)),
+        None if matches!(end, PartEnd::Failed(_)) => return Ok((None, end)),
         None => Archive::create(path, source.namespace, chunks).await?,
     };
-    Ok((archive.finish().await?, end))
+    match (archive.finish().await, end) {
+        (Ok(key), end) => Ok((key, end)),
+        // The error that ended the recording is the one to report.
+        (Err(error), PartEnd::Failed(first)) => {
+            tracing::warn!(track_namespace = source.namespace, %error, "failed archive not finished");
+            Ok((None, PartEnd::Failed(first)))
+        }
+        (Err(error), _) => Err(error),
+    }
 }
 
 fn open_archive(archive: &mut Option<Archive>) -> Result<&mut Archive> {
@@ -272,27 +278,35 @@ pub(crate) async fn record_event_track(
 ) -> Result<Option<object_store::path::Path>> {
     tokio::pin!(stop);
     let mut archive = Archive::create(path, namespace, Some(chunks)).await?;
-    let mut track = ArchiveTrack::subscribe(
-        session,
-        namespace,
-        name,
-        FilterType::LargestObject,
-        CurrentGroup::Required,
-    )
-    .await?;
-    loop {
-        tokio::select! {
-            _ = &mut stop => break,
-            event = track.next() => match event? {
-                Some(event) => archive.write_event(name, event_timeline_on_clock(Some(clock), event)).await?,
-                None => {
-                    fail_if_session_lost(session)?;
-                    break;
+    let recorded = async {
+        let mut track = ArchiveTrack::subscribe(
+            session,
+            namespace,
+            name,
+            FilterType::LargestObject,
+            CurrentGroup::Required,
+        )
+        .await?;
+        loop {
+            tokio::select! {
+                _ = &mut stop => break,
+                event = track.next() => match event? {
+                    Some(event) => archive.write_event(name, event_timeline_on_clock(Some(clock), event)).await?,
+                    None => {
+                        fail_if_session_lost(session)?;
+                        break;
+                    }
                 }
             }
         }
+        anyhow::Ok(())
     }
-    archive.finish().await
+    .await;
+    let finished = archive.finish().await;
+    if let (Err(_), Err(error)) = (&recorded, &finished) {
+        tracing::warn!(track_namespace = namespace, %error, "failed archive not finished");
+    }
+    recorded.and(finished)
 }
 
 async fn next(track: &mut Option<ArchiveTrack>) -> Result<Option<Event>> {
@@ -621,6 +635,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_archive_that_loses_its_session_still_writes_its_manifest() {
+        // Arrange
+        let dir = scratch_dir();
+        let path = dir.join("archive.jsonl");
+        let namespace = "anon/test";
+        let (_publisher, participant, connection, feed) = audio_room(namespace).await;
+        let source = ArchiveSource {
+            session: &connection.session,
+            namespace,
+            catalog: &feed,
+        };
+        let options = camera_options();
+        let store: Arc<dyn ObjectStore> = Arc::new(object_store::memory::InMemory::new());
+        let chunks = ChunkWriter::new(Arc::clone(&store), "archive".into(), namespace.to_string());
+        let mut keys = Vec::new();
+        let publish = async {
+            participant.write_audio(0..2).await;
+            written(&path, r#""track":"audio""#, 2).await;
+            connection
+                .session
+                .close_with_error(moqt::TerminationErrorCode::NoError, "");
+        };
+
+        // Act
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                record_broadcast(
+                    &source,
+                    Some(path.clone()),
+                    &options,
+                    Some(chunks),
+                    None,
+                    std::future::pending(),
+                    &mut keys,
+                ),
+                publish
+            )
+        })
+        .await
+        .expect("the recording did not end");
+
+        // Assert
+        assert!(result.is_err());
+        let [manifest] = &keys[..] else {
+            panic!("{keys:?}");
+        };
+        store.head(manifest).await.unwrap();
+        let archive = tokio::fs::read_to_string(&path).await.unwrap();
+        assert!(archive.ends_with("{\"complete\":true}\n"), "{archive}");
+        tokio::fs::remove_dir_all(dir).await.unwrap();
+    }
+
+    #[tokio::test]
     async fn an_event_track_that_ends_with_the_session_reports_the_lost_session() {
         // Arrange
         let dir = scratch_dir();
@@ -649,8 +716,9 @@ mod tests {
         let connection = crate::relay::RelayConnection::connect(&publisher.url, false, None)
             .await
             .unwrap();
+        let store: Arc<dyn ObjectStore> = Arc::new(object_store::memory::InMemory::new());
         let chunks = ChunkWriter::new(
-            Arc::new(object_store::memory::InMemory::new()),
+            Arc::clone(&store),
             object_store::path::Path::from("transcript"),
             namespace.to_string(),
         );
@@ -680,6 +748,10 @@ mod tests {
         // Assert
         let error = format!("{:#}", result.unwrap_err());
         assert!(error.starts_with("relay session closed"), "{error}");
+        store
+            .head(&object_store::path::Path::from("transcript/manifest.json"))
+            .await
+            .unwrap();
         tokio::fs::remove_dir_all(dir).await.unwrap();
     }
 

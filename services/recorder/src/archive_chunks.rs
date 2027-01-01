@@ -140,9 +140,11 @@ impl ChunkWriter {
     }
 
     pub(crate) async fn finish(mut self) -> Result<Path> {
+        // A failed chunk must not keep the manifest from listing the others.
+        let mut flushed = Ok(());
         for track in self.tracks.values_mut() {
             if !track.entries.is_empty() {
-                flush(&self.store, &self.prefix, track).await?;
+                flushed = flushed.and(flush(&self.store, &self.prefix, track).await);
             }
         }
         let mut tracks: Vec<_> = self.tracks.into_iter().collect();
@@ -160,7 +162,7 @@ impl ChunkWriter {
         )?;
         let key = self.prefix.clone().join("manifest.json");
         put_new(&self.store, &key, manifest).await?;
-        Ok(key)
+        flushed.map(|()| key)
     }
 }
 
@@ -168,8 +170,11 @@ async fn flush(store: &Arc<dyn ObjectStore>, prefix: &Path, track: &mut Track) -
     let base = prefix.clone().join("tracks").join(track.id.to_string());
     let data_key = base.clone().join(format!("{:08}.data", track.chunks.len()));
     let index_key = base.join(format!("{:08}.index.json", track.chunks.len()));
+    // Taken before the puts: a chunk that fails to upload is lost, and `finish`
+    // must not write its index without its data.
     let data = std::mem::take(&mut track.data);
-    let index = serde_json::to_vec(&track.entries)?;
+    let entries = std::mem::take(&mut track.entries);
+    let index = serde_json::to_vec(&entries)?;
     anyhow::ensure!(
         data.len() <= MAX_CHUNK_BYTES && index.len() <= MAX_CHUNK_BYTES,
         "archive chunk exceeds 16 MiB"
@@ -179,8 +184,7 @@ async fn flush(store: &Arc<dyn ObjectStore>, prefix: &Path, track: &mut Track) -
     let data_len = data.len();
     let index_len = index.len();
     let number = |entry: &Value, field: &str| entry[field].as_str()?.parse::<u64>().ok();
-    let objects = track
-        .entries
+    let objects = entries
         .iter()
         .filter(|entry| entry["type"] == "object")
         .filter_map(|entry| Some((number(entry, "group")?, number(entry, "object")?, entry)));
@@ -196,8 +200,7 @@ async fn flush(store: &Arc<dyn ObjectStore>, prefix: &Path, track: &mut Track) -
             *start = (object, entry["timestamp_us"].as_str().map(str::to_string));
         }
     }
-    let timestamps = track
-        .entries
+    let timestamps = entries
         .iter()
         .filter_map(|entry| number(entry, "timestamp_us"));
     let timestamp_start = timestamps.clone().min();
@@ -206,7 +209,6 @@ async fn flush(store: &Arc<dyn ObjectStore>, prefix: &Path, track: &mut Track) -
         put_new(store, &data_key, data),
         put_new(store, &index_key, index),
     )?;
-    track.entries.clear();
     track.chunks.push(json!({
         "data": data_key.as_ref(), "index": index_key.as_ref(),
         "data_size": data_len.to_string(), "index_size": index_len.to_string(),
@@ -383,6 +385,70 @@ mod tests {
 
         // Assert: the data and index puts wait once, together, then the manifest
         assert_eq!(elapsed, delay * 2);
+    }
+
+    #[tokio::test]
+    async fn a_chunk_that_failed_to_upload_is_left_out_of_the_manifest() {
+        // Arrange: the first chunk's data cannot be written
+        let store: Arc<dyn ObjectStore> = Arc::new(crate::test_support::FailingStore::new(
+            Path::from("failed/tracks/0/00000000.data"),
+            1,
+        ));
+        let mut writer = ChunkWriter::new(store.clone(), Path::from("failed"), "anon/a".into());
+        let first = Object {
+            payload: Bytes::from(vec![0; CHUNK_BYTES]),
+            ..stored_object(0, 0, "")
+        };
+        writer.push("video", &Event::Object(first)).await.unwrap();
+        let failed = writer
+            .push("video", &Event::Object(stored_object(0, 1, "next")))
+            .await;
+
+        // Act
+        let key = writer.finish().await.unwrap();
+        let bytes = store.get(&key).await.unwrap().bytes().await.unwrap();
+        let manifest: Value = serde_json::from_slice(&bytes).unwrap();
+
+        // Assert
+        assert!(failed.is_err());
+        assert_eq!(manifest["tracks"][0]["chunks"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn a_last_chunk_that_fails_to_upload_still_leaves_a_manifest() {
+        // Arrange: of the video track, only the chunk `finish` writes cannot be stored
+        let store: Arc<dyn ObjectStore> = Arc::new(crate::test_support::FailingStore::new(
+            Path::from("last/tracks/0/00000001.data"),
+            1,
+        ));
+        let mut writer = ChunkWriter::new(store.clone(), Path::from("last"), "anon/a".into());
+        let first = Object {
+            payload: Bytes::from(vec![0; CHUNK_BYTES]),
+            ..stored_object(0, 0, "")
+        };
+        for (name, object) in [
+            ("video", first),
+            ("video", stored_object(0, 1, "next")),
+            ("audio", stored_object(0, 0, "sound")),
+        ] {
+            writer.push(name, &Event::Object(object)).await.unwrap();
+        }
+
+        // Act
+        let finished = writer.finish().await;
+        let key = Path::from("last/manifest.json");
+        let bytes = store.get(&key).await.unwrap().bytes().await.unwrap();
+        let manifest: Value = serde_json::from_slice(&bytes).unwrap();
+
+        // Assert
+        assert!(finished.is_err());
+        let chunks = |track: usize| {
+            manifest["tracks"][track]["chunks"]
+                .as_array()
+                .unwrap()
+                .len()
+        };
+        assert_eq!((chunks(0), chunks(1)), (1, 1));
     }
 
     #[tokio::test]
