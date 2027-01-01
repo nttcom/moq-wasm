@@ -1,36 +1,64 @@
 use std::{
     future::Future,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     task::{Context, Poll, Waker},
 };
 
 use async_trait::async_trait;
 use bytes::BytesMut;
+use tokio::runtime::Handle;
 use web_transport_quinn::generic::poll::SendStream as _;
 
 use crate::modules::transport::transport_send_stream::{TransportSendError, TransportSendStream};
 
+/// What a connection and its send streams share about closing it.
+#[derive(Debug)]
+pub(crate) struct CloseState {
+    pub(crate) session: web_transport_quinn::Session,
+    /// Set before the close is handed to web-transport-quinn.
+    pub(crate) requested: AtomicBool,
+    /// The runtime the session was set up on.
+    pub(crate) runtime: Handle,
+}
+
 #[derive(Debug)]
 pub struct WtSendStream {
-    send_stream: web_transport_quinn::SendStream,
+    /// `None` only once `Drop` has taken it.
+    send_stream: Option<web_transport_quinn::SendStream>,
     /// Set once `close` or `reset` ran, so `Drop` does not reset a stream
     /// already finished: quinn still accepts a reset until the FIN is
     /// acknowledged.
     ended: bool,
+    close_state: Arc<CloseState>,
 }
 
 impl WtSendStream {
-    pub(crate) fn new(send_stream: web_transport_quinn::SendStream) -> Self {
+    pub(crate) fn new(
+        send_stream: web_transport_quinn::SendStream,
+        close_state: Arc<CloseState>,
+    ) -> Self {
         Self {
-            send_stream,
+            send_stream: Some(send_stream),
             ended: false,
+            close_state,
         }
+    }
+
+    fn stream(&mut self) -> &mut web_transport_quinn::SendStream {
+        let Some(send_stream) = self.send_stream.as_mut() else {
+            unreachable!("only Drop takes the stream");
+        };
+        send_stream
     }
 }
 
 #[async_trait]
 impl TransportSendStream for WtSendStream {
     async fn send(&mut self, buffer: &BytesMut) -> Result<(), TransportSendError> {
-        self.send_stream
+        self.stream()
             .write_all(buffer)
             .await
             .map_err(webtransport_write_error_to_transport_send_error)
@@ -38,7 +66,7 @@ impl TransportSendStream for WtSendStream {
 
     fn close(&mut self) -> Result<(), TransportSendError> {
         self.ended = true;
-        self.send_stream
+        self.stream()
             .finish()
             .map_err(|_| TransportSendError::ClosedStream)
     }
@@ -49,19 +77,18 @@ impl TransportSendStream for WtSendStream {
                 source: source.into(),
             })?;
         self.ended = true;
-        self.send_stream
+        self.stream()
             .reset(error_code)
             .map_err(|_| TransportSendError::ClosedStream)
     }
 
     fn set_priority(&mut self, priority: i32) -> Result<(), TransportSendError> {
-        self.send_stream
-            .set_priority(priority)
+        web_transport_quinn::SendStream::set_priority(self.stream(), priority)
             .map_err(|_| TransportSendError::ClosedStream)
     }
 
     fn poll_stopped(&mut self, cx: &mut Context<'_>) -> Poll<Option<u64>> {
-        self.send_stream.poll_closed(cx).map(|closed| match closed {
+        self.stream().poll_closed(cx).map(|closed| match closed {
             Err(web_transport_quinn::WriteError::Stopped(code)) => Some(u64::from(code)),
             Err(web_transport_quinn::WriteError::InvalidStopped(code)) => Some(code.into_inner()),
             Ok(()) | Err(_) => None,
@@ -69,7 +96,7 @@ impl TransportSendStream for WtSendStream {
     }
 
     fn is_stopped(&mut self) -> bool {
-        let stopped = std::pin::pin!(self.send_stream.stopped());
+        let stopped = std::pin::pin!(self.stream().stopped());
         stopped
             .poll(&mut Context::from_waker(Waker::noop()))
             .is_ready()
@@ -79,11 +106,28 @@ impl TransportSendStream for WtSendStream {
 /// A stream dropped before `close` or `reset` is reset with code 0: the
 /// quinn stream underneath would finish it, making a partial subgroup look
 /// complete to the peer (draft-14 §10.4.3).
+///
+/// Once the connection's close is requested, the stream is kept open instead
+/// until the connection has closed: web-transport-quinn sends the close code
+/// later, and a peer that first sees the draft-18 control stream end closes
+/// for a PROTOCOL_VIOLATION (§3.3) and reports no code.
 impl Drop for WtSendStream {
     fn drop(&mut self) {
-        if !self.ended {
-            let _ = self.send_stream.reset(0);
+        if self.ended {
+            return;
         }
+        let Some(mut send_stream) = self.send_stream.take() else {
+            return;
+        };
+        if !self.close_state.requested.load(Ordering::Acquire) {
+            let _ = send_stream.reset(0);
+            return;
+        }
+        let session = self.close_state.session.clone();
+        self.close_state.runtime.spawn(async move {
+            session.closed().await;
+            drop(send_stream);
+        });
     }
 }
 
@@ -140,6 +184,22 @@ mod tests {
         // Assert: the peer does not take the partial data for a complete stream
         let read = within(read_to_end(&mut stream.receiver)).await;
         assert_eq!(read, Err(ReadError::Reset(0)));
+    }
+
+    // One runtime thread: the drop runs before the task that sends the close
+    // code does.
+    #[tokio::test]
+    async fn a_stream_dropped_after_the_connection_close_is_not_reset_ahead_of_it() {
+        // Arrange
+        let mut stream = written_uni_stream("wt-drop-after-close", "https", "/moq").await;
+
+        // Act
+        stream.connections.0.close(3, "bad peer");
+        drop(stream.sender);
+
+        // Assert
+        let read = within(read_to_end(&mut stream.receiver)).await;
+        assert_eq!(read, Err(ReadError::ConnectionLost));
     }
 
     #[tokio::test]

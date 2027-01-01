@@ -1,11 +1,17 @@
 use crate::modules::transport::transport_connection::{BoxedReceiveStream, BoxedSendStream};
 use async_trait::async_trait;
 use futures::{FutureExt, future::BoxFuture};
-use std::task::{Context, Poll, Waker};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    task::{Context, Poll, Waker},
+};
 use tokio::runtime::Handle;
 
 use super::wt_receive_stream::WtReceiveStream;
-use super::wt_send_stream::WtSendStream;
+use super::wt_send_stream::{CloseState, WtSendStream};
 use crate::modules::extensions::mutex::lock_ignoring_poison;
 use crate::modules::transport::application_protocol::NegotiatedProtocol;
 use crate::modules::transport::transport_addresses::TransportAddresses;
@@ -32,9 +38,7 @@ pub struct WtConnection {
     /// writes the stream header, so dropping it then would strand the
     /// stream; the next open resumes it instead.
     opening_bi: std::sync::Mutex<Option<OpeningBi>>,
-    /// The runtime the session was set up on, which `close` enters when its
-    /// caller is outside one.
-    runtime: Handle,
+    close_state: Arc<CloseState>,
 }
 
 impl std::fmt::Debug for WtConnection {
@@ -47,28 +51,38 @@ impl std::fmt::Debug for WtConnection {
 
 impl WtConnection {
     pub(crate) fn new(session: web_transport_quinn::Session) -> Self {
+        let close_state = Arc::new(CloseState {
+            session: session.clone(),
+            requested: AtomicBool::new(false),
+            runtime: Handle::current(),
+        });
         Self {
             session,
             opening_bi: std::sync::Mutex::new(None),
-            runtime: Handle::current(),
+            close_state,
         }
+    }
+
+    fn send_stream(&self, send: web_transport_quinn::SendStream) -> BoxedSendStream {
+        Box::new(WtSendStream::new(send, self.close_state.clone()))
     }
 
     fn take_opening_bi(&self) -> Option<OpeningBi> {
         lock_ignoring_poison(&self.opening_bi).take()
     }
-}
 
-fn boxed_bi(
-    (send, recv): (
-        web_transport_quinn::SendStream,
-        web_transport_quinn::RecvStream,
-    ),
-) -> (BoxedSendStream, BoxedReceiveStream) {
-    (
-        Box::new(WtSendStream::new(send)),
-        Box::new(WtReceiveStream { recv_stream: recv }),
-    )
+    fn boxed_bi(
+        &self,
+        (send, recv): (
+            web_transport_quinn::SendStream,
+            web_transport_quinn::RecvStream,
+        ),
+    ) -> (BoxedSendStream, BoxedReceiveStream) {
+        (
+            self.send_stream(send),
+            Box::new(WtReceiveStream { recv_stream: recv }),
+        )
+    }
 }
 
 #[async_trait]
@@ -96,7 +110,8 @@ impl TransportConnection for WtConnection {
         // and the peer can then report the close without a code.
         let _runtime = Handle::try_current()
             .is_err_and(|error| error.is_missing_context())
-            .then(|| self.runtime.enter());
+            .then(|| self.close_state.runtime.enter());
+        self.close_state.requested.store(true, Ordering::Release);
         self.session.close(code, reason.as_bytes());
         tracing::info!(
             error_code = code,
@@ -110,7 +125,7 @@ impl TransportConnection for WtConnection {
             Some(opening) => opening.await?,
             None => self.session.open_bi().await?,
         };
-        Ok(boxed_bi(opened))
+        Ok(self.boxed_bi(opened))
     }
 
     async fn try_open_bi(&self) -> anyhow::Result<Option<(BoxedSendStream, BoxedReceiveStream)>> {
@@ -119,7 +134,7 @@ impl TransportConnection for WtConnection {
             async move { session.open_bi().await }.boxed()
         });
         match opening.poll_unpin(&mut Context::from_waker(Waker::noop())) {
-            Poll::Ready(opened) => Ok(Some(boxed_bi(opened?))),
+            Poll::Ready(opened) => Ok(Some(self.boxed_bi(opened?))),
             Poll::Pending => {
                 *lock_ignoring_poison(&self.opening_bi) = Some(opening);
                 Ok(None)
@@ -128,12 +143,12 @@ impl TransportConnection for WtConnection {
     }
 
     async fn accept_bi(&self) -> anyhow::Result<(BoxedSendStream, BoxedReceiveStream)> {
-        Ok(boxed_bi(self.session.accept_bi().await?))
+        Ok(self.boxed_bi(self.session.accept_bi().await?))
     }
 
     async fn open_uni(&self) -> anyhow::Result<BoxedSendStream> {
         let send = self.session.open_uni().await?;
-        Ok(Box::new(WtSendStream::new(send)))
+        Ok(self.send_stream(send))
     }
 
     async fn accept_uni(&self) -> anyhow::Result<BoxedReceiveStream> {

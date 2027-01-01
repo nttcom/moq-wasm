@@ -221,6 +221,7 @@ Each outbound request runs in its own span, with the wire `request_id` of its la
 
 **Streams**
 - **A dropped send stream is reset, never finished** (draft-14 §10.4.3). A FIN would make a partial subgroup look complete.
+- **On WebTransport, a stream dropped after the close was requested stays open until the connection has closed.** The close code goes out later, and a peer that first sees the draft-18 control stream end closes with `PROTOCOL_VIOLATION` (§3.3) and reports no code.
 - **A reset ends a send that waits for flow control** (draft-18 §5.2). Otherwise a requester that reads nothing could not have its `FETCH` cancelled.
 - **Length caps**: a payload above 16 MiB, or extension headers above 128 KiB, fail the stream (§12.1, §13.5). Longer extension headers are not sent either.
 - **Object streams can overtake the draft-18 control stream** (§3.3). Up to 100 are held unread until the session is set up, and further ones are stopped. Streams are read for their type one at a time, so one that sends nothing delays the control stream.
