@@ -30,7 +30,7 @@ test.afterEach(() => {
 
 function audioOnlyTimeline(): SeekTimeline {
   const seek = new SeekTimeline()
-  seek.followMediaTimeline(timeline('audio_timeline', ['audio']))
+  seek.followMediaTimeline(timeline('audio_timeline', ['audio']), 'room')
   seek.applyCatalogTracks([{ name: 'audio', label: 'audio', isLive: true }])
   return seek
 }
@@ -42,11 +42,11 @@ function locate(captureMs: number): LocHeader {
 test('a later catalog updates the tracks the followed timeline depends on', () => {
   // Arrange: the source's video is muted when the first catalog arrives
   const seek = new SeekTimeline()
-  const first = seek.followMediaTimeline(timeline('video_timeline', ['audio']))
+  const first = seek.followMediaTimeline(timeline('video_timeline', ['audio']), 'room')
 
   // Act
-  const again = seek.followMediaTimeline(timeline('video_timeline', ['video', 'audio']))
-  const other = seek.followMediaTimeline(timeline('screenshare_timeline', ['screenshare']))
+  const again = seek.followMediaTimeline(timeline('video_timeline', ['video', 'audio']), 'room')
+  const other = seek.followMediaTimeline(timeline('screenshare_timeline', ['screenshare']), 'room')
 
   // Assert
   expect([first, again, other]).toEqual([true, false, false])
@@ -58,14 +58,28 @@ test('a later catalog updates the tracks the followed timeline depends on', () =
 test('a timeline whose SUBSCRIBE failed is followed again at the next catalog', () => {
   // Arrange
   const seek = new SeekTimeline()
-  seek.followMediaTimeline(timeline('video_timeline', ['video']))
+  seek.followMediaTimeline(timeline('video_timeline', ['video']), 'room')
 
   // Act
   seek.forgetMediaTimeline()
-  const again = seek.followMediaTimeline(timeline('video_timeline', ['video']))
+  const again = seek.followMediaTimeline(timeline('video_timeline', ['video']), 'room')
 
   // Assert
   expect(again).toBe(true)
+})
+
+test('the groups of a finished broadcast stay listed while its timeline moves to another namespace', () => {
+  // Arrange
+  const seek = followingVideoTimeline()
+  seek.applyCatalogTracks(vodTracks(40_000))
+  seek.replaceMediaTimeline(timelineObject(100, 120), 'video')
+
+  // Act
+  const moved = seek.followMediaTimeline(timeline('video_timeline', ['video']), 'room/camera')
+
+  // Assert
+  expect(moved).toBe(true)
+  expect(seek.axis().seekable).toBe(true)
 })
 
 test('a seek reaches a group only the media timeline lists', () => {

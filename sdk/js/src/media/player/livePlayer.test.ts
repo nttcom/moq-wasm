@@ -1561,6 +1561,29 @@ test('a media timeline is subscribed and fetched in the namespace its catalog en
   await player.dispose()
 })
 
+test('a catalog update that moves the tracks to another namespace subscribes them there', async () => {
+  // Arrange: the live video, audio and media timeline of the catalog's namespace
+  const session = new FakeTextTrackSession()
+  const player = new LivePlayer({ container: new FakePictureContainer() as unknown as HTMLElement })
+  await player.start(session.session, ['room'])
+  session.open(CATALOG_TRACK_NAME)[0].deliver(1n, catalog())
+  await settle()
+  const moved = JSON.parse(catalog())
+  for (const track of moved.tracks) {
+    track.namespace = 'room/camera'
+  }
+
+  // Act
+  session.open(CATALOG_TRACK_NAME)[0].deliver(2n, JSON.stringify(moved))
+  await settle()
+
+  // Assert: one subscription of each, all in the new namespace
+  for (const track of ['video', 'audio', 'timeline']) {
+    expect(session.open(track).map(({ namespace }) => namespace)).toEqual([['room', 'camera']])
+  }
+  await player.dispose()
+})
+
 test('a CMAF player loading in a PlaybackGroup does not hold the group at its anchor', async () => {
   // Arrange: a CMAF recording whose media FETCH stays unanswered
   class UnansweredMediaSession extends VodSession {

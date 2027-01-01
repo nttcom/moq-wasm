@@ -34,7 +34,7 @@ export class SeekTimeline {
   readonly groups = new GroupTimeline(RELAY_CACHE_TTL_MICROS)
   readonly media = new MediaTimeline()
   readonly audio = new AudioGroups()
-  private mediaTrack: { name: string; depends: string[] } | undefined
+  private mediaTrack: { name: string; namespace: string; depends: string[] } | undefined
   private durationMicros: number | undefined
 
   get mediaTimelineTrackName(): string | undefined {
@@ -51,14 +51,24 @@ export class SeekTimeline {
     this.durationMicros = this.groups.live || durationMs === 0 ? undefined : durationMs * MICROS_PER_MILLI
   }
 
-  followMediaTimeline(track: MediaCatalogTrack): boolean {
-    if (this.mediaTrack) {
-      if (this.mediaTrack.name === track.name) {
-        this.mediaTrack.depends = track.depends ?? []
-      }
+  /// Whether `track`, published in `namespace`, is to be subscribed: the first
+  /// media timeline, or the followed one moved to another namespace. While live,
+  /// the document of the namespace it left is dropped at once; otherwise it
+  /// stays until the new one arrives.
+  followMediaTimeline(track: MediaCatalogTrack, namespace: string): boolean {
+    const followed = this.mediaTrack
+    if (followed && followed.name !== track.name) {
       return false
     }
-    this.mediaTrack = { name: track.name, depends: track.depends ?? [] }
+    if (followed && followed.namespace === namespace) {
+      followed.depends = track.depends ?? []
+      return false
+    }
+    if (followed && this.live) {
+      this.media.reset()
+      this.groups.replaceListed([])
+    }
+    this.mediaTrack = { name: track.name, namespace, depends: track.depends ?? [] }
     return true
   }
 

@@ -89,7 +89,7 @@ function vodTimeline(tracks: MediaCatalogTrack[] = []): SeekTimeline {
 
 function audioOnlyTimeline(tracks: MediaCatalogTrack[] = []): SeekTimeline {
   const timeline = new SeekTimeline()
-  timeline.followMediaTimeline(mediaTimeline('audio_timeline', ['audio']))
+  timeline.followMediaTimeline(mediaTimeline('audio_timeline', ['audio']), 'room')
   if (tracks.length > 0) {
     timeline.applyCatalogTracks(tracks)
   }
