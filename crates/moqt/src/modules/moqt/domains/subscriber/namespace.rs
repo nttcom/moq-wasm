@@ -251,7 +251,7 @@ impl Subscriber {
             .before(NamespaceWithdrawStep::Write)
             .await;
         let mut written = Vec::new();
-        let mut failure = None;
+        let mut sent = Ok(());
         for (connection, interest) in withdrawals {
             match connection
                 .control
@@ -259,10 +259,7 @@ impl Subscriber {
                 .await
             {
                 Ok(pending) => written.push((connection, pending)),
-                Err(error) => {
-                    failure = Some(error);
-                    break;
-                }
+                Err(error) => sent = sent.and(Err(error)),
             }
         }
         drop(namespace_writes);
@@ -277,10 +274,8 @@ impl Subscriber {
                     .map(|request_id| connection.logical_request_id(request_id)),
             );
         }
-        match failure {
-            Some(error) => Err(error.into()),
-            None => Ok(ended),
-        }
+        sent?;
+        Ok(ended)
     }
 }
 
