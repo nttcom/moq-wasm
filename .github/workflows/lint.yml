@@ -289,7 +289,7 @@ jobs:
     if: needs.changes.outputs.js == 'true'
     runs-on: ubuntu-latest
     container:
-      image: cimg/node:22.23.4@sha256:097391155ab978930031757a857cf57278b907da8a994f278bbd27443c5018bf
+      image: cimg/node:22.24.0@sha256:b6ff9f8abe0c91bb8a45652b3930c58c69c8f183b3b26f593cbfedf7e59b6a77
     steps:
       - *checkout
       - name: Install dependencies
@@ -302,7 +302,7 @@ jobs:
     if: needs.changes.outputs.js == 'true'
     runs-on: ubuntu-latest
     container:
-      image: cimg/node:22.23.4@sha256:097391155ab978930031757a857cf57278b907da8a994f278bbd27443c5018bf
+      image: cimg/node:22.24.0@sha256:b6ff9f8abe0c91bb8a45652b3930c58c69c8f183b3b26f593cbfedf7e59b6a77
     steps:
       - *checkout
       - name: Install dependencies
@@ -337,7 +337,7 @@ jobs:
         # actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 = v7.0.0
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
-          node-version: 22.23.4
+          node-version: 22.24.0
           cache: npm
           cache-dependency-path: package-lock.json
       - &install_dependencies

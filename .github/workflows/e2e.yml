@@ -321,7 +321,7 @@ jobs:
         # actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 = v7.0.0
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
         with:
-          node-version: 22.23.4
+          node-version: 22.24.0
           cache: npm
           cache-dependency-path: package-lock.json
 
@@ -353,8 +353,8 @@ jobs:
         # astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 = v10.2.0
         uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7
         with:
-          version: 0.13.4
-          checksum: 2b428396f12572d4429cf210ca234dd599a33b3af0958a4d5ed569d63e3f344f
+          version: 0.14.0
+          checksum: 5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9
           save-cache: false
 
       - name: Build what the E2E jobs build
@@ -694,8 +694,8 @@ jobs:
         # astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 = v10.2.0
         uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7
         with:
-          version: 0.13.4
-          checksum: 2b428396f12572d4429cf210ca234dd599a33b3af0958a4d5ed569d63e3f344f
+          version: 0.14.0
+          checksum: 5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9
           save-cache: ${{ github.ref == 'refs/heads/master' }}
 
       - name: ${{ matrix.unit_test }}
