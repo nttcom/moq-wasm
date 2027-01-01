@@ -12,12 +12,12 @@ RUN cargo chef prepare --recipe-path recipe.json
 
 FROM chef AS builder
 COPY --from=planner /workspace/recipe.json recipe.json
-RUN cargo chef cook --release -p relay --recipe-path recipe.json
+RUN cargo chef cook --profile dist -p relay --recipe-path recipe.json
 COPY . .
-RUN cargo build --release -p relay
+RUN cargo build --profile dist -p relay
 
 FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
-COPY --from=builder /workspace/target/release/relay /usr/local/bin/
+COPY --from=builder /workspace/target/dist/relay /usr/local/bin/
 COPY services/relay/interop/entrypoint.sh /usr/local/bin/
 # The relay reads cert.pem and key.pem from RELAY_CERT_DIR; the runner names the key priv.key.
 RUN mkdir /etc/relay-certs \

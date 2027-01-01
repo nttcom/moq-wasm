@@ -74,8 +74,8 @@ how a binary was built only from such a file with a matching sha256, so copy it 
 
 ```shell
 ./tests/relay-bench/bench.py build moq-wasm   # at the old revision
-cp target/release/relay /path/to/old/relay
-cp target/release/relay.build.json /path/to/old/relay.build.json
+cp target/dist/relay /path/to/old/relay
+cp target/dist/relay.build.json /path/to/old/relay.build.json
 ```
 
 A build sees only `PATH`, `HOME`, `CARGO_HOME`, `RUSTUP_HOME`, `TMPDIR` and the proxy variables

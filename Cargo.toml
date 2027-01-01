@@ -86,3 +86,10 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+# The relay as it ships. Not [profile.release]: every wheel, wasm and plugin
+# build would take several times longer.
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1

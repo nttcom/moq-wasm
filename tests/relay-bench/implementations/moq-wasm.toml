@@ -3,8 +3,9 @@ repository = "https://github.com/nttcom/moq-wasm"
 # The working tree bench.py is in.
 revision = "worktree"
 licence = "MIT"
-build = ["cargo", "build", "--release", "--locked", "-p", "relay"]
-binary = "target/release/relay"
+# The profile of the published images: fat LTO and one codegen unit.
+build = ["cargo", "build", "--profile", "dist", "--locked", "-p", "relay"]
+binary = "target/dist/relay"
 start = ["{binary}"]
 port = 4443
 notes = """

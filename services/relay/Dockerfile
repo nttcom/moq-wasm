@@ -1,7 +1,7 @@
 ARG RELAY_BUILD_PROFILE=debug
 # source:   compile the relay inside the image (docker compose --profile build).
-# prebuilt: take target/<profile>/relay from a build context holding only that
-#           binary and services/relay/keys (CI builds it on the runner with cargo).
+# prebuilt: take the relay binary from a build context holding only that binary
+#           and services/relay/keys (CI builds it on the runner with cargo).
 ARG RELAY_BINARY=source
 
 FROM lukemathwalker/cargo-chef:0.1.78-rust-1.100.0-slim-trixie@sha256:4d92a0744e1fc09016839c7658af38a00157c8d542a1684b32ce60f9a364fd31 AS chef
@@ -20,29 +20,27 @@ ARG RELAY_BUILD_PROFILE
 COPY --from=planner /workspace/recipe.json recipe.json
 RUN case "$RELAY_BUILD_PROFILE" in \
       debug) cargo chef cook -p relay --recipe-path recipe.json ;; \
-      release) cargo chef cook --release -p relay --recipe-path recipe.json ;; \
+      release) cargo chef cook --profile dist -p relay --recipe-path recipe.json ;; \
       *) echo "unsupported RELAY_BUILD_PROFILE: $RELAY_BUILD_PROFILE" >&2; exit 1 ;; \
     esac
 
 COPY . .
 RUN case "$RELAY_BUILD_PROFILE" in \
-      debug) cargo build -p relay ;; \
-      release) cargo build --release -p relay ;; \
+      debug) cargo build -p relay && binary=target/debug/relay ;; \
+      release) cargo build --profile dist -p relay && binary=target/dist/relay ;; \
       *) echo "unsupported RELAY_BUILD_PROFILE: $RELAY_BUILD_PROFILE" >&2; exit 1 ;; \
-    esac && mkdir -p /workspace/services/relay/keys
+    esac && mkdir -p /out /workspace/services/relay/keys && cp "$binary" /out/relay
 
 FROM scratch AS prebuilt
-ARG RELAY_BUILD_PROFILE
-COPY relay /workspace/target/${RELAY_BUILD_PROFILE}/relay
+COPY relay /out/relay
 COPY keys /workspace/services/relay/keys
 
 FROM ${RELAY_BINARY} AS builder
 
 FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd
-ARG RELAY_BUILD_PROFILE
 
 WORKDIR /app
-COPY --from=builder /workspace/target/${RELAY_BUILD_PROFILE}/relay /usr/local/bin/relay
+COPY --from=builder /out/relay /usr/local/bin/relay
 COPY --from=builder --chown=nonroot:nonroot /workspace/services/relay/keys /workspace/services/relay/keys
 ENV RELAY_CERT_DIR=/workspace/services/relay/keys
 
