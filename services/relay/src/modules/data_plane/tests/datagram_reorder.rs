@@ -2,6 +2,7 @@ use std::{collections::BTreeSet, time::Duration};
 
 use moqt::{object::ObjectStatus, publish::PublishDoneCode, subscribe::FilterType};
 use proptest::prelude::*;
+use tokio::time::Instant;
 
 use crate::modules::{
     data_plane::cache::subgroup_key::SubgroupKey,
@@ -449,6 +450,95 @@ async fn reordered_datagrams_from_two_publishers_are_delivered_once() {
 
     // Assert
     expect_datagrams_exactly(&mut egress, &[(1, 0), (1, 1), (1, 2)]).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_copy_of_an_evicted_datagram_is_not_sent_again() {
+    // Arrange: two datagrams of an open group were sent and the first evicted
+    let harness = RelayHarness::new();
+    let mut egress = harness.start_egress(None).await;
+    let first = harness.start_track_ingest();
+    send_datagram(&harness, &first, 1, 0).await;
+    send_datagram(&harness, &first, 1, 1).await;
+    expect_datagrams(&mut egress, &[(1, 0), (1, 1)]).await;
+    harness.cache().evict_one_for_memory_cap();
+
+    // Act: a second publisher's copy comes late
+    let second = harness.start_track_ingest();
+    send_datagram(&harness, &second, 1, 0).await;
+    send_datagram(&harness, &second, 1, 2).await;
+
+    // Assert
+    expect_datagrams_exactly(&mut egress, &[(1, 2)]).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_datagram_evicted_before_it_was_sent_is_sent_when_it_comes_again() {
+    // Arrange: datagram 0 expired before it was sent, and datagram 1 went out
+    let harness = RelayHarness::new();
+    let mut egress = harness.start_egress(None).await;
+    let cache = harness.cache();
+    let key = SubgroupKey::Datagram { group_id: 1 };
+    let first = cache.open_subgroup(key);
+    let second = cache.open_subgroup(key);
+    let mut expired = datagram_object(1, 0);
+    expired.expires_at = Some(Instant::now());
+    first.insert(expired).unwrap();
+    first.insert(datagram_object(1, 1)).unwrap();
+    expect_datagrams_exactly(&mut egress, &[(1, 1)]).await;
+    cache.evict(Duration::from_secs(60));
+
+    // Act: another publisher brings it again
+    second.insert(datagram_object(1, 0)).unwrap();
+    second.insert(datagram_object(1, 2)).unwrap();
+
+    // Assert
+    expect_datagrams_exactly(&mut egress, &[(1, 0), (1, 2)]).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_datagram_refilled_before_the_reader_woke_is_sent_once() {
+    // Arrange: datagram 0 is evicted before the subscriber's task read it
+    let harness = RelayHarness::new();
+    let mut egress = harness.start_egress(None).await;
+    let cache = harness.cache();
+    let key = SubgroupKey::Datagram { group_id: 1 };
+    let first = cache.open_subgroup(key);
+    let second = cache.open_subgroup(key);
+    first.insert(datagram_object(1, 0)).unwrap();
+    first.insert(datagram_object(1, 1)).unwrap();
+    cache.evict_one_for_memory_cap().unwrap();
+    assert!(cache.begun_object(location(1, 0)).is_none());
+
+    // Act
+    second.insert(datagram_object(1, 0)).unwrap();
+    second.insert(datagram_object(1, 2)).unwrap();
+
+    // Assert
+    expect_datagrams_exactly(&mut egress, &[(1, 0), (1, 1), (1, 2)]).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_datagram_of_a_track_that_started_over_is_sent_again() {
+    // Arrange: datagrams 0 and 1 were sent, and 0 was evicted
+    let harness = RelayHarness::new();
+    let mut egress = harness.start_egress(None).await;
+    let cache = harness.cache();
+    let key = SubgroupKey::Datagram { group_id: 1 };
+    let open = cache.open_subgroup(key);
+    open.insert(datagram_object(1, 0)).unwrap();
+    open.insert(datagram_object(1, 1)).unwrap();
+    expect_datagrams_exactly(&mut egress, &[(1, 0), (1, 1)]).await;
+    cache.evict_one_for_memory_cap().unwrap();
+
+    // Act: the last publisher leaves, and the next one sends the same Location
+    drop(open);
+    cache.publisher_left();
+    let again = cache.open_subgroup(key);
+    again.insert(datagram_object(1, 0)).unwrap();
+
+    // Assert
+    expect_datagrams_exactly(&mut egress, &[(1, 0)]).await;
 }
 
 proptest! {

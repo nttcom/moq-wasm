@@ -5,7 +5,13 @@ use moqt::{
         UnencodableObject,
     },
 };
-use std::{collections::BTreeMap, ops::Range, pin::pin, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    ops::Range,
+    pin::pin,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use tokio::{
     sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch},
@@ -85,6 +91,7 @@ pub(crate) struct GroupSender {
     schedule_over_sender: watch::Sender<bool>,
     /// A permit for each send task that may run, `MAX_CONCURRENT_SEND_TASKS`.
     send_slots: Arc<Semaphore>,
+    sent_datagrams: Arc<Mutex<SentDatagrams>>,
     unencodable: Unencodable,
 }
 
@@ -178,6 +185,7 @@ struct SubgroupSource {
     schedule_over_receiver: watch::Receiver<bool>,
     position: Option<Arc<GroupPosition>>,
     _group_runs: GroupRunsToken,
+    sent_datagrams: Arc<Mutex<SentDatagrams>>,
     send_slots: Arc<Semaphore>,
     /// The task's share of `send_slots`.
     send_slot: Option<OwnedSemaphorePermit>,
@@ -527,6 +535,11 @@ impl SubgroupSource {
         Some(control)
     }
 
+    fn first_send_of(&self, at: moqt::object::Location) -> bool {
+        let forgotten_at = self.cache.forgotten_at();
+        self.sent_datagrams.lock().unwrap().insert(at, forgotten_at)
+    }
+
     /// An update can take a group back in that an End Group left out before
     /// the scheduler saw that End Group, and the scheduler takes no run twice.
     /// Waits for such an update, or for the end of the schedule, which the End
@@ -600,6 +613,38 @@ impl SubgroupSource {
     }
 }
 
+const MAX_REMEMBERED_DATAGRAM_GROUPS: usize = 256;
+
+/// The datagrams given to this subscription. The cache gives a copy that comes
+/// after it evicted the first one a new place in the arrival order, as it does
+/// not know who was sent the first.
+#[derive(Default)]
+struct SentDatagrams {
+    /// `TrackCache::forgotten_at` as of the last insert.
+    forgotten_at: u64,
+    /// The Object IDs of each group, as inclusive ranges.
+    groups: BTreeMap<u64, BTreeMap<u64, u64>>,
+}
+
+impl SentDatagrams {
+    /// Returns whether `at` is not remembered as given, and remembers it.
+    fn insert(&mut self, at: moqt::object::Location, forgotten_at: u64) -> bool {
+        if forgotten_at != self.forgotten_at {
+            self.groups.clear();
+            self.forgotten_at = forgotten_at;
+        }
+        let ids = self.groups.entry(at.group_id).or_default();
+        if range_end_holding(ids, at.object_id).is_some() {
+            return false;
+        }
+        remember_id(ids, at.object_id);
+        if self.groups.len() > MAX_REMEMBERED_DATAGRAM_GROUPS {
+            self.groups.pop_first();
+        }
+        true
+    }
+}
+
 struct ArrivingDatagrams {
     source: SubgroupSource,
     from_seq: u64,
@@ -642,7 +687,8 @@ impl ArrivingDatagrams {
             match self.source.next_datagram(self.from_seq).await {
                 DatagramNext::Cache(NextDatagram::Object { seq, object }) => {
                     self.from_seq = seq.saturating_add(1);
-                    if self.admitted(object.object.location) {
+                    let at = object.object.location;
+                    if self.admitted(at) && self.source.first_send_of(at) {
                         return Some(object);
                     }
                 }
@@ -729,6 +775,7 @@ impl GroupSender {
             upstream_end_receiver,
             schedule_over_sender: watch::channel(false).0,
             send_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_SEND_TASKS)),
+            sent_datagrams: Arc::default(),
         }
     }
 
@@ -746,6 +793,7 @@ impl GroupSender {
             schedule_over_receiver: self.schedule_over_sender.subscribe(),
             position,
             _group_runs: self.cache.hold_group_runs(task.key.group_id()),
+            sent_datagrams: self.sent_datagrams.clone(),
             send_slots: self.send_slots.clone(),
             send_slot: None,
             #[cfg(test)]
@@ -1982,9 +2030,10 @@ mod tests {
 
     use super::{
         DeliverySignals, Downstream, GroupPositions, GroupSendTask, GroupSender,
-        MAX_CONCURRENT_SEND_TASKS, NextObject, PIECE_BUFFER, PreemptibleStreams, RELAY_QUIET_TIME,
-        STREAM_CREDIT_TIMEOUT, SendingBytes, SessionPeer, SharedStreamSenderFactory,
-        SinglePreference, StreamSendTask, send_failure_reason,
+        MAX_CONCURRENT_SEND_TASKS, MAX_REMEMBERED_DATAGRAM_GROUPS, NextObject, PIECE_BUFFER,
+        PreemptibleStreams, RELAY_QUIET_TIME, STREAM_CREDIT_TIMEOUT, SendingBytes, SentDatagrams,
+        SessionPeer, SharedStreamSenderFactory, SinglePreference, StreamSendTask,
+        send_failure_reason,
     };
     use crate::modules::session::session_repository::SessionEgress;
     use crate::modules::test_support::ns;
@@ -2836,6 +2885,22 @@ mod tests {
                 .map(|end| end.status_code),
             None
         );
+    }
+
+    #[test]
+    fn the_datagrams_of_the_oldest_group_are_forgotten_past_the_limit() {
+        // Arrange
+        let mut sent = SentDatagrams::default();
+        let groups = MAX_REMEMBERED_DATAGRAM_GROUPS as u64;
+
+        // Act: one group more than is kept
+        for group_id in 0..=groups {
+            assert!(sent.insert(location(group_id, 0), 0));
+        }
+
+        // Assert
+        assert!(!sent.insert(location(1, 0), 0));
+        assert!(sent.insert(location(0, 0), 0));
     }
 
     #[tokio::test(start_paused = true)]

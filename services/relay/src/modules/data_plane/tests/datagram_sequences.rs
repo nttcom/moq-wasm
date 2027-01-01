@@ -147,7 +147,6 @@ struct Model {
     delivering_when_over: BTreeSet<(u64, u32)>,
     groups: BTreeSet<u64>,
     arrived: BTreeSet<Location>,
-    evicted: BTreeSet<Location>,
     /// Datagrams of a held group, with the run they arrived in.
     held: Vec<(Location, u32)>,
     owed: BTreeSet<Location>,
@@ -177,7 +176,6 @@ impl Model {
             delivering_when_over: BTreeSet::new(),
             groups: before.groups.clone(),
             arrived: before.arrived.clone(),
-            evicted: BTreeSet::new(),
             held: Vec::new(),
             owed: BTreeSet::new(),
             sent: BTreeSet::new(),
@@ -243,8 +241,6 @@ impl Model {
     }
 
     fn evict(&mut self, cached: &BTreeSet<Location>, cached_groups: &[u64]) {
-        self.evicted
-            .extend(self.arrived.difference(cached).copied());
         self.held.retain(|(at, _)| cached.contains(at));
         self.groups
             .retain(|group_id| cached_groups.contains(group_id));
@@ -443,10 +439,6 @@ async fn run(sequence: &Sequence) -> Result<(), TestCaseError> {
     for operation in &sequence.operations {
         match *operation {
             Operation::Arrive { at, settled } => {
-                // The relay knows a duplicate only while the first live copy is cached.
-                if model.evicted.contains(&at) {
-                    continue;
-                }
                 track.apply(operation);
                 model.arrive(at);
                 if !settled {

@@ -555,6 +555,12 @@ impl TrackCache {
         self.read().largest_known()
     }
 
+    /// `arrivals` when the track was last left without a publisher. It may have
+    /// started over since, so a Location it had before can name a new object.
+    pub(crate) fn forgotten_at(&self) -> u64 {
+        self.read().forgotten_at
+    }
+
     /// The number to give `largest_before` for what is known now.
     pub(crate) fn arrivals(&self) -> u64 {
         self.read().arrivals
