@@ -160,12 +160,20 @@ async fn wait_until_relay_accepts(url: &str, token: &str) -> anyhow::Result<()> 
     Ok(())
 }
 
-async fn connect(url: &str, token: Option<&str>) -> anyhow::Result<Session> {
-    let endpoint = Endpoint::<QUIC>::create_client(&ClientConfig {
+fn client_config(token: Option<&str>) -> ClientConfig {
+    ClientConfig {
         certificate_verification: CertificateVerification::Disabled,
         authorization_token: token.map(|token| token.to_string().into()),
         ..ClientConfig::default()
-    })?;
+    }
+}
+
+async fn connect(url: &str, token: Option<&str>) -> anyhow::Result<Session> {
+    connect_configured(url, &client_config(token)).await
+}
+
+async fn connect_configured(url: &str, config: &ClientConfig) -> anyhow::Result<Session> {
+    let endpoint = Endpoint::<QUIC>::create_client(config)?;
     let connecting = endpoint.connect(url).await?;
     tokio::time::timeout(HANDSHAKE_TIMEOUT, connecting)
         .await
@@ -305,7 +313,13 @@ async fn expect_refreshed_session_outlives_short_token(
     tokens: Tokens,
     run_id: String,
 ) -> anyhow::Result<()> {
-    let session = connect(&url, Some(&tokens.short)).await?;
+    // Without reconnects: a relay that kept the short expiry closes the session then, and a client
+    // that reconnected with the new token would pass.
+    let config = ClientConfig {
+        follow_go_away: false,
+        ..client_config(Some(&tokens.short))
+    };
+    let session = connect_configured(&url, &config).await?;
     let connected_at = tokio::time::Instant::now();
     let read_claims = auth_token::token_claims_reader();
 
