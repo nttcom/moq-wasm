@@ -20,21 +20,28 @@ export class CmafReview {
   needsOpen = true
   private positionListener = new AbortController()
 
+  /// `previous` is the sink the opened one replaces. Resolves with `undefined`,
+  /// leaving `element` free, when `isCurrent` says the review ended while it opened.
   async open(
     element: HTMLVideoElement,
     sources: MseSources,
+    isCurrent: () => boolean,
     { onPosition, onFirstFrame, mayPlay }: CmafReviewCallbacks
-  ): Promise<MseSink | undefined> {
+  ): Promise<{ sink: MseSink; previous: MseSink | undefined } | undefined> {
     const previous = this.sink
     this.positionListener.abort()
     const listener = (this.positionListener = new AbortController())
     // Before the wait: a seek during it asks for another open.
     this.needsOpen = false
     const sink = await MseSink.open(element, sources)
+    if (!isCurrent()) {
+      sink.close()
+      return undefined
+    }
     this.sink = sink
     element.addEventListener('timeupdate', () => onPosition(sink.secondsFromStart()), { signal: listener.signal })
     this.stopAtFirstFrame(element, listener.signal, onFirstFrame, mayPlay)
-    return previous
+    return { sink, previous }
   }
 
   /// MSE starts the element by itself once enough is buffered, so it is paused
