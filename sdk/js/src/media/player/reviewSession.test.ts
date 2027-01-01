@@ -16,10 +16,11 @@ import {
   followingVideoTimeline,
   GROUP_MS,
   groupStartMicros,
-  timeline as mediaTimeline,
   timelineAt,
   timelineObject,
-  vodTracks
+  vodTracks,
+  roomTrack,
+  listedTimeline
 } from './testing/mediaTimelineFixtures'
 import { RequestError, RequestErrorCode } from '../../core/requestError'
 import { monotonicUnixMicros } from '../internal/clock'
@@ -87,17 +88,17 @@ function vodTimeline(tracks: MediaCatalogTrack[] = []): SeekTimeline {
   if (tracks.length > 0) {
     timeline.applyCatalogTracks(tracks)
   }
-  timeline.replaceMediaTimeline(timelineObject(FIRST_GROUP, LAST_GROUP), 'video')
+  timeline.replaceMediaTimeline(timelineObject(FIRST_GROUP, LAST_GROUP), roomTrack('video'))
   return timeline
 }
 
 function audioOnlyTimeline(tracks: MediaCatalogTrack[] = []): SeekTimeline {
   const timeline = new SeekTimeline()
-  timeline.followMediaTimeline(mediaTimeline('audio_timeline', ['audio']), 'room')
+  timeline.followMediaTimeline(listedTimeline('audio_timeline', ['audio']))
   if (tracks.length > 0) {
     timeline.applyCatalogTracks(tracks)
   }
-  timeline.replaceMediaTimeline(timelineObject(FIRST_GROUP, LAST_GROUP), 'audio')
+  timeline.replaceMediaTimeline(timelineObject(FIRST_GROUP, LAST_GROUP), roomTrack('audio'))
   return timeline
 }
 
@@ -321,7 +322,7 @@ test('an audio group TRACK_STATUS saw late leaves another broadcast that shares 
   const objects = ids.map((groupId) => receivedObject(BigInt(groupId), 0n, startMs(groupId) * 1_000))
   const session = new FakeSession(undefined, [], { video: objects, audio: objects })
   const timeline = followingVideoTimeline()
-  timeline.replaceMediaTimeline(timelineAt(ids.map((groupId) => [groupId, startMs(groupId)])), 'video')
+  timeline.replaceMediaTimeline(timelineAt(ids.map((groupId) => [groupId, startMs(groupId)])), roomTrack('video'))
   for (const { groupId, locHeader } of [objects[5], objects[6], receivedObject(109n, 1n, nowMs * 1_000)]) {
     timeline.audio.record(groupId, locHeader)
   }
