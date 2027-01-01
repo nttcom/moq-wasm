@@ -17,8 +17,8 @@ use crate::{
     Publisher, RequestFailure, Session, SessionEvent, Subscription, TrackProperties, TrackWriter,
     TransportSendError,
     fetch::{
-        FetchCancelHandler, FetchHandler, FetchParams, JoinPoint, JoinedSubscription,
-        JoiningFetchError, JoiningFetchRefusal, resolve_joining_fetch,
+        FetchCancelHandler, FetchHandler, FetchParams, JoinedSubscription, JoiningFetchError,
+        resolve_joining_fetch,
     },
     modules::{
         executor,
@@ -107,14 +107,9 @@ pub struct OriginalPublisher {
 #[derive(Default)]
 struct OriginState {
     tracks: HashMap<TrackKey, OriginTrack>,
-    subscriptions: HashMap<RequestKey, OriginSubscription>,
+    subscriptions: HashMap<RequestKey, TrackKey>,
     fetches: HashMap<RequestKey, FetchServeTask>,
     subscribed: HashMap<TrackKey, watch::Sender<bool>>,
-}
-
-struct OriginSubscription {
-    track: TrackKey,
-    join_point: Option<JoinPoint>,
 }
 
 impl OriginState {
@@ -149,20 +144,14 @@ impl OriginState {
         let track = self.track_mut(&key)?;
         let largest = track.numbering.largest();
         let filter_type = subscription.filter_type();
-        let (kind, join_point, new_group_request) = match &subscription {
-            Subscription::PublisherInitiated(accepted) => {
-                (ServedTrack::Published, None, accepted.new_group_request)
-            }
-            Subscription::SubscriberInitiated(_) => (
-                ServedTrack::Subscribed,
-                Some(JoinPoint::Largest(largest)),
-                None,
-            ),
+        let new_group_request = match &subscription {
+            Subscription::PublisherInitiated(accepted) => accepted.new_group_request,
+            Subscription::SubscriberInitiated(_) => None,
         };
         track.outlets.push(Outlet {
             request,
             state: OutletState::Serving(Serving {
-                kind,
+                joining_location: largest,
                 start: filter_type.start_location(largest),
                 end_group: end_group(filter_type),
                 forward: subscription.forward(),
@@ -175,21 +164,9 @@ impl OriginState {
         if let Some(new_group_request) = new_group_request {
             track.request_new_group(new_group_request);
         }
-        self.subscriptions.insert(
-            request,
-            OriginSubscription {
-                track: key,
-                join_point,
-            },
-        );
+        self.subscriptions.insert(request, key);
         Ok(())
     }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ServedTrack {
-    Subscribed,
-    Published,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -307,7 +284,8 @@ enum OutletState {
 }
 
 struct Serving {
-    kind: ServedTrack,
+    /// draft-18 §5.1; draft-14 keeps the SUBSCRIBE_OK's Largest Location.
+    joining_location: Option<Location>,
     start: Option<Location>,
     /// The last group of the subscription's filter; `None` is open-ended.
     end_group: Option<u64>,
@@ -460,9 +438,9 @@ impl Outlet {
             return true;
         };
         serving.send_task.cancel();
-        match serving.kind {
-            ServedTrack::Subscribed => false,
-            ServedTrack::Published => {
+        match serving.subscription {
+            Subscription::SubscriberInitiated(_) => false,
+            Subscription::PublisherInitiated(_) => {
                 self.state = OutletState::Released { generation };
                 true
             }
@@ -940,11 +918,7 @@ impl OriginalPublisher {
             handler.subscription().logical_without_router(),
         );
         let mut state = self.lock_state_knowing(request).await;
-        let Some(key) = state
-            .subscriptions
-            .get(&request)
-            .map(|subscription| subscription.track.clone())
-        else {
+        let Some(key) = state.subscriptions.get(&request).cloned() else {
             return;
         };
         let Some(track) = state.tracks.get_mut(&key) else {
@@ -978,12 +952,10 @@ impl OriginalPublisher {
         if turns_forward_on
             && answer == (UpdateAnswer::Accepted { largest_told: true })
             && largest.is_some()
-            && let Some(JoinPoint::Largest(joined)) = state
-                .subscriptions
-                .get_mut(&request)
-                .and_then(|subscription| subscription.join_point.as_mut())
+            && let Some(OutletState::Serving(serving)) =
+                track.outlet_mut(request).map(|outlet| &mut outlet.state)
         {
-            *joined = largest;
+            serving.joining_location = largest;
         }
     }
 
@@ -1056,7 +1028,7 @@ impl OriginalPublisher {
             handler.request().logical_without_router(),
         );
         let state = self.lock_state_knowing(request).await;
-        Some(state.subscriptions.get(&request)?.track.clone())
+        state.subscriptions.get(&request).cloned()
     }
 
     /// Returns the released track's `(namespace, name)`; its numbering and
@@ -1069,7 +1041,7 @@ impl OriginalPublisher {
             handler.request().logical_without_router(),
         );
         let mut state = self.lock_state_knowing(request).await;
-        let key = state.subscriptions.remove(&request)?.track;
+        let key = state.subscriptions.remove(&request)?;
         if let Some(track) = state.tracks.get_mut(&key) {
             track.outlets.retain_mut(|outlet| {
                 outlet.request != request || outlet.release(handler.connection_generation)
@@ -1133,12 +1105,12 @@ impl OriginalPublisher {
         let mut state = self.state.lock().await;
         let (key, start_location, end_location) = match fetch_target(&state, &handler) {
             Ok(target) => target,
-            Err((code, error)) => {
+            Err(error) => {
                 drop(state);
                 tracing::warn!(request_id = handler.request_id, %error, "Joining FETCH rejected");
-                match code {
-                    Some(code) => handler.error(code, error).await?,
-                    None => handler.close_for_protocol_violation(&error),
+                match error.request_error_code() {
+                    Some(code) => handler.error(code, error.to_string()).await?,
+                    None => handler.close_for_protocol_violation(&error.to_string()),
                 }
                 return Ok(());
             }
@@ -1267,7 +1239,7 @@ fn write_outcome(
 fn fetch_target(
     state: &OriginState,
     handler: &FetchHandler,
-) -> Result<(TrackKey, Location, Location), (Option<RequestErrorCode>, String)> {
+) -> Result<(TrackKey, Location, Location), JoiningFetchError> {
     let Some((joining_request_id, joining_start)) = handler.joining() else {
         let FetchParams::Standalone {
             track_namespace,
@@ -1288,36 +1260,21 @@ fn fetch_target(
         handler.session_context.id,
         LogicalRequestId::new(joining_request_id),
     );
-    let refused = |error: JoiningFetchError| (error.request_error_code(), error.to_string());
-    let (track, join_point, serving) = state
+    let (track, serving) = state
         .subscriptions
         .get(&request)
-        .and_then(|subscription| {
-            let serving = state
-                .tracks
-                .get(&subscription.track)?
-                .outlets
-                .iter()
-                .find(|outlet| outlet.request == request)?
-                .serving()?;
-            Some((&subscription.track, subscription.join_point?, serving))
+        .and_then(|key| {
+            let outlets = &state.tracks.get(key)?.outlets;
+            let outlet = outlets.iter().find(|outlet| outlet.request == request)?;
+            Some((key, outlet.serving()?))
         })
-        .ok_or_else(|| refused(JoiningFetchError::UnknownSubscription))?;
-    handler
-        .check_joining(JoinedSubscription {
-            filter_type: serving.subscription.filter_type(),
-            forward: serving.forward,
-        })
-        .map_err(|refusal| {
-            let code = match refusal {
-                JoiningFetchRefusal::NotLargestObjectFilter => {
-                    JoiningFetchError::NotLargestObject.request_error_code()
-                }
-                JoiningFetchRefusal::NotForwarding => Some(RequestErrorCode::InvalidRange),
-            };
-            (code, refusal.to_string())
-        })?;
-    let (start, end) = resolve_joining_fetch(joining_start, join_point).map_err(refused)?;
+        .filter(|(_, serving)| matches!(serving.subscription, Subscription::SubscriberInitiated(_)))
+        .ok_or(JoiningFetchError::UnknownSubscription)?;
+    handler.check_joining(JoinedSubscription {
+        filter_type: serving.subscription.filter_type(),
+        forward: serving.forward,
+    })?;
+    let (start, end) = resolve_joining_fetch(joining_start, serving.joining_location)?;
     Ok((track.clone(), start, end))
 }
 

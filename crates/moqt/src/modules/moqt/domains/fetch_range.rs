@@ -44,16 +44,6 @@ pub fn resolve_fetch_range(
     Ok(response_end_location(requested_end, largest))
 }
 
-/// What a Joining Fetch of a subscription resolves against (draft-14 §9.16.2).
-/// Whether the subscription may be joined is `FetchHandler::check_joining`'s
-/// to decide.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum JoinPoint {
-    /// The Largest Location of the SUBSCRIBE_OK; `None` when Content Exists
-    /// was 0.
-    Largest(Option<Location>),
-}
-
 /// The Joining Start of a Relative or Absolute Joining Fetch (draft-14
 /// §9.16.2.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,6 +60,9 @@ pub enum JoiningFetchError {
     UnknownSubscription,
     #[error("the joined subscription does not use the Largest Object filter")]
     NotLargestObject,
+    /// draft-18 §10.12.2.
+    #[error("the joined subscription has Forward State 0")]
+    NotForwarding,
     #[error("the track had no objects when the joined subscription was answered")]
     NothingPublished,
     #[error("the range starts after the joined largest object")]
@@ -83,7 +76,7 @@ impl JoiningFetchError {
         match self {
             Self::UnknownSubscription => Some(RequestErrorCode::InvalidJoiningRequestId),
             Self::NotLargestObject => None,
-            Self::NothingPublished | Self::StartAfterLargest => {
+            Self::NotForwarding | Self::NothingPublished | Self::StartAfterLargest => {
                 Some(RequestErrorCode::InvalidRange)
             }
         }
@@ -97,11 +90,9 @@ impl JoiningFetchError {
 /// subscription.
 pub fn resolve_joining_fetch(
     joining_start: JoiningStart,
-    joined: JoinPoint,
+    joining_location: Option<Location>,
 ) -> Result<(Location, Location), JoiningFetchError> {
-    let JoinPoint::Largest(Some(largest)) = joined else {
-        return Err(JoiningFetchError::NothingPublished);
-    };
+    let largest = joining_location.ok_or(JoiningFetchError::NothingPublished)?;
     let start_group_id = match joining_start {
         JoiningStart::Relative(groups) => largest.group_id.saturating_sub(groups),
         JoiningStart::Absolute(group_id) => group_id,
@@ -200,10 +191,7 @@ mod tests {
             Ok(location(5, 7))
         );
         assert_eq!(
-            resolve_joining_fetch(
-                JoiningStart::Relative(0),
-                JoinPoint::Largest(Some(location(5, u64::MAX)))
-            ),
+            resolve_joining_fetch(JoiningStart::Relative(0), Some(location(5, u64::MAX))),
             Ok((location(5, 0), location(5, 0)))
         );
     }
@@ -255,17 +243,11 @@ mod tests {
     fn a_relative_joining_fetch_starts_groups_before_the_joined_largest_group() {
         // Act / Assert
         assert_eq!(
-            resolve_joining_fetch(
-                JoiningStart::Relative(2),
-                JoinPoint::Largest(Some(location(5, 3)))
-            ),
+            resolve_joining_fetch(JoiningStart::Relative(2), Some(location(5, 3))),
             Ok((location(3, 0), location(5, 4)))
         );
         assert_eq!(
-            resolve_joining_fetch(
-                JoiningStart::Relative(9),
-                JoinPoint::Largest(Some(location(5, 3)))
-            ),
+            resolve_joining_fetch(JoiningStart::Relative(9), Some(location(5, 3))),
             Ok((location(0, 0), location(5, 4)))
         );
     }
@@ -274,17 +256,11 @@ mod tests {
     fn an_absolute_joining_fetch_starts_at_the_requested_group() {
         // Act / Assert
         assert_eq!(
-            resolve_joining_fetch(
-                JoiningStart::Absolute(5),
-                JoinPoint::Largest(Some(location(5, 3)))
-            ),
+            resolve_joining_fetch(JoiningStart::Absolute(5), Some(location(5, 3))),
             Ok((location(5, 0), location(5, 4)))
         );
         assert_eq!(
-            resolve_joining_fetch(
-                JoiningStart::Absolute(6),
-                JoinPoint::Largest(Some(location(5, 3)))
-            ),
+            resolve_joining_fetch(JoiningStart::Absolute(6), Some(location(5, 3))),
             Err(JoiningFetchError::StartAfterLargest)
         );
     }
@@ -293,7 +269,7 @@ mod tests {
     fn a_joining_fetch_of_a_subscription_without_a_largest_object_has_nothing_published() {
         // Act / Assert
         assert_eq!(
-            resolve_joining_fetch(JoiningStart::Relative(0), JoinPoint::Largest(None)),
+            resolve_joining_fetch(JoiningStart::Relative(0), None),
             Err(JoiningFetchError::NothingPublished)
         );
     }
@@ -489,7 +465,7 @@ mod tests {
                 let points = grid(&[start, largest]);
 
                 // Act
-                let resolved = resolve_joining_fetch(joining_start, JoinPoint::Largest(Some(largest)));
+                let resolved = resolve_joining_fetch(joining_start, Some(largest));
 
                 // Assert: the range runs from Object 0 of the start group through the joined Largest Location, and a start group past it fails
                 if start_group_id > largest.group_id {

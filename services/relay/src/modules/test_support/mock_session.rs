@@ -1435,7 +1435,7 @@ pub(crate) struct MockFetchHandler {
     pub(crate) marks_unknown_ranges: bool,
     pub(crate) understands_track_properties: bool,
     pub(crate) joining_rule:
-        fn(moqt::fetch::JoinedSubscription) -> Result<(), moqt::fetch::JoiningFetchRefusal>,
+        fn(moqt::fetch::JoinedSubscription) -> Result<(), moqt::fetch::JoiningFetchError>,
     pub(crate) fetch_oks: Arc<Mutex<Vec<TrackProperties>>>,
     pub(crate) errors: Arc<Mutex<Vec<RequestErrorCode>>>,
     pub(crate) oks: Arc<Mutex<Vec<moqt::object::Location>>>,
@@ -1504,7 +1504,7 @@ impl FetchHandler for MockFetchHandler {
     fn check_joining(
         &self,
         subscription: moqt::fetch::JoinedSubscription,
-    ) -> Result<(), moqt::fetch::JoiningFetchRefusal> {
+    ) -> Result<(), moqt::fetch::JoiningFetchError> {
         (self.joining_rule)(subscription)
     }
 
