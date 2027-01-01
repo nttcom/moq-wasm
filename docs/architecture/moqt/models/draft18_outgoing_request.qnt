@@ -9,14 +9,12 @@
 // `send_publish_namespace`; domains/session_context.rs
 // `published_namespaces`, keyed by the logical Request ID):
 // - `announceSend(ns, local)`: `send_publish_namespace` under the Request
-//   ID reservation. When the peer has a SUBSCRIBE_NAMESPACE covering `ns`
+//   ID reservation, and `announce` inserting `published_namespaces[id] = ns`
+//   before the send. When the peer has a SUBSCRIBE_NAMESPACE covering `ns`
 //   (`local`), `advertise_namespace` answers PUBLISH_NAMESPACE_OK itself and
 //   `send_request` returns, consuming the ID only with CONSUME_LOCAL;
 //   otherwise the request is written and the ID consumed. The reservation
 //   serializes these, so one action is one whole `send_request`.
-// - `announceRecord(ns)`: `announce` inserts `published_namespaces[id] = ns`
-//   after `send_publish_namespace` returned (another announce may reserve
-//   in between).
 //
 // Part B, one SUBSCRIBE from `send_request` on (draft18.rs `send_request`,
 // `take_outgoing`; draft18/sent_requests.rs `PendingResponse`,
@@ -83,8 +81,6 @@
 // transport of this side records how the SUBSCRIBE's stream ends and holds
 // what arrives on it until `taskReads`. Not everything is replayed:
 // - The test runs on one thread, so CANCEL_MID_READ is off.
-// - `announceRecord` is the rest of `announce` after `send_publish_namespace`
-//   (`PublishedNamespaceRecord::insert`), called by the test.
 // - `local` picks the namespace: one under the peer's SUBSCRIBE_NAMESPACE
 //   prefix, or one outside it.
 // - `first` and `readerStopped` are locals of the task, compared only
@@ -113,7 +109,6 @@ module draft18_outgoing_request {
   type Announce =
     | NIdle
     | NSent(int)   // `send_publish_namespace` returned with this Request ID
-    | NRecorded(int)
 
   // ---- Part B ----
 
@@ -197,19 +192,8 @@ module draft18_outgoing_request {
     s' = {
       ...s,
       announces: s.announces.set(ns, NSent(s.nextId)),
+      published: s.published.put(s.nextId, ns),
       nextId: if (local and not(CONSUME_LOCAL)) s.nextId else s.nextId + 1,
-    },
-  }
-
-  pure def sentId(a: Announce): int = match a { | NSent(i) => i | _ => -1 }
-
-  action announceRecord(ns: str): bool = all {
-    sentId(s.announces.get(ns)) >= 0,
-    val id = sentId(s.announces.get(ns))
-    s' = {
-      ...s,
-      announces: s.announces.set(ns, NRecorded(id)),
-      published: s.published.put(id, ns),
     },
   }
 
@@ -350,7 +334,8 @@ module draft18_outgoing_request {
   action announces = {
     nondet ns = oneOf(NAMESPACES)
     nondet local = oneOf(Set(true, false))
-    any { announceSend(ns, local), announceRecord(ns) }
+    // `any` names the step `announceSend` for the model-based test.
+    any { announceSend(ns, local) }
   }
 
   action proceeds = any {
@@ -382,15 +367,14 @@ module draft18_outgoing_request {
     NAMESPACES.forall(a => NAMESPACES.forall(b =>
       a == b or match s.announces.get(a) {
         | NIdle => true
-        | NSent(i) => s.announces.get(b) != NSent(i) and s.announces.get(b) != NRecorded(i)
-        | NRecorded(i) => s.announces.get(b) != NSent(i) and s.announces.get(b) != NRecorded(i)
+        | NSent(i) => s.announces.get(b) != NSent(i)
       }))
 
   // Every namespace `announce` recorded is still in `published_namespaces`
   // (what `publishes_namespace` answers and a migration announces again).
   val everyAnnouncedNamespaceRecorded: bool =
     NAMESPACES.forall(ns => match s.announces.get(ns) {
-      | NRecorded(id) => s.published.keys().contains(id) and s.published.get(id) == ns
+      | NSent(id) => s.published.keys().contains(id) and s.published.get(id) == ns
       | _ => true
     })
 

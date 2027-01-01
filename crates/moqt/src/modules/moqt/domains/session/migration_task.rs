@@ -868,8 +868,10 @@ async fn migrate(
         }
         for (request_id, namespace) in carried.published_namespaces() {
             retry_until(deadline, || async {
+                let reservation = connection.reserve_request_id().await?;
                 let pending = send_publish_namespace(
                     &connection,
+                    reservation,
                     namespace.clone(),
                     OutgoingRequest::PublishNamespace,
                 )

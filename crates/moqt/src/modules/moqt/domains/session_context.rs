@@ -79,6 +79,10 @@ pub(crate) struct SessionContext {
     /// withdrawal decided from the records never ends a subscription sent
     /// after its decision.
     pub(crate) namespace_writes: tokio::sync::Mutex<()>,
+    /// Held by `announce` until the record of a send that failed is discarded:
+    /// the Request ID it left unused could otherwise be another announce's
+    /// record by then.
+    pub(crate) announcing: tokio::sync::Mutex<()>,
     /// The record of every connection, so `publish_namespace_cancel` reaches a
     /// held one too.
     peer_namespaces: std::sync::Mutex<Vec<Weak<PeerNamespaces>>>,
@@ -281,6 +285,16 @@ impl PublishedNamespaceRecord {
         self.settled = true;
     }
 
+    /// Removes the record of a PUBLISH_NAMESPACE that was not sent, under
+    /// the `carried` lock it was recorded with, so that no move sends it.
+    pub(crate) fn discard(mut self, carried: Option<&CarriedGuard>) {
+        self.settled = true;
+        lock_ignoring_poison(&self.session.published_namespaces).remove(&self.request_id);
+        if let Some(carried) = carried {
+            carried.update(|carried| carried.published_namespaces.remove(&self.request_id));
+        }
+    }
+
     pub(crate) async fn forget(mut self) {
         self.settled = true;
         lock_ignoring_poison(&self.session.published_namespaces).remove(&self.request_id);
@@ -361,6 +375,7 @@ impl SessionContext {
             ledger_budget: Arc::new(LedgerBudget::new(object_ledger::MAX_ENTRIES)),
             carried: follows_go_away.then(tokio::sync::RwLock::default),
             namespace_writes: tokio::sync::Mutex::new(()),
+            announcing: tokio::sync::Mutex::new(()),
             peer_namespaces: std::sync::Mutex::new(vec![first_peer_namespaces]),
             published_namespaces: std::sync::Mutex::default(),
             publish_subscriptions: std::sync::Mutex::default(),

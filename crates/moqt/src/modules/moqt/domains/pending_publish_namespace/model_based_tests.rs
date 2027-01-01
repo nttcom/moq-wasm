@@ -246,7 +246,7 @@ impl quint_replay::Driver for Driver {
     async fn step(&mut self, _before: &Observed, step: &Step<Observed>) {
         match step.action.as_str() {
             "begin" => self.begin(step.pick("accepts")).await,
-            "record" => self.release(NamespaceStep::Record),
+            "returns" => self.release(NamespaceStep::Return),
             "takeAnswer" => self.take_answer().await,
             "dropHandle" => {
                 let AppHandle::Pending(pending) =
@@ -489,7 +489,7 @@ impl Driver {
         match &self.handle {
             AppHandle::None => Handle::None,
             AppHandle::Announcing(announcing)
-                if self.held_at(announcing.id(), |step| step == NamespaceStep::Record) =>
+                if self.held_at(announcing.id(), |step| step == NamespaceStep::Return) =>
             {
                 Handle::Sending
             }

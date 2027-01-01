@@ -159,8 +159,6 @@ enum Announce {
     Idle,
     #[serde(rename = "NSent")]
     Sent(u64),
-    #[serde(rename = "NRecorded")]
-    Recorded(u64),
 }
 
 #[derive(Debug, Deserialize)]
@@ -217,25 +215,25 @@ impl Announcer {
     async fn send(&mut self, ns: &str, local: bool) {
         let prefix = if local { COVERED } else { UNCOVERED };
         let namespace = TrackNamespace::from([prefix, ns]);
-        let pending = within(send_publish_namespace(
+        let reservation = within(self.connection.reserve_request_id())
+            .await
+            .expect("a Request ID is free");
+        let record = PublishedNamespaceRecord::insert(
+            self.client.context(),
+            None,
+            self.connection.logical_request_id(reservation.request_id()),
+            namespace.clone(),
+        );
+        let mut pending = within(send_publish_namespace(
             &self.connection,
+            reservation,
             namespace.clone(),
             OutgoingRequest::PublishNamespace,
         ))
         .await
         .expect("the PUBLISH_NAMESPACE is sent");
+        pending.recorded(record);
         self.sent.insert(ns.to_owned(), (namespace, pending));
-    }
-
-    fn record(&mut self, ns: &str) {
-        let (namespace, pending) = self.sent.get_mut(ns).expect("sent before it is recorded");
-        let request_id = self.connection.logical_request_id(pending.request_id);
-        pending.recorded(PublishedNamespaceRecord::insert(
-            self.client.context(),
-            None,
-            request_id,
-            namespace.clone(),
-        ));
     }
 
     fn check(&self, model: &Model) {
@@ -248,9 +246,7 @@ impl Announcer {
             let sent = self.sent.get(ns).map(|(_, pending)| pending.request_id);
             let id = match *announce {
                 Announce::Idle => None,
-                Announce::Sent(id) | Announce::Recorded(id) => {
-                    Some(WireRequestId::new(self.wire_id(id)))
-                }
+                Announce::Sent(id) => Some(WireRequestId::new(self.wire_id(id))),
             };
             assert_eq!(sent, id, "Request ID of {ns}");
         }
@@ -667,7 +663,6 @@ impl quint_replay::Driver for Driver {
                 let ns: String = step.pick("ns");
                 self.announcer.send(&ns, step.pick("local")).await;
             }
-            "announceRecord" => self.announcer.record(&step.pick::<String>("ns")),
             _ => self.subscribing.step(step).await,
         }
         settle().await;
