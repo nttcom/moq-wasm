@@ -523,7 +523,7 @@ export class MoqSubscription implements AsyncIterable<ReceivedObject> {
   }
 
   /// Delivers the groups before `groupId`, after which the publisher ends the
-  /// subscription.
+  /// subscription. Group 0 has no group before it, so 0 unsubscribes at once.
   async endBeforeGroup(groupId: bigint): Promise<void> {
     await this.call(() => this.inner.endBeforeGroup(groupId))
   }

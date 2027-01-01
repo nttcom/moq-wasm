@@ -282,7 +282,7 @@ class Subscription(AsyncIterator[Object]):
     def request_new_group(self, largest_group: int | None = None) -> asyncio.Future[bool]:
         """Send `NEW_GROUP_REQUEST` for `largest_group + 1` (or `0` when `None`); `largest_group` is the largest group already seen. Returns `False` without sending for non-dynamic tracks."""
     def end_before_group(self, group_id: int) -> asyncio.Future[None]:
-        """Send `SUBSCRIBE_UPDATE` ending the subscription before `group_id`; the publisher sends `PUBLISH_DONE` after earlier groups finish."""
+        """Send `SUBSCRIBE_UPDATE` ending the subscription before `group_id`; the publisher sends `PUBLISH_DONE` after earlier groups finish. `0` unsubscribes at once instead, with no `PUBLISH_DONE`."""
     def close(self) -> asyncio.Future[None]:
         """Send `UNSUBSCRIBE` and end iteration once the relay stops the track."""
 

@@ -1391,6 +1391,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn end_before_group_zero_unsubscribes() {
+        for version in DRAFTS {
+            // Arrange
+            let (client, server) =
+                connected_sessions("subscriber-end-before-group-zero", version).await;
+            let (subscription, handler) = subscribed(&client, &server).await;
+
+            // Act
+            within(client.subscriber().end_before_group(&subscription, 0))
+                .await
+                .unwrap();
+
+            // Assert: End Group 0 would mean open-ended, and no group is before 0
+            let event = next_event(&server).await;
+            let SessionEvent::Unsubscribe(unsubscribe) = event else {
+                panic!("{version:?}: expected UNSUBSCRIBE, got {event:?}");
+            };
+            assert_eq!(unsubscribe.subscribe_id(), handler.request_id());
+        }
+    }
+
+    #[tokio::test]
     async fn end_before_group_sends_the_group_as_end_group_plus_one() {
         for version in DRAFTS {
             // Arrange
