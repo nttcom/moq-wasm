@@ -1440,6 +1440,7 @@ pub(crate) struct MockSubscribeUpdateHandler {
     subscriber_priority: u8,
     forward: bool,
     filter: Option<FilterType>,
+    delivery_timeout: Option<Duration>,
     draft: UpdateDraft,
     pub(crate) answers: Arc<Mutex<Vec<Option<moqt::object::Location>>>>,
 }
@@ -1465,8 +1466,16 @@ impl MockSubscribeUpdateHandler {
             subscriber_priority: 128,
             forward,
             filter,
+            delivery_timeout: None,
             draft,
             answers: Arc::default(),
+        }
+    }
+
+    pub(crate) fn with_delivery_timeout(self, delivery_timeout: Option<Duration>) -> Self {
+        Self {
+            delivery_timeout,
+            ..self
         }
     }
 
@@ -1497,6 +1506,10 @@ impl SubscribeUpdateHandler for MockSubscribeUpdateHandler {
 
     fn filter(&self) -> Option<FilterType> {
         self.filter
+    }
+
+    fn delivery_timeout(&self) -> Option<Duration> {
+        self.delivery_timeout
     }
 
     fn new_group_request(&self) -> Option<u64> {

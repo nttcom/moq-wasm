@@ -122,12 +122,15 @@ impl SubscribeUpdate {
             return UpdateVerdict::Done;
         };
         let largest = taken_at.largest(cache_store, &subscription.track_key);
-        let requested = current.requested(
+        let mut requested = current.requested(
             handler.subscriber_priority(),
             handler.forward(),
             handler.filter(),
             largest,
         );
+        if let Some(timeout) = handler.delivery_timeout() {
+            requested = requested.with_delivery_timeout(Some(timeout));
+        }
         if current.widens_to(&requested) && !handler.may_widen() {
             tracing::warn!(
                 session_id = key.session_id.as_u64(),
@@ -390,6 +393,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_update_sets_the_delivery_timeout_and_one_without_it_keeps_it() {
+        // (what the update carries, the timeout after it); 0 is no timeout
+        let seconds = Duration::from_secs;
+        let cases = [
+            (Some(seconds(5)), Some(seconds(5))),
+            (Some(Duration::ZERO), None),
+            (None, Some(seconds(2))),
+        ];
+        for (carried, expected) in cases {
+            // Arrange
+            let control = delivery_control(true).with_delivery_timeout(Some(seconds(2)));
+            let mut updated = subscription_with(control);
+            let handler =
+                MockSubscribeUpdateHandler::new(UpdateDraft::Draft14, SUBSCRIPTION, true, None)
+                    .with_delivery_timeout(carried);
+
+            // Act
+            update(&mut updated, SUBSCRIBER_SESSION, &handler);
+
+            // Assert
+            assert_eq!(updated.control().delivery_timeout, expected, "{carried:?}");
+        }
+    }
+
+    #[tokio::test]
     async fn a_draft14_update_moving_the_start_location_back_closes_the_session() {
         // Arrange
         let mut updated = subscription_with(starting_at(location(5, 0)));
@@ -614,6 +642,10 @@ mod tests {
 
         fn filter(&self) -> Option<FilterType> {
             self.answer.filter()
+        }
+
+        fn delivery_timeout(&self) -> Option<Duration> {
+            self.answer.delivery_timeout()
         }
 
         fn new_group_request(&self) -> Option<u64> {
