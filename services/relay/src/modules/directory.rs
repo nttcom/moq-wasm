@@ -541,6 +541,7 @@ impl InMemoryLocalPubSubDirectory {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn has_track(&self, track_key: &TrackKey) -> bool {
         self.upstream_tracks.contains_key(track_key)
     }

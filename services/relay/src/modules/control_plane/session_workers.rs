@@ -104,6 +104,7 @@ mod tests {
         auth::verified_token::VerifiedToken,
         domain::{
             request_key::UpstreamRequestKey, session_id::SessionId, session_peer::SessionPeer,
+            track_key::TrackKey,
         },
         namespace_registry::namespace_state::NamespaceSubscription,
         session::{
@@ -819,6 +820,40 @@ mod tests {
             .await
             .expect("both tracks should be offered once their namespaces are announced");
         assert_eq!(subscriber.publish_namespaces(), ["ns/a", "ns/b"]);
+    }
+
+    #[tokio::test]
+    async fn a_departed_publishers_largest_object_is_forgotten_beside_a_namespace_publisher() {
+        // Arrange: session 1 publishes the track, session 2 only its namespace
+        let workers = RunningSessionWorkers::start();
+        let publisher = workers.register_session(SessionId::new(1)).await;
+        workers.register_publisher(SessionId::new(2), "ns").await;
+        publisher.send_event(publish("ns", "track"));
+        wait_until(|| {
+            let directory = &workers.local_pub_sub_directory;
+            directory.published_tracks_under(&ns("ns")).len() == 1
+        })
+        .await
+        .expect("the track should be published");
+        let cache = workers
+            .cache_store
+            .get_or_create(&TrackKey::new(ns("ns"), "track"));
+        cache.note_largest(moqt::object::Location {
+            group_id: 10,
+            object_id: 0,
+        });
+
+        // Act
+        publisher.send_event(MoqtSessionEvent::Disconnected());
+        workers
+            .session_leaves(SessionId::new(1))
+            .await
+            .expect("the publisher should leave");
+
+        // Assert: the namespace's publisher may start the track over at lower Locations
+        wait_until(|| cache.largest_known().is_none())
+            .await
+            .expect("the departed publisher's Largest Object should be forgotten");
     }
 
     #[tokio::test]
