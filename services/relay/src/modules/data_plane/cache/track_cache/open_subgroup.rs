@@ -89,14 +89,16 @@ impl PartialObjectWriter<'_> {
 
 impl Drop for PartialObjectWriter<'_> {
     fn drop(&mut self) {
+        // Withdrawn first, so a reader that sees the abort does not find the
+        // object here again.
+        if self.published {
+            self.cache.withdraw_partial(&self.partial);
+        }
         self.partial.end(if self.finished {
             PartialEnd::Complete
         } else {
             PartialEnd::Aborted
         });
-        if self.published {
-            self.cache.withdraw_partial(&self.partial);
-        }
     }
 }
 
@@ -628,7 +630,11 @@ impl TrackCache {
 mod tests {
     mod subgroup_sequences;
 
-    use std::time::Duration;
+    use std::{
+        pin::pin,
+        task::{Context, Wake, Waker},
+        time::Duration,
+    };
 
     use super::*;
     use crate::modules::{
@@ -1573,6 +1579,45 @@ mod tests {
         // Assert
         assert_eq!(progress.borrow().end, Some(PartialEnd::Aborted));
         assert!(cache.read().partial_objects.is_empty());
+    }
+
+    struct LedgerAtWake {
+        cache: Arc<TrackCache>,
+        still_published: OnceLock<bool>,
+    }
+
+    impl Wake for LedgerAtWake {
+        fn wake(self: Arc<Self>) {
+            let published = !self.cache.read().partial_objects.is_empty();
+            let _ = self.still_published.set(published);
+        }
+    }
+
+    #[test]
+    fn an_aborted_object_is_withdrawn_before_its_reader_learns_of_the_abort() {
+        // Arrange: the reader looks at the ledger the moment it is woken
+        let cache = Arc::new(TrackCache::new());
+        let open = cache.open_subgroup(stream_key(0));
+        let writer = open.begin_object(arriving_object(0, 0), 8);
+        let mut progress = writer.partial.subscribe();
+        let observer = Arc::new(LedgerAtWake {
+            cache: cache.clone(),
+            still_published: OnceLock::new(),
+        });
+        let waker = Waker::from(observer.clone());
+        let mut changed = pin!(progress.changed());
+        assert!(
+            changed
+                .as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending()
+        );
+
+        // Act
+        drop(writer);
+
+        // Assert
+        assert_eq!(observer.still_published.get(), Some(&false));
     }
 
     #[tokio::test]

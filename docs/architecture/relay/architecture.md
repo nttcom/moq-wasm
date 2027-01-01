@@ -308,7 +308,7 @@ A consumer has a runner, which owns a scheduler and a group sender. The schedule
 - A subgroup is scheduled once. When an update leaves out an object that an open stream would send next, or pauses delivery, the stream is reset. The next object goes on a new stream, because a stream must not skip an object (draft-18 §11.4.3).
 - While an update waits for a paused publisher, the scheduler ends the subscription neither for its End Group nor for the upstream's end. The update can still move the End Group and has objects to send.
 - Datagrams go out in arrival order, so reordered and late ones are each sent once.
-- A FIN never covers a lost object. After an eviction or a failed load, the stream is reset and the rest goes on a new stream (draft-14 §10.4.3).
+- A FIN never covers a lost object. After an eviction, a failed load, or an upstream stream that ended inside a payload, the stream is reset and the rest goes on a new stream (draft-14 §10.4.3).
 
 **Memory of a slow subscriber**: a send task writes an object only while it holds that object's size in one budget per session (64 MiB for a client, 512 MiB for a relay). While it waits for room it keeps no reference to the object. Evicted objects therefore cannot pile up behind a subscriber that stops reading. An arriving object holds room only during each write, so a slow publisher cannot use up the budget of its subscribers. Encoding takes a second copy, so a session uses at most about twice the budget.
 

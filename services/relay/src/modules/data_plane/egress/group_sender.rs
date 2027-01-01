@@ -1096,16 +1096,20 @@ impl GroupSender {
                     continue;
                 }
                 // draft-14 §10.4.3: the upstream stream ended inside the
-                // payload, so the downstream stream is reset.
+                // payload, so the downstream stream is reset. Another upstream
+                // stream may still bring the object, which then goes on a new
+                // stream (draft-18 §11.4.3).
                 Some(Err(ObjectSendFailure::UpstreamAborted)) => {
-                    Self::reset(
-                        sender,
-                        &task.delivery_stats,
+                    Self::abandon_stream(
+                        &mut task,
+                        &mut sender,
                         DataStreamResetCode::InternalError,
                     )
                     .await;
+                    stream_priority = None;
+                    last_deadline = None;
                     sent.end_reason = "upstream_aborted";
-                    return sent;
+                    continue;
                 }
                 None => {
                     sent.end_reason = Self::timed_out(sender, &task).await;
