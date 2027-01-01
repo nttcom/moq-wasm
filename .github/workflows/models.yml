@@ -101,8 +101,12 @@ jobs:
         include:
           - models: moqt
             grep: "/moqt/"
-          - models: relay stream credit
+          - models: relay stream credit 1/2
             grep: "/egress_stream_credit"
+            shard: 1/2
+          - models: relay stream credit 2/2
+            grep: "/egress_stream_credit"
+            shard: 2/2
           - models: relay egress
             grep: "-E '/egress_(send_task|subgroup_runs)'"
           - models: other packages
@@ -118,4 +122,6 @@ jobs:
       - *setup_node_js
       - name: Check every model instance against its expectation
         working-directory: docs/architecture/moqt/models
+        env:
+          SHARD: ${{ matrix.shard || '1/1' }}
         run: printf '%s\n' ../../*/models/*.qnt | grep ${{ matrix.grep }} | xargs ./check.sh

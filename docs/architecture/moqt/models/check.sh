@@ -5,6 +5,7 @@
 # Usage (Java 21+, python3, and curl on PATH):  docs/architecture/moqt/models/check.sh [file.qnt ...]
 # A file is relative to this directory (../../relay/models/track.qnt); the default is every model of every package.
 # QUINT overrides the quint command (default: npx @informalsystems/quint@0.34.0).
+# SHARD=1/2 checks every second instance, from the first; SHARD=2/2 checks the others.
 set -uo pipefail
 cd "$(dirname "$0")"
 QUINT=${QUINT:-"npx --yes @informalsystems/quint@0.34.0"}
@@ -96,12 +97,20 @@ print(s.getsockname()[1])')
   break
 done
 
+IFS=/ read -r shard shards <<<"${SHARD:-1/1}"
+if ! [[ $shard =~ ^[1-9]$ && $shards =~ ^[1-9]$ ]] || ((shard > shards)); then
+  echo "SHARD is $SHARD, expected a form like 1/2" >&2
+  exit 1
+fi
+
 files=("$@")
 [ ${#files[@]} -eq 0 ] && files=(../../*/models/*.qnt)
 failed=0
+instance=0
 for file in "${files[@]}"; do
   [ -f "$file" ] || { echo "no model $file" >&2; exit 1; }
   while read -r want main; do
+    ((instance++ % shards == shard - 1)) || continue
     out=$($QUINT verify --backend tlc --server-endpoint "localhost:$port" --apalache-version "$APALACHE_VERSION" \
       --main "$main" --invariant safety "$file" 2>&1)
     got=$(grep -oE '^\[(ok|violation)\]' <<<"$out" | head -1 | tr -d '[]')
