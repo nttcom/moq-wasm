@@ -5,10 +5,13 @@ export const RequestErrorCode = {
   TrackDoesNotExist: 0x4n,
   InvalidRange: 0x5n,
   NoObjects: 0x6n,
-  UnknownStatusInRange: 0x8n
+  UnknownStatusInRange: 0x8n,
+  /// draft-18's number (§10.6) on every draft: draft-14 has none.
+  DuplicateSubscription: 0x19n
 } as const
 
-/// A request the relay rejected, with the draft-14 error code.
+/// A request the relay rejected, with the draft-14 error code, or draft-18's
+/// `DuplicateSubscription`.
 export class RequestError extends Error {
   readonly errorCode: bigint
   readonly reasonPhrase: string

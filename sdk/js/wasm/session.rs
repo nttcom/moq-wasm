@@ -14,7 +14,6 @@ use moqt::{
     executor::{AbortOnDrop, spawn},
     object::{DataStreamResetCode, GroupOrder, Location},
     subscribe::FilterType,
-    wire::request_error_code_to_wire,
 };
 use wasm_bindgen::{JsCast, prelude::*};
 use wasm_bindgen_futures::{JsFuture, future_to_promise};
@@ -27,11 +26,12 @@ use crate::{
     media_broadcast::MediaBroadcast,
     mp4::Mp4Index,
     mp4_broadcast::Mp4Broadcast,
+    request_error_code::request_error_code,
     retention::retention,
 };
 
 /// Requests reject with an `Error` whose `code` is the draft-14 request error
-/// code.
+/// code, or draft-18's DUPLICATE_SUBSCRIPTION.
 #[wasm_bindgen]
 pub struct Session {
     session: Arc<client::Session>,
@@ -1078,7 +1078,7 @@ fn request_error(error: RequestError) -> JsValue {
     let _ = js_sys::Reflect::set(
         &js_error,
         &JsValue::from_str("code"),
-        &JsValue::from(request_error_code_to_wire(error.code(), error.kind)),
+        &JsValue::from(request_error_code(error.code(), error.kind)),
     );
     js_error.into()
 }

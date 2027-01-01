@@ -219,7 +219,7 @@ type WasmObject = Pick<
 type WasmStream = Pick<Moqt.FetchStream, 'next' | 'free'>
 type WasmNamespaceWatch = Pick<Moqt.NamespaceWatch, 'next' | 'close' | 'free'>
 
-/// A request the relay rejects throws a `RequestError` with the draft-14 code.
+/// A request the relay rejects throws a `RequestError` (see `RequestErrorCode`).
 export class MoqSession {
   readonly closed: Promise<CloseInfo>
   private open = true
