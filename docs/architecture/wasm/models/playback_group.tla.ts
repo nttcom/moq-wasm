@@ -88,6 +88,8 @@ registerGroupMember(players.b, members.b)
 let group = new PlaybackGroup()
 // True right after the poll, when every player must be placed by the current position.
 let settled = false
+// True from the arrival of a range until the poll that reads it.
+let rangeUnpolled = false
 
 const joined = () => [members.a, members.b].filter((member) => member.link !== undefined)
 
@@ -105,6 +107,7 @@ export const tick = () => {
   timer = undefined
   poll?.()
   settled = true
+  rangeUnpolled = false
 }
 
 export const add = (name: Name) => {
@@ -147,6 +150,7 @@ export const goLive = () => {
 export const loadTimeline = () => {
   if (!scenario || members.b.playable) return
   settled = false
+  rangeUnpolled = true
   members.b.playable = RANGES[scenario].b
   if (members.b.place !== 'align' && members.b.place !== 'hold') members.b.link?.seek(0)
 }
@@ -155,11 +159,13 @@ export const playersShareThePause = () => joined().every((member) => member.paus
 
 export const endedIsPaused = () => !group.state.ended || group.state.paused
 
-export const endedMeansPastEveryRange = () => {
+// A range still loading does not clear the end; one that arrived does at the next poll.
+export const endedMeansPastEveryKnownRange = () => {
   const { ended, positionMicros } = group.state
   return (
     !ended ||
-    joined().every(({ playable }) => playable !== undefined && !playable.live && positionMicros! >= playable.endMicros)
+    rangeUnpolled ||
+    joined().every(({ playable }) => !playable || (!playable.live && positionMicros! >= playable.endMicros))
   )
 }
 
