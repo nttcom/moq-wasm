@@ -13,6 +13,8 @@ const MAX_WAITING_RECORDS: usize = 64;
 struct EpisodeRecord {
     id: u64,
     object: OutgoingObject,
+    /// The episode's last record: its group ends once it is written.
+    ends_group: bool,
     written_sender: oneshot::Sender<Result<()>>,
 }
 
@@ -54,17 +56,20 @@ impl RecordTask {
         self.control_sender.send_replace(Some(object));
     }
 
-    /// Queues the record; the receiver gets the result of its write. Fails,
-    /// dropping the record, when `MAX_WAITING_RECORDS` already wait.
+    /// Queues the record; the receiver gets the result of its write, with
+    /// `ends_group` of ending the group too. Fails, dropping the record, when
+    /// `MAX_WAITING_RECORDS` already wait.
     pub(super) fn episode(
         &self,
         id: u64,
         object: OutgoingObject,
+        ends_group: bool,
     ) -> Result<oneshot::Receiver<Result<()>>> {
         let (written_sender, written_receiver) = oneshot::channel();
         let record = EpisodeRecord {
             id,
             object,
+            ends_group,
             written_sender,
         };
         self.episode_sender.try_send(record).map_err(|_| {
@@ -100,15 +105,17 @@ async fn send_controls(
 async fn send_episodes(broadcast: &Broadcast, mut receiver: mpsc::Receiver<EpisodeRecord>) {
     while let Some(record) = receiver.recv().await {
         let id = record.id;
-        let written = broadcast
+        let mut written = broadcast
             .send_object(TrackKind::Episode.name(), record.object)
-            .await;
+            .await
+            .map(drop);
+        if record.ends_group && written.is_ok() {
+            written = broadcast.end_group(TrackKind::Episode.name()).await;
+        }
         if let Err(error) = &written {
             tracing::warn!(%error, track_namespace = %TrackNamespace::from(broadcast.namespace()), episode_id = id, "episode record not sent");
         }
-        let written = written
-            .map(drop)
-            .with_context(|| format!("episode {id}: record not sent"));
+        let written = written.with_context(|| format!("episode {id}: record not sent"));
         // Nothing waits for the write of a `start` record.
         let _ = record.written_sender.send(written);
     }
