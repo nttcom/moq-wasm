@@ -504,6 +504,32 @@ mod tests {
         assert_eq!(relay.viewer.try_recv(), Err(TryRecvError::Empty));
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_relay_consumer_ends_while_the_relay_the_lookup_found_is_silent() {
+        // Arrange
+        let mut relay = Relay::watching(track_key(), SessionPeer::Client).await;
+        let mut relay_consumer = subscribe(
+            &relay.ctx,
+            &relay.track_key,
+            RELAY_CONSUMER_SESSION,
+            SessionPeer::Relay,
+        );
+        let (session, relay_b) = recorded_session_answering_subscribe_after(Arc::default());
+        relay.publish_on_relay_b(session).await;
+
+        // Act
+        relay.lose_publisher().await;
+        wait_for_subscribe(&relay_b).await;
+        settle().await;
+
+        // Assert: no time has passed, so the attempt is not overdue
+        assert_eq!(
+            relay_consumer.try_recv(),
+            Ok(PublishDoneReason::publisher_session_closed())
+        );
+        assert_eq!(relay.viewer.try_recv(), Err(TryRecvError::Empty));
+    }
+
     #[tokio::test]
     async fn a_relay_consumer_stays_when_the_lookup_finds_a_client_publisher() {
         // Arrange

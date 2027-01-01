@@ -166,8 +166,9 @@ module relay_handover {
       and not(s.overdueLinks.contains(k))),
   }
 
+  // `Track::serves_relay_consumers`: an attempt to another relay does not count.
   pure def servesRelays(s: State, r: str): bool =
-    not(SPLIT_HORIZON) or localFeeds(s, r) != Set() or isPending(s, r)
+    not(SPLIT_HORIZON) or localFeeds(s, r) != Set() or isAsked(s, r)
 
   pure def viewerRemains(s: State, r: str): bool =
     VIEWERS.contains(r) and Set(Waiting, Served).contains(s.viewers.get(r))
@@ -226,6 +227,13 @@ module relay_handover {
           | _ => link
         }) }
 
+  // `end_relay_consumers`; `atUp` answers a SUBSCRIBE still waiting for the creation.
+  pure def endRelayConsumers(s: State, r: str): State =
+    if (servesRelays(s, r)) s
+    else
+      { ...s, links: KEYS.mapBy(k =>
+          if (k.up == r and s.links.get(k) == Waits) Waits else endConsumers(s, r).links.get(k)) }
+
   // `release_unwanted_producers`.
   pure def release(s: State, r: str): State =
     val downstream = downstreamRemains(s, r)
@@ -274,7 +282,8 @@ module relay_handover {
       // Without PATIENCE no lookup follows a timeout (`givenUp`).
       val mayLookUp = LOOKUPS > 0 and (PATIENCE or s.lookups.get(r) < LOOKUPS)
       if (wanted and mayLookUp and again != s)
-        if (asksEveryone) { ...again, lookups: s.lookups.set(r, s.lookups.get(r) + 1) } else again
+        val looked = endRelayConsumers(again, r)
+        if (asksEveryone) { ...looked, lookups: s.lookups.set(r, s.lookups.get(r) + 1) } else looked
       // For a relay that waits, publishers of this relay not asked yet.
       else if (PATIENCE and relayWaits(s, r) and localPublishers(s, r) != Set())
         request(s, localPublishers(s, r))
@@ -295,11 +304,7 @@ module relay_handover {
             wronglyRefused: s.wronglyRefused or (available and not(served)),
             wronglyEnded: s.wronglyEnded or (available and served),
           }
-    else if (isFed(s, r) and not(servesRelays(s, r)))
-      // `end_relay_consumers`; `atUp` answers a SUBSCRIBE still waiting for the creation.
-      val kept = KEYS.mapBy(k => if (k.up == r and s.links.get(k) == Waits) Waits else endConsumers(s, r).links.get(k))
-      { ...s, links: kept }
-    else s
+    else endRelayConsumers(s, r)
 
   // A producer of relay `r` ended; `lost`: its publisher's session closed.
   pure def producerEnded(s: State, r: str, lost: bool): State =

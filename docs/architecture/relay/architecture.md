@@ -173,7 +173,7 @@ The prefix is registered here and in Redis first. The OK goes out next, and the 
 What came from a relay goes only to clients. The relay therefore forwards nothing between two other relays, and two relays can neither feed each other in a loop nor wait for each other.
 
 - A relay peer sees only the namespaces and tracks of this relay's clients.
-- A relay consumer is served only while the track has a client producer or an attempt that is not overdue. When the last of them goes, the relay ends its relay consumers with `PUBLISH_DONE` at once and keeps the client consumers. They get the reason the last producer ended with or, while other relays still feed the track, `publisher_session_closed`, which makes the peer look for the publisher again. While a lost publisher is looked for, the relay consumers stay.
+- A relay consumer is served only while the track has a client producer, or an attempt that is not overdue can bring one: an attempt to a client publisher, or a lookup that has not yet asked anyone. An attempt to another relay does not count. When the last of them goes, the relay ends its relay consumers with `PUBLISH_DONE` at once and keeps the client consumers. They get the reason the last producer ended with or, while other relays still feed the track, `publisher_session_closed`, which makes the peer look for the publisher again. The lookup for a lost publisher therefore keeps them until it asked only other relays.
 - A `SUBSCRIBE` from a relay waits only for attempts to client publishers. It never waits for an attempt to a third relay. The asking relay looks elsewhere meanwhile, because its own attempt here becomes overdue.
 
 ### Updates and Forward State
