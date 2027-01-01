@@ -764,6 +764,35 @@ mod tests {
         }
     }
 
+    // One runtime thread, so that the caller's runtime is dropped before
+    // anything it spawned can run.
+    #[tokio::test]
+    async fn a_webtransport_close_from_a_runtime_that_ends_at_once_keeps_its_code() {
+        for version in DRAFTS {
+            // Arrange
+            let (client, server) = webtransport_sessions("session-brief-runtime", version).await;
+
+            // Act
+            let _server = std::thread::spawn(move || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                runtime.block_on(async {
+                    server.close_with_error(TerminationErrorCode::ProtocolViolation, "bad peer");
+                });
+                drop(runtime);
+                server
+            })
+            .join()
+            .unwrap();
+
+            // Assert
+            let close = within(client.closed()).await;
+            assert_eq!(close.code, Some(0x3), "{version:?}: {}", close.reason);
+        }
+    }
+
     #[test]
     fn a_webtransport_close_after_its_runtime_is_gone_returns() {
         // Arrange
