@@ -509,6 +509,16 @@ impl Connection {
         })
     }
 
+    /// Resolves once an `open_uni` waits for the peer to grant a stream.
+    pub(crate) fn out_of_stream_credit(&self) -> impl Future<Output = ()> + use<> {
+        let mut out_of_credit = self.stream_opens.out_of_credit();
+        async move {
+            if out_of_credit.wait_for(|out| *out).await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        }
+    }
+
     pub(crate) async fn open_request_stream(
         &self,
         request_id: WireRequestId,

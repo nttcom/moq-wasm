@@ -18,6 +18,23 @@ impl StreamDataSenderFactory {
         Self { targets }
     }
 
+    /// Resolves once an open of the session waits for the peer to grant a
+    /// stream, on any connection the track goes to now. A `next` that only
+    /// waits for the opens ahead of it does not count. Over WebTransport an
+    /// open also waits while flow control holds back the stream's header.
+    pub async fn out_of_credit(&self) {
+        let mut waits: Vec<_> = self
+            .targets
+            .resolve()
+            .into_iter()
+            .map(|(connection, _)| Box::pin(connection.out_of_stream_credit()))
+            .collect();
+        if waits.is_empty() {
+            return std::future::pending().await;
+        }
+        futures::future::select_all(waits.drain(..)).await;
+    }
+
     /// A stream at `priority` on every connection the track goes to now; a
     /// connection a migration adds takes the track from the next subgroup on.
     /// Each connection opens its waiting streams in `priority` order, so a
