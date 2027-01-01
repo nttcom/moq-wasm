@@ -32,7 +32,7 @@ export function CreateAppModal({
       title="app を作成"
       label="app 名"
       placeholder="live-demo"
-      hint="表示用の名前です。1〜64 文字。後から変更できません。"
+      hint="表示用の名前です。1〜64 文字。後から変更できます。"
       submitLabel="作成して secret を表示"
       onSubmit={async (name) => onCreated(await api.createApp(project.projectId, name))}
       onClose={onClose}
