@@ -29,7 +29,7 @@ use crate::{
     identity::{Caller, Identity},
     input::{CreateStreamKeyRequest, InvalidInput, IssueTokenRequest, NameRequest},
     projects::Projects,
-    recordings::{PublishAnswer, RecorderClient, SearchAnswer},
+    recordings::{INVALID_FRAME_NAME, PublishAnswer, RecorderClient, SearchAnswer},
     static_files::StaticFiles,
     usage::{ObservabilityClient, UsageAnswer},
 };
@@ -573,9 +573,6 @@ async fn recording_transcript(call: Call<'_>, app_id: &str, id: &str) -> ApiResu
 async fn recording_frame(call: Call<'_>, app_id: &str, id: &str, name: &str) -> ApiResult {
     let caller = call.authenticate().await?;
     let recorder = call.state.recorder.as_ref().ok_or(RECORDER_UNAVAILABLE)?;
-    if !valid_frame_name(name) {
-        return Err(Refusal(StatusCode::BAD_REQUEST, "invalid_frame_name"));
-    }
     let token = app_read_token(&caller, app_id, call.state).await?;
     match recorder.frame(&token, app_id, id, name).await {
         Ok(Ok(body)) => {
@@ -588,6 +585,7 @@ async fn recording_frame(call: Call<'_>, app_id: &str, id: &str, name: &str) -> 
             );
             Ok(response)
         }
+        Ok(Err(INVALID_FRAME_NAME)) => Err(Refusal(StatusCode::BAD_REQUEST, INVALID_FRAME_NAME)),
         Ok(Err(missing)) => Err(Refusal(StatusCode::NOT_FOUND, missing)),
         Err(error) => {
             tracing::warn!(
@@ -663,15 +661,6 @@ fn replay_stream_response(response: reqwest::Response) -> ApiResponse {
         response.headers_mut().insert(CONTENT_TYPE, content_type);
     }
     response
-}
-
-fn valid_frame_name(name: &str) -> bool {
-    !name.is_empty()
-        && name != "."
-        && !name.contains("..")
-        && name
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
 }
 
 async fn app_search(call: Call<'_>, app_id: &str) -> ApiResult {
@@ -2091,32 +2080,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_traversal_frame_name_is_rejected_without_calling_the_recorder() {
+    async fn a_frame_name_the_recorder_refuses_is_answered_with_its_code() {
         // Arrange
-        let recorder = StubServer::run(StatusCode::OK, "{}").await;
+        let recorder =
+            StubServer::run(StatusCode::BAD_REQUEST, r#"{"error":"invalid_frame_name"}"#).await;
         let console = start_console_with_recorder(recorder.url()).await;
-        let paths = [
-            "/api/apps/app-1/recordings/1700000000000-000001/frames/",
-            "/api/apps/app-1/recordings/1700000000000-000001/frames/a..b.jpg",
-            "/api/apps/app-1/recordings/1700000000000-000001/frames/..%2Fsecret.jpg",
-            "/api/apps/app-1/recordings/1700000000000-000001/frames/bad!name.jpg",
-        ];
 
         // Act
-        let mut answers = Vec::new();
-        for path in paths {
-            let response = console.get(path).await;
-            let status = response.status();
-            let error = response.json::<Value>().await.unwrap()["error"].clone();
-            answers.push((status, error));
-        }
+        let response = console
+            .get("/api/apps/app-1/recordings/1700000000000-000001/frames/a..b.jpg")
+            .await;
 
         // Assert
-        for (status, error) in answers {
-            assert_eq!(status, StatusCode::BAD_REQUEST);
-            assert_eq!(error, "invalid_frame_name");
-        }
-        assert!(recorder.requests().is_empty());
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            response.json::<Value>().await.unwrap()["error"],
+            "invalid_frame_name"
+        );
+        assert_eq!(recorder.requests().len(), 1);
     }
 
     #[tokio::test]

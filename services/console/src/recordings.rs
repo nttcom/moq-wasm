@@ -21,8 +21,15 @@ struct FileUrl {
     url: String,
 }
 
-/// The recorder's codes for something that does not exist.
-const MISSING_CODES: [&str; 4] = ["no_recording", "no_file", "no_transcript", "no_frame"];
+/// The recorder's refusals that console passes on to its caller.
+const PASSED_CODES: [&str; 5] = [
+    "no_recording",
+    "no_file",
+    "no_transcript",
+    "no_frame",
+    INVALID_FRAME_NAME,
+];
+pub(crate) const INVALID_FRAME_NAME: &str = "invalid_frame_name";
 
 #[derive(Deserialize)]
 struct ErrorAnswer {
@@ -120,6 +127,11 @@ impl RecorderClient {
         id: &str,
         name: &str,
     ) -> anyhow::Result<Result<Bytes, &'static str>> {
+        // The URL below cannot carry these as a name: "." and ".." are dropped
+        // from it, and the recorder trims the slash an empty name leaves.
+        if matches!(name, "" | "." | "..") {
+            return Ok(Err(INVALID_FRAME_NAME));
+        }
         self.bytes_found(
             self.url(&["apps", app_id, "recordings", id, "frames", name]),
             token,
@@ -243,7 +255,7 @@ impl RecorderClient {
     }
 }
 
-/// The answer, or the code that says what does not exist.
+/// The answer, or a refusal that console passes on.
 async fn found(
     response: reqwest::Response,
 ) -> anyhow::Result<Result<reqwest::Response, &'static str>> {
@@ -252,8 +264,8 @@ async fn found(
         return Ok(Ok(response));
     }
     let code = error_code(response).await;
-    match MISSING_CODES.into_iter().find(|missing| *missing == code) {
-        Some(missing) => Ok(Err(missing)),
+    match PASSED_CODES.into_iter().find(|passed| *passed == code) {
+        Some(passed) => Ok(Err(passed)),
         None => Err(refused(status, &code)),
     }
 }
@@ -311,5 +323,20 @@ mod tests {
         assert!(matches!(search, Ok(SearchAnswer::Results(_))));
         assert!(warm_up.is_ok());
         assert!(recordings.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_frame_name_a_url_cannot_carry_is_refused_without_calling_the_recorder() {
+        // Arrange: a recorder that would answer after the client gave up
+        let (url, _server) = delayed_recorder(Duration::from_secs(60)).await;
+        let client = RecorderClient::new(&url).unwrap();
+
+        for name in ["", ".", ".."] {
+            // Act
+            let answer = client.frame("token", "app-1", "id", name).await;
+
+            // Assert
+            assert!(matches!(answer, Ok(Err(INVALID_FRAME_NAME))), "{name:?}");
+        }
     }
 }
