@@ -17,11 +17,13 @@ pub(super) const VIDEO_TIMESCALE: u32 = 90_000;
 /// ISO/IEC 14496-1 Table 5: objectTypeIndication of MPEG-4 audio.
 const AAC_OBJECT_TYPE_INDICATION: u8 = 0x40;
 const MOVIE_TIMESCALE: u32 = 1_000;
+/// `und` in the packed ISO 639-2 code of `mdhd`.
+const UNDETERMINED_LANGUAGE: u16 = 0x55C4;
 pub(super) const SYNC_SAMPLE_FLAGS: u32 = 0x0200_0000;
 pub(super) const NON_SYNC_SAMPLE_FLAGS: u32 = 0x0101_0000;
 const TFHD_DEFAULT_BASE_IS_MOOF: u32 = 0x0002_0000;
 const TRUN_FLAGS: u32 = 0x0001 | 0x0100 | 0x0200 | 0x0400 | 0x0800;
-pub(super) const UNITY_MATRIX: [u32; 9] = [0x0001_0000, 0, 0, 0, 0x0001_0000, 0, 0, 0, 0x4000_0000];
+const UNITY_MATRIX: [u32; 9] = [0x0001_0000, 0, 0, 0, 0x0001_0000, 0, 0, 0, 0x4000_0000];
 /// ISO/IEC 23091-2: colour primaries, transfer characteristics and matrix
 /// coefficients left unspecified.
 const COLOUR_UNSPECIFIED: u8 = 2;
@@ -37,7 +39,7 @@ pub(super) struct TrackInit {
 
 pub(super) fn init_segment(tracks: &[TrackInit]) -> Bytes {
     let next_track_id = tracks.iter().map(|track| track.track_id).max().unwrap_or(0) + 1;
-    let mut moov = BytesMut::from(mvhd(next_track_id).as_ref());
+    let mut moov = BytesMut::from(mvhd(MOVIE_TIMESCALE, None, next_track_id).as_ref());
     let mut mvex = BytesMut::new();
     for track in tracks {
         moov.put_slice(&track.trak);
@@ -221,7 +223,7 @@ pub(super) fn video_trak(track_id: u32, config: &VideoConfig) -> Result<Bytes> {
     let vmhd = full_box(b"vmhd", 0, 1, &[0; 8]);
     Ok(trak(
         tkhd(track_id, 0, width, height),
-        mdhd(VIDEO_TIMESCALE),
+        mdhd(0, VIDEO_TIMESCALE, None, UNDETERMINED_LANGUAGE),
         hdlr(b"vide", "VideoHandler"),
         vmhd,
         stbl(&plain_box(
@@ -342,7 +344,7 @@ pub(super) fn audio_trak(track_id: u32, config: &AudioConfig) -> Bytes {
     let smhd = full_box(b"smhd", 0, 0, &[0; 4]);
     trak(
         tkhd(track_id, 0x0100, 0, 0),
-        mdhd(timescale),
+        mdhd(0, timescale, None, UNDETERMINED_LANGUAGE),
         hdlr(b"soun", "SoundHandler"),
         smhd,
         stbl(&sample_entry),
@@ -402,12 +404,25 @@ pub(super) fn ftyp() -> Bytes {
     plain_box(b"ftyp", &payload)
 }
 
-fn mvhd(next_track_id: u32) -> Bytes {
+/// The version of `mvhd` and `mdhd` and the fields both start with. A header
+/// without a duration, as in an init segment, is version 0; one with a
+/// duration is version 1, whose times are 64-bit.
+fn timed_header(timescale: u32, duration: Option<u64>) -> (u8, BytesMut) {
     let mut payload = BytesMut::new();
-    payload.put_u32(0);
-    payload.put_u32(0);
-    payload.put_u32(MOVIE_TIMESCALE);
-    payload.put_u32(0);
+    let Some(duration) = duration else {
+        payload.put_bytes(0, 8);
+        payload.put_u32(timescale);
+        payload.put_u32(0);
+        return (0, payload);
+    };
+    payload.put_bytes(0, 16);
+    payload.put_u32(timescale);
+    payload.put_u64(duration);
+    (1, payload)
+}
+
+pub(super) fn mvhd(timescale: u32, duration: Option<u64>, next_track_id: u32) -> Bytes {
+    let (version, mut payload) = timed_header(timescale, duration);
     payload.put_u32(0x0001_0000);
     payload.put_u16(0x0100);
     payload.put_bytes(0, 10);
@@ -416,7 +431,7 @@ fn mvhd(next_track_id: u32) -> Bytes {
     }
     payload.put_bytes(0, 24);
     payload.put_u32(next_track_id);
-    full_box(b"mvhd", 0, 0, &payload)
+    full_box(b"mvhd", version, 0, &payload)
 }
 
 fn tkhd(track_id: u32, volume: u16, width: u32, height: u32) -> Bytes {
@@ -439,15 +454,11 @@ fn tkhd(track_id: u32, volume: u16, width: u32, height: u32) -> Bytes {
     full_box(b"tkhd", 0, 3, &payload)
 }
 
-fn mdhd(timescale: u32) -> Bytes {
-    let mut payload = BytesMut::new();
-    payload.put_u32(0);
-    payload.put_u32(0);
-    payload.put_u32(timescale);
-    payload.put_u32(0);
-    payload.put_u16(0x55C4);
+pub(super) fn mdhd(flags: u32, timescale: u32, duration: Option<u64>, language: u16) -> Bytes {
+    let (version, mut payload) = timed_header(timescale, duration);
+    payload.put_u16(language);
     payload.put_u16(0);
-    full_box(b"mdhd", 0, 0, &payload)
+    full_box(b"mdhd", version, flags, &payload)
 }
 
 fn hdlr(handler_type: &[u8; 4], name: &str) -> Bytes {

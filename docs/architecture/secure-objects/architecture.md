@@ -240,7 +240,7 @@ impl UnprotectedObject {
 pub fn key_id(headers: &moqt::object::ExtensionHeaders) -> Result<KeyId, UnprotectError>;
 ```
 
-LOC partitioning (`partition_loc_headers` / `PartitionedHeaders`) is `pub(crate)`; callers reach it only through `PlainObject::from_loc`. It routes `0x0C` (Audio Level) and `0x0D` (Video Config) to `encrypted`, `0x08` (Timescale) and `0x10` (Timestamp) to `immutable`, drops other protected keys (`0x02`, `0x0A`, `0x0B`, `0x32`), and puts all remaining pairs in `mutable`.
+`PlainObject::from_loc` partitions LOC properties. It routes `0x0C` (Audio Level) and `0x0D` (Video Config) to `encrypted`, `0x08` (Timescale) and `0x10` (Timestamp) to `immutable`, drops other protected keys (`0x02`, `0x0A`, `0x0B`, `0x32`), and puts all remaining pairs in `mutable`.
 
 `DerivedTrackKey` exposes `protect(&self, metadata: ObjectMetadata, plain: &PlainObject) -> Result<ProtectResult, ProtectError>` and `unprotect(&self, metadata: ObjectMetadata, protected: &ProtectedObject) -> Result<UnprotectedObject, UnprotectError>` to skip per-object HKDF on the media hot path while accounting encrypted blocks in `Arc<KeyUsage>`. The pure one-shot `protect` and `unprotect` helpers are `pub(crate)` for crate tests only, so the public API always goes through `DerivedTrackKey` and its draft §6.3 `KeyUsage` accounting.
 

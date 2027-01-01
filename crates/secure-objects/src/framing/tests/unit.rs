@@ -4,8 +4,8 @@ use moqt::wire::draft18;
 use moqt::{TrackName, TrackNamespace};
 
 use super::super::{
-    FullTrackName, MAX_ENCRYPTED_PROPERTIES_LENGTH, PlainObject, key_id as parse_key_id,
-    partition_loc_headers,
+    FullTrackName, IMMUTABLE_PROPERTIES, MAX_ENCRYPTED_PROPERTIES_LENGTH, PlainObject,
+    key_id as parse_key_id,
 };
 use super::{
     base_key, keys_for, metadata, plaintext_with_inner, seal_plaintext_with_immutable, track,
@@ -13,6 +13,20 @@ use super::{
 use crate::cipher::{self, TrackMaterial, protect, unprotect};
 use crate::error::{ProtectError, UnprotectError};
 use crate::keys::KeyId;
+
+fn even(key: u64, value: u64) -> KeyValuePair {
+    KeyValuePair {
+        key,
+        value: VariantType::Even(value),
+    }
+}
+
+fn odd(key: u64, value: Bytes) -> KeyValuePair {
+    KeyValuePair {
+        key,
+        value: VariantType::Odd(value),
+    }
+}
 
 #[test]
 fn full_track_name_rejects_invalid_names() {
@@ -32,48 +46,27 @@ fn full_track_name_rejects_invalid_names() {
 }
 
 #[test]
-fn partition_loc_headers_splits_loc_properties() {
+fn from_loc_splits_loc_properties() {
     // Arrange
     let headers = ExtensionHeaders::new(vec![
-        KeyValuePair {
-            key: 0x10,
-            value: VariantType::Even(123),
-        },
-        KeyValuePair {
-            key: 0x0C,
-            value: VariantType::Even(42),
-        },
-        KeyValuePair {
-            key: 0x3C,
-            value: VariantType::Even(7),
-        },
-        KeyValuePair {
-            key: 0x0D,
-            value: VariantType::Odd(Bytes::from_static(b"cfg")),
-        },
-        KeyValuePair {
-            key: 0x08,
-            value: VariantType::Even(1000),
-        },
+        even(0x10, 123),
+        even(0x0C, 42),
+        even(0x3C, 7),
+        odd(0x0D, Bytes::from_static(b"cfg")),
+        even(0x08, 1000),
     ]);
 
     // Act
-    let partitioned = partition_loc_headers(headers);
+    let plain = PlainObject::from_loc(headers, Bytes::new());
 
     // Assert
-    assert_eq!(
-        partitioned.mutable.key_value_pairs,
-        vec![KeyValuePair {
-            key: 0x3C,
-            value: VariantType::Even(7),
-        }]
-    );
-    assert_eq!(partitioned.immutable.len(), 2);
-    assert_eq!(partitioned.immutable[0].key, 0x10);
-    assert_eq!(partitioned.immutable[1].key, 0x08);
-    assert_eq!(partitioned.encrypted.len(), 2);
-    assert_eq!(partitioned.encrypted[0].key, 0x0C);
-    assert_eq!(partitioned.encrypted[1].key, 0x0D);
+    assert_eq!(plain.mutable_headers.key_value_pairs, vec![even(0x3C, 7)]);
+    assert_eq!(plain.immutable_properties.len(), 2);
+    assert_eq!(plain.immutable_properties[0].key, 0x10);
+    assert_eq!(plain.immutable_properties[1].key, 0x08);
+    assert_eq!(plain.encrypted_properties.len(), 2);
+    assert_eq!(plain.encrypted_properties[0].key, 0x0C);
+    assert_eq!(plain.encrypted_properties[1].key, 0x0D);
 }
 
 #[test]
@@ -90,24 +83,13 @@ fn key_id_parses_present_key_id_and_rejects_missing_or_malformed() {
         &PlainObject::plain(Bytes::from_static(b"data")),
     )
     .unwrap();
-    let without_key_id = ExtensionHeaders::new(vec![KeyValuePair {
-        key: 0x0B,
-        value: VariantType::Odd(
-            draft18::encode_properties(&[KeyValuePair {
-                key: 0x08,
-                value: VariantType::Even(1000),
-            }])
-            .unwrap(),
-        ),
-    }]);
-    let malformed = ExtensionHeaders::new(vec![KeyValuePair {
-        key: 0x0B,
-        value: VariantType::Odd(Bytes::from_static(&[0x02])),
-    }]);
-    let even_value = ExtensionHeaders::new(vec![KeyValuePair {
-        key: 0x0B,
-        value: VariantType::Even(0),
-    }]);
+    let block_without_key_id = draft18::encode_properties(&[even(0x08, 1000)]).unwrap();
+    let without_key_id =
+        ExtensionHeaders::new(vec![odd(IMMUTABLE_PROPERTIES, block_without_key_id)]);
+    // An odd property type carries bytes. These stop after the Key ID type (0x02), before its value.
+    let truncated_block = Bytes::from_static(&[0x02]);
+    let malformed = ExtensionHeaders::new(vec![odd(IMMUTABLE_PROPERTIES, truncated_block)]);
+    let even_value = ExtensionHeaders::new(vec![even(IMMUTABLE_PROPERTIES, 0)]);
 
     // Act
     let present = parse_key_id(&protected.extension_headers);
@@ -138,26 +120,11 @@ fn protect_places_loc_properties_per_wire_format() {
     let base_key = base_key(9);
     let metadata = metadata(42, 1, 128);
     let headers = ExtensionHeaders::new(vec![
-        KeyValuePair {
-            key: 0x10,
-            value: VariantType::Even(123),
-        },
-        KeyValuePair {
-            key: 0x3C,
-            value: VariantType::Even(7),
-        },
-        KeyValuePair {
-            key: 0x0C,
-            value: VariantType::Even(42),
-        },
-        KeyValuePair {
-            key: 0x0D,
-            value: VariantType::Odd(Bytes::from_static(b"cfg")),
-        },
-        KeyValuePair {
-            key: 0x08,
-            value: VariantType::Even(1000),
-        },
+        even(0x10, 123),
+        even(0x3C, 7),
+        even(0x0C, 42),
+        odd(0x0D, Bytes::from_static(b"cfg")),
+        even(0x08, 1000),
     ]);
     let plain = PlainObject::from_loc(headers, Bytes::from_static(b"payload"));
 
@@ -175,20 +142,7 @@ fn protect_places_loc_properties_per_wire_format() {
     let immutable_properties = draft18::decode_properties(immutable_bytes.clone()).unwrap();
     assert_eq!(
         immutable_properties,
-        vec![
-            KeyValuePair {
-                key: 0x02,
-                value: VariantType::Even(7),
-            },
-            KeyValuePair {
-                key: 0x08,
-                value: VariantType::Even(1000),
-            },
-            KeyValuePair {
-                key: 0x10,
-                value: VariantType::Even(123),
-            },
-        ]
+        vec![even(0x02, 7), even(0x08, 1000), even(0x10, 123)]
     );
 
     // Assert: plaintext is vi64(payload_len) || payload || 0x0A list
@@ -207,16 +161,7 @@ fn protect_places_loc_properties_per_wire_format() {
     assert!(!plaintext.has_remaining());
     assert_eq!(
         draft18::decode_properties(inner).unwrap(),
-        vec![
-            KeyValuePair {
-                key: 0x0C,
-                value: VariantType::Even(42),
-            },
-            KeyValuePair {
-                key: 0x0D,
-                value: VariantType::Odd(Bytes::from_static(b"cfg")),
-            },
-        ]
+        vec![even(0x0C, 42), odd(0x0D, Bytes::from_static(b"cfg"))]
     );
 
     // Act / Assert: unprotect restores the partitions
@@ -226,36 +171,15 @@ fn protect_places_loc_properties_per_wire_format() {
     assert_eq!(unprotected.payload, Bytes::from_static(b"payload"));
     assert_eq!(
         unprotected.mutable_headers.key_value_pairs,
-        vec![KeyValuePair {
-            key: 0x3C,
-            value: VariantType::Even(7),
-        }]
+        vec![even(0x3C, 7)]
     );
     assert_eq!(
         unprotected.immutable_properties,
-        vec![
-            KeyValuePair {
-                key: 0x08,
-                value: VariantType::Even(1000),
-            },
-            KeyValuePair {
-                key: 0x10,
-                value: VariantType::Even(123),
-            },
-        ]
+        vec![even(0x08, 1000), even(0x10, 123)]
     );
     assert_eq!(
         unprotected.encrypted_properties,
-        vec![
-            KeyValuePair {
-                key: 0x0C,
-                value: VariantType::Even(42),
-            },
-            KeyValuePair {
-                key: 0x0D,
-                value: VariantType::Odd(Bytes::from_static(b"cfg")),
-            },
-        ]
+        vec![even(0x0C, 42), odd(0x0D, Bytes::from_static(b"cfg"))]
     );
 }
 
@@ -281,13 +205,7 @@ fn unprotect_skips_trailing_padding_with_two_byte_length() {
 
     // Assert
     assert_eq!(unprotected.payload, Bytes::from_static(b"abc"));
-    assert_eq!(
-        unprotected.encrypted_properties,
-        vec![KeyValuePair {
-            key: 0x0C,
-            value: VariantType::Even(5),
-        }]
-    );
+    assert_eq!(unprotected.encrypted_properties, vec![even(0x0C, 5)]);
 }
 
 #[test]
@@ -371,10 +289,7 @@ fn protect_refuses_an_encrypted_properties_list_over_the_limit() {
     let base_key = base_key(9);
     let video_configs = |last: usize| PlainObject {
         encrypted_properties: [usize::from(u16::MAX), last]
-            .map(|length| KeyValuePair {
-                key: 0x0D,
-                value: VariantType::Odd(Bytes::from(vec![0; length])),
-            })
+            .map(|length| odd(0x0D, Bytes::from(vec![0; length])))
             .to_vec(),
         ..PlainObject::plain(Bytes::from_static(b"abc"))
     };
@@ -416,20 +331,7 @@ fn unprotected_object_flattens_headers_without_key_id() {
     let key_id = KeyId::new(7);
     let base_key = base_key(9);
     let metadata = metadata(42, 1, 128);
-    let headers = ExtensionHeaders::new(vec![
-        KeyValuePair {
-            key: 0x3C,
-            value: VariantType::Even(7),
-        },
-        KeyValuePair {
-            key: 0x10,
-            value: VariantType::Even(123),
-        },
-        KeyValuePair {
-            key: 0x0C,
-            value: VariantType::Even(42),
-        },
-    ]);
+    let headers = ExtensionHeaders::new(vec![even(0x3C, 7), even(0x10, 123), even(0x0C, 42)]);
     let plain = PlainObject::from_loc(headers, Bytes::from_static(b"payload"));
     let protected = protect(&track, key_id, &base_key, metadata, &plain).unwrap();
     let keys = keys_for(key_id, &base_key);
@@ -442,20 +344,7 @@ fn unprotected_object_flattens_headers_without_key_id() {
     assert_eq!(payload, Bytes::from_static(b"payload"));
     assert_eq!(
         flat_headers.key_value_pairs,
-        vec![
-            KeyValuePair {
-                key: 0x3C,
-                value: VariantType::Even(7),
-            },
-            KeyValuePair {
-                key: 0x10,
-                value: VariantType::Even(123),
-            },
-            KeyValuePair {
-                key: 0x0C,
-                value: VariantType::Even(42),
-            },
-        ]
+        vec![even(0x3C, 7), even(0x10, 123), even(0x0C, 42)]
     );
 }
 
@@ -466,36 +355,17 @@ fn protected_mutable_headers_cannot_override_authenticated_or_decrypted_values()
     let key_id = KeyId::new(7);
     let base_key = base_key(9);
     let metadata = metadata(42, 1, 128);
-    let headers = ExtensionHeaders::new(vec![
-        KeyValuePair {
-            key: 0x3C,
-            value: VariantType::Even(7),
-        },
-        KeyValuePair {
-            key: 0x10,
-            value: VariantType::Even(123),
-        },
-        KeyValuePair {
-            key: 0x0C,
-            value: VariantType::Even(42),
-        },
-    ]);
+    let headers = ExtensionHeaders::new(vec![even(0x3C, 7), even(0x10, 123), even(0x0C, 42)]);
     let plain = PlainObject::from_loc(headers, Bytes::from_static(b"payload"));
     let mut protected = protect(&track, key_id, &base_key, metadata, &plain).unwrap();
-    protected.extension_headers.key_value_pairs.insert(
-        0,
-        KeyValuePair {
-            key: 0x0C,
-            value: VariantType::Even(77),
-        },
-    );
-    protected.extension_headers.key_value_pairs.insert(
-        0,
-        KeyValuePair {
-            key: 0x10,
-            value: VariantType::Even(999),
-        },
-    );
+    protected
+        .extension_headers
+        .key_value_pairs
+        .insert(0, even(0x0C, 77));
+    protected
+        .extension_headers
+        .key_value_pairs
+        .insert(0, even(0x10, 999));
     let keys = keys_for(key_id, &base_key);
 
     // Act
@@ -505,27 +375,11 @@ fn protected_mutable_headers_cannot_override_authenticated_or_decrypted_values()
     // Assert: injected mutable values are dropped before and during flattening
     assert_eq!(
         unprotected.mutable_headers.key_value_pairs,
-        vec![KeyValuePair {
-            key: 0x3C,
-            value: VariantType::Even(7),
-        }]
+        vec![even(0x3C, 7)]
     );
     assert_eq!(payload, Bytes::from_static(b"payload"));
     assert_eq!(
         flat_headers.key_value_pairs,
-        vec![
-            KeyValuePair {
-                key: 0x3C,
-                value: VariantType::Even(7),
-            },
-            KeyValuePair {
-                key: 0x10,
-                value: VariantType::Even(123),
-            },
-            KeyValuePair {
-                key: 0x0C,
-                value: VariantType::Even(42),
-            },
-        ]
+        vec![even(0x3C, 7), even(0x10, 123), even(0x0C, 42)]
     );
 }

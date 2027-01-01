@@ -39,8 +39,8 @@ impl TrackMaterial {
         let suite = base_key.suite();
         let TrackBaseKey::Aes128GcmSha256_128(base_key_bytes) = base_key;
         let mut secret = derive_secret(base_key_bytes);
-        let key_label = key_label(track, suite, key_id);
-        let salt_label = salt_label(track, suite, key_id);
+        let key_label = label(KEY_LABEL_PREFIX, track, suite, key_id);
+        let salt_label = label(SALT_LABEL_PREFIX, track, suite, key_id);
         let (mut key, salt) = expand_key_and_salt(&secret, &key_label, &salt_label, suite);
         secret.zeroize();
         let cipher =
@@ -95,20 +95,15 @@ pub(crate) fn derive_secret(track_base_key: &[u8]) -> [u8; 32] {
     secret
 }
 
-pub(crate) fn key_label(track: &FullTrackName, suite: CipherSuite, key_id: KeyId) -> Bytes {
+pub(crate) fn label(
+    prefix: &[u8],
+    track: &FullTrackName,
+    suite: CipherSuite,
+    key_id: KeyId,
+) -> Bytes {
     let serialized = track.serialized();
-    let mut label = BytesMut::with_capacity(KEY_LABEL_PREFIX.len() + serialized.len() + 10);
-    label.put_slice(KEY_LABEL_PREFIX);
-    label.put_slice(serialized);
-    label.put_u16(suite.id());
-    label.put_u64(key_id.get());
-    label.freeze()
-}
-
-pub(crate) fn salt_label(track: &FullTrackName, suite: CipherSuite, key_id: KeyId) -> Bytes {
-    let serialized = track.serialized();
-    let mut label = BytesMut::with_capacity(SALT_LABEL_PREFIX.len() + serialized.len() + 10);
-    label.put_slice(SALT_LABEL_PREFIX);
+    let mut label = BytesMut::with_capacity(prefix.len() + serialized.len() + 10);
+    label.put_slice(prefix);
     label.put_slice(serialized);
     label.put_u16(suite.id());
     label.put_u64(key_id.get());

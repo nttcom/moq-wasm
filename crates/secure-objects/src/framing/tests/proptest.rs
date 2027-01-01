@@ -7,7 +7,7 @@ use proptest::sample::select;
 
 use super::super::{
     FullTrackName, ObjectMetadata, PROTECTED_PROPERTY_KEYS, PlainObject, ProtectedObject,
-    key_id as parse_key_id, partition_loc_headers,
+    key_id as parse_key_id,
 };
 use super::{keys_for, metadata};
 use crate::cipher::{protect, unprotect};
@@ -246,12 +246,11 @@ proptest! {
         payload in payload(),
     ) {
         // Arrange
-        let plain = PlainObject::from_loc(headers.clone(), payload.clone());
+        let plain = PlainObject::from_loc(headers, payload.clone());
         let keys = keys_for(key_id, &base_key);
-        let expected = partition_loc_headers(headers);
-        let mut expected_immutable = expected.immutable.clone();
+        let mut expected_immutable = plain.immutable_properties.clone();
         expected_immutable.sort_by_key(|pair| pair.key);
-        let mut expected_encrypted = expected.encrypted.clone();
+        let mut expected_encrypted = plain.encrypted_properties.clone();
         expected_encrypted.sort_by_key(|pair| pair.key);
 
         // Act
@@ -262,12 +261,12 @@ proptest! {
         prop_assert!(parse_key_id(&protected.extension_headers).is_ok());
         prop_assert_eq!(unprotected.key_id, key_id);
         prop_assert_eq!(&unprotected.payload, &payload);
-        prop_assert_eq!(&unprotected.mutable_headers, &expected.mutable);
+        prop_assert_eq!(&unprotected.mutable_headers, &plain.mutable_headers);
         prop_assert_eq!(&unprotected.immutable_properties, &expected_immutable);
         prop_assert_eq!(&unprotected.encrypted_properties, &expected_encrypted);
         let (flat_headers, flat_payload) = unprotected.into_flat_extension_headers();
         prop_assert_eq!(flat_payload, payload);
-        let mut expected_flat = expected.mutable.key_value_pairs;
+        let mut expected_flat = plain.mutable_headers.key_value_pairs;
         expected_flat.extend(expected_immutable);
         expected_flat.extend(expected_encrypted);
         prop_assert_eq!(flat_headers.key_value_pairs, expected_flat);
