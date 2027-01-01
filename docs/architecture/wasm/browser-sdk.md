@@ -302,7 +302,7 @@ await call.hangUp()
 ### bundler 互換
 - ビルド済み JS を配布（実行時依存ゼロ、React は examples のみ）。
 - **wasm / worker**: `new URL('...', import.meta.url)` で解決（Vite app build で出力。CDN 等は `init({ wasmUrl })`）。Safari AudioWorklet と RNNoise の worklet は文字列取り込み + Blob URL。`noise_suppressor.wasm` は `npm run wasm` が `pkg/` に置き、`new URL` で参照する。
-- **同梱するサードパーティ**: `npm run build` が、2 つの wasm に入る crate（`cargo tree -e normal`）と `dist`（worker を含む）に入る npm パッケージのライセンス文を `sdk/js/THIRD_PARTY_NOTICES.md` に生成する（git 管理外、tarball に同梱）。`check:pack` は 1 つでも欠けると失敗する。
+- **同梱するサードパーティ**: `npm run build` が、2 つの wasm に入る crate（`cargo tree -e normal`）と `dist`（worker を含む）に入る npm パッケージのライセンス文と `NOTICE` を `sdk/js/THIRD_PARTY_NOTICES.md` に生成する（git 管理外、tarball に同梱）。`check:pack` は依存の項目が 1 つでも欠けると失敗する。
 - **wasm サイズ**: 初回読み込みを短くするため、`npm run wasm` はサイズ優先でビルドする（LTO・`codegen-units = 1`・`opt-level = "s"`・`wasm-opt -Os`）。ワークスペースの `[profile.release]` はサービスと共有なので変えず、`--config` で上書きする。`WASM_PACK_ARGS` は `wasm-pack build` に渡す追加の引数で、CI の browser E2E は `media_e2e` 以外で `--no-opt` を渡し `wasm-opt` を省く。
 - **CSS**: JS からは import せず利用側が `player.css` / `controls.css` を読む。
 

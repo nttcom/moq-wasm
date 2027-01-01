@@ -1,8 +1,8 @@
-// Writes THIRD_PARTY_NOTICES.md with the license of every crate built into
-// moqt_bg.wasm and noise_suppressor.wasm, of libopus in the opus_dred_*.wasm
-// modules, and of every npm package Vite bundles into dist, the workers
-// included, and with the notices of `third-party/`, for source adapted from
-// other projects.
+// Writes THIRD_PARTY_NOTICES.md with the license and NOTICE files of every crate
+// built into moqt_bg.wasm and noise_suppressor.wasm, of libopus in the
+// opus_dred_*.wasm modules, and of every npm package Vite bundles into dist, the
+// workers included, and with the notices of `third-party/`, for source adapted
+// from other projects.
 // Run `npm run wasm` first. check-pack.mjs imports the lists to check the
 // packed notices, and sdk/gstreamer/third-party-notices.mjs lists its crates.
 import { execFileSync } from 'node:child_process'
@@ -104,6 +104,8 @@ function chosenLicenses(expression) {
   })
 }
 
+const readText = (path) => readFileSync(path, 'utf8').replaceAll('\r\n', '\n').trim()
+
 const ownLicense = readFileSync(join(packageDir, 'LICENSE'), 'utf8')
 const mitPermission = ownLicense.slice(ownLicense.indexOf('Permission is hereby granted'))
 
@@ -124,7 +126,7 @@ function licenseTexts({ name, license, authors, dir }) {
     if (!file) {
       throw new Error(`${name} has no ${chosen} text among ${files.join(', ')}`)
     }
-    const text = readFileSync(join(dir, file), 'utf8').replaceAll('\r\n', '\n').trim()
+    const text = readText(join(dir, file))
     if (chosen !== 'MIT' || text.includes('Permission is hereby granted')) {
       return text
     }
@@ -139,11 +141,19 @@ function licenseTexts({ name, license, authors, dir }) {
   return [...new Set(texts)]
 }
 
+// Apache-2.0 §4(d) has a distribution reproduce a package's NOTICE.
+const noticeTexts = ({ dir }) =>
+  readdirSync(dir, { withFileTypes: true })
+    .filter((file) => file.isFile() && /^notice/i.test(file.name))
+    .map((file) => readText(join(dir, file.name)))
+
+const fenced = (text) => `\`\`\`text\n${text}\n\`\`\``
+
 const entry = (dependency) =>
   [
     `## ${dependency.name} ${dependency.version}`,
     `${dependency.url} (${dependency.license})`,
-    ...licenseTexts(dependency).map((text) => `\`\`\`text\n${text}\n\`\`\``)
+    ...[...licenseTexts(dependency), ...noticeTexts(dependency)].map(fenced)
   ].join('\n\n')
 
 const byName = (a, b) =>
@@ -151,9 +161,7 @@ const byName = (a, b) =>
 
 function adaptedSources() {
   const dir = join(packageDir, 'third-party')
-  return readdirSync(dir).map(
-    (file) => `## ${file.replace(/\.txt$/, '')}\n\n\`\`\`text\n${readFileSync(join(dir, file), 'utf8').trim()}\n\`\`\``
-  )
+  return readdirSync(dir).map((file) => `## ${file.replace(/\.txt$/, '')}\n\n${fenced(readText(join(dir, file)))}`)
 }
 
 // One section per dependency, by name and version.
