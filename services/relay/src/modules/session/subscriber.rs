@@ -97,7 +97,7 @@ impl Subscriber for moqt::Subscriber {
         &'a self,
         subscription: &'a UpstreamSubscription,
     ) -> BoxFuture<'a, anyhow::Result<()>> {
-        Box::pin(async move { self.unsubscribe(subscription.as_moqt()).await })
+        Box::pin(async move { self.unsubscribe(subscription).await })
     }
 
     fn send_new_group_request<'a>(
@@ -106,7 +106,7 @@ impl Subscriber for moqt::Subscriber {
         new_group_request: u64,
     ) -> BoxFuture<'a, anyhow::Result<bool>> {
         Box::pin(async move {
-            self.request_new_group(subscription.as_moqt(), new_group_request.checked_sub(1))
+            self.request_new_group(subscription, new_group_request.checked_sub(1))
                 .await
         })
     }
@@ -118,8 +118,7 @@ impl Subscriber for moqt::Subscriber {
     ) -> BoxFuture<'a, anyhow::Result<UpdateAnswered>> {
         Box::pin(async move {
             let answered =
-                moqt::Subscriber::send_forward_update(self, subscription.as_moqt(), forward)
-                    .await?;
+                moqt::Subscriber::send_forward_update(self, subscription, forward).await?;
             Ok(Box::pin(answered) as UpdateAnswered)
         })
     }
@@ -165,7 +164,7 @@ impl Subscriber for moqt::Subscriber {
         subscription: &'a UpstreamSubscription,
     ) -> BoxFuture<'a, anyhow::Result<Box<dyn DataReceiver>>> {
         Box::pin(async move {
-            let receiver = self.accept_data_receiver(subscription.as_moqt()).await?;
+            let receiver = self.accept_data_receiver(subscription).await?;
             Ok(Box::new(receiver) as Box<dyn DataReceiver>)
         })
     }

@@ -114,11 +114,9 @@ impl SubscribeNameSpace {
         self.offer(ctx, session_id, offer, subscription).await;
     }
 
-    /// draft-18 §10.9.2: moves the session's subscription of the handler's
-    /// interest to the new prefix, or refuses it with PREFIX_OVERLAP
-    /// (§10.2.14). Only what the new prefix covers and the old one did not
-    /// is offered, so no track is PUBLISHed nor namespace announced twice. A
-    /// refused update ends the subscription, which moqt reports as
+    /// draft-18 §10.9.2: moves the subscription to the new prefix, or refuses it
+    /// with PREFIX_OVERLAP (§10.2.14). Offers only what the old prefix did not
+    /// cover. A refused update ends the subscription, which moqt reports as
     /// UNSUBSCRIBE_NAMESPACE.
     pub(crate) async fn handle_update(
         &self,

@@ -436,12 +436,10 @@ impl TrackCache {
                     allocated_arrival.filter(|_| cached.datagram_arrival_seq.is_none());
                 let supplies_forwarding = cached.forwarding_inferred && !object.forwarding_inferred;
                 if supplies_forwarding || first_arrival.is_some() {
-                    // A fetched copy arrived first. The copy that carries the
-                    // forwarding preference supplies it to a draft-14 one, so
-                    // a FETCH serves the object as live delivery did. A live
-                    // datagram also supplies its place in the arrival order,
-                    // which datagram egress reads, and the End of Group type,
-                    // which FETCH cannot carry.
+                    // A fetched copy arrived first. Take the forwarding preference from the
+                    // copy that carries it, so a FETCH serves the object as live delivery did,
+                    // and from a live datagram its arrival order and End of Group type, which
+                    // FETCH cannot carry.
                     let mut upgraded = (*cached).clone();
                     upgraded.object.forwarding = object.object.forwarding;
                     if let Some(seq) = first_arrival {
@@ -819,6 +817,10 @@ pub(crate) struct FetchContext {
     /// No publisher sends the track to the relay now, so it may hold objects
     /// past every location known here (draft-14 §9.17).
     pub(crate) may_be_behind: bool,
+    /// Nobody is left to ask and a publisher is sending the track, so a gap
+    /// below what is held or under way is waited for while its group is still
+    /// being received.
+    pub(crate) waits_for_gaps: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -837,28 +839,6 @@ impl TrackCache {
         start: moqt::object::Location,
         end: moqt::object::Location,
         context: FetchContext,
-    ) -> FetchRangeResolution {
-        self.resolve(start, end, context, true)
-    }
-
-    /// The range once no publisher gives it: with nobody left to ask, a gap
-    /// below what is held or under way is waited for while its group is still
-    /// being received.
-    pub(crate) fn resolve_unfetched_range(
-        &self,
-        start: moqt::object::Location,
-        end: moqt::object::Location,
-        context: FetchContext,
-    ) -> FetchRangeResolution {
-        self.resolve(start, end, context, false)
-    }
-
-    fn resolve(
-        &self,
-        start: moqt::object::Location,
-        end: moqt::object::Location,
-        context: FetchContext,
-        can_ask: bool,
     ) -> FetchRangeResolution {
         let ledger = self.read();
         let end_location = match Self::fetch_end_location(&ledger, start, end, context) {
@@ -887,6 +867,7 @@ impl TrackCache {
             return FetchRangeResolution::Serve { end_location };
         }
 
+        let can_ask = !context.waits_for_gaps;
         if self.serves_after_in_flight_wait(&ledger, start, end_location, can_ask)
             && ledger.has_object_in(start, end_location)
         {
@@ -2352,7 +2333,7 @@ mod fetch_tests {
     }
 
     #[test]
-    fn resolve_unfetched_range_waits_for_an_object_under_way() {
+    fn resolve_fetch_range_that_waits_for_gaps_waits_for_an_object_under_way() {
         // Arrange: (0, 2), the Largest Object a publisher reported, is still
         // arriving, and (0, 1) is not here
         let cache = TrackCache::new();
@@ -2361,11 +2342,12 @@ mod fetch_tests {
         let _writer = open.begin_object(arriving_object(0, 2), 8);
         let context = FetchContext {
             known_largest: Some(location(0, 2)),
+            waits_for_gaps: true,
             ..FetchContext::default()
         };
 
         // Act
-        let resolution = cache.resolve_unfetched_range(location(0, 0), location(0, 3), context);
+        let resolution = cache.resolve_fetch_range(location(0, 0), location(0, 3), context);
 
         // Assert
         assert_eq!(
@@ -2662,6 +2644,7 @@ mod fetch_tests {
             let elsewhere = FetchContext {
                 known_largest: reported.map(|object_id| location(0, object_id)),
                 may_be_behind,
+                ..FetchContext::default()
             };
 
             // Act

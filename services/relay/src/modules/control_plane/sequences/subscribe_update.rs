@@ -34,11 +34,9 @@ pub(crate) struct ResumingUpdate {
 }
 
 impl SubscribeUpdate {
-    /// Takes an update: applies and answers it at once, unless it turns
-    /// Forward on while the publisher is paused. Then it is returned to be
-    /// applied by [`Self::answer`] once the publisher resumed: an answer
-    /// before that would name a Largest Object older than what the publisher
-    /// published meanwhile, which is never sent live. draft-14's update has no
+    /// Applies and answers the update, or returns it for [`Self::answer`] when it
+    /// turns Forward on while the publisher is paused: an answer now would name a
+    /// Largest Object older than what was published meanwhile. draft-14 has no
     /// answer to hold back.
     pub(crate) fn handle(
         &self,
@@ -99,21 +97,15 @@ impl SubscribeUpdate {
         verdict
     }
 
-    /// Applies the Subscriber Priority, the Forward State and the range of
-    /// the update's filter. An update that widens the range is applied only
-    /// if the session's draft allows it (`may_widen`); otherwise the session
-    /// is closed with PROTOCOL_VIOLATION (draft-14 §9.10).
+    /// Applies the update, or closes the session with PROTOCOL_VIOLATION when it
+    /// widens the range and the session's draft forbids that (`may_widen`,
+    /// draft-14 §9.10).
     ///
-    /// The update is accepted with the track's Largest Object (draft-18
-    /// §10.2.11), which takes in what the publisher reported since the update
-    /// was taken but nothing that arrived live since: that is sent to the
-    /// subscriber. The filter is resolved against it, and when `ok` reports
-    /// that the subscriber was given it, an update that turns Forward on makes
-    /// it the subscription's Joining Location (draft-18 §5.1).
-    ///
-    /// The subscription ends with UPDATE_FAILED, nothing applied, when `ok`
-    /// reports the update failed: moqt answered it REQUEST_ERROR for coming
-    /// too late, and draft-18 §10.9.1 then requires UPDATE_FAILED.
+    /// The answer names the Largest Object without what arrived live since the
+    /// update was taken: that is sent to the subscriber. An update that turns
+    /// Forward on makes it the Joining Location if `ok` reports that the
+    /// subscriber was told it (draft-18 §5.1). When `ok` reports a failure,
+    /// nothing is applied and the subscription ends (draft-18 §10.9.1).
     fn apply(
         &self,
         key: DownstreamRequestKey,

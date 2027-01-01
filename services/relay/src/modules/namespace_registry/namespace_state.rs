@@ -734,19 +734,14 @@ impl NamespaceState {
         }
     }
 
-    /// Records that the session refused or cancelled the namespace: it is
-    /// owed no PUBLISH_NAMESPACE_DONE (draft-14 §6.2), and the publications
-    /// its announcement was decided for are not announced to it again. Unless
-    /// the subscription that covered the namespace then still does, the record
-    /// is forgotten, so a new subscription is told of it.
+    /// Records that the session refused or cancelled the announcement `only`
+    /// (draft-14 §6.2): no PUBLISH_NAMESPACE_DONE follows. Does nothing if a newer
+    /// announcement replaced it, and forgets the record if the subscription that
+    /// covered it no longer does.
     ///
     /// Returns the announcement to deliver next, if a subscription covers the
-    /// namespace: what was published or subscribed to while the declined one
-    /// stood was skipped as already announced. `decide` sends it only when
-    /// something new is left to tell.
-    ///
-    /// `only` names the announcement refused or cancelled; nothing changes if a
-    /// newer announcement of the namespace replaced it.
+    /// namespace: what came while the declined one stood was skipped as already
+    /// announced. `decide` sends it only when something new is left to tell.
     pub(crate) fn decline(
         &mut self,
         session_id: SessionId,

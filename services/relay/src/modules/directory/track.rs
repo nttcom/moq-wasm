@@ -123,7 +123,7 @@ impl Producer {
     /// the producer joins so that forgetting a departed publisher's cannot
     /// wipe it.
     fn note_reported_largest(&self) {
-        if let Some(largest) = self.state.subscription.as_moqt().content_exists().largest() {
+        if let Some(largest) = self.state.subscription.content_exists().largest() {
             self.ingest.note_largest(largest);
         }
     }
@@ -246,10 +246,6 @@ struct Reservations {
     relay: usize,
 }
 
-/// Identifies one wait for a PUBLISH, so a task gives up only its own wait.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct PublishWaitId(u64);
-
 enum UpstreamSubscribe {
     Unanswered {
         /// The publisher's PUBLISH_DONEs handled meanwhile, by Request ID; they
@@ -260,10 +256,7 @@ enum UpstreamSubscribe {
     },
     /// The publisher's PUBLISH of the track took the SUBSCRIBE's place
     /// (draft-18 §5.1), and the relay has yet to handle that PUBLISH.
-    TakenByPublish {
-        wait: PublishWaitId,
-        attempt: AttemptId,
-    },
+    TakenByPublish(AttemptId),
 }
 
 pub(crate) struct Track {
@@ -271,7 +264,6 @@ pub(crate) struct Track {
     pub(crate) consumers: HashMap<DownstreamRequestKey, Consumer>,
     pub(crate) search: PublisherSearch,
     subscribing: HashMap<SessionId, UpstreamSubscribe>,
-    next_publish_wait: u64,
     /// The latest client to reserve the track, named in the logs of a retried
     /// creation; `reservations` says whether a client still waits.
     waiting_client: Option<SessionId>,
@@ -293,7 +285,6 @@ impl Track {
             consumers: HashMap::new(),
             search: PublisherSearch::new(state),
             subscribing: HashMap::new(),
-            next_publish_wait: 0,
             waiting_client: None,
             waiting_relay: None,
             reservations: Reservations::default(),
@@ -394,10 +385,7 @@ impl Track {
 
     /// The publisher's PUBLISH of the track took the place of the upstream
     /// SUBSCRIBE to it (draft-18 §5.1).
-    pub(crate) fn take_by_publish(
-        &mut self,
-        publisher_session_id: SessionId,
-    ) -> Option<PublishWaitId> {
+    pub(crate) fn take_by_publish(&mut self, publisher_session_id: SessionId) -> Option<AttemptId> {
         match self.subscribing.get(&publisher_session_id) {
             Some(UpstreamSubscribe::Unanswered {
                 publish_handled: false,
@@ -405,13 +393,11 @@ impl Track {
                 ..
             }) => {
                 let attempt = *attempt;
-                let wait = PublishWaitId(self.next_publish_wait);
-                self.next_publish_wait += 1;
                 self.subscribing.insert(
                     publisher_session_id,
-                    UpstreamSubscribe::TakenByPublish { wait, attempt },
+                    UpstreamSubscribe::TakenByPublish(attempt),
                 );
-                Some(wait)
+                Some(attempt)
             }
             _ => {
                 self.subscribing.remove(&publisher_session_id);
@@ -435,7 +421,7 @@ impl Track {
         &mut self,
         publisher_session_id: SessionId,
     ) -> Option<AttemptId> {
-        let Some(UpstreamSubscribe::TakenByPublish { attempt, .. }) =
+        let Some(UpstreamSubscribe::TakenByPublish(attempt)) =
             self.subscribing.get(&publisher_session_id)
         else {
             return None;
@@ -445,14 +431,15 @@ impl Track {
         Some(attempt)
     }
 
+    /// Gives up the wait the attempt started, not a later attempt's.
     pub(crate) fn give_up_publish_wait(
         &mut self,
         publisher_session_id: SessionId,
-        wait: PublishWaitId,
+        attempt: AttemptId,
     ) -> bool {
         let waits = matches!(
             self.subscribing.get(&publisher_session_id),
-            Some(UpstreamSubscribe::TakenByPublish { wait: current, .. }) if *current == wait
+            Some(UpstreamSubscribe::TakenByPublish(current)) if *current == attempt
         );
         if waits {
             self.subscribing.remove(&publisher_session_id);
@@ -463,7 +450,7 @@ impl Track {
     pub(crate) fn awaits_publish_of(&self, publisher_session_id: SessionId) -> bool {
         matches!(
             self.subscribing.get(&publisher_session_id),
-            Some(UpstreamSubscribe::TakenByPublish { .. })
+            Some(UpstreamSubscribe::TakenByPublish(_))
         )
     }
 
@@ -774,13 +761,7 @@ impl TrackState {
     pub(crate) fn dynamic_group_subscriptions(&self) -> Vec<(SessionId, UpstreamSubscription)> {
         self.producers
             .iter()
-            .filter(|(_, producer)| {
-                producer
-                    .subscription
-                    .as_moqt()
-                    .track_properties()
-                    .dynamic_groups()
-            })
+            .filter(|(_, producer)| producer.subscription.track_properties().dynamic_groups())
             .map(|(session_id, producer)| (*session_id, producer.subscription.clone()))
             .collect()
     }
@@ -789,7 +770,7 @@ impl TrackState {
         self.producers
             .values()
             .next_back()
-            .map(|producer| producer.subscription.as_moqt().track_properties().clone())
+            .map(|producer| producer.subscription.track_properties().clone())
             .unwrap_or_default()
     }
 }

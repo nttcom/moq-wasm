@@ -14,7 +14,7 @@ use tokio::sync::{
 use crate::modules::{
     control_plane::sequences::subscribe::UPSTREAM_ATTEMPTS,
     directory::{
-        InMemoryLocalPubSubDirectory, ProducerJoin, TrackEntry, TrackLookup, TrackReservation,
+        InMemoryLocalPubSubDirectory, TrackEntry, TrackLookup, TrackReservation,
         publisher_search::{Attempt, AttemptId, CreationFailure, CreationState},
         track::{ProducerState, RemovedDownstreamSubscription, SubscriptionInitiator},
     },
@@ -862,8 +862,7 @@ impl Harness {
                     &upstream.entry,
                     publisher_session_id,
                     producer,
-                ) == ProducerJoin::Added
-                {
+                ) {
                     self.producers.insert(
                         (upstream.track, publisher_session_id),
                         (request_id, SubscriptionInitiator::Subscriber),

@@ -212,13 +212,6 @@ pub(crate) enum SubscribeStep {
     Waiting(PendingSubscribe, Box<SubscribeWait>),
 }
 
-/// Whether a SUBSCRIBE may still be held for a paused publisher.
-#[derive(Clone, Copy)]
-enum Resume {
-    Wanted,
-    Done,
-}
-
 enum Lookup {
     Malformed,
     Found(UpstreamTrackAccess),
@@ -288,16 +281,9 @@ impl Subscribe {
             handler,
             acceptances_left: UPSTREAM_ATTEMPTS,
         };
-        let Some(timeout) = self.hold(ctx, &*request.handler) else {
-            return self
-                .serve(ctx, session_id, request, None, Resume::Wanted)
-                .await;
+        let Some(timeout) = self.hold(ctx, &*request.handler, &track_key, request.requester) else {
+            return self.serve(ctx, session_id, None, request, None).await;
         };
-        if is_served_now(ctx, &track_key, request.requester) {
-            return self
-                .serve(ctx, session_id, request, None, Resume::Wanted)
-                .await;
-        }
         let waiter = ctx.directory.register_rendezvous_waiter(
             DownstreamRequestKey::new(session_id, request.handler.subscribe_id()),
             track_key.clone(),
@@ -338,8 +324,7 @@ impl Subscribe {
         match (awaiting, end) {
             (Awaiting::Publisher(waiter), WaitEnd::PublisherAppeared) => {
                 drop(waiter);
-                self.serve(ctx, session_id, request, None, Resume::Wanted)
-                    .await
+                self.serve(ctx, session_id, None, request, None).await
             }
             (Awaiting::Publisher(_), WaitEnd::TimedOut) => {
                 // draft-18 §10.2.6: no publisher appeared within its
@@ -354,12 +339,12 @@ impl Subscribe {
                 SubscribeStep::Answered
             }
             (Awaiting::Creation(track), WaitEnd::Creation) => {
-                self.serve(ctx, session_id, request, Some(track), Resume::Wanted)
+                self.serve(ctx, session_id, None, request, Some(track))
                     .await
             }
             (Awaiting::Resume(held), WaitEnd::Resumed) => {
                 let (demand, reservation) = *held;
-                self.serve_resumed(ctx, session_id, request, reservation, demand)
+                self.serve(ctx, session_id, Some(demand), request, Some(reservation))
                     .await
             }
             (awaiting, WaitEnd::Failed(failure)) => {
@@ -376,39 +361,33 @@ impl Subscribe {
 
     /// How long to hold the SUBSCRIBE for a publisher, capped at the relay's
     /// limit. `None` when RENDEZVOUS_TIMEOUT is 0 or absent (always absent on
-    /// draft-14), which asks for an immediate answer (draft-18 §10.2.6).
-    fn hold(&self, ctx: &RelayContext, handler: &dyn SubscribeHandler) -> Option<Duration> {
-        let requested = handler.rendezvous_timeout()?;
-        (!requested.is_zero()).then(|| requested.min(ctx.rendezvous_timeout))
-    }
-
-    /// `demand` keeps the publishers sending until the subscription is
-    /// registered as their consumer.
-    async fn serve_resumed(
+    /// draft-14), which asks for an immediate answer (draft-18 §10.2.6), or the
+    /// track can be served now.
+    fn hold(
         &self,
         ctx: &RelayContext,
-        session_id: SessionId,
-        request: SubscribeRequest,
-        reservation: TrackReservation,
-        demand: ResumeDemand,
-    ) -> SubscribeStep {
-        let step = self
-            .serve(ctx, session_id, request, Some(reservation), Resume::Done)
-            .await;
-        drop(demand);
-        step
+        handler: &dyn SubscribeHandler,
+        track_key: &TrackKey,
+        requester: SessionPeer,
+    ) -> Option<Duration> {
+        let requested = handler.rendezvous_timeout()?;
+        (!requested.is_zero() && !is_served_now(ctx, track_key, requester))
+            .then(|| requested.min(ctx.rendezvous_timeout))
     }
 
-    /// A `previous_reservation` is released after the lookup, so the lookup
-    /// still sees a track kept up only by it for an in-flight exact-match
-    /// upstream SUBSCRIBE.
+    /// `demand` is held to the end, and declared before `request` so that it
+    /// drops after it: it keeps the publishers sending until the subscription is
+    /// registered as their consumer; without one, a SUBSCRIBE may still wait
+    /// for a paused publisher. A `previous_reservation` is released after the
+    /// lookup, so the lookup still sees a track kept up only by it for an
+    /// in-flight exact-match upstream SUBSCRIBE.
     async fn serve(
         &self,
         ctx: &RelayContext,
         session_id: SessionId,
+        demand: Option<ResumeDemand>,
         mut request: SubscribeRequest,
         mut previous_reservation: Option<TrackReservation>,
-        resume: Resume,
     ) -> SubscribeStep {
         let track_key = request.track_key();
         loop {
@@ -442,7 +421,7 @@ impl Subscribe {
             // A SUBSCRIBE_OK sent before the paused publisher answers would
             // tell a Largest Object older than what it published meanwhile,
             // which is never sent live.
-            if matches!(resume, Resume::Wanted)
+            if demand.is_none()
                 && request.handler.forward()
                 && let Some((demand, resumes)) =
                     ctx.directory.demand_resume(&track_key, request.requester)
@@ -455,8 +434,8 @@ impl Subscribe {
                     Box::new(SubscribeWait::Resume(resumes)),
                 );
             }
-            if let Some(step) = self.accept(ctx, session_id, &mut request, access).await {
-                return step;
+            if let Acceptance::Answered = self.accept(ctx, session_id, &mut request, access).await {
+                return SubscribeStep::Answered;
             }
         }
     }
@@ -467,7 +446,7 @@ impl Subscribe {
         session_id: SessionId,
         request: &mut SubscribeRequest,
         access: UpstreamTrackAccess,
-    ) -> Option<SubscribeStep> {
+    ) -> Acceptance {
         #[cfg(test)]
         ctx.directory.steps.before(TrackStep::Register).await;
         if let Some((publisher_session_id, upstream)) = access
@@ -499,7 +478,7 @@ impl Subscribe {
             .await;
         super::release_reservation(ctx, access.reservation).await;
         match acceptance {
-            Acceptance::Answered => return Some(SubscribeStep::Answered),
+            Acceptance::Answered => return Acceptance::Answered,
             Acceptance::UpstreamGone => {}
         }
         request.acceptances_left -= 1;
@@ -512,7 +491,7 @@ impl Subscribe {
                 "track is no longer available".to_string(),
             )
             .await;
-            return Some(SubscribeStep::Answered);
+            return Acceptance::Answered;
         }
         tracing::info!(
             request_id = handler.subscribe_id(),
@@ -520,7 +499,7 @@ impl Subscribe {
             track_name = %handler.track_name(),
             "upstream subscription ended before the downstream subscription was accepted; retrying"
         );
-        None
+        Acceptance::UpstreamGone
     }
 
     #[allow(clippy::too_many_arguments)]
