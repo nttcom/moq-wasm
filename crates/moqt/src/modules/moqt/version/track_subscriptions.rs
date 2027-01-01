@@ -158,6 +158,29 @@ impl TrackSubscriptions {
         self.tracks.contains_key(&request_id)
     }
 
+    /// The subscriptions a received `request` of `track` is judged against:
+    /// what requested each, its Request ID, and whether it is held.
+    #[cfg(test)]
+    pub(crate) fn standings(
+        &self,
+        request: SubscriptionRequest,
+        track: &FullTrackName,
+    ) -> Vec<(SubscriptionRequest, WireRequestId, bool)> {
+        let role = match request {
+            SubscriptionRequest::Subscribe => Role::Publisher,
+            SubscriptionRequest::Publish => Role::Subscriber,
+        };
+        self.holders
+            .get(&(role, track.clone()))
+            .into_iter()
+            .flat_map(|holders| {
+                holders.standings.iter().map(|(&request_id, &standing)| {
+                    (holders.request, request_id, standing == Standing::Held)
+                })
+            })
+            .collect()
+    }
+
     /// Returns whether the answer still counts. A crossing PUBLISH can
     /// replace a pending SUBSCRIBE before either an OK or a refusal arrives.
     pub(crate) fn subscribe_answered(&mut self, request_id: WireRequestId, accepted: bool) -> bool {
