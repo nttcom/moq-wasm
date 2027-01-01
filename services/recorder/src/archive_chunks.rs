@@ -78,11 +78,14 @@ impl ChunkWriter {
                 "archive track exceeds one million objects"
             );
             track.seen.insert(identity, fingerprint);
-            if track.seen.len() == 1 {
+            // The second too: an SDK event timeline opens with an empty record
+            // list, so its first record is its second object.
+            if track.seen.len() <= 2 {
                 tracing::debug!(
                     track_namespace = %self.namespace,
                     track_name = %name,
-                    "first object of the track recorded"
+                    object_count = track.seen.len(),
+                    "object of the track recorded"
                 );
             }
         }

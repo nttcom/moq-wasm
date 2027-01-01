@@ -164,7 +164,7 @@ test('records participants, screen share, chat and transcript and replays them i
       },
       { relay: liveViewerE2EConfig.moqtUrl, roomName }
     )
-    await recorderServe.recorded(`anon/${roomName}/alice`, 'chat')
+    await recorderServe.recorded(`anon/${roomName}/alice`, 'chat', 'second')
     await recorderServe.recorded(`anon/${roomName}/bots/transcriber`, 'transcript')
     // The replay must show pictures after the transcript, so the recording runs on past it.
     await sleep(3_000)
@@ -299,9 +299,9 @@ test('records chat and another event timeline written through the SDK and replay
     },
     { relay: liveViewerE2EConfig.moqtUrl, namespace: ['anon', roomName, 'alice'] }
   )
-  for (const track of ['camera', 'chat', 'reaction']) {
-    await recorderServe.recorded(`anon/${roomName}/alice`, track)
-  }
+  await recorderServe.recorded(`anon/${roomName}/alice`, 'camera')
+  await recorderServe.recorded(`anon/${roomName}/alice`, 'chat', 'second')
+  await recorderServe.recorded(`anon/${roomName}/alice`, 'reaction', 'second')
 
   // Act
   await recorderServe.stop(recording)
@@ -396,12 +396,12 @@ test('replays a participant who only chats beside one with video, from a chat be
   const relay = liveViewerE2EConfig.moqtUrl
   await publish('publishChatOnly', relay, ['anon', roomName, 'carol'])
   await publish('sendChat', 'before the video')
-  await recorderServe.recorded(`anon/${roomName}/carol`, 'chat')
+  await recorderServe.recorded(`anon/${roomName}/carol`, 'chat', 'second')
   // The test's input: the chat precedes alice's video by over a second on the recording's timeline.
   await sleep(2_000)
   await publish('publishEventTimelines', relay, ['anon', roomName, 'alice'])
   await recorderServe.recorded(`anon/${roomName}/alice`, 'camera')
-  await recorderServe.recorded(`anon/${roomName}/alice`, 'chat')
+  await recorderServe.recorded(`anon/${roomName}/alice`, 'chat', 'second')
   await recorderServe.stop(recording)
   const replay = await recorderServe.publish(recording)
   const prefix = `anon/${roomName}/recordings/${recording.id}`

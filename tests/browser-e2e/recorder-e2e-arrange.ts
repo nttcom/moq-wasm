@@ -256,10 +256,11 @@ async function startRecorderServe() {
         await sleep(POLL_INTERVAL_MS)
       }
     },
-    /// Returns once a recorder bot of a `moq` recording has stored a first object of `track` of the participant
-    /// `namespace`, which holds what the track publishes from then on.
-    async recorded(namespace: string, track: string): Promise<void> {
-      const line = `first object of the track recorded track_namespace=${namespace} track_name=${track}\n`
+    /// Returns once a recorder bot of a `moq` recording has stored the `object`th object of `track` of the participant
+    /// `namespace`, which holds what the track publishes from then on. An SDK event timeline opens with an empty
+    /// record list, so its first record is its `second` object.
+    async recorded(namespace: string, track: string, object: 'first' | 'second' = 'first'): Promise<void> {
+      const line = `object of the track recorded track_namespace=${namespace} track_name=${track} object_count=${object === 'first' ? 1 : 2}\n`
       await expect
         .poll(() => stripVTControlCharacters(dispatcherLog).includes(line), {
           message: `${track} of ${namespace} recorded`,
