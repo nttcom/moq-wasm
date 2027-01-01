@@ -59,7 +59,7 @@ impl Session {
     ) -> Result<Session, JsValue> {
         let versions = Version::offered(versions.as_deref()).map_err(anyhow_error)?;
         let scope = SessionScope::new();
-        scope
+        let connected = scope
             .scoped(async move {
                 let (authorization_token, token_refresh) = token_source(token, scope)?;
                 tracing::info!(%url, wasm_load_wait_ms, supported_versions = ?versions, "session connect requested");
@@ -112,6 +112,7 @@ impl Session {
                     let closed = session.closed();
                     async move {
                         let close = closed.await;
+                        scope.close();
                         Ok(CloseInfo {
                             code: close.code,
                             reason: close.reason,
@@ -127,7 +128,11 @@ impl Session {
                     _token_keeper: token_keeper,
                 })
             })
-            .await
+            .await;
+        if connected.is_err() {
+            scope.close();
+        }
+        connected
     }
 
     /// `"webtransport"`, or `"websocket"` once the session fell back to QMux

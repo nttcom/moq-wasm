@@ -14,6 +14,8 @@ mod msf_catalog;
 mod request_error_code;
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 mod retention;
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+mod scope_tokens;
 #[cfg(target_arch = "wasm32")]
 mod session;
 
