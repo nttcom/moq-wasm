@@ -10,7 +10,7 @@ A model loads the class itself.
 
 | Machine | Encoding | Explicit states | Model |
 | --- | --- | --- | --- |
-| `ReviewClock` | `anchorMicros`, `pausedAtMs`, `holders` in `player/reviewClock.ts` | `Unanchored`, `Anchored{Running \| Paused}` × `Held` | [`review_clock.tla.ts`](models/review_clock.tla.ts) |
+| `ReviewClock` | `anchorMicros`, `pausedAtMs`, `holders`, `started` in `player/reviewClock.ts` | `Unanchored`, `Anchored{Running \| Paused}` × (`Held` → `Started`, never back unless the only follower leaves) | [`review_clock.tla.ts`](models/review_clock.tla.ts) |
 | `PlaybackGroup` | `reviewing`, `paused`, `ended`, each member's `placement` in `player/playbackGroup.ts` | `Live`, `Review` × `Playing`, `Paused`, `Ended` | [`playback_group.tla.ts`](models/playback_group.tla.ts) |
 | `GroupOrderGate` | `open`, `held`, `timer` in `internal/groupOrderGate.ts` | `Idle`, `Open(group)`, `Holding(group, later groups)` | — |
 

@@ -11,9 +11,16 @@ let now = 0
 // How long the content could play since the last anchor.
 let playedMs = 0
 let started = { a: false, b: false }
+// Whether the holders let the clock start since the last anchor.
+let clockStarted = false
 performance.now = () => now
 
-const idleFollower = (): ClockFollower => ({ followPause() {}, followStart() {} })
+const idleFollower = (): ClockFollower => ({
+  followPause() {},
+  followStart() {
+    clockStarted = true
+  }
+})
 const followers = { a: idleFollower(), b: idleFollower() }
 let clock = new ReviewClock()
 
@@ -28,6 +35,7 @@ export const tick = () => {
 export const anchor = () => {
   if (anchored() && now === 0) return
   playedMs = 0
+  clockStarted = false
   clock.anchor(0, clock.paused)
 }
 
@@ -63,3 +71,5 @@ export const heldPositionIsTheAnchor = () => !clock.held || clock.positionMicros
 
 export const positionNeverPassesWhatPlayed = () =>
   clock.held || !anchored() || clock.positionMicros()! <= playedMs * 1000
+
+export const startedClockIsNeverHeld = () => !clockStarted || !clock.held
