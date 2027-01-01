@@ -34,6 +34,41 @@ pub(crate) fn samples_within(
     }))
 }
 
+/// Plays `pipeline` while a thread runs `feed`, which sends its failure through
+/// `failure_sender`, and this thread runs `pull`. Leaves the pipeline stopped.
+pub(crate) fn run_fed<T>(
+    pipeline: &gst::Pipeline,
+    name: &str,
+    media: &str,
+    feed_context: String,
+    failure_sender: std::sync::mpsc::Sender<anyhow::Error>,
+    feed: impl FnOnce() -> Result<()> + Send + 'static,
+    pull: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    let run = || {
+        pipeline
+            .set_state(gst::State::Playing)
+            .with_context(|| format!("start {name} pipeline"))?;
+        let feeder = std::thread::Builder::new()
+            .name(format!("{name}-{media}"))
+            .spawn(move || {
+                if let Err(error) = run_feeder(feed) {
+                    let _ = failure_sender.send(error.context(feed_context));
+                }
+            })
+            .with_context(|| format!("spawn {name} feeder"))?;
+        anyhow::Ok((feeder, pull()))
+    };
+    let outcome = run();
+    // Unblocks a feeder still pushing into a stopped pipeline.
+    let _ = pipeline.set_state(gst::State::Null);
+    let (feeder, pulled) = outcome?;
+    feeder
+        .join()
+        .map_err(|_| anyhow!("{name} feeder panicked"))?;
+    pulled
+}
+
 /// Runs a feeder's work, turning a panic into an error so the pull loop ends
 /// instead of waiting for an end of stream that never arrives.
 pub(crate) fn run_feeder(feed: impl FnOnce() -> Result<()>) -> Result<()> {
@@ -101,10 +136,9 @@ pub(crate) fn check_failure(
     bus: &gst::Bus,
     failure_receiver: &std::sync::mpsc::Receiver<anyhow::Error>,
     name: &str,
-    feed_context: &str,
 ) -> Result<()> {
     if let Ok(error) = failure_receiver.try_recv() {
-        return Err(error.context(feed_context.to_string()));
+        return Err(error);
     }
     if let Some(message) = bus.pop_filtered(&[gst::MessageType::Error])
         && let gst::MessageView::Error(error) = message.view()
@@ -131,4 +165,35 @@ pub(crate) fn video_buffer(
         }
     }
     Ok(buffer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pipeline_that_fails_to_start_is_stopped() {
+        // Arrange: the file does not exist, so the pipeline cannot leave READY
+        gst::init().unwrap();
+        let pipeline = gst::parse::launch("filesrc location=/nonexistent/input ! fakesink")
+            .unwrap()
+            .downcast::<gst::Pipeline>()
+            .unwrap();
+        let (failure_sender, _failure_receiver) = std::sync::mpsc::channel();
+
+        // Act
+        let outcome = run_fed(
+            &pipeline,
+            "test",
+            "audio",
+            "feed test audio".to_string(),
+            failure_sender,
+            || Ok(()),
+            || Ok(()),
+        );
+
+        // Assert
+        assert!(outcome.is_err());
+        assert_eq!(pipeline.current_state(), gst::State::Null);
+    }
 }

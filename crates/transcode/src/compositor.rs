@@ -156,13 +156,15 @@ impl Compositor {
                 feed_audio(&source, events)
             })?;
         }
-        pipeline
-            .set_state(gst::State::Playing)
-            .context("start composite pipeline")?;
-        Ok(Self {
+        let compositor = Self {
             pipeline,
             message_receiver,
-        })
+        };
+        compositor
+            .pipeline
+            .set_state(gst::State::Playing)
+            .context("start composite pipeline")?;
+        Ok(compositor)
     }
 
     /// Resolves once the output file is complete, or with the first pipeline
