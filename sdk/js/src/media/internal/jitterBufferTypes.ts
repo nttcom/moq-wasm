@@ -17,10 +17,7 @@ export type SubgroupWorkerMessage = {
 
 export type AudioCatalogMessage = {
   type: 'catalog'
-  codec?: string
-  sampleRate?: number
-  channels?: number
-  descriptionBase64?: string
+  config: AudioDecoderConfig
   datagram?: boolean
   dred?: boolean
 }

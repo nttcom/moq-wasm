@@ -1069,6 +1069,8 @@ test('an eviction during a paused review falls back to live without resuming pla
 test('a review of the newest audio group ended by End of Group plays it and returns to live', async () => {
   // Arrange: an audio-only broadcast whose newest group ends with End of Group and stays cached
   const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })
+  const configured: AudioDecoderConfig[] = []
+  const uninstallDecoders = installReviewAudioDecoderFakes(configured)
   try {
     const session = new ReviewableAudioSession()
     const player = await audioOnlyPlayer(environment, session)
@@ -1095,8 +1097,11 @@ test('a review of the newest audio group ended by End of Group plays it and retu
     expect(modeAtSeek).toBe('review')
     expect(player.state.mode).toBe('live')
     expect(session.mediaFetches).toContain('audio 109-109')
+    // The catalog lists no audio fields, so the review decodes it as live playback would.
+    expect(configured).toEqual([{ codec: 'opus', sampleRate: 48_000, numberOfChannels: 1 }])
     await player.dispose()
   } finally {
+    uninstallDecoders()
     environment.uninstall()
   }
 })
@@ -1180,7 +1185,7 @@ test('the end of a group that arrives in a skipped silence does not make the sil
   }
 })
 
-function installReviewAudioDecoderFakes(): () => void {
+function installReviewAudioDecoderFakes(configured: AudioDecoderConfig[] = []): () => void {
   const globals = globalThis as Record<string, unknown>
   globals.AudioDecoder = class {
     state = 'configured'
@@ -1190,7 +1195,9 @@ function installReviewAudioDecoderFakes(): () => void {
       this.output = init.output
     }
 
-    configure(): void {}
+    configure(config: AudioDecoderConfig): void {
+      configured.push(config)
+    }
 
     decode(): void {
       queueMicrotask(() => this.output(fakeAudioData(48_000, 960)))

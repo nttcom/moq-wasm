@@ -1,9 +1,9 @@
 import { latencyMsFromCaptureMicros } from '../internal/clock'
-import { parseAudioChannelCount } from '../internal/audioChannelConfig'
 import { createBitrateLogger } from '../internal/bitrate'
 import { readLocHeader } from '../internal/loc'
 import { isOpusSilence } from '../internal/opusSilence'
 import type { AudioCatalogMessage, SubgroupObjectWithLoc, SubgroupWorkerMessage } from '../internal/jitterBufferTypes'
+import { audioDecoderConfig } from '../internal/decoders/audioDecoderConfig'
 import type { DredRecovery } from '../internal/decoders/dredPlayout'
 import type {
   AudioDecoderInput,
@@ -295,10 +295,7 @@ export class LocLive {
 export function audioCatalogMessage(track: MediaCatalogTrack): AudioCatalogMessage {
   return {
     type: 'catalog',
-    codec: track.codec,
-    sampleRate: track.samplerate,
-    channels: parseAudioChannelCount(track.channelConfig),
-    descriptionBase64: track.initData,
+    config: audioDecoderConfig(track),
     datagram: track.datagram,
     dred: track.dred
   }

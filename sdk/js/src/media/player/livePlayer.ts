@@ -2,7 +2,7 @@ import { forwardSdkLog } from '../../core/log'
 import { RequestError, RequestErrorCode } from '../../core/requestError'
 import { type PlayerStatsSample, registerPlayerStats } from '../../core/telemetry'
 import type { MoqLocation, MoqSession, PublishDone, ReceivedObject } from '../../core/session'
-import { parseAudioChannelCount } from '../internal/audioChannelConfig'
+import { audioDecoderConfig } from '../internal/decoders/audioDecoderConfig'
 import { callPage } from '../internal/callPage'
 import { monotonicUnixMicros } from '../internal/clock'
 import { OBJECT_STATUS_END_OF_GROUP } from '../internal/groupOrderGate'
@@ -1731,11 +1731,12 @@ export class LivePlayer {
       this.setRewindStatus({ key: 'rewindUnavailable', reason: 'noVideoCodec' })
       return false
     }
+    const audio = this.playedTrack('audio')?.track
     return this.locReview.play(
       window.frames,
       window.audio,
       config,
-      this.reviewAudioConfig(),
+      audio && audioDecoderConfig(audio),
       session.originMicros,
       session.isCurrent
     )
@@ -1778,19 +1779,6 @@ export class LivePlayer {
       return undefined
     }
     return { codec: track.codec, optimizeForLatency: true }
-  }
-
-  private reviewAudioConfig(): AudioDecoderConfig | undefined {
-    const track = this.playedTrack('audio')?.track
-    if (!track?.codec || !track.samplerate) {
-      return undefined
-    }
-    return {
-      codec: track.codec,
-      sampleRate: track.samplerate,
-      numberOfChannels: parseAudioChannelCount(track.channelConfig) ?? 2,
-      description: track.initData ? Uint8Array.fromBase64(track.initData) : undefined
-    }
   }
 
   private noteReviewFrameShown(captureMicros: number): void {
