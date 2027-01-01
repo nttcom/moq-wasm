@@ -90,7 +90,7 @@ fn accept_request_id(scope: &Scope, request_id: WireRequestId) -> bool {
 fn accept_update_id(scope: &Scope, update_id: WireRequestId) -> bool {
     let accepted = accept_request_id(scope, update_id);
     if accepted {
-        scope.channel().mark_delivered(update_id);
+        scope.channel().mark_settled(update_id);
     }
     accepted
 }
