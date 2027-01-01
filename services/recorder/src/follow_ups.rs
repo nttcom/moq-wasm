@@ -17,7 +17,8 @@ pub(crate) struct FollowUps {
     pub(crate) work_dir: PathBuf,
     pub(crate) composite: JobLauncher,
     pub(crate) transcribe: TranscribeLaunch,
-    pub(crate) visual_index: VisualIndexLaunch,
+    /// `None` when the job is not configured.
+    pub(crate) visual_index: Option<JobLauncher>,
 }
 
 pub(crate) enum TranscribeLaunch {
@@ -27,13 +28,6 @@ pub(crate) enum TranscribeLaunch {
         launcher: JobLauncher,
     },
     Skipped(String),
-    Failed(String),
-}
-
-pub(crate) enum VisualIndexLaunch {
-    Ready { launcher: JobLauncher },
-    Skipped,
-    Failed(String),
 }
 
 impl FollowUps {
@@ -153,11 +147,6 @@ impl FollowUps {
                     .write_transcript_state(key, &JobState::Skipped(reason.clone()))
                     .await
             }
-            TranscribeLaunch::Failed(error) => {
-                self.store
-                    .write_transcript_state(key, &JobState::Failed(error.clone()))
-                    .await
-            }
             TranscribeLaunch::Ready {
                 asr_url,
                 asr_identity_token,
@@ -206,20 +195,13 @@ impl FollowUps {
     async fn launch_visual_index(&self, key: &RecordingKey) {
         let id = key.id();
         match &self.visual_index {
-            VisualIndexLaunch::Skipped => {
+            None => {
                 tracing::debug!(
                     recording_id = id,
                     "visual index skipped because it is not configured"
                 );
             }
-            VisualIndexLaunch::Failed(error) => {
-                tracing::error!(
-                    recording_id = id,
-                    error = %error,
-                    "cannot launch the visual index job"
-                );
-            }
-            VisualIndexLaunch::Ready { launcher } => {
+            Some(launcher) => {
                 let command = self.job_command("index-visual", key);
                 match launcher.launch(id, command, Vec::new()).await {
                     Ok(()) => {
@@ -253,7 +235,7 @@ impl FollowUps {
                 program: transcribe,
             };
         }
-        if let VisualIndexLaunch::Ready { launcher } = &mut self.visual_index {
+        if let Some(launcher) = &mut self.visual_index {
             *launcher = JobLauncher::Local {
                 program: visual_index,
             };
