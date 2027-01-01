@@ -1,3 +1,4 @@
+import { RequestError } from '../../../core/requestError'
 import type {
   MoqFetch,
   MoqGroup,
@@ -33,7 +34,8 @@ export class FakeSession {
   failedClose: Error | undefined
   drained: Promise<void> = Promise.resolve()
   resets = new Map<bigint, StreamResetCode>()
-  /// Thrown by the fetch whose call `fetches` records as the key, after its objects.
+  /// Thrown by the fetch whose call `fetches` records as the key: a `RequestError`
+  /// by `fetch`, as a refused FETCH is, another error after its objects.
   fetchFailures = new Map<string, Error>()
   /// The objects travel in datagrams, which `groups()` refuses as the wasm
   /// subscription does.
@@ -95,6 +97,9 @@ export class FakeSession {
       ({ groupId }) => groupId >= start.groupId && groupId <= end.groupId
     )
     const failure = this.fetchFailures.get(call)
+    if (failure instanceof RequestError) {
+      throw failure
+    }
     return {
       async *[Symbol.asyncIterator]() {
         yield* objects

@@ -38,6 +38,8 @@ export class TrackSubscriptions {
   private videoPriority = DEFAULT_VIDEO_PRIORITY
   private updates = Promise.resolve()
   private sent: Delivery
+  /// The tracks an object arrived of, so that they exist.
+  private readonly received = new Set<string>()
 
   constructor(
     private readonly context: TrackContext,
@@ -68,6 +70,14 @@ export class TrackSubscriptions {
 
   get paused(): boolean {
     return this.forwardPaused
+  }
+
+  hasReceived({ name, track }: PlayedTrack): boolean {
+    return this.received.has(this.receivedKey(track, name))
+  }
+
+  private receivedKey(track: MediaCatalogTrack, wireName: string): string {
+    return JSON.stringify([catalogTrackNamespace(track, this.context.namespace), wireName])
   }
 
   async subscribe(
@@ -107,6 +117,7 @@ export class TrackSubscriptions {
       forgotten: false
     }
     const observed = observedObjectHandler(this.context, subscription.deliveryId, wireName, handler)
+    const receivedKey = this.receivedKey(track, wireName)
     const read = joining || track.datagram ? readObjects : readGroups
     void read(
       this.context,
@@ -114,6 +125,7 @@ export class TrackSubscriptions {
       handle,
       (groupId, object, cached) => {
         if (!subscription.forgotten) {
+          this.received.add(receivedKey)
           observed(groupId, object, cached)
         }
       },

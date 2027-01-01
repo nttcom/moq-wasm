@@ -10,6 +10,7 @@ const FETCH_DEADLINE_MS = 8_000
 const EVICTED_RANGE_CODES: bigint[] = [
   RequestErrorCode.InternalError,
   RequestErrorCode.Timeout,
+  RequestErrorCode.NotSupported,
   RequestErrorCode.InvalidRange,
   RequestErrorCode.NoObjects,
   RequestErrorCode.UnknownStatusInRange
@@ -33,7 +34,10 @@ export async function fetchFrames(
   { name: trackName, track }: PlayedTrack,
   start: bigint,
   end: bigint,
-  isCurrent: () => boolean
+  isCurrent: () => boolean,
+  /// Whether the track is known to exist, so that `TRACK_DOES_NOT_EXIST` means
+  /// nobody can serve it any more.
+  trackExists: boolean
 ): Promise<ReviewFrame[] | FetchFailure | undefined> {
   const frames: ReviewFrame[] = []
   const deliveryId = nextDeliveryId()
@@ -51,7 +55,10 @@ export async function fetchFrames(
       return undefined
     }
     return {
-      evicted: error instanceof RequestError && EVICTED_RANGE_CODES.includes(error.errorCode),
+      evicted:
+        error instanceof RequestError &&
+        (EVICTED_RANGE_CODES.includes(error.errorCode) ||
+          (trackExists && error.errorCode === RequestErrorCode.TrackDoesNotExist)),
       description: getErrorMessage(error)
     }
   }

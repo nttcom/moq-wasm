@@ -19,6 +19,7 @@ import {
   timelineObject,
   vodTracks
 } from './testing/mediaTimelineFixtures'
+import { RequestError, RequestErrorCode } from '../../core/requestError'
 import { SeekTimeline } from './seekTimeline'
 import { TrackSubscriptions } from './trackSubscriptions'
 
@@ -355,6 +356,57 @@ for (const [failure, error] of [
     expect(seeks).toEqual([])
   })
 }
+
+for (const code of [RequestErrorCode.TrackDoesNotExist, RequestErrorCode.NotSupported]) {
+  test(`a live review whose fetch of a received track is refused with ${code} skips the group`, async () => {
+    // Arrange: the video arrived live, and nobody serves group 105 any more
+    const session = new FakeSession(undefined, [], vodObjects([], [105]))
+    session.fetchFailures.set(
+      'video 105-105',
+      new RequestError('FETCH_ERROR', { errorCode: code, reasonPhrase: 'gone' })
+    )
+    const timeline = vodTimeline()
+    timeline.audio.recordLiveGroup(BigInt(LAST_GROUP))
+    const tracks = vodTracks(undefined)
+    const subscriptions = new TrackSubscriptions(
+      new FakeSession(undefined, [receivedObject(1n, 0n)]).context(),
+      () => {}
+    )
+    await subscriptions.subscribe('video', 'video', tracks[0], () => {})
+    await expect.poll(() => subscriptions.hasReceived({ name: 'video', track: tracks[0] })).toBe(true)
+    await subscriptions.unsubscribeAll()
+    const { host, seeks, failures } = recordingHost(tracks)
+    const review = reviewOf(105, session, timeline, host, groupStore(), subscriptions)
+
+    // Act
+    review.start()
+
+    // Assert
+    await expect.poll(() => seeks).toEqual([groupStartMicros(FIRST_GROUP, 106)])
+    expect(failures).toEqual([])
+  })
+}
+
+test('a live review of a track nobody ever published fails with TRACK_DOES_NOT_EXIST', async () => {
+  // Arrange
+  const session = new FakeSession(undefined, [], vodObjects([], [105]))
+  const error = new RequestError('FETCH_ERROR', {
+    errorCode: RequestErrorCode.TrackDoesNotExist,
+    reasonPhrase: 'track does not exist'
+  })
+  session.fetchFailures.set('video 105-105', error)
+  const timeline = vodTimeline()
+  timeline.audio.recordLiveGroup(BigInt(LAST_GROUP))
+  const { host, seeks, failures } = recordingHost(vodTracks(undefined))
+  const review = reviewOf(105, session, timeline, host, groupStore())
+
+  // Act
+  review.start()
+
+  // Assert
+  await expect.poll(() => failures).toEqual([error.message])
+  expect(seeks).toEqual([])
+})
 
 test('a review of a broadcast without video plays its sound window by window to the end', async () => {
   // Arrange
