@@ -10,7 +10,8 @@ use bytes::Bytes;
 use moqt::{
     RequestErrorCode, Session, SessionEvent, TrackName, TrackNamespace,
     fetch::{
-        FetchDataSender, FetchHandler, FetchParams, resolve_fetch_range, resolve_joining_fetch,
+        FetchDataSender, FetchHandler, FetchParams, JoinedSubscription, resolve_fetch_range,
+        resolve_joining_fetch,
     },
     object::{ContentExists, GroupOrder, Location, Object},
     subscribe::FilterType,
@@ -174,7 +175,7 @@ async fn serve(
     let mut fetches = JoinSet::new();
     let slots = Arc::new(Semaphore::new(MAX_FETCHES));
     let mut active: HashMap<u64, AbortHandle> = HashMap::new();
-    let mut subscriptions: HashMap<u64, ReplayTrack> = HashMap::new();
+    let mut subscriptions: HashMap<u64, (ReplayTrack, JoinedSubscription)> = HashMap::new();
     loop {
         let event = tokio::select! {
             None = lease_receiver.recv() => break,
@@ -224,7 +225,11 @@ async fn serve(
                                 },
                             )
                             .await?;
-                        subscriptions.insert(handler.request_id(), track);
+                        let joined = JoinedSubscription {
+                            filter_type: handler.filter_type,
+                            forward: handler.forward,
+                        };
+                        subscriptions.insert(handler.request_id(), (track, joined));
                     }
                     Some(_) => {
                         handler
@@ -242,6 +247,12 @@ async fn serve(
                             )
                             .await?
                     }
+                }
+            }
+            SessionEvent::SubscribeUpdate(handler) => {
+                if let Some((_, joined)) = subscriptions.get_mut(&handler.subscription_request_id())
+                {
+                    joined.forward = handler.forward();
                 }
             }
             SessionEvent::Unsubscribe(handler) => {
@@ -278,19 +289,22 @@ async fn serve(
 }
 
 /// A Joining Fetch resolves against the Largest Location its SUBSCRIBE was
-/// answered with (draft-14 §9.16.2).
+/// answered with (draft-14 §9.16.2), and is refused where the relay refuses
+/// it (draft-18 §10.12.2).
 fn fetch_target(
     tracks: &ReplayTracks,
-    subscriptions: &HashMap<u64, ReplayTrack>,
+    subscriptions: &HashMap<u64, (ReplayTrack, JoinedSubscription)>,
     handler: &FetchHandler,
 ) -> Result<(ReplayTrack, Location, Location), (RequestErrorCode, String)> {
     if let Some((request_id, joining_start)) = handler.joining() {
-        let track = subscriptions.get(&request_id).ok_or((
+        let (track, joined) = subscriptions.get(&request_id).ok_or((
             RequestErrorCode::InvalidJoiningRequestId,
             "no subscription has the joining request id".to_string(),
         ))?;
-        let (start, end) =
-            resolve_joining_fetch(joining_start, Some(track.last())).map_err(|error| {
+        let (start, end) = handler
+            .check_joining(*joined)
+            .and_then(|()| resolve_joining_fetch(joining_start, Some(track.last())))
+            .map_err(|error| {
                 (
                     error
                         .request_error_code()
@@ -462,8 +476,8 @@ mod tests {
     use crate::{
         store::RecordingStore,
         test_support::{
-            FailingStore, connected_sessions, recorded_camera, stored_object, stored_recording,
-            stored_room_in,
+            FailingStore, connected_sessions, connected_sessions_for, recorded_camera,
+            stored_object, stored_recording, stored_room_in,
         },
     };
     use broadcast::following::CatalogStream;
@@ -799,6 +813,66 @@ mod tests {
 
         // Assert: offset 0 takes the last group; offset 2 starts at group 5, two ids before it, though group 6 was never published
         assert_eq!(joined, [vec!["g7a", "g7b"], vec!["g5", "g7a", "g7b"]]);
+        pair.client.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_joining_fetch_is_refused_while_its_subscription_does_not_forward() {
+        // Arrange: draft-18 §10.12.2 refuses to join a subscription with Forward State 0
+        let (_store, recording) =
+            stored_recording(vec![("video", vec![stored_object(1, 0, "g1")])]).await;
+        let namespace = parse_namespace_path(&recording.tracks[0].namespace);
+        let pair = connected_sessions_for(&[moqt::Version::Draft18]).await;
+        let server = pair.server.clone();
+        let (_lease_sender, lease_receiver) = mpsc::channel(1);
+        let tracks = Arc::new(ReplayTracks::open(recording).await.unwrap());
+        tokio::spawn(async move { serve(&server, tracks, lease_receiver).await });
+        let mut subscriber = pair.client.session.subscriber();
+        let subscription = subscriber
+            .subscribe(
+                namespace,
+                "video".into(),
+                SubscribeOption {
+                    filter_type: FilterType::LargestObject,
+                    forward: false,
+                    ..SubscribeOption::default()
+                },
+            )
+            .await
+            .unwrap();
+
+        // Act: join, turn Forward on, join again
+        let mut answers = Vec::new();
+        for forward in [false, true] {
+            if forward {
+                subscriber
+                    .update_forward(&subscription, true)
+                    .await
+                    .unwrap();
+            }
+            let answer = tokio::time::timeout(
+                Duration::from_secs(5),
+                subscriber.fetch_relative_joining(&subscription, 0, FetchOption::default()),
+            )
+            .await
+            .expect("no answer to the Joining FETCH");
+            answers.push(answer);
+        }
+
+        // Assert
+        let [refused, accepted] = <[_; 2]>::try_from(answers).ok().unwrap();
+        assert!(accepted.is_ok(), "{:?}", accepted.err());
+        assert!(
+            matches!(
+                refused,
+                Err(moqt::RequestFailure::Rejected {
+                    code: RequestErrorCode::InvalidRange,
+                    ..
+                })
+            ),
+            "{:?}",
+            refused.err()
+        );
         pair.client.close().await;
     }
 

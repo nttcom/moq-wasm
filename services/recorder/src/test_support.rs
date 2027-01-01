@@ -1112,6 +1112,10 @@ pub(crate) fn serve_args(max_replays: usize, auth_vts_url: Option<String>) -> Se
 }
 
 fn test_server() -> (Endpoint<NATIVE>, String) {
+    test_server_for(TEST_VERSIONS)
+}
+
+fn test_server_for(versions: &[moqt::Version]) -> (Endpoint<NATIVE>, String) {
     let CertificateFiles {
         cert_path,
         key_path,
@@ -1121,7 +1125,7 @@ fn test_server() -> (Endpoint<NATIVE>, String) {
         cert_path,
         key_path,
         keep_alive_interval_sec: 5,
-        versions: TEST_VERSIONS.to_vec(),
+        versions: versions.to_vec(),
         max_concurrent_bidi_streams: moqt::DEFAULT_MAX_CONCURRENT_BIDI_STREAMS,
         connection_receive_window: moqt::DEFAULT_CONNECTION_RECEIVE_WINDOW,
     })
@@ -1202,7 +1206,11 @@ pub(crate) struct ConnectedSessions {
 }
 
 pub(crate) async fn connected_sessions() -> ConnectedSessions {
-    let (endpoint, url) = test_server();
+    connected_sessions_for(TEST_VERSIONS).await
+}
+
+pub(crate) async fn connected_sessions_for(versions: &[moqt::Version]) -> ConnectedSessions {
+    let (endpoint, url) = test_server_for(versions);
     let (client, server) = tokio::join!(
         crate::relay::RelayConnection::connect(&url, false, None),
         accept_session(&endpoint)
