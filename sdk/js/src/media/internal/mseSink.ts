@@ -82,6 +82,11 @@ export class MseSink {
     return buffered && buffered.length > 0 ? buffered.end(buffered.length - 1) : undefined
   }
 
+  /// The element then starts only once audio is buffered too.
+  get waitsForAudio(): boolean {
+    return this.audio !== undefined
+  }
+
   secondsFromStart(): number {
     return this.startedAtSeconds === undefined ? 0 : this.element.currentTime - this.startedAtSeconds
   }

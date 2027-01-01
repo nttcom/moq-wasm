@@ -11,6 +11,7 @@ const REVIEW_HANDOVER_MICROS = 500_000
 type LocReviewCallbacks = {
   onFrameShown(captureMicros: number, playhead: Playhead | undefined): void
   onSoundPlayed(captureMicros: number): void
+  onClockStarted(): void
   onLog(level: PlayerLogLevel, message: string): void
 }
 
@@ -28,7 +29,8 @@ export class LocReview {
     this.playout = new ReviewPlayout(
       (frame) => this.show(frame),
       (message) => callbacks.onLog('error', message),
-      clock
+      clock,
+      () => callbacks.onClockStarted()
     )
   }
 

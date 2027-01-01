@@ -67,7 +67,11 @@ test('a window without video plays its sound and returns as its last sound comes
   const clock = new ReviewClock()
   clock.anchor(CAPTURE_MICROS, false)
   const canvas = { getContext: () => null } as unknown as HTMLCanvasElement
-  const review = new LocReview(canvas, { onFrameShown() {}, onSoundPlayed() {}, onLog() {} }, clock)
+  const review = new LocReview(
+    canvas,
+    { onFrameShown() {}, onSoundPlayed() {}, onClockStarted() {}, onLog() {} },
+    clock
+  )
   review.playout.start(clock, CAPTURE_MICROS)
   const audio = audioChunks()
   let played: boolean | undefined
@@ -99,7 +103,12 @@ test('a window without video reports the position of its sound as it plays', asy
   const reported: number[] = []
   const review = new LocReview(
     canvas,
-    { onFrameShown() {}, onSoundPlayed: (captureMicros) => reported.push(captureMicros), onLog() {} },
+    {
+      onFrameShown() {},
+      onSoundPlayed: (captureMicros) => reported.push(captureMicros),
+      onClockStarted() {},
+      onLog() {}
+    },
     clock
   )
   review.playout.start(clock, CAPTURE_MICROS)
@@ -141,7 +150,11 @@ test('a window whose video decoder fails before showing a frame lets the clock g
   const clock = new ReviewClock()
   clock.anchor(CAPTURE_MICROS, false)
   const canvas = { getContext: () => null } as unknown as HTMLCanvasElement
-  const review = new LocReview(canvas, { onFrameShown() {}, onSoundPlayed() {}, onLog() {} }, clock)
+  const review = new LocReview(
+    canvas,
+    { onFrameShown() {}, onSoundPlayed() {}, onClockStarted() {}, onLog() {} },
+    clock
+  )
   review.playout.start(clock, CAPTURE_MICROS)
   const heldBefore = clock.held
 

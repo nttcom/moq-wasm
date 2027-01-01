@@ -328,6 +328,7 @@ export class LivePlayer {
           this.noteReviewFrameShown(captureMicros)
         },
         onSoundPlayed: (captureMicros) => this.advanceReviewPlayhead(captureMicros),
+        onClockStarted: () => this.startCmafReview(),
         onLog: this.context.log
       },
       this.reviewClock
@@ -1031,10 +1032,6 @@ export class LivePlayer {
 
   private playReview(session: ReviewSession, clock: ReviewClock): void {
     this.locReview.playout.start(clock, session.anchorMicros)
-    if (this.packaging === 'cmaf') {
-      // MSE paces CMAF, so no frame of it would ever release the clock.
-      this.locReview.playout.releaseClock()
-    }
     this.applyPaused(this.paused)
     this.applyVolume()
     this.playbackStatus = playerStatus(
@@ -1113,7 +1110,7 @@ export class LivePlayer {
       this.stallWatch.clear()
     }
     for (const media of this.playingMedia()) {
-      if (paused) {
+      if (paused || this.cmafReviewHeld()) {
         media.pause()
       } else {
         void media.play().catch(() => undefined)
@@ -1124,8 +1121,7 @@ export class LivePlayer {
       this.locLive.playout.setPaused(paused)
     }
     if (this.review && this.packaging === 'loc') {
-      const clock = this.group?.clock ?? this.reviewClock
-      clock.setPaused(paused)
+      this.activeReviewClock().setPaused(paused)
     }
     const liveEnd = liveSink?.bufferedEnd()
     if (!paused && !this.review && liveSink && liveEnd !== undefined) {
@@ -1761,6 +1757,20 @@ export class LivePlayer {
     this.changed()
   }
 
+  private activeReviewClock(): ReviewClock {
+    return this.group?.clock ?? this.reviewClock
+  }
+
+  private cmafReviewHeld(): boolean {
+    return this.review !== undefined && this.packaging === 'cmaf' && this.activeReviewClock().held
+  }
+
+  private startCmafReview(): void {
+    if (this.review && this.packaging === 'cmaf' && !this.paused) {
+      void this.cmafReview.sink?.element.play().catch(() => undefined)
+    }
+  }
+
   private async playReviewWindow(window: ReviewWindow, session: ReviewSession): Promise<boolean> {
     if (this.packaging === 'cmaf') {
       return this.playCmafReviewWindow(window, session)
@@ -1796,10 +1806,18 @@ export class LivePlayer {
           audio: this.cmafSourceOf(this.playedTrack('audio')),
           startAtSeconds: (session.anchorMicros - origin) / MICROS_PER_SECOND
         },
-        (secondsFromStart) => {
-          if (session.isCurrent()) {
-            this.noteReviewFrameShown(origin + secondsFromStart * MICROS_PER_SECOND)
-          }
+        {
+          onPosition: (secondsFromStart) => {
+            if (session.isCurrent()) {
+              this.noteReviewFrameShown(origin + secondsFromStart * MICROS_PER_SECOND)
+            }
+          },
+          onFirstFrame: () => {
+            if (session.isCurrent()) {
+              this.locReview.playout.releaseClock()
+            }
+          },
+          mayPlay: () => !this.paused && !this.cmafReviewHeld()
         }
       )
       const next = this.cmafReview.sink
@@ -1808,6 +1826,10 @@ export class LivePlayer {
       if (next) {
         this.stage.replace(next.element, session.isCurrent, previous)
       }
+    }
+    if (window.frames.length === 0 || (window.audio.length === 0 && this.cmafReview.sink?.waitsForAudio)) {
+      // The element cannot show a frame of this window to release the clock with.
+      this.locReview.playout.releaseClock()
     }
     return this.cmafReview.append(window.frames, window.audio, session.isCurrent)
   }
