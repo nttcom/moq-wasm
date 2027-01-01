@@ -1,9 +1,8 @@
 use std::{
     collections::BTreeMap,
-    fmt,
     pin::Pin,
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicBool, Ordering},
     },
     task::{Context, Poll},
@@ -46,15 +45,17 @@ use crate::{
             },
         },
         test_support::{
-            connection_wrapper::{ConnectionWrapper, SendStreamWrapper},
+            connection_wrapper::ConnectionWrapper,
             in_memory_draft18_sessions, in_memory_draft18_sessions_wrapping, next_event,
-            notify_datagram, settle, subscribe_namespace_accepted, subscription, within,
+            notify_datagram,
+            recording_transport::{End, Probe, recorded_send},
+            scripted_peer::request_go_away,
+            settle, subscribe_namespace_accepted, subscription, within,
         },
         transport::{
             read_error::ReadError,
             transport_connection::{BoxedConnection, BoxedReceiveStream, BoxedSendStream},
             transport_receive_stream::TransportReceiveStream,
-            transport_send_stream::TransportSendError,
         },
     },
     namespace::NamespaceInterest,
@@ -381,12 +382,7 @@ impl Subscribing {
                 let _ = self.peer.error(REFUSAL, "refused".into()).await;
             }
             Peer::GoAway => {
-                let go_away = messages::encode_go_away(&messages::GoAwayMessage {
-                    new_session_uri: String::new(),
-                    request_id: None,
-                })
-                .unwrap();
-                let _ = sender.send(&go_away).await;
+                let _ = sender.send(&request_go_away("")).await;
             }
             Peer::Fin => {
                 let _ = sender.close().await;
@@ -540,13 +536,14 @@ impl Subscribing {
             .outgoing
             .contains_key(&WireRequestId::new(self.request_id));
         assert_eq!(entry, model.entry, "outgoing entry");
-        let ends = self.stream.ends.lock().unwrap().clone();
+        let ends = self.stream.probe.ends.lock().unwrap().clone();
         assert_eq!(ends.len(), model.ends, "ends of this side's half");
-        assert_eq!(
-            ends.first().copied().unwrap_or(Half::Open),
-            model.half,
-            "this side's half"
-        );
+        let half = match ends.first() {
+            None => Half::Open,
+            Some(End::Fin) => Half::Fin,
+            Some(End::Reset(_)) => Half::Reset,
+        };
+        assert_eq!(half, model.half, "this side's half");
         assert_eq!(self.caller, model.caller, "caller");
         assert_eq!(self.outcome, model.outcome, "outcome");
         if let Hold::Pending(PendingResponse {
@@ -584,7 +581,7 @@ impl Subscribing {
 #[derive(Debug, Default)]
 struct RecordedStream {
     armed: AtomicBool,
-    ends: Mutex<Vec<Half>>,
+    probe: Arc<Probe>,
     opened: AtomicBool,
     reader: AtomicWaker,
 }
@@ -593,10 +590,6 @@ impl RecordedStream {
     fn open(&self) {
         self.opened.store(true, Ordering::SeqCst);
         self.reader.wake();
-    }
-
-    fn end(&self, half: Half) {
-        self.ends.lock().unwrap().push(half);
     }
 }
 
@@ -618,43 +611,12 @@ impl ConnectionWrapper for RecordingTransport {
             return Ok((send, receive));
         }
         Ok((
-            Box::new(RecordedSend {
-                inner: send,
-                stream: self.stream.clone(),
-            }),
+            recorded_send(send, &self.stream.probe),
             Box::new(HeldReceive {
                 inner: receive,
                 stream: self.stream.clone(),
             }),
         ))
-    }
-}
-
-struct RecordedSend {
-    inner: BoxedSendStream,
-    stream: Arc<RecordedStream>,
-}
-
-impl fmt::Debug for RecordedSend {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("RecordedSend").finish_non_exhaustive()
-    }
-}
-
-#[async_trait]
-impl SendStreamWrapper for RecordedSend {
-    fn inner_mut(&mut self) -> &mut BoxedSendStream {
-        &mut self.inner
-    }
-
-    fn close(&mut self) -> Result<(), TransportSendError> {
-        self.stream.end(Half::Fin);
-        self.inner.close()
-    }
-
-    async fn reset(&mut self, error_code: u64) -> Result<(), TransportSendError> {
-        self.stream.end(Half::Reset);
-        self.inner.reset(error_code).await
     }
 }
 

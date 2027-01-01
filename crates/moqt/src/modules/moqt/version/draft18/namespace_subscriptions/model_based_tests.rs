@@ -18,11 +18,8 @@ use serde::Deserialize;
 use tokio::{sync::MutexGuard, task::JoinHandle};
 
 use super::super::{
-    ControlChannel, PendingResponse, RequestStreamKind,
-    message_stream::MessageReceiver,
-    messages::Message,
-    parameters::Parameter,
-    tests::{raw_namespace_subscription_requested, request_update},
+    ControlChannel, PendingResponse, RequestStreamKind, message_stream::MessageReceiver,
+    messages::Message, parameters::Parameter, tests::raw_namespace_subscription_requested,
 };
 use super::NamespaceAdvertiseStep;
 use crate::{
@@ -43,7 +40,7 @@ use crate::{
         },
         test_support::{
             SETTLED, connection_wrapper::ConnectionWrapper, in_memory_draft18_sessions_wrapping,
-            next_event, settle, within,
+            next_event, scripted_peer::request_update, settle, within,
         },
         transport::{
             transport_connection::{BoxedConnection, BoxedReceiveStream, BoxedSendStream},

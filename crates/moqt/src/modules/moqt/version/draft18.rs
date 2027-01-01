@@ -988,8 +988,9 @@ mod tests {
                 holding_close::{CloseGate, in_memory_draft18_sessions_holding_accepted_close},
                 in_memory_draft18_sessions, in_memory_draft18_sessions_wrapping, location,
                 mandatory_track_properties, next_datagram, next_event, next_subgroup,
-                notify_datagram, published_track_between, read_fetch_objects, sent_update, settle,
-                spawn_connected_draft18_sessions,
+                notify_datagram, published_track_between, read_fetch_objects,
+                scripted_peer::{publish_done, request_go_away, request_update},
+                sent_update, settle, spawn_connected_draft18_sessions,
                 spawn_connected_draft18_sessions_following_go_away, subscribe_namespace_accepted,
                 subscribe_requested, subscribed_track_reader, subscription,
                 unread_events_at_the_limit, use_up_bidi_streams, wait_for_control_delivery, within,
@@ -1551,8 +1552,7 @@ mod tests {
             spawn_connected_draft18_sessions("draft18-publish-done-final", "moqt").await;
         let subscription = subscribed(&client, &server, SubscribeOption::default()).await;
         let stream = incoming_stream(&server, subscription.request_id());
-        let publish_done =
-            messages::encode_publish_done(PublishDoneCode::TrackEnded, 0, "done").unwrap();
+        let publish_done = publish_done();
 
         // Act
         stream.sender.send(&publish_done).await.unwrap();
@@ -1845,7 +1845,7 @@ mod tests {
         let SessionEvent::Publish(handler) = next_event(server).await else {
             panic!("expected PUBLISH");
         };
-        let done = messages::encode_publish_done(PublishDoneCode::TrackEnded, 0, "done").unwrap();
+        let done = publish_done();
         sender.send(&done).await.unwrap();
         sender.close().await.unwrap();
         let event = next_event(server).await;
@@ -4575,11 +4575,7 @@ mod tests {
             .get(&WireRequestId::new(subscription.request_id()))
             .cloned()
             .unwrap();
-        let go_away = messages::encode_go_away(&messages::GoAwayMessage {
-            new_session_uri: String::new(),
-            request_id: None,
-        })
-        .unwrap();
+        let go_away = request_go_away("");
 
         // Act
         stream.sender.send(&go_away).await.unwrap();
@@ -4591,14 +4587,6 @@ mod tests {
         };
         assert_eq!(done.request_id(), subscription.request_id());
         assert_eq!(done.status_code(), PublishDoneCode::GoingAway);
-    }
-
-    fn request_go_away(new_session_uri: &str) -> BytesMut {
-        messages::encode_go_away(&messages::GoAwayMessage {
-            new_session_uri: new_session_uri.to_string(),
-            request_id: None,
-        })
-        .unwrap()
     }
 
     #[tokio::test]
@@ -5241,11 +5229,7 @@ mod tests {
             })
             .cloned()
             .unwrap();
-        let go_away = messages::encode_go_away(&messages::GoAwayMessage {
-            new_session_uri: String::new(),
-            request_id: None,
-        })
-        .unwrap();
+        let go_away = request_go_away("");
 
         // Act
         stream.sender.send(&go_away).await.unwrap();
@@ -5297,16 +5281,6 @@ mod tests {
             .get(&WireRequestId::new(request_id))
             .cloned()
             .unwrap()
-    }
-
-    pub(super) fn request_update(
-        request_id: u64,
-        parameters: &[parameters::Parameter],
-    ) -> BytesMut {
-        let mut payload = BytesMut::new();
-        codec::put_vi64(&mut payload, request_id);
-        parameters::put_parameters(&mut payload, parameters).unwrap();
-        messages::frame(messages::REQUEST_UPDATE, &payload).unwrap()
     }
 
     fn raw_request_ok(

@@ -7,19 +7,19 @@ use crate::modules::{
     moqt::{
         control_plane::{
             control_messages::messages::{
-                fetch::{Fetch, FetchParams},
-                parameters::{content_exists::ContentExists, location::Location},
-                publish::Publish,
-                publish_namespace::PublishNamespace,
-                subscribe::Subscribe,
+                parameters::content_exists::ContentExists, publish::Publish,
+                publish_namespace::PublishNamespace, subscribe::Subscribe,
                 subscribe_namespace::SubscribeNamespace,
             },
-            error_codes::{PublishDoneCode, RequestErrorCode},
+            error_codes::RequestErrorCode,
         },
         names::{TrackName, TrackNamespace},
         version::draft18::messages,
     },
-    test_support::mandatory_track_properties,
+    test_support::{
+        mandatory_track_properties,
+        scripted_peer::{request_go_away, standalone_fetch},
+    },
 };
 use crate::{object::GroupOrder, subscribe::FilterType};
 
@@ -83,26 +83,7 @@ pub(super) fn request(
             },
             trace_context: None,
         }),
-        K_FETCH => messages::encode_fetch(&Fetch {
-            request_id,
-            subscriber_priority: 128,
-            group_order: GroupOrder::Ascending,
-            fetch_params: FetchParams::Standalone {
-                track_namespace: namespace,
-                track_name: track_name(),
-                start_location: Location {
-                    group_id: 0,
-                    object_id: 0,
-                },
-                end_location: Location {
-                    group_id: 1,
-                    object_id: 0,
-                },
-            },
-            authorization_tokens: vec![],
-            fill_timeout: None,
-            trace_context: None,
-        }),
+        K_FETCH => Ok(standalone_fetch(request_id, namespace, track_name())),
         K_PUB_NS => messages::encode_publish_namespace(&PublishNamespace::new(
             request_id,
             namespace,
@@ -115,23 +96,8 @@ pub(super) fn request(
     (message.unwrap(), refusal)
 }
 
-/// A REQUEST_UPDATE with no parameters.
-pub(super) fn request_update(request_id: u64) -> BytesMut {
-    let request_id = u8::try_from(request_id).expect("a one-byte vi64");
-    messages::frame(messages::REQUEST_UPDATE, &[request_id, 0]).unwrap()
-}
-
 pub(super) fn go_away(with_uri: bool) -> BytesMut {
-    let new_session_uri = if with_uri { "moqt://elsewhere" } else { "" };
-    messages::encode_go_away(&messages::GoAwayMessage {
-        new_session_uri: new_session_uri.to_string(),
-        request_id: None,
-    })
-    .unwrap()
-}
-
-pub(super) fn publish_done() -> BytesMut {
-    messages::encode_publish_done(PublishDoneCode::TrackEnded, 0, "done").unwrap()
+    request_go_away(if with_uri { "moqt://elsewhere" } else { "" })
 }
 
 /// A SUBSCRIBE_OK that does not decode.
