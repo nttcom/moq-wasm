@@ -159,6 +159,33 @@ impl Subscriber {
             .await
     }
 
+    /// A Relative Joining FETCH naming `subscription`'s Request ID, as a peer
+    /// may send for a PUBLISH, where `fetch_relative_joining` sends a
+    /// standalone one.
+    #[cfg(test)]
+    pub(crate) async fn fetch_joining_by_request_id(
+        &self,
+        subscription: &Subscription,
+        joining_start: u64,
+    ) -> Result<FetchHandle, RequestFailure> {
+        let fetch_params = FetchParams::RelativeJoining {
+            joining_request_id: subscription.request_id(),
+            joining_start,
+        };
+        let track = (
+            subscription.track_namespace().clone(),
+            subscription.track_name().clone(),
+        );
+        self.send_fetch(
+            self.session.connection(),
+            fetch_params,
+            FetchOption::default(),
+            None,
+            track,
+        )
+        .await
+    }
+
     async fn send_fetch(
         &self,
         connection: Arc<Connection>,

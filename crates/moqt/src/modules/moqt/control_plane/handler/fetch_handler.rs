@@ -71,6 +71,11 @@ impl FetchHandler {
         }
     }
 
+    /// The connection the FETCH arrived on.
+    pub(crate) fn connection(&self) -> &Arc<Connection> {
+        self.guard.connection()
+    }
+
     /// draft-18 §10.2.5 FILL_TIMEOUT: how long a relay may wait for objects
     /// it must fetch upstream before reporting them unknown; `ZERO` forbids
     /// waiting. Always `None` on draft-14.
