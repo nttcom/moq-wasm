@@ -113,6 +113,7 @@ The `Used by` column lists the packages that the ADR was written for, not every 
 | `reqwest` | [reqwest.md](decisions/reqwest.md) | `auth-token`, `observability`, `recorder`, `google-cloud`, `console`, `moq-wasm`, `bot-dispatcher`, `temporary-apps` |
 | `rsipstack` | [rsipstack.md](decisions/rsipstack.md) | `sip-gateway` |
 | `rustrtc` | [rustrtc.md](decisions/rustrtc.md) | `sip-gateway` |
+| `tikv-jemallocator` | [tikv-jemallocator.md](decisions/tikv-jemallocator.md) | `relay` |
 | `tokio-rustls` | [tokio-rustls.md](decisions/tokio-rustls.md) | `moqt`, `ingest-gateway` |
 | `tokio-tungstenite` | [tokio-tungstenite.md](decisions/tokio-tungstenite.md) | `live-translate`, `moqt` |
 | `tracing-subscriber` | [tracing-subscriber.md](decisions/tracing-subscriber.md) | `moqt`, `wasm`, `python` |

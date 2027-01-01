@@ -5,6 +5,8 @@ ARG RELAY_BUILD_PROFILE=debug
 ARG RELAY_BINARY=source
 
 FROM lukemathwalker/cargo-chef:0.1.78-rust-1.100.0-slim-trixie@sha256:4d92a0744e1fc09016839c7658af38a00157c8d542a1684b32ce60f9a364fd31 AS chef
+# The build of jemalloc (tikv-jemalloc-sys) runs make.
+RUN apt-get update && apt-get install -y --no-install-recommends make && rm -rf /var/lib/apt/lists/*
 WORKDIR /workspace
 
 FROM chef AS planner

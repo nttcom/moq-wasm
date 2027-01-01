@@ -8,6 +8,10 @@ use anyhow::Context;
 use moqt::server::{CertificateFiles, write_self_signed_cert};
 use relay::ProcessGauges;
 
+#[cfg(not(target_env = "msvc"))]
+#[global_allocator]
+static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
 const CERT_DIR: &str = "keys";
 const CLOSE_FLUSH_TIMEOUT: Duration = Duration::from_secs(3);
 
