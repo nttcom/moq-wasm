@@ -46,12 +46,9 @@ impl UpstreamForward {
                         "upstream Forward State updated"
                     );
                     let request_id = subscription.request_id();
-                    // In a task: what else waits to be sent to the publisher
-                    // does not wait for its answer. It ends within moqt's
-                    // response timeout. A relay takes the Largest Object from
-                    // the answer (draft-18 §10.2.11), and only there learns of
-                    // what was published while the publisher was paused, which
-                    // is never sent live.
+                    // In a task, so the publisher's queue does not wait for the answer (at most
+                    // moqt's response timeout). Only the answer tells what was published while
+                    // paused (draft-18 §10.2.11).
                     tokio::spawn(
                         async move {
                             let largest = answered.await.unwrap_or_else(|error| {

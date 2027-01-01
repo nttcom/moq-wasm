@@ -44,6 +44,7 @@ use crate::modules::{
     },
     data_plane::ingress::ingest_task::UpstreamEnd,
     domain::{
+        publish_done_reason::PublishDoneReason,
         request_key::{DownstreamRequestKey, UpstreamRequestKey},
         session_id::SessionId,
         track_key::TrackKey,
@@ -194,16 +195,7 @@ impl SessionWorker {
                     )
                 });
                 if let UpdateVerdict::EndSubscription(end) = verdict {
-                    Unsubscribe {}
-                        .handle(
-                            &self.ctx,
-                            DownstreamRequestKey::new(
-                                self.session_id,
-                                handler.subscription_request_id(),
-                            ),
-                            Some(end),
-                        )
-                        .instrument(span)
+                    self.end_downstream(handler.subscription_request_id(), Some(end), span)
                         .await;
                 }
                 self.handle_follow_ups(follow_ups).await;
@@ -289,19 +281,20 @@ impl SessionWorker {
             SubscriptionRequest::FollowUp(follow_up) => self.follow_up(follow_up).await,
             SubscriptionRequest::Unsubscribe { request_id, span } => {
                 let update = self.pending_subscribes.take_update(request_id);
-                Unsubscribe {}
-                    .handle(
-                        &self.ctx,
-                        DownstreamRequestKey::new(self.session_id, request_id),
-                        None,
-                    )
-                    .instrument(span)
-                    .await;
+                self.end_downstream(request_id, None, span).await;
                 if let Some(update) = update {
                     self.handle_follow_ups(update.follow_ups).await;
                 }
             }
         }
+    }
+
+    async fn end_downstream(&self, request_id: u64, end: Option<PublishDoneReason>, span: Span) {
+        let key = DownstreamRequestKey::new(self.session_id, request_id);
+        Unsubscribe {}
+            .handle(&self.ctx, key, end)
+            .instrument(span)
+            .await;
     }
 
     async fn handle_relay_event(&mut self, event: SessionEvent) {
@@ -347,14 +340,7 @@ impl SessionWorker {
                     request_id,
                 );
                 link_span(&event_span, &self.session_span);
-                Unsubscribe {}
-                    .handle(
-                        &self.ctx,
-                        DownstreamRequestKey::new(session_id, request_id),
-                        None,
-                    )
-                    .instrument(event_span)
-                    .await;
+                self.end_downstream(request_id, None, event_span).await;
             }
             SessionEvent::ForwardedPublishEnded => {
                 for request in std::mem::take(&mut self.held_subscription_requests) {
@@ -650,9 +636,7 @@ impl SessionWorker {
                 );
             }
             UpdateVerdict::EndSubscription(end) => {
-                Unsubscribe {}
-                    .handle(ctx, key, Some(end))
-                    .instrument(event_span)
+                self.end_downstream(handler.subscription_request_id(), Some(end), event_span)
                     .await;
             }
             UpdateVerdict::CloseSession(reason) => {

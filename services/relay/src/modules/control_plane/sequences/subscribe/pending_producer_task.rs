@@ -18,7 +18,7 @@ use crate::modules::{
         upstream_publisher_resolver::ResolvedPublisher,
     },
     directory::{
-        InMemoryLocalPubSubDirectory, ProducerJoin, TrackEntry,
+        InMemoryLocalPubSubDirectory, TrackEntry,
         publisher_search::{AttemptId, CreationFailure},
         track::{Producer, ProducerState, SubscriptionInitiator},
     },
@@ -226,7 +226,7 @@ impl UpstreamRequest<'_> {
                 .end_upstream_subscribe(entry, publisher_session_id);
             return outcome;
         }
-        let Some(wait) = ctx.directory.take_by_publish(entry, publisher_session_id) else {
+        let Some(attempt) = ctx.directory.take_by_publish(entry, publisher_session_id) else {
             return Outcome::Ended(None);
         };
         let publisher_left = !ctx
@@ -238,14 +238,14 @@ impl UpstreamRequest<'_> {
         if publisher_left
             && ctx
                 .directory
-                .give_up_publish_wait(entry, publisher_session_id, wait)
+                .give_up_publish_wait(entry, publisher_session_id, attempt)
         {
             return Outcome::Ended(None);
         }
         tokio::time::sleep(PUBLISH_HANDOFF_TIMEOUT).await;
         if ctx
             .directory
-            .give_up_publish_wait(entry, publisher_session_id, wait)
+            .give_up_publish_wait(entry, publisher_session_id, attempt)
         {
             tracing::warn!(
                 publisher_session_id = %publisher_session_id,
@@ -328,7 +328,7 @@ impl UpstreamRequest<'_> {
         }
 
         let upstream_request_id = subscription.request_id();
-        let join =
+        let joined =
             if ctx
                 .directory
                 .track_takes_publisher(entry, publisher_session_id, publisher_peer)
@@ -355,14 +355,11 @@ impl UpstreamRequest<'_> {
                     Producer::new(subscribe_initiated(&subscription, publisher_peer), ingest),
                 )
             } else {
-                ProducerJoin::NotTaken
+                false
             };
-        match join {
-            ProducerJoin::Added => {}
-            ProducerJoin::NotTaken => {
-                release_upstream(&ctx.forwarder, publisher_session_id, &subscription).await;
-                return Outcome::Ended(None);
-            }
+        if !joined {
+            release_upstream(&ctx.forwarder, publisher_session_id, &subscription).await;
+            return Outcome::Ended(None);
         }
         #[cfg(test)]
         ctx.directory.steps.before(TrackStep::TaskCheckGone).await;

@@ -612,6 +612,7 @@ impl Fetch {
             // Object, while they are asked.
             known_largest: told.max(super::subscribe::largest_known(cache_store, track_key)),
             may_be_behind: Self::may_be_behind(table, track_key),
+            waits_for_gaps: false,
         }
     }
 
@@ -671,17 +672,12 @@ impl Fetch {
         let cache = ctx.cache_store.get(&target.track_key)?;
         let context = FetchContext {
             may_be_behind: refusals.failed && target.context.may_be_behind,
+            // What was published while paused is never sent live, so a gap it
+            // left would be waited for in vain.
+            waits_for_gaps: !Self::may_be_behind(&ctx.directory, &target.track_key),
             ..target.context
         };
-        let (start, end) = (target.start_location, target.end_location);
-        // What was published while paused is never sent live, so a gap it
-        // left would be waited for in vain.
-        let resolution = if Self::may_be_behind(&ctx.directory, &target.track_key) {
-            cache.resolve_fetch_range(start, end, context)
-        } else {
-            cache.resolve_unfetched_range(start, end, context)
-        };
-        match resolution {
+        match cache.resolve_fetch_range(target.start_location, target.end_location, context) {
             FetchRangeResolution::Serve { end_location } => Some(CacheTarget {
                 cache,
                 end_location,
@@ -1557,6 +1553,7 @@ mod tests {
             context: FetchContext {
                 known_largest: Some(location(0, 5)),
                 may_be_behind: false,
+                waits_for_gaps: false,
             },
         };
 

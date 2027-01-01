@@ -19,10 +19,9 @@ use crate::modules::{
     directory::{
         publisher_search::{Attempt, AttemptId, CreationFailure, CreationState, Decision},
         track::{
-            Consumer, DownstreamSubscription, Producer, PublishWaitId,
-            ReleasedUpstreamSubscription, RemovedDownstreamSubscription,
-            RemovedSessionSubscriptions, ResumeWait, SubscriptionInitiator, Track, TrackState,
-            apply_delivery,
+            Consumer, DownstreamSubscription, Producer, ReleasedUpstreamSubscription,
+            RemovedDownstreamSubscription, RemovedSessionSubscriptions, ResumeWait,
+            SubscriptionInitiator, Track, TrackState, apply_delivery,
         },
     },
     domain::{
@@ -65,12 +64,6 @@ pub(crate) enum TrackLookup {
     Creating(watch::Receiver<CreationState>, TrackReservation),
     /// The caller must start the publisher lookup of the attempt.
     Started(watch::Receiver<CreationState>, TrackReservation, AttemptId),
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum ProducerJoin {
-    Added,
-    NotTaken,
 }
 
 pub(crate) struct ForwardedPublish {
@@ -735,7 +728,7 @@ impl InMemoryLocalPubSubDirectory {
         &self,
         entry: &TrackEntry,
         publisher_session_id: SessionId,
-    ) -> Option<PublishWaitId> {
+    ) -> Option<AttemptId> {
         self.track_mut(entry)?.take_by_publish(publisher_session_id)
     }
 
@@ -743,10 +736,10 @@ impl InMemoryLocalPubSubDirectory {
         &self,
         entry: &TrackEntry,
         publisher_session_id: SessionId,
-        wait: PublishWaitId,
+        attempt: AttemptId,
     ) -> bool {
         self.track_mut(entry)
-            .is_some_and(|mut track| track.give_up_publish_wait(publisher_session_id, wait))
+            .is_some_and(|mut track| track.give_up_publish_wait(publisher_session_id, attempt))
     }
 
     pub(crate) fn publish_handled(
@@ -1016,17 +1009,19 @@ impl InMemoryLocalPubSubDirectory {
             .is_some_and(|track| track.takes(publisher_session_id, publisher_peer))
     }
 
+    /// Returns whether the producer joined: not if the track is gone or does
+    /// not take the publisher.
     pub(crate) fn add_upstream_subscription_to_track(
         &self,
         entry: &TrackEntry,
         publisher_session_id: SessionId,
         producer: Producer,
-    ) -> ProducerJoin {
+    ) -> bool {
         let Some(mut track) = self.track_mut(entry) else {
-            return ProducerJoin::NotTaken;
+            return false;
         };
         if !track.takes(publisher_session_id, producer.state.peer) {
-            return ProducerJoin::NotTaken;
+            return false;
         }
         track.join_subscribed_producer(publisher_session_id, producer);
         drop(track);
@@ -1034,7 +1029,7 @@ impl InMemoryLocalPubSubDirectory {
             &entry.track_key.track_namespace,
             Some(&entry.track_key.track_name),
         );
-        ProducerJoin::Added
+        true
     }
 
     #[cfg(test)]
@@ -2108,7 +2103,7 @@ mod tests {
         let ended = table.pending_producer_ended(&entry, None, attempt);
 
         // Assert: the subscriber goes on with the publisher that answered
-        assert_eq!(taken, ProducerJoin::Added);
+        assert!(taken);
         assert!(!ended);
         assert_eq!(runner_stop_receiver.try_recv(), Err(TryRecvError::Empty));
     }
@@ -2577,7 +2572,7 @@ mod tests {
         let ended = table.pending_producer_ended(&entry, None, attempt);
 
         // Assert: the relay consumer stays because a client producer feeds the track
-        assert_eq!(joined, ProducerJoin::Added);
+        assert!(joined);
         assert!(!ended);
         assert_eq!(relay_consumer.try_recv(), Err(TryRecvError::Empty));
         assert_eq!(client_consumer.try_recv(), Err(TryRecvError::Empty));
@@ -2841,7 +2836,7 @@ mod tests {
         );
 
         // Assert
-        assert_eq!(taken, ProducerJoin::Added);
+        assert!(taken);
         assert_eq!(*creation.borrow(), CreationState::Created);
         assert!(matches!(
             table.track_or_begin_creation(&track_key(), SUBSCRIBER_SESSION, SessionPeer::Client),
@@ -3059,7 +3054,7 @@ mod tests {
         );
 
         // Assert
-        assert_eq!(taken, ProducerJoin::NotTaken);
+        assert!(!taken);
         assert!(table.entry_state(recreating.entry()).is_none());
     }
 
@@ -3243,14 +3238,11 @@ mod tests {
             [(); 2].map(|()| start_attempt(&table, &entry, Attempt::EXACT_CLIENT));
         table.pending_producer_ended(&entry, None, lookup);
         table.pending_producer_ended(&entry, Some(creation_failure("refused long ago")), first);
-        assert_eq!(
-            table.add_upstream_subscription_to_track(
-                &entry,
-                PUBLISHER_SESSION,
-                producer(SubscriptionInitiator::Subscriber),
-            ),
-            ProducerJoin::Added
-        );
+        assert!(table.add_upstream_subscription_to_track(
+            &entry,
+            PUBLISHER_SESSION,
+            producer(SubscriptionInitiator::Subscriber),
+        ));
         table.pending_producer_ended(&entry, None, second);
         let third = start_attempt(&table, &entry, Attempt::EXACT_CLIENT);
         table.remove_session(PUBLISHER_SESSION);

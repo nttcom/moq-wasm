@@ -118,13 +118,8 @@ impl Publisher for moqt::Publisher {
         error_reason: String,
     ) -> BoxFuture<'a, anyhow::Result<()>> {
         Box::pin(async move {
-            self.publish_done(
-                subscription.as_moqt(),
-                status_code,
-                stream_count,
-                error_reason,
-            )
-            .await
+            self.publish_done(subscription, status_code, stream_count, error_reason)
+                .await
         })
     }
 
@@ -136,14 +131,14 @@ impl Publisher for moqt::Publisher {
         &self,
         downstream_subscription: &DownstreamSubscription,
     ) -> Box<dyn StreamSenderFactory> {
-        Box::new(self.create_stream(downstream_subscription.as_moqt()))
+        Box::new(self.create_stream(downstream_subscription))
     }
 
     fn new_datagram(
         &self,
         downstream_subscription: &DownstreamSubscription,
     ) -> Box<dyn DatagramSender> {
-        Box::new(self.create_datagram(downstream_subscription.as_moqt()))
+        Box::new(self.create_datagram(downstream_subscription))
     }
 
     fn new_fetch_sender(

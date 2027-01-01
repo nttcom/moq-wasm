@@ -136,7 +136,7 @@ impl IngestTask {
         let _serving = ServingPublisher::start(
             &cache,
             publisher_session_id,
-            subscription.as_moqt().track_properties().clone(),
+            subscription.track_properties().clone(),
         );
         let request_id = subscription.request_id();
         let drained = |end: Option<UpstreamEnd>| {

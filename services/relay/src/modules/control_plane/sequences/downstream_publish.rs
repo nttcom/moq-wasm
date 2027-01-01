@@ -157,9 +157,11 @@ impl DownstreamPublish {
             Err(error) => return Err(error.into()),
         };
         let request_id = downstream_subscription.request_id();
-        let Some(forward) = downstream_subscription.publish_ok_forward() else {
+        let moqt::Subscription::PublisherInitiated(accepted) = &*downstream_subscription else {
             bail!("PUBLISH answered without a publisher-initiated subscription");
         };
+        let (forward, new_group_request) = (accepted.forward, accepted.new_group_request);
+        let delivery_timeout = accepted.delivery_timeout;
         let subscriber_peer = super::session_peer(subscriber_session_id, &ctx.forwarder).await;
 
         #[cfg(test)]
@@ -168,7 +170,6 @@ impl DownstreamPublish {
             .before(TrackStep::ForwardedPublishAnswered)
             .await;
         let key = DownstreamRequestKey::new(subscriber_session_id, request_id);
-        let new_group_request = downstream_subscription.publish_ok_new_group_request();
         let filter_type = downstream_subscription.filter_type();
         let Some(runner_signals) = ctx.directory.register_downstream_subscription(
             entry,
@@ -185,7 +186,7 @@ impl DownstreamPublish {
                 &filter_type,
                 largest_location,
             )
-            .with_delivery_timeout(downstream_subscription.publish_ok_delivery_timeout()),
+            .with_delivery_timeout(delivery_timeout),
         ) else {
             // The relay no longer knows why the track went, and this reason
             // makes a downstream relay look publishers up again before it
