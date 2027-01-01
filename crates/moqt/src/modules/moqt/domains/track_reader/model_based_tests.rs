@@ -209,6 +209,7 @@ impl Driver {
                 subgroup_id,
                 publisher_priority: PUBLISHER_PRIORITY,
                 ends_group: false,
+                first_object: false,
             })
             .await
             .unwrap();

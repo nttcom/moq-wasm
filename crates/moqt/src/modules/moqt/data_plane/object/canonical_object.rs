@@ -40,4 +40,8 @@ pub struct SubgroupStart {
     /// The subgroup holds the last object of its group, so the stream's FIN
     /// ends the group.
     pub ends_group: bool,
+    /// The stream's first object is the first one the original publisher
+    /// published in the subgroup (draft-18 §2.2). draft-14 cannot carry it:
+    /// it is `false` on receive and ignored on send.
+    pub first_object: bool,
 }

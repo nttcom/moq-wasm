@@ -887,6 +887,7 @@ mod tests {
                     subgroup_id,
                     publisher_priority: first.publisher_priority,
                     ends_group: false,
+                    first_object: false,
                 })
                 .await
                 .unwrap()

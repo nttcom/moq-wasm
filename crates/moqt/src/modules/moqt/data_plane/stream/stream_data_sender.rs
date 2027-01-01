@@ -286,6 +286,7 @@ mod tests {
         subgroup_id: 1,
         publisher_priority: 9,
         ends_group: true,
+        first_object: false,
     };
 
     fn object(object_id: u64, status: ObjectStatus, payload: &'static [u8]) -> Object {

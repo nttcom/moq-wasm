@@ -72,6 +72,7 @@ pub fn subgroup_zero(group_id: u64) -> SubgroupStart {
         subgroup_id: 0,
         publisher_priority: PUBLISHER_PRIORITY,
         ends_group: false,
+        first_object: true,
     }
 }
 

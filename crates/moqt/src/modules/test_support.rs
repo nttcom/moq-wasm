@@ -1258,6 +1258,7 @@ pub(crate) async fn try_open_subgroup(
             subgroup_id: 0,
             publisher_priority: PUBLISHER_PRIORITY,
             ends_group: false,
+            first_object: false,
         })
         .await?;
     Ok(OpenSubgroup {
@@ -1332,6 +1333,7 @@ pub(crate) async fn send_subgroup_object(
             subgroup_id,
             publisher_priority: object.publisher_priority,
             ends_group: false,
+            first_object: false,
         })
         .await
         .unwrap();

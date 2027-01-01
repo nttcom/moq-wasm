@@ -141,6 +141,7 @@ mod real_sessions {
                     subgroup_id: 0,
                     publisher_priority: 0,
                     ends_group: false,
+                    first_object: false,
                 })
                 .await
                 .unwrap();

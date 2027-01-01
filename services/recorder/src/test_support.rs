@@ -1417,6 +1417,7 @@ pub(crate) fn reset_stream_publisher(
             subgroup_id: 0,
             publisher_priority: object.publisher_priority,
             ends_group: false,
+            first_object: false,
         };
         let mut first = factory
             .next(moqt::object::StreamPriority::NEUTRAL)

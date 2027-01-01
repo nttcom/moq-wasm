@@ -65,6 +65,9 @@ pub(crate) struct CachedObject {
     pub(crate) arrival: u64,
     /// The copy cached first came on a live subscription, not from a FETCH.
     pub(crate) arrived_live: bool,
+    /// A publisher's stream said the object is the first one published in its
+    /// subgroup (draft-18 §2.2).
+    pub(crate) starts_subgroup: bool,
 }
 
 impl CachedObject {
@@ -80,6 +83,7 @@ impl CachedObject {
             datagram_arrival_seq: None,
             arrival: 0,
             arrived_live: false,
+            starts_subgroup: false,
         }
     }
 
