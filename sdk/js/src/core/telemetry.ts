@@ -4,6 +4,7 @@ import type { LogRecord, SpanRecord } from './init'
 import { type LogSession, sessionToken } from './log'
 
 const MAX_RECORDS = 100
+const MAX_REJECTED_TOKENS = 16
 const FLUSH_INTERVAL_MS = 10_000
 
 export interface TelemetryOptions {
@@ -119,9 +120,18 @@ export class ClientTelemetry {
       })
       void this.send(endpoint, body, beacon).then((status) => {
         if (status === 401 && token !== undefined) {
-          this.rejectedTokens.add(token)
+          this.reject(token)
         }
       })
+    }
+  }
+
+  /// A token dropped from the list is sent once more and rejected again.
+  private reject(token: string): void {
+    this.rejectedTokens.add(token)
+    const [oldest] = this.rejectedTokens
+    if (this.rejectedTokens.size > MAX_REJECTED_TOKENS) {
+      this.rejectedTokens.delete(oldest)
     }
   }
 

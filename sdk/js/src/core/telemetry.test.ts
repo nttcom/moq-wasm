@@ -303,6 +303,25 @@ test('the records of a token the server rejected are sent without it', async () 
   expect(sent.map(({ body }) => body.token)).toEqual(['expired-jwt', undefined])
 })
 
+test('only the last 16 rejected tokens are kept', async () => {
+  // Arrange
+  const { telemetry: subject, sent } = telemetry(401)
+  const tokens = Array.from({ length: 17 }, (_, index) => `expired-${index}`)
+  for (const token of tokens) {
+    subject.span(span('first'), token)
+    subject.flush()
+    await settle()
+  }
+
+  // Act: the oldest and the newest of the rejected tokens are used again
+  subject.span(span('second'), tokens[0])
+  subject.span(span('second'), tokens[16])
+  subject.flush()
+
+  // Assert
+  expect(sent.slice(-2).map(({ body }) => body.token)).toEqual([tokens[0], undefined])
+})
+
 test('redact rewrites the fields of the logs and spans sent', () => {
   // Arrange
   const { telemetry: subject, sent } = telemetry(202, {
