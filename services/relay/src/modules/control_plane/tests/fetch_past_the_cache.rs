@@ -31,6 +31,7 @@ use crate::modules::{
             cached_object::{insert_aborted_group, insert_closed_group, open_group},
             location,
         },
+        settle,
     },
 };
 
@@ -166,6 +167,54 @@ async fn a_fetch_past_the_cache_the_publisher_answers_short_serves_what_the_cach
     // Assert
     assert_eq!(oks, vec![location(0, 2)]);
     assert!(errors.is_empty(), "{errors:?}");
+}
+
+#[tokio::test]
+async fn a_short_upstream_fetch_is_cancelled_although_its_viewer_cancels_meanwhile() {
+    // Arrange: the publisher's FETCH_OK ends before the second object the
+    // cache holds, and the relay's FETCH_CANCEL of it is still being sent
+    let cache_store = Arc::new(TrackCacheStore::new());
+    insert_closed_group(&cache_store.get_or_create(&track_key()), 0, &[0, 1]);
+    let (publisher, upstream) =
+        recorded_session_answering_fetch(FetchAnswer::FetchOkEnding(location(0, 1)));
+    let send_cancel = upstream.hold_fetch_cancels();
+    let subscriber = MockUpstreamSession::new(RecordedControlMessages::default());
+    let repository = session_repository_with_sessions(
+        vec![
+            (SessionId::new(2), Box::new(subscriber)),
+            (PUBLISHER, publisher),
+        ],
+        VerifiedToken::full_access(),
+    )
+    .await;
+    let namespaces = Arc::new(NamespaceRegistry::default());
+    namespaces.state().publish(
+        UpstreamRequestKey::new(PUBLISHER, 0),
+        SessionPeer::Client,
+        &ns("ns"),
+    );
+    let ctx = RelayContext {
+        cache_store,
+        namespaces,
+        ..RelayContext::for_test(repository)
+    };
+    let handler =
+        MockFetchHandler::fetching(standalone_fetch_params(location(0, 0), location(1, 0)));
+    let running_fetches = Arc::new(RunningFetches::default());
+    Fetch
+        .handle(&ctx, SessionId::new(2), Box::new(handler), &running_fetches)
+        .await;
+    wait_until(|| upstream.held_fetch_cancels() == 1)
+        .await
+        .expect("the FETCH_CANCEL should be under way");
+
+    // Act: the viewer cancels its FETCH, unless the relay answered it already
+    running_fetches.cancel(0);
+    settle().await;
+    send_cancel.add_permits(1);
+
+    // Assert
+    upstream.wait_for_upstream_cancel().await;
 }
 
 /// A FETCH of `[(0, 0), (0, 3))` of a track its publisher sends, when
@@ -307,6 +356,7 @@ async fn a_fetch_every_publisher_answers_short_of_what_is_known_is_an_internal_e
     // Assert: the short response is not left running (draft-14 §9.19)
     assert!(oks.is_empty(), "{oks:?}");
     assert_eq!(errors, vec![RequestErrorCode::InternalError]);
+    upstream.wait_for_upstream_cancel().await;
     assert_eq!(
         *upstream.fetch_cancelled_request_ids.lock().unwrap(),
         vec![0]
