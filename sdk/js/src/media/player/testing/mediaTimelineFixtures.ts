@@ -30,7 +30,7 @@ export function timelineObject(first: number, last: number): string {
 
 export function followingVideoTimeline(): SeekTimeline {
   const seek = new SeekTimeline()
-  seek.followMediaTimeline(timeline('video_timeline', ['video', 'audio']))
+  seek.followMediaTimeline(timeline('video_timeline', ['video', 'audio']), 'room')
   return seek
 }
 

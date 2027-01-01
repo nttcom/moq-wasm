@@ -228,6 +228,8 @@ export class LivePlayer {
   private audioObjectCount = 0
   private progressNotifiedAt = Number.NEGATIVE_INFINITY
   private newestVideoGroup: bigint | undefined
+  /// Unsubscribes the media timeline `timeline` follows.
+  private unsubscribeMediaTimeline: (() => Promise<void>) | undefined
   private readonly videoSwitcher: VideoSwitcher
   private readonly adaptiveBitrate = new AdaptiveBitrate()
   private adaptiveVideo = true
@@ -1258,14 +1260,24 @@ export class LivePlayer {
   }
 
   private replaceTracks(kind: MediaKind, tracks: MediaCatalogTrack[]): boolean {
-    const previous = this.tracks[kind].map((track) => track.name)
+    const previous = this.tracks[kind]
     this.tracks[kind] = tracks
-    const names = tracks.map((track) => track.name)
-    if (names.length === previous.length && names.every((name, index) => name === previous[index])) {
+    const unchanged =
+      tracks.length === previous.length &&
+      tracks.every(
+        (track, index) =>
+          track.name === previous[index].name && this.namespaceOf(track) === this.namespaceOf(previous[index])
+      )
+    if (unchanged) {
       return false
     }
+    const names = tracks.map((track) => track.name)
     this.selected[kind] = names.includes(this.selected[kind]) ? this.selected[kind] : this.startingTrack(kind, tracks)
     return true
+  }
+
+  private namespaceOf(track: MediaCatalogTrack): string {
+    return catalogTrackNamespace(track, this.context.namespace).join('/')
   }
 
   private startingTrack(kind: MediaKind, tracks: MediaCatalogTrack[]): string {
@@ -1325,9 +1337,12 @@ export class LivePlayer {
       }
       return
     }
-    if (!this.timeline.followMediaTimeline(track)) {
+    if (!this.timeline.followMediaTimeline(track, this.namespaceOf(track))) {
       return
     }
+    const leaving = this.unsubscribeMediaTimeline
+    this.unsubscribeMediaTimeline = undefined
+    await leaving?.()
     this.mediaTimelineStatus = playerStatus({ key: 'mediaTimelineNotLoaded' })
     this.changed()
     // onStateChange may have stopped the player.
@@ -1358,7 +1373,7 @@ export class LivePlayer {
       }
     }
     try {
-      await this.textTracks.subscribe(track.name, onTimeline, {
+      this.unsubscribeMediaTimeline = await this.textTracks.subscribe(track.name, onTimeline, {
         namespace: catalogTrackNamespace(track, this.context.namespace),
         currentGroup: !this.timeline.live,
         delivery: this.subscriptions.delivery,
@@ -1398,7 +1413,8 @@ export class LivePlayer {
     if (!this.timeline.live) {
       return
     }
-    if (played && this.subscriptions.get(kind)?.name === played.name) {
+    const current = this.subscriptions.get(kind)
+    if (played && current?.name === played.name && this.namespaceOf(current.track) === this.namespaceOf(played.track)) {
       return
     }
 
