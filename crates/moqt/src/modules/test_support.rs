@@ -231,7 +231,7 @@ pub(crate) async fn connect_transports_for(
 pub(crate) struct WrittenUniStream {
     pub(crate) sender: BoxedSendStream,
     pub(crate) receiver: BoxedReceiveStream,
-    _connections: (BoxedConnection, BoxedConnection),
+    pub(crate) connections: (BoxedConnection, BoxedConnection),
 }
 
 pub(crate) const WRITTEN: &[u8] = b"partial subgroup";
@@ -246,7 +246,7 @@ pub(crate) async fn written_uni_stream(name: &str, scheme: &str, path: &str) -> 
     WrittenUniStream {
         sender,
         receiver,
-        _connections: (client, server),
+        connections: (client, server),
     }
 }
 
