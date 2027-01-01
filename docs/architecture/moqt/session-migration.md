@@ -124,6 +124,7 @@ With `follow_go_away`, a lost connection is replaced in the same way, at the cur
 - Local closes and all other codes end the session.
 - **Limit**: the backoff above, for at most 60 s (about the relay's cache TTL). `Session::closed` stays pending and no `Disconnected` fires meanwhile.
 - **Readers go on**: the lost connection keeps the readers' senders until the session retires it or gives up, so a reader sees no end during the retries.
+- **Writers go on**: while the session has not ended, an `OriginalPublisher` write that a lost connection cut off, or that could open no stream (a browser refuses one once the peer's stream limit is used up), returns `WriteOutcome::NotSent`, not an error, so a publisher keeps writing through the retries. Numbering and the `FETCH` cache advance as usual.
 - **No gap fill**: once the new connection takes over, the lost one retires at once. Subscriptions resume from the next group, and missed objects are not fetched.
 - **Closed during a GOAWAY move**: if the current connection closed before the commit, it retires at once, as in a reconnect. If `Session::close` closed it, the move closes the new connection and the session ends.
 - A `GOAWAY` read after this side closed the connection starts no move.

@@ -1,7 +1,9 @@
 use crate::modules::{
     executor,
     moqt::{data_plane::object::canonical_object::Object, domains::send_targets::SendTargets},
-    transport::transport_connection::DatagramDelivery,
+    transport::{
+        transport_connection::DatagramDelivery, transport_send_stream::TransportSendError,
+    },
 };
 
 pub struct DatagramSender {
@@ -54,10 +56,12 @@ fn best_delivery(
             return Ok(wanted);
         }
     }
-    results
-        .into_iter()
-        .next()
-        .unwrap_or_else(|| Err(anyhow::anyhow!("the track has no connection")))
+    results.into_iter().next().unwrap_or_else(|| {
+        Err(TransportSendError::ConnectionLost {
+            reason: "the track has no connection".to_string(),
+        }
+        .into())
+    })
 }
 
 #[cfg(test)]

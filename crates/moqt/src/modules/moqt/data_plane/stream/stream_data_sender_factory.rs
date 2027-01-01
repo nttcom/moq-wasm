@@ -1,9 +1,12 @@
-use crate::modules::moqt::{
-    data_plane::{
-        stream::stream_data_sender::{StreamDataSender, WireStream},
-        stream_priority::StreamPriority,
+use crate::modules::{
+    moqt::{
+        data_plane::{
+            stream::stream_data_sender::{StreamDataSender, WireStream},
+            stream_priority::StreamPriority,
+        },
+        domains::send_targets::SendTargets,
     },
-    domains::send_targets::SendTargets,
+    transport::transport_send_stream::TransportSendError,
 };
 
 pub struct StreamDataSenderFactory {
@@ -31,11 +34,15 @@ impl StreamDataSenderFactory {
                     send_stream,
                     &connection.unacknowledged_streams,
                 )),
-                Err(error) => failure = Some(error),
+                // Usually the connection is gone, but Chromium also refuses a stream on
+                // a healthy one once the peer's stream limit is used up. Typed as lost
+                // either way, so a publisher drops the object instead of ending.
+                Err(error) => failure = Some(format!("{error:#}")),
             }
         }
         if streams.is_empty() {
-            return Err(failure.unwrap_or_else(|| anyhow::anyhow!("the track has no connection")));
+            let reason = failure.unwrap_or_else(|| "the track has no connection".to_string());
+            return Err(TransportSendError::ConnectionLost { reason }.into());
         }
         let sender = StreamDataSender::on_streams(streams);
         sender.set_priority(priority).await?;

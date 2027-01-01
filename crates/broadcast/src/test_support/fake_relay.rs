@@ -20,9 +20,24 @@ use crate::{
     namespace_path::parse_namespace_path,
 };
 
+/// Holds the accept of the publisher's connection.
+struct AcceptGate {
+    dialed: oneshot::Sender<()>,
+    accept: oneshot::Receiver<()>,
+}
+
 enum FirstPublish {
     Held(oneshot::Receiver<()>),
     Refused,
+}
+
+/// What the relay holds back or refuses.
+#[derive(Default)]
+struct Gates {
+    namespace: Option<oneshot::Receiver<()>>,
+    catalog: Option<oneshot::Receiver<()>>,
+    first_publish: Option<(&'static str, FirstPublish)>,
+    accept: Option<AcceptGate>,
 }
 
 pub(crate) struct FakeRelay {
@@ -45,7 +60,7 @@ impl FakeRelay {
     }
 
     pub(crate) fn spawn_draft18(name: &str) -> Self {
-        Self::spawn_with(name, Version::Draft18, None, None, None)
+        Self::spawn_with(name, Version::Draft18, Gates::default())
     }
 
     /// Holds the first PUBLISH of `track_name` until `publish_gate`. `*`
@@ -59,9 +74,10 @@ impl FakeRelay {
         Self::spawn_with(
             name,
             version,
-            None,
-            None,
-            Some((track_name, FirstPublish::Held(publish_gate))),
+            Gates {
+                first_publish: Some((track_name, FirstPublish::Held(publish_gate))),
+                ..Gates::default()
+            },
         )
     }
 
@@ -69,9 +85,10 @@ impl FakeRelay {
         Self::spawn_with(
             name,
             Version::Draft14,
-            None,
-            None,
-            Some((track_name, FirstPublish::Refused)),
+            Gates {
+                first_publish: Some((track_name, FirstPublish::Refused)),
+                ..Gates::default()
+            },
         )
     }
 
@@ -82,16 +99,43 @@ impl FakeRelay {
         namespace_gate: Option<oneshot::Receiver<()>>,
         catalog_gate: Option<oneshot::Receiver<()>>,
     ) -> Self {
-        Self::spawn_with(name, Version::Draft14, namespace_gate, catalog_gate, None)
+        Self::spawn_with(
+            name,
+            Version::Draft14,
+            Gates {
+                namespace: namespace_gate,
+                catalog: catalog_gate,
+                ..Gates::default()
+            },
+        )
     }
 
-    fn spawn_with(
+    /// Leaves the publisher's connection waiting: the first receiver resolves
+    /// once it dialed, and it is accepted on a send through the sender.
+    pub(crate) fn spawn_holding_accept(
         name: &str,
-        version: Version,
-        namespace_gate: Option<oneshot::Receiver<()>>,
-        catalog_gate: Option<oneshot::Receiver<()>>,
-        first_publish: Option<(&'static str, FirstPublish)>,
-    ) -> Self {
+    ) -> (Self, oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (dialed_sender, dialed) = oneshot::channel();
+        let (accept, accept_receiver) = oneshot::channel();
+        let gate = AcceptGate {
+            dialed: dialed_sender,
+            accept: accept_receiver,
+        };
+        let gates = Gates {
+            accept: Some(gate),
+            ..Gates::default()
+        };
+        let relay = Self::spawn_with(name, Version::Draft14, gates);
+        (relay, dialed, accept)
+    }
+
+    fn spawn_with(name: &str, version: Version, gates: Gates) -> Self {
+        let Gates {
+            namespace: namespace_gate,
+            catalog: catalog_gate,
+            first_publish,
+            accept: accept_gate,
+        } = gates;
         let config = ServerConfig {
             versions: vec![version],
             ..self_signed_server_config(name)
@@ -118,7 +162,12 @@ impl FakeRelay {
             let (mut catalog_gate, mut first_publish) = (catalog_gate, first_publish);
             let mut published_tracks = HashMap::new();
             let mut unanswered = Vec::new();
-            let handshake = endpoint.accept().await.unwrap().await.unwrap();
+            let incoming = endpoint.accept().await.unwrap();
+            if let Some(gate) = accept_gate {
+                let _ = gate.dialed.send(());
+                let _ = gate.accept.await;
+            }
+            let handshake = incoming.await.unwrap();
             let session = Arc::new(handshake.accept(&tracing::Span::current()).await.unwrap());
             let _ = session_sender.send(session.clone());
             while let Ok(event) = session.receive_event().await {

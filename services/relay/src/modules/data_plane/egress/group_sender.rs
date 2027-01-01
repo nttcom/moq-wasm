@@ -33,11 +33,8 @@ use crate::modules::{
         single_preference::{SinglePreference, converted_datagram_subgroup},
         track_key::TrackKey,
     },
-    session::{
-        data_sender::{
-            DataSender, datagram_sender::DatagramSender, stream_sender_factory::StreamSenderFactory,
-        },
-        session_closed::is_session_closed,
+    session::data_sender::{
+        DataSender, datagram_sender::DatagramSender, stream_sender_factory::StreamSenderFactory,
     },
 };
 
@@ -1682,7 +1679,7 @@ struct SentSubgroup {
 pub(super) fn subscriber_left_reason(error: &anyhow::Error) -> Option<&'static str> {
     match TransportSendError::in_chain(error)? {
         TransportSendError::Stopped { .. } => Some("peer_stopped"),
-        error if is_session_closed(error) => Some("connection_lost"),
+        error if error.is_connection_lost() => Some("connection_lost"),
         _ => None,
     }
 }

@@ -24,6 +24,7 @@ use crate::{
         executor,
         moqt::domains::{
             connection::LogicalRequestId,
+            session_context::SessionContext,
             track_writer::{DEFAULT_PRIORITY, SUBGROUP_ID},
         },
     },
@@ -90,7 +91,7 @@ pub enum WriteOutcome {
     Sent(Placement),
     /// Peer stopped the subgroup stream and no other session sent the object; cached, resumes next group.
     Stopped(Placement),
-    /// Dropped (no open group for `Within`), cached only (no writer, every writer starts after the object, or all wait for the next group after a stopped stream), or for datagram tracks, larger than every session's max datagram size (draft-14 §10.3).
+    /// Dropped (no open group for `Within`), cached only (no writer, every writer starts after the object, all wait for the next group after a stopped stream, or their sessions, which replace lost connections, lost theirs or could open no stream, as a browser cannot once the peer's stream limit is used up), or for datagram tracks, larger than every session's max datagram size (draft-14 §10.3).
     NotSent,
 }
 
@@ -694,7 +695,9 @@ impl OriginalPublisher {
     }
 
     /// Sends the object on every session that takes the track. A send error
-    /// is returned only when no session sent the object and none stopped it.
+    /// is returned only when no session sent the object and none stopped it; on
+    /// a session that replaces lost connections, a send that a lost connection
+    /// cut off, or that could open no stream, is none.
     /// Writes reach every session in the order they were numbered, and one
     /// dropped once numbered is still sent.
     pub async fn write(
@@ -1259,7 +1262,14 @@ fn queue_sends(
     let mut sends = Vec::new();
     for serving in track.outlets.iter().filter_map(Outlet::serving) {
         if serving.forward && serving.passes_filter(placement.location) {
-            sends.push(serving.send_task.send(placement, object.clone(), end_group));
+            let send = serving.send_task.send(placement, object.clone(), end_group);
+            let session = serving.publisher.session.clone();
+            sends.push(async move {
+                match send.await {
+                    Err(error) if lost_until_replaced(&session, &error) => Ok(false),
+                    sent => sent,
+                }
+            });
         } else if serving.forward && serving.is_past_end(placement.location.group_id) {
             // The track moved on, so a group still open is complete.
             drop(serving.send_task.end_group());
@@ -1270,26 +1280,48 @@ fn queue_sends(
     sends
 }
 
-fn datagram_senders(track: &OriginTrack, placement: Placement) -> Vec<DatagramSender> {
+/// Whether the object counts as not sent rather than failed: its connection
+/// was lost, or no stream could be opened, on a session that replaces lost
+/// connections.
+fn lost_until_replaced(session: &SessionContext, error: &anyhow::Error) -> bool {
+    let lost = TransportSendError::in_chain(error)
+        .is_some_and(TransportSendError::is_connection_lost)
+        && session.replaces_lost_connections();
+    if lost {
+        tracing::debug!(%error, "object not sent: no stream could be opened or the connection was lost");
+    }
+    lost
+}
+
+fn datagram_senders(
+    track: &OriginTrack,
+    placement: Placement,
+) -> Vec<(DatagramSender, Arc<SessionContext>)> {
     track
         .outlets
         .iter()
         .filter_map(Outlet::serving)
         .filter(|serving| serving.forward && serving.passes_filter(placement.location))
-        .map(|serving| serving.publisher.create_datagram(&serving.subscription))
+        .map(|serving| {
+            (
+                serving.publisher.create_datagram(&serving.subscription),
+                serving.publisher.session.clone(),
+            )
+        })
         .collect()
 }
 
 async fn send_datagrams(
-    senders: Vec<DatagramSender>,
+    senders: Vec<(DatagramSender, Arc<SessionContext>)>,
     placement: Placement,
     object: &Object,
 ) -> Result<WriteOutcome> {
     let (mut sent, mut too_large, mut failure) = (false, false, None);
-    for mut sender in senders {
+    for (mut sender, session) in senders {
         match sender.send_object(object).await {
             Ok(DatagramDelivery::Sent) => sent = true,
             Ok(DatagramDelivery::TooLarge) => too_large = true,
+            Err(error) if lost_until_replaced(&session, &error) => {}
             Err(error) => {
                 tracing::debug!(%error, "datagram send failed on one session");
                 failure.get_or_insert(error);
@@ -1345,7 +1377,13 @@ fn end_group(filter: FilterType) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
-    use std::{pin::pin, sync::LazyLock};
+    use std::{
+        pin::pin,
+        sync::{
+            LazyLock,
+            atomic::{AtomicU64, Ordering},
+        },
+    };
 
     use bytes::Bytes;
 
@@ -1358,14 +1396,14 @@ mod tests {
     use crate::modules::moqt::version::draft18::messages::{Message, RequestErrorMessage};
     use crate::modules::test_support::location;
     use crate::{
-        RequestFailure, SessionEvent, Subscription, TerminationErrorCode, TrackObject, TrackReader,
-        Version,
+        AuthorizationTokenSource, CertificateVerification, ClientConfig, RequestFailure,
+        SessionEvent, Subscription, TerminationErrorCode, TrackObject, TrackReader, Version,
         fetch::{FetchHandle, FetchOption},
         modules::test_support::{
-            DRAFTS, accept_publish, connected_sessions, data_receiver, is_notified, next_datagram,
-            next_event, next_subgroup, raw_draft18_subscribe, read_fetch_objects,
-            receive_disconnected, rejection, subscribed_track_reader, unread_events_at_the_limit,
-            within,
+            DRAFTS, accept_publish, client_with_config, connect_sessions_from, connected_sessions,
+            data_receiver, is_notified, next_datagram, next_event, next_subgroup,
+            raw_draft18_subscribe, read_fetch_objects, receive_disconnected, rejection,
+            spawn_server, subscribed_track_reader, unread_events_at_the_limit, within,
         },
         object::{
             DataReceiver, DataStreamResetCode, GroupOrder, KeyValuePair, Object, ObjectStatus,
@@ -1453,6 +1491,126 @@ mod tests {
             panic!("expected UNSUBSCRIBE from the relay");
         };
         handler
+    }
+
+    /// A client that follows GOAWAY, its track subscribed by a server that
+    /// accepts no second connection.
+    async fn subscribed_origin(
+        name: &str,
+        version: Version,
+        scheme: &str,
+        datagrams: bool,
+    ) -> Peers {
+        let (port, accept) = spawn_server(name, version);
+        let tokens = Arc::new(AtomicU64::new(0));
+        let endpoint = client_with_config(
+            ClientConfig {
+                certificate_verification: CertificateVerification::Disabled,
+                authorization_token: Some(AuthorizationTokenSource::provider(move || {
+                    let token = tokens.fetch_add(1, Ordering::SeqCst);
+                    async move { Ok(format!("token-{token}")) }
+                })),
+                ..ClientConfig::default()
+            },
+            version,
+        );
+        let (client, server) = connect_sessions_from(
+            &endpoint,
+            &format!("{scheme}://127.0.0.1:{port}/moq"),
+            accept,
+        )
+        .await
+        .unwrap();
+        let peers = Peers {
+            origin: OriginalPublisher::default(),
+            client: Arc::new(client),
+            server,
+        };
+        peers
+            .origin
+            .ensure_track(&NAMESPACE, &TRACK, FIRST_GROUP_ID, RETENTION)
+            .await
+            .unwrap();
+        peers
+            .origin
+            .set_delivery(&NAMESPACE, &TRACK, datagrams)
+            .await
+            .unwrap();
+        let mut subscriber = peers.server.subscriber();
+        let (subscribed, ()) = within(async {
+            tokio::join!(
+                subscriber.subscribe(NAMESPACE.clone(), TRACK.clone(), SubscribeOption::default()),
+                async {
+                    let event = next_event(&peers.client).await;
+                    assert!(peers.origin.handle(event).await.is_none());
+                }
+            )
+        })
+        .await;
+        subscribed.unwrap();
+        peers
+    }
+
+    /// Writes one-object groups until one is not `Sent`.
+    async fn write_until_unsent(origin: &OriginalPublisher) -> Result<WriteOutcome> {
+        within(async {
+            loop {
+                let outcome = origin
+                    .write(&NAMESPACE, &TRACK, plain(GroupBoundary::Next, b"object"))
+                    .await?;
+                if !matches!(outcome, WriteOutcome::Sent(_)) {
+                    return Ok(outcome);
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn a_write_cut_off_by_a_lost_connection_is_not_sent_while_the_session_reconnects() {
+        for version in DRAFTS {
+            for (scheme, datagrams) in [
+                ("moqt", false),
+                ("moqt", true),
+                ("https", false),
+                ("https", true),
+            ] {
+                // Arrange
+                let name = format!("origin-reconnecting-{version:?}-{scheme}-{datagrams}");
+                let peers = subscribed_origin(&name, version, scheme, datagrams).await;
+
+                // Act: a token expiry is answered with a new connection
+                peers
+                    .server
+                    .close_with_error(TerminationErrorCode::ExpiredAuthToken, "expired");
+                let outcome = write_until_unsent(&peers.origin).await;
+
+                // Assert
+                assert_eq!(
+                    outcome.unwrap(),
+                    WriteOutcome::NotSent,
+                    "{version:?} {scheme} datagrams: {datagrams}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_write_fails_once_the_session_ended() {
+        for version in DRAFTS {
+            // Arrange
+            let name = format!("origin-ended-{version:?}");
+            let peers = subscribed_origin(&name, version, "moqt", false).await;
+
+            // Act: a close without a GOAWAY ends the session
+            peers.server.close().await;
+            within(peers.client.closed()).await;
+            let outcome = write_until_unsent(&peers.origin).await;
+
+            // Assert
+            assert!(outcome.is_err(), "{version:?} {outcome:?}");
+        }
     }
 
     #[tokio::test]
