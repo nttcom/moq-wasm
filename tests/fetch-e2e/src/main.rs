@@ -33,10 +33,10 @@ use std::env;
 use std::time::Duration;
 
 use anyhow::Context;
-use e2e_client::{connect, receive_fetch, relay_url, subscribe, unique_id};
+use e2e_client::{accept_and_receive_fetch, connect, relay_url, subscribe, unique_id};
 use moqt::{
     Session, TrackName, TrackNamespace, Version,
-    fetch::{FetchDataReceiver, FetchOption},
+    fetch::{FetchHandle, FetchOption},
     object::{ContentExists, Location, StreamDataSenderFactory, Subgroup, TrackData},
     publish::PublishOption,
 };
@@ -113,12 +113,11 @@ async fn run_fetch_ns(
         )
         .await?;
     let end_location = handle.end_location;
-    let receiver = subscriber.accept_fetch_receiver(&handle).await?;
     let range = format!(
         "g{}:o{}..g{}:o{}",
         start.group_id, start.object_id, end.group_id, end.object_id
     );
-    let objects = receive_fetch_ids(receiver, label, &format!("fetch {range}")).await?;
+    let objects = receive_fetch_ids(subscriber, &handle, label, &format!("fetch {range}")).await?;
     tracing::info!("[{}] fetch done {}", label, range);
     Ok(FetchRunResult {
         objects,
@@ -143,19 +142,19 @@ async fn run_joining_fetch(
     let handle = subscriber
         .fetch_relative_joining(joining, joining_start, FetchOption::default())
         .await?;
-    let receiver = subscriber.accept_fetch_receiver(&handle).await?;
-    let received = receive_fetch_ids(receiver, label, "joining fetch").await?;
+    let received = receive_fetch_ids(subscriber, &handle, label, "joining fetch").await?;
     tracing::info!("[{}] joining fetch done", label);
     Ok(received)
 }
 
 /// `request` names the FETCH in a receive error.
 async fn receive_fetch_ids(
-    receiver: FetchDataReceiver,
+    subscriber: &mut moqt::Subscriber,
+    handle: &FetchHandle,
     label: &str,
     request: &str,
 ) -> anyhow::Result<Vec<(u64, u64)>> {
-    let objects = receive_fetch(receiver)
+    let objects = accept_and_receive_fetch(subscriber, handle)
         .await
         .with_context(|| format!("[{label}] {request} failed"))?;
     Ok(objects
