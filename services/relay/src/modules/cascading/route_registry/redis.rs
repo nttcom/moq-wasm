@@ -147,16 +147,6 @@ impl RedisRelayRouteRegistry {
         Ok(())
     }
 
-    fn parse_relay_info(relay_id: &str, values: &HashMap<String, String>) -> Option<RelayInfo> {
-        let host = values.get("host")?.clone();
-        let port = values.get("port")?.parse::<u16>().ok()?;
-        Some(RelayInfo {
-            relay_id: relay_id.to_string(),
-            host,
-            port,
-        })
-    }
-
     /// `false` when a route lost from Redis could not be restored.
     async fn refresh_owned_routes(&self) -> anyhow::Result<bool> {
         let mut all_restored = true;
@@ -216,43 +206,26 @@ impl RedisRelayRouteRegistry {
         }
     }
 
-    async fn find_active_routes(&self, key: String) -> anyhow::Result<Vec<RelayInfo>> {
-        let mut connection = self.connection.clone();
-        let route_statuses: HashMap<String, String> = connection.hgetall(&key).await?;
-
-        let candidates: Vec<String> = route_statuses
+    /// The other relays that are active among those listed under `keys`, each
+    /// once. Removes the entry of a relay without a host or a port.
+    async fn find_active_relays(&self, keys: &[String]) -> anyhow::Result<Vec<RelayInfo>> {
+        let script = redis::Script::new(include_str!("scripts/find_active_relays.lua"));
+        let mut invocation = script.prepare_invoke();
+        invocation.arg(&self.relay.relay_id);
+        for key in keys {
+            invocation.key(key);
+        }
+        let relays: Vec<(String, String, u16)> = invocation
+            .invoke_async(&mut self.connection.clone())
+            .await?;
+        Ok(relays
             .into_iter()
-            .filter(|(relay_id, status)| {
-                relay_id != &self.relay.relay_id && status == Self::ACTIVE_STATUS
+            .map(|(relay_id, host, port)| RelayInfo {
+                relay_id,
+                host,
+                port,
             })
-            .map(|(relay_id, _)| relay_id)
-            .collect();
-        if candidates.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        let mut pipe = redis::pipe();
-        for relay_id in &candidates {
-            pipe.hgetall(Self::relay_key(relay_id));
-        }
-        let relay_hashes: Vec<HashMap<String, String>> = pipe.query_async(&mut connection).await?;
-
-        let mut routes = Vec::new();
-        let mut expired = Vec::new();
-        for (relay_id, values) in candidates.into_iter().zip(relay_hashes) {
-            let Some(relay) = Self::parse_relay_info(&relay_id, &values) else {
-                expired.push(relay_id);
-                continue;
-            };
-            if values.get("status").map(String::as_str) == Some(Self::ACTIVE_STATUS) {
-                routes.push(relay);
-            }
-        }
-        // In one command: a relay can register again while another's route is removed.
-        if !expired.is_empty() {
-            let _: () = connection.hdel(&key, expired).await?;
-        }
-        Ok(routes)
+            .collect())
     }
 
     async fn register_route(&self, key: String) -> anyhow::Result<()> {
@@ -303,58 +276,23 @@ impl RedisRelayRouteRegistry {
     ) -> anyhow::Result<Vec<(TrackNamespace, Vec<RelayInfo>)>> {
         let pattern = Self::publisher_namespace_pattern(track_namespace_prefix);
         let keys = self.scan_keys(pattern).await?;
-        let lookups = keys.into_iter().filter_map(|key| {
-            let track_namespace = key
-                .strip_prefix(Self::PUBLISHER_NAMESPACE_KEY_PREFIX)
-                .and_then(|track_namespace| track_namespace.parse::<TrackNamespace>().ok())
-                .filter(|track_namespace| track_namespace.starts_with(track_namespace_prefix))?;
-            Some(async move { anyhow::Ok((track_namespace, self.find_active_routes(key).await?)) })
-        });
+        let lookups =
+            keys.into_iter().filter_map(|key| {
+                let track_namespace = key
+                    .strip_prefix(Self::PUBLISHER_NAMESPACE_KEY_PREFIX)
+                    .and_then(|track_namespace| track_namespace.parse::<TrackNamespace>().ok())
+                    .filter(|track_namespace| {
+                        track_namespace.starts_with(track_namespace_prefix)
+                    })?;
+                Some(async move {
+                    anyhow::Ok((track_namespace, self.find_active_relays(&[key]).await?))
+                })
+            });
         stream::iter(lookups)
             .buffered(32)
             .try_filter(|(_, relays)| ready(!relays.is_empty()))
             .try_collect()
             .await
-    }
-
-    async fn run_find_namespace_subscribers(
-        &self,
-        track_namespace: &TrackNamespace,
-    ) -> anyhow::Result<Vec<RelayInfo>> {
-        let mut prefixes: Vec<TrackNamespace> = track_namespace.prefixes().collect();
-        prefixes.reverse();
-        let keys: Vec<String> = prefixes
-            .iter()
-            .map(Self::subscriber_namespace_key)
-            .chain([Self::watched_namespace_key(track_namespace)])
-            .collect();
-
-        let script = redis::Script::new(include_str!("scripts/find_namespace_subscribers.lua"));
-        let mut invocation = script.prepare_invoke();
-        invocation.arg(&self.relay.relay_id);
-        for key in &keys {
-            invocation.key(key);
-        }
-        let raw: Vec<String> = invocation
-            .invoke_async(&mut self.connection.clone())
-            .await?;
-
-        let mut routes = Vec::new();
-        for chunk in raw.chunks(4) {
-            let [relay_id, host, port_str, _active_status] = chunk else {
-                continue;
-            };
-            let port = port_str
-                .parse::<u16>()
-                .map_err(|_| anyhow::anyhow!("invalid port in relay info: {port_str}"))?;
-            routes.push(RelayInfo {
-                relay_id: relay_id.clone(),
-                host: host.clone(),
-                port,
-            });
-        }
-
-        Ok(routes)
     }
 
     fn relay_key(relay_id: &str) -> String {
@@ -465,14 +403,14 @@ impl RelayRouteRegistry for RedisRelayRouteRegistry {
         &self,
         track_namespace: &TrackNamespace,
     ) -> anyhow::Result<Vec<RelayInfo>> {
-        counted(self.find_active_routes(Self::publisher_namespace_key(track_namespace))).await
+        counted(self.find_active_relays(&[Self::publisher_namespace_key(track_namespace)])).await
     }
 
     async fn find_active_track_publishers(
         &self,
         track_key: &TrackKey,
     ) -> anyhow::Result<Vec<RelayInfo>> {
-        counted(self.find_active_routes(Self::publisher_track_key(track_key))).await
+        counted(self.find_active_relays(&[Self::publisher_track_key(track_key)])).await
     }
 
     async fn find_namespace_publishers_by_prefix(
@@ -486,7 +424,14 @@ impl RelayRouteRegistry for RedisRelayRouteRegistry {
         &self,
         track_namespace: &TrackNamespace,
     ) -> anyhow::Result<Vec<RelayInfo>> {
-        counted(self.run_find_namespace_subscribers(track_namespace)).await
+        let mut prefixes: Vec<TrackNamespace> = track_namespace.prefixes().collect();
+        prefixes.reverse();
+        let keys: Vec<String> = prefixes
+            .iter()
+            .map(Self::subscriber_namespace_key)
+            .chain([Self::watched_namespace_key(track_namespace)])
+            .collect();
+        counted(self.find_active_relays(&keys)).await
     }
 }
 
@@ -616,74 +561,22 @@ mod tests {
             "route:publisher:namespace:APP-a",
         )
         .await;
-        assert_eq!(redis.command().await[0], "HGETALL");
-        redis.reply(&strings(&["relay-b", "active"]));
-        assert_eq!(redis.command().await, ["HGETALL", "relay:relay-b"]);
-        redis.reply(&strings(&["host", "b", "port", "4433", "status", "active"]));
-
-        // Assert
+        let lookup = redis.command().await;
+        redis.reply(&strings(&["relay-b", "b", "4433"]));
         let found = find.await.unwrap().unwrap();
+
+        // Assert: one script call on the route, naming this relay
+        assert_eq!(lookup[0], "EVALSHA");
+        assert_eq!(
+            lookup[2..],
+            ["1", "route:publisher:namespace:APP-a", "relay-self"]
+        );
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].0, ns("APP/a"));
         assert_eq!(found[0].1.len(), 1);
         assert_eq!(found[0].1[0].relay_id, "relay-b");
         assert_eq!(found[0].1[0].host, "b");
         assert_eq!(found[0].1[0].port, 4433);
-    }
-
-    #[tokio::test]
-    async fn relay_hashes_of_a_route_are_fetched_in_one_pipeline() {
-        // Arrange
-        let (registry, mut redis) = registry_on_scripted_redis(&[]).await;
-        let find = tokio::spawn(async move {
-            registry
-                .find_active_namespace_publishers(&ns("APP/a"))
-                .await
-        });
-
-        // Act: every relay hash is sent before any reply comes back
-        let route_lookup = redis.command().await;
-        redis.reply(&strings(&[
-            "relay-a", "active", "relay-b", "active", "relay-c", "active",
-        ]));
-        let mut relay_lookups = Vec::new();
-        for _ in 0..3 {
-            relay_lookups.push(redis.command().await);
-        }
-        for command in &relay_lookups {
-            let key = &command[1];
-            if key == "relay:relay-a" {
-                redis.reply(&strings(&["host", "a", "port", "4433", "status", "active"]));
-            } else {
-                redis.reply(&strings(&["status", "active"]));
-            }
-        }
-        let mut removal = redis.command().await;
-        redis.reply(":2\r\n");
-        let routes = find.await.unwrap().unwrap();
-
-        // Assert: the relay with info is returned and the ones without are removed together
-        assert_eq!(route_lookup, ["HGETALL", "route:publisher:namespace:APP-a"]);
-        for command in &relay_lookups {
-            assert_eq!(command[0], "HGETALL");
-        }
-        let relay_ids: HashSet<&str> = relay_lookups
-            .iter()
-            .map(|command| command[1].strip_prefix("relay:").unwrap())
-            .collect();
-        assert_eq!(relay_ids, HashSet::from(["relay-a", "relay-b", "relay-c"]));
-        removal[2..].sort();
-        assert_eq!(
-            removal,
-            [
-                "HDEL",
-                "route:publisher:namespace:APP-a",
-                "relay-b",
-                "relay-c"
-            ]
-        );
-        let routes: Vec<String> = routes.into_iter().map(|relay| relay.relay_id).collect();
-        assert_eq!(routes, ["relay-a"]);
     }
 
     #[tokio::test]
@@ -710,12 +603,7 @@ mod tests {
             route_lookups.push(redis.command().await);
         }
         for _ in 0..2 {
-            redis.reply(&strings(&["relay-b", "active"]));
-        }
-        let mut relay_lookups = Vec::new();
-        for _ in 0..2 {
-            relay_lookups.push(redis.command().await);
-            redis.reply(&strings(&["host", "b", "port", "4433", "status", "active"]));
+            redis.reply(&strings(&["relay-b", "b", "4433"]));
         }
         let found = find.await.unwrap().unwrap();
 
@@ -732,21 +620,18 @@ mod tests {
             ]
         );
         for command in &route_lookups {
-            assert_eq!(command[0], "HGETALL");
+            assert_eq!(command[0], "EVALSHA");
         }
         assert_eq!(
             route_lookups
-                .into_iter()
-                .map(|command| command[1].clone())
+                .iter()
+                .map(|command| command[3].clone())
                 .collect::<HashSet<_>>(),
             HashSet::from([
                 "route:publisher:namespace:APP-a".to_string(),
                 "route:publisher:namespace:APP-b".to_string()
             ])
         );
-        for command in relay_lookups {
-            assert_eq!(command, ["HGETALL", "relay:relay-b"]);
-        }
         let mut namespaces: Vec<_> = found
             .into_iter()
             .map(|(track_namespace, relays)| {
