@@ -25,6 +25,10 @@ export class RecorderError extends Error {
   }
 }
 
+export function recorderError(status: number, body: { error?: unknown } | null): RecorderError {
+  return new RecorderError(status, typeof body?.error === 'string' ? body.error : `the recorder answered ${status}`)
+}
+
 export type RecordingEnvironment = {
   fetch(url: string, init: RequestInit): Promise<Response>
   setTimeout(action: () => void, delayMs: number): number
@@ -195,11 +199,7 @@ async function openAnswer(
     signal: controller.signal
   })
   if (!response.ok) {
-    const body = await response.json().catch(() => ({}))
-    throw new RecorderError(
-      response.status,
-      typeof body?.error === 'string' ? body.error : `the recorder answered ${response.status}`
-    )
+    throw recorderError(response.status, await response.json().catch(() => ({})))
   }
   const reader = response.body!.getReader()
   try {

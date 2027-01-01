@@ -16,7 +16,7 @@ import type { MseTrackSource } from '../internal/mseSink'
 import type { BufferPolicy } from './jitterBuffer'
 import type { AudioVideoSync, CatchUp, LateSamples } from './livePlayout'
 import type { LivePictureKind } from './livePictureSink'
-import { BroadcastCatalog } from './broadcastCatalog'
+import { BroadcastCatalog, PUBLISHER_RETRY_MS } from './broadcastCatalog'
 import { type DeliveryObserver, UNOBSERVED_DELIVERIES } from './deliveryObserver'
 import { CmafLive, cmafSource } from './cmafLive'
 import { CmafReview } from './cmafReview'
@@ -57,7 +57,6 @@ import { parseCatalog } from '../../../pkg/moqt'
 
 const MICROS_PER_SECOND = 1_000_000
 const REVIEW_PLAYHEAD_STEP_US = 1_000_000
-const PUBLISHER_RETRY_MS = 2_000
 const ADAPT_INTERVAL_MS = 500
 const PROGRESS_NOTIFY_INTERVAL_MS = 200
 
