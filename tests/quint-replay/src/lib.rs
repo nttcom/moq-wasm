@@ -1,13 +1,17 @@
 //! Reads the traces `docs/architecture/moqt/models/mbt.sh` generates from the
 //! Quint models and replays them on the code, for the model-based tests.
 //!
-//! A model-based test implements [`Driver`] and calls [`replay_all`].
+//! A model-based test implements [`Driver`] and calls [`replay_all`]. One that
+//! needs a loop of its own runs it with [`replay_every_trace`].
 //!
 //! Everything panics on a missing or malformed trace: only tests use it.
 
 use std::{collections::BTreeMap, fmt::Debug, fs, io::Write, path::PathBuf};
 
-use serde::{Deserialize, Deserializer, de::DeserializeOwned};
+use serde::{
+    Deserialize, Deserializer,
+    de::{DeserializeOwned, Error},
+};
 use tokio::runtime::{Builder, RngSeed};
 
 pub use pretty_assertions::assert_eq;
@@ -16,6 +20,8 @@ pub use serde_json::Value;
 const TRACES_ENV: &str = "MODEL_TRACES";
 
 pub struct Trace {
+    /// The place of the trace among those replayed.
+    pub index: usize,
     pub path: PathBuf,
     pub states: Vec<Value>,
 }
@@ -31,10 +37,15 @@ pub fn traces() -> Vec<Trace> {
     assert!(!paths.is_empty(), "no traces in {dir}");
     paths
         .into_iter()
-        .map(|path| {
+        .enumerate()
+        .map(|(index, path)| {
             let json: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
             let states = json["states"].as_array().unwrap().clone();
-            Trace { path, states }
+            Trace {
+                index,
+                path,
+                states,
+            }
         })
         .collect()
 }
@@ -99,6 +110,21 @@ pub fn negative_as_none<'de, D: Deserializer<'de>>(
     i64::deserialize(deserializer).map(|value| u64::try_from(value).ok())
 }
 
+/// Deserializes a model map keyed `0..N` into an array.
+pub fn by_index<'de, D, T, const N: usize>(deserializer: D) -> Result<[T; N], D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    let mut map = BTreeMap::<usize, T>::deserialize(deserializer)?;
+    if !map.keys().copied().eq(0..N) {
+        return Err(D::Error::custom(format_args!(
+            "the map is not keyed 0..{N}"
+        )));
+    }
+    Ok(std::array::from_fn(|index| map.remove(&index).unwrap()))
+}
+
 /// One step of a trace: the action the model took and the state it left.
 pub struct Step<S> {
     pub action: String,
@@ -116,6 +142,20 @@ impl<S> Step<S> {
             .unwrap_or_else(|| panic!("{} picks no {name}", self.action));
         itf::from_value(value.clone()).unwrap_or_else(|error| panic!("pick {name}: {error}"))
     }
+
+    /// Every pick as ` name=value`, for the line a replay prints per step.
+    fn picked(&self) -> String {
+        self.picks
+            .iter()
+            .map(|(name, value)| {
+                let value = value
+                    .get("#bigint")
+                    .and_then(Value::as_str)
+                    .map_or_else(|| value.to_string(), str::to_owned);
+                format!(" {name}={value}")
+            })
+            .collect()
+    }
 }
 
 /// Drives the code through one trace. [`replay_all`] makes a new one per trace.
@@ -132,13 +172,15 @@ pub trait Driver: Sized {
     /// not have are ignored.
     type State: DeserializeOwned + Debug;
 
-    async fn new(init: &Self::State) -> Self;
+    /// `index` is [`Trace::index`] and `steps` the whole trace, the initial
+    /// state first.
+    async fn new(index: usize, steps: &[Step<Self::State>]) -> Self;
 
     async fn step(&mut self, before: &Self::State, step: &Step<Self::State>);
 
     /// Asserts that the code is in the model's state; called after `new` and
     /// after every step.
-    fn check(&mut self, model: &Self::State);
+    async fn check(&mut self, model: &Self::State);
 }
 
 /// Replays every trace in `MODEL_TRACES` with a [`Driver`] of its own.
@@ -151,48 +193,48 @@ pub fn replay_all<D: Driver>() {
 /// and is the same in every run. `replay` counts the steps of each action.
 pub fn replay_every_trace(replay: impl AsyncFn(&Trace, &mut BTreeMap<String, usize>)) {
     let mut replayed = BTreeMap::new();
-    for (index, trace) in traces().iter().enumerate() {
+    for trace in traces() {
         Builder::new_current_thread()
             .enable_all()
             .start_paused(true)
-            .rng_seed(RngSeed::from_bytes(&index.to_le_bytes()))
+            .rng_seed(RngSeed::from_bytes(&trace.index.to_le_bytes()))
             .build()
             .unwrap()
-            .block_on(replay(trace, &mut replayed));
+            .block_on(replay(&trace, &mut replayed));
     }
     // Not `eprintln!`, which a passing test keeps to itself.
     writeln!(std::io::stderr(), "replayed steps: {replayed:?}").unwrap();
 }
 
-async fn replay<D: Driver>(trace: &Trace, replayed: &mut BTreeMap<String, usize>) {
+/// Every state of `trace`, the initial one first.
+fn steps<S: DeserializeOwned>(trace: &Trace) -> Vec<Step<S>> {
     let path = trace.path.display();
-    let steps: Vec<Step<D::State>> = trace
+    trace
         .states
         .iter()
         .enumerate()
         .map(|(index, state)| {
             load(state).unwrap_or_else(|error| panic!("{path} step {index}: {error}"))
         })
-        .collect();
+        .collect()
+}
+
+async fn replay<D: Driver>(trace: &Trace, replayed: &mut BTreeMap<String, usize>) {
+    let path = trace.path.display();
+    let steps = steps::<D::State>(trace);
     eprintln!("{path} init");
-    let mut driver = D::new(&steps[0].state).await;
-    driver.check(&steps[0].state);
+    let mut driver = D::new(trace.index, &steps).await;
+    driver.check(&steps[0].state).await;
     for (index, pair) in steps.windows(2).enumerate() {
         let (before, step) = (&pair[0].state, &pair[1]);
-        let picks: String = step
-            .picks
-            .iter()
-            .map(|(name, value)| {
-                let value = value
-                    .get("#bigint")
-                    .and_then(Value::as_str)
-                    .map_or_else(|| value.to_string(), str::to_owned);
-                format!(" {name}={value}")
-            })
-            .collect();
-        eprintln!("{path} step {}: {}{picks}", index + 1, step.action);
+        eprintln!(
+            "{path} step {}: {}{}",
+            index + 1,
+            step.action,
+            step.picked()
+        );
         driver.step(before, step).await;
-        driver.check(&step.state);
+        driver.check(&step.state).await;
         *replayed.entry(step.action.clone()).or_default() += 1;
     }
 }
@@ -282,7 +324,7 @@ mod tests {
     impl Driver for SingleDriver {
         type State = Single;
 
-        async fn new(_init: &Single) -> Self {
+        async fn new(_index: usize, _steps: &[Step<Single>]) -> Self {
             Self { picked: Vec::new() }
         }
 
@@ -292,7 +334,7 @@ mod tests {
             self.picked.push(step.pick("g"));
         }
 
-        fn check(&mut self, model: &Single) {
+        async fn check(&mut self, model: &Single) {
             assert_eq!(model.sent_locations, BTreeSet::from([(1, 2)]));
             assert_eq!(model.per_group, BTreeMap::from([(0, 3)]));
             if let Cut::At(cut) = model.cut {
@@ -310,6 +352,7 @@ mod tests {
         let none = json!({ "tag": "None", "value": { "#tup": [] } });
         let some = json!({ "tag": "Some", "value": int(7) });
         let trace = Trace {
+            index: 0,
             path: "trace".into(),
             states: vec![
                 state("init", json!({ "g": none }), single(waiting, -1)),
@@ -324,6 +367,23 @@ mod tests {
 
         // Assert
         assert_eq!(replayed, BTreeMap::from([("advance".to_owned(), 1)]));
+    }
+
+    #[test]
+    fn a_map_keyed_from_zero_is_an_array() {
+        // Arrange
+        #[derive(Deserialize)]
+        struct Keyed(#[serde(deserialize_with = "by_index")] [u64; 2]);
+        let full = json!({ "#map": [[int(1), int(5)], [int(0), int(4)]] });
+        let gap = json!({ "#map": [[int(0), int(4)], [int(2), int(5)]] });
+
+        // Act
+        let full = itf::from_value::<Keyed>(full).unwrap();
+        let gap = itf::from_value::<Keyed>(gap);
+
+        // Assert
+        assert_eq!(full.0, [4, 5]);
+        assert!(gap.is_err());
     }
 
     #[test]

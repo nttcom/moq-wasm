@@ -54,7 +54,8 @@ impl Driver {
 impl quint_replay::Driver for Driver {
     type State = ModelState;
 
-    async fn new(init: &ModelState) -> Self {
+    async fn new(_index: usize, steps: &[Step<ModelState>]) -> Self {
+        let init = &steps[0].state;
         Self {
             cutover: GroupCutover::waiting_after(init.newest, init.current_start),
             seen: init.seen.clone(),
@@ -90,7 +91,7 @@ impl quint_replay::Driver for Driver {
         }
     }
 
-    fn check(&mut self, model: &ModelState) {
+    async fn check(&mut self, model: &ModelState) {
         assert_eq!(self.cutover.cutover, model.cut, "the cutover");
         assert_eq!(
             self.cutover.newest, model.newest,

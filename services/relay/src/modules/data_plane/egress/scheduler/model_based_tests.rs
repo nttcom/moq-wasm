@@ -1,11 +1,8 @@
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    time::Duration,
-};
+use std::{collections::BTreeSet, time::Duration};
 
 use moqt::subscribe::FilterType;
-use quint_replay::{Step, negative_as_none, replay_all};
-use serde::{Deserialize, Deserializer};
+use quint_replay::{Step, by_index, negative_as_none, replay_all};
+use serde::Deserialize;
 use tokio::task::JoinHandle;
 
 use super::*;
@@ -50,7 +47,7 @@ fn first_object_id(run: u64) -> u64 {
 #[derive(Debug, Deserialize)]
 struct State {
     /// The newest run of each group, 0 for none.
-    #[serde(rename = "cache", deserialize_with = "per_group")]
+    #[serde(rename = "cache", deserialize_with = "by_index")]
     runs: [u64; 2],
     #[serde(deserialize_with = "negative_as_none")]
     largest: Option<u64>,
@@ -60,7 +57,7 @@ struct State {
     floor: Option<u64>,
     position: u64,
     work: BTreeSet<u64>,
-    #[serde(deserialize_with = "per_group")]
+    #[serde(deserialize_with = "by_index")]
     recorded: [u64; 2],
     observed: BTreeSet<u64>,
     resuming: bool,
@@ -102,11 +99,6 @@ fn filter_to(start: u64, end: u64) -> FilterType {
     }
 }
 
-fn per_group<'de, D: Deserializer<'de>>(deserializer: D) -> Result<[u64; 2], D::Error> {
-    let by_group = BTreeMap::<u64, u64>::deserialize(deserializer)?;
-    Ok([by_group[&0], by_group[&1]])
-}
-
 /// A stream that delivers the first object of `run` and resets, so that the
 /// next stream of its subgroup starts the next run.
 fn arrive(cache: &TrackCache, run: u64) {
@@ -141,7 +133,8 @@ struct Driver {
 impl quint_replay::Driver for Driver {
     type State = State;
 
-    async fn new(init: &State) -> Self {
+    async fn new(_index: usize, steps: &[Step<State>]) -> Self {
+        let init = &steps[0].state;
         let cache = Arc::new(TrackCache::with_subgroup_opened_capacity(1));
         if init.runs[0] != 0 {
             arrive(&cache, init.runs[0]);
@@ -219,7 +212,7 @@ impl quint_replay::Driver for Driver {
         }
     }
 
-    fn check(&mut self, model: &State) {
+    async fn check(&mut self, model: &State) {
         assert_eq!(
             self.scheduler.is_finished(),
             model.exited,

@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
-use quint_replay::{Trace, Value, boolean, int, map, traces, uint, var};
+use quint_replay::{Step, replay_all};
+use serde::{Deserialize, Deserializer};
 
 use super::*;
 
@@ -10,10 +11,6 @@ const CONFIG: ArbiterConfig = ArbiterConfig {
     hold_timeout_ms: 5 * UNIT_MS,
 };
 const ENTRIES: usize = 2;
-
-fn string(value: &Value) -> String {
-    value.as_str().unwrap().to_owned()
-}
 
 /// `other` is not a candidate.
 fn namespace(who: &str) -> String {
@@ -34,28 +31,24 @@ fn sender(namespace: &str) -> String {
         .to_string()
 }
 
-#[derive(Debug)]
+fn units<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+    u64::deserialize(deserializer).map(|value| value * UNIT_MS)
+}
+
+#[derive(Debug, Deserialize)]
 struct Event {
     kind: String,
     who: String,
     num: u64,
+    #[serde(rename = "basis", deserialize_with = "units")]
     basis_ms: u64,
+    #[serde(rename = "dt", deserialize_with = "units")]
     dt_ms: u64,
+    #[serde(rename = "now", deserialize_with = "units")]
     now_ms: u64,
 }
 
 impl Event {
-    fn new(event: &Value) -> Self {
-        Self {
-            kind: string(&event["kind"]),
-            who: string(&event["who"]),
-            num: uint(&event["num"]),
-            basis_ms: uint(&event["basis"]) * UNIT_MS,
-            dt_ms: uint(&event["dt"]) * UNIT_MS,
-            now_ms: uint(&event["now"]) * UNIT_MS,
-        }
-    }
-
     fn chunk(&self) -> Action {
         Action {
             seq: self.num,
@@ -79,31 +72,28 @@ impl Event {
     }
 }
 
+fn seqs<'de, D: Deserializer<'de>>(deserializer: D) -> Result<BTreeMap<String, u64>, D::Error> {
+    let seqs = BTreeMap::<String, i64>::deserialize(deserializer)?;
+    Ok(seqs
+        .into_iter()
+        .filter_map(|(who, seq)| Some((who, u64::try_from(seq).ok()?)))
+        .collect())
+}
+
 /// `seq` leaves out the model's -1, which means no seq.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Deserialize)]
 struct State {
     op: String,
     enabled: bool,
+    #[serde(deserialize_with = "seqs")]
     seq: BTreeMap<String, u64>,
+    #[serde(rename = "armed", deserialize_with = "units")]
     armed_ms: u64,
     stale: bool,
     held: String,
 }
 
 impl State {
-    fn expected(s: &Value) -> Self {
-        Self {
-            op: string(&s["op"]),
-            enabled: boolean(&s["enabled"]),
-            seq: map(&s["seq"])
-                .filter_map(|(who, seq)| Some((string(who), u64::try_from(int(seq)).ok()?)))
-                .collect(),
-            armed_ms: uint(&s["armed"]) * UNIT_MS,
-            stale: boolean(&s["stale"]),
-            held: string(&s["held"]),
-        }
-    }
-
     fn of(arbiter: &Arbiter) -> Self {
         Self {
             op: arbiter.operator.as_deref().map(sender).unwrap_or_default(),
@@ -136,15 +126,21 @@ struct Outcome {
     holds: Vec<String>,
 }
 
+/// The model's variable `out`.
+#[derive(Debug, Deserialize)]
+struct Out {
+    count: usize,
+    control: String,
+    hold: String,
+}
+
 impl Outcome {
     /// `state` is the state after the call.
-    fn expected(out: &Value, event: &Event, state: &State) -> Self {
-        let count = usize::try_from(uint(&out["count"])).unwrap();
+    fn expected(out: &Out, event: &Event, state: &State) -> Self {
         let actions = event.chunk().actions;
-        let control = string(&out["control"]);
-        let hold = string(&out["hold"]);
+        let (control, hold) = (out.control.clone(), out.hold.clone());
         Self {
-            applied: actions[actions.len() - count..]
+            applied: actions[actions.len() - out.count..]
                 .iter()
                 .map(|values| (namespace(&event.who), values.clone()))
                 .collect(),
@@ -173,55 +169,43 @@ impl Outcome {
     }
 }
 
-struct Step {
+#[derive(Debug, Deserialize)]
+struct Model {
     event: Event,
-    state: State,
-    outcome: Outcome,
+    s: State,
+    out: Out,
 }
 
-impl Step {
-    fn new(state: &Value) -> Self {
-        let event = Event::new(var(state, "event"));
-        let s = State::expected(var(state, "s"));
-        let outcome = Outcome::expected(var(state, "out"), &event, &s);
+struct Driver {
+    arbiter: Arbiter,
+    outputs: Vec<Output>,
+}
+
+impl quint_replay::Driver for Driver {
+    type State = Model;
+
+    async fn new(_index: usize, _steps: &[Step<Model>]) -> Self {
         Self {
-            event,
-            state: s,
-            outcome,
+            arbiter: Arbiter::new(CONFIG),
+            outputs: Vec::new(),
         }
     }
-}
 
-fn replay(trace: &Trace) {
-    let steps: Vec<Step> = trace.states.iter().map(Step::new).collect();
-    let mut arbiter = Arbiter::new(CONFIG);
-    assert_eq!(
-        State::of(&arbiter),
-        steps[0].state,
-        "{}: init",
-        trace.path.display()
-    );
-    for (index, step) in steps.iter().enumerate().skip(1) {
-        let at = format!("{} step {index}: {:?}", trace.path.display(), step.event);
-        let outputs = step.event.call(&mut arbiter);
-        assert_eq!(Outcome::of(&outputs), step.outcome, "{at}");
-        assert_eq!(State::of(&arbiter), step.state, "{at}");
-        assert_eq!(
-            arbiter.driver(),
-            step.state.driver().as_deref(),
-            "{at}: driver"
-        );
+    async fn step(&mut self, _before: &Model, step: &Step<Model>) {
+        self.outputs = step.state.event.call(&mut self.arbiter);
+    }
+
+    async fn check(&mut self, model: &Model) {
+        let outcome = Outcome::expected(&model.out, &model.event, &model.s);
+        assert_eq!(Outcome::of(&self.outputs), outcome);
+        assert_eq!(State::of(&self.arbiter), model.s);
+        assert_eq!(self.arbiter.driver(), model.s.driver().as_deref(), "driver");
     }
 }
 
 #[test]
 #[ignore = "replays the traces docs/architecture/moqt/models/mbt.sh generates"]
 fn the_code_follows_every_trace_of_the_model() {
-    // Arrange
-    let traces = traces();
-
     // Act / Assert
-    for trace in &traces {
-        replay(trace);
-    }
+    replay_all::<Driver>();
 }
