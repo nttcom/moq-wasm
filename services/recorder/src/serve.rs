@@ -10,7 +10,7 @@ use tokio::{net::TcpListener, sync::OwnedRwLockWriteGuard};
 use crate::{
     LauncherKind, ServeArgs, api_server,
     bot_recordings::BotRecordings,
-    follow_ups::{FollowUps, TranscribeLaunch, VisualIndexLaunch},
+    follow_ups::{FollowUps, TranscribeLaunch},
     recordings::{Recordings, ReplayConfig},
     search_index::SearchIndex,
     search_retention::SearchRetentionTask,
@@ -76,7 +76,8 @@ pub(crate) fn recordings(args: &ServeArgs, store: RecordingStore) -> Result<Reco
     Ok(Recordings::new(store, vts_client(args), replay_config))
 }
 
-/// Fails when the composite job of `--launcher` cannot be prepared.
+/// Fails when a job of `--launcher` cannot be prepared: the composite job, and
+/// the transcribe and visual index jobs that are not skipped.
 pub(crate) fn follow_ups(args: &ServeArgs, store: RecordingStore) -> Result<FollowUps> {
     Ok(FollowUps {
         store,
@@ -86,9 +87,10 @@ pub(crate) fn follow_ups(args: &ServeArgs, store: RecordingStore) -> Result<Foll
             args.launcher,
             args.composite_job.as_deref(),
             "composite-job",
-        )?,
-        transcribe: transcribe_launch(args),
-        visual_index: visual_index_launch(args),
+        )
+        .context("cannot prepare the composite job")?,
+        transcribe: transcribe_launch(args)?,
+        visual_index: visual_index_launch(args)?,
     })
 }
 
@@ -115,46 +117,44 @@ fn launcher(kind: LauncherKind, job: Option<&str>, flag: &str) -> Result<JobLaun
     })
 }
 
-fn transcribe_launch(args: &ServeArgs) -> TranscribeLaunch {
+fn transcribe_launch(args: &ServeArgs) -> Result<TranscribeLaunch> {
     let Some(asr_url) = args.asr_url.clone() else {
-        return TranscribeLaunch::Skipped("--asr-url is not configured".to_string());
+        return Ok(TranscribeLaunch::Skipped(
+            "--asr-url is not configured".to_string(),
+        ));
     };
     if args.launcher != LauncherKind::Local && args.transcribe_job.is_none() {
-        return TranscribeLaunch::Skipped("--transcribe-job is not configured".to_string());
+        return Ok(TranscribeLaunch::Skipped(
+            "--transcribe-job is not configured".to_string(),
+        ));
     }
-    match launcher(
+    let launcher = launcher(
         args.launcher,
         args.transcribe_job.as_deref(),
         "transcribe-job",
-    ) {
-        Ok(launcher) => TranscribeLaunch::Ready {
-            asr_url,
-            asr_identity_token: args.asr_identity_token,
-            launcher,
-        },
-        Err(error) => {
-            TranscribeLaunch::Failed(format!("cannot prepare the transcribe job: {error:#}"))
-        }
-    }
+    )
+    .context("cannot prepare the transcribe job")?;
+    Ok(TranscribeLaunch::Ready {
+        asr_url,
+        asr_identity_token: args.asr_identity_token,
+        launcher,
+    })
 }
 
-fn visual_index_launch(args: &ServeArgs) -> VisualIndexLaunch {
+fn visual_index_launch(args: &ServeArgs) -> Result<Option<JobLauncher>> {
     if args.search.search_qdrant_url.is_none() || args.search.search_embedding_url.is_none() {
-        return VisualIndexLaunch::Skipped;
+        return Ok(None);
     }
     if args.launcher != LauncherKind::Local && args.visual_index_job.is_none() {
-        return VisualIndexLaunch::Skipped;
+        return Ok(None);
     }
-    match launcher(
+    let launcher = launcher(
         args.launcher,
         args.visual_index_job.as_deref(),
         "visual-index-job",
-    ) {
-        Ok(launcher) => VisualIndexLaunch::Ready { launcher },
-        Err(error) => {
-            VisualIndexLaunch::Failed(format!("cannot prepare the visual index job: {error:#}"))
-        }
-    }
+    )
+    .context("cannot prepare the visual index job")?;
+    Ok(Some(launcher))
 }
 
 /// The recording API and, on its own listener, the routes `recorder bot` calls.
@@ -202,7 +202,7 @@ mod tests {
     use url::Url;
 
     use super::*;
-    use crate::test_support::serve_args;
+    use crate::test_support::{scratch_dir, serve_args};
 
     #[test]
     fn a_replay_limit_per_app_outside_1_to_max_replays_is_refused() {
@@ -235,9 +235,9 @@ mod tests {
         local.asr_identity_token = true;
 
         // Act
-        let missing_asr_url = transcribe_launch(&without_url);
-        let missing_job = transcribe_launch(&without_job);
-        let local = transcribe_launch(&local);
+        let missing_asr_url = transcribe_launch(&without_url).unwrap();
+        let missing_job = transcribe_launch(&without_job).unwrap();
+        let local = transcribe_launch(&local).unwrap();
 
         // Assert
         assert!(matches!(
@@ -275,13 +275,59 @@ mod tests {
         local.search = search;
 
         // Act
-        let skipped_search = visual_index_launch(&without_search);
-        let skipped_template = visual_index_launch(&without_template);
-        let ready = visual_index_launch(&local);
+        let skipped_search = visual_index_launch(&without_search).unwrap();
+        let skipped_template = visual_index_launch(&without_template).unwrap();
+        let ready = visual_index_launch(&local).unwrap();
 
         // Assert
-        assert!(matches!(skipped_search, VisualIndexLaunch::Skipped));
-        assert!(matches!(skipped_template, VisualIndexLaunch::Skipped));
-        assert!(matches!(ready, VisualIndexLaunch::Ready { .. }));
+        assert!(skipped_search.is_none());
+        assert!(skipped_template.is_none());
+        assert!(ready.is_some());
+    }
+
+    #[test]
+    fn a_job_manifest_that_is_not_json_fails_follow_ups() {
+        // Arrange: the composite job, which is prepared first, has a good manifest
+        let dir = scratch_dir();
+        let manifest = dir.join("job.json");
+        let job = r#"{"metadata":{},"spec":{"template":{"spec":{"containers":[{}]}}}}"#;
+        std::fs::write(&manifest, job).unwrap();
+        let broken = dir.join("broken.json");
+        std::fs::write(&broken, "not JSON").unwrap();
+        let kubernetes = || {
+            let mut args = serve_args(1, None);
+            args.launcher = LauncherKind::Kubernetes;
+            args.composite_job = Some(manifest.display().to_string());
+            args
+        };
+        let mut transcribe = kubernetes();
+        transcribe.asr_url = Some("http://asr.invalid".to_string());
+        transcribe.transcribe_job = Some(broken.display().to_string());
+        let mut visual_index = kubernetes();
+        visual_index.search = crate::SearchArgs {
+            search_qdrant_url: Some(Url::parse("http://qdrant.invalid").unwrap()),
+            search_embedding_url: Some(Url::parse("http://embedding.invalid").unwrap()),
+            search_qdrant_api_key: None,
+        };
+        visual_index.visual_index_job = Some(broken.display().to_string());
+        let store = RecordingStore::open(&transcribe.store).unwrap();
+
+        // Act
+        let [transcribe, visual_index] = [transcribe, visual_index].map(|args| {
+            let error = follow_ups(&args, store.clone()).err();
+            format!("{:#}", error.expect("follow_ups failed"))
+        });
+
+        // Assert
+        let cause = format!("{} is not a JSON Job manifest", broken.display());
+        assert!(
+            transcribe.starts_with(&format!("cannot prepare the transcribe job: {cause}")),
+            "{transcribe}"
+        );
+        assert!(
+            visual_index.starts_with(&format!("cannot prepare the visual index job: {cause}")),
+            "{visual_index}"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
