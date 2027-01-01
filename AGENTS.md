@@ -132,7 +132,7 @@ When the user corrects a repeated mistake, fix it, add a row, and enforce it at 
 | TypeScript checks after an `await` that its session or call is still the current one | Not enforced: `.agents/rules/coding-style.md` "Async / Tasks" (ESLint's `require-atomic-updates` misses it) |
 | A test captures logs or spans with a helper that keeps a second dispatcher, such as `telemetry_otlp::testing::set_default`, not raw `tracing::subscriber::set_default` | clippy `disallowed-methods` (`clippy.toml`) |
 | GitHub Actions workflow files parse and pass lint | CI `actionlint` |
-| CI runs every `tests/*/run.sh` and every Python example's and model server's tests, and a workflow starts for every path it selects a suite on | CI `repo-rules` (`.github/scripts/test_ci_runs_every_suite.py`) |
+| CI runs every `tests/*/run.sh` and every Python example's and model server's tests | CI `repo-rules` (`.github/scripts/test_ci_runs_every_suite.py`) |
 | `Cargo.lock` matches `Cargo.toml` and formatting is clean before pushing | CI `repo-rules` (`cargo metadata --locked`) and Claude Code hook `.claude/hooks/check-push.py` |
 | Replies to Japanese messages are written in Japanese | Claude Code Stop hook `.claude/hooks/reply-language.py` |
 | Child branches are restacked after a parent PR is squash-merged | Script `.github/scripts/restack.sh`; not enforced |

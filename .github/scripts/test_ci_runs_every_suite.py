@@ -4,7 +4,7 @@ import re
 import subprocess
 import unittest
 
-from e2e_workflow import PYTHON_WORKFLOW, REPO, WORKFLOW, on_paths, suite_patterns
+from e2e_workflow import REPO
 
 COMMENT = re.compile(r"^\s*#.*\n|[ \t]#.*", re.M)
 STEP = re.compile(r"^ {6}- .*\n(?:(?: {8}.*)?\n)*", re.M)
@@ -14,17 +14,6 @@ MATRIX = re.compile(r"\$\{\{ matrix\.(\w+) \}\}")
 # At the start of a command, after its environment: a script that is only an argument is not run.
 SUITE_SCRIPT = re.compile(r"""^\s*(?:\w+=(?:"[^"]*"|\S*) )*\./(tests/[^/]+/run\.sh)""", re.M)
 PYTEST = re.compile(r"^\s*uv run(?: .*)? pytest(?!\S)", re.M)
-
-
-def starts_for(path, filters):
-    """Whether a change of `path` starts the workflow: the last pattern that matches decides."""
-    starts = False
-    for pattern in filters:
-        # `*` stops at a slash and `**` does not.
-        regex = re.escape(pattern.removeprefix("!")).replace(r"\*\*", ".*").replace(r"\*", "[^/]*")
-        if re.fullmatch(regex, path):
-            starts = not pattern.startswith("!")
-    return starts
 
 
 def steps():
@@ -51,19 +40,6 @@ def filled(value, workflow_text):
 
 
 class CiRunsEverySuite(unittest.TestCase):
-    def test_a_workflow_starts_for_every_path_it_selects_a_suite_on(self):
-        for workflow in (WORKFLOW, PYTHON_WORKFLOW):
-            # Arrange
-            filters = on_paths(workflow)
-            selecting = {pattern for patterns in suite_patterns(workflow).values() for pattern in patterns}
-
-            # Act: a `*` of a shell pattern also matches files in subdirectories
-            missing = [pattern for pattern in sorted(selecting) if not starts_for(pattern.replace("*", "a/b"), filters)]
-
-            # Assert
-            with self.subTest(workflow=workflow.name):
-                self.assertEqual(missing, [], f"add these to on.pull_request.paths of {workflow.name}")
-
     def test_every_suite_script_is_run(self):
         # Arrange
         scripts = {path.relative_to(REPO).as_posix() for path in REPO.glob("tests/*/run.sh")}

@@ -95,14 +95,12 @@ jobs:
               .gitignore|package.json|package-lock.json|examples/browser/*|sdk/js/*|tests/browser-e2e/*) js=true ;;
             esac
 
-            # The wasm, noise-suppressor, and secure-objects crates and the crates they build from (cargo tree -p wasm -p noise-suppressor -p secure-objects --target wasm32-unknown-unknown).
             case "$path" in
-              package.json|package-lock.json|examples/browser/*|sdk/js/*|crates/noise-suppressor/*|crates/auth-token/*|crates/moqt/*|crates/broadcast/*|crates/mediapack/*|crates/msf/*|crates/secure-objects/*|crates/telemetry/*|crates/telemetry-report/*|Cargo.toml|rust-toolchain|.cargo/config.toml|.github/actions/setup-wasm-pack/*) sdk_package=true ;;
+              package.json|package-lock.json|examples/browser/*|sdk/js/*|Cargo.toml|rust-toolchain|.cargo/config.toml|.github/actions/setup-wasm-pack/*) sdk_package=true ;;
             esac
 
-            # The console web imports moq-wasm from sdk/js and builds its wasm module.
             case "$path" in
-              services/console/web/*|sdk/js/*|crates/noise-suppressor/*|crates/auth-token/*|crates/moqt/*|crates/broadcast/*|crates/mediapack/*|crates/msf/*|crates/secure-objects/*|crates/telemetry/*|crates/telemetry-report/*|Cargo.toml|Cargo.lock|rust-toolchain|.cargo/config.toml|package.json|package-lock.json|.github/actions/setup-wasm-pack/*) console_web=true ;;
+              services/console/web/*|Cargo.toml|rust-toolchain|.cargo/config.toml|package.json|package-lock.json|.github/actions/setup-wasm-pack/*) console_web=true ;;
             esac
 
             case "$path" in
@@ -114,11 +112,9 @@ jobs:
             esac
           done < changed-files.txt
 
-          # Cargo.lock selects the SDK package only when it changes a package wasm depends on.
-          if [[ "$sdk_package" == "false" ]] && grep -qx Cargo.lock changed-files.txt; then
-            hits="$(python3 .github/scripts/cargo-lock-changes.py "$DIFF_BASE" wasm)"
-            if [[ -n "$hits" ]]; then sdk_package=true; fi
-          fi
+          # The wasm modules of sdk/js, which the console web builds too.
+          hits="$(python3 .github/scripts/cargo_changes.py "$DIFF_BASE" wasm noise-suppressor < changed-files.txt)"
+          if [[ -n "$hits" ]]; then sdk_package=true; console_web=true; fi
 
           {
             echo "rust=$rust"

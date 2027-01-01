@@ -83,14 +83,9 @@ def push_path_crates(lines):
     }
 
 
-def changed_job_crates(lines):
+def changes_job_roots(lines):
     changes_text = "\n".join(indented_block(lines, "  changes:", 2))
-    return set(re.findall(r"crates/([^/|*)\s]+)/\*", changes_text))
-
-
-def cargo_lock_roots(lines):
-    changes_text = "\n".join(indented_block(lines, "  changes:", 2))
-    match = re.search(r'cargo-lock-changes\.py\s+"\$DIFF_BASE"\s+([^\n")]+)', changes_text)
+    match = re.search(r'cargo_changes\.py\s+"\$DIFF_BASE"\s+([^\n"<)]+)', changes_text)
     return tuple(match.group(1).split()) if match else ()
 
 
@@ -103,17 +98,15 @@ class SdkCratePaths(unittest.TestCase):
         # Act / Assert
         self.assertEqual(push_path_crates(lines), expected, "deploy.yml on.push.paths")
 
-    def test_changed_job_patterns_match_sdk_crates(self):
+    def test_changes_job_follows_the_sdk_roots(self):
         # Arrange
-        expected = sdk_crates()
         lines = DEPLOY.read_text(encoding="utf-8").splitlines()
 
         # Act / Assert
-        self.assertEqual(changed_job_crates(lines), expected, "deploy.yml jobs.changes case pattern")
         self.assertEqual(
-            cargo_lock_roots(lines),
+            changes_job_roots(lines),
             tuple(root for root, _ in SDK_ROOTS),
-            "deploy.yml cargo-lock-changes.py roots",
+            "deploy.yml cargo_changes.py roots",
         )
 
 
