@@ -1429,10 +1429,15 @@ impl GroupSender {
         let mut ranks_changed = task.preemptible_streams.ranks_changed();
         let mut live = task.source.live_priority(publisher_priority, subgroup_id);
         let preempting = async {
-            while !task
-                .preemptible_streams
-                .preempt_below(live.current().transport_priority())
-            {
+            loop {
+                // An open also waits behind the opens ahead of it while there is credit.
+                task.factory.out_of_credit().await;
+                if task
+                    .preemptible_streams
+                    .preempt_below(live.current().transport_priority())
+                {
+                    break;
+                }
                 tokio::select! {
                     () = live.changed() => {}
                     _ = ranks_changed.changed() => {}
@@ -1956,6 +1961,7 @@ mod tests {
 
     use anyhow::Context;
     use bytes::Bytes;
+    use futures::FutureExt;
     use moqt::{
         TransportSendError,
         object::{ExtensionHeaders, GroupOrder, KeyValuePair, ObjectStatus, VariantType},
@@ -3577,6 +3583,31 @@ mod tests {
         // Assert: nothing listed, so nothing to preempt
         assert!(!preemptible_streams.preempt_below(i32::MAX));
         assert!(low_observers.sent.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn an_open_that_waits_behind_another_open_preempts_no_stream() {
+        // Arrange: the subscriber's credit is not used up
+        let streams = Arc::new(PreemptibleStreams::default());
+        let mut lower = streams.register(|| i32::MIN);
+        let cache = Arc::new(TrackCache::new());
+        let _group = open_group(&cache, 0, &[0]);
+        let (publisher, mut observers) = MockPublisher::channel();
+        let task_sender = run_group_sender_on(
+            &cache,
+            publisher.queueing_stream_opens(),
+            delivery_control(true),
+            mpsc::channel(1).0,
+            streams.clone(),
+        );
+
+        // Act
+        task_sender.send(send_task(0)).await.unwrap();
+        within(observers.priorities.recv()).await.unwrap();
+        settle().await;
+
+        // Assert
+        assert!(lower.preempted().now_or_never().is_none());
     }
 
     const DELIVERY_TIMEOUT: Duration = Duration::from_secs(2);

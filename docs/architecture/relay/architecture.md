@@ -319,7 +319,7 @@ A consumer has a runner, which owns a scheduler and a group sender. The schedule
 **Priority and stream credit**
 - The next group of every subscription ties with those of the others at equal priority, so each subscription sends some data (draft-14 §7.2).
 - Stream credit goes to the waiting open with the highest priority in the session.
-- An open that has to wait resets the lowest-priority open stream below it, if that stream's subscription has a `DELIVERY TIMEOUT` (allowed by draft-14 §9.2.1.2). Both sides count by their current priority. Each open resets one stream at most.
+- An open that has to wait for the subscriber's credit, not only for the opens ahead of it, resets the lowest-priority open stream below it, if that stream's subscription has a `DELIVERY TIMEOUT` (allowed by draft-14 §9.2.1.2). Both sides count by their current priority. Each open resets one stream at most.
 - A group without credit after 10 s is dropped. A subscription without a `DELIVERY TIMEOUT` must deliver every object, so it ends with `TOO_FAR_BEHIND` instead.
 - `DELIVERY TIMEOUT` covers an object until it is acknowledged, not only until it is written.
 
